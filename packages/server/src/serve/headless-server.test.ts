@@ -409,6 +409,7 @@ describe("headless serve — WS pipe", () => {
     try {
       for (const [id, policy] of [
         ["sandbox", { sandboxMode: "off" }],
+        ["policy", { hostApprovalPolicy: true }],
         ["background", { allowBackgroundShells: true }],
       ] as const) {
         ws.send(

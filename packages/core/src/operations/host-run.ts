@@ -1,4 +1,4 @@
-import { lstatSync } from "node:fs";
+import { lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { EncryptionCipher } from "../credentials/cipher.js";
 import {
@@ -12,6 +12,37 @@ import {
 import { digest } from "./schema.js";
 import { readOperationSessionOwner } from "./session-owner.js";
 import type { OperationLedgerRequest } from "./host-transport.js";
+
+/**
+ * The on-disk identity of an ephemeral Session: none for a process-local run,
+ * its `startedAt` for a persisted Quick Chat whose state.json says
+ * `ephemeral: true`. Anything else is durable and throws.
+ */
+function ephemeralIncarnation(root: string, sessionId: string): number | undefined {
+  const durable = () => new Error("Operation Session is durable");
+  const dir = join(root, sessionId);
+  const info = lstatSync(dir, { throwIfNoEntry: false });
+  if (!info) return undefined;
+  if (!info.isDirectory() || info.isSymbolicLink()) throw durable();
+  const file = join(dir, "state.json");
+  const stat = lstatSync(file, { throwIfNoEntry: false });
+  if (!stat) return undefined;
+  if (!stat.isFile() || stat.size > 1024 * 1024) throw durable();
+  let state: { sessionId?: unknown; ephemeral?: unknown; startedAt?: unknown };
+  try {
+    state = JSON.parse(readFileSync(file, "utf8"));
+  } catch {
+    throw durable();
+  }
+  if (
+    state?.sessionId !== sessionId ||
+    state.ephemeral !== true ||
+    typeof state.startedAt !== "number" ||
+    !Number.isFinite(state.startedAt)
+  )
+    throw durable();
+  return state.startedAt;
+}
 
 /** One trusted executor Run. Only receipts issued to this instance may be mutated. */
 export class ScopedRunLedger {
@@ -27,6 +58,9 @@ export class ScopedRunLedger {
     resolver: OperationConflictScopeResolver,
     private readonly ephemeral = false,
   ) {
+    // A persisted Quick Chat keeps the in-memory ledger. Bind it to the
+    // incarnation seen first so a replaced or durable Session is refused.
+    const incarnation = ephemeral ? ephemeralIncarnation(root, sessionId) : undefined;
     const read = () => {
       const owner = readOperationSessionOwner(root, sessionId);
       if (owner.state.runId !== runId || owner.state.status !== "active")
@@ -41,16 +75,9 @@ export class ScopedRunLedger {
       () => {
         if (!this.commit) throw new Error("Operation Run ended");
         if (ephemeral) {
-          // The trusted executor owns process-local sessions. It cannot substitute a process-local
-          // ledger grant for any persisted identity, including a replaced directory or broken link.
-          const dir = join(root, sessionId);
-          const info = lstatSync(dir, { throwIfNoEntry: false });
-          if (
-            info &&
-            (!info.isDirectory() ||
-              info.isSymbolicLink() ||
-              lstatSync(join(dir, "state.json"), { throwIfNoEntry: false }))
-          )
+          // The trusted executor owns ephemeral sessions. It cannot substitute an ephemeral
+          // ledger grant for any durable identity, including a replaced directory or broken link.
+          if (ephemeralIncarnation(root, sessionId) !== incarnation)
             throw new Error("Operation Session is durable");
         } else read();
         this.commit();

@@ -118,3 +118,47 @@ test("a failed worker releases its session and duplicate job admission", async (
   await expect(run("retry", "crash")).rejects.toThrow("synthetic worker failure");
   expect(events.filter((x) => x === "release:session-retry")).toHaveLength(2);
 });
+
+test("the scheduled Engine uses the Host's session id and registers its admitted choices", async () => {
+  const registrations: unknown[] = [];
+  const { admitRunSettings } = await import("@cjhyy/code-shell-host/session-v2");
+  host = new HostAutomationRuns(
+    {
+      operations: { open: () => ({ close() {}, run: async () => true }) },
+      share() {},
+      notice() {},
+      publish() {},
+      drain: async () => {},
+      async admitRun(request) {
+        expect(request.created).toEqual({ mainRoot: "/fixture" });
+        const result = admitRunSettings({
+          ...request,
+          session: { state: "created" },
+          defaults: { user: { permission: "bypassPermissions" } },
+        });
+        if (result.kind !== "admitted") throw Error("invalid request");
+        return {
+          admission: result.admission,
+          assertCurrent: async () => {
+            events.push("checked");
+          },
+        };
+      },
+      async register(id, proofId, createdAt, cwd, settings) {
+        registrations.push({ id, proofId, createdAt, cwd, settings });
+      },
+    },
+    worker,
+  );
+  expect(await run("admit")).toEqual({ text: "default", reason: "done" });
+  expect(events).toEqual(["checked"]);
+  expect(registrations).toEqual([
+    {
+      id: expect.any(String),
+      proofId: expect.any(String),
+      createdAt: 123,
+      cwd: "/fixture",
+      settings: { model: "chosen", effort: "high" },
+    },
+  ]);
+});

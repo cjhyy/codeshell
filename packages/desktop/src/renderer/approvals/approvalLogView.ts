@@ -1,5 +1,5 @@
 import type { ApprovalLogRecord } from "../../shared/approval-log";
-import type { SessionIndex } from "../../shared/session-catalog";
+import type { SessionIndex } from "../../shared/workbench-session";
 import type { ImGatewayChannel } from "../../preload/types";
 import { IM_GATEWAY_CHANNEL_NAMES } from "../imGatewayChannels";
 import { projectLabel, type TrackedProject } from "../projects";

@@ -3,7 +3,6 @@ import { act, createElement, StrictMode, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import type { ApprovalRequestEnvelope } from "../../preload/types";
 import { ensureMiniDom, flushMicrotasks } from "../test-utils/renderHook";
-import { INITIAL_STATE } from "../types";
 import { useRunController } from "./useRunController";
 import { approvalKey } from "../approvals/approvalRecords";
 
@@ -78,7 +77,12 @@ function baseParams(toasts: unknown[]): Omit<Params, "approvals"> {
       compactingBucketsRef: { current: new Set() },
       setCompactingBuckets: noop,
     },
-    transcript: { dispatch: noop, state: INITIAL_STATE, transcriptsRef: { current: {} } },
+    transcript: {
+      dispatch: noop,
+      mainChat: {},
+      mainChatRef: { current: {} },
+      dispatchMain: noop,
+    },
   };
 }
 let restoreStorage: PropertyDescriptor | undefined;

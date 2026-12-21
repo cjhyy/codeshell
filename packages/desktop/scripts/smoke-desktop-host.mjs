@@ -1,3 +1,5 @@
+import { startSessionReader } from "./workbench-session-fixture.mjs";
+import { registerFixtureSessions } from "./workbench-directory-fixture.mjs";
 import { verifyHostedAgentDefinitions } from "./__fixtures__/hosted-agent-definitions.mjs";
 import { withdrawPendingRootMigration, verifyRootMigrations } from "./__fixtures__/project-root-migration.mjs";
 import { gitRepositoryId } from "@cjhyy/code-shell-capability-coding/git";
@@ -118,17 +120,10 @@ try {
     sessionId: "legacy-cwd-witness", cwd: legacyProject, origin: "desktop", title: "Legacy cwd",
   }));
   const directory = join(isolated.codeShellHome, "sessions", "index-visible");
-  await mkdir(directory, { recursive: true });
-  await writeFile(
-    join(directory, "state.json"),
-    JSON.stringify({
-      sessionId: "index-visible",
-      origin: "desktop",
-      parentSessionId: null,
-      title: "Host indexed row",
-      cwd: mount,
-      project: { projectId: "host-smoke-project", mainRootId: "root" },
-    }),
+  await registerFixtureSessions(
+    isolated.codeShellHome,
+    [{ id: "index-visible", title: "Host indexed row" }],
+    { id: "host-smoke-project", roots: [{ id: "root", path: mount }] },
   );
   await writeFile(join(directory, "transcript.jsonl"), JSON.stringify({
     type: "message", turnNumber: 4, data: { role: "user", content: "Workbench transcript search receipt" },
@@ -593,9 +588,26 @@ utilityProcess.fork = function (...args) {
     await otherWindow.dispose();
   }
   await verifyPairedHostTerminal(application, first, terminalId, started.pid, { projectId, cwd: mount });
-  await assert.rejects(first.evaluate((root) => window.codeshell.ccRoom.readHistory(root,"../other",4),mount),/Invalid CLI history request/);
   await assert.rejects(first.evaluate((root) => window.codeshell.ccRoom.listSessions(root),unregistered),/authority was revoked/);
-  await first.evaluate(() => window.codeshell.renameSession("index-visible","Renamed through Host"));
+  // The earlier revocation invalidated this project's write grant.
+  await first.evaluate((root) => window.codeshell.setTrust(root, "trusted"), mount);
+  assert.equal(await second.evaluate((root) => window.codeshell.getTrust(root), mount), "trusted");
+  const { hostId } = await startSessionReader(second);
+  await second.evaluate(
+    (key) => window.readSession("session-v2/sessions/updateMeta", key),
+    {
+      hostId,
+      sessionId: "index-visible",
+      operationId: "smoke-rename",
+      customTitle: "Renamed through Host",
+    },
+  );
+  await second.reload();
+  await observeHost(second);
+  await second.waitForFunction(async () =>
+    Boolean(await window.codeshell.sessionV3.listProject("host-smoke-project", 64)),
+  );
+
   // Arm a renderer timer before blocking Main. Both timestamps come from the
   // renderer so a response delivered by Main after the pause cannot pass.
   const secondHandle = await application.browserWindow(second);
@@ -606,10 +618,10 @@ utilityProcess.fork = function (...args) {
         try {
           const begin = Date.now();
           const ids = (await window.codeshell.links.listLocalProviders()).map(({ id }) => id);
-          const page = await window.codeshell.listDiskSessions({limit:1,sessionId:"index-visible"});
+          const page = await window.codeshell.sessionV3.listProject("host-smoke-project", 64);
           const api = window.codeshell;
-          const [ccList,ccPage] = await Promise.all([api.ccRoom.listSessions(${JSON.stringify(mount)}),api.ccRoom.readHistory(${JSON.stringify(mount)},"host-cli-fixture",5)]);
-          if (!ccList.sessions.some(s=>s.sessionId==="host-cli-fixture") || ccPage.messages[0]?.text !== "Host CLI transcript") throw new Error("Host CLI history disagrees with the fixture on disk");
+          const ccList = await api.ccRoom.listSessions(${JSON.stringify(mount)});
+          if (!ccList.sessions.some(s=>s.sessionId==="host-cli-fixture")) throw new Error("Host CLI session list disagrees with the fixture on disk");
           const business = await Promise.all([
             api.projectRegistry.list(), api.recents(), api.listSourceCatalog(), api.getModelCatalog(),
             api.listPluginMcpTrust(), api.getPluginDetail("uninstalled-business-test"), api.getSettings("user"),
@@ -621,8 +633,10 @@ utilityProcess.fork = function (...args) {
           const [memories, memory, pending] = await Promise.all([
             api.listMemory("user","user"),api.readMemory("user","user","Host memory smoke"),api.listPendingMemory(),
           ]);
-          const [titles,logs,runs,usage] = await Promise.all([
-            api.listSessionTitles(),api.tailLog("desktop",2),api.listRuns({includeSessions:false}),api.getUsageSummary({scope:"store"}),
+          const [logs, runs, usage] = await Promise.all([
+            api.tailLog("desktop", 2),
+            api.listRuns({ includeSessions: false }),
+            api.getUsageSummary({ scope: "store" }),
           ]);
           const entries = await api.readProjectDir("host-smoke-project", root.id);
           const entry = entries.find(row => row.name === "host-file.txt");
@@ -632,8 +646,11 @@ utilityProcess.fork = function (...args) {
             api.projectFileExists("host-smoke-project", root.id, entry.path),
             api.getProjectGitStatus("host-smoke-project"),
           ]);
-          resolve({ begin, end: Date.now(), ids, sessionIds:page.sessions.map(row=>row.id),
-            activityViews: titles["index-visible"] === "Renamed through Host" && Array.isArray(logs) && Array.isArray(runs) && usage !== null,
+          resolve({ begin, end: Date.now(), ids,
+            sessionIds: page.sessions.map(row => row.sessionId).filter(id => id === "index-visible"),
+            activityViews: page.sessions.some(row =>
+              row.sessionId === "index-visible" && row.title === "Renamed through Host"
+            ) && Array.isArray(logs) && Array.isArray(runs) && usage !== null,
             memoryViews: memories.some(row => row.name === "Host memory smoke") && memory?.content.trim() === "memory on the Host" && Array.isArray(pending),
             workspaceViews:file.text === "from-workspace" && exists && hits.some(row => row.rootId === root.id && row.name === entry.name) && Array.isArray(git.entries),
             configurationViews: [projects, recents, sources, models, trust, skills, plugins].every(Array.isArray)

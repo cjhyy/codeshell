@@ -1,3 +1,4 @@
+import { mockDirectoryModel, seedDirectory } from "./test-utils/directory.fixture";
 import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -145,21 +146,18 @@ function seedActiveSession(): void {
     "codeshell.view",
     JSON.stringify({ viewMode: "chat", sidebarCollapsed: false, inspectorCollapsed: false }),
   );
-  localStorageMock.setItem(
-    "codeshell.sessionIndex.repoA",
-    JSON.stringify({
-      activeSessionId: "session-a",
-      sessions: [
-        {
-          id: "session-a",
-          engineSessionId: "engine-a",
-          title: "Session A",
-          createdAt: 1,
-          updatedAt: 2,
-        },
-      ],
-    }),
-  );
+  seedDirectory("repoA", {
+    activeSessionId: "session-a",
+    sessions: [
+      {
+        id: "session-a",
+        engineSessionId: "engine-a",
+        title: "Session A",
+        createdAt: 1,
+        updatedAt: 2,
+      },
+    ],
+  });
 }
 
 function installCodeshellStub(): void {
@@ -231,16 +229,9 @@ function installCodeshellStub(): void {
       aheadCommits: 0,
       hasUncommittedChanges: false,
     }),
-    getSessionTranscript: async () => [],
     subscribeSession: async () => ({ entries: [], nextSeq: 0 }),
     goalGet: async () => ({ goal: null }),
     listRuns: async () => [],
-    listDiskSessions: async (opts) => ({
-      sessions: opts?.sessionId
-        ? [{ id: opts.sessionId, provider: "openai", modelConnectionId: opts.sessionId === "engine-old" ? "old-model" : "default-model" } as any]
-        : [],
-      nextCursor: null,
-    }),
     onStreamEvent: (callback: typeof stream) => {
       stream = callback;
       return unsubscribe;
@@ -286,7 +277,13 @@ afterAll(() => {
   mock.restore();
 });
 
+let external = false,
+  restore: () => void;
 beforeEach(async () => {
+  external = false;
+  restore = mockDirectoryModel((id) =>
+    external ? "codex/gpt-5.6-sol" : id === "engine-old" ? "old-model" : "default-model",
+  );
   ensureMiniDom();
   Object.defineProperty(globalThis, "localStorage", {
     value: localStorageMock,
@@ -316,6 +313,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  restore();
   if (root) {
     await act(async () => {
       root?.unmount();
@@ -504,40 +502,39 @@ describe("App compact session UI", () => {
     expect(steers).toHaveLength(2);
   });
 
-  test.each(["success", "failure"])("holds input through compaction %s and sends it once", async (outcome) => {
-    await act(async () => {
-      chatProps?.onCompactCommand?.();
-      chatProps?.onCompactCommand?.();
-      // A submit in the same event still sees the old ChatView props.
-      chatProps?.onSend?.("after compaction");
-      await flushMicrotasks();
-    });
-    expect(compactCalls).toEqual(["engine-a"]);
-    expect(chatProps?.compacting).toBe(true);
-    expect(chatProps?.queuedInputCount).toBe(1);
-    expect(runs).toEqual([]);
+  test.each(["success", "failure"])(
+    "holds input through compaction %s and sends it once",
+    async (outcome) => {
+      await act(async () => {
+        chatProps?.onCompactCommand?.();
+        chatProps?.onCompactCommand?.();
+        // A submit in the same event still sees the old ChatView props.
+        chatProps?.onSend?.("after compaction");
+        await flushMicrotasks();
+      });
+      expect(compactCalls).toEqual(["engine-a"]);
+      expect(chatProps?.compacting).toBe(true);
+      expect(chatProps?.queuedInputCount).toBe(1);
+      expect(runs).toEqual([]);
 
-    await act(async () => {
-      if (outcome === "failure") compactResponses[0]!.reject(new Error("compact failed"));
-      else compactResponses[0]!.resolve({ data: { before: 200, after: 80, strategy: "summary" } });
-      await flushMicrotasks();
-    });
-    expect(chatProps?.compacting).toBe(false);
-    expect(chatProps?.queuedInputCount).toBe(0);
-    expect(runs).toEqual([{ task: "after compaction", sessionId: "engine-a" }]);
-  });
+      await act(async () => {
+        if (outcome === "failure") compactResponses[0]!.reject(new Error("compact failed"));
+        else
+          compactResponses[0]!.resolve({ data: { before: 200, after: 80, strategy: "summary" } });
+        await flushMicrotasks();
+      });
+      expect(chatProps?.compacting).toBe(false);
+      expect(chatProps?.queuedInputCount).toBe(0);
+      expect(runs).toEqual([{ task: "after compaction", sessionId: "engine-a" }]);
+    },
+  );
 
   test("refuses /compact for a Codex / Claude Code session instead of compacting the native Engine", async () => {
     await act(async () => {
       root?.unmount();
       await flushMicrotasks();
     });
-    window.codeshell.listDiskSessions = async (opts) => ({
-      sessions: opts?.sessionId
-        ? [{ id: opts.sessionId, provider: "codex", model: "codex/gpt-5.6-sol" } as any]
-        : [],
-      nextCursor: null,
-    });
+    external = true;
     root = createRoot(container!);
     await act(async () => {
       root?.render(<App />);
@@ -656,22 +653,19 @@ describe("App compact session UI", () => {
         "codeshell.view",
         JSON.stringify({ viewMode: "chat", sidebarCollapsed: false, inspectorCollapsed: false }),
       );
-      localStorageMock.setItem(
-        "codeshell.sessionIndex.repoA",
-        JSON.stringify({
-          activeSessionId: "session-old",
-          sessions: [
-            {
-              id: "session-old",
-              engineSessionId: "engine-old",
-              title: "Old Session",
-              workspaceProfile: "old-profile",
-              createdAt: 1,
-              updatedAt: 2,
-            },
-          ],
-        }),
-      );
+      seedDirectory("repoA", {
+        activeSessionId: "session-old",
+        sessions: [
+          {
+            id: "session-old",
+            engineSessionId: "engine-old",
+            title: "Old Session",
+            workspaceProfile: "old-profile",
+            createdAt: 1,
+            updatedAt: 2,
+          },
+        ],
+      });
 
       installCodeshellStub();
       let registryListener: ((projects: any[]) => void) | null = null;

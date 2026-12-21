@@ -3,7 +3,6 @@ import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import type { WorkerFrameMeta } from "@cjhyy/code-shell-server/worker";
 import type { AgentBridge } from "../agent-bridge.js";
-import { SessionSnapshotStore } from "../SessionSnapshotStore.js";
 import { ExternalRuntimeMirror } from "../external-runtime-control.js";
 import { prepareAgentRunMetadata } from "../agent-run-metadata.js";
 import type { SessionCwdIndexEntry } from "../session-cwd-index.js";
@@ -823,6 +822,7 @@ describe("mobile question answer acknowledgment", () => {
         requestId: "async-question",
         connectionId: "worker",
         generation: 2,
+        decidedOn: "mobile",
         decision: { approved: true, answer: "Read only" },
       });
       const response = {
@@ -981,10 +981,12 @@ describe("a phone's decision in the approval log", () => {
       deviceId: "phone-1",
       sessionId: "session-1",
       approvalId: "bash-1",
+      decidedOn: "desktop",
       ...options.event,
     } as Parameters<typeof handleClientEvent>[1]);
     await Promise.resolve(); // the pending decision is read from its Host owner
     expect(requests).toHaveLength(1);
+    expect(requests[0]).toMatchObject({ params: { decidedOn: "mobile" } });
     expect(recorded).toEqual([]); // nothing is kept before the kernel answers
     const before = Date.now();
     for (const listener of outbound)
@@ -1259,208 +1261,6 @@ test("session creation validation and authority failures retain correlation and 
     expect(harness.ctx.deviceState("phone-1")).toEqual(previous);
     expect(harness.ctx.mobileSessionCwds.size).toBe(0);
   }
-});
-
-describe("mobile snapshot epoch recovery", () => {
-  function snapshotHarness(legacyServer = false) {
-    const harness = createHarness({
-      requestedWorkspaceRoot: "/primary",
-      lookupSession: () => undefined,
-    });
-    const store = new SessionSnapshotStore();
-    store.append("session-1", { type: "session_started" });
-    store.append("session-1", { type: "text_delta", delta: "new answer" });
-    store.append("session-1", { type: "turn_complete" });
-    const cursors: number[] = [];
-    const approvalReplays: Array<[string, string | undefined]> = [];
-    const bridge = {
-      getLastRunContext: () => ({}),
-      getSnapshot: (sessionId: string, sinceSeq: number) => {
-        cursors.push(sinceSeq);
-        const snapshot = store.get(sessionId, sinceSeq);
-        if (!legacyServer) return snapshot;
-        const { epoch: _epoch, ...legacy } = snapshot;
-        return legacy;
-      },
-    } as unknown as AgentBridge;
-    harness.ctx.getBridge = () => bridge;
-    harness.ctx.replayPendingMobileApprovals = (sessionId, deviceId) => {
-      approvalReplays.push([sessionId, deviceId]);
-    };
-    return { ...harness, store, cursors, approvalReplays };
-  }
-
-  test.each(["viewer", "owner", "selection", "bridge"] as const)(
-    "withdraws an in-flight Host replay after its %s changes",
-    async (reason) => {
-      const h = snapshotHarness();
-      const bridge = h.ctx.getBridge()!;
-      const start = Promise.withResolvers<void>();
-      const resume = Promise.withResolvers<void>();
-      let viewer = true;
-      let ownerRevision = 0;
-      bridge.sessionPanelOwnerRevision = () => ownerRevision;
-      h.ctx.remote.hasAuthenticatedViewer = () => viewer;
-      bridge.readSnapshot = async (...args) => {
-        start.resolve();
-        await resume.promise;
-        return bridge.getSnapshot(...args);
-      };
-      const pending = handleClientEvent(h.ctx, {
-        type: "session.sync",
-        deviceId: "phone-1",
-        viewerId: "tab",
-        sessionId: "session-1",
-      });
-      await start.promise;
-      if (reason === "viewer") viewer = false;
-      if (reason === "owner") ownerRevision += 2;
-      if (reason === "bridge") h.ctx.getBridge = () => null;
-      if (reason === "selection") {
-        for (const sessionId of ["other", "session-1"]) {
-          await handleClientEvent(h.ctx, {
-            type: "session.select",
-            deviceId: "phone-1",
-            sessionId,
-          });
-        }
-        h.approvalReplays.length = 0;
-      }
-      resume.resolve();
-      await pending;
-      expect(h.replies).toEqual([]);
-      expect(h.approvalReplays).toEqual([]);
-    },
-  );
-
-  test("replays the new Main snapshot when a previous lifetime supplied a higher cursor", async () => {
-    const harness = snapshotHarness();
-    await handleClientEvent(harness.ctx, {
-      type: "session.sync",
-      deviceId: "phone-1",
-      sessionId: "session-1",
-      sinceSeq: 100,
-      epoch: "previous-main-lifetime",
-    });
-    expect(harness.cursors).toEqual([100, 0]);
-    expect(harness.replies).toEqual([
-      {
-        type: "session.snapshot",
-        sessionId: "session-1",
-        entries: harness.store.get("session-1").events,
-        nextSeq: 4,
-        epoch: harness.store.epoch,
-      },
-    ]);
-    expect(harness.approvalReplays).toEqual([["session-1", "phone-1"]]);
-  });
-
-  test("keeps incremental filtering inside the same Main lifetime", async () => {
-    const harness = snapshotHarness();
-    await handleClientEvent(harness.ctx, {
-      type: "session.sync",
-      deviceId: "phone-1",
-      sessionId: "session-1",
-      sinceSeq: 1,
-      epoch: harness.store.epoch,
-    });
-    expect(harness.cursors).toEqual([1]);
-    expect(harness.replies[0]).toEqual({
-      type: "session.snapshot",
-      sessionId: "session-1",
-      entries: harness.store.get("session-1", 1).events,
-      nextSeq: 4,
-      epoch: harness.store.epoch,
-    });
-  });
-
-  test("accepts a legacy client cursor and advertises the current epoch", async () => {
-    const harness = snapshotHarness();
-    await handleClientEvent(harness.ctx, {
-      type: "session.sync",
-      deviceId: "phone-1",
-      sessionId: "session-1",
-      sinceSeq: 1,
-    });
-    expect(harness.cursors).toEqual([1]);
-    expect(harness.replies[0]).toMatchObject({
-      entries: harness.store.get("session-1", 1).events,
-      epoch: harness.store.epoch,
-    });
-  });
-
-  test("does not infer an epoch mismatch when a legacy snapshot has no epoch", async () => {
-    const harness = snapshotHarness(true);
-    await handleClientEvent(harness.ctx, {
-      type: "session.sync",
-      deviceId: "phone-1",
-      sessionId: "session-1",
-      sinceSeq: 1,
-      epoch: "known-client-lifetime",
-    });
-    expect(harness.cursors).toEqual([1]);
-    expect(harness.replies[0]).toEqual({
-      type: "session.snapshot",
-      sessionId: "session-1",
-      entries: harness.store.get("session-1", 1).events,
-      nextSeq: 4,
-    });
-  });
-
-  test("returns the new epoch even when the restarted Main has no session events yet", async () => {
-    const harness = snapshotHarness();
-    await handleClientEvent(harness.ctx, {
-      type: "session.sync",
-      deviceId: "phone-1",
-      sessionId: "empty-session",
-      sinceSeq: 100,
-      epoch: "previous-main-lifetime",
-    });
-    expect(harness.replies[0]).toEqual({
-      type: "session.snapshot",
-      sessionId: "empty-session",
-      entries: [],
-      nextSeq: 1,
-      epoch: harness.store.epoch,
-    });
-  });
-});
-
-test("legacy base dispatch awaits the selected recovery host without entering worker command routing", async () => {
-  const { ctx, metas } = createHarness({
-    requestedWorkspaceRoot: "/fixture",
-    lookupSession: () => undefined,
-  });
-  let release!: () => void;
-  const pending = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  const seen: unknown[] = [];
-  ctx.outputRecovery = {
-    handle: async (event: unknown) => {
-      seen.push(event);
-      await pending;
-      return false;
-    },
-  } as any;
-  let finished = false;
-  const work = handleClientEvent(ctx, {
-    type: "session.legacyBase",
-    sessionId: "s",
-    recoveryId: "r",
-    requestId: "p",
-    throughEventId: "base",
-    deviceId: "phone",
-    viewerId: "tab",
-  } as any).then(() => {
-    finished = true;
-  });
-  await Promise.resolve();
-  expect(finished).toBe(false);
-  expect(seen).toHaveLength(1);
-  release();
-  await work;
-  expect(metas).toEqual([]);
 });
 
 test("explicit external model routes through external submit and advertises recovery without native dispatch", async () => {
@@ -1866,7 +1666,6 @@ describe("remote subagent reads", () => {
   };
   function subagentHarness() {
     const authorized: string[] = [];
-    const listed: Array<[string, string | undefined, number]> = [];
     const viewer: unknown[] = [];
     const deps = {
       authorizeSession: async (sessionId: string) => {
@@ -1874,23 +1673,6 @@ describe("remote subagent reads", () => {
         if (sessionId === "hidden") throw new Error("Session recovery unavailable");
       },
       parentOf: (sessionId: string) => (sessionId in parents ? parents[sessionId] : null),
-      listChildren: async (parentSessionId: string, cursor: string | undefined, limit: number) => {
-        listed.push([parentSessionId, cursor, limit]);
-        return {
-          sessions: [
-            ...Array.from({ length: 150 }, (_, n) => ({
-              engineSessionId: `c${n}`,
-              title: `Child ${n}`,
-              parentSessionId,
-              status: n === 0 ? ("active" as const) : ("completed" as const),
-              updatedAt: n,
-            })),
-            { engineSessionId: "stray", title: "Stray", parentSessionId: "elsewhere" },
-          ] as never[],
-          nextCursor: "page-2",
-        };
-      },
-      readTranscript: async (sessionId: string) => [{ type: "text_delta", text: sessionId }],
     };
     const ctx = {
       subagents: deps,
@@ -1902,8 +1684,31 @@ describe("remote subagent reads", () => {
     } as unknown as OrchestratorCtx;
     const send = (event: Record<string, unknown>) =>
       handleClientEvent(ctx, { ...event, deviceId: "phone", viewerId: "tab" } as never);
-    return { authorized, listed, viewer, send, deps };
+    return { authorized, viewer, send, deps };
   }
+
+  test("guidance forwards the session/status attempt and reports a retired attempt as stale", async () => {
+    const h = subagentHarness();
+    const calls: unknown[] = [];
+    Object.assign(h.deps, {
+      async control(root: string, parent: string, child: string, action: { action: string }) {
+        calls.push([root, parent, child, action]);
+        if (calls.length === 1) return { status: "queued" };
+        throw new Error("worker exited");
+      },
+    });
+    const target = { parentSessionId: "child", sessionId: "grandchild" };
+    const guide = { action: "guide", attempt: "one-use", prompt: "check the tests" };
+    const event = { ...target, ...guide, type: "session.subagentControl" };
+    await h.send({ ...event, requestId: "cmd" });
+    await h.send({ ...event, requestId: "retired" });
+    expect(h.viewer[0]).toMatchObject({ requestId: "cmd", status: "queued" });
+    expect(h.viewer[1]).toMatchObject({ requestId: "retired", status: "stale" });
+    expect(calls).toEqual([
+      ["top", "child", "grandchild", guide],
+      ["top", "child", "grandchild", guide],
+    ]);
+  });
 
   test("commands recheck direct ancestry after asynchronous authority validation", async () => {
     const h = subagentHarness();
@@ -1937,107 +1742,39 @@ describe("remote subagent reads", () => {
     expect(calls).toBe(1);
   });
 
-  test("a lost workspace during a child read drops both the page and live controls", async () => {
+  test("revoked, hidden, malformed and unrelated child targets cannot issue commands", async () => {
     const h = subagentHarness();
-    let current = true;
+    let calls = 0;
+    Object.assign(h.deps, {
+      control: async () => {
+        calls++;
+        return { status: "queued" };
+      },
+    });
+    const guide = (parentSessionId: string, sessionId: string) =>
+      h.send({
+        type: "session.subagentControl",
+        requestId: "cmd",
+        action: "guide",
+        prompt: "continue",
+        parentSessionId,
+        sessionId,
+        attempt: "fixture",
+      });
+    await guide("hidden", "orphan");
+    await guide("top", "grandchild");
+    await guide("missing", "child");
+    await guide("../top", "child");
     Object.assign(h.deps, {
       authorizeSession: async () => ({
         assertCurrent() {
-          if (!current) throw new Error("workspace changed");
+          throw new Error("workspace changed");
         },
       }),
-      control: async () => ({ control: { attempt: "old", canGuide: true } }),
-      readTranscript: async () => {
-        current = false;
-        return [{ type: "text_delta", text: "old transcript" }];
-      },
     });
-    const list = h.deps.listChildren;
-    h.deps.listChildren = async (...args) => {
-      const result = await list(...args);
-      current = false;
-      return result;
-    };
-    await h.send({ type: "session.subagents", requestId: "list", sessionId: "top" });
-    current = true;
-    await h.send({
-      type: "session.subagentTranscript",
-      requestId: "detail",
-      parentSessionId: "top",
-      sessionId: "child",
-    });
-    expect(h.viewer).toMatchObject([
-      { agents: [], error: expect.any(String) },
-      { events: [], error: expect.any(String) },
-    ]);
-    expect(h.viewer[1]).not.toHaveProperty("control");
-  });
-
-  test("lists only direct children of a readable Session, one bounded page", async () => {
-    const h = subagentHarness();
-    await h.send({ type: "session.subagents", requestId: "r1", sessionId: "top" });
-    expect(h.authorized).toEqual(["top"]);
-    expect(h.listed).toEqual([["top", undefined, 100]]);
-    const reply = h.viewer[0] as { agents: Array<{ sessionId: string }>; nextCursor?: string };
-    expect(reply).toMatchObject({
-      type: "session.subagents.ok",
-      requestId: "r1",
-      sessionId: "top",
-    });
-    expect(reply.agents).toHaveLength(100);
-    expect(reply.agents[0]).toEqual({
-      sessionId: "c0",
-      title: "Child 0",
-      status: "active",
-      updatedAt: 0,
-    });
-    expect(reply.agents.some((agent) => agent.sessionId === "stray")).toBe(false);
-    expect(reply.nextCursor).toBe("page-2");
-  });
-
-  test("nested children are authorized through their top-level Session", async () => {
-    const h = subagentHarness();
-    await h.send({
-      type: "session.subagentTranscript",
-      requestId: "t1",
-      parentSessionId: "child",
-      sessionId: "grandchild",
-    });
-    expect(h.authorized).toEqual(["top"]);
-    expect(h.viewer[0]).toEqual({
-      type: "session.subagentTranscript.ok",
-      requestId: "t1",
-      parentSessionId: "child",
-      sessionId: "grandchild",
-      events: [{ type: "text_delta", text: "grandchild" }],
-    });
-  });
-
-  test("refuses children of a Session the device cannot read, and non-children", async () => {
-    const h = subagentHarness();
-    await h.send({ type: "session.subagents", requestId: "r2", sessionId: "orphan" });
-    expect(h.listed).toEqual([]);
-    expect(h.viewer[0]).toMatchObject({ type: "session.subagents.ok", agents: [] });
-    expect(String((h.viewer[0] as { error?: string }).error)).toContain(
-      "Session recovery unavailable",
-    );
-    // A Session that is not this parent's child is never read.
-    await h.send({
-      type: "session.subagentTranscript",
-      requestId: "t2",
-      parentSessionId: "top",
-      sessionId: "grandchild",
-    });
-    expect(h.viewer[1]).toMatchObject({ events: [], requestId: "t2" });
-    expect(String((h.viewer[1] as { error?: string }).error)).toContain("not a subagent");
-    // Unknown Sessions and invalid ids are refused before any read.
-    await h.send({ type: "session.subagents", requestId: "r3", sessionId: "missing" });
-    await h.send({ type: "session.subagents", requestId: "r4", sessionId: "../top" });
-    expect(h.viewer.slice(2).map((reply) => (reply as { error?: string }).error)).toEqual([
-      expect.stringContaining("Session not found"),
-      expect.any(String),
-    ]);
-    expect(h.listed).toEqual([]);
+    await guide("top", "child");
+    expect(h.viewer).toMatchObject(Array.from({ length: 5 }, () => ({ status: "stale" })));
+    expect(calls).toBe(0);
   });
 });
 

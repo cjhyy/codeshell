@@ -259,10 +259,16 @@ export async function archiveDiskSession(
   id: string,
   archivedAt: number | undefined,
   baseDir: string = sessionsRoot(),
+  directory?: Pick<
+    import("@cjhyy/code-shell-host/session-v2").SessionV2Directory,
+    "archiveRegistered"
+  >,
+  fence?: string,
 ): Promise<void> {
   if (!SAFE_ID.test(id) || id === "." || id === "..") {
     throw new Error(`archiveDiskSession: unsafe session id ${JSON.stringify(id)}`);
   }
+  if (directory?.archiveRegistered(id, archivedAt !== undefined, fence)) return;
   // Route through Core's SessionManager instead of hand-rolling the write.
   //
   // This used to read the whole state.json, set/delete `archivedAt`, and rename a

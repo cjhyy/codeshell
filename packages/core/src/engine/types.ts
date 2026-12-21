@@ -47,6 +47,8 @@ export interface ChildHostBindings {
 }
 
 export type ChildHostBindingsFactory = (input: {
+  /** Owner in the parent stream. A resumed child's session id can be different. */
+  agentId?: string;
   parentSessionId: string;
   sessionId: string;
   signal?: AbortSignal;
@@ -137,6 +139,8 @@ export interface EngineConfig {
   askUser?: AskUserFn;
   /** Display questions immediately; deliver later answers as session input. */
   askUserAsync?: AskUserAsyncFn;
+  /** Trusted host policy for native browser tools, captured at run start. */
+  browserVisibility?: "hidden" | "milestones" | "full";
   /** Browser automation bridge (browser_* tools). Wired by the host (desktop)
    *  after construction via setBrowserBridge. Undefined → tools degrade. */
   browserBridge?: import("../tool-system/browser-bridge.js").BrowserBridge;

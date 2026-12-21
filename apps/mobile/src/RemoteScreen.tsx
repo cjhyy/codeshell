@@ -2,8 +2,6 @@ import { useQuickChat } from "./QuickChatSheet";
 import { SessionSearch } from "./SessionSearch";
 import { SessionListRow } from "./SessionListRow";
 import { WorkSessionTranscript } from "./WorkSessionTranscript";
-import { HistoryRecovery } from "./HistoryRecovery";
-import { historyPaging, LatestMessageButton } from "./HistoryPaging";
 import { MobilePushSettings, useNotificationOpen } from "./MobilePushSettings";
 import Feather from "@expo/vector-icons/Feather";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -59,14 +57,7 @@ import { forgetPairedDisplay, usePairedDisplay } from "./use-paired-display";
 import { PanelsTool } from "./PanelsTool";
 import { NativeTerminal, terminalInProject } from "./NativeTerminal";
 import { ChatImageScope } from "./ChatImage";
-import {
-  ChatItemView,
-  TranscriptError,
-  writerConflict,
-  transcriptKey,
-  transcriptRows,
-  type TranscriptRow,
-} from "./ChatItemView";
+import { type TranscriptRow } from "./ChatItemView";
 import { AccountScreen } from "./AccountScreen";
 import { ChatSettings, SessionGoal, modelRoute, NATIVE_PREFIX } from "./ChatSettings";
 import {
@@ -86,11 +77,10 @@ import { usePhoneLanguage } from "./phone-language";
 import { PhonePanelBrowser } from "./PhonePanelBrowser";
 import { PhoneConversation } from "./PhoneConversation";
 import { SessionTurnQueue } from "./RoomTurnQueue";
-import { RecentTranscripts, transcriptPreview } from "./session-preview";
-import { transcriptPaint, useInvertedChatScroll } from "./inverted-chat-scroll";
 import { KeyboardAvoidingBox, useKeyboardVisible } from "./KeyboardAvoidingBox";
 import { colors, ui } from "./theme";
 import { useMimiChatPushes } from "./useMimiChat";
+import { workRunning, workWritable } from "./work-session-state";
 
 const STATUS_LABEL = {
   connecting: "connecting",
@@ -163,9 +153,7 @@ export function RemoteScreen({
     requestedSheet === "sessions" && (pairedOwner ? paired.source.external : transient.external);
   const mimiPushes = useMimiChatPushes();
   const app = useRemoteApp({
-    sessionCatalog: "all",
     externalGoalConsent: true,
-    workSessionV2: true,
     roomBrowser: true,
     externalCliSessions: tab === "mimi" || drawerCli || !!roomRoute || !!creatingCli,
     discoverExternalCliSessions: false,
@@ -345,11 +333,7 @@ export function RemoteScreen({
   const read = app.workSessionRead;
   const sessionRead = read?.selection?.sessionId === sessionId ? read?.selection : undefined;
   const draftTarget = read?.draftTarget?.sessionId === sessionId ? read?.draftTarget : undefined;
-  const draftKey =
-    draftTarget?.key ??
-    (sessionRead?.phase === "legacy"
-      ? JSON.stringify(["read-only", read?.draftAuthority, sessionId])
-      : undefined);
+  const draftKey = draftTarget?.key;
   const sourceDraft =
     moveTo && selection?.draftKey ? drafts.current.get(selection.draftKey) : undefined;
   const pendingDraft =
@@ -403,7 +387,6 @@ export function RemoteScreen({
     refreshDraft,
   ]);
 
-  const recentTranscripts = useMemo(() => new RecentTranscripts<TranscriptRow>(), [authority]);
   const previousAuthority = useRef(authority);
   useLayoutEffect(() => {
     const previous = previousAuthority.current;
@@ -428,7 +411,7 @@ export function RemoteScreen({
     app.sessions.find(
       (s) => s.id === selection?.id && (!draftTarget?.cwd || s.cwd === draftTarget.cwd),
     )?.title ??
-    (draftTarget && sessionRead?.phase !== "v2" ? t("originalSessionDraft") : app.chat.title);
+    (draftTarget && !workWritable(sessionRead) ? t("originalSessionDraft") : app.chat.title);
   useEffect(() => {
     if (selection?.id && selection.id === app.activeSessionId && app.status === "online") {
       lastOpenRevision.current += 1;
@@ -1039,8 +1022,7 @@ export function RemoteScreen({
             <SubagentScreen
               agents={app.subagents}
               view={app.subagents.view}
-              parentItems={app.chat.items}
-              activeSessionId={app.activeSessionId}
+              read={app.workSessionRead}
               online={app.status === "online"}
             />
           ) : sessionId && sessionId === app.activeSessionId && draft && draftKey ? (
@@ -1048,7 +1030,6 @@ export function RemoteScreen({
               <ChatView
                 api={api}
                 list={chatList}
-                recent={recentTranscripts}
                 key={selection?.viewKey ?? selection?.id ?? sessionId}
                 app={app}
                 sessionId={sessionId}
@@ -1065,7 +1046,6 @@ export function RemoteScreen({
                   openSession(undefined, currentProject ?? null);
                 }}
                 onSettings={() => setSheet("chat-settings")}
-                onCreate={() => openSession(undefined, currentProject ?? null)}
                 onGoal={() => setSheet({ page: "goal", sessionId })}
                 onPlugins={() => {
                   setSettingsTarget(
@@ -1134,13 +1114,7 @@ export function RemoteScreen({
               {quick.launch(app.activeRoom?.cwd, true, !app.activeRoom)}
             </View>
             {app.notice && <WorkbenchNotice text={app.notice} />}
-            <ChatImageScope
-              api={api}
-              cwd={app.activeRoom?.cwd}
-              id={roomId}
-              roomHost={app.status === "online" ? app.workSessionRead?.hostId : undefined}
-              roomThread={app.activeRoom?.sessionId ?? ""}
-            >
+            <ChatImageScope api={api} cwd={app.activeRoom?.cwd} id={"room-" + roomId}>
               <PhoneConversation
                 key={roomKey}
                 app={app}
@@ -1418,11 +1392,11 @@ export function RemoteScreen({
             <ChatSettings
               app={app}
               api={api}
-              cwd={sessionRead?.phase === "v2" ? sessionRead.cwd : undefined}
+              cwd={sessionRead?.phase === "ready" ? sessionRead.cwd : undefined}
               sessionId={sessionId}
               model={selectedModel}
               draftLocked={
-                sessionRead?.phase !== "v2" || !!draft?.sending || !!draft?.deliveryUncertain
+                sessionRead?.phase !== "ready" || !!draft?.sending || !!draft?.deliveryUncertain
               }
               onModel={(choice, label) => {
                 if (!sessionId) return;
@@ -1508,7 +1482,6 @@ export function RemoteScreen({
                   request.sessionId !== panelSessionId ||
                   app.status !== "online" ||
                   app.loading.sessionHistory ||
-                  app.outputHistoryFailed ||
                   !draft ||
                   draft.sending ||
                   !draft.empty ||
@@ -1585,9 +1558,7 @@ export function RemoteScreen({
 }
 
 function WorkbenchNotice({ text }: { text: string }) {
-  return writerConflict.test(text) ? (
-    <TranscriptError text={text} />
-  ) : (
+  return (
     <Text accessibilityRole="alert" style={styles.notice}>
       {text}
     </Text>
@@ -1802,7 +1773,6 @@ function SessionList({
 function ChatView({
   api,
   list,
-  recent,
   app,
   sessionId,
   draftKey,
@@ -1811,7 +1781,6 @@ function ChatView({
   bottomInset,
   onNewNativeSession,
   onSettings,
-  onCreate,
   onPlugins,
   onGoal,
 }: {
@@ -1824,11 +1793,9 @@ function ChatView({
   bottomInset: number;
   onNewNativeSession: (model?: PhoneModelChoice) => void;
   onSettings: () => void;
-  onCreate: () => void;
   onPlugins: () => void;
   onGoal: () => void;
   list: React.RefObject<FlatList<TranscriptRow> | null>;
-  recent: RecentTranscripts<TranscriptRow>;
 }) {
   // Offset zero is the live tail, even before variable-height Markdown rows are measured.
   const read = app.workSessionRead;
@@ -1839,83 +1806,48 @@ function ChatView({
     api,
     selectedRead?.cwd,
     app.status === "online" &&
-      selectedRead?.phase === "v2" &&
+      selectedRead?.phase === "ready" &&
       !!selectedRead.cwd &&
       !!app.nativeModelSelection &&
       app.nativeModelCatalog?.sessionId === sessionId &&
       app.nativeModelCatalog.connections.length > 0,
   );
-  const readOnly = selectedRead?.phase === "legacy";
-  const v2View = read && !readOnly;
-  // A long running turn can start before the latest page. In that case the
-  // Host's live flag is the only current evidence for offering Stop.
-  const lastTurn = selectedRead?.output?.turns.at(-1);
-  const running = v2View
-    ? lastTurn
-      ? selectedRead?.live !== false && lastTurn.status.kind === "active"
-      : selectedRead?.live === true
-    : app.chat.run === "running" || app.chat.run === "waiting";
-  const fresh = useMemo(
-    () => transcriptRows(app.chat.items, running).reverse(),
-    [app.chat.items, running],
-  );
-  const loadingHistory = app.loading.sessionHistory;
-  const settled = !v2View && !loadingHistory && !app.outputHistoryFailed;
-  useEffect(() => {
-    if (settled && app.activeSessionId === sessionId) recent.remember(sessionId, fresh);
-  }, [recent, settled, app.activeSessionId, sessionId, fresh]);
-  // A reopened Session shows what it last showed (without detail loading)
-  // instead of a blank list until its fresh, verified view arrives.
-  const preview = transcriptPreview(loadingHistory, fresh, recent.recall(sessionId));
-  const rows = preview.rows;
-  const scroll = useInvertedChatScroll();
+  const lastTurn = selectedRead?.phase === "ready" ? selectedRead.session?.turns.at(-1) : undefined;
+  // Run state comes from the Session's structured status, never from text.
+  const running = workRunning(selectedRead);
   const { t } = usePhoneLanguage();
-  const { sending } = composer;
   const replacement = app.emptySessionReplacement;
   const replacing = replacement?.fromSessionId === sessionId && replacement.status !== "complete";
-  const online =
-    !replacing &&
-    app.status === "online" &&
-    (v2View
-      ? selectedRead?.phase === "v2" &&
-        (!!selectedRead.fresh || (!!selectedRead.output && !selectedRead.coverage))
-      : !app.loading.sessionHistory && !app.outputHistoryFailed);
+  const online = !replacing && app.status === "online" && workWritable(selectedRead);
   const approvals = app.approvals.filter(
     (a) => !a.roomId && (!a.sessionId || a.sessionId === sessionId),
   );
 
   useEffect(() => {
     if (composer.reconcile(app, sessionId)) refreshDraft();
-  }, [composer, app.chat, app.turnQueue, app.activeSessionId, sessionId, refreshDraft, sending]);
+  }, [
+    composer,
+    app.chat,
+    app.turnQueue,
+    app.activeSessionId,
+    sessionId,
+    refreshDraft,
+    composer.sending,
+  ]);
 
   useEffect(() => {
-    if (online && lastTurn?.status.kind === "terminal")
+    if (online && lastTurn && lastTurn.status !== "inProgress")
       void composer.verify(app.checkDelivery, "session", sessionId, refreshDraft);
   }, [
     composer,
     composer.deliveryUncertain,
     online,
     lastTurn?.turnId,
-    lastTurn?.status.kind,
+    lastTurn?.status,
     sessionId,
     app.checkDelivery,
     refreshDraft,
   ]);
-
-  const renderItem = useCallback(
-    ({ item }: { item: TranscriptRow }) => (
-      <ChatItemView
-        item={item}
-        previews={
-          item.kind === "user" && item.clientMessageId
-            ? composer.sentPreviews.get(item.clientMessageId)
-            : undefined
-        }
-        load={preview.stale ? undefined : app.loadHistoryDetail}
-      />
-    ),
-    [app.loadHistoryDetail, preview.stale, composer],
-  );
 
   const send = () => {
     list.current?.scrollToOffset({ offset: 0, animated: false });
@@ -1936,74 +1868,14 @@ function ChatView({
           🎯 {app.chat.goal.replace(/^◎ /, "")}
         </Text>
       ) : null}
-      {v2View ? (
-        <WorkSessionTranscript key={sessionId} read={read} selection={selectedRead} />
-      ) : (
-        <>
-          {app.loading.sessionHistory ? (
-            <View style={[ui.row, styles.loading]}>
-              <ActivityIndicator color={colors.muted} />
-              <Text style={[ui.muted, { marginLeft: 8 }]}>{t("loadingSession")}</Text>
-            </View>
-          ) : null}
-          {app.activeSessionId === sessionId &&
-          !app.activeRoomId &&
-          app.getSessionOutputRecoveryPlan &&
-          app.applySessionOutputRecovery ? (
-            <HistoryRecovery
-              key={app.outputRecoveryIdentity ?? sessionId}
-              sessionId={sessionId}
-              identity={app.outputRecoveryIdentity ?? sessionId}
-              failed={!!app.outputHistoryFailed}
-              historicalGap={app.outputHistoricalGap}
-              disabled={app.status !== "online" || sending || app.loading.sessionHistory}
-              reloading={app.loading.sessionHistory}
-              plan={app.getSessionOutputRecoveryPlan}
-              apply={app.applySessionOutputRecovery}
-              reload={app.reloadHistory}
-              onApplied={() => {
-                composer.retireDeliveryIdentity();
-                refreshDraft();
-              }}
-            />
-          ) : app.outputHistoryFailed && !app.loading.sessionHistory ? (
-            <Text style={[ui.muted, styles.loading]} accessibilityRole="alert">
-              {t("messageSyncFailed")}
-            </Text>
-          ) : null}
-          <FlatList
-            {...transcriptPaint(sessionId, loadingHistory && !preview.stale)}
-            ref={list}
-            inverted
-            maintainVisibleContentPosition={scroll.maintainVisibleContentPosition}
-            style={{ flex: 1 }}
-            data={rows}
-            keyExtractor={transcriptKey}
-            renderItem={renderItem}
-            contentContainerStyle={{
-              flexGrow: 1,
-              justifyContent: "flex-end",
-              paddingTop: 8,
-              paddingBottom: 12,
-            }}
-            {...historyPaging(app, loadingHistory)}
-            onScroll={scroll.onScroll}
-            scrollEventThrottle={64}
-            ListEmptyComponent={
-              app.loading.sessionHistory || app.outputHistoryFailed ? undefined : (
-                <Text style={[ui.muted, styles.centerText]}>{t("startWithMessage")}</Text>
-              )
-            }
-            keyboardDismissMode="interactive"
-            keyboardShouldPersistTaps="handled"
-          />
-          {scroll.scrolledUp && (
-            <LatestMessageButton
-              onPress={() => list.current?.scrollToOffset({ offset: 0, animated: true })}
-            />
-          )}
-        </>
-      )}
+      <WorkSessionTranscript
+        key={sessionId}
+        read={read}
+        selection={selectedRead}
+        openSubagent={
+          app.subagents ? (item) => app.subagents?.open(sessionId, item.itemId) : undefined
+        }
+      />
       {app.goalConsent?.sessionId === sessionId && app.replyGoalConsent && (
         <GoalConsentCard
           consent={app.goalConsent}
@@ -2033,59 +1905,42 @@ function ChatView({
           onPress={() => app.retryEmptySessionReplacement?.()}
         />
       )}
-      {readOnly ? (
-        <View style={[ui.row, { padding: 12, gap: 8 }]}>
-          <Text style={[ui.muted, { flex: 1 }]}>{t("oldSession")}</Text>
-          <Pressable style={ui.ghostButton} accessibilityRole="button" onPress={onCreate}>
-            <Text style={ui.ghostText}>{t("newProviderSession", { name: "CodeShell" })}</Text>
-          </Pressable>
-          <Pressable
-            style={styles.headerIcon}
-            accessibilityRole="button"
-            accessibilityLabel={t("conversationDetails")}
-            onPress={onSettings}
-          >
-            <Feather name="more-horizontal" size={18} color={colors.muted} />
-          </Pressable>
-        </View>
-      ) : (
-        <PhoneComposer
-          commands={
-            app.composerCatalog?.commands && composer.model?.kind !== "external"
-              ? { target: app.composerCatalog.target, commands: app.composerCatalog.commands }
-              : undefined
-          }
-          target={selectedRead?.phase === "v2" ? { id: sessionId, kind: "work" } : undefined}
-          controls={
-            <SessionChatControls
-              approval={app.composerApproval}
-              app={app}
-              work={selectedRead}
-              configuration={configuration.verified ? configuration.value : null}
-              sessionId={sessionId}
-              composer={composer}
-              onChange={refreshDraft}
-              onNewNativeSession={onNewNativeSession}
-              onDetails={onSettings}
-            />
-          }
-          draft={composer}
-          goal={
-            online && selectedRead?.phase === "v2" && app.composerCatalog?.target.id === sessionId
-              ? app.composerCatalog.goalInput
-              : undefined
-          }
-          onGoal={onGoal}
-          onPlugins={onPlugins}
-          online={online || (!replacing && composer.deliveryUncertain && app.status === "online")}
-          onChange={refreshDraft}
-          bottomInset={bottomInset}
-          onSend={send}
-          onStop={app.stopRun}
-          canStop={running && app.status === "online"}
-          placeholder={t(app.status === "online" ? "messageCodeshell" : "sendAfterReconnect")}
-        />
-      )}
+      <PhoneComposer
+        commands={
+          app.composerCatalog?.commands && composer.model?.kind !== "external"
+            ? { target: app.composerCatalog.target, commands: app.composerCatalog.commands }
+            : undefined
+        }
+        target={workWritable(selectedRead) ? { id: sessionId, kind: "work" } : undefined}
+        controls={
+          <SessionChatControls
+            approval={app.composerApproval}
+            app={app}
+            work={selectedRead}
+            configuration={configuration.verified ? configuration.value : null}
+            sessionId={sessionId}
+            composer={composer}
+            onChange={refreshDraft}
+            onNewNativeSession={onNewNativeSession}
+            onDetails={onSettings}
+          />
+        }
+        draft={composer}
+        goal={
+          online && workWritable(selectedRead) && app.composerCatalog?.target.id === sessionId
+            ? app.composerCatalog.goalInput
+            : undefined
+        }
+        onGoal={onGoal}
+        onPlugins={onPlugins}
+        online={online || (!replacing && composer.deliveryUncertain && app.status === "online")}
+        onChange={refreshDraft}
+        bottomInset={bottomInset}
+        onSend={send}
+        onStop={app.stopRun}
+        canStop={running && app.status === "online"}
+        placeholder={t(app.status === "online" ? "messageCodeshell" : "sendAfterReconnect")}
+      />
     </KeyboardAvoidingBox>
   );
 }

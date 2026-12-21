@@ -19,6 +19,7 @@ import {
 } from "./builtin/index.js";
 import type { ToolContext } from "./context.js";
 import type { ToolTiming } from "./tool-timing.js";
+import { beginBrowserCall } from "./builtin/browser-activity.js";
 import { validateToolMetadata } from "./validate-tool-metadata.js";
 import { assertPublicToolName } from "./tool-name.js";
 import { onceDispose, type Dispose } from "../utils/dispose.js";
@@ -37,6 +38,8 @@ export interface ToolRegistryOptions {
 }
 
 type ToolImplementation = (args: Record<string, unknown>, ctx?: ToolContext) => Promise<unknown>;
+
+const nativeExecutors = new Map(BUILTIN_TOOLS.map((t) => [t.definition.name, t.execute]));
 
 export class ToolRegistry {
   private tools = new Map<string, RegisteredTool>();
@@ -175,6 +178,14 @@ export class ToolRegistry {
 
   hasTool(name: string): boolean {
     return this.tools.has(name);
+  }
+
+  /** An overlay may reuse the name and even a copy of the native definition. */
+  isBuiltinImplementation(name: string) {
+    const execute = nativeExecutors.get(name);
+    return (
+      !!execute && !this.registrationIds.has(name) && this.builtinExecutors.get(name) === execute
+    );
   }
 
   /** Test/harness introspection: definitions without implementations are valid
@@ -330,6 +341,8 @@ export class ToolRegistry {
     };
 
     try {
+      const capture =
+        ctx && this.isBuiltinImplementation(name) ? beginBrowserCall(ctx, name, args) : undefined;
       const handler = () => executor(argsWithSignal, ctx);
       const running = options?.timing ? options.timing.execute(handler) : handler();
       const rawResult = await Promise.race([running, aborted]);
@@ -340,10 +353,12 @@ export class ToolRegistry {
           : Object.assign(new Error("Tool aborted"), { name: "AbortError" });
       }
       cleanup();
+      const browser = capture?.();
       if (!result.ok) {
         return {
           id,
           toolName: name,
+          ...(browser && { browser }),
           error: result.error,
           isError: true,
           sandbox: result.sandbox,
@@ -352,6 +367,7 @@ export class ToolRegistry {
       return {
         id,
         toolName: name,
+        ...(browser && { browser }),
         result: result.result ?? (result.contentBlocks ? "(image)" : ""),
         contentBlocks: result.contentBlocks,
         sandbox: result.sandbox,

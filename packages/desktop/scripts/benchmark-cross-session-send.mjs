@@ -11,7 +11,7 @@ import {
   launchCodeShellElectron,
   makeIsolatedElectronHome,
   seedOfflinePluginBootstrap,
-  seedSessionCatalog,
+  seedWorkbenchSessions,
 } from "./electron-harness.mjs";
 import { startMockProviderServer } from "./mock-provider-server.mjs";
 
@@ -155,7 +155,7 @@ async function measure(bSize) {
       runtimeTimeoutMs: 150000,
     });
     const page = await findCodeShellWindow(app);
-    await seedSessionCatalog(page, {
+    await seedWorkbenchSessions(page, {
       __no_repo__: { sessions: rows, activeSessionId: rows[0].id },
     });
     await page.reload();

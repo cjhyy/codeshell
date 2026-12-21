@@ -1,42 +1,39 @@
-import { workSteps, summarizeSteps, type WorkRow } from "./work-activity";
 import { WorkspaceFilePreview, type FileRequest, type OpenFile } from "./WorkspaceFilePreview";
-import { memo, useCallback, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useRef, useState } from "react";
 import Feather from "@expo/vector-icons/Feather";
 import { ActivityIndicator, StyleSheet, FlatList, Pressable, Text, View } from "react-native";
 import type { RemoteApp } from "@codeshell/web/hooks/useRemoteApp";
-import type { SessionOutputPage } from "@cjhyy/code-shell-core/session-v2";
 import { usePhoneLanguage } from "./phone-language";
-import { WorkSessionAttachment } from "./WorkSessionAttachment";
+import { WorkItem, type WorkItemProps } from "./WorkItemView";
+import { workScreen } from "./work-session-state";
 import { MarkdownBody } from "./MarkdownBody";
 import { LatestMessageButton } from "./HistoryPaging";
 import { useInvertedChatScroll } from "./inverted-chat-scroll";
+import { alwaysVisible, hasProcess, turnSummary, workTurns, type WorkTurnView } from "./work-turns";
 import { colors, ui } from "./theme";
 
 type Read = NonNullable<RemoteApp["workSessionRead"]>;
 type Selection = NonNullable<Read["selection"]>;
-type Item = SessionOutputPage["items"][number];
+type State = NonNullable<Selection["session"]>;
+type Optimistic = State["optimistic"][number];
+type Row = { key: string; turn?: WorkTurnView; input?: Optimistic };
+type OpenSubagent = WorkItemProps["openSubagent"];
 
-const errors = {
-  gap: "sessionHistoryHasAGap",
-  expired: "lastReadPositionExpired",
-  invalid_cursor: "invalidHistoryPosition",
-  unavailable: "historyUnavailable",
-} as const;
-
-const itemLabels: Record<string, import("./phone-messages").PhoneMessageKey> = {
-  session_user_message: "you",
-  steer_injected: "you",
-  text_delta: "replyFragment",
-  assistant_message: "reply",
-  tool_use_start: "toolCall",
-  tool_use_result: "toolResult",
-  tool_result: "toolResult",
-  session_started: "turnStarted",
-  turn_complete: "turnEnded",
-  large_output: "largeOutput",
-};
-
-export function WorkSessionTranscript({ read, selection }: { read: Read; selection?: Selection }) {
+/**
+ * One work Session as folded turns (§13.11). The first screen and live
+ * updates carry summaries only; opening a turn lists its items and opening
+ * an item reads it. Loading, failure, an unregistered Session, a real empty
+ * Session and a registered one without content are distinct states.
+ */
+export function WorkSessionTranscript({
+  read,
+  selection,
+  openSubagent,
+}: {
+  read: Read;
+  selection?: Selection;
+  openSubagent?: OpenSubagent;
+}) {
   const [file, setFile] = useState<FileRequest>();
   const cwd = selection?.cwd;
   const authority = read.draftAuthority;
@@ -46,7 +43,12 @@ export function WorkSessionTranscript({ read, selection }: { read: Read; selecti
   );
   return (
     <>
-      <SessionRows read={read} selection={selection} openFile={openFile} />
+      <SessionBody
+        read={read}
+        selection={selection}
+        openFile={openFile}
+        openSubagent={openSubagent}
+      />
       {file && file.detail.sessionId === selection?.sessionId && (
         <WorkspaceFilePreview request={file} read={read} close={() => setFile(undefined)} />
       )}
@@ -54,410 +56,289 @@ export function WorkSessionTranscript({ read, selection }: { read: Read; selecti
   );
 }
 
-function SessionRows({
+function Notice({ text, retry }: { text: string; retry?: () => void }) {
+  const { t } = usePhoneLanguage();
+  return (
+    <View style={styles.notice}>
+      <Text accessibilityRole="alert" style={ui.muted}>
+        {text}
+      </Text>
+      {retry && (
+        <Pressable accessibilityRole="button" style={ui.ghostButton} onPress={retry}>
+          <Text style={ui.ghostText}>{t("retryRead")}</Text>
+        </Pressable>
+      )}
+    </View>
+  );
+}
+
+function SessionBody({
   read,
   selection,
   openFile,
+  openSubagent,
 }: {
   read: Read;
   selection?: Selection;
   openFile: OpenFile;
+  openSubagent?: OpenSubagent;
 }) {
   const { t } = usePhoneLanguage();
-  const list = useRef<FlatList<Item>>(null);
-  const [visible, setVisible] = useState<ReadonlySet<string>>(() => new Set());
-  const onViewableItemsChanged = useRef(({ viewableItems }: { viewableItems: { item: Item }[] }) =>
-    setVisible((previous) => {
-      const ids = viewableItems.map(({ item }) => item.itemId);
-      return ids.length === previous.size && ids.every((id) => previous.has(id))
-        ? previous
-        : new Set(ids);
-    }),
-  ).current;
-  const scroll = useInvertedChatScroll();
-  const live = selection?.output;
-  const history = selection?.history;
-  const output = history ?? live;
-  const lastTurn = live?.turns.at(-1);
-  const runningTurnId = lastTurn
-    ? lastTurn.status.kind === "active" ? lastTurn.turnId : undefined
-    : live?.items.at(-1)?.turnId;
-  const journal = output?.journal;
-  const historicalPage = history && journal?.status === "ok" ? journal : undefined;
-  const earlier = historicalPage ? historicalPage.earlier : !!live?.historyBefore;
-  // Streaming can produce hundreds of detail handles for one reply. Collapse only
-  // adjacent text-only fragments. Keep every original item accessible on demand.
-  const [expandedRun, setExpandedRun] = useState<string>();
-  const media = history ? selection?.historyMedia : selection?.media;
-  const steps = history ? selection?.historySteps : selection?.steps;
-  const { rows, runs, groups } = useMemo(() => {
-    const groups = new Map<string, WorkRow[]>();
-    let group: WorkRow[] | undefined;
-    const rows: Item[] = [];
-    const runs = new Map<string, { id: string; count: number }>();
-    let run: Item[] = [];
-    const flush = () => {
-      const first = run[0];
-      const last = run.at(-1);
-      if (!first || !last) return;
-      if (run.length > 1) runs.set(last.itemId, { id: first.itemId, count: run.length });
-      if (expandedRun === first.itemId) rows.push(...run);
-      else rows.push(last);
-      run = [];
-    };
-    for (const row of workSteps(output?.items ?? [], steps)) {
-      const { item, step } = row;
-      if (step) {
-        flush();
-        if (!group || group[0]?.item.turnId !== item.turnId) {
-          group = [];
-          groups.set(item.itemId, group);
-          rows.push(item);
-        }
-        group.push(row);
-        continue;
-      }
-      group = undefined;
-      if (
-        item.kind !== "text_delta" ||
-        !item.turnId ||
-        item.source.agentId ||
-        !item.preview ||
-        item.attachments?.length ||
-        item.attachmentsUnavailable
-      ) {
-        flush();
-        rows.push(item);
-        continue;
-      }
-      if (run[0]?.turnId !== item.turnId) flush();
-      run.push(item);
-    }
-    flush();
-    return { rows: rows.reverse(), runs, groups };
-  }, [output?.items, expandedRun, steps]);
-  const messages = useMemo(() => {
-    const byId = new Map<string, Item>();
-    const deltas = new Map<string, Item>();
-    for (const item of output?.items ?? []) {
-      if (!item.turnId || item.source.agentId || !item.preview) continue;
-      if (item.kind === "text_delta") {
-        const previous = deltas.get(item.turnId);
-        deltas.set(item.turnId, item);
-        byId.set(item.itemId, {
-          ...item,
-          preview: (
-            (previous ? (byId.get(previous.itemId)?.preview ?? "") : "") + item.preview
-          ).slice(-65536),
-        });
-        if (previous) byId.delete(previous.itemId);
-      }
-      if (item.kind === "assistant_message" || item.kind === "turn_complete") {
-        const previous = deltas.get(item.turnId);
-        if (previous) byId.delete(previous.itemId);
-        deltas.delete(item.turnId);
-      }
-    }
-    return byId;
-  }, [output?.items]);
-  const phase = selection?.phase ?? read.status ?? "loading";
-  if (phase === "loading")
+  const screen = workScreen(selection);
+  const state = selection?.session;
+  if (screen.kind === "loading")
     return <ActivityIndicator accessibilityLabel={t("loadingWorkSession")} color={colors.muted} />;
-  if (phase === "upgrade" || phase === "denied" || phase === "error" || phase === "disconnected") {
-    const message = {
-      upgrade: t("incompatibleVersions"),
-      denied: t("historyAccessEnded"),
-      error: t("workSessionUnavailable"),
-      disconnected: t("historyOffline"),
-    }[phase];
+  if (screen.kind === "notice")
     return (
-      <Text accessibilityRole="alert" style={ui.muted}>
-        {message}
-      </Text>
+      <Notice
+        text={[t(screen.message), screen.retry && selection?.error].filter(Boolean).join("\n")}
+        retry={screen.retry ? read.retry : undefined}
+      />
     );
-  }
-  if (selection?.coverage)
-    return (
-      <View style={{ flex: 1, gap: 8, padding: 12 }}>
-        <Text style={ui.muted} accessibilityRole="alert">
-          {t(errors[selection.coverage])}
-        </Text>
-        {selection.coverage !== "unavailable" && (
-          <Pressable accessibilityRole="button" style={ui.ghostButton} onPress={read.restart}>
-            <Text style={ui.ghostText}>{t("reloadRetainedHistory")}</Text>
-          </Pressable>
-        )}
-      </View>
+  if (!state) return null;
+  return (
+    <Turns
+      read={read}
+      state={state}
+      selection={selection!}
+      openFile={openFile}
+      openSubagent={openSubagent}
+    />
+  );
+}
+
+function Turns({
+  read,
+  state,
+  selection,
+  openFile,
+  openSubagent,
+}: {
+  read: Read;
+  state: State;
+  selection: Selection;
+  openFile: OpenFile;
+  openSubagent?: OpenSubagent;
+}) {
+  const { t } = usePhoneLanguage();
+  const list = useRef<FlatList<Row>>(null);
+  const scroll = useInvertedChatScroll();
+  const [older, setOlder] = useState<"loading" | "failed">();
+  const rows: Row[] = [
+    ...state.optimistic
+      .filter((input) => input.status !== "accepted" || !input.turnId)
+      .reverse()
+      .map((input) => ({ key: "input:" + input.clientMessageId, input })),
+    ...workTurns(state).map((turn) => ({ key: turn.turn.turnId, turn })),
+  ];
+  const failed = state.phase === "failed";
+  const empty =
+    state.phase === "unpublished"
+      ? t("workSessionNoContent")
+      : state.phase === "empty"
+        ? t("workSessionEmpty")
+        : undefined;
+  const loadOlder = () => {
+    setOlder("loading");
+    read.loadEarlier().then(
+      () => setOlder(undefined),
+      () => setOlder("failed"),
     );
+  };
   return (
     <View style={{ flex: 1 }}>
+      {failed && <Notice text={t("workSessionFailed")} retry={read.retry} />}
       <FlatList
-        key={historicalPage?.through ?? "live"}
         ref={list}
         testID="work-session-transcript"
         inverted
         contentContainerStyle={{ paddingVertical: 8 }}
         data={rows}
-        keyExtractor={(item) => item.itemId}
+        keyExtractor={(row) => row.key}
         maintainVisibleContentPosition={scroll.maintainVisibleContentPosition}
         onScroll={scroll.onScroll}
-        onViewableItemsChanged={onViewableItemsChanged}
         scrollEventThrottle={64}
         keyboardShouldPersistTaps="handled"
         ListEmptyComponent={
-          !historicalPage ? (
-            <Text style={[ui.muted, { textAlign: "center", padding: 16 }]}>
-              {t("startWithMessage")}
-            </Text>
+          empty && !failed ? (
+            <Text style={[ui.muted, { textAlign: "center", padding: 16 }]}>{empty}</Text>
           ) : undefined
         }
         ListFooterComponent={
-          earlier ? (
-            <View style={{ gap: 8, padding: 12 }}>
-              {selection?.historyError && (
+          state.hasOlder ? (
+            <View style={styles.notice}>
+              {older === "failed" && (
                 <Text accessibilityRole="alert" style={ui.muted}>
-                  {selection.historyError === "error"
-                    ? t("couldNotLoadEarlierRecords")
-                    : t(errors[selection.historyError])}
+                  {t("couldNotLoadEarlierRecords")}
                 </Text>
               )}
               <Pressable
                 accessibilityRole="button"
-                accessibilityState={{ busy: selection?.historyLoading }}
-                disabled={selection?.historyLoading}
-                onPress={read.loadEarlier}
+                accessibilityState={{ busy: older === "loading" }}
+                disabled={older === "loading"}
+                onPress={loadOlder}
                 style={ui.ghostButton}
               >
                 <Text style={ui.ghostText}>
-                  {selection?.historyLoading ? t("loadingEarlierRecords") : t("loadEarlierRecords")}
+                  {older === "loading" ? t("loadingEarlierRecords") : t("loadEarlierRecords")}
                 </Text>
               </Pressable>
             </View>
           ) : undefined
         }
-        renderItem={({ item }) => {
-          const turn = output?.turns.find((candidate) => candidate.turnId === item.turnId);
-          const group = groups.get(item.itemId);
-          if (group)
-            return (
-              <WorkProcess
-                rows={group}
-                readItem={read.readItem}
-                running={
-                  !history &&
-                  selection?.live === true &&
-                  runningTurnId !== undefined &&
-                  runningTurnId === item.turnId
-                }
-              />
-            );
-          const preview =
-            item.kind === "text_delta" ? messages.get(item.itemId)?.preview : item.preview;
-          const earlierReply =
-            item.kind === "turn_complete" &&
-            rows.some(
-              (candidate) =>
-                candidate.turnId === item.turnId &&
-                candidate.kind === "assistant_message" &&
-                candidate.preview === item.preview,
-            );
-          const run = runs.get(item.itemId);
-          return (
-            <>
-              {run && (
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityState={{ expanded: expandedRun === run.id }}
-                  style={styles.run}
-                  onPress={() => setExpandedRun(expandedRun === run.id ? undefined : run.id)}
-                >
-                  <Text style={ui.muted}>
-                    {expandedRun === run.id ? t("collapseMessage") : t("expand")}{" "}
-                    {t("transcriptFragments", { count: run.count })}
-                  </Text>
-                  <Feather
-                    name={expandedRun === run.id ? "chevron-up" : "chevron-down"}
-                    size={14}
-                    color={colors.muted}
-                  />
-                </Pressable>
-              )}
-              <WorkItem
-                item={item}
-                preview={earlierReply ? undefined : preview}
-                status={turn?.sequence === item.sequence ? turn.status : undefined}
-                readItem={read.readItem}
-                openFile={openFile}
-                visible={visible.has(item.itemId)}
-                media={media?.filter((file) => file.itemId === item.itemId)}
-              />
-            </>
-          );
-        }}
+        renderItem={({ item: row }) =>
+          row.input ? (
+            <PendingInput input={row.input} />
+          ) : (
+            <Turn
+              view={row.turn!}
+              read={read}
+              sessionId={selection.sessionId}
+              hostId={state.session?.hostId}
+              openFile={openFile}
+              openSubagent={openSubagent}
+            />
+          )
+        }
       />
-      {(historicalPage || scroll.scrolledUp) && (
+      {scroll.scrolledUp && (
         <LatestMessageButton
-          onPress={() => {
-            if (historicalPage) {
-              scroll.reset();
-              read.showLatest();
-            } else {
-              list.current?.scrollToOffset({ offset: 0, animated: true });
-            }
-          }}
+          onPress={() => list.current?.scrollToOffset({ offset: 0, animated: true })}
         />
       )}
     </View>
   );
 }
 
-function WorkProcess({
-  rows,
-  running,
-  readItem,
-}: {
-  rows: WorkRow[];
-  running: boolean;
-  readItem: Read["readItem"];
-}) {
+function PendingInput({ input }: { input: Optimistic }) {
   const { t } = usePhoneLanguage();
-  const [open, setOpen] = useState(false);
   return (
-    <View style={styles.row}>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityState={{ expanded: open }}
-        onPress={() => setOpen(!open)}
-        style={styles.label}
-      >
-        <Feather name={open ? "chevron-up" : "chevron-down"} size={15} color={colors.muted} />
-        <Text style={[ui.muted, styles.name]}>{summarizeSteps(rows, running, t)}</Text>
-      </Pressable>
-      {open &&
-        rows.map(({ item, step, start }) => (
-          <View key={item.itemId}>
-            <Text style={step?.status === "failed" ? { color: colors.err } : ui.muted}>
-              {[
-                item.source.agentId,
-                step?.name,
-                step?.status === "failed"
-                  ? t("failed")
-                  : step?.status === "succeeded"
-                    ? t("completed")
-                    : running
-                      ? t("stepRunning")
-                      : t("outcomeUnknown"),
-              ]
-                .filter(Boolean)
-                .join(" · ")}
-            </Text>
-            {start && <WorkItem item={start} readItem={readItem} visible />}
-            <WorkItem item={item} readItem={readItem} visible />
-          </View>
-        ))}
+    <View style={[styles.row, styles.owner]}>
+      <View style={styles.bubble}>
+        {typeof input.input.text === "string" && <MarkdownBody text={input.input.text} done />}
+        <Text style={ui.muted}>
+          {input.status === "sending"
+            ? t("workInputSending")
+            : input.status === "rejected"
+              ? t("workInputRejected")
+              : t("workInputUnconfirmed")}
+        </Text>
+      </View>
     </View>
   );
 }
 
-const WorkItem = memo(function WorkItem({
-  item,
-  preview,
-  status,
-  readItem,
-  visible,
-  media,
+const Turn = memo(function Turn({
+  view,
+  read,
+  sessionId,
+  hostId,
   openFile,
+  openSubagent,
 }: {
-  openFile?: OpenFile;
-  media?: Selection["media"];
-  item: Item;
-  preview?: string;
-  status?: SessionOutputPage["state"]["status"];
-  readItem: Read["readItem"];
-  visible: boolean;
+  view: WorkTurnView;
+  read: Read;
+  sessionId: string;
+  hostId?: string;
+  openFile: OpenFile;
+  openSubagent?: OpenSubagent;
 }) {
   const { t } = usePhoneLanguage();
-  const [open, setOpen] = useState(false);
-  const [detail, setDetail] = useState<Awaited<ReturnType<Read["readItem"]>>>();
-  const [loading, setLoading] = useState(false);
+  const { turn, items, expanded } = view;
+  const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
-  const owner = item.kind === "session_user_message" || item.kind === "steer_injected";
-  const title = itemLabels[item.kind] ? t(itemLabels[item.kind]) : item.kind;
-  const onFile =
-    openFile && (owner || item.kind === "assistant_message" || item.kind === "turn_complete")
-      ? (target: string) => openFile(item.detail, target)
-      : undefined;
+  const toggle = () => {
+    setBusy(true);
+    setFailed(false);
+    (expanded ? read.collapse(turn.turnId) : read.expand(turn.turnId)).then(
+      () => setBusy(false),
+      () => {
+        setBusy(false);
+        setFailed(true);
+      },
+    );
+  };
+  const first = items.find((item) => item.itemId === turn.firstUserItemId);
+  const rest = items.filter((item) => item !== first);
+  const process = hasProcess(turn);
+  const changed = turn.stats.changedFiles;
+  const shared = { read, sessionId, hostId, openFile, openSubagent };
   return (
-    <View style={[styles.row, owner && styles.owner]}>
-      <View style={owner ? styles.bubble : undefined}>
+    <View>
+      {first && <WorkItem item={first} {...shared} />}
+      {process && (
         <Pressable
           accessibilityRole="button"
-          style={styles.label}
-          hitSlop={{ top: 6, bottom: 6 }}
-          accessibilityLabel={t("viewItemDetails") + " " + title}
-          accessibilityState={{ expanded: open }}
-          onPress={() => {
-            setOpen(!open);
-            if (open || detail || loading) return;
-            setLoading(true);
-            setFailed(false);
-            void readItem(item.detail)
-              .then(setDetail, () => setFailed(true))
-              .finally(() => setLoading(false));
-          }}
+          accessibilityState={{ expanded, busy }}
+          accessibilityLabel={
+            (expanded ? t("workTurnHide") : t("workTurnShow")) + " · " + turnSummary(turn, t)
+          }
+          disabled={busy}
+          onPress={toggle}
+          style={[styles.row, styles.label]}
         >
-          <Text style={[ui.muted, styles.name]}>
-            {title}
-            {status?.kind === "unknown" ? " " + t("stepUnconfirmed") : ""}
-          </Text>
-          <Feather name={open ? "chevron-up" : "chevron-down"} size={14} color={colors.muted} />
-        </Pressable>
-        {!!preview && (
-          <MarkdownBody text={preview} done={item.kind !== "text_delta"} onFile={onFile} />
-        )}
-        {item.attachments?.map((attachment) => (
-          <WorkSessionAttachment
-            key={attachment.attachmentId}
-            attachment={attachment}
-            media={media?.find((file) => file.attachmentId === attachment.attachmentId)}
-            item={item.detail}
-            visible={visible}
+          <Feather
+            name={expanded ? "chevron-down" : "chevron-right"}
+            size={15}
+            color={colors.muted}
           />
-        ))}
-        {item.attachmentsUnavailable && (
-          <Text style={ui.muted}>
-            {media?.flatMap((file) => (file.name ? [file.name + " · "] : []))}
-            {t("unverifiedAttachments")}
+          <Text style={[ui.muted, styles.name]}>{turnSummary(turn, t)}</Text>
+          {busy && <ActivityIndicator size="small" color={colors.muted} />}
+        </Pressable>
+      )}
+      {failed && (
+        <Pressable accessibilityRole="button" onPress={toggle} style={styles.row}>
+          <Text accessibilityRole="alert" style={ui.muted}>
+            {t("workTurnExpandFailed")}
           </Text>
-        )}
-        {open &&
-          (loading ? (
-            <ActivityIndicator color={colors.muted} accessibilityLabel={t("loadingItemDetails")} />
-          ) : failed ? (
-            <Text style={ui.muted}>{t("itemDetailsFailed")}</Text>
-          ) : detail?.status === "ok" ? (
-            <View style={{ borderLeftWidth: 2, borderColor: colors.border, paddingLeft: 10 }}>
-              {detail.text && onFile ? (
-                <MarkdownBody text={detail.text} done onFile={onFile} />
-              ) : (
-                <Text selectable style={ui.muted}>
-                  {detail.text ?? t("noPublicTextForThisItem")}
-                </Text>
-              )}
-              {detail.truncated && <Text style={ui.muted}>{t("detailLimitReached")}</Text>}
-            </View>
-          ) : detail ? (
-            <Text style={ui.muted}>
-              {detail.status === "missing" ? t("itemNoLongerExists") : t(errors[detail.status])}
+        </Pressable>
+      )}
+      {rest.map((item) => (
+        <WorkItem
+          key={item.itemId}
+          item={item}
+          {...shared}
+          compact={expanded && item.type !== "agentMessage" && !alwaysVisible(item)}
+        />
+      ))}
+      {turn.error && (
+        <Text accessibilityRole="alert" style={[styles.row, { color: colors.err }]}>
+          {turn.error.text}
+        </Text>
+      )}
+      {!turn.error && (turn.status === "failed" || turn.status === "interrupted") && (
+        <Text style={[styles.row, ui.muted]}>
+          {t(turn.status === "failed" ? "workTurnFailed" : "workTurnInterrupted")}
+        </Text>
+      )}
+      {!!changed?.count && (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityState={{ expanded, busy }}
+          // The file diffs live in the turn's change item: open the turn to reach them.
+          disabled={busy || expanded}
+          onPress={toggle}
+          style={[styles.row, styles.changes]}
+        >
+          <Text style={ui.muted}>
+            {t("workTurnChanges", { count: changed.count })}
+            {changed.added !== undefined || changed.removed !== undefined
+              ? `  +${changed.added ?? 0} -${changed.removed ?? 0}`
+              : ""}
+          </Text>
+          {changed.names.slice(0, 3).map((name) => (
+            <Text key={name} numberOfLines={1} style={ui.muted}>
+              {"› " + name}
             </Text>
-          ) : null)}
-      </View>
+          ))}
+        </Pressable>
+      )}
     </View>
   );
 });
 
 const styles = StyleSheet.create({
-  run: { ...ui.row, gap: 4, paddingHorizontal: 16, minHeight: 44 },
+  notice: { gap: 8, padding: 12 },
   row: { paddingHorizontal: 16, paddingVertical: 7 },
   owner: { alignItems: "flex-end" },
   bubble: {
@@ -471,4 +352,6 @@ const styles = StyleSheet.create({
   },
   label: { ...ui.row, gap: 5, minHeight: 32, alignSelf: "flex-start" },
   name: { flexShrink: 1, fontWeight: "500" },
+  changes: { gap: 2, borderLeftWidth: 2, borderColor: colors.border, marginHorizontal: 16 },
+  detail: { borderLeftWidth: 2, borderColor: colors.border, paddingLeft: 10 },
 });

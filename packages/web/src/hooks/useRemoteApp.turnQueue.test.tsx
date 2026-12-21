@@ -98,22 +98,48 @@ afterEach(() => {
   FakeWebSocket.instances = [];
 });
 
-const target = { kind: "session", sessionId: "s-1" } as const;
+// Work Sessions submit through Session v3 receipts and are never queued by
+// the phone; the Host turn queue serves CLI rooms (`room.send` with `queue`).
+const target = { kind: "room", roomId: "room-cli" } as const;
+const room = {
+  id: "room-cli",
+  name: "CLI",
+  cwd: "/repo",
+  kind: "claude-code",
+  permissionMode: "default",
+  createdAt: 1,
+  lastActiveAt: 1,
+  open: true,
+  observing: false,
+};
+
+async function openRoom(ws: FakeWebSocket, capabilities: Record<string, number>) {
+  ws.open();
+  ws.message({ type: "auth.ok", device: { id: "device-1", name: "Phone" }, capabilities });
+  ws.message({ type: "room.projects.ok", projects: [{ path: "/repo", name: "repo" }] });
+  ws.message({ type: "room.list.ok", rooms: [room] });
+  await flushMicrotasks();
+}
 
 async function connected(capabilities: Record<string, number> = { turnQueue: 1 }) {
   setupBrowser();
   const hook = await renderHook(() => useRemoteApp());
   const ws = FakeWebSocket.instances[0]!;
+  await act(async () => openRoom(ws, capabilities));
   await act(async () => {
-    ws.open();
-    ws.message({ type: "auth.ok", capabilities });
+    hook.result.current.selectProject("/repo");
+    hook.result.current.openCcSession("thread-cli", "/repo", "default");
+    await flushMicrotasks();
+    ws.message({
+      type: "ccRoom.opened",
+      roomId: room.id,
+      sessionId: "thread-cli",
+      status: "running",
+    });
+    ws.message({ type: "room.list.ok", rooms: [room] });
     await flushMicrotasks();
   });
-  await act(async () => {
-    hook.result.current.selectSession("s-1");
-    ws.message({ type: "session.history.ok", sessionId: "s-1", events: [] });
-    await flushMicrotasks();
-  });
+  expect(hook.result.current.activeRoomId).toBe(room.id);
   const sent = () =>
     ws.sent.map((line) => JSON.parse(line) as Record<string, unknown> & { type: string });
   return { hook, ws, sent };
@@ -136,58 +162,21 @@ function entry(id: string, text: string, ownDevice = true) {
 }
 
 describe("useRemoteApp Host turn queue", () => {
-  test("background session output does not request a command queue before selecting the session", async () => {
-    setupBrowser();
-    const hook = await renderHook(() => useRemoteApp());
-    const ws = FakeWebSocket.instances[0]!;
-    try {
-      await act(async () => {
-        ws.open();
-        ws.message({ type: "auth.ok", capabilities: { turnQueue: 1 } });
-        ws.message({
-          type: "session.stream",
-          sessionId: target.sessionId,
-          seq: 1,
-          event: { type: "message_start", role: "assistant" },
-        });
-        await flushMicrotasks();
-      });
-      expect(hook.result.current.activeSessionId).toBe(target.sessionId);
-      expect(ws.sent.map((line) => JSON.parse(line).type)).not.toContain("queue.sync");
-      await act(async () => {
-        ws.close();
-        await flushMicrotasks();
-      });
-      await act(async () => {
-        window.dispatchEvent(new Event("online"));
-        await flushMicrotasks();
-      });
-      const next = FakeWebSocket.instances.at(-1)!;
-      await act(async () => {
-        next.open();
-        next.message({ type: "auth.ok", capabilities: { turnQueue: 1 } });
-        await flushMicrotasks();
-      });
-      const events = next.sent.map((line) => JSON.parse(line).type);
-      expect(events).not.toContain("queue.sync");
-      expect(events).not.toContain("session.select");
-    } finally {
-      await hook.unmount();
-    }
-  });
-
-  test("a queued admission resolves the send without a bubble; the bubble appears when it runs", async () => {
+  test("a queued admission resolves the send; the list follows the newest Host revision", async () => {
     const { hook, ws, sent } = await connected();
     try {
       expect(hook.result.current.turnQueueSupported).toBe(true);
-      expect(sent().filter((event) => event.type === "queue.sync")).toEqual([]);
+      // Opening the room asks for its list once.
+      expect(sent().filter((event) => event.type === "queue.sync")).toEqual([
+        { type: "queue.sync", target },
+      ]);
       let pending!: Promise<boolean>;
       await act(async () => {
         pending = hook.result.current.sendChat({ text: "later", attachments: [] });
         await flushMicrotasks();
       });
-      const send = sent().find((event) => event.type === "chat.send")!;
-      expect(send).toMatchObject({ sessionId: "s-1", text: "later", queue: true });
+      const send = sent().find((event) => event.type === "room.send")!;
+      expect(send).toMatchObject({ roomId: room.id, text: "later", queue: true });
       await act(async () => {
         ws.message({
           type: "chat.queued",
@@ -199,92 +188,27 @@ describe("useRemoteApp Host turn queue", () => {
         await flushMicrotasks();
       });
       expect(await pending).toBe(true);
-      const users = () => hook.result.current.chat.items.filter((item) => item.kind === "user");
-      expect(users()).toEqual([]);
-
       await act(async () => {
         ws.message(state([{ ...entry("e-1", "later"), clientMessageId: send.clientMessageId }], 4));
         await flushMicrotasks();
       });
       expect(hook.result.current.turnQueue?.entries.map((item) => item.text)).toEqual(["later"]);
-
       // A stale revision from the same Host lifetime cannot resurrect old state.
       await act(async () => {
         ws.message(state([], 3));
         await flushMicrotasks();
       });
       expect(hook.result.current.turnQueue?.entries).toHaveLength(1);
-
       await act(async () => {
-        ws.message({
-          type: "chat.accepted",
-          sessionId: "s-1",
-          clientMessageId: send.clientMessageId,
-          attachments: [],
-        });
         ws.message(state([], 5));
         await flushMicrotasks();
       });
-      expect(users()).toMatchObject([{ text: "later", clientMessageId: send.clientMessageId }]);
       expect(hook.result.current.turnQueue?.entries).toEqual([]);
+      expect(sent().filter((event) => event.type === "room.send")).toHaveLength(1);
     } finally {
       await hook.unmount();
     }
   });
-
-  test.each(["draft", "delivered"])(
-    "an uncertain input settles as %s without replay",
-    async (outcome) => {
-      const { hook, ws, sent } = await connected();
-      try {
-        let pending!: Promise<boolean>;
-        await act(async () => {
-          pending = hook.result.current.sendChat({ text: "lost receipt", attachments: [] });
-          await flushMicrotasks();
-        });
-        const id = sent().find((event) => event.type === "chat.send")!.clientMessageId;
-        const own = { ...entry("row", "lost receipt"), clientMessageId: id, status: "uncertain" };
-        await act(async () => {
-          ws.message({
-            type: "chat.uncertain",
-            sessionId: "s-1",
-            clientMessageId: id,
-            message: "unknown",
-          });
-          ws.message(state([own], 1));
-          await flushMicrotasks();
-        });
-        expect(await pending).toBe(false);
-        const users = () => hook.result.current.chat.items.filter((item) => item.kind === "user");
-        expect(users()).toHaveLength(0);
-        if (outcome === "draft") {
-          await act(async () => {
-            ws.message(state([{ ...own, status: "draft" }], 2));
-            await flushMicrotasks();
-          });
-          expect(users()).toHaveLength(0);
-          await act(async () => {
-            hook.result.current.retryQueuedTurn?.("row");
-            await flushMicrotasks();
-          });
-          expect(sent().filter((e) => e.type === "queue.retry")).toEqual([
-            { type: "queue.retry", target, entryId: "row" },
-          ]);
-        }
-        await act(async () => {
-          ws.message({ type: "chat.accepted", sessionId: "different", clientMessageId: id });
-          ws.message({ type: "chat.accepted", sessionId: "s-1", clientMessageId: id });
-          ws.message(state([], 3));
-          ws.message({ type: "chat.accepted", sessionId: "s-1", clientMessageId: id });
-          await flushMicrotasks();
-        });
-        expect(users()).toMatchObject([{ text: "lost receipt", clientMessageId: id }]);
-        expect(sent().filter((e) => e.type === "chat.send")).toHaveLength(1);
-      } finally {
-        await hook.unmount();
-      }
-    },
-  );
 
   test("controls name the exact visible conversation", async () => {
     const { hook, sent } = await connected();
@@ -355,16 +279,12 @@ describe("useRemoteApp Host turn queue", () => {
         await flushMicrotasks();
       });
       const restarted = FakeWebSocket.instances.at(-1)!;
-      await act(async () => {
-        restarted.open();
-        restarted.message({ type: "auth.ok", capabilities: { turnQueue: 1 } });
-        await flushMicrotasks();
-      });
+      await act(async () => openRoom(restarted, { turnQueue: 1 }));
       const sentOnReconnect = restarted.sent.map((line) => JSON.parse(line));
-      expect(sentOnReconnect.filter((event) => event.type === "session.select")).toEqual([
-        { type: "session.select", sessionId: target.sessionId },
+      // The reopened room asks the restarted Host for its own list.
+      expect(sentOnReconnect.filter((event) => event.type === "queue.sync")).toEqual([
+        { type: "queue.sync", target },
       ]);
-      expect(sentOnReconnect.some((event) => event.type === "queue.sync")).toBe(false);
       await act(async () => {
         restarted.message(state([], 1, "host-2"));
         await flushMicrotasks();
@@ -379,59 +299,6 @@ describe("useRemoteApp Host turn queue", () => {
     }
   });
 
-  test("a lost queued ack is settled by the Host's own list after reconnect", async () => {
-    const { hook, ws } = await connected();
-    let uncertain: string | undefined;
-    try {
-      let pending!: Promise<boolean>;
-      await act(async () => {
-        pending = hook.result.current.sendChat({
-          text: "lost ack",
-          attachments: [],
-          onUncertain: (id) => {
-            uncertain = id;
-          },
-        });
-        await flushMicrotasks();
-      });
-      const send = ws.sent
-        .map((line) => JSON.parse(line) as Record<string, unknown>)
-        .find((event) => event.type === "chat.send")!;
-      await act(async () => {
-        ws.close();
-        await flushMicrotasks();
-      });
-      expect(await pending).toBe(false);
-      expect(uncertain).toBe(send.clientMessageId as string);
-      await act(async () => {
-        window.dispatchEvent(new Event("online"));
-        await flushMicrotasks();
-      });
-      const next = FakeWebSocket.instances.at(-1)!;
-      await act(async () => {
-        next.open();
-        next.message({ type: "auth.ok", capabilities: { turnQueue: 1 } });
-        next.message(
-          state([{ ...entry("e-1", "lost ack"), clientMessageId: send.clientMessageId }], 3),
-        );
-        await flushMicrotasks();
-      });
-      // The admitted turn shows its bubble when it runs, exactly once.
-      await act(async () => {
-        next.message({
-          type: "chat.accepted",
-          sessionId: "s-1",
-          clientMessageId: send.clientMessageId,
-        });
-        await flushMicrotasks();
-      });
-      const users = hook.result.current.chat.items.filter((item) => item.kind === "user");
-      expect(users).toMatchObject([{ text: "lost ack", clientMessageId: send.clientMessageId }]);
-    } finally {
-      await hook.unmount();
-    }
-  });
-
   test("an older Host never receives a queue flag or queue controls", async () => {
     const { hook, sent } = await connected({});
     try {
@@ -441,7 +308,7 @@ describe("useRemoteApp Host turn queue", () => {
         hook.result.current.cancelQueuedTurn?.("e-1");
         await flushMicrotasks();
       });
-      const send = sent().find((event) => event.type === "chat.send")!;
+      const send = sent().find((event) => event.type === "room.send")!;
       expect(send.queue).toBeUndefined();
       expect(sent().filter((event) => event.type.startsWith("queue."))).toEqual([]);
     } finally {
@@ -453,6 +320,7 @@ describe("useRemoteApp Host turn queue", () => {
 const noop = () => {};
 function remoteApp(patch: Partial<RemoteApp> = {}): RemoteApp {
   return {
+    workSessionRead: { projects: [], sessions: [] } as unknown as RemoteApp["workSessionRead"],
     status: "online",
     conversationRevision: 0,
     deviceName: "Fixture",
@@ -467,7 +335,7 @@ function remoteApp(patch: Partial<RemoteApp> = {}): RemoteApp {
       sessionHistory: false,
       rooms: false,
       projects: false,
-      roomHistory: false,
+      roomOpening: false,
       ccSessions: false,
     },
     logout: noop,
@@ -519,8 +387,15 @@ describe("Host turn queue in the remote composer", () => {
   test("the composer is released when the Host's list proves admission; nothing is resent", async () => {
     ensureMiniDom();
     const sends: Array<Parameters<RemoteApp["sendChat"]>[0]> = [];
+    const cli = {
+      ...room,
+      kind: "claude-code" as const,
+      permissionMode: "default" as const,
+      sessionId: "thread-cli",
+    };
     let app = remoteApp({
-      activeSessionId: "s-1",
+      activeRoomId: cli.id,
+      activeRoom: cli,
       turnQueueSupported: true,
       chat: { ...initialChatState(), run: "running" },
       sendChat: async (input) => {
@@ -544,7 +419,6 @@ describe("Host turn queue in the remote composer", () => {
       });
       expect(hook.result.current.uncertain).toBe(true);
       expect(hook.result.current.draft).toBe("queued while busy");
-      const target = { kind: "session", sessionId: "s-1" } as const;
       const admitted = {
         id: "e-1",
         clientMessageId: "cm-lost",

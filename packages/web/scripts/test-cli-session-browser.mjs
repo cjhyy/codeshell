@@ -50,13 +50,13 @@ function Fixture(){
   const room={id:'owned-room',sessionId:'owned-cli',kind:state.kind,name:long,cwd:'/owned/repo',
     modelKey:state.modelKey??undefined,permissionMode:state.permissionMode,observing:state.observing,
     open:true,createdAt:1,lastActiveAt:1};
-  const app={status:state.status,projects:[{id:'owned-project',name:'Owned project',path:'/owned/repo'}],
+  const app={workSessionRead:{},status:state.status,projects:[{id:'owned-project',name:'Owned project',path:'/owned/repo'}],
     activeCwd:'/owned/repo',activeProjectId:'owned-project',activeProjectCwd:'/owned/repo',
     activeSessionId:undefined,activeRoomId:room.id,activeRoom:room,sessions:[],conversationRevision:1,
     chat:{...initialChatState(),items:[{kind:'assistant',id:'owned-message',text:'Owned CLI transcript',done:true}],run:state.running?'running':'idle'},
     approvals:state.approving?[{requestId:'owned-approval',roomId:room.id,toolName:'Bash',summary:'Owned command',description:'Owned command',risk:'low'}]:[],
     permissionMode:'default',unreadSessionIds:new Set(),notice:state.notice,
-    loading:{sessions:false,sessionHistory:false,rooms:false,projects:false,roomHistory:state.historyLoading,ccSessions:false},
+    loading:{sessions:false,sessionHistory:false,rooms:false,projects:false,roomOpening:state.historyLoading,ccSessions:false},
     ccCliKind:state.kind,ccProbe:{available:true},ccSessions:[
       {sessionId:'owned-cli',firstMessage:long,cwd:'/owned/repo',messageCount:12},
       {sessionId:'unknown-count',firstMessage:'Unknown message count',cwd:'/owned/repo',lastModified:Date.now()-60000},

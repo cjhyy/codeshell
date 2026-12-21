@@ -1,3 +1,5 @@
+import { validTurnSelection } from "../session/context-fork.js";
+import { randomUUID } from "node:crypto";
 import { needsInputAdmission } from "../session/run-input-admission.js";
 import { builtinQueryHandlers } from "./queries/index.js";
 import { trackRunStart, cancelRunStarts, hasPendingRunStarts } from "./run-start-claims.js";
@@ -107,6 +109,7 @@ import {
 import { logger } from "../logging/logger.js";
 import { nanoid } from "nanoid";
 import { clientQuestionOptions, UserDecisionLifecycle } from "./user-decision-lifecycle.js";
+import { DecisionJournal, decisionItem, decisionSurface } from "./decision-journal.js";
 import {
   ModelSelectionError,
   withRunTrigger,
@@ -116,7 +119,11 @@ import {
 import type { ChatSessionManager, EngineConfigSlice } from "./chat-session-manager.js";
 import { wakeSessionForBackgroundResults } from "./background-result-wakeup.js";
 import { BackgroundParkHost } from "./background-park.js";
-import { assertSafeSessionId, SessionManager } from "../session/session-manager.js";
+import {
+  assertSafeSessionId,
+  isQuickChatSessionId,
+  SessionManager,
+} from "../session/session-manager.js";
 import type {
   ExtensionQueryHandler,
   ProtocolObserver,
@@ -159,6 +166,8 @@ export type { HostLoopbackFailure } from "./host-loopback-result.js";
 class ArchivedSessionError extends Error {}
 
 interface ChildHostScope {
+  agentId?: string;
+  runId?: string;
   sourceSessionId: string;
   bindingId: string;
   route: ApprovalRouteTarget;
@@ -242,6 +251,8 @@ export interface AgentServerOptions {
    * service.
    */
   workspaceBridge?: boolean;
+  /** The parent Host can admit native background wakeups over the private loopback. */
+  backgroundRunAdmission?: boolean;
   /** Enable model-driven panel discovery/focus for interactive Desktop sessions. */
   panelBridge?: boolean;
   /** Stable transport connection identity. Supplying it enables strict
@@ -321,6 +332,7 @@ export class AgentServer {
   private readonly clearActiveGoalOnDisk:
     | ((sessionId: string, expected?: { goalId?: string; revision?: number }) => boolean)
     | null;
+  private readonly backgroundRunAdmission: boolean;
   private readonly workspaceBridgeEnabled: boolean;
   private readonly panelBridgeEnabled: boolean;
   private readonly connectionId: string;
@@ -413,6 +425,10 @@ export class AgentServer {
     observeCreated: (metadata) => this.observeApprovalCreated(metadata),
     notify: (method, params) => this.notify(method, params),
   });
+  /** Approvals a person is asked for, and unanswered questions, as Session history. */
+  private readonly decisions = new DecisionJournal((sessionId, event) =>
+    this.notify(Methods.StreamEvent, { sessionId, event }),
+  );
   /** Host-loopback operations have a separate mechanical timeout. */
   private static readonly APPROVAL_TIMEOUT_MS = 5 * 60 * 1000;
 
@@ -483,6 +499,7 @@ export class AgentServer {
     this.readActiveGoalFromDisk = options.readActiveGoalFromDisk ?? null;
     this.updateActiveGoalOnDisk = options.updateActiveGoalOnDisk ?? null;
     this.clearActiveGoalOnDisk = options.clearActiveGoalOnDisk ?? null;
+    this.backgroundRunAdmission = options.backgroundRunAdmission === true;
     this.workspaceBridgeEnabled = options.workspaceBridge === true;
     this.panelBridgeEnabled = options.panelBridge === true;
     this.connectionId =
@@ -775,6 +792,28 @@ export class AgentServer {
       },
       notificationMailbox: this.notificationMailbox,
       backgroundPark: this.backgroundPark,
+      admitBackground: this.backgroundRunAdmission
+        ? async (session, permissionMode) => {
+            if (!this.approvalRouter.register(sessionId, this.connectionId).ok)
+              throw Error("Background owner changed");
+            const reply = (await this.requestHostLoopback(
+              session,
+              sessionId,
+              hostActionLoopback("session.backgroundRun", { permissionMode }),
+            )) as Record<string, unknown>;
+            if (
+              reply.ok !== true ||
+              reply.permissionMode !== permissionMode ||
+              (reply.model !== undefined && typeof reply.model !== "string") ||
+              (reply.effort !== undefined && typeof reply.effort !== "string")
+            )
+              throw Error("Background turn refused");
+            return {
+              model: reply.model as string | undefined,
+              effort: reply.effort as string | undefined,
+            };
+          }
+        : undefined,
       resolveWorkspace: this.workspaceBridgeEnabled
         ? async (session) => {
             const slice = await this.resolveHostSessionWorkspace(session, sessionId);
@@ -861,7 +900,7 @@ export class AgentServer {
       this.requestAskUserAsyncForSession(session, sid, question, opts),
     );
     const browserBridge = this.makeBrowserBridge(session, sid);
-    session.engine.setBrowserBridge(browserBridge);
+    session.engine.setBrowserBridge(browserBridge, "milestones");
     // A worker that exited left Host-held handoffs/downloads of this session behind.
     void reattachBrowserWork(browserBridge, sid);
     session.engine.setInjectCredential((credentialId, credentialScope, expectedApprovalIdentity) =>
@@ -892,6 +931,8 @@ export class AgentServer {
         reason: "child run ended or was cancelled",
       };
       const scope: ChildHostScope = {
+        agentId: input.agentId,
+        runId: session.activeRunId,
         sourceSessionId: input.sessionId,
         bindingId: nanoid(),
         route,
@@ -1410,13 +1451,26 @@ export class AgentServer {
       );
       return;
     }
-    const ranges = mode === "selection" ? selectionForkRanges(params) : undefined;
-    if (mode === "selection" && !ranges) {
+    const selection =
+      mode === "selection" &&
+      validTurnSelection(params) &&
+      ![
+        "ranges",
+        "fromEventId",
+        "toEventId",
+        "throughEventId",
+        "forkKind",
+        "quickChatClaimId",
+        "summary",
+      ].some((k) => params[k] !== undefined)
+        ? { turnIds: params.turnIds, incarnation: params.incarnation, watermark: params.watermark }
+        : undefined;
+    if (mode === "selection" && !selection) {
       this.transport.send(
         createErrorResponse(
           req.id,
           ErrorCodes.InvalidParams,
-          "selection fork requires only a non-empty ranges list of fromEventId/toEventId",
+          "selection fork requires distinct turnIds and a source snapshot",
         ),
       );
       return;
@@ -1565,6 +1619,7 @@ export class AgentServer {
         const published = engine.createProvidedSummaryFork(sourceSessionId, {
           targetSessionId,
           summary,
+          ...(typeof params.incarnation === "string" && { incarnation: params.incarnation }),
         });
         const state = published.result.bundle.state;
         this.transport.send(
@@ -1580,16 +1635,23 @@ export class AgentServer {
         );
         return;
       }
-      const result = ranges
+      const result = selection
         ? engine.createSelectionFork(sourceSessionId, {
             targetSessionId,
-            ranges,
+            ...selection,
             ...(includeToolHistory !== undefined ? { includeToolHistory } : {}),
           })
         : engine.forkSession(
             sourceSessionId,
             isSideFork
-              ? { targetSessionId, snapshotMode: "completed", ephemeral: true }
+              ? {
+                  targetSessionId,
+                  snapshotMode: "completed",
+                  ephemeral: true,
+                  // The Desktop owner commits this proof, hidden, once the fork succeeds.
+                  ...(targetSessionId &&
+                    isQuickChatSessionId(targetSessionId) && { creationProofId: randomUUID() }),
+                }
               : { targetSessionId, throughEventId },
           );
       const workspace = result.bundle.state.workspace ?? {
@@ -1599,7 +1661,7 @@ export class AgentServer {
       this.transport.send(
         createResponse(req.id, {
           sessionId: result.bundle.state.sessionId,
-          mode: ranges ? "selection" : "full",
+          mode: selection ? "selection" : "full",
           forkedFrom: result.lineage,
           workspace,
           copiedEventCount: result.copiedEventCount,
@@ -1824,7 +1886,8 @@ export class AgentServer {
         const options: TurnOpts = {
           ...runOptions(params, () => session.getGoal()),
           registeredRunTools: clientTools?.(approvalRegistration.target),
-          captureSessionV2Creation: params.captureSessionV2Creation === true,
+          hostApprovalPolicy: params.hostApprovalPolicy,
+          captureSessionV2Creation: params.captureSessionV2Creation,
           sessionInputToken: params.sessionInputToken,
           ...(this.backgroundPark &&
             typeof leaderId === "string" &&
@@ -2197,6 +2260,7 @@ export class AgentServer {
         this.transport.send(approvalNotPending(req.id, message));
         return;
       }
+      this.decisions.decidedOn(params.requestId, decisionSurface(params.decidedOn));
       if (entry.metadata.expiresAt !== undefined && Date.now() >= entry.metadata.expiresAt) {
         if (entry.metadata.kind === "internal") {
           this.retireSessionApproval(s, params.requestId, "expired");
@@ -3342,7 +3406,10 @@ export class AgentServer {
             expiresAt,
             surfaceable: !internal,
           },
-          (decision: unknown) => resolve(decision as ApprovalResult),
+          (decision: unknown) => {
+            this.decisions.resolved(requestId, decision);
+            resolve(decision as ApprovalResult);
+          },
           scope,
         );
       } else {
@@ -3380,6 +3447,20 @@ export class AgentServer {
       }, timeoutMs);
       this.approvalTimers.set(requestId, timer);
 
+      // Only a prompt a person must answer becomes history; the request's
+      // executor names its tool call. Child identity comes from the parent binding.
+      const runId = scope ? scope.runId : session?.activeRunId;
+      const recorded =
+        !!session &&
+        !internal &&
+        request.toolName !== "__ask_user__" &&
+        !session.hostApprovalPolicy &&
+        this.decisions.requested(sessionId, requestId, request, {
+          runId,
+          ...(options?.origin?.toolCallId && { toolCallId: options.origin.toolCallId }),
+          ...(scope?.agentId && { agentId: scope.agentId }),
+        });
+      const item = recorded ? decisionItem({ kind: "approval", requestId, runId }) : undefined;
       this.notify(Methods.ApprovalRequest, {
         connectionId: effectiveRoute.connectionId,
         ...(sessionId ? { sessionId } : {}),
@@ -3387,6 +3468,9 @@ export class AgentServer {
         requestId,
         expiresAt,
         request,
+        ...(recorded ? { recorded: true, runId, toolCallId: options?.origin?.toolCallId } : {}),
+        ...(scope && { sourceSessionId: scope.sourceSessionId, agentId: scope.agentId }),
+        ...(item ? { item } : {}),
       });
 
       // The asker went away (a delegated worker ended): retire this one card on
@@ -3454,6 +3538,7 @@ export class AgentServer {
     const createdAt = Date.now();
     const continuation = session.captureFollowUpOptions();
     const requestingRun = session.settled;
+    const askingRunId = session.activeRunId;
     let answerActive = true;
     session.lastActivityAt = Date.now();
     this.userDecisions.hooks.describe(requestId, { question, header: opts?.header });
@@ -3482,6 +3567,8 @@ export class AgentServer {
         // Cancellation and ownership loss retire the card; they are never
         // synthetic user answers and must not restart a stopped session.
         if (!hasAnswer) {
+          if (answerActive)
+            this.decisions.questionClosed(sessionId, requestId, decision, askingRunId);
           answerActive = false;
           return;
         }
@@ -3521,6 +3608,7 @@ export class AgentServer {
     try {
       this.notify(Methods.ApprovalRequest, {
         ...routeEnvelope,
+        ...(askingRunId && { runId: askingRunId }),
         request: {
           toolName: "__ask_user__",
           args: { question, ...questionOptions, asynchronous: true, skippable: true },
@@ -3556,6 +3644,8 @@ export class AgentServer {
       opts,
       (metadata, resolve) => this.registerSessionApproval(session, metadata, resolve, scope),
       scope?.sourceSessionId,
+      scope?.agentId,
+      scope ? scope.runId : session.activeRunId,
     );
   }
 
@@ -3916,7 +4006,31 @@ export class AgentServer {
     return this.userDecisions.askLegacy(question, opts);
   }
 
+  /** A question raised by this Session's own tool call names that call's item. */
+  private addressQuestion(params: Record<string, unknown>): Record<string, unknown> {
+    const { sessionId, requestId, request, sourceSessionId } = params as {
+      sessionId?: string;
+      requestId?: string;
+      request?: ApprovalRequest;
+      sourceSessionId?: string;
+    };
+    if (!sessionId || !requestId || sourceSessionId || request?.toolName !== "__ask_user__")
+      return params;
+    const toolCallId = request.args?.toolCallId;
+    const item = decisionItem({
+      kind: "question",
+      requestId,
+      runId:
+        typeof params.runId === "string"
+          ? params.runId
+          : this.chatManager?.get(sessionId)?.activeRunId,
+      ...(typeof toolCallId === "string" ? { toolCallId } : {}),
+    });
+    return item ? { ...params, item } : params;
+  }
+
   private notify(method: string, params: Record<string, unknown>, source?: object): void {
+    if (method === Methods.ApprovalRequest) params = this.addressQuestion(params);
     publishProtocolNotification(this.outputPublisher, this.transport, method, params, source);
   }
 
@@ -4291,22 +4405,4 @@ function isValidPermissionMode(value: unknown): value is PermissionMode {
     value === "auto" ||
     value === "plan"
   );
-}
-
-/** Reject stray cursor fields from other fork modes. */
-function selectionForkRanges(
-  params: Record<string, unknown>,
-): Array<{ fromEventId: string; toEventId: string }> | undefined {
-  const stray = ["throughEventId", "fromEventId", "toEventId", "forkKind", "quickChatClaimId"];
-  if (stray.some((key) => params[key] !== undefined)) return undefined;
-  const raw = params.ranges;
-  if (!Array.isArray(raw) || raw.length === 0) return undefined;
-  const ranges: Array<{ fromEventId: string; toEventId: string }> = [];
-  for (const item of raw) {
-    const { fromEventId, toEventId } = (item ?? {}) as Record<string, unknown>;
-    if (typeof fromEventId !== "string" || !fromEventId) return undefined;
-    if (typeof toEventId !== "string" || !toEventId) return undefined;
-    ranges.push({ fromEventId, toEventId });
-  }
-  return ranges;
 }

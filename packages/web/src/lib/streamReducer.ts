@@ -1,3 +1,4 @@
+import { stripSystemReminders } from "./toolOutput.js";
 import { settleBrowserDownload } from "./browser-activity.js";
 /**
  * Mobile chat reducer: folds the worker→renderer JSON-RPC stream (the SAME
@@ -56,32 +57,65 @@ function scopeChildEvent(s: ChatState, event: Record<string, unknown>): ChatStat
 }
 
 import { readBrowserTakeover } from "./browser-takeover.js";
-import type { MobileHistoryAttachment, MobileHistoryItem } from "@cjhyy/code-shell-core";
+import type { BrowserTakeoverReceipt, MobileHistoryAttachment } from "@cjhyy/code-shell-core";
 import { projectOutputUserEvent } from "./userMessageDisplay.js";
-
-/** Strip <system-reminder>…</system-reminder> blocks from tool output before
- *  rendering — they're context for the model, not status for the user. */
-function stripSystemReminders(s: string): string {
-  const open = "<system-reminder>";
-  const close = "</system-reminder>";
-  let out = "";
-  let from = 0;
-  for (;;) {
-    const start = s.indexOf(open, from);
-    if (start < 0) break;
-    const end = s.indexOf(close, start + open.length);
-    if (end < 0) break;
-    out += s.slice(from, start);
-    from = end + close.length;
-    while (from < s.length && /\s/.test(s[from]!)) from += 1;
-  }
-  return out + s.slice(from);
-}
 
 export type RunState = "idle" | "running" | "waiting" | "completed" | "error";
 
 export type UserAttachmentSummary = MobileHistoryAttachment;
-export type ChatItem = MobileHistoryItem;
+/** One displayed conversation row reduced from live stream events (rooms, Mimi, the CLI feed). */
+export type ChatItem =
+  | {
+      kind: "user";
+      id: string;
+      text: string;
+      attachments?: UserAttachmentSummary[];
+      clientMessageId?: string;
+      textDetailRef?: string;
+    }
+  | {
+      kind: "assistant";
+      id: string;
+      messageId?: string;
+      text: string;
+      reasoning: string;
+      done: boolean;
+      agentId?: string;
+      textDetailRef?: string;
+      reasoningDetailRef?: string;
+    }
+  | {
+      kind: "tool";
+      browserTakeover?: BrowserTakeoverReceipt;
+      id: string;
+      name: string;
+      args?: Record<string, unknown>;
+      result?: string;
+      error?: boolean;
+      summary?: string;
+      done: boolean;
+      agentId?: string;
+      detailRef?: string;
+      sourceRunId?: string;
+      executionOutcome?: "completed" | "failed" | "denied" | "skipped" | "cancelled";
+      /** Only an explicit same-run/turn/source identity permits display grouping. */
+      activityGroupKey?: string;
+    }
+  | {
+      kind: "subagent";
+      id: string;
+      /** The child agent; for native sessions this is the child Session id. */
+      agentId: string;
+      label: string;
+      status: string;
+      /** Child tool calls seen in the parent stream (the child's own feed holds them). */
+      toolCount?: number;
+      /** Child result text (flushed at agent_end), or its error. */
+      text?: string;
+      error?: string;
+    }
+  | { kind: "system"; id: string; text: string }
+  | { kind: "system_error"; id: string; text: string; detail?: string };
 
 export interface ChatState {
   items: ChatItem[];
@@ -113,7 +147,6 @@ export interface ChatState {
     {
       result: string;
       error: boolean;
-      roomDetail?: Extract<ChatItem, { kind: "tool" }>["roomDetail"];
     }
   >;
 }
@@ -393,7 +426,6 @@ export function reduceStream(state: ChatState, raw: unknown): ChatState {
           ? { browserTakeover: readBrowserTakeover(orphan.result) }
           : {}),
         error: orphan?.error,
-        ...(orphan?.roomDetail && { roomDetail: orphan.roomDetail }),
         agentId: event.agentId as string | undefined,
         ...(typeof event.runId === "string" ? { sourceRunId: event.runId } : {}),
       };
@@ -470,7 +502,6 @@ export function reduceStream(state: ChatState, raw: unknown): ChatState {
             result?: string;
             error?: string;
             isError?: boolean;
-            roomDetail?: Extract<ChatItem, { kind: "tool" }>["roomDetail"];
           }
         | undefined;
       if (!result) return s;
@@ -496,7 +527,6 @@ export function reduceStream(state: ChatState, raw: unknown): ChatState {
             [owner.key]: {
               result: stripSystemReminders(result.result ?? result.error ?? ""),
               error: Boolean(result.isError || result.error),
-              ...(result.roomDetail && { roomDetail: result.roomDetail }),
             },
           },
         };
@@ -515,40 +545,10 @@ export function reduceStream(state: ChatState, raw: unknown): ChatState {
                 done: true,
                 result: stripSystemReminders(result.result ?? result.error ?? ""),
                 error: Boolean(result.isError || result.error),
-                ...(result.roomDetail && { roomDetail: result.roomDetail }),
               }
             : i,
         ),
       };
-    }
-
-    case "room_tool_result": {
-      // Room transcripts emit a coarse tool_result with no id linking it to its
-      // start; seal the most recent open tool item with the summary + error.
-      const summary = (event.summary as string) ?? "";
-      const resultText = stripSystemReminders(summary);
-      const isError = Boolean(event.isError);
-      let idx = -1;
-      for (let i = s.items.length - 1; i >= 0; i--) {
-        if (
-          s.items[i].kind === "tool" &&
-          !(s.items[i] as Extract<ChatItem, { kind: "tool" }>).done
-        ) {
-          idx = i;
-          break;
-        }
-      }
-      if (idx === -1) return s;
-      const items = s.items.slice();
-      const tool = items[idx] as Extract<ChatItem, { kind: "tool" }>;
-      items[idx] = {
-        ...tool,
-        done: true,
-        result: resultText,
-        summary: resultText || tool.summary,
-        error: isError,
-      };
-      return { ...s, items };
     }
 
     case "tool_summary": {
@@ -638,12 +638,11 @@ export function reduceStream(state: ChatState, raw: unknown): ChatState {
       return { ...s, liveByAgent: rest, items };
     }
 
-    case "room_status":
     case "runtime_thread_status":
     case "runtime_background_tasks":
     case "runtime_background_terminals": {
       if (event.agentId) return s;
-      const text = type === "room_status" ? event.text : runtimeObservationText(event);
+      const text = runtimeObservationText(event);
       if (typeof text !== "string" || !text.trim()) return s;
       const [id, next] = freshId("runtime");
       const run =
@@ -807,6 +806,8 @@ export function reduceStream(state: ChatState, raw: unknown): ChatState {
     }
 
     case "background_agent_completed": {
+      // A foreground DriveAgent's record: its tool card already holds the answer.
+      if (event.foreground) return s;
       const agentId = typeof event.agentId === "string" ? event.agentId : "";
       const failed = event.status === "failed";
       const status = failed ? "error" : event.status === "cancelled" ? "cancelled" : "completed";
@@ -924,17 +925,6 @@ export function reduceStream(state: ChatState, raw: unknown): ChatState {
             .map((item) => ({
               name: item.name,
               size: item.size,
-              ...(Number.isSafeInteger(event.roomSeq) &&
-                typeof item.attachmentId === "string" &&
-                /^att_[0-9a-f]{16}_[0-9a-f-]{36}$/.test(item.attachmentId) &&
-                Number.isSafeInteger(item.offset) && {
-                  roomSeq: event.roomSeq as number,
-                  offset: item.offset,
-                  attachmentId: item.attachmentId,
-                  preview: item.preview,
-                  width: item.width,
-                  height: item.height,
-                }),
               ...(typeof item.mime === "string" ? { mime: item.mime } : {}),
               ...(typeof item.path === "string" ? { path: item.path } : {}),
             }))

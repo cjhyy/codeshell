@@ -1,3 +1,4 @@
+import type { SessionClient, SessionState } from "@cjhyy/code-shell-session-client";
 import type { CloudProjectBinding } from "../../shared/project-runtime";
 import type {
   CloudConfiguration,
@@ -5,27 +6,10 @@ import type {
   CloudEnvironmentApi,
   CloudEnvironmentEvent,
 } from "../../shared/cloud-environment";
-import type { ApprovalRequestEnvelope, RendererStreamEvent } from "../../preload/types";
-import type { SessionSummary } from "../../shared/session-catalog";
-import { compareOutputCursors } from "@cjhyy/code-shell-web";
-import { applyTranscriptStreamEvent } from "../transcripts";
-import {
-  appendAskUserMessage,
-  appendUserMessage,
-  INITIAL_STATE,
-  markAskUserAnswered,
-  type MessagesReducerState,
-  type AskUserOption,
-} from "../types";
-import {
-  hydrateCloudHistory,
-  newerCloudEvent,
-  type CloudSessionDetail,
-  type CloudStreamCursor,
-  type CloudStreamPayload,
-  type CloudCoverage,
-} from "./cloudHistory";
-import type { OutputJournalPage } from "@cjhyy/code-shell-core/internal";
+import type { ApprovalRequestEnvelope } from "../../preload/types";
+import type { SessionSummary } from "../../shared/workbench-session";
+import type { AskUserMessage, AskUserOption } from "../types";
+import { CloudSessions, isCloudSessionNotice } from "./cloudSessions";
 
 export interface CloudUpload {
   id: string;
@@ -34,6 +18,13 @@ export interface CloudUpload {
   size: number;
 }
 export interface CloudFailedSubmission {
+  clientMessageId: string;
+  text: string;
+  uploads: CloudUpload[];
+}
+/** This window's own input, shown until the Hub's user item with its id arrives. */
+export interface CloudPendingSubmission {
+  sessionId: string;
   clientMessageId: string;
   text: string;
   uploads: CloudUpload[];
@@ -54,7 +45,16 @@ export interface CloudRuntimeSnapshot {
   sessions: SessionSummary[];
   activeSessionId: string | null;
   remoteSessionId: string | null;
-  state: MessagesReducerState;
+  /**
+   * The Hub's v3 session reads for this binding. `client.current` is the
+   * selected remote Session; all history and live output come from it.
+   */
+  client: SessionClient;
+  /** `client.current` is the selected remote Session (render it with SessionMessages). */
+  viewing: boolean;
+  /** Open model questions of the selected Session (approval channel, not history). */
+  questions: AskUserMessage[];
+  pendingSubmission: CloudPendingSubmission | null;
   busy: boolean;
   loading: boolean;
   error: string;
@@ -65,9 +65,8 @@ export interface CloudRuntimeSnapshot {
   pendingApproval: ApprovalRequestEnvelope | null;
   approvalVersion: number;
   uncertain: boolean;
+  /** The selected Session's v3 read failed; sending waits for a successful reload. */
   historyFailed: boolean;
-  /** Saved content is shown, but the running Session's live tail is not yet readable. */
-  historyPartial: boolean;
   /**
    * The selected Session accepts input only through the Hub's Session input
    * protocol (created or continued in the Hub Web workbench). This client
@@ -106,6 +105,15 @@ function queryData(value: unknown): any {
 function errorText(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
 }
+function delivered(state: SessionState | undefined, clientMessageId: string): boolean {
+  return !!state?.items.some(
+    (item) => item.type === "userMessage" && item.clientMessageId === clientMessageId,
+  );
+}
+function running(state: SessionState | undefined): boolean {
+  const runState = state?.status?.runState ?? state?.session?.runState;
+  return runState === "running" || runState === "waiting";
+}
 
 /** One bound environment/project owns its state; no local worker API is reachable here. */
 export class CloudProjectRuntime {
@@ -122,27 +130,27 @@ export class CloudProjectRuntime {
   private submissions = new Map<string, Submission>();
   private failedSubmissions = new Map<string, CloudFailedSubmission[]>();
   private approvals = new Map<string, PendingApproval>();
-  private running = new Set<string>();
-  private loading: {
-    id: string;
-    events: CloudStreamPayload[];
-    bytes: number;
-    overflow: boolean;
-    running?: boolean;
-    /** The run ended while this load was in flight: read authority again once. */
-    reloadWhenDone?: boolean;
-  } | null = null;
-  private streamCursor?: CloudStreamCursor;
-  private blockedHistory = false;
+  /** Sessions this window created that the Hub has not listed yet. */
+  private created = new Set<string>();
   private remoteIds = new Map<string, string>();
   /** Remote Sessions the Hub reports as Session-input-protocol only. */
   private webOnly = new Set<string>();
   private reconnecting = false;
+  /** Sessions the Hub refused to open on this client (for example -32010). */
+  private refused = new Set<string>();
+  /** The current socket's session-protocol hello failed. */
+  private helloFailed = false;
+  private readonly sessions: CloudSessions;
 
   constructor(
     readonly binding: CloudProjectBinding,
     private api: CloudEnvironmentApi,
   ) {
+    this.sessions = new CloudSessions(
+      api,
+      JSON.stringify([binding.id, binding.environmentId, binding.remoteProjectId]),
+    );
+    this.sessions.client.observe(() => this.observeView());
     this.value = {
       binding,
       status: "idle",
@@ -151,7 +159,10 @@ export class CloudProjectRuntime {
       sessions: [],
       activeSessionId: null,
       remoteSessionId: null,
-      state: INITIAL_STATE,
+      client: this.sessions.client,
+      viewing: false,
+      questions: [],
+      pendingSubmission: null,
       busy: false,
       loading: false,
       error: "",
@@ -163,7 +174,6 @@ export class CloudProjectRuntime {
       approvalVersion: 0,
       uncertain: false,
       historyFailed: false,
-      historyPartial: false,
       webOnly: false,
       model: null,
     };
@@ -177,6 +187,11 @@ export class CloudProjectRuntime {
     this.value = { ...this.value, ...patch };
     for (const listener of this.listeners) listener();
   }
+  /** Client notifications include every text delta; republish only real changes. */
+  private publishChanged(patch: Partial<CloudRuntimeSnapshot>): void {
+    const keys = Object.keys(patch) as (keyof CloudRuntimeSnapshot)[];
+    if (keys.some((key) => patch[key] !== this.value[key])) this.publish(patch);
+  }
   private current(connection: CloudConnection, generation = this.generation): boolean {
     return this.connection === connection && this.generation === generation;
   }
@@ -187,14 +202,60 @@ export class CloudProjectRuntime {
       this.selectionGeneration === generation
     );
   }
-  private updateBusy(): void {
+  /** The selected Session's v3 view, only while the client still shows that Session. */
+  private view(): SessionState | undefined {
     const id = this.value.remoteSessionId;
-    this.publish({
-      busy: !!id && (this.running.has(id) || this.submissions.has(id)),
+    const client = this.sessions.client;
+    if (!id || client.selectedSessionId !== id) return undefined;
+    const state = client.current?.state;
+    return state?.session && state.session.sessionId !== id ? undefined : state;
+  }
+  /** Whether the Hub can be asked for this Session yet (not a local new draft). */
+  private remote(id: string): boolean {
+    return !this.created.has(id) && this.remoteIds.has(cloudSessionUiId(this.binding.id, id));
+  }
+
+  /** Derive busy, loading and delivery from the Hub's v3 items and status. */
+  private observeView(): void {
+    const id = this.value.remoteSessionId;
+    const state = this.view();
+    const submission = id ? this.submissions.get(id) : undefined;
+    if (id && submission && state && !state.syncing && state.phase !== "loading") {
+      if (delivered(state, submission.clientMessageId)) {
+        if (submission.uncertain) this.submissions.delete(id);
+      } else if (submission.uncertain && !running(state) && state.phase !== "failed") {
+        // Absent from an idle, complete Hub record: it never ran. Restore, never replay.
+        this.submissions.delete(id);
+        this.retainUnsent(id, submission);
+      }
+    }
+    const pending = this.value.pendingSubmission;
+    const shown =
+      pending && pending.sessionId === id && !delivered(state, pending.clientMessageId)
+        ? pending
+        : null;
+    const connected = this.value.status === "connected";
+    const failed =
+      !!id &&
+      connected &&
+      this.remote(id) &&
+      (this.helloFailed || this.refused.has(id) || state?.phase === "failed");
+    const loading =
+      !!id &&
+      connected &&
+      this.remote(id) &&
+      !failed &&
+      (!this.sessions.client.hello || !state || state.syncing || state.phase === "loading");
+    this.publishChanged({
+      viewing: !!state,
+      pendingSubmission: shown,
+      loading,
+      historyFailed: failed,
+      busy: !!id && (this.submissions.has(id) || running(state)),
       uncertain:
         !!id &&
         !!this.submissions.get(id) &&
-        (this.submissions.get(id)?.uncertain === true || this.value.status !== "connected"),
+        (this.submissions.get(id)?.uncertain === true || !connected),
     });
   }
   private remember(): void {
@@ -232,6 +293,8 @@ export class CloudProjectRuntime {
           },
         ]);
     }
+    if (this.value.pendingSubmission?.clientMessageId === submission.clientMessageId)
+      this.publish({ pendingSubmission: null });
     if (this.value.remoteSessionId === id)
       this.publish({
         ...this.memories.get(id),
@@ -270,7 +333,7 @@ export class CloudProjectRuntime {
     if (this.connection || this.value.status === "connecting") return;
     const generation = ++this.generation;
     this.approvals.clear();
-    this.publish({ status: "connecting", loading: !!this.value.remoteSessionId, error: "" });
+    this.publish({ status: "connecting", error: "" });
     this.offEvent = this.api.onEvent((event) => {
       if (
         generation !== this.generation ||
@@ -279,7 +342,10 @@ export class CloudProjectRuntime {
         event.projectId !== this.binding.remoteProjectId
       )
         return;
-      if (!this.connection) {
+      if (isCloudSessionNotice(event.method)) {
+        // Bound to one socket; nothing can precede that socket's own hello.
+        this.sessions.notice(event);
+      } else if (!this.connection) {
         this.earlyEvents.push(event);
         this.earlyBytes += new TextEncoder().encode(JSON.stringify(event)).length;
         while (this.earlyEvents.length > 2048 || this.earlyBytes > 8 * 1024 * 1024) {
@@ -289,14 +355,18 @@ export class CloudProjectRuntime {
       } else if (event.connectionId === this.connection.connectionId) this.handleEvent(event);
     });
     this.offStatus = this.api.onStatus((status) => {
+      const connection = this.connection;
       if (
         generation !== this.generation ||
         status.bindingId !== this.binding.id ||
-        status.connectionId !== this.connection?.connectionId
+        !connection ||
+        status.connectionId !== connection.connectionId
       )
         return;
       if (status.status === "connected") {
-        this.publish({ status: "connected", error: "", loading: !!this.value.remoteSessionId });
+        this.publish({ status: "connected", error: "" });
+        // A new socket is a new session transport: negotiate, then reopen.
+        if (status.link !== undefined) this.bindSessions(connection, status.link);
         if (!this.reconnecting) {
           this.reconnecting = true;
           void this.refresh().finally(() => {
@@ -309,15 +379,15 @@ export class CloudProjectRuntime {
         status.status === "closed"
       ) {
         this.selectionGeneration++;
-        this.loading = null;
+        this.sessions.lost();
         this.publish({
           status: status.status === "auth-required" ? "auth-required" : "disconnected",
-          loading: false,
           uploading: false,
           pendingApproval: null,
+          questions: [],
           error: status.error ?? "",
         });
-        this.updateBusy();
+        this.observeView();
       }
     });
     try {
@@ -339,6 +409,7 @@ export class CloudProjectRuntime {
         status: "connected",
         model: this.value.model ?? connection.configuration.defaults.text ?? null,
       });
+      this.bindSessions(connection, connection.link);
       this.earlyBytes = 0;
       for (const event of this.earlyEvents.splice(0))
         if (event.connectionId === connection.connectionId) this.handleEvent(event);
@@ -350,6 +421,7 @@ export class CloudProjectRuntime {
       this.offEvent = this.offStatus = undefined;
       this.earlyEvents = [];
       this.earlyBytes = 0;
+      this.sessions.lost();
       if (this.connection) {
         void this.api.disconnect({ connectionId: this.connection.connectionId });
         this.connection = null;
@@ -368,24 +440,55 @@ export class CloudProjectRuntime {
       });
     }
   };
+  /** Negotiate the session protocol on this socket, then show the selected Session. */
+  private bindSessions(connection: CloudConnection, link: number): void {
+    const hello = this.sessions.bind(connection.connectionId, link);
+    if (!hello) return;
+    this.helloFailed = false;
+    void hello.then(
+      () => {
+        if (this.current(connection)) this.openSelected();
+      },
+      (cause) => {
+        if (!this.current(connection) || this.sessions.client.hello !== undefined) return;
+        this.helloFailed = true;
+        this.publish({ error: errorText(cause) });
+        this.observeView();
+      },
+    );
+  }
+  private openSelected(): void {
+    const id = this.value.remoteSessionId;
+    const client = this.sessions.client;
+    if (!id || !client.hello || !this.remote(id) || this.refused.has(id)) return;
+    void client.open(id).catch((cause) => {
+      if (this.value.remoteSessionId !== id || client.selectedSessionId === id) return;
+      // The Hub refused this Session (for example -32010): no other source is read.
+      this.refused.add(id);
+      this.publish({ error: errorText(cause) });
+      this.observeView();
+    });
+    this.observeView();
+  }
   disconnect = (): void => {
     this.remember();
     this.generation++;
     this.selectionGeneration++;
     const connection = this.connection;
     this.connection = null;
-    this.loading = null;
     this.offEvent?.();
     this.offStatus?.();
     this.offEvent = this.offStatus = undefined;
     this.earlyEvents = [];
     this.earlyBytes = 0;
+    this.sessions.lost();
     this.publish({
       status: "idle",
       connectionId: null,
       loading: false,
       uploading: false,
       pendingApproval: null,
+      questions: [],
     });
     if (connection)
       void this.api.disconnect({ connectionId: connection.connectionId }).catch(() => undefined);
@@ -407,23 +510,14 @@ export class CloudProjectRuntime {
       this.publish({ status: "project-stopped", error: errorText(cause) });
     }
   };
-  private async query(
-    connection: CloudConnection,
-    type: string,
-    params: Record<string, unknown> = {},
-  ): Promise<any> {
-    return queryData(
-      await this.api.request({
-        connectionId: connection.connectionId,
-        method: "agent/query",
-        params: { type, ...params },
-      }),
-    );
-  }
+  /** Reload the session list and the selected Session's v3 view. */
   refresh = async (): Promise<void> => {
-    await this.refreshSessions(true);
+    await this.refreshSessions();
+    const view = this.view() && this.sessions.client.current;
+    if (view) await view.refresh().catch(() => undefined);
+    else this.openSelected();
   };
-  private async refreshSessions(hydrate = false): Promise<void> {
+  private async refreshSessions(): Promise<void> {
     const connection = this.connection;
     if (!connection || this.value.status !== "connected") return;
     try {
@@ -442,9 +536,8 @@ export class CloudProjectRuntime {
         if (typeof row.sessionId !== "string") continue;
         const id = cloudSessionUiId(this.binding.id, row.sessionId);
         this.remoteIds.set(id, row.sessionId);
+        this.created.delete(row.sessionId);
         this.markProtocol(row.sessionId, row.inputProtocol);
-        if (row.running === true) this.running.add(row.sessionId);
-        else if (row.running === false) this.running.delete(row.sessionId);
         sessions.push({
           id,
           engineSessionId: row.sessionId,
@@ -454,7 +547,6 @@ export class CloudProjectRuntime {
         });
       }
       sessions.sort((a, b) => b.updatedAt - a.updatedAt);
-      const activeId = this.value.remoteSessionId;
       for (const previous of this.value.sessions) {
         const id = previous.engineSessionId;
         if (!id || sessions.some((session) => session.engineSessionId === id)) continue;
@@ -468,10 +560,9 @@ export class CloudProjectRuntime {
           sessions.unshift(previous);
       }
       this.publish({ sessions });
-      this.updateBusy();
-      if (hydrate && activeId) await this.loadSession(activeId);
+      this.observeView();
     } catch (cause) {
-      if (this.current(connection)) this.publish({ error: errorText(cause), loading: false });
+      if (this.current(connection)) this.publish({ error: errorText(cause) });
     }
   }
   private markProtocol(id: string, protocol: unknown): void {
@@ -486,37 +577,36 @@ export class CloudProjectRuntime {
     this.remember();
     const memory = this.memories.get(id);
     this.selectionGeneration++;
-    this.loading = null;
-    this.streamCursor = undefined;
-    this.blockedHistory = false;
     this.publish({
       activeSessionId: uiId,
       remoteSessionId: id,
-      state: INITIAL_STATE,
+      pendingSubmission: null,
       draft: memory?.draft ?? "",
       uploads: memory?.uploads ?? [],
       failedSubmissions: this.failedSubmissions.get(id) ?? [],
       uploading: false,
       pendingApproval: null,
-      historyPartial: false,
+      historyFailed: false,
       webOnly: this.webOnly.has(id),
       error: "",
     });
-    this.updateBusy();
     this.projectApprovals();
-    void this.loadSession(id);
+    const selected = this.sessions.client.selectedSessionId;
+    if (selected && !this.remote(id)) this.sessions.client.close(selected);
+    this.openSelected();
+    this.observeView();
   };
   newSession = (): void => {
     this.remember();
     this.selectionGeneration++;
-    this.loading = null;
-    this.streamCursor = undefined;
-    this.blockedHistory = false;
+    const selected = this.sessions.client.selectedSessionId;
+    if (selected) this.sessions.client.close(selected);
     // A deliberate new conversation gets a new draft; old selected drafts remain in memory.
     this.publish({
       activeSessionId: null,
       remoteSessionId: null,
-      state: INITIAL_STATE,
+      pendingSubmission: null,
+      questions: [],
       draft: "",
       uploads: [],
       failedSubmissions: [],
@@ -526,7 +616,6 @@ export class CloudProjectRuntime {
       pendingApproval: null,
       uncertain: false,
       historyFailed: false,
-      historyPartial: false,
       webOnly: false,
       error: "",
     });
@@ -537,6 +626,7 @@ export class CloudProjectRuntime {
     const id = crypto.randomUUID();
     const uiId = cloudSessionUiId(this.binding.id, id);
     this.remoteIds.set(uiId, id);
+    this.created.add(id);
     this.publish({
       remoteSessionId: id,
       activeSessionId: uiId,
@@ -554,118 +644,10 @@ export class CloudProjectRuntime {
     this.remember();
     return id;
   }
-  private async loadSession(id: string): Promise<void> {
-    const connection = this.connection;
-    if (!connection || this.value.status !== "connected") return;
-    // Reloading this Session does not change the owner of an in-flight upload.
-    // The load object below independently retires older history requests.
-    const selection = this.selectionGeneration;
-    const load = {
-      id,
-      events: [] as CloudStreamPayload[],
-      bytes: 0,
-      overflow: false,
-      running: undefined as boolean | undefined,
-      reloadWhenDone: false,
-    };
-    let settled: "complete" | "partial" | "failed" | undefined;
-    this.loading = load;
-    this.publish({ loading: true, historyFailed: false, error: "" });
-    this.blockedHistory = true;
-    const canContinue = () => this.selected(connection, id, selection) && this.loading === load;
-    try {
-      const detail = (await this.query(connection, "session_detail", {
-        sessionId: id,
-        outputRecovery: true,
-      })) as CloudSessionDetail;
-      if (!canContinue()) return;
-      this.markProtocol(id, (detail as { inputProtocol?: unknown }).inputProtocol);
-      const restored = await hydrateCloudHistory({
-        detail,
-        buffered: load.events,
-        read: (options) =>
-          this.query(connection, "output_journal", {
-            sessionId: id,
-            ...options,
-          }) as Promise<OutputJournalPage>,
-        coverage: () =>
-          this.query(connection, "output_coverage", { sessionId: id }) as Promise<CloudCoverage>,
-        canContinue,
-      });
-      if (!canContinue()) return;
-      if (load.overflow)
-        throw new Error("Cloud history changed too quickly; reconnect to recover it");
-      this.streamCursor = restored.cursor;
-      // A partial view keeps live output and sending fenced until a complete reload.
-      this.blockedHistory = !!restored.partial;
-      if (load.running ?? detail.running) this.running.add(id);
-      else this.running.delete(id);
-      const submission = this.submissions.get(id);
-      const consumed =
-        !!submission &&
-        restored.state.messages.some(
-          (m) => m.kind === "user" && m.clientMessageId === submission.clientMessageId,
-        );
-      // Absence from a partial prefix proves nothing about delivery.
-      if (submission && (consumed || (!restored.partial && !this.running.has(id)))) {
-        this.submissions.delete(id);
-        if (!consumed) this.retainUnsent(id, submission);
-      }
-      settled = restored.partial ? "partial" : "complete";
-      this.publish({
-        state: restored.state,
-        loading: false,
-        historyFailed: false,
-        historyPartial: !!restored.partial,
-        uncertain: false,
-      });
-      this.projectApprovals();
-      this.updateBusy();
-    } catch (cause) {
-      if (!canContinue()) return;
-      // An upload-only/new draft has no durable session yet; it remains sendable.
-      const missing =
-        record(cause).code === -32001 && errorText(cause) === `Session not found: ${id}`;
-      if (missing) {
-        const submission = this.submissions.get(id);
-        this.submissions.delete(id);
-        this.running.delete(id);
-        this.blockedHistory = false;
-        if (submission) this.retainUnsent(id, submission);
-        this.publish({
-          state: INITIAL_STATE,
-          loading: false,
-          historyFailed: false,
-          historyPartial: false,
-          uncertain: false,
-        });
-        this.remember();
-        this.updateBusy();
-      } else {
-        settled = "failed";
-        this.publish({
-          loading: false,
-          historyFailed: true,
-          historyPartial: false,
-          error: errorText(cause),
-        });
-      }
-    } finally {
-      if (this.loading === load) this.loading = null;
-      // One follow-up read when the run ended mid-load; a further reload needs a new event.
-      if (
-        load.reloadWhenDone &&
-        settled &&
-        settled !== "complete" &&
-        this.selected(connection, id, selection)
-      )
-        void this.loadSession(id);
-    }
-  }
   private handleEvent(payload: CloudEnvironmentEvent): void {
     const params = payload.params as Record<string, any>;
     if (payload.method === "serve/sessionsChanged") {
-      void this.refreshSessions();
+      void this.refreshSessions().then(() => this.openSelected());
       return;
     }
     if (payload.method === "serve/configurationChanged") {
@@ -686,28 +668,7 @@ export class CloudProjectRuntime {
         submission.accepted = true;
         submission.uncertain = false;
       }
-      this.running.add(params.sessionId);
-      this.updateBusy();
-      return;
-    }
-    if (
-      payload.method === "serve/sessionStatus" &&
-      typeof params.sessionId === "string" &&
-      typeof params.running === "boolean"
-    ) {
-      if (params.running) this.running.add(params.sessionId);
-      else this.running.delete(params.sessionId);
-      if (this.loading?.id === params.sessionId) this.loading.running = params.running;
-      if (!params.running && params.sessionId === this.value.remoteSessionId) {
-        // The run ended: its unretained live tail is now in the durable record.
-        // Spectators without a local submission reload too; an in-flight load
-        // reads again once instead of racing a second request.
-        if (this.submissions.has(params.sessionId)) void this.loadSession(params.sessionId);
-        else if (this.loading?.id === params.sessionId) this.loading.reloadWhenDone = true;
-        else if (this.value.historyPartial || this.value.historyFailed)
-          void this.loadSession(params.sessionId);
-      }
-      this.updateBusy();
+      this.observeView();
       return;
     }
     if (payload.method === "serve/approvalSnapshot") {
@@ -723,56 +684,16 @@ export class CloudProjectRuntime {
       return;
     }
     if (payload.method === "agent/approvalResolved" && typeof params.requestId === "string") {
-      const previous = this.approvals.get(params.requestId);
       this.approvals.delete(params.requestId);
-      if (previous?.sessionId === this.value.remoteSessionId)
-        this.publish({ state: markAskUserAnswered(this.value.state, params.requestId, "—") });
       this.projectApprovals();
       return;
     }
-    if (
-      payload.method !== "agent/streamEvent" ||
-      typeof params.sessionId !== "string" ||
-      !record(params.event).type
-    )
-      return;
-    const stream = params as CloudStreamPayload;
-    const submission = this.submissions.get(stream.sessionId);
-    if (submission) submission.accepted = true;
-    if (stream.sessionId !== this.value.remoteSessionId) return;
-    if (this.loading?.id === stream.sessionId) {
-      const load = this.loading;
-      const bytes = new TextEncoder().encode(JSON.stringify(stream)).length;
-      load.events.push(stream);
-      load.bytes += bytes;
-      while (load.events.length > 2048 || load.bytes > 8 * 1024 * 1024) {
-        const removed = load.events.shift();
-        if (removed) load.bytes -= new TextEncoder().encode(JSON.stringify(removed)).length;
-        load.overflow = true;
-      }
-      return;
+    // Output is displayed from the Hub's v3 items; the legacy stream only
+    // proves that a submitted run reached the remote worker.
+    if (payload.method === "agent/streamEvent" && typeof params.sessionId === "string") {
+      const submission = this.submissions.get(params.sessionId);
+      if (submission) submission.accepted = true;
     }
-    if (this.blockedHistory) return;
-    if (stream.hubEpoch && this.streamCursor && stream.hubEpoch !== this.streamCursor.epoch) {
-      void this.loadSession(stream.sessionId);
-      return;
-    }
-    if (!newerCloudEvent(stream, this.streamCursor)) return;
-    const cursor = stream.event.outputCursor;
-    if (typeof cursor === "string" && this.value.state.outputCursor) {
-      const order = compareOutputCursors(cursor, this.value.state.outputCursor);
-      if (order === undefined) {
-        void this.loadSession(stream.sessionId);
-        return;
-      }
-      if (order <= 0) return;
-    }
-    if (stream.hubEpoch && stream.hubSequence !== undefined)
-      this.streamCursor = { epoch: stream.hubEpoch, sequence: stream.hubSequence };
-    this.publish({
-      state: applyTranscriptStreamEvent(this.value.state, stream.event as RendererStreamEvent),
-    });
-    if (stream.event.type === "turn_complete") void this.refreshSessions();
   }
   private addApproval(payload: Record<string, any>): void {
     if (
@@ -789,8 +710,9 @@ export class CloudProjectRuntime {
       ...(typeof payload.expiresAt === "number" ? { expiresAt: payload.expiresAt } : {}),
     });
   }
+  /** Approval-channel cards for the selected Session; history shows answered ones. */
   private projectApprovals(): void {
-    let state = this.value.state;
+    const questions: AskUserMessage[] = [];
     let pendingApproval: PendingApproval | null = null;
     for (const approval of this.approvals.values()) {
       if (approval.sessionId !== this.value.remoteSessionId) continue;
@@ -811,7 +733,9 @@ export class CloudProjectRuntime {
               ...(o.recommended === true ? { recommended: true } : {}),
             }))
         : [];
-      state = appendAskUserMessage(state, {
+      questions.push({
+        kind: "ask_user",
+        id: `cloud-ask:${approval.requestId}`,
         requestId: approval.requestId,
         expiresAt: approval.expiresAt,
         keepWaitable: args.keepWaitable === true,
@@ -826,7 +750,7 @@ export class CloudProjectRuntime {
         asynchronous: args.asynchronous === true,
       });
     }
-    this.publish({ state, pendingApproval });
+    this.publish({ questions, pendingApproval });
   }
   send = async (text: string): Promise<void> => {
     const connection = this.connection;
@@ -836,7 +760,7 @@ export class CloudProjectRuntime {
       this.value.busy ||
       this.value.loading ||
       this.value.uploading ||
-      this.blockedHistory ||
+      this.value.historyFailed ||
       (!text.trim() && !this.value.uploads.length)
     )
       return;
@@ -854,27 +778,8 @@ export class CloudProjectRuntime {
       accepted: false,
     };
     this.submissions.set(id, submission);
-    this.running.add(id);
     this.publish({
-      state: appendUserMessage(
-        this.value.state,
-        text,
-        Date.now(),
-        undefined,
-        undefined,
-        undefined,
-        true,
-        clientMessageId,
-        submission.uploads.map((upload) => ({
-          kind: upload.mimeType.startsWith("image/") ? ("image" as const) : ("file" as const),
-          path: "",
-          absPath: "",
-          sessionId: id,
-          originalName: upload.name,
-          size: upload.size,
-          mime: upload.mimeType,
-        })),
-      ),
+      pendingSubmission: { sessionId: id, clientMessageId, text, uploads: submission.uploads },
       draft: "",
       uploads: [],
       busy: true,
@@ -899,15 +804,16 @@ export class CloudProjectRuntime {
       });
       if (!this.current(connection) || this.submissions.get(id) !== submission) return;
       this.submissions.delete(id);
-      this.running.delete(id);
-      this.updateBusy();
+      if (this.value.pendingSubmission?.clientMessageId === clientMessageId)
+        this.publish({ pendingSubmission: null });
+      this.observeView();
       if (this.value.remoteSessionId === id) await this.refresh();
     } catch (cause) {
       if (this.submissions.get(id) !== submission) return;
       const failure = record(cause);
       // The Hub assigned this Session to its Session input protocol meanwhile
       // (for example a first Web input). The run was refused before dispatch.
-      if (failure.kind === "response" && /session input protocol/i.test(errorText(cause)))
+      if (failure.kind === "response" && failure.code === -32601)
         this.markProtocol(id, "session-v2");
       // A lost acknowledgment can have executed remotely. Reconcile by clientMessageId, never replay.
       const certain =
@@ -915,26 +821,16 @@ export class CloudProjectRuntime {
       submission.uncertain = !certain;
       if (certain) {
         this.submissions.delete(id);
-        this.running.delete(id);
         this.retainUnsent(id, submission);
       }
-      if (!this.current(connection) || this.value.remoteSessionId !== id) return;
+      if (!this.current(connection) || this.value.remoteSessionId !== id) {
+        this.observeView();
+        return;
+      }
       this.publish({ error: errorText(cause), uncertain: !certain });
-      if (certain) {
-        this.publish({
-          state: {
-            ...this.value.state,
-            messages: this.value.state.messages.filter(
-              (message) =>
-                !(
-                  message.kind === "user" && message.clientMessageId === submission.clientMessageId
-                ),
-            ),
-          },
-        });
-        this.remember();
-      } else if (this.value.status === "connected") void this.loadSession(id);
-      this.updateBusy();
+      if (certain) this.remember();
+      else if (this.value.status === "connected") void this.refresh();
+      this.observeView();
     }
   };
   stop = async (): Promise<void> => {
@@ -942,12 +838,12 @@ export class CloudProjectRuntime {
     const id = this.value.remoteSessionId;
     if (!connection || !id || this.value.status !== "connected") return;
     try {
+      // The Hub's status and turn items report the outcome; nothing is claimed locally.
       await this.api.request({
         connectionId: connection.connectionId,
         method: "agent/cancel",
         params: { sessionId: id },
       });
-      if (this.current(connection) && this.value.remoteSessionId === id) await this.loadSession(id);
     } catch (cause) {
       if (this.current(connection) && this.value.remoteSessionId === id)
         this.publish({ error: errorText(cause) });
@@ -970,8 +866,8 @@ export class CloudProjectRuntime {
     approved: boolean,
     answer?: string,
     reason?: string,
-    /** Transcript record for a declined question (e.g. 已跳过). */
-    record?: string,
+    /** Declined question: the history item records it; kept for the caller's signature. */
+    _record?: string,
   ): Promise<void> => {
     const connection = this.connection;
     const approval = this.approvals.get(requestId);
@@ -1004,10 +900,6 @@ export class CloudProjectRuntime {
       )
         return;
       this.approvals.delete(requestId);
-      if ((record ?? answer) !== undefined)
-        this.publish({
-          state: markAskUserAnswered(this.value.state, requestId, (record ?? answer)!),
-        });
       this.projectApprovals();
     } catch (cause) {
       if (

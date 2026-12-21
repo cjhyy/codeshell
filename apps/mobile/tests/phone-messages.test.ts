@@ -1,7 +1,7 @@
 import { workbenchMessages } from "../src/phone-workbench-messages";
 import { mimiDeliveryNote } from "../src/mimi-conversation";
 import { activityLabel } from "../src/work-activity";
-import { roomFileTitle } from "../src/room-tool-detail";
+import { changedFileTitle } from "../src/work-turns";
 import { contextSize } from "../src/model-options";
 import { expect, test } from "bun:test";
 import {
@@ -263,7 +263,7 @@ test("local work and delivery diagnostics translate structured states only", () 
     "Sent to 自定义 {channel}",
   );
   expect(mimiDeliveryNote({ channel: "wechat", state: "sent" }, en).text).toBe("Sent to WeChat");
-  expect(roomFileTitle({ kind: "update", path: "报告.ts", added: 1, removed: 0 }, en)).toBe(
+  expect(changedFileTitle({ status: "modified", path: "报告.ts", added: 1, removed: 0 }, en)).toBe(
     "Modified 报告.ts",
   );
   expect(contextSize(128000, en)).toBe("128K context");

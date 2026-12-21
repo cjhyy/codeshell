@@ -165,19 +165,17 @@ jobs:
           set -euo pipefail
           node scripts/run-isolated-node-smoke.mjs packages/desktop/src/renderer/chat/Annotations.browser.fixture.mjs --evidence-dir "$ACCEPTANCE_ROOT/annotations" 2>&1 | tee "$ACCEPTANCE_ROOT/annotations.log"
 
-      - name: expected old-reducer UI failure retains owned browser HOME
+      - name: expected missing-result UI failure retains owned browser HOME
         timeout-minutes: 3
         shell: bash
         run: |
           set -euo pipefail
-          reducer_ref=a3a735643bf6acd1f53d86bb7c13112a6ca8fd18
-          git fetch --no-tags --depth=1 origin "$reducer_ref"
           set +e
-          node scripts/run-isolated-node-smoke.mjs packages/web/scripts/test-subagent-state-browser.mjs --evidence-dir "$ACCEPTANCE_ROOT/subagent-state-failure-retention" --reducer-ref "$reducer_ref" 2>&1 | tee "$ACCEPTANCE_ROOT/subagent-state-failure-retention.log"
+          node scripts/run-isolated-node-smoke.mjs packages/web/scripts/test-subagent-state-browser.mjs --evidence-dir "$ACCEPTANCE_ROOT/subagent-state-failure-retention" --omit-child-result 2>&1 | tee "$ACCEPTANCE_ROOT/subagent-state-failure-retention.log"
           retention_pipe_status=("${PIPESTATUS[@]}")
           set -e
           if [[ "${#retention_pipe_status[@]}" -ne 2 || "${retention_pipe_status[0]}" -ne 1 || "${retention_pipe_status[1]}" -ne 0 ]]; then
-            echo "Expected the fixed old-reducer UI failure Node=1 and tee=0; got ${retention_pipe_status[*]}"
+            echo "Expected the missing-result UI failure Node=1 and tee=0; got ${retention_pipe_status[*]}"
             exit 1
           fi
           node scripts/run-isolated-node-smoke.mjs packages/web/scripts/verify-subagent-failure-home.mjs "$ACCEPTANCE_ROOT/subagent-state-failure-retention" "$GITHUB_SHA"
@@ -212,7 +210,6 @@ jobs:
             ${{ env.ACCEPTANCE_ROOT }}/subagent-state-failure-retention.log
             ${{ env.ACCEPTANCE_ROOT }}/subagent-state-failure-retention/receipt.json
             ${{ env.ACCEPTANCE_ROOT }}/subagent-state-failure-retention/retention-verification.json
-            ${{ env.ACCEPTANCE_ROOT }}/subagent-state-failure-retention/reducer-frozen.ts
             ${{ env.ACCEPTANCE_ROOT }}/subagent-state-failure-retention/*.png
             ${{ env.ACCEPTANCE_ROOT }}/subagent-state-failure-retention/browser.*.log
           if-no-files-found: error
@@ -520,7 +517,7 @@ jobs:
         timeout-minutes: 2
         run: |
           set -euo pipefail
-          node scripts/run-bun-test-shard.mjs --timeout 30000 packages/desktop/src/renderer/messages/fileChangeAggregator.test.ts packages/desktop/src/renderer/types.test.ts packages/desktop/src/renderer/MessageStream.test.tsx packages/desktop/src/renderer/chat/compress.test.ts packages/desktop/src/renderer/panels/ReviewPanel.workspace.test.tsx packages/desktop/src/renderer/messages/externalFileTargets.test.tsx packages/desktop/src/renderer/markdown/splitStreamingMarkdown.test.ts packages/desktop/src/renderer/messages/StreamingMarkdown.test.tsx packages/desktop/src/renderer/Markdown.test.tsx packages/desktop/src/renderer/diff/composeFileEdits.test.ts packages/desktop/src/renderer/diff/composeFileEdits.containment.test.ts packages/coding/src/capability.file-history.test.ts packages/coding/src/tools/apply-patch/backup-targets.execution.test.ts packages/coding/src/tools/apply-patch/backup-targets.test.ts packages/core/src/engine/engine.turn-diff.test.ts packages/core/src/engine/file-history-hook.execution.test.ts packages/core/src/session/turn-diff.fork.test.ts packages/core/src/session/turn-diff.test.ts packages/desktop/src/main/transcript-reader.turn-diff.test.ts packages/desktop/src/renderer/types.turn-diff.test.ts packages/core/src/session/turn-diff.case-alias.test.ts packages/core/src/session/turn-diff.bom.test.ts packages/core/src/runtime/background-shell.utf8-frontier.test.ts packages/core/src/runtime/utf8-cut.test.ts packages/core/src/runtime/ring-file.test.ts packages/desktop/src/renderer/settings/McpSection.lifecycle.test.tsx packages/desktop/src/renderer/settings/McpSection.plugin.test.ts packages/desktop/src/renderer/settings/mcpSettingsPatch.test.ts packages/core/src/plugins/pluginCatalog.test.ts packages/desktop/src/main/plugins-service.test.ts packages/desktop/src/renderer/extensions/uninstallTarget.test.ts packages/desktop/src/main/plugins-service.installation-origin.test.ts 2>&1 | tee "$ACCEPTANCE_ROOT/review-file-aggregation.log"
+          node scripts/run-bun-test-shard.mjs --timeout 30000 packages/desktop/src/renderer/messages/fileChangeAggregator.test.ts packages/desktop/src/renderer/messages/session/migrated/types.items.test.tsx packages/desktop/src/renderer/MessageStream.test.tsx packages/desktop/src/renderer/chat/compress.test.ts packages/desktop/src/renderer/panels/ReviewPanel.workspace.test.tsx packages/desktop/src/renderer/messages/session/migrated/externalFileTargets.items.test.tsx packages/desktop/src/renderer/markdown/splitStreamingMarkdown.test.ts packages/desktop/src/renderer/messages/StreamingMarkdown.test.tsx packages/desktop/src/renderer/Markdown.test.tsx packages/desktop/src/renderer/diff/composeFileEdits.test.ts packages/desktop/src/renderer/messages/session/migrated/composeFileEdits.items.test.tsx packages/coding/src/capability.file-history.test.ts packages/coding/src/tools/apply-patch/backup-targets.execution.test.ts packages/coding/src/tools/apply-patch/backup-targets.test.ts packages/core/src/engine/engine.turn-diff.test.ts packages/core/src/engine/file-history-hook.execution.test.ts packages/core/src/session/turn-diff.fork.test.ts packages/core/src/session/turn-diff.test.ts packages/core/src/session/item-fold/turn-files.test.ts packages/desktop/src/main/turn-diff-source.test.ts packages/desktop/src/renderer/messages/session/migrated/turn-diff.items.test.tsx packages/core/src/session/turn-diff.case-alias.test.ts packages/core/src/session/turn-diff.bom.test.ts packages/core/src/runtime/background-shell.utf8-frontier.test.ts packages/core/src/runtime/utf8-cut.test.ts packages/core/src/runtime/ring-file.test.ts packages/desktop/src/renderer/settings/McpSection.lifecycle.test.tsx packages/desktop/src/renderer/settings/McpSection.plugin.test.ts packages/desktop/src/renderer/settings/mcpSettingsPatch.test.ts packages/core/src/plugins/pluginCatalog.test.ts packages/desktop/src/main/plugins-service.test.ts packages/desktop/src/renderer/extensions/uninstallTarget.test.ts packages/desktop/src/main/plugins-service.installation-origin.test.ts 2>&1 | tee "$ACCEPTANCE_ROOT/review-file-aggregation.log"
 
       - name: branch command argument token regressions
         timeout-minutes: 2
@@ -553,7 +550,7 @@ jobs:
         run: |
           set -euo pipefail
           node scripts/run-bun-test-shard.mjs --timeout 30000 packages/core/src/capability-control/service.literal-override.test.ts packages/core/src/capability-control/service.test.ts 2>&1 | tee "$ACCEPTANCE_ROOT/mcp-project-overrides.log"
-          node scripts/run-bun-test-shard.mjs --timeout 30000 packages/desktop/src/renderer/app/useTranscriptBuckets.goal-null.test.tsx packages/desktop/src/renderer/transcriptHydration.test.ts packages/desktop/src/renderer/transcriptsReducer.test.ts 2>&1 | tee "$ACCEPTANCE_ROOT/goal-hydration.log"
+          node scripts/run-bun-test-shard.mjs --timeout 30000 packages/desktop/src/renderer/messages/session/migrated/goal-null.items.test.tsx packages/desktop/src/renderer/messages/session/migrated/workbenchGoal.items.test.tsx packages/desktop/src/renderer/messages/session/migrated/transcriptHydration.items.test.tsx packages/desktop/src/renderer/app/mainChatLocal.test.ts 2>&1 | tee "$ACCEPTANCE_ROOT/goal-hydration.log"
           node scripts/run-bun-test-shard.mjs --timeout 30000 packages/server/src/attachment-service.retention.test.ts 2>&1 | tee "$ACCEPTANCE_ROOT/attachment-retention.log"
           node scripts/run-bun-test-shard.mjs --timeout 30000 packages/server/src/attachment-service.test.ts 2>&1 | tee "$ACCEPTANCE_ROOT/attachment-service.log"
           node scripts/run-bun-test-shard.mjs --timeout 30000 packages/server/src/attachment-service.cold-module.test.ts 2>&1 | tee "$ACCEPTANCE_ROOT/attachment-cold-module.log"

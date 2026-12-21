@@ -1,4 +1,6 @@
+import { registerFixtureSessions } from "./workbench-directory-fixture.mjs";
 /* global window, performance */
+import { createWorkbenchDraft } from "./workbench-session-fixture.mjs";
 import assert from "node:assert/strict";
 import { desktopBenchmarkBuild } from "./desktop-benchmark-build.mjs";
 import { mkdir, readFile, readdir, rename, writeFile } from "node:fs/promises";
@@ -31,7 +33,6 @@ const build = await desktopBenchmarkBuild(appDir);
 const isolated = await makeIsolatedElectronHome("codeshell-host-index-");
 const rows = 5000;
 const pageSize = 20;
-const streamSession = "benchmark-live-session";
 const streamPrompt = "Stream the local index benchmark fixture.";
 const cwd = join(isolated.codeShellHome, "no-repo");
 let app, model, writer;
@@ -69,6 +70,13 @@ async function seedSessions() {
       }),
     );
   }
+  await registerFixtureSessions(
+    isolated.codeShellHome,
+    Array.from({ length: rows }, (_, i) => ({
+      id: "bench-" + String(i).padStart(5, "0"),
+      createdAt: i + 1,
+    })),
+  );
   const index = createSessionIndex(root);
   try {
     assert.equal((await index.list({ limit: pageSize })).sessions.length, pageSize);
@@ -88,11 +96,14 @@ async function ready(page) {
         const pause = began + n * periodMs - performance.now();
         if (pause > 0) await new Promise((done) => setTimeout(done, pause));
         const start = performance.now();
-        const result = await window.codeshell.listDiskSessions({ limit: pageSize });
+        const result = await window.codeshell.sessionV3.listProject(
+          window.codeshell.sessionV3.unassignedProject,
+          pageSize,
+        );
         const end = performance.now();
         if (
           result.sessions.length !== pageSize ||
-          !result.sessions.some((row) => row.id.startsWith("bench-"))
+          !result.sessions.some((row) => row.sessionId.startsWith("bench-"))
         )
           throw Error("Seeded index page missing");
         samples.push({
@@ -104,7 +115,7 @@ async function ready(page) {
       return samples;
     };
     window.codeshell.onStreamEvent(({ sessionId, event }) => {
-      if (sessionId !== "benchmark-live-session") return;
+      if (sessionId !== window.hostIndexStream.sessionId) return;
       if (event.type === "text_delta") window.hostIndexStream.frames++;
       if (event.type === "turn_complete") {
         window.hostIndexStream.terminal = Date.now();
@@ -213,8 +224,10 @@ try {
     rows,
   );
   raw.idle = await Promise.all(pages.map((page) => readPage(page, 200)));
+  const streamSession = await createWorkbenchDraft(first);
   await first.evaluate(
     ({ cwd, streamSession, streamPrompt }) => {
+      window.hostIndexStream.sessionId = streamSession;
       void window.codeshell
         .run(streamPrompt, {
           sessionId: streamSession,

@@ -1,6 +1,5 @@
 /** Actual Workbench/useHubController/ProtocolClient against owned HTTP/WS responses.
- * No Core/Host/Engine/provider runs. Optional --reducer-ref freezes only the
- * reducer from a local commit; all cases, guards and other sources stay identical.
+ * Optional --omit-child-result tests evidence retention after a controlled UI failure.
  * Run with run-isolated-node-smoke.mjs --evidence-dir <fresh outside directory>. */
 /* global window, document, navigator */
 import assert from "node:assert/strict";
@@ -19,12 +18,10 @@ import { watchElectronTestProcess } from "../../desktop/scripts/electron-test-wa
 assert.equal(process.env.NODE_ENV, "test", "Use the isolated Node smoke runner");
 assert.equal(process.env.CODE_SHELL_TEST_HOME, path.join(process.env.HOME, ".code-shell"));
 const args = process.argv.slice(2);
+const omitChildResult = args[2] === "--omit-child-result";
 assert.ok(
-  (args.length === 2 || args.length === 4) &&
-    args[0] === "--evidence-dir" &&
-    args[1] &&
-    (args.length === 2 || (args[2] === "--reducer-ref" && /^[a-f0-9]{40}$/.test(args[3]))),
-  "Expected --evidence-dir <new outside directory> [--reducer-ref <full local commit>]",
+  args[0] === "--evidence-dir" && args[1] && args.length === (omitChildResult ? 3 : 2),
+  "Expected --evidence-dir <new outside directory> [--omit-child-result]",
 );
 const repo = await realpath(fileURLToPath(new URL("../../..", import.meta.url)));
 const requested = path.resolve(args[1]);
@@ -50,7 +47,7 @@ const write = (name, value) =>
 const hash = (value) => createHash("sha256").update(value).digest("hex");
 const git = (...args) =>
   children.execFileSync("git", args, { cwd: repo, encoding: "utf8", timeout: 5000 }).trim();
-const reducerPath = "packages/web/src/lib/streamReducer.ts";
+import { HubV3Fixture } from "./hub-v3-fixture.mjs";
 const cases = [],
   failures = [],
   rendererErrors = [],
@@ -67,7 +64,7 @@ const report = {
   sourceHead: git("rev-parse", "HEAD"),
   sourceDirty: git("status", "--porcelain", "--untracked-files=no") !== "",
   fixtureSHA256: hash(await readFile(fileURLToPath(import.meta.url))),
-  reducerRef: args[3] ?? null,
+  omitChildResult,
   cases,
   failures,
   rendererErrors,
@@ -77,7 +74,7 @@ const report = {
   rpc,
   requests,
   boundary:
-    "Actual Chromium Workbench/useHubController/ProtocolClient and production CSS at 1280/390. Owned HTTP/JSON-RPC WS Host replies only; no Core, Engine, provider, account, real repository or native app. Browser routes/init guards and Node exact-origin refusal are test confinement, not an OS egress sandbox. Legacy paired Mobile adapter is not covered.",
+    "Actual Chromium Workbench/useHubController/ProtocolClient and production CSS at 1280/390. Owned HTTP/JSON-RPC WS Host replies only; no Core, Engine, provider, account, real repository or native app. Browser routes/init guards and Node exact-origin refusal are test confinement, not an OS egress sandbox. Paired Mobile adapter is not covered.",
 };
 await write("receipt.json", report);
 const homeRoot = path.join(evidence, "private-browser");
@@ -204,27 +201,6 @@ try {
     }
   };
   const source = `import React from 'react';import{createRoot}from'react-dom/client';import{Workbench}from'./Workbench';import{useHubController}from'./useHubController';function Fixture(){const controller=useHubController({hub:true});window.ownedController=controller;return <Workbench controller={controller}/>};createRoot(document.getElementById('root')).render(<React.StrictMode><Fixture/></React.StrictMode>);`;
-  let frozen;
-  if (args[3]) {
-    assert.equal(git("rev-parse", "--verify", `${args[3]}^{commit}`), args[3]);
-    frozen = children.execFileSync("git", ["show", `${args[3]}:${reducerPath}`], {
-      cwd: repo,
-      encoding: "utf8",
-      timeout: 5000,
-      maxBuffer: 256 * 1024,
-    });
-    await write("reducer-frozen.ts", frozen);
-  }
-  // The historical API had one reducer. Current call sites use a second
-  // export for the scoped feed; route it to the old implementation verbatim.
-  const legacyExport =
-    frozen !== undefined && !/export function reduceScopedStream\b/.test(frozen)
-      ? "\nexport { reduceStream as reduceScopedStream };\n"
-      : "";
-  if (legacyExport) report.reducerExportAlias = "reduceStream as reduceScopedStream";
-  report.reducerSHA256 = hash(frozen ?? (await readFile(path.join(repo, reducerPath))));
-  // The only workspace package entry the Web browser bundle may use: Core's
-  // dependency-free session-v2 protocol, read from the source its export is built from.
   const sessionV2Entry = "@cjhyy/code-shell-core/session-v2";
   const coreExports = JSON.parse(
     await readFile(path.join(repo, "packages/core/package.json"), "utf8"),
@@ -246,18 +222,10 @@ try {
         name: "owned-source-only",
         setup(builder) {
           builder.onResolve({ filter: /^@cjhyy\// }, (args) => {
+            if (args.path === "@cjhyy/code-shell-session-client")
+              return { path: path.join(repo, "packages/session-client/src/index.ts") };
             if (args.path === sessionV2Entry) return { path: sessionV2Source };
             throw Error(`Runtime workspace package import refused: ${args.path}`);
-          });
-          builder.onLoad({ filter: /streamReducer\.ts$/ }, (args) => {
-            assert.equal(args.path, path.join(repo, reducerPath));
-            return frozen === undefined
-              ? undefined
-              : {
-                  contents: frozen + legacyExport,
-                  loader: "ts",
-                  resolveDir: path.dirname(args.path),
-                };
           });
         },
       },
@@ -279,13 +247,14 @@ try {
         !/(?:^|[/\\])(?:dist|out)(?:[/\\])/.test(input),
         "Read production source, not shared build output",
       );
-      report.productSources[input] = hash(
-        resolved === path.join(repo, reducerPath) && frozen !== undefined
-          ? frozen
-          : await readFile(resolved),
-      );
+      report.productSources[input] = hash(await readFile(resolved));
     }
   }
+  const hub = new HubV3Fixture(hubHost, hubProject);
+  hub.live = true;
+  const childrenByParent = new Map();
+  let sequence,
+    ordinal = 100;
   sockets = new WebSocketServer({ server, path: "/ws" });
   const reply = (socket, id, result) => {
     if (socket.readyState === WebSocket.OPEN)
@@ -297,41 +266,29 @@ try {
         const request = JSON.parse(String(raw));
         rpc.push(request);
         const { id, method, params } = request;
-        if (method === "agent/query" && params.type === "sessions")
-          return reply(socket, id, {
-            type: "sessions",
-            data: [...sessions.values()].map((v) => v.summary),
-          });
         if (method === "serve/approval.snapshot")
           return reply(socket, id, { approvals: [], leases: [] });
-        if (method === "agent/query" && params.type === "session_detail") {
-          const session = sessions.get(params.sessionId);
-          assert.ok(session, "Only owned sessions can be restored");
-          return reply(socket, id, { type: "session_detail", data: session.detail });
+        if (method === "session-v2/items/list") {
+          assert.equal(params.parentItemId, "bg");
+          return reply(socket, id, { data: childrenByParent.get(params.sessionId) });
         }
-        if (method === "agent/query" && params.type === "output_journal")
-          return reply(socket, id, { type: "output_journal", data: { status: "unavailable" } });
-        // The Hub's ordinary input (packages/server/src/serve/hub-session-input.ts):
-        // a session-v2 handshake, owned Sessions resolve as registered, and a
-        // submission is answered once dispatched; its receipt is confirmed later.
-        if (method === "initialize") {
-          assert.ok(
-            params.sessionVersions?.includes(2) && params.inputReceipts && params.ordinaryInput,
-          );
-          return reply(socket, id, {
-            sessionVersion: 2,
-            hostId: hubHost,
-            capabilities: {
-              methods: ["session-v2/projects/list"],
-              maxPageFrames: 64,
-              inputReceipts: true,
-              ordinaryInput: true,
-            },
-          });
-        }
-        if (method === "session-v2/resolve") {
-          assert.ok(params.hostId === hubHost && sessions.has(params.sessionId));
-          return reply(socket, id, { kind: "v2", projectId: hubProject });
+        if (
+          method === "initialize" ||
+          (method.startsWith("session-v2/") &&
+            method !== hubSubmit &&
+            method !== "session-v2/sessions/getInputReceipt")
+        ) {
+          const response = hub.answer(request);
+          reply(socket, id, response.result);
+          if (method === "session-v2/sessions/subscribe") {
+            sequence = 1;
+            sendNotice("session-v2/synchronized", {
+              subscriptionId: response.result.subscriptionId,
+              n: sequence,
+              watermark: response.result.watermark,
+            });
+          }
+          return;
         }
         if (method === hubSubmit) {
           assert.ok(params.hostId === hubHost && params.projectId === hubProject);
@@ -359,7 +316,7 @@ try {
             revision: 0,
             sessions: [...new Set(ids)].map((sessionId) => ({
               sessionId,
-              running: sessions.get(sessionId).detail.running,
+              running: sessions.get(sessionId).summary.running,
             })),
           });
         }
@@ -374,18 +331,41 @@ try {
       }
     }),
   );
-  const notify = (sessionId, event) => {
-    assert.ok(sessions.has(sessionId));
+  const sendNotice = (method, params) => {
     for (const socket of sockets.clients)
       if (socket.readyState === WebSocket.OPEN)
-        socket.send(
-          JSON.stringify({
-            jsonrpc: "2.0",
-            method: "agent/streamEvent",
-            params: { sessionId, event },
-          }),
-        );
+        socket.send(JSON.stringify({ jsonrpc: "2.0", method, params }));
   };
+  const running = (sessionId, value) => {
+    sessions.get(sessionId).summary.running = value;
+    sendNotice("serve/sessionStatus", { sessionId, running: value, revision: ++ordinal });
+  };
+  const createItem = (id, itemId, fields) => ({
+    turnId: hub.turns.get(id)[0].turnId,
+    itemId,
+    ordinal: ++ordinal,
+    updatedOrdinal: ordinal,
+    ordinalInFrame: 0,
+    source: { channel: "native" },
+    status: "completed",
+    ...fields,
+  });
+  const publish = (id, item) => {
+    sendNotice("session-v2/item/updated", {
+      subscriptionId: "s-" + id,
+      n: ++sequence,
+      item: { ...item, updatedOrdinal: ++ordinal },
+    });
+  };
+  const childItem = (id, itemId, name) =>
+    createItem(id, itemId, {
+      type: "subAgent",
+      agentKind: "native",
+      agentId: itemId,
+      description: name,
+      childCount: 0,
+      status: "inProgress",
+    });
   const originalSpawn = children.spawn;
   children.spawn = function (command, values, options) {
     if (values?.some((value) => String(value).includes("agent-server-stdio"))) {
@@ -495,34 +475,22 @@ try {
     page.evaluate(() => ({
       run: window.ownedController.chat.run,
       running: window.ownedController.running,
-      live: window.ownedController.chat.liveByAgent,
-      items: window.ownedController.chat.items,
+      items: window.ownedController.sessionFeed?.items ?? [],
     }));
   const start = async (id, width) => {
-    const text = `Saved owned parent ${id}`;
+    const text = "Saved owned parent " + id;
     sessions.set(id, {
-      summary: {
-        cwd: "/owned-fixture",
-        sessionId: id,
-        title: id,
-        startedAt: sessions.size + 1,
-        model: "owned-no-model",
-        status: "completed",
-        turnCount: 1,
-        running: false,
-      },
-      detail: {
-        state: {},
-        transcript: [{ message: { role: "assistant", content: text } }],
-        running: false,
-      },
+      summary: { sessionId: id, cwd: "/owned-fixture", title: id, running: false },
     });
+    hub.session(id, [{ answer: text }]);
     await page.setViewportSize({ width, height: 900 });
-    await page.goto(`${origin}/?session=${id}`);
+    await page.goto(origin + "/?session=" + id);
     await page.getByText(text, { exact: true }).waitFor();
     await until(
-      async () => !(await page.evaluate(() => window.ownedController.loading)),
-      "Actual snapshot must finish",
+      async () =>
+        !(await page.evaluate(() => window.ownedController.loading)) &&
+        rpc.some((r) => r.method === "session-v2/sessions/subscribe" && r.params.sessionId === id),
+      "Subscribed to the active Session",
     );
     await input.waitFor({ state: "visible" });
   };
@@ -594,63 +562,40 @@ try {
       item.draftBefore = await input.inputValue();
       const parentRun = (await state()).run;
       item.beforeChild = await state();
-      notify(id, {
-        type: "agent_start",
-        agentId: "owned-background",
-        name: "Owned background child",
-      });
-      for (const event of [
-        { type: "stream_request_start" },
-        { type: "text_delta", text: `Owned child details ${width}` },
-        { type: "thinking_delta", text: "Owned background reasoning" },
-        {
-          type: "tool_use_start",
-          toolCall: {
-            id: `bg-tool-${width}`,
-            toolName: "Read",
-            args: { path: "owned/background.txt" },
-          },
-        },
-      ]) {
-        notify(id, { ...event, agentId: "owned-background" });
-        await until(async () => {
-          const value = await state();
-          return event.type === "stream_request_start"
-            ? Boolean(value.live["owned-background"])
-            : event.type === "tool_use_start"
-              ? value.items.some((v) => v.id === `bg-tool-${width}`)
-              : value.items.some(
-                  (v) =>
-                    v.kind === "assistant" &&
-                    v.agentId === "owned-background" &&
-                    (event.type === "text_delta" ? v.text : v.reasoning).includes(event.text),
-                );
-        }, "Actual child notification must reach reducer");
-        assert.equal(
-          (await state()).run,
-          parentRun,
-          `${event.type} must preserve completed parent state`,
-        );
-        assert.equal(await send.isEnabled(), true, "Background child must leave Send enabled");
-        assert.equal(await input.inputValue(), item.draftBefore);
-      }
-      notify(id, {
-        type: "tool_result",
-        agentId: "owned-background",
-        result: { id: `bg-tool-${width}`, result: "Owned background tool result", isError: false },
-      });
-      await until(
-        async () => (await state()).items.some((v) => v.id === `bg-tool-${width}` && v.done),
-        "Owned background tool result must complete its actual card",
+      const bg = childItem(id, "bg", "Owned background child");
+      publish(id, bg);
+      const row = page.locator(".subagent-row").filter({ hasText: bg.description });
+      await row.getByText("inProgress").waitFor();
+      assert.equal((await state()).run, parentRun);
+      assert.equal(await send.isEnabled(), true);
+      childrenByParent.set(id, [
+        createItem(id, "message", {
+          type: "agentMessage",
+          parentItemId: "bg",
+          text: { text: "Owned child details" },
+        }),
+        createItem(id, "reason", {
+          type: "reasoning",
+          parentItemId: "bg",
+          text: { text: "Owned background reasoning" },
+        }),
+        createItem(id, "tool", {
+          type: "toolCall",
+          toolName: "Read",
+          parentItemId: "bg",
+          result: { text: omitChildResult ? "Incomplete" : "Owned background tool result" },
+        }),
+      ]);
+      publish(id, { ...bg, status: "completed", childCount: 3 });
+      await row.getByText("completed", { exact: false }).waitFor();
+      await row.click();
+      await page.getByText("Owned child details", { exact: true }).waitFor();
+      assert.equal(
+        await page.locator(".message-tool-card pre").last().textContent(),
+        "Owned background tool result",
       );
-      notify(id, { type: "assistant_message", agentId: "owned-background" });
-      notify(id, { type: "turn_complete", agentId: "owned-background", reason: "completed" });
-      notify(id, { type: "agent_end", agentId: "owned-background" });
-      const childRow = page.locator(".subagent-row").filter({ hasText: "Owned background child" });
-      await childRow
-        .locator(".subagent-row-meta")
-        .getByText(/已完成/)
-        .waitFor();
+      assert.equal((await state()).run, parentRun);
+      assert.equal(await input.inputValue(), item.draftBefore);
       assert.equal(await send.isEnabled(), true);
       await hit(send);
       await page.screenshot({
@@ -679,45 +624,34 @@ try {
       const id = `error-${width}`;
       await start(id, width);
       item.sessionId = id;
-      for (const agentId of [undefined, "owned-child-a", "owned-child-b"]) {
-        notify(id, { type: "stream_request_start", ...(agentId ? { agentId } : {}) });
-        notify(id, {
-          type: "text_delta",
-          text: agentId ?? "Owned live parent",
-          ...(agentId ? { agentId } : {}),
-        });
-      }
-      await page.getByText("Owned live parent", { exact: false }).waitFor();
+      running(id, true);
+      const parent = createItem(id, "parent", {
+        type: "agentMessage",
+        text: { text: "Owned live parent" },
+        status: "inProgress",
+      });
+      const a = childItem(id, "a", "owned-child-a"),
+        b = childItem(id, "b", "owned-child-b");
+      for (const entry of [parent, a, b]) publish(id, entry);
       await stop.waitFor({ state: "visible" });
+      await page.getByText("owned-child-b", { exact: true }).waitFor();
       item.before = await state();
-      notify(id, { type: "error", agentId: "owned-child-a", error: "Owned scoped child failure" });
-      await page
-        .locator(".msg.error")
-        .getByText("Owned scoped child failure", { exact: true })
-        .waitFor();
+      publish(id, { ...a, status: "failed", error: { text: "Owned scoped child failure" } });
+      await page.getByText("Owned scoped child failure", { exact: true }).waitFor();
       item.afterError = await state();
       assert.equal(item.afterError.run, "running");
       assert.equal(await stop.isEnabled(), true);
-      assert.equal(item.afterError.live[""], item.before.live[""]);
-      assert.equal(item.afterError.live["owned-child-b"], item.before.live["owned-child-b"]);
-      assert.equal(item.afterError.live["owned-child-a"], undefined);
-      const failed = page.locator(".msg.assistant").filter({ hasText: "owned-child-a" });
-      assert.equal(await failed.count(), 1, "Failed child must retain its actual bubble");
-      assert.equal(
-        await failed.locator(".message-streaming").count(),
-        0,
-        "Only failed child bubble must stop streaming",
-      );
-      notify(id, { type: "text_delta", text: " continues after child failure" });
-      notify(id, { type: "text_delta", agentId: "owned-child-b", text: " sibling continues" });
+      for (const entry of [parent, a, b])
+        assert.equal(
+          item.afterError.items.find((v) => v.itemId === entry.itemId).status,
+          entry === a ? "failed" : "inProgress",
+        );
+      publish(id, { ...parent, text: { text: "Owned live parent continues after child failure" } });
+      publish(id, { ...b, lastActivity: "Sibling continues" });
       await page
-        .locator(".message-streaming")
         .getByText("Owned live parent continues after child failure", { exact: false })
         .waitFor();
-      await page
-        .locator(".message-streaming")
-        .getByText("owned-child-b sibling continues", { exact: false })
-        .waitFor();
+      await page.getByText("Sibling continues", { exact: true }).waitFor();
       await hit(stop);
       await page.screenshot({
         path: path.join(evidence, `${width}-child-error-parent-live-before-stop.png`),
@@ -731,7 +665,7 @@ try {
       item.actualCancelRequests = rpc.filter(
         (v) => v.method === "agent/cancel" && v.params.sessionId === id,
       );
-      notify(id, { type: "turn_complete", reason: "aborted_streaming" });
+      running(id, false);
       await send.waitFor({ state: "visible" });
     });
     await runCase(`${width}-ordered-orphan-results-clean-identically`, async (item) => {
@@ -739,42 +673,33 @@ try {
       await start(id, width);
       for (const order of ["ordered", "orphan"]) {
         const toolId = `tool-${order}-${width}`;
-        const start = {
-          type: "tool_use_start",
-          toolCall: { id: toolId, toolName: "Read", args: { path: `owned/${order}.txt` } },
-        };
-        const result = {
-          type: "tool_result",
+        const tool = createItem(id, toolId, {
+          type: "toolCall",
+          toolCallId: toolId,
+          toolName: "Read",
+        });
+        if (order === "ordered") publish(id, { ...tool, status: "inProgress" });
+        publish(id, {
+          ...tool,
           result: {
-            id: toolId,
-            result:
-              "Visible owned answer.\n<system-reminder>OWNED_MODEL_NOTE_MUST_BE_HIDDEN</system-reminder>\n",
-            isError: false,
+            text: "Visible owned answer.\n<system-reminder>OWNED_MODEL_NOTE_MUST_BE_HIDDEN</system-reminder>\n",
           },
-        };
-        for (const event of order === "ordered" ? [start, result] : [result, start])
-          notify(id, event);
+        });
       }
       await until(
-        async () => (await state()).items.filter((v) => v.kind === "tool" && v.done).length === 2,
-        "Both orderings must complete through ProtocolClient",
+        async () =>
+          (await state()).items.filter((v) => v.type === "toolCall" && v.status === "completed")
+            .length === 2,
+        "Both completed cards are visible",
       );
-      const group = page.locator(".message-process");
-      const summary = group.getByRole("button").first();
-      await summary.waitFor();
-      if ((await summary.getAttribute("aria-expanded")) === "false") await summary.click();
-      const tools = group.locator(".message-tool-card");
-      await tools.nth(1).waitFor();
+      const tools = page.locator(".message-tool-card");
       assert.equal(await tools.count(), 2);
       item.actualRenderedResults = [];
       for (let i = 0; i < 2; i++) {
         const tool = tools.nth(i);
         await hit(tool.locator("summary"));
         await tool.locator("summary").click();
-        item.actualRenderedResults.push(
-          await tool.locator(".message-tool-section").last().locator("pre").textContent(),
-        );
-        assert.equal(await tool.locator(".message-tool-status").textContent(), "已完成");
+        item.actualRenderedResults.push(await tool.locator("pre").last().textContent());
       }
       assert.deepEqual(item.actualRenderedResults, [
         "Visible owned answer.\n",

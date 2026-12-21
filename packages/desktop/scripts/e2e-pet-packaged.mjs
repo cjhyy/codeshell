@@ -1,6 +1,7 @@
 /* Signed official packaged Electron → its Node-mode worker → Pet → cold reload.
  * Local scripted model and a fixed-version synthetic installed MCP plugin only. */
 /* global window */
+import { createWorkbenchDraft } from "./workbench-session-fixture.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
@@ -242,9 +243,10 @@ async function registerProject(win) {
     await win.evaluate(() => window.codeshell.projectRegistry.createFromPicker());
     const registered = await win.evaluate(async (path) => {
       const projects = await window.codeshell.projectRegistry.list();
-      return projects.some((entry) => entry.roots.some((root) => root.path === path));
+      return projects.find((entry) => entry.roots.some((root) => root.path === path))?.id;
     }, project);
     assert.ok(registered, "The production folder picker did not register the synthetic project");
+    return registered;
   } finally {
     await app.evaluate(() => globalThis.__petRuntimeRestorePicker?.());
   }
@@ -341,26 +343,29 @@ try {
     "Manager turn exposed execution or MCP tools",
   );
   const memory = await win.evaluate(() => window.codeshell.pet.addMemory("Runtime fixture memory"));
-  await registerProject(win);
+  const projectId = await registerProject(win);
+  const sessionId = await createWorkbenchDraft(win, projectId);
   const work = await win.evaluate(
-    ({ project }) =>
+    ({ project, projectId, sessionId }) =>
       window.codeshell.run("RUNTIME_WORK: reply briefly", {
         cwd: project,
-        sessionId: "runtime-work-proof",
+        projectId,
+        sessionId,
         clientMessageId: "runtime-work-input",
       }),
-    { project },
+    { project, projectId, sessionId },
   );
   assert.equal(work.reason, "completed");
-  assert.equal(work.sessionId, "runtime-work-proof");
+  assert.equal(work.sessionId, sessionId);
   const continuedWork = await win.evaluate(
-    ({ project }) =>
+    ({ project, projectId, sessionId }) =>
       window.codeshell.run("RUNTIME_WORK_CONTINUE: continue this same work", {
         cwd: project,
-        sessionId: "runtime-work-proof",
+        projectId,
+        sessionId,
         clientMessageId: "runtime-work-continued",
       }),
-    { project },
+    { project, projectId, sessionId },
   );
   assert.equal(continuedWork.reason, "completed");
   assert.equal(continuedWork.sessionId, work.sessionId);

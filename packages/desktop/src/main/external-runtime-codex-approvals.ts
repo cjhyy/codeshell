@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+
 /** The presentation lives beside the Codex runtime; DriveAgent's Codex worker reads it too. */
 export { codexNativeApprovalPresentation } from "@cjhyy/code-shell-capability-coding/external-runtimes";
 
@@ -37,7 +39,11 @@ function objectOf(value: unknown): Record<string, unknown> | undefined {
  */
 export async function answerCodexUserInput(
   rawParams: unknown,
-  ask: (question: string, options: Record<string, unknown>) => Promise<{ answer?: string }>,
+  ask: (
+    question: string,
+    options: Record<string, unknown>,
+    source: Record<string, string>,
+  ) => Promise<{ answer?: string }>,
   current: () => boolean,
 ): Promise<{ answers: Record<string, { answers: string[] }> }> {
   if (!current()) return { answers: {} };
@@ -64,11 +70,21 @@ export async function answerCodexUserInput(
             : [];
         })
       : undefined;
-    const decision = await ask(prompt, {
-      ...(typeof question.header === "string" ? { header: question.header } : {}),
-      ...(options && options.length > 0 ? { options } : {}),
-    });
-    if (current() && decision.answer) answers[id] = { answers: [decision.answer] };
+    const decision = await ask(
+      prompt,
+      {
+        toolCallId: randomUUID(),
+        ...(typeof question.header === "string" ? { header: question.header } : {}),
+        ...(options && options.length > 0 ? { options } : {}),
+      },
+      {
+        providerQuestionId: id,
+        ...(typeof params.itemId === "string" && { providerItemId: params.itemId }),
+        ...(typeof params.turnId === "string" && { providerTurnId: params.turnId }),
+      },
+    );
+    if (!current()) return { answers: {} };
+    if (decision.answer) answers[id] = { answers: [decision.answer] };
   }
   return { answers };
 }

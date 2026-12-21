@@ -11,7 +11,6 @@ import type { GitOperations } from "./git-operations.js";
 import type { LabFileOperations } from "./optimization-lab-project.js";
 import type { PendingApprovalOperations } from "./pending-approvals.js";
 import type { ApprovalLogOperations } from "./approval-log.js";
-import type { RoomHistoryOperations } from "./room-history.js";
 import type { MarketplaceOperations, PluginPackageOperations } from "./plugin-library.js";
 import type { ProfileLibraryOperations } from "./profile-library.js";
 import type { ConfiguredMcpProbe } from "./configured-mcp-probe.js";
@@ -20,6 +19,7 @@ import type { WechatLoginOperations } from "./wechat-login.js";
 import type { NativeCcRoomReads } from "./cc-room-reads.js";
 import type { MediaProtocolOperations } from "./media-protocol-operations.js";
 import type { AttachmentOperations } from "./attachment-operations.js";
+import type { SessionAttachmentSaveOperations } from "./session-attachment-save.js";
 import type { ActivityOperations } from "./activity-history-contracts.js";
 import type { PrivateMemoryReads, MemoryOperations } from "./memory-contracts.js";
 import type { CronCommand } from "../host/automation/commands.js";
@@ -31,7 +31,6 @@ import type { DesktopHostIdentity } from "./desktop-host-protocol.js";
 import type { CatalogEdits } from "./catalog-edits.js";
 import type { ProjectRegistryOperations } from "./project-registry-operations.js";
 import type { RendererConfigurationTarget } from "./renderer-configuration.js";
-import type { SessionCatalogApi } from "./session-catalog.js";
 
 type Operation<F extends (...args: any[]) => Promise<unknown>> = {
   input: Parameters<F>[0];
@@ -40,11 +39,64 @@ type Operation<F extends (...args: any[]) => Promise<unknown>> = {
 
 /** Private calls from authenticated Electron adapters. These methods are never
  * registered on a renderer port or exposed by the window preload. */
-export interface ShellBusinessOperations extends CookieFileOperations, AgentDefinitionChanges, MimiAttentionOperations, GoalRecoveryOperations, ProjectMigrationOperations, MimiReplyOperations, MimiChatOperations, MimiProjectionOperations, MimiFollowUpOperations, MarketplaceOperations, PluginPackageOperations, GitOperations, PendingApprovalOperations, LabFileOperations, ConfiguredMcpProbe, RoomHistoryOperations, SkillOperations, MediaProtocolOperations, AttachmentOperations, WechatLoginOperations, ActivityOperations, NativeCcRoomReads, MemoryOperations, PrivateMemoryReads, ProjectRegistryOperations, CatalogEdits, ProfileLibraryOperations {
+export interface ShellBusinessOperations
+  extends
+    CookieFileOperations,
+    AgentDefinitionChanges,
+    MimiAttentionOperations,
+    GoalRecoveryOperations,
+    ProjectMigrationOperations,
+    MimiReplyOperations,
+    MimiChatOperations,
+    MimiProjectionOperations,
+    MimiFollowUpOperations,
+    MarketplaceOperations,
+    PluginPackageOperations,
+    GitOperations,
+    PendingApprovalOperations,
+    LabFileOperations,
+    ConfiguredMcpProbe,
+    SkillOperations,
+    MediaProtocolOperations,
+    AttachmentOperations,
+    SessionAttachmentSaveOperations,
+    WechatLoginOperations,
+    ActivityOperations,
+    NativeCcRoomReads,
+    MemoryOperations,
+    PrivateMemoryReads,
+    ProjectRegistryOperations,
+    CatalogEdits,
+    ProfileLibraryOperations {
+  "session/admitRun": {
+    input: import("../main/desktop-host/session-run-admission.js").RunAdmissionRequest;
+    result: import("@cjhyy/code-shell-host/session-v2").RunAdmission;
+  };
+  "session/assertRunAdmission": {
+    input: {
+      request: import("../main/desktop-host/session-run-admission.js").RunAdmissionRequest;
+      admission: import("@cjhyy/code-shell-host/session-v2").RunAdmission;
+    };
+    result: void;
+  };
+  "session/archiveState": {
+    input: string;
+    result: ReturnType<
+      import("@cjhyy/code-shell-host/session-v2").SessionV2Directory["archiveState"]
+    >;
+  };
   "mobile/sessionV2Host": { input: undefined; result: string };
+  "mobile/directorySnapshot": {
+    input: { deviceId: string; viewerId: string; projectId?: string };
+    result: import("@cjhyy/code-shell-host/session-v2").DirectorySnapshot;
+  };
   "mobile/sessionV2Read": {
     input: {
       deviceId: string;
+      viewerId?: string;
+      sessionVersion?: 3;
+      push?: boolean;
+      sessionPush?: boolean;
       method: import("@cjhyy/code-shell-core/session-v2").MobileHostReadMethod;
       params: unknown;
       draft?: import("../main/desktop-host/session-v2-methods.js").MobileDraftRoot;
@@ -52,29 +104,37 @@ export interface ShellBusinessOperations extends CookieFileOperations, AgentDefi
     result: import("@cjhyy/code-shell-core/session-v2").MobileSessionReadReply;
   };
   "mobile/sessionV2Reserve": {
-    input: { deviceId: string; params: unknown; draft?: import("../main/desktop-host/session-v2-methods.js").MobileDraftRoot };
+    input: {
+      deviceId: string;
+      params: unknown;
+      draft?: import("../main/desktop-host/session-v2-methods.js").MobileDraftRoot;
+    };
     result: import("../main/desktop-host/session-v2-methods.js").MobileInputAdmission;
   };
   "mobile/sessionV2Reject": {
     input: [import("@cjhyy/code-shell-core/session-v2").SessionInputKey, string, string];
     result: void;
   };
-  "mobile/sessionAttachment": {
+  "mobile/sessionAttachmentV3": {
     input: {
       deviceId: string;
-      params: import("@cjhyy/code-shell-core/session-v2").SessionAttachmentParams;
+      params: import("@cjhyy/code-shell-core/session-v2").SessionAttachmentParamsV3;
     };
     result: import("@cjhyy/code-shell-host/session-v2").SessionAttachmentRead;
   };
-  "mobile/sessionV2Registered": { input: string[]; result: string[] };
   "approvalLog/append": ApprovalLogOperations["approvalLog/append"];
   "approvalLog/list": ApprovalLogOperations["approvalLog/list"];
   "approvalLog/importLegacy": ApprovalLogOperations["approvalLog/importLegacy"];
   "approvalLog/recordDecision": ApprovalLogOperations["approvalLog/recordDecision"];
-  "sources/addLinkedFiles": { input: import("./linked-file-sources.js").LinkedFileCommit; result: {sourceIds:string[]} };
+  "sources/addLinkedFiles": {
+    input: import("./linked-file-sources.js").LinkedFileCommit;
+    result: { sourceIds: string[] };
+  };
   "files/turnHistory": {
     input: { sessionId: string; action: "state" | "undo" | "redo" };
-    result: import("../main/file-history-service.js").TurnUndoState | import("../main/file-history-service.js").TurnUndoResult[];
+    result:
+      | import("../main/file-history-service.js").TurnUndoState
+      | import("../main/file-history-service.js").TurnUndoResult[];
   };
   "focus/log": {
     input: import("./focus-log.js").FocusLogCall;
@@ -86,24 +146,56 @@ export interface ShellBusinessOperations extends CookieFileOperations, AgentDefi
   };
   "sessions/archive": { input: { sessionId: string; archivedAt?: number }; result: void };
   "sessions/deleteFiles": { input: { sessionId: string }; result: void };
+  /** Main, after a Quick Chat fork it owns succeeded: register it hidden for v3 reads. */
+  "sessions/quickChatCreated": { input: { sessionId: string }; result: void };
   "startup/workspaces": { input: Record<string, never>; result: string[] };
   "startup/settingsSchema": { input: Record<string, never>; result: void };
   "startup/quickChats": { input: Record<string, never>; result: string[] };
   "startup/cleanupAttachments": { input: { sessionId?: string }; result: void };
   "terminal/command": { input: import("./pty.js").NativeTerminalCommand; result: unknown };
-  "mimi/proactiveState": {input:import("./mimi-proactive-state.js").MimiProactiveCommand;result:import("./mimi-proactive-state.js").MimiProactiveReply};
-  "mimi/conversationRoutes": {input:import("./mimi-conversation-routes.js").MimiRouteCall;result:import("./mimi-conversation-routes.js").MimiRouteReply};
-  "mimi/noticeLedger": {input:import("./mimi-notice-ledger.js").NoticeLedgerCall;result:import("./mimi-notice-ledger.js").NoticeLedgerReply};
-  "mimi/ruleScheduler": {input:"prepare"|"start"|"reconcile"|"stop";result:void};
-  "mimi/rules": { input: import("./mimi-rules.js").MimiRuleCall; result: import("./mimi-rules.js").MimiRuleReply };
-  "mimi/turnStorage":{input:import("./mimi-turn-storage.js").MimiTurnStorageCommand;result:unknown};
-  "mimi/tasks": {input: import("./mimi-tasks.js").MimiTaskCommand;result:unknown};
-  "mobile/externalSessionPage": { input: import("./mimi-recent-sessions.js").ExternalSessionPageRequest; result: import("./mimi-recent-sessions.js").ExternalSessionPage };
-  "mimi/recentSessions": Operation<import("../main/activity-history-worker-client.js").ActivityHistoryWorker["mimiRecentSessions"]>;
-  "mimi/extractionAllowed": { input: Record<string,never>; result:boolean };
-  "mimi/closeSegment": Operation<import("../main/pet/pet-segment-closure-service.js").PetSegmentClosureService["close"]>;
-  "mimi/backfillSegments": {input:{segments:readonly import("../main/pet/pet-segment-closure-service.js").ClosedSegmentDescriptor[];now:number};result:void};
-  "mimi/segmentMessages": Operation<import("../main/pet/pet-segment-closure-service.js").PetSegmentClosureService["readSegmentMessages"]>;
+  "mimi/proactiveState": {
+    input: import("./mimi-proactive-state.js").MimiProactiveCommand;
+    result: import("./mimi-proactive-state.js").MimiProactiveReply;
+  };
+  "mimi/conversationRoutes": {
+    input: import("./mimi-conversation-routes.js").MimiRouteCall;
+    result: import("./mimi-conversation-routes.js").MimiRouteReply;
+  };
+  "mimi/noticeLedger": {
+    input: import("./mimi-notice-ledger.js").NoticeLedgerCall;
+    result: import("./mimi-notice-ledger.js").NoticeLedgerReply;
+  };
+  "mimi/ruleScheduler": { input: "prepare" | "start" | "reconcile" | "stop"; result: void };
+  "mimi/rules": {
+    input: import("./mimi-rules.js").MimiRuleCall;
+    result: import("./mimi-rules.js").MimiRuleReply;
+  };
+  "mimi/turnStorage": {
+    input: import("./mimi-turn-storage.js").MimiTurnStorageCommand;
+    result: unknown;
+  };
+  "mimi/tasks": { input: import("./mimi-tasks.js").MimiTaskCommand; result: unknown };
+  "mobile/externalSessionPage": {
+    input: import("./mimi-recent-sessions.js").ExternalSessionPageRequest;
+    result: import("./mimi-recent-sessions.js").ExternalSessionPage;
+  };
+  "mimi/recentSessions": Operation<
+    import("../main/activity-history-worker-client.js").ActivityHistoryWorker["mimiRecentSessions"]
+  >;
+  "mimi/extractionAllowed": { input: Record<string, never>; result: boolean };
+  "mimi/closeSegment": Operation<
+    import("../main/pet/pet-segment-closure-service.js").PetSegmentClosureService["close"]
+  >;
+  "mimi/backfillSegments": {
+    input: {
+      segments: readonly import("../main/pet/pet-segment-closure-service.js").ClosedSegmentDescriptor[];
+      now: number;
+    };
+    result: void;
+  };
+  "mimi/segmentMessages": Operation<
+    import("../main/pet/pet-segment-closure-service.js").PetSegmentClosureService["readSegmentMessages"]
+  >;
   "mimi/workMemory": {
     input: import("./mimi-work-memory.js").MimiWorkCommand;
     result: import("./mimi-work-memory.js").MimiWorkSnapshot;
@@ -135,15 +227,18 @@ export interface ShellBusinessOperations extends CookieFileOperations, AgentDefi
     };
     result: ExternalRuntimeModelEntry[];
   };
-  "panels/taskModels": { input: { cwd: string; trustedAtDispatch: boolean }; result: import("@cjhyy/code-shell-server/panels").PanelAgentTaskModelCatalog };
+  "panels/taskModels": {
+    input: { cwd: string; trustedAtDispatch: boolean };
+    result: import("@cjhyy/code-shell-server/panels").PanelAgentTaskModelCatalog;
+  };
   "transcripts/mobileInput": {
     input: { sessionId: string; clientMessageId: string; sentAt: number; contentStamp: string };
     result: "delivered" | "absent" | "unknown";
   };
-  "transcripts/context": { input: { sessionId: string; kind: "handoff" | "lastUserMessage" }; result: string | undefined };
-  "transcripts/read": Operation<SessionCatalogApi["readTranscript"]>;
-  "transcripts/write": Operation<SessionCatalogApi["writeTranscript"]>;
-  "transcripts/delete": Operation<SessionCatalogApi["deleteTranscript"]>;
+  "transcripts/context": {
+    input: { sessionId: string; kind: "handoff" | "lastUserMessage" };
+    result: string | undefined;
+  };
   "operations/ledger": {
     input: { action: string; caller: DesktopHostIdentity; payload: Record<string, unknown> };
     result: unknown;
@@ -157,9 +252,13 @@ export interface ShellBusinessOperations extends CookieFileOperations, AgentDefi
     result: void;
   };
 
-  "catalog/load": Operation<SessionCatalogApi["load"]>;
-  "catalog/importLegacy": Operation<SessionCatalogApi["importLegacy"]>;
-  "catalog/apply": Operation<SessionCatalogApi["apply"]>;
+  "session/workbenchDirectory": {
+    input: { projectId?: string; sessionId?: string };
+    result: {
+      rows: import("@cjhyy/code-shell-core/session-v2").SessionDirectoryEntry[];
+      brief?: string;
+    };
+  };
 }
 
 export type CallShellBusiness = <K extends keyof ShellBusinessOperations>(

@@ -313,13 +313,20 @@ test("native login binds an existing project and runs, streams, approves, stops 
   expect(result.echo.cwd).toBe(connection.configuration.workspace.path);
   expect(result.echo.projectId).toBeUndefined();
   expect(result.echo.attachments.length).toBe(1);
-  const detail = (await f.service.request(1, {
+  const { hostId } = (await f.service.request(1, {
     connectionId: connection.connectionId,
-    method: "agent/query",
-    params: { type: "session_detail", sessionId: params.sessionId, outputRecovery: true },
-  })) as any;
-  expect(detail.data.state.sessionId).toBe(params.sessionId);
-  expect(detail.data.running).toBe(false);
+    link: connection.link,
+    method: "initialize",
+    params: { sessionVersions: [3] },
+  })) as { hostId: string };
+  await expect(
+    f.service.request(1, {
+      connectionId: connection.connectionId,
+      link: connection.link,
+      method: "session-v2/sessions/open",
+      params: { hostId, sessionId: params.sessionId },
+    }),
+  ).rejects.toMatchObject({ kind: "response", code: -32010 });
   const listing = (await f.service.listSessions(1, {
     connectionId: connection.connectionId,
   })) as any;
@@ -379,8 +386,8 @@ test("remote identity, local project authority, window ownership and method poli
   await expect(
     f.service.request(2, {
       connectionId: connection.connectionId,
-      method: "agent/query",
-      params: { type: "sessions" },
+      method: "initialize",
+      params: { sessionVersions: [3] },
     }),
   ).rejects.toMatchObject({ status: 403 });
   await expect(
@@ -401,8 +408,8 @@ test("remote identity, local project authority, window ownership and method poli
   await expect(
     f.service.request(1, {
       connectionId: connection.connectionId,
-      method: "agent/query",
-      params: { type: "sessions" },
+      method: "initialize",
+      params: { sessionVersions: [3] },
     }),
   ).rejects.toMatchObject({ status: 403 });
 });
@@ -429,12 +436,20 @@ test("lost replies stay uncertain and reconnect never resends a run", async () =
   socket.terminate();
   await rejected;
   await until(() => f.statuses.filter((status) => status.status === "connected").length === 2);
-  const detail = (await f.service.request(1, {
+  const { hostId } = (await f.service.request(1, {
     connectionId: connection.connectionId,
-    method: "agent/query",
-    params: { type: "session_detail", sessionId: "uncertain" },
-  })) as any;
-  expect(detail.data.running).toBe(true);
+    link: 2,
+    method: "initialize",
+    params: { sessionVersions: [3] },
+  })) as { hostId: string };
+  await expect(
+    f.service.request(1, {
+      connectionId: connection.connectionId,
+      link: 2,
+      method: "session-v2/sessions/open",
+      params: { hostId, sessionId: "uncertain" },
+    }),
+  ).rejects.toMatchObject({ kind: "response", code: -32010 });
   expect(f.events.filter((event) => event.method === "agent/runAccepted")).toHaveLength(1);
   await f.service.request(1, {
     connectionId: connection.connectionId,
@@ -446,6 +461,71 @@ test("lost replies stay uncertain and reconnect never resends a run", async () =
   await until(() => f.statuses.some((status) => status.status === "closed"));
   const closed = f.statuses.find((status) => status.status === "closed")!;
   expect(closed.error).toBe("local project not found");
+});
+
+test("session protocol requests are schema-checked, pinned to one socket and notices carry it", async () => {
+  const f = await fixture();
+  const binding = await f.bind();
+  await f.service.start({ bindingId: binding.id });
+  const connection = await f.service.connect(1, { bindingId: binding.id });
+  expect(connection.link).toBe(1);
+  const ask = (method: string, params: Record<string, unknown>, link = connection.link) =>
+    f.service.request(1, { connectionId: connection.connectionId, method, params, link });
+  // A v2 hello, unknown fields and an unpinned request never reach the Hub.
+  await expect(ask("initialize", { sessionVersions: [2] })).rejects.toMatchObject({
+    kind: "not-sent",
+    reason: "invalid-input",
+  });
+  await expect(
+    ask("initialize", { sessionVersions: [3], cwd: "/local/project" }),
+  ).rejects.toMatchObject({ kind: "not-sent", reason: "invalid-input" });
+  await expect(
+    f.service.request(1, {
+      connectionId: connection.connectionId,
+      method: "initialize",
+      params: { sessionVersions: [3] },
+    }),
+  ).rejects.toMatchObject({ kind: "not-sent" });
+  const hello = (await ask("initialize", {
+    sessionVersions: [3],
+    inputReceipts: true,
+    ordinaryInput: true,
+  })) as any;
+  expect(hello.sessionVersion).toBe(3);
+  expect(hello.capabilities.methods.includes("session-v2/sessions/open")).toBe(true);
+  const project = ((await ask("session-v2/projects/list", { hostId: hello.hostId })) as any)
+    .projects[0].projectId;
+  const watch = (await ask("session-v2/sessions/subscribeDirectory", {
+    hostId: hello.hostId,
+    projectId: project,
+  })) as any;
+  expect(watch.subscriptionId).toBeString();
+  // A Session created by agent/run is not registered in the Hub's v3 directory.
+  const run = f.service.request(1, {
+    connectionId: connection.connectionId,
+    method: "agent/run",
+    params: { sessionId: "legacy-run", task: "hello", clientMessageId: "legacy-1" },
+  });
+  await until(() => f.events.some((event) => event.method === "agent/approvalRequest"));
+  await expect(
+    ask("session-v2/sessions/open", { hostId: hello.hostId, sessionId: "legacy-run" }),
+  ).rejects.toMatchObject({ kind: "response", code: -32010 });
+  await f.service.request(1, {
+    connectionId: connection.connectionId,
+    method: "agent/cancel",
+    params: { sessionId: "legacy-run" },
+  });
+  await run;
+  expect(f.events.every((event) => event.link === 1)).toBe(true);
+  // Reconnect: a new socket, a new link; requests pinned to the old one stay unsent.
+  (f.service as any).connections.get(connection.connectionId).socket.terminate();
+  await until(() =>
+    f.statuses.some((status) => status.status === "connected" && status.link === 2),
+  );
+  await expect(ask("session-v2/projects/list", { hostId: hello.hostId })).rejects.toMatchObject({
+    kind: "not-sent",
+  });
+  expect(((await ask("initialize", { sessionVersions: [3] }, 2)) as any).hostId).toBe(hello.hostId);
 });
 
 for (const entry of cases) {

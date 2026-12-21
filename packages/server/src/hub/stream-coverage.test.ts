@@ -61,7 +61,7 @@ test("refresh answers the full durable record with an explicit live marker and a
 test("overlapping requests keep the earliest baseline and the marker until both finish", () => {
   const coverage = new HubStreamCoverage();
   coverage.begin("session", "first", false);
-  coverage.append("session", { type: "user_message", text: "first" });
+  coverage.append("session", { type: "session_user_message", text: "first", clientMessageId: "first" });
   coverage.begin("session", "second", true);
   coverage.finish("session", "first");
   const snapshot = coverage.snapshot("session", [1, 2, 3]);

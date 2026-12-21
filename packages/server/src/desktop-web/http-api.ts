@@ -1,8 +1,7 @@
 import {
   createSessionAttachmentHttp,
   sessionAttachmentPath,
-  type SessionAttachmentLoader,
-  type RoomAttachmentLoader,
+  type SessionAttachmentLoaderV3,
   type SessionAttachmentThumbnail,
 } from "./session-attachment.js";
 import { describeEnvironment, environmentIdentity } from "../environment-identity.js";
@@ -60,8 +59,7 @@ export interface DesktopWebApiOptions {
     history(range: "24h" | "7d" | "30d" | "all", cancelled: () => boolean): Promise<unknown>;
   };
   devices: TrustedDeviceStore;
-  sessionAttachment?: SessionAttachmentLoader;
-  roomAttachment?: RoomAttachmentLoader;
+  sessionAttachmentV3?: SessionAttachmentLoaderV3;
   sessionAttachmentThumbnail?: SessionAttachmentThumbnail;
   /** Desktop's existing title store directory: codeShellHome()/desktop. */
   dataDir: string;
@@ -270,9 +268,8 @@ export function createDesktopWebApi(options: DesktopWebApiOptions): DesktopWebHt
   >();
   const responses = createSessionHttpResponses();
   const sessionAttachment = createSessionAttachmentHttp(
-    options.sessionAttachment,
+    options.sessionAttachmentV3,
     options.sessionAttachmentThumbnail,
-    options.roomAttachment,
   );
   const identities = new WeakMap<IncomingMessage, RequestIdentity>();
   const workspaces = new Map<string, ReturnType<typeof createServices>>();

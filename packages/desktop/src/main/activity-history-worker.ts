@@ -6,24 +6,21 @@ import type { MimiChatWorkerOperations } from "../shared/mimi-chat.js";
 import { enrichPetChatReplyWithHostActions } from "./pet/host-action-reply.js";
 import type { MimiReplyOperations } from "../shared/mimi-gateway-turn.js";
 import { readPetSummaryInput } from "./pet/pet-summary-input.js";
-import type { RoomHistoryOperations } from "../shared/room-history.js";
 import { isProfileWorkerRead, type ProfileWorkerReads } from "../shared/profile-library.js";
 import { readAgentDefinitions } from "./hosted-agent-definitions.js";
 import type { AgentDefinitionReads } from "../shared/agent-definitions.js";
 import { readProfileLibrary } from "./hosted-profile-library.js";
 import { assertSafeSessionId } from "@cjhyy/code-shell-server/storage";
-import { RoomHistoryReader } from "@cjhyy/code-shell-host/external-rooms/history";
 import {
   petSegmentTranscript,
   type SegmentClosureInput,
 } from "./pet/pet-segment-closure-service.js";
 import { createMimiExternalActivity } from "../host/composition/mimi-external-activity.js";
-import { externalHistory, externalSessions } from "../host/composition/cc-room-history.js";
+import { externalSessions } from "../host/composition/cc-room-history.js";
 import { redoTurn, turnUndoState, undoTurn } from "./file-history-service.js";
 import type { ShellBusinessOperations } from "../shared/shell-business-contracts.js";
 import { claimBusinessCommit } from "../host/composition/business-calls.js";
 import type { ActivityReads } from "../shared/activity-history-contracts.js";
-import { listTitles, setTitle } from "./session-titles-store.js";
 import { tailLog } from "./logs-service.js";
 import { listRunsForUi, getRunHistory } from "./run-history-service.js";
 import { parentPort, workerData } from "node:worker_threads";
@@ -45,7 +42,6 @@ const options = workerData as ActivityHistoryWorkerOptions;
 const store = new ModelTraceStore({ storageDir: join(options.sessionsDir, ".model-traces") });
 const history = createTraceHistoryService({ storageDir: store.storageDir, store });
 const externalActivity = createMimiExternalActivity({ recentOptions: options.mimiHistoryHomes });
-let rooms: RoomHistoryReader | undefined;
 let chat: MimiChatLog | undefined;
 let tail = Promise.resolve();
 
@@ -179,7 +175,6 @@ port.on("message", ({ id, method, input, permit }: ActivityHistoryWorkerRequest)
         const { query } = input as ActivityReads["activity/searchTranscripts"]["params"];
         value = await searchSessionTranscripts(options.sessionsDir, query, { budgetMs: 5000 });
       }
-      else if (method === "activity/titles") value = await listTitles();
       else if (method === "activity/logTail") {
         const { bucket, lines } = input as ActivityReads["activity/logTail"]["params"];
         value = await tailLog(bucket, lines);
@@ -215,22 +210,8 @@ port.on("message", ({ id, method, input, permit }: ActivityHistoryWorkerRequest)
           method === "mimiSegmentWindow"
             ? await transcript.prepare(request.input)
             : await transcript.read(request.range);
-      } else if (method === "rooms/messages" || method === "rooms/historyPage") {
-        if (!options.roomsDir) throw new Error("Room history is unavailable");
-        rooms ??= new RoomHistoryReader(options.roomsDir);
-        const args = input as RoomHistoryOperations[typeof method]["input"];
-        if (rooms.rootIdentity !== args.rootIdentity) throw new Error("Room storage root changed");
-        if (method === "rooms/messages") {
-          const { roomId, sinceSeq } = args as RoomHistoryOperations["rooms/messages"]["input"];
-          value = rooms.getMessages(roomId, sinceSeq);
-        } else {
-          const { roomId, request } = args as RoomHistoryOperations["rooms/historyPage"]["input"];
-          value = rooms.getHistoryPage(roomId, request);
-        }
       } else if (method === "externalSessions")
         value = await externalSessions(input as Parameters<typeof externalSessions>[0]);
-      else if (method === "externalHistory")
-        value = externalHistory(input as Parameters<typeof externalHistory>[0]);
       else if (method === "activity/runs")
         value = await listRunsForUi(input as ActivityReads["activity/runs"]["params"]);
       else if (method === "activity/run")
@@ -244,10 +225,7 @@ port.on("message", ({ id, method, input, permit }: ActivityHistoryWorkerRequest)
           value = (action === "undo" ? undoTurn : redoTurn)(sessionId, () => claimBusinessCommit(permit), options.sessionsDir);
         } else throw Error("Invalid file history action");
       }
-      else if (method === "activity/setTitle") {
-        const { id, title } = input as { id: string; title: string };
-        await setTitle(id, title, () => claimBusinessCommit(permit!));
-      } else if (method === "list") value = history.list(input);
+      else if (method === "list") value = history.list(input);
       else if (method === "sessions") value = history.sessions(input);
       else if (method === "executionEvents") value = await history.executionEvents(input);
       else if (method === "get") value = history.get(input);

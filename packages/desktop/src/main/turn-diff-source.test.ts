@@ -6,9 +6,20 @@ import { join } from "node:path";
 import { sessionsRoot } from "@cjhyy/code-shell-core";
 import { readOutputJournal } from "@cjhyy/code-shell-core/internal";
 import { captureTurn } from "./__tests__/turn-diff-fixture";
-import { getSessionTranscriptPage } from "./transcript-reader";
-import { foldTranscript } from "../renderer/automation/foldTranscript";
-import type { TurnReviewPatch } from "../renderer/messages/fileChangeAggregator";
+import { project, type Frame } from "../../scripts/session-items-fixture";
+import type { SessionItemOf } from "@cjhyy/code-shell-core/session-v2";
+
+function reopened(sid: string) {
+  const page = readOutputJournal(sessionsRoot(), sid);
+  expect(page.complete).toBe(true);
+  const { open } = project(
+    page.frames.map(({ event }) => event as Frame),
+    sid,
+  );
+  return open.turns
+    .flatMap((t) => t.items ?? [])
+    .find((i): i is SessionItemOf<"fileChange"> => i.type === "fileChange" && i.scope === "turn");
+}
 
 const git = (cwd: string, ...args: string[]) =>
   execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
@@ -55,14 +66,10 @@ test("live, paged journal, cold fold and resume keep the linked checkout at capt
   } while (after);
   expect(snapshots).toHaveLength(1);
   expect(snapshots[0]?.captureSource).toEqual(source);
-  const tail = await getSessionTranscriptPage(sid, { maxBytes: 100 });
-  expect(tail.hasMore).toBe(true);
-  const full = await getSessionTranscriptPage(sid, { maxBytes: 1024 * 1024 });
-  expect(full.hasMore).toBe(false);
-  const card = foldTranscript(full.items).messages.find((m) => m.kind === "files_changed");
-  const patch = card?.sessionDiffs?.[0] as TurnReviewPatch;
-  expect(patch.diff).toBe(live.files[0]!.diff);
-  expect(patch.capture?.captureSource).toEqual(source);
+  expect(readOutputJournal(sessionsRoot(), sid, { maxFrames: 1 }).complete).toBe(false);
+  const card = reopened(sid);
+  expect(card?.files?.[0]?.diff?.text).toBe(live.files[0]!.diff);
+  expect(card?.captureSource).toEqual(source);
   let calls = 0;
   const resumed = await captureTurn(topic, sid, {
     injected: true,
@@ -160,17 +167,14 @@ test.skipIf(process.platform === "win32")(
     ).at(-1)!;
     const paths = [join(topic, "lib\\same.txt"), join(topic, "lib", "same.txt")];
     expect(latest.files.map((file) => file.path)).toEqual(paths);
-    const page = await getSessionTranscriptPage(sid);
-    const card = foldTranscript(page.items).messages.find((m) => m.kind === "files_changed");
-    expect(card?.files.map((file) => [file.path, file.count])).toEqual(
-      paths.map((path) => [path, 1]),
-    );
-    const patches = card?.sessionDiffs as TurnReviewPatch[];
+    const card = reopened(sid);
+    const patches = card?.files ?? [];
+    expect(patches.map((file) => file.path)).toEqual(paths);
+    expect(card?.captureSource).toEqual(latest.captureSource);
     for (const file of latest.files) {
       const selected = patches.filter((entry) => entry.path === file.path);
       expect(selected).toHaveLength(1);
-      expect(selected[0]?.diff).toBe(file.diff);
-      expect(selected[0]?.capture?.captureSource).toEqual(latest.captureSource);
+      expect(selected[0]?.diff?.text).toBe(file.diff);
     }
   },
 );

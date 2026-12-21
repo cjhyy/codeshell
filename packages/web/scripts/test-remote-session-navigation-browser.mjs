@@ -67,7 +67,7 @@ const source = `
 import React from 'react';
 import {createRoot} from 'react-dom/client';
 import {Workbench} from './Workbench';
-import {useDesktopController} from './DesktopApp';
+import {HubV3Fixture} from './hub-v3.fixture.ts';import {useDesktopController} from './DesktopApp';
 import {getApiWorkspace} from './api-context';
 import {initialChatState,reduceStream} from '../src/lib/streamReducer';
 const projects=${JSON.stringify(projects)},initialRows=${JSON.stringify(rows)},extraRows=${JSON.stringify(extraRows)};
@@ -79,15 +79,19 @@ function Fixture(){
     activeSessionId:undefined,activeCwd:null,activeProjectId:null,activeProjectCwd:null,
     historyLoading:false,catalogLoading:false,sessionCreationFailures:0,chat:initialChatState()});
   const historyGeneration=React.useRef(0),current=React.useRef(state);current.current=state;
-  window.fixture.releaseHistory=()=>setState(s=>({...s,historyLoading:false,
-    chat:reduceStream(initialChatState(),{type:'session_user_message',text:'已读取 '+s.activeSessionId+' 的原有内容',clientMessageId:'owned-history-'+s.activeSessionId})}));
+  window.fixture.releaseHistory=()=>setState(s=>({...s,historyLoading:false}));
   window.fixture.releaseAppend=()=>setState(s=>({...s,catalogLoading:false,sessionsHasMore:false,
     sessions:[...s.sessions,...extraRows.filter(row=>!s.sessions.some(old=>old.id===row.id))]}));
   window.fixture.refreshCatalog=()=>setState(s=>({...s,catalogLoading:true}));
   window.fixture.finishRefresh=()=>setState(s=>({...s,catalogLoading:false}));
-  const app={...state,projects,conversationRevision:historyGeneration.current,permissionMode:'default',
+  const id=state.activeSessionId;
+  const hub=new HubV3Fixture();
+  if(id)hub.session(id,[{user:'已读取 '+id+' 的原有内容',clientMessageId:'owned-history-'+id}]);
+  const turns=hub.turns.get(id)??[];
+  const workSessionRead={selection:id?{sessionId:id,phase:state.historyLoading?'loading':'ready',session:{phase:'ready',turns,visibleItems:turns.flatMap(t=>t.items),optimistic:[]}}:undefined};
+  const app={...state,workSessionRead,projects,conversationRevision:historyGeneration.current,permissionMode:'default',
     approvals:[],unreadSessionIds:new Set(),loading:{sessions:state.catalogLoading,sessionHistory:state.historyLoading,
-      rooms:false,projects:false,roomHistory:false,ccSessions:false},ccSessions:[],ccProbe:null,ccCliKind:'claude-code',
+      rooms:false,projects:false,roomOpening:false,ccSessions:false},ccSessions:[],ccProbe:null,ccCliKind:'claude-code',
     logout:noop,respondApproval:noop,setPermissionMode:noop,extendGoal:noop,clearGoal:noop,leaveRoom:noop,
     setCcCliKind:noop,openCcSession:noop,respondCcApproval:noop,stopRun:noop,outputHistoryFailed:false,
     refreshSessions:cwds=>window.fixture.refreshes.push(cwds??null),

@@ -318,10 +318,15 @@ try {
               scenario === "sandbox-fork"
                 ? {
                     sessionId: "source-session",
-                    messages: [
-                      { kind: "user", id: "1", text: "Continue the local task" },
-                      { kind: "system", id: "2", text: "Private tool note" },
-                    ],
+                    items: () =>
+                      [
+                        {
+                          type: "userMessage",
+                          itemId: "1",
+                          text: { text: "Continue the local task" },
+                        },
+                        { type: "notice", itemId: "2", text: { text: "Private tool note" } },
+                      ] as never,
                   }
                 : undefined
             }

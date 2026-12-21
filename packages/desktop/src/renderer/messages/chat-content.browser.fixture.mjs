@@ -24,7 +24,6 @@ const source = `
   import {ThinkingMessageView} from './messages/ThinkingMessageView';
   import {TurnProcessGroupCard} from './messages/TurnProcessGroupCard';
   import {SubagentNavigationContext} from './subagents/SubagentNavigation';
-  import {SubagentSessionDetail} from './subagents/SubagentSessionDetail';
   import {I18nProvider} from './i18n/I18nProvider';
   import {translate} from './i18n/translate';
   import {saveUILanguage} from './uiLanguage';
@@ -50,22 +49,11 @@ const source = `
     textBuffer:state==='running'||state==='background'?(lang==='zh'?'已检查主要调用点，正在完成最后一项验证。':'The main callers are checked; the final verification is running.'):'',
     ...(state==='failed'?{error:'Command failed after repeated retries.\\n'+('LongFailureIdentifier'.repeat(15))}:{})};}
   const thinking=lang=>(lang==='zh'?'先明确输入和输出，再沿着调用链核对约束。把验证拆成可以独立确认的小步骤。':'Clarify inputs and outputs, then follow the call chain and verify each constraint in a small step.')+'\\n\\n'+('Reasoning notes with a very long identifier: '+('LongIdentifier'.repeat(20))+'\\n').repeat(4);
-  window.codeshell={
-    listDiskSessions:async(options)=>{window.actions.push(['catalog',options]);return {sessions:[{engineSessionId:'agent-main',title:'Schema review transcript',status:'completed'}],nextCursor:null}},
-    getSessionTranscript:async(id)=>{window.actions.push(['transcript',id]);return [
-      {kind:'stream',event:{type:'session_started',sessionId:id,promptTokens:0}},
-      {kind:'user',text:'Inspect the schema in the child session.'},
-      {kind:'stream',event:{type:'stream_request_start',turnNumber:0}},
-      {kind:'stream',event:{type:'text_delta',text:'Full child transcript: schema and callers verified.'}},
-      {kind:'stream',event:{type:'assistant_message',message:{role:'assistant',content:'Full child transcript: schema and callers verified.'}}},
-      {kind:'stream',event:{type:'turn_complete',reason:'completed'}},
-    ]},
-  };
+  window.codeshell={};
   function Fixture({kind,phase,lang,wallpaper=true,presentation=false,navigationAvailable=true,emptyDone=false,longName=false,paneWidth}) {
     const [current,setCurrent]=React.useState(phase);
     const [stale,setStale]=React.useState(false);
     const [epoch,setEpoch]=React.useState(0);
-    const [detail,setDetail]=React.useState(null);
     window.completeFixture=()=>setCurrent('completed');window.staleFixture=()=>setStale(true);window.bumpEpoch=()=>setEpoch(value=>value+1);
     const main=agent('agent-main',current,lang);
     if(longName)main.name=(lang==='zh'?'Figma 设计链接读取与跨工作区设计上下文解析调研':'Figma Link reading and cross-workspace design context research ').repeat(3);
@@ -82,16 +70,11 @@ const source = `
     const process={kind:'turn_process_group',id:'fixture-process',isLive:current==='running',startedAt:started,firstToolStartedAt:started,durationMs:65000,toolCount:2,
       items:[{kind:'assistant',id:'process-intro',done:true,text:lang==='zh'?'先检查实现，再核对测试。':'Inspect the implementation, then verify the tests.'},
         {kind:'thinking',id:'process-thinking',done:true,text:thinking(lang)},...tools('process','completed',2),agent('process-agent','completed',lang,2)]};
-    const navigation={sessionId:'fixture-parent',agents:[main],onView:selection=>{
-      const heading=document.querySelector('[aria-controls="agent-body-'+selection.agentId+'"]');
-      window.actions.push(['view',selection,{expanded:heading?.getAttribute('aria-expanded'),bodyMounted:!!document.getElementById('agent-body-'+selection.agentId)}]);
-      setDetail(selection);
-    }};
+    const navigation={sessionId:'fixture-parent'};
     const surface=wallpaper?{'--cs-surface-chat-image':'repeating-conic-gradient(from 12deg at 25% 15%, #0c4a6e 0deg 25deg, #f8fafc 25deg 65deg, #1e293b 65deg 100deg)','--cs-surface-chat-opacity':'1','--cs-surface-chat-background-opacity':'0'}:{};
     return <main id="chat-content-fixture" data-theme-surface="chat" className="fixed inset-0 flex min-h-0 min-w-0 flex-col text-foreground" style={surface}>
       <SubagentNavigationContext.Provider value={navigationAvailable?navigation:null}>
-        {detail?<div className="flex min-h-0 flex-1 flex-col bg-background"><SubagentSessionDetail {...detail} onBack={()=>setDetail(null)}/></div>
-        :<div id="content-scroll" className="min-h-0 min-w-0 flex-1 overflow-y-auto py-4">
+        <div id="content-scroll" className="min-h-0 min-w-0 flex-1 overflow-y-auto py-4">
           <div className="cs-chat-transcript mx-auto w-full min-w-0 max-w-3xl" style={paneWidth?{width:paneWidth,maxWidth:'100%'}:undefined}>
             {kind==='agent'?<AgentMessageView message={main}/>:kind==='group'?<div id="group-fixture"><AgentGroupCard group={group}/></div>
             :kind==='thinking'?<div id="thinking-fixture"><ThinkingMessageView message={{kind:'thinking',id:'thinking-main',text:thinking(lang),done:current==='completed'}}/></div>
@@ -103,7 +86,7 @@ const source = `
               <TurnProcessGroupCard group={{...process,isLive:false}}/>
             </>}
           </div>
-        </div>}
+        </div>
       </SubagentNavigationContext.Provider>
     </main>;
   }
@@ -150,7 +133,7 @@ const reports = [],
   errors = [],
   blocked = [];
 let hiddenToolCases = 0;
-let directNavigationCases = 0;
+let unlinkedCases = 0;
 
 async function noSubagentTools(scope, label) {
   assert.equal(
@@ -265,101 +248,14 @@ async function keyboardToggle(header, label) {
   );
 }
 
-async function transcriptActionFits(card, expected, label) {
-  const action = card.getByRole("button", { name: expected.transcript, exact: true });
-  await reachable(action, label + "/transcript action");
-  const geometry = await action.evaluate((button) => {
-    const heading = button.closest(".cs-agent-card").querySelector(".cs-agent-heading");
-    const own = button.getBoundingClientRect(),
-      toggle = heading.getBoundingClientRect();
-    const overlapWidth = Math.max(
-      0,
-      Math.min(own.right, toggle.right) - Math.max(own.left, toggle.left),
-    );
-    const overlapHeight = Math.max(
-      0,
-      Math.min(own.bottom, toggle.bottom) - Math.max(own.top, toggle.top),
-    );
-    return {
-      width: button.clientWidth,
-      scrollWidth: button.scrollWidth,
-      height: own.height,
-      label: button.textContent.trim(),
-      nested: heading.contains(button),
-      overlapWidth,
-      overlapHeight,
-    };
-  });
-  assert.equal(geometry.label, expected.transcript, label + ": full transcript label is present");
-  assert.ok(
-    geometry.scrollWidth <= geometry.width + 1 && geometry.height >= 35,
-    `${label}: full label is visible with a usable target ${JSON.stringify(geometry)}`,
-  );
-  assert.ok(
-    !geometry.nested && (geometry.overlapWidth < 1 || geometry.overlapHeight < 1),
-    `${label}: independent header buttons do not overlap ${JSON.stringify(geometry)}`,
-  );
-  return action;
-}
-
-async function navigateTranscript(page, expected, label, expanded) {
-  const card = page.locator(".cs-agent-card");
-  const action = await transcriptActionFits(card, expected, label);
-  await action.focus();
-  await action.press("Enter");
-  await page
-    .getByText("Full child transcript: schema and callers verified.", { exact: true })
-    .waitFor();
+async function checkUnlinkedCard(card, expected, label) {
   assert.equal(
-    await page.getByRole("combobox").count(),
+    await card.getByRole("button", { name: expected.transcript, exact: true }).count(),
     0,
-    label + ": exact transcript has no sibling picker",
+    label,
   );
-  const actions = await page.evaluate(() => window.actions);
-  const navigation = actions.filter((action) => action[0] === "view").at(-1);
-  assert.equal(navigation[1].agentId, "agent-main");
-  assert.equal(navigation[1].parentSessionId, "fixture-parent");
-  assert.deepEqual(
-    navigation[2],
-    { expanded: expanded ? "true" : "false", bodyMounted: expanded },
-    label + ": navigation does not mount a body or change expansion before opening",
-  );
-  assert.ok(actions.some((action) => action[0] === "transcript" && action[1] === "agent-main"));
-  await fits(page, label + "/full transcript");
-  assert.equal(await page.getByRole("button", { name: expected.back, exact: true }).count(), 0);
-  const backToList = page.getByRole("button", { name: expected.backToList, exact: true });
-  assert.equal(await backToList.getAttribute("data-subagent-action"), "back-to-list");
-  await backToList.click();
-  const list = page.locator("[data-subagent-list]");
-  await list.waitFor({ state: "visible" });
-  assert.equal(await list.getAttribute("aria-label"), expected.listTitle);
-  const child = list.locator('[data-subagent-list-id="agent-main"]');
-  await child.getByText("Schema review transcript", { exact: true }).waitFor();
-  assert.equal(await list.locator("[data-subagent-list-id]").count(), 1);
-  assert.equal(await child.isEnabled(), true);
-  assert.equal(
-    await page
-      .getByText("Full child transcript: schema and callers verified.", { exact: true })
-      .count(),
-    0,
-    label + ": returning to the child list leaves the transcript detail",
-  );
-  assert.equal(await backToList.count(), 0);
-  await fits(page, label + "/child list");
-  assert.equal(
-    await page
-      .getByRole("button", { name: expected.back, exact: true })
-      .getAttribute("data-subagent-action"),
-    "back-to-parent",
-  );
-  await page.getByRole("button", { name: expected.back, exact: true }).click();
-  const heading = page.locator('[aria-controls="agent-body-agent-main"]');
-  await heading.waitFor();
-  assert.equal(await heading.getAttribute("aria-expanded"), "false");
-  assert.equal(await page.locator("#agent-body-agent-main").count(), 0);
-  assert.equal(await list.count(), 0);
-  await transcriptActionFits(card, expected, label + "/returned parent");
-  directNavigationCases++;
+  assert.equal(await card.locator("[data-open-child]").count(), 0, label);
+  unlinkedCases++;
 }
 
 try {
@@ -422,15 +318,9 @@ try {
             );
             assert.equal(await header.getAttribute("aria-expanded"), "false");
             await noSubagentTools(page.locator(".cs-agent-card"), label + " collapsed");
-            await transcriptActionFits(
-              page.locator(".cs-agent-card"),
-              expected,
-              label + " collapsed",
-            );
+            await checkUnlinkedCard(page.locator(".cs-agent-card"), expected, label + " collapsed");
             await fits(page, label + " collapsed");
             await capture("agent-" + phase + "-collapsed");
-            if (phase === "completed")
-              await navigateTranscript(page, expected, label + " collapsed", false);
             await keyboardToggle(header, label + " header");
             await body.waitFor();
             assert.ok(
@@ -472,13 +362,10 @@ try {
                 label + ": stale background state is visible",
               );
             }
-            if (phase === "completed") {
-              await navigateTranscript(page, expected, label + " expanded", true);
-            } else {
-              await keyboardToggle(header, label + " collapse");
-              await body.waitFor({ state: "detached" });
-              assert.equal(await page.locator('[data-message-kind="tool"]').count(), 0);
-            }
+            await checkUnlinkedCard(page.locator(".cs-agent-card"), expected, label + " expanded");
+            await keyboardToggle(header, label + " collapse");
+            await body.waitFor({ state: "detached" });
+            assert.equal(await page.locator('[data-message-kind="tool"]').count(), 0);
           }
           for (const phase of ["mixed", "completed"]) {
             await mount("group", phase);
@@ -616,7 +503,7 @@ try {
       );
       assert.equal(await heading.getAttribute("aria-expanded"), "false");
       assert.equal(await card.locator(".cs-agent-body").count(), 0);
-      await navigateTranscript(page, expected, "empty completed agent direct navigation", false);
+      await checkUnlinkedCard(card, expected, "empty completed agent");
     }
     availabilityCases++;
   }
@@ -637,7 +524,7 @@ try {
       });
       await settle(page);
       const expected = await page.evaluate(() => window.expected);
-      await transcriptActionFits(
+      await checkUnlinkedCard(
         page.locator(".cs-agent-card"),
         expected,
         `${lang}/long name/${layout.width}`,
@@ -650,7 +537,7 @@ try {
         ),
         animations: "disabled",
       });
-      await navigateTranscript(page, expected, `${lang}/long name/${layout.width}`, false);
+      await keyboardToggle(page.locator(".cs-agent-heading"), "long name");
       headerLayoutCases++;
     }
   let reducedMotionCases = 0;
@@ -705,7 +592,7 @@ try {
     await settle(page);
     const header = page.locator('[aria-controls="agent-body-agent-main"]');
     const expected = await page.evaluate(() => window.expected);
-    await transcriptActionFits(
+    await checkUnlinkedCard(
       page.locator(".cs-agent-card"),
       expected,
       `presentation/${mode}/collapsed`,
@@ -728,7 +615,7 @@ try {
     geometryCases: reports.length,
     reducedMotionCases,
     hiddenToolCases,
-    directNavigationCases,
+    unlinkedCases,
     availabilityCases,
     headerLayoutCases,
     failures,

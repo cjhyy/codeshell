@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { TranscriptSubscriptionManager } from "./transcript-subscriptions.js";
+import { RoomTranscriptTracker } from "./transcript-tracker.js";
 
 const cleanups: (() => void)[] = [];
 afterEach(() => cleanups.splice(0).forEach((cleanup) => cleanup()));
@@ -17,12 +17,10 @@ function fixture(padding = 0) {
   writeFileSync(file, original);
   const messages: unknown[] = [];
   const failures: string[] = [];
-  const manager = new TranscriptSubscriptionManager({
+  const manager = new RoomTranscriptTracker({
     resolveFile: () => file,
-    onStart() {},
-    onStop() {},
-    roomCursor: () => messages.length,
-    onMessages(_room, batch) {
+    checkpointDir: join(root, "checkpoints"),
+    write(_room, batch) {
       messages.push(...batch);
     },
     onFailure(_room, message) {
@@ -35,10 +33,10 @@ function fixture(padding = 0) {
     cwd: "/fixture",
     sessionId: "session",
     kind: "claude-code" as const,
-    subscriberId: "first",
-    limit: 50,
   };
-  manager.subscribe(target);
+  manager.start(target);
+  expect(messages).toMatchObject([{ type: "text_delta", text: "baseline" }]);
+  messages.length = 0;
   const record = (
     manager as unknown as {
       follows: Map<
@@ -73,7 +71,7 @@ test("growing 16 MiB transcripts yield to Main callbacks and concurrent polls sh
   expect(f.messages).toHaveLength(0);
   await first;
   expect(yielded).toBe(true);
-  expect(f.messages).toMatchObject([{ type: "text", text: "new output" }]);
+  expect(f.messages).toMatchObject([{ type: "text_delta", text: "new output" }]);
   expect(f.failures).toEqual([]);
 });
 
@@ -86,14 +84,14 @@ test("async polling still rejects a rewrite anywhere in the committed prefix", a
   expect(f.failures[0]).toContain("prefix was rewritten");
 });
 
-for (const action of ["subscribe", "close"] as const)
+for (const action of ["open", "close"] as const)
   test(`a synchronous ${action} racing a poll drains once and invalidates the old capture`, async () => {
     const f = fixture(8);
     appendFileSync(f.file, line("last output"));
     const pending = f.poll();
-    if (action === "subscribe") f.manager.subscribe({ ...f.target, subscriberId: "second" });
+    if (action === "open") f.manager.start(f.target);
     else f.manager.closeAll();
     await pending;
-    expect(f.messages).toMatchObject([{ type: "text", text: "last output" }]);
+    expect(f.messages).toMatchObject([{ type: "text_delta", text: "last output" }]);
     expect(f.failures).toEqual([]);
   });

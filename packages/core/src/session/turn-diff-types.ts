@@ -1,3 +1,17 @@
+/** One file a tool call changed, as its provider reported it. */
+export interface ToolFileChange {
+  path: string;
+  status?: "added" | "modified" | "deleted";
+  /** The new path of a moved file. */
+  movePath?: string;
+  /** Exactly as the provider sent it. */
+  diff?: string;
+  /** `content` is a whole added or deleted body; `unified` a unified diff. */
+  diffFormat?: "content" | "unified";
+  added?: number;
+  removed?: number;
+}
+
 /** Actual file states captured by execution, relative to the logical turn's first mutation. */
 export interface TurnDiffFile {
   /** Absolute normalized execution path, independent of the client's current cwd. */

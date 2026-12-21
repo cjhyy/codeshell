@@ -1,35 +1,5 @@
 import type { RoomKind, RoomManager } from "@cjhyy/code-shell-host/external-rooms";
 
-export function parseHistoryRequest(value: unknown): NonNullable<Parameters<RoomManager["getHistoryPage"]>[1]> {
-  if (
-    !value ||
-    typeof value !== "object" ||
-    Array.isArray(value) ||
-    (Object.getPrototypeOf(value) !== Object.prototype && Object.getPrototypeOf(value) !== null) ||
-    Object.keys(value).some((key) => !["sinceSeq", "cursor", "limit"].includes(key))
-  )
-    throw new Error("invalid room history request");
-  const request = value as { sinceSeq?: unknown; cursor?: unknown; limit?: unknown };
-  if (
-    (request.sinceSeq !== undefined &&
-      (typeof request.sinceSeq !== "number" ||
-        !Number.isSafeInteger(request.sinceSeq) ||
-        request.sinceSeq < 0)) ||
-    (request.limit !== undefined &&
-      (typeof request.limit !== "number" ||
-        !Number.isSafeInteger(request.limit) ||
-        request.limit < 1 ||
-        request.limit > 500)) ||
-    (request.cursor !== undefined &&
-      (typeof request.cursor !== "string" ||
-        request.cursor.length < 1 ||
-        request.cursor.length > 2048 ||
-        request.sinceSeq !== undefined))
-  )
-    throw new Error("invalid room history request bounds");
-  return request as NonNullable<Parameters<RoomManager["getHistoryPage"]>[1]>;
-}
-
 type LinkedSessionRoomManager = Pick<RoomManager, "openLinkedSession" | "takeOverLinkedSession">;
 
 export function openLinkedSessionFromIpc(

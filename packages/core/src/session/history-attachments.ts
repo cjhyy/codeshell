@@ -39,6 +39,33 @@ export function parseHistoryAttachmentInput(value: unknown): HistoryAttachmentIn
   return parsed.success ? parsed.data : undefined;
 }
 
+export type HistoryAttachmentFile = HistoryAttachmentInput["files"][number];
+
+/** Item ownership requires unambiguous ids. A stored display name cannot be a path. */
+export function itemHistoryAttachments(value: unknown): HistoryAttachmentInput | undefined {
+  if (value === undefined) return;
+  const input = parseHistoryAttachmentInput(value);
+  if (!input) return;
+  const ids = new Set<string>();
+  for (const { attachmentId, name } of input.files) {
+    if (ids.has(attachmentId) || name.includes("/") || name.includes("\\")) return;
+    ids.add(attachmentId);
+  }
+  return input;
+}
+
+/** Capture uses the staged leaf when there is no original name. Keep it private. */
+export function displayHistoryFile(file: HistoryAttachmentFile) {
+  const { attachmentId, name, mime, size, width, height } = file;
+  return {
+    attachmentId,
+    name: name.includes(file.leaf) || name.includes(file.sha256) ? "attachment" : name,
+    mime,
+    size,
+    ...(width && height ? { width, height } : {}),
+  };
+}
+
 /** Only capture the canonical staged copy. Workspace links and directories
  * still use their existing local display and carry no durable byte reference. */
 export function historyAttachmentInput(

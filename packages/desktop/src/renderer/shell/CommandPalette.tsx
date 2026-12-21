@@ -104,11 +104,9 @@ export function buildCommands(opts: {
   taskInboxEnabled?: boolean;
   toggleSidebar: () => void;
   toggleInspector: () => void;
-  clearTranscript: () => void;
   openSearch: () => void;
 }): PaletteCommand[] {
-  const { setViewMode, openPanel, toggleSidebar, toggleInspector, clearTranscript, openSearch } =
-    opts;
+  const { setViewMode, openPanel, toggleSidebar, toggleInspector, openSearch } = opts;
   // buildCommands is a plain function called inline from App's render (no hook
   // access here). Translate against the active stored language so labels follow
   // the language switch on the next render.
@@ -173,7 +171,6 @@ export function buildCommands(opts: {
       hint: isMac ? formatModifierShortcut(platform, "I") : undefined,
       run: toggleInspector,
     },
-    { id: "transcript.clear", label: tt("panels.palette.clearTranscript"), run: clearTranscript },
     {
       id: "search.open",
       label: tt("panels.palette.searchTranscript"),
@@ -199,7 +196,6 @@ export function buildCommands(opts: {
             "go.terminal",
             "go.quickChat",
             "toggle.inspector",
-            "transcript.clear",
           ].includes(command.id),
       )
     : commands;

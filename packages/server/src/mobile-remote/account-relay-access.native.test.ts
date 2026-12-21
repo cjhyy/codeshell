@@ -187,7 +187,7 @@ try {
   const pairing = host.createPairingUrl();
   assert.equal((await exchange({type:"pair.complete",token:pairing.token,name:"Promoted account",secretHash:grant.secretHash})).type,"auth.failed");
   assert.equal(existsSync(path),false);
-  assert.equal((await exchange({type:"session.list"})).deviceId,grant.deviceId);
+  assert.equal((await exchange({type:"room.projects"})).deviceId,grant.deviceId);
   assert.equal(events.length,1);
   if (withPasscode) {
     const passcodeSocket = new WebSocket(started.url.replace("http:","ws:")+"/ws", {headers:{Host:new URL(origin).host,Origin:origin,"X-Access-Passcode":"synthetic-passcode"}});

@@ -5,12 +5,6 @@ import type {
   ExternalRuntimeTurnOutcome,
 } from "./external-runtime-state.js";
 
-export function isAcpQuestionCall(
-  call: Extract<StreamEvent, { type: "tool_use_start" }>["toolCall"],
-) {
-  return call.toolName === "AskUserQuestion" && call.args.structuredQuestion === "acp";
-}
-
 export function bindExternalRuntimeOutput({
   sessionId,
   recorder,
@@ -35,10 +29,10 @@ export function bindExternalRuntimeOutput({
   runtimeLabel?: string;
 }) {
   let outputFailureReported = false;
-  let questionOutput: { id: string; controller: AbortController } | undefined;
+  const questions = new Map<string, AbortController>();
   const withdrawQuestion = () => {
-    questionOutput?.controller.abort();
-    questionOutput = undefined;
+    for (const controller of questions.values()) controller.abort();
+    questions.clear();
   };
   const outputFailure = (): ExternalRuntimeTurnOutcome => {
     try {
@@ -101,11 +95,12 @@ export function bindExternalRuntimeOutput({
       if (
         published &&
         normalized.type === "tool_use_start" &&
-        isAcpQuestionCall(normalized.toolCall)
+        normalized.toolCall.presentation === "question"
       ) {
-        questionOutput = { id: normalized.toolCall.id, controller: new AbortController() };
+        const controller = new AbortController();
+        questions.set(normalized.toolCall.id, controller);
         const turnSignal = currentEntry()?.toolTurnAbort?.signal;
-        const signal = questionOutput.controller.signal;
+        const signal = controller.signal;
         emit(published);
         return turnSignal ? AbortSignal.any([signal, turnSignal]) : signal;
       }
@@ -113,9 +108,8 @@ export function bindExternalRuntimeOutput({
       if (
         published &&
         normalized.type === "tool_result" &&
-        questionOutput?.id === normalized.result.id
+        questions.delete(normalized.result.id)
       ) {
-        questionOutput = undefined;
         return true;
       }
       if (normalized.type === "turn_complete") lifecycle.turnActive = false;

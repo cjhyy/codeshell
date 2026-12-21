@@ -15,13 +15,14 @@ afterEach(() => {
   for (const cleanup of cleanups.splice(0).reverse()) cleanup();
 });
 
-function setup() {
+function setup(beforeTurn?: () => Promise<void>) {
   const root = mkdtempSync(join(tmpdir(), "async-room-turn-"));
   const launched = new Map<string, RoomTurnContext[]>();
   const deliveries: Array<(value: "accepted" | "rejected" | "unknown") => void> = [];
   const open = () =>
     new RoomManager({
       rootDir: root,
+      beforeTurn,
       createAgent(room) {
         return {
           start() {},
@@ -38,7 +39,6 @@ function setup() {
           },
         } satisfies RoomAgent;
       },
-      onMessage() {},
     });
   const rooms = open();
   cleanups.push(() => rmSync(root, { recursive: true, force: true }), () => rooms.closeAll());
@@ -54,6 +54,12 @@ function setup() {
   };
   return { rooms, room, receipt, open, entered, deliveries };
 }
+
+test("room journal identities retain the full UUID in a valid room id", () => {
+  const { room, rooms } = setup();
+  expect(room.id).toMatch(/^room_[a-z0-9]+_[a-f0-9]{12}4[a-f0-9]{3}[89ab][a-f0-9]{15}$/);
+  expect(rooms.listRooms().map((entry) => entry.id)).toEqual([room.id]);
+});
 
 test("asynchronous receipt records one user before early completion, and cold replay does not send", async () => {
   const h = setup();
@@ -71,14 +77,11 @@ test("asynchronous receipt records one user before early completion, and cold re
   await expect(h.rooms.sendTurn(id, "another")).resolves.toBe(false);
   expect(h.rooms.send(id, "sync caller")).toBe(false);
   expect(h.rooms.isExecutionBusy(id)).toBe(true);
-  expect(h.rooms.getMessages(id).filter((row) => row.type !== "room_created")).toEqual([]);
+  expect(() => h.rooms.hasAcceptedInput(id, h.receipt)).toThrow();
   h.deliveries[0]!("accepted");
   expect(await Promise.all([work, replay])).toEqual([true, true]);
-  expect(h.rooms.getMessages(id).filter((row) => row.type !== "room_created").map(({ type, text }) => [type, text])).toEqual([
-    ["text", "first"],
-    ["text", "early"],
-    ["turn_end", undefined],
-  ]);
+  expect(h.rooms.hasAcceptedInput(id, h.receipt)).toBe(true);
+  expect(h.rooms.isExecutionBusy(id)).toBe(false);
   const cold = h.open();
   await cold.prepareInputReceipts(id);
   await expect(cold.sendTurn(id, "first", [], h.receipt)).resolves.toBe(true);
@@ -109,7 +112,7 @@ test("Stop before handoff refuses it, and Stop after handoff protects the unreso
   await expect(cold.sendTurn(id, "first", [], h.receipt)).rejects.toMatchObject({
     code: "ROOM_INPUT_ACCEPTED",
   });
-  expect(h.rooms.getMessages(id).filter((row) => row.type !== "room_created")).toEqual([]);
+  expect(() => h.rooms.hasAcceptedInput(id, h.receipt)).toThrow();
   expect(h.deliveries).toHaveLength(2);
 });
 
@@ -146,8 +149,7 @@ test("revocation before handoff blocks only that attempt and an explicit retry c
   next.emit({ type: "turn_end", reason: "completed" });
   h.deliveries[2]!("accepted");
   await expect(retry).resolves.toBe(true);
-  expect(h.rooms.getMessages(id).filter(({ type }) => type !== "room_created").map(({ text }) => text))
-    .toEqual(["first", undefined]);
+  expect(h.rooms.hasAcceptedInput(id, h.receipt)).toBe(true);
 });
 
 test("a late accepted receipt stays on the closed room, with no late output on its replacement", async () => {
@@ -161,8 +163,7 @@ test("a late accepted receipt stays on the closed room, with no late output on i
   stopped.emit({ type: "text", text: "late output" });
   h.deliveries[0]!("accepted");
   await expect(first).resolves.toBe(true);
-  expect(h.rooms.getMessages(id).filter(({ type }) => type !== "room_created").map(({ text }) => text))
-    .toEqual(["first"]);
+  expect(h.rooms.hasAcceptedInput(id, h.receipt)).toBe(true);
 
   const next = h.rooms.sendTurn(id, "next");
   const scope = await h.entered(id, 1);
@@ -172,11 +173,7 @@ test("a late accepted receipt stays on the closed room, with no late output on i
   scope.emit({ type: "turn_end", reason: "completed" });
   h.deliveries[1]!("accepted");
   await expect(next).resolves.toBe(true);
-  const rows = h.rooms.getMessages(id);
-  expect(rows.filter((row) => row.from === "agent" && row.type === "text")).toHaveLength(128);
-  expect(rows.filter((row) => row.type === "error")).toHaveLength(1);
-  expect(rows.filter((row) => row.type === "turn_end")).toHaveLength(1);
-  expect(rows.at(-1)?.reason).toBe("completed");
+  expect(h.rooms.isExecutionBusy(id)).toBe(false);
 });
 
 test("a provider refusal releases its reservation, while a post-acceptance write fault does not", async () => {
@@ -191,14 +188,16 @@ test("a provider refusal releases its reservation, while a post-acceptance write
 
   const retried = h.rooms.sendTurn(id, "first", [], h.receipt);
   (await h.entered(id, 1)).handoff("thread-a");
-  const manager = h.rooms as unknown as { append: () => unknown };
-  const append = manager.append;
-  manager.append = () => { throw new Error("test persistence fault"); };
+  const manager = (h.rooms as any).inputs;
+  const append = manager.accept;
+  manager.accept = () => {
+    throw new Error("test persistence fault");
+  };
   try {
     h.deliveries[1]!("accepted");
     await expect(retried).rejects.toMatchObject({ code: "ROOM_INPUT_ACCEPTED" });
   } finally {
-    manager.append = append;
+    manager.accept = append;
   }
   const cold = h.open();
   await cold.prepareInputReceipts(id);
@@ -239,7 +238,6 @@ for (const decision of ["accepted", "rejected"] as const) {
       "内容已改变",
     );
 
-    const before = cold.getMessages(id);
     expect(cold.hasAcceptedInput(id, a)).toBe(true);
     expect(cold.send(id, "old", files, a)).toBe(true);
     await expect(cold.sendTurn(id, "old", files, a)).resolves.toBe(true);
@@ -253,7 +251,6 @@ for (const decision of ["accepted", "rejected"] as const) {
     const fresh = roomInputReceipt({ text: "fresh" }, "another-id", "phone-a");
     await expect(cold.sendTurn(id, "fresh", [], fresh)).resolves.toBe(false);
     await expect(cold.sendTurn(id, "fresh")).resolves.toBe(false);
-    expect(cold.getMessages(id)).toEqual(before);
     expect(h.deliveries).toHaveLength(2);
     expect(cold.isExecutionBusy(id)).toBe(true);
 
@@ -266,7 +263,6 @@ for (const decision of ["accepted", "rejected"] as const) {
     otherScope.emit({ type: "turn_end", reason: "completed" });
     h.deliveries[2]!("accepted");
     expect(await separate).toBe(true);
-    expect(cold.getMessages(id)).toEqual(before);
 
     if (decision === "accepted") cold.close(id); // A provider reply can arrive after Stop.
     h.deliveries[1]!(decision);
@@ -274,12 +270,8 @@ for (const decision of ["accepted", "rejected"] as const) {
       decision === "accepted",
       decision === "accepted",
     ]);
-    const users = cold.getMessages(id).filter(({ from }) => from === "user");
-    expect(users.map(({ clientDeviceId, text }) => [clientDeviceId, text])).toEqual(
-      decision === "accepted" ? [["phone-a", "old"], ["phone-b", "pending"]] : [["phone-a", "old"]],
-    );
-    expect(users[0]?.attachments?.map(({ path }) => path)).toEqual(["one.png", "two.png"]);
-    expect(cold.getMessages(id).some(({ text }) => text === "early output for pending")).toBe(false);
+    expect(cold.hasAcceptedInput(id, b)).toBe(decision === "accepted");
+    expect(cold.hasAcceptedInput(id, a)).toBe(true);
     await expect(cold.sendTurn(id, "old", files, a)).resolves.toBe(true);
     expect(h.deliveries).toHaveLength(3);
   });
@@ -288,7 +280,7 @@ for (const decision of ["accepted", "rejected"] as const) {
 test("a new room saves a confirmed thread only together with its accepted input", async () => {
   const h = setup();
   const { id } = h.rooms.createRoom({ kind: "codex", cwd: h.room.cwd });
-  const work = h.rooms.sendTurn(id, "first");
+  const work = h.rooms.sendTurn(id, "first", [], h.receipt);
   const scope = await h.entered(id);
   expect(() => scope.confirmThread("thread-new")).toThrow("not submitted");
   scope.handoff();
@@ -310,7 +302,7 @@ for (const decision of ["rejected", "unknown"] as const) {
   test(`a thread confirmed for ${decision} input is discarded`, async () => {
     const h = setup();
     const { id } = h.rooms.createRoom({ kind: "codex", cwd: h.room.cwd });
-    const work = h.rooms.sendTurn(id, "first");
+    const work = h.rooms.sendTurn(id, "first", [], h.receipt);
     const scope = await h.entered(id);
     scope.handoff();
     scope.confirmThread("thread-new");
@@ -324,14 +316,14 @@ for (const decision of ["rejected", "unknown"] as const) {
 test("a room closed before its confirmed input was reported accepted still saves the thread", async () => {
   const h = setup();
   const { id } = h.rooms.createRoom({ kind: "codex", cwd: h.room.cwd });
-  const work = h.rooms.sendTurn(id, "first");
+  const work = h.rooms.sendTurn(id, "first", [], h.receipt);
   const scope = await h.entered(id);
   scope.handoff();
   scope.confirmThread("thread-new");
   h.rooms.close(id);
   h.deliveries[0]!("accepted");
   await expect(work).resolves.toBe(true);
-  expect(h.rooms.getMessages(id).some((row) => row.text === "first")).toBe(true);
+  expect(h.rooms.hasAcceptedInput(id, h.receipt)).toBe(true);
   expect(h.rooms.getRoom(id)?.claudeSessionId).toBe("thread-new");
 });
 
@@ -367,4 +359,14 @@ test("a confirmation after acceptance binds only the same live room generation",
   h.rooms.setRoomSessionId(replaced, "thread-other");
   expect(() => old.confirmThread("thread-late")).toThrow(RoomStateChangedError);
   expect(h.rooms.getRoom(replaced)?.claudeSessionId).toBe("thread-other");
+});
+
+test("archived room refuses new turns at the owner before invoking an adapter", async () => {
+  const h = setup(async () => {
+    throw Error("archived");
+  });
+  await h.rooms.prepareInputReceipts(h.room.id);
+  await expect(h.rooms.sendTurn(h.room.id, "first", [], h.receipt)).rejects.toThrow("archived");
+  expect(h.rooms.send(h.room.id, "first")).toBe(false);
+  expect(h.deliveries).toHaveLength(0);
 });

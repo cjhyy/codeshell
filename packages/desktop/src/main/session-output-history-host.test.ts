@@ -188,6 +188,7 @@ test.each(["workspace", "session"] as const)(
     let mobileAuthorizations = 0;
     const shared = registerDesktopOutputHistoryHost({
       confirmRecoveryHold: async () => () => {},
+      outputRecoveryRegistration: () => Promise.reject(new Error("planning must not register")),
       ipcMain: {
         handle: (name, handler) => {
           handlers.set(name, handler as any);
@@ -216,7 +217,6 @@ test.each(["workspace", "session"] as const)(
       },
     });
     expect(installed).toBe(shared);
-    expect(handlers.has("sessions:transcript")).toBe(true);
     expect(handlers.has("sessions:outputRecoveryApply")).toBe(true);
     const result = await handlers.get("sessions:outputRecoveryPlan")!(
       { sender: window.webContents, senderFrame: window.webContents.mainFrame },

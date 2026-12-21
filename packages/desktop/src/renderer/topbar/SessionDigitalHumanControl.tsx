@@ -80,7 +80,7 @@ export function SessionDigitalHumanControl({
             type="button"
             data-session-profile="true"
             aria-label={t("digitalHumans.sessionBinding.view", { name: label ?? profile })}
-            className="flex min-w-0 max-w-40 items-center gap-1 rounded-full border border-primary/15 bg-primary/5 px-2 py-1 text-[11px] text-primary transition-colors hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="flex min-w-0 max-w-[min(10rem,100%)] items-center gap-1 rounded-full border border-primary/15 bg-primary/5 px-2 py-1 text-[11px] text-primary transition-colors hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             <UserRound size={11} className="shrink-0" aria-hidden="true" />
             <span className="truncate">{label}</span>
@@ -91,7 +91,7 @@ export function SessionDigitalHumanControl({
             variant="ghost"
             data-session-profile-none="true"
             aria-label={t("digitalHumans.sessionBinding.noneBadge")}
-            className="flex h-auto min-w-0 max-w-40 items-center gap-1 rounded-full border border-border bg-muted px-2 py-1 text-[11px] text-muted-foreground transition-colors hover:bg-muted/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="flex h-auto min-w-0 max-w-[min(10rem,100%)] items-center gap-1 rounded-full border border-border bg-muted px-2 py-1 text-[11px] text-muted-foreground transition-colors hover:bg-muted/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             <UserRoundX size={11} className="shrink-0" aria-hidden="true" />
             <span className="truncate">{t("digitalHumans.sessionBinding.noneBadge")}</span>

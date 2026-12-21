@@ -43,16 +43,7 @@ describe("native cloud authority", () => {
     }
   });
   test("bounds history, approval, attachment IDs and explicit request shapes", () => {
-    expect(
-      validateCloudRequest("agent/query", {
-        type: "session_detail",
-        sessionId: "s",
-        outputRecovery: true,
-      }).method,
-    ).toBe("agent/query");
-    expect(validateCloudRequest("agent/query", { type: "sessions" }).params).toEqual({
-      type: "sessions",
-    });
+    expect(() => validateCloudRequest("agent/query", { type: "sessions" })).toThrow();
     expect(
       validateCloudRequest("agent/approve", {
         sessionId: "s",
@@ -79,7 +70,8 @@ describe("native cloud authority", () => {
   test("keeps existing dotted session IDs usable and rejects traversal in every session operation", () => {
     for (const sessionId of ["session.v1", "legacy-session.2026", "_old.1"]) {
       expect(
-        validateCloudRequest("agent/query", { type: "session_detail", sessionId }).params.sessionId,
+        validateCloudRequest("session-v2/sessions/open", { hostId: "h", sessionId }).params
+          .sessionId,
       ).toBe(sessionId);
       expect(validateCloudRequest("agent/cancel", { sessionId }).params.sessionId).toBe(sessionId);
       expect(
@@ -100,7 +92,7 @@ describe("native cloud authority", () => {
       "session\\other",
     ]) {
       expect(() =>
-        validateCloudRequest("agent/query", { type: "session_detail", sessionId }),
+        validateCloudRequest("session-v2/sessions/open", { hostId: "h", sessionId }),
       ).toThrow();
       expect(() => validateCloudRequest("agent/cancel", { sessionId })).toThrow();
     }
@@ -118,5 +110,27 @@ describe("native cloud authority", () => {
     expect(() =>
       validateCloudRequest("agent/approvalKeepWaiting", { sessionId: "session-1" }),
     ).toThrow();
+  });
+
+  test("session protocol requests use the core v3 schemas and only version 3", () => {
+    const hello = { sessionVersions: [3], inputReceipts: true, ordinaryInput: true } as const;
+    expect(validateCloudRequest("initialize", hello)).toEqual({
+      method: "initialize",
+      params: hello,
+    });
+    const open = { hostId: "host-1", sessionId: "session-1" };
+    expect(validateCloudRequest("session-v2/sessions/open", open).params).toEqual(open);
+    expect(
+      validateCloudRequest("session-v2/items/list", { ...open, turnId: "turn-1", limit: 10 })
+        .method,
+    ).toBe("session-v2/items/list");
+    for (const [method, params] of [
+      ["initialize", { sessionVersions: [2, 3] }],
+      ["initialize", { sessionVersions: [3], cwd: "/local" }],
+      ["session-v2/sessions/open", { ...open, projectRoot: "/local" }],
+      ["session-v2/sessions/open", { hostId: "host-1" }],
+      ["session-v2/items/list", { ...open, limit: 99_999 }],
+    ] as const)
+      expect(() => validateCloudRequest(method, params)).toThrow();
   });
 });

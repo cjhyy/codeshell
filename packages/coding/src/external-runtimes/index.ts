@@ -81,7 +81,10 @@ export type {
   ClaudeRuntimeHooks,
   ClaudeTurnHandle,
 } from "./claude-code/runtime.js";
-export type { CodexEventTranslatorOptions } from "./codex/event-translator.js";
+export type {
+  CodexCommandOutputChunk,
+  CodexEventTranslatorOptions,
+} from "./codex/event-translator.js";
 export { startExternalRuntimeSession } from "./session-factory.js";
 export type {
   ExternalRuntimeKind,

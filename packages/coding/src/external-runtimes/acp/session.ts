@@ -501,6 +501,7 @@ class AcpSession implements AcpConnection {
         type: "tool_use_start",
         toolCall: {
           id: toolCallId,
+          presentation: "question",
           toolName,
           args: { ...form.presentation, requestId, structuredQuestion: "acp" },
         },
@@ -542,6 +543,7 @@ class AcpSession implements AcpConnection {
         type: "tool_result",
         result: {
           id: toolCallId,
+          presentation: "question",
           toolName,
           ...(question.status === "answered" ? { result: question.answer } : {}),
           question,

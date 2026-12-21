@@ -361,11 +361,22 @@ export function ConversationOutline({
   items,
   onJump,
 }: {
-  items: ChatItem[];
+  items: readonly (ChatItem | import("./hub-session/rows.js").HubSessionRow)[];
   onJump: (id: string) => void;
 }) {
   const { translate: t } = useWorkbenchLanguage();
-  const turns = items.filter((item) => item.kind === "user");
+  const turns = items.flatMap((row) => {
+    if (row.kind === "user")
+      return [{ key: row.id, id: row.id, label: row.text || row.attachments?.[0]?.name }];
+    if (row.kind !== "item" || row.item.type !== "userMessage") return [];
+    return [
+      {
+        key: row.id,
+        id: row.item.turnId,
+        label: row.item.text.text || row.item.attachments?.[0]?.name,
+      },
+    ];
+  });
   return (
     <aside className="web-inspector web-outline" aria-label={t("messageOutline")}>
       <header>
@@ -373,9 +384,9 @@ export function ConversationOutline({
         <small>{turns.length}</small>
       </header>
       {turns.map((turn, index) => (
-        <button key={turn.id} onClick={() => onJump(turn.id)}>
+        <button key={turn.key} onClick={() => onJump(turn.id)}>
           <small>{String(index + 1).padStart(2, "0")}</small>
-          <span>{turn.text || turn.attachments?.[0]?.name || t("webAssistant")}</span>
+          <span>{turn.label || t("webAssistant")}</span>
         </button>
       ))}
     </aside>

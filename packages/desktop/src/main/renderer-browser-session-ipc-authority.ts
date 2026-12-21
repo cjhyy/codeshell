@@ -2,7 +2,6 @@ import type { IpcMainEvent, IpcMainInvokeEvent } from "electron";
 import { basename } from "node:path";
 import { mobileSessionCommandAuthority } from "./mobile-remote/output-recovery-authority.js";
 import { getProjectStore } from "./project-store.js";
-import { SessionCatalogStore } from "./session-catalog-store.js";
 import { resolvePersistedBrowserBucket } from "./persisted-browser-bucket.js";
 import type { RendererBrowserSessionAccess } from "./renderer-browser-session-access.js";
 import { assertDesktopSessionId } from "./session-validation.js";
@@ -62,20 +61,12 @@ export async function resolvePersistedBrowserSession(sessionId: string, requeste
     authority.projectId ?? store.resolveExactRootSync(authority.mainRoot)?.project.id;
   if (!projectId && !store.isNoRepoCwd(authority.mainRoot))
     throw new Error("Session project is not mounted");
-  const catalog = new SessionCatalogStore();
-  const binding = resolvePersistedBrowserBucket({
+  const bucket = resolvePersistedBrowserBucket({
     sessionId,
     projectKey: projectId ?? "__no_repo__",
     requestedBucket,
-    readCatalog: () => catalog.snapshotSync(),
   });
-  return {
-    bucket: binding.bucket,
-    assertCurrent: () => {
-      authority.assertCurrent();
-      binding.assertCurrent();
-    },
-  };
+  return { bucket, assertCurrent: () => authority.assertCurrent() };
 }
 
 export function createRendererBrowserSessionEventAccess(

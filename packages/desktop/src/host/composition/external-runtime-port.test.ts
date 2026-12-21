@@ -558,3 +558,70 @@ test("Main's run admission refusal reaches the Host before an external run claim
     a.close();
   }
 });
+
+test("an interactive Main handler asks through its own Host turn, without forwarding a claimed address", async () => {
+  const { createExternalMainToolDispatch, delegateExternalMainTools } =
+    await import("../../main/external-runtime-interactive-tools.js");
+  const { externalAskUser } = await import("../../main/external-runtime-native-approvals.js");
+  const { BUILTIN_TOOLS } = await import("@cjhyy/code-shell-core/extension");
+  const original = BUILTIN_TOOLS.find((t) => t.definition.name === "Panel")!;
+  const handler: typeof original = {
+    ...original,
+    executeOnInteractiveHost: async (_, ctx) => ({
+      ok: true,
+      result: await ctx.askUser!("choose", { header: "header", toolCallId: "untrusted" }),
+    }),
+  };
+  const dispatch = createExternalMainToolDispatch(
+    [handler],
+    (owner) =>
+      ({
+        cwd: "/fixture",
+        sessionId: "session",
+        askUser: owner ?? (async () => "unrecorded"),
+      }) as never,
+    () => () => true,
+  );
+  const f = fixture("main-question", { executeTool: dispatch });
+  try {
+    await f.client.register();
+    const signal = new AbortController();
+    const finish = await f.client.openTurn(signal.signal);
+    const events: import("@cjhyy/code-shell-core").StreamEvent[] = [];
+    const prompts: unknown[] = [];
+    const askUser = externalAskUser(
+      "session",
+      async (_id, card) => {
+        prompts.push(card.args);
+        return { approved: true, answer: "confirmed" };
+      },
+      () => ({
+        origin: { runId: "owner", generation: 1 },
+        signal: signal.signal,
+        current: () => !signal.signal.aborted,
+      }),
+      (event) => {
+        events.push(event);
+        return event.type === "tool_use_start" ? signal.signal : true;
+      },
+    );
+    const [tool] = delegateExternalMainTools([handler], (request, call) =>
+      f.client.currentTurn().executeTool(request, call),
+    );
+    const result = await tool!.execute({}, { askUser } as never);
+    expect(result).toMatchObject({ ok: true, result: "confirmed" });
+    const [start, end] = events;
+    if (start?.type !== "tool_use_start") throw Error("No question");
+    expect(start.toolCall.id).not.toBe("untrusted");
+    expect(prompts).toEqual([
+      { question: "choose", header: "header", toolCallId: start.toolCall.id },
+    ]);
+    expect(end).toMatchObject({
+      runId: "owner",
+      result: { id: start.toolCall.id, question: { status: "answered", answer: "confirmed" } },
+    });
+    await finish();
+  } finally {
+    f.close();
+  }
+});

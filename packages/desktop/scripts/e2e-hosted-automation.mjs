@@ -1,6 +1,7 @@
 /* Real scheduled one-shot Engine, utility, journal and workbench. */
 /* global window */
 import assert from "node:assert/strict";
+import { readOutputJournal } from "@cjhyy/code-shell-core/internal";
 import { access, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -146,10 +147,7 @@ try {
     events.find(({ env }) => env.event.type === "turn_complete").env.event.outputCursor,
     "The terminal event carries the journal cursor",
   );
-  const { frames } = await win.evaluate(
-    (id) => window.codeshell.getSessionOutputJournal(id, {}),
-    sessionId,
-  );
+  const { frames } = readOutputJournal(join(isolated.codeShellHome, "sessions"), sessionId);
   assert.equal(
     frames
       .filter(({ event }) => event.type === "text_delta")

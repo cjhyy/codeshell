@@ -1,60 +1,31 @@
 import { advanceAutoCompaction, type AutoCompaction } from "./autoCompaction";
-import { noteDesktopModelChoice } from "./useSessionModelReconcile";
 import { useEffect, useRef, useState } from "react";
 import { playThemeSound } from "../theme-audio";
 import type { Dispatch, MutableRefObject, SetStateAction } from "react";
-import { flushSync } from "react-dom";
-import { runStateForReason } from "@cjhyy/code-shell-web";
 
+import { bgCompletionText } from "./backgroundCompletion";
+import { type ApprovalState, type AskUserOption, type AskUserMessage } from "../types";
 import {
-  bgCompletionText,
-  isCurrentStreamRunEvent,
-  type ApprovalState,
-  type AskUserOption,
-  type AskUserMessage,
-} from "../types";
-import type { TranscriptsAction, TranscriptsMap } from "../transcriptsReducer";
-import {
-  bindEngineSession,
   bucketKey,
-  loadSessionIndex,
-  NO_REPO_KEY,
   projectBucketSegment as projectBucketSegmentFor,
-  renameSessionLocal,
-  touchSession,
-  updateSessionRunStatus,
-  upsertImportedSession,
   type SessionIndex,
 } from "../transcripts";
 import { findAskUserOrigin, resolveBucket } from "../streamRouting";
 import { removeQueuedInputById, type QueuedInputState } from "../queuedInput";
-import { createEventCoalescer } from "../streamCoalescer";
-import { subscribeSessionPersistenceFlush } from "../sessionPersistence";
-import { logChangedFiles } from "../messages-reducer/helpers";
-import { hasTranscriptRecovery } from "../transcriptHydration";
-import type { PermissionMode } from "../chat/PermissionPill";
 import {
   isQuickChatBucket,
   isQuickChatSessionId,
   type QuickChatSessionRef,
 } from "../quickChatSession";
-import {
-  makeCreateProjectForCwd,
-  loadProjects,
-  resolveProjectCwds,
-  type TrackedProject,
-} from "../projects";
-import { placeLiveAutomationSession } from "../automation/liveSession";
-import { planDiskRebuild } from "../automation/rebuildFromDisk";
-import { isCaseInsensitivePlatform } from "../automation/pathMatch";
-import { browserPartitionForBucket, fromMobilePermissionMode, stablePromptHash } from "./appUtils";
-import { titleFromWire } from "../chat/attachments";
-import { normalizeExternalRuntimeModelKey } from "../../shared/external-runtime-models";
-import { readApprovalPermission } from "./approvalPermission";
+import { browserPartitionForBucket } from "./appUtils";
+import { workbenchDirectory } from "../workbenchDirectory";
+import { findNotificationSession } from "./notificationSessionNavigation";
 import {
   questionOrigin,
   syncQuestionCards,
   type PendingQuestion,
+  type QuestionDispatch,
+  type QuestionHolders,
   type QuestionProjection,
 } from "./questionCards";
 import { approvalIdentity, approvalIdentityParts, approvalKey } from "../approvals/approvalRecords";
@@ -65,8 +36,6 @@ import type {
   AgentLifecycleEvent,
   ApprovalRequestEnvelope,
   ApprovalResolvedEnvelope,
-  MobilePermissionMode,
-  MobileSessionSettingsEnvelope,
   StreamEventEnvelope,
 } from "../../preload/types";
 
@@ -74,12 +43,10 @@ interface Params {
   services: {
     toast: ReturnType<typeof useToast>;
     t: ReturnType<typeof useT>["t"];
-    dispatch: Dispatch<TranscriptsAction>;
+    /** Question cards, kept locally per conversation. */
+    dispatchQuestion: QuestionDispatch;
   };
   routing: {
-    coalescersRef: MutableRefObject<Map<string, ReturnType<typeof createEventCoalescer>>>;
-    coalescerSeqRef: MutableRefObject<Map<string, number>>;
-    appliedSeqRef: MutableRefObject<Map<string, number>>;
     engineToBucketRef: MutableRefObject<Map<string, string>>;
     sessionIndicesRef: MutableRefObject<Record<string, SessionIndex>>;
     runningBucketRef: MutableRefObject<string | null>;
@@ -87,29 +54,24 @@ interface Params {
     steeredIdsRef: MutableRefObject<Set<string>>;
     activeBucketRef: MutableRefObject<string>;
     quickChatSessionsRef: MutableRefObject<Record<string, QuickChatSessionRef>>;
-    transcriptsRef: MutableRefObject<TranscriptsMap>;
+    /** Every conversation's local question cards. */
+    questionHoldersRef: MutableRefObject<QuestionHolders>;
   };
   permissions: {
     approvalBucketsRef: MutableRefObject<Map<string, string>>;
-    permissionOverrideForBucketRef: MutableRefObject<(bucket: string) => PermissionMode | null>;
     setApprovalQueue: Dispatch<SetStateAction<ApprovalRequestEnvelope[]>>;
     setApproval: Dispatch<SetStateAction<ApprovalState>>;
-    setPermissionOverrides: Dispatch<SetStateAction<Record<string, PermissionMode>>>;
     /** Questions still waiting for a person, for the "needs you" page and badges. */
     setPendingQuestions?: Dispatch<SetStateAction<PendingQuestion[]>>;
   };
   sessions: {
     setQueuedInputs: Dispatch<SetStateAction<QueuedInputState>>;
     setUnreadBuckets: Dispatch<SetStateAction<Set<string>>>;
-    setSessionIndices: Dispatch<SetStateAction<Record<string, SessionIndex>>>;
-    setProjects: Dispatch<SetStateAction<TrackedProject[]>>;
     setQuickChatSessions: Dispatch<SetStateAction<Record<string, QuickChatSessionRef>>>;
     setCollapsedProjects: Dispatch<SetStateAction<Set<string>>>;
     setRevealedSessionIds: Dispatch<SetStateAction<Record<string, string>>>;
-    setModelOverrides: Dispatch<SetStateAction<Record<string, string>>>;
   };
   activity: {
-    mobileAnnounceSeqRef: MutableRefObject<number>;
     setBusyForKey: (key: string, value: boolean) => void;
     setLifecycle: Dispatch<SetStateAction<string | null>>;
     setBusyKeys: Dispatch<SetStateAction<Set<string>>>;
@@ -130,7 +92,7 @@ export function serverResolvedQuestionLabel(
     : t("msg.ask.timedOutSkipped");
 }
 
-/** Owns long-lived worker/mobile IPC subscriptions and stream coalescing. */
+/** Owns long-lived worker/mobile IPC subscriptions. */
 export function useHostSubscriptions({
   services,
   routing,
@@ -139,11 +101,8 @@ export function useHostSubscriptions({
   activity,
 }: Params): AutoCompaction {
   const [summaries, setSummaries] = useState<AutoCompaction>(() => new Map());
-  const { toast, t, dispatch } = services;
+  const { toast, t, dispatchQuestion } = services;
   const {
-    coalescersRef,
-    coalescerSeqRef,
-    appliedSeqRef,
     engineToBucketRef,
     sessionIndicesRef,
     runningBucketRef,
@@ -151,33 +110,19 @@ export function useHostSubscriptions({
     steeredIdsRef,
     activeBucketRef,
     quickChatSessionsRef,
-    transcriptsRef,
+    questionHoldersRef,
   } = routing;
-  const {
-    approvalBucketsRef,
-    permissionOverrideForBucketRef,
-    setApprovalQueue,
-    setApproval,
-    setPermissionOverrides,
-    setPendingQuestions,
-  } = permissions;
+  const { approvalBucketsRef, setApprovalQueue, setApproval, setPendingQuestions } = permissions;
   const publishedQuestionsRef = useRef<PendingQuestion[]>([]);
   const {
     setQueuedInputs,
     setUnreadBuckets,
-    setSessionIndices,
-    setProjects,
     setQuickChatSessions,
     setCollapsedProjects,
     setRevealedSessionIds,
-    setModelOverrides,
   } = sessions;
-  const { mobileAnnounceSeqRef, setBusyForKey, setLifecycle, setBusyKeys } = activity;
+  const { setBusyForKey, setLifecycle, setBusyKeys } = activity;
   const pendingApprovalIdsRef = useRef(new Set<string>());
-  // Phone choices that arrived before Desktop placed their Session in a bucket.
-  const pendingMobileSettingsRef = useRef(
-    new Map<string, { permissionMode?: PermissionMode; modelKey?: string }>(),
-  );
   const coreApprovalIdsRef = useRef(new Set<string>());
   const externalRuntimeSessionIdsRef = useRef(new Set<string>());
   const externalApprovalsRef = useRef({
@@ -187,60 +132,14 @@ export function useHostSubscriptions({
   });
   const retiredQuestionsRef = useRef(new WeakSet<AskUserMessage>());
   // Questions are live approval state, not durable assistant output. Keep their
-  // authoritative projection outside the transcript that hydration can replace.
+  // authoritative projection apart from the cards that show them.
   const questionsRef = useRef({
     ready: false,
     pending: new Map<string, QuestionProjection>(),
     resolved: new Map<string, ApprovalResolvedEnvelope>(),
-    projectedInto: new Map<string, TranscriptsMap>(),
+    projectedInto: new Map<string, QuestionHolders>(),
   });
   const [, refreshExternalApprovals] = useState(0);
-  useEffect(
-    () =>
-      subscribeSessionPersistenceFlush((scope) => {
-        flushSync(() => {
-          for (const [bucket, coalescer] of coalescersRef.current)
-            if (!scope || bucket === scope.bucket) coalescer.flush();
-        });
-      }, "events"),
-    [coalescersRef],
-  );
-  useEffect(() => {
-    const coalescers = coalescersRef.current;
-    return () => {
-      for (const c of coalescers.values()) c.dispose();
-      coalescers.clear();
-      coalescerSeqRef.current.clear();
-    };
-  }, []);
-
-  function getCoalescer(bucket: string) {
-    let c = coalescersRef.current.get(bucket);
-    if (!c) {
-      c = createEventCoalescer((events, raw) => {
-        let epoch: string | undefined;
-        for (const entry of raw) if (entry.epoch !== undefined) epoch = entry.epoch;
-        const sequences = raw.flatMap((entry) =>
-          entry.seq === undefined || (epoch && entry.epoch && entry.epoch !== epoch)
-            ? []
-            : [entry.seq],
-        );
-        const maxSeq = sequences.length ? Math.max(...sequences) : undefined;
-        coalescerSeqRef.current.delete(bucket);
-        if (maxSeq !== undefined && !hasTranscriptRecovery(transcriptsRef.current, bucket)) {
-          const prev =
-            epoch && epoch !== transcriptsRef.current[bucket]?.snapshotEpoch
-              ? 0
-              : (appliedSeqRef.current.get(bucket) ?? 0);
-          appliedSeqRef.current.set(bucket, Math.max(prev, maxSeq));
-        }
-        dispatch({ type: "stream_batch", bucket, events, maxSeq, epoch, raw });
-      });
-      coalescersRef.current.set(bucket, c);
-    }
-    return c;
-  }
-
   useEffect(() => {
     window.codeshell.log("app.mount", { codeshellKeys: Object.keys(window.codeshell ?? {}) });
 
@@ -270,8 +169,35 @@ export function useHostSubscriptions({
       unboundStreams.delete(sessionId);
       for (const env of pending) handleStreamEvent(env);
     };
+    // Top-level runs whose terminal already arrived, by Session and input
+    // identity. An announcement that arrives after its run ended stays idle.
+    const finishedRuns = new Set<string>();
+    // The latest top-level run each main-chat Session started. A late terminal
+    // of a stopped run must not end its successor.
+    const latestRuns = new Map<string, string>();
+    const ownsLatestRun = (env: StreamEventEnvelope): boolean => {
+      const event = env.event;
+      if (!env.sessionId || !event.runId || ("agentId" in event && event.agentId)) return true;
+      if (event.type === "session_started") {
+        latestRuns.delete(env.sessionId);
+        latestRuns.set(env.sessionId, event.runId);
+        if (latestRuns.size > 256) latestRuns.delete(latestRuns.keys().next().value!);
+        return true;
+      }
+      const latest = latestRuns.get(env.sessionId);
+      return !latest || latest === event.runId;
+    };
     const handleStreamEvent = (env: StreamEventEnvelope): void => {
       const event = env.event;
+      if (
+        env.sessionId &&
+        (event.type === "turn_complete" || event.type === "error") &&
+        !event.agentId &&
+        event.clientMessageId
+      ) {
+        finishedRuns.add(JSON.stringify([env.sessionId, event.clientMessageId]));
+        if (finishedRuns.size > 512) finishedRuns.delete(finishedRuns.values().next().value!);
+      }
       // Multi-session routing: every envelope carries the engine sessionId.
       // We mirror engineSessionId → bucket in a ref so stream events route to
       // the right tab even when several runs are in flight at once. Fallback
@@ -302,7 +228,7 @@ export function useHostSubscriptions({
         }
         return;
       }
-      if (event.type === "background_agent_completed") {
+      if (event.type === "background_agent_completed" && !event.foreground) {
         toast({
           message: bgCompletionText(event),
           ...(env.sessionId ? { sessionId: env.sessionId } : {}),
@@ -337,10 +263,9 @@ export function useHostSubscriptions({
       }
 
       // steer_injected: the engine just spliced a queued draft into the running
-      // turn. Now (and only now) remove it from the panel — the coalescer will
-      // also feed this event to the reducer, which renders it as a user bubble.
-      // This is the insert-time ↔ display-time decoupling: the item was visible
-      // and revocable until this confirmation arrived.
+      // turn. Now (and only now) remove it from the panel; the Session client
+      // shows it as a user item. The item was visible and revocable until this
+      // confirmation arrived.
       if (event.type === "steer_injected" && event.id) {
         const id = event.id;
         injectedSteerIdsRef.current.add(id);
@@ -361,43 +286,9 @@ export function useHostSubscriptions({
           engineSessionId: env.sessionId || null,
         });
       }
-      if (typeof env.seq === "number") {
-        const prev = coalescerSeqRef.current.get(target) ?? 0;
-        coalescerSeqRef.current.set(target, Math.max(prev, env.seq));
-      }
-      const coalescer = getCoalescer(target);
-      if (
-        !("agentId" in event && event.agentId !== undefined) &&
-        (event.type === "turn_complete" || event.type === "error")
-      ) {
-        // Commit terminal output before busy=false can send the next queued
-        // user bubble. Otherwise the 50 ms stream batch lands in that new turn.
-        const before = transcriptsRef.current[target];
-        flushSync(() => {
-          coalescer.push(event, env.seq, env.epoch);
-          coalescer.flush();
-        });
-        const after = transcriptsRef.current[target];
-        if (event.type === "turn_complete" && after && after.messages !== before?.messages) {
-          // The snapshot may have already consumed this terminal. A surviving
-          // card is not a new aggregation, even when a later batch updates usage.
-          for (let index = after.messages.length - 1; index >= 0; index--) {
-            const card = after.messages[index]!;
-            if (card.kind !== "files_changed") continue;
-            if (before?.messages.includes(card)) break;
-            logChangedFiles("renderer.aggregated", {
-              sessionId: after.sessionId,
-              size: card.files.length,
-              totalAdded: card.totalAdded,
-              totalRemoved: card.totalRemoved,
-            });
-            break;
-          }
-        }
-      } else {
-        coalescer.push(event, env.seq, env.epoch);
-      }
-      const ownsCurrentTurn = isCurrentStreamRunEvent(transcriptsRef.current[target], event);
+      // Every Session's history has one source, the Session client. The
+      // stream only drives the command lifecycle and queue acknowledgments.
+      const ownsCurrentTurn = ownsLatestRun(env);
 
       if (
         (ownsCurrentTurn &&
@@ -423,42 +314,8 @@ export function useHostSubscriptions({
         // clears it. (session_started carries no agentId, so it's always the
         // top-level run, never a sub-agent.)
         setBusyForKey(target, true);
-        if (isQuickChatBucket(target)) {
-          engineToBucketRef.current.set(event.sessionId, target);
-          return;
-        }
-        const sep = target.indexOf("::");
-        if (sep > 0) {
-          const projectBucketSegment = target.slice(0, sep);
-          const uiSessionId = target.slice(sep + 2);
-          const projectId = projectBucketSegment === NO_REPO_KEY ? null : projectBucketSegment;
-          if (uiSessionId && uiSessionId !== "_none_") {
-            engineToBucketRef.current.set(event.sessionId, target);
-            const nextIdx = bindEngineSession(projectId, uiSessionId, event.sessionId);
-            setSessionIndices((prev) => ({ ...prev, [projectBucketSegment]: nextIdx }));
-          }
-        }
-      }
-
-      // session_title: LLM-generated sidebar title (first turn only).
-      // Reuse the session_started bucket-parse pattern. Never clobber a
-      // manual rename (titleManual flag set by handleRenameSession).
-      if (event.type === "session_title") {
-        if (isQuickChatBucket(target)) return;
-        const sep = target.indexOf("::");
-        if (sep > 0) {
-          const projectBucketSegment = target.slice(0, sep);
-          const uiSessionId = target.slice(sep + 2);
-          const projectId = projectBucketSegment === NO_REPO_KEY ? null : projectBucketSegment;
-          if (uiSessionId && uiSessionId !== "_none_") {
-            setSessionIndices((prev) => {
-              const cur = prev[projectBucketSegment]?.sessions.find((s) => s.id === uiSessionId);
-              if (!cur || cur.titleManual) return prev; // never clobber manual rename
-              const next = renameSessionLocal(projectId, uiSessionId, event.title);
-              return { ...prev, [projectBucketSegment]: next };
-            });
-          }
-        }
+        if (isQuickChatBucket(target)) engineToBucketRef.current.set(event.sessionId, target);
+        return;
       }
 
       // A *sub-agent's* turn_complete / error carries an agentId (engine.ts
@@ -512,257 +369,41 @@ export function useHostSubscriptions({
         // Don't null runningBucketRef here — another concurrent send may
         // still be using it as a fallback. The ref is only a soft hint;
         // engineToBucketRef is the authoritative routing for in-flight runs.
-
-        // Flip a live automation session's runStatus from its frozen "running"
-        // to a terminal state. Without this it stays "running" forever, which
-        // (a) makes delete treat a long-finished run as in-flight, and (b)
-        // keeps it out of the backfill dedup skip-set. Find the owning session
-        // by engineSessionId (== local id for automation imports) and update it.
-        if (env.sessionId) {
-          const eid = env.sessionId;
-          const projectsNow = loadProjects();
-          for (const rid of [null as string | null, ...projectsNow.map((project) => project.id)]) {
-            const owner = loadSessionIndex(rid).sessions.find(
-              (s) => s.source === "automation" && s.engineSessionId === eid,
-            );
-            if (owner) {
-              const terminalState =
-                event.type === "error" ? "error" : runStateForReason(event.reason ?? "completed");
-              const nextIdx = updateSessionRunStatus(
-                rid,
-                owner.id,
-                terminalState === "error"
-                  ? "failed"
-                  : terminalState === "idle"
-                    ? "cancelled"
-                    : "completed",
-              );
-              setSessionIndices((prev) => ({ ...prev, [projectBucketSegmentFor(rid)]: nextIdx }));
-              break;
-            }
-          }
-        }
       }
     };
     const offStream = window.codeshell.onStreamEvent(handleStreamEvent);
-    // Live automation session: main announces {sessionId, cwd, title} once when
-    // an in-main automation run emits session_started. Stream events carry no
-    // cwd, so without this the run can't be attributed to a project until the
-    // next startup disk-backfill. We create the sidebar session immediately
-    // (reusing the source:"automation" import machinery) and register the route
-    // so this run's subsequent stream events land in the right bucket.
     const offAutomationSession = window.codeshell.onAutomationSession((meta) => {
-      window.codeshell.log("automation.session.announce", {
-        sessionId: meta.sessionId,
-        cwd: meta.cwd,
-      });
-      // Idempotency: if any repo already has this engine session (a prior
-      // announce, or a disk-backfilled import), don't duplicate.
-      const projectsNow = loadProjects();
-      const alreadyKnown = [
-        null as string | null,
-        ...projectsNow.map((project) => project.id),
-      ].some((rid) =>
-        loadSessionIndex(rid).sessions.some((s) => s.engineSessionId === meta.sessionId),
-      );
-      if (alreadyKnown) {
-        // Still (re)register the route in case the table was wiped by a remount.
-        const knownProjectId =
-          [null as string | null, ...projectsNow.map((project) => project.id)].find((rid) =>
-            loadSessionIndex(rid).sessions.some((s) => s.engineSessionId === meta.sessionId),
-          ) ?? null;
-        engineToBucketRef.current.set(meta.sessionId, bucketKey(knownProjectId, meta.sessionId));
-        replayUnboundStream(meta.sessionId);
-        return;
-      }
-      void (async () => {
-        const resolvedMeta = meta;
-        const projectsAfterResolve = loadProjects();
-        const existingProjectId = [
-          null as string | null,
-          ...projectsAfterResolve.map((project) => project.id),
-        ].find((rid) =>
-          loadSessionIndex(rid).sessions.some((s) => s.engineSessionId === meta.sessionId),
-        );
-        if (existingProjectId !== undefined) {
-          engineToBucketRef.current.set(
-            meta.sessionId,
-            bucketKey(existingProjectId, meta.sessionId),
-          );
-          replayUnboundStream(meta.sessionId);
-          return;
-        }
-        const projectFactory = makeCreateProjectForCwd(projectsAfterResolve);
-        const resolvedForCwd = await resolveProjectCwds([resolvedMeta.cwd], "live");
-        const placement = placeLiveAutomationSession(resolvedMeta, projectsAfterResolve, {
-          caseInsensitive: isCaseInsensitivePlatform(),
-          createProjectForCwd: projectFactory.createProjectForCwd,
-          resolvedForCwd,
-        });
-        if (!placement) return;
-        const { projectId, summary } = placement;
-        const nextIdx = upsertImportedSession(projectId, summary);
-        const bucket = bucketKey(projectId, summary.id);
-        // Register the route so this run's stream events (already arriving) bucket
-        // correctly. The session_started handler's reverse-lookup would also find
-        // it now that it's on disk, but setting the fast path is cheap.
-        engineToBucketRef.current.set(meta.sessionId, bucket);
-        // Mark the bucket busy NOW so the sidebar shows the running spinner
-        // immediately. Automation never goes through send() (it runs headless in
-        // main), so without this the run-now session would sit with no status
-        // indicator until — and only ever — turn_complete, which then clears busy
-        // and (if off-screen) flips it to the unread dot. The announce arrives
-        // before this run's session_started stream event (automation-host emits
-        // onSession() then emit() on the same ordered channel), so no turn_complete
-        // can clear this before we set it. asking>running>unread precedence then
-        // matches interactive chat.
-        setBusyForKey(bucket, true);
-        // Show the triggering prompt as the opening user message. Automation never
-        // goes through send() (it runs in main), so without this the live UI would
-        // open straight into the assistant's reply with no visible question. Only
-        // on first placement (re-announce hits the alreadyKnown early-return above),
-        // so the bubble isn't duplicated.
-        if (meta.prompt.trim()) {
-          const clientMessageId =
-            meta.clientMessageId ??
-            `automation:${meta.sessionId}:${stablePromptHash(meta.prompt.trim())}`;
-          dispatch({ type: "user_message", bucket, text: meta.prompt, clientMessageId });
-        }
-        if (projectFactory.changed()) setProjects(projectsAfterResolve.slice());
-        setSessionIndices((prev) => ({ ...prev, [projectBucketSegmentFor(projectId)]: nextIdx }));
-        replayUnboundStream(meta.sessionId);
-      })();
+      void announceHostSession(meta, "automation");
     });
     let hostAnnouncementSequence = 0;
     const revealedAnnouncementSequences = new Map<string, number>();
     const announceHostSession = async (
-      meta: {
-        sessionId: string;
-        cwd: string;
-        title: string;
-        prompt: string;
-        clientMessageId?: string;
-        permissionMode?: MobilePermissionMode;
-      },
-      source: "mobile" | "pet-delegation",
+      meta: { sessionId: string; clientMessageId?: string; cronJobId?: string },
+      source: "mobile" | "pet-delegation" | "automation",
     ): Promise<void> => {
       const announcementSequence = ++hostAnnouncementSequence;
-      window.codeshell.log(`${source}.session.announce`, {
-        sessionId: meta.sessionId,
-        cwd: meta.cwd,
-      });
-      const projectsNow = loadProjects();
-      const knownProjectId = [
-        null as string | null,
-        ...projectsNow.map((project) => project.id),
-      ].find((rid) =>
-        loadSessionIndex(rid).sessions.some(
-          (s) => s.engineSessionId === meta.sessionId || s.id === meta.sessionId,
-        ),
-      );
-      const known =
-        knownProjectId !== undefined
-          ? loadSessionIndex(knownProjectId).sessions.find(
-              (s) => s.engineSessionId === meta.sessionId || s.id === meta.sessionId,
-            )
-          : undefined;
-
-      let projectId: string | null;
-      let sessionId: string;
-      let nextIdx: SessionIndex;
-      const title = titleFromWire(meta.prompt || meta.title || meta.sessionId);
-
-      if (known) {
-        projectId = knownProjectId ?? null;
-        sessionId = known.id;
-        nextIdx = touchSession(projectId, sessionId, title);
-      } else {
-        const projectFactory = makeCreateProjectForCwd(projectsNow);
-        const now = Date.now();
-        const resolvedForCwd = await resolveProjectCwds([meta.cwd], "live");
-        const [placement] = planDiskRebuild(
-          [
-            {
-              id: meta.sessionId,
-              engineSessionId: meta.sessionId,
-              cwd: meta.cwd,
-              title,
-              updatedAt: now,
-              origin: "desktop",
-            },
-          ],
-          projectsNow,
-          {
-            caseInsensitive: isCaseInsensitivePlatform(),
-            createProjectForCwd: projectFactory.createProjectForCwd,
-            resolvedForCwd,
-          },
-        );
-        if (!placement) return;
-        projectId = placement.projectId;
-        sessionId = placement.summary.id;
-        nextIdx = upsertImportedSession(projectId, {
-          ...placement.summary,
-          title,
-          createdAt: now,
-          updatedAt: now,
-        });
-        if (projectFactory.changed()) setProjects(projectsNow.slice());
-      }
-
+      const lookup = () => findNotificationSession(workbenchDirectory.snapshot(), meta.sessionId);
+      if (!lookup()) await workbenchDirectory.refresh();
+      const entry = lookup();
+      if (!entry || entry.session.archived || !approvalHandlingActive) return;
+      const { projectId, session } = entry;
+      const sessionId = session.id;
+      if (source === "automation" && session.source === "automation" && meta.cronJobId)
+        workbenchDirectory.edit(projectId, sessionId, (row) => ({
+          ...row,
+          cronJobId: meta.cronJobId,
+        }));
       const bucket = bucketKey(projectId, sessionId);
-      if (source === "mobile") {
-        // Permission messages can precede both the announcement and its async
-        // project lookup. An explicit event wins over the announcement's copy.
-        const alreadyAdopted =
-          known ||
-          resolveBucket(meta.sessionId, engineToBucketRef.current, sessionIndicesRef.current, null);
-        const pending = pendingMobileSettingsRef.current.get(meta.sessionId);
-        pendingMobileSettingsRef.current.delete(meta.sessionId);
-        const mode =
-          pending?.permissionMode ??
-          (!alreadyAdopted && meta.permissionMode !== undefined
-            ? fromMobilePermissionMode(meta.permissionMode)
-            : undefined);
-        if (mode !== undefined) {
-          // Commit the override before publishing the new index: otherwise a
-          // Desktop permission snapshot can send its global default for this row.
-          flushSync(() => setPermissionOverrides((prev) => ({ ...prev, [bucket]: mode })));
-        }
-        const modelKey = pending?.modelKey;
-        if (modelKey !== undefined) {
-          noteDesktopModelChoice(bucket, modelKey);
-          setModelOverrides((prev) => ({ ...prev, [bucket]: modelKey }));
-        }
-      }
       engineToBucketRef.current.set(meta.sessionId, bucket);
       window.codeshell.registerBrowserSessionBucket({
         sessionId: meta.sessionId,
         bucket,
         partition: browserPartitionForBucket(bucket),
       });
-      // Both announcements follow Host acceptance on a different channel from
-      // the mirrored output, so a fast run can complete before either arrives.
-      const alreadyFinished =
-        meta.clientMessageId &&
-        Object.values(transcriptsRef.current[bucket]?.streamRuns ?? {}).some(
-          (run) => run.clientMessageId === meta.clientMessageId && (run.completed || run.stopped),
-        );
-      if (!alreadyFinished) setBusyForKey(bucket, true);
-      if (meta.prompt.trim()) {
-        let clientMessageId = meta.clientMessageId;
-        if (!clientMessageId) {
-          mobileAnnounceSeqRef.current += 1;
-          const fallbackTurnId = `${Date.now().toString(36)}-${mobileAnnounceSeqRef.current.toString(36)}`;
-          clientMessageId = `${source}:${meta.sessionId}:fallback-${fallbackTurnId}:${stablePromptHash(
-            meta.prompt.trim(),
-          )}`;
-        }
-        dispatch({ type: "user_message", bucket, text: meta.prompt, clientMessageId });
-      }
+      if (session.runStatus === "running" || session.runStatus === "waiting")
+        setBusyForKey(bucket, true);
       const projectKey = projectBucketSegmentFor(projectId);
-      sessionIndicesRef.current = { ...sessionIndicesRef.current, [projectKey]: nextIdx };
-      setSessionIndices((prev) => ({ ...prev, [projectKey]: nextIdx }));
+      sessionIndicesRef.current = workbenchDirectory.snapshot();
       if (
         source === "pet-delegation" &&
         announcementSequence > (revealedAnnouncementSequences.get(projectKey) ?? 0)
@@ -793,7 +434,6 @@ export function useHostSubscriptions({
     let approvalHandlingActive = true;
     const approvalRequests = new Map<string, object>();
     const approvalDeadlines = new Map<string, ReturnType<typeof setTimeout>>();
-    const pendingApprovalDecisions = new Set<string>();
     let restoringApprovals = true;
     const resolvedDuringRestore = new Set<string>();
     const liveDuringRestore = new Set<string>();
@@ -851,7 +491,7 @@ export function useHostSubscriptions({
           keepWaitable,
         };
         questionsRef.current.pending.set(key, updated);
-        dispatch(updated);
+        dispatchQuestion(updated);
         return;
       }
       if (env.source === "external-runtime") {
@@ -987,9 +627,9 @@ export function useHostSubscriptions({
         const questions = questionsRef.current;
         questions.pending.set(key, projection);
         questions.resolved.delete(key);
-        questions.projectedInto.set(key, transcriptsRef.current);
+        questions.projectedInto.set(key, questionHoldersRef.current);
         if (restoringApprovals && !fromSnapshot) questionsDuringRestore.add(key);
-        dispatch(projection);
+        dispatchQuestion(projection);
         return;
       }
       if (env.sessionId && !resolved) {
@@ -1005,8 +645,7 @@ export function useHostSubscriptions({
         approvalHandlingActive &&
         approvalRequests.get(key) === token &&
         (env.expiresAt === undefined || env.expiresAt > Date.now());
-      // Display may fall back to the active tab for an unknown route. Authority
-      // must not: only an exact route can supply a per-session UI override.
+      // Display may fall back to the active tab for an unknown route.
       const currentRoute = () => {
         if (env.sessionId && isQuickChatSessionId(env.sessionId)) {
           return (
@@ -1022,105 +661,18 @@ export function useHostSubscriptions({
           runningBucketRef.current,
         );
       };
-      const currentOverride = () => {
-        const bucket = currentRoute();
-        // A fast first tool request may precede the async sidebar adoption.
-        // Its explicit phone restriction already belongs to this Session.
-        return (
-          pendingMobileSettingsRef.current.get(env.sessionId ?? "")?.permissionMode ??
-          (bucket ? permissionOverrideForBucketRef.current(bucket) : null)
-        );
-      };
       const showApproval = () => {
         if (!isCurrent()) return;
         if (!fromSnapshot) playThemeSound("approval", env.requestId);
-        pendingApprovalDecisions.delete(key);
         approvalBucketsRef.current.set(key, currentRoute() ?? displayBucket);
         setApprovalQueue((q) =>
           q.some((queued) => approvalKey(queued) === key) ? q : [...q, env],
         );
         setApproval((cur) => cur ?? env);
       };
-      const applyPermission = (mode: PermissionMode | null, source: string) => {
-        if (!isCurrent()) return;
-        window.codeshell.log("approval.permission", {
-          requestId: env.requestId,
-          engineSessionId: env.sessionId ?? null,
-          bucket: currentRoute(),
-          mode,
-          source,
-        });
-        if (mode !== "bypass") {
-          showApproval();
-          return;
-        }
-        pendingApprovalDecisions.add(key);
-        const approved = env.sessionId
-          ? window.codeshell.approve(env.sessionId, env.requestId, "approve")
-          : window.codeshell.approve(env.requestId, "approve");
-        void approved
-          .then((response) => {
-            // Native approve returns a JSON-RPC envelope; a server rejection
-            // resolves the transport promise rather than rejecting it.
-            const error = (response as { error?: { message?: string } } | undefined)?.error;
-            if (error) throw new Error(error.message || "Approval rejected by worker");
-            if (!isCurrent()) return;
-            pendingApprovalDecisions.delete(key);
-            // Native Core publishes the accepted route identity itself. The
-            // legacy mirror lacks that identity and is only needed externally.
-            if (env.source !== "external-runtime") return;
-            // Mirror only an accepted decision, so failed RPCs never advertise
-            // a successful approval to other clients.
-            void window.codeshell.mobileRemote
-              .notifyApprovalResolved({
-                requestId: env.requestId,
-                sessionId: env.sessionId,
-                approved: true,
-              })
-              .catch((error) =>
-                window.codeshell.log("approval.mirror_failed", {
-                  requestId: env.requestId,
-                  error: String(error),
-                }),
-              );
-          })
-          .catch((error) => {
-            window.codeshell.log("approval.auto_approve_failed", {
-              requestId: env.requestId,
-              error: String(error),
-            });
-            showApproval();
-          });
-      };
-      const override = currentOverride();
-      if (override !== null) {
-        applyPermission(override, "session-override");
-      } else if (env.sessionId) {
-        pendingApprovalDecisions.add(key);
-        void readApprovalPermission(env.sessionId).then(
-          (mode) => {
-            // A permission choice made while IPC was in flight takes effect
-            // before this request is approved. Request tokens also prevent a
-            // previous worker's lookup from approving a reused request id.
-            const latestOverride = currentOverride();
-            applyPermission(
-              latestOverride ?? mode,
-              latestOverride === null ? "session-settings" : "session-override",
-            );
-          },
-          (error) => {
-            if (!isCurrent()) return;
-            window.codeshell.log("approval.permission_failed", {
-              requestId: env.requestId,
-              engineSessionId: env.sessionId,
-              error: String(error),
-            });
-            applyPermission(null, "unavailable");
-          },
-        );
-      } else {
-        applyPermission(null, "unresolved-session");
-      }
+      // The run's real permission is decided where it executes. The window
+      // only shows what still needs a person; it never answers by itself.
+      showApproval();
     };
     const offApproval = window.codeshell.onApprovalRequest(handleApproval);
     // Live requests with this id, in any session.
@@ -1171,7 +723,6 @@ export function useHostSubscriptions({
         refreshExternalApprovals((version) => version + 1);
       }
       approvalRequests.delete(key);
-      pendingApprovalDecisions.delete(key);
       pendingApprovalIdsRef.current.delete(key);
       coreApprovalIdsRef.current.delete(key);
       if (restoringApprovals) resolvedDuringRestore.add(key);
@@ -1181,10 +732,10 @@ export function useHostSubscriptions({
       // A user-driven answer already marks it via handleAskUserAnswer, so only
       // touch a card that's still unanswered here.
       const routed = pendingQuestionBuckets.get(key);
-      const origin = questionOrigin(transcriptsRef.current, sessionId, requestId, routed);
+      const origin = questionOrigin(questionHoldersRef.current, sessionId, requestId, routed);
       const questionBucket = origin?.bucket ?? routed;
       if (questionBucket && origin?.answer === undefined) {
-        dispatch({
+        dispatchQuestion({
           type: "ask_user_answered",
           bucket: questionBucket,
           requestId,
@@ -1281,54 +832,6 @@ export function useHostSubscriptions({
       }
       previousHostStatus = status;
     });
-    const offMobileSessionSettings = window.codeshell.onMobileSessionSettings(
-      (env: MobileSessionSettingsEnvelope) => {
-        if (!env.sessionId) return;
-        const settings = {
-          ...(env.permissionMode !== undefined
-            ? { permissionMode: fromMobilePermissionMode(env.permissionMode) }
-            : {}),
-          ...(env.modelKey ? { modelKey: normalizeExternalRuntimeModelKey(env.modelKey) } : {}),
-        };
-        if (settings.permissionMode === undefined && settings.modelKey === undefined) return;
-        const bucketFromRoute =
-          engineToBucketRef.current.get(env.sessionId) ||
-          resolveBucket(
-            env.sessionId,
-            engineToBucketRef.current,
-            sessionIndicesRef.current,
-            runningBucketRef.current,
-          );
-        let bucket = bucketFromRoute;
-        if (!bucket) {
-          for (const [projectBucketSegment, index] of Object.entries(sessionIndicesRef.current)) {
-            const summary = index.sessions.find((s) => s.id === env.sessionId);
-            if (summary) {
-              bucket = bucketKey(
-                projectBucketSegment === NO_REPO_KEY ? null : projectBucketSegment,
-                summary.id,
-              );
-              break;
-            }
-          }
-        }
-        if (!bucket) {
-          const pending = pendingMobileSettingsRef.current.get(env.sessionId);
-          pendingMobileSettingsRef.current.set(env.sessionId, { ...pending, ...settings });
-          return;
-        }
-        pendingMobileSettingsRef.current.delete(env.sessionId);
-        // These are explicit choices for the target Session. Comparing them to
-        // the foreground project's defaults can erase a background restriction.
-        const { permissionMode, modelKey } = settings;
-        if (permissionMode !== undefined)
-          setPermissionOverrides((prev) => ({ ...prev, [bucket]: permissionMode }));
-        if (modelKey !== undefined) {
-          noteDesktopModelChoice(bucket, modelKey);
-          setModelOverrides((prev) => ({ ...prev, [bucket]: modelKey }));
-        }
-      },
-    );
     const offStatus = window.codeshell.onStatus((evt) => {
       window.codeshell.log("status", evt as Record<string, unknown>);
     });
@@ -1428,13 +931,6 @@ export function useHostSubscriptions({
       approvalRequests.clear();
       for (const timer of approvalDeadlines.values()) clearTimeout(timer);
       approvalDeadlines.clear();
-      // A language change re-registers these listeners. Let the new listener's
-      // snapshot recover requests whose permission lookup or approval RPC was still in flight.
-      for (const key of pendingApprovalDecisions) {
-        pendingApprovalIdsRef.current.delete(key);
-        coreApprovalIdsRef.current.delete(key);
-      }
-      pendingApprovalDecisions.clear();
       offStream();
       offAutomationSession();
       offMobileSession();
@@ -1442,7 +938,7 @@ export function useHostSubscriptions({
       offApproval();
       offApprovalResolved();
       offHostReconnect?.();
-      offMobileSessionSettings();
+
       offStatus();
       offExternalSessionState?.();
       offLifecycle();
@@ -1456,9 +952,9 @@ export function useHostSubscriptions({
   useEffect(() => {
     const nextDeadline = syncQuestionCards({
       questions: questionsRef.current,
-      map: transcriptsRef.current,
+      map: questionHoldersRef.current,
       retired: retiredQuestionsRef.current,
-      dispatch,
+      dispatch: dispatchQuestion,
       t,
       published: publishedQuestionsRef,
       publish: setPendingQuestions,

@@ -18,7 +18,7 @@ import { useChatWorkbenchApi } from "./ChatImage";
 import { colors, ui } from "./theme";
 
 type Read = NonNullable<RemoteApp["workSessionRead"]>;
-type Result = Awaited<ReturnType<Read["readFile"]>>;
+type Result = Awaited<ReturnType<Read["readFile"]>> | { status: "disconnected" | "denied" };
 export type OpenFile = (detail: Parameters<Read["readFile"]>[0], target: string) => void;
 export type FileRequest = {
   detail: Parameters<OpenFile>[0];
@@ -63,7 +63,7 @@ export function WorkspaceFilePreview({
           selection?.sessionId !== detail.sessionId ||
           authority !== read.draftAuthority ||
           workspace !== selection.cwd ||
-          !selection.output
+          selection.phase !== "ready"
         ? "denied"
         : !workspace || !readFile
           ? "upgrade"

@@ -14,8 +14,11 @@ import {
   findCodeShellWindow,
   launchCodeShellElectron,
   makeIsolatedElectronHome,
-  seedSessionCatalog,
+  seedOfflinePluginBootstrap,
+  seedViewOnlyWorkbench,
+  seedWorkbenchSessions,
 } from "./electron-harness.mjs";
+import { seedFixtureProjects } from "./workbench-directory-fixture.mjs";
 
 const appDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const isolated = await makeIsolatedElectronHome("codeshell-media-e2e-");
@@ -55,40 +58,6 @@ function waveFixture() {
     );
   }
   return bytes;
-}
-
-async function seedTranscript(id, sessionTitle, content) {
-  const folder = join(isolated.codeShellHome, "sessions", id);
-  await mkdir(folder, { recursive: true });
-  const now = Date.now();
-  await writeFile(
-    join(folder, "state.json"),
-    JSON.stringify({
-      sessionId: id,
-      title: sessionTitle,
-      cwd: workspace,
-      origin: "desktop",
-      kind: "work",
-      parentSessionId: null,
-      status: "completed",
-      startedAt: now - 1000,
-    }),
-  );
-  const events = [
-    { type: "session_meta", data: { sessionId: id } },
-    {
-      type: "message",
-      data: { role: "user", content: "请展示生成的音频与视频。", clientMessageId: `${id}-input` },
-    },
-    { type: "turn_boundary", data: {} },
-    { type: "message", data: { role: "assistant", content } },
-  ].map((event, index) => ({
-    id: `${id}-event-${index}`,
-    timestamp: now - 1000 + index * 100,
-    turnNumber: 1,
-    ...event,
-  }));
-  await writeFile(join(folder, "transcript.jsonl"), events.map(JSON.stringify).join("\n") + "\n");
 }
 
 async function screenshot(name) {
@@ -179,24 +148,18 @@ try {
     join(isolated.codeShellHome, "settings.json"),
     JSON.stringify({ autoUpdates: false }),
   );
-  await seedTranscript(
-    sessionId,
-    title,
-    [
-      "音频与视频已生成，可以直接播放。",
-      "![音频示例](<media/voice demo.wav>)",
-      "[视频示例](media/preview.mp4)",
-      "![损坏视频](media/invalid.mp4)",
-      "![缺失音频](media/missing.wav)",
-      `![越界音频](<${join(isolated.home, "outside.wav")}>)`,
-      "[远程视频](https://example.invalid/media.mp4)",
-    ].join("\n\n"),
-  );
-  await seedTranscript(
-    otherSessionId,
-    otherTitle,
-    "已切换到另一个任务。此前的播放器应停止并释放资源。",
-  );
+  const [project] = await seedFixtureProjects(isolated, [{ name: "Media", path: workspace }]);
+  await seedViewOnlyWorkbench(isolated, [workspace]);
+  await seedOfflinePluginBootstrap(isolated.codeShellHome);
+  const assistant = [
+    "音频与视频已生成，可以直接播放。",
+    "![音频示例](<media/voice demo.wav>)",
+    "[视频示例](media/preview.mp4)",
+    "![损坏视频](media/invalid.mp4)",
+    "![缺失音频](media/missing.wav)",
+    `![越界音频](<${join(isolated.home, "outside.wav")}>)`,
+    "[远程视频](https://example.invalid/media.mp4)",
+  ].join("\n\n");
 
   app = await launchCodeShellElectron({
     appDir,
@@ -248,48 +211,29 @@ try {
   );
   const errors = captureRendererErrors(win);
   await win.setViewportSize({ width: 1280, height: 960 });
-  const trust = win.getByRole("button", { name: /仅查看|View only/i });
-  if (
-    await trust.waitFor({ timeout: 5000 }).then(
-      () => true,
-      () => false,
-    )
-  )
-    await trust.click();
-  await seedSessionCatalog(
-    win,
-    {
-      __no_repo__: {
-        sessions: [
-          {
-            id: sessionId,
-            engineSessionId: sessionId,
-            title,
-            createdAt: Date.now(),
-            updatedAt: Date.now(),
+  await win.evaluate((root) => window.codeshell.setTrust(root, "trusted"), workspace);
+  await seedWorkbenchSessions(win, {
+    [project.id]: {
+      sessions: [
+        { id: sessionId, title, turn: { user: "请展示生成的音频与视频。", assistant } },
+        {
+          id: otherSessionId,
+          title: otherTitle,
+          turn: {
+            user: "切换任务",
+            assistant: "已切换到另一个任务。此前的播放器应停止并释放资源。",
           },
-          {
-            id: otherSessionId,
-            engineSessionId: otherSessionId,
-            title: otherTitle,
-            createdAt: Date.now(),
-            updatedAt: Date.now(),
-          },
-        ],
-        activeSessionId: null,
-      },
+        },
+      ],
+      activeSessionId: null,
     },
-    { replace: true },
-  );
+  });
   await win.reload();
+  const projectButton = win
+    .locator("aside")
+    .getByRole("button", { name: project.name, exact: true });
+  if ((await projectButton.getAttribute("aria-expanded")) === "false") await projectButton.click();
   await win.getByRole("button", { name: title, exact: true }).click();
-  if (
-    await trust.waitFor({ timeout: 5000 }).then(
-      () => true,
-      () => false,
-    )
-  )
-    await trust.click();
   const audioCard = win.getByRole("group", { name: "音频：音频示例", exact: true });
   await reveal(audioCard);
   const audio = win.locator('audio[aria-label="音频示例"]');
@@ -349,14 +293,14 @@ try {
   );
   const missingCard = win.getByRole("group", { name: "音频：缺失音频", exact: true });
   await reveal(missingCard);
-  await missingCard.getByRole("button", { name: /重试|Retry/ }).waitFor();
+  await missingCard.getByRole("button", { name: "重试" }).waitFor();
   assert(
     (await missingCard.locator("audio").count()) === 0,
     "Missing files never produce a dead player",
   );
   const outsideCard = win.getByRole("group", { name: "音频：越界音频", exact: true });
   await reveal(outsideCard);
-  await outsideCard.getByRole("button", { name: /重试|Retry/ }).waitFor();
+  await outsideCard.getByRole("button", { name: "重试" }).waitFor();
   assert(
     (await outsideCard.locator("audio").count()) === 0,
     "A task cannot play an out-of-workspace file",

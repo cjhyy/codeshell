@@ -8,14 +8,17 @@ import type { ModelOption } from "../chat/ModelPill";
 import type { PermissionMode } from "../chat/PermissionPill";
 import { useT } from "../i18n/I18nProvider";
 import type { QuickChatSessionRef } from "../quickChatSession";
-import type { AskUserAnswerHandler, MessagesReducerState } from "../types";
-import { quickChatLiveTurnActive } from "../app/appUtils";
+import type { AskUserAnswerHandler, AskUserMessage } from "../types";
+import { parsePanelBucket } from "../app/appUtils";
+import { useQuickChatFeed } from "../app/useQuickChatFeed";
 import { QuickChatPanel } from "./QuickChatPanel";
 
 interface QuickChatPanelHostProps {
   cwd: string | null;
   session?: QuickChatSessionRef;
-  state: MessagesReducerState;
+  /** This side chat's live question cards; its history is the Session client's. */
+  questions: AskUserMessage[];
+  setBusyForKey: (bucket: string, busy: boolean) => void;
   busy: boolean;
   draft: string;
   attachments: ImageAttachment[];
@@ -49,7 +52,8 @@ interface QuickChatPanelHostProps {
 export function QuickChatPanelHost({
   cwd,
   session,
-  state,
+  questions,
+  setBusyForKey,
   busy,
   draft,
   attachments,
@@ -71,6 +75,13 @@ export function QuickChatPanelHost({
   onApprovalDecide,
 }: QuickChatPanelHostProps) {
   const { t } = useT();
+  const feed = useQuickChatFeed({
+    sessionId: session?.sessionId ?? "",
+    projectId: session ? parsePanelBucket(session.ownerBucket).projectId : null,
+    bucket: session?.bucket ?? "",
+    ready: session?.status === "ready",
+    setBusyForKey,
+  });
 
   if (!session) {
     return (
@@ -86,9 +97,8 @@ export function QuickChatPanelHost({
     <QuickChatPanel
       sessionId={session.sessionId}
       creationNonce={session.creationNonce}
-      messages={state.messages}
-      turnEpoch={state.turnEpoch}
-      liveTurnActive={quickChatLiveTurnActive(state, busy)}
+      messages={questions}
+      sessionFeed={feed}
       cwd={effectiveCwd}
       busy={busy}
       creationStatus={session.status}

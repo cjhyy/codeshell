@@ -1,6 +1,7 @@
 /* Scheduled Engine and native browser with a loopback provider and synthetic login. */
 /* global window */
 import assert from "node:assert/strict";
+import { readOutputJournal } from "@cjhyy/code-shell-core/internal";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -198,10 +199,7 @@ try {
     !attempts[3].includes("fixture-passcode"),
     "The synthetic code must stay out of model history",
   );
-  const frames = await win.evaluate(
-    async (id) => (await window.codeshell.getSessionOutputJournal(id, {})).frames,
-    sessionId,
-  );
+  const { frames } = readOutputJournal(join(isolated.codeShellHome, "sessions"), sessionId);
   assert.equal(frames.filter((f) => f.event.type === "session_started").length, 1);
   assert(
     frames.some(

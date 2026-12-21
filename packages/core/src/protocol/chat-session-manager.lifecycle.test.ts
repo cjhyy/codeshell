@@ -100,7 +100,7 @@ describe("ChatSessionManager serialized lifecycle", () => {
     }
   });
 
-  it("keeps process-local Quick Chat alive until its owner explicitly closes it", async () => {
+  it("keeps a Quick Chat Engine resident until its owner explicitly closes it", async () => {
     let engines = 0;
     const manager = new ChatSessionManager({
       runtime: {} as never,
@@ -130,12 +130,14 @@ describe("ChatSessionManager serialized lifecycle", () => {
     expect(manager.get("qchat-owner-lifecycle")).toBeUndefined();
   });
 
-  it("forgets a process-local Quick Chat even when it never started a run", async () => {
+  it("an idle unload keeps a persisted Quick Chat's history; its owner deletes it on close", async () => {
     const storageDir = mkdtempSync(join(tmpdir(), "chat-ephemeral-close-"));
     tempDirs.push(storageDir);
-    const sid = "qchat-never-ran";
+    const sid = "qchat-idle-unload";
     const creator = new SessionManager(storageDir);
-    creator.create("/tmp/project", "model", "provider", sid);
+    creator
+      .create("/tmp/project", "model", "provider", sid)
+      .transcript.appendMessage("user", "kept");
 
     const manager = new ChatSessionManager({
       runtime: {} as never,
@@ -143,19 +145,53 @@ describe("ChatSessionManager serialized lifecycle", () => {
         createFakeEngine({
           // Preserve the optional-capability fallbacks exercised by this fixture.
           dispose: undefined,
-
+          prepareSessionCloseFinalization: undefined,
           getSessionManager: () => new SessionManager(storageDir),
         }),
     });
     const probe = new SessionManager(storageDir);
+    expect(existsSync(join(storageDir, sid, "state.json"))).toBe(true);
+
+    await manager.getOrCreate(sid, {});
+    await manager.unloadIdleSession(sid);
+    expect(manager.get(sid)).toBeUndefined();
+    expect(probe.exists(sid)).toBe(true);
+    const messages = () =>
+      probe
+        .resume(sid)
+        .transcript.getEvents("message")
+        .map((event) => event.data.content);
+    expect(messages()).toEqual(["kept"]);
+
+    // Closing the Engine does not delete files: Desktop's owner removes the
+    // directory and Host rows together when the panel closes.
+    await manager.close(sid);
+    expect(messages()).toEqual(["kept"]);
+  });
+
+  it("an explicit close still forgets a process-local ephemeral run", async () => {
+    const storageDir = mkdtempSync(join(tmpdir(), "chat-ephemeral-close-"));
+    tempDirs.push(storageDir);
+    const sid = "panel-task-local";
+    const manager = new ChatSessionManager({
+      runtime: {} as never,
+      engineFactory: () =>
+        createFakeEngine({
+          dispose: undefined,
+          prepareSessionCloseFinalization: undefined,
+          getSessionManager: () => new SessionManager(storageDir),
+        }),
+    });
+    const probe = new SessionManager(storageDir);
+    probe.create("/tmp/project", "model", "provider", sid, null, undefined, "work", true);
     expect(probe.exists(sid)).toBe(true);
     expect(existsSync(join(storageDir, sid))).toBe(false);
 
+    await manager.getOrCreate(sid, {});
     await manager.close(sid);
 
     expect(probe.exists(sid)).toBe(false);
     expect(() => probe.resume(sid)).toThrow();
-    expect(existsSync(join(storageDir, sid))).toBe(false);
   });
 
   it("bounds closed-session tombstones and evicts the oldest id", async () => {

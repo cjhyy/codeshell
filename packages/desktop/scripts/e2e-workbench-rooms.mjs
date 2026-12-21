@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { loadReaderDocument } from "./workbench-session-fixture.mjs";
 import { prepareConfinedElectronFixture } from "./confined-electron-fixture.mjs";
 import {
   findCodeShellWindow,
@@ -68,6 +69,7 @@ try {
     mainEntry: fixture.mainEntry,
   });
   const win = await findCodeShellWindow(app);
+  await loadReaderDocument(win);
   await win.evaluate(() =>
     window.codeshell.onDesktopHostStatus((status) => {
       window.__roomsHostStatus = status;
@@ -75,6 +77,8 @@ try {
     }),
   );
   await win.waitForFunction(() => window.__roomsHostStatus === "ready");
+  // First exercise an editable target. Once linked below, its observe-only
+  // mode deliberately has no permission escalation dialog.
   await app.evaluate(({ dialog }) => {
     globalThis.__roomDialogs = [];
     dialog.showMessageBox = async (owner, options) => {
@@ -104,14 +108,10 @@ try {
         );
       const send = await rooms.send(id, "observe-only");
       const ccSend = await ccRoom.send(id, "observe-only");
-      const denied = await ccRoom.respondApproval(id, "absent", {
+      const denied = await ccRoom.respondApproval(id, "missing-turn", "absent", {
         behavior: "deny",
         message: "fixture",
       });
-      const recent = await rooms.history(id, 1);
-      const ccRecent = await ccRoom.roomHistory(id, 2);
-      const first = await ccRoom.roomHistoryPage(id, { sinceSeq: 0, limit: 2 });
-      const last = await ccRoom.roomHistoryPage(id, { cursor: first.nextCursor, limit: 2 });
       const settings = await ccRoom.settingsState(id);
       const created = await rooms.create({
         cwd,
@@ -130,10 +130,6 @@ try {
         send,
         ccSend,
         denied,
-        recent,
-        ccRecent,
-        first,
-        last,
         settings,
         created,
         list,
@@ -146,31 +142,14 @@ try {
   const dialogs = await app.evaluate(() => globalThis.__roomDialogs);
   assert.equal(dialogs.length, 1, result.rejectedModeChange);
   assert.equal(dialogs[0].owner, await owner);
-  assert.match(dialogs[0].title, /全放行/);
+  assert.ok(dialogs[0].title.includes("全放行"));
   assert.ok(dialogs[0].detail.includes(sessionId));
-  assert.match(result.rejectedModeChange, /全放行未获批准/);
+  assert.ok(result.rejectedModeChange.includes("全放行未获批准"));
   assert.equal(result.observed.status, "observing");
-  assert.match(result.rejectedTakeover, /linked session transcript was not found/);
+  assert.ok(result.rejectedTakeover.includes("linked session transcript was not found"));
   assert.equal(result.send, false);
   assert.equal(result.ccSend, false);
   assert.equal(result.denied, false);
-  assert.deepEqual(
-    result.recent.map((m) => m.seq),
-    [2, 3],
-  );
-  assert.deepEqual(
-    result.ccRecent.map((m) => m.seq),
-    [3],
-  );
-  assert.deepEqual(
-    [...result.first.messages, ...result.last.messages].map((m) => m.seq),
-    [1, 2, 3],
-  );
-  assert.ok(
-    result.first.nextCursor &&
-      result.last.complete &&
-      result.first.snapshotId === result.last.snapshotId,
-  );
   assert.ok(
     result.settings.observing &&
       result.list.some((room) => room.id === id && room.observing && !room.open) &&
@@ -184,24 +163,11 @@ try {
   const linked = await win.evaluate(
     async ({ cwd, sessionId }) => {
       const { ccRoom } = window.codeshell;
-      const linked = await ccRoom.openLinkedSession(sessionId, cwd, "codex");
-      const subscription = await ccRoom.subscribeTranscript(
-        linked.roomId,
-        cwd,
-        sessionId,
-        "codex",
-        50,
-      );
-      window.__linkedEvents = [];
-      ccRoom.onRoomMessage((event) => {
-        if (event.roomId === linked.roomId) window.__linkedEvents.push(event.msg);
-      });
-      return { ...linked, subscription };
+      return ccRoom.openLinkedSession(sessionId, cwd, "codex");
     },
     { cwd, sessionId },
   );
   assert.equal(linked.status, "observing");
-  assert.equal(linked.subscription.active, true);
   const originalHost = await app.evaluate(({ app }) => {
     const hosts = app
       .getAppMetrics()
@@ -219,6 +185,7 @@ try {
         type: "response_item",
         payload: {
           type: "message",
+          id: "observed-reply",
           role: "assistant",
           content: [{ type: "output_text", text: suffix }],
         },
@@ -228,10 +195,44 @@ try {
       .map((item) => JSON.stringify(item) + "\n")
       .join(""),
   );
-  await win.waitForFunction(
-    (suffix) => window.__linkedEvents.some((msg) => msg.text === suffix),
-    suffix,
+  await win.waitForFunction(() => window.__roomsHostStatus === "ready");
+  await win.evaluate(
+    ({ sessionId, cwd }) => window.codeshell.ccRoom.openLinkedSession(sessionId, cwd, "codex"),
+    { sessionId, cwd },
   );
+  await win.evaluate(
+    () =>
+      new Promise((resolve, reject) => {
+        window.__stopReader = window.codeshell.sessionV3.listen(async (event) => {
+          if (event.type !== "ready") return;
+          const hello = await event.request("initialize", {
+            sessionVersions: [3],
+            inputReceipts: true,
+            ordinaryInput: true,
+          });
+          if (!hello.ok) return reject(Error(String(hello.code)));
+          window.__readRoom = (sessionId) =>
+            event.request("session-v2/items/list", { hostId: hello.result.hostId, sessionId });
+          resolve();
+        });
+      }),
+  );
+  const restored = await win.waitForFunction(
+    async ({ sessionId, suffix }) => {
+      const page = await window.__readRoom(sessionId);
+      if (!page.ok) return false;
+      const matches = page.result.data.filter(
+        (item) => item.type === "agentMessage" && item.text.text === suffix,
+      );
+      return matches.some((item) => item.final) && matches.map((item) => item.itemId);
+    },
+    { sessionId: "room-" + linked.roomId, suffix },
+  );
+  assert.deepEqual(await restored.jsonValue(), ["observed-reply"]);
+  await win.evaluate(async (roomId) => {
+    window.__stopReader();
+    await window.codeshell.ccRoom.closeSession(roomId);
+  }, linked.roomId);
   const replacement = await app.evaluate(
     ({ app }) =>
       app
@@ -239,18 +240,6 @@ try {
         .find((entry) => entry.type === "Utility" && entry.name === "CodeShell Desktop Host")?.pid,
   );
   assert.ok(replacement && replacement !== originalHost);
-  const restored = await win.evaluate(
-    async ({ roomId, roomCursor }) => {
-      const messages = await window.codeshell.rooms.history(roomId, roomCursor);
-      await window.codeshell.ccRoom.unsubscribeTranscript(roomId);
-      return messages;
-    },
-    { roomId: linked.roomId, roomCursor: linked.subscription.roomCursor },
-  );
-  assert.deepEqual(
-    restored.filter((msg) => msg.text === suffix).map((msg) => msg.text),
-    [suffix],
-  );
   await fixture.assertWorker(app, { requireWorker: false });
   console.log(
     "PASS workbench Room routes and linked transcript recovery across a real Host restart",

@@ -1,25 +1,15 @@
+import { directoryProject, seedDirectory } from "./test-utils/directory.fixture";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { hydratePanelBucketState } from "./app/appUtils";
-import { INITIAL_STATE } from "./types";
+import { project } from "../../scripts/session-items-fixture";
 import {
-  applyTranscriptStreamEvent,
-  archiveAllSessions,
-  archiveSession,
   bucketKey,
-  bindEngineSession,
   createSession,
-  deleteSessionLocal,
-  loadSessionIndex,
   loadPanelState,
-  loadTranscript,
   NO_REPO_KEY,
   projectBucketSegment,
   repoKeyOf,
   savePanelState,
-  saveSessionIndex,
-  saveTranscript,
-  setActiveSession,
-  setSessionPinnedLocal,
   setSessionWorkspaceProfileLocal,
   unbindWorkspaceProfileEverywhere,
 } from "./transcripts";
@@ -42,7 +32,7 @@ function createStorage(): StorageLike {
   };
 }
 
-describe("transcript snapshot cursor persistence", () => {
+describe("session index persistence", () => {
   const originalLocalStorage = globalThis.localStorage;
   let storage: StorageLike;
 
@@ -61,61 +51,6 @@ describe("transcript snapshot cursor persistence", () => {
     });
   });
 
-  it("round-trips snapshotSeq through saveTranscript/loadTranscript", () => {
-    saveTranscript(null, "s1", {
-      ...INITIAL_STATE,
-      snapshotSeq: 42,
-      messages: [{ kind: "assistant", id: "a1", text: "hi", done: true }],
-    });
-
-    expect(loadTranscript(null, "s1").snapshotSeq).toBe(42);
-  });
-
-  it("round-trips the main-call cache scope with its counters", () => {
-    saveTranscript(null, "cache-scope", {
-      ...INITIAL_STATE,
-      cacheUsageVersion: 1,
-      cumulativePromptTokens: 1000,
-      cumulativeCacheReadTokens: 800,
-    });
-    expect(loadTranscript(null, "cache-scope")).toMatchObject({
-      cacheUsageVersion: 1,
-      cumulativePromptTokens: 1000,
-      cumulativeCacheReadTokens: 800,
-    });
-  });
-
-  it("round-trips the Main epoch together with its snapshot sequence", () => {
-    saveTranscript(null, "epoch", { ...INITIAL_STATE, snapshotSeq: 2, snapshotEpoch: "new-main" });
-    expect(loadTranscript(null, "epoch")).toMatchObject({
-      snapshotSeq: 2,
-      snapshotEpoch: "new-main",
-    });
-  });
-
-  it("defaults legacy saved transcripts without snapshotSeq to 0", () => {
-    storage.setItem(`codeshell.transcript.${NO_REPO_KEY}.legacy`, JSON.stringify({ messages: [] }));
-
-    expect(loadTranscript(null, "legacy").snapshotSeq).toBe(0);
-  });
-
-  it("defaults legacy active goals without paused to running", () => {
-    storage.setItem(
-      `codeshell.transcript.${NO_REPO_KEY}.legacy-goal`,
-      JSON.stringify({
-        messages: [],
-        activeGoal: { objective: "legacy", goalId: "goal-a", round: 2 },
-      }),
-    );
-
-    expect(loadTranscript(null, "legacy-goal").activeGoal).toEqual({
-      objective: "legacy",
-      goalId: "goal-a",
-      round: 2,
-      paused: false,
-    });
-  });
-
   it("keeps no-project and conversation bucket strings byte-identical", () => {
     expect(NO_REPO_KEY).toBe("__no_repo__");
     expect(projectBucketSegment(null)).toBe("__no_repo__");
@@ -126,128 +61,27 @@ describe("transcript snapshot cursor persistence", () => {
     expect(bucketKey("stable-project-id", "session-1")).toBe("stable-project-id::session-1");
   });
 
-  it("continues to read and write the legacy session-index and transcript keys", () => {
-    const index = {
-      sessions: [],
-      activeSessionId: null,
-    };
-    storage.setItem("codeshell.sessionIndex.__no_repo__", JSON.stringify(index));
-
-    expect(loadSessionIndex(null)).toEqual(index);
-
-    saveSessionIndex("stable-project-id", index);
-    saveTranscript("stable-project-id", "session-1", {
-      ...INITIAL_STATE,
-      messages: [],
-    });
-
-    expect(storage.getItem("codeshell.sessionIndex.stable-project-id")).toBe(JSON.stringify(index));
-    expect(storage.getItem("codeshell.transcript.stable-project-id.session-1")).not.toBeNull();
-    expect(storage.getItem("codeshell.projectSessionIndex.stable-project-id")).toBeNull();
-    expect(storage.getItem("codeshell.projectTranscript.stable-project-id.session-1")).toBeNull();
-  });
-
-  it("normalizes a dangling persisted active session to draft", () => {
-    storage.setItem(
-      "codeshell.sessionIndex.repo-a",
-      JSON.stringify({
-        activeSessionId: "missing",
-        sessions: [{ id: "live", title: "Live", createdAt: 1, updatedAt: 1 }],
-      }),
+  it("returns a full Web Crypto UUID for a renderer-created session", () => {
+    const { sessionId, index } = createSession("draft-id");
+    expect(sessionId).toMatch(
+      /^s-[a-z0-9]+-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/,
     );
-
-    expect(loadSessionIndex("repo-a").activeSessionId).toBeNull();
-    expect(
-      JSON.parse(storage.getItem("codeshell.sessionIndex.repo-a") ?? "{}").activeSessionId,
-    ).toBeNull();
+    expect(index.activeSessionId).toBe(sessionId);
   });
 
-  it("preserves an explicit draft when live sessions still exist", () => {
-    storage.setItem(
-      "codeshell.sessionIndex.repo-a",
-      JSON.stringify({
-        activeSessionId: null,
-        sessions: [{ id: "live", title: "Live", createdAt: 1, updatedAt: 1 }],
-      }),
-    );
-
-    expect(loadSessionIndex("repo-a").activeSessionId).toBeNull();
-  });
-
-  it("keeps a legacy index without an active field in draft", () => {
-    storage.setItem(
-      "codeshell.sessionIndex.repo-a",
-      JSON.stringify({
-        sessions: [{ id: "live", title: "Live", createdAt: 1, updatedAt: 1 }],
-      }),
-    );
-
-    expect(loadSessionIndex("repo-a").activeSessionId).toBeNull();
-  });
-
-  it("normalizes an archived persisted active session to draft", () => {
-    storage.setItem(
-      "codeshell.sessionIndex.repo-a",
-      JSON.stringify({
-        activeSessionId: "archived",
-        sessions: [
-          { id: "archived", title: "Archived", createdAt: 1, updatedAt: 2, archived: true },
-          { id: "live", title: "Live", createdAt: 1, updatedAt: 1 },
-        ],
-      }),
-    );
-
-    expect(loadSessionIndex("repo-a").activeSessionId).toBeNull();
-  });
-
-  it("deleting the active session enters draft instead of selecting an archived session", () => {
-    saveSessionIndex("repo-a", {
-      activeSessionId: "active",
-      sessions: [
-        { id: "active", title: "Active", createdAt: 1, updatedAt: 2 },
-        { id: "archived", title: "Archived", createdAt: 1, updatedAt: 1, archived: true },
-      ],
-    });
-
-    const next = deleteSessionLocal("repo-a", "active");
-
-    expect(next.activeSessionId).toBeNull();
-    expect(next.sessions.map((session) => session.id)).toEqual(["archived"]);
-  });
-
-  it("clears the active session when archiving it or archiving the whole project", () => {
-    saveSessionIndex("repo-a", {
-      activeSessionId: "active",
-      sessions: [
-        { id: "active", title: "Active", createdAt: 1, updatedAt: 2 },
-        { id: "other", title: "Other", createdAt: 1, updatedAt: 1 },
-      ],
-    });
-
-    expect(archiveSession("repo-a", "active", true).activeSessionId).toBeNull();
-
-    setActiveSession("repo-a", "other");
-    const archived = archiveAllSessions("repo-a", "Repo A");
-    expect(archived.activeSessionId).toBeNull();
-    expect(archived.sessions.every((session) => session.archived)).toBe(true);
-  });
-
-  it("refuses to activate archived or missing sessions", () => {
-    saveSessionIndex("repo-a", {
-      activeSessionId: null,
-      sessions: [
-        { id: "live", title: "Live", createdAt: 1, updatedAt: 2 },
-        { id: "archived", title: "Archived", createdAt: 1, updatedAt: 1, archived: true },
-      ],
-    });
-
-    expect(setActiveSession("repo-a", "archived").activeSessionId).toBeNull();
-    expect(setActiveSession("repo-a", "missing").activeSessionId).toBeNull();
-    expect(setActiveSession("repo-a", "live").activeSessionId).toBe("live");
+  it("never activates a weak draft id when Web Crypto fails", () => {
+    const crypto = globalThis.crypto;
+    Reflect.set(globalThis, "crypto", undefined);
+    try {
+      expect(() => createSession("draft-failure")).toThrow(TypeError);
+      expect(directoryProject("draft-failure").activeSessionId).toBeNull();
+    } finally {
+      Reflect.set(globalThis, "crypto", crypto);
+    }
   });
 
   it("creates a background session without replacing the active conversation", () => {
-    saveSessionIndex("repo-a", {
+    seedDirectory("repo-a", {
       activeSessionId: "current",
       sessions: [{ id: "current", title: "Current", createdAt: 1, updatedAt: 1 }],
     });
@@ -260,20 +94,11 @@ describe("transcript snapshot cursor persistence", () => {
       created.sessionId,
       "current",
     ]);
-    expect(loadSessionIndex("repo-a").activeSessionId).toBe("current");
-  });
-
-  it("persists explicit unstarted conversations and retires the marker when the engine binds", () => {
-    const created = createSession("repo-a");
-    expect(loadSessionIndex("repo-a").sessions[0].pendingFirstRun).toBe(true);
-    bindEngineSession("repo-a", created.sessionId, "engine-session");
-    const bound = loadSessionIndex("repo-a").sessions[0];
-    expect(bound.engineSessionId).toBe("engine-session");
-    expect(bound).not.toHaveProperty("pendingFirstRun");
+    expect(directoryProject("repo-a").activeSessionId).toBe("current");
   });
 
   it("switches a Session digital human without replacing its history identity", () => {
-    saveSessionIndex("repo-a", {
+    seedDirectory("repo-a", {
       activeSessionId: "work",
       sessions: [
         {
@@ -296,41 +121,13 @@ describe("transcript snapshot cursor persistence", () => {
       title: "Checkout PRD",
       workspaceProfile: "ui-designer",
     });
-    expect(loadSessionIndex("repo-a").sessions[0]?.workspaceProfile).toBe("ui-designer");
-  });
-
-  it("persists Session pinning without changing last activity", () => {
-    saveSessionIndex("repo-a", {
-      activeSessionId: "work",
-      sessions: [{ id: "work", title: "Work", createdAt: 1, updatedAt: 2 }],
-    });
-
-    const pinned = setSessionPinnedLocal("repo-a", "work", true);
-    expect(pinned.sessions[0]).toMatchObject({ id: "work", pinned: true, updatedAt: 2 });
-
-    const unpinned = setSessionPinnedLocal("repo-a", "work", false);
-    expect(unpinned.sessions[0]?.pinned).toBeUndefined();
-    expect(loadSessionIndex("repo-a").sessions[0]?.updatedAt).toBe(2);
+    expect(directoryProject("repo-a").sessions[0]?.workspaceProfile).toBe("ui-designer");
   });
 
   it("hydrates context_transfer as a background package card", () => {
-    const next = applyTranscriptStreamEvent(INITIAL_STATE, {
-      type: "context_transfer",
-      summary: "portable background",
-      sourceSessionId: "source",
-      fromEventId: "a",
-      toEventId: "z",
-      sourceEventCount: 12,
-      estimatedTokens: 1500,
-    });
-
-    expect(next.messages).toHaveLength(1);
-    expect(next.messages[0]).toMatchObject({
-      kind: "context_boundary",
-      strategy: "summary",
-      before: 0,
-      after: 0,
-      contextTransfer: {
+    const next = project([
+      {
+        type: "context_transfer",
         summary: "portable background",
         sourceSessionId: "source",
         fromEventId: "a",
@@ -338,7 +135,16 @@ describe("transcript snapshot cursor persistence", () => {
         sourceEventCount: 12,
         estimatedTokens: 1500,
       },
-    });
+    ]).open.turns[0]!.items;
+    expect(next).toMatchObject([
+      {
+        type: "contextCompaction",
+        boundary: "transfer",
+        transferSummary: { text: "portable background" },
+        sourceSessionId: "source",
+        sourceEventCount: 12,
+      },
+    ]);
   });
 });
 
@@ -363,13 +169,13 @@ describe("unbindWorkspaceProfileEverywhere", () => {
     const a = createSession("proj-a", "kept");
     const b = createSession("proj-a", "bound");
     const c = createSession("proj-b", "also bound");
-    saveSessionIndex("proj-a", {
+    seedDirectory("proj-a", {
       ...b.index,
       sessions: b.index.sessions.map((s) =>
         s.id === b.sessionId ? { ...s, workspaceProfile: "gone" } : s,
       ),
     });
-    saveSessionIndex("proj-b", {
+    seedDirectory("proj-b", {
       ...c.index,
       sessions: c.index.sessions.map((s) =>
         s.id === c.sessionId ? { ...s, workspaceProfile: "gone" } : s,
@@ -383,13 +189,13 @@ describe("unbindWorkspaceProfileEverywhere", () => {
     const touched = unbindWorkspaceProfileEverywhere("gone", ["proj-a", "proj-b"]);
     expect(touched.sort()).toEqual(["proj-a", "proj-b"]);
     expect(
-      loadSessionIndex("proj-a").sessions.find((s) => s.id === b.sessionId)?.workspaceProfile,
+      directoryProject("proj-a").sessions.find((s) => s.id === b.sessionId)?.workspaceProfile,
     ).toBeUndefined();
     expect(
-      loadSessionIndex("proj-b").sessions.find((s) => s.id === c.sessionId)?.workspaceProfile,
+      directoryProject("proj-b").sessions.find((s) => s.id === c.sessionId)?.workspaceProfile,
     ).toBeUndefined();
     // Unrelated sessions are untouched.
-    expect(loadSessionIndex("proj-a").sessions.some((s) => s.id === a.sessionId)).toBe(true);
+    expect(directoryProject("proj-a").sessions.some((s) => s.id === a.sessionId)).toBe(true);
   });
 
   it("reports no writes when nothing is bound", () => {
@@ -399,12 +205,12 @@ describe("unbindWorkspaceProfileEverywhere", () => {
 
   it("leaves other profiles' bindings alone", () => {
     const kept = createSession("proj-d", "keeper");
-    saveSessionIndex("proj-d", {
+    seedDirectory("proj-d", {
       ...kept.index,
       sessions: kept.index.sessions.map((s) => ({ ...s, workspaceProfile: "keeper-profile" })),
     });
     unbindWorkspaceProfileEverywhere("other", ["proj-d"]);
-    expect(loadSessionIndex("proj-d").sessions[0]?.workspaceProfile).toBe("keeper-profile");
+    expect(directoryProject("proj-d").sessions[0]?.workspaceProfile).toBe("keeper-profile");
   });
 });
 

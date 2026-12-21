@@ -1,6 +1,8 @@
 /* Real workbench, utility, stdio worker, journal and approval authority. */
 /* global document, window */
+import { createWorkbenchDraft } from "./workbench-session-fixture.mjs";
 import assert from "node:assert/strict";
+import { readOutputJournal } from "@cjhyy/code-shell-core/internal";
 import { access, mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -20,9 +22,6 @@ const isolated = await makeIsolatedElectronHome("codeshell-host-agent-e2e-");
 const textTurn = "codeshell direct stream fixture";
 const questionTurn = "codeshell restored question fixture";
 const questionLabel = "Keep the fixture running?";
-const textSession = "host-stream-session";
-const questionSession = "host-question-session";
-const manualSession = "host-manual-approval-session";
 const manualCommand = "touch host-manual-approval.txt";
 const expectedText = "The plain streaming smoke response completed.";
 let providerReached = false;
@@ -182,6 +181,7 @@ try {
     });
   win = await findCodeShellWindow(app);
   await observe();
+  const textSession = await createWorkbenchDraft(win);
   await run(textTurn, textSession, cwd);
   const custody = await fixture.assertWorker(app);
   assert(custody.workerCreated);
@@ -264,14 +264,15 @@ try {
       ),
     "The worker did not finish the reloaded session",
   );
-  const missed = await win.evaluate(
-    async ({ id, cursor, seq }) => {
-      const snapshot = await window.codeshell.subscribeSession(id, seq);
-      const page = await window.codeshell.getSessionOutputJournal(id, { after: cursor });
-      return { snapshot, page };
-    },
-    { id: textSession, cursor: firstCursor, seq: shown.checkpoint.seq },
-  );
+  // The renderer reads through the Host v3 reader; the journal is read directly.
+  const sessions = join(isolated.codeShellHome, "sessions");
+  const missed = {
+    snapshot: await win.evaluate(({ id, seq }) => window.codeshell.subscribeSession(id, seq), {
+      id: textSession,
+      seq: shown.checkpoint.seq,
+    }),
+    page: readOutputJournal(sessions, textSession, { after: firstCursor }),
+  };
   const suffix = missed.page.frames
     .filter((frame) => frame.event?.type === "text_delta")
     .map((frame) => frame.event.text)
@@ -293,14 +294,14 @@ try {
     "Journal covered the snapshot tail",
   );
   providerPhase = "question";
-  await app.evaluate(({ ipcMain }) => {
+  const questionSession = await createWorkbenchDraft(win);
+  await app.evaluate(({ ipcMain }, id) => {
     globalThis.__legacyAgentCommands = [];
     ipcMain.prependListener("agent:msg", (_event, line) => {
       const msg = JSON.parse(line);
-      if (msg.params?.sessionId === "host-question-session")
-        globalThis.__legacyAgentCommands.push(msg.method);
+      if (msg.params?.sessionId === id) globalThis.__legacyAgentCommands.push(msg.method);
     });
-  });
+  }, questionSession);
   await run(questionTurn, questionSession, cwd);
   await fixture.assertWorker(app);
   let initialApproval;
@@ -345,19 +346,19 @@ try {
 
   await win.reload({ waitUntil: "domcontentloaded" });
   await observe();
-  const recovered = await win.evaluate(
-    async ({ textSession, questionSession, priorTail }) => {
-      const snapshot = await window.codeshell.subscribeSession(textSession, 0);
-      const after = await window.codeshell.getSessionOutputJournal(textSession, {
-        after: priorTail,
-      });
-      const pending = (await window.codeshell.getPendingApprovals()).filter(
-        (row) => row.sessionId === questionSession,
-      );
-      return { snapshot, after, pending };
-    },
-    { textSession, questionSession, priorTail: missed.snapshot.outputCursor },
-  );
+  const recovered = {
+    ...(await win.evaluate(
+      async ({ textSession, questionSession }) => {
+        const snapshot = await window.codeshell.subscribeSession(textSession, 0);
+        const pending = (await window.codeshell.getPendingApprovals()).filter(
+          (row) => row.sessionId === questionSession,
+        );
+        return { snapshot, pending };
+      },
+      { textSession, questionSession },
+    )),
+    after: readOutputJournal(sessions, textSession, { after: missed.snapshot.outputCursor }),
+  };
   assert.equal(
     recovered.snapshot.events
       .filter((row) => row.event.type === "text_delta")
@@ -418,6 +419,7 @@ try {
     delete window.__agentProbe.result;
     delete window.__agentProbe.error;
   });
+  const manualSession = await createWorkbenchDraft(win);
   await run("Run the manual approval fixture.", manualSession, cwd, { permissionMode: "default" });
   let manualApproval;
   await waitFor(async () => {
@@ -493,8 +495,7 @@ try {
     "PASS: a person's approval on the approvals page is recorded by the Host and shown; a positional answer is not",
   );
   providerPhase = "worker-crash";
-  const broken = "host-worker-crash-in-flight";
-  const repaired = "host-worker-after-crash";
+  const broken = await createWorkbenchDraft(win);
   await win.evaluate(() => {
     delete window.__agentProbe.result;
     delete window.__agentProbe.error;
@@ -537,6 +538,7 @@ try {
     delete window.__agentProbe.result;
     delete window.__agentProbe.error;
   });
+  const repaired = await createWorkbenchDraft(win);
   await run("Verify the replacement worker.", repaired, cwd);
   let replacement;
   await waitFor(

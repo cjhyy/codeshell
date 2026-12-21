@@ -17,10 +17,10 @@ import {
   launchCodeShellElectron,
   makeIsolatedElectronHome,
   navigateSettingsMenu,
-  seedSessionCatalog,
+  seedWorkbenchSessions,
   seedViewOnlyWorkbench,
   waitForAsyncFunction,
-  waitForSessionCatalogSelection,
+  waitForWorkbenchSelection,
 } from "./electron-harness.mjs";
 import { prepareConfinedElectronFixture } from "./confined-electron-fixture.mjs";
 import { getElectronKeychainPreflightDiagnostic } from "./electron-keychain-preflight.mjs";
@@ -265,7 +265,7 @@ async function deletePausedGoal() {
   await app.evaluate(() => {
     globalThis.__preferenceOperations.goalDelete.armed = true;
   });
-  await seedSessionCatalog(win, {
+  await seedWorkbenchSessions(win, {
     [ownedProject.id]: {
       sessions: seeded.map((state) => ({
         id: state.sessionId,
@@ -277,9 +277,10 @@ async function deletePausedGoal() {
       activeSessionId: null,
     },
   });
+  await viewOnly();
+  await win.evaluate((cwd) => window.codeshell.setTrust(cwd, "trusted"), projectPath);
   await win.reload();
   await observe(win);
-  await viewOnly();
   await expandSidebar(win);
   const projectButton = win.locator("aside").getByRole("button", {
     name: "Owned preference project",
@@ -287,7 +288,7 @@ async function deletePausedGoal() {
   });
   if ((await projectButton.getAttribute("aria-expanded")) === "false") await projectButton.click();
   await win.getByRole("button", { name: a.title, exact: true }).click();
-  await waitForSessionCatalogSelection(win, ownedProject.id, a.sessionId);
+  await waitForWorkbenchSelection(win, ownedProject.id, a.sessionId);
   const composer = () => win.locator('textarea[aria-autocomplete="list"]:visible');
   await composer().waitFor();
   const prefix = "OWNED_PAUSED_GOAL_UNSENT 中文";
@@ -360,8 +361,7 @@ async function deletePausedGoal() {
   stage = "paused Goal: actual reload and durable null";
   await win.reload();
   await observe(win);
-  await viewOnly();
-  await waitForSessionCatalogSelection(win, ownedProject.id, a.sessionId);
+  await waitForWorkbenchSelection(win, ownedProject.id, a.sessionId);
   await composer().waitFor();
   const restored = await win.evaluate((id) => window.codeshell.goalGet(id), a.sessionId);
   assert.deepEqual(restored, { ok: true, goal: null, paused: false });
@@ -372,6 +372,7 @@ async function deletePausedGoal() {
   assert.equal(await win.locator('[data-status-popover="true"]:visible').count(), 0);
   assert.equal(await win.getByText(a.goalLifecycle.config.objective, { exact: true }).count(), 0);
   const reloadedControls = await controls();
+  const reloadedComposerValue = await composer().inputValue();
   assert.deepEqual(await readFile(sessionFile(a.sessionId, "state.json")), afterBytes);
   assert.deepEqual(await readFile(sessionFile(b.sessionId, "state.json")), before.b);
   assert.deepEqual(
@@ -383,6 +384,8 @@ async function deletePausedGoal() {
     before.aTranscript,
   );
   await assertGuard();
+  await win.evaluate((cwd) => window.codeshell.setTrust(cwd, "untrusted"), projectPath);
+  await viewOnly();
   receipt.goalDeleteAcceptance = {
     status: "ui-and-disk-verified",
     required: true,
@@ -403,7 +406,7 @@ async function deletePausedGoal() {
     draft: { before: beforeDeleteDraft, afterDelete: afterDeleteDraft },
     reloadGoal: restored,
     reloadedControls,
-    reloadedComposerValue: await composer().inputValue(),
+    reloadedComposerValue,
     boundary:
       "Real Delete click, preload, original no-child Goal fallback and SessionManager CAS; synthetic paused owned A/B only. Nonempty draft equality is before/after deletion in one renderer; reload proves durable Goal absence, not cross-reload draft persistence. No active run, Engine or model.",
   };

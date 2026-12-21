@@ -70,6 +70,7 @@ async function render() {
           resolveEngineSessionIdForBucket={(bucket) => `${bucket.split("::")[1]}${engineSuffix}`}
           quickChatSessions={{}}
           transcripts={{}}
+          mainChat={{}}
           busyKeys={new Set()}
           approvalForBucket={() => null}
           noRepoCwd={null}

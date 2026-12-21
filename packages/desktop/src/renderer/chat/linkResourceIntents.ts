@@ -1,5 +1,44 @@
 import type { MaskedLinkConnection } from "@cjhyy/code-shell-link";
-import type { Message } from "../types";
+import type { SessionItem } from "@cjhyy/code-shell-core/session-v2";
+import type { ToolMessage } from "../types";
+
+export type LinkEvidence =
+  | { kind: "user"; clientMessageId?: string }
+  | Pick<ToolMessage, "kind" | "id" | "toolName" | "args" | "result" | "status">;
+
+/** The URL must still originate in this window. A nested call has its own v3 row. */
+export function linkEvidenceFromItems(items: readonly SessionItem[]): LinkEvidence[] {
+  const evidence: LinkEvidence[] = [];
+  for (const item of items) {
+    if (item.type === "userMessage" && !item.parentItemId && item.clientMessageId) {
+      evidence.push({ kind: "user", clientMessageId: item.clientMessageId });
+    } else if (
+      item.type === "toolCall" &&
+      item.toolName === "LinkAction" &&
+      item.toolCallId &&
+      item.args &&
+      "value" in item.args
+    ) {
+      evidence.push({
+        kind: "tool",
+        id: item.toolCallId,
+        toolName: item.toolName,
+        args: JSON.stringify(item.args.value),
+        result: item.result && !item.result.truncated ? item.result.text : undefined,
+        status: item.cancelled
+          ? "cancelled"
+          : item.isError || item.status === "failed"
+            ? "failed"
+            : item.status === "declined"
+              ? "denied"
+              : item.status === "completed"
+                ? "succeeded"
+                : "running",
+      });
+    }
+  }
+  return evidence;
+}
 
 export interface ChatLinkResource {
   providerId: "figma";
@@ -143,7 +182,7 @@ export function figmaChatConnectionGranted(
   );
 }
 
-function submittedTools(intent: ChatLinkResourceIntent, messages: readonly Message[]) {
+function submittedTools(intent: ChatLinkResourceIntent, messages: readonly LinkEvidence[]) {
   const submitted = messages.findIndex(
     (message) => message.kind === "user" && message.clientMessageId === intent.clientMessageId,
   );
@@ -151,9 +190,7 @@ function submittedTools(intent: ChatLinkResourceIntent, messages: readonly Messa
     ? []
     : messages
         .slice(submitted + 1)
-        .flatMap((message) =>
-          message.kind === "tool" ? [message] : message.kind === "agent" ? message.toolCalls : [],
-        );
+        .flatMap((message) => (message.kind === "tool" ? [message] : []));
 }
 
 function sameFile(intent: ChatLinkResource, params: Record<string, unknown> | undefined) {
@@ -196,7 +233,7 @@ function canonical(value: unknown): string {
 /** Trusted tool execution can request a channel for existing local provenance, never register a URL. */
 export function chatLinkRequiredMcpRequest(
   intent: ChatLinkResourceIntent,
-  messages: readonly Message[],
+  messages: readonly LinkEvidence[],
 ): ChatLinkMcpRequest | undefined {
   let required: ChatLinkMcpRequest | undefined;
   for (const tool of submittedTools(intent, messages)) {
@@ -227,7 +264,7 @@ export function chatLinkRequiredMcpRequest(
 /** A tool result can resolve an existing composer intent; it cannot create one. */
 export function chatLinkReadOutcome(
   intent: ChatLinkResourceIntent,
-  messages: readonly Message[],
+  messages: readonly LinkEvidence[],
 ): "succeeded" | "failed" | "in-progress" | undefined {
   let failed = false;
   let inProgress = false;

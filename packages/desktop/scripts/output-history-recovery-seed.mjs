@@ -3,10 +3,13 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { unassignedSessionProject } from "@cjhyy/code-shell-core/session-v2";
+import { SessionV2Directory } from "@cjhyy/code-shell-host/session-v2";
 import { SessionManager } from "../../core/dist/session/session-manager.js";
 import { SessionOutputJournal } from "../../core/dist/session/output-journal.js";
 import { SessionOutputCoverageStore } from "../../core/dist/session/output-coverage-state.js";
 import { outputUserMessage } from "../../core/dist/engine/run-output-user-message.js";
+import { OutputHistoryRecovery } from "../../core/dist/session/output-history-recovery.js";
 
 assert.ok(globalThis[Symbol.for("codeshell.cost-gui.guard")]);
 const root = process.env.CODE_SHELL_HOME;
@@ -34,6 +37,18 @@ if (process.argv.includes("--append-after-checkpoint")) {
   manager.updateSessionState(id, { status: "completed" });
 } else {
   const bundle = manager.create(cwd, "fixture", "codex", id, null, "desktop");
+  const registry = new SessionV2Directory(join(root, "session-v2"), sessionsRoot, cwd);
+  try {
+    assert.ok(
+      registry.register({
+        projectId: unassignedSessionProject,
+        sessionId: id,
+        createdAt: bundle.state.startedAt,
+      }),
+    );
+  } finally {
+    registry.close();
+  }
   const base = bundle.transcript.getEvents()[0].id;
   const user = bundle.transcript.appendMessage("user", "OWNED ORIGINAL QUESTION", {
     clientMessageId: "owned-original-input",
@@ -63,30 +78,6 @@ if (process.argv.includes("--append-after-checkpoint")) {
     { mode: 0o600 },
   );
   mkdirSync(join(root, "desktop", "transcript-cache"), { recursive: true });
-  const now = Date.now();
-  writeFileSync(
-    join(root, "desktop", "session-catalog.json"),
-    JSON.stringify({
-      version: 1,
-      revision: 1,
-      indices: {
-        __no_repo__: {
-          activeSessionId: id,
-          sessions: [
-            {
-              id,
-              engineSessionId: id,
-              title: "Owned history recovery",
-              createdAt: now,
-              updatedAt: now,
-            },
-          ],
-        },
-      },
-      deletedSessionIds: {},
-    }),
-    { mode: 0o600 },
-  );
   const attachment = join(cwd, "held-attachment.txt");
   writeFileSync(attachment, "OWNED ATTACHMENT PRESERVED", { mode: 0o600 });
   const cached = {
@@ -163,4 +154,40 @@ if (process.argv.includes("--append-after-checkpoint")) {
     }),
     { mode: 0o600 },
   );
+  if (process.argv.includes("--confirmed-before-launch")) {
+    // The user's acceptance already reached Core's checkpoint in an earlier
+    // process, which ended after preparing the registration change.
+    const registry = new SessionV2Directory(join(root, "session-v2"), sessionsRoot, cwd);
+    try {
+      const core = new OutputHistoryRecovery(() => sessionsRoot);
+      const authority = { key: "seed-earlier-process", assertCurrent() {} };
+      const plan = core.plan(id, authority);
+      assert.equal(plan.status, "ready");
+      const before = manager.readSessionState(id).outputJournalBinding.coverageIdentity;
+      assert.equal(
+        registry.prepareRecoveryRebind(id, unassignedSessionProject, plan.planId),
+        "prepared",
+      );
+      const accepted = { planId: plan.planId, acceptHistoricalGap: true };
+      assert.equal(core.apply(id, accepted, authority).status, "applied");
+      const state = manager.readSessionState(id);
+      assert.notEqual(state.outputJournalBinding.coverageIdentity, before);
+      assert.equal(registry.recoveryRebindPending(id), true);
+      const scope = { hostId: registry.hostId, sessionId: id, projectId: unassignedSessionProject };
+      assert.equal(registry.historyIdentity(scope, [unassignedSessionProject], cwd), null);
+      writeFileSync(
+        join(process.env.HOME, "prepared.json"),
+        JSON.stringify({
+          pid: process.pid,
+          planId: plan.planId,
+          recoveryId: state.outputHistoryRecovery.recoveryId,
+          before,
+          after: state.outputJournalBinding.coverageIdentity,
+        }),
+        { mode: 0o600 },
+      );
+    } finally {
+      registry.close();
+    }
+  }
 }

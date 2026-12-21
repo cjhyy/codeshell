@@ -5,10 +5,18 @@ import type { OpenAIResponsesReplay } from "./llm/openai-responses-replay.js";
 export type { OpenAIResponsesReplay } from "./llm/openai-responses-replay.js";
 
 import type { ProtocolStreamObservation, StreamEventMetadata } from "./protocol/stream-event.js";
-import type { TurnDiffSnapshot } from "./session/turn-diff-types.js";
-export type { TurnDiffFile, TurnDiffSnapshot } from "./session/turn-diff-types.js";
+import type { ToolFileChange, TurnDiffSnapshot } from "./session/turn-diff-types.js";
+export type { ToolFileChange, TurnDiffFile, TurnDiffSnapshot } from "./session/turn-diff-types.js";
 import type { GoalConfig, GoalLifecycleV1, GoalTerminal } from "./goal/lifecycle.js";
 import type { ProfileChoice } from "./session/profile-choice.js";
+import type {
+  BackgroundWorktree,
+  SessionItemEvent,
+  SessionItemEventMetadata,
+  UserMessageDisplayPayload,
+  TurnCompleteEvent,
+} from "./session/item-fold/events.js";
+import type { ToolPresentation } from "./session/item-fold/limits.js";
 
 export interface SubAgentWorktree {
   root: string;
@@ -39,7 +47,11 @@ export interface SubAgentContinuation {
   mcpAllowlist?: string[];
   appendSystemPrompt?: string;
   readOnlySession: boolean;
-  worktree?: SubAgentWorktree;
+  /**
+   * `parentWorkspaceRoot` is the real parent workspace root the spawner created
+   * the worktree from and Git-verified it against; absent on older records.
+   */
+  worktree?: SubAgentWorktree & { parentWorkspaceRoot?: string };
 }
 
 // ─── Content & Messages ───────────────────────────────────────────
@@ -96,15 +108,26 @@ export interface ToolCall {
   args: Record<string, unknown>;
   /** Provider could not decode an argument object. Never execute the fallback args. */
   invalidArguments?: true;
+  browser?: import("./session/item-fold/browser.js").BrowserActivity;
   /** Host-projected UI visibility. Does not affect execution or transcript retention. */
   uiVisibility?: "hidden" | "milestones" | "full";
+  /** The tool definition's declared history presentation. Absent folds to `toolCall`. */
+  presentation?: ToolPresentation;
 }
 
 export interface ToolResult {
   id: string;
   toolName: string;
+  browser?: import("./session/item-fold/browser.js").BrowserActivity;
   /** Host-projected UI visibility. Does not affect the model-facing result. */
   uiVisibility?: "hidden" | "milestones" | "full";
+  /** Echo of the call's declared presentation, for a result seen without its start. */
+  presentation?: ToolPresentation;
+  /**
+   * The result body was removed before this event reached the Session output
+   * journal (`redactEventForJournal`). History shows a placeholder only.
+   */
+  withheld?: true;
   /**
    * Sensitive tool results keep `result` as the model-facing value for the
    * current model round only. Persisted/displayed/streamed observers must use
@@ -142,6 +165,11 @@ export interface ToolResult {
    * be parsed to recover this outcome.
    */
   question?: AskUserQuestionOutcome;
+  /**
+   * Per-file changes the provider itself reported for this call (a Codex
+   * `fileChange` item), already structured; never derived from `result` text.
+   */
+  fileChanges?: ToolFileChange[];
 }
 
 /**
@@ -215,6 +243,8 @@ export interface RegisteredTool {
   pathResolver?: ToolPathResolver;
   /** Declaratively marks result bodies as sensitive for retained Goal evidence. */
   sensitiveResult?: boolean;
+  /** How Session history presents this tool's calls. Undeclared tools are `toolCall`. */
+  presentation?: ToolPresentation;
   /**
    * Calling this tool is communication or bookkeeping (asking the user,
    * arranging a notice, loading a tool schema), not work on the task. A run
@@ -375,16 +405,7 @@ export interface ContextUsageAnchor {
   toolSchemaDigest?: string;
 }
 
-/** Provenance for a user-visible session fork. Optional on legacy sessions. */
-export interface SessionForkLineage {
-  sessionId: string;
-  /** `selection` copies hand-picked source ranges verbatim; they may be non-adjacent. */
-  mode: "full" | "summary" | "selection";
-  fromEventId?: string;
-  throughEventId?: string;
-  sourceEventCount: number;
-  createdAt: number;
-}
+export type { SessionForkLineage } from "./session/fork-lineage.js";
 
 export interface SessionToolSelection {
   version: 2;
@@ -472,6 +493,7 @@ export interface SessionState {
   runActivityAt?: number;
   /** Creation proof for admitted v2 workbench Sessions. Old state has no receipt. */
   sessionV2CreatedAt?: number;
+  sessionV2Creation?: import("./session/creation.js").SessionCreationProof;
   /** Current run's durable user-message identity; optional on historical state. */
   runId?: string;
   /** Host checkpoint for accepting a recorded external Goal reply. */
@@ -568,7 +590,7 @@ export interface SessionState {
    */
   archivedAt?: number;
   /** User-fork lineage; deliberately separate from sub-agent ownership. */
-  forkedFrom?: SessionForkLineage;
+  forkedFrom?: import("./session/fork-lineage.js").SessionForkLineage;
   /**
    * Temporary child sessions live only in process memory. Ordinary
    * resume/session pickers omit them, and closing/expiry forgets them instead
@@ -826,31 +848,7 @@ export interface TurnOutcome {
   trigger?: SessionRunTrigger;
 }
 
-export type StreamEvent = StreamEventMetadata & StreamEventPayload;
-
-type UserMessageDisplayPayload = {
-  /** Host-only attachment custody. Remote Item projection omits storage names and digests. */
-  historyAttachments?: import("./session/history-attachments.js").HistoryAttachmentInput;
-  /** Journal replay projection. Image bytes remain in the canonical input. */
-  transcriptMessage?: {
-    cwd?: string;
-    content:
-      | string
-      | (
-          | { type: "text"; text: string }
-          | { type: "image"; source: { media_type: string; byteLength: number } }
-        )[];
-    displayText?: string;
-  };
-  /** Browser-projected attachment display metadata, never file contents. */
-  attachments?: {
-    name: string;
-    size: number;
-    path?: string;
-    absPath?: string;
-    mime?: string;
-  }[];
-};
+export type StreamEvent = StreamEventMetadata & SessionItemEventMetadata & StreamEventPayload;
 
 type StreamEventPayload =
   | ({ type: "turn_diff"; agentId?: string } & TurnDiffSnapshot)
@@ -874,6 +872,8 @@ type StreamEventPayload =
        * core waking an idle Session to act on finished background work.
        */
       trigger?: SessionRunTrigger;
+      /** Finished background work this `background_wake` run continues from. */
+      backgroundWorkIds?: string[];
       promptTokens: number;
       promptTokensSource?: PromptTokenSource;
       promptTokensConfidence?: PromptTokenConfidence;
@@ -932,129 +932,21 @@ type StreamEventPayload =
     }
   | { type: "tool_result"; result: ToolResult; agentId?: string }
   | { type: "assistant_message"; message: Message; messageId?: string; agentId?: string }
-  | {
-      type: "turn_complete";
-      reason: TerminalReason;
-      /** Final run result, after tool/steer/Goal continuations have settled. */
-      text?: string;
-      completionKind?: TurnCompletionKind;
-      backgroundWaitId?: string;
-      outcome?: TurnOutcome;
-      agentId?: string;
-      /** Whole logical submission timing, independent of individual tool spans. */
-      startedAt?: number;
-      completedAt?: number;
-      /** Monotonic elapsed milliseconds; unaffected by wall-clock adjustments. */
-      durationMs?: number;
-    }
-  // Goal mode visibility: emitted each time the goal judge re-prompts the
-  // model ("not_met", carries the judge's `gaps` + the running round count),
-  // when the goal is finally judged complete ("met", round = total rounds),
-  // and when the continuation cap / run budget forces a stop ("exhausted").
-  // The UI renders one marker bar per event so the user can count rounds.
-  // No extra LLM call — `gaps` reuses the verdict the judge already produced.
-  | {
-      type: "goal_progress";
-      /** Concrete goal instance; absent only on legacy replayed events. */
-      goalId?: string;
-      /** Edit/pause/resume revision for stale-event fencing. */
-      revision?: number;
-      status: "not_met" | "met" | "exhausted" | "approaching_limit";
-      round: number;
-      gaps?: string;
-      /** For "approaching_limit": turns left before the maxTurns cap (TODO 3.1). */
-      turnsRemaining?: number;
-      /** For "approaching_limit": consecutive blocks left before maxStopBlocks (TODO 3.1). */
-      stopBlocksRemaining?: number;
-      /** For "approaching_limit": which ceiling is closest — drives UI copy + extend default. */
-      nearest?: "turns" | "stopBlocks";
-      /** The Goal stopped to wait for the user's answer to this question (wait_for_user). */
-      waitingForUser?: string;
-      /**
-       * Structure of that question: whether it needs the user's explicit
-       * consent, and for a choice 1-3 short questions with mutually exclusive
-       * options (recommended first; `default` names another one the agent
-       * would take). `waitingForUser` stays the plain-text form, so clients
-       * that ignore this field still show the question.
-       */
-      waitingForUserDetail?: {
-        level: "preference" | "consent";
-        questions?: Array<{
-          id: string;
-          header?: string;
-          question: string;
-          options: Array<{ label: string; description?: string }>;
-          default?: string;
-        }>;
-      };
-      /**
-       * A question shown to the user while the Goal keeps running (an external
-       * runtime's non-blocking wait_for_user). Unlike `waitingForUser` it does
-       * not stop the Goal or its clock; a marker that parks on it carries
-       * `waitingForUser` instead. Repeated on every marker while unanswered.
-       */
-      openQuestion?: string;
-      /** Structure of `openQuestion`, shaped like `waitingForUserDetail`. */
-      openQuestionDetail?: {
-        level: "preference" | "consent";
-        questions?: Array<{
-          id: string;
-          header?: string;
-          question: string;
-          options: Array<{ label: string; description?: string }>;
-          default?: string;
-        }>;
-      };
-      /**
-       * The Goal paused with this marker, and why: one of its limits ran out,
-       * or the user stopped it. `gaps` restates it for people; code that
-       * branches on the cause (notices, clients) reads this field.
-       */
-      pauseReason?: "time_budget" | "token_budget" | "turn_limit" | "no_progress" | "user_stop";
-      /**
-       * The Goal parked on finite background work instead of being judged
-       * unmet: the run ends and the work's completion wakes it. `tasks` are
-       * display-only, already-sanitized labels (untrusted text).
-       */
-      waiting?: {
-        kind: "background_work";
-        sinceMs: number;
-        tasks?: Array<{ kind: string; label: string; id?: string }>;
-      };
-      /**
-       * Goal-level accounting as of `atMs`: `rounds` (= `round`) counts judged
-       * attempts across every run of this goal; `activeMs` is running plus
-       * background-wait time, excluding paused/user-wait time.
-       */
-      progress?: { rounds: number; activeMs: number; atMs: number };
-      agentId?: string;
-    }
-  // Persistent goal lifecycle (CC /goal style). `goal_set` fires when a send
-  // establishes or REPLACES the session's active goal (`replaced` true on
-  // replace). `goal_cleared` fires on explicit clear (agent/goalClear) — the
-  // judge-met path emits goal_progress(met) instead. The UI keeps an
-  // "active goal" per session from these + goal_progress.
-  | {
-      type: "goal_set";
-      goalId?: string;
-      revision?: number;
-      objective: string;
-      replaced: boolean;
-      paused?: boolean;
-      /** When the objective was set (epoch ms); drives the elapsed-time display. */
-      setAtMs?: number;
-    }
-  | {
-      type: "goal_updated";
-      goalId?: string;
-      revision?: number;
-      objective: string;
-      paused: boolean;
-      setAtMs?: number;
-    }
-  | { type: "goal_cleared"; goalId?: string; revision?: number }
+  | TurnCompleteEvent
+  | import("./goal/events.js").GoalStreamEvent
   | { type: "error"; error: string; agentId?: string }
   | { type: "tombstone"; messageId: string; agentId?: string }
+  | Extract<
+      SessionItemEvent,
+      {
+        type:
+          | "approval_requested"
+          | "approval_resolved"
+          | "question_closed"
+          | "background_work_started"
+          | "background_work_updated";
+      }
+    >
   | ProtocolStreamObservation
   | { type: "task_update"; tasks: TaskInfo[]; agentId?: string }
   // 记忆被召回(用户拍板可见性):MemoryRead 命中一条记忆时发出,渲染端显示
@@ -1068,7 +960,17 @@ type StreamEventPayload =
       agentId?: string;
     }
   | { type: "thinking_delta"; text: string; agentId?: string }
-  | { type: "agent_start"; agentId: string; name?: string; description: string; agentType?: string }
+  | {
+      type: "agent_start";
+      agentId: string;
+      name?: string;
+      description: string;
+      agentType?: string;
+      /** The tool call that spawned this agent, when the producer knows it. */
+      toolCallId?: string;
+      /** The agent that spawned this one, for nested sub-agents. */
+      parentAgentId?: string;
+    }
   | {
       // A sync sub-agent crossed the auto-background threshold and was detached
       // (handoffToBackground): still RUNNING, just no longer blocking the parent
@@ -1179,6 +1081,7 @@ type StreamEventPayload =
   // detached external CLI job does not leave a session waiting forever.
   | {
       type: "background_agent_completed";
+      browserWork?: import("./session/item-fold/browser.js").BrowserWork;
       agentId: string;
       name?: string;
       description: string;
@@ -1213,6 +1116,13 @@ type StreamEventPayload =
       permissionDenials?: number;
       /** Operations the worker's sandbox refused without asking; also degraded. */
       sandboxBlocked?: number;
+      /** Isolated worktree the work ran in, and what happened to it. */
+      worktree?: BackgroundWorktree;
+      /**
+       * Closes a foreground DriveAgent's start/completion pair. The caller got
+       * the answer as its tool result, so this is a journal record, not a wake.
+       */
+      foreground?: true;
       /** When the bg agent finished (Date.now() value). */
       enqueuedAt: number;
     };

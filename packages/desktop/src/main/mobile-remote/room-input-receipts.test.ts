@@ -17,7 +17,6 @@ test.each([false, true])(
     const open = () =>
       new RoomManager({
         rootDir: join(root, "rooms"),
-        onMessage() {},
         createAgent: () => {
           let running = false;
           return {
@@ -127,9 +126,7 @@ test.each([false, true])(
       expect(replies.at(-1).type).toBe("room.accepted");
       expect(inputs).toHaveLength(1);
       expect(starts).toBe(1);
-      expect(
-        restarted.getMessages(room.id).filter((message) => message.from === "user"),
-      ).toHaveLength(1);
+      expect(restarted.hasAcceptedInput(room.id, matching)).toBe(true);
       await handleRoomEvent(ctx, {
         ...event,
         clientMessageId: "new-intent",

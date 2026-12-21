@@ -5,6 +5,10 @@ import { join } from "node:path";
 import type { DesktopHostIdentity } from "../../shared/desktop-host-protocol.js";
 import { kernelDecisionLog } from "../../host/composition/approval-log.js";
 import { HostApprovalState } from "./approval-state.js";
+import { sessionRunAdmissions } from "./session-run-admission.js";
+import { SessionManager } from "@cjhyy/code-shell-core";
+import { SessionV2Directory } from "@cjhyy/code-shell-host/session-v2";
+import { SessionCreation } from "./session-creation.js";
 import { bindHostWorker } from "./host-worker.js";
 import type { WorkbenchAdmission, WorkbenchRequest } from "./ingress-wire.js";
 import { createWorkspaceContext } from "@cjhyy/code-shell-core/internal";
@@ -89,9 +93,10 @@ describe("a window's approval through the Host", () => {
     const params = { sessionId: "s1", requestId: "r1", decision };
     expect(await worker.rendererCommand(approve({ ...params, manual: true }), () => {})).toEqual({
       ok: true,
-      received: params,
+      // The Host, not the window, names the surface for the history event.
+      received: { ...params, decidedOn: "desktop" },
     });
-    expect(accepted).toEqual([params]);
+    expect(accepted).toEqual([{ ...params, decidedOn: "desktop" }]);
   });
 
   test("an answer nobody marked as a person's is not reported", async () => {
@@ -100,7 +105,7 @@ describe("a window's approval through the Host", () => {
     // Full access approving, a closed Quick Chat's late request being denied, and
     // anything but an explicit true.
     for (const params of [
-      { sessionId: "s1", requestId: "r2", decision: { approved: true } },
+      { sessionId: "s1", requestId: "r2", decision: { approved: true }, decidedOn: "mobile" },
       {
         sessionId: "qchat-closed",
         requestId: "r3",
@@ -109,7 +114,7 @@ describe("a window's approval through the Host", () => {
       { sessionId: "s1", requestId: "r4", decision, manual: false },
       { sessionId: "s1", requestId: "r5", decision, manual: "true" },
     ]) {
-      const { manual: _manual, ...forCore } = params as Record<string, unknown>;
+      const { manual: _manual, decidedOn: _client, ...forCore } = params as Record<string, unknown>;
       expect(await worker.rendererCommand(approve(params), () => {})).toEqual({
         ok: true,
         received: forCore,
@@ -231,11 +236,89 @@ describe("a window's approval through the Host", () => {
   });
 });
 
+test("a second workbench can withdraw full access while the first window awaits dispatch", async () => {
+  const sessionId = "windows";
+  let permission = "bypassPermissions";
+  let version = 1;
+  const service = sessionRunAdmissions({
+    hostId: async () => "host",
+    registeredProject: async () => "project",
+    record: async () => ({
+      projectId: "project",
+      createdAt: 1,
+      source: { origin: "desktop", runtime: "native" },
+      settings: { permission },
+      meta: {},
+      directoryVersion: version,
+    }),
+    trusted: () => false,
+    exists: () => true,
+    noRepo: () => false,
+    userHome: () => "/fixture",
+    authority: async () => ({
+      mainRoot: "/fixture",
+      rootId: "root",
+      projectId: "project",
+      assertCurrent() {},
+    }),
+  });
+  const ready = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const worker = await startWorker(
+    {
+      approvalAccepted() {},
+      runAdmission: {
+        ...service,
+        async assertCurrent(request, admission) {
+          if (admission.permissionMode === "bypassPermissions") {
+            ready.resolve();
+            await release.promise;
+          }
+          return service.assertCurrent(request, admission);
+        },
+      },
+    },
+    (request, cwd) => ({
+      type: "dispatch",
+      id: request.id,
+      generation: 1,
+      facts: {
+        session: { id: sessionId, cached: { sessionId, cwd, status: "confirmed" } },
+        trust: { cwd, result: true },
+        persisted: cwd,
+      },
+    }),
+  );
+  const run = (webContentsId: number) =>
+    worker.rendererCommand(
+      {
+        identity: { ...identity, webContentsId },
+        id: "workbench:window-" + webContentsId,
+        method: "agent/run",
+        params: { sessionId, task: "test", permissionMode: "bypassPermissions" },
+        sessionProtocol: 3,
+      },
+      () => {},
+    );
+  const first = run(1);
+  try {
+    await Promise.race([ready.promise, first]);
+    permission = "default";
+    version++;
+    expect(await run(2)).toMatchObject({ received: { permissionMode: "default" } });
+  } finally {
+    release.resolve();
+  }
+  await expect(first).rejects.toThrow("会话设置已改变");
+});
+
 test("an admitted creation is scoped to its Run and registration recovery precedes its reply", async () => {
   const sessionId = "new-project-session";
   const projectId = "local-project";
   const id = "workbench:project-run";
   const calls: unknown[] = [];
+  const initial = { permission: "default", model: "test-model", effort: "high" };
+  const proofs: unknown[] = [];
   const recovering = Promise.withResolvers<void>();
   const finish = Promise.withResolvers<boolean>();
   const receipt = {
@@ -253,23 +336,45 @@ test("an admitted creation is scoped to its Run and registration recovery preced
         if ((message as { method?: string } | null)?.method === "agent/streamEvent") {
           worker.observeSessionCreation({ ...receipt, requestId: "workbench:unsolicited" });
           worker.observeSessionCreation({
-            ...receipt, envelope: { ...receipt.envelope, sessionId: "other-session" },
+            ...receipt,
+            envelope: { ...receipt.envelope, sessionId: "other-session" },
           });
           worker.observeSessionCreation(receipt);
           worker.observeSessionCreation(receipt);
         }
       },
+      runAdmission: {
+        async admit() {
+          return {
+            admission: {
+              initial,
+              creating: true,
+              permissionMode: "default",
+              modelExplicit: true,
+              model: initial.model,
+              effort: initial.effort,
+              planMode: false,
+              settingsRevision: "first",
+            },
+          };
+        },
+        async assertCurrent() {},
+      },
       sessionRegistration: {
-        async register(input) {
+        async register(input, proof) {
+          proofs.push(proof.settings);
           calls.push(input);
           throw new Error("temporary registration failure");
         },
-        recover(input) {
+        recover(input, proof) {
+          proofs.push(proof.settings);
           calls.push(input);
           recovering.resolve();
           return finish.promise;
         },
-        failed(error) { calls.push((error as Error).message); },
+        failed(error) {
+          calls.push((error as Error).message);
+        },
       },
     },
     (request, cwd) => {
@@ -321,6 +426,7 @@ test("an admitted creation is scoped to its Run and registration recovery preced
   ).finally(() => { settled = true; });
   try {
     await Promise.race([recovering.promise, result]);
+    expect(proofs).toEqual([initial, initial]);
     expect(settled).toBe(false);
     expect(calls).toEqual([
       { sessionId, projectId, createdAt: 1 },
@@ -333,6 +439,159 @@ test("an admitted creation is scoped to its Run and registration recovery preced
   }
   worker.observeSessionCreation(receipt);
   expect(calls).toHaveLength(3);
+});
+
+test("a restarted workbench retries only the admitted creation before dispatching the next turn", async () => {
+  const home = mkdtempSync(join(tmpdir(), "host-retry-"));
+  cleanup.push(() => rmSync(home, { recursive: true, force: true }));
+  const root = join(home, "sessions");
+  const cwd = home;
+  const sessionId = "deferred";
+  const projectId = "mounted";
+  const mainRootId = "primary";
+  const project = { projectId, mainRootId };
+  const directory = new SessionV2Directory(join(home, "directory"), root);
+  cleanup.push(() => directory.close());
+  const { hostId } = directory;
+  const writes: string[] = [];
+  const failures: unknown[] = [];
+  const launch = async (locked: boolean) => {
+    const sessions = new SessionManager(root);
+    const authority = async () => ({
+      projectId,
+      rootId: mainRootId,
+      mainRoot: cwd,
+      assertCurrent() {},
+    });
+    const creation = new SessionCreation(
+      async (input) => {
+        if (locked) throw new Error("directory locked");
+        writes.push(input.proofId);
+        return directory.commitCreation(input);
+      },
+      sessions,
+      () => project,
+      undefined,
+      (error) => failures.push(error),
+    );
+    const registration = creation.workbench({
+      directory: join(home, "private"),
+      hostId: async () => hostId,
+      authorize: authority,
+    });
+    const worker = await startWorker(
+      {
+        approvalAccepted() {},
+        runAdmission: sessionRunAdmissions({
+          hostId: async () => hostId,
+          registeredProject: async (id) => directory.registeredProject(id) ?? null,
+          record: async (...args) => directory.sessionRecord(...args),
+          authority,
+          exists: (id) => sessions.exists(id),
+          trusted: () => true,
+          noRepo: () => false,
+          userHome: () => home,
+        }),
+        sessionRegistration: {
+          ...registration,
+          async recover(scope, proof) {
+            // Stand in for the Core which won create; drain sees the same private nonce.
+            if (!sessions.exists(sessionId))
+              sessions.create(
+                cwd,
+                "local",
+                "fixture",
+                sessionId,
+                null,
+                "desktop",
+                "work",
+                false,
+                undefined,
+                {
+                  capture: true,
+                  project,
+                  proof: { id: proof.proofId, origin: "desktop", runtime: "native" },
+                },
+              );
+            return registration.recover(scope, proof);
+          },
+        },
+      },
+      (request) => ({
+        type: "dispatch",
+        id: request.id,
+        generation: 1,
+        facts: {
+          session: {
+            id: sessionId,
+            ...(sessions.exists(sessionId) && {
+              cached: { sessionId, ...project, cwd, status: "confirmed" as const },
+            }),
+          },
+          project: {
+            id: projectId,
+            session: sessionId,
+            result: {
+              ...project,
+              cwd,
+              trustCwd: cwd,
+              projectPrimaryRootId: mainRootId,
+              workspaceContext: createWorkspaceContext({
+                projectId,
+                projectRevision: 1,
+                sessionMainRootId: mainRootId,
+                roots: [{ id: mainRootId, path: cwd, role: "primary" }],
+              }),
+            },
+          },
+          trust: { cwd, result: true },
+        },
+      }),
+    );
+    return {
+      close: () => worker.close(),
+      run: async (id: string, choices: Record<string, unknown>) => {
+        const result = (await worker.rendererCommand(
+          {
+            identity,
+            id,
+            method: "agent/run",
+            params: { sessionId, projectId, task: id, ...choices },
+          },
+          () => {},
+        )) as { received: Record<string, unknown> };
+        return result.received;
+      },
+    };
+  };
+  const first = await launch(true);
+  const initial = { permissionMode: "default", model: "first", effort: "high" };
+  const sent = await first.run("workbench:first", initial);
+  expect(sent).toMatchObject(initial);
+  expect(failures).toHaveLength(1);
+  await first.close();
+  const restarted = await launch(false);
+  expect(directory.registeredProject(sessionId)).toBeFalsy();
+  const next = await restarted.run("workbench:second", {
+    model: "second",
+    permissionMode: "bypassPermissions",
+    captureSessionV2Creation: "forged",
+  });
+  const record = () => directory.sessionRecord({ hostId, sessionId }, [mainRootId]);
+  expect(record()).toMatchObject({
+    settings: { permission: "default", model: "first", effort: "high" },
+    directoryVersion: 1,
+  });
+  expect(next).toMatchObject({
+    model: "first",
+    permissionMode: "default",
+    task: "workbench:second",
+  });
+  expect(next.captureSessionV2Creation).toBeUndefined();
+  expect(next.effort).toBe("high");
+  expect(await restarted.run("workbench:third", {})).toMatchObject(initial);
+  expect(writes).toEqual([sent.captureSessionV2Creation]);
+  expect(record()?.directoryVersion).toBe(1);
 });
 
 describe("HO-8: where a command counts as sent", () => {

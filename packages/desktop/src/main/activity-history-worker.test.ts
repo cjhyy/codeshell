@@ -224,18 +224,21 @@ test("a cold quit preserves FIFO when an accepted write follows a dashboard read
   const worker = new FakeWorker();
   const history = new ActivityHistoryWorker({ sessionsDir: "/fixture" }, () => worker);
   const read = history.mimiExternalActivity({});
-  const title = { id: "owned", title: "saved" };
-  const write = history.setTitle(title, new Int32Array(new SharedArrayBuffer(4)));
-  title.title = "changed after admission";
+  const input: { sessionId: string; action: "undo" | "redo" } = {
+    sessionId: "owned",
+    action: "undo",
+  };
+  const write = history.turnHistory(input, new Int32Array(new SharedArrayBuffer(4)));
+  input.action = "redo";
   const closing = history.close();
   worker.ready();
   expect(worker.requests.map(({ method }) => method)).toEqual([
     "mimiExternalActivity",
-    "activity/setTitle",
+    "files/turnHistory",
     "flush",
   ]);
   worker.reply(0);
-  expect(worker.requests[1]?.input).toEqual({ id: "owned", title: "saved" });
+  expect(worker.requests[1]?.input).toEqual({ sessionId: "owned", action: "undo" });
   worker.reply(1);
   await Promise.all([read, write]);
   expect(worker.terminated).toBe(false);

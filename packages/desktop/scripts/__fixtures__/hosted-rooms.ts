@@ -1,3 +1,5 @@
+import { CodexRoomAgent } from "@cjhyy/code-shell-capability-coding/external-runtimes/legacy-rooms";
+import { roomProcessTransport } from "@cjhyy/code-shell-host/external-rooms";
 import { execFileSync, fork, type ChildProcess } from "node:child_process";
 import {
   appendFileSync,
@@ -16,8 +18,10 @@ import { setTimeout as wait } from "node:timers/promises";
 import { encodeCwd } from "@cjhyy/code-shell-capability-coding/orchestration";
 import { roomProcessLauncher } from "@cjhyy/code-shell-host/external-rooms";
 import type { MobileServerEvent } from "@cjhyy/code-shell-core";
-import { RoomHistoryReader } from "@cjhyy/code-shell-host/external-rooms/history";
+import { RoomMetadata } from "@cjhyy/code-shell-host/external-rooms";
+import { SessionManager, sessionsRoot } from "@cjhyy/code-shell-core";
 import { PrivateHostPeer, type PrivatePort } from "../../src/host/native-peer.js";
+import { SessionLiveDecisions } from "@cjhyy/code-shell-host/session-v2";
 import { hostedRooms } from "../../src/host/rooms/service.js";
 import { NativeRooms } from "../../src/main/desktop-host/rooms-client.js";
 import type { DesktopHostIdentity } from "../../src/shared/desktop-host-protocol.js";
@@ -98,10 +102,6 @@ if (process.argv[3] === "utility" || process.argv[3] === "cli-utility") {
   const peer = new PrivateHostPeer(
     port(process),
     (method, input, signal) => {
-      if (method === "fixture/history-page") {
-        const { roomId, limit } = input as { roomId: string; limit: number };
-        return rooms.history.getHistoryPage(roomId, { limit });
-      }
       if (method !== "fixture/workbench") return rooms.run(method, input, signal);
       const { caller, action } = input as { caller: DesktopHostIdentity; action: WorkbenchAction };
       return rooms.workbench(
@@ -123,36 +123,54 @@ if (process.argv[3] === "utility" || process.argv[3] === "cli-utility") {
   );
   const rooms: ReturnType<typeof hostedRooms> = hostedRooms(() => peer, root, {
     models: async () => [],
+    decisions: new SessionLiveDecisions({ publish: () => true }),
+    creation: {
+      room: async (room) => {
+        new SessionManager(sessionsRoot()).create(
+          sessionsRoot(),
+          room.cwd,
+          "fixture",
+          "room-" + room.id,
+        );
+      },
+      failed(error) {
+        throw error;
+      },
+    } as never,
+    output: (id, event) => {
+      if (event.type === "session_user_message") text("input " + id + " " + event.text);
+    },
     read: () => async () => {
       throw Error("Unexpected external read");
     },
-    history: {
-      roomHistory: async (method, p) => {
-        const reader = new RoomHistoryReader(join(root, "mobile-remote", "rooms"));
-        assert.equal(reader.rootIdentity, p.rootIdentity);
-        if (method === "rooms/messages" && "sinceSeq" in p)
-          return reader.getMessages(p.roomId, p.sinceSeq) as never;
-        if (method === "rooms/historyPage" && "request" in p)
-          return reader.getHistoryPage(p.roomId, p.request) as never;
-        throw Error("Unexpected history command");
-      },
-    },
     ...(process.argv[3] === "cli-utility"
       ? {
-          launchRoomProcess(directory: string, owners: string[]) {
-            const launch = roomProcessLauncher(directory, owners);
-            return ((command, args, options) => {
-              verifyCli();
-              assert.equal(command, "codex");
-              assert.equal(args[0], "exec");
-              assert.equal(options.cwd, cwd);
-              assert.match(realpathSync.native("/bin/sh"), /^\/(?:usr\/)?bin\/(?:sh|dash|bash)$/);
-              return launch(cli, args, options);
-            }) satisfies ReturnType<typeof roomProcessLauncher>;
+          createAgent(room, emit, confirmThread) {
+            const launch = roomProcessLauncher(join(root, "mobile-remote", "room-processes"), [
+              "room:" + room.id,
+            ]);
+            return new CodexRoomAgent({
+              cwd: room.cwd,
+              permissionMode: room.permissionMode,
+              resumeThreadId: room.claudeSessionId,
+              command: "codex",
+              process: roomProcessTransport((command, args, options) => {
+                verifyCli();
+                assert.equal(command, "codex");
+                assert.equal(args[0], "exec");
+                assert.equal(options.cwd, cwd);
+                return launch(cli, args, options);
+              }),
+              onEvent(event) {
+                if (event.type === "turn_end") text("finished " + room.id);
+                emit(event);
+              },
+              onThreadId: confirmThread,
+            });
           },
         }
       : {
-          createAgent: (room, emit) => {
+          createAgent: (room, emit, _confirm, session) => {
             let active = false;
             return {
               start() {
@@ -166,6 +184,8 @@ if (process.argv[3] === "utility" || process.argv[3] === "cli-utility") {
               send(value) {
                 text("send " + value);
                 if (value === "needs-review") {
+                  const turn = session!.turn({ text: value });
+                  text("review-turn " + turn.runId);
                   emit({
                     type: "approval_request",
                     toolName: "Read",
@@ -334,12 +354,14 @@ if (process.argv[3] === "utility" || process.argv[3] === "cli-utility") {
     };
     assert.deepEqual((await inspect(room.id))?.input, { file_path: "private-test-path" });
     assert.equal(await inspect("different-room"), undefined);
-    await desktop({
-      op: "respond",
-      roomId: room.id,
-      requestId: "offline-card",
-      decision: { behavior: "deny", message: "skip" },
-    });
+    const turnId = observed().find((line) => line.startsWith("review-turn "))!.split(" ")[1]!;
+    const address = { roomId: room.id, requestId: "offline-card", turnId };
+    const decision = { behavior: "deny" as const, message: "skip" };
+    assert.equal(await desktop({ op: "approval", ...address, turnId: "old" }), null);
+    assert.equal(await desktop({ op: "respond", ...address, turnId: "old", decision }), false);
+    assert.deepEqual(await desktop({ op: "approval", ...address }), await inspect(room.id));
+    assert.equal(await desktop({ op: "respond", ...address, decision }), true);
+    assert.equal(await desktop({ op: "approval", ...address }), null);
     assert.deepEqual(await catalog(), []);
     assert.equal(await inspect(room.id), undefined);
     const packet = { type: "room.send", roomId: room.id, clientMessageId: "once", text: "first" };
@@ -417,32 +439,16 @@ if (process.argv[3] === "utility" || process.argv[3] === "cli-utility") {
       sessionId,
       kind: "claude-code",
     })) as { roomId: string };
-    const snapshot = (await desktop({
-      op: "subscribe",
-      roomId: linked.roomId,
-      sessionId,
-      cwd,
-      kind: "claude-code",
-    })) as { active: boolean; messages: unknown[] };
-    assert.ok(snapshot.active);
-    assert.ok(snapshot.messages.length > 0);
-    await phone({
-      type: "ccRoom.subscribeTranscript",
-      roomId: linked.roomId,
-      sessionId,
-      cwd,
-      kind: "claude-code",
-      limit: 10,
-    });
-    const count = () => output.filter((e) => e.type === "ccRoom.transcriptSubscribed").length;
-    const before = count();
-    assert.ok(before > 0);
     const exit = new Promise((resolve) => child.once("exit", resolve));
     child.kill("SIGKILL");
     await exit;
     child = start();
-    await until(() => count() > before);
-    await desktop({ op: "unsubscribe", roomId: linked.roomId });
+    await desktop({ op: "linked", cwd, sessionId, kind: "claude-code" });
+    assert.equal(
+      observed().filter((line) => line === "input room-" + linked.roomId + " fixture origin")
+        .length,
+      1,
+    );
     await phone({ ...packet, clientMessageId: "busy", text: "keep-busy", queue: true });
     await phone({ ...packet, clientMessageId: "pending", text: "awaiting-human", queue: true });
     const queues = () =>
@@ -553,15 +559,7 @@ if (process.argv[3] === "utility" || process.argv[3] === "cli-utility") {
               return (error as NodeJS.ErrnoException).code === "ESRCH";
             }
           }) &&
-          output.filter(
-            (event) =>
-              event.type === "room.message" &&
-              event.roomId === roomId &&
-              event.msg &&
-              typeof event.msg === "object" &&
-              "type" in event.msg &&
-              event.msg.type === "turn_end",
-          ).length === count,
+          observed().filter((line) => line === "finished " + roomId).length === count,
       );
     const closeUtility = async () => {
       const exit = new Promise((resolve) => child.once("exit", resolve));
@@ -593,27 +591,6 @@ if (process.argv[3] === "utility" || process.argv[3] === "cli-utility") {
       await desktop({ op: "close", roomId: room.id });
       await closeUtility();
       child = start("cli-utility");
-      await phone({ type: "room.history", roomId: room.id });
-      assert(
-        output.some(
-          (event) =>
-            event.type === "room.history.ok" &&
-            event.roomId === room.id &&
-            event.messages.some(
-              (message) =>
-                !!message &&
-                typeof message === "object" &&
-                "text" in message &&
-                message.text === "from-phone",
-            ),
-        ),
-      );
-      const page = await peer.call<{ messages: unknown[]; nextCursor?: string }>(
-        "fixture/history-page",
-        { roomId: room.id, limit: 1 },
-      );
-      assert.equal(page.messages.length, 1);
-      assert.equal(typeof page.nextCursor, "string");
       await phone(packet);
       assert.equal(accepted(), 2);
       assert.equal(receipts().length, 2);
@@ -631,15 +608,8 @@ if (process.argv[3] === "utility" || process.argv[3] === "cli-utility") {
       assert(
         executions().every(({ marker, thread }) => marker === cliMarker && thread === cliThread),
       );
-      const reader = new RoomHistoryReader(join(root, "mobile-remote", "rooms"));
+      const reader = new RoomMetadata(join(root, "mobile-remote", "rooms"));
       assert.equal(reader.getRoom(room.id)?.claudeSessionId, cliThread);
-      assert.deepEqual(
-        reader
-          .getMessages(room.id)
-          .filter((row) => row.from === "user")
-          .map((row) => row.text),
-        ["from-workbench", "from-phone", "after-cold-reopen"],
-      );
       console.log(
         "DK10 hosted CLI",
         JSON.stringify({
@@ -647,7 +617,6 @@ if (process.argv[3] === "utility" || process.argv[3] === "cli-utility") {
           inputs: receipts().map(({ input }) => input),
           phoneAcknowledgements: accepted(),
           originalThread: cliThread,
-          historyPageRows: page.messages.length,
         }),
       );
     } finally {

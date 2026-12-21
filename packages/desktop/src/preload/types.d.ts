@@ -1,7 +1,7 @@
 import type { AccountFeaturesApi } from "../shared/account-features.js";
 import type { CloudAccountApi } from "../shared/cloud-account.js";
 import type { AccountDeviceApi } from "../shared/account-device.js";
-import type { DiskSessionListOptions, SessionOutputRecoveryApi } from "./session-transcript-api.js";
+import type { SessionOutputRecoveryApi } from "./session-output-recovery-api.js";
 import type { ModelTraceApi } from "./model-trace-api.js";
 import type { GoalControlApi } from "./goal-control-api";
 import type { CcRoomModeApi } from "./cc-room-mode-types";
@@ -44,7 +44,6 @@ import type {
   PanelAppSourceInput,
   PanelAppPreview,
   PanelAppUpdateCheck,
-  MobileServerEvent,
   RunResult,
   NativePluginReview,
   PluginApprovalSummary,
@@ -88,15 +87,13 @@ import type { PetApi } from "./pet-api";
 import type {
   StreamEventEnvelope,
   SessionSnapshot,
-  RawTranscriptEvent,
 } from "./session-stream-types";
 export type {
   StreamEventEnvelope,
   SnapshotEntry,
   SessionSnapshot,
-  RawTranscriptEvent,
 } from "./session-stream-types";
-import type { SessionCatalogApi } from "../shared/session-catalog";
+
 import type { ApprovalLogApi } from "./approval-log-api";
 import type {
   PanelAppBindInput,
@@ -242,17 +239,17 @@ export interface FullForkSessionParams {
 /** A summary of the whole source that its own main model already wrote; no model runs. */
 export interface SummaryForkSessionParams {
   sourceSessionId: string;
-  targetSessionId?: string;
   mode: "summary";
   summary: string;
 }
 
-/** Copy hand-picked source ranges; no model runs. */
+/** Copy hand-picked source turns; no model runs. */
 export interface SelectionForkSessionParams {
   sourceSessionId: string;
-  targetSessionId?: string;
   mode: "selection";
-  ranges: Array<{ fromEventId: string; toEventId: string }>;
+  turnIds: string[];
+  incarnation: string;
+  watermark: number;
   includeToolHistory?: boolean;
 }
 
@@ -295,40 +292,6 @@ export type ForkSessionResult =
   | SummaryForkSessionResult
   | SelectionForkSessionResult;
 
-/** One step in replaying a persisted transcript into renderer state. */
-export type FoldItem =
-  | { kind: "stream"; event: RendererStreamEvent; timestamp?: number }
-  | {
-      kind: "user";
-      text: string;
-      /** Empty internal run anchor; its system prompt must never become a user bubble. */
-      injected?: boolean;
-      steerId?: string;
-      clientMessageId?: string;
-      /** Persisted user-event identity, independent of the loaded history window. */
-      sourceEventId?: string;
-      /** Image blocks of raw model-facing text (no displayText) whose envelope clients hide. */
-      images?: number;
-      /** Paths an external-runtime turn attached, split from its model-facing text. */
-      attachments?: import("../shared/pet-chat-attachments").PetChatAttachment[];
-      timestamp?: number;
-    }
-  // User interrupted this turn (Stop). Rebuilt from the core transcript's
-  // `turn_stopped` event so resume restores the "你停止了本轮" marker; without
-  // it the interrupted turn folds behind the process-card header on reload.
-  | { kind: "turn_stopped"; timestamp?: number };
-
-export interface SessionTranscriptPage {
-  items: FoldItem[];
-  loadedBytes: number;
-  hasMore: boolean;
-}
-
-/**
- * The wire envelope the agent server sends for tool approvals. The
- * outer requestId is what the renderer echoes back via approve();
- * the inner request carries what the user actually needs to see.
- */
 /** One background shell surfaced to the dock panel (TODO 3.2). */
 export interface BackgroundShellInfo {
   shellDelivery?: import("../shared/review").ShellDeliverySelector;
@@ -1119,22 +1082,11 @@ export interface CodeshellApi
     ProfilePluginExportApi,
     ProfileMemoryPromotionApi,
     NativePluginsApi {
-  sessionV2?: Pick<
-    import("@cjhyy/code-shell-web/session-v2").SessionV2Reader,
-    | "initialize"
-    | "listProjects"
-    | "listSessions"
-    | "readOutput"
-    | "readItem"
-    | "output"
-    | "resolveSession"
-    | "submitInput"
-    | "getInputReceipt"
-  >;
+  sessionV3?: import("../shared/session-transport.js").DesktopSessionBridge;
   /** Workbench only. Subscribers receive the current connection state immediately. */
   onDesktopHostStatus?(listener: (status: DesktopHostStatus) => void): () => void;
-  /** Main-owned sidebar catalogue and transcript checkpoints. Optional for older hosts. */
-  sessionCatalog?: SessionCatalogApi;
+  /** Stable slot in workbench creation order, independent of popouts. */
+  workbenchSlot?: string;
   /** The Host's log of decisions people made; workbench only, no IPC fallback. */
   approvalLog: ApprovalLogApi;
   /** Read-only bounded Pet projection. */
@@ -1158,6 +1110,9 @@ export interface CodeshellApi
     prompt: string,
     opts?: {
       cwd?: string;
+      projectId?: string;
+      effort?: string;
+      disableGoal?: boolean;
       sessionId?: string;
       /** Main-only browser routing metadata; AgentBridge strips before worker. */
       bucket?: string;
@@ -1571,6 +1526,7 @@ export interface CodeshellApi
       hasGoal?: boolean;
       initialContext?: string;
       developerInstructions?: string;
+      sessionBrief?: string;
       workspaceProfile?: string;
       profileChoice?: import("@cjhyy/code-shell-core").SessionState["profileChoice"];
     }): Promise<{
@@ -1581,6 +1537,7 @@ export interface CodeshellApi
       profileSwitch?: "changed" | "legacy";
     }>;
     send(payload: {
+      projectId?: string | null;
       sessionId: string;
       text: string;
       submissionTarget?: string;
@@ -1643,6 +1600,7 @@ export interface CodeshellApi
     active?: boolean;
   }): void;
   revokeBuiltInBrowserFromRuntime(sessionId: string): Promise<BrowserRuntimeHandoffStatus>;
+  browserActivityTitle(sessionId: string, ids: string[]): Promise<string | null>;
   browserActivity(
     sessionId: string,
     ids: string[],
@@ -1726,6 +1684,7 @@ export interface CodeshellApi
    * saved absolute path, or null if the user cancelled.
    */
   saveImage(src: string, opts?: { name?: string; mime?: string }): Promise<string | null>;
+  sessionAttachmentSave: import("../shared/session-attachment-save.js").SessionAttachmentSaveBridge;
   /**
    * Revert working-tree edits to the given relative paths. Tracked
    * files are restored from HEAD; untracked files are deleted from
@@ -1812,7 +1771,6 @@ export interface CodeshellApi
     target: RendererConfigurationTarget,
     patch: Record<string, unknown>,
   ): Promise<void>;
-  listSessions(): Promise<DesktopSessionSummary[]>;
   modelTraces: ModelTraceApi;
   setSessionArchived(id: string, archived: boolean): Promise<void>;
   deleteSession(id: string): Promise<void>;
@@ -1823,8 +1781,6 @@ export interface CodeshellApi
     claimId: string,
   ): Promise<{ deleted: boolean; deferred?: boolean }>;
   forkSession(params: ForkSessionParams): Promise<ForkSessionResult>;
-  listSessionTitles(): Promise<Record<string, string>>;
-  renameSession(id: string, title: string): Promise<void>;
   tailLog(bucket: "ui-ink" | "engine" | "desktop", lines?: number): Promise<string[]>;
   /** Session receipts are opt-in; automation migration consumes legacy managed runs only. */
   getUsageSummary(
@@ -1832,40 +1788,7 @@ export interface CodeshellApi
   ): Promise<import("@cjhyy/code-shell-core").UsageSummary>;
   listRuns(options?: { includeSessions?: boolean }): Promise<RunSummary[]>;
   getRun(runId: string): Promise<RunDetail | null>;
-  getSessionTranscript(sessionId: string): Promise<FoldItem[]>;
-  getSessionOutputJournal?(
-    sessionId: string,
-    options?: import("@cjhyy/code-shell-core/internal").OutputJournalOptions,
-  ): Promise<
-    import("@cjhyy/code-shell-core/internal").OutputJournalPage & {
-      legacyBaseComplete?: boolean;
-      legacyBaseItems?: FoldItem[];
-    }
-  >;
-  getSessionTranscriptPage?(
-    sessionId: string,
-    options?: { maxBytes?: number },
-  ): Promise<SessionTranscriptPage>;
-  listDiskSessions(opts?: DiskSessionListOptions): Promise<{
-    sessions: Array<{
-      id: string;
-      engineSessionId: string;
-      cwd: string;
-      title: string;
-      model?: string;
-      provider?: string;
-      modelConnectionId?: string;
-      updatedAt: number;
-      clientMessageId?: string;
-      origin: "desktop" | "automation" | "subagent";
-      parentSessionId?: string;
-      status?: "active" | "paused" | "completed" | "failed" | "cancelled";
-      workspaceProfile?: string;
-    }>;
-    nextCursor: string | null;
-  }>;
   subscribeSession(sessionId: string, sinceSeq?: number): Promise<SessionSnapshot>;
-  getSessionRawEvents(sessionId: string, sinceId?: string): Promise<RawTranscriptEvent[]>;
   deleteRun(runId: string): Promise<void>;
   listAutomations(): Promise<AutomationSummary[]>;
   getAutomation(id: string): Promise<AutomationSummary | null>;
@@ -2544,8 +2467,6 @@ export interface CodeshellApi
     open(roomId: string): Promise<{ status: "running" | "missing" | "observing" }>;
     close(roomId: string): Promise<void>;
     send(roomId: string, text: string): Promise<boolean>;
-    history(roomId: string, sinceSeq?: number): Promise<RoomMessageWire[]>;
-    onMessage(cb: (env: { roomId: string; msg: RoomMessageWire }) => void): Unsubscribe;
   };
 
   /**
@@ -2588,84 +2509,9 @@ export interface CodeshellApi
       cwd: string;
     }>;
     send(roomId: string, text: string): Promise<boolean>;
-    respondApproval(roomId: string, requestId: string, decision: unknown): Promise<boolean>;
-    roomHistory(roomId: string, sinceSeq?: number): Promise<unknown[]>;
-    roomHistoryPage(
-      roomId: string,
-      request: { sinceSeq?: number; cursor?: string; limit?: number },
-    ): Promise<{
-      snapshotId: string;
-      throughSeq: number;
-      messages: unknown[];
-      nextCursor?: string;
-      complete: boolean;
-    }>;
-    readHistory(
-      cwd: string,
-      sessionId: string,
-      limit: number,
-    ): Promise<{
-      messages: {
-        role: "user" | "assistant";
-        text: string;
-        tools?: { name: string; summary: string; args?: Record<string, unknown> }[];
-      }[];
-      hasMore: boolean;
-      totalCount: number;
-    }>;
-    readCodexHistory(
-      cwd: string,
-      threadId: string,
-      limit: number,
-    ): Promise<{
-      messages: {
-        role: "user" | "assistant";
-        text: string;
-        tools?: { name: string; summary: string; args?: Record<string, unknown> }[];
-      }[];
-      hasMore: boolean;
-      totalCount: number;
-    }>;
-    /** Atomically load the initial external-CLI transcript snapshot and start
-     * tailing new JSONL lines into the room.message push stream. */
-    subscribeTranscript(
-      roomId: string,
-      cwd: string,
-      sessionId: string,
-      kind: "claude-code" | "codex",
-      limit: number,
-    ): Promise<{
-      active: boolean;
-      messages: Extract<MobileServerEvent, { type: "ccRoom.transcriptSubscribed" }>["messages"];
-      hasMore: boolean;
-      totalCount: number;
-      roomCursor: number;
-      roomActivity?: Extract<
-        MobileServerEvent,
-        { type: "ccRoom.transcriptSubscribed" }
-      >["roomActivity"];
-      /** CLI approvals the room is still waiting on (a remounted view missed their push). */
-      approvals?: Array<Extract<MobileServerEvent, { type: "ccRoom.approvalRequest" }>["req"]>;
-    }>;
-    unsubscribeTranscript(roomId: string): Promise<void>;
+    respondApproval(roomId: string, turnId: string, requestId: string, decision: unknown): Promise<boolean>;
+    approval(roomId:string,turnId:string,requestId:string):Promise<import("../shared/workbench-rooms.js").RoomApprovalForm|null>;
     closeSession(roomId: string): Promise<void>;
-    onTranscriptRecovery(cb: (event: { roomId: string; message: string }) => void): () => void;
-    onTranscriptResumed?(cb: (roomId: string) => void): () => void;
-    onRoomMessage(cb: (env: { roomId: string; msg: unknown }) => void): () => void;
-    onApprovalRequest(
-      cb: (req: {
-        roomId: string;
-        requestId: string;
-        toolName: string;
-        displayName?: string;
-        input: unknown;
-        description?: string;
-        askUser?: Extract<MobileServerEvent, { type: "ccRoom.approvalRequest" }>["req"]["askUser"];
-      }) => void,
-    ): () => void;
-    onApprovalResolved(
-      cb: (p: { roomId: string; requestId: string; decision: unknown }) => void,
-    ): () => void;
   };
 
   /** Local provider discovery and explicit, provider-specific quota queries. */
@@ -2695,24 +2541,6 @@ export interface RoomPublic {
   observing: boolean;
 }
 
-export interface RoomMessageWire {
-  seq: number;
-  ts: number;
-  from: "user" | "agent" | "system";
-  type: string;
-  text?: string;
-  tool?: string;
-  summary?: string;
-  reason?: string;
-  isError?: boolean;
-  /** claude tool_use id (toolu_…) — pairs a tool_result to its start so the UI
-   *  seals the right card even when tools run in parallel. */
-  toolId?: string;
-  /** Full structured tool_use input (e.g. a sub-agent's `prompt`) on `tool`
-   *  messages — what the tool card expands to. Absent on legacy messages. */
-  args?: Record<string, unknown>;
-}
-
 export type UpdaterStatus =
   | { kind: "idle" }
   | { kind: "checking" }
@@ -2729,15 +2557,6 @@ export type UpdaterStatus =
   | { kind: "downloaded"; version: string }
   | { kind: "installing"; version: string }
   | { kind: "error"; message: string; reason?: "github-unreachable" };
-
-export interface DesktopSessionSummary {
-  id: string;
-  file: string;
-  title?: string;
-  size: number;
-  createdAt: number;
-  updatedAt: number;
-}
 
 export interface GithubUrlInfo {
   owner: string;

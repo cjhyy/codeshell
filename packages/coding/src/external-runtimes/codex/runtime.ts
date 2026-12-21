@@ -24,7 +24,7 @@ import {
   type AppServerClientOptions,
 } from "./app-server-client.js";
 import type { CodexThreadWriter } from "./thread-writer.js";
-import { CodexEventTranslator } from "./event-translator.js";
+import { CodexEventTranslator, type CodexCommandOutputChunk } from "./event-translator.js";
 import { buildRuntimeSpawnEnv } from "../shared/spawn-env.js";
 import { codexBridgeConfigArgs, type McpBridgeHandle } from "../shared/mcp-bridge.js";
 import {
@@ -43,6 +43,14 @@ import {
 const CRITICAL_RPC_TIMEOUT_MS = 60_000;
 /** Interrupt is a fail-safe; an unbounded wait silently defeats it. */
 const INTERRUPT_TIMEOUT_MS = 10_000;
+/**
+ * Notifications a resumed turn holds until `turn/start` answers. The wait is
+ * already bounded by CRITICAL_RPC_TIMEOUT_MS; past this count the turn is
+ * ended as incomplete instead of growing without limit.
+ */
+const MAX_DEFERRED_NOTIFICATIONS = 1024;
+/** Turns ended as incomplete whose later notifications are still dropped. */
+const MAX_ABANDONED_TURNS = 16;
 
 export class UnknownExternalRuntimeDelivery extends Error {}
 
@@ -154,8 +162,16 @@ export interface CodexRuntimeHooks {
    * only: for a host that needs item boundaries `StreamEvent` does not carry.
    */
   onNotification?: (method: string, params: unknown) => void;
+  /** A translated turn start, after filtering out other turns on a resumed thread. */
+  onTurnStarted?: (threadId: string, turnId: string) => void;
   /** Answer Codex's request_user_input tool through the owning CodeShell UI. */
   onUserInput?: (request: { method: string; params: unknown }) => Promise<unknown> | unknown;
+  /**
+   * Live output of a visible command still running in the active turn, keyed
+   * by the CLI turn id. Private to the Host: it never enters `onEvent`, and the
+   * command's completed result still carries the whole output once.
+   */
+  onCommandOutput?: (chunk: CodexCommandOutputChunk) => void;
 }
 
 /** A Stop requested while the turn id was still unknown. */
@@ -177,6 +193,15 @@ interface ActiveTurn {
   pendingInterrupt?: DeferredInterrupt;
   /** The deferred Stop has been sent; it must not be sent a second time. */
   interruptSent: boolean;
+  /**
+   * Resumed thread, `turn/start` not yet answered: notifications naming a turn
+   * are held here in arrival order (with everything after them), because a
+   * turn this process never saw may still be finishing. The answer's turn id
+   * decides which of them are this turn's. Undefined once released.
+   */
+  deferred?: Array<{ method: string; params: unknown }>;
+  /** Notifications that did not fit in `deferred`; the turn cannot be complete. */
+  deferredOverflow: number;
   completed?: Extract<StreamEvent, { type: "turn_complete" }>;
 }
 
@@ -265,6 +290,25 @@ function notificationTurnId(params: unknown): string | undefined {
   return typeof record.turnId === "string" && record.turnId ? record.turnId : undefined;
 }
 
+/**
+ * True when a notification of this thread names, by structure, a turn other
+ * than `boundTurnId`. Both the nested `turn.id` and `params.turnId` count;
+ * a notification without either names no turn.
+ */
+function namesOtherTurn(params: unknown, threadId: string, boundTurnId: string): boolean {
+  return turnIdsOf(params, threadId).some((turnId) => turnId !== boundTurnId);
+}
+
+/** Turn ids a notification of this thread names by structure (none for another thread). */
+function turnIdsOf(params: unknown, threadId: string): string[] {
+  const record = objectOf(params);
+  if (!record) return [];
+  if (typeof record.threadId === "string" && record.threadId !== threadId) return [];
+  return [objectOf(record.turn)?.id, record.turnId].filter(
+    (turnId): turnId is string => typeof turnId === "string" && turnId !== "",
+  );
+}
+
 export class CodexRuntime {
   negotiatedCapabilities?: RuntimeCapabilities;
   readonly kind = "codex" as const;
@@ -276,6 +320,8 @@ export class CodexRuntime {
   private reportedSandbox?: unknown;
   private started = false;
   private resumed = false;
+  /** Turns ended as incomplete by this runtime; their late notifications are dropped. */
+  private readonly abandonedTurns = new Set<string>();
 
   get continuation() {
     return this.resumed ? ("confirmed" as const) : undefined;
@@ -461,6 +507,15 @@ export class CodexRuntime {
     this.translator = new CodexEventTranslator({
       threadId,
       sessionId: this.options.businessSessionId,
+      onCommandOutput: (chunk) => {
+        try {
+          this.hooks.onCommandOutput?.(chunk);
+        } catch (error) {
+          this.log("runtime.command_output_handler_failed", {
+            error: error instanceof Error ? error.name : "unknown",
+          });
+        }
+      },
     });
     this.log("runtime.thread_started", {
       businessSessionId: this.options.businessSessionId,
@@ -562,6 +617,10 @@ export class CodexRuntime {
       onEvent,
       starting: true,
       interruptSent: false,
+      // A resumed thread excludes its history, so a turn id this process has
+      // never seen may be an older turn. Only the answer can attribute it.
+      ...(this.resumed ? { deferred: [] } : {}),
+      deferredOverflow: 0,
     };
     this.activeTurn = turn;
 
@@ -601,6 +660,7 @@ export class CodexRuntime {
       // on a turn the caller never received.
       turn.starting = false;
       if (this.activeTurn === turn) this.activeTurn = undefined;
+      this.discardDeferred(turn, "turn_start_failed");
       turn.pendingInterrupt?.resolve();
       turn.pendingInterrupt = undefined;
       turn.resolve();
@@ -616,7 +676,8 @@ export class CodexRuntime {
     // The response is authoritative for the id, but `turn/started` may already
     // have supplied it (and already delivered a deferred Stop).
     const turnId = response?.turn?.id;
-    if (turnId) this.bindTurnId(turn, turnId);
+    if (turn.deferred) this.releaseDeferred(turn, turnId);
+    else if (turnId) this.bindTurnId(turn, turnId);
     return {
       accepted: true,
       get turnId() {
@@ -724,6 +785,7 @@ export class CodexRuntime {
     // caller awaiting forever (§13.4).
     const turn = this.activeTurn;
     this.activeTurn = undefined;
+    if (turn) this.discardDeferred(turn, "closed");
     turn?.pendingInterrupt?.resolve();
     turn?.resolve();
     await this.client.close();
@@ -751,6 +813,7 @@ export class CodexRuntime {
     const turn = this.activeTurn;
     if (!turn) return;
     this.activeTurn = undefined;
+    this.discardDeferred(turn, "transport_closed");
     turn.pendingInterrupt?.resolve();
     turn.pendingInterrupt = undefined;
     if (!turn.starting) {
@@ -768,6 +831,12 @@ export class CodexRuntime {
     turn.resolve();
   }
 
+  /**
+   * Observe every notification at once (approval and MCP bookkeeping, the raw
+   * hook, thread health), then deliver it to the turn — unless a resumed turn
+   * is still waiting for its `turn/start` answer and the notification names a
+   * turn (or follows one that did), in which case it is held in order.
+   */
   private onNotification(method: string, params: unknown): void {
     this.trackFileChanges(method, params);
     this.trackMcpToolCalls(method, params);
@@ -788,7 +857,108 @@ export class CodexRuntime {
           businessSessionId: this.options.businessSessionId,
         });
     }
+    const pending = this.activeTurn?.deferred;
+    if (pending && this.threadId && (pending.length || turnIdsOf(params, this.threadId).length)) {
+      const turn = this.activeTurn!;
+      if (pending.length < MAX_DEFERRED_NOTIFICATIONS) pending.push({ method, params });
+      else turn.deferredOverflow += 1;
+      return;
+    }
+    this.deliverNotification(method, params);
+  }
+
+  /**
+   * The answer to a resumed turn's `turn/start` arrived. Its turn id owns the
+   * turn: held notifications are delivered in arrival order, and those naming
+   * another turn are dropped like any after binding. A Stop pressed meanwhile
+   * goes to that id once.
+   */
+  private releaseDeferred(turn: ActiveTurn, turnId: string | undefined): void {
+    const held = turn.deferred ?? [];
+    turn.deferred = undefined;
+    if (turn.deferredOverflow > 0) {
+      const total = held.length + turn.deferredOverflow;
+      this.log("runtime.deferred_notifications_overflow", {
+        businessSessionId: this.options.businessSessionId,
+        held: total,
+      });
+      this.abandonTurn(
+        turn,
+        turnId,
+        `Codex sent more than ${MAX_DEFERRED_NOTIFICATIONS} notifications before confirming the turn`,
+      );
+      return;
+    }
+    if (!turnId) {
+      // Nothing held: the original rule applies (this turn's `turn/started`
+      // binds it). Something held: an older turn's start must not become this
+      // turn, and nothing proves which held frames are this turn's, so the
+      // turn ends incomplete rather than wait on a terminal it may have lost.
+      if (!held.length) return;
+      this.log("runtime.turn_start_answer_without_id", {
+        businessSessionId: this.options.businessSessionId,
+        held: held.length,
+      });
+      this.abandonTurn(turn, undefined, "Codex did not return the turn id for this turn");
+      return;
+    }
+    this.bindTurnId(turn, turnId);
+    for (const { method, params } of held) {
+      if (this.threadId && namesOtherTurn(params, this.threadId, turnId)) continue;
+      this.deliverNotification(method, params);
+    }
+  }
+
+  /** The turn ended before it was answered; nothing held can be attributed to it. */
+  private discardDeferred(turn: ActiveTurn, reason: string): void {
+    const held = (turn.deferred?.length ?? 0) + turn.deferredOverflow;
+    turn.deferred = undefined;
+    turn.deferredOverflow = 0;
+    if (held) this.log("runtime.deferred_notifications_discarded", { reason, held });
+  }
+
+  /**
+   * A resumed turn whose held notifications cannot be delivered completely
+   * ends now as incomplete, once. When its id is known it is stopped once and
+   * its later notifications are dropped; without an id nothing is sent.
+   */
+  private abandonTurn(turn: ActiveTurn, turnId: string | undefined, error: string): void {
+    turn.deferredOverflow = 0;
+    if (this.activeTurn === turn) this.activeTurn = undefined;
+    if (turnId) {
+      turn.id = turnId;
+      this.abandonedTurns.add(turnId);
+      if (this.abandonedTurns.size > MAX_ABANDONED_TURNS) {
+        const oldest = this.abandonedTurns.values().next().value;
+        if (oldest !== undefined) this.abandonedTurns.delete(oldest);
+      }
+      if (!turn.interruptSent) {
+        turn.interruptSent = true;
+        this.requestInterrupt(turnId).catch(() => {});
+      }
+    }
+    turn.pendingInterrupt?.resolve();
+    turn.pendingInterrupt = undefined;
+    const sink = turn.onEvent ?? this.hooks.onEvent;
+    this.emitEvent({ type: "error", error }, sink);
+    this.emitEvent({ type: "turn_complete", reason: "replay_incomplete" }, sink);
+    turn.resolve();
+  }
+
+  private deliverNotification(method: string, params: unknown): void {
+    if (
+      this.threadId &&
+      this.abandonedTurns.size &&
+      turnIdsOf(params, this.threadId).some((turnId) => this.abandonedTurns.has(turnId))
+    )
+      return;
     if (this.activeTurn?.completed) return;
+    // Once this turn's id is bound, a notification of this thread that names
+    // another turn cannot start, end or reset it. An unbound turn (its
+    // `turn/start` unanswered and no `turn/started` yet) still takes its id
+    // from the first `turn/started`, as before.
+    const bound = this.activeTurn?.id;
+    if (bound && this.threadId && namesOtherTurn(params, this.threadId, bound)) return;
     const events = this.translator?.translate({ method, params }) ?? [];
     for (const event of events) {
       // A fresh turn announced while ours has no id yet IS ours: the translator
@@ -798,6 +968,20 @@ export class CodexRuntime {
         const turn = this.activeTurn;
         const turnId = notificationTurnId(params);
         if (turn && !turn.id && turnId) this.bindTurnId(turn, turnId);
+        if (
+          turnId &&
+          turn?.id === turnId &&
+          this.threadId &&
+          objectOf(params)?.threadId === this.threadId
+        ) {
+          try {
+            this.hooks.onTurnStarted?.(this.threadId, turnId);
+          } catch (error) {
+            this.log("runtime.turn_started_hook_failed", {
+              error: error instanceof Error ? error.name : "unknown",
+            });
+          }
+        }
       }
       const turn = this.activeTurn;
       if (event.type !== "turn_complete" || !turn) {
@@ -937,6 +1121,27 @@ export class CodexRuntime {
    * implicit yes.
    */
   private async onServerRequest(method: string, params: unknown): Promise<unknown> {
+    const starting = this.activeTurn;
+    if (
+      starting?.deferred &&
+      (method.includes("requestApproval") || method === "item/tool/requestUserInput")
+    ) {
+      // readline can dispatch several lines synchronously. Let send() consume
+      // an already received turn/start answer before the following request.
+      // Never wait for a future answer: the server may need our reply first.
+      await Promise.resolve();
+      if (
+        this.activeTurn !== starting ||
+        !starting.id ||
+        starting.completed ||
+        this.client.isClosed
+      ) {
+        if (method === "item/tool/requestUserInput") return { answers: {} };
+        if (method === "item/permissions/requestApproval")
+          return permissionsResponse(params, "decline");
+        return { decision: "decline" };
+      }
+    }
     // Codex asks for approval of OUR OWN MCP server's tools through
     // `mcpServer/elicitation/request`, NOT through `item/permissions/requestApproval`.
     // Measured: leaving it unhandled makes the app-server log
@@ -947,9 +1152,17 @@ export class CodexRuntime {
       return this.answerMcpElicitation(params);
     }
     if (method === "item/tool/requestUserInput") {
-      return this.hooks.onUserInput
-        ? await this.hooks.onUserInput({ method, params })
-        : { answers: {} };
+      const owner = this.activeTurn;
+      const input = objectOf(params);
+      const current = () =>
+        this.activeTurn === owner &&
+        !owner?.completed &&
+        !this.client.isClosed &&
+        (input?.threadId === undefined || input.threadId === this.threadId) &&
+        (input?.turnId === undefined || (!!owner?.id && input.turnId === owner.id));
+      if (!current() || !this.hooks.onUserInput) return { answers: {} };
+      const result = await this.hooks.onUserInput({ method, params });
+      return current() ? result : { answers: {} };
     }
     if (!method.includes("requestApproval")) {
       // Some other server request (user input, …). Leave unhandled so the client

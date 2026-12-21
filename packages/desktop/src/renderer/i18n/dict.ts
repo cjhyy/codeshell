@@ -25,6 +25,7 @@
 
 import { core } from "./ns/core";
 import { chat } from "./ns/chat";
+import { sessionItemsNs } from "./ns/session-items";
 import { messagesNs } from "./ns/messages";
 import { panels } from "./ns/panels";
 import { runtimeSettingsNs } from "./ns/runtime-settings";
@@ -59,6 +60,7 @@ export const messages = {
     ...core.zh,
     ...chat.zh,
     ...messagesNs.zh,
+    ...sessionItemsNs.zh,
     ...panels.zh,
     ...settingsNs.zh,
     ...runtimeSettingsNs.zh,
@@ -85,6 +87,7 @@ export const messages = {
     ...core.en,
     ...chat.en,
     ...messagesNs.en,
+    ...sessionItemsNs.en,
     ...panels.en,
     ...settingsNs.en,
     ...runtimeSettingsNs.en,

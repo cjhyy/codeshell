@@ -26,9 +26,7 @@ async function mount() {
       ...useTaskInboxFeature({
         settingsRevision,
         setView,
-        sessionIndices: {},
-        selectSession: () => undefined,
-        openDiskSession: async () => undefined,
+        openHistorySession: async () => "unavailable",
         openPetTarget: async (request) => {
           petRequests.push(request);
           return true;
@@ -76,7 +74,6 @@ beforeEach(() => {
     configurable: true,
     value: {
       getSettings: () => new Promise((resolve) => settings.push(resolve)),
-      listDiskSessions: async () => ({ sessions: [] }),
     },
   });
 });

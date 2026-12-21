@@ -1,3 +1,5 @@
+import { workbenchDirectory as view } from "./workbenchDirectory";
+import { seedDirectory, mockDirectoryModel } from "./test-utils/directory.fixture";
 import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -11,6 +13,9 @@ type SendFn = (
 ) => Promise<void> | void;
 
 interface ChatProps {
+  onPermissionChange(mode: "bypass"): void;
+  onGoalToggle(enabled: boolean): void;
+  onModelChange(model: unknown, signal: AbortSignal): Promise<void>;
   sendBucket?: string;
   onSend: SendFn;
   activeModelKey?: string | null;
@@ -149,16 +154,9 @@ function installCodeshellStub(): void {
       aheadCommits: 0,
       hasUncommittedChanges: false,
     }),
-    getSessionTranscript: async () => [],
     subscribeSession: async () => ({ entries: [], nextSeq: 0 }),
     goalGet: async () => ({ goal: null }),
     listRuns: async () => [],
-    listDiskSessions: async (opts) => ({
-      sessions: opts?.sessionId
-        ? [{ id: opts.sessionId, provider: "openai", modelConnectionId: "default-model" } as any]
-        : [],
-      nextCursor: null,
-    }),
     onStreamEvent: () => unsubscribe,
     onAutomationSession: () => unsubscribe,
     onMobileSession: () => unsubscribe,
@@ -206,6 +204,7 @@ describe("App send draft overrides", () => {
   });
 
   afterEach(async () => {
+    restore();
     if (root) {
       await act(async () => {
         root?.unmount();
@@ -218,7 +217,11 @@ describe("App send draft overrides", () => {
     restoreGlobalProperty("localStorage", originalLocalStorageDescriptor);
   });
 
+  let restore: () => void, model: string;
   beforeEach(() => {
+    view.disconnect();
+    model = "default-model";
+    restore = mockDirectoryModel(() => model);
     ensureMiniDom();
     const testWindow = window;
     const windowProperties = ["codeshell", "localStorage", "innerWidth"].map(
@@ -266,16 +269,13 @@ describe("App send draft overrides", () => {
       "codeshell.view",
       JSON.stringify({ viewMode: "chat", sidebarCollapsed: true, inspectorCollapsed: false }),
     );
-    localStorageMock.setItem(
-      `codeshell.sessionIndex.${repoId}`,
-      JSON.stringify({
-        activeSessionId: sessionA,
-        sessions: [
-          { id: sessionA, title: "A", createdAt: 1, updatedAt: 2 },
-          { id: sessionB, title: "B", createdAt: 1, updatedAt: 1 },
-        ],
-      }),
-    );
+    seedDirectory(repoId, {
+      activeSessionId: sessionA,
+      sessions: [
+        { id: sessionA, title: "A", createdAt: 1, updatedAt: 2 },
+        { id: sessionB, title: "B", createdAt: 1, updatedAt: 1 },
+      ],
+    });
 
     await renderApp();
 
@@ -295,7 +295,7 @@ describe("App send draft overrides", () => {
 
   test("first send from a draft reads goal, permission, and model from the draft bucket", async () => {
     const repoId = "repoA";
-    const draftBucket = bucketKey(repoId, null);
+
     localStorageMock.setItem(
       "codeshell.repos",
       JSON.stringify([{ id: repoId, name: "Repo A", path: "/tmp/repo-a", addedAt: 1 }]),
@@ -305,18 +305,16 @@ describe("App send draft overrides", () => {
       "codeshell.view",
       JSON.stringify({ viewMode: "chat", sidebarCollapsed: true, inspectorCollapsed: false }),
     );
-    localStorageMock.setItem(
-      "codeshell.overrides.permission",
-      JSON.stringify({ [draftBucket]: "bypass" }),
-    );
-    localStorageMock.setItem("codeshell.overrides.goal", JSON.stringify({ [draftBucket]: true }));
-    localStorageMock.setItem(
-      "codeshell.overrides.model",
-      JSON.stringify({ [draftBucket]: "draft-model" }),
-    );
-
     await renderApp();
-
+    await act(async () => {
+      chatProps!.onPermissionChange("bypass");
+      chatProps!.onGoalToggle(true);
+      await chatProps!.onModelChange(
+        { key: "draft-model", label: "Draft", provider: "openai" },
+        new AbortController().signal,
+      );
+      await flushMicrotasks();
+    });
     expect(chatProps).not.toBeNull();
     await chatProps!.onSend("draft goal");
 
@@ -356,10 +354,7 @@ describe("App send draft overrides", () => {
         "codeshell.view",
         JSON.stringify({ viewMode: "chat", sidebarCollapsed: true, inspectorCollapsed: false }),
       );
-      localStorageMock.setItem(
-        "codeshell.sessionIndex.repoA",
-        JSON.stringify({ activeSessionId: sessionId, sessions: [summary] }),
-      );
+      seedDirectory("repoA", { activeSessionId: sessionId, sessions: [summary] });
       const bridge = window.codeshell as unknown as Record<string, unknown>;
       bridge.getModelCatalog = async () => [
         { id: "fixture-provider", displayName: "Fixture", modelPresets: [] },
@@ -381,10 +376,7 @@ describe("App send draft overrides", () => {
         mainRootId: "root-a",
         rootStatus: "ok",
       });
-      bridge.listDiskSessions = async () => ({
-        sessions: [{ ...summary, provider: "openai", modelConnectionId: "writer-model" }],
-        nextCursor: null,
-      });
+      model = "writer-model";
       if (listProfiles) bridge.listProfiles = listProfiles;
       await renderApp();
       // Past the navigation debounce that gates secondary reads.

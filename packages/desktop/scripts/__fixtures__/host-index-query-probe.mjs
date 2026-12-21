@@ -36,7 +36,7 @@ if (threads.isMainThread) {
     const [port] = ports;
     const tickets = new Map();
     port.on("message", ({ data: request }) => {
-      if (request?.method === "sessions/listDisk") tickets.set(request.id, now());
+      if (request?.method === "session-v2/sessions/list") tickets.set(request.id, now());
     });
     const send = port.postMessage.bind(port);
     port.postMessage = (reply, ...args) => {

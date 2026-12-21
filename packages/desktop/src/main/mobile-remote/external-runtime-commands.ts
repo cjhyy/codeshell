@@ -61,6 +61,7 @@ type SelectedConsent = {
 };
 
 type Selection = {
+  lifetime: AbortController;
   token: string;
   sessionId: string;
   deviceId: string;
@@ -147,6 +148,7 @@ export class MobileExternalRuntimeCommands {
     authority.assertCurrent();
     this.revoke(viewer, true);
     this.selections.set(viewer, {
+      lifetime: new AbortController(),
       token: randomUUID(),
       sessionId,
       deviceId: device,
@@ -345,6 +347,7 @@ export class MobileExternalRuntimeCommands {
   revoke(viewer: string, releaseRoute = false): void {
     const selected = this.selections.get(viewer);
     if (selected?.consent) this.publishGoalConsent(viewer, selected, undefined);
+    selected?.lifetime.abort();
     this.selections.delete(viewer);
     if (releaseRoute) this.externalRoutes.delete(viewer);
   }
@@ -378,6 +381,7 @@ export class MobileExternalRuntimeCommands {
     };
     assertCurrent();
     return {
+      signal: selection.lifetime.signal,
       key: selection.token,
       fresh: selection.fresh === true,
       minted: selection.minted === true,
@@ -454,7 +458,6 @@ export class MobileExternalRuntimeCommands {
     if (event.type !== "session.select") {
       if (
         event.type === "session.create" ||
-        event.type === "session.recovery.cancel" ||
         ["room.open", "room.create", "room.send", "ccRoom.openSession"].includes(event.type)
       )
         this.revoke(viewer, event.type === "session.create");
@@ -493,6 +496,7 @@ export class MobileExternalRuntimeCommands {
       this.externalRoutes.set(viewer, event.sessionId);
     }
     const selection: Selection = {
+      lifetime: new AbortController(),
       token: randomUUID(),
       sessionId: event.sessionId,
       deviceId: device,
@@ -619,6 +623,7 @@ export class MobileExternalRuntimeCommands {
     options?: {
       modelKey?: string;
       permissionMode?: MobileRuntimeStart["permissionMode"];
+      checkAdmission?: () => Promise<void>;
       checkGoal?: () => Promise<void>;
       /**
        * The submission's own authority: a phone Stop fence (run admission) and,
@@ -647,7 +652,9 @@ export class MobileExternalRuntimeCommands {
             metas.map((meta) => ({
               ...meta,
               originalName: meta.originalName
-                ? posix.basename(meta.originalName.replace(/\\/g, "/")).replace(/[\x00-\x1f\x7f]/g, "")
+                ? posix
+                    .basename(meta.originalName.replace(/\\/g, "/"))
+                    .replace(/[\x00-\x1f\x7f]/g, "")
                 : undefined,
             })),
             sessionId,
@@ -655,7 +662,9 @@ export class MobileExternalRuntimeCommands {
           )
         : undefined;
       if (
-        sessionInputToken && metas.length && (!historyAttachments || historyAttachments.unavailable)
+        sessionInputToken &&
+        metas.length &&
+        (!historyAttachments || historyAttachments.unavailable)
       )
         throw new Error("External input attachment has no canonical Session ownership");
       const attachments = await Promise.all(
@@ -733,6 +742,7 @@ export class MobileExternalRuntimeCommands {
                   attachment.path
                 )
                   throw new Error("External attachment changed before input");
+              await options?.checkAdmission?.();
               // Path validation awaits; check the socket/selection/runtime again before returning to send.
               const final = await this.authorize(viewer, device, sessionId);
               if (

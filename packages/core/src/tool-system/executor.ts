@@ -154,6 +154,11 @@ export class ToolExecutor {
     this.permission.setLogger(log);
   }
 
+  /** History metadata belongs to the installed implementation, never the wire definition. */
+  presentationOf(toolName: string) {
+    return this.registry.getTool(toolName)?.presentation;
+  }
+
   /** Check if a tool is safe for concurrent execution (read-only). */
   isConcurrencySafe(toolName: string): boolean {
     const tool = this.registry.getTool(toolName);
@@ -746,6 +751,7 @@ export class ToolExecutor {
           reason,
           {
             sessionId: this.toolCtx?.sessionId,
+            origin: { toolCallId: call.id },
             ...(explicit ? { requireExplicitApproval: true } : {}),
             ...(constraint || clientHosted || explicit
               ? { signal: this.signal ?? this.toolCtx?.signal }

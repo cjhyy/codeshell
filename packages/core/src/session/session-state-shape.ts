@@ -3,7 +3,7 @@ import type { Stats } from "node:fs";
  * Pure interpretation of persisted Session state fields.
  *
  * Owns the compatibility readings of state.json that several Session owners
- * share: ephemeral (process-local) classification, kind normalization, the
+ * share: ephemeral and process-local classification, kind normalization, the
  * workspace-pointer shape check, the legacy `cwd` main-root reading, and the
  * filesystem validation of a worktree root before resume. Nothing here writes.
  */
@@ -13,15 +13,36 @@ import type { SessionKind, SessionState, SessionWorkspace } from "../types.js";
 import type { SessionWorkspaceCapability } from "../capabilities/index.js";
 
 /**
+ * Quick Chat ids. A Quick Chat is the one ephemeral Session that is persisted
+ * like an ordinary Session (so Host v3 can read it) and deleted with all of its
+ * data when its owner closes it. The prefix also drives the startup sweep.
+ */
+export function isQuickChatSessionId(sessionId: string): boolean {
+  return sessionId.startsWith("qchat-");
+}
+
+/**
  * Runtime source of truth for sessions whose state must not outlive their UI
  * lifecycle. The explicit marker covers modern side forks; the qchat namespace
  * keeps historical/blank quick chats fail-closed if their older state file did
- * not contain the marker yet.
+ * not contain the marker yet. Ephemeral Sessions stay out of usage, memory,
+ * listings and other durable side records.
  */
 export function isEphemeralSessionState(
   state: Pick<SessionState, "sessionId" | "ephemeral">,
 ): boolean {
-  return state.ephemeral === true || state.sessionId.startsWith("qchat-");
+  return state.ephemeral === true || isQuickChatSessionId(state.sessionId);
+}
+
+/**
+ * Ephemeral runs that never touch disk: Panel agent tasks, isolated
+ * instruction validation and optimization runs. Quick Chats are ephemeral but
+ * persisted, so they are not process-local.
+ */
+export function isProcessLocalSessionState(
+  state: Pick<SessionState, "sessionId" | "ephemeral">,
+): boolean {
+  return state.ephemeral === true && !isQuickChatSessionId(state.sessionId);
 }
 
 export function normalizedSessionKind(kind: unknown): SessionKind {

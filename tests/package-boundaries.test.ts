@@ -93,17 +93,26 @@ const expectedWorkspaceDependencies: Record<
   link: {},
   chat: {},
   "browser-devtools": {},
+  "session-client": { devDependencies: ["core"] },
   core: { dependencies: ["link"] },
   "capability-coding": { dependencies: ["core"] },
   pet: { dependencies: ["core"] },
   "capability-optimization-lab": { dependencies: ["core"] },
   host: { dependencies: ["core"] },
-  web: { dependencies: ["core", "link"] },
+  web: { dependencies: ["core", "link"], devDependencies: ["session-client"] },
   server: { dependencies: ["core", "link", "host", "web", "capability-coding"] },
   tui: { dependencies: ["core", "capability-coding", "server"] },
   desktop: {
     dependencies: ["core", "capability-coding", "pet", "capability-optimization-lab"],
-    devDependencies: ["browser-devtools", "chat", "host", "link", "server", "web"],
+    devDependencies: [
+      "browser-devtools",
+      "chat",
+      "host",
+      "link",
+      "server",
+      "session-client",
+      "web",
+    ],
   },
 };
 
@@ -140,6 +149,45 @@ function packageImportSpecifiers(file: string): string[] {
 }
 
 describe("workspace package boundaries", () => {
+  it("limits the shared Session client to local code and public protocol types", async () => {
+    const root = join(repoRoot, "packages/session-client");
+    const manifest = await loadManifest(join(root, "package.json"));
+    expect(dependencyNames(manifest)).toEqual(["@cjhyy/code-shell-core"]);
+    expect(Object.keys(manifest.exports ?? {})).toEqual(["."]);
+    for (const file of sourceFiles(join(root, "src"))) {
+      const source = ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.Latest);
+      const allowed = source.statements.filter(
+        (node) =>
+          ts.isImportDeclaration(node) &&
+          node.importClause?.isTypeOnly &&
+          ts.isStringLiteral(node.moduleSpecifier) &&
+          node.moduleSpecifier.text === "@cjhyy/code-shell-core/session-v2",
+      );
+      const external = packageImportSpecifiers(file).filter(
+        (specifier) => !/^\.\/[\w-]+\.js$/.test(specifier),
+      );
+      expect(external, file).toEqual(allowed.map(() => "@cjhyy/code-shell-core/session-v2"));
+    }
+  });
+
+  it("ships the private Session client inside published Web only through its build", async () => {
+    const name = "@cjhyy/code-shell-session-client";
+    const web = join(repoRoot, "packages/web");
+    const manifest = await loadManifest(join(web, "package.json"));
+    expect(manifest.devDependencies?.[name]).toBe("workspace:*");
+    for (const field of ["dependencies", "peerDependencies", "optionalDependencies"] as const)
+      expect(Object.keys(manifest[field] ?? {}), field).not.toContain(name);
+    expect(manifest.scripts?.build).toContain(
+      "tsc -p tsconfig.json && node scripts/bundle-session-client.mjs &&",
+    );
+    const importers = [join(web, "src"), join(web, "app")]
+      .flatMap(sourceFiles)
+      .filter((file) => packageImportSpecifiers(file).includes(name))
+      .map((file) => relative(web, file));
+    expect(importers.length).toBeGreaterThan(0);
+    expect(importers.filter((file) => !file.startsWith(`src${sep}session${sep}`))).toEqual([]);
+  });
+
   it("pins every workspace dependency in its declared manifest field", async () => {
     const manifests = await workspaceManifests();
     expect([...manifests.keys()].sort()).toEqual(
@@ -249,8 +297,11 @@ describe("workspace package boundaries", () => {
     const manifest = await loadManifest(join(repoRoot, "packages", "host", "package.json"));
     expect(dependencyNames(manifest)).toEqual(["@cjhyy/code-shell-core"]);
     expect(Object.keys(manifest.exports ?? {})).toEqual([
-      ".", "./session-v2", "./session-files", "./workspace-files",
-      "./external-rooms", "./external-rooms/history",
+      ".",
+      "./session-v2",
+      "./session-files",
+      "./workspace-files",
+      "./external-rooms",
     ]);
 
     const hostSourceRoot = join(repoRoot, "packages", "host", "src");
@@ -327,14 +378,6 @@ describe("workspace package boundaries", () => {
         typeImport: true,
         typesTarget: "./dist/index.external-rooms.d.ts",
       },
-      {
-        importTarget: "./dist/index.external-room-history.js",
-        runtimeImport: true,
-        specifier: `${name}/external-rooms/history`,
-        subpath: "./external-rooms/history",
-        typeImport: true,
-        typesTarget: "./dist/index.external-room-history.d.ts",
-      },
     ]);
     const order = PUBLIC_RELEASE_PACKAGES.map((definition) => definition.name);
     expect(order.indexOf(name)).toBeGreaterThan(order.indexOf("@cjhyy/code-shell-core"));
@@ -365,10 +408,7 @@ describe("workspace package boundaries", () => {
       file.includes("packages/host/"),
     );
     expect(hostInputs.sort()).toEqual([
-      "packages/host/dist/index.external-room-history.js",
       "packages/host/dist/index.session-files.js",
-      "packages/host/dist/services/external-rooms/room-history-reader.js",
-      "packages/host/dist/services/external-rooms/room-history.js",
       "packages/host/dist/services/session-files.js",
     ]);
   });
@@ -444,6 +484,7 @@ describe("workspace package boundaries", () => {
       "@cjhyy/code-shell-browser-devtools",
       "@cjhyy/code-shell-capability-optimization-lab",
       "@cjhyy/code-shell-desktop",
+      "@cjhyy/code-shell-session-client",
     ]);
     expect(
       PRIVATE_VERSIONED_PACKAGES.every(

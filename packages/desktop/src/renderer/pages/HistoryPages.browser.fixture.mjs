@@ -19,6 +19,7 @@ import React from "react";
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
 import { SessionsView } from "./sessions/SessionsView";
+import { historyBridge } from "../../scripts/history-page-fixture";
 import { AppShell, AppMainView } from "./app/AppShell";
 import { I18nProvider } from "./i18n/I18nProvider";
 import { saveUILanguage } from "./uiLanguage";
@@ -27,9 +28,6 @@ let generation = 0;
 const sessions = () =>
   Array.from({ length: window.fixture.sessionCount }, (_, index) => ({
     id: index === 0 ? "search" : "session-" + index,
-    file: "/fixture/" + index + ".jsonl",
-    size: 1024,
-    createdAt: 1800000000000,
     updatedAt: 1800000000000 + index,
     title: "Session " + index + " " + "Long English and 中文 title ".repeat(index % 4),
   }));
@@ -66,22 +64,25 @@ const bridge = {
     listener("ready");
     return () => {};
   },
-  listSessions: () => {
-    window.fixture.calls.push(["listSessions"]);
-    if (window.fixture.readMode === "hold") return request("read");
-    if (window.fixture.readMode === "error")
-      return Promise.reject(
-        new Error(
-          "Cannot read session store /fixture/" + "directory/".repeat(32) + "session.jsonl",
-        ),
-      );
-    return Promise.resolve(sessions().filter((row) => !window.fixture.deleted.includes(row.id)));
-  },
-  listSessionTitles: async () => ({ ...window.fixture.titles }),
-  renameSession: (id, title) => {
-    window.fixture.calls.push(["renameSession", id, title]);
-    return request("rename", { id, title });
-  },
+  sessionV3: historyBridge({
+    rows: () => sessions()
+      .filter(s => !window.fixture.deleted.includes(s.id))
+      .map(s => ({...s, title: window.fixture.titles[s.id] || s.title})),
+    list: async (p) => {
+      window.fixture.calls.push(["sessions/list", p]);
+      if (window.fixture.readMode === "hold") return request("read");
+      if (window.fixture.readMode === "error")
+        return Promise.reject(
+          new Error(
+            "Cannot read session store /fixture/" + "directory/".repeat(32) + "session.jsonl",
+          ),
+        );
+    },
+    rename: ({ sessionId: id, customTitle: title, operationId }) => {
+      window.fixture.calls.push(["sessions/updateMeta", id, title, operationId]);
+      return request("rename", { id, title });
+    },
+  }).bridge,
   deleteSession: (id) => {
     window.fixture.calls.push(["deleteSession", id]);
     return request("delete", id);
@@ -261,11 +262,11 @@ async function sessionRecovery(page, lang) {
   assert.equal(await hit(retry), true, "Long error recovery is reachable by keyboard scrolling");
   await page.evaluate(() => (window.fixture.readMode = "hold"));
   await retry.focus();
-  const initialReads = (await ledger(page, "listSessions")).length;
+  const initialReads = (await ledger(page, "sessions/list")).length;
   await page.keyboard.press("Enter");
   await page.keyboard.press("Enter");
   await settle(page);
-  assert.equal((await ledger(page, "listSessions")).length, initialReads + 1);
+  assert.equal((await ledger(page, "sessions/list")).length, initialReads + 1);
   assert.equal(await focused(retry), true);
   assert.equal(await retry.getAttribute("aria-disabled"), "true");
   await page.evaluate(() => window.fixture.settle("read", "reject"));
@@ -429,7 +430,7 @@ async function sessionRecovery(page, lang) {
   await save.click();
   await page.keyboard.press("Enter");
   await settle(page);
-  assert.equal((await ledger(page, "renameSession")).length, 1);
+  assert.equal((await ledger(page, "sessions/updateMeta")).length, 1);
   assert.equal(await focused(save), true);
   assert.equal(await draft.getAttribute("readonly"), "");
   await page.evaluate(() => window.fixture.settle("rename", "reject"));
@@ -504,8 +505,6 @@ async function ownership(page) {
     window.fixture.savedRead.resolve([
       {
         id: "old",
-        file: "/fixture/old",
-        size: 1,
         updatedAt: 1800000000000,
         title: "Old late session",
       },
@@ -513,6 +512,7 @@ async function ownership(page) {
   );
   await settle(page);
   assert.equal(await page.getByRole("listitem").count(), 3);
+  assert.equal(await page.getByText("Old late session").count(), 0);
   assert.equal(await focused(page.getByRole("textbox", { name: "Outside field" })), true);
 }
 async function states(page, lang) {
@@ -552,12 +552,12 @@ if (!process.argv.includes("--electron-zoom")) {
           blocked = [];
         page.on("pageerror", (error) => errors.push(error.message));
         await page.route("**/*", (route) => {
-          if (route.request().url() === "http://history.test/")
+          if (route.request().url() === "https://history.test/")
             return route.fulfill({ contentType: "text/html", body: html });
           blocked.push(route.request().url());
           return route.abort();
         });
-        await page.goto("http://history.test/");
+        await page.goto("https://history.test/");
         await inject(page);
         await page.evaluate(
           (scheme) => document.documentElement.classList.toggle("dark", scheme === "dark"),

@@ -75,7 +75,7 @@ test("stop, failed, uncertain and dispatching inputs use the Host's original res
     false,
   );
   expect(
-    roomQueueView({ ...app(), loading: { ...app().loading, roomHistory: true } }, "room-a")
+    roomQueueView({ ...app(), loading: { ...app().loading, roomOpening: true } }, "room-a")
       ?.canControl,
   ).toBe(false);
   expect(
@@ -192,7 +192,6 @@ test("switching rooms or resetting the socket releases the selected room's prote
     fence.observe(snapshot({ target: backgroundTarget(index) }));
   expect(click(state)).toBe(true);
 
-  fence.send({ type: "ccRoom.unsubscribeTranscript", roomId: target.roomId }, send);
   sync(other);
   fence.observe(snapshot({ target: other }));
   for (let index = 128; index < 256; index++)

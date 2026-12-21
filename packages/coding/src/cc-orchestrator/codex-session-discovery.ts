@@ -16,7 +16,7 @@ import {
 } from "./session-discovery.js";
 import { codexUserText } from "./codex-user-text.js";
 import { cachedSessionTitle } from "./session-title-cache.js";
-import { parseCodexRecentHistory } from "./codex-session-history.js";
+import { countCodexMessages } from "./codex-session-history.js";
 
 export interface CodexSessionList {
   sessions: DiscoveredSession[];
@@ -467,7 +467,7 @@ function sessionDetailsFromPrefix(prefix: SessionPrefix): SessionDetails {
   }
   // Reuse the rendered history contract: event_msg mirrors, injected context
   // and tool outputs do not inflate the count. Never scan past the title budget.
-  details.messageCount = parseCodexRecentHistory(prefix.text, 1).totalCount;
+  details.messageCount = countCodexMessages(prefix.text);
   return details;
 }
 

@@ -32,7 +32,7 @@ const { SessionOutputCoverageStore, readOutputJournal, saveWorkspaceProfile } =
 const coding = await import(
   pathToFileURL(join(repo, "packages/coding/dist/external-runtimes/index.js"))
 );
-const { compareOutputCursors } = await import(
+const { compareOutputCursors, applyOutputJournalPage } = await import(
   pathToFileURL(join(repo, "packages/web/dist/index.js"))
 );
 const { listDiskSessions } = await import(
@@ -44,37 +44,38 @@ const {
   ExternalRuntimeSessionRecorder,
   SessionSnapshotStore,
   publishOwnedExternalStream,
-  registerSessionTranscriptIpc,
-  recoverDesktopOutputJournal,
   createTaskInboxSources,
 } = await import(pathToFileURL(adapters));
-const handlers = new Map();
-registerSessionTranscriptIpc({ handle: (name, callback) => handlers.set(name, callback) });
-const recover = (sessionId, snapshots) =>
-  recoverDesktopOutputJournal({
-    read: (options) => handlers.get("sessions:outputJournal")({}, sessionId, options),
-    snapshot: async () => snapshots.get(sessionId),
-    canContinue: () => true,
-    latestObservedCursor: () => undefined,
-  });
-const assistantText = (recovery) =>
-  recovery.state.messages
-    .filter((item) => item.kind === "assistant")
-    .map((item) => item.text)
-    .join("");
+// Rebuild the top-level answer and inputs from every verified journal page.
+const recover = (sessionId) => {
+  const recovery = { incomplete: false };
+  const result = { text: "", inputs: [] };
+  let page = readOutputJournal(core.sessionsRoot(), sessionId);
+  for (let pages = 0; pages < 4096; pages++) {
+    const complete = applyOutputJournalPage(recovery, page, (event) => {
+      if (event.agentId) return;
+      if (event.type === "text_delta") result.text += event.text;
+      // Injected continuations are model input, never a displayed request.
+      if (event.type === "session_user_message" && !event.injected)
+        result.inputs.push(event.clientMessageId);
+    });
+    assert.equal(recovery.incomplete, false);
+    if (complete) return { ...result, outputCursor: recovery.cursor };
+    page = readOutputJournal(core.sessionsRoot(), sessionId, {
+      after: recovery.cursor,
+      through: recovery.through,
+    });
+  }
+  throw new Error("journal recovery exceeded its page bound");
+};
 if (process.argv[2] === "cold") {
-  const recovery = await recover(
-    process.argv[3],
-    new SessionSnapshotStore({ coverage: new SessionOutputCoverageStore(core.sessionsRoot) }),
-  );
-  assert(recovery);
+  const recovery = recover(process.argv[3]);
   console.log(
     JSON.stringify({
       ...identity(),
-      epoch: recovery.snapshot.epoch,
       cursor: recovery.outputCursor,
-      bytes: Buffer.byteLength(assistantText(recovery)),
-      textHash: hash(assistantText(recovery)),
+      bytes: Buffer.byteLength(recovery.text),
+      textHash: hash(recovery.text),
     }),
   );
   process.exit(0);
@@ -209,11 +210,10 @@ for (const kind of ["codex", "claude-code"]) {
       );
     assert.notEqual(snapshots.get(id).outputUnpaired, true);
     assert(snapshots.get(id).events[0].seq > 1);
-    const recovered = await recover(id, snapshots);
-    assert.equal(hash(assistantText(recovered)), hash(expected));
+    const recovered = recover(id);
+    assert.equal(hash(recovered.text), hash(expected));
     const restarted = await cold(id);
     assert.notEqual(restarted.pid, process.pid);
-    assert.notEqual(restarted.epoch, snapshots.epoch);
     assert.equal(restarted.cursor, recovered.outputCursor);
     assert.equal(restarted.textHash, hash(expected));
     const originalJournal = readFileSync(join(core.sessionsRoot(), id, "output-journal.jsonl"));
@@ -810,9 +810,9 @@ for (const mode of ["stop", "replace"]) {
           typeof event.outputCursor === "string",
       ),
     );
-    const recovered = await recover(id, snapshots);
-    assert.equal(hash(assistantText(recovered)), hash(part(0) + part(0)));
-    assert.equal(recovered.state.messages.filter((item) => item.kind === "user").length, 1);
+    const recovered = recover(id);
+    assert.equal(hash(recovered.text), hash(part(0) + part(0)));
+    assert.equal(recovered.inputs.length, 1);
     output.cases.push({
       case: "goal-logical-owner",
       physicalTurns: 2,

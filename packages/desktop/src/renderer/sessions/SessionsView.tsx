@@ -1,12 +1,4 @@
-import React, {
-  useCallback,
-  useEffect,
-  useId,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import React, { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUpRight,
   Check,
@@ -21,10 +13,9 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import type { DesktopSessionSummary } from "../../preload/types";
+import { useHistoryDirectory, type HistoryRow } from "./useHistoryDirectory";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { formatBytes } from "@/lib/utils";
 import { OperationBatchForm } from "../task-inbox/OperationBatchForm";
 import { OperationResolutionReview } from "../task-inbox/OperationResolutionReview";
 import { useT } from "../i18n/I18nProvider";
@@ -47,28 +38,35 @@ type FocusRestore =
 const errorMessage = (error: unknown) => (error instanceof Error ? error.message : String(error));
 const PAGE_SIZE = 50;
 type SessionSort = "newest" | "oldest" | "title";
-const validUpdatedAt = (session: DesktopSessionSummary) => {
-  const time = new Date(session.updatedAt).getTime();
+const validUpdatedAt = (session: HistoryRow) => {
+  const time = new Date(session.lastActivityAt).getTime();
   return Number.isFinite(time) ? time : 0;
 };
 
-export function SessionsView({
+export function SessionsView(props: Props) {
+  const directory = useHistoryDirectory();
+  return <HistoryList key={directory.generation} {...props} directory={directory} />;
+}
+
+function HistoryList({
+  directory,
   onNewSession,
   onOpenTrace,
   onOpenSession,
   onSessionRenamed,
   onSessionDeleted,
-}: Props) {
+}: Props & { directory: ReturnType<typeof useHistoryDirectory> }) {
   const { t, lang } = useT();
   const pageId = useId();
-  const [sessions, setSessions] = useState<DesktopSessionSummary[] | null>(null);
-  const [titles, setTitles] = useState<Record<string, string>>({});
+  const { sessions, refreshing, client } = directory;
+  const readError = directory.unavailable
+    ? t("activitySessions.unavailable")
+    : directory.error
+      ? errorMessage(directory.error)
+      : null;
   const [filter, setFilter] = useState("");
   const [sort, setSort] = useState<SessionSort>("newest");
   const [page, setPage] = useState(1);
-  const [readError, setReadError] = useState<string | null>(null);
-  const [titlesError, setTitlesError] = useState<string | null>(null);
-  const [refreshing, setRefreshing] = useState(false);
   const [editing, setEditing] = useState<TitleEdit | null>(null);
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState<string | null>(null);
@@ -76,12 +74,13 @@ export function SessionsView({
   const [deleteError, setDeleteError] = useState<{ id: string; message: string } | null>(null);
   const [opening, setOpening] = useState<string | null>(null);
   const [openError, setOpenError] = useState<{ id: string; message: string } | null>(null);
-  const [viewing, setViewing] = useState<{ id: string; title: string } | null>(null);
+  const [viewing, setViewing] = useState<string | null>(null);
+  const selected = sessions?.find((s) => s.sessionId === viewing);
+  const operation = useRef<{ id: string; title: string; key: string } | null>(null);
   const returnToList = useRef(false);
   const mounted = useRef(true);
-  const readVersion = useRef(0);
-  const readPending = useRef(false);
-  const savingRef = useRef(false);
+
+  const savingRef = useRef<symbol | null>(null);
   const deletingRef = useRef(false);
   const openingRef = useRef(false);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -98,46 +97,23 @@ export function SessionsView({
     }
   }, [viewing]);
 
-  const refresh = useCallback(async (retrySource?: HTMLElement) => {
-    const version = ++readVersion.current;
-    readPending.current = true;
-    setRefreshing(true);
-    try {
-      const [listResult, titlesResult] = await Promise.allSettled([
-        window.codeshell.listSessions(),
-        window.codeshell.listSessionTitles(),
-      ]);
-      if (!mounted.current || version !== readVersion.current) return;
-      if (listResult.status === "rejected") throw listResult.reason;
-      const list = listResult.value;
-      if (retrySource && document.activeElement === retrySource) {
-        restoreFocus.current = { kind: "search", source: retrySource };
-      }
-      setSessions(list);
-      setTitles((current) => ({
-        ...Object.fromEntries(list.map((session) => [session.id, session.title ?? ""])),
-        ...(titlesResult.status === "fulfilled" ? titlesResult.value : current),
-      }));
-      setTitlesError(titlesResult.status === "rejected" ? errorMessage(titlesResult.reason) : null);
-      setReadError(null);
-    } catch (error) {
-      if (mounted.current && version === readVersion.current) setReadError(errorMessage(error));
-    } finally {
-      if (mounted.current && version === readVersion.current) {
-        readPending.current = false;
-        setRefreshing(false);
-      }
-    }
-  }, []);
-
-  useEffect(() => {
+  useLayoutEffect(() => {
     mounted.current = true;
-    void refresh();
     return () => {
       mounted.current = false;
-      readVersion.current += 1;
     };
-  }, [refresh]);
+  }, []);
+  useLayoutEffect(() => {
+    const exists = (id: string) => sessions?.some((s) => s.sessionId === id);
+    if (viewing && !selected) setViewing(null);
+    if (editing && !exists(editing.id)) {
+      savingRef.current = null;
+      setSaving(false);
+      operation.current = null;
+      setEditing(null);
+    }
+    if (pendingDelete && !exists(pendingDelete)) setPendingDelete(null);
+  }, [viewing, selected, sessions, editing, pendingDelete]);
 
   useLayoutEffect(() => {
     if (editing) {
@@ -165,30 +141,40 @@ export function SessionsView({
     target?.focus();
   }, [editing, pendingDelete, sessions, deleting, readError]);
 
-  const requestRefresh = (retrySource?: HTMLElement) => {
+  const retryFocus = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    const source = retryFocus.current;
+    if (!source || refreshing) return;
+    retryFocus.current = null;
     if (
-      readPending.current ||
-      editing ||
-      pendingDelete ||
-      deletingRef.current ||
-      openingRef.current
+      !readError &&
+      (document.activeElement === source || document.activeElement === document.body)
     )
-      return;
-    void refresh(retrySource);
+      searchRef.current?.focus();
+  }, [refreshing, readError]);
+
+  const requestRefresh = (retrySource?: HTMLElement) => {
+    if (refreshing || editing || pendingDelete || deletingRef.current || openingRef.current) return;
+    if (retrySource) retryFocus.current = retrySource;
+    void directory.refresh();
   };
 
   const query = filter.trim().toLowerCase();
+  // Keep a live draft or confirmation reachable if a notification moves
+  // the target outside the current search or onto a different page.
+  const targetId = editing?.id ?? pendingDelete ?? opening;
   const filtered = useMemo(() => {
     const tokens = query.split(/\s+/).filter(Boolean);
     return (sessions ?? [])
       .filter((session) => {
-        const text = `${session.id} ${titles[session.id] ?? ""}`.toLowerCase();
+        if (session.sessionId === targetId) return true;
+        const text = `${session.sessionId} ${session.title ?? ""}`.toLowerCase();
         return tokens.every((token) => text.includes(token));
       })
       .sort((left, right) => {
         if (sort === "title") {
-          const titleOrder = (titles[left.id] || left.id).localeCompare(
-            titles[right.id] || right.id,
+          const titleOrder = (left.title || left.sessionId).localeCompare(
+            right.title || right.sessionId,
             lang,
           );
           if (titleOrder) return titleOrder;
@@ -196,11 +182,12 @@ export function SessionsView({
           const dateOrder = validUpdatedAt(left) - validUpdatedAt(right);
           if (dateOrder) return sort === "newest" ? -dateOrder : dateOrder;
         }
-        return left.id.localeCompare(right.id);
+        return left.sessionId.localeCompare(right.sessionId);
       });
-  }, [sessions, titles, query, sort, lang]);
+  }, [sessions, query, sort, lang, targetId]);
   const pages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
-  const currentPage = Math.min(page, pages);
+  const index = targetId ? filtered.findIndex((s) => s.sessionId === targetId) : -1;
+  const currentPage = index >= 0 ? Math.floor(index / PAGE_SIZE) + 1 : Math.min(page, pages);
   useEffect(() => {
     setPage((current) => Math.min(current, pages));
   }, [pages]);
@@ -216,14 +203,14 @@ export function SessionsView({
   );
 
   const openSession = async (id: string) => {
-    if (!onOpenSession || locked || openingRef.current || readPending.current) return;
+    if (!onOpenSession || locked || openingRef.current || refreshing) return;
     openingRef.current = true;
     setOpening(id);
     setOpenError(null);
     try {
       const opened = await onOpenSession(id);
       if (opened === false && mounted.current) {
-        setViewing({ id, title: titles[id] || t("auto.sessions.untitled") });
+        if (directory.ref.current?.row(id)) setViewing(id);
       }
     } catch (error) {
       if (mounted.current) setOpenError({ id, message: errorMessage(error) });
@@ -233,9 +220,10 @@ export function SessionsView({
     }
   };
 
-  const startEdit = (session: DesktopSessionSummary) => {
-    if (locked || readPending.current || deletingRef.current) return;
-    setEditing({ id: session.id, draft: titles[session.id] ?? "", error: null });
+  const startEdit = (session: HistoryRow) => {
+    if (locked || refreshing || deletingRef.current) return;
+    operation.current = null;
+    setEditing({ id: session.sessionId, draft: session.title ?? "", error: null });
   };
 
   const closeEditor = (id: string) => {
@@ -255,24 +243,26 @@ export function SessionsView({
     if (!editing || savingRef.current) return;
     const { id, draft } = editing;
     const title = draft.trim();
-    if (title === (titles[id] ?? "")) {
+    if (title === directory.ref.current?.row(id)?.title && !operation.current) {
       closeEditor(id);
       return;
     }
-    savingRef.current = true;
+    const attempt = (savingRef.current = Symbol());
     setSaving(true);
     setEditing((current) => current && { ...current, error: null });
     try {
-      await window.codeshell.renameSession(id, title);
-      // An empty title removes the UI override; show the durable title now,
-      // just as the next refresh will, and keep the sidebar in sync.
-      const displayTitle = title || sessions?.find((session) => session.id === id)?.title || "";
-      onSessionRenamed?.(id, displayTitle);
-      if (!mounted.current) return;
-      setTitles((current) => ({ ...current, [id]: displayTitle }));
+      if (operation.current?.id !== id || operation.current.title !== title)
+        operation.current = { id, title, key: crypto.randomUUID() };
+      await directory.ref.current?.rename(
+        id,
+        title || null,
+        operation.current.key,
+        onSessionRenamed,
+      );
+      if (!mounted.current || savingRef.current !== attempt) return;
       closeEditor(id);
     } catch (error) {
-      if (!mounted.current) return;
+      if (!mounted.current || savingRef.current !== attempt) return;
       setEditing((current) =>
         current?.id === id ? { ...current, error: errorMessage(error) } : current,
       );
@@ -280,36 +270,37 @@ export function SessionsView({
         inputRef.current?.focus();
       }
     } finally {
-      savingRef.current = false;
-      if (mounted.current) setSaving(false);
+      if (savingRef.current === attempt) {
+        savingRef.current = null;
+        if (mounted.current) setSaving(false);
+      }
     }
   };
 
-  const removeSession = async (session: DesktopSessionSummary, row: HTMLElement | null) => {
+  const removeSession = async (session: HistoryRow, row: HTMLElement | null) => {
     if (
-      pendingDelete !== session.id ||
+      pendingDelete !== session.sessionId ||
       deletingRef.current ||
       editing ||
       savingRef.current ||
-      readPending.current
+      refreshing
     )
       return;
     deletingRef.current = true;
-    setDeleting(session.id);
+    setDeleting(session.sessionId);
     // Keep a retry action mounted while its request is pending so keyboard
     // focus survives both another failure and the eventual successful removal.
-    setDeleteError((current) => (current?.id === session.id ? current : null));
+    setDeleteError((current) => (current?.id === session.sessionId ? current : null));
     try {
-      await window.codeshell.deleteSession(session.id);
-      onSessionDeleted?.(session.id);
+      await directory.ref.current?.remove(session.sessionId, onSessionDeleted);
       if (!mounted.current) return;
       if (row?.contains(document.activeElement))
         restoreFocus.current = { kind: "search", source: document.activeElement as HTMLElement };
-      setSessions((current) => current?.filter((item) => item.id !== session.id) ?? null);
+
       setPendingDelete(null);
       setDeleteError(null);
     } catch (error) {
-      if (mounted.current) setDeleteError({ id: session.id, message: errorMessage(error) });
+      if (mounted.current) setDeleteError({ id: session.sessionId, message: errorMessage(error) });
     } finally {
       deletingRef.current = false;
       if (mounted.current) setDeleting(null);
@@ -329,7 +320,7 @@ export function SessionsView({
     setDeleteError(null);
   };
 
-  if (viewing)
+  if (selected && client)
     return (
       <React.Suspense
         fallback={
@@ -339,8 +330,9 @@ export function SessionsView({
         }
       >
         <SessionHistoryDetail
-          sessionId={viewing.id}
-          title={viewing.title}
+          key={selected.sessionId}
+          client={client}
+          session={selected}
           onBack={() => {
             returnToList.current = true;
             setViewing(null);
@@ -444,15 +436,15 @@ export function SessionsView({
           </Button>
         </div>
 
-        {(readError || titlesError) && (
+        {readError && (
           <div className="flex shrink-0 flex-wrap items-center gap-3 rounded-xl border border-status-err/25 bg-status-err/5 p-3 text-sm">
             <p
               role="alert"
               className="min-w-0 flex-1 break-words text-status-err [overflow-wrap:anywhere]"
             >
-              {readError
-                ? t("auto.sessions.readError", { error: readError })
-                : t("activitySessions.titlesError", { error: titlesError ?? "" })}
+              {directory.unavailable
+                ? readError
+                : t("auto.sessions.readError", { error: readError })}
             </p>
             <Button
               type="button"
@@ -509,14 +501,14 @@ export function SessionsView({
                 className="min-h-40 min-w-0 shrink-0 space-y-2 pb-1"
               >
                 {visibleSessions.map((session) => {
-                  const title = titles[session.id];
-                  const isEditing = editing?.id === session.id;
-                  const updatedAt = new Date(session.updatedAt);
+                  const title = session.title;
+                  const isEditing = editing?.id === session.sessionId;
+                  const updatedAt = new Date(session.lastActivityAt);
                   const validDate = Number.isFinite(updatedAt.getTime());
                   return (
                     <li
-                      key={session.id}
-                      data-session-id={session.id}
+                      key={session.sessionId}
+                      data-session-id={session.sessionId}
                       className="min-w-0 rounded-2xl border border-border/70 bg-card p-4"
                     >
                       {isEditing ? (
@@ -545,7 +537,7 @@ export function SessionsView({
                               } else if (event.key === "Escape") {
                                 event.preventDefault();
                                 event.stopPropagation();
-                                if (!savingRef.current) closeEditor(session.id);
+                                if (!savingRef.current) closeEditor(session.sessionId);
                               }
                             }}
                           />
@@ -568,7 +560,7 @@ export function SessionsView({
                               variant="outline"
                               className="rounded-lg"
                               disabled={saving}
-                              onClick={() => closeEditor(session.id)}
+                              onClick={() => closeEditor(session.sessionId)}
                             >
                               {t("auto.sessions.cancel")}
                             </Button>
@@ -598,9 +590,9 @@ export function SessionsView({
                                   className="rounded text-left hover:text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
                                   disabled={locked || refreshing}
                                   title={t("activitySessions.openNamed", {
-                                    title: title || session.id,
+                                    title: title || session.sessionId,
                                   })}
-                                  onClick={() => void openSession(session.id)}
+                                  onClick={() => void openSession(session.sessionId)}
                                 >
                                   {title || t("auto.sessions.untitled")}
                                 </button>
@@ -609,17 +601,17 @@ export function SessionsView({
                               )}
                             </h2>
                             <p className="mt-1 break-all font-mono text-[11px] text-muted-foreground">
-                              {session.id}
+                              {session.sessionId}
                             </p>
                           </div>
                           <div className="flex flex-wrap gap-1">
-                            <OperationBatchForm sessionId={session.id} />
+                            <OperationBatchForm sessionId={session.sessionId} />
                             {onOpenTrace && (
                               <Button
                                 type="button"
                                 size="sm"
                                 variant="outline"
-                                onClick={() => onOpenTrace(session.id)}
+                                onClick={() => onOpenTrace(session.sessionId)}
                               >
                                 {t("activity.viewTrace")}
                               </Button>
@@ -630,12 +622,7 @@ export function SessionsView({
                               variant="outline"
                               className="rounded-lg"
                               disabled={locked || refreshing}
-                              onClick={() =>
-                                setViewing({
-                                  id: session.id,
-                                  title: title || t("auto.sessions.untitled"),
-                                })
-                              }
+                              onClick={() => setViewing(session.sessionId)}
                             >
                               <Eye size={13} aria-hidden />
                               {t("activitySessions.viewRecord")}
@@ -646,17 +633,17 @@ export function SessionsView({
                                 size="sm"
                                 variant="outline"
                                 className="rounded-lg aria-disabled:cursor-wait aria-disabled:opacity-50"
-                                disabled={(locked && opening !== session.id) || refreshing}
-                                aria-disabled={opening === session.id}
-                                onClick={() => void openSession(session.id)}
+                                disabled={(locked && opening !== session.sessionId) || refreshing}
+                                aria-disabled={opening === session.sessionId}
+                                onClick={() => void openSession(session.sessionId)}
                               >
-                                {opening === session.id ? (
+                                {opening === session.sessionId ? (
                                   <Loader2 size={13} className="animate-spin" aria-hidden />
                                 ) : (
                                   <ArrowUpRight size={13} aria-hidden />
                                 )}
                                 {t(
-                                  opening === session.id
+                                  opening === session.sessionId
                                     ? "activitySessions.opening"
                                     : "activitySessions.open",
                                 )}
@@ -664,8 +651,8 @@ export function SessionsView({
                             )}
                             <Button
                               ref={(node) => {
-                                if (node) renameRefs.current.set(session.id, node);
-                                else renameRefs.current.delete(session.id);
+                                if (node) renameRefs.current.set(session.sessionId, node);
+                                else renameRefs.current.delete(session.sessionId);
                               }}
                               type="button"
                               size="sm"
@@ -679,8 +666,8 @@ export function SessionsView({
                             </Button>
                             <Button
                               ref={(node) => {
-                                if (node) deleteRefs.current.set(session.id, node);
-                                else deleteRefs.current.delete(session.id);
+                                if (node) deleteRefs.current.set(session.sessionId, node);
+                                else deleteRefs.current.delete(session.sessionId);
                               }}
                               type="button"
                               size="sm"
@@ -688,15 +675,15 @@ export function SessionsView({
                               className="rounded-lg text-muted-foreground hover:bg-status-err/10 hover:text-status-err aria-disabled:cursor-wait aria-disabled:opacity-50"
                               disabled={locked || refreshing}
                               aria-label={t("auto.sessions.deleteNamed", {
-                                title: title || session.id,
+                                title: title || session.sessionId,
                               })}
                               onClick={() => {
-                                if (locked || readPending.current) return;
+                                if (locked || refreshing) return;
                                 setDeleteError(null);
-                                setPendingDelete(session.id);
+                                setPendingDelete(session.sessionId);
                               }}
                             >
-                              {deleting === session.id ? (
+                              {deleting === session.sessionId ? (
                                 <Loader2 size={13} className="animate-spin" aria-hidden />
                               ) : (
                                 <Trash2 size={13} aria-hidden />
@@ -715,12 +702,11 @@ export function SessionsView({
                               : t("activitySessions.unknownDate")}
                           </time>
                         </span>
-                        <span>{formatBytes(session.size)}</span>
                       </div>
                       <div className="mt-3">
-                        <OperationResolutionReview sessionId={session.id} />
+                        <OperationResolutionReview sessionId={session.sessionId} />
                       </div>
-                      {openError?.id === session.id && (
+                      {openError?.id === session.sessionId && (
                         <p
                           role="alert"
                           className="mt-3 break-words text-sm text-status-err [overflow-wrap:anywhere]"
@@ -728,20 +714,22 @@ export function SessionsView({
                           {t("activitySessions.openError", { error: openError.message })}
                         </p>
                       )}
-                      {pendingDelete === session.id && (
+                      {pendingDelete === session.sessionId && (
                         <div
                           className="mt-3 space-y-3 rounded-xl border border-status-err/25 bg-status-err/5 p-3"
                           onKeyDown={(event) => {
                             if (event.key === "Escape") {
                               event.stopPropagation();
-                              cancelDelete(session.id);
+                              cancelDelete(session.sessionId);
                             }
                           }}
                         >
                           <p className="break-words text-sm [overflow-wrap:anywhere]">
-                            {t("activitySessions.deleteWarning", { title: title || session.id })}
+                            {t("activitySessions.deleteWarning", {
+                              title: title || session.sessionId,
+                            })}
                           </p>
-                          {deleteError?.id === session.id && (
+                          {deleteError?.id === session.sessionId && (
                             <p
                               role="alert"
                               className="min-w-0 flex-1 break-words text-sm text-status-err [overflow-wrap:anywhere]"
@@ -756,7 +744,7 @@ export function SessionsView({
                               size="sm"
                               variant="outline"
                               disabled={!!deleting}
-                              onClick={() => cancelDelete(session.id)}
+                              onClick={() => cancelDelete(session.sessionId)}
                             >
                               {t("auto.sessions.cancel")}
                             </Button>
@@ -765,16 +753,16 @@ export function SessionsView({
                               size="sm"
                               variant="destructive"
                               className="aria-disabled:cursor-wait aria-disabled:opacity-50"
-                              aria-disabled={deleting === session.id || refreshing}
+                              aria-disabled={deleting === session.sessionId || refreshing}
                               onClick={(event) =>
                                 void removeSession(session, event.currentTarget.closest("li"))
                               }
                             >
-                              {deleting === session.id && (
+                              {deleting === session.sessionId && (
                                 <Loader2 size={13} className="animate-spin" aria-hidden />
                               )}
                               {t(
-                                deleteError?.id === session.id
+                                deleteError?.id === session.sessionId
                                   ? "auto.sessions.retry"
                                   : "activitySessions.confirmDelete",
                               )}

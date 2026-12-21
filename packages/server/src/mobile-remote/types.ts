@@ -8,7 +8,6 @@ export type {
   ApprovalPathScope,
   MobileRemotePermissionMode as PermissionMode,
   CcDiscoveredSession,
-  CcHistoryMessage,
   CcApprovalDecision,
   MobilePermissionModeSnapshotEntry,
   MobileProjectMeta,

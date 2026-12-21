@@ -13,12 +13,14 @@ import { resolveNoRepoCwd } from "./no-repo-cwd.js";
  * resume and new-Session paths.
  */
 export function createDesktopAutomationExternal(deps: {
+  admitRun: import("./run-admission-client.js").AdmitRun;
   control: Parameters<typeof createExternalRuntimeHostSubmission>[0]["control"];
   mirror: Parameters<typeof createExternalRuntimeHostSubmission>[0]["mirror"];
   initialContext: (sessionId: string) => Promise<string | undefined>;
   announce: (meta: AutomationSessionMeta) => void;
 }) {
   const external = createExternalRuntimeHostSubmission({
+    admitRun: deps.admitRun,
     control: deps.control,
     mirror: deps.mirror,
     // Unattended: no window owns the turn, so nothing can prompt.

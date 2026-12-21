@@ -1,12 +1,14 @@
 /* global window */
+import { createWorkbenchDraft, startSessionReader } from "./workbench-session-fixture.mjs";
 import assert from "node:assert/strict";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { join } from "node:path";
+import { performance } from "node:perf_hooks";
 import { DatabaseSync } from "node:sqlite";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { _electron } from "playwright";
 import { SessionManager, sessionsRoot } from "@cjhyy/code-shell-core";
 import { prepareConfinedElectronFixture } from "./confined-electron-fixture.mjs";
 import {
@@ -28,15 +30,13 @@ const { home, codeShellHome } = isolated;
 const cwd = join(home, "workspace");
 const projectId = "project-fixture";
 const mainRootId = "root";
-const controlId = "control-session";
-const deferredId = "deferred-registration";
 const legacyId = "legacy-session";
 const dbPath = join(codeShellHome, "session-v2", "directory.sqlite");
 const sessions = sessionsRoot(codeShellHome);
 const bootstrap = join(home, "no-lan.cjs");
 let app, provider, cli;
-const raceText = "desktop v2 racing receipt sample";
-const externalText = "desktop v2 external runtime sample";
+const raceText = "desktop v3 racing receipt sample";
+const externalText = "desktop v3 external runtime sample";
 const deliveries = [];
 let releaseProvider;
 const holdProvider = new Promise((resolve) => {
@@ -50,37 +50,26 @@ async function launch(receiptDirectory) {
     origin: provider.origin,
     receiptDirectory,
   });
-  app = await launchCodeShellElectron(
-    {
-      appDir,
-      ...isolated,
-      mainEntry: fixture.mainEntry,
-      mainBootstrap: bootstrap,
-      env: {
-        ...fixture.env,
-        PATH: cli.bin + ":" + fixture.env.PATH,
-        CODE_SHELL_EXTERNAL_CLI_DIR: cli.bin,
-        CODESHELL_E2E_MOCK_KEYCHAIN: "1",
-      },
-      runtimeTimeoutMs: 90_000,
+  app = await launchCodeShellElectron({
+    appDir,
+    ...isolated,
+    mainEntry: fixture.mainEntry,
+    mainBootstrap: bootstrap,
+    env: {
+      ...fixture.env,
+      PATH: cli.bin + ":" + fixture.env.PATH,
+      CODE_SHELL_EXTERNAL_CLI_DIR: cli.bin,
+      ...(process.platform !== "linux" && { CODESHELL_E2E_MOCK_KEYCHAIN: "1" }),
     },
-    {
-      launch: (options) =>
-        _electron.launch({
-          ...options,
-          args: [...options.args, "--use-mock-keychain", "--password-store=basic"],
-          executablePath: createRequire(import.meta.url)("electron"),
-        }),
-    },
-  );
+    runtimeTimeoutMs: 90_000,
+  });
   const page = await findCodeShellWindow(app);
-  await page.waitForFunction(() => typeof window.codeshell?.sessionV2?.initialize === "function");
-  const { hostId } = await page.evaluate(() => window.codeshell.sessionV2.initialize());
+  await page.waitForFunction(() => typeof window.codeshell?.sessionV3?.listen === "function");
   const identity = await verifyElectronMainIdentity(app, {
     home,
     executable: createRequire(import.meta.url)("electron"),
   });
-  return { fixture, page, hostId, pid: identity.pid };
+  return { fixture, page, pid: identity.pid };
 }
 
 async function seededJson(path, value) {
@@ -91,10 +80,95 @@ async function state(sessionId) {
   return JSON.parse(await readFile(join(sessions, sessionId, "state.json"), "utf8"));
 }
 
-function registeredRows() {
-  const db = new DatabaseSync(dbPath, { readOnly: true });
+// These triggers live only in the isolated fixture. Observe the old summary
+// BEFORE INSERT because the worker replaces the row. A first message changes
+// the directory even when the effective activity time stays the same.
+function observeDirectory() {
+  // Use the directory writer's busy limit for the isolated observers.
+  const db = new DatabaseSync(dbPath, { timeout: 100 });
   try {
-    return db.prepare("SELECT * FROM registered_sessions ORDER BY sessionId").all();
+    db.exec(`
+      BEGIN IMMEDIATE;
+      CREATE TABLE observed_changes(kind TEXT, id TEXT, version INTEGER);
+      CREATE TRIGGER observe_registration AFTER INSERT ON registered_sessions BEGIN
+        INSERT INTO observed_changes VALUES ('register', NEW.sessionId, NULL);
+      END;
+      CREATE TRIGGER observe_activity BEFORE INSERT ON directory_activity BEGIN
+        INSERT INTO observed_changes
+          SELECT 'activity', NEW.sessionId, NULL
+          FROM registered_sessions r LEFT JOIN directory_activity a USING(sessionId)
+          WHERE r.sessionId = NEW.sessionId AND (
+            coalesce(a.activity, r.createdAt) <> coalesce(NEW.activity, r.createdAt)
+            OR a.firstMessage IS NOT NEW.firstMessage
+            OR instr(a.head, 'damaged:') = 1 OR instr(NEW.head, 'damaged:') = 1
+          );
+      END;
+      -- Registration includes the first state projection. Subsequent
+      -- replacements precede their own version change in the writer.
+      CREATE TRIGGER observe_state AFTER INSERT ON directory_state BEGIN
+        INSERT INTO observed_changes VALUES ('state', NEW.sessionId, NULL);
+      END;
+      CREATE TRIGGER observe_initial_version AFTER INSERT ON project_versions BEGIN
+        INSERT INTO observed_changes VALUES ('version', NEW.projectId, NEW.version);
+      END;
+      CREATE TRIGGER observe_version AFTER UPDATE ON project_versions BEGIN
+        INSERT INTO observed_changes VALUES ('version', NEW.projectId, NEW.version);
+      END;
+      COMMIT;
+    `);
+  } finally {
+    db.close();
+  }
+}
+
+function persistedDirectory() {
+  const db = new DatabaseSync(dbPath, { readOnly: true, timeout: 100 });
+  try {
+    db.exec("BEGIN");
+    const events = db.prepare("SELECT * FROM observed_changes ORDER BY rowid");
+    events.setReturnArrays(true);
+    const rows = db.prepare(`
+      SELECT r.*, c.proofId FROM registered_sessions r
+      LEFT JOIN session_creation_receipts c USING(sessionId, incarnation)
+      ORDER BY r.sessionId
+    `);
+    const version = db
+      .prepare("SELECT version FROM project_versions WHERE projectId = ?")
+      .get(projectId);
+    return {
+      directoryVersion: version?.version ?? 0,
+      rows: rows.all().map((row) => ({ ...row })),
+      events: events.all(),
+    };
+  } finally {
+    db.close();
+  }
+}
+
+// A completed Run can reach the renderer before its terminal frame is indexed.
+// Verify each completed turn and the directory watermark.
+async function waitForProjection(sessionId, turnCount) {
+  const db = new DatabaseSync(dbPath, { readOnly: true, timeout: 100 });
+  try {
+    db.prepare("ATTACH DATABASE ? AS history").run(
+      join(codeShellHome, "session-v2", "history-2.sqlite"),
+    );
+    const query = db.prepare(`
+      SELECT 1 FROM history.projection_state p
+      LEFT JOIN directory_activity a USING(sessionId)
+      WHERE p.sessionId = ? AND (
+        SELECT count(*) FROM history.turns WHERE sessionId = p.sessionId AND status = 'completed'
+      ) = ? AND a.incarnation = p.incarnation AND a.watermark = p.nextSequence - 1
+          AND a.head = p.hash AND a.activity IS NOT NULL
+    `);
+    const deadline = performance.now() + 10_000;
+    while (!query.get(sessionId, turnCount)) {
+      assert.ok(
+        performance.now() < deadline,
+        `Projection did not reach turn ${turnCount} for ${sessionId}`,
+      );
+      await delay(25);
+    }
   } finally {
     db.close();
   }
@@ -113,19 +187,64 @@ function trust(page, level) {
 }
 
 async function directorySnapshot(page, hostId) {
+  const before = persistedDirectory();
   const { directoryVersion, sessions } = await page.evaluate(
-    (query) => window.codeshell.sessionV2.listSessions(query),
+    (query) => window.readSession("session-v2/sessions/list", query),
     { hostId, projectId },
   );
-  return { directoryVersion, ids: sessions.map((row) => row.sessionId) };
+  const snapshot = persistedDirectory();
+  assert.deepEqual(snapshot, before, "Listing the committed projection must not publish changes");
+  assert.equal(directoryVersion, snapshot.directoryVersion);
+  assert.deepEqual(
+    sessions.map((row) => row.sessionId).sort(),
+    snapshot.rows.map((row) => row.sessionId),
+  );
+  return snapshot;
 }
 
-function output(page, hostId, sessionId, after) {
-  return page.evaluate((query) => window.codeshell.sessionV2.readOutput(query), {
-    hostId,
-    projectId,
+// Match each independently observed cause with exactly one consecutive
+// version write. Only this Run may change activity, after any first registration.
+function assertRun(before, after, sessionId, created) {
+  const events = [...before.events];
+  const rows = [...before.rows];
+  let directoryVersion = before.directoryVersion;
+  function change(kind) {
+    events.push([kind, sessionId, null], ["version", projectId, ++directoryVersion]);
+  }
+  if (created) {
+    assert.equal(created.sessionId, sessionId);
+    const { coverage, id } = created.sessionV2Creation;
+    assert.ok(coverage && id);
+    rows.push({
+      sessionId,
+      projectId,
+      createdAt: created.startedAt,
+      incarnation: coverage,
+      proofId: id,
+    });
+    events.push(["register", sessionId, null]);
+    change("state");
+  }
+  const changes = after.events.slice(before.events.length);
+  const activities = changes.filter(([kind]) => kind === "activity").length;
+  if (!created) assert.ok(activities, "A new completed Run must change the prior activity");
+  for (let i = created ? 3 : 0; i < changes.length; i += 2) {
+    change(changes[i][0] === "activity" ? "activity" : "state");
+  }
+  assert.deepEqual(after, { directoryVersion, rows, events });
+  console.log("Verified directory commits", {
     sessionId,
-    ...(after && { after }),
+    registrations: created ? 1 : 0,
+    activities,
+    directoryVersion,
+  });
+}
+
+function output(page, hostId, sessionId) {
+  return page.evaluate((key) => window.readSession("session-v2/sessions/open", key), {
+    hostId,
+    sessionId,
+    initialTurnsPage: { itemsView: "full" },
   });
 }
 
@@ -133,9 +252,9 @@ async function assertDenied(page, method, params) {
   assert.equal(
     await page.evaluate(
       ({ method, params }) =>
-        window.codeshell.sessionV2[method](params).then(
+        window.readSession("session-v2/" + method, params).then(
           () => false,
-          (error) => /-32010/.test(error.message),
+          (error) => error.message === "-32010",
         ),
       { method, params },
     ),
@@ -145,7 +264,7 @@ async function assertDenied(page, method, params) {
 }
 
 const getReceipt = (page, key) =>
-  page.evaluate((params) => window.codeshell.sessionV2.getInputReceipt(params), key);
+  page.evaluate((params) => window.readSession("session-v2/sessions/getInputReceipt", params), key);
 
 const transcriptRows = async ({ sessionId, inputId }) =>
   (await readFile(join(sessions, sessionId, "transcript.jsonl"), "utf8"))
@@ -210,20 +329,28 @@ try {
   manager.saveStateOrUpdateFields(legacy.state, { project: { projectId, mainRootId } });
 
   const first = await launch(home);
-  const { hostId } = first;
+  const controlId = await createWorkbenchDraft(first.page, projectId);
   await trust(first.page, "trusted");
+  observeDirectory();
+  const empty = { directoryVersion: 0, rows: [], events: [] };
+  assert.deepEqual(persistedDirectory(), empty);
   const [, firstRun] = await Promise.all([
     first.fixture.assertWorker(app),
     run(first.page, controlId, "control-first"),
   ]);
   assert.equal(firstRun, "completed");
+  const { hostId } = await startSessionReader(first.page);
   const controlOutput = await output(first.page, hostId, controlId);
-  assert.equal(controlOutput.journal.status, "ok");
-  assert.equal(controlOutput.journal.complete, true);
-  const controlCursor = controlOutput.journal.through;
-  assert.ok(controlCursor);
-  const before = await directorySnapshot(first.page, hostId);
-  assert.deepEqual(before.ids, [controlId]);
+  assert.equal(controlOutput.turns.length, 1);
+  const controlCursor = {
+    hostId,
+    sessionId: controlId,
+    incarnation: controlOutput.incarnation,
+    since: controlOutput.watermark,
+  };
+  await waitForProjection(controlId, 1);
+  const initial = await directorySnapshot(first.page, hostId);
+  assertRun(empty, initial, controlId, await state(controlId));
 
   const operation = {
     hostId,
@@ -234,10 +361,14 @@ try {
   };
   const submission = { ...operation, channel: "native", input: { task: raceText } };
   await first.page.evaluate((input) => {
-    window.inputRace = Promise.all([
-      window.codeshell.sessionV2.submitInput(input),
-      window.codeshell.sessionV2.submitInput(input),
-    ]);
+    // A concurrent caller can only observe the owner's receipt. Until the
+    // claim commits, the preload must report uncertain delivery, never resend.
+    const send = () =>
+      window.readSession("session-v2/sessions/submitInput", input).catch((error) => {
+        if (error.delivery !== "unknown") throw error;
+        return { delivery: error.delivery };
+      });
+    window.inputRace = Promise.all([send(), send()]);
   }, submission);
   let raceReceipt;
   try {
@@ -245,7 +376,7 @@ try {
     raceReceipt = await waitForAsyncFunction(
       first.page,
       async (key) => {
-        const receipt = await window.codeshell.sessionV2.getInputReceipt(key);
+        const receipt = await window.readSession("session-v2/sessions/getInputReceipt", key);
         return receipt.status === "accepted" ? receipt : undefined;
       },
       operation,
@@ -260,8 +391,8 @@ try {
       await first.page
         .evaluate(
           (params) =>
-            window.codeshell.sessionV2
-              .submitInput({
+            window
+              .readSession("session-v2/sessions/submitInput", {
                 ...params,
                 input: { task: "conflicting body" },
               })
@@ -271,7 +402,7 @@ try {
               ),
           submission,
         )
-        .then((message) => /-32022/.test(message)),
+        .then((message) => message === "-32022"),
       true,
     );
   } finally {
@@ -281,112 +412,136 @@ try {
   assert.ok(
     race.some(
       ({ receipt, execution }) =>
-        receipt.turnId === raceReceipt.turnId && execution?.reason === "completed",
+        receipt?.turnId === raceReceipt.turnId && execution?.reason === "completed",
     ),
   );
+  for (const reply of race) {
+    if (reply.delivery) assert.equal(reply.delivery, "unknown");
+    else assert.deepEqual(reply.receipt, raceReceipt);
+  }
   assert.deepEqual(deliveries, [raceText]);
   assert.deepEqual(
     (await transcriptRows(operation)).map((row) => row.id),
     [raceReceipt.turnId],
   );
 
-  const lock = new DatabaseSync(dbPath);
-  let created;
-  try {
-    lock.exec("BEGIN IMMEDIATE");
-    assert.equal(await run(first.page, deferredId, "deferred-first"), "completed");
-    assert.equal(
-      lock
-        .prepare("SELECT count(*) AS count FROM registered_sessions WHERE sessionId = ?")
-        .get(deferredId).count,
-      0,
-    );
-    created = await state(deferredId);
-    assert.equal(created.turnSeq, 1);
-    assert.deepEqual(created.project, { projectId, mainRootId });
-    assert.ok(Number.isSafeInteger(created.startedAt));
-    assert.equal(created.sessionV2CreatedAt, created.startedAt);
-  } finally {
-    if (lock.isTransaction) lock.exec("ROLLBACK");
-    lock.close();
-  }
-  console.log("Write lock blocked registration while the first Run persisted its creation receipt");
-
+  await waitForProjection(controlId, 2);
+  assert.equal((await output(first.page, hostId, controlId)).turns.length, 2);
+  let before = await directorySnapshot(first.page, hostId);
+  assertRun(initial, before, controlId);
+  await first.page.reload();
+  const secondId = await createWorkbenchDraft(first.page, projectId);
+  assert.equal(await run(first.page, secondId, "second-first"), "completed");
+  const created = await state(secondId);
+  assert.equal(created.turnSeq, 1);
+  assert.deepEqual(created.project, { projectId, mainRootId });
+  assert.equal(created.sessionV2CreatedAt, created.startedAt);
+  await waitForProjection(secondId, 1);
+  assert.equal((await startSessionReader(first.page)).hostId, hostId);
+  // Capture the settled state after open has verified the finished Run.
+  // Listing alone must neither reconcile a late state write nor bump the version.
+  assert.equal((await output(first.page, hostId, secondId)).turns.length, 1);
+  const registered = await directorySnapshot(first.page, hostId);
+  assertRun(before, registered, secondId, created);
+  before = registered;
   await app.close();
+  assert.deepEqual(persistedDirectory(), before);
   app = undefined;
   const restartReceipts = join(home, "restart-receipts");
   await mkdir(restartReceipts);
   const reopened = await launch(restartReceipts);
   const { page } = reopened;
-  assert.equal(reopened.hostId, hostId);
+  // Wait for the new workbench to negotiate and regain project access
+  // before replacing its document with the standalone reader.
+  await waitForAsyncFunction(
+    page,
+    async ({ projectId, sessionId }) => {
+      const listed = await window.codeshell.sessionV3.listProject(projectId, 64);
+      return listed?.sessions.some((row) => row.sessionId === sessionId);
+    },
+    { projectId, sessionId: secondId },
+  );
+  assert.equal((await startSessionReader(page)).hostId, hostId);
+  await output(page, hostId, controlId);
+  await output(page, hostId, secondId);
   assert.notEqual(first.pid, reopened.pid);
+  assert.deepEqual(await directorySnapshot(page, hostId), before);
   assert.deepEqual(await getReceipt(page, operation), raceReceipt);
   const retried = await page.evaluate(
-    (input) => window.codeshell.sessionV2.submitInput(input),
+    (input) => window.readSession("session-v2/sessions/submitInput", input),
     submission,
   );
   assert.deepEqual(retried, { receipt: raceReceipt });
+  for (const reply of race) {
+    if (reply.delivery) assert.equal(reply.delivery, "unknown");
+    else assert.deepEqual(reply.receipt, raceReceipt);
+  }
   assert.deepEqual(deliveries, [raceText]);
   assert.deepEqual(await directorySnapshot(page, hostId), before);
-  const resumed = await output(page, hostId, controlId, controlCursor);
-  assert.equal(resumed.journal.status, "ok");
-  assert.equal(resumed.journal.from, controlCursor);
+  const resumed = await page.evaluate(
+    (key) => window.readSession("session-v2/sessions/changes", key),
+    controlCursor,
+  );
+  assert.equal(resumed.reset, false);
+  assert.ok(resumed.items.length);
+  assert.deepEqual(persistedDirectory(), before);
+  console.log("Restart, receipt replay and cursor read preserved registrations and version");
 
   const [, secondRun] = await Promise.all([
     reopened.fixture.assertWorker(app),
-    run(page, deferredId, "deferred-reopen"),
+    run(page, secondId, "deferred-reopen"),
   ]);
   assert.equal(secondRun, "completed");
-  const resumedState = await state(deferredId);
+  const resumedState = await state(secondId);
   assert.equal(resumedState.turnSeq, 2);
   assert.equal(resumedState.startedAt, created.startedAt);
   assert.equal(resumedState.sessionV2CreatedAt, created.sessionV2CreatedAt);
   assert.deepEqual(resumedState.project, created.project);
 
-  const repaired = await directorySnapshot(page, hostId);
-  assert.deepEqual(repaired.ids, [controlId, deferredId]);
-  assert.equal(repaired.directoryVersion, before.directoryVersion + 1);
-  const rows = registeredRows();
-  assert.deepEqual(
-    rows.map((row) => row.sessionId),
-    [controlId, deferredId],
-  );
-  assert.equal(rows[1].projectId, projectId);
-  assert.equal(rows[1].createdAt, created.startedAt);
-  const recovered = await output(page, hostId, deferredId);
-  assert.equal(recovered.journal.status, "ok");
-  assert.equal(recovered.journal.complete, true);
+  await waitForProjection(secondId, 2);
+  const recovered = await output(page, hostId, secondId);
+  const continued = await directorySnapshot(page, hostId);
+  assertRun(before, continued, secondId);
   assert.equal(new Set(recovered.turns.map(({ turnId }) => turnId)).size, 2);
-  const item = recovered.items.find(({ preview }) => preview);
-  assert.ok(item);
+  const item = recovered.turns
+    .flatMap((turn) => turn.items)
+    .find((item) => item.type === "agentMessage");
+  assert.ok(item?.text.text);
+  const detailKey = { hostId, sessionId: secondId, turnId: item.turnId, itemIds: [item.itemId] };
   const detail = await page.evaluate(
-    (key) => window.codeshell.sessionV2.readItem(key),
-    item.detail,
+    (key) => window.readSession("session-v2/items/read", key),
+    detailKey,
   );
-  assert.equal(detail.status, "ok");
-  assert.ok(detail.text?.startsWith(item.preview));
-  console.log(
-    "Restart preserved the Host and control cursor; the resumed Run registered one row and exposed output and detail",
-  );
+  assert.deepEqual(detail.data, [item]);
+  console.log("Restart preserved the Host, change watermark and item details");
+  assert.deepEqual(persistedDirectory(), continued);
+  assert.equal(await run(page, secondId, "deferred-repeat", false), "completed");
+  assert.equal((await state(secondId)).turnSeq, 3);
+  await waitForProjection(secondId, 3);
+  assert.equal((await output(page, hostId, secondId)).turns.length, 3);
+  const repeated = await directorySnapshot(page, hostId);
+  assertRun(continued, repeated, secondId);
 
-  assert.equal(await run(page, deferredId, "deferred-repeat", false), "completed");
-  assert.equal((await state(deferredId)).turnSeq, 3);
-  assert.equal(await run(page, legacyId, "legacy-reopen"), "completed");
+  await assertDenied(page, "sessions/open", { hostId, sessionId: legacyId });
   assert.equal((await state(legacyId)).sessionV2CreatedAt, undefined);
-  assert.deepEqual(await directorySnapshot(page, hostId), repaired);
-  assert.deepEqual(registeredRows(), rows);
-  await assertDenied(page, "readOutput", { hostId, projectId, sessionId: legacyId });
-  console.log("Repeat and legacy Runs left the directory rows and version unchanged");
+  assert.deepEqual(await directorySnapshot(page, hostId), repeated);
 
-  const otherScope = { ...operation, sessionId: deferredId };
+  const otherScope = { ...operation, sessionId: secondId };
   assert.equal((await getReceipt(page, otherScope)).status, "missing");
-  await assertDenied(page, "getInputReceipt", { ...operation, sessionId: legacyId });
+  await assertDenied(page, "sessions/getInputReceipt", { ...operation, sessionId: legacyId });
+  assert.deepEqual(persistedDirectory(), repeated);
 
   const externalKey = {
     ...operation,
     operationId: "external-operation",
     inputId: "external-input",
   };
+  await page.evaluate((key) => window.readSession("session-v2/sessions/updateSettings", key), {
+    hostId,
+    sessionId: controlId,
+    operationId: "switch-executor",
+    model: "claude-code/sonnet",
+  });
   const external = await page.evaluate(
     async ({ cwd, sessionId, text, inputId }) => {
       const runtime = window.codeshell.externalRuntime;
@@ -419,23 +574,76 @@ try {
     1,
   );
 
+  const latest = await output(page, hostId, secondId);
+  await page.evaluate((key) => window.readSession("session-v2/sessions/subscribe", key), {
+    hostId,
+    sessionId: secondId,
+    incarnation: latest.incarnation,
+    since: latest.watermark,
+  });
   await trust(page, "untrusted");
-  await assertDenied(page, "getInputReceipt", operation);
-  await assertDenied(page, "submitInput", {
+  await assertDenied(page, "sessions/getInputReceipt", operation);
+  await assertDenied(page, "sessions/submitInput", {
     ...submission,
     operationId: "revoked-operation",
     inputId: "revoked-input",
   });
   assert.deepEqual(await transcriptRows({ ...operation, inputId: "revoked-input" }), []);
-  await page.waitForFunction((scope) => window.codeshell.sessionV2.output(scope) === undefined, {
-    hostId,
-    projectId,
-    sessionId: deferredId,
-  });
-  await assertDenied(page, "listSessions", { hostId, projectId });
-  await assertDenied(page, "readOutput", { hostId, projectId, sessionId: deferredId });
-  await assertDenied(page, "readItem", item.detail);
+  await page.waitForFunction(
+    (id) =>
+      window.sessionNotices.some(
+        (n) =>
+          n.method === "session-v2/session/unsubscribed" &&
+          n.params.sessionId === id &&
+          n.params.reason === "revoked",
+      ),
+    secondId,
+  );
+  await assertDenied(page, "sessions/list", { hostId, projectId });
+  await assertDenied(page, "sessions/open", { hostId, sessionId: secondId });
+  await assertDenied(page, "items/read", detailKey);
   console.log("After trust revocation, the workbench rejected directory, output and item reads");
+
+  // Return from the isolated v3 conformance document to a production
+  // workbench. start must publish a new external session before either send.
+  await trust(page, "trusted");
+  await page.reload();
+  const newId = await createWorkbenchDraft(page, projectId);
+  const target = await page.evaluate(
+    async ({ sessionId, cwd }) => {
+      const start = await window.codeshell.externalRuntime.start({
+        sessionId,
+        cwd,
+        modelKey: "claude-code/sonnet",
+      });
+      return start.submissionTarget;
+    },
+    { sessionId: newId, cwd },
+  );
+  assert.ok(target);
+  assert.equal(
+    persistedDirectory().rows.filter(
+      (row) => row.sessionId === newId && row.projectId === projectId,
+    ).length,
+    1,
+  );
+  const baseline = (await cli.invocations()).length;
+  for (const inputId of ["first-external", "next-external"]) {
+    const result = await page.evaluate(
+      (payload) => window.codeshell.externalRuntime.send(payload),
+      {
+        sessionId: newId,
+        projectId,
+        submissionTarget: target,
+        text: inputId,
+        clientMessageId: inputId,
+      },
+    );
+    assert.ok(result.ok);
+    assert.equal((await transcriptRows({ sessionId: newId, inputId })).length, 1);
+  }
+  assert.equal((await cli.invocations()).length, baseline + 2);
+  console.log("PASS: v3 external start registered before two distinct workbench inputs");
   console.log(
     JSON.stringify({
       mainPids: [first.pid, reopened.pid],

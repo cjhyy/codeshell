@@ -41,6 +41,9 @@ export {
 } from "./model-traces/index.js";
 export { createNativeModelTraceFrameDecoder } from "./model-traces/native-frames.js";
 
+import { creationMount } from "./session/creation.js";
+import { buildSessionTitle } from "./engine/session-title.js";
+export { buildSessionTitle, creationMount };
 export {
   SessionOutputCoverageStore,
   outputCoverageIncarnation,
@@ -48,6 +51,7 @@ export {
 } from "./session/output-coverage-state.js";
 
 export {
+  unavailableDirectoryModels,
   configuredTextModelSnapshot,
   readConfiguredTextModelSource,
   resolveConfiguredTextModel,
@@ -85,7 +89,11 @@ export {
   withoutContextEvents,
   withoutLocalContextState,
 } from "./session/context-messages.js";
-export { isEphemeralSessionState, listSessionEntries } from "./session/session-manager.js";
+export {
+  isEphemeralSessionState,
+  isQuickChatSessionId,
+  listSessionEntries,
+} from "./session/session-manager.js";
 export { readTranscriptLastMessage, type TranscriptLastMessage } from "./session/session-list.js";
 export { outputHistoryEvents } from "./session/output-history-events.js";
 export { openRegularSessionListFile } from "./session/session-list.js";
@@ -116,6 +124,19 @@ export {
   backupOutputJournal,
   restoreOutputJournalBackup,
   inspectOutputJournalRepair,
+  readPublishedOutputStream,
+  restoreOutputHistoryArchive,
+  applyHistoryArchiveOps,
+  foldHistoryEvent,
+  type OutputStreamEvent,
+  type OutputStreamIdentity,
+  type OutputStreamOptions,
+  type OutputStreamPosition,
+  type OutputStreamRead,
+  type OutputHistoryArchiveRestore,
+  type ArchivedFoldOp,
+  type HistoryArchiveBatch,
+  type HistoryAttachmentRef,
   type OutputJournalPage,
   type OutputJournalOptions,
   type OutputJournalFrame,
@@ -646,7 +667,11 @@ export {
 export { inspectRuntimePanelApp } from "./panel-apps/installer.js";
 
 export {
+  historyBlockIndex,
+  historyDetailField,
+  displayHistoryFile,
   historyAttachmentInput,
+  itemHistoryAttachments,
   parseHistoryAttachmentInput,
   type HistoryAttachmentInput,
-} from "./session/history-attachments.js";
+} from "./session/output-history-attachments.js";

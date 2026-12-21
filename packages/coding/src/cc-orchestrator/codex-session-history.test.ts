@@ -4,12 +4,9 @@ import { mkdtempSync, mkdirSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { listCodexSessionsForCwds } from "./codex-session-discovery.js";
-import {
-  findCodexRolloutFile,
-  parseCodexTranscriptLine,
-  readCodexRecentHistory,
-} from "./codex-session-history.js";
-
+import { findCodexRolloutFile, codexRolloutLines } from "./codex-rollout-file.js";
+import { parseCodexTranscriptLine } from "./codex-session-history.js";
+import { TranscriptStreamEvents } from "./transcript-stream-events.js";
 /** Build one codex rollout JSONL file under <home>/sessions/YYYY/MM/DD/. */
 function writeRollout(
   codexHome: string,
@@ -51,59 +48,38 @@ const customToolCall = (name: string, input: string) => ({
   payload: { type: "custom_tool_call", name, input, call_id: "c2" },
 });
 
-describe("readCodexRecentHistory", () => {
-  it("returns last N user/assistant messages with hasMore", () => {
-    const home = mkdtempSync(join(tmpdir(), "codex-home-"));
-    const cwd = "/tmp/proj";
-    const id = "019e8971-b4ce-7582-9d44-bb3a9253c331";
-    writeRollout(home, "2026/06/24", `rollout-x-${id}.jsonl`, [
-      metaLine(id, cwd),
-      userItem("<environment_context>noise</environment_context>"),
-      userItem("first"),
-      assistantItem("reply1"),
-      userItem("second"),
-      assistantItem("reply2"),
-    ]);
-    const r = readCodexRecentHistory(cwd, id, 2, home);
-    expect(r.messages.length).toBe(2);
-    expect(r.messages[r.messages.length - 1].text).toBe("reply2");
-    expect(r.hasMore).toBe(true);
-    // 2 user (env_context skipped) + 2 assistant = 4 real messages
-    expect(r.totalCount).toBe(4);
-  });
-
-  it("keeps the real input when Codex stores it beside injected context parts", () => {
-    const home = mkdtempSync(join(tmpdir(), "codex-home-"));
-    const cwd = "/tmp/proj";
-    const id = "id-multipart-user";
-    writeRollout(home, "2026/06/24", `rollout-${id}.jsonl`, [
-      metaLine(id, cwd),
-      multipartUserItem([
-        "<recommended_plugins>hidden</recommended_plugins>",
-        "# AGENTS.md instructions for /tmp/proj\n<INSTRUCTIONS>hidden</INSTRUCTIONS>",
-        "<environment_context><cwd>/tmp/proj</cwd></environment_context>",
-        "真正的用户输入",
-      ]),
-      assistantItem("收到"),
-    ]);
-
-    expect(readCodexRecentHistory(cwd, id, 10, home).messages).toEqual([
-      { role: "user", text: "真正的用户输入" },
-      { role: "assistant", text: "收到" },
-    ]);
+describe("Codex CLI records", () => {
+  const events = (items: object[]) => {
+    const stream = new TranscriptStreamEvents("codex");
+    return items.flatMap((item) => stream.events(item));
+  };
+  it("retains complete function and custom tool inputs", () => {
+    const args = { cmd: "pwd", workdir: "/project" };
+    const patch = "patch".repeat(2000);
     expect(
-      parseCodexTranscriptLine(
-        JSON.stringify(
-          multipartUserItem(["<environment_context>hidden</environment_context>", "live prompt"]),
-        ),
-      ),
-    ).toEqual([{ type: "user", text: "live prompt" }]);
+      events([functionCall("exec_command", args), customToolCall("apply_patch", patch)]),
+    ).toMatchObject([
+      { type: "tool_use_start", toolCall: { id: "c1", args } },
+      { type: "tool_use_start", toolCall: { id: "c2", args: { input: patch } } },
+    ]);
   });
-
+  it("keeps the real input when Codex stores it beside injected context parts", () => {
+    expect(
+      events([
+        multipartUserItem([
+          "<recommended_plugins>hidden</recommended_plugins>",
+          "# AGENTS.md instructions for /tmp/proj\n<INSTRUCTIONS>hidden</INSTRUCTIONS>",
+          "<environment_context><cwd>/tmp/proj</cwd></environment_context>",
+          "真正的用户输入",
+        ]),
+        assistantItem("收到"),
+      ]),
+    ).toEqual([
+      { type: "session_user_message", text: "真正的用户输入" },
+      { type: "text_delta", text: "收到" },
+    ]);
+  });
   it("hides Page context in history and live tails while preserving assistant text", () => {
-    const home = mkdtempSync(join(tmpdir(), "codex-home-"));
-    const cwd = "/tmp/proj";
-    const id = "id-page-context";
     const emptyPage =
       '<external_codex_apps_open_page>{"page_id":null}</external_codex_apps_open_page>';
     const selectedPage =
@@ -115,27 +91,12 @@ describe("readCodexRecentHistory", () => {
       userItem("查看这段对话"),
       assistantItem(assistantText),
     ];
-    writeRollout(home, "2026/06/24", `rollout-${id}.jsonl`, [metaLine(id, cwd), ...items]);
-
-    expect(readCodexRecentHistory(cwd, id, 10, home)).toEqual({
-      messages: [
-        { role: "user", text: "查看这段对话" },
-        { role: "assistant", text: assistantText },
-      ],
-      hasMore: false,
-      totalCount: 2,
-      startIndex: 0,
-    });
-    expect(items.flatMap((item) => parseCodexTranscriptLine(JSON.stringify(item)))).toEqual([
-      { type: "user", text: "查看这段对话" },
-      { type: "assistant", text: assistantText },
+    expect(events(items)).toEqual([
+      { type: "session_user_message", text: "查看这段对话" },
+      { type: "text_delta", text: assistantText },
     ]);
   });
-
   it("keeps user input beside repeated Page context in the same or separate parts", () => {
-    const home = mkdtempSync(join(tmpdir(), "codex-home-"));
-    const cwd = "/tmp/proj";
-    const id = "id-page-context-prompt";
     const pageContext =
       '<external_codex_apps_open_page>{"page_id":null}</external_codex_apps_open_page>';
     const items = [
@@ -147,15 +108,9 @@ describe("readCodexRecentHistory", () => {
         "保留真正的用户输入",
       ]),
     ];
-    writeRollout(home, "2026/06/24", `rollout-${id}.jsonl`, [metaLine(id, cwd), ...items]);
-
-    expect(readCodexRecentHistory(cwd, id, 10, home).messages).toEqual([
-      { role: "user", text: "为什么老是显示这个" },
-      { role: "user", text: "保留真正的用户输入" },
-    ]);
-    expect(items.flatMap((item) => parseCodexTranscriptLine(JSON.stringify(item)))).toEqual([
-      { type: "user", text: "为什么老是显示这个" },
-      { type: "user", text: "保留真正的用户输入" },
+    expect(events(items)).toEqual([
+      { type: "session_user_message", text: "为什么老是显示这个" },
+      { type: "session_user_message", text: "保留真正的用户输入" },
     ]);
   });
 
@@ -181,63 +136,6 @@ describe("readCodexRecentHistory", () => {
     ).toEqual([{ type: "user", text: "string prompt" }]);
   });
 
-  it("captures function_call and custom_tool_call as tool summaries", () => {
-    const home = mkdtempSync(join(tmpdir(), "codex-home-"));
-    const cwd = "/tmp/proj";
-    const id = "id-tools";
-    writeRollout(home, "2026/06/24", `rollout-${id}.jsonl`, [
-      metaLine(id, cwd),
-      userItem("do"),
-      functionCall("exec_command", { cmd: "ls -la", workdir: "/tmp/proj" }),
-      customToolCall("apply_patch", "*** Begin Patch\n*** Update File: /tmp/proj/a.txt"),
-      assistantItem("done"),
-    ]);
-    const r = readCodexRecentHistory(cwd, id, 10, home);
-    const tools = r.messages.flatMap((m) => m.tools ?? []);
-    const names = tools.map((t) => t.name);
-    expect(names).toContain("exec_command");
-    expect(names).toContain("apply_patch");
-    // function_call `arguments` (JSON string) is parsed into structured args;
-    // custom_tool_call `input` (raw string) is preserved under {input}.
-    expect(tools.find((t) => t.name === "exec_command")?.args).toEqual({
-      cmd: "ls -la",
-      workdir: "/tmp/proj",
-    });
-    expect(tools.find((t) => t.name === "apply_patch")?.args).toEqual({
-      input: "*** Begin Patch\n*** Update File: /tmp/proj/a.txt",
-    });
-  });
-
-  it("returns full long assistant text without the old 4000-character truncation", () => {
-    const home = mkdtempSync(join(tmpdir(), "codex-home-"));
-    const cwd = "/tmp/proj";
-    const id = "id-long-assistant";
-    const longReply = "codex长回复".repeat(700);
-    writeRollout(home, "2026/06/24", `rollout-${id}.jsonl`, [
-      metaLine(id, cwd),
-      userItem("tell me everything"),
-      assistantItem(longReply),
-    ]);
-    const a = readCodexRecentHistory(cwd, id, 10, home).messages.find(
-      (m) => m.role === "assistant",
-    );
-    expect(a?.text).toBe(longReply);
-    expect(a?.text.length).toBeGreaterThan(4000);
-  });
-
-  it("matches the rollout by threadId even across date dirs; ignores other cwds", () => {
-    const home = mkdtempSync(join(tmpdir(), "codex-home-"));
-    const cwd = "/tmp/wanted";
-    const id = "id-wanted";
-    writeRollout(home, "2026/06/20", "rollout-other.jsonl", [
-      metaLine("id-other", "/tmp/other"),
-      userItem("nope"),
-    ]);
-    writeRollout(home, "2026/06/24", `rollout-${id}.jsonl`, [metaLine(id, cwd), userItem("yes")]);
-    const r = readCodexRecentHistory(cwd, id, 10, home);
-    expect(r.messages.map((m) => m.text)).toEqual(["yes"]);
-  });
-
   it("reads the newest resumed rollout of a thread, matching the room list", async () => {
     const home = mkdtempSync(join(tmpdir(), "codex-home-"));
     const cwd = "/tmp/resumed";
@@ -257,25 +155,8 @@ describe("readCodexRecentHistory", () => {
       utimesSync(newFile, newer, newer);
       const list = await listCodexSessionsForCwds([cwd], home);
       expect(list.sessions.map((s) => s.firstMessage)).toEqual([newest]);
-      expect(readCodexRecentHistory(cwd, id, 10, home).messages.map((m) => m.text)).toEqual([
-        newest,
-      ]);
+      expect(findCodexRolloutFile(home, cwd, id)).toBe(newFile);
     }
-  });
-
-  it("returns empty when the thread is not found", () => {
-    const home = mkdtempSync(join(tmpdir(), "codex-home-"));
-    expect(readCodexRecentHistory("/tmp/nope", "missing", 10, home).messages).toEqual([]);
-  });
-
-  it("returns empty when the sessions dir is absent", () => {
-    const home = mkdtempSync(join(tmpdir(), "codex-home-"));
-    expect(readCodexRecentHistory("/tmp/p", "id", 10, home)).toEqual({
-      messages: [],
-      hasMore: false,
-      totalCount: 0,
-      startIndex: 0,
-    });
   });
 });
 
@@ -333,7 +214,7 @@ describe("findCodexRolloutFile", () => {
     }
   });
 
-  it("streams split UTF-8 and an unterminated final line, keeping the requested window", () => {
+  it("streams split UTF-8 and an unterminated final line, without loading the file at once", () => {
     const home = mkdtempSync(join(tmpdir(), "codex-rollout-lines-"));
     const cwd = "/repo";
     const id = "same-thread";
@@ -351,12 +232,8 @@ describe("findCodexRolloutFile", () => {
     fs.appendFileSync(file, lines.map((line) => JSON.stringify(line)).join("\n"));
     const wholeFile = spyOn(fs, "readFileSync");
     try {
-      const first = readCodexRecentHistory(cwd, id, 1, home, 1);
-      expect(first.messages[0]?.text).toBe(text);
-      const page = readCodexRecentHistory(cwd, id, 3, home, 24);
-      expect(page.messages.map((m) => m.text)).toEqual(["row 20", "row 21", "row 22"]);
-      expect([page.startIndex, page.totalCount, page.hasMore]).toEqual([21, 51, true]);
-      expect(readCodexRecentHistory(cwd, id, 1, home).messages[0]?.text).toBe("row 49");
+      const records = Array.from(codexRolloutLines(file, cwd, id), (line) => JSON.parse(line));
+      expect(records).toEqual(lines);
       expect(wholeFile).not.toHaveBeenCalled();
     } finally {
       wholeFile.mockRestore();

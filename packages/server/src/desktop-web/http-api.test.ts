@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { open } from "node:fs/promises";
 import { SessionManager } from "@cjhyy/code-shell-core";
 import { ModelTraceStore, type ModelTraceRecord } from "@cjhyy/code-shell-core/internal";
+import { sessionAttachmentParamsV3 } from "@cjhyy/code-shell-core/session-v2";
 import { createDesktopWebApi, type DesktopWebApiOptions } from "./http-api.js";
 import { RemoteHostManager } from "../mobile-remote/remote-host-manager.js";
 import { TrustedDeviceStore } from "../mobile-remote/trusted-device-store.js";
@@ -1227,29 +1228,37 @@ test("history attachment HTTP binds the current paired device and releases cance
   const oneCancelled = deferred();
   let hold = true;
   const f = await fixture({
-    async sessionAttachment(deviceId, input, signal) {
+    async sessionAttachmentV3(deviceId, input, signal) {
       expect(deviceId).toBe(f.device.id);
       expect(input.sessionId).toBe("bound-session");
       if (hold) {
         await new Promise<void>((release) => {
-          signal.addEventListener("abort", () => {
-            release();
-            oneCancelled.resolve();
-          }, { once: true });
+          signal.addEventListener(
+            "abort",
+            () => {
+              release();
+              oneCancelled.resolve();
+            },
+            { once: true },
+          );
           pending.push(signal);
           if (pending.length === 4) allStarted.resolve();
         });
       }
-      return { status: "ok", mime: "text/html", name: "sample.html", bytes: Buffer.from("<p>bytes</p>") };
+      return {
+        status: "ok",
+        mime: "text/html",
+        name: "sample.html",
+        bytes: Buffer.from("<p>bytes</p>"),
+      };
     },
   });
   const cookie = await f.authenticate();
   const query = new URLSearchParams({
     hostId: "host",
-    projectId: "project",
     sessionId: "bound-session",
     itemId: "item",
-    after: "previous",
+    turnId: "turn",
     attachmentId: "att_1111111111111111_11111111-1111-1111-1111-111111111111",
   });
   const path = "/api/v1/session-attachments/content?" + query;
@@ -1294,9 +1303,9 @@ test("thumbnail derives only from an authorized history Item and shares its refe
   let conversions = 0;
   const original = Buffer.from("scoped original");
   const f = await fixture({
-    async sessionAttachment(deviceId, input) {
+    async sessionAttachmentV3(deviceId, input) {
       expect(deviceId).toBe(f.device.id);
-      if (input.projectId !== "owned-project") return { status: "denied" };
+      if (input.turnId !== "owned-turn") return { status: "denied" };
       if (input.itemId !== "owned-item") return { status: "missing" };
       expect(input).not.toHaveProperty("variant");
       return { status: "ok", name: "test.png", mime: "image/png", bytes: original };
@@ -1310,10 +1319,9 @@ test("thumbnail derives only from an authorized history Item and shares its refe
   });
   const query = new URLSearchParams({
     hostId: "host",
-    projectId: "owned-project",
     sessionId: "session",
     itemId: "owned-item",
-    after: "after",
+    turnId: "owned-turn",
     attachmentId: "att_1111111111111111_11111111-1111-1111-1111-111111111111",
   });
   const contents = "/api/v1/session-attachments/content?";
@@ -1322,9 +1330,9 @@ test("thumbnail derives only from an authorized history Item and shares its refe
   const cookie = await f.authenticate();
   expect((await f.request(thumbnail() + "&variant=thumbnail", cookie)).status).toBe(400);
   expect((await f.request(contents + query + "&variant=other", cookie)).status).toBe(400);
-  query.set("projectId", "another-project");
+  query.set("turnId", "another-turn");
   expect((await f.request(thumbnail(), cookie)).status).toBe(403);
-  query.set("projectId", "owned-project");
+  query.set("turnId", "owned-turn");
   query.set("itemId", "another-item");
   expect((await f.request(thumbnail(), cookie)).status).toBe(410);
   query.set("itemId", "owned-item");
@@ -1342,26 +1350,17 @@ test("thumbnail derives only from an authorized history Item and shares its refe
   expect(conversions).toBe(1);
 });
 
-test("room originals and thumbnails never use the work-session or generic file reader", async () => {
+test("old room coordinates cannot read originals or thumbnails", async () => {
   let calls = 0;
   const f = await fixture({
-    sessionAttachment: async () => {
+    sessionAttachmentV3: async () => {
+      calls++;
       throw Error("wrong reader");
     },
-    roomAttachment: async (deviceId, input) => {
+    sessionAttachmentThumbnail: () => {
       calls++;
-      expect(deviceId).toBe(f.device.id);
-      expect(input).toMatchObject({
-        seq: 7,
-        offset: 240,
-        thread: "thread",
-        roomId: "room_test_abc",
-      });
-      return input.workspace === f.cwd
-        ? { status: "ok", name: "same.png", mime: "image/png", bytes: Buffer.from("original") }
-        : { status: "denied" };
+      return { bytes: Buffer.from("thumb"), mime: "image/png" };
     },
-    sessionAttachmentThumbnail: () => ({ bytes: Buffer.from("thumb"), mime: "image/png" }),
   });
   const query = new URLSearchParams({
     hostId: "fixture",
@@ -1377,9 +1376,66 @@ test("room originals and thumbnails never use the work-session or generic file r
   expect((await f.request(path())).status).toBe(401);
   expect((await f.request(path() + "&seq=7", cookie)).status).toBe(400);
   expect((await f.request(path() + "&path=x", cookie)).status).toBe(400);
-  expect(await (await f.request(path() + "&variant=thumbnail", cookie)).text()).toBe("thumb");
-  expect(await (await f.request(path(), cookie)).text()).toBe("original");
-  query.set("workspace", f.other);
-  expect((await f.request(path(), cookie)).status).toBe(403);
-  expect(calls).toBe(3);
+  expect((await f.request(path(), cookie)).status).toBe(400);
+  expect((await f.request(path() + "&variant=thumbnail", cookie)).status).toBe(400);
+  expect(calls).toBe(0);
+});
+
+test("桌面 HTTP 用已配对设备和完整 v3 地址读取原图与缩略图", async () => {
+  const address = sessionAttachmentParamsV3.parse({
+    hostId: "主机 +&%",
+    sessionId: "session-1",
+    turnId: "轮次:一/二?#",
+    itemId: "条目 +&=%2F🖼️",
+    attachmentId: "att_1111111111111111_11111111-1111-1111-1111-111111111111",
+  });
+  const path = "/api/v1/session-attachments/content?" + new URLSearchParams(address);
+  const original = Buffer.from("原图");
+  const reads: [string, typeof address][] = [];
+  let conversions = 0;
+  let otherReads = 0;
+  function wrongReader(): never {
+    otherReads++;
+    throw new Error("非 v3 读取器");
+  }
+  const f = await fixture({
+    resolveWorkspace: wrongReader,
+    async sessionAttachmentV3(deviceId, input, signal) {
+      reads.push([deviceId, input]);
+      expect(signal.aborted).toBe(false);
+      if (input.itemId === "failed") throw new Error("private/fixture.png");
+      return { status: "ok", name: "图 (1)'*.png", mime: "image/png", bytes: original };
+    },
+    sessionAttachmentThumbnail({ bytes, mime }) {
+      conversions++;
+      expect(bytes).toBe(original);
+      return { bytes: Buffer.from("缩略图"), mime };
+    },
+  });
+  expect((await f.request(path)).status).toBe(401);
+  const cookie = await f.authenticate();
+  const file = await f.request(path, cookie);
+  const thumb = await f.request(path + "&variant=thumbnail", cookie);
+  expect([file.status, thumb.status]).toEqual([200, 200]);
+  expect(reads).toEqual([
+    [f.device.id, address],
+    [f.device.id, address],
+  ]);
+  expect(file.headers.get("content-disposition")).toBe(
+    "attachment; filename*=UTF-8''%E5%9B%BE%20%281%29%27%2a.png",
+  );
+  expect(thumb.headers.get("content-disposition")).toBe("inline");
+  for (const response of [file, thumb]) {
+    expect(response.headers.get("content-type")).toBe("image/png");
+    expect(response.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(response.headers.get("cache-control")).toBe("no-store");
+  }
+  expect(await file.text()).toBe("原图");
+  expect(await thumb.text()).toBe("缩略图");
+  const failed = new URLSearchParams({ ...address, itemId: "failed", variant: "thumbnail" });
+  const error = await f.request("/api/v1/session-attachments/content?" + failed, cookie);
+  expect(error.status).toBe(500);
+  expect(await error.json()).toEqual({ error: "桌面远程请求失败，请稍后重试。" });
+  expect(conversions).toBe(1);
+  expect(otherReads).toBe(0);
 });

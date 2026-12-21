@@ -31,7 +31,13 @@ export function externalRuntimeWorkbench(
           ctx.assertCurrent();
           return method === "external/start"
             ? start(
-                { id: "external:" + randomUUID(), identity: ctx.identity, method, params: params! },
+                {
+                  id: "external:" + randomUUID(),
+                  identity: ctx.identity,
+                  method,
+                  params: params!,
+                  ...(ctx.sessionProtocol === 3 && { sessionProtocol: 3 as const }),
+                },
                 ctx.assertCurrent,
               )
             : live(method, params!, ctx);

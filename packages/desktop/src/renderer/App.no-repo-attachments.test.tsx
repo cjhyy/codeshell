@@ -1,3 +1,4 @@
+import { seedDirectory, directoryProject } from "./test-utils/directory.fixture";
 import { afterAll, afterEach, beforeEach, expect, mock, test } from "bun:test";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import React, { act } from "react";
@@ -228,11 +229,9 @@ function installBridge() {
         aheadCommits: 0,
         hasUncommittedChanges: false,
       }),
-      getSessionTranscript: async () => [],
       subscribeSession: async () => ({ entries: [], nextSeq: 0 }),
       goalGet: async () => ({ goal: null }),
       listRuns: async () => [],
-      listDiskSessions: async () => ({ sessions: [], nextCursor: null }),
       onStreamEvent: off,
       onAutomationSession: off,
       onMobileSession: off,
@@ -361,16 +360,13 @@ beforeEach(async () => {
     "codeshell.view",
     JSON.stringify({ viewMode: "chat", sidebarCollapsed: false, inspectorCollapsed: false }),
   );
-  storage.setItem(
-    "codeshell.sessionIndex.repoA",
-    JSON.stringify({
-      activeSessionId: "session-a",
-      sessions: [
-        { id: "session-a", engineSessionId: "engine-a", title: "A", createdAt: 1, updatedAt: 2 },
-        { id: "session-b", engineSessionId: "engine-b", title: "B", createdAt: 1, updatedAt: 2 },
-      ],
-    }),
-  );
+  seedDirectory("repoA", {
+    activeSessionId: "session-a",
+    sessions: [
+      { id: "session-a", engineSessionId: "engine-a", title: "A", createdAt: 1, updatedAt: 2 },
+      { id: "session-b", engineSessionId: "engine-b", title: "B", createdAt: 1, updatedAt: 2 },
+    ],
+  });
   installBridge();
   chatProps = null;
   sidebarProps = null;
@@ -429,15 +425,11 @@ async function selectDraft(projectId: string | null) {
   expect(chatProps?.conversationRootStatus).toBe("ok");
   expect(chatProps?.conversationRoot).toBe(projectId === null ? noRepoCwd : "/fixture/repo-a");
   expect(chatProps?.conversationRootId).toBe(projectId === null ? null : "root-a");
-  const index = JSON.parse(
-    storage.getItem(`codeshell.sessionIndex.${projectId ?? "__no_repo__"}`)!,
-  );
+  const index = structuredClone(directoryProject(projectId ?? "__no_repo__"));
   expect(index.activeSessionId).toBeNull();
 }
 function pendingOwner(projectId: string | null) {
-  const index = JSON.parse(
-    storage.getItem(`codeshell.sessionIndex.${projectId ?? "__no_repo__"}`)!,
-  );
+  const index = structuredClone(directoryProject(projectId ?? "__no_repo__"));
   const owner = index.sessions.find((session: any) => session.id === index.activeSessionId);
   expect(owner).toBeDefined();
   expect(owner.pendingFirstRun).toBe(true);
@@ -572,7 +564,7 @@ test("a first image still materializes a no-repo draft under the fake Main cwd",
 
 test("a restored no-repo pending row without this App's prepare token cannot stage", async () => {
   await selectDraft(null);
-  const index = JSON.parse(storage.getItem("codeshell.sessionIndex.__no_repo__")!);
+  const index = structuredClone(directoryProject(null));
   index.sessions.push({
     id: "restored-no-repo",
     title: "Restored pending",
@@ -580,7 +572,7 @@ test("a restored no-repo pending row without this App's prepare token cannot sta
     updatedAt: 2,
     pendingFirstRun: true,
   });
-  storage.setItem("codeshell.sessionIndex.__no_repo__", JSON.stringify(index));
+  seedDirectory(null, index);
   const select = sidebarProps?.onSelectSession;
   expect(typeof select).toBe("function");
   await act(async () => {
@@ -598,9 +590,9 @@ test("revoking an App-created no-repo row's pending marker invalidates its prepa
   await selectDraft(null);
   await dropPdf(`${noRepoCwd}/revoked-pending.pdf`);
   const owner = pendingOwner(null);
-  const index = JSON.parse(storage.getItem("codeshell.sessionIndex.__no_repo__")!);
+  const index = structuredClone(directoryProject(null));
   index.sessions.find((session: any) => session.id === owner.id).pendingFirstRun = false;
-  storage.setItem("codeshell.sessionIndex.__no_repo__", JSON.stringify(index));
+  seedDirectory(null, index);
   const select = sidebarProps?.onSelectSession;
   expect(typeof select).toBe("function");
   await act(async () => {
@@ -611,7 +603,7 @@ test("revoking an App-created no-repo row's pending marker invalidates its prepa
   expect(chatProps?.configurationTarget).toEqual({ noRepo: true });
   expect(chatProps?.configurationAvailable).toBe(true);
   expect(chatProps?.conversationRootStatus).toBe("loading");
-  const current = JSON.parse(storage.getItem("codeshell.sessionIndex.__no_repo__")!);
+  const current = structuredClone(directoryProject(null));
   expect(current.sessions.find((session: any) => session.id === owner.id).pendingFirstRun).toBe(
     false,
   );
@@ -631,7 +623,7 @@ test("a resolved corrupt no-repo Session authority rejects an existing prepare t
     },
   });
   await dropPdf(`${noRepoCwd}/corrupt-authority.pdf`);
-  const index = JSON.parse(storage.getItem("codeshell.sessionIndex.__no_repo__")!);
+  const index = structuredClone(directoryProject(null));
   const owner = index.sessions.find((session: any) => session.id === index.activeSessionId);
   expect(owner).toBeDefined();
   expect(owner.pendingFirstRun).toBe(true);

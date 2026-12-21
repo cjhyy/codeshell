@@ -1,5 +1,151 @@
+import {
+  SessionLiveConnection,
+  SessionLiveSource,
+  type LiveAnswer,
+  type LiveNotice,
+  type LiveParams,
+  type LiveBatch,
+} from "./services/session-live-subscriptions.js";
+import { readSessionLive } from "./services/session-live-read.js";
+import {
+  SessionDirectoryService,
+  DirectoryError,
+  directoryMethods,
+  directoryModels,
+  type DirectoryAuthority,
+  type DirectoryRead,
+} from "./services/session-directory-service.js";
+import {
+  SessionDirectorySubscriptions,
+  type DirectoryNotice,
+} from "./services/session-directory-subscriptions.js";
+import {
+  type DirectoryAnswer,
+  type DirectoryCandidate,
+  type DirectoryCommand,
+  type DirectorySnapshot,
+  type DirectoryView,
+} from "./services/session-directory-query.js";
+import { recoverSessionHistory } from "./services/session-history-recovery.js";
+import { SESSION_HISTORY_FILE } from "./services/session-history-store.js";
+import { openSessionHistory } from "./services/session-history-open.js";
+import {
+  fitsSessionChanges,
+  fitsSessionOpen,
+  sessionHistoryReply,
+} from "./services/session-history-reply.js";
+import {
+  createSessionHistoryWorker,
+  type SessionHistoryReadCommand,
+  type SessionHistoryReadReply,
+} from "./services/session-history-worker.js";
+import {
+  resolveSessionSettings,
+  sessionPermission,
+  sessionSettingDefaults,
+  settingDefaultsLayer,
+  type ResolvedSessionSettings,
+  type SessionSettingDefaults,
+  type SettingDefaultsLayer,
+} from "./services/session-settings.js";
+import {
+  admitRunSettings,
+  runProofAutoApproves,
+  type AutoDecisionRequest,
+  type RunAdmission,
+  type RunAdmissionResult,
+  type RunPermissionMode,
+  type RunProof,
+  type RunSettingsRequest,
+  type RunSettingsSession,
+} from "./services/session-run-settings.js";
+import type {
+  DirectorySource,
+  DirectoryWrite,
+  RegisteredSource,
+  SessionMeta,
+} from "./services/session-directory-writes.js";
+import {
+  announcedDecision,
+  decisionEventPublisher,
+  fileDecisionLedger,
+  SessionLiveDecisions,
+  type DecisionItem,
+  type DecisionLedger,
+  type DecisionTerminalEvent,
+  type LiveDecision,
+  type SessionPending,
+} from "./services/session-live-decisions.js";
+import {
+  SessionV2Directory,
+  type SessionDirectoryWriteAccess,
+  type SessionV2Registration,
+} from "./services/session-v2-directory.js";
+
 export {
   readSessionAttachment,
   type SessionAttachmentRead,
 } from "./services/session-attachment.js";
-export { SessionV2Directory, type SessionV2Registration } from "./services/session-v2-directory.js";
+export {
+  SessionDirectoryService,
+  DirectoryError,
+  directoryMethods,
+  directoryModels,
+  type DirectoryAuthority,
+  type DirectoryRead,
+  SessionLiveConnection,
+  SessionLiveSource,
+  type LiveAnswer,
+  type LiveNotice,
+  type LiveParams,
+  type LiveBatch,
+  readSessionLive,
+  SessionDirectorySubscriptions,
+  type DirectoryNotice,
+  type DirectoryAnswer,
+  type DirectoryCandidate,
+  type DirectoryCommand,
+  type DirectorySnapshot,
+  type DirectoryView,
+  admitRunSettings,
+  announcedDecision,
+  createSessionHistoryWorker,
+  decisionEventPublisher,
+  fileDecisionLedger,
+  SessionLiveDecisions,
+  type DecisionItem,
+  type DecisionLedger,
+  type DecisionTerminalEvent,
+  type LiveDecision,
+  type SessionPending,
+  runProofAutoApproves,
+  type AutoDecisionRequest,
+  type RunAdmission,
+  type RunAdmissionResult,
+  type RunPermissionMode,
+  type RunProof,
+  type RunSettingsRequest,
+  type RunSettingsSession,
+  resolveSessionSettings,
+  fitsSessionChanges,
+  fitsSessionOpen,
+  sessionHistoryReply,
+  recoverSessionHistory,
+  openSessionHistory,
+  SESSION_HISTORY_FILE,
+  sessionPermission,
+  sessionSettingDefaults,
+  settingDefaultsLayer,
+  SessionV2Directory,
+  type DirectorySource,
+  type DirectoryWrite,
+  type RegisteredSource,
+  type ResolvedSessionSettings,
+  type SessionDirectoryWriteAccess,
+  type SessionMeta,
+  type SessionSettingDefaults,
+  type SettingDefaultsLayer,
+  type SessionHistoryReadCommand,
+  type SessionHistoryReadReply,
+  type SessionV2Registration,
+};

@@ -15,6 +15,8 @@
 import { describe, expect, test } from "bun:test";
 import { CodexEventTranslator } from "./event-translator.js";
 
+const source = (itemId: string) => ({ channel: "externalRuntime", itemId });
+
 function translator(threadId = "thread-a") {
   return new CodexEventTranslator({ threadId, sessionId: "sess-a" });
 }
@@ -80,7 +82,7 @@ describe("CodexEventTranslator", () => {
       method: "item/agentMessage/delta",
       params: { threadId: "thread-a", turnId: "t1", itemId: "i1", delta: "Hel" },
     });
-    expect(events).toEqual([{ type: "text_delta", text: "Hel" }]);
+    expect(events).toEqual([{ type: "text_delta", text: "Hel", itemSource: source("i1") }]);
   });
 
   test("turn numbers increment across turns", () => {
@@ -193,7 +195,13 @@ describe("CodexEventTranslator", () => {
     expect(started).toEqual([
       {
         type: "tool_use_start",
-        toolCall: { id: "i1", toolName: "commandExecution", args: { command: "ls -la" } },
+        toolCall: {
+          id: "i1",
+          toolName: "commandExecution",
+          args: { command: "ls -la" },
+          presentation: "commandExecution",
+        },
+        itemSource: source("i1"),
       },
     ]);
 
@@ -209,7 +217,13 @@ describe("CodexEventTranslator", () => {
     expect(completed).toEqual([
       {
         type: "tool_result",
-        result: { id: "i1", toolName: "commandExecution", result: "total 0" },
+        result: {
+          id: "i1",
+          toolName: "commandExecution",
+          presentation: "commandExecution",
+          result: "total 0",
+        },
+        itemSource: source("i1"),
       },
     ]);
   });
@@ -239,10 +253,12 @@ describe("CodexEventTranslator", () => {
           result: {
             id: "command-failed",
             toolName: "commandExecution",
+            presentation: "commandExecution",
             result: output,
             error: `Command exited with code ${exitCode}.`,
             isError: true,
           },
+          itemSource: source("command-failed"),
         },
       ]);
     },
@@ -260,7 +276,13 @@ describe("CodexEventTranslator", () => {
     expect(events).toEqual([
       {
         type: "tool_result",
-        result: { id: "command-ok", toolName: "commandExecution", result: "ok" },
+        result: {
+          id: "command-ok",
+          toolName: "commandExecution",
+          presentation: "commandExecution",
+          result: "ok",
+        },
+        itemSource: source("command-ok"),
       },
     ]);
   });
@@ -279,7 +301,14 @@ describe("CodexEventTranslator", () => {
       expect(events).toEqual([
         {
           type: "tool_result",
-          result: { id: "failed-item", toolName: type, error: `${type} failed.`, isError: true },
+          result: {
+            id: "failed-item",
+            toolName: type,
+            presentation: type,
+            error: `${type} failed.`,
+            isError: true,
+          },
+          itemSource: source("failed-item"),
         },
       ]);
     },
@@ -300,9 +329,11 @@ describe("CodexEventTranslator", () => {
         result: {
           id: "declined-item",
           toolName: type,
+          presentation: type,
           error: `${type} was declined.`,
           isError: true,
         },
+        itemSource: source("declined-item"),
       },
     ]);
   });
@@ -329,10 +360,12 @@ describe("CodexEventTranslator", () => {
         result: {
           id: "command-error",
           toolName: "commandExecution",
+          presentation: "commandExecution",
           result: "partial output",
           error: "executable is unavailable",
           isError: true,
         },
+        itemSource: source("command-error"),
       },
     ]);
   });
@@ -359,7 +392,8 @@ describe("CodexEventTranslator", () => {
           item: { id: "m1", type: "agentMessage", text: "done" },
         },
       }),
-    ).toEqual([]);
+      // A completion delivered without deltas is still the item's text, never a tool card.
+    ).toEqual([{ type: "text_delta", text: "done", itemSource: source("m1") }]);
   });
 
   test("provider token usage reaches the CodeShell usage stream", () => {
@@ -817,8 +851,13 @@ describe("codex tool arguments that only appear on completion", () => {
         type: "tool_use_args_delta",
         toolCallId: "w1",
         args: { query: "紫金矿业 2026 半年报" },
+        itemSource: source("w1"),
       },
-      { type: "tool_result", result: { id: "w1", toolName: "webSearch" } },
+      {
+        type: "tool_result",
+        result: { id: "w1", toolName: "webSearch", presentation: "webSearch" },
+        itemSource: source("w1"),
+      },
     ]);
   });
 
@@ -849,7 +888,13 @@ describe("codex tool arguments that only appear on completion", () => {
     expect(completed).toEqual([
       {
         type: "tool_result",
-        result: { id: "c1", toolName: "commandExecution", result: "total 0" },
+        result: {
+          id: "c1",
+          toolName: "commandExecution",
+          presentation: "commandExecution",
+          result: "total 0",
+        },
+        itemSource: source("c1"),
       },
     ]);
   });

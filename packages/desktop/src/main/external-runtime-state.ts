@@ -7,7 +7,6 @@ import {
   persistExternalRuntimeModel,
 } from "./external-runtime-session-setup.js";
 import { preserveLegacyAcpTarget } from "./external-runtime-binding-identity.js";
-import { isAcpQuestionCall } from "./external-runtime-output.js";
 import { lstatSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -36,6 +35,7 @@ import {
   isEphemeralSessionState,
   type HistoryAttachmentInput,
 } from "@cjhyy/code-shell-core/internal";
+import { boundedTerminalText } from "../shared/external-terminal-text.js";
 import type { ExternalMemorySnapshot } from "./external-runtime-memory.js";
 import { captureExternalRuntimeUsage } from "./external-runtime-usage.js";
 import {
@@ -50,10 +50,9 @@ import {
 } from "@cjhyy/code-shell-capability-coding/external-runtimes";
 
 import {
-  externalRunTerminal,
+  findExternalSubmissionReceipt,
   type ExternalRuntimeReceipt,
   type ExternalRuntimeTurnOutcome,
-  type OrphanedExternalReceipt,
 } from "./external-runtime-receipt.js";
 
 type RecordedExternalRuntimeTurnInput = ExternalRuntimeTurnInput & {
@@ -81,79 +80,7 @@ export type { ExternalRuntimeTurnOutcome } from "./external-runtime-receipt.js";
 /** Bounded inline receipt payload. Larger output remains addressable by its logical run. */
 const MAX_RECEIPT_PAYLOAD_BYTES = 256 * 1024;
 
-/** UTF-16 units of a final answer an external run's `turn_complete.text` carries. */
-export const EXTERNAL_TERMINAL_TEXT_MAX = 32 * 1024;
-
-function boundedTerminalText(text: string): string {
-  if (text.length <= EXTERNAL_TERMINAL_TEXT_MAX) return text;
-  let end = EXTERNAL_TERMINAL_TEXT_MAX;
-  // Never end on half a surrogate pair.
-  const last = text.charCodeAt(end - 1);
-  if (last >= 0xd800 && last <= 0xdbff) end -= 1;
-  return `${text.slice(0, end)}…`;
-}
-
-/** A legacy or incomplete submission still owns its ID without a replayable receipt. */
-export function findExternalSubmissionReceipt(
-  sessionId: string,
-  accepted: TranscriptEvent | undefined,
-  input: RecordedExternalRuntimeTurnInput,
-  inputDigest: string | undefined,
-  findReceipt: (turnId: string) => Record<string, unknown> | undefined,
-  orphaned?: OrphanedExternalReceipt,
-): ExternalRuntimeTurnOutcome | undefined {
-  const operationId = input.clientMessageId;
-  if (!operationId || (!accepted && !orphaned)) return undefined;
-
-  const turnId = accepted?.id ?? orphaned?.turnId;
-  const record = accepted ? findReceipt(accepted.id) : orphaned?.record;
-  const terminal =
-    record && record.operationId === operationId && record.turnId === turnId
-      ? externalRunTerminal(record)
-      : undefined;
-  const saved = accepted?.data.externalRuntimeSubmission as { inputDigest?: unknown } | undefined;
-  const savedDigest = accepted ? saved?.inputDigest : terminal && record?.inputDigest;
-  if (
-    (typeof savedDigest === "string" && savedDigest !== inputDigest) ||
-    (!saved &&
-      accepted?.data.role === "user" &&
-      (input.transcriptContent ?? textWithAttachmentReferences(input)) !== accepted.data.content)
-  ) {
-    throw Object.assign(
-      new Error("External operation ID was already recorded with different input or target"),
-      {
-        code: "EXTERNAL_RUNTIME_OPERATION_CONFLICT",
-      },
-    );
-  }
-  const receipt = turnId ? { operationId, sessionId, turnId } : undefined;
-  if (
-    !receipt ||
-    !record ||
-    !terminal ||
-    !inputDigest ||
-    savedDigest !== inputDigest ||
-    (typeof record.inputDigest === "string" && record.inputDigest !== inputDigest)
-  ) {
-    return { ok: false, reason: "replay_incomplete", streamed: true, ...(receipt && { receipt }) };
-  }
-  return {
-    ok: terminal.reason === "completed",
-    reason: terminal.reason,
-    streamed: true,
-    ...(terminal.completionKind ? { completionKind: terminal.completionKind } : {}),
-    ...(typeof record.text === "string" ? { text: record.text } : {}),
-    ...(record.profileResult &&
-    typeof record.profileResult === "object" &&
-    !Array.isArray(record.profileResult)
-      ? { profileResult: structuredClone(record.profileResult) as Record<string, unknown> }
-      : {}),
-    receipt: {
-      ...receipt,
-      ...(record.outputReferenced === true ? { outputReferenced: true } : {}),
-    },
-  };
-}
+export { findExternalSubmissionReceipt } from "./external-runtime-receipt.js";
 
 /**
  * Persists an externally-driven turn into the same transcript/state files the
@@ -162,6 +89,8 @@ export function findExternalSubmissionReceipt(
  */
 export class ExternalRuntimeSessionRecorder {
   private readonly manager = new SessionManager();
+  private createdAt?: number;
+  readonly creation: ReturnType<typeof openExternalRuntimeSession>["creation"];
   private readonly independentOutput = new SessionOutputPublisher(
     () => this.manager.getStorageDir(),
     "host",
@@ -204,6 +133,8 @@ export class ExternalRuntimeSessionRecorder {
   private finalText = "";
   /** The text after the last tool call: the run's final answer (`turn_complete.text`). */
   private replyText = "";
+  private titleRun?: string;
+  private titleReply = "";
   private pendingToolBlocks: ContentBlock[] = [];
   /**
    * Tool calls opened but not yet written to the append-only transcript, keyed
@@ -215,7 +146,7 @@ export class ExternalRuntimeSessionRecorder {
     string,
     { toolName: string; args: Record<string, unknown>; block: ContentBlock }
   >();
-  private readonly unresolvedTools = new Map<string, { toolName: string; acpQuestion: boolean }>();
+  private readonly unresolvedTools = new Map<string, { toolName: string; question: boolean }>();
   private usage: UsageSnapshot = {
     promptTokens: 0,
     completionTokens: 0,
@@ -241,6 +172,7 @@ export class ExternalRuntimeSessionRecorder {
     private readonly usageAccounting = runtimeUsageAccounting(
       builtinExternalRuntimes.get(provider)!,
     ),
+    intent?: import("./external-runtime-start-request.js").ExternalRuntimeStartRequest["creation"],
   ) {
     this.failureTextIsErrorOnly = sessionKind === "pet";
     const bundle = openExternalRuntimeSession(
@@ -251,7 +183,10 @@ export class ExternalRuntimeSessionRecorder {
       provider,
       sessionKind,
       projectBinding,
+      intent,
     );
+    this.creation = bundle.creation;
+    if (bundle.created) this.createdAt = bundle.state.startedAt;
     this.transcript = bundle.transcript;
     for (const { data } of this.transcript.getEvents("external_run_result"))
       this.rememberReceipt(data);
@@ -268,6 +203,27 @@ export class ExternalRuntimeSessionRecorder {
       preserveLegacyAcpTarget(bundle.state);
       persistExternalRuntimeModel(this.manager, sessionId, bundle.state, model, provider);
     }
+  }
+
+  private registered = false;
+
+  async registerReady(
+    service: import("./external-runtime-service-deps.js").ExternalRuntimeServiceDeps["creation"],
+    acceptedOccurrence?: string,
+  ) {
+    if (!service || this.registered || this.creation?.occurrence !== acceptedOccurrence) return;
+    this.assertBindingOwner();
+    if (this.creation) await service.external(this.creation);
+    else
+      await service
+        .confirmRuntime?.({
+          sessionId: this.sessionId,
+          runtime: this.provider,
+          createdAt: this.startedAt,
+        })
+        .catch(service.failed);
+    this.assertBindingOwner();
+    this.registered = true;
   }
 
   assertBindingOwner(): void {
@@ -502,6 +458,14 @@ export class ExternalRuntimeSessionRecorder {
           ? { clientMessageId: input.clientMessageId }
           : {}),
       };
+      this.titleRun =
+        !state.runId &&
+        !state.turnCount &&
+        !input.injected &&
+        state.kind === "work" &&
+        !state.ephemeral
+          ? user.id
+          : undefined;
       this.runId = user.id;
       this.runClosed = false;
       this.awaitingGoalReply = !!reply;
@@ -546,6 +510,9 @@ export class ExternalRuntimeSessionRecorder {
     if (resumedReply) return undefined;
     return this.appendDurable({
       ...outputUserMessage(user.data, this.sessionId, this.cwd),
+      // The durable input precedes session_started. The fold reads the event,
+      // not the frame envelope, and needs the admitted run even on the first input.
+      runId: this.runId,
       timestamp: user.timestamp,
     });
   }
@@ -563,6 +530,7 @@ export class ExternalRuntimeSessionRecorder {
     this.textBuffer = "";
     this.finalText = "";
     this.replyText = "";
+    this.titleReply = "";
     this.pendingToolBlocks = [];
     this.unresolvedTools.clear();
     this.usageAtTurnStart = { ...this.usage };
@@ -728,7 +696,10 @@ export class ExternalRuntimeSessionRecorder {
   }
 
   startEvent(): StreamEvent {
+    const createdSessionAt = this.createdAt;
+    this.createdAt = undefined;
     return this.appendDurable({
+      ...(createdSessionAt !== undefined && { createdSessionAt }),
       type: "session_started",
       sessionId: this.sessionId,
       runId: this.runId,
@@ -999,6 +970,13 @@ export class ExternalRuntimeSessionRecorder {
       throw new Error("Session output owner was closed");
     if (this.persistenceFailed) throw new Error("Session output recovery is incomplete");
     if (this.outcome || this.runClosed) return undefined;
+    if (this.titleRun && !("agentId" in event && event.agentId)) {
+      if (event.type === "tool_use_start" || event.type === "tool_result") this.titleReply = "";
+      if (event.type === "text_delta" && this.titleReply.length < 2000)
+        this.titleReply = (this.titleReply + event.text).slice(0, 2000);
+      if (event.type === "turn_complete" && !this.titleReply && event.text)
+        this.titleReply = event.text.slice(0, 2000);
+    }
     switch (event.type) {
       case "text_delta":
         // Assistant prose after a tool call closes that call's block, so settle
@@ -1033,7 +1011,7 @@ export class ExternalRuntimeSessionRecorder {
         });
         this.unresolvedTools.set(event.toolCall.id, {
           toolName: event.toolCall.toolName,
-          acpQuestion: isAcpQuestionCall(event.toolCall),
+          question: event.toolCall.presentation === "question",
         });
         break;
       }
@@ -1201,9 +1179,19 @@ export class ExternalRuntimeSessionRecorder {
    * bounded: the answer was already streamed (and journaled) as deltas, and a
    * terminal larger than a Session's live snapshot would evict all of it.
    */
-  private completedText(reason: TerminalReason): { text?: string } {
+  private completedText(reason: TerminalReason): { text?: string; textTruncated?: true } {
     if (reason !== "completed" || this.lastError || !this.replyText.trim()) return {};
-    return { text: boundedTerminalText(this.replyText) };
+    return boundedTerminalText(this.replyText);
+  }
+
+  firstAnswer(runId: string) {
+    return this.titleRun === runId &&
+      this.runId === runId &&
+      this.runClosed &&
+      !this.lastError &&
+      !this.persistenceFailed
+      ? this.titleReply
+      : undefined;
   }
 
   /** Whether this turn already received (or synthesized) its terminal boundary. */
@@ -1283,9 +1271,14 @@ export class ExternalRuntimeSessionRecorder {
     // tool_result in the transcript.
     this.commitAllDeferredToolUses();
     this.flushToolUseMessage();
-    for (const [toolCallId, { toolName, acpQuestion }] of this.unresolvedTools) {
-      if (acpQuestion) {
-        const result: ToolResult = { id: toolCallId, toolName, question: { status: "cancelled" } };
+    for (const [toolCallId, { toolName, question }] of this.unresolvedTools) {
+      if (question) {
+        const result: ToolResult = {
+          id: toolCallId,
+          toolName,
+          presentation: "question",
+          question: { status: "cancelled" },
+        };
         this.appendQuestionResult(result);
         const event = this.appendDurable({ type: "tool_result", result });
         this.unresolvedTools.delete(toolCallId);

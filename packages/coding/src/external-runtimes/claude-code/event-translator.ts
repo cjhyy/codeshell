@@ -13,12 +13,23 @@
  * at `content_block.id`. This translator emits text deltas for the direct
  * stream. The runtime reconciles those deltas with assistant envelopes on resume.
  *
+ * Item identity is Claude's own: text and thinking are the API message id from
+ * `message_start` plus the block's original `index`; tools are the `tool_use`
+ * id. A frame `uuid` names one frame, never a message. Raw indexes restart in
+ * every message and every sub-agent (`parent_tool_use_id`), so blocks are kept
+ * per parent and replaced by each `message_start`.
+ *
  * §15.2 still applies: a CodeShell Host Tool already emits its own lifecycle
  * through `ToolExecutor`, so a `mcp__codeshell_tools__*` tool_use must NOT get a
  * second card here. Claude namespaces MCP tools with that prefix, which is what
  * makes the distinction reliable.
  */
-import type { StreamEvent, TerminalReason } from "@cjhyy/code-shell-core/extension";
+import {
+  claudeCodeToolPresentation,
+  type StreamEvent,
+  type TerminalReason,
+} from "@cjhyy/code-shell-core/extension";
+import { externalItemSource as itemSource, visiblePresentation } from "../shared/item-source.js";
 
 export interface ClaudeEventTranslatorOptions {
   /** CodeShell business session id, for correlating logs. */
@@ -108,6 +119,11 @@ export class ClaudeEventTranslator {
   /** Accumulates `input_json_delta` per tool block so args land as one object. */
   private readonly toolInput = new Map<string, { name: string; json: string }>();
   /**
+   * The open message of each parent (root is `""`): its API id, when the CLI
+   * sent one, and which `tool_use` id each raw block index belongs to.
+   */
+  private readonly messages = new Map<string, { id?: string; tools: Map<number, string> }>();
+  /**
    * Prompt usage of the latest top-level model request in this turn. A
    * `result.usage` sums every request since the previous `result`, which is
    * right for accounting but overstates the context N-fold (each request
@@ -131,6 +147,7 @@ export class ClaudeEventTranslator {
   beginTurn(): void {
     this.terminal = false;
     this.toolInput.clear();
+    this.messages.clear();
     this.lastRequestUsage = undefined;
     this.resultUsage = undefined;
     this.supersededUsage = undefined;
@@ -193,7 +210,10 @@ export class ClaudeEventTranslator {
     const type = str(event?.type);
     if (!event || !type) return [];
 
+    const parent = typeof message.parent_tool_use_id === "string" ? message.parent_tool_use_id : "";
     if (type === "message_start") {
+      const id = str(asRecord(event.message)?.id);
+      this.messages.set(parent, { ...(id ? { id } : {}), tools: new Map() });
       // A sub-agent's request (Task tool) carries its parent tool id; its prompt
       // is not this conversation's context.
       if (message.parent_tool_use_id == null) {
@@ -204,17 +224,28 @@ export class ClaudeEventTranslator {
       return [{ type: "stream_request_start", turnNumber: this.turnNumber }];
     }
 
+    const index =
+      Number.isSafeInteger(event.index) && (event.index as number) >= 0
+        ? (event.index as number)
+        : undefined;
     if (type === "content_block_start") {
       const block = asRecord(event.content_block);
       if (str(block?.type) !== "tool_use") return [];
       const id = str(block?.id);
       const name = str(block?.name);
       if (!id || !name) return [];
-      // Track it even when suppressed, so its input deltas do not leak into the
-      // next block's arguments.
+      // Track it even when suppressed, so its input deltas do not leak into
+      // another block's arguments.
       this.toolInput.set(id, { name, json: "" });
+      if (index !== undefined) this.messageOf(parent).tools.set(index, id);
       if (this.isCodeshellHostTool(name)) return [];
-      return [{ type: "tool_use_start", toolCall: { id, toolName: name, args: {} } }];
+      return [
+        {
+          type: "tool_use_start",
+          toolCall: { id, toolName: name, args: {}, presentation: presentationOf(name) },
+          itemSource: itemSource(id),
+        },
+      ];
     }
 
     if (type === "content_block_delta") {
@@ -222,18 +253,21 @@ export class ClaudeEventTranslator {
       const deltaType = str(delta?.type);
       if (deltaType === "text_delta") {
         const text = str(delta?.text);
-        return text ? [{ type: "text_delta", text }] : [];
+        return text ? [{ type: "text_delta", text, ...this.blockSource(parent, index) }] : [];
       }
       if (deltaType === "thinking_delta") {
         // Same event the native engine emits for extended thinking. The
         // accompanying `signature_delta` is an opaque integrity token, not text.
         const text = str(delta?.thinking);
-        return text ? [{ type: "thinking_delta", text }] : [];
+        return text ? [{ type: "thinking_delta", text, ...this.blockSource(parent, index) }] : [];
       }
       if (deltaType === "input_json_delta") {
         // Arguments stream as JSON fragments; buffer and emit once complete.
+        // The fragment belongs to the tool at this index of this parent's
+        // message, never to whichever tool opened last.
         const partial = typeof delta?.partial_json === "string" ? delta.partial_json : "";
-        const pending = this.currentTool();
+        const id = index === undefined ? undefined : this.messages.get(parent)?.tools.get(index);
+        const pending = id === undefined ? undefined : this.toolInput.get(id);
         if (pending) pending.json += partial;
         return [];
       }
@@ -241,24 +275,30 @@ export class ClaudeEventTranslator {
     }
 
     if (type === "content_block_stop") {
-      return this.flushToolArgs();
+      const tools = this.messages.get(parent)?.tools;
+      const id = index === undefined ? undefined : tools?.get(index);
+      if (id === undefined) return [];
+      tools!.delete(index!);
+      return this.flushToolArgs(id);
     }
     return [];
   }
 
-  /** The most recently opened tool block — deltas belong to it. */
-  private currentTool(): { name: string; json: string } | undefined {
-    let last: { name: string; json: string } | undefined;
-    for (const value of this.toolInput.values()) last = value;
-    return last;
+  private messageOf(parent: string): { id?: string; tools: Map<number, string> } {
+    let open = this.messages.get(parent);
+    if (!open) this.messages.set(parent, (open = { tools: new Map() }));
+    return open;
   }
 
-  private flushToolArgs(): StreamEvent[] {
-    const entries = [...this.toolInput.entries()];
-    const latest = entries.at(-1);
-    if (!latest) return [];
-    const [id, pending] = latest;
-    if (this.isCodeshellHostTool(pending.name)) return [];
+  /** Message id and original block index; nothing when either is unknown. */
+  private blockSource(parent: string, index: number | undefined) {
+    const id = this.messages.get(parent)?.id;
+    return id === undefined || index === undefined ? {} : { itemSource: itemSource(id, index) };
+  }
+
+  private flushToolArgs(id: string): StreamEvent[] {
+    const pending = this.toolInput.get(id);
+    if (!pending || this.isCodeshellHostTool(pending.name)) return [];
     if (!pending.json) return [];
     let args: Record<string, unknown>;
     try {
@@ -269,7 +309,7 @@ export class ClaudeEventTranslator {
       // already told the UI which tool is running.
       return [];
     }
-    return [{ type: "tool_use_args_delta", toolCallId: id, args }];
+    return [{ type: "tool_use_args_delta", toolCallId: id, args, itemSource: itemSource(id) }];
   }
 
   /** Tool results arrive as a `user` message carrying `tool_result` blocks. */
@@ -294,14 +334,17 @@ export class ClaudeEventTranslator {
                 .filter(Boolean)
                 .join("\n")
             : undefined;
+      const toolName = known?.name ?? "unknown";
       events.push({
         type: "tool_result",
         result: {
           id,
-          toolName: known?.name ?? "unknown",
+          toolName,
+          presentation: presentationOf(toolName),
           ...(text !== undefined ? { result: text } : {}),
           ...(block?.is_error === true ? { isError: true } : {}),
         },
+        itemSource: itemSource(id),
       });
     }
     return events;
@@ -364,4 +407,8 @@ export class ClaudeEventTranslator {
   private isCodeshellHostTool(toolName: string): boolean {
     return toolName.startsWith(`mcp__${this.codeshellServer}__`);
   }
+}
+
+function presentationOf(toolName: string) {
+  return visiblePresentation(claudeCodeToolPresentation(toolName));
 }

@@ -224,6 +224,7 @@ describe("ESLint CodeShell package boundary guards", () => {
         [
           'import { PanelAppLifecycleRuntime } from "@cjhyy/code-shell-core/browser/panel-app-runtime";',
           'import { mobile } from "@cjhyy/code-shell-web";',
+          'export { SessionClient } from "@cjhyy/code-shell-session-client";',
           'import type { StreamEvent } from "@cjhyy/code-shell-core";',
           "export const runtime = new PanelAppLifecycleRuntime<unknown, Record<string, unknown>>();",
           "export const translations = mobile;",
@@ -234,6 +235,24 @@ describe("ESLint CodeShell package boundary guards", () => {
 
       expect(`${result.stdout}\n${result.stderr}`).toBe("\n");
       expect(result.status).toBe(0);
+    },
+    LINT_PROBE_TIMEOUT_MS,
+  );
+
+  it(
+    "rejects Session client internals by both package and relative paths",
+    () => {
+      for (const specifier of [
+        "@cjhyy/code-shell-session-client/dist/index.js",
+        "../../../session-client/src/index.js",
+      ]) {
+        const result = lintStdin(
+          "packages/desktop/src/renderer/__lint_session_probe__.ts",
+          `export { SessionClient } from "${specifier}";`,
+        );
+        expect(result.status).not.toBe(0);
+        expect(result.stdout).toContain("renderer must not import codeshell packages at runtime");
+      }
     },
     LINT_PROBE_TIMEOUT_MS,
   );

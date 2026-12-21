@@ -1,22 +1,20 @@
 import { Brand } from "./WorkspaceArt";
-import { HistoryAttachment } from "./WorkSessionAttachment";
-import { ChatImage, useChatScope } from "./ChatImage";
+import { ChatImage } from "./ChatImage";
 import type { PhoneMessageKey } from "./phone-messages";
 import { usePhoneLanguage } from "./phone-language";
-import { memo, useContext, useEffect, useState } from "react";
+import { memo, useState } from "react";
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from "react-native";
 import Feather from "@expo/vector-icons/Feather";
-import type { MobileHistoryDetail } from "@cjhyy/code-shell-core";
 import type { ChatItem, UserAttachmentSummary } from "@codeshell/web/lib/streamReducer";
 import { colors, ui } from "./theme";
 import { MarkdownBody } from "./MarkdownBody";
+import { LongText } from "./item-blocks";
 import {
   projectProcessActivity,
   type ProcessActivityGroup,
 } from "@codeshell/account-ui/processActivityProjection";
 
 import { readAskQuestions, type AskQuestionView } from "./ask-question";
-import { RoomDetailContext, RoomToolDetail } from "./RoomToolDetail";
 
 export type TranscriptRow = ChatItem | ProcessActivityGroup;
 export function transcriptRows(items: ChatItem[], running = false): TranscriptRow[] {
@@ -47,92 +45,9 @@ export function transcriptKey(item: TranscriptRow) {
     : item.id;
 }
 
-type Loader = (reference: string) => Promise<MobileHistoryDetail>;
 /** Set when the transcript is a read-only view of a CLI running elsewhere, so
  * an open question says where it must be answered. */
 export type ObservedQuestionHint = "terminal" | "terminalThenTakeOver";
-
-function Detail({
-  reference,
-  load,
-  children,
-}: {
-  reference?: string;
-  load?: Loader;
-  children: (value?: MobileHistoryDetail) => React.ReactNode;
-}) {
-  const { t } = usePhoneLanguage();
-  const [detail, setDetail] = useState<MobileHistoryDetail>();
-  const [error, setError] = useState("");
-  const [attempt, retry] = useState(0);
-  useEffect(() => {
-    if (!reference) return;
-    let active = true;
-    setDetail(undefined);
-    setError("");
-    void Promise.resolve()
-      .then(() => {
-        if (!active) return;
-        if (!load) throw new Error(t("detailsUnsupported"));
-        return load(reference);
-      })
-      .then(
-        (v) => {
-          if (active && v) setDetail(v);
-        },
-        (e) => {
-          if (active) setError(e instanceof Error ? e.message : t("couldNotLoadDetails"));
-        },
-      );
-    return () => {
-      active = false;
-    };
-  }, [reference, load, attempt]);
-  if (!reference || detail) return <>{children(detail)}</>;
-  if (error)
-    return (
-      <View>
-        <Text style={ui.muted}>{error}</Text>
-        <Pressable accessibilityRole="button" onPress={() => retry((n) => n + 1)}>
-          <Text style={styles.action}>{t("retryLoadingDetails")}</Text>
-        </Pressable>
-      </View>
-    );
-  return (
-    <Text style={ui.muted} accessibilityLiveRegion="polite">
-      {t("loadingDetails")}
-    </Text>
-  );
-}
-
-function LongText({
-  text,
-  code = false,
-  markdown,
-}: {
-  text: string;
-  code?: boolean;
-  markdown?: boolean;
-}) {
-  const { t } = usePhoneLanguage();
-  const [length, setLength] = useState(4800);
-  return (
-    <>
-      {markdown !== undefined ? (
-        <MarkdownBody text={text.slice(0, length)} done={markdown} />
-      ) : (
-        <Text selectable style={code ? styles.toolResult : ui.chatText}>
-          {text.slice(0, length)}
-        </Text>
-      )}
-      {text.length > length && (
-        <Pressable accessibilityRole="button" onPress={() => setLength((n) => n + 4800)}>
-          <Text style={styles.action}>{t("showMore")}</Text>
-        </Pressable>
-      )}
-    </>
-  );
-}
 
 const TOOL_OUTCOME_LABELS = {
   completed: "complete",
@@ -142,10 +57,9 @@ const TOOL_OUTCOME_LABELS = {
   cancelled: "toolCancelled",
 } as const;
 
-function ToolCard({ item, load }: { item: Extract<ChatItem, { kind: "tool" }>; load?: Loader }) {
+function ToolCard({ item }: { item: Extract<ChatItem, { kind: "tool" }> }) {
   const [open, setOpen] = useState(false);
   const { t } = usePhoneLanguage();
-  const room = useContext(RoomDetailContext);
   const outcomeLabel = item.executionOutcome && TOOL_OUTCOME_LABELS[item.executionOutcome];
   const status = !item.done
     ? t("running")
@@ -187,7 +101,7 @@ function ToolCard({ item, load }: { item: Extract<ChatItem, { kind: "tool" }>; l
         </Text>
         <Feather name={open ? "chevron-up" : "chevron-right"} size={14} color={colors.muted} />
       </Pressable>
-      {open && room && !item.detailRef && (
+      {open && (
         <View style={{ gap: 6, paddingBottom: 8 }}>
           {item.args && Object.keys(item.args).length > 0 && (
             <>
@@ -195,31 +109,12 @@ function ToolCard({ item, load }: { item: Extract<ChatItem, { kind: "tool" }>; l
               <LongText text={JSON.stringify(item.args, null, 2)} code />
             </>
           )}
-          <RoomToolDetail item={item} source={room} />
+          <Text style={ui.muted}>{t("result")}</Text>
+          <LongText
+            code
+            text={item.result || (item.done ? t("noTextOutput") : t("waitingForTheTool"))}
+          />
         </View>
-      )}
-      {open && !(room && !item.detailRef) && (
-        <Detail key={item.detailRef ?? "inline"} reference={item.detailRef} load={load}>
-          {(detail) => {
-            const args = detail ? detail.args : item.args;
-            const result = detail ? detail.result : item.result;
-            return (
-              <View style={{ gap: 6, paddingBottom: 8 }}>
-                {args && Object.keys(args).length > 0 && (
-                  <>
-                    <Text style={ui.muted}>{t("arguments")}</Text>
-                    <LongText text={JSON.stringify(args, null, 2)} code />
-                  </>
-                )}
-                <Text style={ui.muted}>{t("result")}</Text>
-                <LongText
-                  code
-                  text={result || (item.done ? t("noTextOutput") : t("waitingForTheTool"))}
-                />
-              </View>
-            );
-          }}
-        </Detail>
       )}
     </View>
   );
@@ -298,31 +193,25 @@ function QuestionCard({
 
 function ToolRow({
   item,
-  load,
   hint,
 }: {
   item: Extract<ChatItem, { kind: "tool" }>;
-  load?: Loader;
   hint?: ObservedQuestionHint;
 }) {
   const questions = item.name === "AskUserQuestion" ? readAskQuestions(item.args) : [];
   return questions.length ? (
     <QuestionCard item={item} questions={questions} hint={hint} />
   ) : (
-    <ToolCard item={item} load={load} />
+    <ToolCard item={item} />
   );
 }
 
 function CollapsedText({
   text,
-  reference,
-  load,
   reasoning = false,
   markdown,
 }: {
   text: string;
-  reference?: string;
-  load?: Loader;
   reasoning?: boolean;
   markdown?: boolean;
 }) {
@@ -336,39 +225,24 @@ function CollapsedText({
         {text}
       </Text>
     );
-  if (!reference && !reasoning) return body;
+  if (!reasoning) return body;
   return (
     <View>
-      {!reasoning && !open && body}
       <Pressable
         accessibilityRole="button"
         accessibilityState={{ expanded: open }}
         onPress={() => setOpen((v) => !v)}
       >
         <Text style={styles.action} numberOfLines={1}>
-          {t(
-            reasoning
-              ? open
-                ? "hideThinking"
-                : "showThinking"
-              : open
-                ? "collapseMessage"
-                : "showMessage",
-          )}
+          {t(open ? "hideThinking" : "showThinking")}
         </Text>
       </Pressable>
-      {open && (
-        <Detail key={reference ?? "inline"} reference={reference} load={load}>
-          {(d) => (
-            <LongText text={(reasoning ? d?.reasoning : d?.text) ?? text} markdown={markdown} />
-          )}
-        </Detail>
-      )}
+      {open && <LongText text={text} markdown={markdown} />}
     </View>
   );
 }
 
-function ProcessDetails({ group, load }: { group: ProcessActivityGroup; load?: Loader }) {
+function ProcessDetails({ group }: { group: ProcessActivityGroup }) {
   const [expanded, setExpanded] = useState(false);
   const { t } = usePhoneLanguage();
   const failed = group.items.some((item) => item.kind === "tool" && item.error);
@@ -419,7 +293,7 @@ function ProcessDetails({ group, load }: { group: ProcessActivityGroup; load?: L
       {expanded && (
         <View style={styles.steps}>
           {group.items.map((item) => (
-            <ChatItemView key={transcriptKey(item)} item={item} load={load} />
+            <ChatItemView key={transcriptKey(item)} item={item} />
           ))}
         </View>
       )}
@@ -427,22 +301,19 @@ function ProcessDetails({ group, load }: { group: ProcessActivityGroup; load?: L
   );
 }
 
-export const writerConflict = /thread-store conflict[^\n]*already has an active writer/i;
 
 export function TranscriptError({ text, detail }: { text: string; detail?: string }) {
   const { t } = usePhoneLanguage();
   const [open, setOpen] = useState(false);
-  const inUse = !detail && writerConflict.test(text);
-  const hasDetails = !!detail || inUse || text.length > 160 || text.includes("\n");
+  const hasDetails = !!detail || text.length > 160 || text.includes("\n");
   return (
     <View style={styles.error}>
       <View style={[ui.row, { gap: 8 }]}>
         <Feather name="alert-circle" size={16} color={colors.warn} />
         <Text accessibilityRole="alert" selectable style={[ui.text, { flex: 1 }]}>
-          {detail ? text : inUse ? t("sessionInUse") : hasDetails ? t("runInterrupted") : text}
+          {detail ? text : hasDetails ? t("runInterrupted") : text}
         </Text>
       </View>
-      {inUse && <Text style={ui.muted}>{t("sessionInUseHint")}</Text>}
       {hasDetails && (
         <Pressable
           accessibilityRole="button"
@@ -466,54 +337,17 @@ type AttachmentPreview = { name: string; uri?: string; fullImage?: () => Promise
 export function ChatAttachments({
   attachments,
   previews,
-  visible,
 }: {
   attachments: readonly (Partial<UserAttachmentSummary> & { name: string })[];
   previews?: AttachmentPreview[];
-  visible?: boolean;
 }) {
-  const { t } = usePhoneLanguage();
-  const scope = useChatScope();
   return (
     <View style={styles.attachments}>
       {attachments.map((attachment, index) => {
         const preview = previews?.[index];
         const local = preview?.name === attachment.name ? preview : undefined;
         const path = attachment.path ?? attachment.absPath;
-        const { roomSeq, offset, attachmentId, mime, preview: kind } = attachment;
-        if (
-          scope?.roomThread !== undefined &&
-          mime &&
-          attachmentId &&
-          roomSeq &&
-          offset !== undefined &&
-          scope.roomHost &&
-          scope.cwd
-        )
-          return (
-            <HistoryAttachment
-              key={attachmentId}
-              name={attachment.name}
-              mime={mime}
-              visible={!!visible}
-              media={kind && { preview: kind, width: attachment.width, height: attachment.height }}
-              reference={{
-                hostId: scope.roomHost,
-                roomId: scope.id,
-                workspace: scope.cwd,
-                thread: scope.roomThread,
-                seq: roomSeq,
-                offset,
-                attachmentId,
-              }}
-            />
-          );
-        if (scope?.roomThread !== undefined && /^image\//.test(mime ?? ""))
-          return (
-            <Text key={index} style={ui.muted}>
-              {attachment.name} {t("roomAttachmentUnverified")}
-            </Text>
-          );
+        const { mime } = attachment;
         return local?.uri ||
           /^image\/(png|jpeg|webp|gif)$/.test(attachment.mime ?? "") ||
           (!mime && /\.(png|jpe?g|gif|webp)$/i.test(attachment.name)) ? (
@@ -539,15 +373,11 @@ export function ChatAttachments({
 
 export const ChatItemView = memo(function ChatItemView({
   item,
-  load,
   observedQuestionHint,
   previews,
   hideBrand,
-  visible,
 }: {
-  visible?: boolean;
   item: TranscriptRow;
-  load?: Loader;
   observedQuestionHint?: ObservedQuestionHint;
   previews?: AttachmentPreview[];
   hideBrand?: boolean;
@@ -555,26 +385,23 @@ export const ChatItemView = memo(function ChatItemView({
   const { t } = usePhoneLanguage();
   switch (item.kind) {
     case "process":
-      return <ProcessDetails group={item} load={load} />;
+      return <ProcessDetails group={item} />;
     case "user":
       return (
         <View style={styles.userWrap}>
           <View style={styles.userBubble}>
-            {item.text || item.textDetailRef ? (
-              <CollapsedText text={item.text} reference={item.textDetailRef} load={load} />
-            ) : null}
+            {item.text ? <CollapsedText text={item.text} /> : null}
             {!!item.attachments?.length && (
               <ChatAttachments
                 attachments={item.attachments}
                 previews={previews}
-                visible={visible}
               />
             )}
           </View>
         </View>
       );
     case "assistant":
-      if (!item.text && !item.reasoning && !item.textDetailRef && !item.reasoningDetailRef) {
+      if (!item.text && !item.reasoning) {
         return item.done ? null : <Text style={[ui.muted, styles.block]}>…</Text>;
       }
       return (
@@ -586,26 +413,12 @@ export const ChatItemView = memo(function ChatItemView({
               <Brand compact />
             </View>
           )}
-          {item.reasoning || item.reasoningDetailRef ? (
-            <CollapsedText
-              reasoning
-              text={item.reasoning}
-              reference={item.reasoningDetailRef}
-              load={load}
-            />
-          ) : null}
-          {item.text || item.textDetailRef ? (
-            <CollapsedText
-              markdown={item.done}
-              text={item.text}
-              reference={item.textDetailRef}
-              load={load}
-            />
-          ) : null}
+          {item.reasoning ? <CollapsedText reasoning text={item.reasoning} /> : null}
+          {item.text ? <CollapsedText markdown={item.done} text={item.text} /> : null}
         </View>
       );
     case "tool":
-      return <ToolRow item={item} load={load} hint={observedQuestionHint} />;
+      return <ToolRow item={item} hint={observedQuestionHint} />;
     case "subagent":
       return (
         <View style={styles.tool}>
@@ -679,17 +492,6 @@ const styles = StyleSheet.create({
   toolSummary: { flex: 1, fontFamily: "Menlo", fontSize: 12 },
   toolName: { color: colors.text, fontSize: 14, fontWeight: "600", flex: 1 },
   toolStatus: { fontSize: 12, marginLeft: 8 },
-  toolResult: {
-    color: colors.text,
-    backgroundColor: colors.panel,
-    borderRadius: 10,
-    padding: 10,
-    overflow: "hidden",
-    fontFamily: "Menlo",
-    fontSize: 12,
-    lineHeight: 17,
-    marginTop: 6,
-  },
   agentTag: { color: colors.link, fontSize: 12, marginBottom: 2 },
   system: { textAlign: "center", paddingHorizontal: 16, paddingVertical: 6, fontSize: 12 },
 });

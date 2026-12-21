@@ -1,3 +1,4 @@
+import { setSessionArchiveAuthority } from "./session-archive-authority.js";
 import { externalSessionVisibilityPrefix } from "../shared/external-session-visibility.js";
 // Must stay first: wraps ipcMain.handle before any handler registers.
 import { registerPerfDebugIpc } from "./perf-debug/index.js";
@@ -63,6 +64,7 @@ import {
 } from "@cjhyy/code-shell-core/internal";
 import { AgentBridge, resolveNoRepoCwd } from "./agent-bridge.js";
 import { createNativeExternalRuntime } from "./shell/external-runtime.js";
+import { externalDecisionMirror } from "../shared/pending-approvals.js";
 import { nativeExternalGoals } from "./shell/external-goals.js";
 import { requireRendererProjectPath } from "./renderer-project-path.js";
 import { NativeMimiScheduler } from "./desktop-host/mimi-scheduler-client.js";
@@ -79,6 +81,7 @@ import { inspectReadableReplyAttachment } from "./image-read-service.js";
 import { NativeMediaProtocol } from "./hosted-media-protocol.js";
 import { browserRuntime } from "./browser-runtime/index.js";
 import type { AutomationSessionMeta } from "./automation-host.js";
+import { admitRunThroughHost, backgroundHostAction } from "./run-admission-client.js";
 import { createAutomationResumeTurn } from "./automation-resume-turn.js";
 import { automationResumeTarget } from "./automation-resume-target.js";
 import { createDesktopAutomationExternal } from "./automation-external-wiring.js";
@@ -97,8 +100,6 @@ import { registerImGatewayIpc } from "./im-gateway-ipc.js";
 import { QuickChatOwnershipRegistry } from "./quick-chat-ownership.js";
 import { revealInFinder, openPath } from "./desktop-services.js";
 import { registerDesktopOutputHistoryHost } from "./session-output-history-host.js";
-import { registerSessionCatalogIpc } from "./session-catalog-ipc.js";
-import { hostCatalogClient } from "./desktop-host/catalog-client.js";
 import * as backgroundWork from "./cc-room/background-work-ipc.js";
 import { registerOptimizationLabHost } from "./optimization-lab-host.js";
 import { assertDesktopSessionId } from "./session-validation.js";
@@ -180,6 +181,7 @@ const desktopHost = createDesktopHost(
   },
   applyRendererSettingsSideEffects,
 );
+setSessionArchiveAuthority((id) => desktopHost.callBusiness("session/archiveState", id));
 setDesktopCredentialFiles(desktopHost.credentialCommand, desktopHost.callBusiness);
 const { listDiskSessions, automation: cron } = desktopHost;
 const mimiRuntime = createMimiRuntimeShell(desktopHost);
@@ -271,6 +273,8 @@ const externalRuntime = createNativeExternalRuntime({
   notices: () => mimiRuntime.notices,
   readNotice: () => mimiRuntime.readNotice,
 });
+// The Host keeps external prompts in its one set of waiting requests and records them.
+externalRuntime.subscribeApprovals(externalDecisionMirror(desktopHost.callBusiness));
 const desktopModules = createDesktopModuleRegistry([externalRuntime]);
 const resolvePanelProjectScope = createDesktopPanelProjectScopeResolver({
   store: getProjectStore(),
@@ -278,7 +282,8 @@ const resolvePanelProjectScope = createDesktopPanelProjectScopeResolver({
 const desktopManagedRuntimes = createDesktopManagedRuntimeWiring(app, process.resourcesPath);
 const readExternalRuntimeSessionContext = createExternalRuntimeSessionContext(
   getProjectStore(),
-  () => desktopHost.callBusiness("catalog/load", undefined),
+  (projectId, sessionId) =>
+    desktopHost.callBusiness("session/workbenchDirectory", { projectId, sessionId }),
 );
 const panelAppBridge = new PanelAppBridge({
   isTrustedHost: (sender) =>
@@ -436,17 +441,18 @@ let prepareAccountGitHubLink:
 const mobileMimiChat = (
   request: Parameters<typeof dispatchGatewayPetChat>[1],
   mobileApp?: Parameters<typeof dispatchGatewayPetChat>[2],
-) => dispatchGatewayPetChat(
-            {
-              host: desktopHost.mimiDispatch,
-              dispatcher: () => mimiRuntime.dispatcher,
-              decisions: () => mimiRuntime.decisions,
-              notices: () => mimiRuntime.notices,
-              chat: (entries) => desktopHost.callBusiness("mimi/chat.append", { entries }),
-            },
-            request,
-            mobileApp,
-          );
+) =>
+  dispatchGatewayPetChat(
+    {
+      host: desktopHost.mimiDispatch,
+      dispatcher: () => mimiRuntime.dispatcher,
+      decisions: () => mimiRuntime.decisions,
+      notices: () => mimiRuntime.notices,
+      chat: (entries) => desktopHost.callBusiness("mimi/chat.append", { entries }),
+    },
+    request,
+    mobileApp,
+  );
 const mobileShell = createMobileGatewayShell({
   mimi: createMobileMimiSettings({
     presence: mimiShell.owner,
@@ -454,8 +460,7 @@ const mobileShell = createMobileGatewayShell({
     gateway: imGatewayService,
     async changed(field) {
       mimiRuntime.notices?.settingsChanged();
-      if (field.startsWith(externalSessionVisibilityPrefix))
-        await mimiRuntime.reconcileSources();
+      if (field.startsWith(externalSessionVisibilityPrefix)) await mimiRuntime.reconcileSources();
     },
   }),
   // The paired phone app is its own Mimi entrance, not an IM route.
@@ -552,6 +557,12 @@ async function createWindow(): Promise<BrowserWindow> {
         },
         isClaimActive: ({ sessionId, ownerId, claimId }) =>
           quickChatOwnership.isClaimActive(sessionId, ownerId, claimId),
+        created: ({ sessionId }) =>
+          desktopHost
+            .callBusiness("sessions/quickChatCreated", { sessionId })
+            .catch((error) =>
+              dlog("bridge", "quick_chat.fork_register_failed", { error: String(error) }),
+            ),
       },
       async (input) =>
         (await cron.call("create", input as unknown as CreateAutomationInput)) as unknown as Record<
@@ -609,14 +620,12 @@ async function createWindow(): Promise<BrowserWindow> {
       }),
     );
 
+    bridge.setHostActionHandler(
+      "session.backgroundRun",
+      backgroundHostAction(admitRunThroughHost(desktopHost.callBusiness)),
+    );
     bridge.mobileOutput.setMobileSink((output, viewers) => {
-      if (output.type === "stream") {
-        const { sessionId, seq, epoch, event } = output;
-        mobileRemote.sendRawToViewers(
-          viewers,
-          JSON.stringify({ type: "session.stream", sessionId, seq, epoch, event }),
-        );
-      } else if (output.type === "raw") {
+      if (output.type === "raw") {
         mobileRemote.sendRawToViewers(viewers, output.line);
       } else {
         mobileOrchestrator.mirrorExternalOutputHint(output, viewers);
@@ -626,21 +635,10 @@ async function createWindow(): Promise<BrowserWindow> {
       if (!hosted) mobileOrchestrator.mirrorOwnedExternalStream(entry);
     });
 
-    // Mirror every worker→renderer line onto any connected mobile clients, so
-    // the phone sees the same stream (messages, tool summaries, approvals).
-    bridge.subscribeOutbound((line, snapshotEntry, hosted) => {
-      if (hosted) return;
-      if (snapshotEntry) {
-        mobileRemote.broadcast({
-          type: "session.stream",
-          sessionId: snapshotEntry.sessionId,
-          seq: snapshotEntry.seq,
-          epoch: snapshotEntry.epoch,
-          event: snapshotEntry.event,
-        });
-      } else {
-        mobileRemote.broadcastRaw(line);
-      }
+    // Account devices consume the original worker notifications. Work-session
+    // readers receive output exclusively from their negotiated session client.
+    bridge.subscribeOutbound((line, _entry, hosted) => {
+      if (!hosted) mobileRemote.broadcastRaw(line);
     });
     await mimiRuntime.start(bridge, loadRenderer, {
       appearance: mimiShell.appearance,
@@ -822,6 +820,7 @@ async function startDesktopAutomations(initialWindowReady: Promise<BrowserWindow
     taskInboxDisposers.push(() => desktopHost.automationListeners.delete(onAutomationNotice));
     // Targeted tasks on an external runtime go through its formal start entry.
     const automationExternal = createDesktopAutomationExternal({
+      admitRun: admitRunThroughHost(desktopHost.callBusiness),
       control: () => externalRuntime.control,
       mirror: externalRuntime.mirror,
       initialContext: (sessionId) =>
@@ -830,6 +829,7 @@ async function startDesktopAutomations(initialWindowReady: Promise<BrowserWindow
     });
     // "Continue this conversation" jobs feed their prompt into the live session.
     const injectResumeTurn = createAutomationResumeTurn({
+      admitRun: admitRunThroughHost(desktopHost.callBusiness),
       bridge: () => bridge,
       resumeTarget: (job) => automationResumeTarget(job),
       external: automationExternal.external,
@@ -1150,7 +1150,13 @@ const { externalRuntimeModelService, runWorkbench: runExternalWorkbench } =
     externalRuntimeApprovals: () => externalRuntime.approvals,
   });
 desktopHost.setExternalAdmission((request, check) =>
-  runExternalWorkbench(request.method, request.params, request.identity.webContentsId, check),
+  runExternalWorkbench(
+    request.method,
+    request.params,
+    request.identity.webContentsId,
+    check,
+    request.sessionProtocol,
+  ),
 );
 const { sweepStaleWorktrees } = registerGitReviewIpc({
   knownGitRoots,
@@ -1175,7 +1181,10 @@ ipcMain.handle("no-repo:cwd", async () => resolveNoRepoCwd());
 registerConfigurationSettingsIpc(ipcMain, desktopHost);
 desktopHost.externalRuntimeCatalogListeners.add(
   registerRuntimeSettingsIpc(
-    ipcMain, mainWindows, (event) => appRendererNavigation.assertSender(event), desktopHost,
+    ipcMain,
+    mainWindows,
+    (event) => appRendererNavigation.assertSender(event),
+    desktopHost,
   ),
 );
 
@@ -1224,10 +1233,6 @@ ipcMain.handle("agent:subscribe", async (event, sessionId: string, sinceSeq?: nu
   assertPet();
   return snapshot;
 });
-const sessionCatalogStore = hostCatalogClient(
-  desktopHost.callBusiness,
-  desktopHost.catalogListeners,
-);
 const {
   taskInboxService,
   listAllDiskSessions,
@@ -1243,7 +1248,8 @@ const {
   externalRuntime,
   worker: () => bridge,
   sessionProjection: () => mimiRuntime.projection?.getSnapshot(),
-  sessionCatalogStore,
+  sessionDirectory: async () =>
+    (await desktopHost.callBusiness("session/workbenchDirectory", {})).rows,
   taskInboxAutomationSessions,
   taskInboxDisposers,
   appRendererNavigation,
@@ -1254,6 +1260,7 @@ taskInboxDisposers.push(mobileShell.attachTaskInbox(taskInboxService));
 let closeActivityHistory: (() => Promise<void>) | undefined;
 registerDesktopOutputHistoryHost({
   confirmRecoveryHold: desktopHost.confirmRecoveryHold,
+  outputRecoveryRegistration: desktopHost.outputRecoveryRegistration,
   activityHost: desktopHost,
   ipcMain,
   windows: () => [...mainWindows],
@@ -1268,15 +1275,6 @@ registerDesktopOutputHistoryHost({
     closeActivityHistory = cleanup;
   },
 });
-const sessionCatalogIpc = registerSessionCatalogIpc(
-  ipcMain,
-  () => {
-    return [...mainWindows, ...mimiShell.windows()];
-  },
-  sessionCatalogStore,
-  sessionCatalogStore.transcripts,
-  desktopHost.documentSignal,
-);
 taskInboxDisposers.push(
   registerOptimizationLabHost({
     business: desktopHost.callBusiness,
@@ -1315,7 +1313,6 @@ registerNativeShutdown({
   ownsDesktopInstance,
   preferredMainWindow,
   restoreMainWindow,
-  flushRenderers: () => sessionCatalogIpc.flushRenderers(),
   disposeOperationBatchHost,
   disposeOperationResolutionHost,
   stopHostTimers: [() => taskInboxService.dispose(), () => nativeMimiScheduler.stop()],
@@ -1336,5 +1333,4 @@ registerNativeShutdown({
   mimiShell,
   mobileShell,
   panelAppBridge,
-  finalize: () => sessionCatalogIpc.close(),
 });

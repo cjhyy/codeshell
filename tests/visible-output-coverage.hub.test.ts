@@ -70,7 +70,7 @@ const { startHeadlessServer } = await import("../packages/server/src/serve/headl
 const { SessionManager } = await import("../packages/core/src/index.js");
 const { SessionOutputJournal } = await import("../packages/core/src/session/output-journal.js");
 const { lockSync } = await import("../packages/core/src/utils/lockfile.js");
-const { chatFromOutputJournal } = await import("../packages/web/app/chat.js");
+const { registerHubFixtures } = await import("../packages/server/src/serve/hub-history.fixture.js");
 const { WebSocket } = createRequire(new URL("../packages/server/package.json", import.meta.url))(
   "ws",
 );
@@ -120,6 +120,7 @@ test("real authenticated Hub WS + controlled stdio producer retains coverage aft
     blocked = seed("blocked"),
     gap = seed("gap");
   seed("outside", join(dir, "outside"));
+  await registerHubFixtures(dataDir, root, cwd, ["outside"]);
   writeFileSync(
     join(dir, "events.json"),
     JSON.stringify({ healthy: healthy.events, blocked: blocked.events, gap: gap.events }),
@@ -203,20 +204,15 @@ send({id:m.id,result:{completed:true}});
       }
       throw Error("Hub RPC timed out");
     };
-    const query = async (type: string, sessionId: string, options = {}) => {
-      const response = await rpc("agent/query", { type, sessionId, ...options });
-      if (response.error) throw Error(response.error.message);
-      return response.result.data;
+    const { hostId } = (await rpc("initialize", { sessionVersions: [3] })).result;
+    const recover = async (sessionId: string) => {
+      const key = { hostId, sessionId };
+      const { result, error } = await rpc("session-v2/sessions/open", key);
+      if (error) throw new Error(String(error.code));
+      const items = (await rpc("session-v2/items/list", key)).result.data;
+      return { watermark: result.watermark, incarnation: result.incarnation, items };
     };
-    const recover = async (id: string) =>
-      chatFromOutputJournal(
-        await query("session_detail", id, { outputRecovery: true }),
-        (options) => query("output_journal", id, options),
-        [],
-        () => undefined,
-        () => query("output_coverage", id),
-      );
-    return { ws, messages, rpc, query, recover };
+    return { ws, messages, rpc, recover };
   };
   try {
     await boot();
@@ -232,9 +228,10 @@ send({id:m.id,result:{completed:true}});
         })
       ).result.completed,
     ).toBe(true);
+    await registerHubFixtures(dataDir, root, cwd, ["healthy"]);
     expect(
-      (await client.recover("healthy"))?.chat.items.some(
-        (x) => x.kind === "assistant" && x.text === "actual durable answer",
+      (await client.recover("healthy"))?.items.some(
+        (x: any) => x.type === "agentMessage" && x.text.text === "actual durable answer",
       ),
     ).toBe(true);
     const prestateRun = client.rpc("agent/run", {
@@ -258,6 +255,7 @@ send({id:m.id,result:{completed:true}});
       ),
     ).toBe(false);
     const prestate = seed("prestate");
+    await registerHubFixtures(dataDir, root, cwd, ["prestate"]);
     writeFileSync(
       join(dir, "events.json"),
       JSON.stringify({
@@ -282,8 +280,8 @@ send({id:m.id,result:{completed:true}});
     // A refresh during the session's very first run: the journal's legacy
     // anchor (session_meta) was written after the run's empty pre-run baseline.
     expect(
-      (await client.recover("prestate"))?.chat.items.some(
-        (x) => x.kind === "assistant" && x.text === "actual durable answer",
+      (await client.recover("prestate"))?.items.some(
+        (x: any) => x.type === "agentMessage" && x.text.text === "actual durable answer",
       ),
     ).toBe(true);
     writeFileSync(join(dir, "release-prestate"), "");
@@ -329,7 +327,9 @@ send({id:m.id,result:{completed:true}});
         })
       ).result.completed,
     ).toBe(true);
-    await expect(client.recover("blocked")).rejects.toThrow("unpaired");
+    await registerHubFixtures(dataDir, root, cwd, ["blocked"]);
+    const blockedHistory = await client.recover("blocked");
+    expect(blockedHistory.watermark).toBeGreaterThan(0);
     expect(
       (await client.rpc("agent/run", { sessionId: "gap", task: "gap", model: "fixture" })).result
         .completed,
@@ -340,19 +340,26 @@ send({id:m.id,result:{completed:true}});
           x.method === "agent/streamEvent" && x.params.event.type === "background_agent_completed",
       ),
     ).toBe(true);
-    expect((await client.query("session_detail", "gap")).liveStream).toBeUndefined();
-    await expect(client.recover("gap")).rejects.toThrow("unpaired");
-    await expect(client.query("output_coverage", "outside")).rejects.toThrow("workspace");
+    // A live-only background message must never be invented by the history reader.
+    await registerHubFixtures(dataDir, root, cwd, ["gap"]);
+    const recorded = await client.recover("gap");
+    expect(JSON.stringify(recorded.items)).not.toContain("controlled late result");
+    await expect(client.recover("outside")).rejects.toThrow("-32010");
+    const saved = await client.recover("healthy");
+    const durable = await client.recover("prestate");
     client.ws.terminate();
     await server!.close();
     server = undefined;
     await boot();
     cookie = await login();
     client = await connect(cookie);
-    expect((await client.recover("healthy"))?.outputCursor).toBeDefined();
-    expect((await client.recover("blocked"))?.outputCursor).toBeDefined();
-    expect((await client.recover("prestate"))?.outputCursor).toBeDefined();
-    await expect(client.recover("gap")).rejects.toThrow("unpaired");
+    for (const [id, previous] of [
+      ["healthy", saved],
+      ["blocked", blockedHistory],
+      ["prestate", durable],
+      ["gap", recorded],
+    ] as const)
+      expect(await client.recover(id)).toEqual(previous);
     const closed = new Promise<number>((resolve) => client.ws.once("close", resolve));
     expect((await post("/api/v1/auth/logout", {}, cookie)).status).toBe(200);
     expect(await closed).toBe(4401);

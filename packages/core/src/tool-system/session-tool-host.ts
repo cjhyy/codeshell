@@ -625,9 +625,11 @@ export function createSessionToolHost(options: CreateSessionToolHostOptions): Se
             // not turn an authorized tool execution into an unrelated failure.
           }
         };
+        const presentation = registry.getTool(call.name)?.presentation;
+        const declared = presentation ? { presentation } : {};
         await emit({
           type: "tool_use_start",
-          toolCall: { id: call.id, toolName: call.name, args: input },
+          toolCall: { id: call.id, toolName: call.name, args: input, ...declared },
         });
 
         // Forward the per-call signal rather than only checking it at entry: an MCP
@@ -652,6 +654,7 @@ export function createSessionToolHost(options: CreateSessionToolHostOptions): Se
           if (!(error instanceof SessionToolPolicyError)) throw error;
           result = failClosed(call.id, call.name, error.message);
         }
+        if (presentation) result = { ...result, presentation };
         await emit({ type: "tool_result", result });
         return result;
       };

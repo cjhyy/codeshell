@@ -203,8 +203,8 @@
         "notApplicableReason": null
       },
       "repositoryRegression": [
-        "packages/desktop/src/renderer/app/mergeHistoryWindows.test.ts",
-        "packages/desktop/src/renderer/transcriptHydration.prefix.test.ts"
+        "packages/desktop/src/renderer/messages/session/migrated/mergeHistoryWindows.items.test.tsx",
+        "packages/desktop/src/renderer/messages/session/migrated/transcriptHydration.items.test.tsx"
       ],
       "provenance": {
         "fixCommits": [
@@ -815,7 +815,7 @@
         "notApplicableReason": "当前只登记确定性故障与仓库回归入口；不以模型评分判断进程、身份、缓存或权限正确性。"
       },
       "repositoryRegression": [
-        "packages/desktop/src/renderer/automation/hydrateOrder.test.ts",
+        "packages/desktop/src/renderer/messages/session/migrated/hydrateOrder.items.test.tsx",
         "packages/desktop/src/renderer/app/useHostSubscriptions.test.tsx",
         "packages/desktop/src/renderer/pendingApprovalRecovery.test.ts"
       ],
@@ -1025,7 +1025,7 @@
       },
       "repositoryRegression": [
         "packages/desktop/src/renderer/pet/PetStateProvider.reload.test.tsx",
-        "packages/desktop/src/renderer/automation/hydrateOrder.steer.test.ts",
+        "packages/desktop/src/renderer/messages/session/migrated/hydrateOrder.steer.items.test.tsx",
         "packages/desktop/src/main/parseStreamLine.test.ts"
       ],
       "provenance": {
@@ -1137,10 +1137,9 @@
         "notApplicableReason": null
       },
       "repositoryRegression": [
-        "packages/desktop/src/renderer/app/useTranscriptBuckets.test.tsx",
-        "packages/desktop/src/renderer/transcriptHydration.prefix.test.ts",
-        "packages/desktop/src/renderer/automation/hydrateOrder.steer.test.ts",
-        "packages/desktop/scripts/session-transcript-cache.test.mjs",
+        "packages/desktop/src/renderer/messages/session/migrated/useTranscriptBuckets.items.test.tsx",
+        "packages/desktop/src/renderer/messages/session/migrated/transcriptHydration.items.test.tsx",
+        "packages/desktop/src/renderer/messages/session/migrated/hydrateOrder.steer.items.test.tsx",
         "packages/desktop/src/renderer/messages/TurnProcessGroupCard.test.tsx"
       ],
       "provenance": {
@@ -1242,8 +1241,8 @@
         "notApplicableReason": "当前只登记确定性故障与仓库回归入口；不以模型评分判断进程、身份、缓存或权限正确性。"
       },
       "repositoryRegression": [
-        "packages/desktop/src/renderer/transcriptHydration.prefix.test.ts",
-        "packages/desktop/src/renderer/app/useTranscriptBuckets.test.tsx"
+        "packages/desktop/src/renderer/messages/session/migrated/transcriptHydration.items.test.tsx",
+        "packages/desktop/src/renderer/messages/session/migrated/useTranscriptBuckets.items.test.tsx"
       ],
       "provenance": {
         "fixCommits": ["e6a2345c6d2868f3ad6b15eb199ce2645cef90b9"],
@@ -1324,7 +1323,7 @@
         "criteria": [],
         "notApplicableReason": "当前只登记确定性故障与仓库回归入口；不以模型评分判断进程、身份、缓存或权限正确性。"
       },
-      "repositoryRegression": ["packages/desktop/src/renderer/transcriptHydration.prefix.test.ts"],
+      "repositoryRegression": ["packages/desktop/src/renderer/messages/session/migrated/transcriptHydration.items.test.tsx"],
       "provenance": {
         "fixCommits": ["e6a2345c6d2868f3ad6b15eb199ce2645cef90b9"],
         "artifacts": [

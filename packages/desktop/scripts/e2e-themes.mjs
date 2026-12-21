@@ -10,6 +10,7 @@
  * Only the native file/folder picker is scripted; review/install/selection use the UI.
  */
 /* global document, getComputedStyle, Image, localStorage, window */
+import { registerFixtureSessions, seedFixtureProjects } from "./workbench-directory-fixture.mjs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
@@ -20,7 +21,6 @@ import {
   assert,
   captureRendererErrors,
   chooseViewOnlyIfPrompted,
-  seedViewOnlyWorkbench,
   expandSidebar,
   findCodeShellWindow,
   launchCodeShellElectron,
@@ -133,48 +133,31 @@ async function zipFixture(source, name, wrapper = "") {
 async function seedTranscript() {
   await mkdir(workspace, { recursive: true });
   execFileSync("git", ["init", "--quiet", "--initial-branch=main", workspace]);
-  const folder = join(isolated.codeShellHome, "sessions", sessionId);
-  await mkdir(folder, { recursive: true });
-  const now = Date.now();
+  const [project] = await seedFixtureProjects(isolated, [
+    { name: "Theme preview", path: workspace },
+  ]);
   await writeFile(
-    join(folder, "state.json"),
+    join(isolated.codeShellHome, "desktop/trust.json"),
     JSON.stringify({
-      sessionId,
-      title: sessionTitle,
-      cwd: workspace,
-      origin: "desktop",
-      kind: "work",
-      parentSessionId: null,
-      status: "completed",
-      startedAt: now - 1000,
+      [workspace]: "trusted",
+      [join(isolated.codeShellHome, "no-repo")]: "untrusted",
     }),
   );
-  const events = [
-    { type: "session_meta", data: { sessionId } },
-    {
-      type: "message",
-      data: {
-        role: "user",
-        content: "帮我预览角色主题，聊天背景、侧栏、边框、音效和配乐都要。",
-        clientMessageId: `${sessionId}-input`,
+  await registerFixtureSessions(
+    isolated.codeShellHome,
+    [
+      {
+        id: sessionId,
+        title: sessionTitle,
+        turn: {
+          user: "帮我预览角色主题，聊天背景、侧栏、边框、音效和配乐都要。",
+          assistant:
+            '## Character Theme Preview\n\n当前角色主题已应用到桌面。聊天背景、侧栏、输入框、标题栏和外边框均可由主题包独立配置。\n\n- 浅色与深色模式都保持文字清晰\n- 主题音效可在外观页试听，配乐可在聊天时继续播放\n- 装饰层保留输入、拖动与侧栏导航\n\n```ts\nconst theme = "character-theme";\n```',
+        },
       },
-    },
-    { type: "turn_boundary", data: {} },
-    {
-      type: "message",
-      data: {
-        role: "assistant",
-        content:
-          '## Character Theme Preview\n\n当前角色主题已应用到桌面。聊天背景、侧栏、输入框、标题栏和外边框均可由主题包独立配置。\n\n- 浅色与深色模式都保持文字清晰\n- 主题音效可在外观页试听，配乐可在聊天时继续播放\n- 装饰层保留输入、拖动与侧栏导航\n\n```ts\nconst theme = "character-theme";\n```',
-      },
-    },
-  ].map((event, index) => ({
-    id: `${sessionId}-${index}`,
-    timestamp: now - 1000 + index * 100,
-    turnNumber: 1,
-    ...event,
-  }));
-  await writeFile(join(folder, "transcript.jsonl"), events.map(JSON.stringify).join("\n") + "\n");
+    ],
+    project,
+  );
 }
 
 async function screenshot(name) {
@@ -454,7 +437,7 @@ async function sampleChatPixel(bytes) {
 
 try {
   if (screenshotDir) await mkdir(screenshotDir, { recursive: true });
-  await seedViewOnlyWorkbench(isolated, [workspace]);
+
   await mkdir(isolated.codeShellHome, { recursive: true });
   await writeFile(
     join(isolated.codeShellHome, "settings.json"),

@@ -29,7 +29,8 @@ import {I18nProvider} from './i18n/I18nProvider';import {saveUILanguage} from '.
 const noop=()=>{};window.unexpected=[];window.calls=[];window.composers=[];
 // The clipping, scrolling popup surface of the listbox (the listbox itself or the menu around it).
 window.menuSurface=node=>{for(let e=node.closest('[role=listbox]');e;e=e.parentElement)if(/(auto|scroll)/.test(getComputedStyle(e).overflowY))return e;throw new Error('Model menu has no scrolling surface');};
-window.codeshell=new Proxy({sttAvailable:async()=>({available:false}),listPluginCommands:async()=>[],onPluginCommandsChanged:()=>noop,
+// The standalone composer has no workbench session port.
+window.codeshell=new Proxy({sessionV3:undefined,sttAvailable:async()=>({available:false}),listPluginCommands:async()=>[],onPluginCommandsChanged:()=>noop,
  listSkills:async()=>[],inspectAttachments:async()=>[],getProjectGitBranches:async()=>({isRepo:true,current:'main',branches:['main']}),log:noop,
  // The model menu lists workspace runtime versions; this owned workspace has none.
  externalRuntime:Object.freeze({onCatalogChanged:()=>noop,workspaceVersion:async request=>{

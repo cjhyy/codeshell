@@ -22,21 +22,30 @@ const textDelta = (text: string) => ({
   type: "stream_event",
   event: { type: "content_block_delta", delta: { type: "text_delta", text } },
 });
-const toolStart = (id: string, name: string) => ({
+// Raw content-block events carry the block's `index` on the wire; tool
+// fragments and stops are associated through it.
+const toolStart = (id: string, name: string, index = 0) => ({
   type: "stream_event",
   event: {
     type: "content_block_start",
+    index,
     content_block: { type: "tool_use", id, name, input: {}, caller: { type: "direct" } },
   },
 });
-const inputDelta = (partial: string) => ({
+const inputDelta = (partial: string, index = 0) => ({
   type: "stream_event",
   event: {
     type: "content_block_delta",
+    index,
     delta: { type: "input_json_delta", partial_json: partial },
   },
 });
-const BLOCK_STOP = { type: "stream_event", event: { type: "content_block_stop" } };
+const blockStop = (index: number) => ({
+  type: "stream_event",
+  event: { type: "content_block_stop", index },
+});
+const BLOCK_STOP = blockStop(0);
+const source = (itemId: string) => ({ channel: "externalRuntime", itemId });
 const toolResult = (id: string, content: string, isError = false) => ({
   type: "user",
   message: {
@@ -93,7 +102,11 @@ describe("ClaudeEventTranslator", () => {
   test("a native tool call produces a start, buffered args, and a result", () => {
     const t = translator();
     expect(t.translate(toolStart("toolu_1", "Bash"))).toEqual([
-      { type: "tool_use_start", toolCall: { id: "toolu_1", toolName: "Bash", args: {} } },
+      {
+        type: "tool_use_start",
+        toolCall: { id: "toolu_1", toolName: "Bash", args: {}, presentation: "commandExecution" },
+        itemSource: source("toolu_1"),
+      },
     ]);
     // Arguments arrive as JSON fragments; nothing is emitted until they parse.
     expect(t.translate(inputDelta('{"command": "echo hi'))).toEqual([]);
@@ -104,10 +117,15 @@ describe("ClaudeEventTranslator", () => {
         type: "tool_use_args_delta",
         toolCallId: "toolu_1",
         args: { command: "echo hi", description: "Echo hi" },
+        itemSource: source("toolu_1"),
       },
     ]);
     expect(t.translate(toolResult("toolu_1", "hi"))).toEqual([
-      { type: "tool_result", result: { id: "toolu_1", toolName: "Bash", result: "hi" } },
+      {
+        type: "tool_result",
+        result: { id: "toolu_1", toolName: "Bash", presentation: "commandExecution", result: "hi" },
+        itemSource: source("toolu_1"),
+      },
     ]);
   });
 
@@ -124,7 +142,14 @@ describe("ClaudeEventTranslator", () => {
     expect(t.translate(toolResult("toolu_3", "boom", true))).toEqual([
       {
         type: "tool_result",
-        result: { id: "toolu_3", toolName: "Bash", result: "boom", isError: true },
+        result: {
+          id: "toolu_3",
+          toolName: "Bash",
+          presentation: "commandExecution",
+          result: "boom",
+          isError: true,
+        },
+        itemSource: source("toolu_3"),
       },
     ]);
   });
@@ -150,13 +175,18 @@ describe("ClaudeEventTranslator", () => {
 
   test("a suppressed tool's arg deltas do not leak into the next tool", () => {
     const t = translator();
-    t.translate(toolStart("toolu_a", "mcp__codeshell_tools__Panel"));
-    t.translate(inputDelta('{"action":"list"}'));
-    t.translate(BLOCK_STOP);
-    t.translate(toolStart("toolu_b", "Bash"));
-    t.translate(inputDelta('{"command":"ls"}'));
-    expect(t.translate(BLOCK_STOP)).toEqual([
-      { type: "tool_use_args_delta", toolCallId: "toolu_b", args: { command: "ls" } },
+    t.translate(toolStart("toolu_a", "mcp__codeshell_tools__Panel", 0));
+    t.translate(inputDelta('{"action":"list"}', 0));
+    t.translate(blockStop(0));
+    t.translate(toolStart("toolu_b", "Bash", 1));
+    t.translate(inputDelta('{"command":"ls"}', 1));
+    expect(t.translate(blockStop(1))).toEqual([
+      {
+        type: "tool_use_args_delta",
+        toolCallId: "toolu_b",
+        args: { command: "ls" },
+        itemSource: source("toolu_b"),
+      },
     ]);
   });
 

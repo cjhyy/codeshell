@@ -2,12 +2,8 @@ import { describe, it, expect } from "bun:test";
 import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-  applyHistoryToolResult,
-  parseClaudeTranscriptLine,
-  parseRecentHistory,
-  readRecentHistory,
-} from "./session-history.js";
+import { parseClaudeTranscriptLine } from "./session-history.js";
+import { TranscriptStreamEvents } from "./transcript-stream-events.js";
 import { discoverSessions, encodeCwd } from "./session-discovery.js";
 
 function setup(lines: object[]): { cwd: string; home: string; sid: string } {
@@ -20,146 +16,52 @@ function setup(lines: object[]): { cwd: string; home: string; sid: string } {
   return { cwd, home, sid };
 }
 
-describe("readRecentHistory", () => {
-  it("returns last N user/assistant messages with hasMore", () => {
-    const lines = [
-      { type: "user", message: { role: "user", content: "first" } },
-      { type: "assistant", message: { content: [{ type: "text", text: "reply1" }] } },
-      { type: "user", message: { role: "user", content: "second" } },
-      { type: "assistant", message: { content: [{ type: "text", text: "reply2" }] } },
-    ];
-    const { cwd, home, sid } = setup(lines);
-    const r = readRecentHistory(cwd, sid, 2, home);
-    expect(r.messages.length).toBe(2);
-    expect(r.messages[r.messages.length - 1].text).toBe("reply2");
-    expect(r.hasMore).toBe(true);
-    expect(r.totalCount).toBe(4);
-  });
-  it("captures assistant tool_use as a tool summary", () => {
-    const lines = [
-      { type: "user", message: { role: "user", content: "do" } },
-      {
-        type: "assistant",
-        message: { content: [{ type: "tool_use", name: "Write", input: { file_path: "/a.txt" } }] },
-      },
-    ];
-    const { cwd, home, sid } = setup(lines);
-    const r = readRecentHistory(cwd, sid, 10, home);
-    const a = r.messages.find((m) => m.role === "assistant");
-    expect(a?.tools?.[0].name).toBe("Write");
-  });
-  it("returns full long assistant text without the old 4000-character truncation", () => {
-    const longReply = "长回复".repeat(1600);
-    const lines = [
-      { type: "user", message: { role: "user", content: "tell me everything" } },
-      { type: "assistant", message: { content: [{ type: "text", text: longReply }] } },
-    ];
-    const { cwd, home, sid } = setup(lines);
-    const a = readRecentHistory(cwd, sid, 10, home).messages.find((m) => m.role === "assistant");
-    expect(a?.text).toBe(longReply);
-    expect(a?.text.length).toBeGreaterThan(4000);
-  });
-  it("captures the FULL tool input as args (e.g. a sub-agent prompt not in the summary whitelist)", () => {
-    const input = {
-      description: "build X",
-      prompt: "一大段子任务 prompt……",
-      subagent_type: "general-purpose",
-    };
-    const lines = [
-      { type: "user", message: { role: "user", content: "go" } },
-      { type: "assistant", message: { content: [{ type: "tool_use", name: "Agent", input }] } },
-    ];
-    const { cwd, home, sid } = setup(lines);
-    const a = readRecentHistory(cwd, sid, 10, home).messages.find((m) => m.role === "assistant");
-    expect(a?.tools?.[0].name).toBe("Agent");
-    // summary is empty (prompt isn't a whitelist key) but the full args survive.
-    expect(a?.tools?.[0].summary).toBe("");
-    expect(a?.tools?.[0].args).toEqual(input);
-  });
-  it("pairs tool results onto history tools by id and leaves unanswered calls open", () => {
-    const questions = [{ question: "Ship it?", options: [{ label: "Yes" }, { label: "No" }] }];
-    const raw = [
-      {
-        type: "assistant",
-        message: {
-          content: [
-            { type: "tool_use", id: "t-done", name: "AskUserQuestion", input: { questions } },
-          ],
+it("keeps long replies and full tool inputs, pairing only the answered CLI call", () => {
+  const stream = new TranscriptStreamEvents("claude-code");
+  const text = "a".repeat(9000);
+  const input = { prompt: text, model: "test" };
+  const events = stream.events({
+    type: "assistant",
+    message: {
+      id: "a",
+      content: [
+        { type: "text", text },
+        { type: "tool_use", id: "open", name: "Agent", input },
+        {
+          type: "tool_use",
+          id: "asked",
+          name: "AskUserQuestion",
+          input: { questions: [{ question: "Which?" }] },
         },
-      },
-      {
-        type: "user",
-        message: {
-          content: [{ type: "tool_result", tool_use_id: "t-done", content: "answer: Yes" }],
-        },
-      },
-      {
-        type: "assistant",
-        message: {
-          content: [
-            { type: "tool_use", id: "t-open", name: "AskUserQuestion", input: { questions } },
-          ],
-        },
-      },
-    ]
-      .map((line) => JSON.stringify(line))
-      .join("\n");
-    const tools = parseRecentHistory(raw, 10).messages.flatMap((m) => m.tools ?? []);
-    expect(tools.map((t) => [t.id, t.summary, t.result, t.isError])).toEqual([
-      ["t-done", "Ship it?", "answer: Yes", false],
-      ["t-open", "Ship it?", undefined, undefined],
-    ]);
+      ],
+    },
   });
-  it("seals ring tools copy-on-write; only question answers keep their text", () => {
-    const original = [
-      {
-        role: "assistant" as const,
-        text: "",
-        tools: [
-          { id: "t1", name: "Bash", summary: "ls" },
-          { id: "t2", name: "AskUserQuestion", summary: "Ship it?" },
-        ],
+  expect(events).toMatchObject([
+    { type: "text_delta", text },
+    { type: "tool_use_start", toolCall: { id: "open", args: input } },
+    {
+      type: "tool_use_start",
+      toolCall: { id: "asked", args: { questions: [{ question: "Which?" }] } },
+    },
+  ]);
+  expect(
+    stream.events({
+      type: "user",
+      message: {
+        content: [{ type: "tool_result", tool_use_id: "asked", content: [{ type: "text", text }] }],
       },
-    ];
-    const ring = original.slice();
-    const long = "r".repeat(5000);
-    expect(
-      applyHistoryToolResult(ring, { type: "tool_result", id: "t1", result: long, isError: true }),
-    ).toBe(true);
-    // Bash output is not shipped in snapshots: the card only needs "done/failed".
-    expect(ring[0].tools?.[0]).toMatchObject({ result: "", isError: true });
-    expect(
-      applyHistoryToolResult(ring, { type: "tool_result", id: "t2", result: long, isError: false }),
-    ).toBe(true);
-    expect(ring[0].tools?.[1]).toMatchObject({ result: "r".repeat(1000), isError: false });
-    expect(original[0].tools[0]).toEqual({ id: "t1", name: "Bash", summary: "ls" });
-    expect(
-      applyHistoryToolResult(ring, {
-        type: "tool_result",
-        id: "gone",
-        result: "x",
-        isError: false,
-      }),
-    ).toBe(false);
-  });
-  it("skips caveat noise; returns empty when session absent", () => {
-    expect(
-      readRecentHistory("/tmp/none", "nope", 10, mkdtempSync(join(tmpdir(), "h-"))).messages,
-    ).toEqual([]);
-  });
+    }),
+  ).toMatchObject([
+    { type: "tool_result", result: { id: "asked", toolName: "AskUserQuestion", result: text } },
+  ]);
+  expect(
+    stream.events({ type: "user", message: { content: "<local-command-caveat>hidden" } }),
+  ).toEqual([]);
+  for (const scalar of [null, 42, "text"]) expect(stream.events(scalar)).toEqual([]);
 });
 
 describe("non-object transcript records", () => {
   const healthy = JSON.stringify({ type: "user", message: { content: "healthy question" } });
-
-  it("skips JSON scalars like malformed lines in snapshots and tails", () => {
-    for (const record of ["null", "42", '"text"']) {
-      expect(parseRecentHistory(`${healthy}\n${record}\n`, 10).messages).toEqual([
-        { role: "user", text: "healthy question" },
-      ]);
-      expect(parseClaudeTranscriptLine(record)).toEqual([]);
-    }
-  });
 
   it("keeps a session with a null record discoverable", () => {
     const { cwd, home, sid } = setup([{ type: "user", message: { content: "listed" } }]);

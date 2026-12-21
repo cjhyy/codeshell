@@ -1,3 +1,4 @@
+import type { contextForks } from "./context-fork.js";
 import type { OutputHistoryFence } from "../../shared/output-history-fence.js";
 import { randomUUID } from "node:crypto";
 import {
@@ -67,6 +68,7 @@ export function ingressMethods(
   ) => Promise<unknown>,
   cold: (id: string) => Promise<"visible" | "absent" | "hidden">,
   fence?: OutputHistoryFence,
+  authorizeFork?: ReturnType<typeof contextForks>,
 ) {
   return new Map<string, DesktopHostMethod>(
     desktopAgentMethods.map((method) => [
@@ -79,7 +81,13 @@ export function ingressMethods(
           const checkSource = id ? fence?.capture(id) : undefined;
           const target = method === "agent/forkSession" ? params?.targetSessionId : undefined;
           const checkTarget = typeof target === "string" ? fence?.capture(target) : undefined;
+          const isPackage =
+            method === "agent/forkSession" &&
+            (params?.mode === "selection" || params?.mode === "summary");
+          if (isPackage && !authorizeFork) throw new HostRevokedError();
+          const fork = isPackage ? await authorizeFork!(ctx, params!) : undefined;
           const assertCurrent = () => {
+            fork?.check();
             ctx.assertCurrent();
             checkSource?.();
             checkTarget?.();
@@ -97,12 +105,20 @@ export function ingressMethods(
             if (visibility !== "visible" && !newSession && !quickChat) throw new HostRevokedError();
           }
           assertCurrent();
-          return send(
-            { id: "workbench:" + randomUUID(), identity: ctx.identity, method, params: params! },
+          const result = await send(
+            {
+              id: "workbench:" + randomUUID(),
+              identity: ctx.identity,
+              method,
+              params: fork?.params ?? params!,
+              ...(ctx.sessionProtocol === 3 && { sessionProtocol: 3 as const }),
+            },
             ctx.assertCurrent,
             assertCurrent,
             () => ctx.markSent?.(),
           );
+          if (fork) await fork.register(result);
+          return result;
         },
       },
     ]),

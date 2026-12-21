@@ -44,7 +44,6 @@ mock.module("qrcode", () => ({
 }));
 
 let chatProps: Record<string, any> | null = null;
-mock.module("./MessageStream", () => ({ MessageStream: () => null }));
 // Keep the real child while using the production wrapper's existing public
 // test seam. Only this isolated file is intended for the guarded shard.
 // @ts-expect-error Bun supports query-suffixed TypeScript module imports.

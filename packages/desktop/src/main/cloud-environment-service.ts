@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import WebSocket from "ws";
+import { sessionV3, sessionV3Notifications } from "@cjhyy/code-shell-core/session-v2";
 import type {
   CloudConfiguration,
   CloudConnection,
@@ -17,6 +18,7 @@ import {
   CLOUD_MAX_UPLOAD_BYTES,
   CLOUD_SESSION_ID,
   CLOUD_UUID,
+  isCloudSessionMethod,
   normalizeCloudNativeOrigin,
   validateCloudRequest,
 } from "./cloud-native-policy";
@@ -50,6 +52,8 @@ interface Connection {
   binding: CloudProjectBinding;
   generation: number;
   socket?: WebSocket;
+  /** Increments for every socket; session-protocol requests are pinned to one. */
+  link: number;
   pending: Map<string, Pending>;
   nextRequest: number;
   closed: boolean;
@@ -78,6 +82,24 @@ const NOTIFICATIONS = new Set([
   "serve/configurationChanged",
   "serve/workerExit",
 ]);
+/** The Hub's session notices. Their `n` sequence lets the client detect a dropped one. */
+function sessionNotice(method: string, params: Record<string, unknown>): boolean {
+  if (method === "host/streamResync")
+    return (
+      Array.isArray(params.sessionIds) &&
+      params.sessionIds.every((id) => typeof id === "string" && CLOUD_SESSION_ID.test(id))
+    );
+  if (method === "session-v2/accessRevoked")
+    return (
+      Object.keys(params).every((key) => key === "sessionId") &&
+      (params.sessionId === undefined ||
+        (typeof params.sessionId === "string" && CLOUD_SESSION_ID.test(params.sessionId)))
+    );
+  return (
+    Object.hasOwn(sessionV3Notifications, method) &&
+    sessionV3Notifications[method as keyof typeof sessionV3Notifications].safeParse(params).success
+  );
+}
 const object = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === "object" && !Array.isArray(value);
 const boundedText = (value: unknown, maximum: number, empty = false): value is string =>
@@ -261,6 +283,7 @@ export class CloudEnvironmentService {
       owner,
       binding,
       generation: project.generation,
+      link: 0,
       pending: new Map(),
       nextRequest: 0,
       closed: false,
@@ -274,6 +297,7 @@ export class CloudEnvironmentService {
         binding,
         configuration,
         generation: project.generation,
+        link: connection.link,
       };
     } catch (error) {
       this.closeConnection(connection);
@@ -283,7 +307,7 @@ export class CloudEnvironmentService {
 
   async request(
     owner: number,
-    input: { connectionId: string; method: unknown; params: unknown },
+    input: { connectionId: string; method: unknown; params: unknown; link?: unknown },
   ): Promise<unknown> {
     const connection = this.owned(owner, input?.connectionId);
     let request: ReturnType<typeof validateCloudRequest>;
@@ -302,11 +326,25 @@ export class CloudEnvironmentService {
     const socket = connection.socket;
     if (!socket || socket.readyState !== WebSocket.OPEN)
       throw new CloudEnvironmentError("云端尚未连接，请等待重新连接。", "not-sent");
+    // A reconnected socket has not negotiated the session protocol; the Hub
+    // would read an un-negotiated request as a legacy one. Never forward it.
+    if (isCloudSessionMethod(request.method) && input.link !== connection.link)
+      throw new CloudEnvironmentError("云端连接已更换，请重新读取会话。", "not-sent");
     if (connection.pending.size >= 64 || socket.bufferedAmount > CLOUD_MAX_REQUEST_BYTES)
       throw new CloudEnvironmentError("云端请求繁忙，请稍后重试。", "not-sent");
     const id = `desktop-${++connection.nextRequest}`;
+    const session = isCloudSessionMethod(request.method) ? request.method : undefined;
     return new Promise((resolve, reject) => {
-      const entry: Pending = { resolve, reject };
+      const entry: Pending = {
+        // The renderer's session client trusts the v3 result shapes; check them here.
+        resolve: session
+          ? (value) =>
+              sessionV3[session].result.safeParse(value).success
+                ? resolve(value)
+                : reject(new CloudEnvironmentError("云端返回了无效的会话数据。"))
+          : resolve,
+        reject,
+      };
       if (request.method !== "agent/run")
         entry.timer = setTimeout(() => {
           connection.pending.delete(id);
@@ -592,6 +630,7 @@ export class CloudEnvironmentService {
     connection: Connection,
     status: CloudConnectionStatus["status"],
     error?: string,
+    link?: number,
   ): void {
     if (this.options.ownerAlive(connection.owner))
       this.options.onStatus(connection.owner, {
@@ -599,6 +638,7 @@ export class CloudEnvironmentService {
         bindingId: connection.binding.id,
         status,
         generation: connection.generation,
+        ...(link !== undefined ? { link } : {}),
         ...(error ? { error } : {}),
       });
   }
@@ -644,6 +684,7 @@ export class CloudEnvironmentService {
       perMessageDeflate: false,
     });
     connection.socket = socket;
+    const link = ++connection.link;
     let opened = false;
     let alive = true;
     const heartbeat = setInterval(() => {
@@ -663,7 +704,7 @@ export class CloudEnvironmentService {
       socket.once("open", () => {
         opened = true;
         connection.retryDelay = this.options.retryDelayMs ?? 800;
-        this.status(connection, "connected");
+        this.status(connection, "connected", undefined, link);
         resolve();
       });
       socket.on("message", (data, binary) => {
@@ -697,8 +738,8 @@ export class CloudEnvironmentService {
           else entry.resolve(message.result);
         } else if (
           typeof message.method === "string" &&
-          NOTIFICATIONS.has(message.method) &&
-          object(message.params)
+          object(message.params) &&
+          (NOTIFICATIONS.has(message.method) || sessionNotice(message.method, message.params))
         ) {
           if (this.options.ownerAlive(connection.owner))
             this.options.onEvent(connection.owner, {
@@ -708,6 +749,7 @@ export class CloudEnvironmentService {
               projectId: connection.binding.remoteProjectId,
               method: message.method,
               params: message.params,
+              link,
             });
         }
       });

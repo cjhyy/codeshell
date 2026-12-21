@@ -34,6 +34,7 @@ mock.module("expo-notifications", () => ({
   },
 }));
 mock.module("@expo/vector-icons/Feather", () => ({ default: () => null }));
+mock.module("../src/WorkSessionTranscript", () => ({ WorkSessionTranscript: () => null }));
 mock.module("../src/ActivityUI", () => ({
   useCopy: () => (zh: string) => zh,
   styles: {},

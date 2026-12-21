@@ -113,6 +113,7 @@
         "@cjhyy/code-shell-host": "workspace:*",
         "@cjhyy/code-shell-link": "workspace:*",
         "@cjhyy/code-shell-server": "workspace:*",
+        "@cjhyy/code-shell-session-client": "workspace:*",
         "@cjhyy/code-shell-web": "workspace:*",
         "@electron/rebuild": "4.2.1",
         "@modelcontextprotocol/sdk": "^1.31.0",
@@ -213,6 +214,13 @@
         "ws": "^8.23.1",
       },
     },
+    "packages/session-client": {
+      "name": "@cjhyy/code-shell-session-client",
+      "version": "0.14.0-rc.1",
+      "devDependencies": {
+        "@cjhyy/code-shell-core": "workspace:*",
+      },
+    },
     "packages/tui": {
       "name": "@cjhyy/code-shell-tui",
       "version": "0.14.0-rc.1",
@@ -261,6 +269,7 @@
         "qrcode": "1.5.4",
       },
       "devDependencies": {
+        "@cjhyy/code-shell-session-client": "workspace:*",
         "@types/qrcode": "1.5.6",
         "@types/react-dom": "^19.2.0",
         "@vitejs/plugin-react": "^5.0.0",
@@ -356,6 +365,8 @@
     "@cjhyy/code-shell-pet": ["@cjhyy/code-shell-pet@workspace:packages/pet"],
 
     "@cjhyy/code-shell-server": ["@cjhyy/code-shell-server@workspace:packages/server"],
+
+    "@cjhyy/code-shell-session-client": ["@cjhyy/code-shell-session-client@workspace:packages/session-client"],
 
     "@cjhyy/code-shell-tui": ["@cjhyy/code-shell-tui@workspace:packages/tui"],
 

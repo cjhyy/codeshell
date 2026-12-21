@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test";
-import { directoryTestBatches } from "../scripts/test-directory-batches.ts";
+import { checkoutTestFiles, directoryTestBatches } from "../scripts/test-directory-batches.ts";
 import {
   checkShards,
   newInProcessBundlers,
+  selects,
   workflowProcesses,
 } from "../scripts/check-test-shards.ts";
 
@@ -66,6 +67,23 @@ test("a shard past its budget is reported with both numbers", () => {
     { "tests (b)": 1 },
   );
   expect(result.oversized).toEqual([{ label: "tests (b)", files: 2, budget: 1 }]);
+});
+
+test("Desktop Host suites including rooms run once within the CI process budget", async () => {
+  const ci = Bun.YAML.parse(
+    await Bun.file(new URL("../.github/workflows/ci.yml", import.meta.url)).text(),
+  );
+  const files = checkoutTestFiles();
+  const host = files.filter((path) => path.startsWith("packages/desktop/src/host/"));
+  const processes = workflowProcesses({ jobs: { tests: ci.jobs.tests } }, files);
+  expect(host.length).toBeGreaterThan(0);
+  for (const file of host) {
+    expect(
+      processes.filter((group) => selects(group, file)),
+      file,
+    ).toHaveLength(1);
+  }
+  expect(checkShards(host, processes).oversized).toEqual([]);
 });
 
 test("Panel partitions cover resource descendants once and report new omissions and overlaps", () => {

@@ -160,6 +160,15 @@ assert.equal("sqliteDriver" in publicApi, false);
 // Include the already-exported process-launch and missed-cron contracts;
 // the compiled declaration pin must describe the current Host surface.
 const expectedInternalTypeExports = [
+  "ArchivedFoldOp",
+  "HistoryArchiveBatch",
+  "HistoryAttachmentRef",
+  "OutputHistoryArchiveRestore",
+  "OutputStreamEvent",
+  "OutputStreamIdentity",
+  "OutputStreamOptions",
+  "OutputStreamPosition",
+  "OutputStreamRead",
   "HistoryAttachmentInput",
   "InputAttachmentMeta",
   "ConfiguredTextModelIntent",

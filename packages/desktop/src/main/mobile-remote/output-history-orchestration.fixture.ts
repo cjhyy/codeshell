@@ -46,7 +46,6 @@ async function fixture() {
     createAgent: () => {
       throw new Error("This fixture never starts a CLI room");
     },
-    onMessage() {},
   });
   const bridge = {
     getLastRunContext: () => ({}),

@@ -6,6 +6,7 @@ import { createServer } from "node:http";
 import { pathToFileURL } from "node:url";
 import { nativeNodeWorkerFixture } from "../../test-utils/native-node-worker.js";
 import { CONTRACTS, SessionManager } from "@cjhyy/code-shell-core";
+import { sessionV3, sessionV3ReadMethods } from "@cjhyy/code-shell-core/session-v2";
 import { SessionOutputJournal } from "@cjhyy/code-shell-core/internal";
 import {
   existsSync,
@@ -22,9 +23,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { WebSocket } from "ws";
 import { act } from "react";
-import { workspaceFileUrl } from "../../../web/app/HubFiles.js";
+import { getApiProject } from "../../../web/app/api-context.js";
+import { sessionAttachmentUrl } from "../../../web/app/hub-session/attachment.js";
+import { readHubField } from "../../../web/app/hub-session/range.js";
 import { useHubController } from "../../../web/app/useHubController.js";
-import { ensureMiniDom, renderHook, waitForRender } from "../../../web/src/test-utils/renderHook.js";
+import {
+  ensureMiniDom,
+  renderHook,
+  waitForRender,
+} from "../../../web/src/test-utils/renderHook.js";
 import { startHeadlessServer, type HeadlessServer } from "./headless-server.js";
 
 const PASSWORD = "only-a-test-password";
@@ -187,10 +194,13 @@ function receiptWorkerScript() {
     const persist = () => {
       fs.mkdirSync(dir, {recursive:true});
       const {projectId, sessionMainRootId} = m.params.workspaceContext;
-      fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify({
+      // Keep what a published run already recorded, as Core's own state writes do.
+      const statePath = path.join(dir, 'state.json');
+      const prior = fs.existsSync(statePath) ? JSON.parse(fs.readFileSync(statePath, 'utf8')) : {};
+      fs.writeFileSync(statePath, JSON.stringify({
         sessionId, cwd, startedAt: 123, sessionV2CreatedAt: 123, model: 'test',
         kind: 'work', parentSessionId: null, stateRevision: 1, status: 'completed',
-        project: {projectId, mainRootId: sessionMainRootId},
+        project: {projectId, mainRootId: sessionMainRootId}, ...prior,
       }));
       fs.appendFileSync(path.join(dir, 'transcript.jsonl'), JSON.stringify({
         id: 'row-' + m.params.clientMessageId, type: 'message', timestamp: 123, turnNumber: 0,
@@ -219,7 +229,9 @@ test.each(["before output", "after completion", "cold after user row"])(
   "Hub resolve recovers the original first input without a receipt key (%s)",
   async (window) => {
     expect(realpathSync(process.execPath)).toBe(realpathSync(Bun.which("bun")!));
-    const { server, dir, boot, cwd, workerEntryPath } = await fixture({ script: receiptWorkerScript() });
+    const { server, dir, boot, cwd, workerEntryPath } = await fixture({
+      script: receiptWorkerScript(),
+    });
     const { cookie } = await login(server, true);
     const first = await connect(server, cookie);
     const observer = await connect(server, cookie);
@@ -232,50 +244,88 @@ test.each(["before output", "after completion", "cold after user row"])(
       client.send(id, method, params);
       return client.wait((event) => event.id === id);
     }
-    const { result: { hostId } } = await request(first, "hello", "initialize", {
-      sessionVersions: [2], inputReceipts: true, ordinaryInput: true,
+    const {
+      result: { hostId },
+    } = await request(first, "hello", "initialize", {
+      sessionVersions: [3],
+      inputReceipts: true,
+      ordinaryInput: true,
     });
-    const { result: { projects: [{ projectId }] } } =
-      await request(first, "projects", "session-v2/projects/list", { hostId });
-    const key = { hostId, projectId, sessionId: "first-work", inputId: "first-input", operationId: "first-op" };
+    const {
+      result: {
+        projects: [{ projectId }],
+      },
+    } = await request(first, "projects", "session-v2/projects/list", { hostId });
+    const key = {
+      hostId,
+      projectId,
+      sessionId: "first-work",
+      inputId: "first-input",
+      operationId: "first-op",
+    };
     const root = join(dir, "data", "worker");
     const submit = await request(first, "submit", "session-v2/sessions/submitInput", {
-      ...key, channel: "native", input: { task: "first task" },
+      ...key,
+      channel: "native",
+      input: { task: "first task" },
     });
     expect(submit.result.receipt.status).toBe("unknown");
     first.ws.terminate();
     expect(existsSync(join(root, "sessions", key.sessionId))).toBe(false);
-    const stateOnly = await request(observer, "no-record", "session-v2/resolve", {
-      hostId, sessionId: key.sessionId, allowFresh: true,
+    await request(observer, "observe", "initialize", { sessionVersions: [3] });
+    const stateOnly = await request(observer, "no-record", "session-v2/sessions/open", {
+      hostId,
+      sessionId: key.sessionId,
     });
-    expect(stateOnly.error?.code).toBe(-32009);
+    expect(stateOnly.error?.code).toBe(-32010);
     writeFileSync(join(root, "persist-first-input"), "");
     await observer.wait((event) => event.method === "test/inputWritten");
     expect(observer.received.filter((event) => event.method === "agent/streamEvent")).toEqual([]);
     if (window === "after completion") {
       writeFileSync(join(root, "finish-first-input"), "");
-      await observer.wait((event) => event.method === "serve/sessionStatus" && !event.params.running);
+      await observer.wait(
+        (event) => event.method === "serve/sessionStatus" && !event.params.running,
+      );
     }
-    const db = new Database(join(dir, "data", "session-v2", "directory.sqlite"), { readonly: true });
+    const db = new Database(join(dir, "data", "session-v2", "directory.sqlite"), {
+      readonly: true,
+    });
     const registered = () => db.query("SELECT sessionId, projectId FROM registered_sessions").all();
     try {
       const before = registered();
       if (window === "cold after user row") await server.close();
-      const second = await connect(window === "cold after user row" ? await boot() : server, cookie);
-      const resolution = await request(second, "resolve", "session-v2/resolve", {
-        hostId, sessionId: key.sessionId, allowFresh: true,
+      const second = await connect(
+        window === "cold after user row" ? await boot() : server,
+        cookie,
+      );
+      await request(second, "negotiate", "initialize", {
+        sessionVersions: [3],
+        inputReceipts: true,
       });
-      const dispatch = readFileSync(join(root, "dispatch.jsonl"), "utf8").trim().split("\n").map((row) => JSON.parse(row));
-      console.log("SV13_REPAIR_WINDOWS", JSON.stringify({ window, key, before, resolution, dispatch }));
-      expect(resolution.result).toEqual({ kind: "v2", projectId });
+      const resolution = await request(
+        second,
+        "recover",
+        "session-v2/sessions/getInputReceipt",
+        key,
+      );
+      const dispatch = readFileSync(join(root, "dispatch.jsonl"), "utf8")
+        .trim()
+        .split("\n")
+        .map((row) => JSON.parse(row));
+      console.log(
+        "SV13_REPAIR_WINDOWS",
+        JSON.stringify({ window, key, before, resolution, dispatch }),
+      );
+      expect(resolution.result).toMatchObject({ status: "accepted", projectId });
       if (window === "after completion")
         expect(before).toEqual([{ sessionId: key.sessionId, projectId }]);
       else expect(before).toEqual([]);
       expect(registered()).toEqual([{ sessionId: key.sessionId, projectId }]);
       const receipt = { ...key, status: "accepted", turnId: "row-first-input" };
       for (const id of ["original", "repeat"])
-        expect((await request(second, id, "session-v2/sessions/getInputReceipt", key)).result)
-          .toEqual(receipt);
+        expect(
+          (await request(second, id, "session-v2/sessions/getInputReceipt", key)).result,
+        ).toEqual(receipt);
       expect(dispatch.map((row) => row.inputId)).toEqual([key.inputId]);
     } finally {
       db.close();
@@ -283,9 +333,105 @@ test.each(["before output", "after completion", "cold after user row"])(
   },
 );
 
+test("Hub session versions are isolated across tabs sharing a login and across reconnects", async () => {
+  const { server } = await fixture();
+  const { cookie } = await login(server, true);
+  const old = await connect(server, cookie);
+  const next = await connect(server, cookie);
+  let sequence = 0;
+  const ask = (tab: typeof old, method: string, params: object) => {
+    const id = String(++sequence);
+    tab.send(id, method, params);
+    return tab.wait((message) => message.id === id);
+  };
+  const [a, b] = await Promise.all([
+    ask(old, "initialize", { sessionVersions: [2] }),
+    ask(next, "initialize", { sessionVersions: [3, 2], inputReceipts: true, ordinaryInput: true }),
+  ]);
+  expect(a.error.code).toBe(-32020);
+  const { hostId } = sessionV3.initialize.result.parse(b.result);
+  const projects = "session-v2/projects/list";
+  const list = "session-v2/sessions/list";
+  expect(sessionV3.initialize.result.parse(b.result)).toEqual({
+    sessionVersion: 3,
+    hostId,
+    capabilities: {
+      methods: [
+        projects,
+        "session-v2/sessions/open",
+        "session-v2/turns/list",
+        "session-v2/items/list",
+        "session-v2/items/read",
+        "session-v2/sessions/changes",
+        "session-v2/sessions/list",
+        "session-v2/sessions/updateSettings",
+        "session-v2/sessions/updateMeta",
+        "session-v2/sessions/subscribeDirectory",
+        "session-v2/sessions/unsubscribeDirectory",
+        "session-v2/sessions/subscribe",
+        "session-v2/sessions/unsubscribe",
+      ],
+      maxTurnsPage: 100,
+      maxItemsPage: 200,
+      push: true,
+      inputReceipts: true,
+      ordinaryInput: true,
+    },
+  });
+  const { projectId } = (await ask(next, projects, { hostId })).result.projects[0];
+  const project = { hostId, projectId };
+  const scope = { ...project, sessionId: "unregistered" };
+  expect((await ask(next, "initialize", { sessionVersions: [1, 4] })).error.code).toBe(-32020);
+  expect((await ask(next, "initialize", { sessionVersions: [2], unknown: true })).error.code).toBe(
+    -32602,
+  );
+  const methods = [
+    ...sessionV3ReadMethods.filter((m) => !b.result.capabilities.methods.includes(m)),
+  ];
+  const [legacy, ...unavailable] = await Promise.all([
+    ask(old, list, project),
+    ...methods.map((method) => ask(next, method, method === list ? project : scope)),
+    ask(old, "session-v2/sessions/open", scope),
+    ask(next, "session-v2/unknown", {}),
+    ask(next, "constructor", {}),
+  ]);
+  expect(legacy.error.code).toBe(-32600);
+  for (const reply of unavailable) expect(reply.error?.code).toBe(-32601);
+  for (const type of ["session_detail", "output_journal", "output_coverage", "sessions"]) {
+    expect((await ask(next, "agent/query", { type, sessionId: scope.sessionId })).error?.code).toBe(
+      -32601,
+    );
+  }
+  expect(
+    (await ask(next, "serve/sessionRunStatus", { sessionIds: [scope.sessionId] })).result,
+  ).toBeDefined();
+  const key = { ...scope, operationId: "op", inputId: "input" };
+  const submit = "session-v2/sessions/submitInput";
+  const input = { ...key, channel: "native", input: { task: "t", uploadIds: ["x".repeat(32)] } };
+  const rejected = sessionV3[submit].result.parse((await ask(next, submit, input)).result);
+  expect(rejected.receipt.status).toBe("rejected");
+  expect((await ask(next, "session-v2/sessions/getInputReceipt", key)).result).toEqual(
+    rejected.receipt,
+  );
+  expect((await ask(old, submit, input)).error.code).toBe(-32600);
+  next.ws.terminate();
+  const replacement = await connect(server, cookie);
+  expect((await ask(replacement, list, project)).error.code).toBe(-32600);
+  expect((await ask(replacement, "initialize", { sessionVersions: [] })).error.code).toBe(-32602);
+  expect((await ask(replacement, list, project)).error.code).toBe(-32600);
+  expect(
+    (await ask(replacement, "initialize", { sessionVersions: [3] })).result.sessionVersion,
+  ).toBe(3);
+  expect((await ask(replacement, list, project)).result.sessions).toEqual([]);
+  await ask(replacement, "initialize", { sessionVersions: [2] });
+  expect((await ask(replacement, list, project)).result.sessions).toEqual([]);
+});
+
 test("Hub ordinary input receipts survive missing output, competing tabs and restart", async () => {
   expect(realpathSync(process.execPath)).toBe(realpathSync(Bun.which("bun")!));
-  const { server, dir, boot, cwd, workerEntryPath } = await fixture({ script: receiptWorkerScript() });
+  const { server, dir, boot, cwd, workerEntryPath } = await fixture({
+    script: receiptWorkerScript(),
+  });
   const { cookie } = await login(server, true);
   const first = await connect(server, cookie);
   const second = await connect(server, cookie);
@@ -299,13 +445,26 @@ test("Hub ordinary input receipts survive missing output, competing tabs and res
     return client.wait((message) => message.id === id);
   };
   const hello = await request(first, "hello", "initialize", {
-    sessionVersions: [2], inputReceipts: true, ordinaryInput: true,
+    sessionVersions: [3],
+    inputReceipts: true,
+    ordinaryInput: true,
   });
   expect(hello.result?.capabilities).toMatchObject({ inputReceipts: true, ordinaryInput: true });
   const hostId = hello.result.hostId;
+  await request(second, "second-hello", "initialize", {
+    sessionVersions: [3],
+    inputReceipts: true,
+    ordinaryInput: true,
+  });
   const listing = await request(first, "projects", "session-v2/projects/list", { hostId });
   const projectId = listing.result.projects[0].projectId;
-  const key = { hostId, projectId, sessionId: "receipt-work", operationId: "op-a", inputId: "input-a" };
+  const key = {
+    hostId,
+    projectId,
+    sessionId: "receipt-work",
+    operationId: "op-a",
+    inputId: "input-a",
+  };
   const root = join(dir, "data", "worker");
   const submits = "session-v2/sessions/submitInput";
   const receipts = "session-v2/sessions/getInputReceipt";
@@ -318,52 +477,84 @@ test("Hub ordinary input receipts survive missing output, competing tabs and res
   });
   expect(await lookup(second, "before-state")).toEqual({ ...key, status: "unknown" });
   expect(existsSync(join(root, "sessions", key.sessionId))).toBe(false);
-  expect((await send(second, "transport-2", key, "same text")).result.receipt)
-    .toEqual({ ...key, status: "unknown" });
+  expect((await send(second, "transport-2", key, "same text")).result.receipt).toEqual({
+    ...key,
+    status: "unknown",
+  });
   first.ws.terminate();
   writeFileSync(join(root, "persist-input-a"), "");
   await second.wait((message) => message.method === "test/inputWritten");
   expect(await lookup(second, "first-receipt")).toEqual({
-    ...key, status: "accepted", turnId: "row-input-a",
+    ...key,
+    status: "accepted",
+    turnId: "row-input-a",
   });
   expect(second.received.filter((message) => message.method === "agent/streamEvent")).toEqual([]);
   // agent/run-only clients (Desktop cloud projects) learn that this Session is read-only there.
-  const listed = await (await fetch(`${server.url}/api/v1/sessions`, {
-    headers: { cookie, origin: server.url },
-  })).json() as { sessions: Array<{ sessionId: string; inputProtocol?: string }> };
-  expect(listed.sessions.find((row) => row.sessionId === key.sessionId)?.inputProtocol)
-    .toBe("session-v2");
-  expect((await request(second, "owned-detail", "agent/query", {
-    type: "session_detail", sessionId: key.sessionId,
-  })).result.data.inputProtocol).toBe("session-v2");
+  const listed = (await (
+    await fetch(`${server.url}/api/v1/sessions`, {
+      headers: { cookie, origin: server.url },
+    })
+  ).json()) as { sessions: Array<{ sessionId: string; inputProtocol?: string }> };
+  expect(listed.sessions.find((row) => row.sessionId === key.sessionId)?.inputProtocol).toBe(
+    "session-v2",
+  );
+  const opened = await request(second, "owned-detail", "session-v2/sessions/open", {
+    hostId,
+    sessionId: key.sessionId,
+  });
+  expect(opened.result.session).toMatchObject({ sessionId: key.sessionId, projectId });
   writeFileSync(join(root, "finish-input-a"), "");
-  await second.wait((message) =>
-    message.method === "serve/sessionStatus" && message.params?.sessionId === key.sessionId &&
-    message.params.running === false,
+  await second.wait(
+    (message) =>
+      message.method === "serve/sessionStatus" &&
+      message.params?.sessionId === key.sessionId &&
+      message.params.running === false,
   );
   const next = { ...key, operationId: "op-b", inputId: "input-b" };
-  expect((await send(second, "continuation", next, "same text")).result.receipt.status)
-    .toBe("unknown");
+  expect((await send(second, "continuation", next, "same text")).result.receipt.status).toBe(
+    "unknown",
+  );
   writeFileSync(join(root, "persist-input-b"), "");
   await second.wait((message) => message.params?.inputId === "input-b");
   expect(await lookup(second, "second-receipt", next)).toEqual({
-    ...next, status: "accepted", turnId: "row-input-b",
+    ...next,
+    status: "accepted",
+    turnId: "row-input-b",
   });
   const rejected = { ...key, operationId: "op-d", inputId: "input-d", sessionId: "rejected-work" };
-  expect(await request(second, "rejected", submits, {
-    ...rejected, channel: "native", input: { task: "declined", uploadIds: ["x".repeat(32)] },
-  })).toMatchObject({
-    result: { receipt: { ...rejected, status: "rejected", message: "upload not found or expired" } },
+  expect(
+    await request(second, "rejected", submits, {
+      ...rejected,
+      channel: "native",
+      input: { task: "declined", uploadIds: ["x".repeat(32)] },
+    }),
+  ).toMatchObject({
+    result: {
+      receipt: { ...rejected, status: "rejected", message: "upload not found or expired" },
+    },
   });
-  const unresolved = { ...key, sessionId: "uncertain-work", operationId: "op-c", inputId: "input-c" };
-  expect((await send(second, "lost", unresolved, "leave unresolved")).result.receipt.status)
-    .toBe("unknown");
-  await second.wait((message) => message.method === "serve/sessionStatus" &&
-    message.params?.sessionId === unresolved.sessionId && message.params?.running);
+  const unresolved = {
+    ...key,
+    sessionId: "uncertain-work",
+    operationId: "op-c",
+    inputId: "input-c",
+  };
+  expect((await send(second, "lost", unresolved, "leave unresolved")).result.receipt.status).toBe(
+    "unknown",
+  );
+  await second.wait(
+    (message) =>
+      message.method === "serve/sessionStatus" &&
+      message.params?.sessionId === unresolved.sessionId &&
+      message.params?.running,
+  );
   // A reconnecting tab replaces missed notifications with an ordered snapshot.
   const statuses = second.received.filter((message) => message.method === "serve/sessionStatus");
   const revisions = statuses.map((message) => message.params.revision as number);
-  expect(revisions.every((value, index) => index === 0 || value > revisions[index - 1]!)).toBe(true);
+  expect(revisions.every((value, index) => index === 0 || value > revisions[index - 1]!)).toBe(
+    true,
+  );
   const snapshot = await request(second, "run-status", "serve/sessionRunStatus", {
     sessionIds: [key.sessionId, unresolved.sessionId, key.sessionId],
   });
@@ -379,49 +570,73 @@ test("Hub ordinary input receipts survive missing output, competing tabs and res
     ],
   });
   expect(latest(key.sessionId)).toBe(true);
-  expect(await request(second, "run-status-invalid", "serve/sessionRunStatus", {
-    sessionIds: ["../outside"],
-  })).toMatchObject({ error: { code: -32602 } });
+  expect(
+    await request(second, "run-status-invalid", "serve/sessionRunStatus", {
+      sessionIds: ["../outside"],
+    }),
+  ).toMatchObject({ error: { code: -32602 } });
   await server.close();
   const restarted = await boot();
   const replacement = await connect(restarted, cookie);
+  await request(replacement, "replacement-hello", "initialize", {
+    sessionVersions: [3],
+    inputReceipts: true,
+  });
   expect(await lookup(replacement, "recovered")).toEqual({
-    ...key, status: "accepted", turnId: "row-input-a",
+    ...key,
+    status: "accepted",
+    turnId: "row-input-a",
   });
   expect(await lookup(replacement, "recovered-rejection", rejected)).toEqual({
-    ...rejected, status: "rejected", message: "upload not found or expired",
+    ...rejected,
+    status: "rejected",
+    message: "upload not found or expired",
   });
-  expect(await send(replacement, "conflict", key, "changed text"))
-    .toMatchObject({ error: { code: -32022 } });
-  expect(await request(replacement, "disabled-legacy", "agent/run", {
-    sessionId: key.sessionId, task: "do not bypass receipt admission",
-  })).toMatchObject({ error: { code: -32601 } });
-  expect((await send(replacement, "id-reused", unresolved, "leave unresolved")).result.receipt)
-    .toEqual({ ...unresolved, status: "unknown" });
+  expect(await send(replacement, "conflict", key, "changed text")).toMatchObject({
+    error: { code: -32022 },
+  });
+  expect(
+    await request(replacement, "disabled-legacy", "agent/run", {
+      sessionId: key.sessionId,
+      task: "do not bypass receipt admission",
+    }),
+  ).toMatchObject({ error: { code: -32601 } });
+  expect(
+    (await send(replacement, "id-reused", unresolved, "leave unresolved")).result.receipt,
+  ).toEqual({ ...unresolved, status: "unknown" });
   const readLines = (file: string) =>
-    readFileSync(file, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+    readFileSync(file, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
   const dispatched = readLines(join(root, "dispatch.jsonl"));
   expect(dispatched.map(({ inputId }) => inputId)).toEqual(["input-a", "input-b", "input-c"]);
   expect(new Set(dispatched.map(({ transportId }) => transportId)).size).toBe(3);
   const rows = readLines(join(root, "sessions", key.sessionId, "transcript.jsonl"));
   expect(rows.map(({ id, data }) => [id, data.content])).toEqual([
-    ["row-input-a", "same text"], ["row-input-b", "same text"],
+    ["row-input-a", "same text"],
+    ["row-input-b", "same text"],
   ]);
-  console.log("SV13_HUB_COUNTS", JSON.stringify({
-    server: import.meta.resolve("./headless-server.js"),
-    host: import.meta.resolve("@cjhyy/code-shell-host/session-v2"),
-    worker: marker.params,
-    dispatched,
-    rows: rows.map(({ id }) => id),
-    accepted: [key.inputId, next.inputId],
-    rejected: [rejected.inputId],
-    unknown: [unresolved.inputId],
-  }));
+  console.log(
+    "SV13_HUB_COUNTS",
+    JSON.stringify({
+      server: import.meta.resolve("./headless-server.js"),
+      host: import.meta.resolve("@cjhyy/code-shell-host/session-v2"),
+      worker: marker.params,
+      dispatched,
+      rows: rows.map(({ id }) => id),
+      accepted: [key.inputId, next.inputId],
+      rejected: [rejected.inputId],
+      unknown: [unresolved.inputId],
+    }),
+  );
 });
 
-test("Hub WS reads the registered journal through frozen output, history and full detail pages", async () => {
+test("Hub WS reads the registered journal through v3 across restart and login revocation", async () => {
   expect(realpathSync(process.execPath)).toBe(realpathSync(Bun.which("bun")!));
-  const { server, dir, boot, cwd, workerEntryPath } = await fixture({ script: receiptWorkerScript() });
+  const { server, dir, boot, cwd, workerEntryPath } = await fixture({
+    script: receiptWorkerScript(),
+  });
   const { cookie } = await login(server, true);
   const first = await connect(server, cookie);
   const observer = await connect(server, cookie);
@@ -436,93 +651,141 @@ test("Hub WS reads the registered journal through frozen output, history and ful
     tab.send(id, method, params);
     return tab.wait((message) => message.id === id);
   };
-  const read = "session-v2/sessions/readOutput";
-  const detail = "session-v2/sessions/readItem";
-  const render = "serve/sessionOutputPage";
-  const hello = (await ask(first, "initialize", {
-    sessionVersions: [2], inputReceipts: true, ordinaryInput: true,
-  })).result;
+  const read = "session-v2/sessions/open",
+    detail = "session-v2/items/read";
+  await ask(observer, "initialize", { sessionVersions: [3], inputReceipts: true });
+  const hello = (
+    await ask(first, "initialize", {
+      sessionVersions: [3],
+      inputReceipts: true,
+      ordinaryInput: true,
+    })
+  ).result;
   const { hostId } = hello;
-  const { projectId } = (await ask(first, "session-v2/projects/list", { hostId })).result.projects[0];
+  const { projectId } = (await ask(first, "session-v2/projects/list", { hostId })).result
+    .projects[0];
   const scope = { hostId, projectId, sessionId: "output-pages" };
   const key = { ...scope, operationId: "output-operation", inputId: "output-input" };
   const root = join(dir, "data", "worker");
   const submit = await ask(first, "session-v2/sessions/submitInput", {
-    ...key, channel: "native", input: { task: "one physical dispatch" },
+    ...key,
+    channel: "native",
+    input: { task: "one physical dispatch" },
   });
   expect(submit.result.receipt.status).toBe("unknown");
-  const before = await ask(observer, read, scope);
+  const address = { hostId, sessionId: scope.sessionId };
+  const before = await ask(observer, read, address);
   console.log("SV13_OUTPUT_ADMISSION", JSON.stringify({ key, before, marker: marker.params }));
   expect(hello.capabilities.methods).toEqual(expect.arrayContaining([read, detail]));
   expect(before.error?.code).toBe(-32010);
   writeFileSync(join(root, "persist-output-input"), "");
   await observer.wait((message) => message.method === "test/inputWritten");
-  const unavailable = (await ask(observer, read, scope)).result;
-  expect(unavailable).toMatchObject({ ...scope, journal: { status: "unavailable" }, items: [] });
+  const receipt = await ask(observer, "session-v2/sessions/getInputReceipt", key);
+  expect(receipt.result).toMatchObject({ status: "accepted" });
+  expect((await ask(observer, read, address)).result.session).toMatchObject(scope);
   const sessions = new SessionManager(join(root, "sessions"));
   const state = sessions.readSessionState(scope.sessionId)!;
   sessions.startSessionRun(state, "row-output-input");
-  const output = new SessionOutputJournal(join(root, "sessions"), scope.sessionId, "row-output-input");
-  output.append({ type: "text_delta", text: "first frame" });
+  const output = new SessionOutputJournal(
+    join(root, "sessions"),
+    scope.sessionId,
+    "row-output-input",
+  );
+  const runId = "row-output-input";
+  output.append({ type: "session_started", sessionId: scope.sessionId, runId, promptTokens: 0 });
+  output.append({ type: "text_delta", text: "first frame", runId });
   const long = "verified-𠮷".repeat(10000);
-  const frozen = output.append({ type: "text_delta", text: long });
-  const page = (await ask(observer, read, { ...scope, limit: 1 })).result;
-  expect(page.journal).toMatchObject({ through: frozen, complete: false });
-  expect((await ask(observer, detail, page.items[0].detail)).result)
-    .toMatchObject({ status: "ok", text: "first frame" });
-  const newer = output.append({ type: "turn_complete", reason: "completed" });
-  const rest = (await ask(observer, render, {
-    ...scope, after: page.journal.next, through: page.journal.through,
-  })).result;
-  expect(rest.projection.journal).toMatchObject({ through: frozen, next: frozen, complete: true });
-  expect(rest.page.frames.length).toBeGreaterThan(1);
-  expect(rest.page.frames.every((frame: any) => !!frame.fragment)).toBe(true);
-  expect(rest.page.frames.at(-1).cursor).toBe(frozen);
-  const bytes = Buffer.concat(rest.page.frames.map((frame: any) => Buffer.from(frame.fragment.data, "base64")));
-  expect(JSON.parse(bytes.toString("utf8")).text).toBe(long);
-  const last = (await ask(observer, read, { ...scope, history: {}, limit: 1 })).result;
-  expect(last.journal).toMatchObject({ through: newer, earlier: true });
-  expect((await ask(observer, read, { ...scope, history: { before: last.journal.from }, limit: 1 })).result
-    .journal).toMatchObject({ through: last.journal.from, earlier: true });
-  expect((await ask(observer, read, { ...scope, projectId: "foreign-project" })).error?.code).toBe(-32010);
-  expect((await ask(observer, read, { ...scope, after: "invalid-cursor" })).result.journal.status)
-    .toBe("invalid_cursor");
-  expect((await ask(observer, "session-v2/sessions/list", { hostId, projectId })).result)
-    .toMatchObject({ directoryVersion: 1, sessions: [{ ...scope, source: "native" }] });
-  expect((await ask(observer, detail, { ...page.items[0].detail, itemId: "missing-item" })).result.status)
-    .toBe("missing");
+  output.append({ type: "text_delta", text: long, runId });
+  const page = sessionV3[read].result.parse((await ask(observer, read, address)).result);
+  expect(page.turns).toHaveLength(1);
+  const turnId = "row-output-input";
+  const items = "session-v2/items/list";
+  const turn = { ...address, turnId };
+  const firstItems = sessionV3[items].result.parse((await ask(observer, items, turn)).result);
+  const answer = firstItems.data.find((row) => row.type === "agentMessage");
+  expect(answer).toBeDefined();
+  const body = await ask(observer, detail, {
+    ...turn,
+    itemIds: [answer!.itemId],
+    range: { field: "text", offset: 0, length: 11 },
+  });
+  expect(JSON.stringify(body.result)).toContain("first frame");
+  output.append({ type: "turn_complete", reason: "completed", runId });
+  expect((await ask(observer, detail, { ...turn, itemIds: ["absent"] })).result.missing).toEqual([
+    "absent",
+  ]);
+  expect((await ask(observer, items, { ...turn, cursor: "invalid" })).error.code).toBe(-32602);
+  expect(
+    (await ask(observer, "session-v2/sessions/list", { hostId, projectId })).result.sessions[0],
+  ).toMatchObject(scope);
   await server.close();
   const restarted = await boot();
   const replacement = await connect(restarted, cookie);
-  expect((await ask(replacement, read, { ...scope, after: frozen })).result.journal)
-    .toMatchObject({ from: frozen, next: newer, complete: true });
-  const dispatch = readFileSync(join(root, "dispatch.jsonl"), "utf8").trim().split("\n").map(JSON.parse);
+  await ask(replacement, "initialize", { sessionVersions: [3] });
+  expect((await ask(replacement, read, address)).result.turns[0].turnId).toBe(turnId);
+  const dispatch = readFileSync(join(root, "dispatch.jsonl"), "utf8")
+    .trim()
+    .split("\n")
+    .map(JSON.parse);
   expect(dispatch.map((row) => row.inputId)).toEqual([key.inputId]);
   const secondDevice = await login(restarted);
   const deniedTab = await connect(restarted, secondDevice.cookie);
-  expect((await ask(deniedTab, read, scope)).result.journal.status).toBe("ok");
+  await ask(deniedTab, "initialize", { sessionVersions: [3] });
+  expect((await ask(deniedTab, read, address)).result.session).toMatchObject(scope);
   const disconnected = once(deniedTab.ws, "close");
-  expect((await fetch(`${restarted.url}/api/v1/auth/sessions/${secondDevice.body.session.id}`, {
-    method: "DELETE", headers: { cookie, origin: restarted.url },
-  })).status).toBe(200);
+  expect(
+    (
+      await fetch(`${restarted.url}/api/v1/auth/sessions/${secondDevice.body.session.id}`, {
+        method: "DELETE",
+        headers: { cookie, origin: restarted.url },
+      })
+    ).status,
+  ).toBe(200);
   expect((await disconnected)[0]).toBe(4401);
   await expect(connect(restarted, secondDevice.cookie)).rejects.toBeDefined();
   truncateSync(join(root, "sessions", scope.sessionId, "output-journal.jsonl"), 0);
-  expect((await ask(replacement, render, { ...scope, after: frozen })).result.projection)
-    .toMatchObject({ journal: { status: "gap" }, items: [], turns: [] });
-  console.log("SV13_OUTPUT_PAGES", JSON.stringify({
-    key, dispatch, frozen, newer, fragments: rest.page.frames.length,
-    server: import.meta.resolve("./headless-server.js"),
-    host: import.meta.resolve("@cjhyy/code-shell-host/session-v2"),
-  }));
+  const damaged = await ask(replacement, read, address);
+  expect(JSON.stringify(damaged)).not.toContain("first frame");
 });
 
 type BrowserFrame = { id: string; method: string; params: Record<string, string> };
+type HubApp = ReturnType<typeof useHubController>;
+/** The v3 items the Hub workbench renders, read from the shared-client feed. */
+const feedItems = (app: HubApp, type: "userMessage" | "agentMessage") =>
+  (app.sessionFeed?.items ?? []).filter((item) => item.type === type) as any[];
+const feedUsers = (app: HubApp) => feedItems(app, "userMessage");
+const feedAnswers = (app: HubApp) => feedItems(app, "agentMessage");
+/** Every user line on screen: published v3 items, then this page's unpublished inputs. */
+const shownInputs = (app: HubApp) => [
+  ...feedUsers(app).map((item) => ({
+    clientMessageId: item.clientMessageId,
+    text: item.text.text,
+  })),
+  ...(app.sessionFeed?.optimistic ?? []).map(({ clientMessageId, text, status }) => ({
+    clientMessageId,
+    text,
+    status,
+  })),
+];
+/** Old Workbench reads that the v3 Hub must never send again. */
+const retiredReads = (frames: BrowserFrame[]) =>
+  frames.filter(
+    (frame) =>
+      [
+        "serve/sessionOutputPage",
+        "session-v2/resolve",
+        "session-v2/sessions/readOutput",
+        "session-v2/sessions/readItem",
+      ].includes(frame.method) ||
+      (frame.method === "agent/query" &&
+        ["session_detail", "output_journal", "output_coverage"].includes(frame.params.type!)),
+  );
 
 function browserFixture(
   server: HeadlessServer,
   cookie: string,
-  acceptReply: (packet: any, frame: BrowserFrame | undefined, ws: WebSocket) => boolean = () => true,
+  acceptReply: (packet: any, frame: BrowserFrame | undefined, ws: WebSocket) => boolean = () =>
+    true,
 ) {
   const frames: BrowserFrame[] = [];
   class BrowserSocket {
@@ -533,7 +796,7 @@ function browserFixture(
     onclose?: (event: { code: number }) => void;
     constructor(url: string) {
       expect(url).toBe(server.url.replace(/^http:/, "ws:") + "/ws");
-      const ws = this.socket = new WebSocket(url, { headers: { origin: server.url, cookie } });
+      const ws = (this.socket = new WebSocket(url, { headers: { origin: server.url, cookie } }));
       sockets.push(ws);
       ws.on("open", () => this.onopen?.());
       ws.on("error", () => {});
@@ -545,8 +808,12 @@ function browserFixture(
         if (acceptReply(packet, frame, ws)) this.onmessage?.({ data });
       });
     }
-    get readyState() { return this.socket.readyState; }
-    close() { this.socket.close(); }
+    get readyState() {
+      return this.socket.readyState;
+    }
+    close() {
+      this.socket.close();
+    }
     send(raw: string) {
       frames.push(JSON.parse(raw));
       this.socket.send(raw);
@@ -571,81 +838,108 @@ function browserFixture(
     headers.set("origin", server.url);
     return fetchBefore(url, { ...init, headers, redirect: "error" });
   }) as typeof fetch;
-  return { frames, restore: () => {
+  return {
+    frames,
+    restore: () => {
       globalThis.fetch = fetchBefore;
       globalThis.WebSocket = socketBefore;
       for (const [target, key, descriptor] of [
-        [globalThis, "location", locationBefore], [window, "location", windowLocationBefore],
+        [globalThis, "location", locationBefore],
+        [window, "location", windowLocationBefore],
         [window, "history", historyBefore],
       ] as const) {
         if (descriptor) Object.defineProperty(target, key, descriptor);
         else Reflect.deleteProperty(target, key);
       }
-  } };
+    },
+  };
 }
 
-test.each([false, true])("a new Hub workbench continues a completed Core turn (restart=%s)", async (restart) => {
-  const execPath = realpathSync(Bun.which("node")!);
-  const { workerEntryPath: coreEntry, codingCapabilityModule } = nativeNodeWorkerFixture(execPath);
-  let release!: () => void;
-  const firstReply = new Promise<void>((resolve) => { release = resolve; });
-  const mainRequests: string[] = [];
-  const longReply = "完整的𠮷输出".repeat(24000);
-  const model = createServer(async (req, res) => {
-    let body = "";
-    for await (const chunk of req) body += chunk;
-    const request = JSON.parse(body);
-    if (req.url !== "/v1/chat/completions" || request.model !== "gpt-4o-mini") {
-      res.writeHead(400).end();
-      return;
-    }
-    const firstMain = request.tools?.length && mainRequests.length === 0;
-    if (request.tools?.length) {
-      mainRequests.push(JSON.stringify(request.messages));
-      if (mainRequests.length === 1) await firstReply;
-    }
-    res.writeHead(200, { "content-type": "text/event-stream" });
-    const send = (delta: object, finish_reason: string | null) => res.write(
-      `data: ${JSON.stringify({
-        id: "sv13-local", object: "chat.completion.chunk", created: 1, model: "gpt-4o-mini",
-        choices: [{ index: 0, delta, finish_reason }],
-      })}\n\n`,
-    );
-    send({ role: "assistant", content: "Synthetic Hub answer" }, null);
-    if (firstMain && !restart) {
-      for (let i = 0; i < longReply.length; i += 7000)
-        send({ content: longReply.slice(i, i + 7000) }, null);
-    }
-    send({}, "stop");
-    res.end("data: [DONE]\n\n");
-  });
-  model.listen(0, "127.0.0.1");
-  await once(model, "listening");
-  const { port } = model.address() as { port: number };
-  const submit = "session-v2/sessions/submitInput";
-  const lookup = "session-v2/sessions/getInputReceipt";
-  let browser: ReturnType<typeof browserFixture> | undefined;
-  let page: Awaited<ReturnType<typeof renderHook<ReturnType<typeof useHubController>>>> | undefined;
-  try {
-    const { server, dir, boot, cwd, workerEntryPath } = await fixture({
-      execPath,
-      workerCapabilityModules: codingCapabilityModule,
-      configure(workspace) {
-        mkdirSync(join(workspace, ".code-shell"));
-        writeFileSync(join(workspace, ".code-shell", "settings.local.json"), JSON.stringify({
-          autoUpdates: false,
-          credentials: [{
-            id: "fixture", catalogId: "openai", apiKey: "synthetic-only",
-            baseUrl: `http://127.0.0.1:${port}/v1`,
-          }],
-          modelConnections: [{
-            id: "sv13-fixture", catalogId: "openai", tag: "text", model: "gpt-4o-mini",
-            credentialId: "fixture",
-          }],
-          defaults: { text: "sv13-fixture" },
-        }));
-      },
-      script: `
+test.each([false, true])(
+  "a new Hub workbench continues a completed Core turn (restart=%s)",
+  async (restart) => {
+    const execPath = realpathSync(Bun.which("node")!);
+    const { workerEntryPath: coreEntry, codingCapabilityModule } =
+      nativeNodeWorkerFixture(execPath);
+    let release!: () => void;
+    const firstReply = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const mainRequests: string[] = [];
+    const longReply = "完整的𠮷输出".repeat(24000);
+    const model = createServer(async (req, res) => {
+      let body = "";
+      for await (const chunk of req) body += chunk;
+      const request = JSON.parse(body);
+      if (req.url !== "/v1/chat/completions" || request.model !== "gpt-4o-mini") {
+        res.writeHead(400).end();
+        return;
+      }
+      const firstMain = request.tools?.length && mainRequests.length === 0;
+      if (request.tools?.length) {
+        mainRequests.push(JSON.stringify(request.messages));
+        if (mainRequests.length === 1) await firstReply;
+      }
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      const send = (delta: object, finish_reason: string | null) =>
+        res.write(
+          `data: ${JSON.stringify({
+            id: "sv13-local",
+            object: "chat.completion.chunk",
+            created: 1,
+            model: "gpt-4o-mini",
+            choices: [{ index: 0, delta, finish_reason }],
+          })}\n\n`,
+        );
+      send({ role: "assistant", content: "Synthetic Hub answer" }, null);
+      if (firstMain && !restart) {
+        for (let i = 0; i < longReply.length; i += 7000)
+          send({ content: longReply.slice(i, i + 7000) }, null);
+      }
+      send({}, "stop");
+      res.end("data: [DONE]\n\n");
+    });
+    model.listen(0, "127.0.0.1");
+    await once(model, "listening");
+    const { port } = model.address() as { port: number };
+    const submit = "session-v2/sessions/submitInput";
+    const lookup = "session-v2/sessions/getInputReceipt";
+    let browser: ReturnType<typeof browserFixture> | undefined;
+    let page:
+      | Awaited<ReturnType<typeof renderHook<ReturnType<typeof useHubController>>>>
+      | undefined;
+    try {
+      const { server, dir, boot, cwd, workerEntryPath } = await fixture({
+        execPath,
+        workerCapabilityModules: codingCapabilityModule,
+        configure(workspace) {
+          mkdirSync(join(workspace, ".code-shell"));
+          writeFileSync(
+            join(workspace, ".code-shell", "settings.local.json"),
+            JSON.stringify({
+              autoUpdates: false,
+              credentials: [
+                {
+                  id: "fixture",
+                  catalogId: "openai",
+                  apiKey: "synthetic-only",
+                  baseUrl: `http://127.0.0.1:${port}/v1`,
+                },
+              ],
+              modelConnections: [
+                {
+                  id: "sv13-fixture",
+                  catalogId: "openai",
+                  tag: "text",
+                  model: "gpt-4o-mini",
+                  credentialId: "fixture",
+                },
+              ],
+              defaults: { text: "sv13-fixture" },
+            }),
+          );
+        },
+        script: `
 const fs = require('node:fs');
 const path = require('node:path');
 const { createInterface } = require('node:readline');
@@ -664,138 +958,219 @@ import(${JSON.stringify(pathToFileURL(coreEntry).href)}).then(() => {
       thread:require('node:worker_threads').threadId}})+'\\n');
 });
 `,
-    });
-    const { cookie } = await login(server, true);
-    const ready = async (endpoint: HeadlessServer) => {
-      const observation = await connect(endpoint, cookie);
-      expect(realpathSync(workerEntryPath)).toBe(join(realpathSync(dir), "worker.cjs"));
-      endpoint.bridge.ensureWorker(cwd);
-      const marker = await observation.wait((event) => event.method === "test/coreFixtureReady");
-      expect(marker.params).toMatchObject({ core: coreEntry, entry: workerEntryPath, runtime: execPath, thread: 0 });
-      return observation;
-    };
-    const initial = await ready(server);
-    browser = browserFixture(server, cookie, (_packet, frame) => frame?.method !== submit);
-    page = await renderHook(() => useHubController({ hub: true }));
-    const app = () => page!.result.current;
-    await waitForRender("first Hub tab connected", () => app().connection === "open");
-    await act(async () => app().setDraft("first SV13 Core turn"));
-    await act(async () => { expect(app().send()).toBe(true); });
-    await waitForRender("first Core model dispatch", () => mainRequests.length === 1);
-    expect(browser.frames.filter((frame) => frame.method === lookup)).toEqual([]);
-    const first = browser.frames.find((frame) => frame.method === submit)!;
-    const { hostId, projectId, sessionId, inputId, operationId } = first.params;
-    const root = join(dir, "data", "worker");
-    const readLines = (file: string) =>
-      readFileSync(file, "utf8").trim().split("\n").map((line) => JSON.parse(line));
-    const users = () => readLines(join(root, "sessions", sessionId!, "transcript.jsonl"))
-      .filter((row) => row.data?.role === "user" && !row.data.injected);
-    const dispatch = () => readLines(join(root, "core-dispatch.jsonl"));
-    const [firstRow] = users();
-    expect(firstRow.data.clientMessageId).toBe(inputId);
-    expect(dispatch().map((row) => row.inputId)).toEqual([inputId!]);
-    await page.unmount();
-    page = undefined;
-    browser.restore();
-    browser = undefined;
-    if (!restart) {
-      browser = browserFixture(server, cookie);
+      });
+      const { cookie } = await login(server, true);
+      const ready = async (endpoint: HeadlessServer) => {
+        const observation = await connect(endpoint, cookie);
+        expect(realpathSync(workerEntryPath)).toBe(join(realpathSync(dir), "worker.cjs"));
+        endpoint.bridge.ensureWorker(cwd);
+        const marker = await observation.wait((event) => event.method === "test/coreFixtureReady");
+        expect(marker.params).toMatchObject({
+          core: coreEntry,
+          entry: workerEntryPath,
+          runtime: execPath,
+          thread: 0,
+        });
+        observation.send("init", "initialize", { sessionVersions: [3], inputReceipts: true });
+        await observation.wait((event) => event.id === "init");
+        return observation;
+      };
+      const initial = await ready(server);
+      browser = browserFixture(server, cookie, (_packet, frame) => frame?.method !== submit);
       page = await renderHook(() => useHubController({ hub: true }));
-      await waitForRender("another Hub tab connected before model output", () => app().connection === "open");
-      await act(async () => { await app().selectSession(sessionId!); });
-      await waitForRender("another Hub tab reads the durable user before model output", () =>
-        app().chat.items.some((item) => item.kind === "user" && item.clientMessageId === inputId));
-      expect(app().chat.items.filter((item) => item.kind === "user")).toMatchObject([{ clientMessageId: inputId }]);
-      expect(app().chat.items.some((item) => item.kind === "assistant" && item.text.length > 0)).toBe(false);
-      expect(browser.frames.some((frame) => frame.method === lookup)).toBe(false);
-      expect(dispatch()).toHaveLength(1);
+      const app = () => page!.result.current;
+      await waitForRender("first Hub tab connected", () => app().connection === "open");
+      await act(async () => app().setDraft("first SV13 Core turn"));
+      await act(async () => {
+        expect(app().send()).toBe(true);
+      });
+      await waitForRender("first Core model dispatch", () => mainRequests.length === 1);
+      expect(browser.frames.filter((frame) => frame.method === lookup)).toEqual([]);
+      const first = browser.frames.find((frame) => frame.method === submit)!;
+      const { hostId, projectId, sessionId, inputId, operationId } = first.params;
+      const root = join(dir, "data", "worker");
+      const readLines = (file: string) =>
+        readFileSync(file, "utf8")
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line));
+      const users = () =>
+        readLines(join(root, "sessions", sessionId!, "transcript.jsonl")).filter(
+          (row) => row.data?.role === "user" && !row.data.injected,
+        );
+      const dispatch = () => readLines(join(root, "core-dispatch.jsonl"));
+      const [firstRow] = users();
+      expect(firstRow.data.clientMessageId).toBe(inputId);
+      expect(dispatch().map((row) => row.inputId)).toEqual([inputId!]);
       await page.unmount();
       page = undefined;
       browser.restore();
       browser = undefined;
-    }
-    release();
-    await initial.wait((event) => event.method === "serve/sessionStatus" &&
-      event.params.sessionId === sessionId && !event.params.running, 20_000);
-    const endpoint = restart ? (await server.close(), await boot()) : server;
-    const observation = restart ? await ready(endpoint) : initial;
-    if (!restart) {
-      observation.send("native-history-proof", "session-v2/sessions/readOutput", {
-        hostId, projectId, sessionId, history: {},
+      if (!restart) {
+        browser = browserFixture(server, cookie);
+        page = await renderHook(() => useHubController({ hub: true }));
+        await waitForRender(
+          "another Hub tab connected before model output",
+          () => app().connection === "open",
+        );
+        await act(async () => {
+          await app().selectSession(sessionId!);
+        });
+        await waitForRender("another Hub tab reads the durable user before model output", () =>
+          feedUsers(app()).some((item) => item.clientMessageId === inputId),
+        );
+        expect(feedUsers(app())).toMatchObject([{ clientMessageId: inputId }]);
+        expect(feedAnswers(app()).some((item) => item.text.text.length > 0)).toBe(false);
+        expect(browser.frames.some((frame) => frame.method === lookup)).toBe(false);
+        expect(dispatch()).toHaveLength(1);
+        await page.unmount();
+        page = undefined;
+        browser.restore();
+        browser = undefined;
+      }
+      release();
+      await initial.wait(
+        (event) =>
+          event.method === "serve/sessionStatus" &&
+          event.params.sessionId === sessionId &&
+          !event.params.running,
+        20_000,
+      );
+      const endpoint = restart ? (await server.close(), await boot()) : server;
+      const observation = restart ? await ready(endpoint) : initial;
+      if (!restart) {
+        observation.send("native-history-proof", "session-v2/sessions/open", { hostId, sessionId });
+        const proof = await observation.wait((event) => event.id === "native-history-proof");
+        expect(proof.result.turns.length).toBeGreaterThan(0);
+      }
+      browser = browserFixture(endpoint, cookie);
+      page = await renderHook(() => useHubController({ hub: true }));
+      await waitForRender("new Hub tab connected", () => app().connection === "open");
+      await act(async () => {
+        await app().selectSession(sessionId!);
       });
-      const proof = await observation.wait((event) => event.id === "native-history-proof");
-      console.log("SV13_NATIVE_HISTORY_HEAD", JSON.stringify({
-        sessionId, inputId, journal: proof.result?.journal, error: proof.error,
-        projectedFrames: proof.result?.items?.length,
-      }));
-      expect(proof.result?.journal.earlier).toBe(true);
+      if (!restart) {
+        await waitForRender("the Core answer is visible", () => feedAnswers(app()).length > 0);
+        for (let pages = 0; app().sessionFeed?.hasOlder && pages < 8; pages++)
+          await act(async () => {
+            await app().sessionFeed!.loadOlder!();
+          });
+        expect(app().sessionFeed?.hasOlder).toBeFalsy();
+        const answers = feedAnswers(app());
+        expect(answers).toHaveLength(1);
+        // The first page carries a preview only; the full answer comes from items/read ranges.
+        expect(answers[0].text.truncated).toBe(true);
+        const full = await readHubField(app().sessionFeed!.readRange!, answers[0], "text");
+        const hash = (text: string) => createHash("sha256").update(text).digest("hex");
+        expect(full.status).toBe("ok");
+        expect(hash((full as { text: string }).text)).toBe(
+          hash("Synthetic Hub answer" + longReply),
+        );
+        expect(feedUsers(app())).toMatchObject([{ clientMessageId: inputId }]);
+      }
+      await waitForRender("new tab reads first user line", () =>
+        feedUsers(app()).some((item) => item.clientMessageId === inputId),
+      );
+      expect(browser.frames.filter((frame) => frame.method === lookup)).toEqual([]);
+      await act(async () => app().setDraft("second SV13 Core turn"));
+      await act(async () => {
+        expect(app().send()).toBe(true);
+      });
+      await waitForRender(
+        "first manual follow-up attempted",
+        () => browser!.frames.some((frame) => frame.method === submit) || !!app().error,
+      );
+      const follow = browser.frames.filter((frame) => frame.method === submit);
+      console.log(
+        "SV13_REPAIR_CORE",
+        JSON.stringify({
+          restart,
+          sessionId,
+          inputId,
+          operationId,
+          firstRow: firstRow.id,
+          firstTransport: first.id,
+          followSubmissions: follow,
+          error: app().error,
+          dispatch: dispatch(),
+          users: users().length,
+          main: mainRequests.length,
+        }),
+      );
+      expect(follow).toHaveLength(1);
+      expect(follow[0]!.params.inputId).not.toBe(inputId);
+      await waitForRender(
+        "Core follow-up persisted and completed",
+        () => mainRequests.length === 2 && !app().running && !app().uncertain,
+      );
+      expect(mainRequests.map((messages) => messages.includes("second SV13 Core turn"))).toEqual([
+        false,
+        true,
+      ]);
+      expect(users().map((row) => row.data.clientMessageId)).toEqual([
+        inputId!,
+        follow[0]!.params.inputId!,
+      ]);
+      expect(dispatch().map((row) => row.inputId)).toEqual([inputId!, follow[0]!.params.inputId!]);
+      expect(
+        browser.frames.filter(
+          (frame) => frame.method === lookup && frame.params.inputId === inputId,
+        ),
+      ).toEqual([]);
+      observation.send("original-receipt", lookup, {
+        hostId,
+        projectId,
+        sessionId,
+        inputId,
+        operationId,
+      });
+      const original = await observation.wait((event) => event.id === "original-receipt");
+      expect(original.result).toMatchObject({
+        inputId,
+        operationId,
+        status: "accepted",
+        turnId: firstRow.id,
+      });
+      console.log(
+        "SV13_REPAIR_CORE_FINAL",
+        JSON.stringify({
+          restart,
+          receipt: original.result,
+          dispatch: dispatch(),
+          rows: users().map(({ id }) => id),
+          main: mainRequests.length,
+          coreEntry,
+          execPath,
+        }),
+      );
+      const opens = browser.frames.filter((frame) => frame.method === "session-v2/sessions/open");
+      const ranges = browser.frames.filter((frame) => frame.method === "session-v2/items/read");
+      const oldReads = retiredReads(browser.frames);
+      console.log(
+        "SV13_WORKBENCH_OUTPUT",
+        JSON.stringify({
+          restart,
+          sessionId,
+          inputId,
+          followId: follow[0]!.params.inputId,
+          opened: opens.map(({ id }) => id),
+          ranges: ranges.length,
+          longReplyBytes: restart ? 0 : Buffer.byteLength(longReply),
+          legacy: oldReads.map(({ id, method }) => [id, method]),
+        }),
+      );
+      expect(opens.length).toBeGreaterThan(0);
+      if (!restart) expect(ranges.length).toBeGreaterThan(0);
+      expect(oldReads).toEqual([]);
+    } finally {
+      release();
+      await page?.unmount();
+      browser?.restore();
+      model.closeAllConnections();
+      await new Promise<void>((resolve) => model.close(() => resolve()));
     }
-    browser = browserFixture(endpoint, cookie);
-    page = await renderHook(() => useHubController({ hub: true }));
-    await waitForRender("new Hub tab connected", () => app().connection === "open");
-    await act(async () => { await app().selectSession(sessionId!); });
-    if (!restart) {
-      await waitForRender("the Core history has an older page", () => app().historyHasEarlier === true);
-      expect(app().historyHasEarlier).toBe(true);
-      for (let pages = 0; app().historyHasEarlier && pages < 8; pages++)
-        await act(async () => { await app().loadEarlierHistory!(); });
-      expect(app().historyHasEarlier).toBe(false);
-      const answers = app().chat.items.filter((item) => item.kind === "assistant");
-      expect(answers).toHaveLength(1);
-      const hash = (text: string) => createHash("sha256").update(text).digest("hex");
-      expect(hash(answers[0]!.text)).toBe(hash("Synthetic Hub answer" + longReply));
-      expect(app().chat.items.filter((item) => item.kind === "user")).toMatchObject([{ clientMessageId: inputId }]);
-    }
-    await waitForRender("new tab reads first user line", () =>
-      app().chat.items.some((item) => item.kind === "user" && item.clientMessageId === inputId));
-    expect(browser.frames.filter((frame) => frame.method === lookup)).toEqual([]);
-    await act(async () => app().setDraft("second SV13 Core turn"));
-    await act(async () => { expect(app().send()).toBe(true); });
-    await waitForRender("first manual follow-up attempted", () =>
-      browser!.frames.some((frame) => frame.method === submit) || !!app().error);
-    const follow = browser.frames.filter((frame) => frame.method === submit);
-    console.log("SV13_REPAIR_CORE", JSON.stringify({
-      restart, sessionId, inputId, operationId, firstRow: firstRow.id,
-      firstTransport: first.id, followSubmissions: follow, error: app().error,
-      dispatch: dispatch(), users: users().length, main: mainRequests.length,
-    }));
-    expect(follow).toHaveLength(1);
-    expect(follow[0]!.params.inputId).not.toBe(inputId);
-    await waitForRender("Core follow-up persisted and completed", () =>
-      mainRequests.length === 2 && !app().running && !app().uncertain);
-    expect(mainRequests.map((messages) => messages.includes("second SV13 Core turn")))
-      .toEqual([false, true]);
-    expect(users().map((row) => row.data.clientMessageId)).toEqual([inputId!, follow[0]!.params.inputId!]);
-    expect(dispatch().map((row) => row.inputId)).toEqual([inputId!, follow[0]!.params.inputId!]);
-    expect(browser.frames.filter((frame) => frame.method === lookup &&
-      frame.params.inputId === inputId)).toEqual([]);
-    observation.send("original-receipt", lookup, { hostId, projectId, sessionId, inputId, operationId });
-    const original = await observation.wait((event) => event.id === "original-receipt");
-    expect(original.result).toMatchObject({ inputId, operationId, status: "accepted", turnId: firstRow.id });
-    console.log("SV13_REPAIR_CORE_FINAL", JSON.stringify({
-      restart, receipt: original.result, dispatch: dispatch(),
-      rows: users().map(({ id }) => id), main: mainRequests.length, coreEntry, execPath,
-    }));
-    const frameReads = browser.frames.filter((frame) => frame.method === "serve/sessionOutputPage");
-    const oldReads = browser.frames.filter((frame) => frame.method === "agent/query" &&
-      ["session_detail", "output_journal", "output_coverage"].includes(frame.params.type));
-    console.log("SV13_WORKBENCH_OUTPUT", JSON.stringify({
-      restart, sessionId, inputId, followId: follow[0]!.params.inputId,
-      framed: frameReads.map(({ id }) => id),
-      historyPages: frameReads.filter(({ params }) => typeof params.history === "object").length,
-      longReplyBytes: restart ? 0 : Buffer.byteLength(longReply),
-      legacy: oldReads.map(({ id, params }) => [id, params.type]),
-    }));
-    expect(frameReads.length).toBeGreaterThan(0);
-    expect(oldReads).toEqual([]);
-  } finally {
-    release();
-    await page?.unmount();
-    browser?.restore();
-    model.closeAllConnections();
-    await new Promise<void>((resolve) => model.close(() => resolve()));
-  }
-});
+  },
+);
 
 test("the real Hub workbench uses the loopback Host receipt after its submit response is lost", async () => {
   expect(realpathSync(process.execPath)).toBe(realpathSync(Bun.which("bun")!));
@@ -826,34 +1201,57 @@ test("the real Hub workbench uses the loopback Host receipt after its submit res
     const app = () => hook!.result.current;
     await waitForRender("loopback Hub connected", () => app().connection === "open");
     await act(async () => app().setDraft("loopback original"));
-    await act(async () => { expect(app().send()).toBe(true); });
+    await act(async () => {
+      expect(app().send()).toBe(true);
+    });
     await waitForRender("lost Hub input reply", () => lost && app().uncertain);
     const [sent] = frames.filter((frame) => frame.method === method);
     const { inputId, operationId, sessionId } = sent!.params;
     expect(inputId).not.toBe(operationId);
     await act(async () => app().setDraft("local follow-up"));
     writeFileSync(join(root, `persist-${inputId}`), "");
-    await probe.wait((message) => message.method === "test/inputWritten" &&
-      message.params.inputId === inputId);
+    await probe.wait(
+      (message) => message.method === "test/inputWritten" && message.params.inputId === inputId,
+    );
     await act(async () => app().retryConnection());
     await waitForRender("durable receipt restored", () => !app().uncertain);
     expect(app().draft).toBe("local follow-up");
-    expect(app().chat.items.filter((item) => item.kind === "user")).toMatchObject([
-      { clientMessageId: inputId, text: "loopback original" },
+    expect(shownInputs(app())).toEqual([
+      { clientMessageId: inputId, text: "loopback original", status: "accepted" },
     ]);
+    expect(retiredReads(frames)).toEqual([]);
     expect(frames.filter((frame) => frame.method === method)).toHaveLength(1);
     expect(frames.filter((frame) => frame.method === "agent/run")).toEqual([]);
     const lookups = frames.filter((frame) => frame.method === receiptMethod);
     expect(lookups.length).toBeGreaterThan(0);
-    expect(lookups.every(({ params }) => params.inputId === inputId && params.operationId === operationId)).toBe(true);
-    const dispatch = readFileSync(join(root, "dispatch.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
-    const rows = readFileSync(join(root, "sessions", sessionId!, "transcript.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+    expect(
+      lookups.every(
+        ({ params }) => params.inputId === inputId && params.operationId === operationId,
+      ),
+    ).toBe(true);
+    const dispatch = readFileSync(join(root, "dispatch.jsonl"), "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    const rows = readFileSync(join(root, "sessions", sessionId!, "transcript.jsonl"), "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
     expect(dispatch.map((row) => row.inputId)).toEqual([inputId]);
     expect(rows.map((row) => row.id)).toEqual([`row-${inputId}`]);
-    console.log("SV13_LOOPBACK_COUNTS", JSON.stringify({
-      sessionId, inputId, operationId, submitted: 1, queried: lookups.map(({ id }) => id),
-      dispatch, rows: rows.map(({ id }) => id), worker: marker.params,
-    }));
+    console.log(
+      "SV13_LOOPBACK_COUNTS",
+      JSON.stringify({
+        sessionId,
+        inputId,
+        operationId,
+        submitted: 1,
+        queried: lookups.map(({ id }) => id),
+        dispatch,
+        rows: rows.map(({ id }) => id),
+        worker: marker.params,
+      }),
+    );
   } finally {
     await hook?.unmount();
     browser.restore();
@@ -869,10 +1267,14 @@ test("the passcode workbench resumes after its persisted user row outlives the r
     fs.appendFileSync(path.join(dir, 'transcript.jsonl'),`,
   )
     .replace("id:'one'", "id:'row-'+m.params.clientMessageId")
-    .replace("data:{role:'user',content:task}", "data:{role:'user',content:task,clientMessageId:m.params.clientMessageId}");
+    .replace(
+      "data:{role:'user',content:task}",
+      "data:{role:'user',content:task,clientMessageId:m.params.clientMessageId}",
+    );
   const { server, dir, cwd, workerEntryPath } = await fixture({ script, mode: "passcode" });
   const authenticated = await fetch(`${server.url}/?passcode=${PASSWORD}`, {
-    headers: { accept: "text/html" }, redirect: "manual",
+    headers: { accept: "text/html" },
+    redirect: "manual",
   });
   expect(authenticated.status).toBe(303);
   const cookie = authenticated.headers.get("set-cookie")!.split(";")[0]!;
@@ -907,34 +1309,61 @@ test("the passcode workbench resumes after its persisted user row outlives the r
     const app = () => page!.result.current;
     await waitForRender("initial passcode connection", () => app().connection === "open");
     await act(async () => app().setDraft("persisted first passcode input"));
-    await act(async () => { expect(app().send()).toBe(true); });
+    await act(async () => {
+      expect(app().send()).toBe(true);
+    });
     await waitForRender("lost passcode run result", () => lost && app().uncertain);
     await act(async () => app().setDraft("later passcode draft"));
     await act(async () => app().retryConnection());
-    await waitForRender("passcode reconnect reads original persisted input", () =>
-      app().connection === "open" && !app().loading && detailHasOriginal);
+    await waitForRender(
+      "passcode reconnect reads original persisted input",
+      () => app().connection === "open" && !app().loading && detailHasOriginal,
+    );
     const frames = () => browser.frames.filter((frame) => frame.method === "agent/run");
     const first = frames()[0]!;
     expect(frames()).toHaveLength(1);
     expect(app().draft).toBe("later passcode draft");
     const readLines = (file: string) =>
-      readFileSync(file, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+      readFileSync(file, "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
     const root = join(dir, "data", "worker");
     const dispatch = () => readLines(join(root, "passcode-dispatch.jsonl"));
     expect(dispatch().map((row) => row.inputId)).toEqual([first.params.clientMessageId!]);
-    console.log("SV13_REPAIR_PASSCODE_RECONNECT", JSON.stringify({
-      first: first.params, uncertain: app().uncertain, sent: frames().length, dispatch: dispatch(),
-    }));
+    console.log(
+      "SV13_REPAIR_PASSCODE_RECONNECT",
+      JSON.stringify({
+        first: first.params,
+        uncertain: app().uncertain,
+        sent: frames().length,
+        dispatch: dispatch(),
+      }),
+    );
     expect(app().uncertain).toBe(false);
-    await act(async () => { expect(app().send()).toBe(true); });
-    await waitForRender("the next passcode input is physically dispatched", () => dispatch().length === 2);
+    await act(async () => {
+      expect(app().send()).toBe(true);
+    });
+    await waitForRender(
+      "the next passcode input is physically dispatched",
+      () => dispatch().length === 2,
+    );
     expect(frames()).toHaveLength(2);
     const second = frames()[1]!;
     expect(second.params.clientMessageId).not.toBe(first.params.clientMessageId);
-    expect(dispatch().map((row) => row.inputId)).toEqual([first.params.clientMessageId!, second.params.clientMessageId!]);
+    expect(dispatch().map((row) => row.inputId)).toEqual([
+      first.params.clientMessageId!,
+      second.params.clientMessageId!,
+    ]);
     const rows = readLines(join(root, "sessions", first.params.sessionId!, "transcript.jsonl"));
-    expect(rows.map((row) => row.data.clientMessageId)).toEqual([first.params.clientMessageId!, second.params.clientMessageId!]);
-    console.log("SV13_REPAIR_PASSCODE_FINAL", JSON.stringify({ dispatch: dispatch(), rows: rows.map((row) => row.id) }));
+    expect(rows.map((row) => row.data.clientMessageId)).toEqual([
+      first.params.clientMessageId!,
+      second.params.clientMessageId!,
+    ]);
+    console.log(
+      "SV13_REPAIR_PASSCODE_FINAL",
+      JSON.stringify({ dispatch: dispatch(), rows: rows.map((row) => row.id) }),
+    );
   } finally {
     await page?.unmount();
     browser.restore();
@@ -958,31 +1387,53 @@ test("Hub keeps one visible user line when the Worker finishes without streaming
     const app = () => page!.result.current;
     await waitForRender("no-stream Hub connected", () => app().connection === "open");
     await act(async () => app().setDraft("quiet synthetic turn"));
-    await act(async () => { expect(app().send()).toBe(true); });
+    await act(async () => {
+      expect(app().send()).toBe(true);
+    });
     await waitForRender("no-stream Hub dispatched first input", () => app().uncertain);
-    const first = browser.frames.find((frame) => frame.method === "session-v2/sessions/submitInput")!;
+    const first = browser.frames.find(
+      (frame) => frame.method === "session-v2/sessions/submitInput",
+    )!;
     const { sessionId, inputId } = first.params;
     const root = join(dir, "data", "worker");
     writeFileSync(join(root, `persist-${inputId}`), "");
     await probe.wait((event) => event.method === "test/inputWritten");
     writeFileSync(join(root, `finish-${inputId}`), "");
     await waitForRender("no-stream Hub confirmed input", () => !app().uncertain && !app().running);
-    const visible = () => app().chat.items.filter((item) =>
-      item.kind === "user" && item.clientMessageId === inputId).length;
+    const visible = () =>
+      shownInputs(app()).filter((item) => item.clientMessageId === inputId).length;
     expect(visible()).toBe(1);
     expect(probe.received.filter((event) => event.method === "agent/streamEvent")).toEqual([]);
-    await act(async () => { await app().selectSession(sessionId!); });
+    await act(async () => {
+      await app().selectSession(sessionId!);
+    });
     expect(visible()).toBe(1);
     expect(browser.frames.filter((frame) => frame.method === first.method)).toHaveLength(1);
-    console.log("SV13_REPAIR_QUIET", JSON.stringify({ sessionId, inputId, visible: visible(), workerStream: 0 }));
+    console.log(
+      "SV13_REPAIR_QUIET",
+      JSON.stringify({ sessionId, inputId, visible: visible(), workerStream: 0 }),
+    );
   } finally {
     await page?.unmount();
     browser.restore();
   }
 });
 
-async function verifyColdHubOutput(restart: boolean, coverage: "original" | "absent" | "later" | "overlap") {
-  const { server, boot, dir, cwd, workerEntryPath } = await fixture({ script: receiptWorkerScript() });
+/**
+ * v3 reads a Session from its published output journal only. `unpublished`:
+ * the receipt fixture writes transcript rows and no journal at all, so a fresh
+ * tab must say so explicitly and still continue it. The other variants
+ * publish the first turn (with an attachment) the way Core does; the
+ * continuation then has no journal (`absent`), only its own user (`later`) or
+ * repeats the first user (`overlap`).
+ */
+async function verifyColdHubOutput(
+  restart: boolean,
+  coverage: "unpublished" | "absent" | "later" | "overlap",
+) {
+  const { server, boot, dir, cwd, workerEntryPath } = await fixture({
+    script: receiptWorkerScript(),
+  });
   const { cookie } = await login(server, true);
   const prepare = async (endpoint: HeadlessServer) => {
     const observer = await connect(endpoint, cookie);
@@ -992,9 +1443,12 @@ async function verifyColdHubOutput(restart: boolean, coverage: "original" | "abs
     const proof = (await observer.wait((event) => event.method === "test/fixtureReady")).params;
     expect(realpathSync(proof.entry)).toBe(realpathSync(workerEntryPath));
     expect(realpathSync(proof.runtime)).toBe(realpathSync(process.execPath));
+    observer.send("init", "initialize", { sessionVersions: [3], inputReceipts: true });
+    await observer.wait((event) => event.id === "init");
     return observer;
   };
   let observer = await prepare(server);
+  let endpoint = server;
   const submit = "session-v2/sessions/submitInput";
   const lookup = "session-v2/sessions/getInputReceipt";
   let held = false;
@@ -1003,15 +1457,28 @@ async function verifyColdHubOutput(restart: boolean, coverage: "original" | "abs
     held = true;
     return false;
   });
-  let tab: Awaited<ReturnType<typeof renderHook<ReturnType<typeof useHubController>>>> | undefined;
+  let tab: Awaited<ReturnType<typeof renderHook<HubApp>>> | undefined;
+  const app = () => tab!.result.current;
+  const freshTab = async (stage: string) => {
+    await tab?.unmount();
+    browser.restore();
+    browser = browserFixture(endpoint, cookie);
+    tab = await renderHook(() => useHubController({ hub: true }));
+    await waitForRender(`${stage} workbench connected`, () => app().connection === "open");
+  };
   try {
     tab = await renderHook(() => useHubController({ hub: true }));
-    const app = () => tab!.result.current;
     await waitForRender("initial workbench connected", () => app().connection === "open");
     await act(async () => app().setDraft("durable quiet first input"));
-    await act(async () => { expect(app().send()).toBe(true); });
+    await act(async () => {
+      expect(app().send()).toBe(true);
+    });
     await waitForRender("initial reply withheld", () => held);
-    const { input: _input, channel: _channel, ...key } = browser.frames.find((frame) => frame.method === submit)!.params;
+    const {
+      input: _input,
+      channel: _channel,
+      ...key
+    } = browser.frames.find((frame) => frame.method === submit)!.params;
     const { sessionId, inputId } = key;
     expect(browser.frames.filter((frame) => frame.method === lookup)).toHaveLength(0);
     await tab.unmount();
@@ -1030,166 +1497,405 @@ async function verifyColdHubOutput(restart: boolean, coverage: "original" | "abs
     const sha256 = createHash("sha256").update(png).digest("hex");
     const leaf = `${sha256.slice(0, 16)}-quiet.png`;
     const attachment = { name: "quiet.png", mime: "image/png", size: png.byteLength };
-    const attachmentPath = `.code-shell/attachments/${sessionId}/${leaf}`;
-    // The no-stream fixture writes only a user row. Add canonical attachment
-    // metadata and bytes to that same row before releasing the Worker.
-    const [persistedInput] = lines(join(sessionDir, "transcript.jsonl"));
-    persistedInput.data.historyAttachments = {
-      text: persistedInput.data.content,
-      files: [{ ...attachment, leaf, sha256, attachmentId: `att_${sha256.slice(0, 16)}_${"b".repeat(36)}` }],
-    };
+    const attachmentId = `att_${sha256.slice(0, 16)}_${"b".repeat(36)}`;
     mkdirSync(join(cwd, ".code-shell", "attachments", sessionId), { recursive: true });
-    writeFileSync(join(cwd, attachmentPath), png);
-    writeFileSync(join(sessionDir, "transcript.jsonl"), JSON.stringify(persistedInput) + "\n");
+    writeFileSync(join(cwd, ".code-shell", "attachments", sessionId, leaf), png);
+    const historyAttachments = {
+      text: "durable quiet first input",
+      files: [{ ...attachment, leaf, sha256, attachmentId }],
+    };
+    const published = coverage !== "unpublished";
+    // Publish one turn as Core does: its run, the user frame and completion.
+    const publish = (runId: string, frames: Array<Record<string, unknown>>) => {
+      const head = new SessionManager(join(root, "sessions"));
+      head.startSessionRun(head.readSessionState(sessionId)!, runId);
+      new SessionOutputJournal(join(root, "sessions"), sessionId, runId).appendBatch([
+        ...frames,
+        { type: "turn_complete", reason: "completed" },
+      ] as never);
+    };
+    const firstUser = {
+      type: "session_user_message",
+      sessionId,
+      clientMessageId: inputId,
+      text: "durable quiet first input",
+      historyAttachments,
+    };
     writeFileSync(join(root, `finish-${inputId}`), "");
-    await observer.wait((event) => event.method === "serve/sessionStatus" &&
-      event.params.sessionId === sessionId && !event.params.running);
-    expect(observer.received.filter((event) => event.method === "agent/streamEvent")).toHaveLength(0);
-    const endpoint = restart ? (await server.close(), await boot()) : server;
-    if (restart) observer = await prepare(endpoint);
-    browser = browserFixture(endpoint, cookie);
-    tab = await renderHook(() => useHubController({ hub: true }));
-    await waitForRender("fresh workbench connected", () => app().connection === "open");
-    await act(async () => { await app().selectSession(sessionId); });
-    await waitForRender("fresh workbench read completed", () => !app().loading);
-    const users = () => app().chat.items.filter((item) => item.kind === "user");
+    await observer.wait(
+      (event) =>
+        event.method === "serve/sessionStatus" &&
+        event.params.sessionId === sessionId &&
+        !event.params.running,
+    );
+    expect(observer.received.filter((event) => event.method === "agent/streamEvent")).toHaveLength(
+      0,
+    );
     const rows = lines(join(sessionDir, "transcript.jsonl"));
+    if (published) publish(rows[0].id, [firstUser]);
+    if (restart) {
+      await server.close();
+      endpoint = await boot();
+      observer = await prepare(endpoint);
+    }
+    await freshTab("fresh");
+    await act(async () => {
+      await app().selectSession(sessionId);
+    });
+    await waitForRender(
+      "fresh workbench read completed",
+      () => !app().loading && ["ready", "unpublished"].includes(app().sessionFeed?.phase ?? ""),
+    );
+    const users = () => feedUsers(app());
+    const ids = () => users().map(({ clientMessageId }) => clientMessageId);
+    const v3Attachment = { attachmentId, ...attachment };
+    const download = async () => {
+      const item = users()[0];
+      const url = sessionAttachmentUrl(
+        {
+          hostId: app().sessionFeed!.hostId,
+          sessionId,
+          turnId: item.turnId,
+          itemId: item.itemId,
+          attachmentId: item.attachments?.[0]?.attachmentId,
+        },
+        getApiProject(),
+      );
+      const file = await fetch(url!);
+      expect(file.status).toBe(200);
+      expect(file.headers.get("content-type")).toBe("image/png");
+      const bytes = Buffer.from(await file.arrayBuffer());
+      expect(bytes.equals(png)).toBe(true);
+      return bytes.byteLength;
+    };
     const dispatch = () => lines(join(root, "dispatch.jsonl")).map((row) => row.inputId);
-    const journal = existsSync(join(sessionDir, "output-journal.jsonl"));
-    expect(browser.frames.filter((frame) => frame.method === lookup || frame.method === submit ||
-      (frame.method === "agent/query" && ["session_detail", "output_journal", "output_coverage"].includes(frame.params.type))))
-      .toHaveLength(0);
+    expect(
+      browser.frames.filter((frame) => frame.method === lookup || frame.method === submit),
+    ).toHaveLength(0);
+    expect(retiredReads(browser.frames)).toEqual([]);
     observer.send("cold-recovery-witness", lookup, key);
     const receipt = (await observer.wait((event) => event.id === "cold-recovery-witness")).result;
     expect(receipt).toMatchObject({ inputId, status: "accepted", turnId: rows[0].id });
     expect(rows).toHaveLength(1);
     expect(dispatch()).toEqual([inputId]);
-    expect(journal).toBe(false);
-    console.log("SV13_COLD_OUTPUT", JSON.stringify({
-      key, restart, receipt, rows: rows.map((row) => row.id), dispatch: dispatch(), journal,
-      visible: users().map(({ clientMessageId }) => clientMessageId), note: app().replayNote,
-    }));
-    expect(users()).toMatchObject([{
-      clientMessageId: inputId, text: "durable quiet first input",
-      attachments: [{ ...attachment, path: attachmentPath }],
-    }]);
-    const file = await fetch(workspaceFileUrl(attachmentPath, true));
-    const downloaded = Buffer.from(await file.arrayBuffer());
-    expect(file.status).toBe(200);
-    expect(file.headers.get("content-type")).toBe("image/png");
-    expect(downloaded.equals(png)).toBe(true);
-    console.log("SV13_COLD_ATTACHMENT", JSON.stringify({
-      restart, inputId, turnId: receipt.turnId, path: attachmentPath, bytes: downloaded.byteLength, sha256,
-    }));
-    observer.send("legacy-cold-view", "agent/query", { type: "session_detail", sessionId });
-    const legacy = (await observer.wait((event) => event.id === "legacy-cold-view")).result;
-    expect(legacy.data.transcript).toMatchObject([{ id: receipt.turnId, data: { clientMessageId: inputId } }]);
-    const nextText = coverage === "original" ? "first manual continuation" : "durable quiet first input";
+    console.log(
+      "SV13_COLD_OUTPUT",
+      JSON.stringify({
+        key,
+        restart,
+        coverage,
+        receipt,
+        rows: rows.map((row) => row.id),
+        dispatch: dispatch(),
+        phase: app().sessionFeed?.phase,
+        visible: ids(),
+        note: app().replayNote,
+      }),
+    );
+    if (published) {
+      expect(app().sessionFeed?.phase).toBe("ready");
+      expect(users()).toMatchObject([
+        {
+          clientMessageId: inputId,
+          text: { text: "durable quiet first input" },
+          attachments: [v3Attachment],
+        },
+      ]);
+      console.log(
+        "SV13_COLD_ATTACHMENT",
+        JSON.stringify({
+          restart,
+          inputId,
+          turnId: receipt.turnId,
+          bytes: await download(),
+          sha256,
+        }),
+      );
+    } else {
+      // Nothing published: an explicit state, never a transcript fallback.
+      expect(app().sessionFeed).toMatchObject({ phase: "unpublished", items: [], optimistic: [] });
+    }
+    const nextText =
+      coverage === "unpublished" ? "first manual continuation" : "durable quiet first input";
     await act(async () => app().setDraft(nextText));
-    await act(async () => { expect(app().send()).toBe(true); });
-    await waitForRender("one manual continuation", () => browser.frames.some((frame) => frame.method === submit));
+    await act(async () => {
+      expect(app().send()).toBe(true);
+    });
+    await waitForRender("one manual continuation", () =>
+      browser.frames.some((frame) => frame.method === submit),
+    );
     const continuation = browser.frames.filter((frame) => frame.method === submit);
     expect(continuation).toHaveLength(1);
     const next = continuation[0]!.params.inputId;
     expect(next).not.toBe(inputId);
     writeFileSync(join(root, `persist-${next}`), "");
-    await observer.wait((event) => event.method === "test/inputWritten" && event.params.inputId === next);
+    await observer.wait(
+      (event) => event.method === "test/inputWritten" && event.params.inputId === next,
+    );
     writeFileSync(join(root, `finish-${next}`), "");
     await waitForRender("manual continuation confirmed", () => !app().uncertain && !app().running);
     expect(dispatch()).toEqual([inputId, next]);
-    expect(users().map(({ clientMessageId }) => clientMessageId)).toEqual([inputId, next]);
+    expect(shownInputs(app()).map(({ clientMessageId }) => clientMessageId)).toEqual(
+      published ? [inputId, next] : [next],
+    );
     const persisted = lines(join(sessionDir, "transcript.jsonl"));
-    if (coverage !== "absent") {
-      const head = new SessionManager(join(root, "sessions"));
-      head.startSessionRun(head.readSessionState(sessionId)!, persisted[1].id);
-      const anchor = coverage === "original" ? undefined : persisted[0].id;
-      if (anchor) {
-        const path = join(sessionDir, "transcript.jsonl");
-        const meta = { id: "fixture-meta", type: "session_meta", data: { sessionId } };
-        writeFileSync(path, JSON.stringify(meta) + "\n" + readFileSync(path, "utf8"));
-      }
-      const output = new SessionOutputJournal(join(root, "sessions"), sessionId, persisted[1].id, anchor);
-      output.appendBatch([
-        ...(coverage === "later" ? [] : [{
-          type: "session_user_message" as const, sessionId, clientMessageId: inputId, text: "durable quiet first input",
-        }]),
-        { type: "session_user_message", sessionId, clientMessageId: next, text: nextText },
-        { type: "text_delta", text: "now present in the journal" },
-        { type: "turn_complete", reason: "completed" },
+    const nextUser = {
+      type: "session_user_message",
+      sessionId,
+      clientMessageId: next,
+      text: nextText,
+    };
+    if (coverage === "later")
+      publish(persisted[1].id, [nextUser, { type: "text_delta", text: "now published" }]);
+    if (coverage === "overlap")
+      publish(persisted[1].id, [
+        firstUser,
+        nextUser,
+        { type: "text_delta", text: "now published" },
       ]);
-      await act(async () => { await app().selectSession(sessionId); });
-      await waitForRender("new journal rendered", () =>
-        app().chat.items.some((item) => item.kind === "assistant" && item.text === "now present in the journal"));
-      expect(app().replayNote).toBeNull();
-    }
-    expect(users().map(({ clientMessageId }) => clientMessageId)).toEqual([inputId, next]);
-    expect(users()[0]?.attachments).toMatchObject([{ ...attachment, path: attachmentPath }]);
-    expect(dispatch()).toEqual([inputId, next]);
-    console.log("SV13_COLD_CONTINUATION", JSON.stringify({
-      restart, first: inputId, next, rows: persisted.map((row) => [row.data.clientMessageId, row.id]),
-      dispatch: dispatch(), visible: users().map(({ clientMessageId }) => clientMessageId),
-    }));
-    observer.send("foreign-cold-output", "serve/sessionOutputPage", {
-      hostId: key.hostId, projectId: "other-project", sessionId, history: {},
+    // What a fresh reader sees for this Session, independent of this page.
+    const expected =
+      coverage === "later" || coverage === "overlap" ? [inputId, next] : published ? [inputId] : [];
+    console.log(
+      "SV13_COLD_CONTINUATION",
+      JSON.stringify({
+        restart,
+        coverage,
+        first: inputId,
+        next,
+        dispatch: dispatch(),
+        expected,
+        rows: persisted.map((row) => [row.data.clientMessageId, row.id]),
+      }),
+    );
+    observer.send("foreign-cold-output", "session-v2/sessions/open", {
+      hostId: "other",
+      sessionId,
     });
-    expect((await observer.wait((event) => event.id === "foreign-cold-output")).error.code).toBe(-32010);
-    if (coverage !== "original") {
-      expect(browser.frames.filter((frame) => frame.method === lookup && frame.params.inputId === inputId))
-        .toHaveLength(0);
-      const checkHistory = async (stage: string, expectedSends: number) => {
-        await act(async () => { await app().selectSession(sessionId); });
-        await waitForRender("workbench history ready", () => !app().loading);
-        expect(users().map(({ clientMessageId }) => clientMessageId)).toEqual([inputId, next]);
-        const image = users()[0]?.attachments?.[0];
-        expect(image).toMatchObject({ ...attachment, path: attachmentPath });
-        const saved = await fetch(workspaceFileUrl(attachmentPath, true));
-        expect(saved.status).toBe(200);
-        expect(Buffer.from(await saved.arrayBuffer()).equals(png)).toBe(true);
-        expect(browser.frames.filter((frame) => frame.method === lookup && frame.params.inputId === inputId))
-          .toHaveLength(0);
-        expect(browser.frames.filter((frame) => frame.method === submit)).toHaveLength(expectedSends);
-        expect(browser.frames.filter((frame) => frame.method === "agent/query" &&
-          ["session_detail", "output_journal", "output_coverage"].includes(frame.params.type))).toHaveLength(0);
-        console.log("SV13_CUTOVER_HISTORY", JSON.stringify({
-          stage, coverage, dispatch: dispatch(), rows: persisted.map((r) => [r.data.clientMessageId, r.id]),
-          visible: users().map(({ clientMessageId }) => clientMessageId), sha256,
-        }));
-      };
-      await act(async () => app().newSession());
-      await checkHistory("return", 1);
-      await tab.unmount();
-      tab = undefined;
-      browser.restore();
-      browser = browserFixture(endpoint, cookie);
-      tab = await renderHook(() => useHubController({ hub: true }));
-      await waitForRender("fresh workbench connected", () => app().connection === "open");
-      await checkHistory("new", 0);
-      await tab.unmount();
-      tab = undefined;
-      browser.restore();
-      await endpoint.close();
-      const restarted = await boot();
-      await prepare(restarted);
-      browser = browserFixture(restarted, cookie);
-      tab = await renderHook(() => useHubController({ hub: true }));
-      await waitForRender("workbench connected after restart", () => app().connection === "open");
-      await checkHistory("restart", 0);
-      expect(dispatch()).toEqual([inputId, next]);
-    }
+    expect((await observer.wait((event) => event.id === "foreign-cold-output")).error.code).toBe(
+      -32010,
+    );
+    const checkHistory = async (stage: string) => {
+      await act(async () => {
+        await app().selectSession(sessionId);
+      });
+      await waitForRender(
+        `${stage} history ready`,
+        () =>
+          !app().loading &&
+          ids().length === expected.length &&
+          ["ready", "unpublished"].includes(app().sessionFeed?.phase ?? ""),
+      );
+      expect(ids()).toEqual(expected);
+      if (published) {
+        expect(users()[0]?.attachments).toMatchObject([v3Attachment]);
+        await download();
+      }
+      if (expected.length === 2)
+        expect(feedAnswers(app()).map((item) => item.text.text)).toEqual(["now published"]);
+      expect(
+        browser.frames.filter(
+          (frame) => frame.method === lookup && frame.params.inputId === inputId,
+        ),
+      ).toHaveLength(0);
+      expect(browser.frames.filter((frame) => frame.method === submit)).toHaveLength(0);
+      expect(retiredReads(browser.frames)).toEqual([]);
+      console.log(
+        "SV13_CUTOVER_HISTORY",
+        JSON.stringify({
+          stage,
+          coverage,
+          dispatch: dispatch(),
+          visible: ids(),
+          phase: app().sessionFeed?.phase,
+          sha256,
+        }),
+      );
+    };
+    await freshTab("new");
+    await checkHistory("new");
+    await tab!.unmount();
+    tab = undefined;
+    browser.restore();
+    await endpoint.close();
+    endpoint = await boot();
+    await prepare(endpoint);
+    await freshTab("restarted");
+    await checkHistory("restart");
+    expect(dispatch()).toEqual([inputId, next]);
   } finally {
     await tab?.unmount();
     browser.restore();
   }
 }
 
-test.each([false, true])("a fresh Hub tab restores the accepted user without an output journal (restart=%s)", async (restart) => {
-  await verifyColdHubOutput(restart, "original");
-});
+test.each([false, true])(
+  "a fresh Hub tab shows an unpublished accepted session explicitly and continues it (restart=%s)",
+  async (restart) => {
+    await verifyColdHubOutput(restart, "unpublished");
+  },
+);
 
 test.each(["absent", "later", "overlap"] as const)(
-  "Hub workbench keeps the accepted user prefix across selecting and restarting (%s)",
-  async (coverage) => { await verifyColdHubOutput(false, coverage); },
+  "Hub workbench keeps the published user prefix across selecting and restarting (%s)",
+  async (coverage) => {
+    await verifyColdHubOutput(false, coverage);
+  },
 );
+
+test("after a network drop the Hub shared client shows the same items as a direct sessions/open", async () => {
+  expect(realpathSync(process.execPath)).toBe(realpathSync(Bun.which("bun")!));
+  const { server, dir, cwd, workerEntryPath } = await fixture({ script: receiptWorkerScript() });
+  const { cookie } = await login(server, true);
+  const probe = await connect(server, cookie);
+  expect(realpathSync(workerEntryPath)).toBe(join(realpathSync(dir), "worker.cjs"));
+  server.bridge.ensureWorker(cwd);
+  await probe.wait((event) => event.method === "test/fixtureReady");
+  let live: WebSocket | undefined;
+  const browser = browserFixture(server, cookie, (_packet, _frame, ws) => {
+    live = ws;
+    return true;
+  });
+  let page: Awaited<ReturnType<typeof renderHook<HubApp>>> | undefined;
+  try {
+    page = await renderHook(() => useHubController({ hub: true }));
+    const app = () => page!.result.current;
+    await waitForRender("reconnect fixture connected", () => app().connection === "open");
+    await act(async () => app().setDraft("before the drop"));
+    await act(async () => {
+      expect(app().send()).toBe(true);
+    });
+    await waitForRender("first input sent", () =>
+      browser.frames.some((f) => f.method === "session-v2/sessions/submitInput"),
+    );
+    const { sessionId, inputId } = browser.frames.find(
+      (f) => f.method === "session-v2/sessions/submitInput",
+    )!.params;
+    const root = join(dir, "data", "worker");
+    // probe.wait searches the entire connection history, including the previous turn.
+    let finishedRevision = 0;
+    const finishInput = async (id: string) => {
+      writeFileSync(join(root, `persist-${id}`), "");
+      await probe.wait(
+        (event) => event.method === "test/inputWritten" && event.params.inputId === id,
+      );
+      writeFileSync(join(root, `finish-${id}`), "");
+      const { params } = await probe.wait(
+        (event) =>
+          event.method === "serve/sessionStatus" &&
+          event.params.sessionId === sessionId &&
+          event.params.revision > finishedRevision &&
+          !event.params.running,
+      );
+      finishedRevision = params.revision;
+    };
+    await finishInput(inputId!);
+    // The receipt may settle on the next 2.5 s recovery tick, past one render wait.
+    for (let tries = 0; tries < 4 && (app().uncertain || app().running); tries++)
+      await waitForRender("first input accepted", () => !app().uncertain && !app().running).catch(
+        () => {},
+      );
+    expect(app().uncertain || app().running).toBe(false);
+    const sessions = join(root, "sessions");
+    const rowIds = () =>
+      readFileSync(join(sessions, sessionId!, "transcript.jsonl"), "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line).id as string);
+    const publish = (runId: string, clientMessageId: string, text: string, answer: string) => {
+      const head = new SessionManager(sessions);
+      head.startSessionRun(head.readSessionState(sessionId!)!, runId);
+      new SessionOutputJournal(sessions, sessionId!, runId).appendBatch([
+        { type: "session_user_message", sessionId: sessionId!, clientMessageId, text },
+        { type: "text_delta", text: answer },
+        { type: "turn_complete", reason: "completed" },
+      ] as never);
+    };
+    publish(rowIds()[0]!, inputId!, "before the drop", "first answer");
+    await act(async () => {
+      await app().selectSession(sessionId!);
+    });
+    await waitForRender("first turn shown", () => feedAnswers(app()).length === 1);
+    // The network drops; a second turn is published while this tab is away.
+    const closed = once(live!, "close");
+    live!.terminate();
+    await closed;
+    await waitForRender("tab sees the drop", () => app().connection !== "open");
+    const other = await connect(server, cookie);
+    let n = 0;
+    const ask = async (method: string, params: unknown) => {
+      const id = `direct-${++n}`;
+      other.send(id, method, params);
+      return await other.wait((message) => message.id === id);
+    };
+    const { hostId } = (
+      await ask("initialize", {
+        sessionVersions: [3],
+        inputReceipts: true,
+        ordinaryInput: true,
+      })
+    ).result;
+    const { projectId } = (await ask("session-v2/projects/list", { hostId })).result.projects[0];
+    const secondId = "second-input";
+    expect(
+      (
+        await ask("session-v2/sessions/submitInput", {
+          hostId,
+          projectId,
+          sessionId,
+          inputId: secondId,
+          operationId: "second-op",
+          channel: "native",
+          input: { task: "while the tab was away" },
+        })
+      ).error,
+    ).toBeUndefined();
+    await finishInput(secondId);
+    publish(rowIds()[1]!, secondId, "while the tab was away", "second answer");
+    await act(async () => app().retryConnection());
+    await waitForRender(
+      "tab reconciled after reconnect",
+      () => app().connection === "open" && feedAnswers(app()).length === 2,
+    );
+    const opened = (
+      await ask("session-v2/sessions/open", {
+        hostId,
+        sessionId,
+        initialTurnsPage: { itemsView: "full", limit: 50 },
+      })
+    ).result;
+    const direct = [...opened.turns]
+      .sort((a: any, b: any) => a.ordinal - b.ordinal)
+      .flatMap((turn: any) => turn.items ?? []);
+    // Turn identities are the projection's own; the content and order are the fixture's.
+    const strip = ({ type, clientMessageId, text }: any) => ({
+      type,
+      clientMessageId,
+      text: text?.text,
+    });
+    expect(direct.map(strip)).toEqual([
+      { type: "userMessage", clientMessageId: inputId, text: "before the drop" },
+      { type: "agentMessage", clientMessageId: undefined, text: "first answer" },
+      { type: "userMessage", clientMessageId: secondId, text: "while the tab was away" },
+      { type: "agentMessage", clientMessageId: undefined, text: "second answer" },
+    ]);
+    expect(app().sessionFeed!.items).toEqual(direct);
+    expect(app().sessionFeed!.optimistic).toEqual([]);
+    expect(retiredReads(browser.frames)).toEqual([]);
+    expect(browser.frames.filter((f) => f.method === "initialize").length).toBeGreaterThan(1);
+    console.log(
+      "SV13_RECONNECT_EQUAL",
+      JSON.stringify({
+        sessionId,
+        items: direct.length,
+        initialize: browser.frames.filter((f) => f.method === "initialize").length,
+      }),
+    );
+  } finally {
+    await page?.unmount();
+    browser.restore();
+  }
+});
 
 test("session deletion waits for the owning worker and excludes competing work on that session", async () => {
   const script = WORKER.replace(
@@ -1611,11 +2317,18 @@ test("long-running turns outlive response TTL and persistent sessions survive ho
   const restarted = await item.boot();
   expect(restarted.bootstrapToken).toBeUndefined();
   const resumed = await connect(restarted, cookie);
-  resumed.send("list", "agent/query", { type: "sessions" });
-  const list = await resumed.wait((m) => m.id === "list");
-  expect(list.result.data.map((s: any) => s.sessionId)).toContain("persisted");
-  resumed.send("detail", "agent/query", { type: "session_detail", sessionId: "persisted" });
-  expect((await resumed.wait((m) => m.id === "detail")).result.data.transcript).toHaveLength(1);
+  resumed.send("hello", "initialize", { sessionVersions: [3] });
+  const { hostId } = (await resumed.wait((m) => m.id === "hello")).result;
+  resumed.send("detail", "session-v2/sessions/open", { hostId, sessionId: "persisted" });
+  expect((await resumed.wait((m) => m.id === "detail")).error.code).toBe(-32010);
+  const listing = await fetch(restarted.url + "/api/v1/sessions", {
+    headers: { cookie, origin: restarted.url },
+  });
+  expect(
+    ((await listing.json()) as { sessions: Array<{ sessionId: string }> }).sessions.map(
+      (row) => row.sessionId,
+    ),
+  ).toContain("persisted");
 });
 
 test("reconnected tabs see pending approvals and simultaneous decisions reach the worker once", async () => {
@@ -1897,7 +2610,9 @@ test("Hub replay and run authorization reject unsafe or oversized persisted reco
   );
   rmSync(transcript);
   symlinkSync(outside, transcript);
-  tab.send("unsafe-detail", "agent/query", { type: "session_detail", sessionId });
+  tab.send("hello", "initialize", { sessionVersions: [3] });
+  const { hostId } = (await tab.wait((m) => m.id === "hello")).result;
+  tab.send("unsafe-detail", "session-v2/sessions/open", { hostId, sessionId });
   const unsafeDetail = await tab.wait((message) => message.id === "unsafe-detail");
   expect(unsafeDetail.error).toBeDefined();
   expect(JSON.stringify(unsafeDetail)).not.toContain("FOREIGN_PRIVATE_TEXT");
@@ -1907,10 +2622,8 @@ test("Hub replay and run authorization reject unsafe or oversized persisted reco
   rmSync(transcript);
   writeFileSync(transcript, originalTranscript);
   truncateSync(transcript, 33 * 1024 * 1024);
-  tab.send("oversized-detail", "agent/query", { type: "session_detail", sessionId });
-  expect((await tab.wait((message) => message.id === "oversized-detail")).error.message).toContain(
-    "32 MB",
-  );
+  tab.send("oversized-detail", "session-v2/sessions/open", { hostId, sessionId });
+  expect((await tab.wait((m) => m.id === "oversized-detail")).error.code).toBe(-32010);
   writeFileSync(transcript, originalTranscript);
   writeFileSync(state, "{broken");
   tab.send("broken-run", "agent/run", { sessionId, task: "Must not recreate corrupt session" });
@@ -1920,7 +2633,7 @@ test("Hub replay and run authorization reject unsafe or oversized persisted reco
     state,
     JSON.stringify({ ...JSON.parse(originalState.toString()), cwd: join(dir, "other-workspace") }),
   );
-  tab.send("foreign-detail", "agent/query", { type: "session_detail", sessionId });
+  tab.send("foreign-detail", "session-v2/sessions/open", { hostId, sessionId });
   expect((await tab.wait((message) => message.id === "foreign-detail")).error).toBeDefined();
   writeFileSync(state, originalState);
   tab.send("healthy-again", "agent/run", { sessionId, task: "Continues after repair" });

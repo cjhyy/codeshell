@@ -29,6 +29,14 @@ export interface RoomTurnContext {
    * refused with `RoomStateChangedError`.
    */
   confirmThread(threadId: string): void;
+  /** Full final provider prose only, before room-event rendering and clipping. */
+  titleAnswer?(answer: string): void;
+  trace?(
+    event: Extract<
+      import("@cjhyy/code-shell-core").StreamEvent,
+      { type: "text_delta" | "tool_use_start" | "tool_result" }
+    >,
+  ): void;
   emit(event: RoomAgentEvent): void;
 }
 

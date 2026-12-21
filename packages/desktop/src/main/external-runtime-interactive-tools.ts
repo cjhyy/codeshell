@@ -17,6 +17,7 @@ export interface ExternalMainToolRequest {
 export type ExternalMainToolDispatch = (
   request: ExternalMainToolRequest,
   call: Pick<ToolContext, "signal" | "streamCallback" | "beginUserDecisionWait"> & {
+    askUser?: ToolContext["askUser"];
     beforeUserDecision?(signal?: AbortSignal): Promise<void>;
   },
 ) => ReturnType<MainToolHandler>;
@@ -24,7 +25,7 @@ export type ExternalMainToolDispatch = (
 /** Bind only this catalog's interactive handlers to the Main-owned session. */
 export function createExternalMainToolDispatch(
   catalog: readonly BuiltinTool[],
-  bindings: () => MainBindings,
+  bindings: (owner?: ToolContext["askUser"]) => MainBindings,
   captureAuthority: () => () => boolean,
 ): ExternalMainToolDispatch {
   const handlers = new Map(
@@ -36,7 +37,7 @@ export function createExternalMainToolDispatch(
   );
   return async (
     { name, args, modelSupportsVision, approvalBinding },
-    { signal, streamCallback, beginUserDecisionWait, beforeUserDecision },
+    { signal, streamCallback, beginUserDecisionWait, beforeUserDecision, askUser },
   ) => {
     const handler = handlers.get(name);
     if (!handler) throw new Error("Tool is not registered on this interactive host");
@@ -47,7 +48,7 @@ export function createExternalMainToolDispatch(
       if (!open || !isCurrent()) throw new Error("External runtime authority was revoked");
     }
     assertActive();
-    const context = bindings();
+    const context = bindings(askUser);
     // A binding only narrows what this call may run; it never grants anything.
     const approved =
       approvalBinding === undefined
@@ -129,6 +130,7 @@ export function delegateExternalMainTools(
             signal: context?.signal ?? (__signal instanceof AbortSignal ? __signal : undefined),
             streamCallback: context?.streamCallback,
             beginUserDecisionWait: context?.beginUserDecisionWait,
+            askUser: context?.askUser,
           },
         );
       },

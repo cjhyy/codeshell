@@ -1,11 +1,12 @@
+import { seedDirectory } from "../test-utils/directory.fixture";
 import { afterEach, expect, test } from "bun:test";
 import { act } from "react";
 import { ensureMiniDom, flushMicrotasks, renderHook } from "../test-utils/renderHook";
-import { INITIAL_STATE, type ActiveGoal } from "../types";
-import { NO_REPO_KEY, saveSessionIndex } from "../transcripts";
+import type { ActiveGoal } from "../types";
+import { NO_REPO_KEY } from "../transcripts";
 import { goalReplyKey } from "../../shared/goal-questions";
 import { useRunController } from "./useRunController";
-import { transcriptsReducer } from "../transcriptsReducer";
+import { mainChatReducer } from "./mainChatLocal";
 
 let cleanup: (() => Promise<void>) | undefined;
 let originalStorage: PropertyDescriptor | undefined;
@@ -20,6 +21,20 @@ afterEach(async () => {
 
 const A = `${NO_REPO_KEY}::A`;
 const B = `${NO_REPO_KEY}::B`;
+
+/** Show a Goal for one conversation, as the Goal control read would. */
+function showGoal(
+  params: Parameters<typeof useRunController>[0],
+  bucket: string,
+  goal: ActiveGoal,
+) {
+  const local = { messages: [], activeGoal: goal };
+  params.transcript.mainChat = { ...params.transcript.mainChat, [bucket]: local };
+  params.transcript.mainChatRef.current = {
+    ...params.transcript.mainChatRef.current,
+    [bucket]: local,
+  };
+}
 const runningGoal: ActiveGoal = {
   objective: "持续推进",
   goalId: "g1",
@@ -75,7 +90,7 @@ async function mountBusyExternal(goal: ActiveGoal | null, queued: boolean) {
     ],
     activeSessionId: "A",
   };
-  saveSessionIndex(null, index);
+  seedDirectory(null, index);
   const params: Parameters<typeof useRunController>[0] = {
     shell: {
       t: ((key: string) => key) as any,
@@ -135,8 +150,14 @@ async function mountBusyExternal(goal: ActiveGoal | null, queued: boolean) {
     },
     transcript: {
       dispatch: (action) => actions.push(action),
-      state: { ...INITIAL_STATE, activeGoal: goal },
-      transcriptsRef: { current: {} },
+      mainChat: { [A]: { messages: [], activeGoal: goal } },
+      mainChatRef: { current: { [A]: { messages: [], activeGoal: goal } } },
+      dispatchMain: (action) => {
+        params.transcript.mainChatRef.current = mainChatReducer(
+          params.transcript.mainChatRef.current,
+          action,
+        );
+      },
     },
     approvals: {
       approval: null,
@@ -235,7 +256,7 @@ test.each(["parked", "background", "changed", "paused"] as const)(
         params.session.activeBucket = B;
         params.session.activeSessionId = "B";
         params.runtime.busy = false;
-        params.transcript.transcriptsRef.current[A] = { ...INITIAL_STATE, activeGoal: goal };
+        showGoal(params, A, goal);
       }
       await hook.rerender();
     });
@@ -259,10 +280,7 @@ test.each(["parked", "background", "changed", "paused"] as const)(
       waitingForUser: next === "changed" ? "允许安装吗？" : goal.openQuestion,
       paused: next === "paused",
     };
-    if (next === "background") {
-      params.transcript.state.activeGoal = null;
-      params.transcript.transcriptsRef.current[A] = { ...INITIAL_STATE, activeGoal: parked };
-    } else params.transcript.state.activeGoal = parked;
+    showGoal(params, A, parked);
     params.runtime.busy = false;
     params.runtime.busyKeys = new Set();
     await act(async () => {
@@ -325,111 +343,34 @@ test.each(["native", "external"] as const)(
   },
 );
 
-test.each([
-  "rejected",
-  "early-error",
-  "changed-goal",
-  "new-question",
-  "started",
-  "newer-launch",
-] as const)(
-  "a failed goal reply restores only the unanswered question of an unstarted current launch (%s)",
+test.each(["rejected", "early-error"] as const)(
+  "a failed goal reply leaves the Goal's question shown (%s)",
   async (outcome) => {
     const goal = { ...runningGoal, waitingForUser: "这处可以接受吗？", activeMs: 5_000 };
     const { hook, params } = await mountBusyExternal(goal, false);
     params.preferences.modelOverrides = {};
     params.runtime.busy = false;
     params.runtime.busyKeys = new Set();
-    params.transcript.transcriptsRef.current = { [A]: { ...INITIAL_STATE, activeGoal: goal } };
-    params.transcript.dispatch = (action) => {
-      params.transcript.transcriptsRef.current = transcriptsReducer(
-        params.transcript.transcriptsRef.current,
-        action,
-      );
-    };
-    let fail!: () => void;
-    let clientMessageId = "";
-    let calls = 0;
-    window.codeshell.run = (async (_text, opts) => {
-      if (++calls > 1) return {};
-      clientMessageId = opts!.clientMessageId!;
-      return new Promise((resolve, reject) => {
-        fail = () =>
-          outcome === "early-error"
-            ? resolve({ reason: "model_error", text: "cannot start" })
-            : reject(new Error("cannot start"));
-      });
-    }) as typeof window.codeshell.run;
+    window.codeshell.run = (async () =>
+      outcome === "early-error"
+        ? { reason: "model_error", text: "cannot start" }
+        : Promise.reject(new Error("cannot start"))) as typeof window.codeshell.run;
     await act(async () => {
       await hook.rerender();
     });
-    let result!: Promise<"resolved" | "rejected">;
+    let result!: "resolved" | "rejected";
     await act(async () => {
-      result = hook.result.current.send("这处可接受", { bucket: A, continueGoal: true }).then(
+      result = await hook.result.current.send("这处可接受", { bucket: A, continueGoal: true }).then(
         () => "resolved" as const,
         () => "rejected" as const,
       );
       await flushMicrotasks();
     });
-    expect(params.transcript.transcriptsRef.current[A]!.activeGoal?.waitingForUser).toBeUndefined();
-    if (outcome === "changed-goal") {
-      params.transcript.dispatch({
-        type: "stream",
-        bucket: A,
-        event: {
-          type: "goal_updated",
-          goalId: "g1",
-          revision: 2,
-          objective: "新的目标",
-          paused: false,
-        },
-      });
-    } else if (outcome === "new-question") {
-      params.transcript.dispatch({
-        type: "stream",
-        bucket: A,
-        event: {
-          type: "goal_progress",
-          goalId: "g1",
-          revision: 1,
-          status: "not_met",
-          round: 3,
-          waitingForUser: "新的问题",
-        },
-      });
-    } else if (outcome === "started") {
-      params.transcript.dispatch({
-        type: "stream",
-        bucket: A,
-        event: {
-          type: "session_started",
-          sessionId: "A",
-          promptTokens: 0,
-          runId: "reply-run",
-          clientMessageId,
-        },
-      });
-    } else if (outcome === "newer-launch") {
-      await act(async () => {
-        await hook.result.current.send("新的消息", { bucket: A });
-      });
-    }
-    await act(async () => {
-      fail();
-      await result;
-      await flushMicrotasks();
-    });
-    const current = params.transcript.transcriptsRef.current[A]!.activeGoal!;
-    if (outcome === "rejected" || outcome === "early-error") {
-      expect(await result).toBe("rejected");
-      expect(current.waitingForUser).toBe(goal.waitingForUser);
-      expect(current.activeMs).toBe(5_000);
-      expect(current.clockSinceMs).toBeUndefined();
-    } else {
-      expect(await result).toBe("resolved");
-      expect(current.waitingForUser).toBe(outcome === "new-question" ? "新的问题" : undefined);
-      if (outcome === "changed-goal") expect(current.revision).toBe(2);
-    }
+    // The question is the Host's until the Goal control read says otherwise.
+    expect(result).toBe("rejected");
+    const current = params.transcript.mainChatRef.current[A]!.activeGoal!;
+    expect(current.waitingForUser).toBe(goal.waitingForUser);
+    expect(current.activeMs).toBe(5_000);
   },
 );
 
@@ -473,7 +414,8 @@ test.each(["rejected", "rpc-error", "not-stopped", "invalid"] as const)(
       await flushMicrotasks();
     });
     expect(busyChanges).toEqual([[A, false]]);
-    expect(actions).toMatchObject([{ type: "turn_end", reason: "stopped", bucket: A }]);
+    // The main chat shows the Host's interrupted turn; nothing is folded locally.
+    expect(actions).toEqual([]);
   },
 );
 
@@ -502,7 +444,7 @@ test("Stop waits for the external Host and only settles the clicked Session afte
   });
   expect(busyChanges).toEqual([[A, false]]);
   expect(params.runtime.runningBucketRef.current).toBe(B);
-  expect(actions).toMatchObject([{ type: "turn_end", reason: "stopped", bucket: A }]);
+  expect(actions).toEqual([]);
 });
 
 test.each(["external", "native", "already-stopping"])(

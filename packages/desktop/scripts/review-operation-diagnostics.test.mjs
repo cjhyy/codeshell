@@ -484,8 +484,8 @@ test("eleven Review operations retain the verified Host receipt, assertions and 
     digest(
       JSON.stringify(withoutDiagnosticStatements(parse(`async function proof(){\n${setup}\n}`))),
     ),
-    // Includes the persisted view-only decision for both owned Review paths.
-    "4a7802a0ba1da05f83f38c14b1b4b1237279d7f87cb2013efb049a62ff216a30",
+    // Only the owned Review repository is trusted. No-project stays view-only.
+    "1c3cbecfd16bb0fa80fab43c0b65573e3a381a24f54ced895b914898f4dbfc3c",
   );
   const assertions = [];
   const visit = (node) => {

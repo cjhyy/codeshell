@@ -3,11 +3,9 @@ import {
   roomTurnText,
   CodexRoomAgent,
   ResidentAgentProcess,
-  RoomHistoryReader,
   type CodexRoomAgentOptions,
   type ResidentAgentOptions,
 } from "@cjhyy/code-shell-server/mobile-remote";
-import { RoomHistoryReader as StorageReader } from "@cjhyy/code-shell-server/storage";
 import { spawn } from "node:child_process";
 
 declare const room: RoomManager;
@@ -58,8 +56,12 @@ new CodexRoomAgent(options);
 new CodexRoomAgent({ ...options, launch: spawn });
 new ResidentAgentProcess(options);
 new ResidentAgentProcess({ ...options, launch: spawn });
-const reader: typeof StorageReader = RoomHistoryReader;
-const compatibleReader: typeof RoomHistoryReader = reader;
+await room.prepareInputReceipts("room");
+const accepted: boolean = room.hasAcceptedInput("room", {
+  clientDeviceId: "test-device",
+  clientMessageId: "input",
+  clientIntentHash: "a".repeat(64),
+});
 
 type TurnAttachment = Parameters<typeof roomTurnText>[1][number];
 type SendAttachment = NonNullable<Parameters<RoomManager["send"]>[2]>[number];

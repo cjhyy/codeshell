@@ -1,5 +1,6 @@
-import { afterAll, afterEach, expect, test } from "bun:test";
+import { afterAll, afterEach, expect, test, spyOn } from "bun:test";
 import { createServer, type Server, type IncomingMessage, type ServerResponse } from "node:http";
+import * as fs from "node:fs";
 import { Readable } from "node:stream";
 import {
   mkdtempSync,
@@ -379,3 +380,46 @@ test("in-process Hub handlers redact nested checkpoints and preserve local archi
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test.each(["commit", "directory", "revoked", "strict"])(
+  "a live grant pins the session directory through a state commit (%s)",
+  async (mode) => {
+    const { verifiedHubWorkspace } = await import("../serve/hub-session-history.js");
+    const f = await fixture();
+    const { state } = f.manager.create(f.cwd, "model", "provider");
+    const root = join(f.root, "sessions"),
+      folder = join(root, state.sessionId),
+      path = join(folder, "state.json");
+    const next = JSON.stringify({ ...state, stateRevision: 7 });
+    const lstat = fs.lstatSync;
+    let replaced = false;
+    const spy = spyOn(fs, "lstatSync").mockImplementation(((...args: Parameters<typeof lstat>) => {
+      if (args[0] === path && !replaced) {
+        replaced = true;
+        if (mode === "directory") {
+          fs.renameSync(folder, folder + "-previous");
+          mkdirSync(folder);
+        }
+        writeFileSync(path + ".new", next);
+        fs.renameSync(path + ".new", path);
+      }
+      return lstat(...args);
+    }) as typeof lstat);
+    try {
+      let checks = 0;
+      const authorized = () => {
+        ++checks;
+        if (mode === "revoked" && replaced) return;
+        return "same";
+      };
+      const read = () =>
+        verifiedHubWorkspace(root, state.sessionId, f.cwd, authorized, mode !== "strict");
+      if (mode === "commit") expect(read()).toBe("same");
+      else expect(read()).toBeUndefined();
+      expect(checks).toBe(mode === "strict" ? 1 : 2);
+      expect(replaced).toBe(true);
+    } finally {
+      spy.mockRestore();
+    }
+  },
+);

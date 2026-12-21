@@ -1,5 +1,6 @@
+import { WorkSessionTranscript } from "./WorkSessionTranscript";
 import Feather from "@expo/vector-icons/Feather";
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { FlatList, Keyboard, Pressable, Text, View } from "react-native";
 import type { RemoteApp } from "@codeshell/web/hooks/useRemoteApp";
 import { ActivityBar, ActivityTabs, stamp, styles, useCopy } from "./ActivityUI";
@@ -9,8 +10,6 @@ import { colors, ui } from "./theme";
 
 type Browser = NonNullable<RemoteApp["roomBrowser"]>;
 type Room = Browser["list"]["rooms"][number];
-type Detail = NonNullable<Browser["detail"]>;
-type Entry = Detail["entries"][number];
 const provider = (room: Room) => (room.kind === "codex" ? "Codex" : "Claude Code");
 // Distinguish identical names even when the project and provider also match.
 function roomLocations(rooms: readonly Room[]) {
@@ -198,175 +197,13 @@ export function RoomLibrary({ browser, online }: { browser: Browser; online: boo
           }}
         />
       </View>
-      {active && detail && (
-        <RoomLog
+      {active && detail && browser.read && (
+        <WorkSessionTranscript
           key={active.roomId}
-          room={active}
-          detail={detail}
-          online={online}
-          browser={browser}
+          read={browser.read}
+          selection={browser.read.selection}
         />
       )}
     </View>
   );
 }
-
-function RoomLog({
-  room,
-  detail,
-  online,
-  browser,
-}: {
-  room: Room;
-  detail: Detail;
-  online: boolean;
-  browser: Browser;
-}) {
-  const tr = useCopy();
-  const list = useRef<FlatList<Entry>>(null);
-  const rows = useMemo(() => detail.entries.slice().reverse(), [detail.entries]);
-  const [away, setAway] = useState(false);
-  const waiting = browser.list.stale || browser.list.status === "idle";
-  const offline = !online || detail.phase === "offline";
-  const unsupported = detail.phase === "unsupported";
-  const failed = detail.phase === "error" || unsupported;
-  const busy = detail.phase === "loading" || detail.refreshing;
-  const gap = detail.newerAvailable;
-  const catalogueFailed = browser.list.status === "error" && waiting;
-  return (
-    <View style={ui.screen}>
-      <ActivityBar
-        label={provider(room) + tr(" · 仅房间记录", " · Room log only")}
-        busy={busy}
-        refresh={!offline && !failed && !waiting && !gap ? browser.refresh : undefined}
-      />
-      {detail.omittedBefore > 0 && (
-        <Text style={styles.note}>
-          {tr("未显示更早的记录", "Earlier entries omitted") + " · " + detail.omittedBefore}
-        </Text>
-      )}
-      {(offline || waiting || detail.stale) && (
-        <Text style={[styles.note, { color: colors.warn }]}>
-          {offline
-            ? tr("已离线，记录可能过期。", "Offline. History may be stale.")
-            : waiting
-              ? tr("等待新目录，记录可能过期。", "Awaiting catalog. History may be stale.")
-              : tr("记录尚未核实，可能过期。", "Unverified update. History may be stale.")}
-        </Text>
-      )}
-      {!offline && catalogueFailed ? (
-        <ReadStatus
-          text={tr("目录同步失败", "Catalog update failed")}
-          retry={browser.refreshList}
-        />
-      ) : !offline && !waiting && failed ? (
-        <ReadStatus
-          text={
-            unsupported
-              ? tr("此电脑不支持完整房间记录。", "Full room history unsupported.")
-              : tr("读取房间记录失败。", "Could not read history.")
-          }
-          retry={browser.refresh}
-        />
-      ) : !offline && busy && (!rows.length || detail.slow) ? (
-        <ReadStatus
-          busy
-          text={
-            detail.slow
-              ? tr("读取较慢，正在等待电脑…", "Still waiting for this computer…")
-              : tr("正在读取房间记录…", "Loading room history…")
-          }
-        />
-      ) : null}
-      <FlatList
-        ref={list}
-        inverted
-        contentContainerStyle={{ flexGrow: 1, justifyContent: "flex-end" }}
-        data={rows}
-        keyExtractor={(entry) => String(entry.seq)}
-        maintainVisibleContentPosition={{ minIndexForVisible: 0, autoscrollToTopThreshold: 40 }}
-        onScroll={(event) => setAway(event.nativeEvent.contentOffset.y > 80)}
-        scrollEventThrottle={80}
-        ListEmptyComponent={
-          detail.phase === "ready" ? (
-            <ReadStatus text={tr("暂无房间记录", "No room history")} />
-          ) : undefined
-        }
-        renderItem={({ item }) => <LogEntry entry={item} />}
-      />
-      {!offline && !waiting && gap && !failed ? (
-        <Pressable
-          accessibilityRole="button"
-          style={styles.action}
-          onPress={browser.refresh}
-          disabled={busy}
-        >
-          <Text style={ui.ghostText}>
-            {tr("记录有缺口 · 读取更新", "Gap in log · Load updates")}
-          </Text>
-        </Pressable>
-      ) : (
-        away && (
-          <Pressable
-            accessibilityRole="button"
-            style={styles.action}
-            onPress={() => list.current?.scrollToOffset({ offset: 0 })}
-          >
-            <Text style={ui.ghostText}>{tr("回到最新", "Jump to latest")}</Text>
-          </Pressable>
-        )
-      )}
-    </View>
-  );
-}
-
-const LogEntry = memo(function LogEntry({ entry }: { entry: Entry }) {
-  const tr = useCopy();
-  const labels = {
-    user: tr("用户", "User"),
-    assistant: tr("助手", "Assistant"),
-    tool: tr("工具", "Tool"),
-    toolResult: tr("工具结果", "Tool result"),
-    turnEnd: tr("回合结束", "Turn ended"),
-    status: tr("状态", "Status"),
-    exit: tr("已退出", "Exited"),
-    error: tr("错误", "Error"),
-    other: tr("其他记录", "Other entry"),
-  };
-  const body =
-    "text" in entry
-      ? entry.text
-      : entry.kind === "tool"
-        ? [entry.toolName, entry.summary].filter(Boolean).join(" · ")
-        : entry.kind === "toolResult"
-          ? entry.summary
-          : entry.kind === "turnEnd"
-            ? entry.reason
-            : entry.kind === "exit"
-              ? entry.code?.toString()
-              : undefined;
-  const error = entry.kind === "error" || (entry.kind === "toolResult" && entry.isError);
-  return (
-    <View style={styles.item}>
-      <View style={styles.between}>
-        <Text
-          style={[
-            styles.meta,
-            { color: error ? colors.err : entry.kind === "user" ? colors.accent : colors.muted },
-          ]}
-        >
-          {labels[entry.kind]}
-        </Text>
-        <Text style={styles.meta}>{stamp(entry.ts)}</Text>
-      </View>
-      {!!body && (
-        <Text selectable style={ui.chatText}>
-          {body}
-        </Text>
-      )}
-      {entry.kind === "user" && !!entry.attachments?.length && (
-        <Text style={styles.meta}>{entry.attachments.map((a) => a.name).join(" · ")}</Text>
-      )}
-    </View>
-  );
-});

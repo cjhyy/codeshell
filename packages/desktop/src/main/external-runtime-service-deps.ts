@@ -38,6 +38,17 @@ export interface ExternalMemoryIndexInput {
 }
 
 export interface ExternalRuntimeServiceDeps {
+  admitRun?: import("./run-admission-client.js").AdmitRun;
+  titles?: Pick<import("./desktop-host/session-title.js").SessionTitles, "generate">;
+  creation?: Pick<
+    import("./desktop-host/session-creation.js").SessionCreation,
+    "external" | "failed"
+  > & {
+    externalDraft?(sessionId: string, inputId: string, token: string): Promise<unknown>;
+    confirmRuntime?(
+      event: import("./desktop-host/session-creation.js").RuntimeConfirmation,
+    ): Promise<unknown>;
+  };
   immediateDelegation?: import("@cjhyy/code-shell-pet/protocol").ImmediateDelegationRequest;
   mimiSessionsRead?: import("./external-runtime-tool-presets.js").ExternalMimiSessionsRead;
 
@@ -79,7 +90,11 @@ export interface ExternalRuntimeServiceDeps {
     sessionId: string,
     request: { toolName: string; [key: string]: unknown },
     /** `signal`: abort withdraws the prompt from every client. */
-    options?: { signal?: AbortSignal },
+    options?: {
+      signal?: AbortSignal;
+      attempt?: import("./external-runtime-approval-turn.js").ExternalApprovalAttempt;
+      promptOrigin?: import("./external-runtime-approval-turn.js").ExternalPromptOrigin;
+    },
   ) => Promise<ExternalApprovalDecision>;
   /** A message somebody sent was accepted: per-request host state starts over. */
   userTurnInterrupted?: (sessionId: string) => void;

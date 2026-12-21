@@ -504,6 +504,8 @@ const BUILTIN_CONTRIBUTIONS: Array<{
   {
     definition: {
       ...bashToolDef,
+      // A background command settles this same item when it exits (§13.12).
+      presentation: "commandExecution",
       source: "builtin",
       permissionDefault: "ask",
       isReadOnly: false,
@@ -631,6 +633,7 @@ const BUILTIN_CONTRIBUTIONS: Array<{
   {
     definition: {
       ...askUserToolDef,
+      presentation: "question",
       source: "builtin",
       permissionDefault: "allow",
       isReadOnly: true,
@@ -644,6 +647,7 @@ const BUILTIN_CONTRIBUTIONS: Array<{
   {
     definition: {
       ...askUserAsyncToolDef,
+      presentation: "question",
       source: "builtin",
       permissionDefault: "allow",
       isReadOnly: true,

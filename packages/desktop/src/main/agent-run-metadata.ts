@@ -3,6 +3,8 @@ import type { ParsedRpc } from "./agent-bridge-fallback.js";
 import type { WorkerFrameMeta } from "@cjhyy/code-shell-server/worker";
 import { canonicalKey, type WorkspaceContext } from "@cjhyy/code-shell-core/internal";
 import type { SessionCwdIndexEntry } from "./session-cwd-index.js";
+import type { RunAdmission, RunSettingsRequest } from "@cjhyy/code-shell-host/session-v2";
+import { isExternalRuntimeModelKey } from "../shared/external-runtime-models.js";
 
 export interface PreparedAgentRunMetadata {
   parsed: ParsedRpc;
@@ -126,6 +128,7 @@ export function prepareAgentRunMetadata(
     delete paramsRecord.browserPartition;
     delete paramsRecord.workspaceContext;
     delete paramsRecord.projectTrusted;
+    delete paramsRecord.hostApprovalPolicy;
     delete paramsRecord.captureSessionV2Creation;
     const projectId =
       typeof paramsRecord.projectId === "string" && paramsRecord.projectId.length > 0
@@ -390,6 +393,43 @@ function tentativeFromSession(
     ...(entry.projectId ? { projectId: entry.projectId } : {}),
     ...(entry.mainRootId ? { mainRootId: entry.mainRootId } : {}),
   };
+}
+
+/** The settings fields a sender put on a native run. The Host decides from these. */
+export function requestedRunSettings(params: Record<string, unknown>): RunSettingsRequest {
+  return {
+    permission: params.permissionMode,
+    model: params.model,
+    effort: params.effort,
+    planMode: params.planMode,
+  };
+}
+
+/**
+ * Replace a native run's permission and model with the Host's decision. The
+ * sender's own values never reach the worker. A Session whose chosen model
+ * belongs to an external runtime is not run by the native engine.
+ */
+export function applyNativeRunAdmission(
+  prepared: PreparedAgentRunMetadata,
+  admission: RunAdmission,
+): PreparedAgentRunMetadata {
+  const params = prepared.parsed.params;
+  if (prepared.parsed.method !== "agent/run" || !params || typeof params !== "object")
+    throw new AgentRunMetadataError("Run settings apply to an agent run");
+  const record = params as Record<string, unknown>;
+  if (admission.modelExplicit && isExternalRuntimeModelKey(admission.model))
+    throw new AgentRunMetadataError("会话当前选择的是外部运行时模型，请重新打开会话后再发送。");
+  record.permissionMode = admission.permissionMode;
+  record.planMode = admission.planMode;
+  delete record.model;
+  delete record.effort;
+  // Only the private Host and reserved mobile dispatchers can bind these selectors.
+  delete record.configuredModel;
+  delete record.turnModel;
+  if (admission.modelExplicit) record.model = admission.model;
+  if (admission.effort !== undefined) record.effort = admission.effort;
+  return { ...prepared, outLine: JSON.stringify(prepared.parsed) };
 }
 
 export function resolveCredentialSessionCwd(

@@ -13,6 +13,7 @@ import { inProcessControl } from "./__fixtures__/in-process-external-runtime.js"
 import { afterAll, afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import {
   appendFileSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -50,8 +51,10 @@ import {
   legacySingleRootWorkspace,
 } from "@cjhyy/code-shell-core/internal";
 import { SessionSnapshotStore } from "./SessionSnapshotStore.js";
-import { registerSessionTranscriptIpc } from "./session-transcript-ipc.js";
-import { recoverDesktopOutputJournal } from "../renderer/app/outputJournalRecovery.js";
+import {
+  cleanupHistoryFixtures,
+  hostItems,
+} from "../../../host/src/services/session-history-pages.fixture.js";
 import { acquireOutputHistoryRecovery } from "./session-output-history-lease.js";
 import {
   createSessionToolHost,
@@ -264,7 +267,6 @@ function service(
 const { createExternalRuntimeSessionContext } =
   await import("./external-runtime-session-context.js");
 const { startExternalRendererSession } = await import("./external-runtime-renderer-start.js");
-const { SessionCatalogStore } = await import("./session-catalog-store.js");
 
 type Service = InstanceType<typeof ExternalRuntimeService>;
 
@@ -842,6 +844,124 @@ describe("ExternalRuntimeService", () => {
     },
   );
 
+  test("the external send uses the negotiated turn model and rechecks later Host choices", async () => {
+    const { sessionRunAdmissions } = await import("./desktop-host/session-run-admission.js");
+    const settings = { permission: "bypassPermissions", model: "first-native" };
+    const writtenSettings: ("model" | "permission")[] = [];
+    const host = sessionRunAdmissions({
+      hostId: async () => "host",
+      registeredProject: async () => "project",
+      record: async () => ({
+        projectId: "project",
+        createdAt: 1,
+        directoryVersion: 1,
+        settings,
+        writtenSettings,
+        meta: {},
+        source: { origin: "unknown" },
+      }),
+      authority: async () => ({ mainRoot: request.cwd, assertCurrent() {} }),
+      exists: () => true,
+      trusted: () => true,
+      noRepo: () => false,
+      userHome: () => request.cwd,
+      readFile: () => "{}",
+    });
+    const admitRun: import("./run-admission-client.js").AdmitRun = async (input) => {
+      const { admission } = await host.admit(input);
+      return { admission, assertCurrent: () => host.assertCurrent(input, admission) };
+    };
+    const svc = service({ external_agent_runtime: true, external_host_tools: true }, undefined, {
+      admitRun,
+    });
+    const { control, mirror } = controlOf(svc);
+    const renderer = createExternalRendererCommands({
+      externalRuntimeControl: () => ({ ...control, send: svc.sendWithHooks.bind(svc) }),
+      externalRuntimeMirror: mirror,
+    });
+    const send = () =>
+      renderer("external/send", { sessionId: request.sessionId, text: "go" }, 77, () => {}, 3);
+    try {
+      await svc.start({
+        ...request,
+        modelKey: "codex/next",
+        model: "next",
+        permissionMode: "default",
+      });
+      expect(await send()).toMatchObject({ ok: false, code: "EXTERNAL_RUNTIME_TARGET_CHANGED" });
+      writtenSettings.push("model");
+      expect(await send()).toMatchObject({ ok: false, code: "EXTERNAL_RUNTIME_TARGET_CHANGED" });
+      settings.model = "codex/next";
+      settings.permission = "default";
+      await send();
+      expect(providerInputs).toHaveLength(1);
+      settings.permission = "plan";
+      writtenSettings.push("permission");
+      expect(await send()).toMatchObject({ ok: false, code: "EXTERNAL_RUNTIME_TARGET_CHANGED" });
+      expect(providerInputs).toHaveLength(1);
+    } finally {
+      await svc.stopAll();
+    }
+  });
+
+  test.each(["foreground", "background"])(
+    "a stale full-access runtime refuses a new %s turn",
+    async (kind) => {
+      const background = backgroundDelivery();
+      const svc = service({ external_agent_runtime: true, external_host_tools: true }, undefined, {
+        backgroundWork: background.delivery,
+        admitRun: async (request) => ({
+          admission: {
+            permissionMode: request.hostMode ?? "default",
+            planMode: false,
+            modelExplicit: true,
+            model: "codex/fixture",
+            storedPermission: "default",
+            settingsRevision: "changed",
+          },
+          assertCurrent: async () => {},
+        }),
+      });
+      try {
+        await svc.start({
+          ...request,
+          modelKey: "codex/fixture",
+          model: "fixture",
+          permissionMode: "bypassPermissions",
+        });
+        if (kind === "background") {
+          background.complete(request.sessionId, "pending");
+          await settleBackgroundWakeup();
+          expect(background.pending.has(request.sessionId)).toBe(true);
+        } else {
+          await expect(svc.send(request.sessionId, { text: "after change" }, 77)).rejects.toThrow();
+        }
+        expect(providerInputs).toHaveLength(0);
+      } finally {
+        await svc.stopAll();
+      }
+    },
+  );
+
+  test("a revoked background admission leaves the notification for a later turn", async () => {
+    const background = backgroundDelivery();
+    const svc = service({ external_agent_runtime: true, external_host_tools: true }, undefined, {
+      backgroundWork: background.delivery,
+      admitRun: async () => {
+        throw Error("revoked");
+      },
+    });
+    try {
+      await svc.start({ ...request, kind: "codex" });
+      background.complete(request.sessionId, "still pending");
+      await settleBackgroundWakeup();
+      expect(providerInputs).toHaveLength(0);
+      expect(background.pending.has(request.sessionId)).toBe(true);
+    } finally {
+      await svc.stopAll();
+    }
+  });
+
   test.each(["codex", "claude-code"] as const)(
     "%s restores a failed background launch once, then delivers it to the replacement",
     async (kind) => {
@@ -1309,7 +1429,7 @@ describe("ExternalRuntimeService", () => {
   );
 
   for (const kind of ["codex", "claude-code"] as const) {
-    test(`${kind} journals background completion after a failed turn for cold Desktop recovery`, async () => {
+    test(`${kind} journals background completion after a failed turn for the Host v3 read`, async () => {
       const background = backgroundDelivery();
       const coverage = new SessionOutputCoverageStore(() => sessionsRoot());
       const snapshots = new SessionSnapshotStore({ coverage, maxPerSession: 1 });
@@ -1317,8 +1437,6 @@ describe("ExternalRuntimeService", () => {
         backgroundWork: background.delivery,
         emit: (sessionId: string, event: StreamEvent) => snapshots.append(sessionId, event),
       });
-      const handlers = new Map<string, (...args: any[]) => any>();
-      registerSessionTranscriptIpc({ handle: (name, listener) => handlers.set(name, listener) });
       try {
         await svc.start({ ...request, kind });
         failNextSend = true;
@@ -1331,20 +1449,16 @@ describe("ExternalRuntimeService", () => {
         background.pending.clear();
         expect(new SessionManager().readSessionState(request.sessionId)!.runId).toBe(runId);
         expect(snapshots.get(request.sessionId).outputUnpaired).not.toBe(true);
-        const cold = new SessionSnapshotStore({ coverage });
-        const recovered = await recoverDesktopOutputJournal({
-          read: (options) =>
-            handlers.get("sessions:outputJournal")!({}, request.sessionId, options),
-          snapshot: async () => cold.get(request.sessionId) as any,
-          canContinue: () => true,
-          latestObservedCursor: () => undefined,
-        });
-        expect(
-          recovered?.state.messages.filter((message) => message.kind === "system"),
-        ).toContainEqual(
-          expect.objectContaining({ text: expect.stringContaining("delegated task") }),
+        expect(new SessionSnapshotStore({ coverage }).get(request.sessionId).events).toEqual([]);
+        expect(hostItems(sessionsRoot(), request.sessionId)).toContainEqual(
+          expect.objectContaining({
+            type: "subAgent",
+            background: true,
+            description: expect.stringContaining("delegated task"),
+          }),
         );
       } finally {
+        cleanupHistoryFixtures();
         await svc.stopAll();
       }
     });
@@ -5844,46 +5958,481 @@ describe("ExternalRuntimeService", () => {
     }
   });
 
-  test("full access approves tool requests in main while preserving user questions", async () => {
-    const approvalRequests: string[] = [];
-    const svc = service(
-      { external_agent_runtime: true, external_host_tools: true },
-      async (_sessionId, approvalRequest) => {
-        approvalRequests.push(approvalRequest.toolName);
-        return { approved: true, answer: "user answer" };
+  describe("B-19 live external approvals", () => {
+    const flags = { external_agent_runtime: true, external_host_tools: true };
+    const full = { ...request, permissionMode: "bypassPermissions" as const };
+    type Decision = { approved: boolean; failure?: string };
+    type Approval = {
+      requestApproval(
+        request: {
+          toolName: string;
+          sessionId?: string;
+          clientHosted?: boolean;
+          replayed?: boolean;
+          settled?: boolean;
+        },
+        options?: { requireExplicitApproval?: boolean; signal?: AbortSignal },
+      ): Promise<Decision>;
+    };
+    const backend = (start: StartArgs) => start.approvalBackend as Approval;
+    const demo = { toolName: "Demo" };
+    const run = (svc: Service) =>
+      svc.send(request.sessionId, { text: "approval boundary", disableGoal: true });
+    const native = (start: StartArgs) =>
+      (
+        start.hooks as {
+          onNativeApproval(request: { method: string; params: unknown }): Promise<string>;
+        }
+      ).onNativeApproval({ method: "item/commandExecution/requestApproval", params: {} });
+
+    test.each([
+      { permissionMode: "default", planMode: false, prompts: 1 },
+      { permissionMode: "bypassPermissions", planMode: false, prompts: 0 },
+      { permissionMode: "bypassPermissions", planMode: true, prompts: 0 },
+    ] as const)(
+      "Core Write under $permissionMode with plan=$planMode",
+      async ({ permissionMode, planMode, prompts }) => {
+        const cwd = join(testHome, "workspace");
+        mkdirSync(join(cwd, ".code-shell"), { recursive: true });
+        writeFileSync(
+          join(cwd, ".code-shell", "settings.json"),
+          JSON.stringify({
+            permissions: { rules: [{ tool: "Write", decision: "ask" }] },
+          }),
+        );
+        const file = join(cwd, "example.txt");
+        const asked: string[] = [];
+        const svc = service(flags, async (_, card) => {
+          asked.push(card.toolName);
+          return { approved: !planMode };
+        });
+        await svc.start({ ...request, cwd, permissionMode, planMode });
+        const { hooks: _runtimeHooks, ...options } = starts[0]!;
+        const approvals = spyOn(backend(starts[0]!), "requestApproval");
+        const host = createSessionToolHost(
+          options as unknown as Parameters<typeof createSessionToolHost>[0],
+        );
+        try {
+          let result: Awaited<ReturnType<typeof host.execute>> | undefined;
+          providerSend = async () => {
+            result = await host.execute({
+              id: "file",
+              name: "Write",
+              input: { file_path: file, content: "synthetic" },
+            });
+          };
+          await run(svc);
+          expect(asked).toEqual(prompts ? ["Write"] : []);
+          expect(approvals).toHaveBeenCalledTimes(planMode ? 0 : 1);
+          if (planMode) {
+            expect(result?.isError).toBe(true);
+            expect(existsSync(file)).toBe(false);
+          } else {
+            expect(result?.isError).toBeFalsy();
+            expect(readFileSync(file, "utf8")).toBe("synthetic");
+          }
+        } finally {
+          approvals.mockRestore();
+          await host.dispose();
+          await svc.stopAll();
+        }
       },
     );
-    await svc.start({ ...request, permissionMode: "bypassPermissions" });
-    const backend = starts[0]!.approvalBackend as {
-      requestApproval(request: { toolName: string }): Promise<{ approved: boolean }>;
-    };
-    await expect(backend.requestApproval({ toolName: "DriveAgent" })).resolves.toEqual({
-      approved: true,
-    });
-    const hooks = starts[0]!.hooks as {
-      onNativeApproval(request: { method: string; params: unknown }): Promise<string>;
-    };
-    await expect(
-      hooks.onNativeApproval({ method: "item/commandExecution/requestApproval", params: {} }),
-    ).resolves.toBe("accept");
-    expect(approvalRequests).toEqual([]);
-    const context = starts[0]!.contextOverrides as {
-      askUser(question: string): Promise<string>;
-    };
-    await expect(context.askUser("Which format should the report use?")).resolves.toBe(
-      "user answer",
-    );
-    expect(approvalRequests).toEqual(["__ask_user__"]);
-  });
 
-  test("full access can approve host tools without an attached approval UI", async () => {
-    const svc = service({ external_agent_runtime: true, external_host_tools: true });
-    await svc.start({ ...request, permissionMode: "bypassPermissions" });
-    const backend = starts[0]!.approvalBackend as {
-      requestApproval(request: { toolName: string }): Promise<{ approved: boolean }>;
-    };
-    await expect(backend.requestApproval({ toolName: "DriveAgent" })).resolves.toEqual({
-      approved: true,
+    test("an idle runtime can only ask a person, even for a native call", async () => {
+      const asked: string[] = [];
+      const svc = service(flags, async (_, card) => {
+        asked.push(card.toolName);
+        return { approved: false };
+      });
+      try {
+        await svc.start(full);
+        expect((await backend(starts[0]!).requestApproval(demo)).approved).toBe(false);
+        expect(await native(starts[0]!)).toBe("decline");
+        expect(asked).toEqual(["Demo", "Codex native tool"]);
+      } finally {
+        await svc.stopAll();
+      }
+    });
+
+    test("late provider callbacks, stale Host tool contexts and replays cannot join a successor", async () => {
+      const svc = service(flags);
+      const release = Promise.withResolvers<void>();
+      let deferred!: Promise<Decision>;
+      let oldTool!: {
+        runToolWithTrace(
+          id: string,
+          operation: () => Promise<Decision>,
+          name: string,
+        ): Promise<Decision>;
+      };
+      const results: boolean[] = [];
+      try {
+        await svc.start(full);
+        providerSend = async (start) => {
+          oldTool = (start.captureRunContext as () => typeof oldTool)();
+          deferred = release.promise.then(() => backend(start).requestApproval(demo));
+        };
+        await run(svc);
+        providerSend = async (start) => {
+          release.resolve();
+          const tools = backend(start);
+          results.push((await deferred).approved);
+          results.push(
+            (await oldTool.runToolWithTrace("old", () => tools.requestApproval(demo), "Demo"))
+              .approved,
+          );
+          results.push((await tools.requestApproval({ ...demo, replayed: true })).approved);
+          results.push((await tools.requestApproval({ ...demo, settled: true })).approved);
+          results.push((await tools.requestApproval(demo)).approved);
+        };
+        await run(svc);
+        expect(results).toEqual([false, false, false, false, true]);
+      } finally {
+        release.resolve();
+        await svc.stopAll();
+      }
+    });
+
+    test.each(["cancel", "timeout", "deny", "profile"] as const)(
+      "a pending explicit decision respects %s",
+      async (reason) => {
+        const profile = { name: "worker", label: "Worker", basePreset: "general" as const };
+        saveWorkspaceProfile(profile);
+        const controller = new AbortController();
+        const svc = service(flags, async () => {
+          if (reason === "cancel") controller.abort();
+          if (reason === "profile") saveWorkspaceProfile({ ...profile, permissionCeiling: "plan" });
+          if (reason === "timeout") return { approved: false, failure: "timed_out" };
+          return { approved: reason !== "deny" };
+        });
+        let decision: Decision | undefined;
+        try {
+          await svc.start({ ...full, workspaceProfile: profile.name });
+          providerSend = async (start) => {
+            decision = await backend(start).requestApproval(demo, {
+              requireExplicitApproval: true,
+              signal: controller.signal,
+            });
+          };
+          await run(svc);
+          expect(decision?.approved).toBe(false);
+          if (reason === "timeout") expect(decision?.failure).toBe("timed_out");
+          if (reason === "cancel") expect(decision?.failure).toBe("cancelled");
+        } finally {
+          await svc.stopAll();
+        }
+      },
+    );
+
+    test.each([
+      { permission: "default", planMode: false, automatic: false },
+      { permission: "default", planMode: true, automatic: false },
+      { permission: "bypassPermissions", planMode: false, automatic: true },
+      { permission: "bypassPermissions", planMode: true, automatic: false },
+    ] as const)(
+      "directory $permission with plan=$planMode gates the actual backend",
+      async ({ permission, planMode, automatic }) => {
+        const { admitRunSettings } = await import("@cjhyy/code-shell-host/session-v2");
+        const result = admitRunSettings({
+          session: { state: "registered", settings: { permission }, directoryVersion: 1 },
+          version: 3,
+          requested: planMode ? { permission: "plan", planMode: true } : {},
+          defaults: { user: {} },
+        });
+        if (result.kind !== "admitted") throw Error("expected an admitted run");
+        const asked: string[] = [];
+        const svc = service(flags, async (_, card) => {
+          asked.push(card.toolName);
+          return { approved: false };
+        });
+        try {
+          const { permissionMode, planMode: plan } = result.admission;
+          await svc.start({ ...request, permissionMode, planMode: plan });
+          let answer: Decision | undefined;
+          providerSend = async (start) => {
+            answer = await backend(start).requestApproval(demo);
+          };
+          await run(svc);
+          expect(starts[0]!.sandbox).toBe(
+            plan ? "read-only" : automatic ? "danger-full-access" : "workspace-write",
+          );
+          expect(answer?.approved).toBe(automatic);
+          expect(asked).toEqual(automatic ? [] : ["Demo"]);
+          expect(starts[0]!.pathAccess).toBe(automatic ? "full" : "default");
+        } finally {
+          await svc.stopAll();
+        }
+      },
+    );
+
+    test("full access approves tool requests in main while preserving user questions", async () => {
+      const asked: string[] = [];
+      const svc = service(flags, async (_, card) => {
+        asked.push(card.toolName);
+        return { approved: card.toolName === "__ask_user__", answer: "user answer" };
+      });
+      try {
+        await svc.start(full);
+        const results: unknown[] = [];
+        providerSend = async (start) => {
+          const tools = backend(start);
+          results.push(
+            await tools.requestApproval({ toolName: "DriveAgent" }),
+            await native(start),
+          );
+          const context = start.contextOverrides as { askUser(question: string): Promise<string> };
+          results.push(await context.askUser("Which format should the report use?"));
+          results.push(await tools.requestApproval(demo, { requireExplicitApproval: true }));
+          results.push(await tools.requestApproval({ toolName: "__ask_user__" }));
+          results.push(await tools.requestApproval({ ...demo, clientHosted: true }));
+          results.push(await tools.requestApproval(demo, { signal: AbortSignal.abort() }));
+        };
+        await run(svc);
+        expect(results).toMatchObject([
+          { approved: true },
+          "accept",
+          "user answer",
+          { approved: false },
+          { approved: true, answer: "user answer" },
+          { approved: false },
+          { approved: false },
+        ]);
+        expect(asked).toEqual(["__ask_user__", "Demo", "__ask_user__", "Demo"]);
+      } finally {
+        await svc.stopAll();
+      }
+    });
+
+    test("full access can approve host tools without an attached approval UI only during a live turn", async () => {
+      const svc = service(flags);
+      try {
+        await svc.start(full);
+        const tools = backend(starts[0]!);
+        const idle = await tools.requestApproval(demo);
+        const results: Decision[] = [];
+        providerSend = async (start) => {
+          const approvals = backend(start);
+          results.push(
+            ...(await Promise.all([
+              approvals.requestApproval(demo),
+              approvals.requestApproval(demo),
+            ])),
+          );
+          results.push(await approvals.requestApproval(demo, { requireExplicitApproval: true }));
+          results.push(await approvals.requestApproval({ toolName: "__ask_user__" }));
+          results.push(await approvals.requestApproval({ ...demo, sessionId: "another-session" }));
+        };
+        await run(svc);
+        const after = await tools.requestApproval(demo);
+        expect(results.map((x) => x.approved)).toEqual([true, true, false, false, false]);
+        expect(results[0]).not.toBe(results[1]);
+        expect([idle.approved, after.approved]).toEqual([false, false]);
+        expect(
+          streamEvents.filter(
+            (e) => e.type === "approval_requested" || e.type === "approval_resolved",
+          ),
+        ).toEqual([]);
+      } finally {
+        await svc.stopAll();
+      }
+    });
+
+    test("a read-only tool preset cannot borrow full access", async () => {
+      const svc = service(flags, async () => ({ approved: false }));
+      try {
+        await svc.start({ ...full, toolProfile: { preset: "automation-read-only" } });
+        let approved: boolean | undefined;
+        providerSend = async (start) => {
+          approved = (await backend(start).requestApproval(demo)).approved;
+        };
+        await run(svc);
+        expect(starts[0]!.sandbox).toBe("read-only");
+        expect(approved).toBe(false);
+        expect(starts[0]!.pathAccess).toBe("default");
+      } finally {
+        await svc.stopAll();
+      }
+    });
+
+    test.each(["same runtime", "replacement"] as const)(
+      "an old presentation cannot borrow a new turn on the %s",
+      async (replacement) => {
+        const { nativeRuntimePolicy } = await import("./external-runtime-computer-use.js");
+        const release = Promise.withResolvers<void>();
+        const entered = Promise.withResolvers<void>();
+        const present = spyOn(nativeRuntimePolicy, "presentCodex").mockImplementationOnce(
+          async (_, card) => {
+            entered.resolve();
+            await release.promise;
+            return card;
+          },
+        );
+        const svc = service(flags);
+        let old!: Promise<Decision>;
+        const decisions: boolean[] = [];
+        try {
+          await svc.start(full);
+          providerSend = async (start) => {
+            old = backend(start).requestApproval(demo);
+            await entered.promise;
+          };
+          await run(svc);
+          if (replacement === "replacement") {
+            await svc.stop(request.sessionId);
+            await svc.start(full);
+          }
+          providerSend = async (start) => {
+            release.resolve();
+            decisions.push(
+              (await old).approved,
+              (await backend(start).requestApproval(demo)).approved,
+            );
+          };
+          await run(svc);
+          expect(decisions).toEqual([false, true]);
+        } finally {
+          release.resolve();
+          present.mockRestore();
+          await svc.stopAll();
+        }
+      },
+    );
+
+    test.each(["profile", "missing", "trust", "disabled", "cancel", "terminal"] as const)(
+      "rechecks %s after asynchronous card preparation",
+      async (reason) => {
+        const profile = { name: "worker", label: "Worker", basePreset: "general" as const };
+        saveWorkspaceProfile(profile);
+        const { nativeRuntimePolicy } = await import("./external-runtime-computer-use.js");
+        const release = Promise.withResolvers<void>();
+        const entered = Promise.withResolvers<void>();
+        const present = spyOn(nativeRuntimePolicy, "presentCodex").mockImplementationOnce(
+          async (_, card) => {
+            entered.resolve();
+            await release.promise;
+            return card;
+          },
+        );
+        const liveFlags = { ...flags };
+        const svc = service(liveFlags);
+        try {
+          await svc.start({ ...full, workspaceProfile: profile.name });
+          let decision: Decision | undefined;
+          providerSend = async (start) => {
+            const controller = new AbortController();
+            const pending = backend(start).requestApproval(demo, { signal: controller.signal });
+            await entered.promise;
+            if (reason === "profile")
+              saveWorkspaceProfile({ ...profile, permissionCeiling: "default" });
+            if (reason === "missing") deleteWorkspaceProfile(profile.name);
+            if (reason === "disabled") liveFlags.external_agent_runtime = false;
+            if (reason === "trust") trust = "untrusted";
+            if (reason === "cancel") controller.abort();
+            if (reason === "terminal")
+              (start.hooks as { onEvent(event: StreamEvent): void }).onEvent({
+                type: "turn_complete",
+                reason: "completed",
+              });
+            release.resolve();
+            decision = await pending;
+          };
+          await run(svc);
+          expect(decision?.approved).toBe(false);
+        } finally {
+          release.resolve();
+          present.mockRestore();
+          await svc.stopAll();
+        }
+      },
+    );
+
+    test("the native input gate can receive only a current call, never an idle or narrowed one", async () => {
+      const profile = { name: "worker", label: "Worker", basePreset: "general" as const };
+      saveWorkspaceProfile(profile);
+      const { nativeRuntimePolicy } = await import("./external-runtime-computer-use.js");
+      const call = { serverName: "fixture", toolName: "Click" };
+      const offer = spyOn(nativeRuntimePolicy, "offer").mockReturnValueOnce({
+        instructions: "test",
+        servers: [],
+        gatedTools: [call],
+      });
+      const svc = service(flags);
+      const results: boolean[] = [];
+      try {
+        await svc.start({ ...full, workspaceProfile: profile.name });
+        const { onHostMcpApproval } = starts[0]!.hooks as {
+          onHostMcpApproval(input: typeof call): Promise<boolean>;
+        };
+        results.push(await onHostMcpApproval(call));
+        providerSend = async () => {
+          results.push(await onHostMcpApproval(call));
+          saveWorkspaceProfile({ ...profile, permissionCeiling: "default" });
+          results.push(await onHostMcpApproval(call));
+        };
+        await run(svc);
+        expect(results).toEqual([false, true, false]);
+      } finally {
+        offer.mockRestore();
+        await svc.stopAll();
+      }
+    });
+
+    test("an unanswered Host question is withdrawn with the provider turn", async () => {
+      const gate = Promise.withResolvers<void>();
+      const asked = Promise.withResolvers<void>();
+      let withdrawn: AbortSignal | undefined;
+      const svc = service(flags, async (_, card, options) => {
+        if (card.toolName === "__ask_user__") asked.resolve();
+        withdrawn = options?.signal;
+        await gate.promise;
+        return { approved: true, answer: "late" };
+      });
+      let answer!: Promise<string>;
+      try {
+        await svc.start(full);
+        providerSend = async (start) => {
+          const context = start.contextOverrides as { askUser(text: string): Promise<string> };
+          answer = context.askUser("What format?");
+          await asked.promise;
+        };
+        await run(svc);
+        expect(withdrawn?.aborted).toBe(true);
+        gate.resolve();
+        await expect(answer).rejects.toThrow("revoked");
+      } finally {
+        gate.resolve();
+        await svc.stopAll();
+      }
+    });
+
+    test("a manual answer arriving during the next turn is stale", async () => {
+      const gate = Promise.withResolvers<void>();
+      const entered = Promise.withResolvers<void>();
+      const svc = service(flags, async () => {
+        entered.resolve();
+        await gate.promise;
+        return { approved: true };
+      });
+      try {
+        await svc.start(full);
+        let old!: Promise<Decision>;
+        let accepted: boolean | undefined;
+        providerSend = async (start) => {
+          old = backend(start).requestApproval(demo, { requireExplicitApproval: true });
+          await entered.promise;
+        };
+        await run(svc);
+        providerSend = async () => {
+          gate.resolve();
+          accepted = (await old).approved;
+        };
+        await run(svc);
+        expect(accepted).toBe(false);
+      } finally {
+        gate.resolve();
+        await svc.stopAll();
+      }
     });
   });
 
@@ -6076,7 +6625,7 @@ describe("ExternalRuntimeService", () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), "external-catalog-")));
     const projectDir = join(root, "project");
     mkdirSync(projectDir);
-    const catalog = new SessionCatalogStore({ file: join(root, "catalog.json") });
+
     const projects = new ProjectStore({
       file: join(root, "projects.json"),
       recentsFile: join(root, "recents.json"),
@@ -6085,7 +6634,28 @@ describe("ExternalRuntimeService", () => {
       resolveProjectRoot: (path) => path,
     });
     const project = await projects.createFromPath(projectDir);
-    const readContext = createExternalRuntimeSessionContext(projects, () => catalog.load());
+    let brief = "Stay within the brief.";
+    let title = "Draft";
+    const readContext = createExternalRuntimeSessionContext(
+      projects,
+      async (projectId, sessionId) => {
+        expect(projectId).toBe(project.id);
+        expect(sessionId).toBe(request.sessionId);
+        return {
+          brief,
+          rows: [
+            { projectId, sessionId, title },
+            { projectId, sessionId: "teammate", title: "Teammate" },
+            { projectId, sessionId: "archived", title: "Archived Session", archivedAt: 1 },
+            {
+              projectId: "other-project",
+              sessionId: "private-target",
+              title: "Other project target",
+            },
+          ],
+        };
+      },
+    );
     const runtimeWorkspace = { cwd: projectDir, mainRoot: projectDir, assertStartAuthority() {} };
     const modelKey = "codex/gpt-5.6-sol";
     const payload = { sessionId: request.sessionId, cwd: projectDir, modelKey };
@@ -6099,31 +6669,7 @@ describe("ExternalRuntimeService", () => {
         async () => runtimeWorkspace,
       );
 
-    const timestamps = { createdAt: 1, updatedAt: 1 };
     try {
-      await catalog.apply({
-        projectKey: project.id,
-        upserts: [
-          {
-            id: "workbench-row",
-            values: {
-              ...timestamps,
-              engineSessionId: request.sessionId,
-              title: "Draft",
-              sessionBrief: "Stay within the brief.",
-            },
-          },
-          { id: "teammate", values: { ...timestamps, title: "Teammate" } },
-          { id: "archived", values: { ...timestamps, title: "Archived Session", archived: true } },
-        ],
-      });
-      await catalog.apply({
-        projectKey: "other-project",
-        upserts: [
-          { id: "private-target", values: { ...timestamps, title: "Other project target" } },
-        ],
-      });
-
       await control.ensure({
         ...request,
         ...runtimeWorkspace,
@@ -6136,21 +6682,13 @@ describe("ExternalRuntimeService", () => {
       expect(starts[0]!.developerInstructions).toContain("Teammate: teammate");
       expect(starts[0]!.developerInstructions).not.toMatch(/Archived Session|Other project target/);
 
-      await catalog.apply({
-        projectKey: project.id,
-        upserts: [
-          { id: "workbench-row", values: { title: "First user prompt", updatedAt: Date.now() } },
-        ],
-      });
+      title = "First user prompt";
       await launchWorkbench();
       await control.send(request.sessionId, { text: "next prompt from workbench" });
       expect(starts).toHaveLength(1);
       expect(closed).toEqual([]);
 
-      await catalog.apply({
-        projectKey: project.id,
-        upserts: [{ id: "workbench-row", values: { sessionBrief: "Updated instructions." } }],
-      });
+      brief = "Updated instructions.";
       await launchWorkbench();
       expect(starts).toHaveLength(2);
       expect(starts[1]!.developerInstructions).toContain("Updated instructions.");
@@ -8500,6 +9038,413 @@ describe("Main's mirror and control", () => {
     } finally {
       providerInterrupt = undefined;
       await svc.stopAll();
+    }
+  });
+});
+
+describe("Host creation authority", () => {
+  const projectBinding = { projectId: "new-project", mainRootId: "mounted" };
+  async function fixture(lostReplies = 1) {
+    const { sessionRunAdmissions } = await import("./desktop-host/session-run-admission.js");
+    const { SessionCreation } = await import("./desktop-host/session-creation.js");
+    const { SessionTitles } = await import("./desktop-host/session-title.js");
+    const { SessionV2Directory } = await import("@cjhyy/code-shell-host/session-v2");
+    const cwd = realpathSync(testHome);
+    const directory = new SessionV2Directory(join(cwd, "directory"), sessionsRoot());
+    const writes: string[] = [];
+    const errors: unknown[] = [];
+    const creation = new SessionCreation(
+      async (input) => {
+        const result = directory.commitCreation(input);
+        writes.push(result);
+        if (writes.length <= lostReplies) throw Error("reply lost after commit");
+        return result;
+      },
+      new SessionManager(),
+      () => projectBinding,
+      undefined,
+      (error) => errors.push(error),
+    );
+    const prompts: string[] = [];
+    const jobs: Promise<string>[] = [];
+    const titles = new SessionTitles(
+      async (input) => directory.generatedTitle(input),
+      new SessionManager(),
+      async () =>
+        ({
+          async createMessage({ messages, usagePurpose }: any) {
+            expect(usagePurpose).toBe("title");
+            prompts.push(messages[0].content);
+            return {
+              text: "“CLI 标题”",
+              usage: { promptTokens: 2, completionTokens: 1, totalTokens: 3 },
+            };
+          },
+        }) as never,
+      () => {},
+    );
+    const svc = service({ external_agent_runtime: true }, undefined, {
+      creation: {
+        external: creation.external.bind(creation),
+        failed: creation.failed,
+        confirmRuntime: async (event) => directory.confirmRuntime(event),
+        async externalDraft(sessionId, inputId, token) {
+          const { rememberMobileInput } =
+            await import("../host/composition/mobile-input-evidence.js");
+          return rememberMobileInput(directory, sessionsRoot(), { sessionId, inputId, token });
+        },
+      },
+      titles: {
+        generate(input: Parameters<typeof titles.generate>[0]) {
+          const job = titles.generate(input);
+          jobs.push(job);
+          return job;
+        },
+      },
+      readMainAuthority: () => ({ projectTrusted: true, projectBinding }),
+    });
+    const { control, mirror } = controlOf(svc);
+    const workspace = { cwd, mainRoot: cwd, assertStartAuthority() {} };
+    const scope = (sessionId: string) => ({
+      sessionId,
+      hostId: directory.hostId,
+      projectId: projectBinding.projectId,
+    });
+    const record = (sessionId: string) =>
+      directory.sessionRecord(scope(sessionId), ["mounted"], cwd);
+    const serviceAdmission = sessionRunAdmissions({
+      hostId: async () => directory.hostId,
+      registeredProject: async (id) => directory.registeredProject(id) ?? null,
+      record: async (key) => record(key.sessionId),
+      authority: async () => ({
+        mainRoot: cwd,
+        projectId: projectBinding.projectId,
+        rootId: "mounted",
+        assertCurrent() {},
+      }),
+      exists: (id) => !!new SessionManager().readSessionState(id)?.sessionV2Creation?.ready,
+      trusted: () => true,
+      noRepo: () => false,
+      userHome: () => cwd,
+      readFile: () => "{}",
+    });
+    return {
+      serviceAdmission,
+      creation,
+      directory,
+      svc,
+      control,
+      mirror,
+      workspace,
+      scope,
+      record,
+      cwd,
+      prompts,
+      jobs,
+      writes,
+      errors,
+    };
+  }
+
+  for (const kind of ["codex", "claude-code"] as const) {
+    test(
+      kind + " phone launch waits for the original input, even with an immediate reply",
+      async () => {
+        const f = await fixture();
+        const sessionId = "phone-draft";
+        const key = { ...f.scope(sessionId), inputId: "first-input", operationId: "operation" };
+        const modelKey = kind + "/fixture";
+        const root = {
+          rootId: "mounted",
+          cwd: f.cwd,
+          identity: "mount",
+          settings: { model: modelKey },
+        };
+        const bridge = { panelOwnerWebContentsId: () => 77, isSessionRunning: () => false };
+        try {
+          const reserved = f.directory.inputReservation(
+            key,
+            ["mounted"],
+            "mobile:device",
+            "digest",
+            true,
+            root,
+            [root],
+          );
+          if (reserved?.kind !== "reserved") throw Error("missing draft");
+          await startMobileExternalRuntime(
+            {
+              control: () => f.control,
+              mirror: f.mirror,
+              bridge: () => bridge,
+              history: async () => [],
+              windows: () => [{ isDestroyed: () => false, webContents: { id: 77 } } as never],
+            },
+            {
+              sessionId,
+              modelKey,
+              cwd: f.cwd,
+              mainRoot: f.cwd,
+              owner: 77,
+              createNew: true,
+              assertCurrent() {},
+            },
+          );
+          expect(f.record(sessionId)).toBeNull();
+          providerSend = async (args) => {
+            const { onEvent } = args.hooks as { onEvent(event: StreamEvent): void };
+            onEvent({ type: "text_delta", text: "short reply" });
+          };
+          const result = await f.svc.send(
+            sessionId,
+            { text: "question", clientMessageId: key.inputId, sessionInputToken: reserved.token },
+            77,
+          );
+          expect(result.reason).toBe("completed");
+          expect(f.errors).toEqual([]);
+          expect(await Promise.all(f.jobs)).toEqual(["saved"]);
+          expect(f.record(sessionId)).toMatchObject({
+            directoryVersion: 2,
+            settings: root.settings,
+            source: { origin: "mobile", runtime: kind },
+            projectId: projectBinding.projectId,
+          });
+          expect(f.directory.rememberInput(key, reserved.token, null)).toBe(result.receipt?.turnId);
+          expect(f.writes).toEqual([]);
+        } finally {
+          await f.svc.stopAll();
+          f.directory.close();
+        }
+      },
+    );
+
+    test(
+      kind +
+        " retries a failed start, registers before any output and titles only the first committed turn",
+      async () => {
+        const f = await fixture();
+        const { readPublishedOutputStream } = await import("@cjhyy/code-shell-core/internal");
+        const { SessionHistoryIndex } =
+          await import("../../../host/src/services/session-history-index.js");
+        const index = new SessionHistoryIndex(join(testHome, "history"), sessionsRoot());
+        const id = "fresh-cli";
+        const modelKey = kind + "/fixture";
+        const scope = f.scope(id);
+        const launch = () =>
+          startExternalRendererSession(
+            f.control,
+            {
+              sessionId: id,
+              modelKey,
+              cwd: f.cwd,
+              permissionMode: "default",
+              planMode: kind === "claude-code",
+              creation: { origin: "automation" },
+            },
+            77,
+            () => {},
+            async () => ({ developerInstructions: "", workspaceProfile: undefined }),
+            async () => f.workspace,
+            async (request) => {
+              const { admission } = await f.serviceAdmission.admit(request);
+              return {
+                admission,
+                assertCurrent: () => f.serviceAdmission.assertCurrent(request, admission),
+              };
+            },
+          );
+        try {
+          failNextStart = true;
+          await expect(launch()).rejects.toThrow("startup failed");
+          const manager = new SessionManager();
+          const created = manager.readSessionState(id)!;
+          expect(f.record(id)).toBeNull();
+          expect(f.writes).toEqual([]);
+          await launch();
+          await launch();
+          expect(starts).toHaveLength(2);
+          const second = await f.serviceAdmission.admit({
+            sessionId: id,
+            version: 3,
+            requested: { permission: "bypassPermissions" },
+          });
+          expect(second.admission).toMatchObject({
+            model: modelKey,
+            permissionMode: kind === "claude-code" ? "plan" : "default",
+          });
+          expect(f.writes).toEqual(["created", "duplicate"]);
+          expect(f.record(id)).toMatchObject({
+            source: { origin: "desktop", runtime: kind },
+            directoryVersion: 1,
+            createdAt: created.startedAt,
+            settings: { model: modelKey, permission: kind === "claude-code" ? "plan" : "default" },
+            projectId: projectBinding.projectId,
+          });
+          expect(f.directory.registeredProject(id)).toBe(projectBinding.projectId);
+          const identity = f.directory.historyIdentity(scope, ["mounted"], f.cwd)!;
+          expect(identity).toBe(created.sessionV2Creation!.coverage);
+          const stream = () => readPublishedOutputStream(sessionsRoot(), id, {}, () => {});
+          expect(stream()).toMatchObject({ status: "absent", coverageIdentity: identity });
+          expect(index.project(id, identity).status).toBe("empty");
+          providerSend = async (args) => {
+            const { onEvent } = args.hooks as { onEvent(event: StreamEvent): void };
+            onEvent({ type: "text_delta", text: "可见回答" });
+          };
+          const sent = await f.svc.send(
+            id,
+            { text: "hidden framing", displayText: "可见问题", clientMessageId: "question" },
+            77,
+          );
+          expect(sent.reason).toBe("completed");
+          expect(await Promise.all(f.jobs)).toEqual(["saved"]);
+          expect(f.prompts).toEqual(["User: 可见问题\n\nAssistant: 可见回答\n\nTitle:"]);
+          const state = manager.readSessionState(id)!;
+          expect(state.title).toBe("CLI 标题");
+          expect(state.tokenUsage.totalTokens).toBeGreaterThanOrEqual(3);
+          expect(f.record(id)?.directoryVersion).toBe(2);
+          const start = streamEvents.find((event) => event.type === "session_started")!;
+          expect(start).toMatchObject({ sessionId: id, createdSessionAt: created.startedAt });
+          expect(typeof start.outputCursor).toBe("string");
+          const published = stream();
+          if (published.status !== "ok") throw Error(published.status);
+          expect(published.coverageIdentity).toBe(identity);
+          expect(published.incarnation).not.toBe(identity);
+          expect(index.project(id, identity)).toMatchObject({
+            status: "ok",
+            incarnation: published.incarnation,
+          });
+          const journal = readOutputJournal(sessionsRoot(), id, { maxFrames: 64 });
+          if (journal.status !== "ok") throw Error(journal.status);
+          expect(
+            journal.frames.filter((frame) => frame.event.type === "session_title"),
+          ).toHaveLength(1);
+          expect(
+            journal.frames.find((frame) => frame.event.type === "session_started")?.cursor,
+          ).toBe(start.outputCursor);
+          await f.svc.send(id, { text: "second" }, 77);
+          expect(f.jobs).toHaveLength(1);
+          expect(
+            streamEvents.filter((e) => e.type === "session_started").at(-1)?.createdSessionAt,
+          ).toBeUndefined();
+          await f.svc.stop(id);
+          await launch();
+          expect(f.writes).toHaveLength(2);
+          expect(f.errors).toEqual([]);
+        } finally {
+          await f.svc.stopAll();
+          index.close();
+          f.directory.close();
+        }
+      },
+    );
+  }
+
+  test("automation waits for durable acceptance, replays its occurrence without resending or relaunching", async () => {
+    const f = await fixture();
+    const id = "scheduled-cli";
+    const submission = createExternalRuntimeHostSubmission({
+      control: () => f.control,
+      mirror: f.mirror,
+      ownerWindow: () => undefined,
+      initialContext: async () => {
+        expect(f.record(id)).toBeNull();
+        return undefined;
+      },
+      resolveStartWorkspace: async () => f.workspace,
+    });
+    const run = () =>
+      submission.runAutomation({
+        sessionId: id,
+        text: "scheduled",
+        modelKey: "codex/fixture",
+        clientMessageId: "occurrence-1",
+        newSession: { cwd: f.cwd },
+      });
+    try {
+      providerStart = async () => {
+        expect(f.record(id)).toBeNull();
+      };
+      providerSend = async () => {
+        expect(f.record(id)?.source).toEqual({ origin: "automation", runtime: "codex" });
+      };
+      expect(await run()).toMatchObject({ ok: true });
+      expect(f.record(id)).toMatchObject({
+        projectId: projectBinding.projectId,
+        directoryVersion: 1,
+        source: { origin: "automation", runtime: "codex" },
+      });
+      expect(await run()).toMatchObject({ ok: true });
+      expect(starts).toHaveLength(1);
+      expect(providerInputs).toHaveLength(1);
+      expect(f.writes).toEqual(["created", "duplicate"]);
+      expect(f.errors).toEqual([]);
+    } finally {
+      await f.svc.stopAll();
+      f.directory.close();
+    }
+  });
+
+  test("unconfirmed start retries only the storage receipt while a conflict closes its CLI", async () => {
+    const f = await fixture(3);
+    const sessionId = "lost-reply";
+    const start = () =>
+      f.svc.ensure({
+        ...request,
+        sessionId,
+        cwd: f.cwd,
+        model: "fixture",
+        modelKey: "codex/fixture",
+        creation: { origin: "desktop", settings: {} },
+      });
+    try {
+      await expect(start()).rejects.toThrow("reply lost");
+      expect(f.record(sessionId)?.directoryVersion).toBe(1);
+      await start();
+      expect(starts).toHaveLength(1);
+      expect(f.writes).toEqual(["created", "duplicate", "duplicate", "duplicate"]);
+      await f.svc.stop(sessionId);
+      renameSync(join(sessionsRoot(), sessionId), join(sessionsRoot(), "old-cli"));
+      await expect(start()).rejects.toThrow("identity conflict");
+      expect(f.record(sessionId)).toBeNull();
+      expect(f.writes.at(-1)).toBe("conflict");
+      expect(mirrorOf(f.svc).hasSession(sessionId)).toBe(false);
+    } finally {
+      await f.svc.stopAll();
+      f.directory.close();
+    }
+  });
+
+  test("reopening an existing unregistered CLI never generates a creation receipt", async () => {
+    const f = await fixture();
+    const id = "legacy-cli";
+    try {
+      new SessionManager().create(
+        f.cwd,
+        "codex/fixture",
+        "codex",
+        id,
+        null,
+        "desktop",
+        "work",
+        false,
+        undefined,
+        { project: projectBinding },
+      );
+      await f.svc.ensure({
+        ...request,
+        cwd: f.cwd,
+        sessionId: id,
+        creation: { origin: "desktop", settings: {} },
+      });
+      await f.svc.send(id, "resume", 77);
+      expect(f.writes).toEqual([]);
+      expect(f.record(id)).toBeNull();
+      expect(
+        streamEvents.find((e) => e.type === "session_started")?.createdSessionAt,
+      ).toBeUndefined();
+    } finally {
+      await f.svc.stopAll();
+      f.directory.close();
     }
   });
 });

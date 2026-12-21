@@ -1,9 +1,9 @@
+import { workbenchDirectory } from "../workbenchDirectory";
 import { readTurnSource, type TurnReviewCapture } from "../../shared/turn-diff-source";
 import type { FileRevealRequest } from "../chat/fileReveal";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Dispatch, MutableRefObject, SetStateAction } from "react";
 
-import { foldTranscript } from "../automation/foldTranscript";
 import type { ImageAttachment } from "../chat/attachments";
 import { nextAnchorId, type Anchor } from "../chat/anchors";
 import {
@@ -29,14 +29,11 @@ import {
 } from "../quickChatSession";
 import {
   clearPanelState,
-  loadSessionIndex,
   bucketKey,
-  projectBucketSegment as projectBucketSegmentFor,
   savePanelState,
   setActiveSession,
   type SessionIndex,
 } from "../transcripts";
-import type { TranscriptsAction } from "../transcriptsReducer";
 import type { ApprovalState } from "../types";
 import type { ApprovalRequestEnvelope } from "../../preload/types";
 import { approvalKey } from "../approvals/approvalRecords";
@@ -65,7 +62,7 @@ interface Params {
     activeBucketRef: MutableRefObject<string>;
     sessionIndices: Record<string, SessionIndex>;
     sessionIndicesRef: MutableRefObject<Record<string, SessionIndex>>;
-    setSessionIndices: Dispatch<SetStateAction<Record<string, SessionIndex>>>;
+
     /** Materialize the active draft and return its real session bucket. */
     materializeActiveSessionForPanel: () => string | null;
     /** Write a review directly to its captured bucket, avoiding global seed races. */
@@ -86,7 +83,8 @@ interface Params {
     defaultPermissionMode: PermissionMode | null;
     quickChatDefaultModelKey: string | null;
     resolveEngineSessionIdForBucket: (bucket: string) => string | undefined;
-    dispatch: Dispatch<TranscriptsAction>;
+    /** Drop a closed conversation's local question cards. */
+    forgetLocal: (bucket: string) => void;
     approvalBucketsRef: MutableRefObject<Map<string, string>>;
     setApprovalQueue: Dispatch<SetStateAction<ApprovalRequestEnvelope[]>>;
     setApproval: Dispatch<SetStateAction<ApprovalState>>;
@@ -94,9 +92,6 @@ interface Params {
   };
   stream: {
     runningBucketRef: MutableRefObject<string | null>;
-    coalescersRef: MutableRefObject<Map<string, { discard(): void }>>;
-    coalescerSeqRef: MutableRefObject<Map<string, number>>;
-    appliedSeqRef: MutableRefObject<Map<string, number>>;
   };
   shell: {
     toast: ReturnType<typeof useToast>;
@@ -131,7 +126,6 @@ export function usePanelBuckets({ sessions, quickChat, controls, stream, shell }
     activeBucketRef,
     sessionIndices,
     sessionIndicesRef,
-    setSessionIndices,
     materializeActiveSessionForPanel,
     appendReviewDraft,
   } = sessions;
@@ -150,13 +144,13 @@ export function usePanelBuckets({ sessions, quickChat, controls, stream, shell }
     defaultPermissionMode,
     quickChatDefaultModelKey,
     resolveEngineSessionIdForBucket,
-    dispatch,
+    forgetLocal,
     approvalBucketsRef,
     setApprovalQueue,
     setApproval,
     setBusyForKey,
   } = controls;
-  const { runningBucketRef, coalescersRef, coalescerSeqRef, appliedSeqRef } = stream;
+  const { runningBucketRef } = stream;
   const { toast, t, setViewMode } = shell;
   const gitReviewAvailableRef = useRef(gitReviewAvailable);
   gitReviewAvailableRef.current = gitReviewAvailable;
@@ -306,10 +300,6 @@ export function usePanelBuckets({ sessions, quickChat, controls, stream, shell }
           await cleanupQuickChatWithRetry(result.sessionId, nonce);
           return;
         }
-        // Match Codex /side: inherited transcript remains in the child Engine's
-        // model context, while the side UI starts at its own conversation boundary.
-        // Never hydrate copied parent events into this renderer bucket.
-        dispatch({ type: "hydrate", bucket, state: foldTranscript([]) });
         engineToBucketRef.current.set(result.sessionId, bucket);
         setModelOverrides((current) => {
           const inherited = current[session.ownerBucket];
@@ -372,7 +362,9 @@ export function usePanelBuckets({ sessions, quickChat, controls, stream, shell }
         ? (sessionIndices[projectBucketSegment]?.sessions.find(
             (item) => item.id === ownerUiSessionId,
           )?.title ??
-          loadSessionIndex(projectId).sessions.find((item) => item.id === ownerUiSessionId)?.title)
+          workbenchDirectory
+            .project(projectId)
+            .sessions.find((item) => item.id === ownerUiSessionId)?.title)
         : undefined;
       const contextMode: QuickChatContextMode = sourceSessionId ? "full" : "blank";
       const session: QuickChatSessionRef = {
@@ -447,7 +439,7 @@ export function usePanelBuckets({ sessions, quickChat, controls, stream, shell }
         return rest;
       });
       engineToBucketRef.current.delete(session.sessionId);
-      dispatch({ type: "evict", bucket: session.bucket });
+      forgetLocal(session.bucket);
       cleanupQuickChatPanelSession(session);
       void startQuickChatCreation(next);
     },
@@ -591,12 +583,7 @@ export function usePanelBuckets({ sessions, quickChat, controls, stream, shell }
       if (runningBucketRef.current === session.bucket) runningBucketRef.current = null;
       engineToBucketRef.current.delete(session.sessionId);
       cleanupQuickChatPanelSession(session);
-      const coalescer = coalescersRef.current.get(session.bucket);
-      coalescersRef.current.delete(session.bucket);
-      coalescer?.discard();
-      coalescerSeqRef.current.delete(session.bucket);
-      appliedSeqRef.current.delete(session.bucket);
-      dispatch({ type: "evict", bucket: session.bucket });
+      forgetLocal(session.bucket);
     }
   }, [cleanupQuickChatPanelSession, panelByBucket, quickChatSessions]);
 
@@ -717,7 +704,13 @@ export function usePanelBuckets({ sessions, quickChat, controls, stream, shell }
 
   const openSubagent = useCallback(
     (selection: SubagentSelection): void => {
-      if (!selection.agentId?.trim()) return;
+      if (
+        !selection.agentId?.trim() ||
+        !selection.turnId ||
+        !selection.childSessionId ||
+        !selection.parentSessionId
+      )
+        return;
       updatePanelBucket(activeBucketRef.current, (state) => ({
         ...state,
         open: true,
@@ -825,10 +818,7 @@ export function usePanelBuckets({ sessions, quickChat, controls, stream, shell }
     // happened to be active. Mirrors handleNewConversation: clear
     // activeSessionId so a brand-new session materializes on first send.
     const projectId = activeProjectId;
-    setSessionIndices((prev) => ({
-      ...prev,
-      [projectBucketSegmentFor(projectId)]: setActiveSession(projectId, null),
-    }));
+    setActiveSession(projectId, null);
     seedComposer(t("misc.app.automationSeed"));
     setViewMode("chat");
   };

@@ -20,6 +20,7 @@ import type {
   StreamEvent,
   TerminalReason,
   ContentBlock,
+  ToolCall,
   ToolResult,
   LLMResponse,
   TokenUsage,
@@ -1660,7 +1661,8 @@ export class TurnLoop {
           // "working" forever (often until a later context compaction hides
           // them), even though the loop has moved on to a retry.
           if (truncated)
-            for (const toolCall of response.toolCalls) {
+            for (const wire of response.toolCalls) {
+              const toolCall = this.presentedCall(wire);
               if (toolCall.toolName === "CallTool") {
                 this.config.onStream?.({ type: "tool_use_start", toolCall });
               }
@@ -1669,6 +1671,7 @@ export class TurnLoop {
                 result: {
                   id: toolCall.id,
                   toolName: toolCall.toolName,
+                  ...(toolCall.presentation && { presentation: toolCall.presentation }),
                   error: "Tool call was not executed because its arguments were truncated.",
                   isError: true,
                 },
@@ -1999,7 +2002,7 @@ export class TurnLoop {
         });
         const wireCalls = response.toolCalls.slice(0, this.config.maxToolCallsPerTurn);
         const resolved = resolveModelToolCalls(wireCalls, this.deps.runToolSurface);
-        const toolCalls = resolved.calls;
+        const toolCalls = resolved.calls.map((call) => this.presentedCall(call));
         // Per-turn cap: any calls beyond maxToolCallsPerTurn are NOT executed and
         // NOT added to the assistant message below, so the model never sees a
         // result for them. Without a heads-up it assumes all ran (acting on
@@ -2010,11 +2013,19 @@ export class TurnLoop {
         // Add assistant message with tool_use blocks to messages
         const assistantContent = assistantHistoryContent(response, wireCalls);
         for (const wireCall of wireCalls) {
-          const tc = toolCalls.find((call) => call.id === wireCall.id) ?? wireCall;
+          const tc =
+            toolCalls.find((call) => call.id === wireCall.id) ?? this.presentedCall(wireCall);
           // Only emit tool_use_start if not already emitted during streaming
           if (!this.streamedToolIds.has(tc.id)) {
             const { wireToolName: _wireToolName, ...visibleCall } = tc;
             this.config.onStream?.({ type: "tool_use_start", toolCall: visibleCall });
+          } else if (tc.presentation === "question" && tc.uiVisibility !== "hidden") {
+            // A stream may open with empty arguments and supply the finished object only at EOF.
+            this.config.onStream?.({
+              type: "tool_use_args_delta",
+              toolCallId: tc.id,
+              args: tc.args,
+            });
           }
           // Record in transcript
           this.deps.transcript.appendToolUse(tc.toolName, tc.id, tc.args, tc.wireToolName);
@@ -2035,7 +2046,10 @@ export class TurnLoop {
         const resultBlocks: ContentBlock[] = [];
         for (const result of results) {
           resultBlocks.push(toolResultToBlock(result));
-          const streamResult = toolResultForDisplay(result);
+          const presentation = toolCalls.find((call) => call.id === result.id)?.presentation;
+          const streamResult = toolResultForDisplay(
+            presentation ? { ...result, presentation } : result,
+          );
           retainSensitiveMetadata();
           const sensitiveByMetadata = sensitiveGoalResultTools?.has(result.toolName) === true;
           const transcriptResult = sensitiveByMetadata
@@ -2534,6 +2548,17 @@ export class TurnLoop {
     this.modelStepBehaviorToolNames = behaviorToolNames;
   }
 
+  /** Ignore model metadata, including on early streamed previews and resolved wrappers. */
+  private presentedCall({
+    presentation: _untrusted,
+    browser: _browser,
+    uiVisibility: _visibility,
+    ...call
+  }: ToolCall): ToolCall {
+    const presentation = this.deps.toolExecutor.presentationOf?.(call.toolName);
+    return presentation ? { ...call, presentation } : call;
+  }
+
   private toolIdentityStream(onStream?: StreamCallback): StreamCallback | undefined {
     if (!onStream) return undefined;
     const deferredWrapperIds = new Set<string>();
@@ -2545,7 +2570,10 @@ export class TurnLoop {
         return;
       }
       if (event.type === "tool_use_args_delta" && deferredWrapperIds.has(event.toolCallId)) return;
-      if (event.type === "tool_use_start") this.streamedToolIds.add(event.toolCall.id);
+      if (event.type === "tool_use_start") {
+        this.streamedToolIds.add(event.toolCall.id);
+        return onStream({ ...event, toolCall: this.presentedCall(event.toolCall) });
+      }
       return onStream(event);
     };
   }

@@ -7,18 +7,23 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { createBunTestEnvironment } from "../../../scripts/bun-test-completion.mjs";
 
+function guardEnvironment(t) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "operation-watchdog-guard-test-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const environment = createBunTestEnvironment(process.env, root);
+  environment.CODESHELL_COST_SMOKE_ORIGIN = "http://127.0.0.1:9";
+  environment.CODESHELL_COST_SMOKE_HOME_ID = createHash("sha256")
+    .update(environment.HOME)
+    .digest("hex");
+  writeFileSync(join(environment.HOME, "operation-read-source.json"), "{}", { mode: 0o600 });
+  return environment;
+}
+
 test(
   "operation-read confinement permits only the watchdog's fixed process metadata query",
   { skip: process.platform === "win32" ? "POSIX process metadata query" : false },
   (t) => {
-    const root = realpathSync(mkdtempSync(join(tmpdir(), "operation-watchdog-guard-test-")));
-    t.after(() => rmSync(root, { recursive: true, force: true }));
-    const environment = createBunTestEnvironment(process.env, root);
-    environment.CODESHELL_COST_SMOKE_ORIGIN = "http://127.0.0.1:9";
-    environment.CODESHELL_COST_SMOKE_HOME_ID = createHash("sha256")
-      .update(environment.HOME)
-      .digest("hex");
-    writeFileSync(join(environment.HOME, "operation-read-source.json"), "{}", { mode: 0o600 });
+    const environment = guardEnvironment(t);
     const source = `
 import assert from "node:assert/strict";
 import children from "node:child_process";
@@ -91,3 +96,63 @@ process.stdout.write("fixed sync/async process metadata allowed; watchdog cleanu
     );
   },
 );
+
+async function checkVolumeQuery(guard) {
+  const { default: assert } = await import("node:assert/strict");
+  const { default: children } = await import("node:child_process");
+  const calls = [];
+  children.execFileSync = (...args) => calls.push(args);
+  await import(guard);
+  const command = "/usr/sbin/diskutil";
+  const args = ["info", "-plist", "/dev/disk3s1s1"];
+  const options = {
+    encoding: "utf8",
+    timeout: 5000,
+    maxBuffer: 256 * 1024,
+    stdio: ["ignore", "pipe", "pipe"],
+    env: { PATH: "/usr/bin:/bin:/usr/sbin:/sbin", LANG: "C", LC_ALL: "C" },
+  };
+  const deny = (fn) => assert.throws(fn, /Operation read fixture refused/);
+  Object.defineProperty(process, "platform", { value: "linux", configurable: true });
+  deny(() => children.execFileSync(command, args, options));
+  Object.defineProperty(process, "platform", { value: "darwin" });
+  children.execFileSync(command, args, options);
+  for (const api of ["execFile", "spawn", "spawnSync", "exec", "execSync"])
+    deny(() => children[api](command, args, options));
+  for (const invalid of [
+    ["list", "-plist", args[2]],
+    ["info", "-all", args[2]],
+    args.slice(0, 2),
+    [...args, "extra"],
+    ...["/", "/dev/disk", "/dev/disk1s", "/dev/disk1/..", "/dev/disk1;id", 1].map((device) => [
+      "info",
+      "-plist",
+      device,
+    ]),
+  ])
+    deny(() => children.execFileSync(command, invalid, options));
+  for (const changes of [
+    { shell: true },
+    { cwd: "/" },
+    { env: { ...options.env, OTHER: "1" } },
+    { timeout: 0 },
+    { stdio: "inherit" },
+  ])
+    deny(() => children.execFileSync(command, args, { ...options, ...changes }));
+  deny(() => children.execFileSync("diskutil", args, options));
+  deny(() => children.execFileSync(command, args));
+  deny(() => children.execFileSync(command, args, options, "extra"));
+  assert.deepEqual(calls, [[command, args, options]]);
+  assert.notEqual(calls[0][1], args);
+  assert.notEqual(calls[0][2], options);
+}
+
+test("operation-read permits only Core's fixed macOS volume identity query", (t) => {
+  const guard = new URL("./operation-read-guard.mjs", import.meta.url).href;
+  const child = spawnSync(
+    process.versions.bun ? "node" : process.execPath,
+    ["--input-type=module", "-e", `await (${checkVolumeQuery})(${JSON.stringify(guard)})`],
+    { env: guardEnvironment(t), encoding: "utf8", timeout: 10_000 },
+  );
+  equal(child.status, 0, child.stderr);
+});

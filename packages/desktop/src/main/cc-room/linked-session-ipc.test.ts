@@ -1,21 +1,8 @@
-import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import type {
-  RoomHistoryPage,
-  RoomHistoryRequest,
-  RoomManager,
-  RoomMessage,
-} from "@cjhyy/code-shell-host/external-rooms";
-import { workbenchRoomMethods } from "../../host/rooms/workbench-methods.js";
-import type { HostRequestContext } from "../desktop-host/authority.js";
-import type { RoomHistoryAccess } from "../../shared/room-history.js";
-import { RoomManager as DiskRoomManager } from "@cjhyy/code-shell-host/external-rooms";
+import { describe, expect, test } from "bun:test";
+import type { RoomManager } from "@cjhyy/code-shell-host/external-rooms";
 import { openLinkedSessionFromIpc, takeOverLinkedSessionFromIpc } from "./linked-session-ipc.js";
 import { openRoomSettings, roomSettingsState } from "./room-settings-ipc.js";
 
-const historyRoots: string[] = [];
 
 test("workbench room settings preserve exact identity, validate input, and return Host-applied settings", async () => {
   const calls: any[] = [];
@@ -112,121 +99,6 @@ test("workbench room settings preserve exact identity, validate input, and retur
   expect((await invoke({ roomId: meta.id, modelKey: null })).modelKey).toBeNull();
   expect(broadcasts).toEqual([meta.id, meta.id]);
 });
-afterEach(() => {
-  for (const root of historyRoots.splice(0)) rmSync(root, { recursive: true, force: true });
-});
-
-function historyHandler(manager: RoomHistoryAccess) {
-  const rooms = {
-    history: manager,
-    async workbench() {
-      throw Error("Unexpected Room write");
-    },
-  };
-  const methods = new Map(workbenchRoomMethods(() => rooms));
-  const context: HostRequestContext = {
-    identity: {
-      webContentsId: 1,
-      frameToken: "fixture",
-      frameGeneration: 1,
-      windowKind: "workbench",
-    },
-    documentSignal: new AbortController().signal,
-    assertCurrent() {},
-  };
-  function invoke(roomId: string, request?: number): Promise<RoomMessage[]>;
-  function invoke(roomId: string, request: RoomHistoryRequest): Promise<RoomHistoryPage>;
-  function invoke(roomId: string, request: unknown): Promise<unknown>;
-  async function invoke(roomId: string, request?: unknown): Promise<unknown> {
-    if (request === undefined || typeof request === "number") {
-      return methods.get("rooms/messages")!.run(context, { roomId, sinceSeq: request });
-    }
-    return methods.get("rooms/historyPage")!.run(context, { roomId, request });
-  }
-  return invoke;
-}
-
-test("Host history routes preserve cursor reads and resume frozen pages across restart", async () => {
-  const root = mkdtempSync(join(tmpdir(), "cc-room-ipc-history-"));
-  historyRoots.push(root);
-  const manager = () =>
-    new DiskRoomManager({
-      rootDir: root,
-      createAgent: () => {
-        throw new Error("history reads must not start a CLI");
-      },
-      onMessage() {},
-    });
-  const rooms = manager();
-  const room = rooms.createRoom({ cwd: root });
-  rooms.beginTranscriptFollow(room.id);
-  rooms.ingestTranscriptMessages(
-    room.id,
-    Array.from({ length: 5 }, (_, index) => ({
-      from: "agent" as const,
-      type: "text",
-      text: `message-${index + 1}`,
-    })),
-  );
-  const invoke = historyHandler(rooms);
-  expect((await invoke(room.id)).map((message) => message.seq)).toEqual([1, 2, 3, 4, 5, 6]);
-  expect((await invoke(room.id, 3)).map((message) => message.seq)).toEqual([4, 5, 6]);
-  const first = await invoke(room.id, { sinceSeq: 0, limit: 2 });
-  expect(first.messages.map((message) => message.seq)).toEqual([1, 2]);
-  expect(first.throughSeq).toBe(6);
-  rooms.ingestTranscriptMessages(room.id, [
-    { from: "agent", type: "text", text: "later-live-message" },
-  ]);
-  rooms.endTranscriptFollow(room.id);
-  const cold = manager();
-  const resume = historyHandler(cold);
-  const second = await resume(room.id, { cursor: first.nextCursor, limit: 2 });
-  const third = await resume(room.id, { cursor: second.nextCursor, limit: 2 });
-  expect(
-    [...first.messages, ...second.messages, ...third.messages].map((message) => message.seq),
-  ).toEqual([1, 2, 3, 4, 5, 6]);
-  expect(third.complete).toBe(true);
-  expect(third.throughSeq).toBe(6);
-  expect((await resume(room.id, 6)).map((message) => message.seq)).toEqual([7]);
-  const other = cold.createRoom({ cwd: root });
-  await expect(resume(other.id, { cursor: first.nextCursor })).rejects.toThrow();
-});
-
-test("malformed page objects never enter either history storage path", async () => {
-  let calls = 0;
-  const invoke = historyHandler({
-    getMessages: () => {
-      calls++;
-      return [];
-    },
-    getHistoryPage: () => {
-      calls++;
-      throw new Error("must not reach storage");
-    },
-  });
-  for (const request of [
-    null,
-    [],
-    "0",
-    true,
-    new Date(),
-    { extra: 1 },
-    { sinceSeq: -1 },
-    { sinceSeq: Number.MAX_SAFE_INTEGER + 1 },
-    { sinceSeq: NaN },
-    { limit: 0 },
-    { limit: 501 },
-    { limit: 1.5 },
-    { cursor: 1 },
-    { cursor: "" },
-    { cursor: "x".repeat(2049) },
-    { cursor: "x", sinceSeq: 0 },
-  ]) {
-    await expect(invoke("room_one_two", request)).rejects.toThrow(/invalid room history request/i);
-  }
-  expect(calls).toBe(0);
-});
-
 function managerDouble(): {
   manager: Pick<RoomManager, "openLinkedSession" | "takeOverLinkedSession">;
   calls: unknown[][];

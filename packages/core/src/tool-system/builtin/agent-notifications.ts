@@ -21,6 +21,7 @@ import {
 
 import { logger } from "../../logging/logger.js";
 import type { BackgroundAgentCompletedEvent, StreamEvent } from "../../types.js";
+import type { BackgroundWorktree } from "../../session/item-fold/events.js";
 import { mutateJsonFile } from "../../utils/file-mutex.js";
 import { readBackgroundWaitRef } from "../../runtime/background-wait.js";
 
@@ -73,6 +74,7 @@ export interface ProgressPayload {
 }
 
 export interface ResultPayload {
+  browserWork?: import("../../session/item-fold/browser.js").BrowserWork;
   workId: string;
   workRef?: string;
   shellDelivery?: ShellDeliveryRef;
@@ -96,6 +98,8 @@ export interface ResultPayload {
   /** Operations the worker's own sandbox refused without asking anyone.
    *  Counted apart from `permissionDenials`, with the same effect on status. */
   sandboxBlocked?: number;
+  /** Isolated worktree the work ran in, and what happened to it. */
+  worktree?: BackgroundWorktree;
   finishedAt: number;
 }
 
@@ -257,6 +261,7 @@ export type DirectionAck =
 
 /** Deprecated producer shape. Queue storage is always NotificationEnvelope. */
 export type NotificationItem = {
+  browserWork?: ResultPayload["browserWork"];
   agentId: string;
   name?: string;
   description: string;
@@ -277,6 +282,7 @@ export type NotificationItem = {
   originClientMessageId?: string;
   permissionDenials?: number;
   sandboxBlocked?: number;
+  worktree?: BackgroundWorktree;
   enqueuedAt: number;
 };
 
@@ -317,6 +323,28 @@ function isEndpoint(value: unknown): value is NotificationEndpoint {
 
 function isOptionalString(value: unknown): boolean {
   return value === undefined || typeof value === "string";
+}
+
+const MAX_WORKTREE_FIELD = 4096;
+
+/** Path and branch are bounded strings; disposition is one of three outcomes. */
+function isBackgroundWorktree(value: unknown): value is BackgroundWorktree {
+  if (!isRecord(value)) return false;
+  const keys = Object.keys(value);
+  if (keys.some((key) => key !== "path" && key !== "branch" && key !== "disposition")) return false;
+  for (const field of [value.path, value.branch]) {
+    if (
+      field !== undefined &&
+      (typeof field !== "string" || !field || field.length > MAX_WORKTREE_FIELD)
+    )
+      return false;
+  }
+  return (
+    value.disposition === undefined ||
+    value.disposition === "kept" ||
+    value.disposition === "detached" ||
+    value.disposition === "discarded"
+  );
 }
 
 function isResultPayload(value: unknown): value is ResultPayload {
@@ -369,6 +397,7 @@ function isResultPayload(value: unknown): value is ResultPayload {
       return false;
     }
   }
+  if (value.worktree !== undefined && !isBackgroundWorktree(value.worktree)) return false;
   return (
     value.changedFiles === undefined ||
     (Array.isArray(value.changedFiles) &&
@@ -469,6 +498,7 @@ function legacyItemToDraft(item: NotificationItem, sessionId: string): ResultEnv
     delivery: item.delivery ?? "idle-drain",
     payload: {
       workId: item.agentId,
+      ...(item.browserWork && { browserWork: item.browserWork }),
       ...(item.workRef ? { workRef: item.workRef } : {}),
       ...(item.shellDelivery ? { shellDelivery: item.shellDelivery } : {}),
       ...(item.name !== undefined ? { name: item.name } : {}),
@@ -491,6 +521,9 @@ function legacyItemToDraft(item: NotificationItem, sessionId: string): ResultEnv
         : {}),
       ...(item.permissionDenials ? { permissionDenials: item.permissionDenials } : {}),
       ...(item.sandboxBlocked ? { sandboxBlocked: item.sandboxBlocked } : {}),
+      ...(item.worktree !== undefined && isBackgroundWorktree(item.worktree)
+        ? { worktree: item.worktree }
+        : {}),
       finishedAt: item.enqueuedAt,
     },
   };
@@ -1156,6 +1189,7 @@ function resultEnvelopeToItem(envelope: ResultEnvelope): NotificationItem {
   const payload = envelope.payload;
   return {
     agentId: envelope.from.agentId ?? payload.workId,
+    ...(payload.browserWork && { browserWork: payload.browserWork }),
     ...(payload.name !== undefined ? { name: payload.name } : {}),
     description: payload.description,
     status: payload.status,
@@ -1176,6 +1210,7 @@ function resultEnvelopeToItem(envelope: ResultEnvelope): NotificationItem {
       : {}),
     ...(payload.permissionDenials ? { permissionDenials: payload.permissionDenials } : {}),
     ...(payload.sandboxBlocked ? { sandboxBlocked: payload.sandboxBlocked } : {}),
+    ...(payload.worktree !== undefined ? { worktree: payload.worktree } : {}),
     enqueuedAt: payload.finishedAt,
   };
 }
@@ -1187,6 +1222,7 @@ export function notificationItemToStreamEvent(
   const event: BackgroundAgentCompletedEvent = {
     type: "background_agent_completed",
     agentId: item.agentId,
+    ...(item.browserWork && { browserWork: item.browserWork }),
     description: item.description,
     status: item.status,
     enqueuedAt: item.enqueuedAt,
@@ -1211,6 +1247,9 @@ export function notificationItemToStreamEvent(
   }
   if (item.permissionDenials) event.permissionDenials = item.permissionDenials;
   if (item.sandboxBlocked) event.sandboxBlocked = item.sandboxBlocked;
+  if (item.worktree !== undefined && isBackgroundWorktree(item.worktree)) {
+    event.worktree = { ...item.worktree };
+  }
   return event;
 }
 

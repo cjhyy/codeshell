@@ -19,7 +19,20 @@ import { ExternalRuntimeDirectory } from "./external-runtime-directory.js";
 import { ExternalRuntimeService } from "../../main/external-runtime-service.js";
 import { createExternalRuntimeCommands } from "./external-runtime-commands.js";
 import { readExternalRuntimeBinding } from "../../main/external-runtime-binding.js";
-import { registerSessionTranscriptIpc } from "../../main/session-transcript-ipc.js";
+import {
+  cleanupHistoryFixtures,
+  home,
+  reader,
+  everyTurn,
+} from "../../../../host/src/services/session-history-pages.fixture.js";
+function journalReasons(sessionId: string) {
+  try {
+    const { pages } = reader({ ...home(), root: sessionsRoot() });
+    return everyTurn(pages, { sessionId, sortDirection: "asc" }).map((turn) => turn.reason);
+  } finally {
+    cleanupHistoryFixtures();
+  }
+}
 import { externalRuntimeCatalogOperations } from "./external-runtime-catalog.js";
 import { createHostedExternalRuntime } from "./external-runtime-lifecycle.js";
 import { HostedExternalRuntimePorts } from "./external-runtime-port.js";
@@ -1162,28 +1175,30 @@ if (sample === "seed") {
   },
 );
 
-test("transcript IPC preserves turn outcomes across both provider switches and a legacy open run", async () => {
+test("Host journal preserves turn outcomes across both provider switches and a legacy open run", async () => {
   const f = fixture();
   const id = f.request.sessionId;
-  const handlers = new Map<string, (...args: any[]) => unknown>();
-  registerSessionTranscriptIpc({
-    handle: (name, fn) => {
-      handlers.set(name, fn);
-    },
-  });
-  const reasons = async () => {
-    const page = (await handlers.get("sessions:transcriptPage")!(undefined, id, {})) as Awaited<
-      ReturnType<typeof import("../../main/transcript-reader.js").getSessionTranscriptPage>
-    >;
-    return page.items.flatMap((item) =>
-      item.kind === "stream" && item.event.type === "turn_complete" ? [item.event.reason] : [],
-    );
-  };
+  const reasons = () => journalReasons(id);
   const sessions = new SessionManager();
   const initial = sessions.create(f.root, "native-fixture", "openai", id);
   const nativeRun = (bundle: typeof initial, name: string) => {
     const input = bundle.transcript.appendMessage("user", name + " question");
     sessions.startSessionRun(bundle.state, input.id);
+    const writer = new SessionOutputJournal(sessions.getStorageDir(), id, input.id);
+    writer.append({ type: "session_started", sessionId: id, runId: input.id, promptTokens: 0 });
+    writer.append({
+      type: "session_user_message",
+      runId: input.id,
+      clientMessageId: input.id,
+      text: name + " question",
+      sessionId: id,
+    });
+    writer.append({
+      type: "turn_complete",
+      runId: input.id,
+      reason: "completed",
+      text: name + " answer",
+    });
     bundle.transcript.appendMessage("assistant", name + " answer");
     bundle.transcript.appendTurnBoundary();
     bundle.transcript.sync();
@@ -1214,8 +1229,11 @@ test("transcript IPC preserves turn outcomes across both provider switches and a
   legacy.transcript.appendMessage("assistant", "old partial response");
   legacy.transcript.appendTurnBoundary();
   legacy.transcript.sync();
-  new SessionOutputJournal(sessions.getStorageDir(), id, input.id, anchor).append({
+  const unfinished = new SessionOutputJournal(sessions.getStorageDir(), id, input.id, anchor);
+  unfinished.append({ type: "session_started", sessionId: id, runId: input.id, promptTokens: 0 });
+  unfinished.append({
     type: "text_delta",
+    runId: input.id,
     text: "old partial response",
   });
   nativeRun(sessions.resume(id), "next native");
@@ -1232,7 +1250,7 @@ test("transcript IPC preserves turn outcomes across both provider switches and a
     });
   writeFileSync(transcript, oldRows.join("\n") + "\n");
   expect(readExternalRuntimeBinding(id)?.runtimeSessionId).toBe("fixture-thread");
-  expect(await reasons()).toEqual(["completed", "model_error", "replay_incomplete", "completed"]);
+  expect(await reasons()).toEqual(["completed", "model_error", undefined, "completed"]);
 });
 
 test("Host commands retain one writer across resume and distinguish failure, unknown and cancel", async () => {
@@ -1285,20 +1303,7 @@ test("Host commands retain one writer across resume and distinguish failure, unk
   ]);
   const journal = readOutputJournal(sessionsRoot(), id);
   expect(journal.status).toBe("ok");
-  const handlers = new Map<string, (...args: any[]) => unknown>();
-  registerSessionTranscriptIpc({
-    handle: (name, fn) => {
-      handlers.set(name, fn);
-    },
-  });
-  const page = (await handlers.get("sessions:transcriptPage")!(undefined, id, {})) as Awaited<
-    ReturnType<typeof import("../../main/transcript-reader.js").getSessionTranscriptPage>
-  >;
-  expect(
-    page.items.flatMap((item) =>
-      item.kind === "stream" && item.event.type === "turn_complete" ? [item.event.reason] : [],
-    ),
-  ).toEqual(terminal.map(({ reason }) => reason));
+  expect(journalReasons(id)).toEqual(terminal.map(({ reason }) => reason));
   if (journal.status === "ok") {
     expect(
       journal.frames.flatMap(({ event }) =>
@@ -1315,16 +1320,7 @@ test("Host commands retain one writer across resume and distinguish failure, unk
   writeFileSync(transcript, legacy + "\n");
   // A later native model selection leaves the previous external thread's evidence intact.
   new SessionManager().updateSessionState(id, { provider: "openai", model: "fixture-native" });
-  const oldPage = (await handlers.get("sessions:transcriptPage")!(
-    undefined,
-    id,
-    {},
-  )) as typeof page;
-  expect(
-    oldPage.items.flatMap((item) =>
-      item.kind === "stream" && item.event.type === "turn_complete" ? [item.event.reason] : [],
-    ),
-  ).toEqual(terminal.map(({ reason }) => reason));
+  expect(journalReasons(id)).toEqual(terminal.map(({ reason }) => reason));
   expect(readFileSync(f.messages, "utf8")).toContain("thread/resume");
 });
 

@@ -1,6 +1,7 @@
 import { startDesktopPreferences, startPopoutPreferences } from "./account/desktop-preferences.js";
 import React from "react";
 import { createRoot } from "react-dom/client";
+import { installDesktopSessions } from "./session-connection";
 import { App } from "./App.js";
 import { DialogProvider } from "./ui/DialogProvider";
 import { ToastProvider } from "./ui/ToastProvider";
@@ -12,7 +13,7 @@ import type { Anchor } from "./chat/anchors";
 import { PetStateProvider } from "./pet/PetStateProvider";
 import { PetDesktopWindow } from "./pet/PetDesktopWindow";
 import { installQuickChatPanelApp } from "./panels/apps/quickChatPanelApp";
-import { SessionPersistenceGate } from "./SessionPersistenceGate";
+import { WorkbenchDirectoryGate } from "./WorkbenchDirectoryGate";
 import { PerfHud } from "./perf-debug/PerfHud";
 
 initTheme();
@@ -59,11 +60,9 @@ if (params.get("popout") === "pet") {
   root.render(
     <React.StrictMode>
       <I18nProvider>
-        <SessionPersistenceGate>
-          <PetStateProvider>
-            <PetDesktopWindow variant={params.get("role") === "bubble" ? "bubble" : "docked"} />
-          </PetStateProvider>
-        </SessionPersistenceGate>
+        <PetStateProvider>
+          <PetDesktopWindow variant={params.get("role") === "bubble" ? "bubble" : "docked"} />
+        </PetStateProvider>
       </I18nProvider>
     </React.StrictMode>,
   );
@@ -75,6 +74,9 @@ if (params.get("popout") === "pet") {
     </React.StrictMode>,
   );
 } else {
+  // The document owns this handle until pagehide. StrictMode and route
+  // unmounts may release their own handles without retiring the port.
+  if (window.codeshell.sessionV3) installDesktopSessions();
   startDesktopPreferences(window.codeshell.accountPreferences);
   installQuickChatPanelApp();
   root.render(
@@ -82,12 +84,12 @@ if (params.get("popout") === "pet") {
       <I18nProvider>
         <DialogProvider>
           <ToastProvider>
-            <SessionPersistenceGate>
+            <WorkbenchDirectoryGate>
               {/* Process-shell owner: stays mounted while App swaps chat/settings/overview content. */}
               <PetStateProvider>
                 <App />
               </PetStateProvider>
-            </SessionPersistenceGate>
+            </WorkbenchDirectoryGate>
             <PerfHud />
           </ToastProvider>
         </DialogProvider>

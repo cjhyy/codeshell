@@ -40,16 +40,19 @@ describe("desktop session services CODE_SHELL_HOME routing", () => {
     expect((await listDiskSessions({ limit: 10 })).sessions.map((session) => session.id)).toEqual([
       "normal-in-custom-home",
     ]);
-    expect(existsSync(join(sessionsRoot(), "qchat-in-custom-home"))).toBe(false);
+    // A Quick Chat is persisted (for Host v3 reads) but never listed.
+    expect(existsSync(join(sessionsRoot(), "qchat-in-custom-home", "state.json"))).toBe(true);
 
     await deleteSession("normal-in-custom-home");
     expect(existsSync(join(sessionsRoot(), "normal-in-custom-home"))).toBe(false);
 
-    // New Quick Chats never reach disk. Startup GC remains compatible with a
-    // directory left by an older build.
+    // Startup GC removes every Quick Chat left by an unclean exit, by prefix.
     mkdirSync(join(sessionsRoot(), "qchat-legacy-leftover"));
-    expect(await cleanupStaleQuickChatSessions()).toEqual(["qchat-legacy-leftover"]);
+    expect((await cleanupStaleQuickChatSessions()).sort()).toEqual([
+      "qchat-in-custom-home",
+      "qchat-legacy-leftover",
+    ]);
+    expect(existsSync(join(sessionsRoot(), "qchat-in-custom-home"))).toBe(false);
     expect(existsSync(join(sessionsRoot(), "qchat-legacy-leftover"))).toBe(false);
-    expect(manager.forgetEphemeralSession("qchat-in-custom-home")).toBe(true);
   });
 });

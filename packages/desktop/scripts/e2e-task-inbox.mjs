@@ -3,6 +3,7 @@
  * run under an isolated profile; no model, real task, or user data is changed.
  */
 /* global document, localStorage, window */
+import { installWorkbenchReadFixture } from "./workbench-read-fixture.mjs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -11,6 +12,7 @@ import {
   captureRendererErrors,
   findCodeShellWindow,
   launchCodeShellElectron,
+  seedViewOnlyWorkbench,
   makeIsolatedElectronHome,
   navigateSettingsMenu,
   seedOfflinePluginBootstrap,
@@ -27,6 +29,7 @@ try {
     JSON.stringify({ autoUpdates: false }),
   );
   await seedOfflinePluginBootstrap(isolated.codeShellHome);
+  await seedViewOnlyWorkbench(isolated);
   app = await launchCodeShellElectron({
     appDir,
     home: isolated.home,
@@ -35,25 +38,12 @@ try {
   win = await findCodeShellWindow(app);
   const errors = captureRendererErrors(win);
   await win.setViewportSize({ width: 1280, height: 820 });
-  const trust = win.getByRole("button", { name: /仅查看|View only/i });
-  if (
-    await trust
-      .waitFor({ timeout: 5000 })
-      .then(() => true)
-      .catch(() => false)
-  )
-    await trust.click();
   // This synthetic fixture exercises the Main read fallback. The real sources
   // suite covers the negotiated utility process and persistent data.
-  await win.evaluate(() => {
-    window.codeshell.onDesktopHostStatus((status) => {
-      window.__taskFixtureHostStatus = status;
-    });
-  });
-  await win.waitForFunction(() => window.__taskFixtureHostStatus === "ready");
-  await app.evaluate(({ ipcMain, BrowserWindow }) => {
-    for (const win of BrowserWindow.getAllWindows())
-      win.webContents.send("desktop-host:status", "unavailable");
+  // With v3 the directory needs a live port even when task reads fall back to Main.
+  await win.locator('[data-sidebar-action="toggle"]').waitFor();
+  await app.evaluate(installWorkbenchReadFixture, ["tasks/list", "tasks/get"]);
+  await app.evaluate(({ ipcMain }) => {
     const now = Date.now();
     const make = (id, status, patch = {}) => ({
       schemaVersion: 1,
@@ -226,7 +216,18 @@ try {
       };
     });
   });
-  await win.waitForFunction(() => window.__taskFixtureHostStatus === "unavailable");
+  await win.reload();
+  await win.locator('[data-sidebar-action="toggle"]').waitFor();
+  // Preload checks this capability on the workbench port. Session reads negotiate separately.
+  assert(
+    await app.evaluate(
+      () =>
+        globalThis.__fixtureMethods.includes("links/listLocalProviders") &&
+        !globalThis.__fixtureMethods.includes("tasks/list") &&
+        !globalThis.__fixtureMethods.includes("tasks/get"),
+    ),
+    "Task reads unavailable on the live workbench port",
+  );
   const initialCalls = await app.evaluate(() => globalThis.__taskInboxFixture.listCalls);
   await navigateSettingsMenu(win, "后台工作", { activity: true });
   await win.getByRole("heading", { name: "后台工作", level: 1 }).waitFor();

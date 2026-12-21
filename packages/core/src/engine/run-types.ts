@@ -144,7 +144,7 @@ export {
 } from "../composition/behavior-profiles.js";
 
 export interface EngineRunOptions {
-  captureSessionV2Creation?: boolean;
+  captureSessionV2Creation?: boolean | string;
   /** Private Host reservation linked to the canonical input record. */
   sessionInputToken?: string;
   /** Trusted host limits for this invocation, including continuations and children. */

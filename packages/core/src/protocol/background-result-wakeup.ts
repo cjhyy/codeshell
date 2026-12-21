@@ -30,6 +30,11 @@ interface BackgroundResultWakeOptions {
   onStream(event: StreamEvent): void;
   notificationMailbox?: NotificationQueue;
   backgroundPark?: BackgroundParkHost;
+  /** A private Host policy for this wake, after the park claim names its ceiling. */
+  admitBackground?(
+    session: ChatSession,
+    permissionMode: "default" | "dontAsk" | "plan",
+  ): Promise<{ model?: string; effort?: string }>;
   /** Reconstruct fresh host authority for a cold, project-bound Session. */
   resolveWorkspace?(session: ChatSession): Promise<BackgroundRunWorkspace>;
 }
@@ -47,6 +52,7 @@ export async function wakeSessionForBackgroundResults({
   onStream,
   notificationMailbox = notificationQueue,
   backgroundPark,
+  admitBackground,
   resolveWorkspace,
 }: BackgroundResultWakeOptions): Promise<boolean> {
   const pending = () => {
@@ -210,8 +216,25 @@ export async function wakeSessionForBackgroundResults({
   const parkOrigin = `background-wake:${randomUUID()}`;
   let dispatchStarted = false;
   try {
+    const mode = parkClaim?.permissionMode ?? "default";
+    let admitted: { model?: string; effort?: string } | undefined;
+    if (admitBackground) {
+      try {
+        admitted = await admitBackground(session, mode);
+      } catch {
+        logger.warn("bg_wakeup.admission_refused", { sessionId });
+        return false;
+      }
+    }
+    // The Host round trip can race Stop, eviction or an intervening user turn.
+    if (admitBackground && !continuation.canContinue()) return false;
     const result = await session.enqueueTurn(task, {
       injected: true,
+      ...(admitted && {
+        permissionMode: mode,
+        planMode: mode === "plan",
+        ...(admitted.model && { modelSelection: { key: admitted.model, effort: admitted.effort } }),
+      }),
       trigger: "background_wake",
       ...(backgroundPark && {
         backgroundParkOrigin: parkOrigin,

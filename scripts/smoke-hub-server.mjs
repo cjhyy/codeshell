@@ -431,7 +431,6 @@ try {
   );
 
   let server = await boot();
-  const { applyOutputJournalPage } = await import("../packages/web/dist/index.js");
   const token = /#setup=([A-Za-z0-9_-]+)/.exec(server.logs())?.[1];
   assert.ok(token, "First launch must print an administrator initialization link");
   const cookie = await auth(server, "setup", { token, username: "smoke-admin", password });
@@ -441,15 +440,66 @@ try {
   let rpc = await connect(server, cookie);
   console.log("PASS: Node CLI, Web build, health, administrator setup and authenticated WebSocket");
 
+  async function negotiate(socket) {
+    const { hostId, sessionVersion } = await socket.request("initialize", {
+      sessionVersions: [3],
+      ordinaryInput: true,
+      inputReceipts: true,
+    });
+    assert.equal(sessionVersion, 3);
+    const { projects } = await socket.request("session-v2/projects/list", { hostId });
+    return { hostId, projectId: projects[0].projectId };
+  }
+  const scope = await negotiate(rpc);
+  const submit = async (sessionId, inputId, task) => {
+    const start = rpc.messages.length;
+    const key = { ...scope, sessionId, inputId, operationId: inputId };
+    const { receipt } = await rpc.request("session-v2/sessions/submitInput", {
+      ...key,
+      channel: "native",
+      input: { task },
+    });
+    assert.ok(["unknown", "accepted"].includes(receipt.status));
+    assert.equal(receipt.inputId, inputId);
+    await rpc.waitFor(
+      (m) =>
+        rpc.messages.indexOf(m) >= start &&
+        m.method === "serve/sessionStatus" &&
+        m.params.sessionId === sessionId &&
+        !m.params.running,
+      "run completion",
+    );
+    const confirmed = await rpc.request("session-v2/sessions/getInputReceipt", key);
+    assert.equal(confirmed.status, "accepted");
+    const { turns } = await rpc.request("session-v2/sessions/open", {
+      hostId: scope.hostId,
+      sessionId,
+    });
+    const turn = turns.find((turn) => turn.turnId === confirmed.turnId);
+    assert.ok(turn);
+    return turn.status;
+  };
+  const read = async (socket, sessionId) => {
+    const key = { hostId: scope.hostId, sessionId };
+    const view = await socket.request("session-v2/sessions/open", key);
+    const { data: items, nextCursor } = await socket.request("session-v2/items/list", key);
+    assert.equal(nextCursor, undefined);
+    assert.equal(new Set(items.map((item) => item.itemId)).size, items.length);
+    return {
+      view,
+      items,
+      users: items.filter((item) => item.type === "userMessage"),
+      text: items
+        .filter((item) => item.type === "agentMessage")
+        .map((item) => item.text.text)
+        .join(""),
+    };
+  };
   const sessionId = "hub-smoke-stream";
-  const result = await rpc.request("agent/run", {
-    sessionId,
-    task: "SMOKE_STREAM: reply briefly.",
-  });
-  assert.equal(result.reason, "completed");
+  const result = await submit(sessionId, "smoke-first", "SMOKE_STREAM: reply briefly.");
+  assert.equal(result, "completed");
   assert.equal(rpc.text(sessionId), firstReply);
-  const detail = await rpc.request("agent/query", { type: "session_detail", sessionId });
-  assert.ok(JSON.stringify(detail.data.transcript).includes(firstReply));
+  assert.equal((await read(rpc, sessionId)).text, firstReply);
   assert.ok(existsSync(join(dataDir, "worker/sessions", sessionId, "state.json")));
   console.log("PASS: real Core worker, local model SSE, streamed reply and persisted transcript");
 
@@ -479,11 +529,8 @@ try {
     catalogId: "openai",
     model: "gpt-4o",
   });
-  const settingsRun = await rpc.request("agent/run", {
-    sessionId,
-    task: "SMOKE_SETTINGS: reply briefly.",
-  });
-  assert.equal(settingsRun.reason, "completed");
+  const settingsRun = await submit(sessionId, "smoke-settings", "SMOKE_SETTINGS: reply briefly.");
+  assert.equal(settingsRun, "completed");
   const updatedRequest = foregroundRequest("SMOKE_SETTINGS:");
   assert.equal(updatedRequest.model, "gpt-4o");
   const afterSkillDisable = updatedRequest.messages;
@@ -550,12 +597,11 @@ try {
   );
 
   const cancelSession = "hub-smoke-cancel";
-  const cancelRequestId = rpc.nextId;
-  const cancelledRun = rpc.request("agent/run", {
-    sessionId: cancelSession,
-    task: "SMOKE_CANCEL: stream until stopped.",
-    clientMessageId: "smoke-cancel-client-message",
-  });
+  const cancelledRun = submit(
+    cancelSession,
+    "smoke-cancel-client-message",
+    "SMOKE_CANCEL: stream until stopped.",
+  );
   void cancelledRun.catch(() => {});
   const firstDelta = await rpc.waitFor(
     (m) =>
@@ -564,107 +610,45 @@ try {
       m.params.event.type === "text_delta",
     "stream before cancellation",
   );
-  const accepted = await rpc.waitFor(
-    (message) =>
-      message.method === "agent/runAccepted" && message.params.sessionId === cancelSession,
-    "mapped run acceptance",
-  );
-  assert.equal(accepted.params.requestId, cancelRequestId);
   const viewer = await connect(server, cookie);
-  const activeSnapshot = await viewer.request("agent/query", {
-    type: "session_detail",
+  assert.deepEqual(await negotiate(viewer), scope);
+  const acceptance = await viewer.request("session-v2/sessions/getInputReceipt", {
+    ...scope,
     sessionId: cancelSession,
-    outputRecovery: true,
+    inputId: "smoke-cancel-client-message",
+    operationId: "smoke-cancel-client-message",
   });
-  assert.equal(activeSnapshot.data.running, true);
-  // The Hub keeps no copy of the live stream; the durable answer says so.
-  assert.deepEqual(activeSnapshot.data.liveStream, { events: [], truncated: true });
-  assert.equal(activeSnapshot.data.outputCoverage.unpaired, false);
-  assert.equal(activeSnapshot.data.legacyBaseComplete, true);
-  // A new run's input can precede Session publication and be withheld from
-  // live delivery. Fresh browsers recover it from the canonical journal.
-  const recovered = [];
-  const recovery = { incomplete: false };
-  assert.equal(
-    applyOutputJournalPage(recovery, activeSnapshot.data.outputJournal, (event) =>
-      recovered.push(event),
-    ),
-    true,
-  );
-  assert.equal(recovery.incomplete, false);
-  assert.equal(recovery.appliedCursor, activeSnapshot.data.outputCoverage.outputCursor);
-  const recoveredUsers = recovered.filter((event) => event.type === "session_user_message");
-  assert.equal(recoveredUsers.length, 1);
-  assert.equal(recoveredUsers[0].clientMessageId, "smoke-cancel-client-message");
-  assert.equal(recoveredUsers[0].text, "SMOKE_CANCEL: stream until stopped.");
-  // The journal replays each durable event once.
-  const recoveredCursors = recovered.map((event) => event.outputCursor);
-  assert.ok(recoveredCursors.every((cursor) => typeof cursor === "string"));
-  assert.equal(new Set(recoveredCursors).size, recoveredCursors.length);
-  // Unpersisted deltas are not replayed from Hub memory. A delta published with
-  // a durable cursor must already be in the journal and carry the whole reply;
-  // one published without a cursor is the not-retained tail the marker above
-  // warns about, and is read back after the run below.
-  const durableText = recovered
-    .filter((event) => event.type === "text_delta")
-    .map((event) => event.text)
-    .join("");
-  const firstDeltaCursor = firstDelta.params.event.outputCursor;
-  if (typeof firstDeltaCursor === "string") {
-    assert.ok(recoveredCursors.includes(firstDeltaCursor));
-    assert.equal(durableText, "Waiting for cancellation.");
-  } else {
-    assert.ok(["", "Waiting for cancellation."].includes(durableText));
-  }
-  // The journal is available, so the Hub must not claim a durable-prefix-only view.
-  assert.equal(activeSnapshot.data.liveTailPending, undefined);
-  // Every notification published before the snapshot is covered by its cursor.
-  assert.equal(firstDelta.params.hubEpoch, activeSnapshot.data.streamCursor.epoch);
-  assert.ok(firstDelta.params.hubSequence <= activeSnapshot.data.streamCursor.sequence);
-  assert.ok(
-    !JSON.stringify(activeSnapshot.data.transcript).includes("SMOKE_CANCEL"),
-    "Active-run user turn must appear only in the journal",
-  );
+  assert.equal(acceptance.status, "accepted");
+  const active = await read(viewer, cancelSession);
+  assert.equal(active.view.session.runState, "running");
+  assert.equal(active.users.length, 1);
+  assert.equal(active.users[0].clientMessageId, "smoke-cancel-client-message");
+  assert.equal(active.users[0].text.text, "SMOKE_CANCEL: stream until stopped.");
+  if (firstDelta.params.event.outputCursor) assert.equal(active.text, "Waiting for cancellation.");
+  else assert.ok(["", "Waiting for cancellation."].includes(active.text));
   viewer.ws.close();
-  console.log(
-    "PASS: a fresh browser recovers the active run's user message from the journal, with the live tail marked as not retained",
-  );
+  console.log("PASS: the fresh viewer sees the accepted input once and all durable text");
   assert.equal((await rpc.request("agent/cancel", { sessionId: cancelSession })).ok, true);
-  assert.equal((await cancelledRun).reason, "aborted_streaming");
-  // After the run, the authoritative record holds what the live view could
-  // not: the input once with its stable ID and the whole streamed reply, once.
+  assert.equal(await cancelledRun, "interrupted");
   const finalViewer = await connect(server, cookie);
-  const finalSnapshot = await finalViewer.request("agent/query", {
-    type: "session_detail",
+  assert.deepEqual(await negotiate(finalViewer), scope);
+  const final = await read(finalViewer, cancelSession);
+  assert.notEqual(final.view.session.runState, "running");
+  assert.equal(final.view.incarnation, active.view.incarnation);
+  assert.ok(final.view.watermark >= active.view.watermark);
+  const changes = await finalViewer.request("session-v2/sessions/changes", {
+    hostId: scope.hostId,
     sessionId: cancelSession,
-    outputRecovery: true,
+    incarnation: active.view.incarnation,
+    since: active.view.watermark,
   });
+  assert.equal(changes.reset, false);
+  assert.deepEqual(
+    final.users.map((item) => item.itemId),
+    active.users.map((item) => item.itemId),
+  );
+  assert.equal(final.text, "Waiting for cancellation.");
   finalViewer.ws.close();
-  assert.equal(finalSnapshot.data.running, false);
-  assert.equal(finalSnapshot.data.liveStream?.truncated ?? false, false);
-  assert.equal(finalSnapshot.data.liveTailPending, undefined);
-  const finalEvents = [];
-  const finalRecovery = { incomplete: false };
-  assert.equal(
-    applyOutputJournalPage(finalRecovery, finalSnapshot.data.outputJournal, (event) =>
-      finalEvents.push(event),
-    ),
-    true,
-  );
-  assert.equal(finalRecovery.incomplete, false);
-  const finalCursors = finalEvents.map((event) => event.outputCursor);
-  assert.equal(new Set(finalCursors).size, finalCursors.length);
-  assert.ok(recoveredCursors.every((cursor) => finalCursors.includes(cursor)));
-  const finalUsers = finalEvents.filter((event) => event.type === "session_user_message");
-  assert.equal(finalUsers.length, 1);
-  assert.equal(finalUsers[0].clientMessageId, "smoke-cancel-client-message");
-  assert.equal(
-    finalEvents
-      .filter((event) => event.type === "text_delta")
-      .map((event) => event.text)
-      .join(""),
-    "Waiting for cancellation.",
-  );
   console.log("PASS: stop interrupts an active model stream and the full reply is read back once");
 
   const sessionPatch = async (body) => {
@@ -682,8 +666,8 @@ try {
   assert.equal(exported.status, 200);
   assert.ok((await exported.text()).includes(firstReply));
   await sessionPatch({ archived: true });
-  const hidden = await rpc.request("agent/query", { type: "sessions" });
-  assert.ok(!hidden.data.some((session) => session.sessionId === sessionId));
+  const hidden = await rpc.request("session-v2/sessions/list", scope);
+  assert.ok(!hidden.sessions.some((session) => session.sessionId === sessionId));
   await sessionPatch({ archived: false });
   console.log("PASS: rename, Markdown export, archive and restore operate on real saved sessions");
 
@@ -695,17 +679,12 @@ try {
   assert.equal((await savedStatus.json()).authenticated, true);
   const loginCookie = await auth(server, "login", { username: "smoke-admin", password });
   rpc = await connect(server, loginCookie);
-  const sessions = await rpc.request("agent/query", { type: "sessions" });
-  assert.ok(sessions.data.some((session) => session.sessionId === sessionId));
-  const restored = await rpc.request("agent/query", { type: "session_detail", sessionId });
-  assert.ok(JSON.stringify(restored.data.transcript).includes(firstReply));
+  assert.deepEqual(await negotiate(rpc), scope);
+  const sessions = await rpc.request("session-v2/sessions/list", scope);
+  assert.ok(sessions.sessions.some((session) => session.sessionId === sessionId));
+  assert.ok((await read(rpc, sessionId)).text.includes(firstReply));
   assert.equal(
-    (
-      await rpc.request("agent/run", {
-        sessionId,
-        task: "SMOKE_RESUME: continue the saved conversation.",
-      })
-    ).reason,
+    await submit(sessionId, "smoke-resume", "SMOKE_RESUME: continue the saved conversation."),
     "completed",
   );
   assert.equal(rpc.text(sessionId), resumedReply);

@@ -1,11 +1,7 @@
 import { useEffect, type Dispatch, type SetStateAction } from "react";
 import type { PermissionMode } from "../chat/PermissionPill";
-import {
-  loadSessionIndex,
-  migrateProjectBucketOverrides,
-  migrateProjectSessionBucket,
-  type SessionIndex,
-} from "../transcripts";
+import { workbenchDirectory } from "../workbenchDirectory";
+import { migrateProjectBucketOverrides } from "../transcripts";
 import {
   loadProjects,
   migrateLegacyProjects,
@@ -16,7 +12,7 @@ import {
 
 interface ProjectRegistrySyncOptions {
   setProjects: Dispatch<SetStateAction<TrackedProject[]>>;
-  setSessionIndices: Dispatch<SetStateAction<Record<string, SessionIndex>>>;
+
   setActiveProjectId: Dispatch<SetStateAction<string | null>>;
   setPermissionOverrides: Dispatch<SetStateAction<Record<string, PermissionMode>>>;
   setModelOverrides: Dispatch<SetStateAction<Record<string, string>>>;
@@ -39,13 +35,7 @@ export function useProjectRegistrySync(options: ProjectRegistrySyncOptions): voi
       liveGeneration += 1;
       const next = reconcileProjectsFromDiskWithRemap(diskProjects, loadProjects()).projects;
       options.setProjects(next);
-      options.setSessionIndices((previous) => {
-        const updated = { ...previous };
-        for (const project of next) {
-          if (!updated[project.id]) updated[project.id] = loadSessionIndex(project.id);
-        }
-        return updated;
-      });
+      void workbenchDirectory.refresh();
     };
     void (async () => {
       const startGeneration = liveGeneration;
@@ -59,11 +49,6 @@ export function useProjectRegistrySync(options: ProjectRegistrySyncOptions): voi
       });
       const { projectIdRemap } = migrated;
       const remaps = Object.entries(projectIdRemap);
-      const migratedProjectIds = new Set<string>();
-      for (const [fromProjectId, toProjectId] of remaps) {
-        await migrateProjectSessionBucket(fromProjectId, toProjectId);
-        migratedProjectIds.add(toProjectId);
-      }
       // A registry change broadcast meanwhile (e.g. a project added while the
       // bucket copy was pending) is newer than the migration's snapshot.
       // Re-read until no broadcast overtakes the read, instead of publishing
@@ -75,13 +60,7 @@ export function useProjectRegistrySync(options: ProjectRegistrySyncOptions): voi
       }
       if (!alive) return;
       options.setProjects(projects);
-      options.setSessionIndices((previous) => {
-        const next = { ...previous };
-        for (const project of projects) {
-          if (!next[project.id]) next[project.id] = loadSessionIndex(project.id);
-        }
-        return next;
-      });
+      if (remaps.length) void workbenchDirectory.refresh();
       if (remaps.length > 0) {
         options.setActiveProjectId((previous) =>
           previous && projectIdRemap[previous] ? projectIdRemap[previous] : previous,
@@ -95,12 +74,6 @@ export function useProjectRegistrySync(options: ProjectRegistrySyncOptions): voi
         options.setGoalOverrides((previous) =>
           migrateProjectBucketOverrides(previous, projectIdRemap),
         );
-        options.setSessionIndices((previous) => {
-          const next = { ...previous };
-          for (const [fromProjectId] of remaps) delete next[fromProjectId];
-          for (const id of migratedProjectIds) next[id] = loadSessionIndex(id);
-          return next;
-        });
       }
     })().catch((error) => {
       window.codeshell.log("session.project_migration_failed", { error: String(error) });

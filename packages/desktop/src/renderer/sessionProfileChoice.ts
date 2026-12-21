@@ -1,4 +1,4 @@
-import type { SessionSummary } from "../shared/session-catalog";
+import type { SessionSummary } from "../shared/workbench-session";
 
 /** Core's three-state Session choice, carried as-is by the catalog and run DTOs. */
 export type SessionProfileChoice = NonNullable<SessionSummary["profileChoice"]>;

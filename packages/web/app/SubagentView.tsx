@@ -4,18 +4,14 @@ import type { ChatItem } from "../src/lib/streamReducer.js";
 import {
   SUBAGENT_GROUPS,
   roomAgentItems,
-  subagentListItems,
-  subagentRows,
   type SubagentListItem,
 } from "../src/hooks/useRemoteSubagents.js";
 import type { WorkbenchController } from "./workbench-types.js";
-import { AnswerContent } from "./AnswerContent.js";
-import { MessageContent, subagentStatusLabel } from "./MessageContent.js";
-import { BrowserActivity } from "./BrowserActivity.js";
-import { ProcessActivity } from "./ProcessActivity.js";
-import { projectProcessActivity } from "./processActivityProjection.js";
+import { subagentStatusLabel } from "./MessageContent.js";
+import { HubItemView } from "./HubItemView.js";
+import { remoteSessionFeed } from "./remote-session-feed.js";
+import { useHubSessionText } from "./hub-session/text.js";
 import { ToolActivity } from "./ToolActivity.js";
-import { isInvisibleAssistant } from "./toolDisplayRecords.js";
 
 function ChildControls({
   control,
@@ -48,9 +44,15 @@ function ChildControls({
           </button>
         </form>
       )}
-      <button className="library-button" type="button" onClick={() => act(control.attempt, "stop")}>
-        停止子代理
-      </button>
+      {control.canStop && (
+        <button
+          className="library-button"
+          type="button"
+          onClick={() => act(control.attempt, "stop")}
+        >
+          停止子代理
+        </button>
+      )}
     </div>
   );
 }
@@ -88,86 +90,6 @@ export function SubagentRowButton({
     </button>
   ) : (
     <div className="subagent-row">{body}</div>
-  );
-}
-
-/** Read-only items of one child transcript, with the same renderers as the chat. */
-function TranscriptItems({
-  items,
-  running,
-  scope,
-  onOpenChild,
-}: {
-  items: readonly ChatItem[];
-  running: boolean;
-  scope: string;
-  onOpenChild: (agentId: string) => void;
-}) {
-  return (
-    <>
-      {projectProcessActivity(items, { running }).map((item) => {
-        switch (item.kind) {
-          case "user":
-            return (
-              <div key={item.id} className="msg user">
-                <span>{item.text}</span>
-              </div>
-            );
-          case "answer":
-            return (
-              <div key={item.id} className="msg assistant">
-                <AnswerContent items={item.items} partial={item.partial} pending={item.pending} />
-              </div>
-            );
-          case "browser-activity":
-            return (
-              <div key={item.id} className="msg tool">
-                <BrowserActivity group={item} detailScope={scope} running={false} />
-              </div>
-            );
-          case "process":
-            return (
-              <div key={item.id} className="msg tool">
-                <ProcessActivity group={item} detailScope={scope} />
-              </div>
-            );
-          case "assistant":
-            if (isInvisibleAssistant(item)) return null;
-            return (
-              <div key={item.id} className="msg assistant">
-                <MessageContent
-                  text={item.text}
-                  reasoning={item.reasoning}
-                  streaming={!item.done}
-                  showCopy={false}
-                />
-              </div>
-            );
-          case "tool":
-            return (
-              <div key={item.id} className={`msg tool${item.error ? " tool-error" : ""}`}>
-                <ToolActivity items={[item]} running={running} detailScope={scope} />
-              </div>
-            );
-          case "subagent":
-            return <SubagentRowButton key={item.id} item={item} onOpen={onOpenChild} />;
-          case "system":
-            return (
-              <div key={item.id} className="msg info">
-                {item.text}
-              </div>
-            );
-          case "system_error":
-            return (
-              <div key={item.id} className="msg error">
-                {item.text}
-              </div>
-            );
-          default:
-            return null;
-        }
-      })}
-    </>
   );
 }
 
@@ -210,6 +132,7 @@ function SubagentList({
 
 /** Desktop's subagent panel for the remote Workbench: list, child transcript, back. */
 export function SubagentView({ app }: { app: RemoteApp }) {
+  const t = useHubSessionText();
   const subagents = app.subagents;
   const view = subagents?.view;
   if (!subagents || !view) return null;
@@ -236,13 +159,10 @@ export function SubagentView({ app }: { app: RemoteApp }) {
       </section>
     );
   }
-  const list = subagentListItems(
-    // Nested lists come from the Host catalog only.
-    view.parentSessionId === app.activeSessionId ? app.chat.items : [],
-    view.catalog,
-  );
+  const list = view.catalog;
+  const feed = remoteSessionFeed(app.workSessionRead, view.parentSessionId);
+  if (feed) feed.openSubAgent = (child) => subagents.select(child.itemId);
   const selected = view.selectedId ? list.find((item) => item.id === view.selectedId) : undefined;
-  const running = selected?.status === "active" || view.transcript?.run === "running";
   return (
     <section
       className="subagent-view"
@@ -280,13 +200,10 @@ export function SubagentView({ app }: { app: RemoteApp }) {
             )}
             {view.controlNotice && <p role="status">{view.controlNotice}</p>}
             {view.transcriptError ? <p role="alert">{view.transcriptError}</p> : null}
-            {view.transcript?.items.length ? (
-              <TranscriptItems
-                items={view.transcript.items}
-                running={running}
-                scope={`subagent:${view.selectedId}`}
-                onOpenChild={subagents.select}
-              />
+            {feed && view.transcript?.items.length ? (
+              view.transcript.items.map((item) => (
+                <HubItemView key={item.itemId} item={item} context={{ feed, t, web: true }} />
+              ))
             ) : (
               <p className="empty">
                 {view.transcriptLoading ? "正在读取子代理记录…" : "这个子代理还没有记录。"}
@@ -302,6 +219,11 @@ export function SubagentView({ app }: { app: RemoteApp }) {
               <SubagentList items={list} onSelect={subagents.select} />
             )}
           </>
+        )}
+        {view.nextCursor && (
+          <button type="button" onClick={subagents.more}>
+            {t("loadMore")}
+          </button>
         )}
       </div>
     </section>
@@ -340,7 +262,8 @@ export function subagentControls(
   }
   const sessionId = app.activeSessionId;
   if (!sessionId) return { subagentView };
-  const count = subagentRows(app.chat.items).length;
+  const count =
+    app.workSessionRead.selection?.session?.turns.reduce((n, t) => n + t.stats.subAgents, 0) ?? 0;
   return {
     subagentView,
     openSubagent: (agentId) => subagents.open(sessionId, agentId),

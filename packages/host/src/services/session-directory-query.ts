@@ -1,0 +1,443 @@
+import { activeGoalStatus } from "./session-goal-status.js";
+import { randomUUID } from "node:crypto";
+import { realpathSync } from "node:fs";
+import type { SessionState } from "@cjhyy/code-shell-core";
+import type { StorageDatabase } from "@cjhyy/code-shell-core/internal/storage";
+import {
+  sessionV3,
+  type SessionDirectoryEntry,
+  type SessionSettingChoices,
+  type SessionV3Params,
+} from "@cjhyy/code-shell-core/session-v2";
+import {
+  directorySummary,
+  readDirectoryActivity,
+  type DirectoryActivity,
+} from "./session-directory-activity.js";
+import type { DirectoryArchives } from "./session-directory-archive.js";
+import { projectVersion } from "./session-directory-schema.js";
+import {
+  directoryRowEntry,
+  directorySource,
+  directoryState,
+  effectiveSettings,
+  recordDirectoryState,
+  type DirectoryFacts,
+} from "./session-directory-state.js";
+import {
+  storedSessionMeta,
+  storedSessionSettings,
+  storedSessionSource,
+  writeSessionMeta,
+  writeSessionSettings,
+} from "./session-directory-writes.js";
+import type { SessionSettingDefaults } from "./session-settings.js";
+
+type Registration = {
+  sessionId: string;
+  projectId: string;
+  createdAt: number;
+  incarnation: string;
+};
+export type DirectoryCandidate = Registration & {
+  rootId: string;
+  mainRoot: string;
+  cwd: string;
+  model?: string;
+};
+export type DirectoryView = DirectoryCandidate & {
+  defaults: SessionSettingDefaults;
+  unavailableModels?: string[];
+  pendingQuestions: number;
+  pendingApprovals: number;
+  running?: boolean;
+  link?: SessionDirectoryEntry["link"];
+};
+/** One committed row. Listing trusts it; no Session file is opened. */
+export type DirectoryRow = {
+  candidate: DirectoryCandidate;
+  facts: DirectoryFacts;
+  meta: ReturnType<typeof storedSessionMeta>;
+  settings: SessionSettingChoices;
+  source: SessionDirectoryEntry["source"];
+  activity: { activity: number | null; firstMessage: string | null };
+};
+export type DirectorySnapshot = {
+  epoch: string;
+  hostId: string;
+  sequence: number;
+  versions: Record<string, number>;
+  sessions: SessionDirectoryEntry[];
+  scope: string;
+};
+type Settings = SessionV3Params<"session-v2/sessions/updateSettings">;
+type Meta = SessionV3Params<"session-v2/sessions/updateMeta">;
+export type DirectoryChange =
+  | { method: "updateSettings"; input: Settings }
+  | { method: "updateMeta"; input: Meta };
+/** A Session whose committed directory facts just changed. */
+export type DirectoryChanged = { projectId: string; sessionId: string };
+export type DirectoryCommand =
+  | { kind: "rows"; projects: string[] }
+  /** Proves and refreshes one Session before an open or write. */
+  | { kind: "inventory"; projects: string[]; sessionId: string }
+  | { kind: "open"; view: DirectoryView; scope: string }
+  /** After a state.json commit. */
+  | { kind: "refresh"; ids: string[] }
+  /** Once at Host startup, in batches ordered by sessionId. */
+  | { kind: "reconcile"; after?: string; limit?: number }
+  | { kind: "cancel"; token: string }
+  | {
+      kind: "write";
+      view: DirectoryView;
+      change: DirectoryChange;
+      principal: string;
+      token?: string;
+      permit?: Int32Array;
+    };
+export type DirectoryAnswer =
+  | {
+      kind: "rows";
+      hostId: string;
+      sequence: number;
+      versions: Record<string, number>;
+      rows: DirectoryRow[];
+    }
+  | {
+      kind: "inventory";
+      rows: DirectoryCandidate[];
+      changed: DirectoryChanged[];
+    }
+  | { kind: "refreshed"; changed: DirectoryChanged[] }
+  | { kind: "reconciled"; changed: DirectoryChanged[]; dirty: string[]; next?: string }
+  | {
+      kind: "single";
+      epoch: string;
+      scope: string;
+      session: SessionDirectoryEntry;
+      activity: DirectoryActivity;
+      activeGoal?: ReturnType<typeof activeGoalStatus>;
+    }
+  | { kind: "dirty"; ids: string[] }
+  | { kind: "release"; token: string }
+  | { kind: "result"; result: unknown }
+  | { kind: "denied" | "invalid" | "conflict" | "changed" | "busy" };
+
+function sameRoot(left: string, right: string) {
+  try {
+    const actual = realpathSync.native(left);
+    return left === right || actual === realpathSync.native(right);
+  } catch {
+    return false;
+  }
+}
+
+/** Private storage commands. A view is captured by the Host, never taken from
+ * a request. Lists read only committed rows; file proofs happen on refresh,
+ * reconcile, open and write. */
+export class SessionDirectoryQuery {
+  private readonly epoch = randomUUID();
+  constructor(
+    private readonly db: StorageDatabase,
+    private readonly root: string,
+    private readonly hostId: string,
+    private readonly current: (row: Registration) => SessionState | undefined,
+    private readonly archives: DirectoryArchives,
+    private readonly now: () => number,
+  ) {}
+
+  private registration(sessionId: string) {
+    return this.db.get<Registration>("SELECT * FROM registered_sessions WHERE sessionId=?", [
+      sessionId,
+    ]);
+  }
+
+  /** Inside a writer transaction. Returns the project whose version moved. */
+  refreshState(sessionId: string, advance = true) {
+    return recordDirectoryState(this.db, sessionId, this.current, advance);
+  }
+
+  private refreshAll(ids: string[]) {
+    const changed: DirectoryChanged[] = [];
+    for (const sessionId of ids) {
+      const projectId = this.refreshState(sessionId);
+      if (projectId) changed.push({ projectId, sessionId });
+    }
+    return changed;
+  }
+
+  /** The committed facts behind a captured view, if they still match it. */
+  private facts(view: DirectoryView) {
+    const row = this.registration(view.sessionId);
+    if (
+      !row ||
+      row.incarnation !== view.incarnation ||
+      row.projectId !== view.projectId ||
+      row.createdAt !== view.createdAt
+    )
+      return;
+    const state = directoryState(this.db, row);
+    if (
+      !state ||
+      state.rootId !== view.rootId ||
+      !sameRoot(state.mainRoot, view.mainRoot) ||
+      !sameRoot(state.cwd, view.cwd) ||
+      storedSessionSettings(this.db, row.sessionId).settings.model !== view.model
+    )
+      return;
+    return { row, facts: state.facts };
+  }
+
+  private parts(row: Registration, facts: DirectoryFacts) {
+    return {
+      facts,
+      meta: storedSessionMeta(this.db, row.sessionId),
+      settings: storedSessionSettings(this.db, row.sessionId).settings,
+      source: directorySource(
+        storedSessionSource(this.db, row.sessionId, row.incarnation),
+        facts.provider,
+      ),
+    };
+  }
+
+  private rows(projects: string[]): DirectoryAnswer {
+    const rows: DirectoryRow[] = [];
+    for (const project of projects) {
+      for (const row of this.db.all<Registration>(
+        "SELECT * FROM registered_sessions WHERE projectId=? ORDER BY sessionId",
+        [project],
+      )) {
+        const state = directoryState(this.db, row);
+        if (!state?.listed) continue;
+        const stored = readDirectoryActivity(this.db, row.sessionId);
+        const known = stored?.coverage === row.incarnation ? stored : undefined;
+        // A rejected history stays hidden until a proof replaces it.
+        if (known?.head.startsWith("damaged:")) continue;
+        rows.push({
+          candidate: {
+            ...row,
+            rootId: state.rootId,
+            mainRoot: state.mainRoot,
+            cwd: state.cwd,
+            model: storedSessionSettings(this.db, row.sessionId).settings.model,
+          },
+          ...this.parts(row, state.facts),
+          activity: {
+            activity: known?.activity ?? null,
+            firstMessage: known?.firstMessage ?? null,
+          },
+        });
+      }
+    }
+    const versions = Object.fromEntries(projects.map((id) => [id, projectVersion(this.db, id)]));
+    const sequence = this.db.get<{ sequence: number }>(
+      "SELECT sequence FROM directory_clock",
+    )!.sequence;
+    return { kind: "rows", hostId: this.hostId, sequence, versions, rows };
+  }
+
+  /** Open proves the Session's files, repairs its facts, and never lists a project. */
+  private open({ view, scope }: Extract<DirectoryCommand, { kind: "open" }>): DirectoryAnswer {
+    const found = this.facts(view);
+    if (!found) return { kind: "changed" };
+    const state = this.current(found.row);
+    if (!state) return { kind: "changed" };
+    const activity = directorySummary(this.db, this.root, view.sessionId, view.incarnation);
+    if (activity === "damaged" || activity === "busy") return { kind: "busy" };
+    if (activity === "dirty") return { kind: "dirty", ids: [view.sessionId] };
+    return {
+      kind: "single",
+      epoch: this.epoch,
+      scope,
+      session: directoryRowEntry(this.hostId, view, {
+        ...this.parts(found.row, found.facts),
+        activity,
+      }),
+      activeGoal: activeGoalStatus(state.goalLifecycle),
+      activity,
+    };
+  }
+
+  /** A batch of the Host startup reconcile: facts and missed publications. */
+  private reconcile({
+    after,
+    limit = 64,
+  }: Extract<DirectoryCommand, { kind: "reconcile" }>): DirectoryAnswer {
+    const ids = this.db
+      .all<{ sessionId: string }>(
+        `SELECT sessionId FROM registered_sessions WHERE sessionId>? UNION
+         SELECT sessionId FROM directory_state WHERE sessionId>? ORDER BY sessionId LIMIT ?`,
+        [after ?? "", after ?? "", limit],
+      )
+      .map((row) => row.sessionId);
+    const changed = this.refreshAll(ids);
+    const dirty: string[] = [];
+    for (const sessionId of ids) {
+      const row = this.registration(sessionId);
+      if (!row || !directoryState(this.db, row)) continue;
+      if (directorySummary(this.db, this.root, sessionId, row.incarnation) === "dirty")
+        dirty.push(sessionId);
+    }
+    return {
+      kind: "reconciled",
+      changed,
+      dirty,
+      ...(ids.length === limit && { next: ids[ids.length - 1] }),
+    };
+  }
+
+  private write({
+    view,
+    change,
+    principal,
+    token,
+    permit,
+  }: Extract<DirectoryCommand, { kind: "write" }>): DirectoryAnswer {
+    const { projectId, sessionId, incarnation } = view;
+    const { hostId, operationId } = change.input;
+    // A write proves the Session's files first, like an open.
+    this.refreshState(sessionId);
+    const found = this.facts(view);
+    if (
+      !found ||
+      !principal ||
+      hostId !== this.hostId ||
+      sessionId !== change.input.sessionId ||
+      (permit && Atomics.load(permit, 0) < 0)
+    )
+      return { kind: "denied" };
+    const activity = directorySummary(this.db, this.root, sessionId, incarnation);
+    if (activity === "damaged") return { kind: "denied" };
+    if (activity === "busy") return { kind: "busy" };
+    const pending = this.archives.pending(sessionId);
+    if (pending?.token !== token) return { kind: "busy" };
+    const target = { sessionId, projectId, incarnation, principal, operationId };
+    const key = [sessionId, incarnation, principal, change.method, operationId];
+    const where = "sessionId=? AND incarnation=? AND principal=? AND method=? AND operationId=?";
+    const prior = this.db.get<{ result: string }>(
+      "SELECT result FROM directory_writes WHERE " + where,
+      key,
+    );
+    const archive = change.method === "updateMeta" ? change.input.archived : undefined;
+    if (!prior) {
+      if (change.method === "updateSettings") {
+        const { permission, model } = change.input;
+        if (
+          this.parts(found.row, found.facts).source.origin === "cli-room" ||
+          permission === "bypassPermissions"
+        )
+          return { kind: "denied" };
+        if (model && view.unavailableModels?.includes(model)) return { kind: "invalid" };
+      }
+      if (archive && (view.running || view.pendingQuestions || view.pendingApprovals))
+        return { kind: "busy" };
+      if (change.method === "updateMeta" && activity === "dirty")
+        return { kind: "dirty", ids: [sessionId] };
+      if (archive !== undefined && !token) {
+        const started = this.archives.begin(sessionId, incarnation);
+        return started ? { kind: "release", token: started } : { kind: "busy" };
+      }
+      if (archive && found.facts.workspaceKind === "worktree") return { kind: "busy" };
+    }
+    if (permit && Atomics.compareExchange(permit, 0, 0, 1) !== 0) return { kind: "denied" };
+    const written =
+      change.method === "updateSettings"
+        ? writeSessionSettings(this.db, target, change.input, this.now())
+        : writeSessionMeta(this.db, target, change.input, this.now());
+    if (written.kind !== "committed") return written;
+    if (prior) {
+      const response = JSON.parse(prior.result).response;
+      if (
+        !response ||
+        (response.session?.workspace && !sameRoot(response.session.workspace.root, view.cwd))
+      )
+        return { kind: "denied" };
+      return { kind: "result", result: response };
+    }
+    if (token) this.archives.commit(sessionId, token);
+    const { directoryVersion } = written;
+    const { settings } = storedSessionSettings(this.db, sessionId);
+    const result =
+      change.method === "updateSettings"
+        ? { settings, effective: effectiveSettings(settings, view), directoryVersion }
+        : {
+            session: directoryRowEntry(this.hostId, view, {
+              ...this.parts(found.row, found.facts),
+              activity: activity as DirectoryActivity,
+            }),
+            directoryVersion,
+          };
+    sessionV3[`session-v2/sessions/${change.method}`].result.parse(result);
+    this.db.run("UPDATE directory_writes SET result=? WHERE " + where, [
+      JSON.stringify({ directoryVersion, value: written.value, response: result }),
+      ...key,
+    ]);
+    return { kind: "result", result };
+  }
+
+  /** One Session for an open or write: refresh its facts from its files first. */
+  private inventory(command: Extract<DirectoryCommand, { kind: "inventory" }>): DirectoryAnswer {
+    const { sessionId, projects } = command;
+    const changed = this.refreshAll([sessionId]);
+    const row = this.registration(sessionId);
+    const state = row && projects.includes(row.projectId) && directoryState(this.db, row);
+    const rows: DirectoryCandidate[] = [];
+    if (row && state)
+      rows.push({
+        ...row,
+        rootId: state.rootId,
+        mainRoot: state.mainRoot,
+        cwd: state.cwd,
+        model: storedSessionSettings(this.db, sessionId).settings.model,
+      });
+    return { kind: "inventory", rows, changed };
+  }
+
+  /** Committed rows through the WAL reader, which never writes or waits on a writer. */
+  readRows(command: DirectoryCommand) {
+    if (command.kind !== "rows") return null;
+    this.db.exec("BEGIN DEFERRED");
+    try {
+      return this.rows(command.projects);
+    } finally {
+      this.db.exec("ROLLBACK");
+    }
+  }
+
+  run(command: DirectoryCommand): DirectoryAnswer {
+    if (command.kind === "cancel") {
+      this.archives.cancel(command.token);
+      return { kind: "result", result: {} };
+    }
+    if (
+      command.kind === "write" &&
+      !command.token &&
+      !this.archives.recover(command.view.sessionId)
+    )
+      return { kind: "busy" };
+    const reply = this.db.transaction((): DirectoryAnswer => {
+      switch (command.kind) {
+        case "write":
+          return this.write(command);
+        case "open":
+          return this.open(command);
+        case "rows":
+          return this.rows(command.projects);
+        case "refresh":
+          return { kind: "refreshed", changed: this.refreshAll(command.ids) };
+        case "reconcile":
+          return this.reconcile(command);
+        default:
+          return this.inventory(command);
+      }
+    });
+    if (
+      command.kind === "write" &&
+      command.token &&
+      reply.kind === "result" &&
+      !this.archives.recover(command.view.sessionId)
+    )
+      return { kind: "busy" };
+    return reply;
+  }
+}

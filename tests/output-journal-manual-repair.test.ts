@@ -6,7 +6,7 @@ import net from "node:net";
 import tls from "node:tls";
 import { syncBuiltinESMExports } from "node:module";
 import { createHash } from "node:crypto";
-import { join, win32, posix } from "node:path";
+import { basename, join, win32, posix } from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
 
@@ -39,7 +39,7 @@ afterAll(() => {
   syncBuiltinESMExports();
 });
 const { SessionManager } = await import("../packages/core/src/session/session-manager.js");
-const { SessionOutputJournal, readOutputJournal } =
+const { SessionOutputJournal, readOutputJournal, restoreOutputHistoryArchive } =
   await import("../packages/core/src/session/output-journal.js");
 const { readOutputJournal: oldRead, SessionOutputJournal: OldWriter } =
   await import("./fixtures/output-journal-0.9.34.js");
@@ -51,11 +51,16 @@ const {
 } = await import("../packages/core/src/session/output-journal-manual-repair.js");
 const { initializeOutputStorage, rotateOutputStorage, SegmentedOutputFile } =
   await import("../packages/core/src/session/output-journal-storage.js");
+const { appendHistoryArchive, applyHistoryArchiveOps, HISTORY_ARCHIVE_NAME } =
+  await import("../packages/core/src/session/output-history-archive.js");
+const { applyFoldOps, createFoldSnapshot, foldEvent, parseFoldState } =
+  await import("../packages/core/src/session/item-fold/index.js");
+const { journalEvents } = await import("./helpers/session-v2/replay-journal.js");
 const { readPublishedOutputHead } =
   await import("../packages/core/src/session/output-journal-head.js");
 const { lockSync } = await import("../packages/core/src/utils/lockfile.js");
 const { applyOutputJournalPage } = await import("../packages/web/src/lib/outputJournalRecovery.js");
-const { OUTPUT_REPAIR_PENDING, OUTPUT_BACKUP_MANIFEST } =
+const { OUTPUT_REPAIR_PENDING, OUTPUT_BACKUP_MANIFEST, OUTPUT_SEGMENTS, encodeRepairStorage } =
   await import("../packages/core/src/session/output-journal-backup-format.js");
 
 const roots: string[] = [];
@@ -66,7 +71,9 @@ afterEach(() => {
 });
 const hash = (data: Buffer) => createHash("sha256").update(data).digest("hex");
 function fixture() {
-  const parent = fs.mkdtempSync(join(tmpdir(), "codeshell-manual-repair-"));
+  // The recovery writer uses canonical paths. Fault injection compares the
+  // exact target, including on macOS where /var points to /private/var.
+  const parent = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), "codeshell-manual-repair-")));
   roots.push(parent);
   const root = join(parent, "sessions");
   fs.mkdirSync(root, { mode: 0o700 });
@@ -150,7 +157,16 @@ function segment(f: ReturnType<typeof fixture>, retire = false): void {
         head.identity,
       );
       try {
-        rotateOutputStorage(view, f.directory, end, head, 16 * 1024 * 1024);
+        rotateOutputStorage(view, f.directory, end, head, 16 * 1024 * 1024, (ranges) =>
+          appendHistoryArchive({
+            directory: f.directory,
+            sessionId: f.id,
+            identity: head.identity,
+            output: view,
+            progress: view.manifest.archive,
+            ranges,
+          }),
+        );
       } finally {
         view.close();
       }
@@ -359,6 +375,356 @@ test("segment replacement and an unproved manifest floor are refused without ove
     expect(() => restoreOutputJournalBackup(f.root, f.id, f.backup)).toThrow();
     expect(fs.readFileSync(f.file)).toEqual(saved);
     expect(fs.existsSync(join(f.directory, OUTPUT_REPAIR_PENDING))).toBe(false);
+  }
+});
+
+function archivedFixture(rotations = 0) {
+  const f = fixture();
+  segment(f);
+  for (let i = 0; i <= rotations; i++) {
+    f.writer.append({ type: "text_delta", text: `retained-${i}`, runId: "fixture-run" });
+    if (i < rotations) segment(f, true);
+  }
+  return {
+    ...f,
+    archive: join(f.directory, HISTORY_ARCHIVE_NAME),
+    copy: join(f.backup, HISTORY_ARCHIVE_NAME),
+    pending: join(f.directory, OUTPUT_REPAIR_PENDING),
+  };
+}
+
+function replay(f: ReturnType<typeof fixture>) {
+  const snapshot = createFoldSnapshot();
+  const prefix = restoreOutputHistoryArchive(f.root, f.id, ({ ops }) =>
+    applyHistoryArchiveOps(snapshot, ops),
+  );
+  if (prefix.status !== "ok") throw new Error(prefix.status);
+  const continued = parseFoldState(prefix.foldState, f.id);
+  for (const { event, sequence } of journalEvents(f.root, f.id, prefix.after))
+    applyFoldOps(snapshot, foldEvent(continued, { event, ordinal: sequence }));
+  return { snapshot, continued, prefix };
+}
+
+test("a full rotation backs up exactly 16 segments and the committed archive, excluding its tail", () => {
+  const f = archivedFixture(16);
+  const { archive, floor, segments } = manifest(f);
+  expect(segments).toHaveLength(16);
+  expect(floor.sequence).toBeGreaterThan(0);
+  expect(archive.sections).toBe(17);
+  const committed = fs.readFileSync(f.archive);
+  fs.appendFileSync(f.archive, "unfinished");
+  expect(backupOutputJournal(f.root, f.id, f.backup).files).toBe(21);
+  expect(fs.readFileSync(f.copy)).toEqual(committed);
+  expect(fs.statSync(f.copy).ino).not.toBe(archive.file.ino);
+  expect(fs.statSync(f.archive).size).toBeGreaterThan(archive.bytes);
+  const files = JSON.parse(fs.readFileSync(join(f.backup, OUTPUT_BACKUP_MANIFEST), "utf8")).files;
+  expect(files.find((file: any) => file.name === HISTORY_ARCHIVE_NAME)).toEqual({
+    name: HISTORY_ARCHIVE_NAME,
+    ...archive.file,
+    bytes: archive.bytes,
+    sha256: hash(committed),
+  });
+});
+
+test("16 segments without committed progress admit exactly 20 files and no added archive", () => {
+  const f = fixture();
+  segment(f);
+  // Defer early archiving while every published record is still in the journal.
+  fs.mkdirSync(join(f.directory, HISTORY_ARCHIVE_NAME));
+  for (let i = 0; i < 15; i++) {
+    f.writer.append({ type: "text_delta", text: `sealed-${i}` });
+    segment(f, true);
+  }
+  expect(manifest(f).archive).toBeUndefined();
+  expect(backupOutputJournal(f.root, f.id, f.backup).files).toBe(20);
+  const path = join(f.backup, OUTPUT_BACKUP_MANIFEST);
+  const bundle = JSON.parse(fs.readFileSync(path, "utf8"));
+  const extra = { ...bundle.files[0], name: HISTORY_ARCHIVE_NAME };
+  fs.copyFileSync(join(f.backup, bundle.files[0].name), join(f.backup, extra.name));
+  bundle.files.push(extra);
+  fs.writeFileSync(path, JSON.stringify(bundle));
+  expect(() => restoreOutputJournalBackup(f.root, f.id, f.backup)).toThrow("inventory");
+  expect(fs.existsSync(join(f.directory, OUTPUT_REPAIR_PENDING))).toBe(false);
+});
+
+test("same-inode repair restores retired history and the journal suffix with full source evidence", () => {
+  const f = archivedFixture(16);
+  const before = replay(f);
+  expect(before.prefix.batches).toBeGreaterThan(0);
+  const saved = manifest(f);
+  const committed = fs.readFileSync(f.archive);
+  backupOutputJournal(f.root, f.id, f.backup);
+  const damaged = Buffer.from(committed);
+  damaged[damaged.indexOf(10) + 10] ^= 1;
+  fs.writeFileSync(f.archive, damaged);
+  expect(restoreOutputHistoryArchive(f.root, f.id, () => {}).status).toBe("damaged");
+  fs.appendFileSync(f.archive, "uncommitted tail");
+  const evidence = fs.readFileSync(f.archive);
+  const result = restoreOutputJournalBackup(f.root, f.id, f.backup);
+  expect(result.coverage).toBe("ok");
+  expect(restoreOutputHistoryArchive(f.root, f.id, () => {}).status).toBe("ok");
+  expect(replay(f)).toEqual(before);
+  expect(manifest(f)).toEqual(saved);
+  expect(fs.statSync(f.archive).ino).toBe(saved.archive.file.ino);
+  expect(fs.readFileSync(f.archive)).toEqual(committed);
+  expect(fs.readFileSync(join(result.evidenceDirectory, "source", HISTORY_ARCHIVE_NAME))).toEqual(
+    evidence,
+  );
+});
+
+test("a missing archive is published with a new physical pin and its retired prefix is readable", () => {
+  const f = archivedFixture(16);
+  const before = replay(f);
+  const saved = manifest(f);
+  const bundle = backupOutputJournal(f.root, f.id, f.backup);
+  fs.renameSync(f.archive, f.archive + ".lost");
+  fs.unlinkSync(join(f.directory, saved.segments[2].name));
+  const result = restoreOutputJournalBackup(f.root, f.id, f.backup);
+  expect(replay(f)).toEqual(before);
+  expect(result.through).toBe(bundle.through);
+  const pin = manifest(f).archive.file;
+  expect(pin.ino).toBe(fs.statSync(f.archive).ino);
+  expect(pin.stable).not.toEqual(saved.archive.file.stable);
+  expect(manifest(f).archive).toEqual({ ...saved.archive, file: pin });
+  const receipt = (name: string) =>
+    JSON.parse(fs.readFileSync(join(result.evidenceDirectory, name), "utf8")).value;
+  expect(receipt("receipt.json").files).toContainEqual({
+    name: HISTORY_ARCHIVE_NAME,
+    missing: true,
+  });
+  expect(receipt(`created-${HISTORY_ARCHIVE_NAME}.json`)).toMatchObject(pin);
+  expect(() => restoreOutputJournalBackup(f.root, f.id, f.backup)).toThrow();
+  expect(backupOutputJournal(f.root, f.id, join(f.parent, "fresh")).through).toBe(bundle.through);
+});
+
+test("backup and inspection reject an unproved retired prefix or corrupt committed bytes even at floor zero", () => {
+  for (const mode of ["zero", "retired", "absent", "gap"]) {
+    const f = archivedFixture(mode === "zero" ? 0 : 16);
+    const storage = manifest(f);
+    if (mode === "gap") {
+      delete storage.archive;
+      fs.writeFileSync(join(f.directory, OUTPUT_SEGMENTS), encodeRepairStorage(storage));
+    } else if (mode === "absent") fs.unlinkSync(f.archive);
+    else corrupt(f.archive);
+    if (mode === "zero") {
+      expect(storage.floor.sequence).toBe(0);
+      expect(restoreOutputHistoryArchive(f.root, f.id, () => {}).status).toBe("ok");
+    }
+    expect(() => backupOutputJournal(f.root, f.id, f.backup)).toThrow();
+    expect(inspectOutputJournalRepair(f.root, f.id).status).toBe("incomplete");
+  }
+});
+
+test("a rehashed archive copy must match its committed range, journal, source identity and inventory", () => {
+  const f = archivedFixture(1);
+  const other = archivedFixture(1);
+  backupOutputJournal(f.root, f.id, f.backup);
+  const saved = fs.readFileSync(f.archive);
+  const copy = fs.readFileSync(f.copy);
+  const path = join(f.backup, OUTPUT_BACKUP_MANIFEST);
+  const original = fs.readFileSync(path, "utf8");
+  for (const mode of ["changed", "other", "tail", "identity", "missing", "extra", "path"]) {
+    const bundle = JSON.parse(original);
+    const item = bundle.files.find((file: any) => file.name === HISTORY_ARCHIVE_NAME);
+    if (mode === "changed") corrupt(f.copy);
+    if (mode === "other") fs.copyFileSync(other.archive, f.copy);
+    if (mode === "tail") fs.appendFileSync(f.copy, "extra");
+    if (mode === "identity") item.stable = manifest(other).archive.file.stable;
+    if (mode === "missing") {
+      fs.unlinkSync(f.copy);
+      bundle.files = bundle.files.filter((file: any) => file !== item);
+    } else {
+      const bytes = fs.readFileSync(f.copy);
+      item.bytes = bytes.length;
+      item.sha256 = hash(bytes);
+    }
+    if (mode === "extra") fs.writeFileSync(join(f.backup, "unexpected"), "");
+    if (mode === "path") item.name = "../" + HISTORY_ARCHIVE_NAME;
+    fs.writeFileSync(path, JSON.stringify(bundle));
+    expect(() => restoreOutputJournalBackup(f.root, f.id, f.backup)).toThrow();
+    expect(fs.existsSync(f.pending)).toBe(false);
+    expect(fs.readFileSync(f.archive)).toEqual(saved);
+    if (mode === "extra") fs.unlinkSync(join(f.backup, "unexpected"));
+    fs.writeFileSync(f.copy, copy);
+  }
+});
+
+test("linked or replaced archive sources cannot authorize backup or overwrite", () => {
+  const f = archivedFixture();
+  backupOutputJournal(f.root, f.id, f.backup);
+  const old = f.archive + ".original";
+  fs.renameSync(f.archive, old);
+  for (const mode of ["copy", "link", "symlink"]) {
+    if (mode === "copy") fs.copyFileSync(old, f.archive);
+    if (mode === "link") fs.linkSync(old, f.archive);
+    if (mode === "symlink") fs.symlinkSync(old, f.archive);
+    const inode = fs.lstatSync(f.archive).ino;
+    expect(() => backupOutputJournal(f.root, f.id, join(f.parent, mode))).toThrow();
+    expect(() => restoreOutputJournalBackup(f.root, f.id, f.backup)).toThrow();
+    expect(fs.lstatSync(f.archive).ino).toBe(inode);
+    expect(fs.existsSync(f.pending)).toBe(false);
+    fs.unlinkSync(f.archive);
+  }
+});
+
+test("archive and complete evidence both keep the per-file limit", () => {
+  const f = archivedFixture();
+  const storage = manifest(f);
+  backupOutputJournal(f.root, f.id, f.backup);
+  const tooLarge = 128 * 1024 * 1024 + 1;
+  fs.truncateSync(f.archive, tooLarge);
+  expect(() => restoreOutputJournalBackup(f.root, f.id, f.backup)).toThrow("per-file bound");
+  expect(fs.statSync(f.archive).size).toBe(tooLarge);
+  expect(fs.existsSync(f.pending)).toBe(false);
+  storage.archive.bytes = tooLarge;
+  fs.writeFileSync(join(f.directory, OUTPUT_SEGMENTS), encodeRepairStorage(storage));
+  expect(() => backupOutputJournal(f.root, f.id, join(f.parent, "oversize"))).toThrow("bound");
+});
+
+test("bundle budget counts committed archive bytes before reading large payloads", () => {
+  const f = archivedFixture(2);
+  backupOutputJournal(f.root, f.id, f.backup);
+  const path = join(f.backup, OUTPUT_BACKUP_MANIFEST);
+  const bundle = JSON.parse(fs.readFileSync(path, "utf8"));
+  const files = bundle.files.filter((file: any) => file.name !== HISTORY_ARCHIVE_NAME);
+  const limit = 128 * 1024 * 1024;
+  for (const file of files.slice(0, 3)) file.bytes = limit;
+  files[3].bytes = limit - files.slice(4).reduce((sum: number, file: any) => sum + file.bytes, 0);
+  fs.writeFileSync(path, JSON.stringify(bundle));
+  expect(() => restoreOutputJournalBackup(f.root, f.id, f.backup)).toThrow("total bound");
+  expect(fs.existsSync(f.pending)).toBe(false);
+});
+
+test("damaged archive evidence refuses the first overwrite and all retries", () => {
+  const f = archivedFixture();
+  backupOutputJournal(f.root, f.id, f.backup);
+  const damaged = corrupt(f.archive);
+  const link = fs.linkSync;
+  let fired = false;
+  const fault = spyOn(fs, "linkSync").mockImplementation(((from: string, to: string) => {
+    link(from, to);
+    if (!fired && to === f.pending) {
+      fired = true;
+      const pending = JSON.parse(fs.readFileSync(f.pending, "utf8")).value;
+      corrupt(join(f.directory, pending.evidence, "source", HISTORY_ARCHIVE_NAME));
+    }
+  }) as any);
+  try {
+    expect(() => restoreOutputJournalBackup(f.root, f.id, f.backup)).toThrow("evidence changed");
+  } finally {
+    fault.mockRestore();
+  }
+  expect(fired).toBe(true);
+  expect(() => restoreOutputJournalBackup(f.root, f.id, f.backup)).toThrow("evidence changed");
+  expect(fs.existsSync(f.pending)).toBe(true);
+  expect(fs.readFileSync(f.archive)).toEqual(damaged);
+});
+
+test("archive write interruption leaves the original evidence and a retryable barrier", () => {
+  const f = archivedFixture();
+  backupOutputJournal(f.root, f.id, f.backup);
+  const damaged = corrupt(f.archive);
+  const inode = fs.statSync(f.archive).ino;
+  const write = fs.writeSync;
+  let fired = false;
+  const fault = spyOn(fs, "writeSync").mockImplementation(((
+    fd: number,
+    data: Buffer,
+    offset: number,
+    length: number,
+    position: number,
+  ) => {
+    if (!fired && fs.fstatSync(fd).ino === inode) {
+      fired = true;
+      write(fd, data, offset, 17, position);
+      throw new Error("interrupted archive write");
+    }
+    return write(fd, data, offset, length, position);
+  }) as any);
+  try {
+    expect(() => restoreOutputJournalBackup(f.root, f.id, f.backup)).toThrow(
+      "interrupted archive write",
+    );
+  } finally {
+    fault.mockRestore();
+  }
+  expect(fired).toBe(true);
+  expect(fs.existsSync(f.pending)).toBe(true);
+  expect(readOutputJournal(f.root, f.id).complete).toBe(false);
+  const result = restoreOutputJournalBackup(f.root, f.id, f.backup);
+  expect(fs.readFileSync(join(result.evidenceDirectory, "source", HISTORY_ARCHIVE_NAME))).toEqual(
+    damaged,
+  );
+  expect(fs.readFileSync(f.archive)).toEqual(fs.readFileSync(f.copy));
+  expect(fs.existsSync(f.pending)).toBe(false);
+});
+
+test("only the receipted archive can resume after exclusive creation or manifest publication", () => {
+  for (const mode of ["link", "manifest", "unknown"]) {
+    const f = archivedFixture();
+    backupOutputJournal(f.root, f.id, f.backup);
+    fs.unlinkSync(f.archive);
+    const link = fs.linkSync;
+    let target: string | undefined;
+    const fault = spyOn(fs, "linkSync").mockImplementation(((from: string, to: string) => {
+      if (!target && (mode === "manifest" ? basename(to) === "result.json" : to === f.archive)) {
+        target = to;
+        if (mode === "unknown") fs.writeFileSync(to, "unrelated", { flag: "wx" });
+        link(from, to);
+        throw new Error("archive publication cut");
+      }
+      link(from, to);
+    }) as any);
+    try {
+      expect(() => restoreOutputJournalBackup(f.root, f.id, f.backup)).toThrow();
+    } finally {
+      fault.mockRestore();
+    }
+    expect(fs.existsSync(f.pending)).toBe(true);
+    const { evidence } = JSON.parse(fs.readFileSync(f.pending, "utf8")).value;
+    expect(target).toBe(
+      mode === "manifest" ? join(f.directory, evidence, "result.json") : f.archive,
+    );
+    if (mode === "unknown") {
+      expect(() => restoreOutputJournalBackup(f.root, f.id, f.backup)).toThrow();
+      expect(fs.readFileSync(f.archive, "utf8")).toBe("unrelated");
+      expect(fs.existsSync(f.pending)).toBe(true);
+      continue;
+    }
+    const created = fs.statSync(f.archive).ino;
+    expect(restoreOutputJournalBackup(f.root, f.id, f.backup).coverage).toBe("ok");
+    expect(manifest(f).archive.file.ino).toBe(created);
+    expect(fs.statSync(f.archive).nlink).toBe(1);
+    expect(fs.readFileSync(f.archive)).toEqual(fs.readFileSync(f.copy));
+  }
+});
+
+test("final verification reestablishes pending on late archive damage even with sticky coverage", () => {
+  for (const mode of ["source", "backup"]) {
+    const f = archivedFixture();
+    backupOutputJournal(f.root, f.id, f.backup);
+    const original = fs.readFileSync(f.copy);
+    fs.writeFileSync(f.statePath, JSON.stringify({ ...state(f), outputRecoveryIncomplete: true }));
+    const unlink = fs.unlinkSync;
+    let fired = false;
+    const fault = spyOn(fs, "unlinkSync").mockImplementation((path) => {
+      unlink(path);
+      if (!fired && path === f.pending) {
+        fired = true;
+        corrupt(mode === "source" ? f.archive : f.copy);
+      }
+    });
+    try {
+      expect(() => restoreOutputJournalBackup(f.root, f.id, f.backup)).toThrow();
+    } finally {
+      fault.mockRestore();
+    }
+    expect(fired).toBe(true);
+    expect(fs.existsSync(f.pending)).toBe(true);
+    if (mode === "backup") fs.writeFileSync(f.copy, original);
+    expect(restoreOutputJournalBackup(f.root, f.id, f.backup).coverage).toBe("incomplete");
+    expect(fs.readFileSync(f.archive)).toEqual(original);
+    expect(state(f).outputRecoveryIncomplete).toBe(true);
   }
 });
 

@@ -7,7 +7,6 @@ import {
 import type { AgentBridge } from "../agent-bridge.js";
 import type { AppRendererNavigation } from "../app-renderer-navigation.js";
 import type { createDesktopHost } from "../desktop-host/main.js";
-import type { hostCatalogClient } from "../desktop-host/catalog-client.js";
 import type { createExternalRuntimeModule } from "../external-runtime-module.js";
 import type { TaskInboxSourcesDeps } from "../task-inbox/task-inbox-sources.js";
 import { readExternalRuntimeBinding } from "../external-runtime-binding.js";
@@ -30,7 +29,7 @@ export function createDesktopTaskInbox({
   externalRuntime,
   worker,
   sessionProjection,
-  sessionCatalogStore,
+  sessionDirectory,
   taskInboxAutomationSessions,
   taskInboxDisposers,
   appRendererNavigation,
@@ -51,7 +50,7 @@ export function createDesktopTaskInbox({
   externalRuntime: ReturnType<typeof createExternalRuntimeModule>;
   worker(): AgentBridge | null;
   sessionProjection: NonNullable<TaskInboxSourcesDeps["sessionProjection"]>;
-  sessionCatalogStore: Pick<ReturnType<typeof hostCatalogClient>, "load" | "onChanged">;
+  sessionDirectory(): Promise<import("@cjhyy/code-shell-core/session-v2").SessionDirectoryEntry[]>;
   taskInboxAutomationSessions: Map<string, string>;
   taskInboxDisposers: Array<() => void>;
   appRendererNavigation: Pick<AppRendererNavigation, "assertSender">;
@@ -121,7 +120,7 @@ export function createDesktopTaskInbox({
           includeSubagents: true,
         })
       ).sessions[0],
-    sessionCatalog: () => sessionCatalogStore.load(),
+    sessionDirectory,
     sessionProjection: sessionProjection,
     native: {
       hasLiveWorker: () => !!worker()?.hasLiveWorker() || taskInboxAutomationSessions.size > 0,

@@ -6,8 +6,10 @@ import type { RoomModeApproval } from "../cc-room/room-mode-authority.js";
 import {
   DesktopHostIpc,
   isDesktopHostControl,
+  isRpcRequest,
   type DesktopHostControl,
 } from "../../shared/desktop-host-protocol.js";
+import type { AudienceOutput } from "../../shared/output-audiences.js";
 import { DesktopHostWorkerClient } from "./main-worker.js";
 import type { WorkerCommand, WorkerNotice } from "./worker-wire.js";
 import { DesktopHostSupervisor } from "./main-supervisor.js";
@@ -92,14 +94,12 @@ test("native Room confirmation verifies the current document and discards a deci
   expect(await decision).toMatchObject({ message: "Document navigated" });
 });
 
-test("a phone view open that subscribed on open is re-subscribed after a Host restart", async () => {
+test("Host restart does not reopen an external room until another authorized open", async () => {
   const calls: Array<[string, Record<string, unknown>]> = [];
   const peer = {
     async call(method: string, params: Record<string, unknown>) {
       calls.push([method, params]);
       if (method === "rooms/catalog") return [];
-      if (method === "rooms/phone" && params.type === "ccRoom.openSession")
-        return { transcriptRoomId: "room-v" };
       return true;
     },
     notify() {},
@@ -130,7 +130,6 @@ test("a phone view open that subscribed on open is re-subscribed after a Host re
     kind: "codex",
     mode: "default",
     view: true,
-    transcriptLimit: 120,
     deviceId: "device",
     viewerId: "tab",
   });
@@ -138,16 +137,6 @@ test("a phone view open that subscribed on open is re-subscribed after a Host re
   await rooms.connected();
   expect(calls.filter(([method]) => method === "rooms/phone").map(([, event]) => event)).toEqual([
     expect.objectContaining({ type: "ccRoom.openSession", view: true }),
-    {
-      type: "ccRoom.subscribeTranscript",
-      roomId: "room-v",
-      sessionId: "thread-v",
-      cwd: "/repo",
-      limit: 120,
-      kind: "codex",
-      deviceId: "device",
-      viewerId: "tab",
-    },
   ]);
 });
 
@@ -202,7 +191,7 @@ describe("Desktop Host process", () => {
   test("health checks accept only a positive sequence and no caller-provided operation", () => {
     const probe = { type: "health-check", id: 42 };
     expect(isDesktopHostControl(probe)).toBe(true);
-    expect(isDesktopHostControl({ ...probe, command: "catalog/load" })).toBe(false);
+    expect(isDesktopHostControl({ ...probe, command: "session/workbenchDirectory" })).toBe(false);
     for (const id of [0, -1, "1", 1.2, Infinity, Number.MAX_SAFE_INTEGER + 1])
       expect(isDesktopHostControl({ ...probe, id })).toBe(false);
   });
@@ -214,7 +203,9 @@ describe("Desktop Host process", () => {
       const child = children[0]!;
       child.emit("message", { type: "ready" });
       const generation = await supervisor.generationSignal(new AbortController().signal);
-      const work = supervisor.callBusiness("catalog/load", undefined).catch((e) => e.message);
+      const work = supervisor
+        .callBusiness("session/workbenchDirectory", {})
+        .catch((e) => e.message);
       expect(advance()).toBe(30_000);
       for (let i = 0; i < 4; i++) {
         const probe = child.messages.at(-1) as { type: string; id: number };
@@ -509,7 +500,7 @@ test("only a connected, current, committed workbench main frame gets a port", ()
   const first = fakeFrame("one");
   const guest = fakeFrame("guest");
   const { sender, contents } = fakeWindow(11, first.frame);
-  const controls: DesktopHostControl[] = [];
+  const controls: Extract<DesktopHostControl, { type: "bind" | "revoke" }>[] = [];
   let trustedDocument = true;
   const windows = new HostWorkbenchPorts(
     () => {
@@ -517,6 +508,8 @@ test("only a connected, current, committed workbench main frame gets a port", ()
     },
     () => ({ port1: { close() {} }, port2: { close() {} } }) as unknown as MessageChannelMain,
     (control) => {
+      if (control.type !== "bind" && control.type !== "revoke")
+        throw new Error(`Unexpected workbench control: ${control.type}`);
       controls.push(control);
       return true;
     },
@@ -582,7 +575,8 @@ test("Main keeps the authorized catalog query intact and settles every read on e
   await expect(supervisor.listDiskSessions(query)).rejects.toThrow("unavailable");
   child.emit("message", { type: "ready" });
   const first = supervisor.listDiskSessions(query);
-  const sent = child.messages.at(-1) as { id: string };
+  const sent = child.messages.at(-1);
+  if (!isRpcRequest(sent)) throw new Error("Expected a Host request");
   expect(sent).toEqual({
     id: expect.any(String),
     jsonrpc: "2.0",
@@ -659,11 +653,11 @@ test("the successor Host receives current audiences and delayed notices from the
   expect(second.commands).toEqual([{ type: "output-audiences", bindings }]);
   const delivered: unknown[] = [];
   client.onAudienceOutput((outputs) => delivered.push(...outputs));
-  const output = {
+  const output: AudienceOutput = {
     target: "mobile",
     viewers: ["phone"],
     output: { type: "raw", line: "hello" },
-  } as const;
+  };
   first.notice({ type: "audience-output", outputs: [output] });
   second.notice({ type: "audience-output", outputs: [output] });
   expect(delivered).toEqual([output]);
@@ -909,63 +903,4 @@ test("an acknowledged output recovery hold reaches a replacement Host before any
   expect(frames.filter((frame) => frame.type === "output-recovery-fence" && !frame.held)).toEqual([
     { ...held, held: false },
   ]);
-});
-
-test("phone room attachment reads retire bytes on device revocation and peer replacement", async () => {
-  let trusted = false;
-  let calls = 0;
-  let retire = () => {
-    trusted = false;
-  };
-  const worker = {
-    async call(method: string) {
-      expect(method).toBe("rooms/attachment");
-      calls++;
-      retire();
-      return { status: "ok", bytes: new Uint8Array([1]) };
-    },
-  };
-  let peer = worker;
-  const unused = () => {
-    throw Error("unexpected fixture call");
-  };
-  const rooms = new NativeRooms(() => peer as never, {
-    workbenchDocument: unused,
-    confirm: unused,
-    remote: {
-      isTrustedDevice: (id) => id === "phone" && trusted,
-      hasAuthenticatedViewer: unused,
-      sendToViewer: unused,
-      sendToDevice: unused,
-      broadcast: unused,
-      onlineDeviceIds: () => [],
-    },
-    uploads: { claim: unused, retain: unused, discard: unused, release: unused, finalize: unused },
-    listBackground: unused,
-    projects: unused,
-    publish: unused,
-  });
-  const signal = new AbortController().signal;
-  const ref = {
-    hostId: "fixture",
-    workspace: "/fixture",
-    roomId: "room_a_b",
-    thread: "t",
-    attachmentId: "att_0123456789abcdef_00000000-0000-4000-8000-000000000001",
-    seq: 2,
-    offset: 32,
-  };
-  const read = () => rooms.attachment("phone", ref, signal);
-  expect(await read()).toEqual({ status: "denied" });
-  expect(calls).toBe(0);
-  trusted = true;
-  expect(await read()).toEqual({ status: "denied" });
-  expect(calls).toBe(1);
-  trusted = true;
-  retire = () => {
-    peer = { ...worker };
-  };
-  expect(await read()).toEqual({ status: "denied" });
-  retire = () => {};
-  expect((await read()).status).toBe("ok");
 });

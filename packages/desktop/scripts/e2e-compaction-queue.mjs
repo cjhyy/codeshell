@@ -1,3 +1,4 @@
+import { registerFixtureSessions } from "./workbench-directory-fixture.mjs";
 /* Run the actual composer, native worker and compact RPC against an isolated loopback provider. */
 import assert from "node:assert/strict";
 import { mkdir, writeFile } from "node:fs/promises";
@@ -76,26 +77,7 @@ try {
     transcript.appendMessage("user", `FE13 seed ${i}: ` + "Previous discussion. ".repeat(50));
     transcript.appendMessage("assistant", `FE13 seed answer ${i}.`);
   }
-  const rowId = "compact-queue-row";
-  const row = {
-    id: rowId,
-    engineSessionId: state.sessionId,
-    title: "Compact queue fixture",
-    createdAt: Date.now(),
-    updatedAt: Date.now(),
-  };
-  const desktop = join(isolated.codeShellHome, "desktop");
-  await mkdir(desktop, { recursive: true });
-  await writeFile(
-    join(desktop, "session-catalog.json"),
-    JSON.stringify({
-      version: 1,
-      revision: 1,
-      deletedSessionIds: {},
-      indices: { __no_repo__: { activeSessionId: rowId, sessions: [row] } },
-    }),
-    { mode: 0o600 },
-  );
+  await registerFixtureSessions(isolated.codeShellHome, [{ id: state.sessionId }]);
   app = await launchCodeShellElectron({
     appDir,
     ...isolated,
@@ -104,7 +86,7 @@ try {
   });
   const page = await findCodeShellWindow(app);
   page.setDefaultTimeout(15_000);
-  const rowLabel = page.getByText(row.title, { exact: true }).first();
+  const rowLabel = page.getByText(state.title, { exact: true }).first();
   await chooseViewOnlyIfPrompted(page, 2500);
   await rowLabel.click();
   await chooseViewOnlyIfPrompted(page, 1500);

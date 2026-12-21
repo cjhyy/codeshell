@@ -1,0 +1,144 @@
+import { randomUUID } from "node:crypto";
+import type { StorageDatabase } from "@cjhyy/code-shell-core/internal/storage";
+
+/**
+ * Every table of `directory.sqlite`. The first six predate the settings
+ * tables and keep their columns: older releases insert into them by position,
+ * and they hold the hostId, drafts, input receipts and offsets an upgrade must
+ * keep. New facts only ever arrive as new tables, never as new columns, and
+ * nothing here reads or converts data written before a table existed.
+ */
+const TABLES = `
+  CREATE TABLE IF NOT EXISTS directory_meta (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    hostId TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS project_versions (
+    projectId TEXT PRIMARY KEY, version INTEGER NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS registered_sessions (
+    sessionId TEXT PRIMARY KEY, projectId TEXT NOT NULL,
+    createdAt INTEGER NOT NULL, incarnation TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS mobile_session_drafts (
+    sessionId TEXT PRIMARY KEY, projectId TEXT NOT NULL, principal TEXT NOT NULL,
+    rootId TEXT NOT NULL, identity TEXT NOT NULL, incarnation TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS session_inputs (
+    sessionId TEXT NOT NULL, operationId TEXT NOT NULL, inputId TEXT NOT NULL,
+    principal TEXT NOT NULL, digest TEXT NOT NULL, token TEXT NOT NULL,
+    incarnation TEXT NOT NULL, turnId TEXT, rejection TEXT,
+    PRIMARY KEY (sessionId, operationId),
+    UNIQUE (sessionId, inputId)
+  );
+  -- Separate table: older releases keep writing session_inputs unchanged.
+  CREATE TABLE IF NOT EXISTS session_input_offsets (
+    token TEXT PRIMARY KEY, transcriptOffset INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS registered_project
+    ON registered_sessions (projectId, sessionId);
+
+  -- The Session's own choices. NULL follows the defaults; a value equal to
+  -- the current default is still an explicit choice.
+  CREATE TABLE IF NOT EXISTS session_settings (
+    sessionId TEXT PRIMARY KEY, permission TEXT, model TEXT, effort TEXT,
+    updatedAt INTEGER NOT NULL, written INTEGER NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS session_meta (
+    sessionId TEXT PRIMARY KEY, customTitle TEXT, pinnedAt INTEGER, archivedAt INTEGER,
+    updatedAt INTEGER NOT NULL
+  );
+  -- A one-to-one extension of session_meta. Existing five-column inserts stay valid.
+  CREATE TABLE IF NOT EXISTS session_meta_context (
+    sessionId TEXT PRIMARY KEY, teamId TEXT, teamRole TEXT, modelSource TEXT
+  );
+  -- Origin is fixed at creation. Runtime follows confirmed provider switches.
+  -- A registered Session without a row has an origin that cannot be proven.
+  CREATE TABLE IF NOT EXISTS session_sources (
+    sessionId TEXT PRIMARY KEY, incarnation TEXT NOT NULL,
+    origin TEXT NOT NULL, runtime TEXT NOT NULL, runtimeName TEXT
+  );
+  -- Immutable evidence for a creation retry, distinct from input receipts.
+  CREATE TABLE IF NOT EXISTS session_creation_receipts (
+    sessionId TEXT PRIMARY KEY, incarnation TEXT NOT NULL, proofId TEXT NOT NULL, hiddenV2 INTEGER NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS draft_creations (
+    token TEXT PRIMARY KEY, incarnation TEXT NOT NULL, origin TEXT NOT NULL,
+    mount TEXT, settings TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS session_title_attempts (
+    sessionId TEXT NOT NULL, incarnation TEXT NOT NULL, runId TEXT NOT NULL,
+    PRIMARY KEY (sessionId, incarnation)
+  );
+  -- Replay receipts of settings and metadata writes. Input receipts stay in
+  -- session_inputs; the two never share rows.
+  CREATE TABLE IF NOT EXISTS directory_clock (
+    singleton INTEGER PRIMARY KEY CHECK(singleton=1), sequence INTEGER NOT NULL
+  );
+  INSERT OR IGNORE INTO directory_clock VALUES(1, 0);
+  CREATE TABLE IF NOT EXISTS directory_activity (
+    sessionId TEXT PRIMARY KEY, coverage TEXT NOT NULL, incarnation TEXT NOT NULL,
+    watermark INTEGER NOT NULL, head TEXT NOT NULL, activity INTEGER, firstMessage TEXT
+  );
+  DROP TABLE IF EXISTS directory_order;
+  -- What the list needs from state.json, proved when that file is written,
+  -- published, opened, or at Host startup. Lists trust this row and never
+  -- open the Session's files. The facts column is JSON of DirectoryFacts.
+  CREATE TABLE IF NOT EXISTS directory_state (
+    sessionId TEXT PRIMARY KEY, incarnation TEXT NOT NULL, projectId TEXT NOT NULL,
+    rootId TEXT NOT NULL, mainRoot TEXT NOT NULL, cwd TEXT NOT NULL,
+    listed INTEGER NOT NULL, facts TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS directory_state_project ON directory_state(projectId, sessionId);
+  CREATE TABLE IF NOT EXISTS directory_archives (
+    sessionId TEXT PRIMARY KEY, incarnation TEXT NOT NULL, token TEXT NOT NULL,
+    committed INTEGER NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS directory_writes (
+    sessionId TEXT NOT NULL, incarnation TEXT NOT NULL, principal TEXT NOT NULL,
+    method TEXT NOT NULL, operationId TEXT NOT NULL,
+    digest TEXT NOT NULL, result TEXT NOT NULL, createdAt INTEGER NOT NULL,
+    PRIMARY KEY (sessionId, incarnation, principal, method, operationId)
+  );
+  CREATE INDEX IF NOT EXISTS directory_receipt_age ON directory_writes(createdAt);
+  -- An explicitly accepted history checkpoint, prepared under its write fence
+  -- while this registration still matched. Settled only by the same recovery.
+  CREATE TABLE IF NOT EXISTS directory_recovery_rebinds (
+    sessionId TEXT PRIMARY KEY, incarnation TEXT NOT NULL, planId TEXT NOT NULL
+  );
+  -- A native child Session reachable only from one subAgent item of its parent,
+  -- under the parent's registration identity. Written by the trusted run
+  -- lifecycle, never by a read. The child has no registered_sessions row.
+  CREATE TABLE IF NOT EXISTS session_child_links (
+    sessionId TEXT NOT NULL, incarnation TEXT NOT NULL, turnId TEXT NOT NULL,
+    itemId TEXT NOT NULL, childSessionId TEXT NOT NULL, childIncarnation TEXT NOT NULL,
+    childCreatedAt INTEGER NOT NULL, projectId TEXT NOT NULL, rootId TEXT NOT NULL,
+    cwd TEXT NOT NULL,
+    PRIMARY KEY (sessionId, incarnation, turnId, itemId)
+  );
+`;
+
+/** Create what is missing and return the Host's stable id. Run inside one transaction. */
+export function prepareDirectorySchema(db: StorageDatabase): string {
+  db.exec(TABLES);
+  db.run("INSERT OR IGNORE INTO directory_meta VALUES (1, ?)", [randomUUID()]);
+  return db.get<{ hostId: string }>("SELECT hostId FROM directory_meta")!.hostId;
+}
+
+export function projectVersion(db: StorageDatabase, projectId: string): number {
+  return (
+    db.get<{ version: number }>("SELECT version FROM project_versions WHERE projectId = ?", [
+      projectId,
+    ])?.version ?? 0
+  );
+}
+
+/** One logical directory change moves its project's version exactly once. */
+export function advanceProjectVersion(db: StorageDatabase, projectId: string): number {
+  db.run("UPDATE directory_clock SET sequence=sequence+1 WHERE singleton=1", []);
+  db.run(
+    "INSERT INTO project_versions VALUES (?, 1) ON CONFLICT(projectId) DO UPDATE SET version = version + 1",
+    [projectId],
+  );
+  return projectVersion(db, projectId);
+}

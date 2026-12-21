@@ -12,6 +12,7 @@ import {
   isExternalRuntimeModelKey,
   normalizeExternalRuntimeModelKey,
 } from "../../shared/external-runtime-models.js";
+import { nativeHostRunFields, type AdmitRun } from "../run-admission-client.js";
 import type { PetDelegatedEnginePermissionMode } from "../../shared/pet-settings.js";
 import { isSessionModelKey } from "../../shared/session-model-default.js";
 import { preparePetDelegationAttachments } from "./pet-delegation-attachments.js";
@@ -91,6 +92,7 @@ export class PetWorkDelegationHost {
 
   constructor(
     private readonly options: {
+      admitRun?: AdmitRun;
       bridge: PetWorkDelegationBridge;
       directory?: PetExecutionDirectory;
       noWorkspaceCwd: string;
@@ -305,6 +307,23 @@ export class PetWorkDelegationHost {
         // failed or its replay is incomplete. Completion belongs to the stream.
         acceptance = receipt ? { ok: true } : result;
       } else {
+        const settings = await this.options.admitRun?.({
+          sessionId,
+          version: 3,
+          requested: { model },
+          hostMode: configuredMode,
+          ...(!delegation.targetSessionId && { created: { mainRoot: cwd } }),
+        });
+        if (settings) {
+          const fields = nativeHostRunFields(
+            settings.admission,
+            target?.binding.modelKey ?? undefined,
+          );
+          if (target?.configuredModel) delete fields.model;
+          Object.assign(params, fields);
+          if (target) await validate(false);
+          await settings.assertCurrent();
+        }
         acceptance = await injectMobileRunAndAwaitAcceptance(
           this.options.bridge,
           { id: runId, params },

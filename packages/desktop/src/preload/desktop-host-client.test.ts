@@ -13,20 +13,59 @@ const capabilities = {
   methods: ["links/listLocalProviders"],
 };
 
-function upgradeInputClient(attempts: ReturnType<typeof memorySessionInputAttempts>) {
+import {
+  deliverSessionInput,
+  SessionInputNotSent,
+  type InputRoute,
+  type Attempt,
+} from "./session-input-delivery.js";
+import type { SessionInput } from "@cjhyy/code-shell-core/session-v2";
+
+function inputClient(
+  attempts: ReturnType<typeof memorySessionInputAttempts>,
+  hostId: string,
+  projectId: string,
+) {
   const client = new DesktopHostClient(undefined, undefined, attempts);
-  cleanups.push(() => client.disconnect("unavailable"));
+  const route: InputRoute = {
+    async submitInput() {
+      throw new Error("unexpected submission");
+    },
+    async getInputReceipt() {
+      throw new Error("unexpected lookup");
+    },
+  };
+  const port = {
+    takeDraft: () => false,
+    workKey: async (sessionId: string, inputId: string) => ({
+      hostId,
+      projectId,
+      sessionId,
+      inputId,
+      operationId: inputId,
+    }),
+    run: (_method: string, input: SessionInput, prior: Attempt) =>
+      deliverSessionInput(
+        attempts,
+        prior,
+        input,
+        route,
+        () => {},
+        (error) => error,
+      ),
+    close: () => {},
+  };
+  Object.assign(client, { sessionPort: port });
+  return Object.assign(client, { route });
+}
+
+function upgradeInputClient(attempts: ReturnType<typeof memorySessionInputAttempts>) {
   const scope = {
     hostId: "upgrade-host",
     projectId: "original-project",
     sessionId: "upgrade-session",
   };
-  client.initializeSessionV2 = async () => ({
-    hostId: scope.hostId,
-    sessionVersion: 2,
-    capabilities: { methods: [], maxPageFrames: 64, inputReceipts: true },
-  });
-  client.sessionV2.resolveSession = async () => ({ kind: "v2", projectId: scope.projectId });
+  const client = inputClient(attempts, scope.hostId, scope.projectId);
   return {
     client,
     key: (id: string) => ({ ...scope, inputId: id, operationId: id }),
@@ -45,9 +84,6 @@ test("a legacy digest can be superseded only by a scoped terminal Host receipt",
   const { client, key, slot, send } = upgradeInputClient(memorySessionInputAttempts(pending));
   const old = { key: key("old"), digest: "a".repeat(64) };
   pending.set(slot("old"), old);
-  client.sessionV2.resolveSession = async () => {
-    throw new Error("Unexpected fresh session resolution for recorded input");
-  };
   const attempts: Array<{ inputDigest?: string }> = [];
   const get = async ({ inputDigest, ...request }) => {
     expect(request).toEqual(old.key);
@@ -56,16 +92,16 @@ test("a legacy digest can be superseded only by a scoped terminal Host receipt",
     attempts.push({ inputDigest });
     return request;
   };
-  client.sessionV2.submitInput = async () => {
+  client.route.submitInput = async () => {
     throw new Error("Unexpected resubmission");
   };
   for (const status of ["missing", "unknown"] as const) {
-    client.sessionV2.getInputReceipt = async (params) => ({ ...(await get(params)), status });
+    client.route.getInputReceipt = async (params) => ({ ...(await get(params)), status });
     await expect(send("old")).rejects.toThrow();
     expect(pending.get(slot("old"))).toEqual(old);
   }
   for (const code of [-32022, -32010, -32011]) {
-    client.sessionV2.getInputReceipt = async (params) => {
+    client.route.getInputReceipt = async (params) => {
       await get(params);
       throw Object.assign(new Error("Read failed"), { code });
     };
@@ -73,7 +109,7 @@ test("a legacy digest can be superseded only by a scoped terminal Host receipt",
     expect(pending.get(slot("old"))).toEqual(old);
   }
   await expect(send("old", "wrong-project")).rejects.toMatchObject({ code: -32010 });
-  for (const field of ["projectId", "sessionId", "operationId", "inputId"] as const) {
+  for (const field of ["projectId", "sessionId", "inputId"] as const) {
     const unrelated = { ...old, key: { ...old.key, [field]: "unrelated" } };
     pending.set(slot("old"), unrelated);
     await expect(send("old")).rejects.toMatchObject({ code: -32010 });
@@ -81,7 +117,7 @@ test("a legacy digest can be superseded only by a scoped terminal Host receipt",
   }
   const oldHost = { ...old, key: { ...old.key, hostId: "old-host" } };
   pending.set(slot("old"), oldHost);
-  client.sessionV2.getInputReceipt = async ({ inputDigest: _digest, ...request }) => {
+  client.route.getInputReceipt = async ({ inputDigest: _digest, ...request }) => {
     expect(request).toEqual(oldHost.key);
     throw Object.assign(new Error("Host changed"), { code: -32010 });
   };
@@ -91,7 +127,7 @@ test("a legacy digest can be superseded only by a scoped terminal Host receipt",
   expect(attempts).toHaveLength(5);
 
   const accepted = { ...old.key, status: "accepted" as const, turnId: "existing-turn" };
-  client.sessionV2.getInputReceipt = async (params) => {
+  client.route.getInputReceipt = async (params) => {
     await get(params);
     return accepted;
   };
@@ -100,7 +136,7 @@ test("a legacy digest can be superseded only by a scoped terminal Host receipt",
 
   pending.set(slot("old"), old);
   const rejected = { ...old.key, status: "rejected" as const, message: "Host rejected the input" };
-  client.sessionV2.getInputReceipt = async (params) => {
+  client.route.getInputReceipt = async (params) => {
     await get(params);
     return rejected;
   };
@@ -122,11 +158,11 @@ test("legacy protection survives capacity pressure and a late confirmed reader",
   }
   const legacy = [...pending];
   const writes: string[] = [];
-  client.sessionV2.getInputReceipt = async ({ inputDigest: _digest, ...key }) => ({
+  client.route.getInputReceipt = async ({ inputDigest: _digest, ...key }) => ({
     ...key,
     status: "missing",
   });
-  client.sessionV2.submitInput = async ({ inputId }) => {
+  client.route.submitInput = async ({ inputId }) => {
     writes.push(inputId);
     return { receipt: { ...key(inputId), status: "unknown" } };
   };
@@ -148,14 +184,14 @@ test("legacy protection survives capacity pressure and a late confirmed reader",
   const query = Promise.withResolvers<void>();
   const resume = Promise.withResolvers<void>();
   const accepted = { ...key("legacy-0"), status: "accepted" as const, turnId: "old-turn" };
-  other.client.sessionV2.getInputReceipt = async () => {
+  other.client.route.getInputReceipt = async () => {
     query.resolve();
     await resume.promise;
     return accepted;
   };
   const late = other.send("legacy-0");
   await Promise.race([query.promise, late]);
-  client.sessionV2.getInputReceipt = async () => accepted;
+  client.route.getInputReceipt = async () => accepted;
   await expect(send("legacy-0")).resolves.toMatchObject({ receipt: accepted });
   const replacement = { key: key("legacy-0"), digest: "b".repeat(64) };
   pending.set(slot("legacy-0"), replacement);
@@ -171,15 +207,8 @@ test("Desktop input recovery uses the original receipt after a lost reply and pr
   const hostId = "fixture-host";
   let lookup: "missing" | "unknown" | "failed" | "accepted" = "missing";
   const setup = () => {
-    const client = new DesktopHostClient(undefined, undefined, attempts);
-    cleanups.push(() => client.disconnect("unavailable"));
-    client.initializeSessionV2 = async () => ({
-      hostId,
-      sessionVersion: 2,
-      capabilities: { methods: [], maxPageFrames: 64, inputReceipts: true },
-    });
-    client.sessionV2.resolveSession = async () => ({ kind: "v2", projectId: "project" });
-    client.sessionV2.getInputReceipt = async ({ inputDigest, ...key }) => {
+    const client = inputClient(attempts, hostId, "project");
+    client.route.getInputReceipt = async ({ inputDigest, ...key }) => {
       expect(inputDigest).toMatch(/^[a-f0-9]{64}$/);
       frames.push(`get ${key.projectId}/${key.sessionId}/${key.inputId}`);
       if (lookup === "failed") throw new Error("receipt unavailable");
@@ -189,7 +218,7 @@ test("Desktop input recovery uses the original receipt after a lost reply and pr
           : { ...key, status: lookup };
       return receipt;
     };
-    client.sessionV2.submitInput = async (input) => {
+    client.route.submitInput = async (input) => {
       frames.push(`submit ${input.projectId}/${input.sessionId}/${input.inputId}`);
       lookup = "failed";
       throw new Error("reply lost");
@@ -208,7 +237,6 @@ test("Desktop input recovery uses the original receipt after a lost reply and pr
   first.disconnect("reconnecting");
 
   const reopened = setup();
-  reopened.sessionV2.resolveSession = async () => ({ kind: "legacy" });
   lookup = "failed";
   await expect(send(reopened)).rejects.toThrow("receipt unavailable");
   lookup = "missing";
@@ -234,15 +262,8 @@ test("Desktop input recovery uses the original receipt after a lost reply and pr
 
 test("Desktop input recovery retires only settled or provably unsent attempts", async () => {
   const attempts = memorySessionInputAttempts();
-  const client = new DesktopHostClient(undefined, undefined, attempts);
-  cleanups.push(() => client.disconnect("unavailable"));
   const scope = { hostId: "fixture-host", projectId: "project", sessionId: "session" };
-  client.initializeSessionV2 = async () => ({
-    hostId: scope.hostId,
-    sessionVersion: 2,
-    capabilities: { methods: [], maxPageFrames: 64, inputReceipts: true },
-  });
-  client.sessionV2.resolveSession = async () => ({ kind: "v2", projectId: scope.projectId });
+  const client = inputClient(attempts, scope.hostId, scope.projectId);
   const key = (id: string) => ({ ...scope, operationId: id, inputId: id });
   const slot = (id: string) => JSON.stringify([scope.sessionId, id]);
   const send = (id: string, task = "sample") =>
@@ -257,7 +278,7 @@ test("Desktop input recovery retires only settled or provably unsent attempts", 
   let conflicting = true;
   let preflightLost = true;
   let uncertain = false;
-  client.sessionV2.getInputReceipt = async ({ inputDigest, ...input }) => {
+  client.route.getInputReceipt = async ({ inputDigest, ...input }) => {
     expect(inputDigest).toMatch(/^[a-f0-9]{64}$/);
     frames.push(`get ${input.inputId}`);
     if (input.inputId === "accepted") {
@@ -268,7 +289,7 @@ test("Desktop input recovery retires only settled or provably unsent attempts", 
     if (input.inputId === "uncertain" && uncertain) return { ...input, status: "unknown" };
     return { ...input, status: "missing" };
   };
-  client.sessionV2.submitInput = async ({ inputId }) => {
+  client.route.submitInput = async ({ inputId }) => {
     frames.push(`submit ${inputId}`);
     if (inputId === "invalid") throw invalid;
     if (inputId === "uncertain") {
@@ -334,7 +355,7 @@ test("a retiring reader cannot remove a newer claim for the same input", async (
   expect(await attempts.get(slot)).toEqual(replacement.attempt);
 });
 
-test("offline native input is unsent and external errors stay unchanged", async () => {
+test("offline native and external input are unsent", async () => {
   const { client } = clientWithStatus();
   client.disconnect("reconnecting");
   const send = (channel: "native" | "external") =>
@@ -343,142 +364,8 @@ test("offline native input is unsent and external errors stay unchanged", async 
       { sessionId: "session", clientMessageId: "input", task: "sample" },
       () => Promise.reject(new Error("Unexpected legacy submission")),
     );
-  await expect(send("native")).rejects.toThrow(/^agent\/run was not sent:/);
-  await expect(send("external")).rejects.toThrow(/^Session Host is disconnected$/);
-});
-
-test("ordinary Host errors with connection-like text retain their original meaning", async () => {
-  const { client, send } = upgradeInputClient(memorySessionInputAttempts());
-  const rejection = new Error("Session Host connection changed");
-  client.sessionV2.resolveSession = async () => {
-    throw rejection;
-  };
-  await expect(send("input")).rejects.toBe(rejection);
-});
-
-for (const lostAt of [
-  "session-v2/resolve",
-  "session-v2/sessions/getInputReceipt",
-  "session-v2/sessions/submitInput",
-]) {
-  test(`native input delivery when the port closes during ${lostAt}`, async () => {
-    const attempts = memorySessionInputAttempts();
-    const client = new DesktopHostClient(1_000, undefined, attempts);
-    cleanups.push(() => client.disconnect("unavailable"));
-    const host = await attach(client);
-    const key = {
-      hostId: "fixture",
-      projectId: "project",
-      sessionId: "session",
-      inputId: "input",
-      operationId: "input",
-    };
-    const slot = JSON.stringify([key.sessionId, key.inputId]);
-    const send = () =>
-      client.submitWorkInput(
-        "native",
-        { sessionId: key.sessionId, clientMessageId: key.inputId, task: "sample" },
-        () => Promise.reject(new Error("Unexpected legacy submission")),
-      );
-    const replies: Record<string, unknown> = {
-      initialize: {
-        hostId: key.hostId,
-        sessionVersion: 2,
-        capabilities: { methods: [], maxPageFrames: 64, inputReceipts: true },
-      },
-      "session-v2/resolve": { kind: "v2", projectId: key.projectId },
-      "session-v2/sessions/getInputReceipt": { ...key, status: "missing" },
-    };
-    const posted = lostAt === "session-v2/sessions/submitInput";
-    const unknown = /^agent\/run delivery is unknown/;
-    const first = nextRequest(host);
-    const result = send().catch((error: Error) => error);
-    let request = await first;
-    for (const [method, reply] of Object.entries(replies)) {
-      if (method === lostAt) break;
-      expect(request.method).toBe(method);
-      const next = nextRequest(host);
-      host.postMessage({ jsonrpc: "2.0", id: request.id, result: reply });
-      request = await next;
-    }
-    expect(request.method).toBe(lostAt);
-    client.disconnect("reconnecting");
-    const failure = await result;
-    assert(failure instanceof Error);
-    expect(failure.message).toMatch(posted ? unknown : /^agent\/run was not sent:/);
-    const attempt = await attempts.get(slot);
-    if (posted) {
-      expect(attempt?.key).toEqual(key);
-      // A second attempt with the same ID can only read the outstanding receipt.
-      await expect(send()).rejects.toThrow(unknown);
-      expect(await attempts.get(slot)).toEqual(attempt);
-    } else {
-      expect(attempt).toBeUndefined();
-    }
-  });
-}
-
-test("a local MessagePort post failure releases the input claim before a manual retry", async () => {
-  const attempts = memorySessionInputAttempts();
-  const client = new DesktopHostClient(500, undefined, attempts);
-  const { port1, port2 } = new MessageChannel();
-  cleanups.push(() => client.disconnect("unavailable"), () => port2.close());
-  const key = {
-    hostId: "fixture",
-    projectId: "project",
-    sessionId: "session",
-    inputId: "input",
-    operationId: "input",
-  };
-  const replies = {
-    "session-v2/resolve": { kind: "v2", projectId: key.projectId },
-    "session-v2/sessions/getInputReceipt": { ...key, status: "missing" },
-    "session-v2/sessions/submitInput": { receipt: { ...key, status: "accepted", turnId: "turn" } },
-  };
-  const frames: string[] = [];
-  const reply = async (method: string, result: unknown) => {
-    const request = await nextRequest(port2);
-    expect(request.method).toBe(method);
-    frames.push(method);
-    port2.postMessage({ jsonrpc: "2.0", id: request.id, result });
-  };
-  const hello = reply("initialize", capabilities);
-  await Promise.all([hello, client.attach(port1)]);
-  const post = port1.postMessage;
-  let failPost = true;
-  port1.postMessage = (request: RpcRequest) => {
-    if (failPost && request.method === "session-v2/sessions/submitInput") {
-      throw new DOMException("Could not clone input", "DataCloneError");
-    }
-    post.call(port1, request, []);
-  };
-  const send = () =>
-    client.submitWorkInput(
-      "native",
-      { sessionId: key.sessionId, clientMessageId: key.inputId, task: "sample" },
-      () => Promise.reject(new Error("Unexpected legacy submission")),
-    );
-  const failed = send().catch((error: unknown) => error);
-  await reply("initialize", {
-    hostId: key.hostId,
-    sessionVersion: 2,
-    capabilities: { methods: [], maxPageFrames: 64, inputReceipts: true },
-  });
-  await reply("session-v2/resolve", replies["session-v2/resolve"]);
-  await reply("session-v2/sessions/getInputReceipt", replies["session-v2/sessions/getInputReceipt"]);
-  expect(await failed).toMatchObject({ message: "Session input could not be posted to the Host" });
-  expect(await attempts.get(JSON.stringify([key.sessionId, key.inputId]))).toBeUndefined();
-  failPost = false;
-  const retried = send();
-  await reply("session-v2/resolve", replies["session-v2/resolve"]);
-  await reply("session-v2/sessions/getInputReceipt", replies["session-v2/sessions/getInputReceipt"]);
-  await reply("session-v2/sessions/submitInput", replies["session-v2/sessions/submitInput"]);
-  expect(await retried).toMatchObject({ receipt: { status: "accepted", turnId: "turn" } });
-  expect(frames.filter((method) => method.startsWith("session-v2/sessions/"))).toEqual([
-    "session-v2/sessions/getInputReceipt",
-    "session-v2/sessions/getInputReceipt",
-    "session-v2/sessions/submitInput",
-  ]);
+  await expect(send("native")).rejects.toBeInstanceOf(SessionInputNotSent);
+  await expect(send("external")).rejects.toBeInstanceOf(SessionInputNotSent);
 });
 
 const cleanups: Array<() => void> = [];
@@ -613,70 +500,27 @@ test("linked Room takeover requires a workbench Host and distinguishes lost deli
   await expect(ccRoom.takeOverLinkedSession(...args)).rejects.toThrow("was not sent");
 });
 
-test("a Room subscription restores only a confirmed observation on the same document", async () => {
-  const { client } = clientWithStatus();
-  const routes = {
-    ...capabilities,
-    methods: [
-      ...capabilities.methods,
-      "rooms/openLinkedSession",
-      "rooms/subscribeTranscript",
-      "rooms/unsubscribeTranscript",
-    ],
-  };
-  const rooms = createWorkbenchRooms(client);
-  const failures: unknown[] = [];
-  const resumed: string[] = [];
-  rooms.onTranscriptRecovery((event) => failures.push(event));
-  rooms.onTranscriptResumed((id) => resumed.push(id));
-  rooms.setDocumentGeneration(1);
-  const original = await attach(client, routes);
-  const roomId = "room_fixture";
-  const cwd = "/registered";
-  const source = { jobId: "delegation", sourceSessionId: "owner-session" };
-  const open = rooms.ccRoom.openLinkedSession("thread", cwd, "codex", source);
-  const openRequest = await nextRequest(original);
-  expect(openRequest.method).toBe("rooms/openLinkedSession");
-  original.postMessage({
-    jsonrpc: "2.0", id: openRequest.id,
-    result: { roomId, status: "observing", mode: "default", cwd },
-  });
+test("room controls are never replayed on a replacement port", async () => {
+  const {client}=clientWithStatus();
+  const routes={...capabilities,methods:[...capabilities.methods,"rooms/openLinkedSession","rooms/approval"]};
+  const {ccRoom}=createWorkbenchRooms(client);
+  const original=await attach(client,routes);
+  const source={jobId:"delegation",sourceSessionId:"owner-session"};
+  const open=ccRoom.openLinkedSession("thread","/registered","codex",source);
+  const request=await nextRequest(original);
+  expect(request).toMatchObject({method:"rooms/openLinkedSession",params:{source}});
+  original.postMessage({jsonrpc:"2.0",id:request.id,result:{roomId:"room_fixture",status:"observing",mode:"default",cwd:"/registered"}});
   await open;
-  const follow = rooms.ccRoom.subscribeTranscript(roomId, cwd, "thread", "codex", 50);
-  const followRequest = await nextRequest(original);
-  expect(followRequest.method).toBe("rooms/subscribeTranscript");
-  const snapshot = { active: true, messages: [], hasMore: false, totalCount: 0, roomCursor: 0 };
-  original.postMessage({ jsonrpc: "2.0", id: followRequest.id, result: snapshot });
-  expect(await follow).toEqual(snapshot);
-
-  const pending = rooms.ccRoom.subscribeTranscript("room_pending", cwd, "other", "codex", 50)
-    .catch((error: unknown) => error);
+  const pending=ccRoom.openLinkedSession("other","/registered","codex").catch(error=>error);
   await nextRequest(original);
   client.disconnect("reconnecting");
-  expect(await pending).toMatchObject({ message: expect.stringContaining("delivery is unknown") });
-
-  const replacement = await attach(client, routes);
-  const restored = await nextRequest(replacement);
-  expect(restored).toMatchObject({
-    method: "rooms/subscribeTranscript",
-    params: { roomId, cwd, sessionId: "thread", kind: "codex", limit: 50, recoverySource: source },
-  });
-  replacement.postMessage({ jsonrpc: "2.0", id: restored.id, result: snapshot });
-  const providers = client.listLocalProviders();
-  const next = await nextRequest(replacement);
-  expect(next.method).toBe("links/listLocalProviders");
-  replacement.postMessage({ jsonrpc: "2.0", id: next.id, result: [] });
-  await providers;
-
-  rooms.setDocumentGeneration(2);
-  const newDocument = await attach(client, routes);
-  const list = client.listLocalProviders();
-  const request = await nextRequest(newDocument);
-  expect(request.method).toBe("links/listLocalProviders");
-  newDocument.postMessage({ jsonrpc: "2.0", id: request.id, result: [] });
-  await list;
-  expect(resumed).toEqual([roomId]);
-  expect(failures).toEqual([]);
+  expect(await pending).toMatchObject({message:expect.stringContaining("delivery is unknown")});
+  const replacement=await attach(client,routes);
+  const form=ccRoom.approval("room_fixture","turn","ask");
+  const lookup=await nextRequest(replacement);
+  expect(lookup).toMatchObject({method:"rooms/approval",params:{roomId:"room_fixture",turnId:"turn",requestId:"ask"}});
+  replacement.postMessage({jsonrpc:"2.0",id:lookup.id,result:null});
+  expect(await form).toBeNull();
 });
 
 test("a new binding supersedes in-flight replies from the previous port", async () => {
@@ -701,48 +545,6 @@ test("a new binding supersedes in-flight replies from the previous port", async 
   current.postMessage({ jsonrpc: "2.0", id: one.id, result: [{ id: "current" }] });
   expect(await b).toMatchObject({ code: -32603 });
   expect(await a).toEqual([{ id: "current" }]);
-});
-
-test("disk pages use the private port and read IPC only on unavailable transport", async () => {
-  const { client } = clientWithStatus();
-  const host = await attach(client, {
-    ...capabilities,
-    methods: [...capabilities.methods, "sessions/listDisk"],
-  });
-  const options = { limit: 3, parentSessionId: "parent" };
-  const fallbackCalls: unknown[] = [];
-  const fallback = async (opts: unknown) => {
-    fallbackCalls.push(opts);
-    return { sessions: [], nextCursor: "ipc" };
-  };
-  const sent = nextRequest(host);
-  const read = client.listDiskSessions(options, fallback);
-  const request = await sent;
-  expect(request).toMatchObject({ method: "sessions/listDisk", params: options });
-  host.postMessage({
-    jsonrpc: "2.0",
-    id: request.id,
-    result: { sessions: [], nextCursor: "host" },
-  });
-  expect((await read).nextCursor).toBe("host");
-
-  const pending = nextRequest(host);
-  const revoked = client.listDiskSessions(options, fallback).catch((error: Error) => error);
-  const { id } = await pending;
-  host.postMessage({
-    jsonrpc: "2.0",
-    id,
-    error: { code: DesktopHostErrors.revoked, message: "Revoked" },
-  });
-  expect(await revoked).toMatchObject({ code: DesktopHostErrors.revoked });
-  expect(fallbackCalls).toEqual([]);
-
-  const inflight = nextRequest(host);
-  const fallbackRead = client.listDiskSessions(options, fallback);
-  await inflight;
-  client.disconnect("reconnecting");
-  expect((await fallbackRead).nextCursor).toBe("ipc");
-  expect(fallbackCalls).toEqual([options]);
 });
 
 test("task reads negotiate each capability and preserve the Host's authoritative errors", async () => {
@@ -1349,4 +1151,76 @@ test("HO-8: plugin operations use the port once negotiated and never fall back o
     "Plugin operation was not sent",
   );
   expect(sent).toEqual(["ipc"]);
+});
+
+test("目录独立于 agent/subscribe 交付并确认，注销监听后不再交付", async () => {
+  const { client } = clientWithStatus();
+  const host = await attach(client, capabilities);
+  const notices: unknown[] = [];
+  const off = client.onDirectoryNotice((n) => notices.push(n));
+  const notice = {
+    method: "session-v2/session/removed",
+    params: { subscriptionId: "sub", hostId: "host", sessionId: "s", directoryVersion: 10, n: 1 },
+  };
+  const ack = nextRequest(host);
+  const update = {
+    method: "session-v2/session/upserted",
+    params: {
+      subscriptionId: "sub",
+      directoryVersion: 11,
+      n: 2,
+      session: {
+        hostId: "host",
+        projectId: "project",
+        sessionId: "s",
+        title: "visible",
+        titleSource: "custom",
+        kind: "work",
+        source: { runtime: "native", origin: "desktop" },
+        createdAt: 1,
+        lastActivityAt: 1,
+        runState: "idle",
+        settings: {},
+        effective: {},
+        pendingApprovals: 0,
+        pendingQuestions: 0,
+      },
+    },
+  };
+  host.postMessage({ jsonrpc: "2.0", ...notice });
+  host.postMessage({ jsonrpc: "2.0", ...update });
+  host.postMessage({ jsonrpc: "2.0", method: update.method, params: {} });
+  expect(await ack).toMatchObject({ method: "host/streamAck", params: { received: 3 } });
+  expect(notices).toEqual([notice, update]);
+  off();
+  const again = nextRequest(host);
+  host.postMessage({ jsonrpc: "2.0", ...notice });
+  expect(await again).toMatchObject({ method: "host/streamAck", params: { received: 1 } });
+  expect(notices).toHaveLength(2);
+});
+
+test("one ACK covers mixed v3 directory and live notifications, malformed ones are not delivered", async () => {
+  const { client } = clientWithStatus();
+  const host = await attach(client, capabilities);
+  const sent: unknown[] = [];
+  const off = client.onSessionNotice((n) => sent.push(n));
+  const ack = nextRequest(host);
+  const sync = {
+    method: "session-v2/synchronized",
+    params: { subscriptionId: "id", n: 1, watermark: 2 },
+  };
+  host.postMessage({ jsonrpc: "2.0", ...sync });
+  host.postMessage({
+    jsonrpc: "2.0",
+    method: "session-v2/session/removed",
+    params: { subscriptionId: "other", hostId: "h", sessionId: "s", directoryVersion: 1, n: 1 },
+  });
+  host.postMessage({ jsonrpc: "2.0", method: sync.method, params: { ...sync.params, extra: 1 } });
+  expect(await ack).toMatchObject({ method: "host/streamAck", params: { received: 3 } });
+  expect(sent).toEqual([sync]);
+  off();
+  const next = nextRequest(host);
+  host.postMessage({ jsonrpc: "2.0", ...sync });
+  expect(await next).toMatchObject({ method: "host/streamAck", params: { received: 1 } });
+  expect(sent).toEqual([sync]);
 });

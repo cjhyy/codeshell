@@ -2,7 +2,6 @@ import { unassignedSessionProject } from "@cjhyy/code-shell-core/session-v2";
 import { randomUUID } from "node:crypto";
 import type { OwnedOutputHint } from "../shared/output-audiences.js";
 import type { MobileApprovalAccess } from "../shared/pending-approvals.js";
-import { readMobileSnapshot } from "./mobile-remote/read-snapshot.js";
 /**
  * Mobile-remote orchestration — routes authenticated mobile client events
  * (chat / approvals / sessions / rooms / cc-rooms) into the SAME run and
@@ -19,7 +18,7 @@ import { readMobileSnapshot } from "./mobile-remote/read-snapshot.js";
 
 import { persistedGoalAttention } from "./external-runtime-goal-attention.js";
 import { getPersistedTrustSync, getTrustCachedSync } from "./trust-store.js";
-import { Methods, sessionsRoot } from "@cjhyy/code-shell-core";
+import { Methods } from "@cjhyy/code-shell-core";
 import type { SessionInputKey } from "@cjhyy/code-shell-core/session-v2";
 import { hasUnrestrictedComposerModes } from "./mobile-remote/native-model.js";
 import { workProposals } from "./mobile-remote/composer.js";
@@ -36,9 +35,7 @@ import {
   mobileInputContentStamp,
   MobileNativeSubmissions,
 } from "./mobile-remote/native-submissions.js";
-import { MobileOutputRecovery } from "./mobile-remote/output-recovery.js";
 import {
-  mobileOutputRecoveryAuthority,
   mobileSessionCommandAuthority,
   mobileNewSessionAuthority,
 } from "./mobile-remote/output-recovery-authority.js";
@@ -73,7 +70,6 @@ import {
 import type { AgentBridge } from "./agent-bridge.js";
 import { resolveNoRepoCwd } from "./no-repo-cwd.js";
 import type { ApprovalBridge } from "./cc-room/approval-bridge.js";
-import type { TranscriptSubscriptionManager } from "./cc-room/transcript-subscriptions.js";
 import { dlog } from "./desktop-logger.js";
 import {
   handleClientEvent,
@@ -101,7 +97,10 @@ import {
   captureMobileRunAdmission,
   fenceMobileRunAdmissionsOnStop,
 } from "./mobile-remote/run-admission.js";
-import { dispatchSessionInput, type SelectedSessionInput } from "./mobile-remote/dispatch-session-input.js";
+import {
+  dispatchSessionInput,
+  type SelectedSessionInput,
+} from "./mobile-remote/dispatch-session-input.js";
 import type { TurnQueueDispatchResult } from "@cjhyy/code-shell-server/mobile-remote";
 export { toMobileProjectMeta } from "./mobile-project-meta.js";
 import { getSessionCwdIndex } from "./session-cwd-index.js";
@@ -113,7 +112,6 @@ import {
 } from "./session-workspace-service.js";
 
 import {
-  canonicalRoomDirectory,
   mobileRoomModeRequesterKey,
   type RoomModeAuthority,
 } from "./cc-room/room-mode-authority.js";
@@ -133,15 +131,14 @@ export interface MobileRemoteOrchestratorDeps {
   ): Promise<ShellBusinessOperations["transcripts/mobileInput"]["result"]>;
   listDiskSessions?: OrchestratorCtx["listDiskSessions"];
   remote: RemoteHostManager;
-  registeredSessions?: (ids: string[]) => Promise<string[]>;
+  /** The Host's decision of permission and model for each phone turn. */
+  admitRun?: import("./run-admission-client.js").AdmitRun;
   uploads: MobileUploadService;
   pendingApprovals: MobileApprovalAccess;
   /** Desktop's local log of the decisions people make on a phone. */
   approvalLog: OrchestratorCtx["approvalLog"];
   roomManager?: RoomManager;
-  roomHistory?: OrchestratorCtx["roomHistory"];
   approvalBridge?: Pick<ApprovalBridge, "respond" | "pendingRequests" | "pendingToolIdsByRoom">;
-  transcriptSubscriptions?: TranscriptSubscriptionManager;
   /** The agent worker bridge; null until the first window creates it. */
   getBridge: () => AgentBridge | null;
   getExternalRuntimeControl?: () => ExternalRuntimeControl | null;
@@ -165,7 +162,6 @@ export class MobileRemoteOrchestrator {
   private readonly mobileSessionCwds = new Map<string, string | null>();
   private readonly mobilePermissionModes = new MobilePermissionModes();
 
-  private readonly outputRecovery: MobileOutputRecovery;
   private readonly externalCommands: MobileExternalRuntimeCommands;
   private readonly nativeSubmissions: MobileNativeSubmissions;
   private outputHistoryRecoveryService?: MobileOutputHistoryService;
@@ -234,22 +230,6 @@ export class MobileRemoteOrchestrator {
     });
     externalMirror.subscribe((sessionId) => this.externalCommands.goalConsentChanged(sessionId));
     this.nativeSubmissions = new MobileNativeSubmissions(this.externalCommands);
-    this.outputRecovery = new MobileOutputRecovery({
-      root: sessionsRoot,
-      hasLiveExternalProducer: (id) => externalMirror.hasSession(id),
-      journalRequired: (id) =>
-        externalMirror.hasSession(id) ||
-        isPersistedExternalRuntime(new SessionManager().readSessionState(id)),
-      authority: mobileOutputRecoveryAuthority,
-      snapshot: (id, sinceSeq = 0) => {
-        const bridge = this.deps.getBridge();
-        return bridge ? readMobileSnapshot(bridge, id, sinceSeq) : undefined;
-      },
-      reply: (viewer, event) => this.deps.remote.sendToViewer(viewer, event),
-      owner: (id) => this.deps.getBridge()?.panelOwnerWebContentsId(id),
-      ownerRevision: (id) => this.deps.getBridge()?.sessionPanelOwnerRevision(id),
-      authenticated: (viewer, device) => this.deps.remote.hasAuthenticatedViewer(viewer, device),
-    });
     this.turnQueue = new MobileTurnQueueHost({
       remote: deps.remote,
       uploads: deps.uploads,
@@ -301,6 +281,7 @@ export class MobileRemoteOrchestrator {
     // Mode changes are refused while turns submitted under the current mode are
     // pending; an explicit close (any view) pauses them before the signal.
     deps.roomManager?.setHostTurnHooks({
+      onBoundary: (id, reason) => this.turnQueue.roomTurnEnded(id, reason),
       hasPendingTurns: (roomId) => this.turnQueue.hasPendingTurns({ kind: "room", roomId }),
       beforeClose: (roomId) => this.turnQueue.pauseForStop({ kind: "room", roomId }),
     });
@@ -369,7 +350,6 @@ export class MobileRemoteOrchestrator {
   releaseViewer(viewerId: string): void {
     workProposals(this.deps.remote).revoke(viewerId);
     this.deps.hostedRooms?.left(viewerId);
-    this.outputRecovery.revoke(viewerId);
     this.externalCommands.revoke(viewerId, true);
     // A disconnected tab cannot keep a mode-change card alive. A room that is
     // already running legitimately is not touched.
@@ -432,7 +412,6 @@ export class MobileRemoteOrchestrator {
     const errors: unknown[] = [];
     const retirements: Array<void | Promise<void>> = [];
     for (const retire of [
-      () => this.outputRecovery.revokeSession(sessionId),
       () => this.externalCommands.revokeSession(sessionId),
       () => this.deps.pendingApprovals.forgetSession(sessionId),
     ]) {
@@ -448,14 +427,12 @@ export class MobileRemoteOrchestrator {
   }
 
   mirrorExternalOutputHint(entry: OwnedOutputHint, viewers: ReadonlySet<string>): void {
-    this.outputRecovery.mirrorHint(entry, viewers);
     // Cold Goal controls still journal their changes without a live runtime view.
     if (!this.deps.externalRuntimeMirror?.hasSession(entry.sessionId))
       this.externalCommands.goalConsentChanged(entry.sessionId, viewers);
   }
 
   mirrorOwnedExternalStream(entry: OwnedExternalStreamEntry): void {
-    this.outputRecovery.mirrorOwned(entry);
     if (!this.deps.externalRuntimeMirror?.hasSession(entry.sessionId))
       this.externalCommands.goalConsentChanged(entry.sessionId);
   }
@@ -685,21 +662,18 @@ export class MobileRemoteOrchestrator {
   private ctx(): OrchestratorCtx {
     return {
       listDiskSessions: this.deps.listDiskSessions,
-      registeredSessions: this.deps.registeredSessions,
+      admitRun: this.deps.admitRun,
       readColdGoal: this.deps.readColdGoal,
       remote: this.deps.remote,
-      outputRecovery: this.outputRecovery,
       externalCommands: this.externalCommands,
       nativeSubmissions: this.nativeSubmissions,
       externalRuntimeModels: () => this.deps.getExternalRuntimeModels?.() ?? Promise.resolve([]),
       newSessionAuthority: mobileNewSessionAuthority,
       uploads: this.deps.uploads,
       roomManager: this.deps.roomManager,
-      roomHistory: this.deps.roomHistory,
       approvalBridge: this.deps.approvalBridge,
       pendingApprovals: this.deps.pendingApprovals,
       approvalLog: this.deps.approvalLog,
-      transcriptSubscriptions: this.deps.transcriptSubscriptions,
       getBridge: () => this.deps.getBridge(),
       mobileSessionCwds: this.mobileSessionCwds,
       mobilePermissionModes: this.mobilePermissionModes,
@@ -746,8 +720,6 @@ export class MobileRemoteOrchestrator {
       requireLinkedSessionPath: this.deps.requireLinkedSessionPath,
       sessionReadAuthority: mobileSessionCommandAuthority,
       broadcastRoomState: (roomId) => this.broadcastRoomState(roomId),
-      roomMatchesTranscript: (roomId, cwd, sessionId, kind) =>
-        this.roomMatchesTranscript(roomId, cwd, sessionId, kind),
       sendProjectList: (deviceId) => this.sendProjectList(deviceId),
       settleMobileUploadClaims: (deviceId, claims, action) =>
         this.settleMobileUploadClaims(deviceId, claims, action),
@@ -762,7 +734,6 @@ export class MobileRemoteOrchestrator {
     const rooms = this.deps.hostedRooms;
     if (rooms && isRoomPhoneEvent(event)) {
       this.externalCommands.observe(event);
-      void this.outputRecovery.handle(event);
       await rooms.phone(event);
       return;
     }
@@ -790,24 +761,29 @@ export class MobileRemoteOrchestrator {
     this.turnQueue.after(event);
   }
 
-  /**
-   * Mirror a persisted room message to phones. The same turn boundaries drive
-   * room idle detection for the Host-owned pending-turn FIFO.
-   */
-  broadcastRoomMessage(roomId: string, message: unknown): void {
-    this.deps.remote.broadcast({ type: "room.message", roomId, msg: message });
-    this.turnQueue.observeRoomMessage(roomId, message);
-  }
-
   freshSessionProject(viewerId: string, deviceId: string, sessionId: string): string | undefined {
     try {
-      const selection = this.externalCommands.captureSelectedAuthority(viewerId, deviceId, sessionId);
-      if (!selection.minted || (selection.projectId !== null &&
-          getPersistedTrustSync(selection.cwd) !== "trusted")) return;
+      const selection = this.externalCommands.captureSelectedAuthority(
+        viewerId,
+        deviceId,
+        sessionId,
+      );
+      if (
+        !selection.minted ||
+        (selection.projectId !== null && getPersistedTrustSync(selection.cwd) !== "trusted")
+      )
+        return;
       return selection.projectId === null ? unassignedSessionProject : selection.projectId;
     } catch {
       return;
     }
+  }
+
+  captureDirectoryWrite(viewer: string, device: string, id: string) {
+    const selection = this.externalCommands.captureSelectedAuthority(viewer, device, id);
+    if (selection.fresh && !new SessionManager().readSessionState(id))
+      throw Error("Session not registered");
+    return selection;
   }
 
   /** Keep the selected viewer, workspace, trust and Stop fence through Host admission. */
@@ -818,33 +794,38 @@ export class MobileRemoteOrchestrator {
     lifetime: AbortSignal,
   ): Promise<SelectedSessionInput> {
     lifetime.throwIfAborted();
-    const selection = this.externalCommands.captureSelectedAuthority(
-      viewerId,
-      deviceId,
-      sessionId,
-    );
+    const selection = this.externalCommands.captureSelectedAuthority(viewerId, deviceId, sessionId);
     const admission = captureMobileRunAdmission(this.deps.remote, sessionId);
     try {
       const fresh = selection.fresh && !new SessionManager().readSessionState(sessionId);
       const noProject = projectId === unassignedSessionProject;
       const workspace = fresh
-        ? mobileNewSessionAuthority(selection.cwd, selection.projectId, selection.rootId ?? undefined)
+        ? mobileNewSessionAuthority(
+            selection.cwd,
+            selection.projectId,
+            selection.rootId ?? undefined,
+          )
         : await mobileSessionCommandAuthority(sessionId, true);
       const rootId = workspace.rootId ?? (noProject ? unassignedSessionProject : undefined);
       selection.assertCurrent();
       if ((workspace.projectId ?? unassignedSessionProject) !== projectId || (fresh && !rootId))
         throw new Error("Session project authority changed");
       const stat = fresh && lstatSync(workspace.mainRoot, { bigint: true });
-      const draft = stat && rootId ? {
-        rootId, identity: `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`,
-      } : undefined;
+      const draft =
+        stat && rootId
+          ? {
+              rootId,
+              identity: `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`,
+            }
+          : undefined;
       const assertCurrent: SelectedSessionInput["assertCurrent"] = (options) => {
         lifetime.throwIfAborted();
         admission.assertCurrent();
         workspace.assertCurrent();
         if (
-          !noProject && (getTrustCachedSync(workspace.mainRoot) !== "trusted" ||
-          getPersistedTrustSync(workspace.mainRoot) !== "trusted")
+          !noProject &&
+          (getTrustCachedSync(workspace.mainRoot) !== "trusted" ||
+            getPersistedTrustSync(workspace.mainRoot) !== "trusted")
         )
           throw new Error("Session project is no longer trusted");
         const current = this.externalCommands.captureSelectedAuthority(
@@ -852,11 +833,17 @@ export class MobileRemoteOrchestrator {
           deviceId,
           sessionId,
         );
-        if (current.key !== selection.key)
-          throw new Error("Session selection authority changed");
-        if (current.stamp !== selection.stamp &&
-          !(fresh && !current.fresh && current.cwd === selection.cwd &&
-            current.projectId === selection.projectId && current.rootId === selection.rootId))
+        if (current.key !== selection.key) throw new Error("Session selection authority changed");
+        if (
+          current.stamp !== selection.stamp &&
+          !(
+            fresh &&
+            !current.fresh &&
+            current.cwd === selection.cwd &&
+            current.projectId === selection.projectId &&
+            current.rootId === selection.rootId
+          )
+        )
           throw new Error("Session workspace authority changed");
         if (
           selection.owner !== undefined &&
@@ -896,6 +883,7 @@ export class MobileRemoteOrchestrator {
 
   async submitSessionInput(
     {
+      sessionVersion,
       deviceId,
       viewerId,
       key,
@@ -903,6 +891,7 @@ export class MobileRemoteOrchestrator {
     }: {
       deviceId: string;
       viewerId: string;
+      sessionVersion?: 3;
       key: SessionInputKey;
       input: MobileSessionInputFields;
     },
@@ -914,6 +903,7 @@ export class MobileRemoteOrchestrator {
     return dispatchSessionInput(this.ctx(), {
       deviceId,
       viewerId,
+      sessionVersion,
       sessionId: key.sessionId,
       clientMessageId: key.inputId,
       input,
@@ -977,22 +967,6 @@ export class MobileRemoteOrchestrator {
       rooms: this.deps.roomManager.listRooms().map((r) => this.roomToPublic(r)),
     });
     if (room) this.deps.broadcastToWindows("ccRoom:roomState", this.roomToPublic(room));
-  }
-
-  roomMatchesTranscript(
-    roomId: string,
-    cwd: string,
-    sessionId: string,
-    kind: "claude-code" | "codex",
-  ): boolean {
-    const room = this.deps.roomManager?.getRoom(roomId);
-    // Rooms opened through the Host authority store the canonical directory.
-    return Boolean(
-      room &&
-      canonicalRoomDirectory(room.cwd) === canonicalRoomDirectory(cwd) &&
-      room.claudeSessionId === sessionId &&
-      room.kind === kind,
-    );
   }
 
   private async settleMobileUploadClaims(

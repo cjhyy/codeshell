@@ -16,6 +16,7 @@ test("shared Node Worker resumes a durable Session with automation policy then a
     home = join(root, "home"),
     data = join(root, "data");
   const proof = join(cwd, "proof.txt");
+  const manualProof = join(cwd, "manual.txt");
   const deniedProof = join(cwd, "must-not-exist.txt");
   const responses: any[] = [],
     errors: unknown[] = [],
@@ -69,6 +70,22 @@ test("shared Node Worker resumes a durable Session with automation policy then a
             ],
           });
           frame({}, "tool_calls");
+        } else if (current === 2) {
+          frame({
+            role: "assistant",
+            tool_calls: [
+              {
+                index: 0,
+                id: "manual-write",
+                type: "function",
+                function: {
+                  name: "Write",
+                  arguments: JSON.stringify({ file_path: manualProof, content: "manual" }),
+                },
+              },
+            ],
+          });
+          frame({}, "tool_calls");
         } else {
           frame({
             role: "assistant",
@@ -116,17 +133,30 @@ test("shared Node Worker resumes a durable Session with automation policy then a
     });
   const policy = resolveWritePolicy("full");
   const pending: Promise<unknown>[] = [];
+  let interactive = false;
+  const history: Array<{ type: string; decidedBy?: unknown }> = [];
   const unsubscribe = bridge.subscribeLines((line) => {
     const message = JSON.parse(line);
+    if (
+      message.method === "agent/streamEvent" &&
+      ["approval_requested", "approval_resolved"].includes(message.params.event.type)
+    )
+      history.push(message.params.event);
     if (message.method !== "agent/approvalRequest") return;
     const { request, ...identity } = message.params;
     approvals.push(request);
     pending.push(
       (async () => {
-        const decision = request.toolName.startsWith("__")
-          ? { approved: false, failure: "unavailable", reason: "No interactive page" }
-          : await policy.approvalBackend.requestApproval(request);
-        const outcome = await rpc("agent/approve", { ...identity, decision });
+        const decision = interactive
+          ? { approved: true }
+          : request.toolName.startsWith("__")
+            ? { approved: false, failure: "unavailable", reason: "No interactive page" }
+            : await policy.approvalBackend.requestApproval(request);
+        const outcome = await rpc("agent/approve", {
+          ...identity,
+          decision,
+          ...(interactive && { decidedOn: "hub" }),
+        });
         if (outcome.status !== "result") errors.push(outcome);
       })(),
     );
@@ -181,6 +211,7 @@ test("shared Node Worker resumes a durable Session with automation policy then a
       requireExisting: true,
       permissionMode: policy.permissionMode,
       sandboxMode: policy.sandboxMode,
+      hostApprovalPolicy: true,
       allowBackgroundShells: false,
       toolAllowlist: ["Write", "Bash"],
       disableGoal: true,
@@ -191,6 +222,8 @@ test("shared Node Worker resumes a durable Session with automation policy then a
     expect(await readFile(deniedProof, "utf8").catch(() => null)).toBeNull();
     expect(JSON.stringify(responses)).toContain("background shells are not available");
     expect(approvals.some((request) => request.toolName === "Write")).toBe(true);
+    expect(history).toEqual([]);
+    interactive = true;
     const next = await rpc("agent/run", {
       sessionId,
       cwd,
@@ -202,6 +235,9 @@ test("shared Node Worker resumes a durable Session with automation policy then a
       clientMessageId: "ordinary-second",
     });
     expect(next).toMatchObject({ status: "result", result: { reason: "completed", sessionId } });
+    expect(await readFile(manualProof, "utf8")).toBe("manual");
+    expect(history.map(({ type }) => type)).toEqual(["approval_requested", "approval_resolved"]);
+    expect(history[1]?.decidedBy).toEqual({ kind: "user", surface: "hub" });
     expect(bridge.workerGeneration()).toBe(generation);
     expect(manager.readSessionState(sessionId)?.cwd).toBe(cwd);
     await Promise.all(pending);

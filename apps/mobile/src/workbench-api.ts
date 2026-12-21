@@ -3,8 +3,7 @@ import { QUICK_PATH, type Question, type QuickReply } from "./quick-chat";
 import { TASKS_PATH, TasksUnavailable } from "./activity-feed";
 import { imageDataUri } from "./chat-image-source";
 import type {
-  SessionAttachmentParams,
-  MobileRoomAttachmentParams,
+  SessionAttachmentParamsV3,
 } from "@cjhyy/code-shell-core/session-v2";
 import {
   MOBILE_MAX_ATTACHMENT_TOTAL_BYTES,
@@ -221,7 +220,7 @@ export function workbenchApi(origin: string, display: DisplayStore) {
       return read("/api/v1/files/content?" + query, cwd, signal, "image");
     },
     async readSessionAttachment(
-      input: SessionAttachmentParams | MobileRoomAttachmentParams,
+      input: SessionAttachmentParamsV3,
       signal: AbortSignal,
       variant?: "thumbnail",
     ): Promise<{ bytes: ArrayBuffer; mime: string }> {

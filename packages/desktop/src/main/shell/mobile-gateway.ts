@@ -1,3 +1,5 @@
+import { connectMobileLive } from "../desktop-host/mobile-session-live.js";
+import { admitRunThroughHost } from "../run-admission-client.js";
 import {
   app,
   BrowserWindow,
@@ -9,7 +11,6 @@ import {
 } from "electron";
 import { createDefaultUsageProviderService } from "../usage-provider-host.js";
 import { readUsageOverview, recordedUsageMetrics } from "../../shared/usageOverview.js";
-import { getTrustCachedSync } from "../trust-store.js";
 import { mobileWorkbench } from "../mobile-remote/workbench.js";
 import {
   createMobileBackgroundTasks,
@@ -22,9 +23,8 @@ import { hostname } from "node:os";
 import { environmentIdentity } from "@cjhyy/code-shell-server/remote-relay";
 import { codeShellHome } from "@cjhyy/code-shell-core";
 import {
+  sessionV3,
   mobilePrepareInputAttachments,
-  mobileSessionResolveParams,
-  mobileSessionReadRoute,
   type SessionInputKey,
 } from "@cjhyy/code-shell-core/session-v2";
 import { resolve } from "node:path";
@@ -94,6 +94,7 @@ type MobileShellOptions = Required<
     | "callBusiness"
     | "documentSignal"
     | "workbenchDocumentSignal"
+    | "mobileSessionPort"
     | "setRemoteTerminals"
   >;
   mimi?: WebService["mimi"];
@@ -143,8 +144,7 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
     // The same switch the Task inbox itself honours (shell/task-inbox.ts).
     enabled: taskInboxEnabled,
     notify: (eventId) => mobileRemote.notifyPairedPhones("reminder", eventId),
-    onError: (error) =>
-      dlog("main", "mobileRemote.task_reminder.failed", { error: String(error) }),
+    onError: (error) => dlog("main", "mobileRemote.task_reminder.failed", { error: String(error) }),
   });
   // The phone's temporary quick chat: no Session, no tools, nothing kept.
   const quickChat = createMobileQuickChat();
@@ -168,6 +168,10 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
   const mobileRemote = new RemoteHostManager({
     pushGateway: mobilePush,
     sessionRead: {
+      openLive: (input, send, resync) =>
+        connectMobileLive(desktopHost.mobileSessionPort(input), send, resync),
+      directorySnapshot: (input, lifetime) =>
+        desktopHost.callBusiness("mobile/directorySnapshot", input, lifetime),
       workAttachmentUploads: true,
       workFilePreview: true,
       hostId: () => desktopHost.callBusiness("mobile/sessionV2Host", undefined),
@@ -184,48 +188,61 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
             input,
             lifetime,
           );
-        if (method === "session-v2/resolve") {
-          const route = await desktopHost.callBusiness(
-            "mobile/sessionV2Read", { deviceId, method, params }, lifetime,
-          );
-          const request = mobileSessionResolveParams.safeParse(params);
-          const resolved = "result" in route && mobileSessionReadRoute.safeParse(route.result);
-          if (request.success && request.data.allowFresh && resolved && resolved.success && resolved.data.kind === "legacy") {
-            const projectId = mobileOrchestrator.freshSessionProject(
-              input.viewerId, deviceId, request.data.sessionId,
-            );
-            if (projectId) return { result: { kind: "fresh", projectId } };
-          }
-          return route;
-        }
         if (method !== "session-v2/sessions/submitInput") {
-          const reply = await desktopHost.callBusiness(
+          if (
+            method === "session-v2/sessions/updateSettings" ||
+            method === "session-v2/sessions/updateMeta"
+          ) {
+            const parsed = sessionV3[method].params.safeParse(params);
+            if (!parsed.success)
+              return { error: { code: -32602, message: "Invalid directory request" } };
+            try {
+              const selection = mobileOrchestrator.captureDirectoryWrite(
+                input.viewerId,
+                deviceId,
+                parsed.data.sessionId,
+              );
+              const reply = await desktopHost.callBusiness(
+                "mobile/sessionV2Read",
+                {
+                  deviceId,
+                  method,
+                  params: parsed.data,
+                  sessionVersion: input.sessionVersion,
+                  viewerId: input.viewerId,
+                },
+                AbortSignal.any([lifetime, selection.signal]),
+              );
+              selection.assertCurrent();
+              return reply;
+            } catch {
+              return { error: { code: -32010, message: "Session write authority unavailable" } };
+            }
+          }
+          return desktopHost.callBusiness(
             "mobile/sessionV2Read",
-            { deviceId, method, params },
+            {
+              deviceId,
+              method,
+              params,
+              sessionVersion: input.sessionVersion,
+              viewerId: input.viewerId,
+              push: input.push,
+              sessionPush: input.sessionPush,
+            },
             lifetime,
           );
-          if ("result" in reply && reply.activity) {
-            const live = (id: string) =>
-              getBridge()?.isSessionRunning(id) === true ||
-              options.externalRuntimeMirror?.isRunActive(id) === true;
-            for (const row of reply.activity.sessions ?? []) row.live = live(row.sessionId);
-            if (
-              method === "session-v2/sessions/readOutput" &&
-              params &&
-              typeof params === "object" &&
-              "sessionId" in params &&
-              typeof params.sessionId === "string"
-            )
-              reply.activity.live = live(params.sessionId);
-          }
-          return reply;
         }
         return submitPhoneSessionInput(
           {
             lookup: lookupPhoneInput,
             uploads: mobileUploads,
             reserve: (deviceId, params, signal, draft) =>
-              desktopHost.callBusiness("mobile/sessionV2Reserve", { deviceId, params, draft }, signal),
+              desktopHost.callBusiness(
+                "mobile/sessionV2Reserve",
+                { deviceId, params, draft },
+                signal,
+              ),
             reject: (key, token, message, signal) =>
               desktopHost.callBusiness("mobile/sessionV2Reject", [key, token, message], signal),
             capture: capturePhoneInput,
@@ -248,25 +265,12 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
     fileAttachments: true,
     ccRoomModelSelection: true,
     roomCreate: true,
-    outputJournal: true,
-    legacyBasePages: true,
-    outputJournalPageFrames: 2048,
-    historyView: true,
     devices: mobileDevices,
     uploads: mobileUploads,
     webApi: createDesktopWebService({
-      sessionAttachment: (deviceId, params, signal) =>
-        desktopHost.callBusiness("mobile/sessionAttachment", { deviceId, params }, signal),
+      sessionAttachmentV3: (deviceId, params, signal) =>
+        desktopHost.callBusiness("mobile/sessionAttachmentV3", { deviceId, params }, signal),
       sessionAttachmentThumbnail,
-      async roomAttachment(deviceId, params, signal) {
-        const current = async () =>
-          (await desktopHost.callBusiness("mobile/sessionV2Host", undefined, signal)) === params.hostId &&
-          (await mobileOrchestrator.resolveWebWorkspace(params.workspace, deviceId)) === params.workspace &&
-          getTrustCachedSync(params.workspace) === "trusted";
-        if (!(await current())) return { status: "denied" };
-        const result = await hostedRooms.attachment(deviceId, params, signal);
-        return (await current()) ? result : { status: "denied" };
-      },
       mimi: options.mimi,
       usage: {
         listProviders: () => quota.service.listProviders(),
@@ -424,7 +428,7 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
     broadcastToWindows("mobileRemote:onlineChange", ids);
   });
 
-  const { hostedRooms, roomHistory } = bindNativeRooms(
+  const { hostedRooms } = bindNativeRooms(
     desktopHost,
     mobileRemote,
     mobileUploads,
@@ -464,11 +468,10 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
       });
       return response === 1 && !window.isDestroyed();
     },
-    registeredSessions: (ids) => desktopHost.callBusiness("mobile/sessionV2Registered", ids),
+    admitRun: admitRunThroughHost(desktopHost.callBusiness),
     readColdGoal: (sessionId) => desktopHost.callBusiness("goals/read", { sessionId }),
     readCcRoom: desktopHost.callBusiness,
     readMobileInput: (input) => desktopHost.callBusiness("transcripts/mobileInput", input),
-    roomHistory,
     listDiskSessions: options.listDiskSessions,
     remote: mobileRemote,
     terminals: remoteTerminals,

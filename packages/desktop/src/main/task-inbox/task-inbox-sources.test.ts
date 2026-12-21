@@ -108,7 +108,32 @@ describe("task inbox authoritative sources", () => {
     expect(result.record?.capabilities).toEqual(["open"]);
   });
 
-  test("source scans share one disk/catalog read; revisions ignore observedAt/version", async () => {
+  test("only authorized directory rows supply the task title and project", async () => {
+    const row = {
+      sessionId: "session-a",
+      projectId: "authorized",
+      title: "Updated",
+      createdAt: 3,
+      lastActivityAt: 7,
+      workspace: { root: "/authorized", kind: "main" },
+    };
+    let authorized = true;
+    const sources = createTaskInboxSources(
+      base({
+        diskSessions: async () => [disk()],
+        sessionDirectory: async () =>
+          authorized
+            ? [row as import("@cjhyy/code-shell-core/session-v2").SessionDirectoryEntry]
+            : [],
+      }),
+    );
+    expect(await read(sources, "session")).toMatchObject([
+      { title: "Updated", projectId: "authorized", workspacePath: "/authorized", createdAt: 3 },
+    ]);
+    authorized = false;
+    expect(await read(sources, "session")).toEqual([]);
+  });
+  test("source scans share one disk/directory read; revisions ignore observedAt/version", async () => {
     let reads = 0;
     let observedAt = 100;
     const sources = createTaskInboxSources(

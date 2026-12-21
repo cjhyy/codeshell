@@ -5,7 +5,20 @@
  * the outer CLI UUID identifies a replay of a frame. Claude normally sends a
  * singleton assistant envelope while its block is open. Some streams send
  * the whole content array after the raw message instead.
+ *
+ * Released text keeps its identity: the message's API id and the block's
+ * original index, the same pair the direct stream and a transcript record
+ * use. A complete record without an API id is identified by its own uuid; a
+ * frame uuid never is, and nothing is invented when neither exists.
  */
+import { externalItemSource } from "../shared/item-source.js";
+
+/** Newly verified text of one content block, in release order. */
+export interface ClaudeResumePiece {
+  text: string;
+  itemSource?: ReturnType<typeof externalItemSource>;
+}
+
 const MAX_TEXT_CHARS = 4 * 1024 * 1024;
 const MAX_FRAGMENTS = 4096;
 
@@ -19,7 +32,13 @@ interface Block {
 }
 
 interface Message {
+  /** Release order of this message within the process; never leaves the buffer. */
+  serial: number;
   id?: string;
+  /** The uuid of a complete record that carried no API message id. */
+  recordId?: string;
+  /** Raw stream frames reached this message. */
+  raw: boolean;
   blocks: Map<number, Block>;
   open?: number;
   next: number;
@@ -38,11 +57,17 @@ function blockText(block: unknown): string {
   return type === "text" && typeof text === "string" ? text : "";
 }
 
+/** A released piece plus the block it came from, which anonymous text lacks. */
+interface PendingPiece extends ClaudeResumePiece {
+  slot: string;
+}
+
 export class ClaudeResumeText {
   private readonly seenFrames = new Set<string>();
   private readonly closedMessages = new Set<string>();
   private current?: Message;
-  private pending: string[] = [];
+  private messages = 0;
+  private pending: PendingPiece[] = [];
   private chars = 0;
   private fragments = 0;
   private lost = false;
@@ -91,7 +116,13 @@ export class ClaudeResumeText {
     }
     if (uuid) this.seenFrames.add(uuid);
 
+    // A complete record without an API id that no raw message is waiting for
+    // is a message of its own, identified by its uuid. Nothing else joins it.
+    const standalone =
+      assistant && !id && uuid !== undefined && !(this.current?.raw && !this.current.complete);
     if (
+      standalone ||
+      this.current?.recordId !== undefined ||
       (start && this.current && (!id || this.current.id)) ||
       (assistant && id && this.current?.id && this.current.id !== id)
     )
@@ -99,6 +130,9 @@ export class ClaudeResumeText {
     if (this.lost) return true;
 
     const message: Message = (this.current ??= {
+      serial: ++this.messages,
+      ...(standalone ? { recordId: uuid } : {}),
+      raw: false,
       blocks: new Map(),
       next: 0,
       complete: false,
@@ -106,10 +140,17 @@ export class ClaudeResumeText {
       unframedEnvelopes: 0,
     });
     message.id ??= id;
+    if (!assistant) message.raw = true;
     if (assistant) {
-      if (content.length === 1 && message.open !== undefined) {
+      if (!standalone && content.length === 1 && message.open !== undefined) {
         this.completeBlock(this.block(message, message.open), content[0]);
-      } else if (content.length === 1 && uuid && !message.complete && !message.stopped) {
+      } else if (
+        !standalone &&
+        content.length === 1 &&
+        uuid &&
+        !message.complete &&
+        !message.stopped
+      ) {
         // A CLI may deliver standalone block envelopes without raw frames.
         // Their UUIDs distinguish even identical siblings with a shared ID.
         this.completeBlock(this.block(message, message.unframedEnvelopes++), content[0]);
@@ -121,6 +162,8 @@ export class ClaudeResumeText {
           return true;
         }
         this.fragments += content.length;
+        if (!message.id && uuid && ![...message.blocks.values()].some((block) => block.emitted))
+          message.recordId ??= uuid;
         for (const [index, block] of message.blocks) {
           if (index >= content.length) this.completeBlock(block, undefined);
         }
@@ -155,7 +198,7 @@ export class ClaudeResumeText {
   }
 
   /** Emit each recoverable prefix once. A result can settle unframed legacy deltas. */
-  take(final = false, resultText?: string): string {
+  take(final = false, resultText?: string): ClaudeResumePiece[] {
     // A success result can replace a lone, still-private raw fragment. Keep
     // canonical envelopes and earlier model messages in their original order.
     const rawOnly =
@@ -166,10 +209,23 @@ export class ClaudeResumeText {
       ![...this.current.blocks.values()].some((block) => block.complete && block.text);
     if (final) this.finishMessage();
     else if (this.current) this.drain(this.current, false);
-    const text = rawOnly && this.pending.length ? resultText : this.pending.join("");
+    const pieces = this.pending;
     this.pending = [];
-    this.published ||= !!text;
-    return text;
+    const [first] = pieces;
+    if (rawOnly && resultText && first && pieces.every((piece) => piece.slot === first.slot)) {
+      // The result replaces the fragments of one block and keeps that block's
+      // identity. Fragments of several blocks keep their own identities.
+      this.published = true;
+      return [{ text: resultText, ...(first.itemSource ? { itemSource: first.itemSource } : {}) }];
+    }
+    const merged: PendingPiece[] = [];
+    for (const piece of pieces) {
+      const last = merged.at(-1);
+      if (last && last.slot === piece.slot) last.text += piece.text;
+      else merged.push({ ...piece });
+    }
+    this.published ||= merged.length > 0;
+    return merged.map(({ text, itemSource }) => ({ text, ...(itemSource ? { itemSource } : {}) }));
   }
 
   private block(message: Message, index: number): Block {
@@ -213,7 +269,12 @@ export class ClaudeResumeText {
       if (!block) break;
       if (!final && !block.started && !block.complete) break;
       if (block.text.length > block.emitted) {
-        this.pending.push(block.text.slice(block.emitted));
+        const id = message.id ?? message.recordId;
+        this.pending.push({
+          slot: `${message.serial}:${message.next}`,
+          text: block.text.slice(block.emitted),
+          ...(id ? { itemSource: externalItemSource(id, message.next) } : {}),
+        });
         block.emitted = block.text.length;
       }
       // A raw block stop alone cannot prove that all of its text arrived.

@@ -1,13 +1,5 @@
-import type {
-  MobileServerEvent,
-  RoomPublic,
-} from "@cjhyy/code-shell-core";
-import type {
-  RoomHistoryPage,
-  RoomHistoryRequest,
-  RoomKind,
-  RoomMessage,
-} from "@cjhyy/code-shell-host/external-rooms";
+import type { RoomPublic } from "@cjhyy/code-shell-core";
+import type { RoomKind } from "@cjhyy/code-shell-host/external-rooms";
 import type { DesktopHostIdentity } from "./desktop-host-protocol.js";
 import type {
   CcRoomOpenResult,
@@ -35,26 +27,23 @@ export interface RoomTranscriptTarget {
   kind: RoomKind;
 }
 
-export type RoomTranscriptSubscribe = RoomTranscriptTarget & {
-  roomId: string;
-  limit?: number;
-  recoverySource?: RoomTranscriptSource;
-};
-
 export type WorkbenchRoomCreate = {
   cwd: string;
   name?: string;
   kind?: "claude-code" | "codex";
   permissionMode?: MobilePermissionMode;
 };
+export type RoomApprovalForm = Extract<
+  import("@cjhyy/code-shell-core").MobileServerEvent,
+  { type: "ccRoom.approvalRequest" }
+>["req"];
 export interface WorkbenchRoomReads {
+  "rooms/approval": {
+    params: { roomId: string; turnId: string; requestId: string };
+    result: RoomApprovalForm | null;
+  };
   "rooms/list": { params: Record<string, never>; result: RoomPublic[] };
   "rooms/settings": { params: { roomId: string }; result: CcRoomSettingsState };
-  "rooms/messages": { params: { roomId: string; sinceSeq?: number }; result: RoomMessage[] };
-  "rooms/historyPage": {
-    params: { roomId: string; request: RoomHistoryRequest };
-    result: RoomHistoryPage<RoomMessage>;
-  };
 }
 export interface WorkbenchRoomEdits {
   "rooms/create": { input: WorkbenchRoomCreate; result: RoomPublic };
@@ -66,7 +55,7 @@ export interface WorkbenchRoomEdits {
   "rooms/end": { input: { roomId: string }; result: void };
   "rooms/send": { input: { roomId: string; text: string }; result: boolean };
   "rooms/respond": {
-    input: { roomId: string; requestId: string; decision: unknown };
+    input: { roomId: string; requestId: string; turnId: string; decision: unknown };
     result: boolean;
   };
   "rooms/openSession": {
@@ -89,18 +78,6 @@ export interface WorkbenchRoomEdits {
       cwd: string;
     };
   };
-  "rooms/subscribeTranscript": {
-    input: RoomTranscriptSubscribe;
-    result: {
-      active: boolean;
-      messages: Extract<MobileServerEvent, { type: "ccRoom.transcriptSubscribed" }>["messages"];
-      hasMore: boolean;
-      totalCount: number;
-      roomCursor: number;
-      approvals?: Array<Extract<MobileServerEvent, { type: "ccRoom.approvalRequest" }>["req"]>;
-    };
-  };
-  "rooms/unsubscribeTranscript": { input: { roomId: string }; result: void };
   "rooms/takeOverLinkedSession": {
     input: { roomId: string; sessionId: string; cwd: string; kind: RoomKind };
     result: {
@@ -121,8 +98,6 @@ export function isWorkbenchRoomEdit(name: string): name is keyof WorkbenchRoomEd
     name === "rooms/respond" ||
     name === "rooms/openSession" ||
     name === "rooms/openLinkedSession" ||
-    name === "rooms/subscribeTranscript" ||
-    name === "rooms/unsubscribeTranscript" ||
     name === "rooms/takeOverLinkedSession"
   );
 }

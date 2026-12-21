@@ -103,7 +103,6 @@ function makeManager(options: { codexBusy?: boolean } = {}) {
       agents.push(agent);
       return agent;
     },
-    onMessage: () => undefined,
     onRoomEnded: (roomId) => ended.push(roomId),
     resolveLinkedSession: (target) => target,
   });
@@ -156,7 +155,7 @@ describe("RoomManager permission-mode handoff", () => {
     expect(f.agents).toHaveLength(1);
   });
 
-  test("an accepted turn blocks the switch until its turn_end, even when transcript-follow hides it", async () => {
+  test("an accepted turn blocks the switch until its turn_end", async () => {
     const f = makeManager();
     const { roomId } = await f.open("default");
     expect(f.manager.send(roomId, "one")).toBe(true);
@@ -164,7 +163,6 @@ describe("RoomManager permission-mode handoff", () => {
     await expect(f.open("bypassPermissions")).rejects.toBeInstanceOf(RoomBusyError);
     expect(f.manager.getRoom(roomId)?.permissionMode).toBe("default");
     expect(f.log).toEqual(["start:default:thread-1"]);
-    f.manager.beginTranscriptFollow(roomId);
     f.latest().emit({ type: "turn_end", reason: "success" });
     // One queued input is still unanswered.
     expect(f.manager.roomBusyReason(roomId)).toBe("turn");
@@ -490,7 +488,6 @@ describe("RoomManager permission-mode handoff", () => {
         isRunning: () => true,
         stop: () => undefined,
       }),
-      onMessage: () => undefined,
     });
     const room = manager.createRoom({
       cwd: root,

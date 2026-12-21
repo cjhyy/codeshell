@@ -100,16 +100,20 @@ git(captured, "switch", "-qc", "after-capture");
 writeFileSync(join(captured, "same.txt"), "newer bytes");
 const cold = run(
   `
-  import {getSessionTranscriptPage} from "./src/main/transcript-reader.ts";
-  const page=await getSessionTranscriptPage("turn-owner");
-  console.log(JSON.stringify(page.items));
+  import {sessionsRoot} from "@cjhyy/code-shell-core";
+  import {readOutputJournal} from "@cjhyy/code-shell-core/internal";
+  const page=readOutputJournal(sessionsRoot(),"turn-owner");
+  if (!page.complete) throw Error("Incomplete capture");
+  console.log(JSON.stringify(page.frames.map(frame=>frame.event)));
 `,
   null,
 );
 const source = `
   import React from 'react';
   import {createRoot} from 'react-dom/client';
-  import {foldTranscript} from './automation/foldTranscript';
+  import {fixture} from '../../scripts/session-items-fixture';
+  import {SessionMessages} from './messages/session/SessionMessages';
+  import {reviewSessionChange} from './messages/session/review';
   import {FilesChangedCard} from './messages/FilesChangedCard';
   import {TaskDeliveryReview} from './messages/TaskDeliveryReview';
   import {BackgroundShellPanel} from './panels/BackgroundShellPanel';
@@ -130,9 +134,12 @@ const source = `
     </div>);
   }
   let replay;
-  window.reopen=items=>{
-    replay=foldTranscript(items).messages.find(m=>m.kind==="files_changed");
-    ui.render(<FilesChangedCard message={replay} cwd={cwd} sessionId="turn-owner" isLatest={false}/>);
+  window.reopen=async frames=>{
+    replay=await fixture(frames);
+    await replay.client.open("turn-owner");
+    ui.render(<SessionMessages client={replay.client} actions={{
+      onReview:({item,path})=>reviewSessionChange(item,path)
+    }}/>);
   };
   window.addEventListener("codeshell:review-files",e=>{
     if(!replay) return show(e.detail);
@@ -154,6 +161,7 @@ const built = await build({
   write: false,
   platform: "browser",
   format: "iife",
+  loader: { ".css": "empty" },
   define: { "process.env.NODE_ENV": '"production"' },
 });
 const require = createRequire(import.meta.url);
@@ -321,10 +329,9 @@ try {
       assert.ok(text.includes(value), text);
     assert.ok(!text.includes("after-capture"));
   };
-  await assertOrigin();
-  await click("已编辑 1 个文件");
-  await page.locator("[data-review-turn-file]").click();
-  await page.locator("[data-review-path]").waitFor();
+  await page.locator('[data-disclosure="capture"]').click();
+  await page.getByText(baseRef, { exact: false }).first().waitFor();
+  await page.locator("[data-review-path]").click();
   await assertOrigin();
   const selected = await page.evaluate(() => window.selectedPatch);
   assert.deepEqual(selected.capture.captureSource, live.captureSource);

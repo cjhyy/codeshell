@@ -75,14 +75,22 @@ if (!threads.isMainThread) {
     window.codeshell.onDesktopHostStatus((state) => window.hostStates.push(state));
   });
   await page.waitForFunction(() => window.hostStates.at(-1) === "ready");
+  const waitForDirectory = () =>
+    page.waitForFunction(async () => {
+      const bridge = window.codeshell.sessionV3;
+      const page = await bridge.listProject(bridge.unassignedProject, 1);
+      return page?.projectId === bridge.unassignedProject && Array.isArray(page.sessions);
+    });
   const read = () =>
     page.evaluate(async () => {
       const api = window.codeshell;
-      const catalog = await api.sessionCatalog.load();
-      if (!catalog.indices) throw new Error("Missing session catalog");
+      // Directory pages use a separate reader. The approval log exercises the
+      // same serial storage worker as the health check.
+      await api.approvalLog.list({ limit: 1 });
       await api.getSettings("user");
       return api.projectRegistry.list();
     });
+  await waitForDirectory();
   const projects = await read();
   await fixture.assertWorker(application, { requireWorker: false });
   for (let i = 0; i < 100; i++) {
@@ -111,6 +119,7 @@ if (!threads.isMainThread) {
   assert.notEqual(rows[1].pid, rows[0].pid);
   assert.equal(rows[1].ppid, rows[0].ppid);
   assert.equal(await staleRead, "rejected");
+  await waitForDirectory();
   assert.deepEqual(await read(), projects);
   console.log(
     "PASS: a blocked storage worker was replaced and the same window reads projects again",

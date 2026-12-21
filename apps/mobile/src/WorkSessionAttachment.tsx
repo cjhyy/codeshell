@@ -8,17 +8,16 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { WebView } from "react-native-webview";
 import type {
   MobileActivity,
-  MobileRoomAttachmentParams,
-  SessionAttachmentParams,
-  SessionOutputPage,
+  SessionAttachmentParamsV3,
+  SessionItem,
 } from "@cjhyy/code-shell-core/session-v2";
 import { ChatImage, useChatWorkbenchApi } from "./ChatImage";
 import { imageDataUri } from "./chat-image-source";
 import { colors, ui } from "./theme";
 
-type Attachment = NonNullable<SessionOutputPage["items"][number]["attachments"]>[number];
+type Attachment = NonNullable<Extract<SessionItem, { type: "userMessage" }>["attachments"]>[number];
 
-type Ref = SessionAttachmentParams | MobileRoomAttachmentParams;
+type Ref = SessionAttachmentParamsV3;
 type Media = NonNullable<MobileActivity["media"]>[number];
 
 export function WorkSessionAttachment({
@@ -28,7 +27,8 @@ export function WorkSessionAttachment({
   media,
 }: {
   attachment: Attachment;
-  item: Omit<SessionAttachmentParams, "attachmentId">;
+  /** The v3 item that carries the attachment; the Host checks that it does. */
+  item: Omit<SessionAttachmentParamsV3, "attachmentId">;
   visible: boolean;
   media?: Media;
 }) {
@@ -43,7 +43,7 @@ export function WorkSessionAttachment({
   );
 }
 
-export function HistoryAttachment({
+function HistoryAttachment({
   reference,
   ...props
 }: {

@@ -5,15 +5,20 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionManager, sessionsRoot } from "@cjhyy/code-shell-core";
 import { SessionOutputCoverageStore } from "@cjhyy/code-shell-core/internal";
+import { unassignedSessionProject } from "@cjhyy/code-shell-core/session-v2";
+import { SessionV2Directory } from "@cjhyy/code-shell-host/session-v2";
 import { ExternalRuntimeSessionRecorder } from "./external-runtime-state.js";
 import { SessionSnapshotStore } from "./SessionSnapshotStore.js";
 import { SessionOutputHistoryRecovery } from "./session-output-history-recovery.js";
 import {
+  acquireOutputHistoryRecovery,
   assertOutputHistoryWriteAvailable,
   outputHistoryRecoveryRevision,
 } from "./session-output-history-lease.js";
-import { registerSessionTranscriptIpc } from "./session-transcript-ipc.js";
-import { recoverDesktopOutputJournal } from "../renderer/app/outputJournalRecovery.js";
+import {
+  cleanupHistoryFixtures,
+  hostItems,
+} from "../../../host/src/services/session-history-pages.fixture.js";
 
 let previous: string | undefined, directory: string;
 beforeEach(() => {
@@ -26,7 +31,55 @@ afterEach(() => {
   else process.env.CODE_SHELL_HOME = previous;
   rmSync(directory, { recursive: true, force: true });
 });
-function fixture() {
+/** The Host storage worker's directory, reached only while the fence is held. */
+function registry(fault: { settle?: number }) {
+  const store = new SessionV2Directory(join(directory, "session-v2"), sessionsRoot(), directory);
+  const held = new Map<string, number>();
+  let tokens = 0;
+  return {
+    store,
+    scope: (sessionId: string) => ({
+      hostId: store.hostId,
+      projectId: unassignedSessionProject,
+      sessionId,
+    }),
+    identity: (sessionId: string) =>
+      store.historyIdentity(
+        { hostId: store.hostId, projectId: unassignedSessionProject, sessionId },
+        [unassignedSessionProject],
+        directory,
+      ),
+    acquireFence: async (sessionId: string) => {
+      const release = acquireOutputHistoryRecovery(sessionId);
+      const token = ++tokens;
+      held.set(sessionId, token);
+      return () => {
+        if (held.get(sessionId) === token) held.delete(sessionId);
+        release();
+      };
+    },
+    registration: {
+      pending: async (sessionId: string) => store.recoveryRebindPending(sessionId),
+      async change(
+        action: "prepare" | "settle",
+        sessionId: string,
+        projectId: string | null,
+        planId?: string,
+      ) {
+        if (!held.has(sessionId)) throw new Error("fence not held");
+        const project = projectId ?? unassignedSessionProject;
+        if (action === "prepare") return store.prepareRecoveryRebind(sessionId, project, planId!);
+        if (fault.settle) {
+          fault.settle--;
+          throw new Error("synthetic Host restart");
+        }
+        return store.settleRecoveryRebind(sessionId, project);
+      },
+    },
+  };
+}
+
+function fixture(options: { registered?: boolean } = {}) {
   const id = `history-${Math.random().toString(36).slice(2)}`;
   const recorder = new ExternalRuntimeSessionRecorder(id, directory, "fixture", "codex");
   const coverage = new SessionOutputCoverageStore(sessionsRoot);
@@ -56,7 +109,23 @@ function fixture() {
     retired = 0,
     closed = 0;
   let pause: Promise<void> | undefined;
-  const service = new SessionOutputHistoryRecovery({
+  const fault: { settle?: number } = {};
+  const registered = options.registered ? registry(fault) : undefined;
+  if (registered) {
+    const startedAt = new SessionManager().readSessionState(id)!.startedAt;
+    expect(
+      registered.store.register({
+        sessionId: id,
+        projectId: unassignedSessionProject,
+        createdAt: startedAt,
+      }),
+    ).toBe(true);
+  }
+  const deps: ConstructorParameters<typeof SessionOutputHistoryRecovery>[0] = {
+    ...(registered && {
+      acquireFence: registered.acquireFence,
+      registration: registered.registration,
+    }),
     bridge: () => ({
       isSessionRunning: () => busy,
       readSnapshot: async (id) => snapshots.get(id),
@@ -85,7 +154,8 @@ function fixture() {
       if (retirementFails) throw new Error("retire failed");
       retired++;
     },
-  });
+  };
+  const service = new SessionOutputHistoryRecovery(deps);
   const caller = { kind: "mobile" as const, deviceId: "paired", viewerId: "viewer" };
   return {
     id,
@@ -95,6 +165,9 @@ function fixture() {
     caller,
     revoke: () => {
       revoked = true;
+    },
+    unrevoke: () => {
+      revoked = false;
     },
     setBusy: () => {
       busy = true;
@@ -110,6 +183,10 @@ function fixture() {
     },
     closed: () => closed,
     retired: () => retired,
+    registered,
+    fault,
+    /** A new Main process: no in-memory plan, fence or pending retirement. */
+    restart: () => new SessionOutputHistoryRecovery(deps),
   };
 }
 
@@ -143,18 +220,14 @@ test("confirmed Host recovery fences pending ingress and fully reloads canonical
   expect(() => assertOutputHistoryWriteAvailable(f.id, revision)).toThrow();
   expect(() => assertOutputHistoryWriteAvailable(f.id)).not.toThrow();
   expect(f.retired()).toBe(1);
-  const handlers = new Map<string, (...args: any[]) => any>();
-  registerSessionTranscriptIpc({ handle: (name, handler) => handlers.set(name, handler) });
-  const result = await recoverDesktopOutputJournal({
-    read: (options) => handlers.get("sessions:outputJournal")!({}, f.id, options),
-    snapshot: async () => f.snapshots.get(f.id) as any,
-    canContinue: () => true,
-    latestObservedCursor: () => undefined,
-  });
-  expect(result?.state.messages).toContainEqual(
-    expect.objectContaining({ kind: "assistant", text: "synthetic answer" }),
-  );
-  expect(result?.snapshot.historicalGap).toBe(true);
+  try {
+    // The Desktop reloads through the Host v3 reader over the new checkpoint.
+    expect(hostItems(sessionsRoot(), f.id)).toContainEqual(
+      expect.objectContaining({ type: "agentMessage", text: { text: "synthetic answer" } }),
+    );
+  } finally {
+    cleanupHistoryFixtures();
+  }
   expect(() => f.recorder.recordIndependentOutput({ type: "error", error: "late" })).toThrow();
   const next = new ExternalRuntimeSessionRecorder(f.id, directory, "fixture", "codex");
   f.snapshots.append(f.id, next.beginTurn({ text: "explicit new question" }));
@@ -188,19 +261,10 @@ test("a fresh plan finishes failed snapshot retirement without another epoch", a
   );
 });
 
-test("backs up current and legacy projections for every Main catalog alias", async () => {
+test("recovery ignores old renderer caches even under the canonical Session id", async () => {
   const f = fixture();
-  const { SessionCatalogStore } = await import("./session-catalog-store.js");
-  await new SessionCatalogStore().importLegacy({
-    project: {
-      sessions: [
-        { id: "ui-alias", engineSessionId: f.id, title: "synthetic", createdAt: 1, updatedAt: 1 },
-      ],
-      activeSessionId: "ui-alias",
-    },
-  });
   const hash = createHash("sha256")
-    .update(JSON.stringify(["project", "ui-alias"]))
+    .update(JSON.stringify(["__no_repo__", f.id]))
     .digest("hex");
   for (const kind of ["transcript-cache", "legacy-transcript-cache"]) {
     const path = join(directory, "desktop", kind);
@@ -216,10 +280,12 @@ test("backs up current and legacy projections for every Main catalog alias", asy
   const record = new SessionManager().readSessionState(f.id)!.outputHistoryRecovery!;
   const archive = join(sessionsRoot(), f.id, ".output-history-recovery", record.recoveryId);
   const aliases = readdirSync(archive).filter((name) => /^(current|legacy)-/.test(name));
-  expect(aliases.length).toBe(2);
-  expect(
-    aliases.map((name) => JSON.parse(readFileSync(join(archive, name), "utf8")).synthetic).sort(),
-  ).toEqual(["legacy-transcript-cache", "transcript-cache"]);
+  expect(aliases).toEqual([]);
+  for (const kind of ["transcript-cache", "legacy-transcript-cache"]) {
+    expect(readFileSync(join(directory, "desktop", kind, hash + ".json"), "utf8")).toEqual(
+      JSON.stringify({ synthetic: kind }),
+    );
+  }
 });
 
 test.each(["throw", "blocked"])(
@@ -289,4 +355,109 @@ test("a failed cross-viewer retirement retains the write fence and retries witho
     first,
   );
   expect(f.closed()).toBe(1);
+});
+
+test("an explicitly recovered registered Session reopens under the checkpoint's new identity only", async () => {
+  const f = fixture({ registered: true });
+  const v2 = f.registered!;
+  const before = v2.identity(f.id);
+  expect(before).toEqual(expect.any(String));
+  const plan = await f.service.plan(f.id, f.caller);
+  if (plan.status !== "ready") throw new Error("fixture plan failed");
+  expect(v2.identity(f.id)).toBe(before);
+  const input = { planId: plan.planId, acceptHistoricalGap: true as const };
+  expect((await f.service.apply(f.id, input, f.caller)).status).toBe("applied");
+  const after = v2.identity(f.id);
+  expect(after).toBe(new SessionManager().readSessionState(f.id)!.outputCoverageIdentity!);
+  expect(after).not.toBe(before);
+  expect(v2.store.recoveryRebindPending(f.id)).toBe(false);
+  expect(() => assertOutputHistoryWriteAvailable(f.id)).not.toThrow();
+  expect(f.retired()).toBe(1);
+  // A repeated confirmation neither publishes another epoch nor moves anything.
+  const recoveryId = new SessionManager().readSessionState(f.id)!.outputHistoryRecovery!.recoveryId;
+  expect((await f.service.apply(f.id, input, f.caller)).status).toBe("applied");
+  expect(new SessionManager().readSessionState(f.id)!.outputHistoryRecovery!.recoveryId).toBe(
+    recoveryId,
+  );
+  expect(v2.identity(f.id)).toBe(after);
+  expect(f.closed()).toBe(1);
+  v2.store.close();
+});
+
+test("a registration fault after Core commits keeps the write fence until the same confirmation settles it", async () => {
+  const f = fixture({ registered: true });
+  const v2 = f.registered!;
+  const plan = await f.service.plan(f.id, f.caller);
+  if (plan.status !== "ready") throw new Error("fixture plan failed");
+  const input = { planId: plan.planId, acceptHistoricalGap: true as const };
+  f.fault.settle = 1;
+  expect(await f.service.apply(f.id, input, f.caller)).toMatchObject({
+    status: "blocked",
+    reason: "storage_error",
+  });
+  const recoveryId = new SessionManager().readSessionState(f.id)!.outputHistoryRecovery!.recoveryId;
+  // No reader admits the half-finished change, and no writer crosses it.
+  expect(v2.identity(f.id)).toBeNull();
+  expect(() => assertOutputHistoryWriteAvailable(f.id)).toThrow();
+  expect(f.retired()).toBe(0);
+  expect((await f.service.apply(f.id, input, f.caller)).status).toBe("applied");
+  expect(v2.identity(f.id)).toEqual(expect.any(String));
+  expect(() => assertOutputHistoryWriteAvailable(f.id)).not.toThrow();
+  expect(new SessionManager().readSessionState(f.id)!.outputHistoryRecovery!.recoveryId).toBe(
+    recoveryId,
+  );
+  expect(f.retired()).toBe(1);
+  expect(f.closed()).toBe(1);
+  v2.store.close();
+});
+
+test("after a Main restart the authorized recovery status finishes only the prepared change", async () => {
+  const f = fixture({ registered: true });
+  const v2 = f.registered!;
+  const plan = await f.service.plan(f.id, f.caller);
+  if (plan.status !== "ready") throw new Error("fixture plan failed");
+  f.fault.settle = 1;
+  await f.service.apply(f.id, { planId: plan.planId, acceptHistoricalGap: true }, f.caller);
+  expect(v2.identity(f.id)).toBeNull();
+  // The process exits: its in-memory fence goes with it, the SQLite preparation stays.
+  (f.service as any).pendingRetirement.get(f.id)();
+  const restarted = f.restart();
+  f.revoke();
+  await expect(restarted.status(f.id, f.caller)).rejects.toThrow("revoked");
+  expect(v2.identity(f.id)).toBeNull();
+  expect(v2.store.recoveryRebindPending(f.id)).toBe(true);
+  f.unrevoke();
+  expect(await restarted.status(f.id, f.caller)).toMatchObject({
+    incomplete: false,
+    historicalGap: true,
+  });
+  expect(v2.identity(f.id)).toBe(
+    new SessionManager().readSessionState(f.id)!.outputCoverageIdentity!,
+  );
+  expect(v2.store.recoveryRebindPending(f.id)).toBe(false);
+  expect(() => assertOutputHistoryWriteAvailable(f.id)).not.toThrow();
+  expect(f.retired()).toBe(1);
+  // Nothing further is owed: another status neither fences nor retires again.
+  await restarted.status(f.id, f.caller);
+  expect(f.retired()).toBe(1);
+  v2.store.close();
+});
+
+test("a registration that no longer matches stops recovery before Core publishes a checkpoint", async () => {
+  const f = fixture({ registered: true });
+  const v2 = f.registered!;
+  const plan = await f.service.plan(f.id, f.caller);
+  if (plan.status !== "ready") throw new Error("fixture plan failed");
+  // The registered row belongs to a different Session generation on disk.
+  const state = new SessionManager().readSessionState(f.id)!;
+  new SessionManager().updateSessionState(f.id, { startedAt: state.startedAt + 1 } as never);
+  expect(
+    await f.service.apply(f.id, { planId: plan.planId, acceptHistoricalGap: true }, f.caller),
+  ).toMatchObject({ status: "blocked" });
+  const after = new SessionManager().readSessionState(f.id)!;
+  expect(after.outputCoverage?.unpaired).toBe(true);
+  expect(after.outputHistoryRecovery).toBeUndefined();
+  expect(v2.store.recoveryRebindPending(f.id)).toBe(false);
+  expect(() => assertOutputHistoryWriteAvailable(f.id)).not.toThrow();
+  v2.store.close();
 });

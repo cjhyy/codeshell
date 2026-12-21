@@ -5,14 +5,8 @@ import type { RemoteApp } from "../hooks/useRemoteApp.js";
 /** One gate for both room settings; the Host remains the authority on changes. */
 type RoomControls = Pick<
   RemoteApp,
-  | "status"
-  | "activeRoom"
-  | "outputHistoryFailed"
-  | "ccModeRequest"
-  | "approvals"
-  | "chat"
-  | "turnQueue"
-> & { loading: { roomHistory?: boolean } };
+  "status" | "activeRoom" | "ccModeRequest" | "approvals" | "chat" | "turnQueue"
+> & { loading: { roomOpening?: boolean } };
 
 export function cliSessionControlBlock(
   app: RoomControls,
@@ -26,12 +20,11 @@ export function cliSessionControlBlock(
   const room = app.activeRoom;
   if (!room) return reason("loadingSettings");
   if (room.observing) return reason("observe");
-  if (app.outputHistoryFailed) return reason("recoverHistory");
   if (app.ccModeRequest?.switching)
     return app.ccModeRequest.modelKey !== undefined
       ? reason("switchingModel")
       : reason("switchingPermission");
-  if (app.loading.roomHistory) return reason("loadingHistory");
+  if (app.loading.roomOpening) return reason("loadingHistory");
   if (app.approvals.some((approval) => approval.roomId === room.id && !approval.asynchronous))
     return reason("pendingApprovals");
   if (app.chat.run === "running" || app.chat.run === "waiting") return reason("activeTask");

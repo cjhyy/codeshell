@@ -1,12 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
-import type { StreamEvent } from "@cjhyy/code-shell-core";
 import { NativeOutputHistoryRecoveryController } from "./app/NativeOutputHistoryRecovery";
 import { ChatView, type AttachmentSelection } from "./ChatView";
 import { emptyComposerMetadata, type ComposerMetadata } from "./chat/composerMetadata";
 import { useProjectRuntimeSelection } from "./projects/useProjectRuntimeSelection";
 import { useCloudProjectRuntime } from "./runtime/useCloudProjectRuntime";
 import { CloudProjectWorkspace } from "./runtime/CloudProjectWorkspace";
-import type { ContextPackageCreatedOptions } from "./MessageStream";
 import { Sidebar } from "./app/AppSidebar";
 import { ResponsiveSidebar, SIDEBAR_NAVIGATION_ID } from "./app/ResponsiveSidebar";
 import { useResponsiveSidebar } from "./app/useResponsiveSidebar";
@@ -29,13 +27,11 @@ import {
 import { TopBar } from "./TopBar";
 import { WorkspaceWelcome } from "./chat/WorkspaceWelcome";
 import { usePetSprite } from "./app/useAppPetSprite";
-import { summarizeLiveActivity } from "./topbar/liveActivity";
 import { notifyAgentDone } from "./topbar/SessionNoticeBell";
 // InspectorPanel removed — tool details now live inline in the chat
 // stream's expandable tool cards (no dedicated detail pane).
 import { useToast } from "./ui/ToastProvider";
 import { useSessionIndices } from "./app/useSessionIndices";
-import { useProtectedTranscriptBuckets } from "./app/useIdleTranscriptEviction";
 import { useOptionalConfirm } from "./ui/DialogProvider";
 import { useT } from "./i18n/I18nProvider";
 import { ensureDigitalHumanRequirements } from "./digital-humans/profileRequirements";
@@ -44,30 +40,16 @@ import { boundExecutionRoute, draftExecutionRoute } from "./app/draftExecutionRo
 import { startOnBaseFromApp } from "./app/startSessionOnBase";
 import { runtimeBasesFromDirectory } from "../shared/profile-runtime-bases";
 import { sessionProfileChoice, type SessionProfileChoice } from "./sessionProfileChoice";
+import { type ActiveGoal, type ApprovalState, type AskUserAnswerHandler } from "./types";
 import {
-  INITIAL_STATE,
-  type ActiveGoal,
-  type MessagesReducerState,
-  type ApprovalState,
-  type AskUserAnswerHandler,
-  type TaskListMessage,
-} from "./types";
-import { transcriptsReducer, type TranscriptsMap } from "./transcriptsReducer";
-import {
-  saveTranscript,
-  loadSessionIndex,
-  saveSessionIndex,
   unbindWorkspaceProfileEverywhere,
   createSession,
-  bindEngineSession,
-  setActiveSession,
   NO_REPO_KEY,
   bucketKey,
   projectBucketSegment as projectBucketSegmentFor,
   migrateBucketOverride,
   setSessionWorkspaceProfileLocal,
   setSessionProfileChoiceLocal,
-  type SessionIndex,
 } from "./transcripts";
 import { resolveAttachmentSessionId } from "./attachmentSession";
 import { buildPathAttachment, sha256FromDataUrl, type ImageAttachment } from "./chat/attachments";
@@ -75,13 +57,13 @@ import { findAskUserOrigin, findOwnedAskUserOrigin } from "./streamRouting";
 import { approvalKey, waitingForYouCount } from "./approvals/approvalRecords";
 import { useNowAtDeadlines } from "./approvals/useNowAtDeadlines";
 import { usePendingNotices } from "./app/usePendingNotices";
-import type { PendingQuestion } from "./app/questionCards";
+import type { PendingQuestion, QuestionDispatch, QuestionHolders } from "./app/questionCards";
+import { EMPTY_MAIN_CHAT, mainChatReducer, type MainChatLocalMap } from "./app/mainChatLocal";
+import { useBucketRuntime } from "./app/useBucketRuntime";
 import { statusForBucket, type SessionStatus } from "./sessionStatus";
 import type { AgentPanelHostRequest, AgentPanelHostResponse } from "../shared/agent-panels";
 import type {
   ApprovalRequestEnvelope,
-  MobilePermissionMode,
-  MobilePermissionModeSnapshotEntry,
   PetPeek,
   SelectionForkSessionResult,
   SummaryForkSessionResult,
@@ -94,7 +76,6 @@ import {
   projectLabel,
   trackedProjectFromRegistry,
 } from "./projects";
-import { foldTranscript } from "./automation/foldTranscript";
 import { type SerialTaskQueue, type QueuedInputState } from "./queuedInput";
 import { loadView, saveView, type ViewState } from "./view";
 import { useTaskInboxFeature } from "./task-inbox/useTaskInboxFeature";
@@ -108,9 +89,8 @@ import { SessionSearchModal } from "./shell/SessionSearchModal";
 import { SearchBar } from "./shell/SearchBar";
 import { TrustGate } from "./workspace-trust/TrustGate";
 import { loadGitPrefs } from "./gitPrefs";
-import { createEventCoalescer } from "./streamCoalescer";
 import { fromSettingsPermissionMode, type PermissionMode } from "./chat/PermissionPill";
-import { copyContextPackageOverrides, handoffSummaryFromTurn } from "./contextSelection";
+import { finishContextPackage, type ContextPackageCreatedOptions } from "./contextSelection";
 import { MAX_HANDOFF_CHARS } from "./externalRuntimeRun";
 import { parseExternalRuntimeModelKey } from "../shared/external-runtime-models";
 import type { ModelOption } from "./chat/ModelPill";
@@ -135,12 +115,16 @@ import {
   parsePanelBucket,
   resolveMainComposerBucket,
   shouldShowPanelDockFallback,
-  toMobilePermissionMode,
   type ComposerDraftsMap,
 } from "./app/appUtils";
 import { useBucketOverrides } from "./app/useBucketOverrides";
-import { useTranscriptBuckets } from "./app/useTranscriptBuckets";
-import { useAutomationSessionImport } from "./app/useAutomationSessionImport";
+import { readSummary } from "./app/workbenchInput";
+import { toCorePermissionMode } from "./chat/PermissionPill";
+import { captureWorkbenchPort, workbenchClient } from "./session-connection";
+import { useWorkbenchRecovery } from "./app/useWorkbenchRecovery";
+import { useCloudMatchCount } from "./runtime/useCloudMatchCount";
+import { goalFromStatus, useWorkbenchFeed } from "./app/useWorkbenchFeed";
+import { workbenchDirectory } from "./workbenchDirectory";
 import { useMimiPresence } from "./app/useMimiPresence";
 import { useSessionNavigation } from "./app/useSessionNavigation";
 import { useNewProjectDialog } from "./projects/NewProjectDialog";
@@ -175,12 +159,11 @@ import { useActiveSessionUiAuthority } from "./sessionUiAuthority";
 import { readReviewAvailability, useReviewAvailability } from "./panels/useReviewAvailability";
 import { useTrackedProjects } from "./app/useTrackedProjects";
 import { useProjectRegistrySync } from "./app/useProjectRegistrySync";
-import { useExternalRuntimeModelCatalog, useSelectedExternalRuntimeModel } from "./app/useExternalRuntimeModels";
 import {
-  noteDesktopModelChoice,
-  useSessionModelReconcile,
-  type WorkbenchModelRoute,
-} from "./app/useSessionModelReconcile";
+  useExternalRuntimeModelCatalog,
+  useSelectedExternalRuntimeModel,
+} from "./app/useExternalRuntimeModels";
+import { useSessionModelReconcile, type WorkbenchModelRoute } from "./app/useSessionModelReconcile";
 
 // Large, low-frequency pages stay off the chat startup path. Each route keeps
 // its own visible loading state through the Suspense boundaries below.
@@ -223,9 +206,6 @@ function PageLoading({ label }: { label: string }) {
   );
 }
 
-/** Per-message search match counts for the current query (see matchCount). */
-const searchMatchCounts = new WeakMap<object, { query: string; count: number }>();
-
 function App() {
   useThemeAudio();
   const toast = useToast();
@@ -254,7 +234,9 @@ function App() {
     previewMimi,
     retryMimi,
   } = useMimiPresence();
-  const [transcripts, dispatch] = useReducer(transcriptsReducer, {} as TranscriptsMap);
+  // Every conversation's history comes from the Session client. Each keeps only
+  // its question cards and Goal control state locally (quick chats included).
+  const [mainChat, dispatchMain] = useReducer(mainChatReducer, {} as MainChatLocalMap);
   const [approval, setApproval] = useState<ApprovalState>(null);
   const [approvalQueue, setApprovalQueue] = useState<ApprovalRequestEnvelope[]>([]);
   const [pendingQuestions, setPendingQuestions] = useState<PendingQuestion[]>([]);
@@ -287,7 +269,9 @@ function App() {
   const [unreadBuckets, setUnreadBuckets] = useState<Set<string>>(() => new Set());
   const [projects, setProjects] = useTrackedProjects();
   const [activeProjectId, setActiveProjectId] = useState<string | null>(() =>
-    loadActiveProjectId(),
+    workbenchDirectory.activeProject === undefined
+      ? loadActiveProjectId()
+      : workbenchDirectory.activeProject!,
   );
   const [view, setView] = useState<ViewState>(() => loadView((mode) => PAGE_REGISTRY.has(mode)));
   const {
@@ -369,7 +353,7 @@ function App() {
   const [collapsedProjects, setCollapsedProjects] = useState<Set<string>>(new Set());
   const [revealedSessionIds, setRevealedSessionIds] = useState<Record<string, string>>({});
 
-  const { sessionIndices, setSessionIndices, archivedPetSessionIds } = useSessionIndices();
+  const { sessionIndices, archivedPetSessionIds } = useSessionIndices();
   const locallyCreatedSessionIdsRef = useRef<Set<string>>(new Set());
   const pendingAttachmentRootsRef = useRef(new Map<string, PendingAttachmentRoot>());
 
@@ -382,7 +366,7 @@ function App() {
    * back-to-back setSessionIndices calls clobbering each other.
    */
   const ensureActiveSession = (projectId: string | null): string => {
-    const active = loadSessionIndex(projectId).activeSessionId;
+    const active = workbenchDirectory.project(projectId).activeSessionId;
     if (active) return active;
     const { sessionId } = createSession(projectId);
     locallyCreatedSessionIdsRef.current.add(sessionId);
@@ -423,13 +407,14 @@ function App() {
     });
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const [starterBasesRevision, setStarterBasesRevision] = useState(0);
-  const { models: externalRuntimeModels, removeModel: removeExternalModel } = useExternalRuntimeModelCatalog(
-    sessionUiAuthority.configurationAvailable,
-    settingsRevision,
-    modelPickerOpen,
-    starterBasesRevision,
-    sessionUiAuthority.configurationTarget,
-  );
+  const { models: externalRuntimeModels, removeModel: removeExternalModel } =
+    useExternalRuntimeModelCatalog(
+      sessionUiAuthority.configurationAvailable,
+      settingsRevision,
+      modelPickerOpen,
+      starterBasesRevision,
+      sessionUiAuthority.configurationTarget,
+    );
   // A sidebar click changes the transcript immediately. Give secondary toolbar
   // and repository reads a chance to disappear if the user keeps navigating.
   const [settledSession, setSettledSession] = useState(activeEngineSessionId);
@@ -523,17 +508,18 @@ function App() {
     activeBucket,
     activeEngineSessionId,
     setModelOverrides,
-    pendingFirstRun,
+    pendingFirstRun || (Boolean(window.codeshell.sessionV3) && busyKeys.has(activeBucket)),
+    activeProjectId,
   );
-  // Overrides from disk or localStorage are presentation state. A bound
+  // A bound
   // session needs a resolved identity or an explicit choice for its next turn.
   const currentWorkbenchModelRoute = (bucket: string): WorkbenchModelRoute => {
     const { projectBucketSegment, projectId, sessionId } = parsePanelBucket(bucket);
     const override = modelOverrides[bucket];
     const summary = sessionId
-      ? (sessionIndices[projectBucketSegment] ?? loadSessionIndex(projectId)).sessions.find(
-          (row) => row.id === sessionId,
-        )
+      ? (
+          sessionIndices[projectBucketSegment] ?? workbenchDirectory.project(projectId)
+        ).sessions.find((row) => row.id === sessionId)
       : undefined;
     // Not run yet: explicit Session model → effective profile preference → default.
     if (!sessionId || (summary?.pendingFirstRun && !summary.engineSessionId))
@@ -573,13 +559,14 @@ function App() {
   );
   const modelRoute = currentWorkbenchModelRoute(activeBucket);
   const activeModelKey = sessionUiAuthority.configurationAvailable
-    ? ("key" in modelRoute ? modelRoute.key : modelRoute.held?.key) ?? null
+    ? (("key" in modelRoute ? modelRoute.key : modelRoute.held?.key) ?? null)
     : null;
   const pendingModelReconcile = "reason" in modelRoute && modelRoute.reason === "loading";
-  const sessionModelError = "reason" in modelRoute
-    ? ("message" in modelRoute && modelRoute.message) ||
-      t(pendingModelReconcile ? "misc.app.readingSessionModel" : "misc.app.reselectSessionModel")
-    : undefined;
+  const sessionModelError =
+    "reason" in modelRoute
+      ? ("message" in modelRoute && modelRoute.message) ||
+        t(pendingModelReconcile ? "misc.app.readingSessionModel" : "misc.app.reselectSessionModel")
+      : undefined;
   const selectedExternalModel = useSelectedExternalRuntimeModel(
     activeModelKey,
     externalRuntimeModels,
@@ -620,9 +607,13 @@ function App() {
     text: "",
     attachments: EMPTY_ATTACHMENTS,
   };
-  const mainComposerBucket = (opts?: { bucket?: string; continueGoal?: boolean; goalReplyKey?: string }) =>
+  const mainComposerBucket = (opts?: {
+    bucket?: string;
+    continueGoal?: boolean;
+    goalReplyKey?: string;
+  }) =>
     activeSessionId && parsePanelBucket(activeBucketRef.current).sessionId
-      ? opts?.bucket ?? activeBucket
+      ? (opts?.bucket ?? activeBucket)
       : resolveMainComposerBucket(opts, activeBucket, activeBucketRef.current);
   const setComposerDraftText: React.Dispatch<React.SetStateAction<string>> = (next) => {
     setComposerDrafts((prev) => {
@@ -632,7 +623,11 @@ function App() {
       if (text === current.text && (text || !current.retryClientMessageId)) return prev;
       return {
         ...prev,
-        [targetBucket]: { ...current, text, retryClientMessageId: text ? current.retryClientMessageId : undefined },
+        [targetBucket]: {
+          ...current,
+          text,
+          retryClientMessageId: text ? current.retryClientMessageId : undefined,
+        },
       };
     });
   };
@@ -698,7 +693,6 @@ function App() {
   const queuedSeqRef = useRef<number>(0);
   // Compatibility path for old main/preload builds that announced a mobile
   // turn without a generated clientMessageId.
-  const mobileAnnounceSeqRef = useRef<number>(0);
   const downgradeRunQueueRef = useRef<SerialTaskQueue>({ tail: Promise.resolve() });
   /**
    * Per-bucket timestamp of when the current turn went busy, so a manual Stop
@@ -714,10 +708,13 @@ function App() {
    */
   const engineToBucketRef = useRef<Map<string, string>>(new Map());
   const approvalBucketsRef = useRef<Map<string, string>>(new Map());
-  // Live mirror of transcripts so long-lived event listeners (onApprovalResolved,
-  // which is registered once with a [toast]-only dep) can find an ask_user card
-  // by requestId without capturing a stale transcripts snapshot.
-  const transcriptsRef = useRef(transcripts);
+  // Live mirror so long-lived event listeners (onApprovalResolved, registered
+  // once with a [toast]-only dep) can find a question card by requestId.
+  const mainChatRef = useRef(mainChat);
+  // Every conversation's question cards.
+  const questionHolders: QuestionHolders = mainChat;
+  const questionHoldersRef = useRef(questionHolders);
+  const dispatchQuestion = useCallback<QuestionDispatch>((action) => dispatchMain(action), []);
   /** Latest local Goal mutation per session bucket. Prevents a slower failed
    *  edit from rolling back a newer pause/edit/delete without letting an
    *  operation in another tab suppress this bucket's reconciliation. */
@@ -735,21 +732,7 @@ function App() {
    * the recovery path after a renderer remount.
    */
   const sessionIndicesRef = useRef(sessionIndices);
-  /** Per-bucket event coalescers — buffer rapid text_delta / tool_use_args_delta. */
-  const coalescersRef = useRef<Map<string, ReturnType<typeof createEventCoalescer>>>(new Map());
-  /** Max snapshot seq currently buffered inside each bucket's coalescer window. */
-  const coalescerSeqRef = useRef<Map<string, number>>(new Map());
   const permissionModeRef = useRef<PermissionMode | null>(permissionMode);
-  /**
-   * Per-bucket permission resolver for the mount-time approval listener
-   * (which closes over stale state). Only explicit per-session choices live
-   * here. Approval defaults are resolved against the requesting Session, never
-   * the foreground page's configuration.
-   */
-  const permissionOverrideForBucketRef = useRef<(bucket: string) => PermissionMode | null>(
-    () => null,
-  );
-
   // A persisted project-config route can outlive a removed project. Fail back
   // to chat instead of leaving a full-page overlay with no project to render.
   useEffect(() => {
@@ -781,7 +764,7 @@ function App() {
       const sessionId = resolveAttachmentSessionId(
         liveBucket.sessionId,
         sessionIndices[projectBucketSegmentFor(projectId)]?.sessions ??
-          loadSessionIndex(projectId).sessions,
+          workbenchDirectory.project(projectId).sessions,
       );
       const engineSessionId = sessionId ?? liveBucket.sessionId;
       if (
@@ -794,9 +777,9 @@ function App() {
           pin: pendingAttachmentRootsRef.current.get(liveBucket.sessionId),
           projectId,
           sessionId: liveBucket.sessionId,
-          summary: loadSessionIndex(projectId).sessions.find(
-            (candidate) => candidate.id === liveBucket.sessionId,
-          ),
+          summary: workbenchDirectory
+            .project(projectId)
+            .sessions.find((candidate) => candidate.id === liveBucket.sessionId),
           locallyCreated: locallyCreatedSessionIdsRef.current.has(liveBucket.sessionId),
           noRepoCwd: noRepoCwdRef.current,
           authority: sessionUiAuthority,
@@ -810,13 +793,13 @@ function App() {
     if (!cwd) return null;
 
     const draftBucket = bucketKey(projectId, null);
-    const { index, sessionId } = createSession(projectId);
+    const { sessionId } = createSession(projectId);
     locallyCreatedSessionIdsRef.current.add(sessionId);
     const pin = pinPendingAttachmentRoot(projectId, cwd, noRepoCwdRef.current, sessionUiAuthority);
     if (pin) pendingAttachmentRootsRef.current.set(sessionId, pin);
     const nextBucket = bucketKey(projectId, sessionId);
     activeBucketRef.current = nextBucket;
-    setSessionIndices((prev) => ({ ...prev, [projectBucketSegmentFor(projectId)]: index }));
+
     setComposerDrafts((prev) => {
       const current = prev[draftBucket];
       if (!current) return prev;
@@ -936,36 +919,11 @@ function App() {
   }, []);
   useProjectRegistrySync({
     setProjects,
-    setSessionIndices,
     setActiveProjectId,
     setPermissionOverrides,
     setModelOverrides,
     setGoalOverrides,
   });
-  useEffect(() => {
-    const entries: MobilePermissionModeSnapshotEntry[] = [];
-    const seen = new Set<string>();
-    const add = (sessionId: string | undefined, mode: MobilePermissionMode): void => {
-      if (!sessionId || seen.has(sessionId)) return;
-      seen.add(sessionId);
-      entries.push({ sessionId, mode });
-    };
-    for (const [projectBucketSegment, index] of Object.entries(sessionIndices)) {
-      const projectId = projectBucketSegment === GLOBAL_KEY ? null : projectBucketSegment;
-      for (const s of index.sessions) {
-        const bucket = bucketKey(projectId, s.id);
-        const mode = toMobilePermissionMode(permissionOverrides[bucket] ?? defaultPermissionMode);
-        if (!mode) continue;
-        add(s.engineSessionId ?? s.id, mode);
-        add(s.id, mode);
-      }
-    }
-    void window.codeshell.mobileRemote
-      .updatePermissionModes(entries)
-      .catch((err) =>
-        window.codeshell.log("mobile.permissionModes.update.failed", { error: String(err) }),
-      );
-  }, [sessionIndices, permissionOverrides, defaultPermissionMode]);
   useEffect(() => {
     saveActiveProjectId(activeProjectId);
   }, [activeProjectId]);
@@ -976,8 +934,9 @@ function App() {
     activeBucketRef.current = activeBucket;
   }, [activeBucket]);
   useEffect(() => {
-    transcriptsRef.current = transcripts;
-  }, [transcripts]);
+    mainChatRef.current = mainChat;
+    questionHoldersRef.current = questionHolders;
+  }, [mainChat, questionHolders]);
   // Fetch the no-repo sandbox cwd once; a no-repo send passes it explicitly.
   useEffect(() => {
     window.codeshell
@@ -994,10 +953,6 @@ function App() {
   useEffect(() => {
     permissionModeRef.current = permissionMode;
   }, [permissionMode]);
-  useEffect(() => {
-    permissionOverrideForBucketRef.current = (bucket: string): PermissionMode | null =>
-      permissionOverrides[bucket] ?? null;
-  }, [permissionOverrides]);
 
   useEffect(() => {
     const refreshSettings = (event: Event): void => {
@@ -1070,46 +1025,41 @@ function App() {
   // "draft" state. A real session row only appears after the user
   // actually sends a message (see `send` below).
 
-  const protectedTranscriptBuckets = useProtectedTranscriptBuckets(
-    busyKeys,
-    queuedInputs,
-    sessionStatusMap,
-  );
-  const transcriptHistory = useTranscriptBuckets({
-    activeProjectId,
-    activeSessionId,
-    activeBucket,
-    activeProjectBucketSegment,
-    sessionIndices,
-    transcripts,
-    dispatch,
-    runningBucketRef,
+  const { setBusyForKey } = useBucketRuntime({
     busySinceRef,
     setBusyKeys,
-    protectedBuckets: protectedTranscriptBuckets,
   });
-  const { state, awaitingHydration, historyLoading, historyFailed, appliedSeqRef, setBusyForKey } =
-    transcriptHistory;
+  const mainLocal = mainChat[activeBucket] ?? EMPTY_MAIN_CHAT;
+  const activeGoal = mainLocal.activeGoal;
 
-  // A preview can render before the canonical transcript joins it. External
-  // startup must not build a handoff from that incomplete projection.
+  const feed = useWorkbenchFeed({
+    search: searchQuery,
+    review: reviewAvailability.available,
+    sessionId: cloudSelected ? null : activeEngineSessionId,
+    projectId: activeProjectId,
+    bucket: activeBucket,
+    pending: pendingFirstRun,
+    setBusyForKey,
+    queuedInputs,
+    setQueuedInputs,
+    steeredIdsRef,
+    injectedSteerIdsRef,
+    dispatchMain,
+  });
+
+  const recovery = useWorkbenchRecovery(
+    workbenchClient(),
+    pendingFirstRun || cloudSelected ? null : activeEngineSessionId,
+    activeProjectId,
+    activeSessionId,
+    feed.phase,
+  );
+  // Only the selected v3 view may supply external handoff context.
   const externalHandoffPending =
-    !!activeEngineSessionId && !pendingFirstRun && isExternalRuntimeModelKey(activeModelKey) &&
-    (awaitingHydration || historyLoading);
-
-  // The "正在思考…" live line shows whenever a turn is busy. Normally
-  // streamingAssistantId flips it on once stream_request_start arrives; but on
-  // the "打断接力" path (stop → re-send queued input) the new turn is busy with
-  // its user bubble appended BEFORE stream_request_start, and the killed turn's
-  // streaming id was cleared by turn_end. So also light up while busy with the
-  // last message being the just-sent user message — closing the gap that left
-  // the relayed turn with no thinking indicator. (interrupt-relay fix)
-  const lastMessage = state.messages[state.messages.length - 1];
-  const liveTurnActive =
-    (busy && (state.streamingAssistantId !== null || lastMessage?.kind === "user")) ||
-    // 引导打断 gap: turn cancelled, merged re-send pending on the next tick.
-    // Keep the indicator lit so the user sees work is still happening. (#3)
-    relayingBuckets.has(activeBucket);
+    !!activeEngineSessionId &&
+    !pendingFirstRun &&
+    isExternalRuntimeModelKey(activeModelKey) &&
+    (feed.phase === "loading" || feed.phase === "failed");
 
   const markViewedPetCompletions = useCallback(
     (sessionId?: string): void => {
@@ -1176,18 +1126,9 @@ function App() {
     });
   }, [openPetPage, petDispatch]);
 
-  const { diskSessionCatalog, loadDiskSessionCatalogPage } = useAutomationSessionImport({
-    sessionIndicesRef,
-    setSessionIndices,
-    setProjects,
-  });
-
   const autoCompaction = useHostSubscriptions({
-    services: { toast, t, dispatch },
+    services: { toast, t, dispatchQuestion },
     routing: {
-      coalescersRef,
-      coalescerSeqRef,
-      appliedSeqRef,
       engineToBucketRef,
       sessionIndicesRef,
       runningBucketRef,
@@ -1195,29 +1136,20 @@ function App() {
       steeredIdsRef,
       activeBucketRef,
       quickChatSessionsRef,
-      transcriptsRef,
+      questionHoldersRef,
     },
-    permissions: {
-      approvalBucketsRef,
-      permissionOverrideForBucketRef,
-      setApprovalQueue,
-      setApproval,
-      setPermissionOverrides,
-      setPendingQuestions,
-    },
+    permissions: { approvalBucketsRef, setApprovalQueue, setApproval, setPendingQuestions },
     sessions: {
       setQueuedInputs,
       setUnreadBuckets,
-      setSessionIndices,
-      setProjects,
       setQuickChatSessions,
       setCollapsedProjects,
       setRevealedSessionIds,
-      setModelOverrides,
     },
-    activity: { mobileAnnounceSeqRef, setBusyForKey, setLifecycle, setBusyKeys },
+    activity: { setBusyForKey, setLifecycle, setBusyKeys },
   });
 
+  const pendingPermissions = useRef(new Map<string, symbol>());
   const runController = useRunController({
     shell: { t, lang, toast, setView },
     session: {
@@ -1226,10 +1158,10 @@ function App() {
       activeBucket,
       projects,
       sessionIndices,
-      setSessionIndices,
       ensureActiveSession,
     },
     preferences: {
+      pendingPermissions,
       permissionOverrides,
       setPermissionOverrides,
       defaultPermissionMode,
@@ -1262,7 +1194,7 @@ function App() {
       compactingBucketsRef,
       setCompactingBuckets,
     },
-    transcript: { dispatch, state, transcriptsRef },
+    transcript: { mainChat, mainChatRef, dispatchMain },
     approvals: {
       approval,
       approvalQueue,
@@ -1284,11 +1216,12 @@ function App() {
     compactActiveSession,
     extendGoal,
     decideEnvelope,
-    showWelcome,
     visibleApproval,
     approvalForBucket,
     setViewMode,
   } = runController;
+  // A conversation with nothing to show yet: no Session feed, or an empty one.
+  const showWelcome = !feed.render;
   const activeQueue = queuedInputs[activeBucket] ?? [];
   const queuedGoalAnswer = activeQueue.find((item) => item.goalReplyKey);
   const queuedFollowUps = activeQueue.filter((item) => !item.goalReplyKey);
@@ -1346,7 +1279,6 @@ function App() {
       activeBucketRef,
       sessionIndices,
       sessionIndicesRef,
-      setSessionIndices,
       materializeActiveSessionForPanel,
       appendReviewDraft: composerTargets.appendText,
     },
@@ -1365,13 +1297,13 @@ function App() {
       defaultPermissionMode,
       quickChatDefaultModelKey,
       resolveEngineSessionIdForBucket,
-      dispatch,
+      forgetLocal: (bucket) => dispatchMain({ type: "forget", bucket }),
       approvalBucketsRef,
       setApprovalQueue,
       setApproval,
       setBusyForKey,
     },
-    stream: { runningBucketRef, coalescersRef, coalescerSeqRef, appliedSeqRef },
+    stream: { runningBucketRef },
     shell: { toast, t, setViewMode },
   });
 
@@ -1481,7 +1413,6 @@ function App() {
       }
     },
     sessionIndices,
-    setSessionIndices,
     setCollapsedProjects,
     setUnreadBuckets,
     setPermissionOverrides,
@@ -1496,9 +1427,18 @@ function App() {
 
   const [handleAddProject, newProjectDialog] = useNewProjectDialog(handleAddLocalProject, {
     cloudBindings: projectRuntime.bindings,
-    sandboxSource: !cloudSelected && activeEngineSessionId
-      ? { sessionId: activeEngineSessionId, messages: state.messages }
-      : undefined,
+    sandboxSource:
+      !cloudSelected && activeEngineSessionId
+        ? {
+            sessionId: activeEngineSessionId,
+            items: () => {
+              const client = workbenchClient();
+              return client?.selectedSessionId === activeEngineSessionId
+                ? (client.current?.state.items ?? [])
+                : [];
+            },
+          }
+        : undefined,
     onOpenCloudProject: async (binding) => {
       await projectRuntime.select(binding.id);
       setViewMode("chat");
@@ -1507,9 +1447,7 @@ function App() {
 
   useEffect(() => window.codeshell.onNotificationFallback?.(toast), [toast]);
   useNotificationSessionNavigation({
-    sessionIndicesRef,
     selectSession: selectVisibleSession,
-    openDiskSession: handleOpenAutomationDiskSession,
     unavailable: (sessionId) =>
       toast({ message: t("misc.toast.sessionUnavailable"), detail: sessionId, variant: "error" }),
   });
@@ -1534,9 +1472,6 @@ function App() {
     useTaskInboxFeature({
       settingsRevision,
       setView,
-      sessionIndices,
-      selectSession: handleSelectSession,
-      openDiskSession: handleOpenAutomationDiskSession,
       openHistorySession: (id) => {
         const intent = historyViewIntentRef.current.revision;
         return handleOpenHistorySession(id, () => historyViewIntentRef.current.revision === intent);
@@ -1547,19 +1482,14 @@ function App() {
       onOpenTrace: openTrace,
     });
 
-  const { onSessionRenamed, onSessionDeleted } = useSessionHistorySync({
-    untitledTitle: t("auto.sessions.untitled"),
+  const { onSessionDeleted } = useSessionHistorySync({
     sessionIndicesRef,
-    setSessionIndices,
     activeBucketRef,
     setPanelByBucket,
-    transcriptsRef,
-    dispatch,
+    mainChatRef,
+    dispatchMain,
     engineToBucketRef,
     runningBucketRef,
-    coalescersRef,
-    coalescerSeqRef,
-    appliedSeqRef,
     setBusyForKey,
     setUnreadBuckets,
     setQueuedInputs,
@@ -1649,9 +1579,7 @@ function App() {
               if (!target) return;
               setProjects((prev) => reconcileProjectsFromDiskWithRemap(registry, prev).projects);
               setActiveProjectId(target.id);
-              setSessionIndices((prev) =>
-                prev[target.id] ? prev : { ...prev, [target.id]: loadSessionIndex(target.id) },
-              );
+              void workbenchDirectory.refresh();
             });
           }
           break;
@@ -1817,7 +1745,7 @@ function App() {
     // session may reuse the request id, so the card is looked up where it is
     // shown (owner.bucket) and by the session that asked; a caller naming
     // neither is accepted only when exactly one such card exists.
-    const origin = findOwnedAskUserOrigin(transcripts, requestId, owner);
+    const origin = findOwnedAskUserOrigin(questionHolders, requestId, owner);
     if (origin === "ambiguous" || !origin) {
       window.codeshell.log("ask_user.answer_unowned", {
         requestId,
@@ -1871,7 +1799,7 @@ function App() {
     const isCurrent = runController.captureApprovalFence(originBucket, requestId);
     if (!isCurrent()) return;
     if (!(await submitAskUserAnswer(engineSessionId, requestId, answer, isCurrent, skip))) return;
-    dispatch({
+    dispatchQuestion({
       type: "ask_user_answered",
       // Mark answered in the bucket that actually holds the prompt (found above),
       // not blindly the active bucket — they differ for a background-session ask.
@@ -1895,11 +1823,29 @@ function App() {
       );
   };
 
-  const clearTranscript = (): void => {
-    dispatch({ type: "hydrate", bucket: activeBucket, state: INITIAL_STATE });
+  const saveChoice = async (
+    patch: import("@cjhyy/code-shell-core/session-v2").SessionSettingsPatch,
+  ) => {
+    if (!activeSessionId || pendingFirstRun || cloudSelected) return;
+    try {
+      const port = captureWorkbenchPort();
+      if (!port) return;
+      await port.configure(activeSessionId, activeProjectId, patch);
+      return true;
+    } catch (error) {
+      toast({ message: t("misc.session.saveFailed"), detail: String(error), variant: "error" });
+      return false;
+    }
   };
-
   const onPermissionChange = (m: PermissionMode): void => {
+    if (activeSessionId && !pendingFirstRun && !cloudSelected) {
+      const edit = Symbol();
+      pendingPermissions.current.set(activeBucket, edit);
+      void saveChoice({ permission: toCorePermissionMode(m) }).then((saved) => {
+        if (saved && pendingPermissions.current.get(activeBucket) === edit)
+          pendingPermissions.current.delete(activeBucket);
+      });
+    }
     setPermissionOverrides((prev) => {
       if (m === defaultPermissionMode) {
         const { [activeBucket]: _removed, ...rest } = prev;
@@ -1919,12 +1865,12 @@ function App() {
     // when this bucket has no explicit override yet — the user can still
     // dial it back afterward, and we never override a deliberate choice.
     if (next && permissionOverrides[activeBucket] === undefined) {
-      setPermissionOverrides((prev) => ({ ...prev, [activeBucket]: "bypass" }));
+      onPermissionChange("bypass");
     }
   };
 
   const commitModelChange = (opt: ModelOption): boolean => {
-    if (opt.supportsGoal === false && (goalEnabled || (state.activeGoal && !state.activeGoal.paused))) {
+    if (opt.supportsGoal === false && (goalEnabled || (activeGoal && !activeGoal.paused))) {
       toast({ message: t("chat.model.noGoal"), variant: "error" });
       return false;
     }
@@ -1936,15 +1882,10 @@ function App() {
       currentModelKey: activeModelKey,
       nextModelKey: opt.key,
       activeBucket,
-      activeProjectId,
-      activeProjectBucketSegment,
       activeSessionId,
-      engineSessionId: engineSessionIdForActive(),
-      promptTokens: state.promptTokens,
       setModelOverrides,
-      setSessionIndices,
-      dispatch,
     });
+    void saveChoice({ model: opt.key, effort: null });
     runController.releaseModelBlockedQueue(activeBucket, opt.key);
     return true;
   };
@@ -1982,31 +1923,7 @@ function App() {
     };
   }, [activeEngineSessionId]);
 
-  const searchMessages = cloudSelected ? (cloudRuntime?.state.messages ?? []) : state.messages;
-  const matchCount = useMemo(() => {
-    if (!searchQuery) return 0;
-    const q = searchQuery.toLowerCase();
-    return searchMessages.reduce((n, m) => {
-      const text =
-        m.kind === "user" || m.kind === "assistant" || m.kind === "thinking" || m.kind === "system"
-          ? m.text
-          : "";
-      if (!text) return n;
-      // Messages are immutable snapshots: while a query is open only the
-      // streaming tail is recounted on each batch, not the whole transcript.
-      const cached = searchMatchCounts.get(m);
-      if (cached?.query === q) return n + cached.count;
-      let count = 0;
-      const lower = text.toLowerCase();
-      let idx = lower.indexOf(q);
-      while (idx !== -1) {
-        count++;
-        idx = lower.indexOf(q, idx + q.length);
-      }
-      searchMatchCounts.set(m, { query: q, count });
-      return n + count;
-    }, 0);
-  }, [searchMessages, searchQuery]);
+  const cloudMatchCount = useCloudMatchCount(cloudSelected ? cloudRuntime : null, searchQuery);
 
   const sessionTitleForTop = activeSessionSummary?.title ?? null;
   const profileChoiceGenerationsRef = useRef(new Map<string, number>());
@@ -2041,13 +1958,11 @@ function App() {
               t,
             }),
           writeLocal: setSessionProfileChoiceLocal,
-          publishIndex: (projectId, index) =>
-            setSessionIndices((current) => ({
-              ...current,
-              [projectBucketSegmentFor(projectId)]: index,
-            })),
-          persist: (engineSessionId, next) =>
-            window.codeshell.setSessionProfileChoice(engineSessionId, next),
+          persist: async (engineSessionId, next) => {
+            if (activeSessionSummary.pendingFirstRun) return;
+            await window.codeshell.setSessionProfileChoice(engineSessionId, next);
+            await workbenchDirectory.refresh();
+          },
           notify: (message, variant) => toast({ message, ...(variant ? { variant } : {}) }),
           t,
           labelFor: (name) =>
@@ -2099,15 +2014,8 @@ function App() {
           return;
         }
 
-        const next = setSessionWorkspaceProfileLocal(
-          activeProjectId,
-          activeSessionSummary.id,
-          profileName,
-        );
-        setSessionIndices((current) => ({
-          ...current,
-          [activeProjectBucketSegment]: next,
-        }));
+        setSessionWorkspaceProfileLocal(activeProjectId, activeSessionSummary.id, profileName);
+
         await window.codeshell.setSessionWorkspaceProfile(
           activeSessionSummary.engineSessionId ?? activeSessionSummary.id,
           profileName,
@@ -2122,15 +2030,8 @@ function App() {
           toast({ message: t("digitalHumans.sessionBinding.switched", { name: label }) });
         }
       } catch (error) {
-        const rolledBack = setSessionWorkspaceProfileLocal(
-          activeProjectId,
-          activeSessionSummary.id,
-          previousProfile,
-        );
-        setSessionIndices((current) => ({
-          ...current,
-          [activeProjectBucketSegment]: rolledBack,
-        }));
+        setSessionWorkspaceProfileLocal(activeProjectId, activeSessionSummary.id, previousProfile);
+
         toast({
           message: t("digitalHumans.sessionBinding.failed", {
             message: error instanceof Error ? error.message : String(error),
@@ -2157,24 +2058,7 @@ function App() {
     ],
   );
 
-  // Live-activity summary for the TopBar status popover. Recomputed
-  // whenever messages change — cheap (single pass from the most
-  // recent user message), no allocations beyond the returned object.
-  const liveActivity = useMemo(() => summarizeLiveActivity(state.messages), [state.messages]);
-
-  // Latest TaskList snapshot — the engine replaces it in place, so we
-  // walk from the tail and take the first one we hit. Feeds the TopBar
-  // status popover's task overview.
-  const latestTasks = useMemo<TaskListMessage | null>(() => {
-    for (let i = state.messages.length - 1; i >= 0; i--) {
-      const m = state.messages[i]!;
-      if (m.kind === "task_list") return m;
-    }
-    return null;
-  }, [state.messages]);
-
-  /** After an RPC rejection/CAS miss, ask disk for the authoritative Goal.
-   *  Roll back to the local snapshot only when that reconciliation also fails. */
+  /** Only a still-selected view may confirm a rejected optimistic edit. */
   const reconcileGoalMutation = async (
     eid: string,
     bucket: string,
@@ -2184,47 +2068,21 @@ function App() {
   ): Promise<"active" | "deleted" | "superseded"> => {
     if (goalMutationSeqRef.current.get(bucket) !== mutationSeq) return "superseded";
     try {
-      const persisted = await window.codeshell.goalGet(eid);
-      if (goalMutationSeqRef.current.get(bucket) !== mutationSeq) return "superseded";
-      if (persisted.ok === false) throw new Error("goal reconciliation rejected");
-      if (persisted.goal) {
-        const persistedGoalId = persisted.goalId ?? before.goalId;
-        const sameGoal = persistedGoalId === before.goalId;
-        dispatch({
-          type: "goal_reconcile",
-          bucket,
-          expected: expectedProjection
-            ? {
-                goalId: expectedProjection.goalId,
-                revision: expectedProjection.revision,
-              }
-            : null,
-          goal: {
-            goalId: persistedGoalId,
-            revision: persisted.revision ?? (sameGoal ? before.revision : undefined),
-            objective: persisted.goal,
-            paused: persisted.paused ?? false,
-            round: sameGoal ? before.round : 0,
-            ...((persisted.setAtMs ?? (sameGoal ? before.setAtMs : undefined))
-              ? { setAtMs: persisted.setAtMs ?? before.setAtMs }
-              : {}),
-          },
-        });
-        return "active";
-      } else {
-        dispatch({
-          type: "goal_reconcile",
-          bucket,
-          expected: expectedProjection
-            ? {
-                goalId: expectedProjection.goalId,
-                revision: expectedProjection.revision,
-              }
-            : null,
-          goal: null,
-        });
-        return "deleted";
-      }
+      const client = workbenchClient();
+      const view = client?.current;
+      if (!view || !client || client.selectedSessionId !== eid) throw Error("Session changed");
+      await view.refresh();
+      if (goalMutationSeqRef.current.get(bucket) !== mutationSeq || client.current !== view)
+        return "superseded";
+      const verified = view.state.status?.activeGoal;
+      if (verified === undefined) throw Error("Goal status unavailable");
+      dispatchMain({
+        type: "goal_reconcile",
+        bucket,
+        expected: expectedProjection,
+        goal: goalFromStatus(verified),
+      });
+      return verified === null ? "deleted" : "active";
     } catch (error) {
       window.codeshell.log("goal.reconcile.failed", {
         sessionId: eid,
@@ -2232,7 +2090,7 @@ function App() {
       });
     }
     if (goalMutationSeqRef.current.get(bucket) !== mutationSeq) return "superseded";
-    dispatch({
+    dispatchMain({
       type: "goal_reconcile",
       bucket,
       expected: expectedProjection
@@ -2248,7 +2106,7 @@ function App() {
    *  local Goal mutation superseded it. */
   const mutateActiveGoal = (next: ActiveGoal, operation: "edit" | "pause" | "resume"): void => {
     const eid = engineSessionIdForActive();
-    const before = state.activeGoal;
+    const before = activeGoal;
     if (!eid || !before || !before.goalId || before.revision === undefined) return;
     const expectedGoalId = before.goalId;
     const expectedRevision = before.revision;
@@ -2260,16 +2118,13 @@ function App() {
     const mutationSeq = (goalMutationSeqRef.current.get(bucket) ?? 0) + 1;
     goalMutationSeqRef.current.set(bucket, mutationSeq);
     markGoalPending(bucket, true);
-    dispatch({
-      type: "stream",
+    dispatchMain({
+      type: "goal_updated",
       bucket,
-      event: {
-        type: "goal_updated",
-        goalId: optimistic.goalId,
-        revision: optimistic.revision,
-        objective: optimistic.objective,
-        paused: optimistic.paused,
-      } as StreamEvent,
+      goalId: optimistic.goalId,
+      revision: optimistic.revision,
+      objective: optimistic.objective,
+      paused: optimistic.paused,
     });
 
     void (async () => {
@@ -2284,16 +2139,13 @@ function App() {
           throw new Error(result.ok ? "goal was not updated" : "goal update rejected");
         }
         if (goalMutationSeqRef.current.get(bucket) !== mutationSeq) return;
-        dispatch({
-          type: "stream",
+        dispatchMain({
+          type: "goal_updated",
           bucket,
-          event: {
-            type: "goal_updated",
-            goalId: result.goalId ?? optimistic.goalId,
-            revision: result.revision ?? optimistic.revision,
-            objective: result.goal?.trim() || optimistic.objective,
-            paused: result.paused ?? optimistic.paused,
-          } as StreamEvent,
+          goalId: result.goalId ?? optimistic.goalId,
+          revision: result.revision ?? optimistic.revision,
+          objective: result.goal?.trim() || optimistic.objective,
+          paused: result.paused ?? optimistic.paused,
         });
       } catch (error) {
         window.codeshell.log("goal.update.failed", {
@@ -2309,14 +2161,14 @@ function App() {
   };
 
   const handleUpdateGoal = (objective: string): void => {
-    const goal = state.activeGoal;
+    const goal = activeGoal;
     const nextObjective = objective.trim();
     if (!goal || !nextObjective || nextObjective === goal.objective) return;
     mutateActiveGoal({ ...goal, objective: nextObjective }, "edit");
   };
 
   const handleGoalPausedChange = (paused: boolean): void => {
-    const goal = state.activeGoal;
+    const goal = activeGoal;
     if (!goal || paused === goal.paused) return;
     mutateActiveGoal({ ...goal, paused }, paused ? "pause" : "resume");
   };
@@ -2326,7 +2178,7 @@ function App() {
   // goalClear as a runtime fallback for an older preload during hot reload.
   const handleDeleteGoal = (): void => {
     const eid = engineSessionIdForActive();
-    const before = state.activeGoal;
+    const before = activeGoal;
     if (!eid || !before || !before.goalId || before.revision === undefined) return;
     const expectedGoalId = before.goalId;
     const expectedRevision = before.revision;
@@ -2335,14 +2187,11 @@ function App() {
     const mutationSeq = (goalMutationSeqRef.current.get(bucket) ?? 0) + 1;
     goalMutationSeqRef.current.set(bucket, mutationSeq);
     markGoalPending(bucket, true);
-    dispatch({
-      type: "stream",
+    dispatchMain({
+      type: "goal_cleared",
       bucket,
-      event: {
-        type: "goal_cleared",
-        goalId: before.goalId,
-        revision: before.revision,
-      } as StreamEvent,
+      goalId: before.goalId,
+      revision: before.revision,
     });
     setGoalOverrides((prev) => ({ ...prev, [bucket]: false }));
 
@@ -2376,60 +2225,16 @@ function App() {
 
   const handleContextPackageCreated = async (
     result: SelectionForkSessionResult | SummaryForkSessionResult,
-    sourceBucket: string,
     options?: ContextPackageCreatedOptions,
   ): Promise<void> => {
-    const projectId = activeProjectId;
-    const title = result.titleSuggestion?.trim() || t("chat.contextPackage.cardTitle");
-    const previouslyActiveSessionId = loadSessionIndex(projectId).activeSessionId;
-    const created = createSession(projectId, title);
-    // Registration must not select the target before async hydration finishes.
-    // In particular, a stale package from another session remains reachable in
-    // the sidebar without stealing focus from the session the user switched to.
-    setActiveSession(projectId, previouslyActiveSessionId);
-    bindEngineSession(projectId, created.sessionId, result.sessionId);
-    const bucket = bucketKey(projectId, created.sessionId);
-    const targetOverrides = copyContextPackageOverrides({
-      sourceBucket,
-      targetBucket: bucket,
-      modelOverrides,
-      permissionOverrides,
-      goalOverrides,
-      defaultModel: defaultActiveModelKey,
-      defaultPermission: defaultPermissionMode,
-    });
-    const inheritedModel = targetOverrides.modelOverrides[bucket];
-    const inheritedPermission = targetOverrides.permissionOverrides[bucket];
-    let hydrated: MessagesReducerState;
-    try {
-      const page = window.codeshell.getSessionTranscriptPage
-        ? await window.codeshell.getSessionTranscriptPage(result.sessionId, {
-            maxBytes: 512 * 1024,
-          })
-        : { items: await window.codeshell.getSessionTranscript(result.sessionId) };
-      hydrated = foldTranscript(page.items);
-    } catch {
-      // Core already published the target atomically. Keep it reachable in the
-      // sidebar even if this one hydration read fails; selecting it later will
-      // retry the normal disk hydration path.
-      hydrated = foldTranscript([]);
-    }
-    saveTranscript(projectId, created.sessionId, hydrated);
-    engineToBucketRef.current.set(result.sessionId, bucket);
-    dispatch({ type: "hydrate", bucket, state: hydrated });
-    if (inheritedModel) {
-      noteDesktopModelChoice(bucket, inheritedModel);
-      setModelOverrides((prev) => ({ ...prev, [bucket]: inheritedModel }));
-    }
-    if (inheritedPermission) {
-      setPermissionOverrides((prev) => ({ ...prev, [bucket]: inheritedPermission }));
-    }
-    setGoalOverrides((prev) => ({ ...prev, [bucket]: false }));
-    setSessionIndices((prev) => ({
-      ...prev,
-      [projectBucketSegmentFor(projectId)]: loadSessionIndex(projectId),
-    }));
-    if (options?.shouldActivate() ?? true) handleSelectSession(projectId, created.sessionId);
+    await finishContextPackage(
+      workbenchDirectory,
+      activeProjectId,
+      result.sessionId,
+      result.titleSuggestion?.trim() || t("chat.contextPackage.cardTitle"),
+      handleSelectSession,
+      options,
+    );
   };
 
   /**
@@ -2444,18 +2249,19 @@ function App() {
     if (!sourceSessionId || busy || summaryHandoffsRef.current.has(bucket)) return;
     const clientMessageId = crypto.randomUUID();
     const sourceTitle = sessionTitleForTop?.trim();
+    const port = workbenchClient();
+    const connection = port?.hello;
     summaryHandoffsRef.current.add(bucket);
     void send(t("chat.contextPackage.summaryPrompt"), { clientMessageId, suppressGoal: true })
       .then(async () => {
-        // The run settles one render before its last message is folded.
-        let turn = handoffSummaryFromTurn([], clientMessageId);
-        for (let attempt = 0; attempt < 60 && turn.status === "pending"; attempt += 1) {
-          turn = handoffSummaryFromTurn(
-            transcriptsRef.current[bucket]?.messages ?? [],
-            clientMessageId,
-          );
-          if (turn.status === "pending") await new Promise((resolve) => setTimeout(resolve, 50));
-        }
+        if (!port) throw new Error(t("chat.contextPackage.summaryMissing"));
+        const turn = await readSummary(
+          port,
+          connection,
+          activeProjectId,
+          sourceSessionId,
+          clientMessageId,
+        );
         // A stopped or failed turn already explained itself in the stream.
         if (turn.status === "failed") return;
         if (turn.status !== "ready") throw new Error(t("chat.contextPackage.summaryMissing"));
@@ -2472,7 +2278,6 @@ function App() {
               ? { titleSuggestion: t("chat.contextPackage.summaryTitle", { title: sourceTitle }) }
               : {}),
           },
-          bucket,
           { shouldActivate: () => activeBucketRef.current === bucket },
         );
       })
@@ -2669,17 +2474,12 @@ function App() {
             panelAvailable={isChatView && !cloudSelected}
             statusAvailable={sessionChromeVisible && !cloudSelected}
             contextSelectionAvailable={
-              !cloudSelected &&
-              activeSessionId !== null &&
-              isChatView &&
-              !busy &&
-              !awaitingHydration &&
-              transcriptHistory.displayMessages === undefined
+              !cloudSelected && activeSessionId !== null && isChatView && !busy
             }
             onSelectContext={requestContextSelection}
-            activity={sessionChromeVisible && !cloudSelected ? liveActivity : undefined}
-            tasks={sessionChromeVisible && !cloudSelected ? latestTasks : null}
-            activeGoal={sessionChromeVisible && !cloudSelected ? state.activeGoal : null}
+            activity={sessionChromeVisible && !cloudSelected ? feed.overview?.activity : undefined}
+            tasks={sessionChromeVisible && !cloudSelected ? (feed.overview?.tasks ?? null) : null}
+            activeGoal={sessionChromeVisible && !cloudSelected ? activeGoal : null}
             onUpdateGoal={handleUpdateGoal}
             onGoalPausedChange={handleGoalPausedChange}
             onDeleteGoal={handleDeleteGoal}
@@ -2709,10 +2509,8 @@ function App() {
               petPendingCount={petPendingCount}
               petRunningCount={petRunningCount}
               petWidgetVisible={petWidgetVisible}
-              sessionHistoryLoading={diskSessionCatalog.loading}
-              hasMoreSessionHistory={
-                diskSessionCatalog.initialized && diskSessionCatalog.nextCursor !== null
-              }
+              sessionHistoryLoading={false}
+              hasMoreSessionHistory={false}
               sessionStatuses={sessionStatusMap}
               onSelectProject={setActiveProjectId}
               onSelectSession={(projectId, sessionId) =>
@@ -2746,9 +2544,7 @@ function App() {
               }
               onOpenPetPage={() => navigateFromSidebar(openPetPage)}
               onTogglePetWidget={togglePetWidget}
-              onLoadMoreSessionHistory={() =>
-                void loadDiskSessionCatalogPage(diskSessionCatalog.nextCursor ?? undefined)
-              }
+              onLoadMoreSessionHistory={() => void workbenchDirectory.refresh()}
               onRenameSession={handleRenameSession}
               onPinSession={handlePinSession}
               onArchiveSession={handleArchiveSession}
@@ -2782,7 +2578,7 @@ function App() {
                     value={searchQuery}
                     onChange={setSearchQuery}
                     onClose={() => setSearchOpen(false)}
-                    matchCount={matchCount}
+                    matchCount={cloudSelected ? cloudMatchCount : (feed.overview?.matches ?? 0)}
                   />
                 ) : null
               }
@@ -2863,7 +2659,6 @@ function App() {
                       );
                       if (result === "unavailable") return false;
                     },
-                    onSessionRenamed,
                     onSessionDeleted,
                   })}
                 </React.Suspense>
@@ -2900,15 +2695,7 @@ function App() {
                         ...projects.map((project) => project.id),
                         null,
                       ];
-                      const touched = unbindWorkspaceProfileEverywhere(name, projectIds);
-                      if (touched.length === 0) return;
-                      setSessionIndices((previous) => {
-                        const next = { ...previous };
-                        for (const projectId of touched) {
-                          next[projectBucketSegmentFor(projectId)] = loadSessionIndex(projectId);
-                        }
-                        return next;
-                      });
+                      unbindWorkspaceProfileEverywhere(name, projectIds);
                     }}
                     starterBases={activeProjectId ? starterBases : undefined}
                     onRefreshStarterBases={() => setStarterBasesRevision((value) => value + 1)}
@@ -2923,9 +2710,8 @@ function App() {
                           },
                           setModelOverride: (bucket, key) =>
                             setModelOverrides((previous) => ({ ...previous, [bucket]: key })),
-                          setSessionIndex: (segment, index) =>
-                            setSessionIndices((previous) => ({ ...previous, [segment]: index })),
-                          notify: (name) => toast({ message: t("digitalHumans.starter.started", { name }) }),
+                          notify: (name) =>
+                            toast({ message: t("digitalHumans.starter.started", { name }) }),
                           showChat: () => setViewMode("chat"),
                         },
                         choice,
@@ -2945,7 +2731,6 @@ function App() {
                       // user actually talks to.
                       const leadIndex = team?.lead ? Math.max(0, members.indexOf(team.lead)) : 0;
                       let activeCreatedId: string | null = null;
-                      let latestIndex: SessionIndex | null = null;
                       const roster: TeamMemberSlot[] = [];
                       members.forEach((profileName, index) => {
                         const label =
@@ -2968,16 +2753,11 @@ function App() {
                         });
                         locallyCreatedSessionIdsRef.current.add(created.sessionId);
                         if (index === leadIndex) activeCreatedId = created.sessionId;
-                        latestIndex = created.index;
                         roster.push({ profileName, sessionId: created.sessionId, label });
                       });
-                      if (!activeCreatedId || !latestIndex) return;
+                      if (!activeCreatedId) return;
                       const bucket = bucketKey(activeProjectId, activeCreatedId);
                       activeBucketRef.current = bucket;
-                      setSessionIndices((previous) => ({
-                        ...previous,
-                        [projectBucketSegmentFor(activeProjectId)]: latestIndex!,
-                      }));
                       if (team) {
                         // The brief is configuration for the agent, so it goes to
                         // the prompt (SessionState.sessionBrief → a system section),
@@ -2987,20 +2767,12 @@ function App() {
                         // team must not fire N runs behind the user's back.
                         const briefings = buildTeamBriefings(team, roster, starterPrompt);
                         if (briefings.length > 0) {
-                          const byId = new Map(briefings.map((b) => [b.sessionId, b.text]));
-                          setSessionIndices((previous) => {
-                            const segment = projectBucketSegmentFor(activeProjectId);
-                            const index = previous[segment] ?? latestIndex!;
-                            const next = {
-                              ...index,
-                              sessions: index.sessions.map((session) => {
-                                const brief = byId.get(session.id);
-                                return brief ? { ...session, sessionBrief: brief } : session;
-                              }),
-                            };
-                            saveSessionIndex(activeProjectId, next);
-                            return { ...previous, [segment]: next };
-                          });
+                          for (const { sessionId, text: brief } of briefings) {
+                            workbenchDirectory.edit(activeProjectId, sessionId, (row) => ({
+                              ...row,
+                              sessionBrief: brief,
+                            }));
+                          }
                         }
                       } else if (starterPrompt) {
                         setComposerDrafts((previous) => ({
@@ -3063,10 +2835,14 @@ function App() {
               ) : (
                 <>
                   <ChatView
-                    messages={state.messages}
-                    displayMessages={transcriptHistory.displayMessages}
-                    pageHistory={activeSessionId !== null}
-                    composerDisabled={externalHandoffPending || transcriptHistory.outputRecoveryPending}
+                    linkEvidence={feed.overview?.linkEvidence}
+                    sessionFeed={feed.render?.(
+                      busy ? undefined : runController.retryInput,
+                      openSubagent,
+                    )}
+                    messages={feed.questions(mainLocal.messages)}
+                    composerDisabled={feed.offline || externalHandoffPending}
+                    recoveryPending={recovery.outputRecoveryPending}
                     deliveryEpoch={runController.deliveryEpoch}
                     outputHistoryRecovery={
                       <NativeOutputHistoryRecoveryController
@@ -3076,29 +2852,18 @@ function App() {
                           activeEngineSessionId,
                           sessionUiAuthority.workspaceRoot,
                         ])}
-                        history={transcriptHistory}
+                        history={recovery}
                         controller={runController}
                         busy={busy}
                       />
                     }
-                    awaitingHydration={awaitingHydration}
-                    historyHasMore={transcriptHistory.historyHasMore}
-                    historyLoading={historyLoading}
-                    historyFailed={historyFailed}
-                    historyLimitReached={transcriptHistory.historyLimitReached}
-                    onLoadEarlierHistory={transcriptHistory.loadEarlierHistory}
-                    turnEpoch={state.turnEpoch}
-                    engineSessionId={state.sessionId ?? engineSessionIdForActive()}
-                    liveTurnActive={liveTurnActive}
+                    engineSessionId={engineSessionIdForActive()}
                     onSummarizeToNewSession={requestSummaryHandoff}
                     handoffCharLimit={
                       parseExternalRuntimeModelKey(activeModelKey) ? MAX_HANDOFF_CHARS : undefined
                     }
-                    onContextPackageCreated={(result, options) =>
-                      handleContextPackageCreated(result, activeBucket, options)
-                    }
+                    onContextPackageCreated={handleContextPackageCreated}
                     contextSelectionRequest={contextSelectionRequest}
-                    onViewSubagent={openSubagent}
                     sendBucket={activeBucket}
                     onPrepareLinkSubmission={() => {
                       const context = prepareAttachmentSession();
@@ -3110,7 +2875,7 @@ function App() {
                         cwd: sessionUiAuthority.workspaceRoot,
                         available:
                           sessionUiAuthority.configurationAvailable &&
-                          !transcriptHistory.outputRecoveryPending,
+                          !recovery.outputRecoveryPending,
                         busy:
                           busyKeys.has(activeBucketRef.current) ||
                           busySinceRef.current.has(activeBucketRef.current),
@@ -3122,15 +2887,27 @@ function App() {
                       const bucket = mainComposerBucket(opts);
                       const answering = opts?.continueGoal || opts?.goalReplyKey;
                       if (!answering && bucket !== activeBucketRef.current) return false;
-                      if ("reason" in workbenchModelRoute(bucket) || (bucket === activeBucket && externalHandoffPending))
+                      if (
+                        "reason" in workbenchModelRoute(bucket) ||
+                        (bucket === activeBucket && externalHandoffPending)
+                      )
                         return false;
-                      const restoreDraft = (owner: string, retryClientMessageId?: string, hasQueuedFollowUps?: boolean) => {
+                      const restoreDraft = (
+                        owner: string,
+                        retryClientMessageId?: string,
+                        hasQueuedFollowUps?: boolean,
+                      ) => {
                         const current = composerDraftsRef.current[owner];
                         // If the user has already started a new draft, keep the
                         // entire unsent submission in this Session's queue.
-                        if (hasQueuedFollowUps || current?.text || current?.attachments.length ||
-                            current?.metadata?.localFilePaths.length ||
-                            current?.metadata?.inputReferences.length) return false;
+                        if (
+                          hasQueuedFollowUps ||
+                          current?.text ||
+                          current?.attachments.length ||
+                          current?.metadata?.localFilePaths.length ||
+                          current?.metadata?.inputReferences.length
+                        )
+                          return false;
                         setComposerDrafts((previous) => ({
                           ...previous,
                           [owner]: { ...composerDraft, retryClientMessageId },
@@ -3140,14 +2917,19 @@ function App() {
                       return send(text, {
                         ...opts,
                         bucket,
-                        ...(bucket === activeBucket && !answering && composerDraft.retryClientMessageId
+                        ...(bucket === activeBucket &&
+                        !answering &&
+                        composerDraft.retryClientMessageId
                           ? { clientMessageId: composerDraft.retryClientMessageId }
                           : {}),
                         // Anchors are cleared independently of per-Session draft
                         // state. Keep their complete wire payload in the queue.
-                        ...(bucket === activeBucket && !answering && !anchors.length &&
-                            (composerDraft.text || composerDraft.attachments.length ||
-                              composerDraft.metadata?.localFilePaths.length)
+                        ...(bucket === activeBucket &&
+                        !answering &&
+                        !anchors.length &&
+                        (composerDraft.text ||
+                          composerDraft.attachments.length ||
+                          composerDraft.metadata?.localFilePaths.length)
                           ? { onUnsent: restoreDraft }
                           : {}),
                       });
@@ -3160,7 +2942,8 @@ function App() {
                         ? undefined
                         : (text, opts) => {
                             const bucket = mainComposerBucket(opts);
-                            const deliver = bucket === activeBucketRef.current ? forceSend : queueInput;
+                            const deliver =
+                              bucket === activeBucketRef.current ? forceSend : queueInput;
                             deliver(text, { ...opts, bucket });
                           }
                     }
@@ -3202,24 +2985,34 @@ function App() {
                     anchors={anchors}
                     onRemoveAnchor={removeAnchor}
                     onClearAnchors={clearAnchors}
-                    onAskUserAnswer={handleAskUserAnswer}
+                    onAskUserAnswer={(id, ...args) =>
+                      feed.actionable("question", id)
+                        ? handleAskUserAnswer(id, ...args)
+                        : Promise.resolve()
+                    }
                     onExtendGoal={extendGoal}
                     onAttachImagePath={(p) => void attachImageByPath(p)}
                     onPrepareAttachmentSession={prepareAttachmentSession}
                     onBeginAttachmentSelection={beginAttachmentSelection}
                     imageDetail={imageDetail}
-                    pendingApproval={visibleApproval}
+                    pendingApproval={
+                      visibleApproval && feed.actionable("approval", visibleApproval.requestId)
+                        ? visibleApproval
+                        : null
+                    }
                     onApprovalDecide={
                       visibleApproval
                         ? (decision, reason, scope, pathScope) =>
-                            decideEnvelope(visibleApproval, decision, reason, scope, pathScope)
+                            feed.actionable("approval", visibleApproval.requestId)
+                              ? decideEnvelope(visibleApproval, decision, reason, scope, pathScope)
+                              : Promise.resolve()
                         : undefined
                     }
                     permissionMode={permissionMode}
                     onPermissionChange={onPermissionChange}
                     goalEnabled={goalEnabled}
                     onGoalToggle={onGoalToggle}
-                    activeGoal={cloudSelected ? null : state.activeGoal}
+                    activeGoal={cloudSelected ? null : activeGoal}
                     goalPending={goalPendingBuckets.has(activeBucket)}
                     onUpdateGoal={handleUpdateGoal}
                     onGoalPausedChange={handleGoalPausedChange}
@@ -3230,16 +3023,17 @@ function App() {
                     sessionModelError={sessionModelError}
                     selectedExternalModel={selectedExternalModel}
                     onModelChange={onModelChange}
-                    contextTokens={state.promptTokens}
+                    contextTokens={feed.context?.promptTokens}
                     contextMax={
-                      (selectedExternalModel ?? modelOptions.find((o) => o.key === activeModelKey))?.maxContextTokens
+                      (selectedExternalModel ?? modelOptions.find((o) => o.key === activeModelKey))
+                        ?.maxContextTokens
                     }
-                    singleTurnPromptTokens={state.singleTurnPromptTokens}
-                    singleTurnCacheReadTokens={state.singleTurnCacheReadTokens}
-                    singleTurnCacheCreationTokens={state.singleTurnCacheCreationTokens}
-                    cumulativePromptTokens={state.cumulativePromptTokens}
-                    cumulativeCacheReadTokens={state.cumulativeCacheReadTokens}
-                    cumulativeCacheCreationTokens={state.cumulativeCacheCreationTokens}
+                    singleTurnPromptTokens={feed.context?.singleTurnPromptTokens}
+                    singleTurnCacheReadTokens={feed.context?.singleTurnCacheReadTokens}
+                    singleTurnCacheCreationTokens={feed.context?.singleTurnCacheCreationTokens}
+                    cumulativePromptTokens={feed.context?.cumulativePromptTokens}
+                    cumulativeCacheReadTokens={feed.context?.cumulativeCacheReadTokens}
+                    cumulativeCacheCreationTokens={feed.context?.cumulativeCacheCreationTokens}
                     projects={projects}
                     // Picking a project (or 不使用项目) from the composer's
                     // ProjectPicker enters a fresh draft for that project rather than a
@@ -3292,6 +3086,7 @@ function App() {
               >
                 <PanelCatalogContext.Provider value={panelCatalog}>
                   <SessionPanelDock
+                    setBusyForKey={setBusyForKey}
                     panelBuckets={panelBuckets}
                     panelByBucket={panelByBucket}
                     activeBucket={activeBucket}
@@ -3312,7 +3107,7 @@ function App() {
                     updateAnchorComment={updateAnchorComment}
                     resolveEngineSessionIdForBucket={resolveEngineSessionIdForBucket}
                     quickChatSessions={quickChatSessions}
-                    transcripts={transcripts}
+                    mainChat={mainChat}
                     busyKeys={busyKeys}
                     approvalForBucket={approvalForBucket}
                     noRepoCwd={noRepoCwdRef.current}
@@ -3357,7 +3152,6 @@ function App() {
             taskInboxEnabled,
             toggleSidebar,
             toggleInspector,
-            clearTranscript,
             openSearch: () => setSearchOpen(true),
           })}
         />

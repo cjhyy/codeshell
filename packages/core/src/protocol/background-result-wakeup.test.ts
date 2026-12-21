@@ -127,6 +127,21 @@ describe("asynchronous authority for background-result wakeups", () => {
     });
   });
 
+  test("Host admission can refuse a wake without losing its result", async () => {
+    const f = await fixture();
+    expect(
+      await wakeSessionForBackgroundResults({
+        ...f.options,
+        resolveWorkspace: async () => ({}),
+        admitBackground: async () => {
+          throw Error("revoked");
+        },
+      }),
+    ).toBe(false);
+    expect(f.runs).toHaveLength(0);
+    expect(f.notificationMailbox.hasWakeableResults("source")).toBe(true);
+  });
+
   test("a goal waiting for the user keeps results until the user resumes it", async () => {
     const f = await fixture();
     const original = f.notificationMailbox.getSnapshot("source")[0]!;

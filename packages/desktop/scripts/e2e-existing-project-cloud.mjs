@@ -5,6 +5,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { WebSocketServer } from "ws";
+import { HubV3Fixture } from "../../web/app/hub-v3.fixture.ts";
 import { bounded } from "./cloud-chooser-fixture.mjs";
 import { prepareConfinedElectronFixture } from "./confined-electron-fixture.mjs";
 import {
@@ -14,7 +15,9 @@ import {
   findCodeShellWindow,
   launchCodeShellElectron,
   makeIsolatedElectronHome,
-  seedSessionCatalog,
+  seedOfflinePluginBootstrap,
+  seedViewOnlyWorkbench,
+  seedWorkbenchSessions,
   waitForAsyncFunction,
 } from "./electron-harness.mjs";
 
@@ -34,15 +37,16 @@ const password = "native-test-password";
 const rpcCalls = [];
 const sockets = new Set();
 const wss = new WebSocketServer({ noServer: true });
-const remote = new Map([[sessionId, { title: cloudTitle, records: [], running: false }]]);
+const hub = new HubV3Fixture("fixture-hub-host", projectId);
+hub.live = true;
+hub.session(sessionId, [{ user: "云端已有问题", answer: cloudText }], { title: cloudTitle });
 let app, win, origin;
 let processLog = "";
-let sequence = 0;
 let authenticated = true;
 let confinement, guardReceipt, electronClosed;
 let passed = false;
 const failures = [];
-function history(id, user, assistant, clientMessageId) {
+function history(id, user, assistant) {
   const now = Date.now();
   return [
     { id: `${id}-meta`, type: "session_meta", timestamp: now, data: { sessionId: id } },
@@ -50,7 +54,7 @@ function history(id, user, assistant, clientMessageId) {
       id: `${id}-user`,
       type: "message",
       timestamp: now,
-      data: { role: "user", content: user, ...(clientMessageId ? { clientMessageId } : {}) },
+      data: { role: "user", content: user },
     },
     { id: `${id}-turn`, type: "turn_boundary", timestamp: now, data: {} },
     {
@@ -61,7 +65,6 @@ function history(id, user, assistant, clientMessageId) {
     },
   ];
 }
-remote.get(sessionId).records = history(sessionId, "云端已有问题", cloudText);
 const server = createServer(async (req, res) => {
   const reply = (status, value) => {
     res.writeHead(status, { "content-type": "application/json" });
@@ -107,12 +110,12 @@ const server = createServer(async (req, res) => {
     });
   if (req.url === `/p/${projectId}/api/v1/sessions`)
     return reply(200, {
-      sessions: [...remote].map(([sessionId, row]) => ({
+      sessions: [...hub.rows].map(([sessionId, row]) => ({
         sessionId,
         title: row.title,
         startedAt: 123,
         lastActiveAt: 123,
-        running: row.running,
+        running: row.runState === "running",
       })),
     });
   if (req.url === `/p/${projectId}/api/v1/configuration`)
@@ -141,24 +144,25 @@ wss.on("connection", (ws) => {
   sockets.add(ws);
   ws.on("close", () => sockets.delete(ws));
   const notify = (method, params) => ws.send(JSON.stringify({ jsonrpc: "2.0", method, params }));
-  const stream = (id, event) =>
-    notify("agent/streamEvent", {
-      sessionId: id,
-      event,
-      hubEpoch: "fixture",
-      hubSequence: ++sequence,
-    });
   const pendingRuns = new Map();
+  const status = (sessionId, subscriptionId, n) =>
+    notify("session-v2/session/status", {
+      subscriptionId,
+      n,
+      status: {
+        sessionId,
+        runState: hub.rows.get(sessionId).runState,
+        pending: { questions: [], approvals: [] },
+      },
+    });
   const finish = (id) => {
     const run = pendingRuns.get(id);
-    if (!run) return;
+    assert(run?.subscriptionId, "A cloud run has a live v3 subscription");
     pendingRuns.delete(id);
-    const item = remote.get(id);
-    item.running = false;
-    item.records = history(id, run.params.task, "云端原生流式回复", run.params.clientMessageId);
+    hub.runState(id, true);
+    hub.rows.get(id).runState = "idle";
     notify("agent/approvalResolved", { sessionId: id, requestId: `approval-${id}` });
-    stream(id, { type: "turn_complete" });
-    notify("serve/sessionStatus", { sessionId: id, running: false });
+    status(id, run.subscriptionId, 2);
     ws.send(JSON.stringify({ jsonrpc: "2.0", id: run.id, result: { ok: true } }));
   };
   ws.on("message", (data) => {
@@ -166,51 +170,16 @@ wss.on("connection", (ws) => {
     rpcCalls.push(message);
     const { method, params = {}, id } = message;
     const response = (value) => ws.send(JSON.stringify({ jsonrpc: "2.0", id, result: value }));
-    if (method === "agent/query") {
-      if (params.type === "sessions")
-        return response({
-          data: [...remote].map(([sessionId, row]) => ({
-            sessionId,
-            title: row.title,
-            startedAt: 123,
-            lastActiveAt: 123,
-            running: row.running,
-          })),
-        });
-      if (params.type === "session_detail") {
-        const item = remote.get(params.sessionId);
-        return response({
-          data: {
-            transcript: item?.records ?? [],
-            running: item?.running ?? false,
-            outputJournal: { status: "unavailable" },
-            outputCoverage: { unpaired: false, inputIds: [] },
-            streamCursor: { epoch: "fixture", sequence },
-            liveStream: { events: [], truncated: false },
-          },
-        });
-      }
-      if (params.type === "output_journal") return response({ data: { status: "unavailable" } });
-      if (params.type === "output_coverage")
-        return response({ data: { unpaired: false, inputIds: [] } });
-    }
-    if (method === "agent/run") {
-      assert(
-        !("cwd" in params) && !("projectId" in params),
-        "Native local authority cannot cross the cloud transport",
-      );
-      pendingRuns.set(params.sessionId, message);
-      remote.set(params.sessionId, {
-        title: params.task,
-        records: history(params.sessionId, params.task, "", params.clientMessageId),
-        running: true,
-      });
-      notify("agent/runAccepted", {
-        sessionId: params.sessionId,
-        clientMessageId: params.clientMessageId,
-      });
-      stream(params.sessionId, { type: "stream_request_start" });
-      stream(params.sessionId, { type: "text_delta", text: "云端原生流式回复" });
+    const reply = hub.respond(message);
+    if (reply) {
+      ws.send(JSON.stringify({ jsonrpc: "2.0", ...reply }));
+      if (method !== "session-v2/sessions/subscribe") return;
+      // Refresh opens a new subscription even if the turn completed on the previous one.
+      status(params.sessionId, reply.result.subscriptionId, 1);
+      ws.emit("subscribed", params.sessionId);
+      const run = pendingRuns.get(params.sessionId);
+      if (!run) return;
+      run.subscriptionId = reply.result.subscriptionId;
       notify("agent/approvalRequest", {
         sessionId: params.sessionId,
         requestId: `approval-${params.sessionId}`,
@@ -220,6 +189,31 @@ wss.on("connection", (ws) => {
           description: "云端审批测试",
         },
       });
+      return;
+    }
+    if (method === "agent/run") {
+      assert(
+        !("cwd" in params) && !("projectId" in params),
+        "Native local authority cannot cross the cloud transport",
+      );
+      pendingRuns.set(params.sessionId, { id });
+      hub.session(
+        params.sessionId,
+        [
+          {
+            user: params.task,
+            answer: "云端原生流式回复",
+            clientMessageId: params.clientMessageId,
+          },
+        ],
+        { title: params.task, runState: "running" },
+      );
+      hub.runState(params.sessionId, false);
+      notify("agent/runAccepted", {
+        sessionId: params.sessionId,
+        clientMessageId: params.clientMessageId,
+      });
+      notify("serve/sessionsChanged", {});
       return;
     }
     if (method === "agent/approve" || method === "agent/cancel") {
@@ -233,7 +227,10 @@ wss.on("connection", (ws) => {
 const sidebar = () => win.locator("aside");
 async function assertNoRuntimeSwitcher() {
   assert(
-    (await win.getByRole("button", { name: /^(运行位置：|Work in:)/ }).count()) === 0,
+    (await win
+      .getByRole("button", { name: "运行位置：" })
+      .or(win.getByRole("button", { name: "Work in:" }))
+      .count()) === 0,
     "Chat cannot switch the project's execution location",
   );
 }
@@ -250,11 +247,8 @@ async function seedLegacyRuntimeSelection(localProjectId, bindingId) {
 }
 async function newProjectChooser() {
   await expandSidebar(win);
-  await sidebar()
-    .getByRole("button", { name: /^(新项目|New project)$/ })
-    .first()
-    .click();
-  return win.getByRole("dialog", { name: /^(新项目|New project)$/ });
+  await sidebar().getByRole("button", { name: "新项目", exact: true }).first().click();
+  return win.getByRole("dialog", { name: "新项目", exact: true });
 }
 async function expandExistingProject() {
   await expandSidebar(win);
@@ -262,7 +256,9 @@ async function expandExistingProject() {
   if ((await project.getAttribute("aria-expanded")) === "false") await project.click();
 }
 async function dismissTrust() {
-  const viewOnly = win.getByRole("button", { name: /仅查看|View only/i });
+  const viewOnly = win
+    .getByRole("button", { name: "仅查看" })
+    .or(win.getByRole("button", { name: "View only" }));
   if (
     await viewOnly.waitFor({ state: "visible", timeout: 1500 }).then(
       () => true,
@@ -288,6 +284,8 @@ try {
     join(isolated.codeShellHome, "settings.json"),
     JSON.stringify({ autoUpdates: false }),
   );
+  await seedViewOnlyWorkbench(isolated, [localPath]);
+  await seedOfflinePluginBootstrap(isolated.codeShellHome);
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   origin = `http://127.0.0.1:${server.address().port}`;
   const nodeGuard = join(isolated.home, "existing-cloud-node-guard.mjs");
@@ -375,13 +373,8 @@ app.on("web-contents-created", (_event, contents) => configure(contents.session)
   await app.evaluate(({ dialog }, path) => {
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] });
   }, localPath);
-  await expandSidebar(win);
-  await sidebar()
-    .getByRole("button", { name: /^(新项目|New project)$/ })
-    .first()
-    .click();
-  const localChooser = win.getByRole("dialog", { name: /^(新项目|New project)$/ });
-  await localChooser.getByRole("button", { name: /^(此计算机|This computer)$/ }).click();
+  const localChooser = await newProjectChooser();
+  await localChooser.getByRole("button", { name: "此计算机", exact: true }).click();
   await localChooser.waitFor({ state: "hidden" });
   await waitForAsyncFunction(
     win,
@@ -408,26 +401,36 @@ app.on("web-contents-created", (_event, contents) => configure(contents.session)
     join(directory, "transcript.jsonl"),
     history(sessionId, "本地已有问题", localText).map(JSON.stringify).join("\n") + "\n",
   );
-  await seedSessionCatalog(win, {
+  await win.evaluate((root) => window.codeshell.setTrust(root, "trusted"), localPath);
+  await seedWorkbenchSessions(win, {
     [project.id]: {
       sessions: [
         {
           id: sessionId,
           engineSessionId: sessionId,
           title: localTitle,
+          turn: { user: "本地已有问题", assistant: localText },
           createdAt: 123,
           updatedAt: 123,
         },
       ],
-      activeSessionId: sessionId,
+      activeSessionId: null,
     },
   });
   await win.reload();
   await dismissTrust();
+  await expandExistingProject();
+  await sidebar().getByRole("button", { name: localTitle, exact: true }).click();
   await win.getByText(localText, { exact: true }).waitFor();
   await assertNoRuntimeSwitcher();
   const registryBefore = await win.evaluate(() => window.codeshell.projectRegistry.list());
-  const catalogBefore = await win.evaluate(() => window.codeshell.sessionCatalog.load());
+  const readLocalSessions = () =>
+    win.evaluate((id) => window.codeshell.sessionV3.listProject(id, 64), project.id);
+  const catalogBefore = await readLocalSessions();
+  assert(
+    catalogBefore?.sessions.some((row) => row.sessionId === sessionId),
+    "The local workbench lists the original session",
+  );
   const binding = await win.evaluate(
     async ({ origin, password, localProjectId, environmentId, remoteProjectId }) => {
       const api = window.codeshell.cloudEnvironment;
@@ -454,7 +457,7 @@ app.on("web-contents-created", (_event, contents) => configure(contents.session)
     dialog.showOpenDialog = async () => ({ canceled: true, filePaths: [] });
   });
   let chooser = await newProjectChooser();
-  await chooser.getByRole("button", { name: /^(此计算机|This computer)$/ }).click();
+  await chooser.getByRole("button", { name: "此计算机", exact: true }).click();
   await chooser.waitFor({ state: "hidden" });
   assert(
     (await win.evaluate((id) => window.codeshell.cloudEnvironment.getSelection(id), project.id))
@@ -466,12 +469,20 @@ app.on("web-contents-created", (_event, contents) => configure(contents.session)
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] });
   }, localPath);
   chooser = await newProjectChooser();
-  await chooser.getByRole("button", { name: /^(此计算机|This computer)$/ }).click();
+  await chooser.getByRole("button", { name: "此计算机", exact: true }).click();
   await chooser.waitFor({ state: "hidden" });
   await win.getByText(localText, { exact: true }).waitFor();
   await assertNoRuntimeSwitcher();
   chooser = await newProjectChooser();
-  await chooser.getByRole("button", { name: /^(云端|Cloud)$/ }).click();
+  // This isolated Hub has no account service. Supply its chooser state only.
+  // e2e-cloud-workbench covers the account login and policy refresh.
+  const features = await win.evaluate(() => window.codeshell.accountFeatures.snapshot());
+  await app.evaluate(
+    ({ BrowserWindow }, snapshot) =>
+      BrowserWindow.getAllWindows()[0].webContents.send("accountFeatures:changed", snapshot),
+    { ...features, "cloud.projects": { id: "cloud.projects", state: "ready" } },
+  );
+  await chooser.getByRole("button", { name: "云端", exact: true }).click();
   await chooser
     .getByRole("button", { name: "打开云端项目：Existing remote project", exact: true })
     .click();
@@ -482,15 +493,14 @@ app.on("web-contents-created", (_event, contents) => configure(contents.session)
   await win.getByText(cloudText, { exact: true }).waitFor();
   await sidebar().getByRole("button", { name: "在 Existing project 中开始新对话" }).click();
   const composer = win.locator("textarea").last();
+  const feed = win.locator('[data-runtime="cloud"] [data-session-feed]');
   await composer.fill("请在云端执行");
   await composer.press("Enter");
   await win.getByText("云端原生流式回复", { exact: true }).waitFor();
-  await win.getByText("云端审批测试", { exact: true }).waitFor();
+  await feed.getByText("云端审批测试", { exact: true }).waitFor();
   await screenshot("stream-approval");
-  await win.getByRole("button", { name: /允许一次|仅本次|Allow once/ }).click();
-  await win.waitForFunction(
-    () => !document.querySelector('[data-runtime="cloud"] button[title="停止"]'),
-  );
+  await feed.getByRole("button", { name: "仅本次批准", exact: true }).click();
+  await win.getByRole("button", { name: "停止", exact: true }).waitFor({ state: "hidden" });
   assert(
     rpcCalls.filter((row) => row.method === "agent/run").length === 1,
     "One native send produces one cloud run",
@@ -499,11 +509,10 @@ app.on("web-contents-created", (_event, contents) => configure(contents.session)
     rpcCalls.some((row) => row.method === "agent/approve"),
     "Native approval reaches the cloud",
   );
-  await win.getByRole("button", { name: "停止", exact: true }).waitFor({ state: "hidden" });
   await sidebar().getByRole("button", { name: "在 Existing project 中开始新对话" }).click();
   await composer.fill("请在云端取消");
   await composer.press("Enter");
-  await win.getByText("云端审批测试", { exact: true }).waitFor();
+  await feed.getByText("云端审批测试", { exact: true }).waitFor();
   await win.getByRole("button", { name: "停止", exact: true }).click();
   await win.getByRole("button", { name: "停止", exact: true }).waitFor({ state: "hidden" });
   const cancel = rpcCalls.find((row) => row.method === "agent/cancel");
@@ -512,9 +521,17 @@ app.on("web-contents-created", (_event, contents) => configure(contents.session)
     "Native stop uses the captured cloud session",
   );
   const firstRunCount = rpcCalls.filter((row) => row.method === "agent/run").length;
+  // The last answer remains visible while offline. Wait for the new socket
+  // to subscribe to the same session before testing a second disconnection.
+  const reconnected = new Promise((resolve) =>
+    wss.once("connection", (socket) => socket.once("subscribed", resolve)),
+  );
   for (const socket of sockets) socket.terminate();
-  await win.getByRole("button", { name: "重新连接", exact: true }).waitFor();
   await win.getByRole("button", { name: "重新连接", exact: true }).click();
+  assert(
+    (await bounded(reconnected, "Cloud session resubscription")) === cancel.params.sessionId,
+    "Reconnect subscribes to the selected cloud session",
+  );
   await win.getByText("云端原生流式回复", { exact: true }).waitFor();
   assert(
     rpcCalls.filter((row) => row.method === "agent/run").length === firstRunCount,
@@ -555,8 +572,7 @@ app.on("web-contents-created", (_event, contents) => configure(contents.session)
     "Remote runtime leaves local roots intact",
   );
   assert(
-    JSON.stringify(await win.evaluate(() => window.codeshell.sessionCatalog.load())) ===
-      JSON.stringify(catalogBefore),
+    JSON.stringify(await readLocalSessions()) === JSON.stringify(catalogBefore),
     "Cloud history never writes local session catalog",
   );
   await win.reload();

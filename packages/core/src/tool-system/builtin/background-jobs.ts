@@ -28,9 +28,23 @@ import { execFileSync } from "node:child_process";
 import { resolveGit } from "../../utils/exec.js";
 import { backgroundJobHistory, permissionProgressFields } from "./background-job-history.js";
 import type { SubAgentWorktree, SubAgentDelivery } from "../../types.js";
+import type { BackgroundWorktree } from "../../session/item-fold/events.js";
 import { notificationQueue } from "./agent-notifications.js";
 
 export type BackgroundWorktreeDelivery = SubAgentWorktree & Omit<SubAgentDelivery, "id">;
+
+/** Where an isolated job ran and, once settled, whether its worktree was kept. */
+export function jobWorktree(entry: BackgroundJobEntry): BackgroundWorktree | undefined {
+  if (!entry.worktreePath && !entry.worktreeBranch) return undefined;
+  const lifecycle = entry.worktreeLifecycle;
+  return {
+    ...(entry.worktreePath ? { path: entry.worktreePath } : {}),
+    ...(entry.worktreeBranch ? { branch: entry.worktreeBranch } : {}),
+    ...(lifecycle === "kept" || lifecycle === "detached" || lifecycle === "discarded"
+      ? { disposition: lifecycle }
+      : {}),
+  };
+}
 function isValidSessionId(sid: unknown): sid is string {
   return typeof sid === "string" && sid.length > 0;
 }
@@ -246,6 +260,11 @@ async function waitForAbort(
 class BackgroundJobRegistry {
   private jobs = new Map<string, BackgroundJobEntry>(); // jobId -> entry (insertion-ordered)
   private listeners = new Set<Listener>();
+  private progressListeners = new Set<(entry: BackgroundJobEntry) => void>();
+  observeProgress(listener: (entry: BackgroundJobEntry) => void) {
+    this.progressListeners.add(listener);
+    return () => this.progressListeners.delete(listener);
+  }
   private persisted = new Set<string>();
   private lastPersistedAt = new Map<string, number>();
 
@@ -363,6 +382,7 @@ class BackgroundJobRegistry {
         ...(entry.changedFiles?.length ? { cwd: entry.launchCwd } : {}),
         permissionDenials: entry.progress?.permissionDenials,
         sandboxBlocked: entry.progress?.sandboxBlocked,
+        worktree: jobWorktree(entry),
         enqueuedAt: finishedAt,
       },
       sessionId,
@@ -401,6 +421,13 @@ class BackgroundJobRegistry {
         : {}),
       ...permissionProgressFields(progress),
     };
+    for (const listener of this.progressListeners) {
+      try {
+        listener(entry);
+      } catch {
+        /* a disconnected observer cannot block the job */
+      }
+    }
     if (Date.now() - (this.lastPersistedAt.get(jobId) ?? 0) >= 2_000) this.persist(jobId);
   }
 

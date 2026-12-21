@@ -27,8 +27,10 @@ import { dlog } from "../desktop-logger.js";
 /** Configure the desktop before Electron becomes ready. */
 export function prepareNativeInstance(): void {
   // Previously installed Chrome manifests can still invoke the application after an update.
-  if (process.argv.includes("--codeshell-native-messaging-host") ||
-      process.argv.includes("chrome-extension://lfibcnkpbhakjhfpjkmknhilbhldgflh/")) {
+  if (
+    process.argv.includes("--codeshell-native-messaging-host") ||
+    process.argv.includes("chrome-extension://lfibcnkpbhakjhfpjkmknhilbhldgflh/")
+  ) {
     app.exit(0);
     return;
   }
@@ -109,6 +111,9 @@ export async function createWorkbenchSurface(
 ) {
   const ws = await loadWindowState();
 
+  const occupied = new Set([...deps.mainWindows].map((win) => slots.get(win)));
+  let slot = 0;
+  while (occupied.has(slot)) slot++;
   const win = new BrowserWindow({
     width: ws.width,
     height: ws.height,
@@ -128,6 +133,7 @@ export async function createWorkbenchSurface(
       preload: resolve(mainDirectory, "..", "preload", "index.cjs"),
       additionalArguments: [
         "--codeshell-desktop-host",
+        `--codeshell-workbench-slot=${slot}`,
         ...(process.platform === "win32" ? ["--codeshell-titlebar-overlay"] : []),
       ],
       contextIsolation: true,
@@ -138,6 +144,7 @@ export async function createWorkbenchSurface(
       webviewTag: true,
     },
   });
+  slots.set(win, slot);
   deps.mainWindows.add(win);
 
   // Harden the browser-panel <webview> guests for THIS window (main + popout
@@ -295,3 +302,5 @@ export async function createWorkbenchSurface(
   win.on("leave-full-screen", () => sendWindowFullscreenState(win));
   return { win, loadRenderer };
 }
+
+const slots = new WeakMap<BrowserWindow, number>();

@@ -43,11 +43,10 @@ function isChildEvent(event: StreamEvent): boolean {
   return "agentId" in event && event.agentId !== undefined;
 }
 
-/** User input keeps its own identity; a run never stamps its id onto it. */
+/** The recorder binds user input to its run. Preserve the input’s own clientMessageId. */
 const USER_INPUT_EVENTS: ReadonlySet<string> = new Set([
   "session_user_message",
   "steer_injected",
-  "user_message",
 ]);
 
 /**

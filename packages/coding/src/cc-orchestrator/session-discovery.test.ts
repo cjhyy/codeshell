@@ -12,7 +12,6 @@ import {
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
-import { readRecentHistory } from "./session-history.js";
 import {
   encodeCwd,
   discoverSessions,
@@ -179,7 +178,6 @@ describe("discoverSessions", () => {
     expect(session.firstMessage).toBe("Inspect the project");
     // One user bubble, one visible assistant tool card, one assistant reply.
     expect(session.messageCount).toBe(3);
-    expect(readRecentHistory(cwd, "counts", 100, home).totalCount).toBe(3);
   });
 
   it("does not publish a partial count while a Claude record is still being written", () => {

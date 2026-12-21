@@ -1,31 +1,20 @@
+import { workbenchDirectory as view } from "../workbenchDirectory";
+import { directoryRow } from "../test-utils/directory.fixture";
+import { useBucketOverrides } from "./useBucketOverrides";
+import { directoryProject, seedDirectory } from "../test-utils/directory.fixture";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { spawnSync } from "node:child_process";
-import { resolve } from "node:path";
 import { act, useReducer, type SetStateAction } from "react";
 import { ensureMiniDom, flushMicrotasks, renderHook } from "../test-utils/renderHook";
 import { loadProjects, saveProjects, type TrackedProject } from "../projects";
-import {
-  bucketKey,
-  loadSessionIndex,
-  NO_REPO_KEY,
-  saveSessionIndex,
-  type SessionIndex,
-} from "../transcripts";
+import { bucketKey, NO_REPO_KEY, type SessionIndex } from "../transcripts";
 import { compactSidebarSessions, sortSidebarSessions } from "../sidebarSessionVisibility";
-import { foldTranscript } from "../automation/foldTranscript";
-import { transcriptsReducer, type TranscriptsAction } from "../transcriptsReducer";
-import { getSessionPersistence } from "../sessionPersistence";
+import { mainChatReducer, type MainChatAction, type MainChatLocalMap } from "./mainChatLocal";
 import { serverResolvedQuestionLabel, useHostSubscriptions } from "./useHostSubscriptions";
 import { approvalKey } from "../approvals/approvalRecords";
 import type { PendingQuestion } from "./questionCards";
 import type { TFunction } from "../i18n/I18nProvider";
-import { INITIAL_STATE, type ApprovalState, type AskUserMessage } from "../types";
-import type {
-  ApprovalRequestEnvelope,
-  ApprovalResolvedEnvelope,
-  StreamEventEnvelope,
-} from "../../preload/types";
-import type { PermissionMode } from "../chat/PermissionPill";
+import { type ApprovalState, type AskUserMessage, type Message } from "../types";
+import type { ApprovalRequestEnvelope, ApprovalResolvedEnvelope } from "../../preload/types";
 import { bindThemeSoundPlayer, ThemeAudioPlayback, ThemeSoundPlayer } from "../theme-audio";
 
 function cell<T>(value: T) {
@@ -63,6 +52,20 @@ const announcement = (sessionId: string) => ({
   clientMessageId: `request:${sessionId}`,
 });
 
+/** The card store, plus a test-only wholesale replacement of one bucket's cards. */
+type CardAction =
+  | MainChatAction
+  | { type: "hydrate"; bucket: string; state: { messages: readonly Message[] } };
+function cardsReducer(map: MainChatLocalMap, action: CardAction): MainChatLocalMap {
+  if (action.type !== "hydrate") return mainChatReducer(map, action);
+  const messages = action.state.messages.filter((m): m is AskUserMessage => m.kind === "ask_user");
+  return {
+    ...map,
+    [action.bucket]: { messages, activeGoal: map[action.bucket]?.activeGoal ?? null },
+  };
+}
+let dispatchCards: (action: CardAction) => void = () => {};
+
 describe("host subscriptions and recovery", () => {
   let hook: Awaited<ReturnType<typeof renderHook<void>>> | undefined;
   let savedStorage: PropertyDescriptor | undefined;
@@ -73,7 +76,7 @@ describe("host subscriptions and recovery", () => {
   let collapsed: ReturnType<typeof cell<Set<string>>>;
   let revealed: ReturnType<typeof cell<Record<string, string>>>;
   let params: Parameters<typeof useHostSubscriptions>[0];
-  let actions: TranscriptsAction[];
+  let actions: CardAction[];
   let busy: Set<string>;
   let resolveCwds: (cwds: string[]) => Promise<unknown[]>;
   let readApprovals: () => Promise<ApprovalRequestEnvelope[]>;
@@ -125,7 +128,9 @@ describe("host subscriptions and recovery", () => {
       },
       [NO_REPO_KEY]: { sessions: [], activeSessionId: null },
     });
-    saveSessionIndex("project", indices.value.project!);
+    view.disconnect();
+    view.attach();
+    seedDirectory("project", indices.value.project!);
     collapsed = cell(new Set(["project", "unrelated"]));
     revealed = cell<Record<string, string>>({});
     actions = [];
@@ -182,12 +187,9 @@ describe("host subscriptions and recovery", () => {
       services: {
         toast: () => {},
         t: ((key: string) => key) as any,
-        dispatch: (action) => actions.push(action),
+        dispatchQuestion: (action) => actions.push(action),
       },
       routing: {
-        coalescersRef: { current: new Map() },
-        coalescerSeqRef: { current: new Map() },
-        appliedSeqRef: { current: new Map() },
         engineToBucketRef: { current: new Map() },
         sessionIndicesRef: { current: indices.value },
         runningBucketRef: { current: null },
@@ -195,11 +197,10 @@ describe("host subscriptions and recovery", () => {
         steeredIdsRef: { current: new Set() },
         activeBucketRef: { current: bucketKey("project", "pinned-4") },
         quickChatSessionsRef: { current: {} },
-        transcriptsRef: { current: {} },
+        questionHoldersRef: { current: {} },
       },
       permissions: {
         approvalBucketsRef: { current: new Map() },
-        permissionOverrideForBucketRef: { current: () => null },
         setApprovalQueue: approvals.set,
         setApproval: currentApproval.set,
         setPermissionOverrides: () => {},
@@ -215,7 +216,6 @@ describe("host subscriptions and recovery", () => {
         setModelOverrides: () => {},
       },
       activity: {
-        mobileAnnounceSeqRef: { current: 0 },
         setLifecycle: () => {},
         setBusyKeys: () => {},
         setBusyForKey: (key, value) => {
@@ -269,7 +269,7 @@ describe("host subscriptions and recovery", () => {
     ["goal_budget_exhausted", "completed"],
     ["hook_stopped", "completed"],
     ["stop_hook_prevented", "completed"],
-  ])("automation %s retains its actual terminal status %s", async (reason, status) => {
+  ])("automation %s waits for the directory to report completion (%s)", async (reason) => {
     const sessionId = "automation-session";
     const bucket = bucketKey("project", sessionId);
     const index: SessionIndex = {
@@ -287,7 +287,7 @@ describe("host subscriptions and recovery", () => {
       activeSessionId: sessionId,
     };
     indices.value = { project: index };
-    saveSessionIndex("project", index);
+    view.publish([{ ...directoryRow(sessionId, "project"), runState: "running" }]);
     params.routing.sessionIndicesRef.current = indices.value;
     params.routing.engineToBucketRef.current.set(sessionId, bucket);
     hook = await renderHook(() => useHostSubscriptions(params));
@@ -298,8 +298,13 @@ describe("host subscriptions and recovery", () => {
       });
       await flushMicrotasks();
     });
-    expect(indices.value.project?.sessions[0]?.runStatus).toBe(status);
-    expect(loadSessionIndex("project").sessions[0]?.runStatus).toBe(status);
+    expect(
+      directoryProject("project").sessions.find((row) => row.id === sessionId)?.runStatus,
+    ).toBe("running");
+    view.publish([{ ...directoryRow(sessionId, "project"), runState: "idle" }]);
+    expect(
+      directoryProject("project").sessions.find((row) => row.id === sessionId)?.runStatus,
+    ).toBe("idle");
   });
 
   test.each(["exited", "gave_up"])(
@@ -516,12 +521,11 @@ describe("host subscriptions and recovery", () => {
     expect(params.permissions.approvalBucketsRef.current.size).toBe(0);
   });
 
-  test("snapshot restoration preserves bypass scope and delivers ask_user once without auto-answering", async () => {
+  test("snapshot restoration shows a restored tool request and delivers ask_user once, answering neither", async () => {
     const read = deferred<ApprovalRequestEnvelope[]>();
     readApprovals = () => read.promise;
     const ownBucket = bucketKey("project", "pinned-1");
-    params.permissions.permissionOverrideForBucketRef.current = (bucket) =>
-      bucket === ownBucket ? "bypass" : null;
+    userSettings = { permissionMode: "bypass" };
     hook = await renderHook(() => useHostSubscriptions(params));
     const write = approval("write");
     const ask = approval("question", "__ask_user__");
@@ -531,8 +535,8 @@ describe("host subscriptions and recovery", () => {
       read.resolve([write, ask]);
       await flushMicrotasks();
     });
-    expect(approveCalls).toEqual([["pinned-1", "write", "approve"]]);
-    expect(approvals.value).toEqual([]);
+    expect(approveCalls).toEqual([]);
+    expect(approvals.value).toEqual([write]);
     expect(actions).toEqual([
       expect.objectContaining({
         type: "ask_user",
@@ -592,21 +596,23 @@ describe("host subscriptions and recovery", () => {
       answer: "Original answer",
     });
     hook = await renderHook(() => {
-      const [transcripts, dispatch] = useReducer(transcriptsReducer, {
-        [bucket]: { ...INITIAL_STATE, messages: questions },
+      const [transcripts, dispatch] = useReducer(cardsReducer, {
+        [bucket]: { messages: questions, activeGoal: null },
       });
-      params.services.dispatch = dispatch;
-      params.routing.transcriptsRef.current = transcripts;
+      params.services.dispatchQuestion = dispatchCards = dispatch;
+      params.routing.questionHoldersRef.current = transcripts;
       useHostSubscriptions(params);
     });
-    expect(params.routing.transcriptsRef.current[bucket]!.messages[0]).not.toHaveProperty("answer");
+    expect(params.routing.questionHoldersRef.current[bucket]!.messages[0]).not.toHaveProperty(
+      "answer",
+    );
     await act(async () => {
       read.resolve([
         { ...approval("external-approval-live", "__ask_user__"), source: "external-runtime" },
       ]);
       await flushMicrotasks();
     });
-    const messages = params.routing.transcriptsRef.current[bucket]!.messages;
+    const messages = params.routing.questionHoldersRef.current[bucket]!.messages;
     expect(messages).toContainEqual(
       expect.objectContaining({
         requestId: "external-approval-expired",
@@ -630,12 +636,12 @@ describe("host subscriptions and recovery", () => {
     expect(approveCalls).toEqual([]);
   });
 
-  test("durable hydration restores an earlier pending native question in its original session", async () => {
+  test("a replaced card store gets back an earlier pending native question in its original session", async () => {
     const bucket = bucketKey("project", "pinned-1");
     hook = await renderHook(() => {
-      const [transcripts, dispatch] = useReducer(transcriptsReducer, {});
-      params.services.dispatch = dispatch;
-      params.routing.transcriptsRef.current = transcripts;
+      const [transcripts, dispatch] = useReducer(cardsReducer, {});
+      params.services.dispatchQuestion = dispatchCards = dispatch;
+      params.routing.questionHoldersRef.current = transcripts;
       useHostSubscriptions(params);
     });
     const question = {
@@ -646,27 +652,13 @@ describe("host subscriptions and recovery", () => {
       listeners.get("onApprovalRequest")!(question);
       await flushMicrotasks();
     });
-    expect(params.routing.transcriptsRef.current[bucket]!.messages).toHaveLength(1);
-    for (const token of [1, 2]) {
+    expect(params.routing.questionHoldersRef.current[bucket]!.messages).toHaveLength(1);
+    for (let restore = 0; restore < 2; restore++) {
       await act(async () => {
-        params.services.dispatch({
-          type: "hydrate_begin",
-          bucket,
-          sessionId: question.sessionId,
-          token,
-        });
-        params.services.dispatch({
-          type: "hydrate_history",
-          bucket,
-          token,
-          state: INITIAL_STATE,
-          history: INITIAL_STATE,
-          goalAtStart: null,
-          outputCursor: "authoritative-prefix",
-        });
+        dispatchCards({ type: "hydrate", bucket, state: { messages: [] } });
         await flushMicrotasks();
       });
-      expect(params.routing.transcriptsRef.current[bucket]!.messages).toEqual([
+      expect(params.routing.questionHoldersRef.current[bucket]!.messages).toEqual([
         expect.objectContaining({
           kind: "ask_user",
           requestId: question.requestId,
@@ -676,19 +668,19 @@ describe("host subscriptions and recovery", () => {
       ]);
     }
     expect(
-      params.routing.transcriptsRef.current[params.routing.activeBucketRef.current],
+      params.routing.questionHoldersRef.current[params.routing.activeBucketRef.current],
     ).toBeUndefined();
     expect(approveCalls).toEqual([]);
   });
 
-  test("a native resolution on another device wins over hydration and an older pending snapshot", async () => {
+  test("a native resolution on another device wins over a replaced card store and an older pending snapshot", async () => {
     const read = deferred<ApprovalRequestEnvelope[]>();
     readApprovals = () => read.promise;
     const bucket = bucketKey("project", "pinned-1");
     hook = await renderHook(() => {
-      const [transcripts, dispatch] = useReducer(transcriptsReducer, {});
-      params.services.dispatch = dispatch;
-      params.routing.transcriptsRef.current = transcripts;
+      const [transcripts, dispatch] = useReducer(cardsReducer, {});
+      params.services.dispatchQuestion = dispatchCards = dispatch;
+      params.routing.questionHoldersRef.current = transcripts;
       useHostSubscriptions(params);
     });
     const question = approval("answered-on-phone", "__ask_user__");
@@ -702,7 +694,6 @@ describe("host subscriptions and recovery", () => {
       read.resolve([question]);
       await flushMicrotasks();
       const cached = {
-        ...INITIAL_STATE,
         messages: [
           {
             kind: "ask_user" as const,
@@ -714,16 +705,10 @@ describe("host subscriptions and recovery", () => {
           },
         ],
       };
-      params.services.dispatch({
-        type: "hydrate_history",
-        bucket,
-        state: cached,
-        history: cached,
-        goalAtStart: null,
-      });
+      dispatchCards({ type: "hydrate", bucket, state: cached });
       await flushMicrotasks();
     });
-    expect(params.routing.transcriptsRef.current[bucket]!.messages).toEqual([
+    expect(params.routing.questionHoldersRef.current[bucket]!.messages).toEqual([
       expect.objectContaining({ requestId: question.requestId, answer: "Read only" }),
     ]);
     expect(approveCalls).toEqual([]);
@@ -737,20 +722,20 @@ describe("host subscriptions and recovery", () => {
     readApprovals = async () => [question];
     const bucket = bucketKey("project", "pinned-1");
     hook = await renderHook(() => {
-      const [transcripts, dispatch] = useReducer(transcriptsReducer, {});
-      params.services.dispatch = dispatch;
-      params.routing.transcriptsRef.current = transcripts;
+      const [transcripts, dispatch] = useReducer(cardsReducer, {});
+      params.services.dispatchQuestion = dispatchCards = dispatch;
+      params.routing.questionHoldersRef.current = transcripts;
       useHostSubscriptions(params);
     });
     await act(async () => {
       await flushMicrotasks();
     });
-    expect(params.routing.transcriptsRef.current[bucket]?.messages ?? []).toEqual([]);
+    expect(params.routing.questionHoldersRef.current[bucket]?.messages ?? []).toEqual([]);
     expect(approveCalls).toEqual([]);
   });
 
-  test("bypass does not approve an ordinary tool request whose original deadline expired", async () => {
-    params.permissions.permissionOverrideForBucketRef.current = () => "bypass";
+  test("an ordinary tool request whose original deadline expired is neither shown nor answered", async () => {
+    userSettings = { permissionMode: "bypass" };
     readApprovals = async () => [{ ...approval("expired-write"), expiresAt: Date.now() - 1 }];
     hook = await renderHook(() => useHostSubscriptions(params));
     await act(async () => {
@@ -763,9 +748,9 @@ describe("host subscriptions and recovery", () => {
   test("a live native question retires at its absolute deadline without a resolution event", async () => {
     const bucket = bucketKey("project", "pinned-1");
     hook = await renderHook(() => {
-      const [transcripts, dispatch] = useReducer(transcriptsReducer, {});
-      params.services.dispatch = dispatch;
-      params.routing.transcriptsRef.current = transcripts;
+      const [transcripts, dispatch] = useReducer(cardsReducer, {});
+      params.services.dispatchQuestion = dispatchCards = dispatch;
+      params.routing.questionHoldersRef.current = transcripts;
       useHostSubscriptions(params);
     });
     await act(async () => {
@@ -779,7 +764,7 @@ describe("host subscriptions and recovery", () => {
       await new Promise((resolve) => setTimeout(resolve, 70));
       await flushMicrotasks();
     });
-    expect(params.routing.transcriptsRef.current[bucket]!.messages).toEqual([
+    expect(params.routing.questionHoldersRef.current[bucket]!.messages).toEqual([
       expect.objectContaining({
         requestId: "deadline-without-notification",
         answer: "msg.ask.timedOut",
@@ -788,12 +773,12 @@ describe("host subscriptions and recovery", () => {
     expect(approveCalls).toEqual([]);
   });
 
-  test("a timeout still retires a card hydrated after the pending snapshot and resolution", async () => {
+  test("a timeout still retires a card restored after the pending snapshot and resolution", async () => {
     const bucket = bucketKey("project", "pinned-1");
     hook = await renderHook(() => {
-      const [transcripts, dispatch] = useReducer(transcriptsReducer, {});
-      params.services.dispatch = dispatch;
-      params.routing.transcriptsRef.current = transcripts;
+      const [transcripts, dispatch] = useReducer(cardsReducer, {});
+      params.services.dispatchQuestion = dispatchCards = dispatch;
+      params.routing.questionHoldersRef.current = transcripts;
       useHostSubscriptions(params);
     });
     await act(async () => {
@@ -802,7 +787,6 @@ describe("host subscriptions and recovery", () => {
         sessionId: "pinned-1",
       });
       const cached = {
-        ...INITIAL_STATE,
         messages: [
           {
             kind: "ask_user" as const,
@@ -813,16 +797,10 @@ describe("host subscriptions and recovery", () => {
           },
         ],
       };
-      params.services.dispatch({
-        type: "hydrate_history",
-        bucket,
-        state: cached,
-        history: cached,
-        goalAtStart: null,
-      });
+      dispatchCards({ type: "hydrate", bucket, state: cached });
       await flushMicrotasks();
     });
-    expect(params.routing.transcriptsRef.current[bucket]!.messages).toContainEqual(
+    expect(params.routing.questionHoldersRef.current[bucket]!.messages).toContainEqual(
       expect.objectContaining({
         requestId: "external-approval-timeout",
         answer: "msg.ask.timedOut",
@@ -830,12 +808,12 @@ describe("host subscriptions and recovery", () => {
     );
   });
 
-  test("an explicit Core expiry stays timed out after cached history is rehydrated", async () => {
+  test("an explicit Core expiry stays timed out after its card is restored", async () => {
     const bucket = bucketKey("project", "pinned-1");
     hook = await renderHook(() => {
-      const [transcripts, dispatch] = useReducer(transcriptsReducer, {});
-      params.services.dispatch = dispatch;
-      params.routing.transcriptsRef.current = transcripts;
+      const [transcripts, dispatch] = useReducer(cardsReducer, {});
+      params.services.dispatchQuestion = dispatchCards = dispatch;
+      params.routing.questionHoldersRef.current = transcripts;
       useHostSubscriptions(params);
     });
     await act(async () => {
@@ -846,7 +824,6 @@ describe("host subscriptions and recovery", () => {
         status: "expired",
       });
       const cached = {
-        ...INITIAL_STATE,
         messages: [
           {
             kind: "ask_user" as const,
@@ -857,16 +834,10 @@ describe("host subscriptions and recovery", () => {
           },
         ],
       };
-      params.services.dispatch({
-        type: "hydrate_history",
-        bucket,
-        state: cached,
-        history: cached,
-        goalAtStart: null,
-      });
+      dispatchCards({ type: "hydrate", bucket, state: cached });
       await flushMicrotasks();
     });
-    expect(params.routing.transcriptsRef.current[bucket]!.messages).toEqual([
+    expect(params.routing.questionHoldersRef.current[bucket]!.messages).toEqual([
       expect.objectContaining({ requestId: "native-expiry", answer: "msg.ask.timedOut" }),
     ]);
   });
@@ -876,9 +847,9 @@ describe("host subscriptions and recovery", () => {
     readApprovals = () => read.promise;
     const bucket = bucketKey("project", "pinned-1");
     hook = await renderHook(() => {
-      const [transcripts, dispatch] = useReducer(transcriptsReducer, {});
-      params.services.dispatch = dispatch;
-      params.routing.transcriptsRef.current = transcripts;
+      const [transcripts, dispatch] = useReducer(cardsReducer, {});
+      params.services.dispatchQuestion = dispatchCards = dispatch;
+      params.routing.questionHoldersRef.current = transcripts;
       useHostSubscriptions(params);
     });
     const old = {
@@ -900,7 +871,7 @@ describe("host subscriptions and recovery", () => {
       read.resolve([old]);
       await flushMicrotasks();
     });
-    const messages = params.routing.transcriptsRef.current[bucket]!.messages;
+    const messages = params.routing.questionHoldersRef.current[bucket]!.messages;
     expect(messages).toContainEqual(
       expect.objectContaining({ requestId: old.requestId, answer: "msg.ask.cancelled" }),
     );
@@ -1001,100 +972,86 @@ describe("host subscriptions and recovery", () => {
   });
 
   test("answers nobody gave by hand are never marked as a person's", async () => {
-    // A closed Quick Chat's late request is denied for it; full access approves another.
+    // A closed Quick Chat's late request is denied for it. Nothing else is answered.
     userSettings = { permissionMode: "bypass" };
     hook = await renderHook(() => useHostSubscriptions(params));
+    const shown = approval("full-access");
     await act(async () => {
       listeners.get("onApprovalRequest")!({ ...approval("late"), sessionId: "qchat-closed" });
-      listeners.get("onApprovalRequest")!(approval("full-access"));
+      listeners.get("onApprovalRequest")!(shown);
       await flushMicrotasks();
     });
     expect(approveCalls).toEqual([
       ["qchat-closed", "late", "deny", "quick chat is no longer active"],
-      ["pinned-1", "full-access", "approve"],
     ]);
+    expect(approvals.value).toEqual([shown]);
     // Only the object form carries the marker; none of these calls is one.
     expect(approveCalls.flat().some((arg) => typeof arg === "object")).toBe(false);
   });
 
-  test("background full access works while the foreground draft has no configuration", async () => {
-    params.routing.activeBucketRef.current = "other-project::empty-draft";
+  // B-19: what the interface shows for a Session is not what the turn runs
+  // with. A request that reaches the window is for a person, whatever the
+  // Session's setting, the project default or the user default say.
+  const fullAccessEverywhere: Array<[string, () => void]> = [
+    ["the user default", () => (userSettings = { permissionMode: "bypass" })],
+    [
+      "the Session's project default",
+      () =>
+        (readPermissionSettings = async () => ({
+          permissions: { defaultMode: "bypassPermissions" },
+        })),
+    ],
+    [
+      "a background Session's default while another page is in front",
+      () => {
+        params.routing.activeBucketRef.current = "other-project::empty-draft";
+        userSettings = { permissions: { defaultMode: "bypassPermissions" } };
+      },
+    ],
+  ];
+  for (const [where, arrange] of fullAccessEverywhere)
+    test(`B-19: full access as ${where} never answers a request from the window`, async () => {
+      arrange();
+      hook = await renderHook(() => useHostSubscriptions(params));
+      const env = approval();
+      await act(async () => {
+        listeners.get("onApprovalRequest")!(env);
+        await flushMicrotasks();
+      });
+      // The window does not even look the settings up: they decide nothing here.
+      expect(permissionReads).toEqual([]);
+      expect(approveCalls).toEqual([]);
+      expect(approvals.value).toEqual([env]);
+    });
+
+  test("B-19: a phone's full-access choice for the Session never answers a request from the window", async () => {
+    hook = await renderHook(() => useHostSubscriptions(params));
+    const env = { ...approval(), sessionId: "phone-session" };
+    await act(async () => {
+      listeners.get("onMobileSessionSettings")?.({
+        sessionId: env.sessionId,
+        permissionMode: "bypassPermissions",
+      });
+      listeners.get("onApprovalRequest")!(env);
+      await flushMicrotasks();
+    });
+    expect(approveCalls).toEqual([]);
+    expect(approvals.value).toEqual([env]);
+  });
+
+  test("B-19: a request restored from the Host snapshot is shown, not answered", async () => {
     userSettings = { permissionMode: "bypass" };
+    const env = approval("restored");
+    readApprovals = async () => [env];
     hook = await renderHook(() => useHostSubscriptions(params));
     await act(async () => {
-      listeners.get("onApprovalRequest")!(approval());
-      await flushMicrotasks();
-    });
-    expect(permissionReads).toEqual(["pinned-1"]);
-    expect(approveCalls).toEqual([["pinned-1", "approval-one", "approve"]]);
-    expect(approvals.value).toEqual([]);
-  });
-
-  test("the target project default overrides global full access across permission aliases", async () => {
-    userSettings = { permissionMode: "bypass" };
-    readPermissionSettings = async () => ({ permissions: { defaultMode: "default" } });
-    hook = await renderHook(() => useHostSubscriptions(params));
-    const env = approval();
-    await act(async () => {
-      listeners.get("onApprovalRequest")!(env);
       await flushMicrotasks();
     });
     expect(approveCalls).toEqual([]);
     expect(approvals.value).toEqual([env]);
   });
 
-  test("an unknown target cannot borrow the foreground override or global full access", async () => {
-    userSettings = { permissions: { defaultMode: "bypassPermissions" } };
-    params.permissions.permissionOverrideForBucketRef.current = () => "bypass";
-    readPermissionSettings = async () => {
-      throw new Error("unknown session");
-    };
-    hook = await renderHook(() => useHostSubscriptions(params));
-    const env = { ...approval(), sessionId: "unknown" };
-    await act(async () => {
-      listeners.get("onApprovalRequest")!(env);
-      await flushMicrotasks();
-    });
-    expect(permissionReads).toEqual(["unknown"]);
-    expect(approveCalls).toEqual([]);
-    expect(approvals.value).toEqual([env]);
-  });
-
-  test("a permission downgrade during lookup wins over full access from settings", async () => {
-    const read = deferred<Record<string, unknown>>();
-    readPermissionSettings = () => read.promise;
-    hook = await renderHook(() => useHostSubscriptions(params));
-    const env = approval();
-    await act(async () => {
-      listeners.get("onApprovalRequest")!(env);
-      params.permissions.permissionOverrideForBucketRef.current = () => "default";
-      read.resolve({ permissionMode: "bypass" });
-      await flushMicrotasks();
-    });
-    expect(approveCalls).toEqual([]);
-    expect(approvals.value).toEqual([env]);
-  });
-
-  test("a newly resolved target route supplies the latest permission override", async () => {
-    const read = deferred<Record<string, unknown>>();
-    readPermissionSettings = () => read.promise;
-    hook = await renderHook(() => useHostSubscriptions(params));
-    const env = { ...approval(), sessionId: "late-route" };
-    const ownBucket = "other-project::late-route";
-    await act(async () => {
-      listeners.get("onApprovalRequest")!(env);
-      params.routing.engineToBucketRef.current.set(env.sessionId, ownBucket);
-      params.permissions.permissionOverrideForBucketRef.current = (bucket) =>
-        bucket === ownBucket ? "default" : null;
-      read.resolve({ permissionMode: "bypass" });
-      await flushMicrotasks();
-    });
-    expect(approveCalls).toEqual([]);
-    expect(approvals.value).toEqual([env]);
-    expect(params.permissions.approvalBucketsRef.current.get(approvalKey(env))).toBe(ownBucket);
-  });
-
-  test("a live Quick Chat keeps its explicit permission before its route table is populated", async () => {
+  test("a live Quick Chat request is shown in its own conversation before its route table is populated", async () => {
     const sessionId = "qchat-cold-route";
     const bucket = `__quick_chat__::${sessionId}`;
     params.routing.quickChatSessionsRef.current = {
@@ -1111,8 +1068,6 @@ describe("host subscriptions and recovery", () => {
         creationNonce: "nonce",
       },
     };
-    params.permissions.permissionOverrideForBucketRef.current = (target) =>
-      target === bucket ? "default" : null;
     userSettings = { permissionMode: "bypass" };
     hook = await renderHook(() => useHostSubscriptions(params));
     const env = { ...approval(), sessionId };
@@ -1120,315 +1075,89 @@ describe("host subscriptions and recovery", () => {
       listeners.get("onApprovalRequest")!(env);
       await flushMicrotasks();
     });
-    expect(permissionReads).toEqual([]);
     expect(approveCalls).toEqual([]);
     expect(approvals.value).toEqual([env]);
+    expect(params.permissions.approvalBucketsRef.current.get(approvalKey(env))).toBe(bucket);
   });
 
-  test("an explicit mobile restriction is retained for its own session", async () => {
-    const overrides = cell<Record<string, PermissionMode>>({});
-    params.permissions.setPermissionOverrides = overrides.set;
+  test("the latest authorized settings win before and after mobile announcements, scoped to one session", async () => {
+    const row = directoryRow("mobile", "project");
+    const publish = (model: string, permission: "default" | "acceptEdits") =>
+      view.publish([{ ...row, effective: { model, permission } }]);
+    publish("first", "default");
     hook = await renderHook(() => useHostSubscriptions(params));
-    await act(async () => {
-      listeners.get("onMobileSessionSettings")!({
-        sessionId: "pinned-1",
-        permissionMode: "default",
-      });
-    });
-    expect(overrides.value).toEqual({ [bucketKey("project", "pinned-1")]: "default" });
-  });
-
-  test("a Host-accepted mobile model becomes that session's Desktop model", async () => {
-    const models = cell<Record<string, string>>({
-      [bucketKey("project", "pinned-1")]: "openrouter-gpt",
-      [bucketKey("project", "pinned-2")]: "deepseek",
-    });
-    const overrides = cell<Record<string, PermissionMode>>({});
-    params.sessions.setModelOverrides = models.set;
-    params.permissions.setPermissionOverrides = overrides.set;
-    hook = await renderHook(() => useHostSubscriptions(params));
-    await act(async () => {
-      listeners.get("onMobileSessionSettings")!({
-        sessionId: "pinned-1",
-        modelKey: "codex/gpt-6.1-sol",
-      });
-    });
-    expect(models.value).toEqual({
-      [bucketKey("project", "pinned-1")]: "codex/gpt-6.1-sol",
-      [bucketKey("project", "pinned-2")]: "deepseek",
-    });
-    // A model-only change must not reset the session's permission choice.
-    expect(overrides.value).toEqual({});
-  });
-
-  test("mobile settings received before their bucket exists are all adopted with the session", async () => {
-    const sessionId = "mobile-settings-before-adoption";
-    const models = cell<Record<string, string>>({});
-    const overrides = cell<Record<string, PermissionMode>>({});
-    params.sessions.setModelOverrides = models.set;
-    params.permissions.setPermissionOverrides = overrides.set;
-    hook = await renderHook(() => useHostSubscriptions(params));
-    await act(async () => {
-      listeners.get("onMobileSessionSettings")!({ sessionId, permissionMode: "acceptEdits" });
-      listeners.get("onMobileSessionSettings")!({ sessionId, modelKey: "codex/gpt-6.1-sol" });
-      listeners.get("onMobileSession")!({ ...announcement(sessionId), permissionMode: "default" });
-      await flushMicrotasks();
-    });
-    expect(overrides.value[bucketKey("project", sessionId)]).toBe("accept_edits");
-    expect(models.value[bucketKey("project", sessionId)]).toBe("codex/gpt-6.1-sol");
-  });
-
-  test("a new mobile default is installed before adoption can publish the Desktop bypass default", async () => {
-    const sessionId = "mobile-default";
-    const bucket = bucketKey("project", sessionId);
-    const foreground = bucketKey("project", "pinned-4");
-    const overrides = cell<Record<string, PermissionMode>>({ [foreground]: "bypass" });
-    userSettings = { permissionMode: "bypass" };
-    params.permissions.setPermissionOverrides = overrides.set;
-    params.permissions.permissionOverrideForBucketRef.current = (key) =>
-      overrides.value[key] ?? null;
-    const published: Array<PermissionMode | undefined> = [];
-    params.sessions.setSessionIndices = (action) => {
-      published.push(overrides.value[bucket]);
-      indices.set(action);
-    };
-    hook = await renderHook(() => useHostSubscriptions(params));
-    await act(async () => {
-      listeners.get("onMobileSession")!({ ...announcement(sessionId), permissionMode: "default" });
-      await flushMicrotasks();
-    });
-    expect(published).toEqual(["default"]);
-    expect(overrides.value).toEqual({ [foreground]: "bypass", [bucket]: "default" });
-    const request = { ...approval(), sessionId };
-    await act(async () => {
-      listeners.get("onApprovalRequest")!(request);
-      await flushMicrotasks();
-    });
-    expect(approveCalls).toEqual([]);
-    expect(approvals.value).toEqual([request]);
-  });
-
-  test("an explicit mobile mode received before its bucket exists survives first adoption", async () => {
-    const sessionId = "mobile-before-adoption";
-    const overrides = cell<Record<string, PermissionMode>>({});
-    params.permissions.setPermissionOverrides = overrides.set;
-    hook = await renderHook(() => useHostSubscriptions(params));
-    await act(async () => {
-      listeners.get("onMobileSessionSettings")!({ sessionId, permissionMode: "default" });
-      listeners.get("onMobileSession")!({
-        ...announcement(sessionId),
-        permissionMode: "bypassPermissions",
-      });
-      await flushMicrotasks();
-    });
-    expect(overrides.value[bucketKey("project", sessionId)]).toBe("default");
-  });
-
-  test.each([false, true])(
-    "an unadopted mobile restriction prevents automatic approval (settings lookup already pending: %s)",
-    async (lookupPending) => {
-      const sessionId = "mobile-unadopted-approval";
-      const read = deferred<Record<string, unknown>>();
-      readPermissionSettings = () => read.promise;
-      userSettings = { permissionMode: "bypass" };
-      hook = await renderHook(() => useHostSubscriptions(params));
-      const request = { ...approval(), sessionId };
+    const settings = await renderHook(useBucketOverrides);
+    try {
+      expect(settings.result.current.permissionOverrides["project::mobile"]).toBe("default");
       await act(async () => {
-        if (lookupPending) listeners.get("onApprovalRequest")!(request);
-        listeners.get("onMobileSessionSettings")!({ sessionId, permissionMode: "default" });
-        if (!lookupPending) listeners.get("onApprovalRequest")!(request);
-        read.resolve({ permissionMode: "bypass" });
+        publish("latest", "acceptEdits");
+        listeners.get("onMobileSession")!({ ...announcement("mobile"), permissionMode: "default" });
         await flushMicrotasks();
       });
-      expect(approveCalls).toEqual([]);
-      expect(approvals.value).toEqual([request]);
-      expect(permissionReads).toEqual(lookupPending ? [sessionId] : []);
-    },
-  );
-
-  test("the latest explicit mode during project lookup wins over the announcement", async () => {
-    const sessionId = "mobile-during-adoption";
-    const placement = deferred<unknown[]>();
-    resolveCwds = () => placement.promise;
-    const overrides = cell<Record<string, PermissionMode>>({});
-    params.permissions.setPermissionOverrides = overrides.set;
-    hook = await renderHook(() => useHostSubscriptions(params));
-    await act(async () => {
-      listeners.get("onMobileSession")!({ ...announcement(sessionId), permissionMode: "default" });
-      listeners.get("onMobileSessionSettings")!({ sessionId, permissionMode: "bypassPermissions" });
-      listeners.get("onMobileSessionSettings")!({ sessionId, permissionMode: "acceptEdits" });
-      placement.resolve([{ projectId: "project", rootId: "root", created: false }]);
-      await flushMicrotasks();
-    });
-    expect(overrides.value[bucketKey("project", sessionId)]).toBe("accept_edits");
+      expect(settings.result.current.modelOverrides["project::mobile"]).toBe("latest");
+      expect(settings.result.current.permissionOverrides["project::mobile"]).toBe("accept_edits");
+      expect(settings.result.current.permissionOverrides["project::pinned-4"]).toBeUndefined();
+      await act(async () => view.publish([]));
+      expect(settings.result.current.modelOverrides["project::mobile"]).toBeUndefined();
+    } finally {
+      await settings.unmount();
+    }
   });
 
-  test("a delayed duplicate announcement cannot overwrite a later explicit mobile choice", async () => {
-    const sessionId = "mobile-duplicate-adoption";
-    const first = deferred<unknown[]>();
-    let lookups = 0;
-    resolveCwds = () =>
-      ++lookups === 1
-        ? first.promise
-        : Promise.resolve([{ projectId: "project", rootId: "root", created: false }]);
-    const overrides = cell<Record<string, PermissionMode>>({});
-    params.permissions.setPermissionOverrides = overrides.set;
-    hook = await renderHook(() => useHostSubscriptions(params));
-    await act(async () => {
-      listeners.get("onMobileSession")!({
-        ...announcement(sessionId),
-        permissionMode: "bypassPermissions",
-      });
-      listeners.get("onMobileSession")!({ ...announcement(sessionId), permissionMode: "default" });
-      await flushMicrotasks();
-    });
-    expect(overrides.value[bucketKey("project", sessionId)]).toBe("default");
-    await act(async () => {
-      listeners.get("onMobileSessionSettings")!({ sessionId, permissionMode: "acceptEdits" });
-      first.resolve([{ projectId: "project", rootId: "root", created: false }]);
-      await flushMicrotasks();
-    });
-    expect(overrides.value[bucketKey("project", sessionId)]).toBe("accept_edits");
-  });
-
-  test("existing Desktop sessions keep their choice while new explicit mobile events still apply", async () => {
-    const sessionId = "pinned-1";
-    const bucket = bucketKey("project", sessionId);
-    const overrides = cell<Record<string, PermissionMode>>({ [bucket]: "bypass" });
-    params.permissions.setPermissionOverrides = overrides.set;
-    hook = await renderHook(() => useHostSubscriptions(params));
-    await act(async () => {
-      listeners.get("onMobileSession")!({ ...announcement(sessionId), permissionMode: "default" });
-      await flushMicrotasks();
-    });
-    expect(overrides.value[bucket]).toBe("bypass");
-    await act(async () => {
-      listeners.get("onMobileSessionSettings")!({ sessionId, permissionMode: "acceptEdits" });
-      listeners.get("onMobileSession")!({ ...announcement(sessionId), permissionMode: "default" });
-      await flushMicrotasks();
-    });
-    expect(overrides.value[bucket]).toBe("accept_edits");
-  });
-
-  test("a resolved approval cannot be approved or displayed after its settings arrive", async () => {
-    const read = deferred<Record<string, unknown>>();
-    readPermissionSettings = () => read.promise;
+  test("a resolved approval is not displayed", async () => {
+    userSettings = { permissionMode: "bypass" };
     hook = await renderHook(() => useHostSubscriptions(params));
     await act(async () => {
       listeners.get("onApprovalRequest")!(approval());
       listeners.get("onApprovalResolved")!({ requestId: "approval-one", approved: false });
-      read.resolve({ permissionMode: "bypass" });
       await flushMicrotasks();
     });
     expect(approveCalls).toEqual([]);
     expect(approvals.value).toEqual([]);
   });
 
-  test("an old permission lookup cannot approve a replacement worker's reused request id", async () => {
-    const oldRead = deferred<Record<string, unknown>>();
-    const newRead = deferred<Record<string, unknown>>();
-    readPermissionSettings = () =>
-      permissionReads.length === 1 ? oldRead.promise : newRead.promise;
+  test("a replacement worker's reused request id is shown again and never answered", async () => {
+    userSettings = { permissionMode: "bypass" };
     hook = await renderHook(() => useHostSubscriptions(params));
     const env = approval("reused");
     await act(async () => {
       listeners.get("onApprovalRequest")!(env);
       listeners.get("onAgentLifecycle")!({ type: "exited", code: null });
-      listeners.get("onApprovalRequest")!(env);
-      oldRead.resolve({ permissionMode: "bypass" });
       await flushMicrotasks();
-      expect(approveCalls).toEqual([]);
       expect(approvals.value).toEqual([]);
-      newRead.resolve({ permissionMode: "default" });
+      listeners.get("onApprovalRequest")!(env);
       await flushMicrotasks();
     });
     expect(approveCalls).toEqual([]);
     expect(approvals.value).toEqual([env]);
   });
 
-  test("unmount cancels a pending automatic permission decision", async () => {
-    const read = deferred<Record<string, unknown>>();
-    readPermissionSettings = () => read.promise;
-    hook = await renderHook(() => useHostSubscriptions(params));
-    listeners.get("onApprovalRequest")!(approval());
-    await hook.unmount();
-    hook = undefined;
-    read.resolve({ permissionMode: "bypass" });
-    await flushMicrotasks();
-    expect(approveCalls).toEqual([]);
-    expect(approvals.value).toEqual([]);
-  });
-
-  test("a language change restores approvals whose permission lookup was in flight", async () => {
-    const oldRead = deferred<Record<string, unknown>>();
-    const newRead = deferred<Record<string, unknown>>();
-    readPermissionSettings = () =>
-      permissionReads.length === 1 ? oldRead.promise : newRead.promise;
+  test("a language change keeps a shown approval without answering it", async () => {
+    userSettings = { permissionMode: "bypass" };
     hook = await renderHook(() => useHostSubscriptions(params));
     const env = approval();
-    listeners.get("onApprovalRequest")!(env);
+    await act(async () => {
+      listeners.get("onApprovalRequest")!(env);
+      await flushMicrotasks();
+    });
     readApprovals = async () => [env];
     params.services.t = ((key: string) => `translated:${key}`) as any;
     await hook.rerender();
-    expect(permissionReads).toEqual(["pinned-1", "pinned-1"]);
     await act(async () => {
-      oldRead.resolve({ permissionMode: "bypass" });
-      await flushMicrotasks();
-      expect(approveCalls).toEqual([]);
-      newRead.resolve({ permissionMode: "default" });
       await flushMicrotasks();
     });
+    expect(permissionReads).toEqual([]);
     expect(approveCalls).toEqual([]);
     expect(approvals.value).toEqual([env]);
-  });
-
-  test("a failed automatic approval stays reviewable without publishing a false resolution", async () => {
-    const mirrored: unknown[] = [];
-    params.permissions.permissionOverrideForBucketRef.current = () => "bypass";
-    window.codeshell.approve = async () => {
-      throw new Error("worker unavailable");
-    };
-    window.codeshell.mobileRemote.notifyApprovalResolved = async (env) => {
-      mirrored.push(env);
-    };
-    hook = await renderHook(() => useHostSubscriptions(params));
-    const env = approval();
-    await act(async () => {
-      listeners.get("onApprovalRequest")!(env);
-      await flushMicrotasks();
-    });
-    expect(approvals.value).toEqual([env]);
-    expect(mirrored).toEqual([]);
-  });
-
-  test("a JSON-RPC error response is not advertised as successful approval", async () => {
-    const mirrored: unknown[] = [];
-    params.permissions.permissionOverrideForBucketRef.current = () => "bypass";
-    window.codeshell.approve = async () => ({
-      jsonrpc: "2.0",
-      id: "rpc-1",
-      error: { code: -32004, message: "No such session" },
-    });
-    window.codeshell.mobileRemote.notifyApprovalResolved = async (env) => {
-      mirrored.push(env);
-    };
-    hook = await renderHook(() => useHostSubscriptions(params));
-    const env = approval();
-    await act(async () => {
-      listeners.get("onApprovalRequest")!(env);
-      await flushMicrotasks();
-    });
-    expect(approvals.value).toEqual([env]);
-    expect(mirrored).toEqual([]);
   });
 
   test("asynchronous questions survive turn completion and resolve with the actual remote answer", async () => {
     const bucket = bucketKey("project", "pinned-1");
     params.routing.engineToBucketRef.current.set("pinned-1", bucket);
-    params.services.dispatch = (action) => {
+    params.services.dispatchQuestion = (action) => {
       actions.push(action);
-      params.routing.transcriptsRef.current = transcriptsReducer(
-        params.routing.transcriptsRef.current,
+      params.routing.questionHoldersRef.current = mainChatReducer(
+        params.routing.questionHoldersRef.current as MainChatLocalMap,
         action,
       );
     };
@@ -1443,7 +1172,7 @@ describe("host subscriptions and recovery", () => {
       });
       await flushMicrotasks();
     });
-    const pending = params.routing.transcriptsRef.current[bucket]?.messages.find(
+    const pending = params.routing.questionHoldersRef.current[bucket]?.messages.find(
       (message) => message.kind === "ask_user",
     );
     expect(pending).toMatchObject({
@@ -1462,7 +1191,7 @@ describe("host subscriptions and recovery", () => {
       });
       await flushMicrotasks();
     });
-    expect(params.routing.transcriptsRef.current[bucket]?.messages).toContainEqual(
+    expect(params.routing.questionHoldersRef.current[bucket]?.messages).toContainEqual(
       expect.objectContaining({ requestId: "async-question", answer: "Read only" }),
     );
   });
@@ -1471,17 +1200,17 @@ describe("host subscriptions and recovery", () => {
     const bucket = bucketKey("project", "pinned-1");
     params.routing.engineToBucketRef.current.set("pinned-1", bucket);
     hook = await renderHook(() => {
-      const [transcripts, dispatch] = useReducer(transcriptsReducer, {});
-      params.services.dispatch = dispatch;
-      params.routing.transcriptsRef.current = transcripts;
+      const [transcripts, dispatch] = useReducer(cardsReducer, {});
+      params.services.dispatchQuestion = dispatchCards = dispatch;
+      params.routing.questionHoldersRef.current = transcripts;
       useHostSubscriptions(params);
     });
     const question = approval("fast-answer", "__ask_user__");
     question.request.args = { ...question.request.args, asynchronous: true };
     await act(async () => {
       listeners.get("onApprovalRequest")!(question);
-      // The request dispatch is queued and no card exists in transcriptsRef yet.
-      expect(params.routing.transcriptsRef.current[bucket]).toBeUndefined();
+      // The request dispatch is queued and no card exists in the card store yet.
+      expect(params.routing.questionHoldersRef.current[bucket]).toBeUndefined();
       listeners.get("onApprovalResolved")!({
         requestId: question.requestId,
         sessionId: "pinned-1",
@@ -1490,31 +1219,30 @@ describe("host subscriptions and recovery", () => {
       });
       await flushMicrotasks();
     });
-    expect(params.routing.transcriptsRef.current[bucket]?.messages).toContainEqual(
+    expect(params.routing.questionHoldersRef.current[bucket]?.messages).toContainEqual(
       expect.objectContaining({ requestId: "fast-answer", answer: "Read only" }),
     );
     expect(
-      params.routing.transcriptsRef.current[params.routing.activeBucketRef.current],
+      params.routing.questionHoldersRef.current[params.routing.activeBucketRef.current],
     ).toBeUndefined();
   });
 
   test("worker exit invalidates an in-flight snapshot and permits current worker request ids", async () => {
     const read = deferred<ApprovalRequestEnvelope[]>();
     readApprovals = () => read.promise;
-    params.permissions.permissionOverrideForBucketRef.current = () => "bypass";
+    userSettings = { permissionMode: "bypass" };
     hook = await renderHook(() => useHostSubscriptions(params));
+    const reused = approval("reused");
     await act(async () => {
-      listeners.get("onApprovalRequest")!(approval("reused"));
+      listeners.get("onApprovalRequest")!(reused);
       listeners.get("onAgentLifecycle")!({ type: "exited", code: null });
       read.resolve([approval("old-worker")]);
       await flushMicrotasks();
-      listeners.get("onApprovalRequest")!(approval("reused"));
+      listeners.get("onApprovalRequest")!(reused);
     });
-    expect(approveCalls).toEqual([
-      ["pinned-1", "reused", "approve"],
-      ["pinned-1", "reused", "approve"],
-    ]);
-    expect(approvals.value).toEqual([]);
+    // The old worker's snapshot is gone; the current worker's request waits for a person.
+    expect(approveCalls).toEqual([]);
+    expect(approvals.value).toEqual([reused]);
   });
 
   test("an unmounted renderer ignores a late approval snapshot", async () => {
@@ -1555,6 +1283,11 @@ describe("host subscriptions and recovery", () => {
   });
 
   test("reveals a new Session immediately without changing the active conversation", async () => {
+    view.attach(async () => {
+      view.publish([{ ...directoryRow("delegated", "project"), runState: "running" }]);
+      indices.value = view.snapshot();
+      return true;
+    });
     hook = await renderHook(() => useHostSubscriptions(params));
     await act(async () => {
       listeners.get("onPetDelegationSession")!(announcement("delegated"));
@@ -1584,77 +1317,21 @@ describe("host subscriptions and recovery", () => {
     expect(busy.has(bucket)).toBe(true);
     expect(params.routing.engineToBucketRef.current.get("delegated")).toBe(bucket);
     expect(params.routing.sessionIndicesRef.current).toEqual(indices.value);
-    expect(actions).toContainEqual({
-      type: "user_message",
-      bucket,
-      text: "Check the document for changes",
-      clientMessageId: "request:delegated",
-    });
-  });
-
-  test("quit flush commits coalesced events to React before a snapshot reader runs", async () => {
-    const snapshot = { revision: 0, indices: {} };
-    const writes: string[] = [];
-    window.codeshell.sessionCatalog = {
-      load: async () => snapshot,
-      importLegacy: async () => snapshot,
-      apply: async () => snapshot,
-      onChanged: () => () => undefined,
-      readTranscript: async () => ({ value: null, hasEarlier: false }),
-      writeTranscript: async ({ value }) => {
-        writes.push(value);
-      },
-      deleteTranscript: async () => undefined,
-    };
-    const persistence = getSessionPersistence()!;
-    const bucket = bucketKey("project", "pinned-4");
-    params.routing.engineToBucketRef.current.set("engine", bucket);
-    const unsubscribe = persistence.subscribeBeforeFlush(() => {
-      const state = params.routing.transcriptsRef.current[bucket];
-      if (state) persistence.saveTranscript("project", "pinned-4", JSON.stringify(state));
-    });
-    try {
-      hook = await renderHook(() => {
-        const [transcripts, dispatch] = useReducer(transcriptsReducer, {});
-        params.services.dispatch = dispatch;
-        params.routing.transcriptsRef.current = transcripts;
-        useHostSubscriptions(params);
-      });
-      listeners.get("onStreamEvent")!({
-        sessionId: "engine",
-        seq: 1,
-        event: { type: "stream_request_start", turnNumber: 1, messageId: "last" },
-      });
-      listeners.get("onStreamEvent")!({
-        sessionId: "engine",
-        seq: 2,
-        event: { type: "text_delta", text: "Last buffered words" },
-      });
-      expect(params.routing.transcriptsRef.current[bucket]).toBeUndefined();
-      await act(async () => {
-        await persistence.flush();
-      });
-      expect(writes).toHaveLength(1);
-      expect(JSON.parse(writes[0]!).messages).toContainEqual(
-        expect.objectContaining({ id: "last", text: "Last buffered words" }),
-      );
-      expect(JSON.parse(writes[0]!).snapshotSeq).toBe(2);
-      await act(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 60));
-      });
-      expect(params.routing.transcriptsRef.current[bucket]!.messages).toHaveLength(1);
-    } finally {
-      unsubscribe();
-    }
+    // The prompt is the Session's own user item; nothing is folded locally.
+    expect(actions).toEqual([]);
   });
 
   test("a slower earlier announcement cannot hide the most recently delegated Session", async () => {
     const first = deferred<unknown[]>();
     let calls = 0;
-    resolveCwds = () =>
-      ++calls === 1
-        ? first.promise
-        : Promise.resolve([{ projectId: "project", rootId: "root", created: false }]);
+    view.attach(async () => {
+      if (calls++ === 0) {
+        await first.promise;
+        view.publish([directoryRow("older", "project"), directoryRow("newer", "project")]);
+      } else view.publish([directoryRow("newer", "project")]);
+      indices.value = view.snapshot();
+      return true;
+    });
     hook = await renderHook(() => useHostSubscriptions(params));
     await act(async () => {
       listeners.get("onPetDelegationSession")!(announcement("older"));
@@ -1673,346 +1350,48 @@ describe("host subscriptions and recovery", () => {
     expect(params.routing.sessionIndicesRef.current).toEqual(indices.value);
   });
 
-  test.each(["live", "cold", "reconnect"])(
-    "changed files remain visible with diagnostics only on live delivery (%s)",
-    async (mode) => {
-      const bucket = bucketKey("project", "pinned-4");
-      const diagnostics: string[] = [];
-      window.codeshell.log = (name) => {
-        if (name.startsWith("changed_files.")) diagnostics.push(name);
-      };
-      const events: StreamEventEnvelope["event"][] = [
-        { type: "session_user_message", sessionId: "engine", text: "edit", clientMessageId: "u" },
-        {
-          type: "tool_use_start",
-          toolCall: {
-            id: "edit",
-            toolName: "Edit",
-            args: { file_path: "example.ts", old_string: "a", new_string: "b" },
-          },
-        },
-        { type: "tool_result", result: { id: "edit", result: "Successfully edited" } },
-        { type: "turn_complete", reason: "completed" },
-      ];
-      const snapshot = events.map((event, index) => ({ event, seq: index + 1 }));
-      function check(state: typeof INITIAL_STATE) {
-        expect(state.messages.filter((m) => m.kind === "files_changed")).toMatchObject([
-          { files: [{ path: "example.ts" }], totalAdded: 1, totalRemoved: 1 },
-        ]);
-      }
-      if (mode === "cold") {
-        for (let i = 0; i < 2; i++)
-          check(foldTranscript(events.map((event) => ({ kind: "stream", event }))));
-      } else {
-        params.routing.engineToBucketRef.current.set("engine", bucket);
-        hook = await renderHook(() => {
-          const [transcripts, dispatch] = useReducer(transcriptsReducer, {});
-          params.services.dispatch = dispatch;
-          params.routing.transcriptsRef.current = transcripts;
-          useHostSubscriptions(params);
-        });
-        await act(async () => {
-          if (mode === "live") {
-            for (const entry of snapshot)
-              listeners.get("onStreamEvent")!({ sessionId: "engine", ...entry });
-          } else {
-            params.services.dispatch({ type: "hydrate_begin", bucket, token: 1 });
-            params.services.dispatch({
-              type: "hydrate_history",
-              bucket,
-              token: 1,
-              snapshot,
-              history: INITIAL_STATE,
-              state: INITIAL_STATE,
-              goalAtStart: null,
-            });
-          }
-          await flushMicrotasks();
-        });
-        await act(async () => {
-          listeners.get("onStreamEvent")!({ sessionId: "engine", ...snapshot.at(-1)! });
-          await flushMicrotasks();
-        });
-        check(params.routing.transcriptsRef.current[bucket]!);
-      }
-      expect(diagnostics).toEqual(mode === "live" ? ["changed_files.renderer.aggregated"] : []);
-    },
-  );
-
-  test("live completion remains immediate while recovery preserves exact coalesced sequences", async () => {
-    const bucket = bucketKey("project", "pinned-4");
-    params.routing.engineToBucketRef.current.set("engine", bucket);
-    busy.add(bucket);
-    hook = await renderHook(() => {
-      const [transcripts, dispatch] = useReducer(
-        transcriptsReducer,
-        transcriptsReducer({}, { type: "hydrate_begin", bucket, token: 1 }),
-      );
-      params.services.dispatch = dispatch;
-      params.routing.transcriptsRef.current = transcripts;
-      useHostSubscriptions(params);
-    });
-    await act(async () => {
-      for (const [seq, event] of [
-        [10, { type: "text_delta", text: "prefix" }],
-        [11, { type: "text_delta", text: " tail" }],
-        [12, { type: "turn_complete" }],
-      ] as const)
-        listeners.get("onStreamEvent")!({ sessionId: "engine", seq, event });
-      expect(busy.has(bucket)).toBe(false);
-      params.routing.coalescersRef.current.get(bucket)!.flush();
-      await flushMicrotasks();
-    });
-    expect(params.routing.appliedSeqRef.current.has(bucket)).toBe(false);
-    await act(async () => {
-      params.services.dispatch({
-        type: "hydrate_history",
-        bucket,
-        token: 1,
-        history: INITIAL_STATE,
-        state: INITIAL_STATE,
-        goalAtStart: null,
-        snapshot: [
-          {
-            seq: 9,
-            event: { type: "stream_request_start", turnNumber: 1, messageId: "recovered" },
-          },
-          { seq: 10, event: { type: "text_delta", text: "prefix" } },
-        ],
-      });
-      await flushMicrotasks();
-    });
-    expect(params.routing.transcriptsRef.current[bucket]?.messages).toContainEqual(
-      expect.objectContaining({ id: "recovered", text: "prefix tail", done: true }),
-    );
-    expect(params.routing.transcriptsRef.current[bucket]?.snapshotSeq).toBe(12);
-    expect(busy.has(bucket)).toBe(false);
-  });
-
-  test("runtime replacement preserves second-turn output, tools and terminal busy state", async () => {
-    // The child uses the real AgentBridge lifecycle and snapshot publisher.
-    // Electron/service mocks stay isolated; neither a worker nor a model runs.
-    const child = spawnSync(
-      process.execPath,
-      [resolve(import.meta.dir, "../../main/__fixtures__/external-runtime-stream-restart.mjs")],
-      { encoding: "utf8", timeout: 20_000, maxBuffer: 512 * 1024 },
-    );
-    if (child.error || child.status !== 0)
-      throw new Error(`Runtime restart fixture failed: ${child.error ?? ""}\n${child.stderr}`);
-    const { first, second } = JSON.parse(child.stdout.trim()) as {
-      first: StreamEventEnvelope[];
-      second: StreamEventEnvelope[];
-    };
-    const bucket = bucketKey("project", "pinned-4");
-    params.routing.engineToBucketRef.current.set("runtime-restart", bucket);
-    const initial = transcriptsReducer(
-      {},
-      {
-        type: "user_message",
-        bucket,
-        text: "first request",
-        clientMessageId: "first-input",
-      },
-    );
-    hook = await renderHook(() => {
-      const [transcripts, dispatch] = useReducer(transcriptsReducer, initial);
-      params.services.dispatch = dispatch;
-      params.routing.transcriptsRef.current = transcripts;
-      useHostSubscriptions(params);
-    });
-    await act(async () => {
-      for (const envelope of first) listeners.get("onStreamEvent")!(envelope);
-      await flushMicrotasks();
-    });
-    const firstState = params.routing.transcriptsRef.current[bucket]!;
-    expect(firstState.snapshotSeq).toBe(first.at(-1)!.seq!);
-    expect(firstState.messages).toContainEqual(
-      expect.objectContaining({
-        kind: "assistant",
-        id: "first-assistant",
-        text: "first ".repeat(8),
-        done: true,
-      }),
-    );
-    expect(busy.has(bucket)).toBe(false);
-
-    await act(async () => {
-      params.services.dispatch({
-        type: "user_message",
-        bucket,
-        text: "second request",
-        clientMessageId: "second-input",
-      });
-      params.activity.setBusyForKey(bucket, true);
-      await flushMicrotasks();
-    });
-    expect(busy.has(bucket)).toBe(true);
-    await act(async () => {
-      for (const envelope of second) listeners.get("onStreamEvent")!(envelope);
-      await flushMicrotasks();
-    });
-    const current = params.routing.transcriptsRef.current[bucket]!;
-    expect(current.snapshotEpoch).toBe(firstState.snapshotEpoch);
-    expect(current.snapshotSeq).toBeGreaterThan(firstState.snapshotSeq);
-    expect(current.messages).toContainEqual(
-      expect.objectContaining({
-        kind: "assistant",
-        id: "second-assistant",
-        text: "second reply",
-        done: true,
-      }),
-    );
-    expect(current.messages).toContainEqual(
-      expect.objectContaining({
-        kind: "tool",
-        id: "read",
-        toolName: "Read",
-        result: "read ok",
-        status: "succeeded",
-      }),
-    );
-    expect(current.streamingAssistantId).toBeNull();
-    expect(busy.has(bucket)).toBe(false);
-  });
-
   test.each(["turn_complete", "error"])(
-    "late stopped-run %s preserves successor busy and commits current output before idle",
+    "late stopped-run %s preserves successor busy",
     async (oldTerminal) => {
       const bucket = bucketKey("project", "pinned-4");
       params.routing.engineToBucketRef.current.set("engine", bucket);
-      let initial = transcriptsReducer(
-        {},
-        { type: "user_message", bucket, text: "old", clientMessageId: "old-input" },
-      );
-      initial = transcriptsReducer(initial, {
-        type: "stream_batch",
-        bucket,
-        events: [
-          {
-            type: "session_started",
-            sessionId: "engine",
-            promptTokens: 0,
-            runId: "old-run",
-            clientMessageId: "old-input",
-          },
-          {
-            type: "stream_request_start",
-            turnNumber: 1,
-            messageId: "old-assistant",
-            runId: "old-run",
-            clientMessageId: "old-input",
-          },
-          {
-            type: "usage_update",
-            promptTokens: 108_800,
-            singleTurnPromptTokens: 108_800,
-            runId: "old-run",
-            clientMessageId: "old-input",
-          },
-        ],
-      });
-      const idleMessages: string[][] = [];
-      const setBusy = params.activity.setBusyForKey;
-      params.activity.setBusyForKey = (key, value) => {
-        if (!value)
-          idleMessages.push(
-            (params.routing.transcriptsRef.current[key]?.messages ?? []).map(
-              (message) => message.kind,
-            ),
-          );
-        setBusy(key, value);
+      hook = await renderHook(() => useHostSubscriptions(params));
+      const send = (event: Record<string, unknown>) =>
+        listeners.get("onStreamEvent")!({ sessionId: "engine", event: event as never });
+      const oldEnd = {
+        type: oldTerminal,
+        reason: "aborted_streaming",
+        error: "aborted",
+        runId: "old-run",
+        clientMessageId: "old-input",
       };
-      hook = await renderHook(() => {
-        const [transcripts, dispatch] = useReducer(transcriptsReducer, initial);
-        params.services.dispatch = dispatch;
-        params.routing.transcriptsRef.current = transcripts;
-        useHostSubscriptions(params);
-      });
       await act(async () => {
-        params.services.dispatch({
-          type: "turn_end",
-          bucket,
-          reason: "stopped",
-          elapsedMs: 33_000,
-        });
-        params.services.dispatch({
-          type: "user_message",
-          bucket,
-          text: "new",
-          clientMessageId: "new-input",
-        });
-        setBusy(bucket, true);
-        listeners.get("onStreamEvent")!({
-          sessionId: "engine",
-          event: {
-            type: oldTerminal,
-            reason: "aborted_streaming",
-            error: "aborted",
-            runId: "old-run",
-            clientMessageId: "old-input",
-          },
-        });
-        expect(busy.has(bucket)).toBe(true);
-        expect(idleMessages).toEqual([]);
+        send({ type: "session_started", sessionId: "engine", runId: "old-run" });
+        send({ type: "session_started", sessionId: "engine", runId: "new-run" });
+        send({ type: "text_delta", text: "new partial", runId: "new-run" });
+        send(oldEnd);
         await flushMicrotasks();
       });
+      expect(busy.has(bucket)).toBe(true);
       await act(async () => {
-        for (const event of [
-          { type: "session_started", sessionId: "engine", promptTokens: 0 },
-          { type: "stream_request_start", turnNumber: 1, messageId: "new-assistant" },
-          { type: "text_delta", text: "new partial" },
-          { type: "usage_update", promptTokens: 20, singleTurnPromptTokens: 20 },
-        ])
-          listeners.get("onStreamEvent")!({
-            sessionId: "engine",
-            event: { ...event, runId: "new-run", clientMessageId: "new-input" },
-          });
-        params.routing.coalescersRef.current.get(bucket)!.flush();
+        send(oldEnd);
         await flushMicrotasks();
-        listeners.get("onStreamEvent")!({
-          sessionId: "engine",
-          event: {
-            type: oldTerminal,
-            reason: "aborted_streaming",
-            error: "aborted",
-            runId: "old-run",
-            clientMessageId: "old-input",
-          },
-        });
-        expect(busy.has(bucket)).toBe(true);
-        expect(params.routing.transcriptsRef.current[bucket]!.streamingAssistantId).toBe(
-          "new-assistant",
-        );
-        listeners.get("onStreamEvent")!({
-          sessionId: "engine",
-          event: {
-            type: "turn_complete",
-            reason: "completed",
-            runId: "new-run",
-            clientMessageId: "new-input",
-          },
-        });
-        expect(busy.has(bucket)).toBe(false);
-        expect(idleMessages).toHaveLength(1);
-        expect(idleMessages[0]!.at(-1)).toBe("turn_usage");
       });
+      expect(busy.has(bucket)).toBe(true);
+      await act(async () => {
+        send({ type: "turn_complete", reason: "completed", runId: "new-run" });
+        await flushMicrotasks();
+      });
+      expect(busy.has(bucket)).toBe(false);
+      expect(actions).toEqual([]);
     },
   );
 
-  test("a fast phone follow-up remains visible and idle when its announcement arrives last", async () => {
+  test("a fast phone follow-up stays idle when its announcement arrives last", async () => {
     const id = "pinned-1";
     const bucket = bucketKey("project", id);
     params.routing.engineToBucketRef.current.set(id, bucket);
-    const initial = transcriptsReducer(
-      {},
-      { type: "user_message", bucket, text: "First", clientMessageId: "first" },
-    );
-    hook = await renderHook(() => {
-      const [transcripts, dispatch] = useReducer(transcriptsReducer, initial);
-      params.services.dispatch = dispatch;
-      params.routing.transcriptsRef.current = transcripts;
-      useHostSubscriptions(params);
-    });
+    hook = await renderHook(() => useHostSubscriptions(params));
     const meta = announcement(id);
     const run = { runId: "native-run", clientMessageId: meta.clientMessageId };
     await act(async () => {
@@ -2029,13 +1408,8 @@ describe("host subscriptions and recovery", () => {
       listeners.get("onMobileSession")!(meta);
       await flushMicrotasks();
     });
-    const messages = params.routing.transcriptsRef.current[bucket]!.messages;
-    expect(
-      messages.filter((m) => m.kind === "user" && m.clientMessageId === meta.clientMessageId),
-    ).toHaveLength(1);
-    expect(messages).toContainEqual(
-      expect.objectContaining({ id: "phone-answer", text: "Reply from phone", done: true }),
-    );
+    // The reply is the Session's own history; nothing is folded locally.
+    expect(actions).toEqual([]);
     expect(busy.has(bucket)).toBe(false);
   });
 
@@ -2044,9 +1418,9 @@ describe("host subscriptions and recovery", () => {
     const bucket = bucketKey("project", id);
     params.routing.engineToBucketRef.current.set(id, bucket);
     hook = await renderHook(() => {
-      const [transcripts, dispatch] = useReducer(transcriptsReducer, {});
-      params.services.dispatch = dispatch;
-      params.routing.transcriptsRef.current = transcripts;
+      const [transcripts, dispatch] = useReducer(cardsReducer, {});
+      params.services.dispatchQuestion = dispatchCards = dispatch;
+      params.routing.questionHoldersRef.current = transcripts;
       useHostSubscriptions(params);
     });
     const send = (event: unknown) => listeners.get("onStreamEvent")!({ sessionId: id, event });
@@ -2069,7 +1443,11 @@ describe("host subscriptions and recovery", () => {
 
   test("preserves a delegated run that starts and finishes before its sidebar placement resolves", async () => {
     const placement = deferred<unknown[]>();
-    resolveCwds = () => placement.promise;
+    view.attach(async () => {
+      await placement.promise;
+      view.publish([directoryRow("delegated", "project")]);
+      return true;
+    });
     const activeBucket = params.routing.activeBucketRef.current;
     params.routing.runningBucketRef.current = activeBucket;
     busy.add(activeBucket);
@@ -2100,30 +1478,19 @@ describe("host subscriptions and recovery", () => {
     await act(async () => {
       placement.resolve([{ projectId: "project", rootId: "root", created: false }]);
       await flushMicrotasks();
-      params.routing.coalescersRef.current.get(bucketKey("project", "delegated"))?.flush();
     });
     const bucket = bucketKey("project", "delegated");
     expect(revealed.value.project).toBe("delegated");
     expect(busy.has(bucket)).toBe(false);
     expect(busy.has(activeBucket)).toBe(true);
-    expect(actions[0]).toMatchObject({ type: "user_message", bucket });
-    expect(actions[1]).toMatchObject({
-      type: "stream_batch",
-      bucket,
-      maxSeq: 3,
-      events: [
-        { type: "session_started", sessionId: "delegated" },
-        { type: "text_delta", text: "The document is ready." },
-        { type: "turn_complete" },
-      ],
-    });
+    expect(actions).toEqual([]);
   });
 
   test("reuses the existing local no-project Session identity", async () => {
-    saveSessionIndex(null, {
+    seedDirectory(null, {
       sessions: [
         {
-          id: "local",
+          id: "delegated",
           engineSessionId: "delegated",
           title: "Saved title",
           createdAt: 1,
@@ -2131,7 +1498,7 @@ describe("host subscriptions and recovery", () => {
           pinned: true,
         },
       ],
-      activeSessionId: "local",
+      activeSessionId: "delegated",
     });
     resolveCwds = async () => {
       throw new Error("Existing Sessions do not need cwd resolution");
@@ -2141,13 +1508,13 @@ describe("host subscriptions and recovery", () => {
       listeners.get("onPetDelegationSession")!({ ...announcement("delegated"), cwd: "/no-repo" });
       await flushMicrotasks();
     });
-    expect(loadSessionIndex(null).sessions).toHaveLength(1);
-    expect(revealed.value[NO_REPO_KEY]).toBe("local");
+    expect(directoryProject(null).sessions).toHaveLength(1);
+    expect(revealed.value[NO_REPO_KEY]).toBe("delegated");
     expect(params.routing.engineToBucketRef.current.get("delegated")).toBe(
-      bucketKey(null, "local"),
+      bucketKey(null, "delegated"),
     );
-    expect(loadSessionIndex(null).sessions[0]).toMatchObject({
-      id: "local",
+    expect(directoryProject(null).sessions[0]).toMatchObject({
+      id: "delegated",
       title: "Saved title",
       pinned: true,
     });
@@ -2167,18 +1534,9 @@ describe("host subscriptions and recovery", () => {
       stream({ sessionId: "delegated", event: { type: "turn_complete" } });
       listeners.get("onPetDelegationSession")!(announcement("delegated"));
       await flushMicrotasks();
-      params.routing.coalescersRef.current.get(bucketKey("project", "delegated"))?.flush();
     });
     expect(busy.has(bucketKey("project", "delegated"))).toBe(false);
-    const batch = actions.find((action) => action.type === "stream_batch");
-    expect(batch).toMatchObject({
-      type: "stream_batch",
-      events: [
-        { type: "session_started", sessionId: "delegated" },
-        { type: "text_delta", text: "x".repeat(2_046) },
-        { type: "turn_complete" },
-      ],
-    });
+    expect(actions).toEqual([]);
   });
 
   describe("two sessions reusing one request id", () => {
@@ -2412,9 +1770,9 @@ describe("host subscriptions and recovery", () => {
       published = cell<PendingQuestion[]>([]);
       params.permissions.setPendingQuestions = published.set;
       hook = await renderHook(() => {
-        const [transcripts, dispatch] = useReducer(transcriptsReducer, {});
-        params.services.dispatch = dispatch;
-        params.routing.transcriptsRef.current = transcripts;
+        const [transcripts, dispatch] = useReducer(cardsReducer, {});
+        params.services.dispatchQuestion = dispatchCards = dispatch;
+        params.routing.questionHoldersRef.current = transcripts;
         useHostSubscriptions(params);
         return dispatch;
       });

@@ -1,10 +1,20 @@
+import { randomUUID } from "node:crypto";
+import { creationMount } from "@cjhyy/code-shell-core/internal";
+import type { NativeRetryScope } from "./native-creation-retry.js";
+import { unassignedSessionProject } from "@cjhyy/code-shell-core/session-v2";
+import type { NativeCreation, RuntimeConfirmation } from "./session-creation.js";
 import type { SessionV2Registration } from "@cjhyy/code-shell-host/session-v2";
 import { basename } from "node:path";
 import type { InputAttachmentMeta } from "@cjhyy/code-shell-server/storage";
 import { isRootMigrationReply } from "../../shared/project-migration.js";
 import { hostRuntimePath } from "../../host/runtime-path.js";
 import type { PetProjectionSnapshotResult } from "@cjhyy/code-shell-pet";
-import { prepareAgentRunMetadata } from "../agent-run-metadata.js";
+import { applyNativeRunAdmission, prepareAgentRunMetadata } from "../agent-run-metadata.js";
+import {
+  admitWorkbenchRun,
+  RunAdmissionError,
+  type SessionRunAdmissions,
+} from "./session-run-admission.js";
 import { rendererRunFactReader } from "./renderer-run-facts.js";
 import { WorkerCommandError, type DesktopHostServer } from "./server.js";
 import { routeAudienceOutput } from "../../host/composition/output-audiences.js";
@@ -23,15 +33,12 @@ import type { WorkerCommand, WorkerNotice, WorkerPort } from "./worker-wire.js";
 /** A person's own decision is marked `manual` by the window; the marker stops at the Host. */
 function withoutManualMarker(request: WorkbenchRequest) {
   const params: unknown = request.params;
-  if (
-    request.method !== "agent/approve" ||
-    !params ||
-    typeof params !== "object" ||
-    !("manual" in params)
-  )
+  if (request.method !== "agent/approve" || !params || typeof params !== "object")
     return { request, manual: false };
-  const { manual, ...rest } = params as Record<string, unknown>;
-  return { request: { ...request, params: rest }, manual: manual === true };
+  const { manual, decidedOn: _untrusted, ...rest } = params as Record<string, unknown>;
+  // History names the surface a person answered on; the Host states it, not the window.
+  const decided = manual === true ? { ...rest, decidedOn: "desktop" } : rest;
+  return { request: { ...request, params: decided }, manual: manual === true };
 }
 
 /** One stdio executor lives and dies with this particular utility generation. */
@@ -41,13 +48,24 @@ export function bindHostWorker(
   observers: {
     output?: HostOutput;
     sessionRegistration?: {
-      register(receipt: SessionV2Registration): Promise<boolean | null>;
-      recover(scope: Omit<SessionV2Registration, "createdAt">): Promise<boolean | null>;
+      retry?(scope: NativeRetryScope, check: () => void): Promise<boolean>;
+      confirmRuntime?(event: RuntimeConfirmation): Promise<unknown>;
+      register(receipt: SessionV2Registration, creation: NativeCreation): Promise<boolean | null>;
+      recover(
+        scope: Omit<SessionV2Registration, "createdAt">,
+        creation: NativeCreation,
+      ): Promise<boolean | null>;
       failed(error: unknown): void;
     };
     historyFence?: OutputHistoryFence;
+    /** Decides the permission and model of each workbench run. */
+    runAdmission?: SessionRunAdmissions;
     observeMobileRun?: DesktopHostServer["observeMobileRun"];
     runOperations?: HostRunOperations;
+    sessionLive?: Pick<
+      import("@cjhyy/code-shell-host/session-v2").SessionLiveSource,
+      "background" | "workerExited" | "updateSubagents"
+    >;
     observeWorkerLine?(line: ParsedWorkerLine): void;
     workerExited?(generation: number): void;
     /** Core accepted a decision a person made in the window (marked `manual`). */
@@ -65,11 +83,15 @@ export function bindHostWorker(
     number,
     { finish(value: WorkbenchAdmission): void; fail(error: Error): void }
   >();
-  const workbenchRuns = new Map<string | number, {
-    sessionId: string;
-    projectId: string;
-    registration?: Promise<boolean | null>;
-  }>();
+  const workbenchRuns = new Map<
+    string | number,
+    {
+      sessionId: string;
+      projectId: string;
+      creation: NativeCreation;
+      registration?: Promise<boolean | null>;
+    }
+  >();
   let audiences: OutputAudiences = { windows: [] };
   let allDeltas = false;
   let deltaSessions = new Set<string>();
@@ -137,6 +159,7 @@ export function bindHostWorker(
       runs?.close();
       try {
         observers.workerExited?.(generation);
+        observers.sessionLive?.workerExited();
         observers.petProjection?.workerState(generation, info.clean ? "reclaimed" : "disconnected");
       } finally {
         const ended = generation;
@@ -157,6 +180,19 @@ export function bindHostWorker(
   core.subscribeLines((line) => {
     const parsed = parseWorkerLine(line);
     if (isRootMigrationReply(parsed.message)) return;
+    const notification = parsed.message as {
+      method?: string;
+      id?: unknown;
+      params?: unknown;
+    } | null;
+    if (notification?.method === "host/sessionSubagents" && notification.id === undefined) {
+      observers.sessionLive?.updateSubagents(notification.params);
+      return;
+    }
+    if (notification?.method === "host/sessionBackground" && notification.id === undefined) {
+      observers.sessionLive?.background(notification.params);
+      return;
+    }
     if (observers.petProjection?.observe(parsed)) return;
     runs?.observe(parsed.message);
     const method = (parsed.message as { method?: string } | null)?.method;
@@ -258,6 +294,7 @@ export function bindHostWorker(
       env = {
         ...message.env,
         ...(path !== undefined && { PATH: path }),
+        CODE_SHELL_BACKGROUND_ADMISSION: "1",
         CODE_SHELL_PRIVATE_LEDGER: runs ? "host" : undefined,
         ELECTRON_RUN_AS_NODE: "1",
         CODESHELL_AGENT_STDIO: "1",
@@ -371,6 +408,23 @@ export function bindHostWorker(
   return {
     close,
     hasLiveWorker: () => active && core.hasLiveWorker(),
+    async releaseWorkspace(sessionId: string) {
+      if (!active || !core.hasLiveWorker()) return;
+      const result = await core.request(
+        "agent/releaseWorkspace",
+        { sessionId },
+        {
+          id: "directory-release:" + ++nextAdmission,
+          timeoutMs: 5_000,
+          consume: true,
+          failFast: true,
+          settleOnExit: true,
+          meta: { origin: "host", producer: "release-workspace" },
+        },
+      );
+      if (result.status !== "result" || !(result.result as { ok?: boolean })?.ok)
+        throw Error("Workspace release failed");
+    },
     async petProjectionSnapshot() {
       if (!active || !core.hasLiveWorker()) return null;
       const result = await core.request("agent/getPetProjectionSnapshot", undefined, {
@@ -436,25 +490,70 @@ export function bindHostWorker(
         method: request.method,
         params: request.params,
       };
-      const normalized = prepareAgentRunMetadata(
+      let normalized = prepareAgentRunMetadata(
         JSON.stringify(frame),
         { origin: "renderer", producer: "agent:msg" },
         rendererRunFactReader(admission.facts ?? {}),
       );
-      beforeDispatch();
-      if (!active || generation !== admission.generation || !core.canSend())
-        throw new Error("Worker generation changed");
-      // Main's resolved project also covers confirmed sessions reopened from disk.
-      const { sessionId, resolvedProjectId } = normalized;
+      // The Host fills permission and model; what the window sent is only a request.
+      const admit = () => refusal(admitWorkbenchRun(observers.runAdmission, normalized, 3));
+      let settings =
+        request.method === "agent/run" && normalized.sessionId ? await admit() : undefined;
+      const check = () => {
+        beforeDispatch();
+        if (!active || generation !== admission.generation || !core.canSend())
+          throw new Error("Worker generation changed");
+      };
+      check();
+      const retry = observers.sessionRegistration?.retry;
+      if (retry && normalized.sessionId && settings && !settings.admission.creating) {
+        const restored = await retry(
+          {
+            sessionId: normalized.sessionId,
+            projectId: normalized.resolvedProjectId ?? unassignedSessionProject,
+            registered: !!settings.admission.registration,
+            revalidate: settings.assertCurrent,
+            trusted: admission.facts?.trust?.result === true,
+          },
+          check,
+        );
+        if (restored) {
+          // The first decision had no directory row. Never dispatch with it.
+          settings = await admit();
+          if (!settings?.admission.registration) throw new Error("Session registration changed");
+        }
+      }
+      if (settings) normalized = applyNativeRunAdmission(normalized, settings.admission);
+      const { sessionId, resolvedProjectId, tentative } = normalized;
+      const projectId =
+        resolvedProjectId ??
+        (admission.facts?.noRepo?.result ? unassignedSessionProject : undefined);
+      const rootId =
+        tentative?.mainRootId ??
+        (projectId === unassignedSessionProject ? unassignedSessionProject : undefined);
       const registration =
-        request.method === "agent/run" && sessionId && resolvedProjectId
-          ? { sessionId, projectId: resolvedProjectId }
+        settings?.admission.creating && sessionId && tentative && projectId && rootId
+          ? {
+              sessionId,
+              projectId,
+              creation: {
+                sessionId,
+                projectId,
+                rootId,
+                settings: settings.admission.initial,
+                proofId: randomUUID(),
+                mount: creationMount(tentative.cwd),
+                cwd: tentative.cwd,
+              },
+            }
           : undefined;
       if (registration) workbenchRuns.set(admission.id, registration);
       let outcome: WorkerRpcOutcome;
       try {
         const params = JSON.parse(normalized.outLine).params;
-        if (registration && normalized.tentative) params.captureSessionV2Creation = true;
+        if (registration) params.captureSessionV2Creation = registration.creation.proofId;
+        if (settings) await refusal(settings.assertCurrent());
+        check();
         sent();
         outcome = await core.request(request.method, params, {
           id: admission.id,
@@ -468,10 +567,13 @@ export function bindHostWorker(
         const admitted = workbenchRuns.get(admission.id);
         if (admitted && observers.sessionRegistration && !(await admitted.registration)) {
           try {
-            await observers.sessionRegistration.recover({
-              sessionId: admitted.sessionId,
-              projectId: admitted.projectId,
-            });
+            await observers.sessionRegistration.recover(
+              {
+                sessionId: admitted.sessionId,
+                projectId: admitted.projectId,
+              },
+              admitted.creation,
+            );
           } catch (error) {
             observers.sessionRegistration.failed(error);
           }
@@ -515,13 +617,39 @@ export function bindHostWorker(
     },
     observeSessionCreation(frame: OutputPublication) {
       const { requestId, envelope } = frame;
+      const event = envelope.event as Record<string, unknown> | undefined;
+      if (
+        frame.origin === "worker" &&
+        event?.type === "session_started" &&
+        event.agentId === undefined &&
+        event.sessionId === envelope.sessionId &&
+        event.createdSessionAt === undefined &&
+        typeof event.runId === "string" &&
+        typeof event.outputCursor === "string"
+      ) {
+        const handler = observers.sessionRegistration;
+        void handler
+          ?.confirmRuntime?.({
+            sessionId: envelope.sessionId,
+            runtime: "native",
+            runId: event.runId,
+          })
+          .catch(handler.failed);
+        return;
+      }
       const admitted = requestId === undefined ? undefined : workbenchRuns.get(requestId);
-      if (!admitted || admitted.registration || admitted.sessionId !== envelope.sessionId ||
-          !observers.sessionRegistration) return;
+      if (
+        !admitted ||
+        admitted.registration ||
+        admitted.sessionId !== envelope.sessionId ||
+        !observers.sessionRegistration
+      )
+        return;
       const receipt = sessionV2Registration(frame, admitted.projectId);
       if (!receipt) return;
       const { register, failed } = observers.sessionRegistration;
-      admitted.registration = register(receipt).catch((error) => {
+      admitted.creation.createdAt = receipt.createdAt;
+      admitted.registration = register(receipt, admitted.creation).catch((error) => {
         failed(error);
         return false;
       });
@@ -538,6 +666,15 @@ export function bindHostWorker(
       if (observed.length) post({ type: "frames", frames: observed });
     },
   };
+}
+
+/** A refused admission reaches the window with its own message. */
+function refusal<T>(run: Promise<T>): Promise<T> {
+  return run.catch((error) => {
+    throw error instanceof RunAdmissionError
+      ? new WorkerCommandError({ code: error.code, message: error.message })
+      : error;
+  });
 }
 
 /** The existing trusted worker stream supplies the creation receipt. Session

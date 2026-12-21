@@ -28,10 +28,15 @@ import type { MCPServerConfig } from "../types.js";
 import type { SessionWorkspaceCapability } from "../capabilities/index.js";
 import { logger } from "../logging/logger.js";
 import type { ChildProfileScope } from "./run-setup.js";
+import { admittedWorktree, childWorkspaceContext, launchedFrom } from "./subagent-workspace.js";
 
 export const NESTED_AGENT_TOOLS = ["Agent", "AgentStatus", "AgentCancel", "AgentSendInput"];
 const WORKSPACE_SWITCH_TOOLS = ["EnterWorktree", "ExitWorktree", "SwitchSessionWorkspace"];
 
+/**
+ * A role selects its own model from the pool. Missing entries inherit the
+ * parent model. The child receives client defaults separately via EngineConfig.
+ */
 export function resolveChildLlm(
   modelKey: string | undefined,
   pool: ModelPool | undefined,
@@ -44,6 +49,10 @@ export function resolveChildLlm(
   return parentLlm;
 }
 
+/**
+ * Honor a role's allowlist within the parent's restrictions, or inherit the
+ * parent's tool selection. Child roles always exclude nested agent tools.
+ */
 export function resolveChildToolScope(
   allowlist: string[] | undefined,
   parentDisabled: string[] | undefined,
@@ -128,6 +137,8 @@ export interface CreateSubAgentSpawnerDeps {
   presetName: AgentPresetName;
   cwd: string;
   workspaceContext?: import("../workspace/workspace-context.js").WorkspaceContext;
+  /** The parent run's context only when the Host supplied it; never a synthesized one. */
+  projectWorkspaceContext?: import("../workspace/workspace-context.js").WorkspaceContext;
   permissionMode: NonNullable<EngineConfig["permissionMode"]>;
   modelPool?: ModelPool;
   appendParentSubagent: (agentId: string, description: string) => void;
@@ -337,7 +348,8 @@ export function createSubAgentSpawner(deps: CreateSubAgentSpawnerDeps): SubAgent
     getSessionParentId: deps.getSessionParentId,
     getSessionContinuation: deps.getSessionContinuation,
     prepareWorktree: canIsolate
-      ? (agentId, signal) => worktreeCapability.create(deps.cwd, agentId, signal)
+      ? async (agentId, signal) =>
+          admittedWorktree(await worktreeCapability.create(deps.cwd, agentId, signal), deps.cwd)
       : undefined,
     discardUnusedWorktree:
       canIsolate && worktreeCapability.discardUnused
@@ -348,7 +360,9 @@ export function createSubAgentSpawner(deps: CreateSubAgentSpawnerDeps): SubAgent
       const worktree = request.continuation?.worktree;
       if (
         worktree &&
-        (!canIsolate || !(await worktreeCapability.validate(deps.cwd, worktree, request.signal)))
+        (!canIsolate ||
+          !(await launchedFrom(worktree, deps.cwd)) ||
+          !(await worktreeCapability.validate(deps.cwd, worktree, request.signal)))
       ) {
         throw new Error(`Sub-agent worktree is unavailable or no longer matches: ${worktree.root}`);
       }
@@ -394,9 +408,11 @@ export function createSubAgentSpawner(deps: CreateSubAgentSpawnerDeps): SubAgent
           retryMaxAttempts: 2,
         },
         cwd: worktree?.root ?? deps.cwd,
-        workspaceContext: worktree
-          ? undefined
-          : (deps.workspaceContext ?? deps.parentConfig.workspaceContext),
+        workspaceContext: childWorkspaceContext({
+          inherited: deps.workspaceContext ?? deps.parentConfig.workspaceContext,
+          project: deps.projectWorkspaceContext,
+          worktree,
+        }),
         permissionMode: deps.permissionMode,
         preset: deps.presetName,
         enabledBuiltinTools: scope.enabled,
@@ -486,12 +502,14 @@ export function createSubAgentSpawner(deps: CreateSubAgentSpawnerDeps): SubAgent
       const host = parentSessionId
         ? deps.parentConfig.createChildHostBindings?.({
             parentSessionId,
+            agentId: request.agentId,
             sessionId: childSessionId,
             signal: request.signal,
           })
         : undefined;
       if (host) {
         childConfig.browserBridge = host.browserBridge;
+        childConfig.browserVisibility = deps.parentConfig.browserVisibility;
         childConfig.askUser = host.askUser;
         childConfig.askUserAsync = host.askUserAsync;
         childConfig.injectCredentialToBrowser = host.injectCredentialToBrowser;

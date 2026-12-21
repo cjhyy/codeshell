@@ -12,8 +12,8 @@ import {
   findCodeShellWindow,
   launchCodeShellElectron,
   makeIsolatedElectronHome,
-  seedSessionCatalog,
-  waitForSessionCatalogSelection,
+  seedWorkbenchSessions,
+  waitForWorkbenchSelection,
 } from "./electron-harness.mjs";
 
 const usage =
@@ -363,7 +363,7 @@ fixtureApp.on('session-created',ses=>{
     }));
     await writeFile(join(folder, "transcript.jsonl"), rows.map(JSON.stringify).join("\n") + "\n");
   }
-  await seedSessionCatalog(win, {
+  await seedWorkbenchSessions(win, {
     [registered.id]: {
       sessions: sessions.map((id, index) => ({
         id,
@@ -683,7 +683,7 @@ fixtureApp.on('session-created',ses=>{
   };
   await expandSidebar(win);
   await win.getByRole("button", { name: sessionTitles[1], exact: true }).click();
-  await waitForSessionCatalogSelection(win, registered.id, sessions[1]);
+  await waitForWorkbenchSelection(win, registered.id, sessions[1]);
   await until(
     async () => (await executeSource(view, "window.codeshellPanel.getContext()")).visible === false,
     "Original source becomes hidden when main changes conversations",

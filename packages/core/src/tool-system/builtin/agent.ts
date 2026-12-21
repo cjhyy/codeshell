@@ -326,6 +326,8 @@ async function runSubAgent(
      *  the agent_start / agent_end markers so the UI can show the dispatched
      *  type. Undefined for a true ephemeral agent (empty registry). */
     agentType?: string;
+    /** The tool call that launched this agent; binds the card to that call. */
+    toolCallId?: string;
     prompt: string;
     maxTurns: number;
     signal: AbortSignal;
@@ -370,10 +372,17 @@ async function runSubAgent(
    */
   streamOverride?: StreamCallback,
 ): Promise<string> {
-  const { agentId, name, description, agentType } = opts;
+  const { agentId, name, description, agentType, toolCallId } = opts;
   const startEndSink = uiStream ?? spawner.parentStream;
 
-  safeEmit(startEndSink, { type: "agent_start", agentId, name, description, agentType });
+  safeEmit(startEndSink, {
+    type: "agent_start",
+    agentId,
+    name,
+    description,
+    agentType,
+    ...(toolCallId !== undefined ? { toolCallId } : {}),
+  });
   emitSubAgentHook(opts.hooks, "subagent_start", { agentId, description });
 
   // `resetPlanMode` / `restorePlanMode` operated on a module-level singleton
@@ -610,6 +619,7 @@ export async function agentTool(args: Record<string, unknown>, ctx?: ToolContext
         name,
         description,
         agentType: overrides.resolvedType,
+        toolCallId: ctx?.toolCallId,
         prompt,
         continuation,
         maxTurns,
@@ -959,6 +969,7 @@ async function runSyncSubAgent(args: {
     name,
     description,
     agentType: overrides.resolvedType,
+    toolCallId: ctx?.toolCallId,
     continuation,
     prompt,
     maxTurns,

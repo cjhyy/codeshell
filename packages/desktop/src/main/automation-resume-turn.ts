@@ -1,3 +1,4 @@
+import { nativeHostRunFields, type AdmitRun } from "./run-admission-client.js";
 import { ErrorCodes } from "@cjhyy/code-shell-core";
 import type { CronJob, CronRunResult } from "@cjhyy/code-shell-core/internal";
 import type { WorkerFrameMeta } from "@cjhyy/code-shell-server/worker";
@@ -57,6 +58,7 @@ const RESUME_META: WorkerFrameMeta = { origin: "host", producer: "automation-res
  * failure rather than a completion.
  */
 export function createAutomationResumeTurn(deps: {
+  admitRun?: AdmitRun;
   bridge: () => AutomationResumeBridge | null | undefined;
   notifyMissingTarget: (job: CronJob | undefined) => Promise<void>;
   /**
@@ -112,14 +114,25 @@ export function createAutomationResumeTurn(deps: {
     // session. We turn that into a `stop` so the scheduler auto-disables this
     // recurring job (and the host notifies the user) rather than silently
     // re-firing into nothing every tick.
+    const settings = await deps.admitRun?.({
+      sessionId,
+      version: 3,
+      requested: {},
+      hostMode: "default",
+    });
+    const fields = settings && nativeHostRunFields(settings.admission, job?.modelKey ?? undefined);
+    await settings?.assertCurrent();
+    signal?.throwIfAborted();
     const run = bridge.requestWorker(
       "agent/run",
       {
+        ...fields,
         task: prompt,
         sessionId,
         requireExisting: true,
         requireUnarchived: true,
         trigger: "host_message",
+        ...(job ? { clientMessageId: automationOccurrenceId(job) } : {}),
         // Narrow-only: the Session's own grants cannot lift the task's tier.
         ...(plan.kind === "bound" && plan.permissionCeiling
           ? { permissionCeiling: plan.permissionCeiling }

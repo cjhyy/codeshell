@@ -16,7 +16,7 @@ import {
   findCodeShellWindow,
   launchCodeShellElectron,
   makeIsolatedElectronHome,
-  seedSessionCatalog,
+  seedWorkbenchSessions,
 } from "./electron-harness.mjs";
 import { prepareConfinedElectronFixture } from "./confined-electron-fixture.mjs";
 import { watchElectronTestProcess } from "./electron-test-watchdog.mjs";
@@ -171,11 +171,11 @@ try {
     binary: { path: binaryFile, patch: binaryPatch },
   };
   await put(join(isolated.codeShellHome, "settings.json"), { autoUpdates: false });
-  // Both scopes are view-only for this read-only Review fixture, including the first
-  // no-project workbench shown while the recent repository is being registered.
+  // The v3 directory requires a grant for the owned repository. The initial
+  // no-project workbench stays view-only throughout the Review fixture.
   await put(join(isolated.codeShellHome, "desktop/trust.json"), {
     [join(isolated.codeShellHome, "no-repo")]: "untrusted",
-    [projectPath]: "untrusted",
+    [projectPath]: "trusted",
   });
   await put(join(isolated.codeShellHome, "desktop/recents.json"), [
     { path: projectPath, name: "Owned Review repository", lastOpenedAt: Date.now() },
@@ -332,7 +332,7 @@ ipcMain.on=(channel,listener)=>on(channel,channel!=="agent:msg"?listener:(event,
       data: { role: "user", content: title },
     }) + "\n",
   );
-  await seedSessionCatalog(win, {
+  await seedWorkbenchSessions(win, {
     [project.id]: {
       sessions: [
         {
@@ -549,11 +549,20 @@ ipcMain.on=(channel,listener)=>on(channel,channel!=="agent:msg"?listener:(event,
   diagnostics.error(error, captured);
   failures.push({ message: error.message, stack: error.stack });
   if (win) {
-    report.sessionAtFailure = await bounded(win.evaluate(async id => {
-      const page = await window.codeshell.listDiskSessions({ sessionId: id, limit: 1 });
-      const status = await window.codeshell.getReviewStatus(id);
-      return { sessionIds: page.sessions.map(row => row.id), status };
-    }, sessionId), 1500, "Session diagnostics timed out").catch(e => ({ error: e.message }));
+    report.sessionAtFailure = await bounded(
+      win.evaluate(async (id) => {
+        const projects = await window.codeshell.projectRegistry.list();
+        const pages = await Promise.all(
+          projects.map((p) => window.codeshell.sessionV3.listProject(p.id, 64)),
+        );
+        return {
+          sessionIds: pages.flatMap((page) => page?.sessions.map((row) => row.sessionId) ?? []),
+          status: await window.codeshell.getReviewStatus(id),
+        };
+      }, sessionId),
+      1500,
+      "Session diagnostics timed out",
+    ).catch((e) => ({ error: e.message }));
   }
   await win?.screenshot({ path: join(evidence, "failure.png"), timeout: 2000 }).catch(() => {});
 } finally {

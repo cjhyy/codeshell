@@ -46,7 +46,7 @@ test("a Hub without SQLite fails the same actionable way for a new or an existin
       const hello = hub.handle(
         "initialize",
         {
-          sessionVersions: [2],
+          sessionVersions: [3],
           inputReceipts: true,
           ordinaryInput: true,
         },

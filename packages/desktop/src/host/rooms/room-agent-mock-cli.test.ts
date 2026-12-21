@@ -19,7 +19,7 @@ afterEach(() => {
 });
 
 function mockCli() {
-  const dir = mkdtempSync(join(tmpdir(), "room-mock-cli-"));
+  const dir = realpathSync.native(mkdtempSync(join(tmpdir(), "room-mock-cli-")));
   dirs.push(dir);
   const command = join(dir, "mock-cli");
   // Record argv, then hold stdin open like a resident CLI until EOF/signal.

@@ -1,9 +1,11 @@
 import { expect, test } from "bun:test";
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, statSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, renameSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionManager } from "@cjhyy/code-shell-core";
-import { createHubSessionInput } from "./hub-session-input.js";
+import { sessionV3 } from "@cjhyy/code-shell-core/session-v2";
+import { answerHubBackground } from "./hub-run-settings.js";
+import { createHubSessionInput, isHubSessionMethod } from "./hub-session-input.js";
 
 const MiB = 1024 * 1024;
 
@@ -13,6 +15,7 @@ type Run = {
     sessionInputToken: string;
     workspaceContext: { projectId: string; sessionMainRootId: string };
   };
+  checkDispatch(): string | undefined;
   finish(rejection?: string): { receipt: { status: string; turnId?: string } };
 };
 
@@ -25,10 +28,11 @@ function hub() {
   const sessions = new SessionManager(join(root, "sessions"));
   const handler = createHubSessionInput(dataDir, workspace, "hub-project", sessions);
   if (!handler) throw new Error("SQLite is required for Hub input");
+  const connection = {};
   const call = (method: string, params: unknown) =>
-    handler.handle(method, params, "synthetic") as any;
+    handler.handle(method, params, "synthetic", connection) as any;
   const hello = call("initialize", {
-    sessionVersions: [2],
+    sessionVersions: [3],
     inputReceipts: true,
     ordinaryInput: true,
   });
@@ -48,8 +52,42 @@ function hub() {
     });
   const receipt = (sessionId: string, name: string) =>
     call("session-v2/sessions/getInputReceipt", key(sessionId, name)).result;
-  return { root, workspace, sessions, handler, submit, receipt };
+  return { root, workspace, sessions, handler, submit, receipt, call, hostId };
 }
+
+test("Hub accepts exact protocol names and only offers ordinary input with receipts", () => {
+  for (const method of ["initialize", ...Object.keys(sessionV3)])
+    expect(isHubSessionMethod(method)).toBe(true);
+  // The framed workbench page was retired with the Hub's v3 reader.
+  for (const method of [
+    "serve/sessionOutputPage",
+    "session-v2/unknown",
+    "toString",
+    ["initialize"],
+  ])
+    expect(isHubSessionMethod(method)).toBe(false);
+  const h = hub();
+  try {
+    for (const sessionVersions of [[3], [2, 3], [3, 2]]) {
+      const hello = h.handler.handle(
+        "initialize",
+        { sessionVersions, ordinaryInput: true },
+        "synthetic",
+      );
+      expect(hello).toHaveProperty("result");
+      if (!hello || !("result" in hello)) throw Error("Missing initialize reply");
+      expect(sessionV3.initialize.result.parse(hello.result).capabilities).toEqual({
+        methods: ["session-v2/projects/list"],
+        maxTurnsPage: 100,
+        maxItemsPage: 200,
+        push: false,
+      });
+    }
+  } finally {
+    h.handler.close();
+    rmSync(h.root, { recursive: true, force: true });
+  }
+});
 
 function userRow(name: string, token: string) {
   return (
@@ -109,6 +147,98 @@ test("a registered Hub Session over 16 MiB confirms its durable input and dedupe
     const again = h.submit(sessionId, "b");
     expect(again.run).toBeUndefined();
     expect(again.result.receipt).toMatchObject({ status: "accepted", turnId: "turn-b" });
+  } finally {
+    h.handler.close();
+    rmSync(h.root, { recursive: true, force: true });
+  }
+});
+
+test("Hub settings storage follows the workspace authority and is not reachable from a socket", () => {
+  const h = hub();
+  try {
+    const sessionId = "hub-settings-chat";
+    const { settings } = h.handler;
+    const op = (operationId: string) => ({ sessionId, operationId });
+    // A draft is not a registered Session yet.
+    const first = h.submit(sessionId, "a").run as Run;
+    expect(settings.update("synthetic", op("early"), { model: "m" })).toBeNull();
+    const { workspaceContext, sessionInputToken } = first.workerParams;
+    const chat = h.sessions.create(h.workspace, "fixture", "openai", sessionId);
+    h.sessions.saveStateOrUpdateFields(chat.state, {
+      project: {
+        projectId: workspaceContext.projectId,
+        mainRootId: workspaceContext.sessionMainRootId,
+      },
+      sessionV2CreatedAt: chat.state.startedAt,
+    });
+    appendFileSync(
+      join(h.sessions.getStorageDir(), sessionId, "transcript.jsonl"),
+      userRow("a", sessionInputToken),
+    );
+    expect(h.receipt(sessionId, "a")).toMatchObject({ status: "accepted" });
+    // The trusted reservation, including its origin, was committed with the first receipt.
+    expect(settings.record(sessionId)).toMatchObject({
+      projectId: "hub-project",
+      directoryVersion: 1,
+      settings: {},
+      meta: {},
+      source: { origin: "hub", runtime: "native" },
+    });
+
+    const patch = { permission: "acceptEdits", model: "model-1" };
+    expect(settings.update("synthetic", op("op"), patch)).toEqual({
+      kind: "committed",
+      changed: true,
+      replayed: false,
+      directoryVersion: 2,
+      value: patch,
+    });
+    expect(settings.update("synthetic", op("op"), patch)).toMatchObject({
+      changed: false,
+      replayed: true,
+      directoryVersion: 2,
+    });
+    expect(settings.update("synthetic", op("op"), { model: "model-2" })).toEqual({
+      kind: "conflict",
+    });
+    // Another Hub user is another principal: the same id is a new operation.
+    expect(settings.update("someone-else", op("op"), { effort: "high" })).toMatchObject({
+      changed: true,
+      replayed: false,
+      directoryVersion: 3,
+    });
+    expect(settings.updateMeta("synthetic", op("op"), { pinned: true })).toMatchObject({
+      changed: true,
+      directoryVersion: 4,
+    });
+    expect(settings.record(sessionId)).toMatchObject({
+      directoryVersion: 4,
+      settings: { ...patch, effort: "high" },
+      meta: { pinnedAt: expect.any(Number) },
+    });
+    expect(settings.update("synthetic", op("x"), { model: "m" })).toMatchObject({ changed: true });
+    expect(
+      settings.update("synthetic", { sessionId: "missing", operationId: "x" }, { model: "m" }),
+    ).toBeNull();
+
+    // No connection dispatches the write methods in this step.
+    const connection = {};
+    const call = (method: string, params: unknown) =>
+      h.handler.handle(method, params, "synthetic", connection) as any;
+    const hostId: string = call("initialize", { sessionVersions: [3] }).result.hostId;
+    for (const method of ["session-v2/sessions/updateSettings", "session-v2/sessions/updateMeta"])
+      expect(
+        call(method, { hostId, sessionId, operationId: "socket", model: "m" }).error.code,
+      ).toBe(-32601);
+    expect(settings.record(sessionId)?.directoryVersion).toBe(5);
+
+    // Once the workspace is replaced, the storage refuses reads, writes and replays alike.
+    // The original directory stays on disk, so the new one cannot reuse its identity.
+    renameSync(h.workspace, `${h.workspace}-replaced`);
+    mkdirSync(h.workspace);
+    expect(settings.record(sessionId)).toBeNull();
+    expect(settings.update("synthetic", op("op"), patch)).toBeNull();
+    expect(settings.updateMeta("synthetic", op("late"), { archived: true })).toBeNull();
   } finally {
     h.handler.close();
     rmSync(h.root, { recursive: true, force: true });
@@ -177,6 +307,201 @@ test("a Hub input whose suffix outgrew the scan window stays unknown, even if it
     expect(again.result.receipt.status).toBe("unknown");
     // The earlier, already confirmed input keeps its stored receipt.
     expect(h.receipt(sessionId, "a")).toMatchObject({ status: "accepted", turnId: "turn-a" });
+  } finally {
+    h.handler.close();
+    rmSync(h.root, { recursive: true, force: true });
+  }
+});
+
+test("a Hub turn runs with the Session's directory choice, decided again for every input", () => {
+  const h = hub();
+  try {
+    const sessionId = "hub-run-settings";
+    const { settings } = h.handler;
+    // The first input creates the Session: nothing is chosen, the worker follows its own defaults.
+    const first = h.submit(sessionId, "a").run as Run;
+    expect(first.params).toEqual({
+      task: "a",
+      displayText: "a",
+      sessionId,
+      clientMessageId: "in-a",
+    });
+    const { workspaceContext, sessionInputToken } = first.workerParams;
+    const chat = h.sessions.create(h.workspace, "fixture", "openai", sessionId);
+    h.sessions.saveStateOrUpdateFields(chat.state, {
+      project: {
+        projectId: workspaceContext.projectId,
+        mainRootId: workspaceContext.sessionMainRootId,
+      },
+      sessionV2CreatedAt: chat.state.startedAt,
+    });
+    appendFileSync(
+      join(h.sessions.getStorageDir(), sessionId, "transcript.jsonl"),
+      userRow("a", sessionInputToken),
+    );
+    expect(h.receipt(sessionId, "a")).toMatchObject({ status: "accepted" });
+
+    // A browser cannot put a permission or a model on its input at all.
+    const smuggled = h.call("session-v2/sessions/submitInput", {
+      hostId: h.hostId,
+      projectId: "hub-project",
+      sessionId,
+      operationId: "op-smuggled",
+      inputId: "in-smuggled",
+      channel: "native",
+      input: { task: "x", permissionMode: "bypassPermissions", model: "other" },
+    }) as any;
+    expect(smuggled.error.code).toBe(-32602);
+
+    // The Session's own choice is put on the next turn.
+    const op = (operationId: string) => ({ sessionId, operationId });
+    // Even clearing a field already following the defaults transfers its authority.
+    const pending = h.handler.hostRun(sessionId, "default");
+    pending.assertCurrent();
+    settings.update("synthetic", op("clear-empty"), { model: null });
+    expect(pending.assertCurrent).toThrow();
+    settings.update("synthetic", op("set"), {
+      permission: "acceptEdits",
+      model: "model-1",
+      effort: "high",
+    });
+    const wake = (permissionMode: string) => {
+      let result;
+      answerHubBackground(
+        {
+          async request(_method, params) {
+            result = JSON.parse((params as { decision: { answer: string } }).decision.answer);
+            return { status: "result", result: null };
+          },
+        },
+        { sessionId, requestId: "wake" },
+        { permissionMode },
+        h.handler.hostRun,
+      );
+      return result;
+    };
+    expect(wake("default")).toEqual({
+      ok: true,
+      permissionMode: "default",
+      model: "model-1",
+      effort: "high",
+    });
+    expect(wake("bypassPermissions")).toEqual({ ok: false });
+    const task = h.handler.hostRun(sessionId, "dontAsk");
+    expect(task.admission).toMatchObject({
+      permissionMode: "dontAsk",
+      model: "model-1",
+      effort: "high",
+    });
+    task.assertCurrent();
+    const second = h.submit(sessionId, "b").run as Run;
+    expect(second.params).toMatchObject({
+      permissionMode: "acceptEdits",
+      planMode: false,
+      model: "model-1",
+      effort: "high",
+    });
+    expect(second.checkDispatch()).toBeUndefined();
+    settings.update("synthetic", op("change"), { permission: "default" });
+    settings.update("synthetic", op("restore"), { permission: "acceptEdits" });
+    expect(task.assertCurrent).toThrow();
+    expect(second.checkDispatch()).toBeString();
+    second.finish("stopped by the test");
+    // Changed in between, from any device: the following input runs with the new value.
+    settings.update("synthetic", op("lower"), { permission: "plan", model: null });
+    const third = h.submit(sessionId, "c").run as Run;
+    expect(third.params).toMatchObject({ permissionMode: "plan", planMode: true });
+    expect(third.params).not.toHaveProperty("model");
+    expect(third.params).not.toHaveProperty("effort");
+    third.finish("stopped by the test");
+    // Back to following the defaults: nothing explicit is sent.
+    settings.update("synthetic", op("clear"), { permission: null });
+    const fourth = h.submit(sessionId, "d").run as Run;
+    expect(fourth.params).not.toHaveProperty("permissionMode");
+    expect(fourth.checkDispatch()).toBeUndefined();
+    settings.updateMeta("synthetic", op("before-dispatch"), { archived: true });
+    expect(wake("default")).toEqual({ ok: false });
+    expect(fourth.checkDispatch()).toBeString();
+    settings.updateMeta("synthetic", op("restore-meta"), { archived: false });
+    fourth.finish("stopped by the test");
+
+    // An archived Session takes no input, and the refusal is the input's durable receipt.
+    settings.updateMeta("synthetic", op("archive"), { archived: true });
+    const archived = h.submit(sessionId, "e");
+    expect(archived.run).toBeUndefined();
+    expect(archived.result.receipt).toMatchObject({ status: "rejected" });
+    expect(h.receipt(sessionId, "e")).toMatchObject({ status: "rejected" });
+    // Sending the same input again only reads that receipt.
+    expect(h.submit(sessionId, "e").result.receipt).toMatchObject({ status: "rejected" });
+  } finally {
+    h.handler.close();
+    rmSync(h.root, { recursive: true, force: true });
+  }
+});
+
+test("a Hub input is refused while a default its Session follows cannot be read", () => {
+  const root = mkdtempSync(join(tmpdir(), "codeshell-hub-defaults-"));
+  const workspace = join(root, "workspace");
+  mkdirSync(workspace);
+  let defaults: { user: { permission?: string } | null; project: { permission?: string } | null } =
+    {
+      user: { permission: "bypassPermissions" },
+      project: null,
+    };
+  const handler = createHubSessionInput(
+    join(root, "data"),
+    workspace,
+    "hub-project",
+    new SessionManager(join(root, "sessions")),
+    undefined,
+    undefined,
+    () => defaults,
+  );
+  try {
+    const connection = {};
+    const call = (method: string, params: unknown) =>
+      handler.handle(method, params, "synthetic", connection) as any;
+    const hostId = call("initialize", { sessionVersions: [3], ordinaryInput: true }).result.hostId;
+    const submit = (name: string) =>
+      call("session-v2/sessions/submitInput", {
+        hostId,
+        projectId: "hub-project",
+        sessionId: "hub-defaults",
+        operationId: `op-${name}`,
+        inputId: `in-${name}`,
+        channel: "native",
+        input: { task: name },
+      });
+    // The user's full access is not used in place of the unreadable workspace file.
+    const refused = submit("a");
+    expect(refused.run).toBeUndefined();
+    expect(refused.result.receipt).toMatchObject({ status: "rejected" });
+    defaults = { user: { permission: "bypassPermissions" }, project: {} };
+    expect(submit("b").run.params).toEqual({
+      task: "b",
+      sessionId: "hub-defaults",
+      clientMessageId: "in-b",
+    });
+  } finally {
+    handler.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a prepared Hub draft cannot run after a replacement or workspace revocation", () => {
+  const h = hub();
+  try {
+    const id = "first-input";
+    const first = h.submit(id, "a").run as Run;
+    expect(first.checkDispatch()).toBeUndefined();
+    h.sessions.create(h.workspace, "fixture", "openai", id);
+    expect(first.checkDispatch()).toBeString();
+    const other = h.submit("other-input", "b").run as Run;
+    renameSync(h.workspace, join(h.root, "old"));
+    mkdirSync(h.workspace);
+    const rejection = other.checkDispatch();
+    expect(rejection).toBeString();
+    expect(other.finish(rejection).receipt.status).toBe("rejected");
   } finally {
     h.handler.close();
     rmSync(h.root, { recursive: true, force: true });

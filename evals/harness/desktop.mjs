@@ -1,3 +1,4 @@
+import { installEvidenceReader, readPetInputs } from "./session-evidence.mjs";
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
 import { createRequire } from "node:module";
@@ -18,7 +19,7 @@ import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   DesktopEvalFailure,
-  inspectPrefixCache,
+  inspectPrefixItems,
   prefixDisplayMatches,
   executeDesktopScenario,
   normalizeVisibleText,
@@ -473,7 +474,10 @@ export async function runDesktopCase({
         else register();
       };
       await win.addInitScript(observe);
-      await win.evaluate(observe);
+      if (scenario.surface === "ordinary") {
+        await app.evaluate(installEvidenceReader);
+        await win.reload();
+      } else await win.evaluate(observe);
       if (firstBoot) {
         const trust = win.getByRole("button", { name: "信任并继续", exact: true });
         await trust
@@ -628,43 +632,29 @@ export async function runDesktopCase({
     },
     petStatus: () =>
       win.evaluate(() => window.codeshell.pet.dispatch({ type: "get_global_status" })),
-    readSnapshot: (id) =>
-      win.evaluate((sessionId) => window.codeshell.subscribeSession(sessionId, 0), id),
+    petInputs: (id) => readPetInputs(win, id),
+    readItems: (id) =>
+      app.evaluate((_, sessionId) => globalThis.readSessionEvidence(sessionId), id),
     async sessionEvidence(id, name) {
-      const snapshot = await ctx.readSnapshot(id);
-      const transcript = await win.evaluate(
-        (sessionId) => window.codeshell.getSessionTranscript(sessionId),
-        id,
+      let evidence;
+      await ctx.until(
+        async () => Boolean((evidence = await ctx.readItems(id))),
+        "consistent session items",
       );
-      await writeFile(join(out, `${name}-snapshot.json`), JSON.stringify(snapshot, null, 2));
-      await writeFile(join(out, `${name}-transcript.json`), JSON.stringify(transcript, null, 2));
-      return { snapshot, transcript };
+      await writeFile(join(out, `${name}-items.json`), JSON.stringify(evidence, null, 2));
+      return evidence;
     },
-    async cachedState(id) {
-      const folder = join(codeShellHome, "desktop/transcript-cache");
-      for (const file of await readdir(folder).catch(() => [])) {
-        const cache = await readFile(join(folder, file), "utf8")
-          .then(JSON.parse)
-          .catch(() => undefined);
-        if (cache?.state?.sessionId === id) return cache.state;
-      }
-      return null;
-    },
-    async cachedCursor(id) {
-      const state = await ctx.cachedState(id);
-      return state
-        ? {
-            snapshotSeq: state.snapshotSeq,
-            snapshotEpoch: state.snapshotEpoch,
-            users: state.messages
-              .filter((message) => message.kind === "user")
-              .map((message) => ({
-                id: message.id,
-                clientMessageId: message.clientMessageId,
-                steerId: message.steerId,
-              })),
-          }
-        : null;
+    async itemCursor(id) {
+      const state = await ctx.readItems(id);
+      if (!state) return null;
+      const { incarnation, watermark, items } = state;
+      return {
+        incarnation,
+        watermark,
+        users: items
+          .filter((item) => item.type === "userMessage")
+          .map(({ itemId, clientMessageId, steer }) => ({ itemId, clientMessageId, steer })),
+      };
     },
     async preparePrefixReference(text) {
       guard();
@@ -740,11 +730,11 @@ export async function runDesktopCase({
         fingerprint,
         stableSince = 0;
       await ctx.until(async () => {
-        state = await ctx.cachedState(report.facts.sessionId);
+        state = await ctx.readItems(report.facts.sessionId);
         if (
-          !state?.snapshotEpoch ||
-          !Number.isSafeInteger(state.snapshotSeq) ||
-          state.messages.filter((item) => item.kind === "user").length < userCount
+          !state?.incarnation ||
+          !Number.isSafeInteger(state.watermark) ||
+          state.items.filter((item) => item.type === "userMessage").length < userCount
         )
           return false;
         const next = JSON.stringify(state);
@@ -753,8 +743,8 @@ export async function runDesktopCase({
           stableSince = Date.now();
         }
         return Date.now() - stableSince >= 800;
-      }, "stable raw cache for interrupted reply");
-      const raw = inspectPrefixCache(state, {
+      }, "stable items for interrupted reply");
+      const raw = inspectPrefixItems(state, {
         sessionId: report.facts.sessionId,
         clientMessageId: report.facts.interruptedClientMessageId,
         rawPrefix: report.facts.held.deliveredText,
@@ -975,7 +965,7 @@ export async function runDesktopCase({
         await proxy.release(ticket);
       } catch {}
     }
-    for (const folder of ["logs", "sessions", "desktop/transcript-cache", "pet"])
+    for (const folder of ["logs", "sessions", "pet"])
       await cp(join(codeShellHome, folder), join(out, "retained", folder), {
         recursive: true,
       }).catch(() => {});

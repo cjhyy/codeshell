@@ -21,7 +21,7 @@ const output =
   "/tmp/codeshell-ask-receipt-qa";
 await mkdir(output, { recursive: true });
 const source = `
-import React from 'react';import {createRoot} from 'react-dom/client';import {ChatView} from './ChatView';
+import React from 'react';import {createRoot} from 'react-dom/client';import {ChatView} from './ChatView';import {AskUserMessageView} from './messages/AskUserMessageView';
 import {I18nProvider} from './i18n/I18nProvider';import {ToastProvider} from './ui/ToastProvider';
 import {saveUILanguage} from './uiLanguage';import {applyTheme,saveTheme} from './theme';
 const noop=()=>{};window.codeshell={sttAvailable:async()=>({available:false}),listPluginCommands:async()=>[],onPluginCommandsChanged:()=>noop,listSkills:async()=>[],inspectAttachments:async()=>[],getProjectGitBranches:async()=>({isRepo:false}),log:noop};
@@ -36,7 +36,7 @@ const answers=[{key:'approved',answer:lang==='zh'?'允许本次':'Allow once',to
 window.receiptAnswers=answers;
 const messages=answers.map(({key,answer,tone})=>({kind:'ask_user',id:key,requestId:'receipt-'+key,question:key==='hash'?(lang==='zh'?'本次检查已确认。':'The review choice is confirmed.')+String.fromCharCode(10)+'question_identifier_'+hash:(lang==='zh'?'本次检查已确认。':'The review choice is confirmed.'),header:key==='hash'?'review_identifier'+String.fromCharCode(10)+hash:key,answer,multiSelect:false,options:tone?[{label:answer,tone}]:undefined}));
 window.receiptLongPrompt=messages.find(message=>message.id==='hash');
-root.render(<I18nProvider><ToastProvider><main data-fixture-pane style={{position:'fixed',top:0,left:0,width,height:540,overflow:'hidden'}}><ChatView variant={variant} messages={messages} onSend={noop} onStop={noop} busy={false} activeProjectId={null} permissionMode='default' onPermissionChange={noop} goalEnabled={false} onGoalToggle={noop} modelOptions={[]} activeModelKey={null} onModelChange={noop} contextTokens={0} projects={[]} onSelectProject={noop} onAddProject={noop} configurationTarget={{noRepo:true}} configurationAvailable conversationRoot={null} conversationRootId={null} draft='' onDraftChange={noop} attachments={[]} onAttachmentsChange={noop} onAskUserAnswer={()=>{throw new Error('Resolved receipts must not submit')}}/></main></ToastProvider></I18nProvider>);};
+root.render(<I18nProvider><ToastProvider><main data-fixture-pane style={{position:'fixed',top:0,left:0,width,height:540,overflow:'hidden'}}><ChatView variant={variant} messages={[]} sessionFeed={()=><div className="min-h-0 flex-1 overflow-y-auto"><div className="cs-chat-transcript">{messages.map(m=><AskUserMessageView key={m.id} message={m} onAnswer={()=>{throw new Error('Resolved receipts must not submit')}}/>)}</div></div>} onSend={noop} onStop={noop} busy={false} activeProjectId={null} permissionMode='default' onPermissionChange={noop} goalEnabled={false} onGoalToggle={noop} modelOptions={[]} activeModelKey={null} onModelChange={noop} contextTokens={0} projects={[]} onSelectProject={noop} onAddProject={noop} configurationTarget={{noRepo:true}} configurationAvailable conversationRoot={null} conversationRootId={null} draft='' onDraftChange={noop} attachments={[]} onAttachmentsChange={noop} onAskUserAnswer={()=>{throw new Error('Resolved receipts must not submit')}}/></main></ToastProvider></I18nProvider>);};
 `;
 const built = await build({
   stdin: { contents: source, resolveDir: renderer, loader: "tsx" },

@@ -1,3 +1,4 @@
+import { useSessionTitles } from "../app/useSessionTitles";
 import { panelChangeErrorMessage } from "../../shared/panel-change-error";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -139,7 +140,7 @@ export function PanelsTab({ cwd, activeProjectPath, query }: Props) {
     blockers?: PanelAppChangeBlocker[];
     retry?: { cwd: string; reviewToken: string; name: string };
   } | null>(null);
-  const [sessionTitles, setSessionTitles] = useState<ReadonlyMap<string, string>>(new Map());
+  const sessionTitles = useSessionTitles();
   const updateRequestRef = useRef<object | null>(null);
   const [installBusy, setInstallBusy] = useState<"dir" | "zip" | "git" | null>(null);
   const [gitOpen, setGitOpen] = useState(false);
@@ -508,14 +509,6 @@ export function PanelsTab({ cwd, activeProjectPath, query }: Props) {
                 }
               : {}),
           });
-          if (result.blockers?.some((blocker) => blocker.sessionId))
-            void window.codeshell.listSessions().then(
-              (sessions) =>
-                setSessionTitles(
-                  new Map(sessions.map((session) => [session.id, session.title ?? ""])),
-                ),
-              () => {},
-            );
           return;
         }
         setReview(null);

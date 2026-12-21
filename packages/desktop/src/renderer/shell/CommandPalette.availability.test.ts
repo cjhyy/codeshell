@@ -13,7 +13,6 @@ describe("command palette workspace availability", () => {
       openPanel: (kind: string) => opened.push(kind),
       toggleSidebar: () => {},
       toggleInspector: () => {},
-      clearTranscript: () => {},
       openSearch: () => {},
     };
     for (const gitReviewAvailable of [undefined, false]) {
@@ -37,7 +36,6 @@ test("task inbox command follows its shared user feature flag", () => {
     openPanel: () => {},
     toggleSidebar: () => {},
     toggleInspector: () => {},
-    clearTranscript: () => {},
     openSearch: () => {},
   };
   expect(
@@ -67,11 +65,9 @@ test("cloud conversations never expose commands that mutate a hidden local trans
     openPanel: () => {},
     toggleSidebar: () => {},
     toggleInspector: () => {},
-    clearTranscript: () => {},
     openSearch: () => {},
   });
   const ids = commands.map((command) => command.id);
-  expect(ids).not.toContain("transcript.clear");
   expect(ids).not.toContain("go.files");
   expect(ids).not.toContain("go.review");
   expect(ids).not.toContain("go.terminal");

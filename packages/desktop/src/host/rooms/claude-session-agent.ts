@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { ChildProcess } from "node:child_process";
 import { CC_COST_GUARD_PROMPT } from "@cjhyy/code-shell-capability-coding/orchestration";
-import type { StreamEvent } from "@cjhyy/code-shell-core";
 import {
   startExternalRuntimeSession,
   UnknownExternalRuntimeDelivery,
@@ -24,10 +23,10 @@ import {
   type ClaudeProcessOwner,
 } from "../composition/claude-session-writer.js";
 import { parseExternalRuntimeModelKey } from "../../shared/external-runtime-models.js";
-import { claudeRoomToolResult } from "./codex-room-items.js";
+import type { RoomSessionJournal } from "./room-journal.js";
 import {
   roomInputAttachments,
-  sessionRoomOutput,
+  observeRoomTurn,
   type ExternalRoomLaunch,
   type StartRoomSession,
 } from "./session-room-shared.js";
@@ -63,7 +62,6 @@ interface PendingPrompt {
   /** Set when this agent (not the user) ended the ask; its card must be cleared. */
   withdrawn?: true;
 }
-type BackgroundTasks = Extract<StreamEvent, { type: "runtime_background_tasks" }>;
 
 /**
  * The room's process ownership, supplied by the Host composition. A session id
@@ -76,28 +74,6 @@ const MAX_PENDING_PROMPTS = 16;
 const SUMMARY_KEYS = ["command", "file_path", "path", "url", "pattern", "query"];
 const PROMPT_CLOSED = "房间已停止或本轮已结束。";
 const PROMPT_CANCELLED = "已取消。";
-
-/**
- * The CLI has replied but keeps its process for background work it started; it
- * may continue the same turn when that work ends. The room stays busy (its
- * single writer is still alive) and says so once, with what the user can do.
- */
-function backgroundNotice(event: BackgroundTasks, hasReply: boolean): string {
-  const count = (kind: BackgroundTasks["tasks"][number]["kind"]) =>
-    event.tasks.filter((task) => task.kind === kind).length;
-  const parts = [
-    count("shell") && `${count("shell")} 个后台 shell`,
-    count("subagent") && `${count("subagent")} 个后台子代理`,
-    count("other") && `${count("other")} 个其他后台任务`,
-  ].filter(Boolean);
-  const what = parts.length ? ` ${parts.join("、")}${event.hasMore ? "等" : ""} ` : "后台任务";
-  return (
-    (hasReply ? "本轮回复已显示。" : "") +
-    `Claude Code 仍在等待${what}结束，之后可能继续本轮。` +
-    "网页和手机端的新消息会排队，本轮结束后再发送。桌面端请稍后再发。" +
-    "停止房间会结束当前 Claude Code 进程并暂停队列。"
-  );
-}
 
 function record(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === "object" && !Array.isArray(value)
@@ -143,6 +119,7 @@ export class ClaudeSessionRoomAgent implements RoomAgent {
     private readonly approvalBridge: Pick<ApprovalBridge, "cancelRoom" | "respond">,
     private readonly onEvent: (event: RoomAgentEvent) => void,
     private readonly startSession: StartRoomSession = startExternalRuntimeSession,
+    private readonly journal?: RoomSessionJournal,
   ) {}
 
   start(): void {
@@ -173,6 +150,7 @@ export class ClaudeSessionRoomAgent implements RoomAgent {
     let handedOff = false;
     let child: ChildProcess | undefined;
     let launchError: unknown;
+    const journal = this.journal?.turn(input);
     try {
       const attachments = await roomInputAttachments(this.room, input);
       await context.authorize();
@@ -186,7 +164,7 @@ export class ClaudeSessionRoomAgent implements RoomAgent {
       const resumed = session.runtimeSessionId;
       context.handoff(resumed);
       handedOff = true;
-      const output = sessionRoomOutput(context, claudeRoomToolResult);
+      const output = observeRoomTurn(context, journal);
       let decide!: (delivery: RoomTurnDelivery) => void;
       const decided = new Promise<RoomTurnDelivery>((resolve) => (decide = resolve));
       let decision: RoomTurnDelivery | undefined;
@@ -216,8 +194,6 @@ export class ClaudeSessionRoomAgent implements RoomAgent {
         if (delivery === "accepted" && this.active === context) this.acceptedTurn = context;
         decide(delivery);
       };
-      let waitingNoticed = false;
-      let hasReply = false;
       this.spawned = (process) => {
         child = process;
       };
@@ -233,20 +209,7 @@ export class ClaudeSessionRoomAgent implements RoomAgent {
               settle("accepted");
             // The provider may confirm its id after the request started.
             else if (decision === "accepted" && !confirmThread()) this.stop();
-            if (event.type === "text_delta" && !event.agentId && event.text) hasReply = true;
-            if (
-              event.type === "runtime_background_tasks" &&
-              this.running &&
-              this.acceptedTurn === context &&
-              !context.signal.aborted &&
-              !("agentId" in event && event.agentId)
-            ) {
-              // Only the CLI's own snapshot after its result; reset when it works again.
-              const entering = event.waiting && !waitingNoticed;
-              waitingNoticed = event.waiting;
-              if (entering) output.notice(backgroundNotice(event, hasReply));
-            }
-            output.observe(event);
+            if (this.active === context && this.running) output.observe(event);
           },
         );
       } catch (error) {
@@ -288,6 +251,7 @@ export class ClaudeSessionRoomAgent implements RoomAgent {
           this.onEvent({ type: "error", error: launchError.message });
         return "rejected";
       }
+      journal?.finish("replay_incomplete");
       this.stop();
       return "unknown";
     } finally {

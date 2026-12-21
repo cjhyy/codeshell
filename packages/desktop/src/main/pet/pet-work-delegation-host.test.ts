@@ -568,6 +568,46 @@ describe("PetWorkDelegationHost", () => {
     expect(fake.announcements).toEqual([]);
   });
 
+  test("delegated work applies the Host model and cannot cross a revoked admission", async () => {
+    const fake = fakeBridge();
+    let current = true;
+    const host = new PetWorkDelegationHost({
+      bridge: fake.bridge,
+      noWorkspaceCwd: "/safe/no-repo",
+      admitRun: async (input) => {
+        expect(input.hostMode).toBe("default");
+        return {
+          admission: {
+            permissionMode: "default",
+            model: "chosen",
+            modelExplicit: true,
+            effort: "high",
+            settingsRevision: "1",
+            planMode: false,
+          },
+          assertCurrent: async () => {
+            if (!current) throw Error("revoked");
+          },
+        };
+      },
+    });
+    const job = {
+      clientMessageId: "pet:one",
+      task: "continue",
+      workspacePath: "/work",
+      targetSessionId: "work-login",
+    };
+    await host.start(job);
+    expect(JSON.parse(fake.lines[0]!).params).toMatchObject({
+      model: "chosen",
+      effort: "high",
+      permissionMode: "default",
+    });
+    current = false;
+    await expect(host.start({ ...job, clientMessageId: "pet:two" })).rejects.toThrow("revoked");
+    expect(fake.lines).toHaveLength(1);
+  });
+
   test("continues a selected existing Session instead of minting a new one", async () => {
     const fake = fakeBridge();
     const host = new PetWorkDelegationHost({

@@ -8,12 +8,17 @@ import type { PreparedOperationKey } from "./operation-key.js";
 
 type DocumentGuard = { assertCurrent(): void; release?(): void; observe?(): void; pin?(): void };
 export class HostRunOperations {
-  private readonly live = new Set<{ observe(): void; close(): void }>();
+  private readonly live = new Set<{ sessionId: string; observe(): void; close(): void }>();
   constructor(
     private readonly storage: Promise<Pick<StateStorage, "request">>,
     private readonly key: (create: boolean) => Promise<PreparedOperationKey | null>,
     private readonly capture: (id: string) => DocumentGuard,
+    private readonly changed?: (id: string) => void,
   ) {}
+  isRunning(sessionId: string) {
+    for (const scope of this.live) if (scope.sessionId === sessionId) return true;
+    return false;
+  }
   open(sessionId: string, runId: string, isCurrent: () => boolean) {
     if (this.live.size >= 128) throw new Error("Too many active operation Runs");
     const token = randomUUID();
@@ -31,6 +36,7 @@ export class HostRunOperations {
       closed = true;
       for (const permit of permits) Atomics.compareExchange(permit, 0, 0, -1);
       this.live.delete(scope);
+      this.changed?.(sessionId);
       guard.release?.();
       key = null;
       if (usedStorage)
@@ -38,6 +44,7 @@ export class HostRunOperations {
     };
     let usedStorage = false;
     const scope = {
+      sessionId,
       observe: () => {
         guard.observe?.();
         check();
@@ -45,6 +52,7 @@ export class HostRunOperations {
       close,
     };
     this.live.add(scope);
+    this.changed?.(sessionId);
     return {
       close,
       run: async (request: OperationLedgerRequest) => {

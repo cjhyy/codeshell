@@ -143,8 +143,9 @@ describe("Engine ephemeral quick-chat memory isolation", () => {
       dreamMemories: [],
       sessionSummaryPersisted: false,
       autoDreamStateUpdated: false,
-      sessionDirectoryPersisted: false,
+      // The chat itself is persisted for Host v3 reads; no memory leaves it.
+      sessionDirectoryPersisted: true,
     });
-    expect(manager.forgetEphemeralSession(sessionId)).toBe(true);
+    expect(manager.readSessionState(sessionId)?.ephemeral).toBe(true);
   });
 });

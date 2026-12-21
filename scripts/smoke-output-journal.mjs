@@ -317,12 +317,12 @@ async function fixtureWebSocket(origin, cookie) {
     }
   });
   return {
-    query: (params) =>
+    query: (method, params) =>
       new Promise((resolveQuery, reject) => {
         const id = ++serial,
           timer = setTimeout(() => reject(new Error("Hub output query timed out")), 60_000);
         pending.set(id, { resolve: resolveQuery, reject, timer });
-        send(JSON.stringify({ jsonrpc: "2.0", id, method: "agent/query", params }));
+        send(JSON.stringify({ jsonrpc: "2.0", id, method, params }));
       }),
     close: () => {
       for (const item of pending.values()) clearTimeout(item.timer);
@@ -467,9 +467,16 @@ async function hubChild(args) {
   const { startHeadlessServer } = await import(
     pathToFileURL(join(repo, "packages/server/dist/index.serve.js"))
   );
-  const { chatFromOutputJournal } = await import(pathToFileURL(adapters));
+  const { registerHubFixtures } = await import(pathToFileURL(adapters));
   const dataDir = join(process.env.HOME, "hub-fixture");
   mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+  const saved = join(dataDir, "previous-open.json");
+  const firstBoot = !existsSync(saved);
+  if (firstBoot)
+    await registerHubFixtures(dataDir, join(storage, "sessions"), cwd, [
+      "independent-output",
+      "long-output",
+    ]);
   const boot = () =>
     startHeadlessServer({
       cwd,
@@ -499,46 +506,53 @@ async function hubChild(args) {
     const socket = await fixtureWebSocket(origin, cookie);
     const query = socket.query;
     try {
-      const independentDetail = (
-        await query({
-          type: "session_detail",
-          sessionId: "independent-output",
-          outputRecovery: true,
-        })
-      ).data;
-      const independentRecovered = await chatFromOutputJournal(
-        independentDetail,
-        async (options) =>
-          (await query({ type: "output_journal", sessionId: "independent-output", ...options }))
-            .data,
-        [],
-        () => undefined,
-        async () =>
-          (await query({ type: "output_coverage", sessionId: "independent-output" })).data,
-      );
-      assert.ok(independentRecovered.outputCursor);
-      const detail = (
-        await query({ type: "session_detail", sessionId: "long-output", outputRecovery: true })
-      ).data;
-      assert.ok(Buffer.byteLength(JSON.stringify(detail)) < 2 * 1024 * 1024);
-      const restored = await chatFromOutputJournal(
-        detail,
-        async (options) =>
-          (await query({ type: "output_journal", sessionId: "long-output", ...options })).data,
-        [],
-      );
-      const text = restored.chat.items
-        .filter((item) => item.kind === "assistant")
-        .map((item) => item.text)
-        .join("");
+      const { hostId, sessionVersion } = await query("initialize", { sessionVersions: [3] });
+      assert.equal(sessionVersion, 3);
+      const independent = await query("session-v2/sessions/open", {
+        hostId,
+        sessionId: "independent-output",
+      });
+      assert.ok(independent.watermark > 0);
+      const key = { hostId, sessionId: "long-output" };
+      const { watermark, incarnation } = await query("session-v2/sessions/open", key);
+      const { epoch } = await query("session-v2/sessions/subscribe", {
+        ...key,
+        incarnation,
+        since: watermark,
+      });
+      let text = "",
+        cursor;
+      do {
+        const page = await query("session-v2/items/list", { ...key, ...(cursor && { cursor }) });
+        for (const item of page.data) {
+          if (item.type !== "agentMessage") continue;
+          if (!item.text.truncated) {
+            text += item.text.text;
+            continue;
+          }
+          let offset = 0;
+          for (;;) {
+            const { range } = await query("session-v2/items/read", {
+              ...key,
+              turnId: item.turnId,
+              itemIds: [item.itemId],
+              range: { field: "text", offset, length: 256 * 1024 },
+            });
+            assert.equal(range.status, "ok");
+            assert.equal(range.offset, offset);
+            text += range.text;
+            offset += Buffer.byteLength(range.text);
+            if (range.end) break;
+            assert.ok(range.text.length);
+          }
+        }
+        cursor = page.nextCursor;
+      } while (cursor);
       assert.equal(hash(text), expectedHash);
-      await assert.rejects(
-        query({ type: "output_journal", sessionId: "../escape" }),
-        /Session|会话/,
-      );
+      await assert.rejects(query("session-v2/sessions/open", { hostId, sessionId: "../escape" }));
       return {
-        through: restored.outputCursor,
-        epoch: detail.streamCursor.epoch,
+        through: JSON.stringify([hostId, incarnation, watermark]),
+        epoch,
         bytes: Buffer.byteLength(text),
       };
     } finally {
@@ -546,10 +560,12 @@ async function hubChild(args) {
     }
   };
   try {
-    const before = await queryBoot(true);
-    await host.close();
-    host = undefined;
-    const after = await queryBoot(false);
+    const after = await queryBoot(firstBoot);
+    if (firstBoot) {
+      writeFileSync(saved, JSON.stringify(after), { mode: 0o600, flag: "wx" });
+      return;
+    }
+    const before = JSON.parse(readFileSync(saved, "utf8"));
     assert.equal(before.through, after.through);
     assert.notEqual(before.epoch, after.epoch);
     console.log(
@@ -613,6 +629,8 @@ if (process.argv[2] === "--append-worker") {
       "scripts/fixtures/output-journal-adapters.ts",
       "--target=node",
       "--packages=external",
+      // Resolve the published Web build with its bundled private Session client.
+      "--external=@cjhyy/*",
       "--outfile",
       adapters,
     ],
@@ -654,8 +672,7 @@ if (process.argv[2] === "--append-worker") {
   const core = await import("@cjhyy/code-shell-core");
   const journalCore = await import("@cjhyy/code-shell-core/internal");
   const journalWeb = await import(pathToFileURL(join(repo, "packages/web/dist/index.js")));
-  const { registerSessionTranscriptIpc, SessionSnapshotStore, recoverDesktopOutputJournal } =
-    await import(pathToFileURL(adapters));
+  const { SessionSnapshotStore } = await import(pathToFileURL(adapters));
   const storage = dirname(core.sessionsRoot());
   const cwd = join(root, "workspace");
   mkdirSync(cwd);
@@ -748,11 +765,9 @@ if (process.argv[2] === "--append-worker") {
       cwd,
     );
     console.log(JSON.stringify({ modelJournalTiming, nearBudgetTiming, concurrentAppendTiming }));
-    const handlers = new Map();
-    registerSessionTranscriptIpc({ handle: (name, listener) => handlers.set(name, listener) });
-    // The real compiled Main IPC consumes the segmented journal and preserves
+    // The compiled journal reader consumes the segmented journal and preserves
     // its original retained cursor, rather than relying on the anchor's EOF.
-    const segmentedMain = await handlers.get("sessions:outputJournal")({}, "near-budget", {
+    const segmentedMain = journalCore.readOutputJournal(budgetRoot, "near-budget", {
       after: budgetCursor,
       through: budgetCursor,
     });
@@ -760,30 +775,13 @@ if (process.argv[2] === "--append-worker") {
     assert.equal(segmentedMain.complete, true);
     assert.equal(segmentedMain.through, budgetCursor);
     for (let index = 0; index < 8; index++) writer.append({ type: "text_delta", text: budgetText });
-    const expiredMain = await handlers.get("sessions:outputJournal")({}, "near-budget");
+    const expiredMain = journalCore.readOutputJournal(budgetRoot, "near-budget");
     assert.equal(expiredMain.status, "incomplete");
     assert.equal(expiredMain.reason, "retention_expired");
     assert.equal(expiredMain.complete, false);
-    const recover = (store) =>
-      recoverDesktopOutputJournal({
-        read: (options) => handlers.get("sessions:outputJournal")({}, "long-output", options),
-        snapshot: async () => store.get("long-output"),
-        canContinue: () => true,
-        latestObservedCursor: () => undefined,
-      });
-    const before = await recover(snapshots);
-    const desktopText = before.state.messages
-      .filter((item) => item.kind === "assistant")
-      .map((item) => item.text)
-      .join("");
-    assert.equal(hash(desktopText), expectedHash);
-    const after = await recover(
-      new SessionSnapshotStore({
-        coverage: new journalCore.SessionOutputCoverageStore(core.sessionsRoot),
-      }),
-    );
-    assert.equal(before.outputCursor, after.outputCursor);
-    assert.notEqual(before.snapshot.epoch, after.snapshot.epoch);
+    // measureJournal above already rebuilt the whole answer from the journal.
+    const longOutput = journalCore.readOutputJournal(core.sessionsRoot(), "long-output");
+    assert.equal(longOutput.status, "ok");
     const independentManager = new core.SessionManager(core.sessionsRoot());
     const independent = independentManager.create(cwd, "fixture", "fixture", "independent-output");
     assert.equal(
@@ -798,23 +796,14 @@ if (process.argv[2] === "--append-worker") {
     const noRunTwo = await stdioQuery(root, storage, cwd, origin, "independent-output");
     assert.equal(noRunOne.through, noRunTwo.through);
     assert.equal(independentManager.readSessionState("independent-output").runId, undefined);
-    const noRunHandlers = new Map();
-    registerSessionTranscriptIpc({ handle: (name, listener) => noRunHandlers.set(name, listener) });
-    const noRunSnapshots = new SessionSnapshotStore({
-      coverage: new journalCore.SessionOutputCoverageStore(core.sessionsRoot),
-    });
-    const noRunRecovered = await recoverDesktopOutputJournal({
-      read: (options) =>
-        noRunHandlers.get("sessions:outputJournal")({}, "independent-output", options),
-      snapshot: async () => noRunSnapshots.get("independent-output"),
-      canContinue: () => true,
-      latestObservedCursor: () => undefined,
-    });
-    assert.equal(noRunRecovered.outputCursor, noRunOne.through);
+    assert.equal(
+      journalCore.readOutputJournal(core.sessionsRoot(), "independent-output").through,
+      noRunOne.through,
+    );
     const workerOne = await stdioQuery(root, storage, cwd, origin, "long-output");
     const workerTwo = await stdioQuery(root, storage, cwd, origin, "long-output");
     assert.equal(workerOne.through, workerTwo.through);
-    assert.equal(workerOne.through, before.outputCursor);
+    assert.equal(workerOne.through, longOutput.through);
     assert.notEqual(workerOne.pid, workerTwo.pid);
     let compiledSdkFailure = false;
     if (process.platform !== "win32" && process.getuid?.() !== 0) {
@@ -857,20 +846,22 @@ if (process.argv[2] === "--append-worker") {
       }
     }
     const hubEnvironment = createBunTestEnvironment(process.env, join(root, "hub-environment"));
-    const hub = spawn(
-      process.execPath,
-      [
-        resolve(repo, "scripts/smoke-output-journal.mjs"),
-        "--hub",
-        storage,
-        cwd,
-        expectedHash,
-        adapters,
-      ],
-      { cwd: repo, env: hubEnvironment, stdio: "inherit" },
-    );
-    const [hubCode] = await once(hub, "exit");
-    assert.equal(hubCode, 0);
+    for (let boot = 0; boot < 2; boot++) {
+      const hub = spawn(
+        process.execPath,
+        [
+          resolve(repo, "scripts/smoke-output-journal.mjs"),
+          "--hub",
+          storage,
+          cwd,
+          expectedHash,
+          adapters,
+        ],
+        { cwd: repo, env: hubEnvironment, stdio: "inherit" },
+      );
+      const [hubCode] = await once(hub, "exit");
+      assert.equal(hubCode, 0);
+    }
     assert.equal(requests, compiledSdkFailure ? 2 : 1);
     console.log(
       JSON.stringify({
@@ -879,12 +870,9 @@ if (process.argv[2] === "--append-worker") {
         modelRunMs,
         outputBytes: Buffer.byteLength(expected),
         recoveredHash: expectedHash,
-        compiledNoRunStdioAndMainRecovery: true,
-        compiledSegmentedMainRecovery: true,
-        compiledMainRetentionExpired: true,
-        desktopRecovery: true,
-        desktopRestartCursorStable: true,
-        desktopTransportEpochChanged: true,
+        compiledNoRunStdioAndJournalRecovery: true,
+        compiledSegmentedJournalRecovery: true,
+        compiledJournalRetentionExpired: true,
         stdioRestartCursorStable: true,
         actualWorkerReceipts: 2,
         compiledSdkFailure,

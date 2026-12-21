@@ -9,6 +9,11 @@ const repoRoot = resolve(here, "../../..");
 export const DESKTOP_WORKSPACE_BUILD_ORDER = [
   { label: "Link", packageName: "@cjhyy/code-shell-link", relativeDir: "packages/link" },
   { label: "core", packageName: "@cjhyy/code-shell-core", relativeDir: "packages/core" },
+  {
+    label: "session-client",
+    packageName: "@cjhyy/code-shell-session-client",
+    relativeDir: "packages/session-client",
+  },
   { label: "host", packageName: "@cjhyy/code-shell-host", relativeDir: "packages/host" },
   { label: "pet", packageName: "@cjhyy/code-shell-pet", relativeDir: "packages/pet" },
   {

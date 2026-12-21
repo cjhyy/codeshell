@@ -66,8 +66,15 @@ const observations = new Set([
   "agent_end",
   "agent_backgrounded",
   "background_agent_completed",
+  // Bind background work to its launching tool call; no legacy counterpart.
+  "background_work_started",
+  "background_work_updated",
   "turn_diff",
   "session_title",
+  // Records of who was asked and how it ended; never conversation content.
+  "approval_requested",
+  "approval_resolved",
+  "question_closed",
   "thinking_delta",
   "assistant_message",
   "tool_summary",

@@ -3,13 +3,21 @@
 import { appendFile, mkdir, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  seedHistory,
+  recordRequests,
+  exercise,
+  chromiumHistory,
+} from "./history-page-acceptance.mjs";
 import { ModelTraceStore } from "@cjhyy/code-shell-core/internal";
 import {
   assert,
   captureRendererErrors,
   findCodeShellWindow,
   launchCodeShellElectron,
+  seedViewOnlyWorkbench,
   makeIsolatedElectronHome,
+  seedOfflinePluginBootstrap,
 } from "./electron-harness.mjs";
 
 const appDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -34,26 +42,13 @@ async function navigate(label, heading) {
 
 try {
   const sessionDir = join(isolated.codeShellHome, "sessions", sessionId);
-  await mkdir(sessionDir, { recursive: true });
+  await seedOfflinePluginBootstrap(isolated.codeShellHome);
+  await seedHistory(isolated, sessionId, title, objective, summary);
   await writeFile(
     join(isolated.codeShellHome, "settings.json"),
     JSON.stringify({ autoUpdates: false }),
   );
   const now = Date.now();
-  await writeFile(
-    join(sessionDir, "state.json"),
-    JSON.stringify({
-      sessionId,
-      title,
-      cwd: isolated.home,
-      origin: "desktop",
-      kind: "work",
-      parentSessionId: null,
-      status: "completed",
-      startedAt: now - 1000,
-      archivedAt: now,
-    }),
-  );
   const clientMessageId = "activity-file-input";
   const events = [
     {
@@ -199,33 +194,34 @@ try {
     inputState: "not-recorded",
     outputState: "not-recorded",
   });
+  const { prepareConfinedElectronFixture } = await import("./confined-electron-fixture.mjs");
+  const fixture = await prepareConfinedElectronFixture({
+    appDir,
+    isolated,
+    origin: "http://127.0.0.1:9",
+    guardModule: new URL("./runtime-cost-gui-guard.mjs", import.meta.url).href,
+  });
+  fixture.env.CODESHELL_COST_GUI_GUARD_LOG = join(isolated.home, "cost-gui-guard.jsonl");
+  await seedViewOnlyWorkbench(isolated);
   app = await launchCodeShellElectron({
     appDir,
     home: isolated.home,
     userDataDir: isolated.userDataDir,
-    env: { CODE_SHELL_TEST_HOME: isolated.codeShellHome },
+    mainEntry: fixture.mainEntry,
+    env: fixture.env,
   });
   win = await findCodeShellWindow(app);
   const errors = captureRendererErrors(win);
   await win.setViewportSize({ width: 1280, height: 820 });
-  const trust = win.getByRole("button", { name: /仅查看|View only/i });
-  if (
-    await trust
-      .waitFor({ timeout: 5000 })
-      .then(() => true)
-      .catch(() => false)
-  )
-    await trust.click();
   await win.evaluate(() => {
     localStorage.setItem("codeshell.uiLanguage", "zh");
     window.dispatchEvent(new window.Event("codeshell:language-changed"));
   });
 
-  const sessions = await win.evaluate(() => window.codeshell.listSessions());
-  assert(
-    sessions.some((item) => item.id === sessionId && item.title === title),
-    "IPC reads state.json title",
-  );
+  const evidence = process.argv[2] || join(isolated.home, "history-evidence");
+  await win.locator('[data-sidebar-action="toggle"]').waitFor();
+  await recordRequests(app, win);
+  await win.locator('[data-sidebar-action="toggle"]').waitFor();
   const runs = await win.evaluate(async () => ({
     legacy: await window.codeshell.listRuns(),
     activity: await window.codeshell.listRuns({ includeSessions: true }),
@@ -242,7 +238,10 @@ try {
     "Opt-in run IPC reads the archived Session receipt",
   );
 
+  // The page shares the workbench's existing directory subscription. Keep
+  // that handshake in the request audit alongside the page's own reads.
   await navigate("会话管理", "会话管理");
+  await exercise(app, win, evidence, "electron", title, objective);
   await win
     .locator("[data-sessions-page]")
     .getByRole("heading", { name: title, exact: true })
@@ -257,10 +256,11 @@ try {
   await win.getByRole("button", { name: "返回会话历史", exact: true }).click();
   for (const id of ["activity-legacy", "activity-export"]) {
     await historyPage.getByRole("searchbox").fill(id);
-    await historyPage.getByRole("button", { name: "查看记录", exact: true }).click();
-    await win.getByText("只读历史记录", { exact: true }).waitFor();
-    await win.getByText(objective, { exact: true }).waitFor();
-    await win.getByRole("button", { name: "返回会话历史", exact: true }).click();
+    await historyPage.getByRole("heading", { name: "暂无匹配的会话" }).waitFor();
+    assert(
+      (await historyPage.getByRole("listitem").count()) === 0,
+      "Unregistered files are not imported",
+    );
   }
   await historyPage.getByRole("searchbox").fill("");
   await navigate("执行观测", "执行观测");
@@ -370,6 +370,8 @@ try {
   await win.getByRole("tab", { name: "桌面应用", exact: true }).click();
   await win.getByRole("searchbox", { name: "搜索日志内容…", exact: true }).fill(marker);
   await win.getByRole("tabpanel").getByText(marker, { exact: true }).waitFor();
+  if (process.argv[3])
+    await chromiumHistory(app, win, process.argv[3], evidence, "chromium", title, objective);
   assert(errors.length === 0, "No renderer exceptions");
   console.log(
     "PASS: real sessions group and filter Host-derived call types, preserve Prompt snapshots and standalone Panel media inputs through production IPC",

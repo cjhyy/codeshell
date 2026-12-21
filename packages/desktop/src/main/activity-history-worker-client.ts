@@ -10,7 +10,7 @@ import type {
   SegmentClosureInput,
 } from "./pet/pet-segment-closure-service.js";
 import type { ShellBusinessOperations } from "../shared/shell-business-contracts.js";
-import type { CcRoomReads, CliList, CliHistory } from "../shared/cc-room-reads.js";
+import type { CcRoomReads, CliList } from "../shared/cc-room-reads.js";
 import type { ActivityReads } from "../shared/activity-history-contracts.js";
 import { Worker } from "node:worker_threads";
 import type { UsageQuery, UsageSummary } from "@cjhyy/code-shell-core";
@@ -19,7 +19,6 @@ import type { createTraceHistoryService } from "./trace-history-service.js";
 type TraceHistory = ReturnType<typeof createTraceHistoryService>;
 export interface ActivityHistoryWorkerOptions {
   sessionsDir: string;
-  roomsDir?: string;
   petDir?: string;
   mimiHistoryHomes?: { claudeHome: string; codexHome: string };
 }
@@ -27,9 +26,7 @@ export interface ActivityHistoryWorkerRequest {
   id: number;
   method:
     | keyof TraceHistory
-    | keyof import("../shared/room-history.js").RoomHistoryOperations
     | "externalSessions"
-    | "externalHistory"
     | "externalMemoryIndex"
     | keyof MimiReplyOperations
     | keyof MimiChatWorkerOperations
@@ -43,8 +40,7 @@ export interface ActivityHistoryWorkerRequest {
     | "focusDigests"
     | "flush"
     | keyof WorkerViews
-    | "files/turnHistory"
-    | "activity/setTitle";
+    | "files/turnHistory";
   permit?: Int32Array;
   input?: unknown;
 }
@@ -154,18 +150,8 @@ export class ActivityHistoryWorker {
     return this.request("focusDigests", input, permit);
   }
 
-  roomHistory<K extends keyof import("../shared/room-history.js").RoomHistoryOperations>(
-    method: K,
-    input: ShellBusinessOperations[K]["input"],
-  ): Promise<ShellBusinessOperations[K]["result"]> {
-    return this.request(method, input);
-  }
-
   externalSessions(input: CliList): Promise<CcRoomReads["ccRoom/sessions"]["result"]> {
     return this.request("externalSessions", input);
-  }
-  externalHistory(input: CliHistory): Promise<CcRoomReads["ccRoom/history"]["result"]> {
-    return this.request("externalHistory", input);
   }
   usage(query?: UsageQuery): Promise<UsageSummary> {
     return this.view("activity/usage", { query });
@@ -198,9 +184,6 @@ export class ActivityHistoryWorker {
   turnHistory(input: ShellBusinessOperations["files/turnHistory"]["input"], permit: Int32Array):
     Promise<ShellBusinessOperations["files/turnHistory"]["result"]> {
     return this.request("files/turnHistory", input, permit);
-  }
-  setTitle(input: { id: string; title: string }, permit: Int32Array): Promise<void> {
-    return this.request("activity/setTitle", input, permit);
   }
   /** Flush writes and possible trace maintenance before terminating a running worker. */
   close(): Promise<void> {

@@ -4,6 +4,7 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { release } from "node:os";
 import {
+  expandSidebar,
   findCodeShellWindow,
   makeIsolatedElectronHome,
   navigateSettingsMenu,
@@ -19,7 +20,7 @@ const root = await makeIsolatedElectronHome("codeshell-packaged-downgrade-");
 const home = join(root.home, "profile");
 const codeShellHome = join(home, ".code-shell");
 const isolated = { home, codeShellHome, userDataDir: join(home, "chromium") };
-const draft = { id: "release-downgrade-draft", title: "Release downgrade draft" };
+const draftTitle = "Release downgrade draft";
 const transcriptText = "Offline downgrade transcript receipt";
 const external = { id: "release-downgrade-external", title: "Release downgrade external task" };
 let fixture,
@@ -126,25 +127,20 @@ try {
   );
   const from = await launch(candidate, "0.12");
   console.log("Opened packaged candidate", from);
-  await page.evaluate(async ({ id, title }) => {
-    const now = Date.now();
-    await window.codeshell.sessionCatalog.apply({
-      projectKey: "__no_repo__",
-      upserts: [
-        {
-          id,
-          values: {
-            title,
-            titleManual: true,
-            pendingFirstRun: true,
-            createdAt: now,
-            updatedAt: now,
-          },
-        },
-      ],
-      activeSessionId: id,
-    });
-  }, draft);
+  // Both binaries predate the v3 workbench. Exercise the actual release UI
+  // without reaching into either version's private directory or preload API.
+  await page.getByRole("button", { name: "仅查看", exact: true }).click();
+  await expandSidebar(page);
+  const sidebar = page.locator("#codeshell-sidebar-navigation");
+  const draft = sidebar.getByRole("button", { name: "新对话", exact: true }).last();
+  if (!(await draft.isVisible()))
+    await sidebar.getByRole("button", { name: "新会话", exact: true }).click();
+  await draft.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "重命名…", exact: true }).click();
+  const title = page.getByRole("dialog", { name: "重命名会话", exact: true }).getByRole("textbox");
+  await title.fill(draftTitle);
+  await title.press("Enter");
+  await sidebar.getByText(draftTitle, { exact: true }).waitFor();
   const record = await findTask();
   console.log("0.12 persisted draft and projected external task", record.sourceId);
   assert.ok(record.capabilities.includes("open"));
@@ -180,19 +176,8 @@ try {
   }
   const to = await launch(previous, "0.11");
   console.log("Opened packaged previous version", to);
-  const stored = await page.evaluate(
-    async (id) =>
-      (await window.codeshell.sessionCatalog.load()).indices.__no_repo__?.sessions.find(
-        (row) => row.id === id,
-      ),
-    draft.id,
-  );
-  assert.equal(stored?.title, draft.title);
-  assert.equal(stored.pendingFirstRun, true);
-  // A fresh 0.11 profile asks about its isolated no-repo workspace. Viewing
-  // a recovered draft or transcript needs no write tools.
-  await page.getByRole("button", { name: /仅查看|View only/i }).click();
-  await page.getByText(draft.title, { exact: true }).first().click({ timeout: 10000 });
+  await expandSidebar(page);
+  await page.getByText(draftTitle, { exact: true }).first().click({ timeout: 10000 });
   const reopened = await findTask();
   assert.equal(reopened.taskKey, record.taskKey);
   const result = await page.evaluate(

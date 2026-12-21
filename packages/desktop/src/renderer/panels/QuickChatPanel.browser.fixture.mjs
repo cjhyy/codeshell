@@ -57,7 +57,8 @@ const source = `
     return <main style={{position:'fixed',inset:0,display:'flex',justifyContent:'flex-end',overflow:'hidden',background:'var(--color-muted)'}}>
       <section id="quick-chat-fixture" style={{width,height:'100%',minWidth:0,overflow:'hidden',transform:'translateZ(0)',borderLeft:'1px solid var(--color-border)'}}>
         <QuickChatPanel sessionId="qchat-fixture-private-session-id" creationNonce="fixture-generation"
-          messages={messages} cwd="/fixture/project" busy={busy} liveTurnActive={busy}
+          messages={[]} cwd="/fixture/project" busy={busy}
+          sessionFeed={messages.length?()=> <div data-session-feed="">{messages.map(m=> <p key={m.id} style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{m.text}</p>)}</div>:undefined}
           creationStatus={mode==='creating'?'creating':mode==='error'?'error':'ready'}
           creationError={lang==='zh'?'暂时无法复制对话上下文，请重试。':'The conversation context could not be copied. Please try again.'}
           contextMode={inherited?'full':'blank'} copiedEventCount={inherited?12:0}

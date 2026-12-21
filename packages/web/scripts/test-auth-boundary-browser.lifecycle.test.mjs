@@ -62,6 +62,8 @@ const names = [
 // lifecycle edits. Callback 3: a72c2a036 moved Hub input to session-v2; token-compared
 // against a72c2a036^ (= 40141406c for this callback), its only change is the added
 // `hubSubmit || item.method ===` operand in the cross-login submission count.
+// v3 changes only the fresh-login marker in callback 3: update the owned directory
+// row and signal sessionsChanged instead of injecting an agent stream title.
 // AST tokens retain every literal/assertion while ignoring only formatting.
 test("the original four Auth operation callbacks and order are unchanged", () => {
   assert.deepEqual(
@@ -69,7 +71,7 @@ test("the original four Auth operation callbacks and order are unchanged", () =>
     [
       [names[0], "529124d66d326cc6922569b7e27265ed608ccff95e359ea8fbcd7eef8f350de9"],
       [names[1], "636decfd11e2fbc2dbae4354078dd4a85603b78b26654a170fff6b25a2248736"],
-      [names[2], "7b96904beed32e9cddaa10e1a250584d3e572e83b1b70114b6e1960f28ef31e1"],
+      [names[2], "2bd5e49a58b9e0461d74c8039898145348d5f70da5b182e46e4b85a6dc9edcf5"],
       [names[3], "1e2cf2100406ddb81802d60734c87e78f51314c23a68a4d9aa85e85fb537fcf9"],
     ],
   );
