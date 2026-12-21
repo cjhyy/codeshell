@@ -13,8 +13,11 @@ export {
   restoreOutputJournalBackup,
   inspectOutputJournalRepair,
 } from "./output-journal-manual-repair.js";
+export { clearOutputRecoveryBarrier } from "./output-recovery-barrier.js";
 export {
   readOutputJournal,
+  verifyOutputJournalForRecovery,
+  type OutputJournalRecoveryProof,
   readOutputJournalLegacyBase,
   SessionOutputJournal,
   // Host history index only: verified reads of the published journal and its archive.

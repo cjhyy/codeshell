@@ -121,7 +121,7 @@ export type DirectoryAnswer =
   | { kind: "dirty"; ids: string[] }
   | { kind: "release"; token: string }
   | { kind: "result"; result: unknown }
-  | { kind: "denied" | "invalid" | "conflict" | "changed" | "busy" };
+  | { kind: "denied" | "invalid" | "conflict" | "changed" | "busy" | "unreadable" };
 
 function sameRoot(left: string, right: string) {
   try {
@@ -144,6 +144,8 @@ export class SessionDirectoryQuery {
     private readonly current: (row: Registration) => SessionState | undefined,
     private readonly archives: DirectoryArchives,
     private readonly now: () => number,
+    /** Writer only: lift a verifiable output failure barrier before proving facts. */
+    private readonly healOutput?: (sessionId: string, incarnation: string) => void,
   ) {}
 
   private registration(sessionId: string) {
@@ -154,6 +156,8 @@ export class SessionDirectoryQuery {
 
   /** Inside a writer transaction. Returns the project whose version moved. */
   refreshState(sessionId: string, advance = true) {
+    const row = this.healOutput && this.registration(sessionId);
+    if (row) this.healOutput!(sessionId, row.incarnation);
     return recordDirectoryState(this.db, sessionId, this.current, advance);
   }
 
@@ -242,6 +246,9 @@ export class SessionDirectoryQuery {
     if (!found) return { kind: "changed" };
     const state = this.current(found.row);
     if (!state) return { kind: "changed" };
+    // Listed and marked failed, but its output did not verify: a definite
+    // read failure for the chat's failed state, never a retryable busy.
+    if (state.outputRecoveryIncomplete) return { kind: "unreadable" };
     const activity = directorySummary(this.db, this.root, view.sessionId, view.incarnation);
     if (activity === "damaged" || activity === "busy") return { kind: "busy" };
     if (activity === "dirty") return { kind: "dirty", ids: [view.sessionId] };

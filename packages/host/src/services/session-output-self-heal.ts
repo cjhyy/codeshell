@@ -1,0 +1,81 @@
+import { statSync } from "node:fs";
+import { join } from "node:path";
+import { SessionManager } from "@cjhyy/code-shell-core";
+import {
+  clearOutputRecoveryBarrier,
+  verifyOutputJournalForRecovery,
+} from "@cjhyy/code-shell-core/internal";
+
+class Refused extends Error {}
+
+/**
+ * Lift a Session's sticky output failure barrier when its journal still
+ * verifies completely, so one failed write does not lose the whole Session.
+ * Runs on the Host's directory writer before it records a Session's facts
+ * (state commit notices, startup reconcile, and every open/write inventory).
+ *
+ * The proof and the write happen under the Session state lock. The barrier
+ * itself keeps every journal writer out, and a live run (`status: "active"`)
+ * is left alone. Any failed proof keeps the barrier; it is retried only after
+ * the Session's state changes.
+ */
+export class SessionOutputSelfHeal {
+  private readonly manager: SessionManager;
+  /** Session id → state stamp whose proof was refused. */
+  private readonly refused = new Map<string, string>();
+
+  constructor(
+    private readonly root: string,
+    private readonly log: (event: string, data: Record<string, unknown>) => void = (event, data) =>
+      console.info("[Session directory]", event, data),
+  ) {
+    this.manager = new SessionManager(root);
+  }
+
+  /** `incarnation` is the registered coverage identity the journal must still prove. */
+  heal(sessionId: string, incarnation: string): boolean {
+    let stamp: string;
+    try {
+      const state = this.manager.readSessionState(sessionId);
+      if (!state?.outputRecoveryIncomplete || state.status === "active") {
+        this.refused.delete(sessionId);
+        return false;
+      }
+      const file = statSync(join(this.root, sessionId, "state.json"));
+      stamp = `${state.stateRevision}:${file.mtimeMs}:${file.size}`;
+      if (this.refused.get(sessionId) === stamp) return false;
+    } catch {
+      return false;
+    }
+    let previousStatus: string | undefined;
+    let status: string | undefined;
+    try {
+      const healed = clearOutputRecoveryBarrier(this.root, sessionId, (latest) => {
+        if (!latest.outputRecoveryIncomplete || latest.status === "active")
+          throw new Refused("state_changed");
+        const proof = verifyOutputJournalForRecovery(this.root, sessionId);
+        if (!proof.ok) throw new Refused(proof.reason);
+        if (proof.coverageIdentity !== incarnation) throw new Refused("coverage_identity");
+        previousStatus = latest.status;
+        // The journal's own terminal is the run's outcome; a run that never
+        // reached one was cut off by the failure.
+        const next = proof.lastTerminal ?? "aborted_streaming";
+        status = next;
+        return next;
+      });
+      if (healed) {
+        this.refused.delete(sessionId);
+        this.log("output.recovery_self_healed", { sessionId, previousStatus, status });
+      }
+      return healed;
+    } catch (error) {
+      this.refused.set(sessionId, stamp);
+      if (this.refused.size > 4096) this.refused.delete(this.refused.keys().next().value!);
+      this.log("output.recovery_self_heal_refused", {
+        sessionId,
+        reason: error instanceof Refused ? error.message : String(error),
+      });
+      return false;
+    }
+  }
+}

@@ -1,5 +1,6 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import {
+  appendFileSync,
   mkdtempSync,
   realpathSync,
   rmSync,
@@ -1197,4 +1198,69 @@ test("项目授权撤销后，下一次列表和快照立即不再返回该项�
     return present(row);
   };
   await expect(f.list()).rejects.toMatchObject({ code: -32010 });
+});
+
+function fence(f: ReturnType<typeof fixture>, id: string, status: "model_error" | "active") {
+  // The external recorder's failure fence (failOutput), or a native run's.
+  const runId = f.manager.readSessionState(id)!.runId;
+  f.manager.updateSessionState(id, { status, outputRecoveryIncomplete: true }, runId);
+}
+
+test("输出日志完整的恢复未完成会话在对账或打开时自愈：清除标记、状态回到日志里的结束原因、可打开", async () => {
+  const f = fixture();
+  for (const id of ["healed", "opened"]) {
+    f.register(id);
+    f.start(id, "hello")({ type: "turn_complete", reason: "completed" });
+    f.project(id);
+    fence(f, id, "model_error");
+  }
+  const before = f.manager.readSessionState("healed")!.stateRevision!;
+  // Host startup reconcile.
+  f.reopen();
+  await f.service.reconcile();
+  const healed = f.manager.readSessionState("healed")!;
+  expect(healed.outputRecoveryIncomplete).not.toBe(true);
+  expect(healed.status).toBe("completed");
+  expect(healed.stateRevision).toBeGreaterThan(before);
+  expect((await f.list()).sessions.find((row) => row.sessionId === "healed")).toMatchObject({
+    runState: "idle",
+  });
+  // A fence raised after startup heals on the next open's inventory.
+  fence(f, "opened", "model_error");
+  const opened = await f.open("opened");
+  expect(opened.session).toMatchObject({ sessionId: "opened", runState: "idle" });
+  expect(f.manager.readSessionState("opened")!.outputRecoveryIncomplete).not.toBe(true);
+});
+
+test("日志尾部损坏的恢复未完成会话保留标记、留在列表里标为失败，打开返回明确的读取失败而非忙", async () => {
+  const f = fixture();
+  f.register("broken");
+  f.start("broken", "hello")({ type: "turn_complete", reason: "completed" });
+  f.project("broken");
+  appendFileSync(join(f.sessions, "broken", "output-journal.jsonl"), "invalid journal tail\n");
+  fence(f, "broken", "model_error");
+  await f.refresh("broken");
+  expect(f.manager.readSessionState("broken")!.outputRecoveryIncomplete).toBe(true);
+  const listed = await f.list();
+  expect(listed.sessions).toMatchObject([{ sessionId: "broken", runState: "failed" }]);
+  await expect(f.open("broken")).rejects.toMatchObject({ code: -32603 });
+  // A Host restart reconciles the same fact rather than dropping the row.
+  f.reopen();
+  await f.service.reconcile();
+  expect((await f.list()).sessions).toMatchObject([{ sessionId: "broken", runState: "failed" }]);
+  expect(f.manager.readSessionState("broken")!.outputRecoveryIncomplete).toBe(true);
+});
+
+test("仍在运行的会话（status active）即使日志完整也不自愈", async () => {
+  const f = fixture();
+  f.register("live");
+  f.start("live", "hello");
+  f.project("live");
+  fence(f, "live", "active");
+  await f.refresh("live");
+  await f.service.reconcile();
+  expect(f.manager.readSessionState("live")).toMatchObject({
+    status: "active",
+    outputRecoveryIncomplete: true,
+  });
 });

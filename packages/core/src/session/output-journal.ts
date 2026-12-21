@@ -16,7 +16,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import type { StreamEvent, TranscriptEvent } from "../types.js";
+import type { StreamEvent, TerminalReason, TranscriptEvent } from "../types.js";
 import { lockSyncWithBoundedRetry } from "../utils/lockfile.js";
 import {
   acknowledgeOutputCoverageAnchor,
@@ -683,11 +683,69 @@ export function readOutputJournal(
 ): OutputJournalPage {
   return readOutputJournalAttempt(root, sessionId, options, 2);
 }
+
+export type OutputJournalRecoveryProof =
+  | {
+      ok: true;
+      /** Coverage incarnation of the verified journal, for the caller's registration check. */
+      coverageIdentity: string;
+      /** Reason of the current run's last committed terminal, if the tail holds one. */
+      lastTerminal?: TerminalReason;
+    }
+  | { ok: false; reason: string };
+
+/**
+ * Prove a Session that recorded an output persistence failure (sticky
+ * `outputRecoveryIncomplete`) against its journal, exactly as an ordinary
+ * read would prove it: the pinned header and identity, the hash chain from
+ * the floor through the end of the file, the published head (sidecar) at
+ * that end with no uncommitted tail, the persistent binding, and no unpaired
+ * coverage. Read-only and lock-free like any journal read; a caller that
+ * clears the barrier must call it under the Session state lock, where the
+ * barrier itself keeps every journal writer out.
+ */
+export function verifyOutputJournalForRecovery(
+  root: string,
+  sessionId: string,
+): OutputJournalRecoveryProof {
+  let state: ReturnType<typeof sessionLocation>["state"] & {
+    outputCoverage?: { unpaired?: boolean };
+  };
+  try {
+    state = sessionLocation(root, sessionId).state;
+  } catch (error) {
+    return { ok: false, reason: String(error) };
+  }
+  if (!state.outputRecoveryIncomplete) return { ok: false, reason: "not_needed" };
+  if (!state.outputJournalIdentity || !state.outputJournalHead)
+    return { ok: false, reason: "unpublished_journal" };
+  if (state.outputCoverage?.unpaired) return { ok: false, reason: "unpaired_coverage" };
+  const page = readOutputJournalAttempt(root, sessionId, { backward: {}, maxFrames: 64 }, 2, true);
+  if (page.status !== "ok" || !page.coverageIdentity)
+    return { ok: false, reason: `journal_${page.status}` };
+  if (page.uncommittedTail) return { ok: false, reason: "uncommitted_tail" };
+  let lastTerminal: TerminalReason | undefined;
+  for (let index = page.frames.length - 1; index >= 0; index--) {
+    const frame = page.frames[index]!;
+    if (frame.event?.type === "turn_complete" && frame.runId === state.runId) {
+      lastTerminal = frame.event.reason;
+      break;
+    }
+  }
+  return {
+    ok: true,
+    coverageIdentity: page.coverageIdentity,
+    ...(lastTerminal ? { lastTerminal } : {}),
+  };
+}
+
 function readOutputJournalAttempt(
   root: string,
   sessionId: string,
   options: OutputJournalOptions,
   admissionRetries: number,
+  /** Only verifyOutputJournalForRecovery reads past the sticky failure barrier. */
+  allowRecoveryBarrier = false,
 ): OutputJournalPage {
   let fd: number | undefined;
   let storage: SegmentedOutputFile | undefined;
@@ -702,7 +760,7 @@ function readOutputJournalAttempt(
     const location = sessionLocation(root, sessionId);
     initialLocation = location;
     pinned = location.state.outputJournalIdentity !== undefined;
-    if (location.state.outputRecoveryIncomplete)
+    if (location.state.outputRecoveryIncomplete && !allowRecoveryBarrier)
       throw new JournalError("incomplete", "This Session recorded an output persistence failure");
     // Capture publication before file length. A concurrent append may advance
     // both; the earlier durable prefix is still a valid frozen recovery view.
@@ -889,7 +947,7 @@ function readOutputJournalAttempt(
       )
     )
       invalid("Session was replaced during recovery");
-    if (finalLocation.state.outputRecoveryIncomplete)
+    if (finalLocation.state.outputRecoveryIncomplete && !allowRecoveryBarrier)
       throw new JournalError("incomplete", "This Session recorded an output persistence failure");
     if (location.state.outputJournalHead !== undefined) {
       const currentPin = finalLocation.state.outputJournalHead;
@@ -949,7 +1007,13 @@ function readOutputJournalAttempt(
           current.state.startedAt === initialLocation.state.startedAt &&
           current.state.outputJournalIdentity === initialLocation.state.outputJournalIdentity
         )
-          return readOutputJournalAttempt(root, sessionId, options, admissionRetries - 1);
+          return readOutputJournalAttempt(
+            root,
+            sessionId,
+            options,
+            admissionRetries - 1,
+            allowRecoveryBarrier,
+          );
       } catch {
         // Preserve the original failure if a Session or proof disappeared.
       }
