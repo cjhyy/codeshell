@@ -8,7 +8,7 @@ breaking.
 
 ## [Unreleased]
 
-## [0.14.0-rc.2] - 2026-12-21
+## [0.14.0-rc.3] - 2026-12-21
 
 **Sessions from earlier versions do not appear after this update.** Desktop, phone and web now read every conversation through one turn-by-turn, item-by-item session store. Older sessions stay untouched on disk under `sessions/`. To bring selected ones back, quit CodeShell and run `bun scripts/migrate-sessions-to-v2.ts` from a source checkout: it only lists what it would migrate until you add `--apply`, never changes the original files, and reports sessions it cannot migrate with a reason. Back up the CodeShell data directory before updating.
 
@@ -27,11 +27,16 @@ breaking.
 - Long Codex threads resume without fetching their whole history. New worktrees resolve workspace dependencies on their own.
 - Cron rejects numbers with invalid suffixes. Static file routes apply the same GET and HEAD limits. Attachments are reused only after their content matches.
 - A rejected direct web request restores the draft and attachments. Window state no longer leaves temporary files or loses the last write on quit. Title files keep their content when a read fails.
+- Desktop and web build tooling uses Vite 7.3.8 to address GHSA-p4f5-76q4-ffq7.
 - Investigation reminders count every non-read-only tool, and an in-progress todo is reminded about staleness only once. Esc-undone TUI input no longer comes back after a reload.
 
 ### Preview scope
 
 - This preview includes desktop installers and npm packages. Phone features require the matching mobile build; update both ends before testing a paired session.
+
+## [0.14.0-rc.2] - 2026-12-21
+
+Tagged but not published: the release dependency audit stopped on a Vite advisory. Superseded by 0.14.0-rc.3.
 
 ## [0.14.0-rc.1] - 2026-12-15
 
