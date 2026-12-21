@@ -1,4 +1,8 @@
-import { mockDirectoryModel, seedDirectory } from "./test-utils/directory.fixture";
+import {
+  mockDirectoryModel,
+  republishDirectoryModel,
+  seedDirectory,
+} from "./test-utils/directory.fixture";
 import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -535,6 +539,8 @@ describe("App compact session UI", () => {
       await flushMicrotasks();
     });
     external = true;
+    // The Host now lists the Session on its external runtime.
+    republishDirectoryModel("repoA", "session-a");
     root = createRoot(container!);
     await act(async () => {
       root?.render(<App />);

@@ -1,4 +1,5 @@
 import { isExternalRuntimeModelKey } from "../shared/external-runtime-models";
+import { composerModelPolicy } from "./chat/composerModelPolicy";
 import React, {
   useCallback,
   useEffect,
@@ -861,16 +862,13 @@ export function ChatView({
   const activeModel = externalSelection
     ? (selectedExternalModel ?? modelOptions.find((o) => o.key === activeModelKey && o.provider))
     : modelOptions.find((o) => o.key === activeModelKey);
-  const activePermissionModes =
-    activeModel?.permissionModes ??
-    (externalSelection && !activeModel ? (["default"] as const) : undefined);
-  const activeSupportsGoal = activeModel ? activeModel.supportsGoal !== false : !externalSelection;
-  const externalPolicyError =
-    externalSelection && !activeSupportsGoal && (goalEnabled || (activeGoal && !activeGoal.paused))
-      ? t("chat.model.noGoal")
-      : activePermissionModes && !activePermissionModes.includes(permissionMode ?? "default")
-        ? t("chat.model.permissionMismatch")
-        : undefined;
+  const modelPolicy = composerModelPolicy({
+    activeModelKey,
+    activeModel,
+    goalActive: !!(goalEnabled || (activeGoal && !activeGoal.paused)),
+    permissionMode,
+  });
+  const externalPolicyError = modelPolicy.error && t(`chat.model.${modelPolicy.error}`);
   const activeSupportsVision = activeModel?.supportsVision === true;
   const slashCommands = useMemo<SlashCommandItem[]>(() => {
     const commands: SlashCommandItem[] = [];
@@ -2556,13 +2554,13 @@ export function ChatView({
                   {localRuntime && variant !== "pet" && (
                     <PermissionPill
                       value={permissionMode}
-                      availableModes={activePermissionModes}
+                      availableModes={modelPolicy.permissionModes}
                       onChange={onPermissionChange}
                       disabled={controlsDisabled}
                       compact={variant === "quickChat"}
                     />
                   )}
-                  {localRuntime && variant === "main" && activeSupportsGoal && (
+                  {localRuntime && variant === "main" && modelPolicy.supportsGoal && (
                     <GoalToggle
                       enabled={goalEnabled}
                       onToggle={onGoalToggle}
@@ -2603,7 +2601,10 @@ export function ChatView({
                     activeKey={activeModelKey}
                     activeLabel={
                       externalSelection
-                        ? (activeModel?.label ?? t("chat.model.externalUnavailable"))
+                        ? (activeModel?.label ??
+                          modelOptions.find((o) => o.key === activeModelKey)?.label ??
+                          activeModelKey ??
+                          undefined)
                         : undefined
                     }
                     options={modelOptions}

@@ -1391,15 +1391,11 @@ describe("App quick-chat integration", () => {
 
     await act(async () => {
       sidebarProps?.onSelectSession("repoA", "session-a");
-      // Main must authorize local runtime selection before navigation completes.
-      // A callback captured from the draft still follows the newly active bucket.
-      await flushMicrotasks();
-      expect(previousChat.onSend("selected send", { bucket: previousChat.sendBucket })).toBe(false);
       await flushMicrotasks();
     });
-
-    expect(runCalls).toHaveLength(0);
     await flushApp();
+    // A callback captured from the draft follows the newly active bucket, and
+    // the Session's listed Host model sends at once (no model re-read).
     await act(async () => {
       void previousChat.onSend("selected send", { bucket: previousChat.sendBucket });
       await flushMicrotasks();
@@ -1413,202 +1409,52 @@ describe("App quick-chat integration", () => {
     );
   });
 
-  test("blocks a stale cached runtime during and after an ambiguous native identity read", async () => {
-    const disk = deferred<any>();
-    const starts: unknown[] = [];
-    const modelKey = "codex/gpt-5.6-sol";
-    await mountApp({
-      withNormalSession: true,
-      panelTabs: [],
-      modelOverrides: { "repoA::session-a": modelKey },
-      settings: { sessionDefaults: { model: modelKey } },
-      readModelRecords: (opts) =>
-        opts?.sessionId ? disk.promise : Promise.resolve({ sessions: [], nextCursor: null }),
-    });
-    Object.assign(window.codeshell.externalRuntime, {
-      start: async (payload: unknown) => starts.push(payload),
-    });
-    const sendBeforeDisk = chatProps!.onSend;
-    expect(sendBeforeDisk("private draft")).toBe(false);
-    await act(async () => {
-      disk.resolve({ sessions: [{ id: "engine-a", provider: "openai" }], nextCursor: null });
-      await flushMicrotasks();
-    });
-    expect(sendBeforeDisk("private draft")).toBe(false);
-    expect(runCalls).toEqual([]);
-    expect(starts).toEqual([]);
-    await act(async () => {
-      selectMainModel({ key: "native-model", label: "Native", provider: "test" });
-      await flushMicrotasks();
-    });
-    await act(async () => {
-      void sendBeforeDisk("private draft");
-      await flushMicrotasks();
-    });
-    expect(runCalls.map(({ prompt }) => prompt)).toEqual(["private draft"]);
-    expect(starts).toEqual([]);
-  });
-
-  test.each(["", "external-runtime/codex-app-server/orchard/orchard-spark", "missing", "error"])(
-    "requires a new confirmation after A → B → A (%s)",
-    async (model) => {
-      const disk = deferred<any>();
-      const starts: unknown[] = [];
-      const sends: unknown[] = [];
-      const orchard = "external-runtime/codex-app-server/orchard/orchard-spark";
-      let aReads = 0;
-      await mountApp({
-        withNormalSession: true,
-        withSecondSession: true,
-        panelTabs: [],
-        sidebarCollapsed: false,
-        readModelRecords: async (opts) => {
-          if (opts?.sessionId === "engine-a") {
-            if (++aReads > 1) return disk.promise;
-            return {
-              sessions: [{ id: "engine-a", provider: "codex", model: orchard }],
-              nextCursor: null,
-            };
-          }
-          return {
-            sessions:
-              opts?.sessionId === "engine-b"
-                ? [{ id: "engine-b", provider: "openai", modelConnectionId: "native-model" }]
-                : [],
-            nextCursor: null,
-          };
-        },
-      });
-      Object.assign(window.codeshell.externalRuntime, {
-        start: async (payload: unknown) => starts.push(payload),
-        send: async (payload: unknown) => sends.push(payload),
-      });
-      expect(chatProps?.activeModelKey).toBe(orchard);
-      await act(async () => {
-        await sidebarProps!.onSelectSession("repoA", "session-b");
-        await flushMicrotasks();
-      });
-      expect(chatProps?.activeModelKey).toBe("native-model");
-      await act(async () => {
-        await sidebarProps!.onSelectSession("repoA", "session-a");
-        await flushMicrotasks();
-      });
-      expect(aReads).toBe(2);
-      const composer = chatProps!;
-      await act(async () => composer.onDraftChange("private follow-up"));
-      const attempted = composer.onSend("private follow-up", { bucket: composer.sendBucket });
-      await flushApp();
-      expect(starts).toEqual([]);
-      expect(sends).toEqual([]);
-      expect(attempted).toBe(false);
-      expect(runCalls).toEqual([]);
-      expect(chatProps?.draft).toBe("private follow-up");
-      await act(async () => {
-        if (model === "error") disk.reject(new Error("read failed"));
-        else
-          disk.resolve({
-            sessions:
-              model === "missing"
-                ? [{ id: "engine-b", provider: "openai", modelConnectionId: "native-model" }]
-                : [{ id: "engine-a", provider: "openai", model }],
-            nextCursor: null,
-          });
-        await flushMicrotasks();
-      });
-      expect(chatProps!.onSend("private follow-up")).toBe(false);
-      await act(async () => {
-        selectMainModel({ key: "native-model", label: "Native", provider: "test" });
-        await flushMicrotasks();
-      });
-      await act(async () => {
-        void chatProps!.onSend("private follow-up");
-        await flushMicrotasks();
-      });
-      expect(runCalls.map(({ prompt, opts }) => [prompt, opts.model, opts.bucket])).toEqual([
-        ["private follow-up", "native-model", "repoA::session-a"],
-      ]);
-      expect(starts).toEqual([]);
-      expect(sends).toEqual([]);
-    },
-  );
-
-  test("rechecks a pending external launch and waits to consume the revisited bucket's queue", async () => {
-    const disk = deferred<any>();
-    const starting = deferred<any>();
-    const starts: unknown[] = [];
-    const sends: unknown[] = [];
-    const orchard = "external-runtime/codex-app-server/orchard/orchard-spark";
-    let aReads = 0;
+  test("A → B → A keeps each Session's Host model and sends at once without re-reading", async () => {
+    const reads: string[] = [];
     await mountApp({
       withNormalSession: true,
       withSecondSession: true,
       panelTabs: [],
       sidebarCollapsed: false,
-      readModelRecords: async ({ sessionId } = {}) => {
-        if (sessionId === "engine-a") {
-          if (++aReads > 1) return disk.promise;
-          return {
-            sessions: [{ id: "engine-a", provider: "codex", model: orchard }],
-            nextCursor: null,
-          };
-        }
+      readModelRecords: async (opts) => {
+        if (opts?.sessionId) reads.push(opts.sessionId);
         return {
-          sessions: sessionId ? [{ id: sessionId, modelConnectionId: "native-model" }] : [],
+          sessions: opts?.sessionId
+            ? [
+                {
+                  id: opts.sessionId,
+                  provider: "openai",
+                  modelConnectionId: opts.sessionId === "engine-a" ? "conn-a" : "native-model",
+                },
+              ]
+            : [],
           nextCursor: null,
         };
       },
     });
-    Object.assign(window.codeshell.externalRuntime, {
-      start: (payload: unknown) => {
-        starts.push(payload);
-        return starting.promise;
-      },
-      send: async (payload: unknown) => sends.push(payload),
-    });
-    await act(async () => chatProps!.onDraftChange("pending launch draft"));
-    let pending: ReturnType<NonNullable<typeof chatProps>["onSend"]>;
-    await act(async () => {
-      pending = chatProps!.onSend("pending launch draft");
-      chatProps!.onDraftChange("");
-      await flushMicrotasks();
-    });
-    expect(starts).toHaveLength(1);
-    for (const id of ["session-b", "session-a"]) {
+    expect(chatProps?.activeModelKey).toBe("conn-a");
+    expect(chatProps?.sessionModelError).toBeUndefined();
+    for (const [id, model] of [
+      ["session-b", "native-model"],
+      ["session-a", "conn-a"],
+    ] as const) {
       await act(async () => {
         await sidebarProps!.onSelectSession("repoA", id);
         await flushMicrotasks();
       });
+      // Never "reading this Session's model" for a listed Session.
+      expect(chatProps?.activeModelKey).toBe(model);
+      expect(chatProps?.sessionModelError).toBeUndefined();
     }
     await act(async () => {
-      chatProps!.onQueueInput!("queued on A", { clientMessageId: "revisit-queued" });
-      starting.resolve({ kind: "codex", runtimeSessionId: "fixture", tools: [] });
-      await pending;
+      void chatProps!.onSend("follow-up", { bucket: chatProps!.sendBucket });
       await flushMicrotasks();
     });
-    expect(runCalls).toEqual([]);
-    expect(sends).toEqual([]);
-    expect(chatProps?.queuedInputCount).toBe(1);
-    expect(chatProps?.draft).toBe("pending launch draft");
-
-    await act(async () => {
-      disk.resolve({
-        sessions: [{ id: "engine-a", provider: "openai", model: "" }],
-        nextCursor: null,
-      });
-      await flushMicrotasks();
-    });
-    expect(runCalls).toEqual([]);
-    expect(chatProps?.queuedInputCount).toBe(1);
-    await act(async () => {
-      selectMainModel({ key: "native-model", label: "Native", provider: "test" });
-      await flushMicrotasks();
-    });
-    expect(runCalls.map(({ prompt, opts }) => [prompt, opts.bucket, opts.clientMessageId])).toEqual(
-      [["queued on A", "repoA::session-a", "revisit-queued"]],
-    );
-    expect(chatProps?.draft).toBe("pending launch draft");
-    expect(starts).toHaveLength(1);
-    expect(sends).toEqual([]);
+    expect(runCalls.map(({ prompt, opts }) => [prompt, opts.model, opts.bucket])).toEqual([
+      ["follow-up", "conn-a", "repoA::session-a"],
+    ]);
+    // The directory row is the only model source: one listing per Session.
+    expect(reads.sort()).toEqual(["engine-a", "engine-b"]);
   });
 
   test.each(["same model", "native model", "immediate submit"] as const)(
@@ -1633,8 +1479,6 @@ describe("App quick-chat integration", () => {
         sha256: "ec5cb841d768ed1b95347d14c7772296f937674e499b466698d848f75e5da7c15",
         createdAt: 1,
       };
-      const revisit = deferred<any>();
-      let aReads = 0;
       const orchardRow = { id: "engine-a", provider: "codex", model: orchard };
       await mountApp({
         withNormalSession: true,
@@ -1644,10 +1488,7 @@ describe("App quick-chat integration", () => {
         readModelRecords: async ({ sessionId } = {}) => {
           if (sessionId === "session-a" && mode === "same model")
             return { sessions: [{ ...orchardRow, id: sessionId }], nextCursor: null };
-          if (sessionId === "engine-a") {
-            if (++aReads === 2) return revisit.promise;
-            return { sessions: [orchardRow], nextCursor: null };
-          }
+          if (sessionId === "engine-a") return { sessions: [orchardRow], nextCursor: null };
           return {
             sessions: sessionId ? [{ id: sessionId, modelConnectionId: "native-model" }] : [],
             nextCursor: null,
@@ -1678,15 +1519,11 @@ describe("App quick-chat integration", () => {
         chatProps!.onDraftChange("");
         await flushMicrotasks();
       });
-      for (const id of ["session-b", "session-a"]) {
-        await act(async () => {
-          await sidebarProps!.onSelectSession("repoA", id);
-          await flushMicrotasks();
-        });
-      }
+      // Another model chosen for A while its launch starts revokes that launch.
       await act(async () => {
+        // A runtime-to-runtime change: no runtime stop, only the route moves.
+        selectMainModel({ key: "codex/gpt-other", label: "Other", provider: "codex" });
         chatProps!.onDraftChange("new draft");
-        revisit.resolve({ sessions: [orchardRow], nextCursor: null });
         await flushMicrotasks();
       });
       await act(async () => {
@@ -1694,7 +1531,7 @@ describe("App quick-chat integration", () => {
         await launch;
         await flushMicrotasks();
       });
-      expect(chatProps?.activeModelKey).toBe(orchard);
+      expect(chatProps?.activeModelKey).toBe("codex/gpt-other");
       expect(chatProps?.queuedInputCount).toBe(1);
       expect(sent).toEqual([]);
       expect(runCalls).toEqual([]);
@@ -1997,8 +1834,11 @@ describe("App quick-chat integration", () => {
         chatProps!.onDraftChange("");
         await flushMicrotasks();
       });
-      await switchTo("session-b");
-      await switchTo("session-a");
+      // Another runtime model chosen while the launch starts revokes it.
+      await act(async () => {
+        select("codex/gpt-other");
+        await flushMicrotasks();
+      });
       await act(async () => chatProps!.onDraftChange("second text"));
       await act(async () => {
         initial.resolve({ kind: "codex", runtimeSessionId: "fixture", tools: [] });

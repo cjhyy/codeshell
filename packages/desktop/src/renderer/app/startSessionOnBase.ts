@@ -1,5 +1,5 @@
 import { bucketKey, createSession, type SessionIndex } from "../transcripts";
-import { noteDesktopModelChoice } from "./useSessionModelReconcile";
+import { noteDesktopModelChoice } from "./sessionModelRoute";
 
 /**
  * DK-25 "use directly": the ordinary create path with an explicit Session model

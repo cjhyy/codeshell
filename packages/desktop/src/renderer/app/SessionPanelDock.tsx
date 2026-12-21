@@ -17,7 +17,7 @@ import {
   type PermissionMode,
 } from "../chat/PermissionPill";
 import { quickChatTabKey, type QuickChatSessionRef } from "../quickChatSession";
-import { panelBindingModelKey } from "./useSessionModelReconcile";
+import { panelBindingModelKey } from "./sessionModelRoute";
 import type { TrackedProject } from "../projects";
 import type { ApprovalRequestEnvelope } from "../../preload/types";
 import type { MainChatLocalMap } from "./mainChatLocal";

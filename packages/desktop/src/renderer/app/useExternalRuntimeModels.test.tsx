@@ -3,7 +3,11 @@ import { act } from "react";
 import type { ExternalRuntimeModelEntry } from "../../shared/external-runtime-models";
 import type { RendererConfigurationTarget } from "../../shared/renderer-configuration";
 import { ensureMiniDom, renderHook } from "../test-utils/renderHook";
-import { useExternalRuntimeModels } from "./useExternalRuntimeModels";
+import {
+  useExternalRuntimeModelCatalog,
+  useExternalRuntimeModels,
+  withCurrentModelOption,
+} from "./useExternalRuntimeModels";
 
 const oldModels: ExternalRuntimeModelEntry[] = [
   {
@@ -117,8 +121,12 @@ describe("external runtime model refresh", () => {
     expect(timeoutSpy).toHaveBeenCalledTimes(1);
   });
 
-  test("revocation drops a local choice and fences earlier discovery without issuing a probe", async () => {
-    const local = { ...oldModels[0], key: "external-runtime/codex-app-server/local/pick", provider: "local" };
+  test("a catalog change keeps the list until the re-read answers and fences earlier discovery", async () => {
+    const local = {
+      ...oldModels[0],
+      key: "external-runtime/codex-app-server/local/pick",
+      provider: "local",
+    };
     let invalidate: () => void = () => {};
     Object.defineProperty(window, "codeshell", {
       configurable: true,
@@ -139,10 +147,12 @@ describe("external runtime model refresh", () => {
     fetchModels.mockImplementationOnce(() => pending.promise);
     await focus();
     await act(async () => invalidate());
-    expect(hook!.result.current).toEqual(oldModels);
+    // Never blank: the last list stays until the Host answers again.
+    expect(hook!.result.current).toEqual([...oldModels, local]);
     await act(async () => pending.resolve([...oldModels, local]));
+    // The answer from before the change is not applied; the re-read is.
     expect(hook!.result.current).toEqual(oldModels);
-    expect(fetchModels).toHaveBeenCalledTimes(2);
+    expect(fetchModels).toHaveBeenCalledTimes(3);
   });
 
   test("an open workbench drops a qualified row at its deadline without discovering again", async () => {
@@ -191,7 +201,10 @@ describe("external runtime model refresh", () => {
       await mount();
       expect(hook!.result.current).toEqual([...oldModels, stable, first, second]);
 
-      for (const [deadline, remaining] of [[first, [second]], [second, []]] as const) {
+      for (const [deadline, remaining] of [
+        [first, [second]],
+        [second, []],
+      ] as const) {
         const timer = timeoutSpy.mock.calls.find(([, delay]) => delay === 10_000);
         expect(timer).toBeDefined();
         timeoutSpy.mockClear();
@@ -212,13 +225,15 @@ describe("external runtime model refresh", () => {
     let invalidate = () => {};
     Object.defineProperty(window, "codeshell", {
       configurable: true,
-      value: { externalRuntime: {
-        models: fetchModels,
-        onCatalogChanged: (listener: () => void) => {
-          invalidate = listener;
-          return () => {};
+      value: {
+        externalRuntime: {
+          models: fetchModels,
+          onCatalogChanged: (listener: () => void) => {
+            invalidate = listener;
+            return () => {};
+          },
         },
-      } },
+      },
     });
     fetchModels.mockResolvedValueOnce([local]);
     await mount();
@@ -226,7 +241,7 @@ describe("external runtime model refresh", () => {
     const late = deferred<ExternalRuntimeModelEntry[]>();
     fetchModels.mockReturnValueOnce(late.promise).mockResolvedValueOnce([]);
     await act(async () => invalidate());
-    expect(hook!.result.current).toEqual([]);
+    expect(hook!.result.current).toEqual([local]);
     expect(fetchModels).toHaveBeenLastCalledWith(false, target, true);
     await act(async () => invalidate());
     await act(async () => late.resolve([local]));
@@ -237,11 +252,13 @@ describe("external runtime model refresh", () => {
     expect(hook!.result.current).toEqual([local]);
   });
 
-  test("switching workspaces drops prior availability and fences an outstanding refresh", async () => {
+  test("switching workspaces keeps built-in rows, drops prior local availability and fences an outstanding refresh", async () => {
     target = { projectId: "first" };
+    const local = { ...oldModels[0], key: "external-runtime/codex-app-server/local/pick" };
+    fetchModels.mockResolvedValueOnce([...oldModels, local]);
     await mount();
     expect(fetchModels).toHaveBeenLastCalledWith(false, target);
-    expect(hook!.result.current).toEqual(oldModels);
+    expect(hook!.result.current).toEqual([...oldModels, local]);
 
     const previous = deferred<ExternalRuntimeModelEntry[]>();
     fetchModels.mockReturnValueOnce(previous.promise);
@@ -250,7 +267,8 @@ describe("external runtime model refresh", () => {
     target = { projectId: "second" };
     fetchModels.mockResolvedValueOnce(newModels);
     await hook!.rerender();
-    expect(hook!.result.current).toEqual([]);
+    // Codex / Claude Code rows stay listed while the new workspace is read.
+    expect(hook!.result.current).toEqual(oldModels);
     await act(async () => previous.resolve(oldModels));
     expect(fetchModels).toHaveBeenLastCalledWith(false, target);
     expect(hook!.result.current).toEqual(newModels);
@@ -355,6 +373,51 @@ describe("external runtime model refresh", () => {
     expect(hook!.result.current).toEqual(oldModels);
   });
 
+  test("a closed picker re-reads Main's cache on a catalog change without blanking or discovering", async () => {
+    open = false;
+    target = { projectId: "first" };
+    let invalidate = () => {};
+    Object.defineProperty(window, "codeshell", {
+      configurable: true,
+      value: {
+        externalRuntime: {
+          models: fetchModels,
+          onCatalogChanged: (listener: () => void) => {
+            invalidate = listener;
+            return () => {};
+          },
+        },
+      },
+    });
+    await mount();
+    expect(fetchModels).not.toHaveBeenCalled();
+    refreshRevision++;
+    await hook!.rerender();
+    expect(hook!.result.current).toEqual(oldModels);
+    const passive = deferred<ExternalRuntimeModelEntry[]>();
+    fetchModels.mockReturnValueOnce(passive.promise);
+    await act(async () => invalidate());
+    expect(fetchModels).toHaveBeenLastCalledWith(false, target, true);
+    expect(hook!.result.current).toEqual(oldModels);
+    await act(async () => passive.resolve(newModels));
+    expect(hook!.result.current).toEqual(newModels);
+  });
+
+  test("a settings revision keeps the shown list and refreshes it from Main's cache while closed", async () => {
+    target = { projectId: "first" };
+    await mount();
+    open = false;
+    await hook!.rerender();
+    const passive = deferred<ExternalRuntimeModelEntry[]>();
+    fetchModels.mockReturnValueOnce(passive.promise);
+    revision++;
+    await hook!.rerender();
+    expect(fetchModels).toHaveBeenLastCalledWith(false, target, true);
+    expect(hook!.result.current).toEqual(oldModels);
+    await act(async () => passive.resolve(newModels));
+    expect(hook!.result.current).toEqual(newModels);
+  });
+
   test("unmount cancels pending updates and removes timers and listeners", async () => {
     await mount();
     const pending = deferred<ExternalRuntimeModelEntry[]>();
@@ -372,6 +435,62 @@ describe("external runtime model refresh", () => {
     expect(hook!.result.current).toEqual(oldModels);
     expect(timeoutSpy).toHaveBeenCalledTimes(1);
   });
+});
+
+test("a failed read keeps the list, reports it, and retry asks the Host again", async () => {
+  ensureMiniDom();
+  const before = Object.getOwnPropertyDescriptor(window, "codeshell");
+  const models = mock(async (): Promise<ExternalRuntimeModelEntry[]> => oldModels);
+  Object.defineProperty(window, "codeshell", {
+    configurable: true,
+    value: { externalRuntime: { models } },
+  });
+  const hook = await renderHook(() => useExternalRuntimeModelCatalog(true, 0, true));
+  try {
+    expect(hook.result.current.models).toEqual(oldModels);
+    expect(hook.result.current.failed).toBe(false);
+    models.mockRejectedValueOnce(new Error("bridge unavailable"));
+    await act(async () => hook.result.current.retry());
+    expect(hook.result.current.models).toEqual(oldModels);
+    expect(hook.result.current.failed).toBe(true);
+    models.mockResolvedValueOnce(newModels);
+    await act(async () => hook.result.current.retry());
+    expect(models).toHaveBeenLastCalledWith(true);
+    expect(hook.result.current.models).toEqual(newModels);
+    expect(hook.result.current.failed).toBe(false);
+  } finally {
+    await hook.unmount();
+    if (before) Object.defineProperty(window, "codeshell", before);
+    else Reflect.deleteProperty(window, "codeshell");
+  }
+});
+
+test("the Session's current model stays in the menu with its last label when the catalog lacks it", () => {
+  const before = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  const labels = JSON.stringify([
+    { key: "codex/gpt-6.3-astra", revision: "r1", label: "Codex · Astra" },
+  ]);
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: { getItem: (key: string) => (key.endsWith("modelLabels.v1") ? labels : null) },
+  });
+  try {
+    const extra = (key: string, label: string) => ({ key, label, provider: "" });
+    const listed = [{ key: "native", label: "Native", provider: "p" }];
+    expect(withCurrentModelOption(listed, "native", extra)).toBe(listed);
+    expect(withCurrentModelOption(listed, null, extra)).toBe(listed);
+    expect(withCurrentModelOption(listed, "codex/gpt-6.3-astra", extra)).toEqual([
+      ...listed,
+      { key: "codex/gpt-6.3-astra", label: "Codex · Astra", provider: "" },
+    ]);
+    expect(withCurrentModelOption(listed, "claude-code/opus", extra)).toEqual([
+      ...listed,
+      { key: "claude-code/opus", label: "claude-code/opus", provider: "" },
+    ]);
+  } finally {
+    if (before) Object.defineProperty(globalThis, "localStorage", before);
+    else Reflect.deleteProperty(globalThis, "localStorage");
+  }
 });
 
 test("model picker hook discovers through the production Host catalog and shares its cache", async () => {

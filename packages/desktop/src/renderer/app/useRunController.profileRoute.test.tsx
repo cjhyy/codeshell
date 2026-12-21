@@ -7,7 +7,7 @@ import { bucketKey, createSession, NO_REPO_KEY, type SessionIndex } from "../tra
 import { sessionProfileChoice, type SessionProfileChoice } from "../sessionProfileChoice";
 import { parsePanelBucket } from "./appUtils";
 import { boundExecutionRoute, draftExecutionRoute } from "./draftExecutionRoute";
-import { noteDesktopModelChoice, type WorkbenchModelRoute } from "./useSessionModelReconcile";
+import { noteDesktopModelChoice, type WorkbenchModelRoute } from "./sessionModelRoute";
 import {
   profileRoutingForBucket,
   useSessionWorkspaceProfiles,
