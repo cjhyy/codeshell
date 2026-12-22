@@ -15,6 +15,7 @@ import {
   sessionAccessRevoked,
   sessionDirectoryChanged,
   sessionInputConflict,
+  sessionGoalAction,
   type SessionInput,
   type SessionInputKey,
   type SessionInputReceipt,
@@ -31,6 +32,7 @@ import {
 } from "@cjhyy/code-shell-core/session-v2";
 import {
   awaitInputAcceptance,
+  goalRunFields,
   SessionCommandQueue,
   SessionCommandStopped,
   submitSessionInput,
@@ -576,7 +578,7 @@ export function sessionV2Methods(
     async run(context, params) {
       const { hostId } = parse("session-v2/sessions/inputCapabilities", params);
       await assertHost(hostId, desktop(context));
-      return { hostId, drafts: canDraft, goals: false, quickChat: false };
+      return { hostId, drafts: canDraft, goals: !!dispatchDesktop, quickChat: false };
     },
   });
   reads.set("session-v2/sessions/prepareDraft", {
@@ -637,9 +639,10 @@ export function sessionV2Methods(
       const { channel } = input;
       if (channel === "mobile" || !dispatchDesktop) throw new InvalidParams();
       const draftId = draftTarget(input.input);
-      const { target: _target, ...intent } = input.input;
+      const { target: _target, action, ...intent } = input.input;
       if ((draftId && !canDraft) || !isOrdinaryWorkInput(channel, input.input))
         throw new InvalidParams("Expected ordinary work session input");
+      const goal = action === undefined ? undefined : sessionGoalAction.parse(action);
       const text = channel === "native" ? intent.task : intent.text;
       if (
         typeof text !== "string" ||
@@ -678,6 +681,7 @@ export function sessionV2Methods(
                   channel,
                   {
                     ...intent,
+                    ...(goal && goalRunFields(goal)),
                     ...(channel === "native" && {
                       projectId:
                         key.projectId === unassignedSessionProject ? undefined : key.projectId,
@@ -693,6 +697,7 @@ export function sessionV2Methods(
                     assertCurrent,
                     progress: {
                       pendingStop: slot.pendingStop,
+                      ...(goal && { goal }),
                       ...(draft && {
                         async stageCreation(event: import("./session-creation.js").NativeCreation) {
                           assertCurrent();

@@ -8,7 +8,15 @@
  * either; the client asks for the receipt and never sends again on its own).
  */
 import { setTimeout as delay } from "node:timers/promises";
-import type { SessionInputReceipt } from "@cjhyy/code-shell-core/session-v2";
+import type { SessionGoalAction, SessionInputReceipt } from "@cjhyy/code-shell-core/session-v2";
+
+/** Translate only a validated, reserved user intent. mobileGoalBase is the
+ * existing private Worker CAS field, shared across transports. */
+export function goalRunFields(action: SessionGoalAction) {
+  if (action.kind === "continueGoal")
+    return { goalContinuation: { goalId: action.goalId, revision: action.revision } };
+  return { goal: action.objective, mobileGoalBase: action.expected };
+}
 
 export type SessionInputOutcome =
   | { status: "accepted" }
@@ -61,6 +69,8 @@ export async function submitSessionInput(submission: SessionInputSubmission): Pr
 }
 
 export interface SessionInputProgress {
+  /** Validated Goal intent carried only by a reserved submission. */
+  readonly goal?: SessionGoalAction;
   /** A targeted Stop is at the worker. Wait for its decision before handing off. */
   pendingStop?(): Promise<void> | undefined;
   /** Call right before the producer may record the input. */

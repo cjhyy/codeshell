@@ -223,6 +223,21 @@ export const mobileInputAttachmentBatch = {
     .max(4),
 };
 export type MobileInputAttachmentBatch = z.infer<typeof mobileInputAttachmentBatch.params>;
+const goalVersion = z.strictObject({
+  goalId: id,
+  revision: z.number().int().positive(),
+});
+/** An explicit change always names the version the author saw. A null
+ * expected version means "only if there is no live Goal". */
+export const sessionGoalAction = z.discriminatedUnion("kind", [
+  z.strictObject({
+    kind: z.literal("startGoal"),
+    objective: z.string().max(64 * 1024).refine((text) => !!text.trim()),
+    expected: goalVersion.nullable(),
+  }),
+  goalVersion.extend({ kind: z.literal("continueGoal") }),
+]);
+export type SessionGoalAction = z.infer<typeof sessionGoalAction>;
 const inputReceipt = z.discriminatedUnion("status", [
   z.strictObject({ ...receiptScope, status: z.literal("accepted"), turnId: id }),
   z.strictObject({ ...receiptScope, status: z.enum(["unknown", "missing"]) }),

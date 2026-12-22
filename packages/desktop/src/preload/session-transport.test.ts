@@ -77,7 +77,7 @@ function setup(attempts = memorySessionInputAttempts()) {
     let next = 0;
     const defaults: Record<string, Handler> = {
       initialize: full,
-      "session-v2/sessions/inputCapabilities": () => ({ hostId, drafts: true, goals: false, quickChat: false }),
+      "session-v2/sessions/inputCapabilities": () => ({ hostId, drafts: true, goals: true, quickChat: false }),
       "session-v2/sessions/prepareDraft": (params) => ({ ...params, draftId: "host-draft" }),
       [open]: () => opened,
       [sub]: () => ({ subscriptionId: "watch" + ++next, epoch: "epoch", watermark: 5 }),
@@ -364,13 +364,40 @@ test("input preflight cannot follow a replacement port or release a foreign clai
   expect(p.requests(submit)).toHaveLength(0);
   let legacy = 0;
   const special = async () => ++legacy;
-  await host.submitWorkInput(
+  expect(await host.submitWorkInput(
     "native",
     { sessionId: key.sessionId, clientMessageId: "special", goal: "goal" },
     special,
-  );
+  ).catch((error) => error)).toBeInstanceOf(Error);
   await host.submitWorkInput("native", { task: "first" }, special);
-  expect(legacy).toBe(2);
+  expect(legacy).toBe(1);
+});
+
+test("a draft Goal and a continuation use one capability probe and distinct receipt keys", async () => {
+  const { host, install, attach } = setup();
+  const owner = install();
+  const p = await attach({
+    [open]: ({ sessionId }) => ({ ...opened, session: { ...opened.session, sessionId } }),
+    [receipt]: ({ inputDigest: _, ...params }) => ({ ...params, status: "missing" }),
+    [submit]: ({ channel: _, input: _body, ...params }) => ({
+      receipt: { ...params, status: "accepted", turnId: "turn" },
+    }),
+  });
+  await owner.ready();
+  const sessionId = host.sessionV3.createDraftId("project");
+  const run = (clientMessageId: string, intent: object) => host.submitWorkInput("native", {
+    projectId: "project", sessionId, clientMessageId, task: "hi", ...intent,
+  }, async () => { throw Error("unexpected legacy"); });
+  expect(await run("one", { goal: "finish" })).toMatchObject({ accepted: true });
+  const version = { goalId: "g", revision: 7 };
+  expect(await run("two", { goalContinuation: version })).toMatchObject({ accepted: true });
+  expect(p.requests(submit).map((req) => req.params.input)).toEqual([
+    { projectId: "project", task: "hi", target: { kind: "draft", draftId: "host-draft" },
+      action: { kind: "startGoal", objective: "finish", expected: null } },
+    { projectId: "project", task: "hi", action: { kind: "continueGoal", ...version } },
+  ]);
+  expect(p.requests(receipt).map((req) => req.params.inputId)).toEqual(["one", "two"]);
+  expect(p.requests("session-v2/sessions/inputCapabilities")).toHaveLength(1);
 });
 
 test("native first turns require a fresh draft, never a failed read or a caller-supplied flag", async () => {

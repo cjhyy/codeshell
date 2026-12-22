@@ -206,6 +206,22 @@ export async function readSummary(
   }
 }
 
+/** Bind an explicit operation to the version the user actually saw.
+ * An ordinary follow-up must remain free to inherit the live Goal. */
+export function workbenchGoalVersion(
+  visible: ActiveGoal | null, start: boolean, resume: boolean,
+) {
+  const expected = visible?.goalId && visible.revision
+    ? { goalId: visible.goalId, revision: visible.revision }
+    : null;
+  if (start) return { goalExpected: expected };
+  if (resume) {
+    if (!expected || visible?.paused) throw Error("请先刷新目标，再继续。");
+    return { goalContinuation: expected };
+  }
+  return {};
+}
+
 export function workbenchOptions({
   engineSessionId,
   bucket,

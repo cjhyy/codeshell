@@ -7,6 +7,7 @@ import {
   answerGoal,
   stageWorkbenchInput,
   workbenchOptions,
+  workbenchGoalVersion,
   markSent,
   settleInput,
   readHandoff,
@@ -771,7 +772,7 @@ export function useRunController({
       else bind();
       if (opts.goal) setGoalOverrides((prev) => ({ ...prev, [bucket]: false }));
       inFlightItem.manualReviewOnly = "unconfirmed";
-      staged?.posted(!opts.goal && !sendOpts.goalReplyKey);
+      staged?.posted(!sendOpts.goalReplyKey);
       markSent(bucket, engineSessionId, opts);
       playThemeSound("send");
       inputSubmitted = true;
@@ -809,6 +810,8 @@ export function useRunController({
         )
           preferences.pendingPermissions.current.delete(bucket);
       }
+      const version = port ? workbenchGoalVersion(goalBeforeSend, !!opts.goal,
+        !!sendOpts.continueGoal && !sendOpts.goalReplyKey && !sendOpts.suppressGoal) : {};
       return externalRuntime && sendModelKey !== null
         ? runExternalRuntimeTurn({
             sessionId: engineSessionId,
@@ -848,7 +851,7 @@ export function useRunController({
                 verifyTarget();
                 publishInput();
                 return window.codeshell.externalRuntime.send(
-                  port ? { ...payload, projectId: targetProjectId } : payload,
+                  port ? { ...payload, ...version, projectId: targetProjectId } : payload,
                 );
               },
             },
@@ -861,7 +864,7 @@ export function useRunController({
             run: (input, options) => {
               verifyTarget();
               publishInput();
-              return window.codeshell.run(input, options);
+              return window.codeshell.run(input, { ...options, ...version });
             },
           });
     });

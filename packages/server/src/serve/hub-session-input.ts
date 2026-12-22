@@ -9,6 +9,7 @@ import {
   isSessionMethod,
   negotiateSessionVersion,
   sessionAccessRevoked,
+  sessionGoalAction,
   sessionHostInitialize,
   sessionHostMethodAvailable,
   sessionInputConflict,
@@ -22,7 +23,7 @@ import {
   type SessionSettingsPatch,
   type SupportedSessionVersion,
 } from "@cjhyy/code-shell-core/session-v2";
-import { SessionV2Directory } from "@cjhyy/code-shell-host/session-v2";
+import { goalRunFields, SessionV2Directory } from "@cjhyy/code-shell-host/session-v2";
 import type { SessionIndex } from "../session-index.js";
 import { createHubSessionHistory } from "./hub-session-history.js";
 import { hubDirectory } from "./hub-session-directory.js";
@@ -44,11 +45,14 @@ export interface HubSessionConnection {
 }
 
 function nativeInput(input: SessionInput["input"]) {
-  const { task, displayText, modelTraceSource, uploadIds } = input;
+  const { action, ...fields } = input;
+  const goal = action === undefined ? undefined : sessionGoalAction.safeParse(action);
+  if (goal && !goal.success) return;
+  const { task, displayText, modelTraceSource, uploadIds } = fields;
   const optionalText = (value: unknown, max: number) =>
     value === undefined || (typeof value === "string" && value.length <= max);
   if (
-    Object.keys(input).some((key) => !inputFields.has(key)) ||
+    Object.keys(fields).some((key) => !inputFields.has(key)) ||
     typeof task !== "string" ||
     task.length > 1024 * 1024 ||
     !optionalText(displayText, 1024 * 1024) ||
@@ -60,7 +64,7 @@ function nativeInput(input: SessionInput["input"]) {
     (!task.trim() && (!Array.isArray(uploadIds) || uploadIds.length === 0))
   )
     return;
-  return input;
+  return { fields, goal: goal?.data };
 }
 
 const error = (code: number, message: string) => ({ error: { code, message } });
@@ -306,6 +310,12 @@ export function createHubSessionInput(
       const version = connection.version;
       if (!sessionHostMethodAvailable(method, version))
         return error(-32601, "Session method is not available in Hub");
+      if (method === "session-v2/sessions/inputCapabilities") {
+        const request = sessionV3[method].params.safeParse(params);
+        if (!request.success) return invalid();
+        if (request.data.hostId !== hostId) return denied();
+        return { result: { hostId, drafts: false, goals: true, quickChat: false } };
+      }
       if (method === projectsMethod) {
         const parsed = sessionV3[projectsMethod].params.safeParse(params);
         if (!parsed.success) return invalid();
@@ -339,19 +349,23 @@ export function createHubSessionInput(
       const { token } = row;
       const prepare = () => runSettings(key.sessionId, 3);
       const settings = prepare();
+      const goal = command.goal;
+      const invalidGoal = settings.admission?.creating && goal &&
+        (goal.kind !== "startGoal" || goal.expected !== null);
       if (
+        invalidGoal ||
         !settings.admission ||
         (settings.admission.creating &&
           !directory.stageDraftSettings(key.sessionId, token, settings.admission.initial ?? {}))
       ) {
-        const message = settings.rejection ?? "会话草稿已失效。";
+        const message = invalidGoal ? "新会话不能继续或替换已有目标。" : settings.rejection ?? "会话草稿已失效。";
         directory.rejectInput(key, token, message);
         return { result: { receipt: { ...key, status: "rejected", message } } };
       }
       return {
         run: {
           params: {
-            ...command,
+            ...command.fields,
             ...settings.params,
             sessionId: key.sessionId,
             clientMessageId: key.inputId,
@@ -360,6 +374,7 @@ export function createHubSessionInput(
             workspaceContext,
             captureSessionV2Creation: true,
             sessionInputToken: token,
+            ...(goal && goalRunFields(goal)),
           },
           // Upload preparation and authentication both yield. Check the original
           // reservation, disk binding and settings together before taking ownership.

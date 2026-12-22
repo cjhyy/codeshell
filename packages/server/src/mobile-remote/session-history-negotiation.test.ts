@@ -204,7 +204,8 @@ test("an empty read offer still routes input, receipts and both mobile-only meth
   });
   const peer = await connect();
   expect((await peer.init()).result).toEqual(offer());
-  for (const method of [projects, ...history] as const)
+  for (const method of [projects, ...history, "session-v2/sessions/prepareDraft",
+    "session-v2/sessions/inputCapabilities"] as const)
     expect((await peer.call(method)).error?.code).toBe(-32601);
   expect((await peer.call(submit, { ...key, channel: "mobile", input: {} })).result).toEqual({
     receipt,

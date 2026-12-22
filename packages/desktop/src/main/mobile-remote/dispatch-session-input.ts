@@ -1,3 +1,4 @@
+import { goalRunFields } from "@cjhyy/code-shell-host/session-v2";
 import { unassignedSessionProject } from "@cjhyy/code-shell-core/session-v2";
 import {
   expandComposerCommand,
@@ -391,18 +392,13 @@ export async function dispatchSessionInput(
         try {
           if (goal && checkGoal) {
             await checkGoal();
-            if (goal.action === "continue")
-              request.params.goalContinuation = {
-                goalId: goal.expectedGoalId,
-                revision: goal.expectedRevision,
-              };
-            else {
-              request.params.goal = text;
-              request.params.mobileGoalBase =
-                goal.action === "create"
-                  ? null
-                  : { goalId: goal.expectedGoalId, revision: goal.expectedRevision };
-            }
+            const expected = goal.action === "create" ? null :
+              { goalId: goal.expectedGoalId, revision: goal.expectedRevision };
+            Object.assign(request.params, goalRunFields(
+              goal.action === "continue" && expected
+                ? { kind: "continueGoal", ...expected }
+                : { kind: "startGoal", objective: text, expected },
+            ));
           }
           // Identity, archive, mount and settings again, at the physical hand-off.
           await settings?.assertCurrent();

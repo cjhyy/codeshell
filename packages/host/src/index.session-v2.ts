@@ -82,6 +82,7 @@ import {
   type SessionV2Registration,
 } from "./services/session-v2-directory.js";
 import {
+  goalRunFields,
   awaitInputAcceptance,
   SessionCommandQueue,
   SessionCommandStopped,
@@ -97,6 +98,7 @@ export {
   type SessionAttachmentRead,
 } from "./services/session-attachment.js";
 export {
+  goalRunFields,
   awaitInputAcceptance,
   SessionCommandQueue,
   SessionCommandStopped,

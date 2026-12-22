@@ -1147,6 +1147,9 @@ export interface CodeshellApi
        * consecutive-block cap + maxTurns). Orthogonal to permissionMode.
        */
       goal?: string;
+      /** Explicit Goal operations carry the revision displayed by the workbench. */
+      goalExpected?: { goalId: string; revision: number } | null;
+      goalContinuation?: { goalId: string; revision: number };
     },
   ): Promise<RunResult>;
   /** Cancel a session's running turn. sessionId optional for legacy callers.

@@ -1,3 +1,5 @@
+import { sessionGoalAction } from "@cjhyy/code-shell-core/session-v2";
+
 /** Fields an ordinary work-session input may carry through session-v2 submitInput. */
 const NATIVE_FIELDS: readonly string[] = [
   "task",
@@ -32,8 +34,13 @@ export function isOrdinaryWorkInput(
 ): boolean {
   const allowed = channel === "native" ? NATIVE_FIELDS : EXTERNAL_FIELDS;
   const draft = channel === "native" && draftTarget(intent);
+  if (intent.action !== undefined) {
+    const action = sessionGoalAction.safeParse(intent.action);
+    if (!action.success || intent.disableGoal ||
+        (draft && (action.data.kind !== "startGoal" || action.data.expected !== null))) return false;
+  }
   return Object.keys(intent).every((key) =>
-    draft && key === "target" ? true : allowed.includes(key) && !(draft && key === "cwd"),
+    key === "action" || (draft && key === "target") || (allowed.includes(key) && !(draft && key === "cwd")),
   );
 }
 

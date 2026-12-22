@@ -724,6 +724,14 @@ export class DesktopSessionPort {
       (input.input.projectId !== undefined && input.input.projectId !== p.projectId)
     )
       throw invalid();
+    if (!prior && input.input.action !== undefined) {
+      try {
+        if (!(await this.features?.capabilities())?.goals) throw unavailable();
+        current();
+      } catch (error) {
+        throw failure(error, "not_sent");
+      }
+    }
     const text = input.channel === "native" ? input.input.task : input.input.text;
     if (
       typeof text !== "string" ||

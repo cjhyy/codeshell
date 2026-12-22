@@ -145,6 +145,7 @@ export function createExternalRendererCommands(deps: {
               text,
               ...(submissionTarget ? { submissionTarget } : {}),
               ...(goal ? { goal } : {}),
+              ...(progress?.goal?.kind === "startGoal" && { mobileGoalBase: progress.goal.expected }),
               ...(payload.disableGoal === true ? { disableGoal: true } : {}),
               ...(goalReplyKey ? { goalReplyKey } : {}),
               ...(clientMessageId ? { clientMessageId } : {}),
@@ -154,7 +155,9 @@ export function createExternalRendererCommands(deps: {
               ...(attachments.length > 0 ? { attachments } : {}),
             },
             ownerId,
-            undefined,
+            progress?.goal?.kind === "continueGoal"
+              ? { goalId: progress.goal.goalId, revision: progress.goal.revision }
+              : undefined,
             {
               beforeInput: async () => {
                 await settings?.assertCurrent();

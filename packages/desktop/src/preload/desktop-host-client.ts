@@ -832,11 +832,7 @@ export class DesktopHostClient {
       params.quickChatClaimId !== undefined ||
       params.behaviorMode !== undefined ||
       params.ephemeral !== undefined;
-    const specialInput =
-      transient ||
-      params.goal !== undefined ||
-      params.goalReplyKey !== undefined ||
-      params.goalContinuation !== undefined;
+    const runningAnswer = params.goalReplyKey !== undefined;
     if (!isDesktopSessionId(sessionId) || typeof clientMessageId !== "string") {
       if (!transient && sessionId !== undefined && (this.readerBound || this.sessionReceiver))
         throw rpcError(-32602, "Missing Session input identity");
@@ -848,14 +844,14 @@ export class DesktopHostClient {
     const prior = await this.sessionInputs.get(slot);
     if ((original && this.port !== original) || binding !== this.sessionPort)
       throw rpcError(DesktopHostErrors.revoked, SESSION_INPUT_PORT_CHANGED);
-    if (!prior && (transient || (!binding && !this.sessionReceiver && specialInput)))
+    if (!prior && (transient || (!binding && !this.sessionReceiver && runningAnswer)))
       return legacy();
     if (!binding) {
       const cause = rpcError(DesktopHostErrors.revoked, SESSION_INPUT_PORT_CHANGED);
       if (!prior) throw new SessionInputNotSent(cause);
       throw cause;
     }
-    const draft = !prior && channel === "native" && !specialInput
+    const draft = !prior && channel === "native" && !runningAnswer
       ? await binding.workDraft(sessionId, params.projectId).catch((error) => {
           throw new SessionInputNotSent(error);
         })
@@ -891,9 +887,20 @@ export class DesktopHostClient {
         : undefined);
     if (expectedProject !== undefined && expectedProject !== key.projectId)
       throw rpcError(DesktopHostErrors.revoked, "Session input project changed");
-    // Goal control still uses its own command, after the same open and
-    // project checks as an ordinary turn in a registered chat.
-    if (!prior && specialInput) return legacy();
+    if (!prior && runningAnswer) return legacy();
+    const { goal, goalExpected, goalContinuation } = payload;
+    if (goal !== undefined || goalContinuation !== undefined || goalExpected !== undefined) {
+      if (payload.action !== undefined || (goal !== undefined && goalContinuation !== undefined) ||
+          (goal === undefined && (goalExpected !== undefined || !goalContinuation ||
+           typeof goalContinuation !== "object" || Array.isArray(goalContinuation))))
+        throw new SessionInputNotSent(rpcError(-32602, "Conflicting Goal actions"));
+      payload.action = goal !== undefined
+        ? { kind: "startGoal", objective: goal, expected: goalExpected ?? null }
+        : { ...goalContinuation as object, kind: "continueGoal" };
+      delete payload.goal;
+      delete payload.goalExpected;
+      delete payload.goalContinuation;
+    }
     if (channel === "external") delete payload.projectId;
     const input = sessionV3["session-v2/sessions/submitInput"].params.parse({
       ...key,

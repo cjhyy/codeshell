@@ -135,6 +135,41 @@ test("first input commits the worker's admitted choices with the durable user ro
   }
 });
 
+test("Goal input is versioned, reserved once, and never forwards client control fields", async () => {
+  const calls: Record<string, unknown>[] = [];
+  const h = await host(async (_, params, ctx) => {
+    calls.push(params);
+    ctx.progress!.handedOff();
+    h.record(params.clientMessageId as string, params);
+    ctx.progress!.accepted();
+  });
+  const send = (id: string, action: object, fields = {}) =>
+    h.desktop(submit, { ...h.key(id), channel: "native", input: { task: "work", action, ...fields } });
+  const revision = { goalId: "g1", revision: 2 };
+  const start = { kind: "startGoal", objective: "finish", expected: null };
+  for (const bad of [
+    { ...start, objective: " " }, { ...start, paused: true },
+    { kind: "continueGoal", ...revision, revision: 0 }, { kind: "continueGoal" },
+  ]) expect(await send("bad", bad)).toHaveProperty("error");
+  expect(await send("bad", start, { disableGoal: true })).toHaveProperty("error");
+  expect(await send("bad", start, { mobileGoalBase: revision })).toHaveProperty("error");
+  expect(calls).toHaveLength(0);
+  for (let i = 0; i < 2; i++)
+    expect(result(await send("a", start))).toMatchObject({ receipt: { turnId: "turn-a" } });
+  expect(await send("a", { ...start, objective: "different" })).toMatchObject({ error: { code: -32022 } });
+  expect(result(await send("b", { ...start, expected: revision }))).toMatchObject({ receipt: { status: "accepted" } });
+  expect(result(await send("c", { kind: "continueGoal", ...revision }))).toMatchObject({ receipt: { status: "accepted" } });
+  expect(calls).toHaveLength(3);
+  expect(calls[0]).toMatchObject({ goal: "finish", mobileGoalBase: null });
+  expect(calls[1]).toMatchObject({ goal: "finish", mobileGoalBase: revision });
+  expect(calls[2]).toMatchObject({ goalContinuation: revision });
+  expect(calls[2]).not.toHaveProperty("goal");
+  for (const params of calls) {
+    expect(params).not.toHaveProperty("action");
+    expect(params.sessionInputToken).toBeString();
+  }
+});
+
 test("an accepted input is answered while its turn is still running", async () => {
   const turn = Promise.withResolvers<unknown>();
   const h = await host(async (_channel, params, ctx) => {
