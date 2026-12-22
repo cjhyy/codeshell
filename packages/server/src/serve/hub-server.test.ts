@@ -5,7 +5,7 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import { pathToFileURL } from "node:url";
 import { nativeNodeWorkerFixture } from "../../test-utils/native-node-worker.js";
-import { CONTRACTS, SessionManager } from "@cjhyy/code-shell-core";
+import { CONTRACTS, ErrorCodes, SessionManager } from "@cjhyy/code-shell-core";
 import { sessionV3, sessionV3ReadMethods } from "@cjhyy/code-shell-core/session-v2";
 import { SessionOutputJournal } from "@cjhyy/code-shell-core/internal";
 import {
@@ -243,6 +243,11 @@ async function quickChatFixture() {
     .replace("kind: 'work', parentSessionId:", "completedThroughEventId:'row-parent',kind: 'work', parentSessionId:")
     .replace("} else if (m.method === 'agent/approve')", `
       } else if (m.method === 'agent/cancel') {
+        if (!fs.existsSync(path.join(process.env.CODE_SHELL_DATA_ROOT, 'private.json'))) {
+          return process.stdout.write(JSON.stringify({
+            jsonrpc: '2.0', id: m.id, error: {code: ${ErrorCodes.SessionClosed}, message: 'No such session'},
+          }) + '\\n');
+        }
         reply(m.id,{ok:true,stopped:m.params.expectedRunId==='active'});
       } else if (m.method === 'agent/closeSession') {
         reply(m.id,{ok:true});
@@ -339,6 +344,16 @@ test("Hub Quick Chat shares only authorized views, inherits settings and purges 
   expect(existsSync(join(root, "sessions", sessionId))).toBe(false);
   expect((await ask(other, open, { ...parent, ref })).error?.code).toBe(-32010);
   expect(readFileSync(main, "utf8")).toBe(before);
+});
+
+test("Hub Quick Chat closes an unsent snapshot with no active engine session", async () => {
+  const { first, ask, root, parent, open, close } = await quickChatFixture();
+  const { childSessionId, ref, viewId } = (await ask(first, open, parent)).result;
+  const folder = join(root, "sessions", childSessionId);
+  expect(existsSync(folder)).toBe(true);
+  expect(await ask(first, close, { ...parent, ref, viewId })).toMatchObject({ result: { closed: true } });
+  expect(existsSync(folder)).toBe(false);
+  expect(existsSync(join(root, "sessions", parent.sessionId))).toBe(true);
 });
 
 test("Hub Quick Chat restores the exact view on reconnect and retires it on parent deletion", async () => {

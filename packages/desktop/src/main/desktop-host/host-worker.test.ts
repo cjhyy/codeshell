@@ -6,7 +6,7 @@ import type { DesktopHostIdentity } from "../../shared/desktop-host-protocol.js"
 import { kernelDecisionLog } from "../../host/composition/approval-log.js";
 import { HostApprovalState } from "./approval-state.js";
 import { sessionRunAdmissions } from "./session-run-admission.js";
-import { SessionManager } from "@cjhyy/code-shell-core";
+import { ErrorCodes, SessionManager } from "@cjhyy/code-shell-core";
 import { SessionCommandQueue, SessionV2Directory } from "@cjhyy/code-shell-host/session-v2";
 import { SessionCreation } from "./session-creation.js";
 import { bindHostWorker } from "./host-worker.js";
@@ -24,7 +24,11 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   if (message.params?.requestId === "crash") process.exit(3);
   if (message.params?.emit) process.stdout.write(JSON.stringify(message.params.emit) + "\\n");
   const reply =
-    message.method === "agent/cancel"
+    message.method === "agent/cancel" && message.params.sessionId === "qchat-host-idle"
+      ? { error: { code: ${ErrorCodes.SessionClosed}, message: "No such session" } }
+      : message.method === "agent/cancel" && message.params.sessionId === "qchat-host-failed"
+      ? { error: { code: -32603, message: "Cannot cancel" } }
+      : message.method === "agent/cancel"
       ? { result: { ok: true, stopped: message.params.expectedRunId === "current" } }
       : message.params?.requestId === "stale"
       ? { error: { code: -32602, message: "No pending approval" } }
@@ -109,6 +113,13 @@ test.each(["old", "current"])("a phone Stop for %s keeps its RPC reply and fence
   if (expectedRunId === "current") expect(() => slot.assertCurrent()).toThrow();
   else slot.assertCurrent();
   slot.release();
+});
+
+test("Quick Chat cleanup accepts an unloaded child but propagates cancellation failures", async () => {
+  const worker = await startWorker({ approvalAccepted() {} });
+  expect(await worker.cancelQuickChat("qchat-host-idle")).toEqual({ stopped: false });
+  await expect(worker.cancelQuickChat("qchat-host-idle", "run")).rejects.toThrow("No such session");
+  await expect(worker.cancelQuickChat("qchat-host-failed")).rejects.toThrow("Cannot cancel");
 });
 
 const identity = { webContentsId: 7 } as unknown as DesktopHostIdentity;

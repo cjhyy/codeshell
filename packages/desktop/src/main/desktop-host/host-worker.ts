@@ -1,5 +1,5 @@
 import { targetsQuickChat } from "../../shared/desktop-agent-methods.js";
-import { isHostQuickChatId } from "@cjhyy/code-shell-host/session-v2";
+import { isHostQuickChatId, nativeQuickChatStopResult } from "@cjhyy/code-shell-host/session-v2";
 import { randomUUID } from "node:crypto";
 import { creationMount } from "@cjhyy/code-shell-core/internal";
 import type { NativeRetryScope } from "./native-creation-retry.js";
@@ -478,14 +478,12 @@ export function bindHostWorker(
         ensureWorker: false, failFast: true, settleOnExit: true,
         meta: { origin: "host", producer: "quick-chat" },
       });
+      const result = nativeQuickChatStopResult(reply, expectedRunId);
+      if (result) return { stopped: result.stopped };
       if (reply.status === "error") throw new WorkerCommandError({
         code: reply.error.code ?? -32603, message: reply.error.message ?? "Quick Chat stop failed",
       });
-      if (reply.status !== "result") throw Error("Quick Chat cancellation not confirmed");
-      const result = reply.result as { ok?: boolean; stopped?: boolean } | undefined;
-      if (result?.ok !== true || (expectedRunId !== undefined && typeof result.stopped !== "boolean"))
-        throw Error("Invalid Quick Chat cancellation response");
-      return { stopped: result.stopped === true };
+      throw Error("Quick Chat cancellation not confirmed");
     },
     async releaseWorkspace(sessionId: string) {
       if (!active || !core.hasLiveWorker()) return;

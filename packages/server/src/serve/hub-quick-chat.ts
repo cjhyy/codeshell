@@ -4,6 +4,7 @@ import { sessionAccessRevoked, sessionV3 } from "@cjhyy/code-shell-core/session-
 import {
   DirectoryError,
   isHostQuickChatId,
+  nativeQuickChatStopResult,
   QuickChatService,
   quickChatSnapshots,
   type QuickChatGrant,
@@ -70,9 +71,9 @@ export function hubQuickChats(options: Options) {
         failFast: true,
         meta: { origin: "host", producer: "hub-quick-chat" },
       });
-      if (reply.status === "result") result = reply.result as typeof result;
-      if (result?.ok !== true || (expectedRunId && typeof result.stopped !== "boolean"))
-        throw Error("Quick Chat command not confirmed");
+      if (method === "agent/cancel") result = nativeQuickChatStopResult(reply, expectedRunId);
+      else if (reply.status === "result") result = reply.result as typeof result;
+      if (result?.ok !== true) throw Error("Quick Chat command not confirmed");
       return { stopped: result.stopped === true };
     } finally {
       settle?.(result);

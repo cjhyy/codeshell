@@ -1,4 +1,4 @@
-import { SessionManager } from "@cjhyy/code-shell-core";
+import { ErrorCodes, SessionManager } from "@cjhyy/code-shell-core";
 import { isQuickChatSessionId, outputCoverageIncarnation } from "@cjhyy/code-shell-core/internal";
 import { unassignedSessionProject } from "@cjhyy/code-shell-core/session-v2";
 import type { QuickChatAccess, QuickChatParent } from "./session-quick-chats.js";
@@ -51,4 +51,22 @@ export function createNativeQuickChatSnapshot(input: NativeQuickChatSnapshot) {
     ephemeral: true,
     snapshotMode: "completed",
   });
+}
+
+/** A snapshot can exist on disk before the first run, or after idle eviction.
+ * Cleanup must still drain operations and confirm disposal. A scoped stop
+ * requires an explicit decision on the requested run. */
+export function nativeQuickChatStopResult(
+  reply: { status: string; result?: unknown; error?: unknown },
+  expectedRunId?: string,
+) {
+  if (reply.status === "error" && expectedRunId === undefined && reply.error &&
+      typeof reply.error === "object" && "code" in reply.error && reply.error.code === ErrorCodes.SessionClosed)
+    return { ok: true, stopped: false };
+  const result = reply.result;
+  if (reply.status !== "result" || !result || typeof result !== "object" ||
+      !("ok" in result) || result.ok !== true) return;
+  const stopped = "stopped" in result ? result.stopped : undefined;
+  if (expectedRunId !== undefined && typeof stopped !== "boolean") return;
+  return { ok: true, stopped: stopped === true };
 }
