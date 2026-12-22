@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readRunDelivery } from "../shared/agent-delivery.js";
 import { afterEach, expect, test } from "bun:test";
 import {
@@ -1778,7 +1779,18 @@ test.each(["native", "external"] as const)(
     expect(readRunDelivery(new Error(error.message), key.inputId)).toBe("not_sent");
   },
 );
-test.each(["same window", "reload", "Host restart", "accepted", "unknown", "retired port", "changed intent"])(
+const changedWorkInputs: Record<string, object> = {
+  task: { task: "different" },
+  attachments: { attachments: [{ name: "other" }] },
+  model: { model: "other" },
+  permission: { permissionMode: "acceptEdits" },
+  effort: { effort: "high" },
+  goal: { action: { kind: "startGoal", objective: "do more", expected: null } },
+};
+test.each([
+  "same window", "reload", "Host restart", "accepted", "unknown", "retired port",
+  "old digest", ...Object.keys(changedWorkInputs),
+])(
   "workbench claimed queue retry only posts an unchanged missing input once (%s)", async scenario => {
     let page = setup();
     let owner = page.install();
@@ -1801,7 +1813,11 @@ test.each(["same window", "reload", "Host restart", "accepted", "unknown", "reti
     };
     await page.attach(routes);
     await owner.ready();
+    const self = { sessionId: key.sessionId, title: "Current", workspaceRoot: "/workspace" };
+    const peer = { ...self, sessionId: "peer", title: "Peer" };
+    let sessionMessageTargets = [self, peer];
     const run = (extra = {}) => page.host.submitWorkInput("work", {
+      sessionMessageTargets,
       sessionId: key.sessionId, clientMessageId: key.inputId, task: draft.text, projectId: scope.projectId, ...extra,
     });
     const stage = () => owner.client.stageInput({ ...key, channel: "work", input: { text: draft.text } });
@@ -1813,6 +1829,15 @@ test.each(["same window", "reload", "Host restart", "accepted", "unknown", "reti
     expect((await owner.client.getInputReceipt(key)).status).toBe("missing");
     const original = await attempts.get(slot);
     expect(original?.key).toEqual(key);
+    if (scenario === "old digest") {
+      // Simulate an upgraded profile whose original digest included the directory.
+      const old = JSON.stringify(["work", { projectId: scope.projectId, sessionMessageTargets, task: draft.text }]);
+      await attempts.forget(slot, original!);
+      await attempts.claim(slot, { key, digest: createHash("sha256").update(old).digest("hex") });
+    }
+    sessionMessageTargets = scenario === "same window" ? [peer, self]
+      : scenario === "reload" ? [self, { ...peer, title: "Renamed" }]
+      : [{ ...peer, sessionId: "added" }, self, peer];
     if (scenario === "reload" || scenario === "Host restart") {
       page.host.disconnect("reconnecting");
       if (scenario === "reload") {
@@ -1838,8 +1863,13 @@ test.each(["same window", "reload", "Host restart", "accepted", "unknown", "reti
       const next = stage();
       next.posted();
       if (scenario === "accepted" || scenario === "unknown") proof = scenario;
-      if (scenario === "changed intent") expect(await run({ effort: "high" }).catch(e => e)).toBeInstanceOf(Error);
-      else if (proof === "unknown") {
+      if (scenario === "old digest" || Object.hasOwn(changedWorkInputs, scenario)) {
+        const changes = changedWorkInputs[scenario];
+        expect(await run(changes).catch(e => e)).toMatchObject({
+          message: scenario === "task" ? "Input identity conflict" : "Input operation conflicts with a previous submission",
+        });
+        expect(await attempts.get(slot)).toBeDefined();
+      } else if (proof === "unknown") {
         expect(await run().catch(e => e)).toBeInstanceOf(Error);
         proof = "missing";
         expect(await run().catch(e => e)).toBeInstanceOf(Error);

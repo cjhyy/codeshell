@@ -276,6 +276,13 @@ export function encodeSessionInputIntent({
   channel,
   input,
 }: Pick<SessionInput, "channel" | "input">) {
+  // The workbench rebuilds this routing directory on every attempt. Peer
+  // activity and titles can change without changing the user's operation.
+  // Keep the live directory on the wire and compare every other field.
+  if (channel === "work" && Object.hasOwn(input, "sessionMessageTargets")) {
+    const { sessionMessageTargets: _targets, ...intent } = input;
+    input = intent;
+  }
   return JSON.stringify([channel, input], (_key, value: unknown) =>
     value && typeof value === "object" && !Array.isArray(value)
       ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))

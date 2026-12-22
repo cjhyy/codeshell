@@ -549,6 +549,30 @@ test("a phone input holds its Session's place until the worker takes it", async 
   expect(commands.size).toBe(0);
 });
 
+test("a late original work request after a project reorder returns the accepted turn", async () => {
+  let calls = 0;
+  const h = await host(async (_channel, params, ctx) => {
+    calls++;
+    ctx.progress!.handedOff();
+    h.record("retry", params);
+    ctx.progress!.accepted();
+    return new Promise(() => {});
+  });
+  const key = h.key("retry");
+  const send = (ids: string[]) => h.desktop(submit, {
+    ...key,
+    channel: "work",
+    input: {
+      task: "hi",
+      sessionMessageTargets: ids.map(sessionId => ({ sessionId, title: sessionId, workspaceRoot: "/workspace" })),
+    },
+  });
+  const accepted = { receipt: { ...key, status: "accepted", turnId: "turn-retry" } };
+  expect(result(await send(["peer", key.sessionId]))).toEqual(accepted);
+  expect(result(await send([key.sessionId, "peer"]))).toEqual(accepted);
+  expect(calls).toBe(1);
+});
+
 test.each(["fixture-native", "codex/test", "claude-code/test"])(
   "canonical work input keeps one receipt through adapter translation: %s", async model => {
     const calls: unknown[] = [];
@@ -558,13 +582,16 @@ test.each(["fixture-native", "codex/test", "claude-code/test"])(
       throw Error("transport lost");
     });
     const key = h.key("work");
-    const input = { task: "hi", model, permissionMode: "acceptEdits" };
+    const peer = { sessionId: "peer", title: "Old", workspaceRoot: "/workspace" };
+    const input = { task: "hi", model, permissionMode: "acceptEdits", sessionMessageTargets: [peer] };
     const send = (fields = input) => h.desktop(submit, { ...key, input: fields, channel: "work" });
     // A failed transport cannot deliver a receipt. Reconcile from the
     // reservation and verify even an explicit repeat never calls the adapter.
     expect(await send()).toHaveProperty("error");
     expect(await h.read("work")).toMatchObject({ status: "unknown" });
     expect(result(await send())).toMatchObject({ receipt: { status: "unknown" } });
+    expect(result(await send({ ...input, sessionMessageTargets: [{ ...peer, title: "New" }] })))
+      .toMatchObject({ receipt: { status: "unknown" } });
     expect(await send({ ...input, task: "different" })).toHaveProperty("error");
     expect(calls).toHaveLength(1);
     expect(calls[0]).toMatchObject(model === "fixture-native"

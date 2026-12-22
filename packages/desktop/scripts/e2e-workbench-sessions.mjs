@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, writeFile, readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { prepareConfinedElectronFixture } from "./confined-electron-fixture.mjs";
+import { registerFixtureSessions, seedFixtureProjects } from "./workbench-directory-fixture.mjs";
 import { seedHistory } from "./history-page-acceptance.mjs";
 import { startMockProviderServer } from "./mock-provider-server.mjs";
 import {
@@ -79,15 +80,15 @@ function observePorts({ app, MessageChannelMain, session, ipcMain, utilityProces
       // passed to the workbench, which should learn edits from the Host.
       let sequence = 0;
       const edits = new Map();
-      globalThis.fixtureQueue = (params) => new Promise((resolve, reject) => {
-        const id = "fixture-queue-" + ++sequence;
-        const timer = setTimeout(() => reject(Error("No fixture queue reply")), 10000);
+      globalThis.fixtureRequest = (method, params) => new Promise((resolve, reject) => {
+        const id = "fixture-request-" + ++sequence;
+        const timer = setTimeout(() => reject(Error("No fixture reply for " + method)), 10000);
         edits.set(id, reply => {
           clearTimeout(timer);
           if (reply.error) reject(Error(JSON.stringify(reply.error)));
           else resolve(reply.result);
         });
-        host.postMessage({ jsonrpc: "2.0", id, method: "session-v2/sessions/queue", params });
+        host.postMessage({ jsonrpc: "2.0", id, method, params });
       });
       client.on("message", ({ data, ports }) => {
         const { method, id, params: p } = data;
@@ -109,6 +110,7 @@ function observePorts({ app, MessageChannelMain, session, ipcMain, utilityProces
             inputId: p.inputId ?? p.clientMessageId,
             channel: p.channel,
             operationId: p.operationId,
+            targetIds: p.input?.sessionMessageTargets?.map(target => target.sessionId),
             model: p.model ?? p.input?.model,
           };
           calls.push(call);
@@ -177,6 +179,9 @@ async function exercise(order) {
   const privateCalls = [];
   const delivered = [];
   const report = { order, delivered, privateCalls, bindings: [] };
+  const projectRetry = order === "queue-retry" || order === "queue-retry-reload";
+  const retryQueue = projectRetry || order === "queue-retry-unassigned";
+  const peer = "retry-peer";
   const output = Promise.withResolvers();
   const finish = Promise.withResolvers();
   let model, app, win;
@@ -229,8 +234,19 @@ async function exercise(order) {
       `(${observePorts.toString()})(require("electron"), ${JSON.stringify(gatePreload)});`,
     );
     await seedOfflinePluginBootstrap(isolated.codeShellHome);
-    await seedViewOnlyWorkbench(isolated);
     await seedHistory(isolated, "history-proof", title, "Archived fixture input", reply);
+    if (projectRetry) {
+      const path = join(isolated.home, "retry-project");
+      await mkdir(path);
+      const [project] = await seedFixtureProjects(isolated, [{ name: "Retry", path }]);
+      await writeFile(
+        join(isolated.codeShellHome, "desktop/trust.json"),
+        JSON.stringify({ [path]: "trusted", [join(isolated.codeShellHome, "no-repo")]: "untrusted" }),
+        { mode: 0o600, flag: "wx" },
+      );
+      await registerFixtureSessions(isolated.codeShellHome, [{ id: peer, title: "Peer" }], project);
+      report.projectId = project.id;
+    } else await seedViewOnlyWorkbench(isolated);
     const conn = { id: "local-mock", catalogId: "deepseek" };
     const switchModel = order === "history-first";
     const expected = [conn.id, switchModel ? "control" : conn.id];
@@ -321,7 +337,10 @@ async function exercise(order) {
     const queue = async (action) => {
       const hostId = (await ports()).at(-1).calls.find(c => c.method === "initialize" && c.host)?.host;
       assert.ok(hostId && report.sessionId);
-      return app.evaluate((_, params) => globalThis.fixtureQueue(params), { hostId, sessionId: report.sessionId, action });
+      return app.evaluate(
+        (_, params) => globalThis.fixtureRequest("session-v2/sessions/queue", params),
+        { hostId, sessionId: report.sessionId, action },
+      );
     };
     const queueFence = ({ generation, version }) => ({ generation, expected: version });
     async function send(i) {
@@ -382,7 +401,7 @@ async function exercise(order) {
         assert.equal(await running.getAttribute("data-turn-id"), first);
         assert.equal(await prose.getAttribute("data-item-id"), item);
         await shot("stream-next");
-        if (order === "queue-restart" || order === "queue-retry") {
+        if (order === "queue-restart" || retryQueue) {
           report.sessionId = (await acceptedTurn(first)).sessionId;
           const initial = await queue({ kind: "read" });
           assert.equal(initial.items.length, 0);
@@ -552,8 +571,12 @@ async function exercise(order) {
       await button(history, "新会话").click();
       await history.waitFor({ state: "hidden" });
     }
+    if (projectRetry) {
+      await button(win, "在 Retry 中开始新对话").click();
+      await box.waitFor();
+    }
     await send(0);
-    if (order === "queue-retry") {
+    if (retryQueue) {
       const saved = await queue({ kind: "read" });
       assert.equal(saved.paused, true);
       await app.evaluate((_, id) => { globalThis.dropQueued = id; }, report.nextInput);
@@ -565,13 +588,33 @@ async function exercise(order) {
       const pending = await queue({ kind: "read" });
       assert.equal(pending.items[0]?.retryable, true);
       assert.equal((await attempts()).length, 1);
-      assert.equal((await attempts())[0].dropped, true);
+      const [lost] = await attempts();
+      assert.equal(lost.dropped, true);
+      if (projectRetry) {
+        assert.equal(lost.projectId, report.projectId);
+        assert.deepEqual(lost.targetIds, [report.sessionId, peer]);
+        await app.evaluate(
+          (_, params) => globalThis.fixtureRequest("session-v2/sessions/updateMeta", params),
+          { hostId: lost.hostId, sessionId: peer, operationId: randomUUID(), pinned: true, customTitle: "Updated peer" },
+        );
+        const updated = win.locator("aside").getByText("Updated peer", { exact: true });
+        await updated.waitFor();
+        if (order === "queue-retry-reload") {
+          await win.reload();
+          await updated.waitFor();
+          await retry.waitFor();
+          assert.ok((await ports()).length > 1);
+        }
+      }
+      assert.equal((await attempts()).length, 1);
       assert.deepEqual(delivered.map(d => d.turn), [0]);
       await retry.click();
       await feed.getByText(answers[1], { exact: true }).first().waitFor({ timeout: 23000 });
       const next = await turns.last().getAttribute("data-turn-id");
       assert.equal((await acceptedTurn(next)).inputId, report.nextInput);
-      assert.equal((await attempts()).length, 2);
+      const retried = await attempts();
+      assert.equal(retried.length, 2);
+      if (projectRetry) assert.deepEqual(retried[1].targetIds, [peer, report.sessionId]);
       assert.deepEqual(delivered.map(d => d.turn), [0, 1]);
       assert.deepEqual((await queue({ kind: "read" })).items, []);
       await shot("retried");
@@ -788,6 +831,8 @@ const failures = [];
 const orders = [
   "queue-restart",
   "queue-retry",
+  "queue-retry-reload",
+  "queue-retry-unassigned",
   "draft-reconnect",
   "draft-discard",
   "draft-picked",

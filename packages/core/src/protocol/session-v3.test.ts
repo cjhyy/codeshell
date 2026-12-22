@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import {
+  encodeSessionInputIntent,
   negotiateSessionVersion,
   isSessionMethod,
   sessionV3JsonSchema,
@@ -16,6 +17,23 @@ import {
 } from "./session-v3.js";
 import { sessionItem, sessionTurn } from "./session-v3-items.js";
 import snapshot from "../../../../tests/fixtures/session-v3.schema.json";
+
+test("work input identity excludes only the live project directory", () => {
+  const targets = [{ sessionId: "peer", title: "Before", workspaceRoot: "/workspace" }];
+  const input = { task: "send", projectId: "project", sessionMessageTargets: targets };
+  const encode = (fields: typeof input | Record<string, string>) =>
+    encodeSessionInputIntent({ channel: "work", input: fields });
+  expect(encode(input)).toBe(encode({ task: "send", projectId: "project" }));
+  expect(input.sessionMessageTargets).toBe(targets);
+  expect(encode(input)).not.toBe(encode({ ...input, projectId: "another" }));
+  expect(encode(input)).not.toBe(encode({ ...input, task: "send again" }));
+  const native = encodeSessionInputIntent({ channel: "native", input });
+  expect(native).not.toBe(encodeSessionInputIntent({ channel: "native", input: { task: "send", projectId: "project" } }));
+  const nested = (title: string) => encodeSessionInputIntent({
+    channel: "work", input: { task: "send", attachments: [{ sessionMessageTargets: title }] },
+  });
+  expect(nested("new")).not.toBe(nested("old"));
+});
 
 const address = { hostId: "host-1", sessionId: "session-1" };
 const base = {
