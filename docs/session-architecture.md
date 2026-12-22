@@ -1,0 +1,81 @@
+# 会话系统目标架构
+
+> 2026-12-22 确定。这是目标，不是现状；现状与差距见下文。约束写在 [CODESHELL.md](../CODESHELL.md) 的 “Session system” 一节，本文说明完整目标、差距和迁移顺序。
+
+**整个会话系统只有一套，所有客户端只是不同的操作界面。** 设计参考 Codex App Server。
+
+```mermaid
+flowchart TB
+    subgraph UI["表现层"]
+        D["桌面端 Electron"]
+        M["手机端 React Native"]
+        W["Web"]
+        T["TUI"]
+    end
+    D & M & W & T --> SDK["统一 Session Client SDK"]
+    SDK --> Transport["IPC / WebSocket / 本地调用"]
+    Transport --> API
+    subgraph Host["统一 Session Service"]
+        API["统一会话 API"]
+        API --> Lifecycle["生命周期管理"]
+        API --> Execution["执行与队列管理"]
+        API --> Approval["审批管理"]
+        API --> State["状态管理"]
+        API --> Sync["事件订阅与同步"]
+        API --> Recovery["断线恢复与幂等"]
+        API --> Config["模型与会话配置"]
+    end
+    Host --> Storage["统一会话存储"]
+    Host --> Runtime["统一 Runtime 接口"]
+    Runtime --> Native["Native Agent"]
+    Runtime --> Codex["Codex"]
+    Runtime --> Claude["Claude"]
+    Runtime --> Other["其他 Agent"]
+```
+
+## 目标
+
+1. **生命周期**：创建、打开、恢复、重命名、归档、删除、分叉都由 Session Service 管理。
+2. **执行控制**：发送、追加、排队、取消排队、中断、重试、审批、模型切换、权限切换走同一套业务逻辑。同一会话的并发操作由服务端裁决。
+3. **状态**：Host 是会话业务状态的唯一权威。客户端只保留服务端状态的本地投影，以及草稿、滚动位置等界面状态，不自行推断业务终态。
+4. **数据与同步**：共用数据模型、历史、实时事件、增量同步、断线恢复、去重和回执。消息"已接收、已持久化、执行中、执行完成"是四件不同的事，要分别表达。
+5. **客户端 SDK**：桌面、手机、Web、TUI 共用 Session Client。平台差异只出现在界面、通信传输、身份认证、设备权限和本地存储适配层。
+6. **Runtime**：Native、Codex、Claude 等通过 Runtime Adapter 接入，生命周期和事件语义一致，功能差异用能力声明表达。
+7. **去重**：逐步收敛 Desktop、Mobile、Server 中重复的会话编排、状态判断、异常处理、恢复和执行控制。各端必要的安全校验保留。
+8. **跨端一致**：任何端执行操作后，其他有权限的端得到一致的最终状态。
+
+## 现状与差距
+
+核对基线：任务分支 `codex/session-v2/write-side`。
+
+| 方面 | 已经统一 | 还没统一 |
+|---|---|---|
+| 客户端 SDK | 桌面、Web Hub、手机和桌面云端页面都用 `packages/session-client`，手机经 `packages/web` 接入 | TUI 没有接入，在 `packages/tui/src/cli/commands/repl.ts` 里自建 Engine 和进程内 `AgentClient` |
+| 历史与同步 | `session-v2/*` 的列表、打开、订阅、增量和按需详情，实现在 `packages/host/src/services/session-*` | 手机上的 CLI 房间仍走 `room.*`、`ccRoom.*` 旧消息 |
+| 发送 | `submitInput` 与持久回执，三个入口共用 `session-input-submission.ts`，见[写入侧说明](todo/session-v2-write-side-20261222.md) | 新会话首次发送、快聊、目标输入仍走 `agent/run` 或 `external/send` |
+| 追加、停止 | 同一会话按到达顺序交接，停止可以指明轮次 | 仍是 `agent/*`、`external/*` 和手机 `run.stop` 几套命令，没有进入 `session-v2/*` |
+| 排队 | 无 | 桌面在渲染层（`renderer/queuedInput.ts`），手机在主进程（`mobile-remote/turn-queue-host.ts`），两边互相看不到 |
+| 审批 | 待审批计数和提问随会话状态下发 | 桌面主进程、外部运行时、Server 的手机审批和房间审批各有一套处理 |
+| 生命周期 | 重命名、置顶等元数据走 `updateMeta` | 桌面删除和归档走 `sessions:delete`、`sessions:setArchived`，Hub 自有删除流程，分叉走 `agent/forkSession` |
+| 模型与权限 | `updateSettings` 持久保存，Host 解析生效值 | 手机仍有 `model.set`、`permission.setMode` |
+| Runtime | 外部运行时有统一的会话接口和描述（`packages/coding/src/external-runtimes`） | 原生引擎不在这层接口之后，客户端要自己区分 `agent/*` 和 `external/*` |
+
+## 迁移顺序
+
+每一步都要能单独交付：先让服务端具备能力，再把各端切过去，最后在同一步里删掉旧路径。
+
+1. **发送收尾**：首次发送、快聊、目标输入并入 `submitInput`。
+2. **控制命令进 API**：追加、停止、重试成为 `session-v2/*` 方法，Host 内部再分派给原生或外部运行时，客户端不再区分。
+3. **队列归 Host**：排队、取消、调整由 Host 持久保存并广播，删除桌面和手机的本地队列。
+4. **审批归 Host**：一处裁决，先到先得，结果广播给所有端。
+5. **生命周期归 Host**：创建、归档、删除、分叉走同一个服务，删除时一并清理历史行（对应 TODO 的 B-41）。
+6. **Runtime 统一**：原生引擎也实现 Runtime Adapter，差异改用能力声明。
+7. **TUI 和 CLI 房间接入 Session Client**，删除剩余旧协议。
+
+第 2、3、4 步依赖第 1 步的提交流程。第 6 步可以和第 3 步之后的任何一步并行。每一步开工前先写设计说明，放在 `docs/todo/`。
+
+## 验收
+
+必须覆盖：跨端发送、停止、审批、排队、同时操作、断线重连、进程重启、历史恢复、Runtime 切换。
+
+**最重要的一条**：以后新增一个客户端（例如 iPad），开发者只需要写界面、接入通信和认证、调用 Session Client SDK，不需要重新实现任何会话管理业务逻辑。

@@ -69,6 +69,7 @@
 
 ### 近期主线
 
+- **R-0**　会话系统统一（12-22 定为当前目标）。整个会话系统只有一套，桌面、手机、Web、TUI 只是不同界面。目标、差距和七步迁移顺序见[目标架构](docs/session-architecture.md)。读取已统一，发送的主路径见[写入侧](docs/todo/session-v2-write-side-20261222.md)，下一步是把首次发送、快聊和目标输入并入 `submitInput`。R-1 是其中的设置部分。
 - **R-1**　会话设置单一权威 + 手机打开会话（12-15 已定）。权限和模型存进新会话目录，主进程为唯一权威，桌面和手机读同一份；手机只看最近、上滑再加载。解决切换会话时权限按钮先变绿、闪"不支持权限模式"，以及手机开会话卡很久。不做界面层补丁。
   - 第 1 步的设置存储、生效值解析和目录读写已随 [#851](https://github.com/cjhyy/codeshell/pull/851)、[#856](https://github.com/cjhyy/codeshell/pull/856) 合入集成分支。
   - **B-19 已完成**。原目录方案第 2 步并入 session-v2 第 3 步 C，见 [#853](https://github.com/cjhyy/codeshell/pull/853)（`94cca9918`）。主进程按本轮实际权限和模型发送，原生引擎和外部运行时按实际生效的权限决定是否自动批准，渲染层不再代答。回归见 `packages/desktop/src/main/external-runtime-service.test.ts` 的 `B-19 live external approvals`。
