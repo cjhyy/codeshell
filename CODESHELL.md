@@ -58,6 +58,10 @@ that touches Sessions:
   is looked up by receipt, never resent automatically.
 - **Runtimes sit behind an adapter** with the same lifecycle and event semantics.
   Express differences as declared capabilities, not provider checks in clients.
+- **Quick Chat happens inside a Session**, like `/btw`. It always belongs to one
+  main Session, reads its context, never writes to it or interrupts it, and is
+  removed with it. The Host owns that relation; do not treat it as a standalone
+  Session in clients.
 - **Do not add another copy.** Before writing Session orchestration, state,
   retry or recovery logic in Desktop, Mobile or Server, look for the shared one;
   extend it or move the logic into it. When a change replaces a legacy path,
