@@ -189,6 +189,33 @@ describe("Engine initialization lifecycle", () => {
       expect((fixture.engine as any).runInProgress).toBe(false);
     },
   );
+  it("announces a claimed input before its terminal when the run fails during preparation", async () => {
+    const fixture = setup(0, async () => {});
+    const sessionId = "failed-before-start";
+    await fixture.engine.run("first", { sessionId, cwd: fixture.dir });
+    const events: StreamEvent[] = [];
+    await expect(
+      fixture.engine.run("second", {
+        sessionId,
+        cwd: fixture.dir,
+        clientMessageId: "second-input",
+        signal: AbortSignal.abort(),
+        onStream: (event) => {
+          events.push(event);
+        },
+      }),
+    ).rejects.toBeDefined();
+    const terminal = events.findIndex((event) => event.type === "turn_complete");
+    const started = events.findIndex((event) => event.type === "session_started");
+    expect(started).toBeGreaterThanOrEqual(0);
+    expect(terminal).toBeGreaterThan(started);
+    expect(events[started]).toMatchObject({
+      sessionId,
+      clientMessageId: "second-input",
+      runId: (events[terminal] as { runId?: string }).runId,
+    });
+    expect(events.filter((event) => event.type === "session_started")).toHaveLength(1);
+  });
   it("keeps deadlines local to one invocation and never dispatches past the cleanup reserve", async () => {
     const { engine, dir, scenario } = setup(0, async () => {});
     await expect(engine.run("bad limit", { modelBudget: { stepTimeoutMs: -1 } })).rejects.toThrow(

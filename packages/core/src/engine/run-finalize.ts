@@ -40,6 +40,8 @@ export function createRunFailureHandler(
   args: Omit<Parameters<typeof buildRunFailureResult>[0], "err" | "reason"> & {
     runId: string;
     sealForFinalization(): unknown;
+    /** Publishes `session_started` if this run failed before announcing itself. */
+    announceStart?(): void;
   },
 ): (error: unknown) => Promise<EngineResult> {
   return async (err) => {
@@ -47,6 +49,12 @@ export function createRunFailureHandler(
       await args.sealForFinalization();
     } catch {
       /* Failure remains non-completed; in-memory fences were installed first. */
+    }
+    try {
+      // The input is already recorded. Its terminal needs its own turn to end.
+      args.announceStart?.();
+    } catch {
+      /* An observer or journal failure cannot hide the terminal below. */
     }
     if (err instanceof GoalContinuationHeld) {
       args.session.state.status = "aborted_streaming";

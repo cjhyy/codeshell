@@ -1605,6 +1605,7 @@ export class Engine {
       this.config.browserVisibility ?? "full",
       this.config.origin === "automation" && !!options?.pendingHostInput,
     );
+    let startAnnounced = false;
     const wrappedOnStream = buildWrappedOnStream({
       outputJournal: createRunOutputJournalPolicy(
         this.sessionManager,
@@ -1616,6 +1617,7 @@ export class Engine {
         event = runTiming.prepareEvent(display(event));
         event = this.goalControl.meter?.decorate(event) ?? event;
         event = turnOutcome?.prepareEvent(event, modelStop) ?? event;
+        if (event.type === "session_started") startAnnounced = true;
         return event.type === "session_started"
           ? { ...event, runId, previousRunId, clientMessageId }
           : event;
@@ -1753,6 +1755,15 @@ export class Engine {
       sealForFinalization: () =>
         toolCtx.operations?.controller.sealForFinalization(session.state.sessionId),
       persistFinalRunState: (state) => this.persistFinalRunState(state),
+      announceStart: () => {
+        if (startAnnounced || pendingRunInput) return;
+        const seed = {
+          tokens: session.state.contextUsageAnchor?.promptTokens ?? 0,
+          source: "heuristic_estimate",
+          confidence: "low",
+        } as const;
+        wrappedOnStream(sessionStartedEvent(session.state, seed, !resumedFromDisk));
+      },
     });
     this.failClaimedRun = failClaimedRun;
     const sessionLifetime = await this.openSessionLifetime(
