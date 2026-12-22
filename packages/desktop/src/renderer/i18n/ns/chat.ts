@@ -210,6 +210,8 @@ export const chat = {
         attachmentsDeferred: "这条后续变更包含附件，将在当前轮结束后作为下一条消息发送。",
         attachmentsDeferredHint: "附件将在本轮结束后随这条一起发送",
         unconfirmed: "未确认是否送达",
+        rejected: "已拒绝，未执行",
+        orphaned: "送达未确认，请核对记录。移除不会撤销已执行的操作。",
         unconfirmedTitle:
           "连接中断，没有收到结果。系统不会自动重发，请核对会话后决定重新发送或删除。",
         resend: "重新发送",
@@ -638,6 +640,8 @@ export const chat = {
         attachmentsDeferredHint:
           "Attachments will be sent with this message after the current turn",
         unconfirmed: "Delivery not confirmed",
+        rejected: "Rejected before execution",
+        orphaned: "Delivery unknown. Check history. Removing this entry cannot undo an action.",
         unconfirmedTitle:
           "The connection dropped before a reply arrived. This is never resent automatically; check the conversation, then resend or delete it.",
         resend: "Resend",

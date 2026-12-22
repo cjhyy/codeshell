@@ -13,6 +13,10 @@ export interface QueuedInputPreview {
   attachments?: readonly DisplayAttachment[];
   /** Sent, but no reply says whether it arrived. */
   unconfirmed?: boolean;
+  rejected?: boolean;
+  removable?: boolean;
+  retryable?: boolean;
+  hostQueued?: boolean;
   otherSender?: boolean;
   paused?: boolean;
   moveUp?: () => void;
@@ -114,7 +118,7 @@ export function QueuedInputCard({
       <div className="flex flex-col gap-1">
         {items.map((item, i) => {
           const preview = previewOf(item);
-          const unconfirmed = typeof item !== "string" && item.unconfirmed === true;
+          const needsReview = typeof item !== "string" && (item.unconfirmed === true || item.rejected === true);
           const hasAttachments = preview.attachments.length > 0 || preview.inlineImages.length > 0;
           return (
             <div
@@ -162,14 +166,16 @@ export function QueuedInputCard({
                     {t("chat.queue.attachmentsDeferredHint")}
                   </span>
                 )}
-                {unconfirmed && (
+                {needsReview && (
                   <span
                     className="flex items-center gap-1 text-xs text-status-warn"
-                    data-queued-unconfirmed
-                    title={t("chat.queue.unconfirmedTitle")}
+                    data-queued-unconfirmed={item.unconfirmed}
+                    data-queued-rejected={item.rejected}
+                    title={t(item.rejected ? "chat.queue.rejected" : "chat.queue.unconfirmedTitle")}
                   >
-                    {t("chat.queue.unconfirmed")}
-                    {onResend && (typeof item === "string" || !item.otherSender) && (
+                    {t(item.rejected ? "chat.queue.rejected" :
+                      item.removable ? "chat.queue.orphaned" : "chat.queue.unconfirmed")}
+                    {onResend && !item.otherSender && (!item.hostQueued || item.retryable) && (
                       <Button
                         type="button"
                         variant="ghost"
@@ -183,11 +189,11 @@ export function QueuedInputCard({
                   </span>
                 )}
               </div>
-              {i > 0 && typeof item !== "string" && item.moveUp && !unconfirmed && (
+              {i > 0 && typeof item !== "string" && item.moveUp && !needsReview && (
                 <Button type="button" size="icon" variant="ghost" className="size-6"
                   aria-label={t("chat.queue.moveUp", { index: i + 1 })} onClick={item.moveUp}>↑</Button>
               )}
-              {onRemove && (!unconfirmed || typeof item === "string" || !item.otherSender) && (
+              {onRemove && (!needsReview || !item.hostQueued || item.rejected || item.removable) && (
                 <Button
                   type="button"
                   variant="ghost"

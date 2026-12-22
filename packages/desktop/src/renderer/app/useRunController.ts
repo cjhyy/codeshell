@@ -1086,8 +1086,8 @@ export function useRunController({
     if (queuedInputs[bucket]?.some(item => offering.current.has(item.id) || item.awaitingRegistration)) return;
     if (settleUnconfirmedSteers(bucket)) return;
     const isRelay = relayingBuckets.has(bucket) && !modelQueueRecovery.current.has(bucket);
-    // An unconfirmed message waits for the user; it neither blocks nor joins the rest.
-    const entries = (queuedInputs[bucket] ?? []).filter((entry) => !entry.unconfirmed);
+    // A rejected message stays visible until an explicit retry with a new key.
+    const entries = (queuedInputs[bucket] ?? []).filter((entry) => !entry.unconfirmed && !entry.rejected);
     const item = entries[0];
     // A yield belongs to the turn that is ending. Remaining messages also need
     // to be able to yield the next turn (including one started by a Goal reply).
@@ -1328,7 +1328,7 @@ export function useRunController({
       if (!queuedInputs[bucket]?.length || quickChatSessionIdFromBucket(bucket)) continue;
       if (!parsePanelBucket(bucket).sessionId || !queueReady(bucket)) continue;
       const head = queuedInputs[bucket]?.[0];
-      if (head?.hostQueued && (head.paused || head.otherSender || head.unconfirmed)) continue;
+      if (head?.hostQueued && (head.paused || head.otherSender || head.unconfirmed || head.rejected)) continue;
       sendNextQueued(bucket);
       return; // one bucket per pass: its queue update re-runs this effect
     }
@@ -1471,7 +1471,7 @@ export function useRunController({
 
   const clearActiveQueuedInput = (): void => {
     const ids = (queuedInputs[activeBucket] ?? [])
-      .filter((item) => !item.goalReplyKey)
+      .filter((item) => (!item.goalReplyKey || item.rejected) && !(item.hostQueued && item.unconfirmed))
       .map((item) => item.id);
     if (window.codeshell.sessionV3) {
       ids.forEach(removeActiveQueuedInput);
@@ -1496,11 +1496,11 @@ export function useRunController({
     const bucket = activeBucket;
     // Drop BY ID, not index — the queue may shift between click and the async
     // unsteer reply (another item could inject/remove meanwhile).
-    const drop = (): void => {
+    const drop = (withdrawn = false): void => {
       pendingLaunchesRef.current.get(bucket)?.followUps.delete(item.id);
       steeredIdsRef.current.delete(item.id);
       injectedSteerIdsRef.current.delete(item.id);
-      if (item.hostQueued) workQueue.get(bucket)?.cancel(id);
+      if (item.hostQueued) workQueue.get(bucket)?.cancel(id, withdrawn);
       else setQueuedInputs((prev) => removeQueuedInputById(prev, bucket, item.id));
     };
     const engineSessionId = resolveEngineSessionIdForBucket(bucket);
@@ -1521,7 +1521,7 @@ export function useRunController({
     void withdrawWork(engineSessionId, item.id).then((res) => {
       const removed = (res as { result?: { removed?: boolean } })?.result?.removed;
       // An unconfirmed entry may never have arrived, so no later event would remove it.
-      if (removed === true || item.unconfirmed) drop();
+      if (removed === true || item.unconfirmed) drop(removed === true);
     }).catch(() => setQueuedInputs(prev => setQueuedInputUnconfirmed(prev, bucket, id, true)));
   };
 
@@ -1744,7 +1744,7 @@ export function useRunController({
           if (item.otherSender || item.paused || item.awaitingRegistration) break;
           if (!canSteerQueuedItem(item)) queueOnly = true;
           const { id } = item;
-          if (item.unconfirmed || goalYieldIdsRef.current.has(id) || injectedSteerIdsRef.current.has(id) ||
+          if (item.rejected || item.unconfirmed || goalYieldIdsRef.current.has(id) || injectedSteerIdsRef.current.has(id) ||
               steeredIdsRef.current.has(id) || offering.current.has(id)) continue;
           const request = item.hostQueued ? workQueue.get(bucket)?.offer(item, turn, queueOnly)
             : offerWork(engineSessionId, turn, item, queueOnly);

@@ -23,7 +23,7 @@ class QueueView {
   private readonly serial = { tail: Promise.resolve() };
   private retry?: ReturnType<typeof setTimeout>;
   private enqueuing = 0;
-  get hasBacklog() { return !!this.enqueuing || !!this.queue.state?.items.length; }
+  get hasBacklog() { return !!this.enqueuing || !!this.queue.state?.items.some(i => i.status !== "rejected"); }
   get occupied() { return this.sending || this.enqueuing || this.tokens.size; }
   private sending = false;
   private closed = false;
@@ -32,6 +32,7 @@ class QueueView {
   }
   private publish(state = this.queue.state) {
     if (this.closed) return;
+    if (!state) this.tokens.clear();
     const items: QueuedItem[] = [];
     for (const entry of state?.items ?? []) {
       const { id, inputId, text, mine, payload, status } = entry;
@@ -41,7 +42,9 @@ class QueueView {
         id, text, clientMessageId: inputId, hostQueued: true,
         ...(!mine && { otherSender: true }),
         ...(state?.paused && { paused: true }),
+        ...(status === "rejected" && { rejected: true }),
         ...(status === "unconfirmed" && !this.tokens.has(id) && { unconfirmed: true }),
+        removable: entry.removable, retryable: entry.retryable,
         ...(data?.displayText && { displayText: data.displayText }),
         ...(data?.attachments && { attachments: data.attachments }),
         ...(data?.goalReplyKey && { goalReplyKey: data.goalReplyKey }),
@@ -79,10 +82,13 @@ class QueueView {
     if (index > 0) void this.queue.move(id, index - 1).catch(this.options.failed);
   }
   resume() { void this.queue.resume().catch(this.options.failed); }
-  cancel(id: string) {
+  cancel(id: string, withdrawn = false) {
     void enqueueSerialTask(this.serial, async () => {
-      this.tokens.delete(id);
-      await this.queue.cancel(id);
+      const resolve = this.tokens.get(id);
+      if (withdrawn && resolve) {
+        this.tokens.delete(id);
+        await resolve("withdrawn");
+      } else await this.queue.cancel(id);
     }).catch(this.options.failed);
   }
   settle(id: string, result: Parameters<Resolve>[0]) {

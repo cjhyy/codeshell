@@ -219,7 +219,8 @@ describe("useRemoteApp session switching recovery", () => {
     return { hook, ws, host, sent: () => ws.sent.map((line) => JSON.parse(line)) };
   }
 
-  test("a busy phone work session uses Host order and only drains its own original input", async () => {
+  test.each(["current", "old", "denied", "lost-write", "rejected"])(
+    "a busy phone work session uses Host order and only drains its own original input (%s)", async mode => {
     setupBrowser();
     const hook = await renderHook(() => useRemoteApp());
     const ws = FakeWebSocket.instances[0]!;
@@ -229,16 +230,31 @@ describe("useRemoteApp session switching recovery", () => {
     const submit = "session-v2/sessions/submitInput";
     let version = 1;
     let n = 0;
+    let reject = mode === "rejected";
+    if (reject) host.answers[submit] = params => ({
+      result: { receipt: { ...V3Host.scope(params), ...(reject ?
+        { status: "rejected", message: "settings changed" } : { status: "accepted", turnId: "retry" }) } },
+    });
     const items: Record<string, unknown>[] = [
       { id: "desk", inputId: "d", text: "desktop", createdAt: 1, mine: false, status: "queued" },
     ];
     host.answers[method] = ({ action }) => {
+      if (mode === "old" || (mode === "lost-write" && action.kind === "enqueue"))
+        return v3Error(-32601, "unsupported");
+      if (mode === "denied") return v3Error(-32010, "revoked");
       let token: string | undefined;
       if (action.kind !== "read") version++;
       if (action.kind === "enqueue")
         items.push({ ...action.item, createdAt: 2, mine: true, status: "queued" });
       if (action.kind === "move") items.unshift(...items.splice(1, 1));
-      if (action.kind === "cancel" || action.kind === "resolve")
+      if (action.kind === "resolve" && reject) {
+        reject = false;
+        const failed = items.shift()!;
+        items.push({ ...failed, status: "rejected", retryable: true });
+      } else if (action.kind === "retry") {
+        const failed = items.pop()!;
+        items.push({ ...failed, id: "new-key", inputId: "new-key", status: "queued", retryable: undefined });
+      } else if (action.kind === "cancel" || action.kind === "resolve")
         items.splice(items.findIndex(i => i.id === action.id), 1);
       if (action.kind === "claim") {
         token = "phone-claim";
@@ -267,8 +283,15 @@ describe("useRemoteApp session switching recovery", () => {
       await act(async () => {
         const op = hook.result.current.sendChat({ text: "mobile", attachments: [] });
         await host.drain(settle);
-        expect(await op).toBe(true);
+        const sent = await op;
+        if (mode === "current" || mode === "old") expect(sent).toBe(true);
       });
+      if (mode !== "current" && mode !== "rejected") {
+        expect(host.reads(method).some(r => r.params.action.kind === "read")).toBe(true);
+        expect(host.reads(method).filter(r => r.params.action.kind === "enqueue")).toHaveLength(mode === "lost-write" ? 1 : 0);
+        expect(host.reads(submit)).toHaveLength(mode === "old" ? 1 : 0);
+        return;
+      }
       const entries = hook.result.current.turnQueue!.entries;
       expect(entries.map(i => [i.ownDevice, i.text])).toEqual([[false, "desktop"], [true, "mobile"]]);
       const phone = entries[1]!;
@@ -282,13 +305,23 @@ describe("useRemoteApp session switching recovery", () => {
       await act(async () => { await host.drain(settle); });
       await change("idle");
       expect(host.reads(submit).map(r => r.params.inputId)).toEqual([phone.clientMessageId]);
-      expect(hook.result.current.turnQueue!.entries.map(i => i.text)).toEqual(["desktop"]);
+      if (mode === "rejected") {
+        expect(hook.result.current.turnQueue!.entries[1]).toMatchObject({ status: "failed", retryable: true });
+        await act(async () => {
+          hook.result.current.retryQueuedTurn!(phone.id);
+          await host.drain(settle);
+        });
+      } else expect(hook.result.current.turnQueue!.entries.map(i => i.text)).toEqual(["desktop"]);
       await act(async () => {
         hook.result.current.cancelQueuedTurn!("desk");
         await host.drain(settle);
       });
+      // The cancellation response renders the new head. Its effect runs
+      // after React commits, on the following transport turn.
+      await act(async () => { await host.drain(settle); });
       expect(hook.result.current.turnQueue!.entries).toEqual([]);
-      expect(host.reads(submit)).toHaveLength(1);
+      expect(host.reads(submit).map(r => r.params.inputId)).toEqual(
+        mode === "rejected" ? [phone.clientMessageId, "new-key"] : [phone.clientMessageId]);
     } finally { await hook.unmount(); }
   });
 

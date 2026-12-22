@@ -37,7 +37,8 @@ test("a late disconnect cannot retire a replacement mobile selection or lend it 
     params: {},
   } as const;
   const view = { parentId: "parent", key: "old" };
-  await read({ ...open, view }, grant);
+  const queue = { ...open, method: "session-v2/sessions/queue", params: { sessionId: "parent" } } as const;
+  await read({ ...queue, view }, grant);
   const active = views.access("phone", "tab")!;
   expect(active.connection).toBe(seen[0]!);
   expect(active.writable("other")).toBe(false);
@@ -45,6 +46,12 @@ test("a late disconnect cannot retire a replacement mobile selection or lend it 
   expect(views.access("phone", "other")).toBeUndefined();
   await read({ ...open, method: "session-v2/sessions/getInputReceipt" }, grant);
   expect(seen[1]).toBeUndefined();
+  await read(queue, grant);
+  expect(seen[2]).toBe(active.connection);
+  await read({ ...open, view }, grant);
+  expect(seen[3]).toBe(active.connection);
+  await read({ ...queue, viewerId: "another" }, grant);
+  expect(seen[4]).toBeUndefined();
   await drop({ ...viewer, key: "old" }, grant);
   expect(active.connection.aborted).toBe(true);
   expect(active.writable("parent")).toBe(false);

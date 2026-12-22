@@ -454,6 +454,9 @@ export interface MobileTurnQueueEntry {
   text: string;
   attachments: MobileAttachmentSummary[];
   status: MobileTurnQueueEntryStatus;
+  /** Session queue actions available after a handoff ended. */
+  removable?: true;
+  retryable?: true;
   message?: string;
   createdAt: number;
   /** True only for recipients on the submitting device. */

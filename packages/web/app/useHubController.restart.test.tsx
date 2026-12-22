@@ -23,7 +23,7 @@ import { setApiProject, setApiWorkspace } from "./api-context.js";
 import { useHubController } from "./useHubController.js";
 
 type Request = { id: string; method: string; params: Record<string, unknown> };
-type Reply = { result?: unknown; error?: unknown; run?: { finish(): unknown } } | undefined;
+type Reply = { result?: unknown; error?: unknown; run?: { finish(rejection?: string): unknown } } | undefined;
 
 const hubProject = "fixture-hub-project";
 const sessionId = "restart-chat";
@@ -88,6 +88,7 @@ function realHub(root: string, running: (sessionId: string) => boolean) {
     return { sessions, index, input };
   };
   let stack = start();
+  let rejectNext = false;
   const fixtureConnection: HubSessionConnection = {};
   const stop = async () => {
     stack.input.close();
@@ -133,6 +134,7 @@ function realHub(root: string, running: (sessionId: string) => boolean) {
   };
   return {
     cwd,
+    rejectOnce() { rejectNext = true; },
     /** Waits until every read the Hub started has answered (index reads take real time). */
     async settled() {
       for (let quiet = 0, i = 0; quiet < 3 && i < 500; i++) {
@@ -174,7 +176,9 @@ function realHub(root: string, running: (sessionId: string) => boolean) {
       if (!reply) return undefined;
       if (reply.run) {
         onRun?.(reply.run);
-        return { id, result: reply.run.finish() };
+        const reason = rejectNext ? "settings changed" : undefined;
+        rejectNext = false;
+        return { id, result: reply.run.finish(reason) };
       }
       return { id, ...reply };
     },
@@ -552,6 +556,8 @@ async function unverifiedInput(
             result: { revision, sessions: [{ sessionId: id, running }] },
           });
       }),
+    rejectOnce: real.rejectOnce,
+    keys: () => writes.map(w => w.params.inputId),
     tasks: () => writes.map((write) => (write.params.input as { task: string }).task),
     rows: () => shownRows(app()),
     releaseReceipts: () =>
@@ -601,6 +607,25 @@ test("an accepted receipt does not unlock a Session the Host still runs", async 
   expect(f.app().chat.run).toBe("running");
   expect(await f.attempt("follow")).toBe(false);
   expect(f.tasks()).toEqual(["A"]);
+});
+
+test.each(["next", "retry"])("a rejected Hub head stays visible without blocking %s", async action => {
+  const f = await unverifiedInput(false, "held");
+  await f.status(true, 5);
+  await f.releaseReceipts();
+  expect(await f.attempt("refused", true)).toBe(true);
+  f.rejectOnce();
+  await f.status(false, 6);
+  const failed = f.app().turnQueue?.state?.entries[0];
+  expect(failed).toMatchObject({ status: "failed", retryable: true, ownDevice: true });
+  // The harness does not execute a subsequent run. Its receipt remains
+  // unknown, so exercise these two independent actions on fresh fixtures.
+  if (action === "next") expect(await f.attempt("next")).toBe(true);
+  else await f.step(() => f.app().turnQueue!.retry(failed!.id));
+  await f.status(false, 7);
+  await f.status(false, 8);
+  expect(f.tasks()).toEqual(["A", "refused", action === "next" ? "next" : "refused"]);
+  expect(new Set(f.keys()).size).toBe(3);
 });
 
 test("explicitly queued Hub work waits for the new run to end and drains only once", async () => {

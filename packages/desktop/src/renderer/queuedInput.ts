@@ -24,6 +24,9 @@ export interface QueuedItem {
   /** Sent into the running turn, but no reply says whether it arrived. Never resent by itself. */
   unconfirmed?: true;
   hostQueued?: true;
+  rejected?: true;
+  removable?: true;
+  retryable?: true;
   /** Exists only until the first accepted input creates a directory row. */
   awaitingRegistration?: true;
   otherSender?: true;

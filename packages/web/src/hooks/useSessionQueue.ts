@@ -7,7 +7,7 @@ type Binding = { queue: SessionQueue; state: QueueSnapshot };
 type WorkQueue = {
   state?: QueueSnapshot;
   display?: MobileTurnQueueState;
-  enqueue(sessionId: string, key: string, text: string, input: object): Promise<void>;
+  enqueue(sessionId: string, key: string, text: string, input: object): Promise<boolean>;
   edit(action: (queue: SessionQueue) => Promise<void>): void;
   clear(): void;
 };
@@ -24,7 +24,8 @@ function displayQueue(snapshot: QueueSnapshot): MobileTurnQueueState {
         return typeof name === "string" && typeof size === "number" &&
           typeof clientId === "string" && typeof mime === "string" ? [{ clientId, name, size, mime }] : [];
       }) : [],
-      status: i.status === "unconfirmed" ? "uncertain" : "queued",
+      status: i.status === "unconfirmed" ? "uncertain" : i.status === "rejected" ? "failed" : "queued",
+      removable: i.removable, retryable: i.retryable,
     })),
   };
 }
@@ -86,7 +87,12 @@ export function useSessionQueue(
     const queue = current.current;
     if (!queue || queue.sessionId !== id || latest.current.sessionId !== id)
       throw Error("Session queue unavailable");
+    if (!queue.state) await queue.refresh();
+    if (queue !== current.current || queue.sessionId !== latest.current.sessionId)
+      throw Error("Selection changed");
+    if (queue.unsupported) return false;
     await queue.enqueue({ id: key, inputId: key, text, payload: JSON.parse(JSON.stringify(input)) });
+    return true;
   }
   function edit(action: (queue: SessionQueue) => Promise<void>) {
     if (!bound || bound.queue !== current.current || bound.state !== bound.queue.state) return failed();
@@ -94,7 +100,7 @@ export function useSessionQueue(
   }
   const display = useMemo(() => bound && displayQueue(bound.state), [bound]);
   function clear() {
-    const ids = bound?.state.items.filter(i => i.status === "queued").map(i => i.id) ?? [];
+    const ids = bound?.state.items.filter(i => i.status !== "unconfirmed").map(i => i.id) ?? [];
     edit(async q => { for (const id of ids) await q.cancel(id); });
   }
   return { state: bound?.state, display, enqueue, edit, clear };

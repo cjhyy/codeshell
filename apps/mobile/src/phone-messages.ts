@@ -486,6 +486,7 @@ const messages = {
   draftToRetry: ["待重发的草稿", "Draft to retry"],
   sessionQueueCount: ["会话待执行 · {count}", "Session · {count} pending"],
   sessionQueueMoveUp: ["将第 {number} 条上移", "Move item {number} up"],
+  sessionQueueOrphaned: ["送达未确认，请核对记录。移除不会撤销已执行的操作。", "Delivery unknown. Check history. Removing this entry cannot undo an action."],
   sessionQueueOther: ["来自其他设备", "From another device"],
   roomQueueOwnCount: ["本设备待执行 · {count}", "On this device · {count} pending"],
   roomQueueQueued: ["已排队", "Queued"],

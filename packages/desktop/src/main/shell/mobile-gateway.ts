@@ -163,6 +163,7 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
     key: SessionInputKey,
     signal: AbortSignal,
   ) => mobileOrchestrator.captureSessionV2Input(viewer, device, key, signal);
+  const queueViews = new WeakSet<AbortSignal>();
   const quickView = phoneQuickChatView({
     capture: (...args) => mobileOrchestrator.captureDirectoryWrite(...args),
     read: (input, signal) => desktopHost.callBusiness("mobile/sessionV2Read", input, signal),
@@ -208,6 +209,16 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
                 deviceId,
                 parsed.data.sessionId,
               );
+              const signal = AbortSignal.any([lifetime, selection.signal]);
+              const claim = "action" in parsed.data && parsed.data.action.kind === "claim";
+              if (claim && !queueViews.has(selection.signal)) {
+                queueViews.add(selection.signal);
+                const binding = { deviceId, viewerId: input.viewerId, key: selection.key };
+                signal.addEventListener("abort", () => {
+                  queueViews.delete(selection.signal);
+                  void desktopHost.callBusiness("mobile/dropSessionView", binding).catch(() => {});
+                }, { once: true });
+              }
               const reply = await desktopHost.callBusiness(
                 "mobile/sessionV2Read",
                 {
@@ -216,8 +227,9 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
                   params: parsed.data,
                   sessionVersion: input.sessionVersion,
                   viewerId: input.viewerId,
+                  ...(claim && { view: { parentId: parsed.data.sessionId, key: selection.key } }),
                 },
-                AbortSignal.any([lifetime, selection.signal]),
+                signal,
               );
               selection.assertCurrent();
               return reply;

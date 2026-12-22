@@ -13,7 +13,7 @@ const receipt = "session-v2/sessions/getInputReceipt";
 const { fixture, storage } = historyPorts();
 type Dispatch = NonNullable<Parameters<typeof sessionV2Methods>[7]>;
 
-async function host(dispatch: Dispatch, commands = new SessionCommandQueue()) {
+async function host(dispatch: Dispatch, commands = new SessionCommandQueue(), directory = false) {
   const f = await fixture();
   const { db } = storage();
   const source: SessionV2Storage = {
@@ -24,7 +24,7 @@ async function host(dispatch: Dispatch, commands = new SessionCommandQueue()) {
     inputEvidence: (key, token) => db.request("session-v2/inputEvidence", { ...key, token }),
     rejectInput: (...args) => db.request("session-v2/rejectInput", args),
   };
-  const { desktop, methods } = f.endpoints(source, true, false, dispatch, commands);
+  const { desktop, methods } = f.endpoints(source, true, directory, dispatch, commands);
   result(await desktop("initialize", hello));
   const key = (inputId: string) => ({ ...f.scope, inputId, operationId: inputId });
   return {
@@ -292,6 +292,36 @@ test("an accepted input is answered while its turn is still running", async () =
   });
   turn.reject(new Error("the model failed later"));
   expect(await h.read("a")).toMatchObject({ status: "accepted", turnId: "turn-a" });
+});
+
+test("a refused desktop queue submission retains the rejection and retry dispatches one fresh input", async () => {
+  const runs: string[] = [];
+  const h = await host(async (_channel, params, ctx) => {
+    const key = String(params.clientMessageId);
+    runs.push(key);
+    ctx.progress!.handedOff();
+    if (key === "a") return { reason: "image_error", text: "unsupported", turnCount: 0 };
+    h.record(key, params);
+    ctx.progress!.accepted();
+    return new Promise(() => {});
+  }, undefined, true);
+  const queue = async (action: object) => result(await h.desktop("session-v2/sessions/queue",
+    { ...h.f.address, action })) as import("@cjhyy/code-shell-core/session-v2").SessionV3Result<"session-v2/sessions/queue">;
+  const { generation } = await queue({ kind: "read" });
+  const push = await queue({ kind: "enqueue", generation, item: { id: "a", inputId: "a", text: "hi" } });
+  const held = await queue({ kind: "claim", generation, id: "a", mode: "send", expected: push.version });
+  expect(result(await h.send("a"))).toMatchObject({ receipt: { status: "rejected" } });
+  const failed = await queue({ kind: "resolve", id: "a", token: held.token, generation, outcome: "unconfirmed" });
+  expect(failed.items[0]).toMatchObject({ status: "rejected", retryable: true });
+  const retry = await queue({ kind: "retry", generation, expected: failed.version, id: "a" });
+  const { id, inputId } = retry.items[0]!;
+  expect(inputId).not.toBe("a");
+  await queue({ kind: "claim", generation, mode: "send", expected: retry.version, id });
+  expect(result(await h.send(inputId))).toMatchObject({ receipt: { status: "accepted" } });
+  expect(result(await h.send(inputId))).toMatchObject({ receipt: { status: "accepted" } });
+  expect(await h.read("a")).toMatchObject({ status: "rejected" });
+  expect(runs).toEqual(["a", inputId]);
+  expect((await queue({ kind: "read" })).items).toEqual([]);
 });
 
 test("an input the Engine refuses before opening a turn leaves a rejection receipt", async () => {

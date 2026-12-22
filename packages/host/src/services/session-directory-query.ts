@@ -96,6 +96,7 @@ export type DirectoryCommand =
       view: DirectoryView;
       change: DirectoryChange;
       principal: string;
+      ownership?: { owner: string; active: string[] };
       token?: string;
       permit?: Int32Array;
     };
@@ -303,6 +304,7 @@ export class SessionDirectoryQuery {
     view,
     change,
     principal,
+    ownership,
     token,
     permit,
   }: Extract<DirectoryCommand, { kind: "write" }>): DirectoryAnswer {
@@ -330,7 +332,7 @@ export class SessionDirectoryQuery {
         return { kind: "denied" };
       const busy = view.pendingQuestions || view.pendingApprovals || (view.running ?? found.facts.running);
       return sessionQueue(this.db, change.input, incarnation, principal, this.now(),
-        !!busy || !!found.facts.outputRecoveryIncomplete, permit);
+        !!busy || !!found.facts.outputRecoveryIncomplete, ownership, permit);
     }
     const { operationId } = change.input;
     const target = { sessionId, projectId, incarnation, principal, operationId };

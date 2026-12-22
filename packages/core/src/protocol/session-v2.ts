@@ -361,14 +361,15 @@ const queueAction = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("claim"), ...queueFence, id: operationKey,
     mode: z.enum(["offer", "send"]), relay: z.array(operationKey).min(1).max(19).optional() }),
   z.strictObject({ kind: z.literal("resolve"), generation: id, id: operationKey, token: id,
-    outcome: z.enum(["queued", "delivered", "unconfirmed"]) }),
+    outcome: z.enum(["queued", "delivered", "unconfirmed", "withdrawn"]) }),
 ]);
 const queueSnapshot = z.strictObject({
   hostId: id, sessionId: id, generation: id, version: revision, paused: z.boolean(),
   token: id.optional(),
   items: z.array(z.strictObject({
     ...queueItem, mine: z.boolean(), createdAt: revision,
-    status: z.enum(["queued", "unconfirmed"]),
+    status: z.enum(["queued", "unconfirmed", "rejected"]),
+    removable: z.literal(true).optional(), retryable: z.literal(true).optional(),
   })).max(20),
 });
 

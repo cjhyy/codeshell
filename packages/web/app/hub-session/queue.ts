@@ -52,7 +52,7 @@ export function useHubQueue({ link, sessionId, online, busy, active, mounted, dr
   };
   return {
     panel,
-    pending: !!queue.state?.items.length,
+    pending: !!queue.state?.items.some(i => i.status !== "rejected"),
     pause() {
       if (active() && queue.state?.items.length) queue.edit(q => q.pause());
     },

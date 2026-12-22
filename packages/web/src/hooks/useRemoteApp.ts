@@ -1785,9 +1785,8 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
             const queue = workQueueRef.current;
             const snapshot = queue.state;
             if (!workSelectionRunning(sessionReads.getSnapshot().selection, id) &&
-                !(snapshot?.sessionId === id && (snapshot.paused || snapshot.items.length))) return false;
-            await queue.enqueue(id, key, text, payload);
-            return true;
+                !(snapshot?.sessionId === id && (snapshot.paused || snapshot.items.some(i => i.status !== "rejected")))) return false;
+            return queue.enqueue(id, key, text, payload);
           },
           socket,
           setNotice,

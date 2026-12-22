@@ -1370,3 +1370,114 @@ test("an offer stays fenced until withdrawal or explicit recovery", async () => 
   const released = await ask({ ...settle, token: active.token, outcome: "queued" });
   expect(released.items[0]?.status).toBe("queued");
 });
+function queuedSession(sessionId: string) {
+  const f = fixture();
+  f.register(sessionId);
+  const address = { sessionId, hostId: f.hostId };
+  const request = async (action: object, auth: DirectoryAuthority = f.auth) =>
+    sessionV3[methods.queue].result.parse(await f.service.read(methods.queue, { ...address, action }, auth));
+  const read = (auth?: DirectoryAuthority) => request({ kind: "read" }, auth);
+  const edit = async (action: object, auth?: DirectoryAuthority) => {
+    const { generation, version } = await read(auth);
+    return request({ generation, expected: version, ...action }, auth);
+  };
+  const add = async (id: string, auth?: DirectoryAuthority) =>
+    request({ kind: "enqueue", generation: (await read(auth)).generation, item: { id, inputId: id, text: id } }, auth);
+  return { ...f, address, read, edit, add, reopen: f.reopen };
+}
+
+test("a disconnected phone cannot strand the head after unpairing", async () => {
+  const f = queuedSession("unpair");
+  const owner = new AbortController();
+  const phone = { ...f.auth, principal: "mobile:lost", connection: owner.signal };
+  await f.add("a", phone);
+  await f.add("b");
+  const hold = await f.edit({ kind: "claim", mode: "send", id: "a" }, phone);
+  await expect(f.edit({ kind: "cancel", id: "a" })).rejects.toBeDefined();
+  owner.abort();
+  f.reopen();
+  const abandoned = await f.read();
+  expect(abandoned.items[0]).toMatchObject({ status: "unconfirmed", removable: true, mine: false });
+  await expect(f.edit({ kind: "retry", id: "a" })).rejects.toBeDefined();
+  await f.edit({ kind: "cancel", id: "a" });
+  expect((await f.edit({ kind: "claim", mode: "send", id: "b" })).token).toBeDefined();
+  await expect(f.service.read(methods.queue, { ...f.address, action: {
+    kind: "resolve", id: "a", token: hold.token, outcome: "queued", generation: hold.generation,
+  } }, { ...phone, connection: new AbortController().signal })).rejects.toBeDefined();
+});
+
+test("a retired offer remains uncertain until manual retry or a verified injection", async () => {
+  const f = queuedSession("injected");
+  const emit = f.start("injected", "first");
+  const owner = new AbortController();
+  const desktop = { ...f.auth, connection: owner.signal };
+  await f.add("append", desktop);
+  await f.edit({ kind: "claim", mode: "offer", id: "append" }, desktop);
+  owner.abort();
+  f.reopen();
+  expect((await f.read()).items[0]).toMatchObject({ status: "unconfirmed", removable: true });
+  emit({ type: "steer_injected", sessionId: "injected", id: "other", clientMessageId: "other", text: "append" });
+  f.project("injected");
+  expect((await f.read()).items).toHaveLength(1);
+  emit({ type: "steer_injected", sessionId: "injected", id: "append", clientMessageId: "append", text: "append" });
+  expect(f.project("injected").status).toBe("ok");
+  expect((await f.read()).items).toEqual([]);
+});
+
+test("a retired claim can retry with the same identity, late acceptance cannot submit twice", async () => {
+  const f = queuedSession("retry");
+  const port = new AbortController();
+  await f.add("x");
+  await f.edit({ kind: "claim", id: "x", mode: "send" }, { ...f.auth, connection: port.signal });
+  await expect(f.edit({ kind: "retry", id: "x" })).rejects.toBeDefined();
+  port.abort();
+  const next = await f.edit({ kind: "retry", id: "x" });
+  expect(next.items[0]).toMatchObject({ inputId: "x", status: "queued" });
+  const key = { ...f.address, operationId: "x", inputId: "x", projectId: "a" };
+  const lease = f.store.inputReservation(key, ["r"], f.auth.principal, "digest");
+  if (lease?.kind !== "reserved") throw Error("missing reservation");
+  f.store.rememberInput(key, lease.token, "done");
+  await expect(f.edit({ kind: "claim", id: "x", mode: "send" })).rejects.toBeDefined();
+  expect((await f.read()).items).toEqual([]);
+});
+
+for (const principal of ["desktop", "mobile:a", "hub:name"]) {
+  test("rejected inputs do not block the head and retry uses new keys: " + principal, async () => {
+    const f = queuedSession("reject");
+    f.auth.principal = principal;
+    await f.add("a");
+    if (principal === "desktop") await f.add("b");
+    await f.add("next");
+    const relay = principal === "desktop" ? ["b"] : undefined;
+    await f.edit({ kind: "claim", mode: "send", id: "a", relay });
+    const key = { ...f.address, projectId: "a", operationId: "a", inputId: "a" };
+    const lease = f.store.inputReservation(key, ["r"], principal, "digest");
+    if (lease?.kind !== "reserved") throw Error("missing reservation");
+    f.store.rejectInput(key, lease.token, "settings changed");
+    f.reopen();
+    const snapshot = await f.read();
+    expect(snapshot.items[0]?.id).toBe("next");
+    expect(snapshot.items.slice(1).map(i => i.status)).toEqual(relay ? ["rejected", "rejected"] : ["rejected"]);
+    await f.edit({ kind: "claim", mode: "send", id: "next" });
+    await expect(f.edit({ kind: "retry", id: "a" }, { ...f.auth, principal: "other" })).rejects.toBeDefined();
+    const retry = await f.edit({ kind: "retry", id: "a" });
+    expect(retry.items.filter(i => i.status === "queued").map(i => i.text)).toEqual(relay ? ["a", "b"] : ["a"]);
+    for (const item of retry.items.slice(1)) expect(item.inputId).not.toBe(item.text);
+    await expect(f.edit({ kind: "retry", id: "a" })).rejects.toBeDefined();
+  });
+  test("clearing or delivering the last item resets pause: " + principal, async () => {
+    const f = queuedSession("paused");
+    f.auth.principal = principal;
+    await f.edit({ kind: "pause" });
+    expect((await f.add("a")).paused).toBe(true);
+    await f.edit({ kind: "pause" });
+    await f.edit({ kind: "cancel", id: "a" });
+    expect((await f.add("b")).paused).toBe(false);
+    const held = await f.edit({ kind: "claim", id: "b", mode: "send" });
+    const paused = await f.edit({ kind: "pause" });
+    const empty = await f.service.read(methods.queue, { ...f.address, action: {
+      kind: "resolve", id: "b", generation: paused.generation, token: held.token, outcome: "delivered",
+    } }, f.auth);
+    expect(empty).toMatchObject({ paused: false, items: [] });
+  });
+}

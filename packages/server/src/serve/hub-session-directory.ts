@@ -126,6 +126,7 @@ export function hubDirectory(options: Options) {
       };
       return {
         principal,
+        connection: lifetime.signal,
         assertCurrent,
         async projects(id) {
           assertCurrent();

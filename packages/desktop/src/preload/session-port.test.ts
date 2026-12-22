@@ -498,3 +498,48 @@ test("desktop SDK and paired phone share one work queue across Host replacement"
   expect(reopened.state?.items.map(i => i.id)).toEqual(["left"]);
   expect(f.calls.legacy).toBe(0);
 });
+test.each(["reload", "host-restart"])(
+  "a pending offer outlives %s but its token cannot be reused", async mode => {
+    const { installDesktopSessions } = await import("../renderer/session-connection.js");
+    const { SessionQueue } = await import("@cjhyy/code-shell-session-client");
+    const f = await fixture();
+    const { sessionId } = f.scope;
+    const server = f.endpoints(f.adapter, true, true).server;
+    const attach = async (target: typeof server) => {
+      const host = new DesktopHostClient();
+      cleanup.push(() => host.disconnect("unavailable"));
+      const owner = installDesktopSessions(host.sessionV3, Object.assign(new EventTarget(), { hidden: false }));
+      cleanup.push(owner.dispose);
+      let port!: MessagePort;
+      connect(target, 5, [], p => { port = p; });
+      await host.attach(port, 1);
+      await owner.ready();
+      const queue = new SessionQueue(owner.client, sessionId, () => {});
+      cleanup.push(() => queue.close());
+      await queue.refresh();
+      return { queue, host, owner };
+    };
+    const before = await attach(server);
+    await before.queue.enqueue({ id: "pending", inputId: "original-key", text: "never replay" });
+    const finish = await before.queue.claim("pending", "offer");
+    expect(before.queue.state?.items[0]?.retryable).toBeUndefined();
+    // historyPorts binds generation 1 for every fixture document. Model
+    // Main revoking the old document before reusing that fixture identity.
+    if (mode === "reload") server.revoke({
+      webContentsId: 5, frameGeneration: 1, frameToken: "fixture", windowKind: "workbench",
+    });
+    before.host.disconnect("unavailable");
+    before.owner.dispose();
+    const after = await attach(mode === "reload" ? server : f.endpoints(f.adapter, true, true).server);
+    expect(after.queue.state?.items[0]).toMatchObject({
+      id: "pending", inputId: "original-key", status: "unconfirmed", removable: true, retryable: true,
+    });
+    await expect(finish("queued")).rejects.toBeDefined();
+    await after.queue.retry("pending");
+    expect(after.queue.state?.items[0]).toMatchObject({ inputId: "original-key", status: "queued" });
+    const settle = await after.queue.claim("pending", "offer");
+    await settle("withdrawn");
+    expect(after.queue.state?.items).toEqual([]);
+    expect(f.calls.legacy).toBe(0);
+  },
+);

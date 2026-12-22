@@ -367,6 +367,7 @@ const messages = {
   queuedWaiting: ["等待中", "Waiting"],
   queuedNotRun: ["未执行", "Not run"],
   retryDraft: ["待重发的草稿", "Draft ready to resend"],
+  queueOrphaned: ["送达未确认，请核对记录。移除不会撤销已执行的操作。", "Delivery unknown. Check history. Removing this entry cannot undo an action."],
   queueVerifying: ["等待核对送达记录", "Waiting to verify delivery"],
   queuePaused: ["已暂停", "Paused"],
   queueNext: ["下一条", "Next"],

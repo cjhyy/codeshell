@@ -13,6 +13,8 @@ type Resolution = Extract<QueueAction, { kind: "resolve" }>["outcome"];
 export class SessionQueue {
   private snapshot?: QueueSnapshot;
   private disposed = false;
+  private missing = false;
+  get unsupported() { return this.missing; }
   private dirty = false;
   private refreshing?: Promise<void>;
   private readonly stop: () => void;
@@ -31,6 +33,7 @@ export class SessionQueue {
       if (!this.current()) return this.close();
       if (this.port === client.hello) return;
       this.port = client.hello;
+      this.missing = false;
       this.snapshot = undefined;
       this.changed();
       if (this.port) void this.refresh();
@@ -65,14 +68,22 @@ export class SessionQueue {
   }
 
   refresh(): Promise<void> {
-    if (!this.current() || !this.port) return Promise.resolve();
+    if (!this.current() || !this.port || this.missing) return Promise.resolve();
     this.dirty = true;
     return this.refreshing ??= (async () => {
       while (this.dirty && this.current() && this.port) {
         this.dirty = false;
+        const binding = this.port;
         try {
           await this.request({ kind: "read" });
         } catch (e) {
+          if (this.port !== binding || !this.current()) continue;
+          // Only a read-only probe may select the old submit path. Never
+          // infer non-delivery from an enqueue or claim failure.
+          if (!this.snapshot && (e as { code?: number })?.code === -32601) {
+            this.missing = true;
+            break;
+          }
           if ((e as { code?: number })?.code === -32010 && this.snapshot) {
             this.snapshot = undefined;
             this.changed();

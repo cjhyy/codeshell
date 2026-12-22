@@ -33,6 +33,8 @@ const invalid = () => new DirectoryError(-32602, "会话目录参数无效");
 
 export interface DirectoryAuthority {
   principal: string;
+  /** Physical port, socket or selected phone view, never an individual RPC. */
+  connection?: AbortSignal;
   permit?: Int32Array;
   assertCurrent(): void;
   projects(id?: string): Promise<{ ids: string[]; scope: string }>;
@@ -112,6 +114,23 @@ export class SessionDirectoryService {
   // to whichever storage thread served the rows.
   private readonly secret = randomBytes(32);
   private readonly epoch = randomUUID();
+  private readonly holders = new WeakMap<AbortSignal, string>();
+  private readonly active = new Set<string>([this.epoch]);
+
+  private queueOwnership(connection?: AbortSignal) {
+    let owner: string = this.epoch;
+    if (connection) {
+      if (connection.aborted) throw denied();
+      owner = this.holders.get(connection) ?? randomUUID();
+      if (!this.active.has(owner)) {
+        this.active.add(owner);
+        this.holders.set(connection, owner);
+        connection.addEventListener("abort", () => this.active.delete(owner), { once: true });
+      }
+    }
+    // Old processes cannot reconstitute a live owner from a stored token.
+    return { owner, active: [...this.active] };
+  }
 
   constructor(
     private readonly deps: {
@@ -327,6 +346,7 @@ export class SessionDirectoryService {
                 view,
                 change,
                 principal: authority.principal,
+                ...(change.method === "queue" && { ownership: this.queueOwnership(authority.connection) }),
                 token,
                 permit: authority.permit,
               }

@@ -48,9 +48,15 @@ export function mobileSessionViews(
         } = input;
         grant.assertCurrent();
         let accessView: ReturnType<typeof access>;
+        if (viewerId && method === "session-v2/sessions/queue" && !view) {
+          const existing = access(deviceId, viewerId);
+          const id = (params as { sessionId?: string })?.sessionId;
+          if (id && existing?.writable(id)) accessView = existing;
+        }
         if (view) {
           if (!viewerId || sessionVersion !== 3) throw new HostRevokedError();
-          if (method === "session-v2/sessions/openQuickChat" && !connections.has(viewerId)) {
+          if ((method === "session-v2/sessions/openQuickChat" || method === "session-v2/sessions/queue") &&
+              !connections.has(viewerId)) {
             connections.set(viewerId, {
               ...view,
               deviceId,

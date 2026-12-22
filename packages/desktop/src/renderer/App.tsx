@@ -1288,8 +1288,8 @@ function App() {
   // A conversation with nothing to show yet: no Session feed, or an empty one.
   const showWelcome = !feed.render;
   const activeQueue = queuedInputs[activeBucket] ?? [];
-  const queuedGoalAnswer = activeQueue.find((item) => item.goalReplyKey);
-  const queuedFollowUps = activeQueue.filter((item) => !item.goalReplyKey);
+  const queuedGoalAnswer = activeQueue.find((item) => item.goalReplyKey && !item.unconfirmed && !item.rejected);
+  const queuedFollowUps = activeQueue.filter((item) => !item.goalReplyKey || item.unconfirmed || item.rejected);
 
   const { openPetMemory, leavePetMemory } = usePetMemoryNavigation({ openPetPage, setViewMode });
   const {
@@ -3033,6 +3033,7 @@ function App() {
                       text: i.displayText ?? i.text,
                       attachments: i.attachments,
                       unconfirmed: i.unconfirmed, otherSender: i.otherSender, paused: i.paused,
+                      rejected: i.rejected, removable: i.removable, retryable: i.retryable, hostQueued: i.hostQueued,
                       moveUp: i.hostQueued ? () => runController.moveQueuedInputUp(i.id) : undefined,
                     }))}
                     onResendQueuedInput={(index) => {

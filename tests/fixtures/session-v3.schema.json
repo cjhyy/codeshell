@@ -1825,7 +1825,8 @@
                           "enum": [
                             "queued",
                             "delivered",
-                            "unconfirmed"
+                            "unconfirmed",
+                            "withdrawn"
                           ]
                         }
                       },
@@ -6823,8 +6824,17 @@
           "type": "string",
           "enum": [
             "queued",
-            "unconfirmed"
+            "unconfirmed",
+            "rejected"
           ]
+        },
+        "removable": {
+          "type": "boolean",
+          "const": true
+        },
+        "retryable": {
+          "type": "boolean",
+          "const": true
         }
       },
       "required": [
