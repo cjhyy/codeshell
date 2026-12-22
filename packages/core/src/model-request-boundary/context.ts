@@ -212,6 +212,10 @@ export function requestBoundaryFetch(
         ? messages.filter((message) => message.role !== "system" && message.role !== "developer")
         : messages;
     let signatures: Awaited<ReturnType<ModelRequestSigner["sign"]>>;
+    // A Quick Chat has a temporary on-disk journal for authorized views.
+    // Its key stays in memory. A durable owner must also have a durable journal.
+    const ephemeral = call.binding.subject.ephemeral === true;
+    if (!ephemeral && !call.binding.transcript.isPersistent()) return fail("custody");
     try {
       call.binding.ensureDurableOwner?.();
       signatures = await call.binding.signer.sign({
@@ -227,9 +231,9 @@ export function requestBoundaryFetch(
         !signatures ||
         signatures.version !== 1 ||
         !(
-          call.binding.transcript.isPersistent()
-            ? ["host-encrypted", "owner-only-plaintext"]
-            : ["ephemeral-memory"]
+          ephemeral
+            ? ["ephemeral-memory"]
+            : ["host-encrypted", "owner-only-plaintext"]
         ).includes(signatures.custodyMode) ||
         !/^[a-f0-9-]{36}$/.test(signatures.keyId) ||
         ["system", "messages", "wire", "source-context"].some(

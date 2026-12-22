@@ -2919,7 +2919,7 @@ export class Engine {
         configVersion: this.lastAppliedConfigVersion,
         provider: llmClient.provider,
         model: llmClient.model,
-        ...(session.transcript.isPersistent()
+        ...(!requestSubject.ephemeral && session.transcript.isPersistent()
           ? {
               ensureDurableOwner: () =>
                 assertDurableRequestOwner(requestSubject, this.sessionManager.getStorageDir()),
