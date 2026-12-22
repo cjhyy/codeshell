@@ -81,8 +81,7 @@ import {
   type SessionDirectoryWriteAccess,
   type SessionV2Registration,
 } from "./services/session-v2-directory.js";
-
-export {
+import {
   awaitInputAcceptance,
   SessionCommandQueue,
   SessionCommandStopped,
@@ -92,11 +91,20 @@ export {
   type SessionInputProgress,
   type SessionInputSubmission,
 } from "./services/session-input-submission.js";
+
 export {
   readSessionAttachment,
   type SessionAttachmentRead,
 } from "./services/session-attachment.js";
 export {
+  awaitInputAcceptance,
+  SessionCommandQueue,
+  SessionCommandStopped,
+  submitSessionInput,
+  type SessionCommandSlot,
+  type SessionInputOutcome,
+  type SessionInputProgress,
+  type SessionInputSubmission,
   SessionDirectoryService,
   DirectoryError,
   directoryMethods,

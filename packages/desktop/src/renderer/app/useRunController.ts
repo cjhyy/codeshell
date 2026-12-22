@@ -1,4 +1,4 @@
-import { acceptedTurn, checkTurnAfterReconnect, untilTurnEnds } from "./acceptedTurns";
+import { followAcceptedTurn, untilTurnEnds } from "./acceptedTurns";
 import { workbenchDirectory } from "../workbenchDirectory";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { acceptedTurnId, reportRunResult } from "./workbenchResult";
@@ -8,6 +8,7 @@ import {
   stageWorkbenchInput,
   workbenchOptions,
   markSent,
+  settleInput,
   readHandoff,
 } from "./workbenchInput";
 import { captureWorkbenchPort, workbenchClient } from "../session-connection";
@@ -66,6 +67,7 @@ import { timePhase } from "../perf";
 import type { TrackedProject } from "../projects";
 import type { ViewMode, ViewState } from "../view";
 import type { ApproveChoice, ApprovePathScope } from "../approvals/approvalDecision";
+import { mirrorApproval } from "../approvals/mirrorApproval";
 import { approvalKey } from "../approvals/approvalRecords";
 import type { ApprovalRequestEnvelope, InputAttachmentMeta } from "../../preload/types";
 import { useToast } from "../ui/ToastProvider";
@@ -263,6 +265,10 @@ export function useRunController({
   );
   // Changing the model selects the next turn. Host completion can retire the
   // current turn before its send promise settles, even in the same bucket.
+  const clearBusy = (bucket: string) => {
+    setBusyForKey(bucket, false);
+    if (runningBucketRef.current === bucket) runningBucketRef.current = null;
+  };
   const executingTurn = useCallback(
     (bucket: string) => {
       const version = launchVersionsRef.current.get(bucket);
@@ -341,8 +347,7 @@ export function useRunController({
     setApprovalQueue((previous) => previous.filter((entry) => !belongs(entry)));
     setApproval((previous) => (previous && belongs(previous) ? null : previous));
     if (pending) {
-      setBusyForKey(bucket, false);
-      if (runningBucketRef.current === bucket) runningBucketRef.current = null;
+      clearBusy(bucket);
     }
   };
   const captureApprovalFence = (bucket: string, requestId: string): (() => boolean) => {
@@ -879,17 +884,8 @@ export function useRunController({
           turnId !== undefined &&
           busySinceRef.current.has(bucket) &&
           busySinceRef.current.get(bucket) === launched?.startedAt;
-        const ended = running ? untilTurnEnds(bucket, turnId) : undefined;
-        if (staged && !rejected) {
-          if (
-            r?.reason === "external_runtime_error" &&
-            readRunDelivery(r.text, clientMessageId) === "not_sent"
-          )
-            throw Error(r.text);
-          if (r?.reason === "external_runtime_error" || r?.reason === "replay_incomplete")
-            staged.unknown();
-          else staged.accepted();
-        }
+        const ended = running && untilTurnEnds(bucket, turnId);
+        if (staged && !rejected) settleInput(staged, r, clientMessageId);
         if (pendingLaunchesRef.current.get(bucket) === pendingLaunch) {
           if (!inputSubmitted && r && "startupFailed" in r && r.startupFailed === true) {
             startupFailed = true;
@@ -900,13 +896,10 @@ export function useRunController({
         if (ended) {
           window.codeshell.log("run.accepted", { bucket, turnId });
           reportRunResult(r, sendOpts.continueGoal, t, toast);
-          const stopChecking =
-            port &&
-            checkTurnAfterReconnect(port, targetProjectId, engineSessionId, () => {
-              if (acceptedTurn(bucket) === turnId) setBusyForKey(bucket, false);
-            });
-          await ended;
-          stopChecking?.();
+          await followAcceptedTurn(
+            { port, projectId: targetProjectId, sessionId: engineSessionId, bucket, turnId, ended },
+            () => setBusyForKey(bucket, false),
+          );
           if (ownsCurrentLaunch() && runningBucketRef.current === bucket)
             runningBucketRef.current = null;
           return;
@@ -916,10 +909,7 @@ export function useRunController({
         // the worker shutdown before flushing the event). Use the closed-
         // over `bucket`, not runningBucketRef — concurrent sends may have
         // moved the ref by the time we resolve.
-        setBusyForKey(bucket, false);
-        if (runningBucketRef.current === bucket) {
-          runningBucketRef.current = null;
-        }
+        clearBusy(bucket);
         window.codeshell.log("run.resolved", {
           bucket,
           result: r as unknown as Record<string, unknown>,
@@ -935,8 +925,7 @@ export function useRunController({
           const unsent = !inputSubmitted || readRunDelivery(err, clientMessageId) === "not_sent";
           if (unsent) staged.unsent();
           else staged.unknown();
-          setBusyForKey(bucket, false);
-          if (runningBucketRef.current === bucket) runningBucketRef.current = null;
+          clearBusy(bucket);
           if (unsent && sendOpts.continueGoal) throw err;
           return;
         }
@@ -965,10 +954,7 @@ export function useRunController({
         // is now reported via a successful RunResult with reason
         // "aborted_streaming" (see protocol/server.ts), so anything
         // reaching here is a real failure worth logging.
-        setBusyForKey(bucket, false);
-        if (runningBucketRef.current === bucket) {
-          runningBucketRef.current = null;
-        }
+        clearBusy(bucket);
         // Claimed initialization failures reject RPC after publishing a durable
         // terminal. This exact launch already rendered its error/cancellation,
         // including Stop from another window. Older runs cannot cover a new RPC failure.
@@ -1135,10 +1121,7 @@ export function useRunController({
       .then((r) => {
         staged?.accepted();
         if (!isLiveGeneration()) return;
-        setBusyForKey(bucket, false);
-        if (runningBucketRef.current === bucket) {
-          runningBucketRef.current = null;
-        }
+        clearBusy(bucket);
         window.codeshell.log("quick_chat.run.resolved", {
           bucket,
           sessionId: engineSessionId,
@@ -1156,10 +1139,7 @@ export function useRunController({
         staged?.unknown();
         if (!isLiveGeneration()) return;
         playThemeSound("error");
-        setBusyForKey(bucket, false);
-        if (runningBucketRef.current === bucket) {
-          runningBucketRef.current = null;
-        }
+        clearBusy(bucket);
         window.codeshell.log("quick_chat.run.rejected", {
           bucket,
           sessionId: engineSessionId,
@@ -1668,8 +1648,7 @@ export function useRunController({
       pendingLaunch.cancel?.();
       pendingLaunchesRef.current.delete(bucket);
       launchVersionsRef.current.delete(bucket);
-      setBusyForKey(bucket, false);
-      if (runningBucketRef.current === bucket) runningBucketRef.current = null;
+      clearBusy(bucket);
       return;
     }
     const engineSessionId = resolveEngineSessionIdForBucket(bucket);
@@ -1737,8 +1716,7 @@ export function useRunController({
       // Only a confirmed Stop retires the launch. Keep the route so its
       // final usage and delayed output can still reach the original turn.
       launchVersionsRef.current.delete(bucket);
-      setBusyForKey(bucket, false);
-      if (runningBucketRef.current === bucket) runningBucketRef.current = null;
+      clearBusy(bucket);
       // The Host writes the interrupted turn.
     };
     void cancel().finally(() => {
@@ -1953,30 +1931,7 @@ export function useRunController({
         acknowledgedApprovalKeysRef.current.add(key);
         setApprovalQueue((current) => current.filter((entry) => approvalKey(entry) !== key));
       });
-      // Mirroring is best-effort after acceptance; a disconnected mobile peer
-      // must not turn a successful approval into a retryable delivery failure.
-      // Core emits authoritative resolutions itself, including owner identity.
-      if (env.source !== "external-runtime") return;
-      try {
-        const mirrored = window.codeshell.mobileRemote?.notifyApprovalResolved?.({
-          requestId: env.requestId,
-          sessionId: env.sessionId,
-          approved: decision === "approve",
-        });
-        void Promise.resolve(mirrored).catch((error) => {
-          try {
-            window.codeshell.log?.("approval.mirror.failed", { error: String(error) });
-          } catch {
-            // Diagnostics must not change an already accepted decision.
-          }
-        });
-      } catch (error) {
-        try {
-          window.codeshell.log?.("approval.mirror.failed", { error: String(error) });
-        } catch {
-          // Diagnostics must not change an already accepted decision.
-        }
-      }
+      mirrorApproval(env, decision === "approve");
     });
     approvalSubmissionsRef.current.set(key, { signature, promise: submission });
     // Handle failures even for older fire-and-forget callers. The returned

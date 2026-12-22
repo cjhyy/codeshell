@@ -1,7 +1,7 @@
 import { bindMobileLive } from "./mobile-session-live.js";
 import { releaseDirectoryWorkspace, directoryStorage } from "./session-directory.js";
 import { setSessionArchiveAuthority, sessionArchiveTime } from "../session-archive-authority.js";
-import { SessionCommandQueue, SessionDirectoryService } from "@cjhyy/code-shell-host/session-v2";
+import { SessionDirectoryService } from "@cjhyy/code-shell-host/session-v2";
 import { workbenchDirectoryOperation } from "./workbench-directory.js";
 import { unassignedSessionProject } from "@cjhyy/code-shell-core/session-v2";
 import { SessionTitles } from "./session-title.js";
@@ -592,8 +592,6 @@ async function outputRecoveryRegistration(params: unknown) {
   }
   return result;
 }
-/** One order per Session for what the window and the phone send to it. */
-const sessionCommands = new SessionCommandQueue();
 const sessionReads = sessionV2Methods(
   {
     hostId: sessionReadHostId,
@@ -626,9 +624,7 @@ const sessionReads = sessionV2Methods(
     async inputEvidence(key, token) {
       return (await storage).request("session-v2/inputEvidence", { ...key, token });
     },
-    async rejectInput(key, token, message) {
-      return (await storage).request("session-v2/rejectInput", [key, token, message]);
-    },
+    rejectInput: async (...input) => (await storage).request("session-v2/rejectInput", input),
   },
   (ctx, projectId) => readSessionProjects(projectId, ctx.sessionProtocol === 3),
   (ctx, id) => server!.allowsSessionV2Read(id, ctx.identity.webContentsId),
@@ -656,7 +652,6 @@ const sessionReads = sessionV2Methods(
       })).map(row => row.key);
     },
   },
-  sessionCommands,
 );
 
 const business = new HostBusinessCalls({
@@ -1068,7 +1063,7 @@ parent.on("message", ({ data, ports }) => {
       sessionLive: sessionReads.liveSource,
       observeMobileRun: (requestId, id, input) => server!.observeMobileRun(requestId, id, input),
       takeMobileInput: (token) => sessionReads.takeMobileInput(token),
-      stopCommands: (sessionId) => sessionCommands.stop(sessionId),
+      stopCommands: (sessionId) => sessionReads.commands.stop(sessionId),
       historyFence,
       runAdmission: runAdmissions,
       runOperations,
@@ -1194,7 +1189,7 @@ parent.on("message", ({ data, ports }) => {
               ctx.progress,
             );
           },
-          sessionCommands,
+          sessionReads.commands,
         ),
         businessRead("external/available", noBusinessArguments, () =>
           runtimeCatalog["external-runtime/available"]({ searchPath: process.env.PATH ?? "" }),
@@ -1279,7 +1274,7 @@ parent.on("message", ({ data, ports }) => {
           },
           historyFence,
           contextForks(sessionReads, creation, sessionReadHostId),
-          sessionCommands,
+          sessionReads.commands,
         ),
         ["agent/pendingApprovals", approvals.method] as const,
         ...outputMethods(

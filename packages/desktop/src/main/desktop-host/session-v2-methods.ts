@@ -163,6 +163,7 @@ export function sessionV2Methods(
     ctx: HostRequestContext,
   ) => Promise<unknown>,
   directory?: DesktopDirectory,
+  /** One order per Session for what the window and the phone send to it. */
   commands = new SessionCommandQueue(),
 ) {
   const handlers = new Map<
@@ -843,6 +844,7 @@ export function sessionV2Methods(
     desktopSnapshot: (ctx: HostRequestContext, projectId?: string) =>
       directorySnapshot(desktopHistoryAuthority(ctx), projectId),
     reads,
+    commands,
     mobileRead,
     mobileReserve,
     releaseMobileInput,

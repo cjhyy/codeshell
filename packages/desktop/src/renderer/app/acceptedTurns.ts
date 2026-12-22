@@ -28,7 +28,7 @@ export function untilTurnEnds(bucket: string, turnId: string): Promise<void> {
  * A replaced connection may have lost the turn's last event. Ask the Host's
  * directory once per new connection; it says whether the Session still runs.
  */
-export function checkTurnAfterReconnect(
+function checkTurnAfterReconnect(
   { client }: WorkbenchPort,
   projectId: string | null,
   sessionId: string,
@@ -54,4 +54,25 @@ export function checkTurnAfterReconnect(
     active = false;
     stop();
   };
+}
+
+/** Waits for the end of an accepted turn, even if its last event was lost. */
+export async function followAcceptedTurn(
+  turn: {
+    port: WorkbenchPort | undefined;
+    projectId: string | null;
+    sessionId: string;
+    bucket: string;
+    turnId: string;
+    ended: Promise<void>;
+  },
+  clearBusy: () => void,
+): Promise<void> {
+  const stopChecking =
+    turn.port &&
+    checkTurnAfterReconnect(turn.port, turn.projectId, turn.sessionId, () => {
+      if (acceptedTurn(turn.bucket) === turn.turnId) clearBusy();
+    });
+  await turn.ended;
+  stopChecking?.();
 }
