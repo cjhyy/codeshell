@@ -27,16 +27,16 @@ Codex 的做法是：每个会话一条先进先出的顺序，只管到"被接�
 |---|---|
 | 共用提交流程和会话顺序 | `packages/host/src/services/session-input-submission.ts` |
 | 桌面窗口 | `desktop-host/session-v2-methods.ts`、`ingress-methods.ts`、`external-runtime-workbench.ts` |
-| 手机 | `mobile-remote/session-v2-input.ts`。消息由主进程派发，占位由 Host 保管，最长 10 秒 |
+| 手机 | `mobile-remote/session-v2-input.ts`。主进程派发期间向 Host 续租。10 秒未续租的未交接占位过期，交接后不再续租 |
 | Hub | `packages/server/src/serve/headless-server.ts` 的 `dispatchInput` |
 | 界面跟随轮次结束 | `renderer/app/acceptedTurns.ts` |
 | 手机重启后找回待确认消息 | `apps/mobile/src/host-store.ts` |
 
 被拒绝的消息在桌面上留在原处，标为"未发送"。重发时使用新的标识，因为原标识的拒绝已经落盘。
 
-## 没有改的
+## 第 1 步更新
 
-- 新会话的首次发送、快聊、目标输入和回答目标提问仍走 `agent/run`，等整轮返回。除回答进行中的目标提问外，它们也排在同一条会话顺序里。
-- 快聊后续改为主会话下的操作，见[目标架构](../session-architecture.md)的“快聊”一节。
+- 首次发送、快聊、目标输入和回答目标提问已纳入 `submitInput`。目标答复校验原问题和目标版本。快聊由 Host 绑定父会话，在独立的子会话顺序中执行。见[交接说明](session-unification-handoff-20261222.md)。
+- 手机在交接前确定已过期或已停止的输入记为拒绝。交接后若缺少明确证据，仍按未知处理，只查回执。
 - 排队区仍在各端本地，没有搬到 Host。
 - CLI 房间的收发不变。
