@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { bindQuickChatAttachments } from "./quick-chat-attachments.js";
 import { SessionManager } from "@cjhyy/code-shell-core";
 import { cleanupStaleQuickChatSessions, deleteSessionDir, listSessions } from "./sessions-service";
 
@@ -11,6 +12,38 @@ describe("listSessions history", () => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), "cs-session-history-"));
   });
   afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  it("recovers a private attachment directory after restart without following manifest paths", async () => {
+    const id = "qchat-host-recovery";
+    const cwd = fs.realpathSync(fs.mkdtempSync(path.join(dir, "worktree-")));
+    fs.mkdirSync(path.join(dir, id));
+    await Promise.all([
+      bindQuickChatAttachments(id, cwd, dir),
+      bindQuickChatAttachments(id, cwd, dir),
+    ]);
+    const base = path.join(cwd, ".code-shell", "attachments");
+    const child = path.join(base, id);
+    const parent = path.join(base, "parent", "image.png");
+    fs.mkdirSync(child, { recursive: true });
+    fs.mkdirSync(path.dirname(parent));
+    fs.writeFileSync(parent, "keep");
+    fs.writeFileSync(
+      path.join(child, "manifest.jsonl"),
+      JSON.stringify({ event: "sent", absPath: parent }),
+    );
+    const moved = cwd + "-old";
+    fs.renameSync(cwd, moved);
+    fs.mkdirSync(child, { recursive: true });
+    await expect(deleteSessionDir(id, dir)).rejects.toThrow();
+    expect(fs.existsSync(child)).toBe(true);
+    expect(fs.existsSync(path.join(dir, id))).toBe(true);
+    fs.renameSync(cwd, cwd + "-replacement");
+    fs.renameSync(moved, cwd);
+    expect(await cleanupStaleQuickChatSessions(dir)).toEqual([id]);
+    expect(fs.existsSync(child)).toBe(false);
+    expect(fs.existsSync(parent)).toBe(true);
+    expect(fs.existsSync(path.join(dir, id))).toBe(false);
+  });
 
   it("reads the actual SessionManager layout with persisted titles and transcript activity", async () => {
     const manager = new SessionManager(dir);

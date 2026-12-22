@@ -2,7 +2,7 @@ import { withQuickChat, type QuickChatEndpoints, type QuickChatOperation } from 
 import type { QuickChatGrant } from "@cjhyy/code-shell-host/session-v2";
 import { externalPromptsReady } from "../external-runtime-approval-turn.js";
 import { desktopDirectoryAuthority, type DesktopDirectory } from "./session-directory.js";
-import { DirectoryError, directoryMethods } from "@cjhyy/code-shell-host/session-v2";
+import { DirectoryError, directoryMethods, isHostQuickChatId } from "@cjhyy/code-shell-host/session-v2";
 import { readLinkedText } from "../mobile-remote/workspace-preview.js";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
@@ -1024,6 +1024,27 @@ export function sessionV2Methods(
     takeMobileInput,
     pendingMobileStop: (token: string) => mobileSlots.get(token)?.pendingStop(),
     desktopHistoryAuthority,
+    hasQuickChatView(context: HostRequestContext, sessionId: string) {
+      const ctx = desktop(context);
+      const view = quick?.service.viewFor(context.documentSignal, ctx.principal, sessionId);
+      return !!view && ctx.visible(sessionId) && ctx.visible(view.client.sessionId);
+    },
+    async withQuickChatAccess<T>(
+      context: HostRequestContext,
+      sessionId: string,
+      work: (cwd: string, checkDelivery: () => void) => Promise<T>,
+    ): Promise<T> {
+      if (!quick || !isHostQuickChatId(sessionId)) throw new HostRevokedError();
+      const hostId = await storage.hostId();
+      return history.withRegisteredHistory(
+        { hostId, sessionId },
+        { ...desktop(context, true), version: 3 },
+        async (_projection, local) => {
+          await local.assertCurrent();
+          return work(local.cwd, local.checkDelivery);
+        },
+      );
+    },
     ...history,
   };
 }

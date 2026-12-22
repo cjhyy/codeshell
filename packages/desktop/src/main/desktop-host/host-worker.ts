@@ -532,7 +532,13 @@ export function bindHostWorker(
         if (input.method !== "agent/run" || !isHostQuickChatId(quick.sessionId) ||
             input.params.sessionId !== quick.sessionId || input.params.behaviorMode !== "quickChatRestricted")
           throw new Error("Invalid Quick Chat dispatch");
-      } else if (input.quickChat || [input.params.sessionId, input.params.sourceSessionId,
+      } else if (input.quickChat) {
+        if (
+          !isHostQuickChatId(input.params.sessionId) ||
+          (input.method !== "agent/approve" && input.method !== "agent/approvalKeepWaiting")
+        )
+          throw new Error("Invalid Quick Chat decision");
+      } else if ([input.params.sessionId, input.params.sourceSessionId,
           input.params.targetSessionId].some(isHostQuickChatId)) {
         throw new Error("Quick Chat requires a Session view");
       }
@@ -554,6 +560,7 @@ export function bindHostWorker(
           "agent/query",
         ].includes(request.method);
       // Main's admission already acts (stop signals, Goal control, run claims).
+      if (input.quickChat && !local) throw new Error("Quick Chat worker unavailable");
       if (!local) sent();
       const admission: WorkbenchAdmission = local
         ? { type: "dispatch", id: request.id, generation }

@@ -56,7 +56,7 @@ import { electronPrivatePort } from "../../host/native-peer.js";
 import { mimiWorkView, type MimiWorkSnapshot } from "../../shared/mimi-work-memory.js";
 import { ccRoomReads } from "../../host/composition/cc-room-reads.js";
 import { hostedMediaProtocol } from "../../host/composition/media-protocol.js";
-import { attachmentOperations } from "../../host/composition/attachments.js";
+import { workbenchAttachments } from "./quick-chat-attachments.js";
 import { workbenchRoomMethods } from "../../host/rooms/workbench-methods.js";
 import { hostedActivityHistory } from "../../host/composition/activity-history.js";
 import { backfillUsageIndex } from "../../host/composition/usage-index.js";
@@ -407,6 +407,10 @@ const approvals = new HostApprovalState(
   (id, owner) => server?.allows(id, owner) ?? false,
   Date.now,
   liveDecisions,
+  {
+    views: () => sessionReads,
+    publish: (...args) => void server?.notifyQuickChatApproval(...args),
+  },
 );
 const decisionLog = kernelDecisionLog(storage, (decision) => approvals.logEntry(decision));
 // Native lifecycle retains the verified roots across Host restarts for its periodic sweep.
@@ -794,7 +798,7 @@ const business = new HostBusinessCalls({
   ),
   ...mediaProtocol.methods,
   ...activities.operations,
-  ...attachmentOperations,
+  ...workbenchAttachments(() => server!, sessionReads),
   ...desktopAttachmentSaves(() => server),
   "automation/command": (cmd, grant) => scheduler.command(cmd, grant.permit, grant.signal),
   ...runtimeCatalog,
@@ -1271,6 +1275,7 @@ parent.on("message", ({ data, ports }) => {
           historyFence,
           contextForks(sessionReads, creation, sessionReadHostId),
           sessionReads.commands,
+          sessionReads,
         ),
         ["agent/pendingApprovals", approvals.method] as const,
         ...outputMethods(

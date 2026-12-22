@@ -209,6 +209,10 @@ export class DesktopHostServer {
     private readonly changed?: () => void,
     private readonly sessionV2?: {
       initialize: DesktopHostMethod;
+      hasQuickChatView?(context: HostRequestContext, sessionId: string): boolean;
+      withQuickChatAccess?: ReturnType<
+        typeof import("./session-v2-methods.js").sessionV2Methods
+      >["withQuickChatAccess"];
       liveSource?: SessionLiveSource;
       desktopLiveRead?(
         ctx: HostRequestContext,
@@ -598,6 +602,32 @@ export class DesktopHostServer {
         this.detach(connection);
       }
     }
+  }
+
+  async notifyQuickChatApproval(
+    sessionId: string,
+    method: "agent/approvalRequest" | "agent/approvalResolved",
+    params: Record<string, unknown>,
+    relevant: () => boolean,
+  ): Promise<void> {
+    const sessions = this.sessionV2;
+    if (!sessions?.withQuickChatAccess) return;
+    await Promise.all(
+      [...this.windows].map(async ([id, connection]) => {
+        if (!connection.initialized) return;
+        try {
+          const ctx = connection.authority.capture();
+          if (!sessions.hasQuickChatView?.(ctx, sessionId)) return;
+          await sessions.withQuickChatAccess!(ctx, sessionId, async (_cwd, current) => {
+            current();
+            if (relevant() && this.windows.get(id) === connection)
+              this.notifyWindow(id, method, params);
+          });
+        } catch {
+          // A revoked document or mount no longer receives the prompt.
+        }
+      }),
+    );
   }
 
   notifyWindow(id: number, method: string, params: Record<string, unknown>): void {

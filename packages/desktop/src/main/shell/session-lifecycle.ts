@@ -96,9 +96,7 @@ export function registerSessionLifecycle({
         dlog("external-runtime", "session.delete.stop_failed", { id, error: String(error) });
       });
     // The external binding is a file inside the Session directory.
-    // Keep the closing marker until private attachments have also been released.
-    if (isHostQuickChatId(id))
-      await desktopHost.callBusiness("startup/cleanupAttachments", { sessionId: id });
+    // Managed attachments are removed from the pinned workspace by deleteSessionDir.
     await desktopHost.callBusiness("sessions/deleteFiles", { sessionId: id });
     await deleted(id);
     if (!isHostQuickChatId(id))

@@ -776,6 +776,12 @@ describe("attachment-service", () => {
       origin: "paste",
     });
 
+    // A stale or forged manifest must not cause a different session's file to be removed.
+    writeFileSync(
+      join(dirname(one.absPath), "manifest.jsonl"),
+      JSON.stringify({ ...two, sessionId: "one", event: "sent" }) + "\n",
+      { flag: "a" },
+    );
     const result = await cleanupAttachments({ cwd, sessionId: "one" });
     expect(result.sessionsRemoved).toEqual(["one"]);
     expect(existsSync(dirname(one.absPath))).toBe(false);

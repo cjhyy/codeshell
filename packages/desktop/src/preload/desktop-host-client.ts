@@ -45,12 +45,19 @@ import type { DesktopBusinessReads } from "../shared/desktop-business-contracts"
 import type { TaskInboxApi, TaskInboxQuery } from "./task-inbox-api";
 import { normalizeStreamEnvelope } from "../shared/stream-envelope";
 import type { SessionSnapshot, StreamEventEnvelope } from "./session-stream-types";
-import type { ApprovalRequestEnvelope } from "./types";
+import type { ApprovalRequestEnvelope, ApprovalResolvedEnvelope } from "./types";
+
 import type {
   DesktopHostStatus,
   LocalLinkProviderView,
   RpcResponse as AgentResponse,
 } from "./types";
+
+type QuickChatApprovalListener = (
+  ...args:
+    | ["agent/approvalRequest", ApprovalRequestEnvelope]
+    | ["agent/approvalResolved", ApprovalResolvedEnvelope]
+) => void;
 
 type OfflineStatus = Extract<DesktopHostStatus, "reconnecting" | "unavailable">;
 type Listener = (status: DesktopHostStatus) => void;
@@ -164,6 +171,12 @@ export class DesktopHostClient {
   };
   private readonly methods = new Set<string>();
   private readonly negotiatedMethods = new Set<string>();
+  private quickChatApproval?: QuickChatApprovalListener;
+
+  onQuickChatApproval(listener: QuickChatApprovalListener) {
+    this.quickChatApproval = listener;
+  }
+
   private approvalRead = 0;
   private approvals?: { epoch: string; stateVersion: number; pending: ApprovalRequestEnvelope[] };
   private readonly terminalData = new Set<(message: TerminalEvents["pty/data"]) => void>();
@@ -321,6 +334,34 @@ export class DesktopHostClient {
             });
           return;
         }
+      }
+      if (
+        this.status === "ready" &&
+        this.methods.has("agent/pendingApprovals") &&
+        data &&
+        typeof data === "object" &&
+        "jsonrpc" in data &&
+        data.jsonrpc === "2.0" &&
+        !("id" in data) &&
+        "method" in data &&
+        (data.method === "agent/approvalRequest" || data.method === "agent/approvalResolved") &&
+        "params" in data &&
+        data.params &&
+        typeof data.params === "object"
+      ) {
+        const params = data.params as Partial<ApprovalRequestEnvelope>;
+        if (
+          !isDesktopSessionId(params.sessionId) ||
+          !params.sessionId.startsWith("qchat-host-") ||
+          typeof params.requestId !== "string" ||
+          !params.requestId
+        )
+          return;
+        if (data.method === "agent/approvalResolved")
+          this.quickChatApproval?.(data.method, params as ApprovalResolvedEnvelope);
+        else if (params.request)
+          this.quickChatApproval?.(data.method, params as ApprovalRequestEnvelope);
+        return;
       }
       if (
         this.status === "ready" &&

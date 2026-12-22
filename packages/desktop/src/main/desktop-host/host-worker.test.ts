@@ -167,6 +167,22 @@ function approve(params: Record<string, unknown>): WorkbenchRequest {
 const decision = { approved: true, always: true, scope: "session" };
 
 describe("a window's approval through the Host", () => {
+  test("a private child only accepts Host-authorized decisions on the live worker", async () => {
+    const accepted: unknown[] = [];
+    const worker = await startWorker({ approvalAccepted: (params) => accepted.push(params) });
+    const params = { sessionId: "qchat-host-test", requestId: "r1", decision };
+    const send = (request: WorkbenchRequest) => worker.rendererCommand(request, () => {});
+    await expect(send(approve({ ...params, quickChat: true }))).rejects.toThrow();
+    const authorized = { ...approve({ ...params, manual: true }), quickChat: true as const };
+    await expect(send({ ...authorized, method: "agent/steer" })).rejects.toThrow();
+    await expect(send({ ...authorized, params: { ...params, sessionId: "s1" } })).rejects.toThrow();
+    expect(await send(authorized)).toEqual({
+      ok: true,
+      received: { ...params, decidedOn: "desktop" },
+    });
+    expect(accepted).toEqual([{ ...params, decidedOn: "desktop" }]);
+  });
+
   test("a person's decision is reported once Core accepts it, and its marker never reaches Core", async () => {
     const accepted: unknown[] = [];
     const worker = await startWorker({ approvalAccepted: (params) => accepted.push(params) });

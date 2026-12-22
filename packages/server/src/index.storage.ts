@@ -5,6 +5,7 @@
  * composition so storage-only consumers do not evaluate transport modules.
  */
 export * from "./attachment-service.js";
+export { bindQuickChatAttachments } from "./quick-chat-attachments.js";
 export * from "./client-message-id.js";
 export * from "./image-byte-probe.js";
 export * from "./sessions-service.js";

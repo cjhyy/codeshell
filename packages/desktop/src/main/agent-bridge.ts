@@ -1,3 +1,4 @@
+import { isHostQuickChatId } from "@cjhyy/code-shell-host/session-v2";
 import { OutputAudienceConnections } from "./output-audience-connections.js";
 import { isRootMigrationReply, rootMigrationRequestPrefix } from "../shared/project-migration.js";
 import {
@@ -627,6 +628,12 @@ export class AgentBridge implements PetStateBridge {
     // Any Session may explicitly report to Mimi. Keep the hidden Pet session
     // and any host-owned originating route out of the renderer protocol.
     if (this.routePetReportLine(line, parsedLine)) return;
+    // Private child prompts travel on authorized document ports only.
+    if (
+      (message?.method === "agent/approvalRequest" || message?.method === "agent/approvalResolved") &&
+      isHostQuickChatId((message.params as { sessionId?: unknown } | undefined)?.sessionId)
+    )
+      return;
     const quickChatForkSettlement =
       this.quickChatForkRouter?.routeWorkerResponse(line, parsedLine) ?? null;
     const frame = projectWorkerOutput(

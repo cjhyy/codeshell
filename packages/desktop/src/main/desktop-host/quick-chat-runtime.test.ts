@@ -6,11 +6,14 @@ import { sessionV3 } from "@cjhyy/code-shell-core/session-v2";
 import { historyPorts, hello, result } from "./session-history-ports.fixture.js";
 import { SessionCreation } from "./session-creation.js";
 import { sessionFileOperations } from "../../host/composition/session-files.js";
+import { HostApprovalState } from "./approval-state.js";
+import { ingressMethods } from "./ingress-methods.js";
+import { workbenchAttachments } from "./quick-chat-attachments.js";
 import { desktopQuickChats } from "./quick-chat-runtime.js";
 import type { QuickChatWorker } from "./quick-chat-runtime.js";
 import type { BusinessGrant } from "../../host/composition/business-calls.js";
 
-const { fixture, storage, cleanup } = historyPorts();
+const { fixture, storage, cleanup, connect } = historyPorts();
 const open = "session-v2/sessions/openQuickChat";
 const submit = "session-v2/sessions/submitInput";
 const dispose = "sessions/deleteFiles";
@@ -100,7 +103,7 @@ async function setup() {
     undefined,
     quickChat.service,
   );
-  const { desktop } = f.endpoints(
+  const { desktop, server, methods } = f.endpoints(
     {
       ...f.adapter,
       quickChat,
@@ -130,9 +133,9 @@ async function setup() {
         channel: "session",
         input: { text: "hi", target },
       });
-    return { sessionId, send, target };
+    return { sessionId, send, target, view };
   };
-  return { f, state, calls, runs, desktop, start, files, root };
+  return { f, state, calls, runs, desktop, start, files, root, server, methods };
 }
 
 test("each child run gets current parent choices, and parent deletion seals the view first", async () => {
@@ -161,6 +164,185 @@ test("each child run gets current parent choices, and parent deletion seals the 
   expect(existsSync(join(root, sessionId))).toBe(false);
   expect(existsSync(join(root, f.scope.sessionId))).toBe(false);
   expect(await send("late")).toHaveProperty("error");
+});
+
+test("a private child accepts decisions only while this document holds its view", async () => {
+  const { desktop, methods, server, f, start } = await setup();
+  const { sessionId, view } = await start();
+  const peer = connect(server, 2);
+  result(await peer("initialize", hello));
+  const dispatched: string[] = [];
+  const commands = ingressMethods(
+    async (request, current, check) => {
+      current();
+      check();
+      dispatched.push(request.method);
+      return request.quickChat;
+    },
+    async () => "hidden",
+    undefined,
+    undefined,
+    methods.commands,
+    methods,
+  );
+  async function answer(webContentsId: number, method = "agent/approve") {
+    const guard = server.captureOperation(
+      { webContentsId, frameToken: "fixture", frameGeneration: 1, windowKind: "workbench" },
+      sessionId,
+    );
+    try {
+      return await commands.get(method)!.run(guard, {
+        sessionId,
+        requestId: "r",
+        decision: { approved: true },
+        quickChat: true,
+      });
+    } finally {
+      guard.release?.();
+    }
+  }
+  await expect(answer(2)).rejects.toThrow();
+  await expect(answer(1, "agent/steer")).rejects.toThrow();
+  expect(await answer(1)).toBe(true);
+  expect(await answer(1, "agent/approvalKeepWaiting")).toBe(true);
+  result(
+    await desktop("session-v2/sessions/closeQuickChat", {
+      ...f.scope,
+      viewId: view.viewId,
+      ref: view.ref,
+    }),
+  );
+  await expect(answer(1)).rejects.toThrow();
+  expect(dispatched).toEqual(["agent/approve", "agent/approvalKeepWaiting"]);
+});
+
+test("private approval notifications and recovery stay on viewing ports", async () => {
+  const { server, methods, f, start } = await setup();
+  const { sessionId } = await start();
+  const notices: unknown[] = [];
+  const otherNotices: unknown[] = [];
+  const peer = connect(server, 2, notices);
+  const other = connect(server, 3, otherNotices);
+  for (const port of [peer, other]) result(await port("initialize", { protocolVersions: ["2.0"] }));
+  result(await peer("initialize", hello));
+  result(await other("initialize", hello));
+  const view = sessionV3[open].result.parse(result(await peer(open, f.scope)));
+  if (view.kind !== "open") throw Error("missing view");
+  expect(view.childSessionId).toBe(sessionId);
+  let published: Promise<void> | undefined;
+  const approvals = new HostApprovalState(() => false, Date.now, undefined, {
+    views: () => methods,
+    publish: (...args) => {
+      published = server.notifyQuickChatApproval(...args);
+    },
+  });
+  const snapshot = async (webContentsId: number) => {
+    const guard = server.captureOperation(
+      { webContentsId, frameToken: "fixture", frameGeneration: 1, windowKind: "workbench" },
+      sessionId,
+    );
+    try {
+      return await approvals.method.run(guard, {});
+    } finally {
+      guard.release?.();
+    }
+  };
+  const params = {
+    sessionId,
+    requestId: "q",
+    request: { toolName: "Read" },
+    expiresAt: Date.now() + 60000,
+  };
+  const message = { jsonrpc: "2.0", method: "agent/approvalRequest", params };
+  approvals.observe({ message, line: JSON.stringify(message) });
+  await published;
+  // Round trips on the same ports put delivery ahead of our assertions.
+  await peer("links/listLocalProviders", {});
+  await other("links/listLocalProviders", {});
+  expect(notices).toContainEqual(message);
+  expect(otherNotices).not.toContainEqual(message);
+  expect(await snapshot(2)).toMatchObject({ pending: [{ sessionId, requestId: "q" }] });
+  expect(await snapshot(3)).toMatchObject({ pending: [] });
+  expect(approvals.native["approvals/replay"]({ scope: "mimi" })).toEqual([]);
+  result(
+    await peer("session-v2/sessions/closeQuickChat", {
+      ...f.scope,
+      viewId: view.viewId,
+      ref: view.ref,
+    }),
+  );
+  expect(await snapshot(2)).toMatchObject({ pending: [] });
+  expect(await snapshot(1)).toMatchObject({ pending: [{ sessionId }] });
+  f.manager.saveStateOrUpdateFields(f.state, { archivedAt: Date.now() });
+  expect(await snapshot(1)).toMatchObject({ pending: [] });
+  const resolved = {
+    jsonrpc: "2.0",
+    method: "agent/approvalResolved",
+    params: { sessionId, requestId: "q" },
+  };
+  approvals.observe({ message: resolved, line: JSON.stringify(resolved) });
+  await published;
+  await peer("links/listLocalProviders", {});
+  expect(notices).not.toContainEqual(resolved);
+});
+
+test("only the viewing document may stage an image and closing removes its private directory", async () => {
+  const { f, start, desktop, methods, server } = await setup();
+  const { sessionId, view } = await start();
+  const routes = workbenchAttachments(() => server, methods);
+  const cwd = f.main;
+  const caller = {
+    webContentsId: 1,
+    frameToken: "fixture",
+    frameGeneration: 1,
+    windowKind: "workbench",
+  } as const;
+  const stage = routes["attachments/stage"];
+  const image = {
+    cwd,
+    sessionId,
+    origin: "paste" as const,
+    dataUrl:
+      "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+  };
+  await expect(stage(image, grant())).rejects.toThrow();
+  await expect(
+    stage({ ...image, caller: { ...caller, frameGeneration: 2 } }, grant()),
+  ).rejects.toThrow();
+  const peer = connect(server, 2);
+  result(await peer("initialize", hello));
+  const other = { ...caller, webContentsId: 2 };
+  await expect(stage({ ...image, caller: other }, grant())).rejects.toThrow();
+  await expect(
+    stage({ ...image, caller, cwd: join(f.base, "worktree") }, grant()),
+  ).rejects.toThrow();
+  const dir = join(cwd, ".code-shell", "attachments", sessionId);
+  expect(existsSync(dir)).toBe(false);
+  const item = await stage({ ...image, caller }, grant());
+  expect(existsSync(dir)).toBe(true);
+  const mark = routes["attachments/markSent"];
+  await expect(
+    mark({ cwd, caller: other, sessionId, attachments: [item] }, grant()),
+  ).rejects.toThrow();
+  await mark({ cwd, caller, sessionId, attachments: [item] }, grant());
+  expect(await routes["attachments/inspect"]({ cwd }, grant())).toEqual([]);
+  await expect(routes["attachments/inspect"]({ cwd, sessionId }, grant())).rejects.toThrow();
+  await expect(routes["attachments/cleanup"]({ cwd, sessionId }, grant())).rejects.toThrow();
+  expect(existsSync(item.absPath)).toBe(true);
+  expect(await routes["images/read"]({ cwd, path: item.absPath }, grant())).toBeNull();
+  expect(
+    await routes["images/read"]({ cwd, path: item.absPath, sessionId: f.scope.sessionId }, grant()),
+  ).toBeNull();
+  result(
+    await desktop("session-v2/sessions/closeQuickChat", {
+      ...f.scope,
+      viewId: view.viewId,
+      ref: view.ref,
+    }),
+  );
+  expect(existsSync(dir)).toBe(false);
+  await expect(stage({ ...image, caller }, grant())).rejects.toThrow();
+  expect(existsSync(dir)).toBe(false);
 });
 
 test("an external parent returns unsupported before creating a child or switching runtime", async () => {

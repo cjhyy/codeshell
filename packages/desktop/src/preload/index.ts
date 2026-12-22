@@ -654,6 +654,10 @@ const agentHost = desktopHostRoutes.agentStream === "host" ? desktopHost : undef
 agentHost?.onStreamEvent((env) => streamListeners.forEach((listener) => listener(env)));
 
 if (desktopHost) {
+  desktopHost.onQuickChatApproval((method, params) => {
+    if (method === "agent/approvalRequest") approvalListeners.forEach((cb) => cb(params));
+    else approvalResolvedListeners.forEach((cb) => cb(params));
+  });
   let documentGeneration = 0;
   let retired = false;
   ipcRenderer.on(DesktopHostIpc.port, (event, frameGeneration: unknown) => {

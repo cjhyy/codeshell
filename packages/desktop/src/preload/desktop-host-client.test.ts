@@ -593,6 +593,27 @@ test("task reads negotiate each capability and preserve the Host's authoritative
   expect(fromIpc).toEqual(["list", "get", "get"]);
 });
 
+test("a private approval arrives only on the current workbench port", async () => {
+  const { client } = clientWithStatus();
+  const host = await attach(client, {
+    ...capabilities,
+    methods: [...capabilities.methods, "agent/pendingApprovals"],
+  });
+  const events: unknown[] = [];
+  client.onQuickChatApproval((method, params) => events.push({ method, params }));
+  const request = nextRequest(host);
+  const snapshot = client.pendingApprovals(async () => []);
+  const { id } = await request;
+  const params = { sessionId: "qchat-host-chat", requestId: "r", request: { toolName: "Read" } };
+  const method = "agent/approvalRequest";
+  host.postMessage({ jsonrpc: "2.0", method, params: { ...params, sessionId: "ordinary" } });
+  host.postMessage({ jsonrpc: "2.0", method, params });
+  host.postMessage({ jsonrpc: "2.0", method: "agent/approvalResolved", params });
+  host.postMessage({ jsonrpc: "2.0", id, result: { epoch: "e", stateVersion: 1, pending: [] } });
+  await snapshot;
+  expect(events).toEqual([{ method, params }, { method: "agent/approvalResolved", params }]);
+});
+
 test("a negotiated stream arrives on the port while its subscription snapshot is outstanding", async () => {
   const { client } = clientWithStatus();
   const host = await attach(client, {

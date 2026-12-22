@@ -1,3 +1,4 @@
+import { isHostQuickChatId } from "@cjhyy/code-shell-host/session-v2";
 import { join } from "node:path";
 import { userHome, writeSettingsSchemaFile } from "@cjhyy/code-shell-core";
 import { PetSettingsSchema } from "@cjhyy/code-shell-pet/settings";
@@ -80,7 +81,7 @@ export function startupOperations(storage: Promise<StateStorage>): StartupOperat
         grant.assertCurrent();
         const cleanup = sessionId
           ? cleanupSessionAttachments(cwd, sessionId)
-          : cleanupAttachments({ cwd });
+          : cleanupAttachments({ cwd, includeSession: (id) => !isHostQuickChatId(id) });
         await cleanup.catch(() => undefined);
       }
     },

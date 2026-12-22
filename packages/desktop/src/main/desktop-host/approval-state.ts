@@ -14,7 +14,7 @@ import type { ApprovalRequestEnvelope } from "../../preload/types.js";
 import type { DesktopHostIdentity } from "../../shared/desktop-host-protocol.js";
 import type { ParsedWorkerLine } from "../worker-line.js";
 import type { DesktopHostMethod } from "./server.js";
-import { announcedDecision } from "@cjhyy/code-shell-host/session-v2";
+import { announcedDecision, isHostQuickChatId } from "@cjhyy/code-shell-host/session-v2";
 import type { HostLiveDecisions } from "./live-decisions.js";
 import type { ExternalDecisionChange } from "../../shared/pending-approvals.js";
 
@@ -51,6 +51,15 @@ export class HostApprovalState {
     private readonly now = Date.now,
     /** Waiting requests as `sessions/open` and the directory read them. */
     private readonly live?: HostLiveDecisions,
+    private readonly quick?: {
+      views(): Pick<
+        ReturnType<typeof import("./session-v2-methods.js").sessionV2Methods>,
+        "hasQuickChatView" | "withQuickChatAccess"
+      >;
+      publish(
+        ...args: Parameters<import("./server.js").DesktopHostServer["notifyQuickChatApproval"]>
+      ): void;
+    },
   ) {
     this.pending = new PendingMobileApprovals(now);
   }
@@ -75,8 +84,13 @@ export class HostApprovalState {
     if (typeof requestId !== "string") return;
     if (method === "agent/approvalResolved") {
       this.pending.observeOutboundLine(line);
-      if (typeof sessionId === "string") this.endNative(sessionId, requestId);
-      else
+      if (typeof sessionId === "string") {
+        const key = seenKey(sessionId, requestId);
+        const seen = this.seen.get(key);
+        this.endNative(sessionId, requestId);
+        if (seen && isHostQuickChatId(sessionId) && seen.settledAt !== undefined)
+          this.quick?.publish(sessionId, method, params!, () => this.seen.get(key) === seen);
+      } else
         for (const [key, seen] of this.seen)
           if (key === seenKey(seen.sessionId, requestId)) this.endNative(seen.sessionId, requestId);
       return;
@@ -92,8 +106,16 @@ export class HostApprovalState {
     this.pending.observeOutboundLine(line);
     const key = seenKey(sessionId, requestId);
     this.seen.delete(key);
-    this.seen.set(key, { sessionId, subject: approvalLogSubject(params?.request as never) });
+    const seen = { sessionId, subject: approvalLogSubject(params?.request as never) };
+    this.seen.set(key, seen);
     this.prune();
+    if (isHostQuickChatId(sessionId))
+      this.quick?.publish(
+        sessionId,
+        method,
+        params!,
+        () => this.seen.get(key) === seen && !!this.pending.find(sessionId, requestId),
+      );
   }
 
   /** Main reports an external runtime's prompt; this Host records and keeps it. */
@@ -230,15 +252,19 @@ export class HostApprovalState {
   /** A paired device, Mimi and the legacy desktop IPC read the same live queue
    * observed by the generation-bound worker port. These are private Main calls. */
   readonly native = {
-    "approvals/pendingSessions": ({ sessionIds }) => this.pending.pendingSessions(sessionIds),
-    "approvals/find": ({ sessionId, requestId }) => this.pending.find(sessionId, requestId),
+    "approvals/pendingSessions": ({ sessionIds }) =>
+      this.pending.pendingSessions(sessionIds).filter((id) => !isHostQuickChatId(id)),
+    "approvals/find": ({ sessionId, requestId }) =>
+      isHostQuickChatId(sessionId) ? undefined : this.pending.find(sessionId, requestId),
     "approvals/replay": (input) => {
-      if (input.scope === "session") return this.pending.replayLines(input.sessionId);
-      if (input.scope === "mimi") return this.pending.replayAllLines();
+      if (input.scope === "session")
+        return isHostQuickChatId(input.sessionId) ? [] : this.pending.replayLines(input.sessionId);
+      const lines = this.pending
+        .replayAllLines()
+        .filter((line) => !isHostQuickChatId(JSON.parse(line).params.sessionId));
+      if (input.scope === "mimi") return lines;
       if (input.scope === "window" && Number.isSafeInteger(input.owner))
-        return this.pending
-          .replayAllLines()
-          .filter((line) => this.visible(JSON.parse(line).params.sessionId, input.owner));
+        return lines.filter((line) => this.visible(JSON.parse(line).params.sessionId, input.owner));
       throw Error("Invalid approval recipient");
     },
     "approvals/resolve": ({ requestId, owner, ...route }, grant) => {
@@ -268,7 +294,7 @@ export class HostApprovalState {
   } satisfies Pick<BusinessMethods, keyof PendingApprovalOperations>;
 
   readonly method: DesktopHostMethod = {
-    run: (ctx, params) => {
+    run: async (ctx, params) => {
       const since = params?.since;
       if (
         Object.keys(params ?? {}).some((k) => k !== "since") ||
@@ -287,9 +313,33 @@ export class HostApprovalState {
       )
         throw new Error("Invalid approval cursor");
       ctx.assertCurrent();
+      // A view can outlive the parent's trust or archive state. Verify each
+      // child once, then read the live queue again so settled prompts stay gone.
+      const views = this.quick?.views();
+      const allowed = new Set<string>();
+      if (views) {
+        const privateIds = this.pending
+          .pendingSessions()
+          .filter((id) => isHostQuickChatId(id) && views.hasQuickChatView(ctx, id));
+        if (privateIds.length) {
+          await Promise.all(
+            privateIds.map(async (id) => {
+              try {
+                await views.withQuickChatAccess(ctx, id, async (_cwd, current) => current());
+                allowed.add(id);
+              } catch {
+                // A failed grant hides only this child's prompts.
+              }
+            }),
+          );
+          ctx.assertCurrent();
+        }
+      }
       const lines = this.pending.replayAllLines().filter((line) => {
-        const { params } = JSON.parse(line);
-        return this.visible(params.sessionId, ctx.identity.webContentsId);
+        const { sessionId } = JSON.parse(line).params;
+        return isHostQuickChatId(sessionId)
+          ? allowed.has(sessionId) && views?.hasQuickChatView(ctx, sessionId)
+          : this.visible(sessionId, ctx.identity.webContentsId);
       });
       let view = this.callers.get(ctx.identity);
       if (!view) {

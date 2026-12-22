@@ -9,6 +9,7 @@ import {
  */
 
 import { SessionManager, sessionsRoot } from "@cjhyy/code-shell-core";
+import { removeQuickChatAttachments } from "./quick-chat-attachments.js";
 import { detachSessionUsage } from "@cjhyy/code-shell-core/internal";
 import {
   scanSessionDirectories,
@@ -106,6 +107,7 @@ export async function deleteSessionDir(
   baseDir: string = sessionsRoot(),
 ): Promise<void> {
   if (!SAFE_ID.test(id) || id === "." || id === "..") return;
+  await removeQuickChatAttachments(id, baseDir);
   // Billed usage outlives the Session; a failed move keeps the Session.
   await detachSessionUsage(baseDir, id);
   // Directory form (current).

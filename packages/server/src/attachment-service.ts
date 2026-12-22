@@ -85,15 +85,15 @@ export interface StageFileBytesInput {
   origin: InputAttachmentOrigin;
 }
 
-export interface AttachmentCleanupInput {
-  cwd: string;
-  sessionId?: string;
-  now?: number;
-}
-
 export interface AttachmentInspectInput {
   cwd: string;
   sessionId?: string;
+  /** Host policy for project-wide enumeration. */
+  includeSession?: (sessionId: string) => boolean;
+}
+
+export interface AttachmentCleanupInput extends AttachmentInspectInput {
+  now?: number;
 }
 
 interface ManifestRecord {
@@ -377,7 +377,9 @@ export async function listRecentAttachments(
   const cwd = await resolveExistingDirectory(input.cwd, "cwd");
   const root = await resolveAttachmentsRoot(cwd);
   if (!root) return [];
-  const sessionIds = input.sessionId ? [input.sessionId] : await listSafeSessionDirs(root);
+  const sessionIds = input.sessionId
+    ? [input.sessionId]
+    : await listSafeSessionDirs(root, input.includeSession);
   const staged = new Map<string, InputAttachmentMeta>();
   const sent = new Set<string>();
   for (const sessionId of sessionIds) {
@@ -388,7 +390,7 @@ export async function listRecentAttachments(
     for (const record of records) {
       if (record.event === "staged") {
         const meta = recordToMeta(record);
-        if (meta && (await pathExistsInside(meta.absPath, root))) {
+        if (meta && (await pathExistsInside(meta.absPath, sessionDir))) {
           staged.set(meta.id, meta);
         }
       } else if (record.event === "sent" && record.id) {
@@ -415,7 +417,9 @@ export async function cleanupAttachments(
   const root = await resolveAttachmentsRoot(cwd);
   if (!root) return { removed: [], sessionsRemoved: [] };
   const now = input.now ?? Date.now();
-  const sessionIds = input.sessionId ? [input.sessionId] : await listSafeSessionDirs(root);
+  const sessionIds = input.sessionId
+    ? [input.sessionId]
+    : await listSafeSessionDirs(root, input.includeSession);
   const removed: string[] = [];
   const sessionsRemoved: string[] = [];
 
@@ -425,7 +429,7 @@ export async function cleanupAttachments(
     if (!sessionDir) continue;
     const records = await readManifest(sessionDir);
     if (input.sessionId) {
-      const files = await manifestFilesInside(records, root);
+      const files = await manifestFilesInside(records, sessionDir);
       beforeCommit?.();
       for (const file of files) {
         await rm(file, { force: true }).catch(() => undefined);
@@ -450,7 +454,7 @@ export async function cleanupAttachments(
         const basis = isSent ? state.sentAt! : (state.createdAt ?? 0);
         return !!basis && now - basis >= ttl;
       });
-      if (expired.length === 0 || !(await pathExistsInside(absPath, root))) continue;
+      if (expired.length === 0 || !(await pathExistsInside(absPath, sessionDir))) continue;
       // Staging deduplicates image bytes across IDs at this same canonical path.
       // Retire expired IDs independently; a live or unknown-age reference keeps the file.
       beforeCommit?.();
@@ -851,7 +855,9 @@ async function readManifest(sessionDir: string): Promise<ManifestRecord[]> {
     }
     return raw
       .split("\n")
-      .filter((line) => line.length > 0 && Buffer.byteLength(line, "utf8") <= MAX_MANIFEST_LINE_BYTES)
+      .filter(
+        (line) => line.length > 0 && Buffer.byteLength(line, "utf8") <= MAX_MANIFEST_LINE_BYTES,
+      )
       .map((line) => {
         try {
           return parseManifestRecord(JSON.parse(line) as unknown);
@@ -893,7 +899,10 @@ function parseManifestRecord(value: unknown): ManifestRecord | null {
     "originalName",
   ] as const) {
     const item = raw[field];
-    if (item !== undefined && (typeof item !== "string" || item.length > 32_768 || item.includes("\0"))) {
+    if (
+      item !== undefined &&
+      (typeof item !== "string" || item.length > 32_768 || item.includes("\0"))
+    ) {
       return null;
     }
   }
@@ -915,7 +924,10 @@ function parseManifestRecord(value: unknown): ManifestRecord | null {
   return raw as unknown as ManifestRecord;
 }
 
-async function listSafeSessionDirs(root: string): Promise<string[]> {
+async function listSafeSessionDirs(
+  root: string,
+  include?: (id: string) => boolean,
+): Promise<string[]> {
   let entries: import("node:fs").Dirent[];
   try {
     entries = await readdir(root, { withFileTypes: true });
@@ -923,7 +935,7 @@ async function listSafeSessionDirs(root: string): Promise<string[]> {
     return [];
   }
   return entries
-    .filter((entry) => entry.isDirectory())
+    .filter((entry) => entry.isDirectory() && (!include || include(entry.name)))
     .slice(0, MAX_ATTACHMENT_SESSION_DIRS)
     .map((entry) => entry.name)
     .filter((name) => {

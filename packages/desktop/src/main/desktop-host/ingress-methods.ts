@@ -7,6 +7,7 @@ import {
 } from "../../shared/desktop-agent-methods.js";
 import { isDesktopSessionId } from "../../shared/disk-session-query.js";
 import {
+  isHostQuickChatId,
   SessionCommandQueue,
   SessionCommandStopped,
 } from "@cjhyy/code-shell-host/session-v2";
@@ -75,6 +76,7 @@ export function ingressMethods(
   fence?: OutputHistoryFence,
   authorizeFork?: ReturnType<typeof contextForks>,
   commands = new SessionCommandQueue(),
+  quickChats?: Pick<ReturnType<typeof import("./session-v2-methods.js").sessionV2Methods>, "withQuickChatAccess">,
 ) {
   /** Inputs of one Session reach their runtime in the order they were sent. */
   function inOrder(method: DesktopAgentMethod, command: DesktopHostMethod): DesktopHostMethod {
@@ -144,6 +146,39 @@ export function ingressMethods(
             checkSource?.();
             checkTarget?.();
           };
+          // Private children have no ordinary window owner. Only the document
+          // holding a live view can answer, even when the child is unowned.
+          if (id && isHostQuickChatId(id)) {
+            if (
+              !quickChats ||
+              (method !== "agent/approve" && method !== "agent/approvalKeepWaiting")
+            )
+              throw new HostRevokedError();
+            return quickChats.withQuickChatAccess(ctx, id, async (_cwd, current) => {
+              const check = () => {
+                assertCurrent();
+                current();
+              };
+              check();
+              const { requestId, decision, manual } = params!;
+              return send(
+                {
+                  id: "workbench:" + randomUUID(),
+                  identity: ctx.identity,
+                  method,
+                  params: {
+                    sessionId: id,
+                    requestId,
+                    ...(method === "agent/approve" && { decision, manual }),
+                  },
+                  quickChat: true,
+                },
+                check,
+                check,
+                () => ctx.markSent?.(),
+              );
+            });
+          }
           if (id && ctx.historical) {
             if (ownedOnly.has(method)) throw new HostRevokedError();
             const visibility = await cold(id);

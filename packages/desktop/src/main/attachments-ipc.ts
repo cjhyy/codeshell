@@ -1,12 +1,18 @@
 import { stat } from "node:fs/promises";
 import { ipcMain, type IpcMainInvokeEvent } from "electron";
+import { isHostQuickChatId } from "@cjhyy/code-shell-host/session-v2";
+import type { DesktopHostIdentity } from "../shared/desktop-host-protocol.js";
 import type { CallShellBusiness } from "../shared/shell-business-contracts.js";
 import type { InputAttachmentMeta } from "@cjhyy/code-shell-server/storage";
 import { requireRendererProjectPath } from "./renderer-project-path.js";
 import { QuickChatOwnershipRegistry } from "./quick-chat-ownership.js";
 
 export interface AttachmentsIpcDeps {
-  host: { callBusiness: CallShellBusiness; documentSignal(event: IpcMainInvokeEvent): AbortSignal };
+  host: {
+    callBusiness: CallShellBusiness;
+    documentSignal(event: IpcMainInvokeEvent): AbortSignal;
+    workbenchIdentity(event: IpcMainInvokeEvent): DesktopHostIdentity;
+  };
   quickChatOwnership: QuickChatOwnershipRegistry;
   deleteDesktopSession: (id: string) => Promise<void>;
   assertQuickChatClaim: (id: unknown, claimId: unknown) => asserts id is string;
@@ -23,7 +29,7 @@ export function registerAttachmentsIpc(deps: AttachmentsIpcDeps) {
     operation: () => Promise<T>,
   ): Promise<T> {
     const sessionId = payload.sessionId!;
-    if (!sessionId.startsWith("qchat-")) return operation();
+    if (!sessionId.startsWith("qchat-") || isHostQuickChatId(sessionId)) return operation();
 
     // Quick-chat disk writes share the same ownership generation as fork/GC.
     // Missing/stale claims fail before IO; cleanup tombstones the claim and waits
@@ -68,6 +74,14 @@ export function registerAttachmentsIpc(deps: AttachmentsIpcDeps) {
     return result as T;
   }
 
+  // Resolve managed worktrees through the live Session view in Host. Ordinary
+  // and legacy attachments still need an exact registered project root here.
+  async function destination(event: IpcMainInvokeEvent, sessionId: string, cwd: string) {
+    return isHostQuickChatId(sessionId)
+      ? { cwd, caller: host.workbenchIdentity(event) }
+      : { cwd: await requireRendererProjectPath(cwd) };
+  }
+
   ipcMain.handle(
     "attachments:stageImageDataUrl",
     async (
@@ -94,7 +108,7 @@ export function registerAttachmentsIpc(deps: AttachmentsIpcDeps) {
       if (typeof payload.dataUrl !== "string") {
         throw new Error("attachments:stageImageDataUrl requires dataUrl");
       }
-      const cwd = await requireRendererProjectPath(payload.cwd);
+      const target = await destination(event, payload.sessionId, payload.cwd);
       if (payload.dataUrl.length > Math.ceil((10 * 1024 * 1024 * 4) / 3) + 1_024) {
         throw new Error("attachments:stageImageDataUrl exceeds the encoded size limit");
       }
@@ -108,12 +122,12 @@ export function registerAttachmentsIpc(deps: AttachmentsIpcDeps) {
         payload.origin === "tool"
           ? payload.origin
           : "paste";
-      const authorizedPayload = { ...payload, cwd };
+      const authorizedPayload = { ...payload, cwd: target.cwd };
       return runClaimBoundAttachmentOperation(event.sender.id, authorizedPayload, () =>
         host.callBusiness(
           "attachments/stage",
           {
-            cwd,
+            ...target,
             sessionId: payload.sessionId!,
             name: payload.name,
             mime: payload.mime,
@@ -176,14 +190,14 @@ export function registerAttachmentsIpc(deps: AttachmentsIpcDeps) {
       if (!payload || typeof payload.cwd !== "string" || typeof payload.sessionId !== "string") {
         throw new Error("attachments:markSent requires cwd and sessionId");
       }
-      const cwd = await requireRendererProjectPath(payload.cwd);
+      const target = await destination(event, payload.sessionId, payload.cwd);
       const attachments = Array.isArray(payload.attachments) ? payload.attachments : [];
       if (attachments.length > 32) throw new Error("too many attachments to mark sent");
-      const authorizedPayload = { ...payload, cwd };
+      const authorizedPayload = { ...payload, cwd: target.cwd };
       return runClaimBoundAttachmentOperation(event.sender.id, authorizedPayload, async () => {
         await host.callBusiness(
           "attachments/markSent",
-          { cwd, sessionId: payload.sessionId!, attachments },
+          { ...target, sessionId: payload.sessionId!, attachments },
           signal,
         );
         return { ok: true } as const;
