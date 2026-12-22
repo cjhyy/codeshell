@@ -401,7 +401,7 @@ function Feed({
           data-session-feed=""
           data-session-id={state.session?.sessionId}
           aria-busy={state.syncing}
-          className="min-h-0 flex-1 overflow-y-auto overscroll-contain [overflow-anchor:none]"
+          className="min-h-0 flex-1 overflow-y-auto overscroll-contain -outline-offset-1 outline-ring/40 [overflow-anchor:none] focus-visible:outline-1"
           onScroll={remember}
           onWheel={(event) => {
             const el = event.currentTarget;

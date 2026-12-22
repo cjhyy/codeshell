@@ -261,9 +261,13 @@ function GoalProgressViewImpl({
   return (
     <div className="flex items-center gap-1.5 px-4 py-1 text-xs text-muted-foreground">
       <CircleDot size={12} className="shrink-0" />
-      <span className="shrink-0">{t("msg.goal.notMetRound", { count: round })}</span>
+      <span className="shrink-0" data-goal-round="">
+        {t("msg.goal.notMetRound", { count: round })}
+      </span>
       {gaps ? (
-        <span className="truncate text-muted-foreground/80">{t("msg.goal.gap", { gaps })}</span>
+        <span className="truncate text-muted-foreground/80" title={gaps}>
+          {t("msg.goal.gap", { gaps })}
+        </span>
       ) : (
         <span className="text-muted-foreground/80">{t("msg.goal.keepGoing")}</span>
       )}

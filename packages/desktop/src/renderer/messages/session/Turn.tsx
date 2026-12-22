@@ -6,7 +6,7 @@ import type { SessionItem, SessionTurn } from "@cjhyy/code-shell-core/session-v2
 import { TurnUsageMessageView } from "../TurnUsageMessageView";
 import { useAnchoredLayoutChange } from "../../chat/TranscriptScrollContext";
 import { useT } from "../../i18n/I18nProvider";
-import { Item, type Children } from "./Item";
+import { blank, goalRound, Item, type Children } from "./Item";
 import { duration, span } from "./Fields";
 import { Disclosure, ItemPages, itemKey, TurnPages, useScope, type PageRoute } from "./scope";
 import { toolTitle } from "./Tools";
@@ -57,6 +57,24 @@ function elapsed(turn: SessionTurn, items: SessionItem[]) {
   return duration(span({ startedAt: start, completedAt: end }));
 }
 
+// A round can be recorded twice, first bare and then with what is missing.
+function withoutRepeatedRounds(items: SessionItem[]) {
+  const rows: SessionItem[] = [];
+  for (const item of items) {
+    const last = rows[rows.length - 1];
+    if (
+      last &&
+      goalRound(item) &&
+      goalRound(last) &&
+      last.goalId === item.goalId &&
+      last.round === item.round
+    ) {
+      if (item.gaps || !last.gaps) rows[rows.length - 1] = item;
+    } else rows.push(item);
+  }
+  return rows;
+}
+
 function BackgroundTasks() {
   const { t } = useT();
   const { status, active } = useScope();
@@ -74,7 +92,7 @@ function BackgroundTasks() {
 
 export function Turn({
   turn,
-  items,
+  items: all,
   childRows,
 }: {
   turn: SessionTurn;
@@ -85,6 +103,7 @@ export function Turn({
     anchor = useAnchoredLayoutChange(),
     id = useId();
   const [routes] = useState(() => new Map<string | undefined, PageRoute>());
+  const items = withoutRepeatedRounds(all.filter((item) => !blank(item)));
   const live = turn.status === "inProgress",
     stopped = turn.status === "interrupted";
   const collapse = !live && !turn.modelStop;
@@ -93,7 +112,7 @@ export function Turn({
   const reversed = items.slice().reverse();
   const latest = reversed.find((i) => operation(i));
   const last = latest && operation(latest);
-  const time = live ? undefined : elapsed(turn, items);
+  const time = live ? undefined : elapsed(turn, all);
   const final =
     turn.finalAgentItemId ??
     (!live ? reversed.find((i) => i.type === "agentMessage" && i.text.text)?.itemId : undefined);
@@ -103,6 +122,7 @@ export function Turn({
   const process = (i: SessionItem) =>
     !!operation(i) ||
     i.type === "reasoning" ||
+    goalRound(i) ||
     (i.type === "agentMessage" && i.itemId !== final) ||
     (i.type === "subAgent" && !i.background && i.status === "completed") ||
     aside(i);
@@ -145,6 +165,11 @@ export function Turn({
           .join(" · ")
       : "";
   const usage = turn.usage;
+  // The Goal's own row already says what this turn is waiting for.
+  const waits =
+    show &&
+    turn.completionKind === "background_wait" &&
+    items.some((i) => i.type === "goal" && i.waitingOnBackground);
   return (
     <TurnPages.Provider value={routes}>
       <article
@@ -160,7 +185,7 @@ export function Turn({
           if (browserStep(item))
             return (
               <BrowserActivity key={itemKey(item)} items={part}>
-                {(row) => <Item item={row} childRows={childRows} />}
+                {(row) => <Item nested item={row} childRows={childRows} />}
               </BrowserActivity>
             );
           if (!show || !process(item))
@@ -183,9 +208,11 @@ export function Turn({
                       anchor(event.currentTarget, () => setChoice({ collapse, open: !open }))
                     }
                   >
-                    <span className="cs-process-label">
+                    <span className={"cs-process-label" + (live && last ? " flex-none" : "")}>
                       {live && <LoaderCircle size={13} className="motion-safe:animate-spin" />}
-                      <span data-process-time="">{label}</span>
+                      <span className="shrink-0 whitespace-nowrap" data-process-time="">
+                        {label}
+                      </span>
                       {summary && (
                         <span className="min-w-0 truncate font-normal" data-process-summary="">
                           {"· " + summary}
@@ -202,7 +229,7 @@ export function Turn({
                       )}
                     </span>
                     {live && last && !last.withheld && (
-                      <span className="min-w-0 truncate">
+                      <span className="min-w-0 flex-1 truncate">
                         {t(`sessionItems.${last.type}`)} {toolTitle(last)}
                       </span>
                     )}
@@ -231,7 +258,7 @@ export function Turn({
         )}
         {(stopped ||
           turn.status === "failed" ||
-          turn.completionKind ||
+          (turn.completionKind && !waits) ||
           (!live && !show && time)) && (
           <footer className="px-4 py-1 text-xs text-muted-foreground" data-terminal={turn.status}>
             {turn.completionKind
@@ -276,7 +303,7 @@ function Activity({ items, childRows }: { items: SessionItem[]; childRows: Child
         const count = group.filter(operation).length;
         const key = itemKey(group[0]!);
         const rows = group.map((row) => (
-          <Item key={itemKey(row)} item={row} childRows={childRows} />
+          <Item nested key={itemKey(row)} item={row} childRows={childRows} />
         ));
         const latest = group
           .slice()
@@ -289,15 +316,21 @@ function Activity({ items, childRows }: { items: SessionItem[]; childRows: Child
             key={key}
             kind="operations"
             initial
+            tone="group"
             plain={count < 2}
-            label={
+            label={(open) => (
               <>
-                <span>{t("msg.process.toolGroupCommands", { count })}</span>
-                {!last.withheld && (
+                <span
+                  className="shrink-0 whitespace-nowrap font-medium text-muted-foreground"
+                  data-operations-count=""
+                >
+                  {t("msg.process.toolGroupCommands", { count })}
+                </span>
+                {!open && !last.withheld && (
                   <span className="min-w-0 truncate text-muted-foreground">{toolTitle(last)}</span>
                 )}
               </>
-            }
+            )}
           >
             {rows}
           </Disclosure>

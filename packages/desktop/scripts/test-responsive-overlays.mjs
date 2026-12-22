@@ -53,6 +53,7 @@ const fixtures = [
   "task-inbox/TaskInboxPage.browser.fixture.mjs",
   "panels/FilesPanel.browser.fixture.mjs",
   "ui/specialized-overlays.browser.fixture.mjs",
+  "messages/session/SessionProcess.browser.fixture.mjs",
   "ui/page-surfaces.browser.fixture.mjs",
   "ui/NotificationHistory.browser.fixture.mjs",
 ];

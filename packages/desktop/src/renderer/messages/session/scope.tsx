@@ -1,3 +1,4 @@
+import { ChevronRight } from "lucide-react";
 import React, { createContext, useContext, useLayoutEffect, useRef, useState } from "react";
 import type {
   SessionItem,
@@ -83,13 +84,17 @@ export function Disclosure({
   kind,
   initial = false,
   plain = false,
+  tone = "card",
   preview,
 }: {
-  label: React.ReactNode;
+  /** A label may leave out what its open body already shows. */
+  label: React.ReactNode | ((open: boolean) => React.ReactNode);
   children: React.ReactNode;
   kind: string;
   initial?: boolean;
   plain?: boolean;
+  /** `group` and `row` sit inside the process card and stay visually quiet. */
+  tone?: "card" | "group" | "row";
   preview?: React.ReactNode;
 }) {
   const id = React.useId(),
@@ -97,11 +102,21 @@ export function Disclosure({
   const anchor = useAnchoredLayoutChange();
   return (
     <div
-      className={plain ? "min-w-0" : "min-w-0 rounded-lg border border-border/60 bg-card text-xs"}
+      className={
+        plain
+          ? "min-w-0"
+          : "min-w-0 border bg-card text-xs " +
+            (tone === "card"
+              ? "rounded-lg border-border/60"
+              : tone === "group"
+                ? "rounded-md border-border/40"
+                : "rounded-md " +
+                  (open ? "border-border/50" : "border-transparent hover:border-border/40"))
+      }
     >
       {!plain && (
         <button
-          className="flex min-h-8 w-full min-w-0 items-center gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-muted/50 focus-visible:ring-2"
+          className="flex min-h-8 w-full min-w-0 items-center gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring/60"
           type="button"
           aria-expanded={open}
           aria-controls={id}
@@ -110,16 +125,24 @@ export function Disclosure({
             anchor(e.currentTarget, () => set(!open));
           }}
         >
-          <span aria-hidden className="shrink-0 text-muted-foreground">
-            {open ? "▾" : "▸"}
-          </span>
-          {label}
+          <ChevronRight
+            aria-hidden
+            size={12}
+            className={"shrink-0 text-muted-foreground" + (open ? " rotate-90" : "")}
+          />
+          {typeof label === "function" ? label(open) : label}
         </button>
       )}
       <div
         id={id}
         hidden={!plain && !open}
-        className={plain ? "min-w-0 space-y-2" : "min-w-0 space-y-2 px-3 pb-3"}
+        className={
+          plain
+            ? "min-w-0 space-y-2"
+            : tone === "group"
+              ? "min-w-0 space-y-0.5 px-1 pb-1"
+              : "min-w-0 space-y-2 px-3 pb-3"
+        }
       >
         {(plain || open) && children}
       </div>
