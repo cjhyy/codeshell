@@ -103,7 +103,20 @@ Claude 对 `73f3d8dc8..3403057d3` 的静态复核为 PASS。工作台草稿重�
 - **连续发送**（`059d9835d`）。两路并发运行 8 次授权和 4 次重启登记。旧构建的授权用例有一次在第二轮提交前失败，诊断副本记录到 `sessions/open` 返回 `-32012` 首屏已变化。桌面复用原有快照读取逻辑，最多补读三次。用 MessagePort 验证撤权、换端口和持续失败时零派发，恢复后只查一次回执、提交一次。会话级停止可以拦下预检中或仍在查询回执的新输入，指定旧轮次的停止不会拦截新输入。交接后的已接收结果不会被本地停止覆盖。
 - **复跑证据**。修复后用当前分支的构建和 `node scripts/run-isolated-node-smoke.mjs` 按原顺序并发运行 `packages/desktop/scripts/e2e-native-computer-use-grants.mjs` 8 次和 `packages/desktop/scripts/e2e-session-v2-registration.mjs` 4 次，全部通过。早前重启登记曾在项目列表读取时收到 `-32010`，并发诊断没有复现，根因未证实。重启后脚本会等待工作台挂载，再核对指定项目和会话，授权拒绝仍会令测试失败。
 
+### 第 1 步终审
+
+Claude 第五轮对 `ac836ee6c` 的静态复核为 PASS。交接时另有 11 项临时夹具补验通过。第 2 步在同一工作树上继续，增量复核从该提交算起。
+
 ## 第 2 步：中间模型和 Runtime 接口
+
+[第 2 步设计和验收记录](session-unification-step2-20261222.md)列出本阶段的接口、边界和验证范围。实现入口如下。
+
+- `packages/core/src/protocol/session-v2.ts` 和 `packages/session-client/src/index.ts` 增加能力读取和带类型的控制动作。发送沿用 `submitInput`，桌面与 Web Hub 使用 `work`，旧摘要和输入回执仍能查证。
+- `packages/host/src/services/session-runtime.ts` 定义适配器和追加裁决。桌面的 `desktop-host/session-runtime.ts` 对接现有命令与运行时目录。配对手机在 `mobile-remote/session-runtime.ts` 转换原有命令。Hub 在授权后转交运行和停止，其他控制明确返回不支持。
+- 桌面选择模型时按绑定单独查询能力。追加已插入、仍可撤回、已排队、未知及过期五种结果分别处理。运行时返回非法结果按未知处理。停止仍核对所有者和轮次，无需重新读取已被移除的本地描述符。
+- 第 3 步再处理持久化与跨端队列。这里的 `queued` 表示 Host 决定继续保留当前待发项，客户端不得再复制一份。仍未接入的外部能力见上文优先级。
+
+### 第 2 步核对清单
 
 1. **定操作契约**。统一发送、追加、停止、重试和 Goal（含设置、继续、答题及其他控制）。沿用第 1 步的提交与回执。修改 `packages/core/src/protocol/session-v2.ts` 后重新生成 `tests/fixtures/session-v3.schema.json`，同步更新 Session Client。
 2. **接通三家适配器**。复用 `packages/coding/src/external-runtimes/session-factory.ts` 的 `ExternalRuntimeSession` 与 `registry/descriptor.ts`。原生、Codex、Claude 实现同一契约。能力声明覆盖 Goal、权限模式和可选操作，无需等待模型发现。不要另建一套引擎注册表。

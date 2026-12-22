@@ -86,23 +86,23 @@ flowchart TB
 
 ## 现状与差距
 
-下表记录任务分支 `codex/session-v2/write-side` 第 1 步的范围。各项实现和验收证据见[交接记录](todo/session-unification-handoff-20261222.md)。
+下表记录任务分支 `codex/session-v2/write-side` 到第 2 步的范围。各项实现和验收证据见[交接记录](todo/session-unification-handoff-20261222.md)。
 
 | 方面 | 已经统一 | 还没统一 |
 |---|---|---|
 | 客户端 SDK | 桌面、Web Hub、手机和桌面云端页面都用 `packages/session-client`，手机经 `packages/web` 接入 | TUI 没有接入，在 `packages/tui/src/cli/commands/repl.ts` 里自建 Engine 和进程内 `AgentClient` |
 | 历史与同步 | `session-v2/*` 的列表、打开、订阅、增量和按需详情，实现在 `packages/host/src/services/session-*` | 手机上的 CLI 房间仍走 `room.*`、`ccRoom.*` 旧消息 |
-| 发送 | 三端共用 `submitInput` 和持久回执，覆盖桌面原生及外部首发、Goal 设置、继续和答题。见[写入侧说明](todo/session-v2-write-side-20261222.md) | 执行器派发与不带输入的目标控制留到第 2 步统一 |
+| 发送 | 三端共用 `submitInput` 和持久回执，覆盖桌面原生及外部首发、Goal 设置、继续和答题。见[写入侧说明](todo/session-v2-write-side-20261222.md) | 兼容旧回执仍能读取原请求编码。配对手机保留设备授权和占位交接 |
 | 快聊 | 桌面、配对手机、Web Hub 通过 Session Client 访问原生快聊。各 Host 按父会话代次共享快照，校验视图、继承设置并回收子数据 | 手机和 Web 只发文字，手机须选中已登记的父会话。手机单独查看时和 Hub 暂不支持私有交互审批。外部引擎快聊后接 |
-| 追加、停止 | 同一会话按到达顺序交接，停止可以指明轮次 | 仍有 `agent/*`、`external/*` 和手机 `run.stop` 几套命令。Codex 已支持 `turn/steer`，桌面只用它回答正在运行的 Goal 提问，普通追加仍在下一轮处理。Claude 不支持中途插入。 |
-| 排队 | 无 | 桌面在渲染层（`renderer/queuedInput.ts`），手机在主进程（`mobile-remote/turn-queue-host.ts`），两边互相看不到 |
+| 追加、停止 | 桌面 v3 的 `sessions/control` 绑定运行中轮次。Host 按声明和投递结果决定插入、等待确认或留到下一轮。配对手机将停止翻译成同一控制动作，Hub 只开放授权范围内的停止 | Codex 的 `turn/steer` 仅用于回答运行中的 Goal 提问。普通追加在 Codex、Claude 上仍排到下一轮 |
+| 排队 | Host 决定桌面追加是否留到下一轮，按会话、轮次和输入标识去重 | 桌面在渲染层（`renderer/queuedInput.ts`），手机在主进程（`mobile-remote/turn-queue-host.ts`），两边互相看不到 |
 | 审批 | 待审批计数和提问随会话状态下发 | 桌面主进程、外部运行时、Server 的手机审批和房间审批各有一套处理 |
 | 生命周期 | 重命名、置顶等元数据走 `updateMeta` | 桌面删除和归档走 `sessions:delete`、`sessions:setArchived`，Hub 自有删除流程，分叉走 `agent/forkSession` |
 | 模型与权限 | `updateSettings` 持久保存，Host 解析生效值 | 手机仍有 `model.set`、`permission.setMode` |
-| 能力与模型 | 外部运行时描述含能力和权限策略 | 桌面 `composerModelPolicy.ts` 仍从模型行读取 `supportsGoal`、`permissionModes`，缺行时再解析模型键判断默认值。 |
-| Runtime | 外部运行时有统一的会话接口和描述（`packages/coding/src/external-runtimes`） | 原生引擎不在这层接口之后，客户端要自己区分 `agent/*` 和 `external/*` |
+| 能力与模型 | `sessions/runtimeCapabilities` 从运行时描述和绑定读取能力。桌面输入框和候选模型切换不再从模型行读取 Goal 或权限 | 模型发现、描述符授权和模型选择仍有各自的刷新周期 |
+| Runtime | `packages/host/src/services/session-runtime.ts` 提供操作契约。桌面通过同一接口接入原生、Codex 和 Claude，保留各自的底层协议 | 手机的只读 RPC 不开放控制，沿用已配对的命令通道。旧版桌面桥只在无 v3 时使用，禁止失败后换协议重发 |
 
-第 1 步保留桌面现有的内存队列。更换端口时，工作台暂缓自动派发，等同一授权下的新目录发布后再核对会话。已接收的轮次若缺失结束事件，只由 Host 的明确终态解除忙碌。未交接的输入沿用原消息标识，结果未明的输入按回执核对。跨端持久队列留到第 3 步。
+前两步保留桌面现有的内存队列。更换端口时，工作台暂缓自动派发，等同一授权下的新目录发布后再核对会话。已接收的轮次若缺失结束事件，只由 Host 的明确终态解除忙碌。未交接的输入沿用原消息标识，结果未明的输入按回执核对。跨端持久队列留到第 3 步。
 
 桌面紧接着发送下一轮时，若读首屏遇到快照变化，预加载层只在原端口限次重读。新输入在交接前可由本窗口的会话级停止拦下。指定轮次的停止不撤回新输入，已交接的结果以 Host 的回执为准。
 
@@ -111,7 +111,7 @@ flowchart TB
 每一步都要能单独交付：先让服务端具备能力，再把各端切过去，最后在同一步里删掉旧路径。
 
 1. **发送收尾与快聊**。首次发送、目标输入并入 `submitInput`。快聊复用提交流程，归属、继承和清理由 Host 负责。见[第 1 步设计](todo/session-unification-step1-20261222.md)。
-2. **统一操作和 Runtime 接口**。在 `session-v2/*` 下统一发送、追加、停止、重试和 Goal 的请求、结果与能力查询。三家适配器全部接入，移除客户端和 Session Service 的引擎分流。Host 决定追加是否排队，下一步再统一队列的持久化和跨端管理。
+2. **统一操作和 Runtime 接口**。在 `session-v2/*` 下统一发送、追加、停止、重试和 Goal 的请求、结果与能力查询。三家适配器全部接入，移除客户端和 Session Service 的引擎分流。Host 决定追加是否排队，下一步再统一队列的持久化和跨端管理。见[第 2 步设计](todo/session-unification-step2-20261222.md)。
 3. **队列归 Host**：排队、取消、调整由 Host 持久保存并广播，删除桌面和手机的本地队列。
 4. **审批归 Host**：一处裁决，先到先得，结果广播给所有端。各引擎的审批请求由 Adapter 转成同一种格式。
 5. **生命周期归 Host**：创建、归档、删除、分叉走同一个服务，删除时一并清理历史行（对应 TODO 的 B-41）。
@@ -128,6 +128,7 @@ Goal 的设置、继续、回答和其他控制都走统一接口。第 1 步先
 | 追加时的事实 | Host 行为 |
 |---|---|
 | 已确认插入目标轮 | 记录归属轮次，不再排队。 |
+| 运行时已接管，尚可撤回 | 等待注入事件。若轮次先结束，只有确认撤回后才能重新派发。 |
 | 能力声明或操作结果明确表示不支持插话，且输入未投递 | Host 将同一输入排到下一轮一次，向客户端显示已排队。 |
 | 请求已发出，结果未知 | 保留原键查回执，禁止重新插入或转为排队。 |
 | 轮次已过期、权限不足或参数非法 | 返回具体原因，禁止改投新的轮次。 |
