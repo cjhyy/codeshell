@@ -7,6 +7,7 @@ import type {
   SessionV3Result,
 } from "@cjhyy/code-shell-core/session-v2";
 import { check, code, type Connection } from "./protocol.js";
+import type { QueueAction, QueueSnapshot } from "./queue.js";
 
 type Submit = SessionV3Result<"session-v2/sessions/submitInput">;
 type Lookup = SessionV3Params<"session-v2/sessions/getInputReceipt">;
@@ -18,6 +19,7 @@ type Entry = {
   flight?: Promise<Submit>;
   seen?: string;
   attempt?: symbol;
+  queueRetry?: { id: string; token?: string };
 };
 const key = ({ hostId, projectId, sessionId, inputId, operationId }: SessionInputKey) => ({
   hostId,
@@ -66,6 +68,7 @@ export class Inputs {
     for (const e of this.entries.values()) {
       if (e.status === "sending") e.status = e.local === "staged" ? "unsent" : "unknown";
       e.flight = undefined;
+      e.queueRetry = undefined;
     }
   }
   clear(id?: string) {
@@ -243,6 +246,25 @@ export class Inputs {
       this.lookups.delete(token);
     }
   }
+  // A retry click alone cannot authorize a send. Match the Host's retry
+  // response and the subsequent claim for that exact, previously unknown input.
+  observeQueue(action: QueueAction, result: QueueSnapshot) {
+    if (action.kind !== "retry" && action.kind !== "claim" && action.kind !== "resolve") return;
+    const item = result.items.find(i => i.mine && i.id === action.id);
+    for (const e of this.entries.values()) {
+      const r = e.request;
+      if (r.channel !== "work" || r.hostId !== result.hostId || r.sessionId !== result.sessionId) continue;
+      if (action.kind === "resolve") {
+        if (e.queueRetry?.token === action.token) e.queueRetry = undefined;
+        continue;
+      }
+      if (item?.inputId !== r.inputId || e.local || e.seen || e.flight || e.status !== "unknown") continue;
+      if (action.kind === "retry" && item.status === "queued") e.queueRetry = { id: item.id };
+      if (action.kind === "claim" && action.mode === "send" && item.status === "unconfirmed" &&
+          e.queueRetry?.id === item.id) e.queueRetry.token = result.token;
+    }
+  }
+
   async submit(request: SessionInput, delivered: boolean): Promise<Submit> {
     const c = this.transport(),
       gen = this.generation;
@@ -259,12 +281,17 @@ export class Inputs {
       if (entry.flight) return entry.flight;
       if (entry.result && (entry.status === "accepted" || entry.status === "rejected"))
         return entry.result;
+      const retry = entry.queueRetry?.token;
       const receipt = await this.lookup(key(request));
       check(gen === this.generation && entry === this.entries.get(k));
       if (receipt.status !== "missing" || entry.seen) return { receipt };
-      // A missing lookup cannot establish non-delivery. New unified inputs
-      // retain their key and never issue another physical request for it.
-      if (request.channel === "session" || request.channel === "work") return { receipt: { ...key(request), status: "unknown" } };
+      // Missing alone never authorizes a replay. A manual queue retry
+      // consumes its claim once, after checking both history and receipt.
+      if (request.channel === "session" || request.channel === "work") {
+        if (delivered || !retry || retry !== entry.queueRetry?.token)
+          return { receipt: { ...key(request), status: "unknown" } };
+        entry.queueRetry = undefined;
+      }
       if (entry.flight) return entry.flight;
     } else {
       const confirmed = this.confirmed.get(k);

@@ -42,19 +42,27 @@ export class SessionQueue {
     void this.refresh();
   }
 
+  private authorized() {
+    return this.client.authorityEpoch === this.epoch && !this.client.isRevoked(this.sessionId);
+  }
+
   private current() {
-    return !this.disposed && this.client.authorityEpoch === this.epoch &&
-      !this.client.isRevoked(this.sessionId);
+    return !this.disposed && this.authorized();
   }
 
   get state(): QueueSnapshot | undefined { return this.snapshot; }
 
-  private async request(action: QueueAction) {
-    if (!this.current() || !this.port || this.port !== this.client.hello)
-      throw Error("Queue binding changed");
-    const port = this.port;
+  private async request(action: QueueAction, port = this.port) {
+    // A view can go away while its connection still owns a claim. Closing
+    // the view stops new work, but cannot strand that claim on the Host.
+    const bound = () => port && port === this.port && port === this.client.hello && this.authorized();
+    if (!bound() || (this.disposed && action.kind !== "resolve")) throw Error("Queue binding changed");
     const { token, ...next } = await this.client.queue(this.sessionId, action);
-    if (!this.current() || port !== this.port) throw Error("Queue binding changed");
+    if (!bound()) throw Error("Queue binding changed");
+    if (this.disposed) {
+      if (action.kind === "claim" || action.kind === "resolve") return token;
+      throw Error("Queue view closed");
+    }
     const previous = this.snapshot;
     if (previous && previous.generation !== next.generation) {
       this.close();
@@ -98,8 +106,8 @@ export class SessionQueue {
     return { generation: this.snapshot.generation, expected: this.snapshot.version };
   }
 
-  private async edit(action: QueueAction) {
-    try { return await this.request(action); }
+  private async edit(action: QueueAction, port = this.port) {
+    try { return await this.request(action, port); }
     catch (error) { void this.refresh(); throw error; }
   }
 
@@ -115,11 +123,21 @@ export class SessionQueue {
 
   async claim(id: string, mode: "offer" | "send", relay?: string[]) {
     const fence = this.require();
+    const port = this.port;
     const token = await this.edit({ kind: "claim", ...fence, id, mode, ...(relay?.length && { relay }) });
     if (!token) throw Error("Queue claim refused");
-    return async (outcome: Resolution) => {
-      await this.edit({ kind: "resolve", generation: fence.generation, token, id, outcome });
+    let settled = false;
+    const finish = async (outcome: Resolution) => {
+      if (settled) throw Error("Queue claim already settled");
+      settled = true;
+      await this.edit({ kind: "resolve", generation: fence.generation, token, id, outcome }, port);
     };
+    if (this.disposed) {
+      // No caller has seen this claim, so delivery could not have started.
+      await finish("queued");
+      throw Error("Queue view closed");
+    }
+    return finish;
   }
 
   close() {

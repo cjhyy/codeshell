@@ -1386,6 +1386,28 @@ function queuedSession(sessionId: string) {
   return { ...f, address, read, edit, add, reopen: f.reopen };
 }
 
+test("only rejected rows remain after a paused queue drains", async () => {
+  const f = queuedSession("paused-failure");
+  await f.add("refused");
+  await f.edit({ kind: "claim", mode: "send", id: "refused" });
+  await f.edit({ kind: "pause" });
+  const key = { ...f.address, projectId: "a", operationId: "refused", inputId: "refused" };
+  const lease = f.store.inputReservation(key, ["r"], f.auth.principal, "digest");
+  if (lease?.kind !== "reserved") throw Error("missing reservation");
+  f.store.rejectInput(key, lease.token, "settings changed");
+  expect(await f.read()).toMatchObject({ paused: false, items: [{ status: "rejected" }] });
+  await f.add("next");
+  await f.edit({ kind: "pause" });
+  expect((await f.edit({ kind: "cancel", id: "next" })).paused).toBe(false);
+  expect((await f.add("later")).paused).toBe(false);
+  await f.edit({ kind: "claim", mode: "offer", id: "later" });
+  await f.edit({ kind: "pause" });
+  const emit = f.start("paused-failure", "first");
+  emit({ type: "steer_injected", sessionId: "paused-failure", id: "offer", clientMessageId: "later", text: "later" });
+  expect(f.project("paused-failure").status).toBe("ok");
+  expect(await f.read()).toMatchObject({ paused: false, items: [{ status: "rejected" }] });
+});
+
 test("a disconnected phone cannot strand the head after unpairing", async () => {
   const f = queuedSession("unpair");
   const owner = new AbortController();

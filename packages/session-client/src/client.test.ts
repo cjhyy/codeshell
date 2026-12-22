@@ -6,7 +6,7 @@ import type {
   SessionV3Method,
   SessionV3Result,
 } from "@cjhyy/code-shell-core/session-v2";
-import { SessionClient, type SessionTransport, type Receiver } from "./index.js";
+import { SessionClient, SessionQueue, type SessionTransport, type Receiver } from "./index.js";
 
 const address = { hostId: "h", sessionId: "s" };
 const row: SessionDirectoryEntry = {
@@ -170,6 +170,37 @@ async function setup(w = new Wire(), mobile = false) {
   await c.connect(w, "device");
   return c;
 }
+
+test.each(["close", "replace", "revoke"])("queue settlement stays on the original connection after %s", async change => {
+  const wire = new Wire();
+  const client = new SessionClient({ profile: "desktop", clock: { schedule: () => () => {} } });
+  await client.connect(wire, "device");
+  const method = "sessions/queue";
+  let version = 0;
+  const snapshot = () => ({ ...address, version: ++version, generation: "g", paused: false, items: [] });
+  wire.handlers[method] = ({ action }) =>
+    ({ ...snapshot(), ...(action.kind === "claim" && { token: "t" }) });
+  let notifications = 0;
+  const queue = new SessionQueue(client, "s", () => notifications++);
+  await queue.refresh();
+  const finish = await queue.claim("x", "send");
+  queue.close();
+  const closedAt = notifications;
+  const next = new Wire();
+  next.handlers[method] = snapshot;
+  if (change === "replace") await client.connect(next, "device");
+  if (change === "revoke") client.revoke("s");
+  if (change === "close") await finish("unconfirmed");
+  else await expect(finish("unconfirmed")).rejects.toBeDefined();
+  await expect(finish("queued")).rejects.toBeDefined();
+  await expect(queue.cancel("x")).rejects.toBeDefined();
+  const outcomes = wire.requests(method).flatMap(({ action }) => action.outcome ? [action.outcome] : []);
+  expect(outcomes).toEqual(change === "close" ? ["unconfirmed"] : []);
+  expect(next.requests(method)).toEqual([]);
+  expect(queue.state).toBeUndefined();
+  expect(notifications).toBe(closedAt);
+  client.dispose();
+});
 
 test("runtime capabilities cannot cross a replaced connection or revoked binding", async () => {
   const w = new Wire();
@@ -971,6 +1002,40 @@ test("a receipt confirmed independently or real history prevents a new send", as
   expect((await c.submitInput(input)).receipt).toEqual(accepted);
   expect(w.requests("sessions/submitInput")).toEqual([]);
 });
+test.each(["missing", "accepted", "unknown", "released"])(
+  "manual queue retry needs its own claim and a final missing receipt: %s", async proof => {
+    const wire = new Wire();
+    const client = await setup(wire);
+    const work = { ...key, channel: "work" as const, input: { task: "hello" } };
+    const submit = "sessions/submitInput";
+    const missing = { ...key, status: "missing" };
+    wire.handlers[submit] = () => ({ receipt: { ...key, status: "unknown" } });
+    wire.handlers["sessions/getInputReceipt"] = () => missing;
+    await client.submitInput(work);
+    wire.handlers["sessions/queue"] = ({ action }) => ({
+      ...address, version: 1, generation: "g", paused: false,
+      token: action.kind === "claim" ? "held" : undefined,
+      items: [{ id: "draft", mine: true, inputId: key.inputId,
+        status: action.kind === "retry" ? "queued" : "unconfirmed" }],
+    });
+    const fence = { id: "draft", generation: "g", expected: 0 };
+    await client.queue("s", { kind: "retry", ...fence });
+    await client.submitInput(work);
+    expect(wire.requests(submit)).toHaveLength(1);
+    await client.queue("s", { kind: "claim", ...fence, mode: "send" });
+    if (proof === "released") await client.queue("s", {
+      kind: "resolve", id: "draft", generation: "g", token: "held", outcome: "unconfirmed",
+    });
+    wire.handlers["sessions/getInputReceipt"] = () => proof === "accepted" ? accepted :
+      proof === "unknown" ? { ...key, status: "unknown" } : missing;
+    const result = await client.submitInput(work);
+    expect(result.receipt.status).toBe(proof === "accepted" ? "accepted" : "unknown");
+    await client.submitInput(work);
+    expect(wire.requests(submit)).toHaveLength(proof === "missing" ? 2 : 1);
+    client.dispose();
+  },
+);
+
 test("a missing work receipt after handoff is not permission to replay the input", async () => {
   const w = new Wire();
   const c = await setup(w);

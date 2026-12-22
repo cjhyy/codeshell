@@ -628,6 +628,75 @@ test.each(["next", "retry"])("a rejected Hub head stays visible without blocking
   expect(new Set(f.keys()).size).toBe(3);
 });
 
+test.each(["claim", "submit-cancel", "submit-retry"])("Hub switches sessions with an outstanding queue %s", async phase => {
+  const f = await unverifiedInput(false, "held");
+  await f.status(true, 5);
+  await f.releaseReceipts();
+  expect(await f.attempt("waiting", true)).toBe(true);
+  const item = f.app().turnQueue!.state!.entries[0]!;
+  const socket = f.socket();
+  const normal = Socket.respond!;
+  const sent: unknown[] = [];
+  let delayed: Promise<unknown> | undefined;
+  const resolutions: unknown[] = [];
+  Socket.respond = (request, target) => {
+    const action = request.method === "session-v2/sessions/queue"
+      ? request.params.action as { kind: string; outcome?: string } : undefined;
+    if (action?.kind === "resolve") resolutions.push(action.outcome);
+    if (request.method === submit) {
+      sent.push(request.params.inputId);
+      if (phase !== "claim" && !delayed) {
+        // Lose the message after it leaves the page, before any Host reservation.
+        delayed = Promise.resolve({ id: request.id, error: { code: -32603, message: "unknown" } });
+        return;
+      }
+    }
+    const reply = normal(request, target);
+    if (action?.kind === "claim" && phase === "claim" && !delayed) {
+      // The real directory writer commits before the page gets its token.
+      delayed = Promise.resolve(reply);
+      return;
+    }
+    return reply;
+  };
+  await f.status(false, 6);
+  expect(delayed).toBeDefined();
+  const response = await delayed!;
+  await f.step(() => f.app().newSession());
+  expect(f.app().activeId).not.toBe(f.id);
+  expect(f.socket()).toBe(socket);
+  await f.step(() => socket.deliver(response));
+  expect(resolutions).toEqual([phase === "claim" ? "queued" : "unconfirmed"]);
+  expect(sent).toEqual(phase === "claim" ? [] : [item.clientMessageId]);
+  // Keep A busy on re-selection so we can inspect the actual stored head.
+  await f.status(true, 7);
+  await f.step(() => f.app().selectSession(f.id));
+  const head = f.app().turnQueue?.state?.entries[0];
+  expect(head).toMatchObject({ id: item.id, status: phase === "claim" ? "queued" : "uncertain" });
+  if (phase !== "claim") {
+    expect(head).toMatchObject({ removable: true, retryable: true });
+    await f.status(false, 8);
+    expect(sent).toEqual([item.clientMessageId]);
+    if (phase === "submit-retry") {
+      await f.step(() => f.app().turnQueue!.retry(item.id));
+      await f.releaseReceipts();
+      await f.status(false, 9);
+      expect(sent).toEqual([item.clientMessageId, item.clientMessageId]);
+      expect(f.tasks()).toEqual(["A", "waiting"]);
+      return;
+    }
+    await f.step(() => f.app().turnQueue!.cancel(item.id));
+    expect(f.app().turnQueue?.state?.entries ?? []).toEqual([]);
+    expect(f.tasks()).toEqual(["A"]);
+  } else {
+    expect(sent).toEqual([]);
+    await f.status(false, 8);
+    expect(f.tasks()).toEqual(["A", "waiting"]);
+  }
+  await f.status(false, 9);
+  expect(sent).toEqual([item.clientMessageId]);
+});
+
 test("explicitly queued Hub work waits for the new run to end and drains only once", async () => {
   const f = await unverifiedInput(false, "held");
   await f.status(true, 5);

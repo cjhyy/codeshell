@@ -14,6 +14,7 @@ type Entry = Omit<Snapshot["items"][number], "mine"> & {
   relayInput?: string;
 };
 type Row = { version: number; paused: number; entries: string };
+const hasPending = (entries: Entry[]) => entries.some(e => e.status !== "rejected");
 
 // The directory writer owns the transaction. Only the original authenticated
 // principal can get execution parameters. Never broadcast a claim token.
@@ -51,7 +52,7 @@ export function sessionQueue(
   const save = () => {
     // An explicit pause can precede an enqueue. Only draining a queue
     // clears the pause that belonged to its previous contents.
-    if (!entries.length && action.kind !== "pause") paused = false;
+    if (action.kind !== "pause" && !hasPending(entries)) paused = false;
     // Failures remain visible, behind the dispatchable prefix.
     entries.sort((a, b) => Number(a.status === "rejected") - Number(b.status === "rejected"));
     db.run("INSERT OR REPLACE INTO session_turn_queue VALUES (?, ?, ?, ?, ?)",
@@ -224,5 +225,5 @@ export function reconcileQueueInjections(
   if (remaining.length !== entries.length)
     db.run(`UPDATE session_turn_queue SET entries=?,version=version+1,
       paused=CASE WHEN ?=0 THEN 0 ELSE paused END WHERE sessionId=? AND incarnation=?`,
-      [JSON.stringify(remaining), remaining.length, sessionId, incarnation]);
+      [JSON.stringify(remaining), Number(hasPending(remaining)), sessionId, incarnation]);
 }

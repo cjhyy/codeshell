@@ -143,7 +143,8 @@ Claude 对 `b1696330c` 的增量静态复核确认 N-1 已闭环，第 2 步整�
 - Host 在原目录数据库内保存队列和已用键。入口在 `packages/host/src/services/session-turn-queue.ts`，目录通知复用 `session-directory-subscriptions.ts`。
 - 新版工作会话统一使用 `packages/session-client/src/queue.ts`。桌面经 `renderer/app/useWorkQueue.ts` 接入，手机和 Hub 共用 `packages/web/src/hooks/useSessionQueue.ts`。同一 Host 才共享队列。
 - `renderer/queuedInput.ts` 仍有界面投影、未登记草稿和兼容逻辑。`main/mobile-remote/turn-queue-host.ts` 和 `packages/server/src/mobile-remote/turn-queue.ts` 保留旧协议及 CLI 房间路径。第 4 至 6 步见目标架构。
-- Claude 对 `2532dc4b7` 的首审为 BLOCKED。修复覆盖交接中断、拒绝回执、空队列暂停和新手机连接旧电脑四项。对账以 Host 的回执和已发布历史为准，失联不触发自动重发。复审时核对[修复与回归](session-unification-step3-20261223.md#首审后的修复与回归)。
+- Claude 对 `2532dc4b7` 的首审为 BLOCKED。修复覆盖交接中断、拒绝回执、空队列暂停和新手机连接旧电脑四项。对账以 Host 的回执和已发布历史为准，失联不触发自动重发。见[修复与回归](session-unification-step3-20261223.md#首审后的修复与回归)。
+- 对 `58d84b3b8` 的复核仍有一项阻塞 R-1。切换 Hub 会话时原连接未断开，已领取的项需要在原授权下收尾。复现和修复见[Hub 切换会话时的交接](session-unification-step3-20261223.md#hub-切换会话时的交接)。
 
 ## 不能破坏的约定
 

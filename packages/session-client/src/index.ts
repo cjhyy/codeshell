@@ -459,6 +459,7 @@ export class SessionClient {
     const result = await c.wire.request("session-v2/sessions/queue", { hostId: c.hostId, sessionId, action });
     check(c === this.link && !this.isRevoked(sessionId) &&
       result.hostId === c.hostId && result.sessionId === sessionId, "Queue binding changed");
+    this.inputs.observeQueue(action, result);
     return result;
   }
   /** Binding-dependent reads are intentionally independent of model discovery. */
