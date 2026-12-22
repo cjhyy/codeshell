@@ -234,6 +234,46 @@ test.each(["unowned", "shared-native", "shared-external"] as const)(
   },
 );
 
+test.each(["recovered", "busy", "revoked"] as const)(
+  "spectator append retries only the busy history read (%s)",
+  async (mode) => {
+    const f = await fixture();
+    const { sessionId } = f.scope;
+    f.turn("prior", "active", false);
+    let reads = 0;
+    const { server, desktop } = f.endpoints({
+      ...f.adapter,
+      async readHistory(command) {
+        if (command.read === "sessions/open") {
+          reads++;
+          if (mode === "revoked" && reads === 2) server.setStreamView(sessionId, false);
+          if (reads === 1 || mode === "busy")
+            return { status: "sourceFailed", cause: "busy" } as Awaited<
+              ReturnType<typeof f.adapter.readHistory<typeof command>>
+            >;
+        }
+        return f.adapter.readHistory(command);
+      },
+    }, true, true, undefined, undefined, {
+      hostId: f.adapter.hostId,
+      workspace: (_target, _ctx, read) => read(f.main),
+      descriptor: () => undefined,
+      view: () => undefined,
+    });
+    server.setOwner(sessionId, 9);
+    server.setStreamView(sessionId, true);
+    expect(await desktop("initialize", hello)).toHaveProperty("result");
+    const reply = await desktop("session-v2/sessions/control", {
+      ...f.address,
+      action: { kind: "append", expectedRunId: "prior", inputId: "m", id: "draft", text: "next" },
+    });
+    if (mode === "recovered") expect(reply).toEqual({ result: { kind: "queued", turnId: "prior" } });
+    else expect(reply).toMatchObject({ error: { code: mode === "busy" ? -32012 : -32010 } });
+    expect(reads).toBe(mode === "busy" ? 4 : 2);
+    expect(f.calls.legacy).toBe(0);
+  },
+);
+
 test("losing the shared read during an append check cannot return queued or acquire ownership", async () => {
   const f = await fixture();
   const { sessionId } = f.scope;

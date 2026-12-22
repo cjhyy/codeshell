@@ -5,6 +5,7 @@ import {
   SessionRuntime, nativeSessionCapabilities, type SessionRuntimeAdapter,
 } from "@cjhyy/code-shell-host/session-v2";
 import type { ExternalRuntimeDescriptor } from "@cjhyy/code-shell-capability-coding/external-runtimes";
+import { withCurrentProjection } from "../../shared/current-projection.js";
 import { isDesktopSessionId } from "../../shared/disk-session-query.js";
 import { isQuickChatAddress } from "../../shared/desktop-agent-methods.js";
 import { parseExternalRuntimeModelKey } from "../../shared/external-runtime-models.js";
@@ -80,9 +81,14 @@ export class DesktopSessionRuntime {
     const reader = this.history?.reads.get(open);
     const checkDelivery = this.history?.checkDelivery;
     if (!reader || !checkDelivery || ctx.sessionProtocol !== 3) throw new HostRevokedError();
-    const snapshot = await reader.run(ctx, {
-      hostId, sessionId, initialTurnsPage: { limit: 1, itemsView: "notLoaded" },
-    }) as SessionV3Result<typeof open>;
+    // Output can advance while the Host opens history. Refresh only the
+    // snapshot under the original lease, never the append decision below.
+    const snapshot = await withCurrentProjection(
+      () => ctx.assertCurrent(),
+      async () => await reader.run(ctx, {
+        hostId, sessionId, initialTurnsPage: { limit: 1, itemsView: "notLoaded" },
+      }) as SessionV3Result<typeof open>,
+    );
     const current = (id: string) => {
       ctx.assertCurrent();
       checkDelivery(snapshot);
