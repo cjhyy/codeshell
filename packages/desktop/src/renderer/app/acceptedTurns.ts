@@ -25,8 +25,9 @@ export function untilTurnEnds(bucket: string, turnId: string): Promise<void> {
 }
 
 /**
- * A replaced connection may have lost the turn's last event. Ask the Host's
- * directory once per new connection; it says whether the Session still runs.
+ * A replaced connection may have lost the turn's last event. Use the
+ * listing the workbench publishes for that connection. A competing refresh
+ * would be refused while the directory is still loading.
  */
 function checkTurnAfterReconnect(
   { client }: WorkbenchPort,
@@ -34,26 +35,24 @@ function checkTurnAfterReconnect(
   sessionId: string,
   ended: () => void,
 ): () => void {
-  let hello = client.hello;
-  let active = true;
-  const stop = client.observe(() => {
-    if (!client.hello || client.hello === hello) return;
-    const current = (hello = client.hello);
-    void workbenchDirectory
-      .refresh()
-      .then((read) => {
-        if (!read || !active || client.hello !== current) return;
-        const row = workbenchDirectory
-          .project(projectId)
-          .sessions.find((entry) => (entry.engineSessionId ?? entry.id) === sessionId);
-        if (row && row.runStatus !== "running" && row.runStatus !== "waiting") ended();
-      })
-      .catch(() => {});
+  const authority = client.authorityEpoch;
+  const original = client.hello;
+  return workbenchDirectory.subscribe(() => {
+    const current = workbenchDirectory.connection();
+    if (
+      !current ||
+      current === original ||
+      current !== client.hello ||
+      client.authorityEpoch !== authority ||
+      client.isRevoked(sessionId)
+    )
+      return;
+    const row = workbenchDirectory
+      .project(projectId)
+      .sessions.find((entry) => entry.engineSessionId === sessionId);
+    const state = row?.directory?.runState;
+    if (state === "idle" || state === "failed") ended();
   });
-  return () => {
-    active = false;
-    stop();
-  };
 }
 
 /** Waits for the end of an accepted turn, even if its last event was lost. */

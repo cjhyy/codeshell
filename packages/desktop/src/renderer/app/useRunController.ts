@@ -1,7 +1,7 @@
 import { isSessionOperationUnsupported } from "@cjhyy/code-shell-session-client";
 import { followAcceptedTurn, untilTurnEnds } from "./acceptedTurns";
 import { workbenchDirectory } from "../workbenchDirectory";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { acceptedTurnId, reportRunResult } from "./workbenchResult";
 import {
   readRetry,
@@ -1030,6 +1030,24 @@ export function useRunController({
     setQueuedInputs((prev) => setQueuedInputUnconfirmed(prev, activeBucket, id, false));
   };
 
+  // The workbench stays mounted across Host restarts. Keep unposted
+  // inputs in place until this port has published its authorized directory.
+  const listedPort = useSyncExternalStore(
+    workbenchDirectory.subscribe,
+    workbenchDirectory.connection,
+  );
+  const queueReady = (bucket: string) => {
+    if (!window.codeshell.sessionV3) return true;
+    const client = workbenchClient();
+    if (!listedPort || listedPort !== workbenchDirectory.connection() || listedPort !== client?.hello)
+      return false;
+    const { projectId, sessionId } = parsePanelBucket(bucket);
+    if (!sessionId || client.isRevoked(sessionId)) return false;
+    return workbenchDirectory
+      .project(projectId)
+      .sessions.some((row) => row.id === sessionId && !row.archived);
+  };
+
   const sendNextQueued = (bucket: string): void => {
     if (
       pendingLaunchesRef.current.has(bucket) ||
@@ -1137,7 +1155,7 @@ export function useRunController({
     )
       return;
     const queued = queuedInputs[activeBucket];
-    if (!queued || queued.length === 0) return;
+    if (!queued?.length || !queueReady(activeBucket)) return;
 
     if (busy) {
       // A relay (打断重发) was requested for this bucket: don't steer — the abort
@@ -1192,7 +1210,12 @@ export function useRunController({
               if (!steeredIdsRef.current.has(item.id)) return;
               steeredIdsRef.current.delete(item.id);
               injectedSteerIdsRef.current.delete(item.id);
-              if (modelErrorFor(bucket) || modelQueueRecovery.current.has(bucket)) return;
+              if (
+                !queueReady(bucket) ||
+                modelErrorFor(bucket) ||
+                modelQueueRecovery.current.has(bucket)
+              )
+                return;
               setQueuedInputs((prev) => removeQueuedInputById(prev, bucket, item.id));
               window.codeshell.log("steer.idle_downgrade.run_started", {
                 bucket,
@@ -1228,6 +1251,7 @@ export function useRunController({
     // !busy: no live run in the viewed conversation; send its next queued turn.
     sendNextQueued(activeBucket);
   }, [
+    listedPort,
     busy,
     activeBucket,
     activeSessionId,
@@ -1255,11 +1279,12 @@ export function useRunController({
       )
         continue;
       if (!queuedInputs[bucket]?.length || quickChatSessionIdFromBucket(bucket)) continue;
-      if (!parsePanelBucket(bucket).sessionId) continue;
+      if (!parsePanelBucket(bucket).sessionId || !queueReady(bucket)) continue;
       sendNextQueued(bucket);
       return; // one bucket per pass: its queue update re-runs this effect
     }
   }, [
+    listedPort,
     activeBucket,
     busyKeys,
     queuedInputs,
@@ -1636,7 +1661,8 @@ export function useRunController({
         recoveryBlocksRef.current.has(bucket) ||
         relayingBuckets.has(bucket) ||
         failedRelay.current.has(bucket) ||
-        !queuedInputs[bucket]?.length
+        !queuedInputs[bucket]?.length ||
+        !queueReady(bucket)
       )
         continue;
       const route = workbenchModelRoute(bucket);
@@ -1655,6 +1681,7 @@ export function useRunController({
       });
     }
   }, [
+    listedPort,
     busyKeys,
     queuedInputs,
     relayingBuckets,

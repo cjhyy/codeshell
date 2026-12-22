@@ -399,7 +399,9 @@ async function exercise(order) {
         assert.ok(original?.child && original.sameRef);
         const selected = () =>
           win.evaluate(() =>
-            localStorage.getItem("codeshell.selectedSession." + window.codeshell.workbenchSlot),
+            globalThis.localStorage.getItem(
+              "codeshell.selectedSession." + globalThis.codeshell.workbenchSlot,
+            ),
           );
         assert.equal(await selected(), original.sessionId);
         await fixture.assertWorker(app, { requireWorker: false });

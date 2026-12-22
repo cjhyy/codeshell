@@ -38,6 +38,7 @@ export function WorkbenchDirectoryGate({ children }: { children: ReactNode }) {
             window.codeshell.sessionV3!.unassignedProject,
             projects,
             (id) => client.isRevoked(id),
+            client.hello,
           );
           setMounted(epoch.current);
           setPhase("ready");
