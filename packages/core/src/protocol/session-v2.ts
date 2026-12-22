@@ -3,6 +3,7 @@ import { sessionItemLimits } from "../session/item-fold/limits.js";
 import { utf8Length } from "../session/item-fold/utf8.js";
 import { createResponse, ErrorCodes, type RpcRequest } from "./types.js";
 import {
+  sessionPermissionModes,
   sessionV3CapabilityFields,
   sessionV3Methods,
   sessionV3Notifications,
@@ -345,7 +346,18 @@ export const sessionV3 = {
     result: z.strictObject({ hostId: id, drafts: z.boolean(), goals: z.boolean(), quickChat: z.boolean() }),
   },
   "session-v2/sessions/prepareDraft": {
-    params: draftAddress,
+    params: z.union([
+      draftAddress,
+      draftAddress.extend({
+        // Only an update can carry a proof. The port supplies it, never the UI.
+        draftId: id.optional(),
+        settings: z.strictObject({
+          model: z.string().min(1).max(512).optional(),
+          permission: z.enum(sessionPermissionModes).optional(),
+          effort: z.string().min(1).max(64).optional(),
+        }),
+      }),
+    ]),
     result: draftAddress.extend({ draftId: id }),
   },
   "session-v2/sessions/discardDraft": {

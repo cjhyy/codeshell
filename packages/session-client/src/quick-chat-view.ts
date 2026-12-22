@@ -1,10 +1,11 @@
 import type { SessionClient, SessionView } from "./index.js";
+import type { QuickChatParent } from "./quick-chat.js";
 
 /** A tab can disappear while either the grant or the first history page is in flight.
  * Release just this view. The Host decides whether it was the last viewer. */
 export async function watchQuickChat(
   client: SessionClient,
-  parent: { projectId: string; sessionId: string },
+  parent: QuickChatParent,
   current: () => boolean,
 ) {
   const handle = await client.openQuickChat(parent);

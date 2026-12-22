@@ -1333,6 +1333,18 @@ function App() {
       sessionIndices,
       sessionIndicesRef,
       materializeActiveSessionForPanel,
+      draftSettings(bucket) {
+        const { projectId, sessionId } = parsePanelBucket(bucket);
+        const parent = workbenchDirectory.project(projectId).sessions.find((s) => s.id === sessionId);
+        if (!parent?.pendingFirstRun || parent.engineSessionId) return;
+        const route = workbenchModelRoute(bucket);
+        if ("reason" in route) throw Error(t("misc.app.reselectSessionModel"));
+        return {
+          ...(route.key && { model: route.key }),
+          ...(route.effort && { effort: route.effort }),
+          permission: toCorePermissionMode(permissionOverrides[bucket] ?? defaultPermissionMode),
+        };
+      },
       appendReviewDraft: composerTargets.appendText,
     },
     quickChat: {

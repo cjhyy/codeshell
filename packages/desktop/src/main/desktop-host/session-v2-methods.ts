@@ -697,10 +697,16 @@ export function sessionV2Methods(
     sessionId: (p) => parse("session-v2/sessions/prepareDraft", p).sessionId,
     async run(context, params) {
       if (!canDraft) throw new InvalidParams();
-      const scope = parse("session-v2/sessions/prepareDraft", params);
+      const request = parse("session-v2/sessions/prepareDraft", params);
+      const { hostId, projectId, sessionId } = request;
+      const scope = { hostId, projectId, sessionId };
+      if ("settings" in request && !request.draftId) throw new InvalidParams();
       return projectRead(scope, desktop(context), async (_ids, _scope, _workspace, current, roots) => {
         current();
-        const draftId = await storage.prepareDesktopDraft!(scope, primaryRoot(roots));
+        const draftId = await storage.prepareDesktopDraft!(scope, {
+          ...primaryRoot(roots),
+          ...("settings" in request && { draftId: request.draftId, settings: request.settings }),
+        });
         if (!draftId) throw new HostRevokedError();
         return { ...scope, draftId };
       });

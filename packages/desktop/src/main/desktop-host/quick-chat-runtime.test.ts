@@ -24,8 +24,9 @@ const grant = (): BusinessGrant => ({
   assertCurrent() {},
 });
 
-async function setup() {
+async function setup(draft = false) {
   const f = await fixture();
+  const parentId = draft ? "s-test-" + randomUUID() : f.scope.sessionId;
   const { db } = storage();
   const root = f.manager.getStorageDir();
   const state = { model: "first", trusted: true };
@@ -73,12 +74,12 @@ async function setup() {
     ),
     admissions: {
       async admit(request) {
-        expect(request.sessionId).toBe(f.scope.sessionId);
-        expect(request.requested).toEqual({});
+        expect(request.sessionId).toBe(parentId);
+        if (!draft) expect(request.requested).toEqual({});
         return {
           admission: {
-            model: state.model,
-            permissionMode: "default",
+            model: (request.requested.model as string | undefined) ?? state.model,
+            permissionMode: request.requested.permission === "plan" ? "plan" : "default",
             planMode: false,
             modelExplicit: true,
             registration: "parent",
@@ -88,7 +89,7 @@ async function setup() {
       },
       async assertCurrent(request, checked) {
         if (
-          request.sessionId !== f.scope.sessionId ||
+          request.sessionId !== parentId ||
           !state.trusted ||
           checked.settingsRevision !== state.model
         )
@@ -106,6 +107,8 @@ async function setup() {
   const { desktop, server, methods, phone, mobile } = f.endpoints(
     {
       ...f.adapter,
+      prepareDesktopDraft: (...args) => db.request("session-v2/prepareDesktopDraft", args),
+      stageDraftSettings: (...args) => db.request("session-v2/stageDraftSettings", args),
       quickChat,
       inputReservation: (...args) => db.request("session-v2/inputReservation", args),
       inputEvidence: (key, token) => db.request("session-v2/inputEvidence", { ...key, token }),
@@ -135,8 +138,38 @@ async function setup() {
       });
     return { sessionId, send, target, view };
   };
-  return { f, state, calls, runs, desktop, start, files, root, server, methods, phone, mobile };
+  return { f, parentId, state, calls, runs, desktop, start, files, root, server, methods, phone, mobile };
 }
+
+test("Quick Chat follows only the proven draft's current choices and refuses external models", async () => {
+  const { f, desktop, parentId, runs, root } = await setup(true);
+  const prepare = "session-v2/sessions/prepareDraft";
+  const scope = { ...f.scope, sessionId: parentId };
+  const proof = sessionV3[prepare].result.parse(result(await desktop(prepare, scope)));
+  const choices = (model: string, permission = "plan", draftId = proof.draftId) =>
+    desktop(prepare, { ...scope, draftId, settings: { model, permission } });
+  expect(await choices("native", "plan", "stale")).toHaveProperty("error");
+  expect(await choices("native", "invalid")).toHaveProperty("error");
+  expect(result(await choices("codex/test"))).toEqual(proof);
+  expect(result(await desktop(open, proof))).toEqual({ kind: "unsupported", operation: "quickChat" });
+  expect(runs).toHaveLength(0);
+  expect(result(await choices("custom-native"))).toEqual(proof);
+  const view = sessionV3[open].result.parse(result(await desktop(open, proof)));
+  if (view.kind !== "open") throw Error("missing draft view");
+  const sessionId = view.childSessionId;
+  cleanup.push(() => rmSync(join(root, sessionId), { recursive: true, force: true }));
+  for (const model of ["custom-native", "another-native"]) {
+    if (runs.length) expect(result(await choices(model))).toEqual(proof);
+    const reply = await desktop(submit, {
+      ...scope, sessionId, operationId: model, inputId: model, channel: "session",
+      input: { text: "question", target: { kind: "quickChat", ref: view.ref } },
+    });
+    expect(result(reply)).toMatchObject({ receipt: { status: "accepted" } });
+    expect(runs.at(-1)).toMatchObject({ settings: { model, permissionMode: "plan" } });
+  }
+  expect(runs).toHaveLength(2);
+  expect(existsSync(join(root, parentId))).toBe(false);
+});
 
 test("a paired viewer joins the desktop child without borrowing a window or another socket", async () => {
   const { f, calls, runs, start, desktop, mobile, phone } = await setup();

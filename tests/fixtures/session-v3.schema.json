@@ -139,20 +139,70 @@
           "type": "object",
           "properties": {
             "params": {
-              "type": "object",
-              "properties": {
-                "hostId": {
-                  "$ref": "#/$defs/__schema1"
+              "anyOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "hostId": {
+                      "$ref": "#/$defs/__schema1"
+                    },
+                    "projectId": {
+                      "$ref": "#/$defs/__schema1"
+                    },
+                    "sessionId": {
+                      "$ref": "#/$defs/__schema1"
+                    }
+                  },
+                  "required": ["hostId", "projectId", "sessionId"],
+                  "additionalProperties": false
                 },
-                "projectId": {
-                  "$ref": "#/$defs/__schema1"
-                },
-                "sessionId": {
-                  "$ref": "#/$defs/__schema1"
+                {
+                  "type": "object",
+                  "properties": {
+                    "hostId": {
+                      "$ref": "#/$defs/__schema1"
+                    },
+                    "projectId": {
+                      "$ref": "#/$defs/__schema1"
+                    },
+                    "sessionId": {
+                      "$ref": "#/$defs/__schema1"
+                    },
+                    "draftId": {
+                      "$ref": "#/$defs/__schema1"
+                    },
+                    "settings": {
+                      "type": "object",
+                      "properties": {
+                        "model": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 512
+                        },
+                        "permission": {
+                          "type": "string",
+                          "enum": [
+                            "default",
+                            "acceptEdits",
+                            "dontAsk",
+                            "bypassPermissions",
+                            "auto",
+                            "plan"
+                          ]
+                        },
+                        "effort": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 64
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": ["hostId", "projectId", "sessionId", "settings"],
+                  "additionalProperties": false
                 }
-              },
-              "required": ["hostId", "projectId", "sessionId"],
-              "additionalProperties": false
+              ]
             },
             "result": {
               "type": "object",

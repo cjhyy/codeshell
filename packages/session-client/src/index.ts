@@ -21,6 +21,7 @@ import { QuickChatViews, type QuickChatParent } from "./quick-chat.js";
 import type { History } from "./history.js";
 
 export type { SessionView, SessionState } from "./session.js";
+export type { QuickChatDraftSettings } from "./quick-chat.js";
 export type { DirectoryView, DirectoryOptions } from "./directory.js";
 export { watchQuickChat, quickChatBusy, quickChatRunId, type QuickChatView } from "./quick-chat-view.js";
 export { SessionInputFeatures } from "./input-features.js";

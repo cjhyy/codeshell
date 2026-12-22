@@ -17,6 +17,7 @@ import {
 } from "../chat/anchorBuckets";
 import { workbenchClient } from "../session-connection";
 import { openPanelQuickChat } from "./quickChatPanelView";
+import type { QuickChatDraftSettings } from "@cjhyy/code-shell-session-client";
 import type { OpenCliSessionEventDetail } from "../cc-room/types";
 import { nextOpenCliSessionNonce, resolveOpenCliSessionBucket } from "../cc-room/openCliSession";
 import {
@@ -60,6 +61,7 @@ interface Params {
     sessionIndices: Record<string, SessionIndex>;
     sessionIndicesRef: MutableRefObject<Record<string, SessionIndex>>;
 
+    draftSettings?: (bucket: string) => QuickChatDraftSettings | undefined;
     /** Materialize the active draft and return its real session bucket. */
     materializeActiveSessionForPanel: () => string | null;
     /** Write a review directly to its captured bucket, avoiding global seed races. */
@@ -208,6 +210,8 @@ export function usePanelBuckets({ sessions, quickChat, controls, stream, shell }
     [],
   );
 
+  const readDraftSettings = useRef(sessions.draftSettings);
+  readDraftSettings.current = sessions.draftSettings;
   const startQuickChatCreation = useCallback(
     async (session: QuickChatSessionRef) => {
       const { key, creationNonce: nonce, sourceSessionId, ownerBucket } = session;
@@ -220,7 +224,11 @@ export function usePanelBuckets({ sessions, quickChat, controls, stream, shell }
           throw Error(t("panels.quickChat.forkFailedHint"));
         const binding = await openPanelQuickChat(
           client,
-          { sessionId: sourceSessionId, projectId },
+          {
+            sessionId: sourceSessionId,
+            projectId,
+            draftSettings: () => readDraftSettings.current?.(ownerBucket),
+          },
           current,
         );
         if (!binding) return;

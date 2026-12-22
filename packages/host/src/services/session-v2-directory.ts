@@ -129,6 +129,9 @@ export class SessionV2Directory {
   readonly hostId: string;
   readonly directory: SessionDirectoryQuery;
   readonly quickChats: QuickChatDirectory;
+  // Unsent choices belong to the live draft. The client supplies them again
+  // on reattachment. The creating input alone seeds the registered row.
+  private readonly draftChoices = new Map<string, SessionSettingChoices>();
   private readonly archives: DirectoryArchives;
 
   constructor(
@@ -612,7 +615,10 @@ export class SessionV2Directory {
       if (draft.projectId !== projectId || draft.principal !== principal ||
           draft.rootId !== rootId || draft.identity !== identity || draft.incarnation !== access.draftId)
         return null;
-      return { incarnation: draft.incarnation, draft: true, source: { origin: "unknown" }, settings: {} };
+      return {
+        incarnation: draft.incarnation, draft: true, source: { origin: "unknown" },
+        settings: { ...this.draftChoices.get(draft.incarnation) },
+      };
     }
     const current = this.quickChatSession(access, sessionId);
     if (!current || current.state.ephemeral) return null;
@@ -823,15 +829,22 @@ export class SessionV2Directory {
    * id to an authorized creation, and a later open failure never issues one. */
   prepareDesktopDraft(
     { hostId, projectId, sessionId }: Pick<SessionInputKey, "hostId" | "projectId" | "sessionId">,
-    { rootId, identity }: DraftScope,
+    { rootId, identity, draftId, settings }: DraftScope,
   ): string | null {
     return this.db.transaction(() => {
       if (hostId !== this.hostId || !/^s-[a-z0-9]{1,12}-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(sessionId) ||
           !identity || !rootId || this.registeredProject(sessionId)) return null;
       const prior = this.draft(sessionId);
-      if (prior)
-        return prior.principal === "desktop" && prior.projectId === projectId &&
-          prior.rootId === rootId && prior.identity === identity ? prior.incarnation : null;
+      if (prior) {
+        if (prior.principal !== "desktop" || prior.projectId !== projectId ||
+            prior.rootId !== rootId || prior.identity !== identity) return null;
+        if (settings || draftId) {
+          if (!settings || draftId !== prior.incarnation) return null;
+          this.draftChoices.set(draftId, { ...settings });
+        }
+        return prior.incarnation;
+      }
+      if (settings || draftId) return null;
       if (existsSync(join(this.root, sessionId, "state.json"))) return null;
       const id = randomUUID();
       this.db.run("INSERT INTO mobile_session_drafts VALUES (?, ?, ?, ?, ?, ?)", [
@@ -875,6 +888,7 @@ export class SessionV2Directory {
       this.db.run('DELETE FROM ' + table + ' WHERE token IN (' + tokens + ')', [sessionId, incarnation]);
     this.db.run("DELETE FROM session_inputs WHERE sessionId=? AND incarnation=?", [sessionId, incarnation]);
     this.db.run("DELETE FROM mobile_session_drafts WHERE sessionId=? AND incarnation=?", [sessionId, incarnation]);
+    this.draftChoices.delete(incarnation);
     return true;
   }
 
@@ -1278,6 +1292,7 @@ export class SessionV2Directory {
       [incarnation, sessionId, draft.incarnation],
     );
     this.db.run("DELETE FROM mobile_session_drafts WHERE sessionId = ?", [sessionId]);
+    this.draftChoices.delete(draft.incarnation);
   }
 
   rejectInput(key: SessionInputKey, token: string, message: string) {

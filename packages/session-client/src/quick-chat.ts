@@ -10,7 +10,15 @@ import { check, code, type Connection } from "./protocol.js";
 const open = "session-v2/sessions/openQuickChat";
 const close = "session-v2/sessions/closeQuickChat";
 type Opened = Extract<SessionV3Result<typeof open>, { kind: "open" }>;
-export type QuickChatParent = Omit<SessionV3Params<typeof open>, "hostId" | "ref">;
+const prepare = "session-v2/sessions/prepareDraft";
+export type QuickChatDraftSettings = Extract<
+  SessionV3Params<typeof prepare>,
+  { settings: unknown }
+>["settings"];
+export type QuickChatParent = Omit<SessionV3Params<typeof open>, "hostId" | "ref"> & {
+  /** Read the composer's current choices only while its parent is unsent. */
+  draftSettings?(): QuickChatDraftSettings | undefined;
+};
 type Question = Pick<SessionInput, "inputId" | "operationId"> & {
   text: string;
   displayText?: string;
@@ -53,6 +61,29 @@ export class QuickChatViews {
     private readonly forgetChild: (sessionId: string) => void,
   ) {}
 
+  private async syncDraft(c: Connection, parent: QuickChatParent) {
+    const settings = parent.draftSettings?.();
+    if (!settings) return;
+    const { sessionId, projectId } = parent;
+    const { hostId } = c;
+    this.authorize(parent);
+    const proof = await c.wire.request(prepare, { hostId, projectId, sessionId, settings });
+    check(
+      this.current() === c &&
+        proof.hostId === hostId &&
+        proof.projectId === projectId &&
+        proof.sessionId === sessionId,
+    );
+    const current = parent.draftSettings?.();
+    check(
+      current &&
+        current.model === settings.model &&
+        current.permission === settings.permission &&
+        current.effort === settings.effort,
+      "Draft choices changed",
+    );
+  }
+
   private async request(c: Connection, parent: QuickChatParent, previous?: Opened) {
     this.authorize(parent);
     const { hostId, wire } = c;
@@ -70,6 +101,7 @@ export class QuickChatViews {
     )
       return unsupported;
     const { sessionId, projectId, draftId } = parent;
+    if (parent.draftSettings) await this.syncDraft(c, parent);
     this.authorize(parent);
     const reply = await wire.request(open, {
       hostId,
@@ -133,6 +165,7 @@ export class QuickChatViews {
     };
     const client = this.client;
     const watch = () => this.watch(active(), sessionId);
+    const syncDraft = () => this.syncDraft(active(), address);
     return {
       kind: "open" as const,
       connected: () => this.views.has(binding) && this.current() === binding.connection,
@@ -143,6 +176,15 @@ export class QuickChatViews {
         return view;
       },
       async submit({ operationId, inputId, text, displayText, attachments }) {
+        if (address.draftSettings) {
+          try {
+            await syncDraft();
+          } catch (error) {
+            throw Object.assign(Error("Parent draft settings unavailable", { cause: error }), {
+              delivery: "not_sent",
+            });
+          }
+        }
         active();
         return client.submitInput({
           hostId,

@@ -47,7 +47,7 @@ export function desktopQuickChats(options: Options): QuickChatEndpoints {
   const request = (parent: QuickChatParent, access: QuickChatAccess): RunAdmissionRequest => ({
     sessionId: access.sessionId,
     version: 3,
-    requested: {},
+    requested: parent.draft ? parent.settings : {},
     ...(parent.draft && { created: { mainRoot: access.cwd } }),
   });
   function native(parent: QuickChatParent, access: QuickChatAccess, model?: string) {
@@ -101,6 +101,10 @@ export function desktopQuickChats(options: Options): QuickChatEndpoints {
             !current ||
             current.incarnation !== target.incarnation ||
             current.parent.incarnation !== parent.incarnation ||
+            (parent.draft && (!current.parent.draft ||
+              current.parent.settings.model !== parent.settings.model ||
+              current.parent.settings.permission !== parent.settings.permission ||
+              current.parent.settings.effort !== parent.settings.effort)) ||
             (current.parent.workspace?.root ?? access.cwd) !== cwd
           )
             throw new HostRevokedError();

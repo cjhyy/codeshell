@@ -48,7 +48,7 @@ async function setup() {
         case "session-v2/sessions/inputCapabilities":
           return { hostId, drafts: true, goals: true, quickChat: flags.supported };
         case "session-v2/sessions/prepareDraft":
-          return { ...params, draftId: "proof" };
+          return { hostId, projectId: params.projectId, sessionId: params.sessionId, draftId: "proof" };
         case "session-v2/sessions/discardDraft":
           if (flags.refuse) throw Error("first input in flight");
           return { discarded: true };
@@ -113,6 +113,29 @@ test("a view grant stays on the port that opened it, including a draft before it
   await expect(port.run(submit, command)).rejects.toThrow();
   expect(sent(submit)).toHaveLength(1);
   expect(sent("session-v2/sessions/inputCapabilities")).toHaveLength(1);
+});
+
+test("a draft synchronizes the parent's current choices before opening and each quick input", async () => {
+  const { port, client, sent } = await setup();
+  const sessionId = port.createDraftId(parent.projectId);
+  const prepare = "session-v2/sessions/prepareDraft";
+  const scope = { ...parent, sessionId };
+  let model = "first";
+  const view = await client.openQuickChat({
+    ...scope,
+    draftSettings: () => ({ model, permission: "plan" }),
+  });
+  if (view.kind !== "open") throw Error("missing Quick Chat view");
+  expect(sent(prepare).at(-1)).toEqual({
+    ...scope, hostId, draftId: "proof", settings: { model, permission: "plan" },
+  });
+  model = "second";
+  await view.submit(pending);
+  expect(sent(prepare).at(-1)).toEqual({
+    ...scope, hostId, draftId: "proof", settings: { model, permission: "plan" },
+  });
+  expect(sent(submit)[0]?.input).toEqual({ text: "hello", target });
+  await view.close();
 });
 
 test("discard uses the issued proof, keeps refused drafts and revokes their views on success", async () => {

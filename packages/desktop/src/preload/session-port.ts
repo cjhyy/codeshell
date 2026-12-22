@@ -609,6 +609,19 @@ export class DesktopSessionPort {
     check();
     if (method === "session-v2/sessions/inputCapabilities" && this.features)
       return await this.features.capabilities() as SessionV3Result<M>;
+    if (method === "session-v2/sessions/prepareDraft") {
+      const update = sessionV3[method].params.parse(p);
+      if (!("settings" in update) || update.draftId) throw invalid();
+      const draft = await this.workDraft(update.sessionId, update.projectId);
+      if (!draft) throw revoked();
+      check();
+      const reply = await this.exchange(method, { ...update, draftId: draft.draftId }, check);
+      check();
+      const result = sessionV3[method].result.parse(reply);
+      if (result.draftId !== draft.draftId ||
+          this.drafts.get(update.sessionId)?.draftId !== draft.draftId) throw revoked();
+      return result as SessionV3Result<M>;
+    }
     if (method === quickOpen || method === quickClose || method === stop)
       return await this.quickCommand(method, p, check) as SessionV3Result<M>;
     if (method === submit || method === receipt) {
