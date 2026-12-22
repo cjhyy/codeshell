@@ -549,6 +549,30 @@ test("a phone input holds its Session's place until the worker takes it", async 
   expect(commands.size).toBe(0);
 });
 
+test.each(["codex/test", "claude-code/test"])(
+  "a changed handoff returns the same receipt and dispatches the winning context once: %s", async model => {
+    const calls: unknown[] = [];
+    const h = await host(async (channel, params, ctx) => {
+      calls.push({ channel, params });
+      ctx.progress!.handedOff();
+      h.record("paged", params);
+      ctx.progress!.accepted();
+      return new Promise(() => {});
+    });
+    const key = h.key("paged");
+    const send = (initialContext: string) => h.desktop(submit, {
+      ...key, channel: "work", input: { task: "hi", model, initialContext },
+    });
+    const accepted = { receipt: { ...key, status: "accepted", turnId: "turn-paged" } };
+    expect(result(await send("earlier and recent"))).toEqual(accepted);
+    expect(result(await send("recent"))).toEqual(accepted);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({
+      channel: "external", params: { text: "hi", startup: { modelKey: model, initialContext: "earlier and recent" } },
+    });
+  },
+);
+
 test("a late original work request after a project reorder returns the accepted turn", async () => {
   let calls = 0;
   const h = await host(async (_channel, params, ctx) => {

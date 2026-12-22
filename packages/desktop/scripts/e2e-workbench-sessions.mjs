@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdir, writeFile, readFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { delimiter, join, resolve } from "node:path";
 import { prepareConfinedElectronFixture } from "./confined-electron-fixture.mjs";
 import { registerFixtureSessions, seedFixtureProjects } from "./workbench-directory-fixture.mjs";
+import { installExternalCliFixture } from "./external-cli-fixture.mjs";
 import { seedHistory } from "./history-page-acceptance.mjs";
 import { startMockProviderServer } from "./mock-provider-server.mjs";
 import {
@@ -111,6 +112,7 @@ function observePorts({ app, MessageChannelMain, session, ipcMain, utilityProces
             channel: p.channel,
             operationId: p.operationId,
             targetIds: p.input?.sessionMessageTargets?.map(target => target.sessionId),
+            handoffStart: p.input?.initialContext?.match(/USER: Question (\d+)/)?.[1],
             model: p.model ?? p.input?.model,
           };
           calls.push(call);
@@ -170,8 +172,9 @@ function observePorts({ app, MessageChannelMain, session, ipcMain, utilityProces
 
 async function exercise(order) {
   const isolated = await makeIsolatedElectronHome("workbench-sessions-");
-  const title = "归档记录",
-    reply = "Archived fixture answer";
+  const handoffRetry = order === "queue-handoff" || order === "queue-handoff-reload";
+  const title = handoffRetry ? "Handoff history" : "归档记录",
+    reply = handoffRetry ? "Handoff fixture answer" : "Archived fixture answer";
   const inputs = ["First workbench turn", "Second workbench turn"];
   const answers = ["First local answer", "Second local answer"];
   const privateQuestions = ["First private question", "Second private question"];
@@ -234,7 +237,12 @@ async function exercise(order) {
       `(${observePorts.toString()})(require("electron"), ${JSON.stringify(gatePreload)});`,
     );
     await seedOfflinePluginBootstrap(isolated.codeShellHome);
-    await seedHistory(isolated, "history-proof", title, "Archived fixture input", reply);
+    const cli = handoffRetry ? await installExternalCliFixture(join(isolated.home, "fake-cli")) : null;
+    if (cli) await cli.script([{ text: answers[1], expectedInput: inputs[1] }]);
+    await seedHistory(
+      isolated, "history-proof", title, cli ? "History fixture input" : "Archived fixture input", reply,
+      cli ? { archived: false, settings: { model: "claude-code/sonnet" } } : undefined,
+    );
     if (projectRetry) {
       const path = join(isolated.home, "retry-project");
       await mkdir(path);
@@ -266,7 +274,12 @@ async function exercise(order) {
     app = await launchCodeShellElectron({
       appDir,
       ...isolated,
-      env: fixture.env,
+      env: cli ? {
+        ...fixture.env,
+        PATH: cli.bin + delimiter + fixture.env.PATH,
+        CODE_SHELL_EXTERNAL_CLI_DIR: cli.bin,
+        ...(process.platform !== "linux" && { CODESHELL_E2E_MOCK_KEYCHAIN: "1" }),
+      } : fixture.env,
       mainEntry: fixture.mainEntry,
       mainBootstrap,
     });
@@ -449,6 +462,70 @@ async function exercise(order) {
       if (state.modelConnectionId !== undefined) assert.equal(state.modelConnectionId, expected[i]);
       assert.equal(state.turnSeq, i + 1);
       await shot("turn-" + i);
+    }
+    // Lose a claimed input before reservation, then change just the history
+    // window. The real workbench and the fake CLI must agree on the new page.
+    if (handoffRetry) {
+      const reload = order === "queue-handoff-reload";
+      report.sessionId = "history-proof";
+      report.nextInput = randomUUID();
+      const selectHistory = async () => {
+        await win.locator("aside").getByText(title, { exact: true }).first().click();
+        await feed.getByText(reply, { exact: true }).waitFor();
+        await feed.locator('[data-page="older"]').waitFor();
+        assert.equal(await turns.count(), 10);
+        await chat.locator('button[data-active-model="claude-code/sonnet"]').waitFor();
+        await chat.getByText(/正在读取此会话的模型/).waitFor({ state: "hidden" });
+      };
+      const older = async () => {
+        await feed.locator('[data-page="older"]').click();
+        await feed.getByText("Question 1", { exact: true }).waitFor();
+        assert.equal(await turns.count(), 12);
+      };
+      await selectHistory();
+      if (reload) await older();
+      const { generation } = await queue({ kind: "read" });
+      await app.evaluate((_, id) => { globalThis.dropQueued = id; }, report.nextInput);
+      await queue({
+        kind: "enqueue", generation,
+        item: { id: report.nextInput, inputId: report.nextInput, text: inputs[1] },
+      });
+      const retry = win.locator('[data-queued-unconfirmed="true"] button');
+      await retry.waitFor();
+      const attempts = async () => (await ports()).flatMap(p => p.calls)
+        .filter(c => c.method === submit && c.inputId === report.nextInput);
+      const [lost] = await attempts();
+      assert.equal(lost?.dropped, true);
+      assert.equal(lost.channel, "work");
+      assert.equal(lost.model, "claude-code/sonnet");
+      assert.equal(lost.handoffStart, reload ? "1" : "3");
+      if (reload) {
+        await win.reload();
+        await selectHistory();
+        assert.ok((await ports()).length > 1);
+      } else await older();
+      await retry.waitFor();
+      assert.equal((await attempts()).length, 1);
+      assert.equal((await cli.invocations()).length, 0);
+      await retry.click();
+      await feed.getByText(answers[1], { exact: true }).first().waitFor({ timeout: 23000 });
+      const turnId = await turns.last().getAttribute("data-turn-id");
+      assert.equal((await acceptedTurn(turnId)).inputId, report.nextInput);
+      const posts = await attempts();
+      assert.equal(posts.length, 2);
+      assert.equal(posts[1].handoffStart, reload ? "3" : "1");
+      assert.equal(posts[1].model, lost.model);
+      assert.equal(posts[1].operationId, lost.operationId);
+      const executions = await cli.invocations();
+      assert.equal(executions.length, 1);
+      assert.equal(executions[0].expectedInputOccurrences, 1);
+      assert.equal(executions[0].prompt.match(/USER: Question (\d+)/)?.[1], posts[1].handoffStart);
+      report.externalExecutions = executions.length;
+      await fixture.assertWorker(app, { requireWorker: false });
+      assert.deepEqual((await queue({ kind: "read" })).items, []);
+      assert.deepEqual(delivered, []);
+      console.log("PASS", order);
+      return;
     }
     if (order.startsWith("draft-")) {
       // Exercise both an explicit choice and a fresh profile lookup.
@@ -833,6 +910,8 @@ const orders = [
   "queue-retry",
   "queue-retry-reload",
   "queue-retry-unassigned",
+  "queue-handoff",
+  "queue-handoff-reload",
   "draft-reconnect",
   "draft-discard",
   "draft-picked",

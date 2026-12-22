@@ -276,11 +276,10 @@ export function encodeSessionInputIntent({
   channel,
   input,
 }: Pick<SessionInput, "channel" | "input">) {
-  // The workbench rebuilds this routing directory on every attempt. Peer
-  // activity and titles can change without changing the user's operation.
-  // Keep the live directory on the wire and compare every other field.
-  if (channel === "work" && Object.hasOwn(input, "sessionMessageTargets")) {
-    const { sessionMessageTargets: _targets, ...intent } = input;
+  // The workbench regenerates the peer directory and loaded history on
+  // every attempt. Keep both on the wire, outside the user's input identity.
+  if (channel === "work") {
+    const { sessionMessageTargets: _targets, initialContext: _history, ...intent } = input;
     input = intent;
   }
   return JSON.stringify([channel, input], (_key, value: unknown) =>

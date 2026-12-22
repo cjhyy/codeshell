@@ -1789,7 +1789,7 @@ const changedWorkInputs: Record<string, object> = {
 };
 test.each([
   "same window", "reload", "Host restart", "accepted", "unknown", "retired port",
-  "old digest", ...Object.keys(changedWorkInputs),
+  "old digest", "old handoff digest", "paged history", "accepted after paging", ...Object.keys(changedWorkInputs),
 ])(
   "workbench claimed queue retry only posts an unchanged missing input once (%s)", async scenario => {
     let page = setup();
@@ -1816,8 +1816,10 @@ test.each([
     const self = { sessionId: key.sessionId, title: "Current", workspaceRoot: "/workspace" };
     const peer = { ...self, sessionId: "peer", title: "Peer" };
     let sessionMessageTargets = [self, peer];
+    const external = ["paged history", "accepted after paging", "old handoff digest"].includes(scenario);
+    const handoff = { model: "claude-code/sonnet", initialContext: "recent" };
     const run = (extra = {}) => page.host.submitWorkInput("work", {
-      sessionMessageTargets,
+      ...(external ? handoff : { sessionMessageTargets }),
       sessionId: key.sessionId, clientMessageId: key.inputId, task: draft.text, projectId: scope.projectId, ...extra,
     });
     const stage = () => owner.client.stageInput({ ...key, channel: "work", input: { text: draft.text } });
@@ -1829,12 +1831,17 @@ test.each([
     expect((await owner.client.getInputReceipt(key)).status).toBe("missing");
     const original = await attempts.get(slot);
     expect(original?.key).toEqual(key);
-    if (scenario === "old digest") {
-      // Simulate an upgraded profile whose original digest included the directory.
-      const old = JSON.stringify(["work", { projectId: scope.projectId, sessionMessageTargets, task: draft.text }]);
+    if (scenario === "old digest" || scenario === "old handoff digest") {
+      // The old writer included the generated field. Preserve that exact
+      // fingerprint on upgrade, even after the current view has changed.
+      const fields = external
+        ? { initialContext: handoff.initialContext, model: handoff.model, projectId: scope.projectId, task: draft.text }
+        : { projectId: scope.projectId, sessionMessageTargets, task: draft.text };
+      const old = JSON.stringify(["work", fields]);
       await attempts.forget(slot, original!);
       await attempts.claim(slot, { key, digest: createHash("sha256").update(old).digest("hex") });
     }
+    handoff.initialContext = "earlier and recent";
     sessionMessageTargets = scenario === "same window" ? [peer, self]
       : scenario === "reload" ? [self, { ...peer, title: "Renamed" }]
       : [{ ...peer, sessionId: "added" }, self, peer];
@@ -1862,8 +1869,9 @@ test.each([
     } else {
       const next = stage();
       next.posted();
-      if (scenario === "accepted" || scenario === "unknown") proof = scenario;
-      if (scenario === "old digest" || Object.hasOwn(changedWorkInputs, scenario)) {
+      if (scenario === "accepted" || scenario === "accepted after paging") proof = "accepted";
+      if (scenario === "unknown") proof = "unknown";
+      if (scenario.endsWith("digest") || Object.hasOwn(changedWorkInputs, scenario)) {
         const changes = changedWorkInputs[scenario];
         expect(await run(changes).catch(e => e)).toMatchObject({
           message: scenario === "task" ? "Input identity conflict" : "Input operation conflicts with a previous submission",
@@ -1878,6 +1886,6 @@ test.each([
         expect(await attempts.get(slot)).toBeUndefined();
       }
     }
-    expect(posts).toBe(["same window", "reload", "Host restart"].includes(scenario) ? 2 : 1);
+    expect(posts).toBe(["same window", "reload", "Host restart", "paged history"].includes(scenario) ? 2 : 1);
   },
 );

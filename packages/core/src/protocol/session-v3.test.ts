@@ -18,7 +18,7 @@ import {
 import { sessionItem, sessionTurn } from "./session-v3-items.js";
 import snapshot from "../../../../tests/fixtures/session-v3.schema.json";
 
-test("work input identity excludes only the live project directory", () => {
+test("work input identity excludes the live project directory", () => {
   const targets = [{ sessionId: "peer", title: "Before", workspaceRoot: "/workspace" }];
   const input = { task: "send", projectId: "project", sessionMessageTargets: targets };
   const encode = (fields: typeof input | Record<string, string>) =>
@@ -33,6 +33,25 @@ test("work input identity excludes only the live project directory", () => {
     channel: "work", input: { task: "send", attachments: [{ sessionMessageTargets: title }] },
   });
   expect(nested("new")).not.toBe(nested("old"));
+});
+
+test("work input identity ignores only top-level history handoff across page changes", () => {
+  const input = { task: "go", model: "codex/test", initialContext: "recent" };
+  const expanded = { ...input, initialContext: "older and recent" };
+  const work = encodeSessionInputIntent({ channel: "work", input });
+  expect(encodeSessionInputIntent({ channel: "work", input: expanded })).toBe(work);
+  expect(encodeSessionInputIntent({ channel: "work", input: { task: "go", model: "codex/test" } })).toBe(work);
+  expect(input.initialContext).toBe("recent");
+  expect(encodeSessionInputIntent({ channel: "work", input: { ...expanded, task: "stop" } })).not.toBe(work);
+  for (const channel of ["native", "mobile", "external"] as const) {
+    expect(encodeSessionInputIntent({ channel, input })).not.toBe(
+      encodeSessionInputIntent({ channel, input: expanded }),
+    );
+  }
+  const nested = (initialContext: string) => encodeSessionInputIntent({
+    channel: "work", input: { task: "go", attachments: [{ initialContext }] },
+  });
+  expect(nested("recent")).not.toBe(nested("older and recent"));
 });
 
 const address = { hostId: "host-1", sessionId: "session-1" };
