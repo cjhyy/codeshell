@@ -564,6 +564,19 @@ try {
   assert.ok(!persistedDirectory().rows.some((row) => row.sessionId === child));
   console.log("Verified private delivery, inherited context, unchanged parent and child cleanup");
 
+  const draft = await createWorkbenchDraft(page, projectId);
+  const blank = await page.evaluate(
+    (address) => window.readSession("session-v2/sessions/openQuickChat", address),
+    { hostId, projectId, sessionId: draft },
+  );
+  assert.equal(blank.kind, "open");
+  const childState = join(sessions, blank.childSessionId, "state.json");
+  assert.equal(JSON.parse(await readFile(childState, "utf8")).ephemeral, true);
+  await page.evaluate((id) => window.codeshell.sessionV3.discardDraft(id), draft);
+  await assert.rejects(readFile(childState), { code: "ENOENT" });
+  assert.ok(!persistedDirectory().rows.some((row) => [draft, blank.childSessionId].includes(row.sessionId)));
+  console.log("Verified explicit draft discard through the workbench preload and Host");
+
   const externalKey = {
     ...operation,
     operationId: "external-operation",

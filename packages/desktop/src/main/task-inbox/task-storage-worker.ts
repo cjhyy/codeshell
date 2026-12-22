@@ -174,6 +174,10 @@ await serveSessionIndexWorker({
           return sessionV2.prepareDesktopDraft(
             ...(payload as Parameters<SessionV2Directory["prepareDesktopDraft"]>),
           );
+        case "session-v2/discardDesktopDraft":
+          return sessionV2.discardDesktopDraft(
+            ...(payload as Parameters<SessionV2Directory["discardDesktopDraft"]>),
+          );
         case "session-v2/stageDraftSettings":
           return sessionV2.stageDraftSettings(
             ...(payload as Parameters<SessionV2Directory["stageDraftSettings"]>),

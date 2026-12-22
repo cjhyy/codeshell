@@ -52,6 +52,10 @@ test("draft admission has no client-chosen path, binding or proof", () => {
   for (const field of ["cwd", "rootId", "token", "draftId", "principal"])
     expect(params.safeParse({ ...scope, [field]: "forged" }).success).toBe(false);
   expect(result.safeParse({ ...scope, draftId: "" }).success).toBe(false);
+  const discard = sessionV3["session-v2/sessions/discardDraft"].params;
+  expect(discard.safeParse(scope).success).toBe(false);
+  expect(discard.safeParse({ ...scope, draftId: "proof", cwd: "/forged" }).success).toBe(false);
+  expect(discard.parse({ ...scope, draftId: "proof" })).toMatchObject(scope);
 });
 
 test("only Host can choose a child, bind a view or delegate its execution", () => {
@@ -89,6 +93,7 @@ test("only a peer offering version 3 can negotiate", () => {
       "session-v2/projects/list",
       "session-v2/sessions/inputCapabilities",
       "session-v2/sessions/prepareDraft",
+      "session-v2/sessions/discardDraft",
       "session-v2/sessions/openQuickChat",
       "session-v2/sessions/closeQuickChat",
       "session-v2/sessions/stop",

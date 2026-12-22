@@ -385,6 +385,29 @@ export class DesktopSessionPort {
     current();
     return { hostId: hello.hostId, projectId: draft.projectId, draftId };
   }
+  /** A local-only draft never reached Host. If preparation is in flight,
+   * wait for its proof before deciding what may be discarded. */
+  async discardDraft(sessionId: string) {
+    const draft = this.drafts.get(sessionId);
+    const hello = this.hello;
+    if (!draft || !hello) throw revoked();
+    const current = () => {
+      if (this.closed || this.hello !== hello || this.drafts.get(sessionId) !== draft ||
+          this.denied.has(sessionId)) throw revoked();
+    };
+    current();
+    if (draft.pending) {
+      const draftId = await draft.pending;
+      current();
+      const method = "session-v2/sessions/discardDraft";
+      const scope = { hostId: hello.hostId, projectId: draft.projectId, sessionId, draftId };
+      const reply = await this.exchange(method, scope, current);
+      sessionV3[method].result.parse(reply);
+      current();
+    }
+    this.revoke(sessionId);
+  }
+
   startExternal(id: unknown) {
     if (this.closed || !this.hello || typeof id !== "string" || this.denied.has(id))
       throw revoked();

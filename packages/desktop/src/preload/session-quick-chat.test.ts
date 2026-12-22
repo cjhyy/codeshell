@@ -49,6 +49,9 @@ async function setup() {
           return { hostId, drafts: true, goals: true, quickChat: flags.supported };
         case "session-v2/sessions/prepareDraft":
           return { ...params, draftId: "proof" };
+        case "session-v2/sessions/discardDraft":
+          if (flags.refuse) throw Error("first input in flight");
+          return { discarded: true };
         case open:
           if (flags.refuse) throw Object.assign(Error("expired"), { code: -32010 });
           return {
@@ -110,6 +113,29 @@ test("a view grant stays on the port that opened it, including a draft before it
   await expect(port.run(submit, command)).rejects.toThrow();
   expect(sent(submit)).toHaveLength(1);
   expect(sent("session-v2/sessions/inputCapabilities")).toHaveLength(1);
+});
+
+test("discard uses the issued proof, keeps refused drafts and revokes their views on success", async () => {
+  const { port, sent, client, flags } = await setup();
+  const method = "session-v2/sessions/discardDraft";
+  const local = port.createDraftId(parent.projectId);
+  await port.discardDraft(local);
+  expect(sent(method)).toEqual([]);
+  await expect(port.workDraft(local, parent.projectId)).rejects.toThrow();
+  await expect(port.discardDraft(parent.sessionId)).rejects.toThrow();
+  const sessionId = port.createDraftId(parent.projectId);
+  const view = await client.openQuickChat({ ...parent, sessionId });
+  if (view.kind !== "open") throw Error("missing Quick Chat");
+  flags.refuse = true;
+  await expect(port.discardDraft(sessionId)).rejects.toThrow();
+  expect(await port.workDraft(sessionId, parent.projectId)).toMatchObject({ draftId: "proof" });
+  flags.refuse = false;
+  await port.discardDraft(sessionId);
+  expect(sent(method)).toEqual(Array(2).fill({
+    ...parent, hostId, sessionId, draftId: "proof",
+  }));
+  await expect(view.submit(pending)).rejects.toThrow();
+  expect(sent(submit)).toEqual([]);
 });
 
 test("unsupported and expired Quick Chats never invalidate or send to the parent", async () => {

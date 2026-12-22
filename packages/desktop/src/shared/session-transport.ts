@@ -55,6 +55,7 @@ export interface DesktopSessionBridge {
   readonly unassignedProject: string;
   /** Allocate a new native draft only. Existing ids can never be marked fresh. */
   createDraftId(projectId?: string | null): string;
+  discardDraft(sessionId: string): Promise<void>;
   /** Undefined until the workbench has negotiated this port. */
   listProject(
     projectId: string,

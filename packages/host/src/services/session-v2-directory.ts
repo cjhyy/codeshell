@@ -50,6 +50,9 @@ import {
   type DirectoryWriteTarget,
   type RegisteredSource,
 } from "./session-directory-writes.js";
+// A sealed draft can only finish cleanup. No device can reserve a first turn
+// against it, even after a crash between child disposal and the final commit.
+const discardedDesktopDraft = "discarded:desktop";
 const SESSION_ID = /^(?!.*\.\.)[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}$/;
 /** Every directory table keyed by one Session id (`session_input_offsets` follows its inputs). */
 const purgedTables = [
@@ -794,6 +797,11 @@ export class SessionV2Directory {
           this.db.run(`DELETE FROM ${table} WHERE sessionId=?`, [id]);
         if (projectId) advanceProjectVersion(this.db, projectId);
       }
+      if (sessionId === undefined) {
+        for (const draft of this.db.all<Draft & { sessionId: string }>(
+          "SELECT * FROM mobile_session_drafts WHERE principal=?", [discardedDesktopDraft],
+        )) this.finishDiscard(draft.sessionId, draft.incarnation);
+      }
       return ids;
     });
   }
@@ -831,6 +839,43 @@ export class SessionV2Directory {
       ]);
       return id;
     });
+  }
+
+  /** Seal before stopping any child. Never translate a stale draft deletion
+   * into deletion of a registered Session or an uncertain first submission. */
+  discardDesktopDraft(
+    { hostId, projectId, sessionId, draftId }: Pick<SessionInputKey, "hostId" | "projectId" | "sessionId"> & { draftId: string },
+    { rootId, identity }: DraftScope,
+    phase: "begin" | "finish",
+  ): boolean {
+    return this.db.transaction(() => {
+      if (hostId !== this.hostId || !SESSION_ID.test(sessionId) || this.registeredProject(sessionId))
+        return false;
+      const draft = this.draft(sessionId);
+      if (!draft || draft.projectId !== projectId || draft.rootId !== rootId ||
+          draft.identity !== identity || draft.incarnation !== draftId) return false;
+      if (phase === "finish")
+        return draft.principal === discardedDesktopDraft && this.finishDiscard(sessionId, draftId);
+      if (phase !== "begin" || (draft.principal !== "desktop" && draft.principal !== discardedDesktopDraft))
+        return false;
+      if (existsSync(join(this.root, sessionId, "state.json")) ||
+          this.db.get("SELECT 1 FROM session_inputs WHERE sessionId=? AND rejection IS NULL", [sessionId]) ||
+          this.db.get("SELECT 1 FROM quick_chat_links WHERE parentId=? AND parentIncarnation<>?", [sessionId, draftId]))
+        return false;
+      this.db.run("UPDATE mobile_session_drafts SET principal=? WHERE sessionId=?", [discardedDesktopDraft, sessionId]);
+      this.db.run("UPDATE quick_chat_links SET state='closing' WHERE parentId=?", [sessionId]);
+      return true;
+    });
+  }
+
+  private finishDiscard(sessionId: string, incarnation: string): boolean {
+    if (this.db.get("SELECT 1 FROM quick_chat_links WHERE parentId=?", [sessionId])) return false;
+    const tokens = "SELECT token FROM session_inputs WHERE sessionId=? AND incarnation=?";
+    for (const table of ["session_input_offsets", "desktop_draft_proofs", "draft_creations"])
+      this.db.run('DELETE FROM ' + table + ' WHERE token IN (' + tokens + ')', [sessionId, incarnation]);
+    this.db.run("DELETE FROM session_inputs WHERE sessionId=? AND incarnation=?", [sessionId, incarnation]);
+    this.db.run("DELETE FROM mobile_session_drafts WHERE sessionId=? AND incarnation=?", [sessionId, incarnation]);
+    return true;
   }
 
   inputReservation(

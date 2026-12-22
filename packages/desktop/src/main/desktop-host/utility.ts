@@ -618,6 +618,7 @@ const sessionReads = sessionV2Methods(
       return (await storage).request<string>("session-v2/historyIdentity", args);
     },
     prepareDesktopDraft: async (...args) => (await storage).request("session-v2/prepareDesktopDraft", args),
+    discardDesktopDraft: async (...args) => (await storage).request("session-v2/discardDesktopDraft", args),
     stageDraftSettings: async (...args) => (await storage).request("session-v2/stageDraftSettings", args),
     async inputReservation(...args) {
       return (await storage).request("session-v2/inputReservation", args);

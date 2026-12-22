@@ -215,6 +215,37 @@ test("retirement fences late forks and duplicates without closing the replacemen
   expect(chats.retireParent(access.sessionId)).toEqual([]);
 });
 
+test("discard requires the current draft and mount, and never races a first input", () => {
+  const { directory, chats, access, root, address, begin, materialize } = fixture(true);
+  const proof = { ...address, draftId: access.draftId! };
+  const child = begin();
+  materialize(child);
+  expect(chats.publish(access, child.ref)).toBeTruthy();
+  expect(directory.discardDesktopDraft({ ...proof, draftId: "other" }, root, "begin")).toBe(false);
+  expect(directory.discardDesktopDraft(proof, { ...root, identity: "other" }, "begin")).toBe(false);
+  expect(directory.discardDesktopDraft(proof, root, "finish")).toBe(false);
+  const key = { ...address, operationId: "first", inputId: "first" };
+  const reserve = () => directory.inputReservation(
+    key, [root.rootId], "desktop", "digest", true, { ...root, draftId: proof.draftId }, [root],
+  );
+  const pending = reserve();
+  if (pending?.kind !== "reserved") throw Error("Missing draft reservation");
+  expect(directory.discardDesktopDraft(proof, root, "begin")).toBe(false);
+  expect(chats.resolve(access, child.ref)).toBeTruthy();
+  directory.rejectInput(key, pending.token, "not accepted");
+  expect(directory.discardDesktopDraft(proof, root, "begin")).toBe(true);
+  expect(chats.resolve(access, child.ref)).toBeNull();
+  expect(directory.prepareDesktopDraft(address, root)).toBeNull();
+  expect(reserve()).toBeNull();
+  expect(directory.discardDesktopDraft(proof, root, "begin")).toBe(true);
+  expect(directory.discardDesktopDraft(proof, root, "finish")).toBe(false);
+  directory.purgeQuickChats(child.sessionId);
+  expect(directory.discardDesktopDraft(proof, root, "finish")).toBe(true);
+  expect(directory.ownsSession(address.sessionId)).toBe(false);
+  expect(directory.prepareDesktopDraft(address, root)).not.toBe(proof.draftId);
+  expect(directory.discardDesktopDraft(proof, root, "begin")).toBe(false);
+});
+
 test("a private draft can publish a no-context fork during promotion, inheriting the saved settings", () => {
   const { directory, access, chats, begin, materialize, root, source, create, commit, address } =
     fixture(true);

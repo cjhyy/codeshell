@@ -168,6 +168,10 @@ export class DesktopHostClient {
         throw new Error("Native Session creation unavailable");
       return this.sessionPort.createDraftId(projectId);
     },
+    discardDraft: async (sessionId) => {
+      if (!this.sessionPort || !this.sessionReceiver) throw new Error("Session draft unavailable");
+      await this.sessionPort.discardDraft(sessionId);
+    },
     listProject: async (projectId, limit) => this.sessionPort?.listProject(projectId, limit),
     listen: (receive) => this.listenSessions(receive),
   };

@@ -282,6 +282,7 @@ export function encodeSessionInputIntent({
 const inputExtensions = [
   "session-v2/sessions/inputCapabilities",
   "session-v2/sessions/prepareDraft",
+  "session-v2/sessions/discardDraft",
   "session-v2/sessions/openQuickChat",
   "session-v2/sessions/closeQuickChat",
   "session-v2/sessions/stop",
@@ -346,6 +347,10 @@ export const sessionV3 = {
   "session-v2/sessions/prepareDraft": {
     params: draftAddress,
     result: draftAddress.extend({ draftId: id }),
+  },
+  "session-v2/sessions/discardDraft": {
+    params: draftAddress.extend({ draftId: id }),
+    result: z.strictObject({ discarded: z.literal(true) }),
   },
   "session-v2/sessions/openQuickChat": {
     params: draftAddress.extend({ draftId: id.optional(), ref: id.optional() }),

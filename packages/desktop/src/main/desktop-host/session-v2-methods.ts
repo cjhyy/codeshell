@@ -133,6 +133,7 @@ export interface SessionV2Storage {
   ): Promise<SessionHistoryReadReply<Command>>;
   recoverMobileProject?(sessionId: string): Promise<string | null>;
   prepareDesktopDraft?(...args: Parameters<SessionV2Directory["prepareDesktopDraft"]>): Promise<string | null>;
+  discardDesktopDraft?(...args: Parameters<SessionV2Directory["discardDesktopDraft"]>): Promise<boolean | null>;
   stageDraftSettings?(...args: Parameters<SessionV2Directory["stageDraftSettings"]>): Promise<boolean | null>;
   inputReservation(
     key: SessionInputKey,
@@ -702,6 +703,27 @@ export function sessionV2Methods(
         const draftId = await storage.prepareDesktopDraft!(scope, primaryRoot(roots));
         if (!draftId) throw new HostRevokedError();
         return { ...scope, draftId };
+      });
+    },
+  });
+
+  const discard = "session-v2/sessions/discardDraft";
+  reads.set(discard, {
+    admission: true,
+    sessionId: (p) => parse(discard, p).sessionId,
+    async run(context, params) {
+      if (!canDraft || !storage.discardDesktopDraft) throw new InvalidParams();
+      const scope = parse(discard, params);
+      return projectRead(scope, desktop(context), async (_ids, _scope, _workspace, current, roots) => {
+        const root = primaryRoot(roots);
+        current();
+        if (!(await storage.discardDesktopDraft!(scope, root, "begin"))) throw new HostRevokedError();
+        // Once sealed, finish cleanup even if this document disconnects.
+        const finish = async () => {
+          if (!(await storage.discardDesktopDraft!(scope, root, "finish"))) throw new HostRevokedError();
+          return { discarded: true as const };
+        };
+        return quick ? quick.service.deleteParent(scope.sessionId, finish) : finish();
       });
     },
   });

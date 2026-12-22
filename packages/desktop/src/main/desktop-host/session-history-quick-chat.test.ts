@@ -240,7 +240,7 @@ async function ownedQuickChat() {
   return { f, db, service, sessions };
 }
 
-test("a reserved draft opens an empty hidden child without materializing the parent", async () => {
+async function openDraftChild() {
   const { f, db, service, sessions } = await ownedQuickChat();
   const root = { rootId: f.rootId, cwd: f.main, identity: "fixture" };
   const scope = { ...f.scope, sessionId: "s-test-" + randomUUID() };
@@ -255,6 +255,29 @@ test("a reserved draft opens an empty hidden child without materializing the par
   };
   const view = await service.open(client);
   if (view.kind !== "open") throw Error("Expected native draft view");
+  return { f, db, service, sessions, root, scope, client, view };
+}
+
+test("startup completes a sealed draft discard interrupted before child cleanup", async () => {
+  const { db, sessions, root, scope, client, view } = await openDraftChild();
+  const proof = { ...scope, draftId: client.draftId };
+  expect(await db.request("session-v2/discardDesktopDraft", [proof, root, "begin"])).toBe(true);
+  const prepare = () => db.request<string | null>("session-v2/prepareDesktopDraft", [scope, root]);
+  expect(await prepare()).toBeNull();
+  expect(existsSync(join(sessions, view.sessionId))).toBe(true);
+  const removed = await startupOperations(Promise.resolve(db))["startup/quickChats"]({}, grant());
+  expect(removed).toContain(view.sessionId);
+  expect(existsSync(join(sessions, view.sessionId))).toBe(false);
+  expect(hostRows(view.sessionId)).toEqual({ directory: 0, history: 0 });
+  const next = await prepare();
+  expect(next).toBeTruthy();
+  expect(next).not.toBe(client.draftId);
+  expect(await db.request("session-v2/discardDesktopDraft", [proof, root, "finish"])).toBe(false);
+  expect(await prepare()).toBe(next);
+});
+
+test("a reserved draft opens an empty hidden child without materializing the parent", async () => {
+  const { f, service, sessions, scope, client, view } = await openDraftChild();
   expect(f.manager.readSessionState(view.sessionId)).toMatchObject({
     ephemeral: true,
     kind: "work",
@@ -267,6 +290,37 @@ test("a reserved draft opens an empty hidden child without materializing the par
   expect(existsSync(join(sessions, scope.sessionId))).toBe(false);
   await service.close(client, view);
   expect(hostRows(view.sessionId)).toEqual({ directory: 0, history: 0 });
+});
+
+test("explicit draft discard removes a shared child only after validating the original proof", async () => {
+  const { f, db, service, sessions } = await ownedQuickChat();
+  const unexpected = async (): Promise<never> => { throw Error("unexpected dispatch"); };
+  const { server, desktop } = f.endpoints({
+    ...f.adapter,
+    prepareDesktopDraft: (...args) => db.request("session-v2/prepareDesktopDraft", args),
+    discardDesktopDraft: (...args) => db.request("session-v2/discardDesktopDraft", args),
+    stageDraftSettings: unexpected,
+    quickChat: { service, dispatch: unexpected, stop: unexpected },
+  }, true, true, unexpected);
+  const other = connect(server, 2);
+  for (const port of [desktop, other]) result(await port("initialize", hello));
+  const scope = { ...f.scope, sessionId: "s-test-" + randomUUID() };
+  const prepare = "session-v2/sessions/prepareDraft";
+  const discard = "session-v2/sessions/discardDraft";
+  const side = "session-v2/sessions/openQuickChat";
+  const grant = sessionV3[prepare].result.parse(result(await desktop(prepare, scope)));
+  const view = sessionV3[side].result.parse(result(await desktop(side, grant)));
+  if (view.kind !== "open") throw Error("missing view");
+  const child = { hostId: scope.hostId, sessionId: view.childSessionId };
+  expect(await desktop(discard, { ...grant, draftId: "forged" })).toHaveProperty("error");
+  expect(result(await other(side, grant))).toMatchObject({ childSessionId: child.sessionId });
+  expect(existsSync(join(sessions, child.sessionId))).toBe(true);
+  expect(result(await desktop(discard, grant))).toEqual({ discarded: true });
+  expect(existsSync(join(sessions, child.sessionId))).toBe(false);
+  expect(hostRows(child.sessionId)).toEqual({ directory: 0, history: 0 });
+  expect(await other(open, child)).toHaveProperty("error");
+  expect(await other(side, grant)).toHaveProperty("error");
+  expect(result(await desktop(prepare, scope))).not.toMatchObject(grant);
 });
 
 test("the storage worker admits only a live parent grant and purges child receipts on last close", async () => {

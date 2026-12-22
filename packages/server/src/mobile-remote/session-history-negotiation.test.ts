@@ -207,6 +207,9 @@ test("Quick Chat commands require a v3 history grant and stay on their authentic
   for (const peer of [await connect(), await connect()]) {
     await peer.init();
     expect((await peer.call("session-v2/sessions/prepareDraft", scope)).error?.code).toBe(-32601);
+    expect((await peer.call("session-v2/sessions/discardDraft", {
+      ...scope, draftId: "forged",
+    })).error?.code).toBe(-32601);
     expect((await peer.call("session-v2/sessions/inputCapabilities", { hostId })).result)
       .toMatchObject({ quickChat: true, drafts: false });
     expect((await peer.call("session-v2/sessions/openQuickChat", scope)).result).toEqual(view);
@@ -234,7 +237,7 @@ test("an empty read offer still routes input, receipts and both mobile-only meth
   });
   const peer = await connect();
   expect((await peer.init()).result).toEqual(offer());
-  for (const method of [projects, ...history, "session-v2/sessions/prepareDraft",
+  for (const method of [projects, ...history, "session-v2/sessions/prepareDraft", "session-v2/sessions/discardDraft",
     "session-v2/sessions/openQuickChat", "session-v2/sessions/closeQuickChat",
     "session-v2/sessions/stop", "session-v2/sessions/inputCapabilities"] as const)
     expect((await peer.call(method)).error?.code).toBe(-32601);

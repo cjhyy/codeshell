@@ -100,6 +100,9 @@ export async function subagentHost(
     async listProject() {
       throw Error("Unexpected direct directory read");
     },
+    async discardDraft() {
+      throw Error("Unexpected draft discard");
+    },
     createDraftId() {
       throw Error("Unexpected draft");
     },
