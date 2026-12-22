@@ -3,6 +3,7 @@
 export async function withCurrentProjection<T>(
   verify: () => void,
   request: () => Promise<T>,
+  additionalTransientCodes: readonly number[] = [],
 ): Promise<T> {
   const delays = [0, 50, 100];
   for (let attempt = 0; ; attempt++) {
@@ -15,7 +16,8 @@ export async function withCurrentProjection<T>(
         delay === undefined ||
         !(error instanceof Error) ||
         !("code" in error) ||
-        error.code !== -32012
+        typeof error.code !== "number" ||
+        (error.code !== -32012 && !additionalTransientCodes.includes(error.code))
       )
         throw error;
       if (delay) await new Promise((resolve) => setTimeout(resolve, delay));

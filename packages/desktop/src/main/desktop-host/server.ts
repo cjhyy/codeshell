@@ -230,7 +230,7 @@ export class DesktopHostServer {
     },
     bindings?: RuntimeBindings,
   ) {
-    this.runtime = new DesktopSessionRuntime(methods, bindings);
+    this.runtime = new DesktopSessionRuntime(methods, bindings, sessionV2);
   }
 
   async dispatchSessionInput(
@@ -882,8 +882,13 @@ export class DesktopHostServer {
         ((params?.channel === "external" && !!(params.input as { startup?: unknown })?.startup) ||
          (params?.channel === "work" && !!params.input &&
           workRuntimeInput(params.input as Record<string, unknown>).channel === "external"));
-      guard =
-        (handler.historyRead || handler.admission) && sessionId
+      // A window watching another producer has read access only. Decide
+      // before admission, never reinterpret a failed dispatch as unsent.
+      const spectator = sessionId && this.runtime.isTurnControl(method, params) &&
+        !this.sessions.allows(sessionId, authority.identity.webContentsId);
+      guard = spectator
+        ? { ...authority.captureHistoryRead(sessionId, "session-v2"), readOnlyTurn: true }
+        : (handler.historyRead || handler.admission) && sessionId
           ? authority.captureHistoryRead(
               sessionId,
               replacing ? "external-lifecycle" :

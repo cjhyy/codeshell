@@ -201,6 +201,7 @@ export function historyPorts() {
       directory = false,
       dispatch?: Parameters<typeof sessionV2Methods>[7],
       commands?: Parameters<typeof sessionV2Methods>[9],
+      runtime?: import("./session-runtime.js").RuntimeBindings,
     ) {
       const service = new SessionDirectoryService({
         hostId: source.hostId,
@@ -238,9 +239,15 @@ export function historyPorts() {
         new Map([
           ["links/listLocalProviders", { run: () => [] }],
           ["agent/subscribe", { run: forbidden }],
+          ["agent/steer", { run: forbidden }],
+          ["agent/unsteer", { run: forbidden }],
+          ["agent/cancel", { run: forbidden }],
+          ["external/interrupt", { run: forbidden }],
+          ["external/yieldGoal", { run: forbidden }],
         ]),
         undefined,
         methods,
+        runtime,
       );
       const phone = (device = "a"): SessionReadAuthority => ({
         key: "mobile:" + device,
@@ -254,16 +261,17 @@ export function historyPorts() {
         methods.mobileRead(method, params, authority);
       return { server, phone, mobile, methods, desktop: connect(server, 1) };
     }
-    function turn(runId: string, text: string) {
+    function turn(runId: string, text: string, finish = true) {
       manager.startSessionRun(state, runId);
       const journal = new SessionOutputJournal(sessions, sessionId, runId);
       const events: StreamEvent[] = [
         { type: "session_started", sessionId, promptTokens: 0 },
         { type: "session_user_message", sessionId, clientMessageId: "ask-" + runId, text: "问题" },
         { type: "text_delta", text },
-        { type: "turn_complete", reason: "completed", text },
       ];
+      if (finish) events.push({ type: "turn_complete", reason: "completed", text });
       for (const event of events) journal.append({ ...event, runId });
+      return journal;
     }
     const switchWorkspace = () =>
       manager.setSessionWorkspace(sessionId, {

@@ -3,6 +3,8 @@ import { afterEach, expect, test } from "bun:test";
 import {
   sessionHostInitialize,
   sessionHistoryReadMethods,
+  type SessionV3Params,
+  type SessionV3Result,
 } from "@cjhyy/code-shell-core/session-v2";
 import type { DesktopSessionEvent, SessionRequest } from "../shared/session-transport.js";
 import { DesktopHostClient } from "./desktop-host-client.js";
@@ -14,12 +16,14 @@ afterEach(() => {
   for (const stop of cleanup.splice(0).reverse()) stop();
 });
 const hostId = "host";
-const hello = { sessionVersions: [3], inputReceipts: true, ordinaryInput: true } as const;
+const hello = {
+  sessionVersions: [3], inputReceipts: true, ordinaryInput: true,
+} satisfies SessionV3Params<"initialize">;
 const address = { hostId, sessionId: "session" };
 const scope = { ...address, projectId: "project" };
 const key = { ...scope, inputId: "entry", operationId: "entry" };
 const input = { ...key, channel: "native" as const, input: { task: "sample" } };
-const opened = {
+const opened: SessionV3Result<"session-v2/sessions/open"> = {
   session: {
     ...scope,
     kind: "work",
@@ -712,6 +716,66 @@ test("a closed port during the v3 hello cannot finish a replacement connection",
   expect(q.calls).toHaveLength(2);
 });
 
+test.each(["recover", "busy", "denied", "revoke", "control"] as const)(
+  "only a transient capability read on the same grant may retry (%s)",
+  async (mode) => {
+    const { host, attach } = setup();
+    const method = "session-v2/sessions/runtimeCapabilities";
+    const control = "session-v2/sessions/control";
+    const p = await attach({ [method]: () => pause, [control]: () => pause });
+    const { send } = capture(host);
+    await send("initialize", { ...hello, sessionVersions: [3] });
+    const ask = mode === "control" ? control : method;
+    const result = mode === "control"
+      ? send(control, { ...address, action: { kind: "stop" } })
+      : send(method, { hostId, target: { sessionId: address.sessionId }, model: null });
+    await until(() => p.requests(ask).length === 1);
+    p.fail(p.requests(ask)[0]!, mode === "denied" ? -32010 : -32012);
+    if (mode === "denied" || mode === "control") {
+      expect(await result).toMatchObject({ ok: false, code: mode === "denied" ? -32010 : -32012 });
+      expect(p.requests(ask)).toHaveLength(1);
+      return;
+    }
+    await until(() => p.requests(method).length === 2);
+    if (mode === "recover") {
+      p.reply(p.requests(method)[1]!, { hostId, capabilities: null });
+      expect(await result).toEqual({ ok: true, result: { hostId, capabilities: null } });
+      expect(p.requests(method)).toHaveLength(2);
+      return;
+    }
+    p.fail(p.requests(method)[1]!, -32001);
+    if (mode === "revoke") {
+      p.push("session-v2/accessRevoked", { sessionId: address.sessionId });
+      expect(await result).toMatchObject({ ok: false, code: -32010 });
+      expect(p.requests(method)).toHaveLength(2);
+      return;
+    }
+    for (const n of [3, 4]) {
+      await until(() => p.requests(method).length === n);
+      p.fail(p.requests(method)[n - 1]!, -32012);
+    }
+    expect(await result).toMatchObject({ ok: false, code: -32012 });
+    expect(p.requests(method)).toHaveLength(4);
+  },
+);
+
+test("a legacy control denial is not a session revocation, but accessRevoked still is", async () => {
+  const { host, attach } = setup();
+  const method = "session-v2/sessions/control";
+  const p = await attach({ [method]: () => pause });
+  const { send, events } = capture(host);
+  await send("initialize", { ...hello, sessionVersions: [3] });
+  expect(await send(open, address)).toMatchObject({ ok: true });
+  const stop = send(method, { ...address, action: { kind: "stop" } });
+  await until(() => p.requests(method).length === 1);
+  p.fail(p.requests(method)[0]!, -32010);
+  expect(await stop).toMatchObject({ ok: false, code: -32010 });
+  expect(await send(open, address)).toMatchObject({ ok: true });
+  p.push("session-v2/accessRevoked", { sessionId: address.sessionId });
+  await until(() => events.some(e => e.type === "notice" && e.notice.method === "session-v2/accessRevoked"));
+  expect(await send(open, address)).toMatchObject({ ok: false, code: -32010 });
+});
+
 test("an authoritative write denial invalidates open input proof even without a push", async () => {
   const { host, attach } = setup();
   const p = await attach({
@@ -1190,7 +1254,7 @@ test.each(["occupied", "observing"])(
 test("workbench creates once, then opens before the next input and after a port change", async () => {
   const { host, install, attach } = setup();
   const root = install();
-  const handlers = {
+  const handlers: Record<string, Handler> = {
     [open]: ({ sessionId }) => ({ ...opened, session: { ...opened.session, sessionId } }),
     [receipt]: ({ inputDigest: _, ...params }) => ({ ...params, status: "missing" }),
     [submit]: ({ channel: _, input: _body, ...params }) => ({

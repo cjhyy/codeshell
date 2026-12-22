@@ -20,6 +20,7 @@ import {
   type SessionReply,
 } from "../shared/session-transport.js";
 import { DesktopHostErrors, type DesktopHostDelivery } from "../shared/desktop-host-protocol.js";
+import { withCurrentProjection } from "../shared/current-projection.js";
 import { draftTarget, isOrdinaryWorkInput } from "../main/desktop-host/work-input-fields.js";
 import { memorySessionInputAttempts, type SessionInputAttempts } from "./session-input-attempts.js";
 import {
@@ -281,9 +282,11 @@ export class DesktopSessionPort {
       return await this.send(method, params, check);
     } catch (error) {
       // The Host may deny a pending call before its access notice arrives.
-      // Older Hosts also used -32010 for a stale draft or child grant.
-      // Only a parent request or accessRevoked can retire the parent.
-      const parentGrant = method !== quickOpen && method !== quickClose &&
+      // A control denial can refer to the turn owner alone. Older Hosts
+      // also used -32010 for a stale draft or child grant. A denied read
+      // or accessRevoked still retires the session.
+      const parentGrant = method !== "session-v2/sessions/control" &&
+        method !== quickOpen && method !== quickClose &&
         method !== "session-v2/sessions/prepareDraft" && method !== "session-v2/sessions/discardDraft";
       if (!this.closed && parentGrant && errorCode(error) === DesktopHostErrors.revoked) {
         if (method === subscribe || isSessionHistoryReadMethod(method)) check();
@@ -636,7 +639,14 @@ export class DesktopSessionPort {
         if ("sessionId" in target && this.denied.has(target.sessionId)) throw revoked();
       };
       current();
-      const reply = await this.exchange(method, request, current);
+      // Only retry a pure preview on this port. A null capability is an
+      // authoritative answer, and even a failed control may have acted.
+      const requestOnce = () => this.exchange(method, request, current);
+      const reply = method === "session-v2/sessions/runtimeCapabilities"
+        ? await withCurrentProjection(current, requestOnce, [
+            DesktopHostErrors.requestLimit, DesktopHostErrors.reconnecting,
+          ])
+        : await requestOnce();
       current();
       return sessionV3[method].result.parse(reply) as SessionV3Result<M>;
     }

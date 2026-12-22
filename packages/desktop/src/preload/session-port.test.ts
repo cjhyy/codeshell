@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { DesktopHostClient } from "./desktop-host-client.js";
-import { historyPorts } from "../main/desktop-host/session-history-ports.fixture.js";
+import { historyPorts, hello } from "../main/desktop-host/session-history-ports.fixture.js";
 
 const { fixture, connect, cleanup, storage } = historyPorts();
 test("the desktop v3 port rejects a mixed hello before it can select or replace a reader", async () => {
@@ -132,6 +132,147 @@ test("real desktop input admission and reservations keep the original operation 
     expect(await b.submitInput(value)).toEqual({ receipt: result.receipt });
   }
   expect(dispatched).toEqual(["native", "external"]);
+});
+
+test.each(["unowned", "shared-native", "shared-external"] as const)(
+  "%s: a spectator keeps the live read and can submit the queued input once after release",
+  async (kind) => {
+    const { installDesktopSessions } = await import("../renderer/session-connection.js");
+    const f = await fixture();
+    const { sessionId } = f.scope;
+    const runId = "other-run";
+    const journal = f.turn(runId, "first", false);
+    const dispatched: unknown[] = [];
+    let external = kind === "shared-external";
+    const { server } = f.endpoints(
+      {
+        ...f.adapter,
+        inputReservation: (...args) => storage().db.request("session-v2/inputReservation", args),
+        inputEvidence: async () => "next-run",
+      },
+      true,
+      true,
+      async (_channel, params, ctx) => {
+        dispatched.push(params.clientMessageId);
+        ctx.progress!.accepted();
+        return new Promise(() => {});
+      },
+      undefined,
+      {
+        hostId: f.adapter.hostId,
+        workspace: (_target, _ctx, read) => read(f.main),
+        descriptor: () => undefined,
+        view: () => external ? {
+          live: true, ownerWebContentsId: 9, runtimeEpoch: 1, runActive: true, runId,
+          running: true, active: true, retained: false, faulted: false, queuedAtTerminal: 0,
+          modelKey: "codex/test", goalToolsAvailable: true,
+        } : undefined,
+        append: async () => { dispatched.push("external append"); return "inserted"; },
+      },
+    );
+    if (kind !== "unowned") {
+      server.setStreamView(sessionId, true);
+      server.setOwner(sessionId, 9);
+    }
+    const host = new DesktopHostClient();
+    cleanup.push(() => host.disconnect("unavailable"));
+    const owner = installDesktopSessions(
+      host.sessionV3,
+      Object.assign(new EventTarget(), { hidden: false }),
+    );
+    cleanup.push(owner.dispose);
+    const { client } = owner;
+    let port!: MessagePort;
+    connect(server, 5, [], (p) => (port = p));
+    await host.attach(port, 1);
+    await owner.ready();
+    const view = await client.open(sessionId);
+    expect(view.state.turns.at(-1)).toMatchObject({ turnId: runId, status: "inProgress" });
+    const action = {
+      kind: "append", inputId: "queued", id: "draft", expectedRunId: runId, text: "next",
+    } as const;
+    expect(await client.control(sessionId, action)).toEqual({ kind: "queued", turnId: runId });
+    expect(await client.control(sessionId, { ...action, inputId: "late", expectedRunId: "old" }))
+      .toEqual({ kind: "stale" });
+    expect(await client.control(sessionId, { kind: "stop", expectedRunId: runId }))
+      .toEqual({ kind: "unsupported" });
+    expect(await client.control(sessionId, { kind: "withdraw", id: action.id }))
+      .toEqual({ kind: "unsupported" });
+    if (kind !== "unowned") {
+      // A shared view grants neither Goal control nor a command fallback.
+      const denial = await client.control(sessionId, { kind: "goalGet" }).catch(e => e);
+      expect(denial.code).toBe(-32010);
+    }
+    expect(client.isRevoked(sessionId)).toBe(false);
+    expect((await view.listTurns()).data[0]?.turnId).toBe(runId);
+    expect(dispatched).toEqual([]);
+    expect(f.calls.legacy).toBe(0);
+
+    const end = { type: "turn_complete", runId, reason: "completed", text: "first" } as const;
+    const event = { ...end, outputCursor: journal.append(end) };
+    storage().index.outputPublished(sessionId);
+    server.notifyOutput({ origin: external ? "external" : "worker", envelope: { sessionId, event } });
+    for (let i = 0; i < 200 && view.state.turns.at(-1)?.status !== "completed"; i++)
+      await Bun.sleep(10);
+    expect(view.state.turns.at(-1)?.status).toBe("completed");
+    external = false;
+    server.setOwner(sessionId, null);
+    server.setStreamView(sessionId, false);
+    const next = {
+      ...f.scope, operationId: "submit", inputId: action.inputId,
+      channel: "work" as const, input: { task: action.text },
+    };
+    const reply = await client.submitInput(next);
+    expect(reply.receipt).toMatchObject({ status: "accepted", inputId: action.inputId });
+    expect(await client.submitInput(next)).toEqual({ receipt: reply.receipt });
+    expect(dispatched).toEqual([action.inputId]);
+
+    server.setOwner(sessionId, 9); // No shared view this time.
+    for (let i = 0; i < 200 && !client.isRevoked(sessionId); i++) await Bun.sleep(10);
+    expect(client.isRevoked(sessionId)).toBe(true);
+    await expect(client.open(sessionId)).rejects.toThrow();
+  },
+);
+
+test("losing the shared read during an append check cannot return queued or acquire ownership", async () => {
+  const f = await fixture();
+  const { sessionId } = f.scope;
+  f.turn("prior", "active", false);
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const { server, desktop } = f.endpoints({
+    ...f.adapter,
+    async readHistory(command) {
+      entered.resolve();
+      await release.promise;
+      return f.adapter.readHistory(command);
+    },
+  }, true, true, undefined, undefined, {
+    hostId: f.adapter.hostId,
+    workspace: (_target, _ctx, read) => read(f.main),
+    descriptor: () => undefined,
+    view: () => undefined,
+  });
+  server.setOwner(sessionId, 9);
+  const method = "session-v2/sessions/control";
+  const params = {
+    ...f.address,
+    action: { kind: "append", expectedRunId: "prior", inputId: "m", id: "draft", text: "hello" },
+  };
+  expect(await desktop("initialize", hello)).toHaveProperty("result");
+  expect(await desktop(method, params)).toMatchObject({ error: { code: -32010 } });
+  server.setStreamView(sessionId, true);
+  const pending = desktop(method, params);
+  try {
+    await entered.promise;
+    server.setStreamView(sessionId, false);
+    server.setOwner(sessionId, 1);
+    expect(await pending).toMatchObject({ error: { code: -32010 } });
+  } finally {
+    release.resolve();
+  }
+  expect(await desktop("session-v2/sessions/open", f.address)).toHaveProperty("result");
+  expect(f.calls.legacy).toBe(0);
 });
 
 test("the production Host drains a full ACK window and restores both watches on the same MessagePort", async () => {

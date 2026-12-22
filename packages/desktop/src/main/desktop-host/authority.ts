@@ -229,6 +229,8 @@ export interface HostRequestContext {
   readonly documentSignal: AbortSignal;
   readonly identity: Readonly<DesktopHostIdentity>;
   readonly historical?: boolean;
+  /** Only a v3 read lease. Never pass this context to an executor. */
+  readonly readOnlyTurn?: true;
   /** The session protocol this port negotiated, on session requests only. */
   readonly sessionProtocol?: 3;
   /** 桌面端口按请求标识计算的成功信封字节数，未套用分页预留值。 */
