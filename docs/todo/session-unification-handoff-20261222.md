@@ -1,54 +1,64 @@
 # 会话统一：交接说明（2026-12-22）
 
-给接手的开发者或 Agent。先读 [CODESHELL.md](../../CODESHELL.md)（分支、测试和 "Session system" 规则）、[目标架构](../session-architecture.md)、[写入侧说明](session-v2-write-side-20261222.md)。本文只写那三份里没有的：当前状态、下一步怎么下手、容易踩的坑。
+先读 [CODESHELL.md](../../CODESHELL.md)、[目标架构](../session-architecture.md) 和 [写入侧说明](session-v2-write-side-20261222.md)。本文记录实施优先级、工作进度、代码入口和验收条件。
+
+## 优先级（2026-12-22 更新）
+
+**先把整体架构做完整，各引擎的底层功能以后逐个接。** 第 2 步交付统一接口和三家适配器，允许单个适配器明确声明某项操作不支持。
+
+1. 发送、追加、停止、重试、Goal 只走一套 Session 接口。界面和 Session Service 都不选择 `agent/*` 或 `external/*`。
+2. 适配器声明引擎能力，独立于模型列表。列表未读取、为空或失败都不能影响 Goal 和权限判断。能力本身未知时不得按引擎猜测。
+3. 界面和 Session Service 只依据能力、授权、会话状态与操作结果决策。适配器负责协议差异，Host 负责不支持时的统一处理。确认不支持普通插话且输入未投递时，由 Host 将追加排到下一轮。
+4. Codex 普通追加的中途插话、思考强度、外部引擎手动压缩、Claude 动态模型列表留待后续。第 1 步仍须完成快聊的 Host 归属、继承和清理，外部引擎快聊可后接。
+
+**架构验收**以 Codex 普通插话为例。以后接入时只改 Codex 适配器和能力声明，界面和 Session Service 均无需修改。若还需要客户端判断引擎，抽象尚未完成。
 
 ## 当前状态
 
-- 分支 `codex/session-v2/write-side`，基于 `58ab99adb`，工作树在 `.worktrees/session-write-side`。**只有本地提交，没有推送，也没有 PR。**
-- 已完成：接收即答复、明确拒绝落盘、桌面、手机和 Hub 共用提交流程、同一会话按顺序交接、停止指明轮次、手机重启后找回待确认消息。
-- 已验证：112 个单测分片跑过一遍，两个失败的（56、63）处理后单独复跑通过；随后因拆分文件，又重跑了受影响的 55 个分片，全部通过。类型检查、静态检查、桌面构建通过。
-- 没有验证：真实应用里的操作；手机应用的类型检查（本机没有安装 `apps/mobile` 的依赖）。
+- 任务分支 `codex/session-v2/write-side`，基于 `58ab99adb`，工作树在 `.worktrees/session-write-side`。当前工作集中在该本地分支，同一时间只留一方写入。
+- 原交接提交 `554569c03` 已实现接收即答复、明确拒绝落盘、三端共用提交、按序交接、指定停止轮次与手机重启恢复待确认消息。停止与占位仍有三处审查问题。
+- 原交接记录的验证范围包括 112 个单测分片、失败分片修复后复测、拆分后的 55 个受影响分片、类型检查、静态检查和桌面构建。
 
-## 第 0 步：收尾这一版
+## 第 0 步进度
 
-1. 在真实应用里试发送、追加、停止、断线重连、手机重启。
-2. 装好手机依赖，补类型检查。
-3. 推送、开 PR、合并。**推送和合并要先得到用户同意。**
-4. 修 `packages/server/src/serve/hub-server.test.ts` 的偶发超时。高负载下多个工作台用例等不到 3 秒的 `waitForRender`，改动前的代码也会失败（同样负载下 36 次失败 9 次）。已知一个原因：待确认消息每 2.5 秒才查一次回执（`packages/web/app/useHubController.tsx` 的 `recoverUncertainSubmissions`），离 3 秒上限太近。先确认根因再改，不要只调大超时。
-
-之后每一步从最新 `origin/main` 新开分支和工作树。第 0 步没合并前要先做第 1 步的话，从本分支接着开。
+- `4c2e653a6` 修复 Hub 首发就绪、待确认回执和测试夹具问题。4 路并行跑 12 轮完整 Hub 测试，修复前 21 次失败，修复后 468 次全部通过。手机已安装锁定依赖并通过类型检查。
+- `eafa8dff4` 记录了[审查和复现实验](session-write-side-review-20261222.md)。B-43 至 B-45 涉及手机外部停止丢失轮次、旧轮停止误伤待交接输入、查回执提前释放占位，尚未修复。
+- [第 1 步设计草案](session-unification-step1-20261222.md) 已提交，按用户要求确认后再开始实现。真实应用中的发送、追加、停止、断线重连和手机重启仍待验证。
+- 最终改动集中到同一任务分支后交给 Claude 审查。推送、开 PR、合并和发版前分别先征得用户同意。
 
 ## 第 1 步：发送收尾和快聊
 
 **1a 首次发送、目标输入**
 
-- 分流点是 `packages/desktop/src/preload/desktop-host-client.ts` 的 `submitWorkInput`：`fresh`、`transient`、`specialInput` 三种情况走 `legacy()`。目标是删掉这些分流。
+- 分流点是 `packages/desktop/src/preload/desktop-host-client.ts` 的 `submitWorkInput`：`fresh`、`transient`、`specialInput` 三种情况走 `legacy()`。删除首发、目标和快聊的旧分流，保留非会话内部任务的专用入口。
 - 渲染层在 `packages/desktop/src/renderer/app/useRunController.ts` 的 `sendTurn`，用 `firstRun` 区分首轮。首轮还带模型、权限、工作目录和绑定信息，要一起进入提交参数。
 - 桌面 Host 的 `submitInput` 现在给原生输入固定加 `requireExisting: true`（`desktop-host/session-v2-methods.ts`），首次发送要能创建会话。手机草稿首发已有一条路可参考：同文件的 `mobileReserve` 和 `mobileDraftAuthority`。
-- 外部引擎的首次发送要先 `external/start`，见 `renderer/externalRuntimeRun.ts` 和 `main/external-runtime-renderer-start.ts`。
-- 完成标准：所有普通消息都能得到回执；渲染层不再需要兼容"等整轮返回"的旧结果。
+- 现有外部首发先调 `external/start`，见 `renderer/externalRuntimeRun.ts` 和 `main/external-runtime-renderer-start.ts`。迁移后由 Host 编排创建，具体启动留给适配器，界面只提交一次。
+- 普通消息和目标输入都要能查回执。渲染层移除等待旧 RPC 返回整轮结果的分支，仍通过会话流跟踪该轮结束。
 
 **1b 快聊**
 
 - 规则见目标架构的“快聊”一节，是用户定的：必须属于一个主会话，带上下文，不写回主会话，不打断主会话，随主会话删除，取消空白快聊。可以连续追问。
 - 现在的实现：创建和继承在 `renderer/app/usePanelBuckets.ts`，发送在 `useRunController.ts` 的 `sendQuickChat`，读取在 `renderer/app/useQuickChatFeed.tsx`，标识在 `renderer/quickChatSession.ts`。
-- `forkKind: "side"` 的分叉可以继续用作内部存储。先读统一条目方案里快聊的 D1–D5，那些存储决定仍然有效。
+- 手机另有同名入口，见 `apps/mobile/src/QuickChatSheet.tsx` 和 `main/mobile-remote/quick-chat.ts`。迁移后从主会话取得快聊视图，不再由手机拼装历史。
+- `forkKind: "side"` 的分叉可以继续用作内部存储。先读[统一条目方案](session-v2-unified-items-20261216.md)里快聊的 D1–D5。先验收原生快聊。若绑定的适配器不支持快聊，Host 明确告知，禁止静默切换引擎、写回或中断主会话。
 - 相关待办：TODO 的 B-01（只显示用户消息）、Q-04（长会话复制上下文很大）。
 
 ## 第 2 步：中间模型和 Runtime 接口
 
-- 用户的要求：抽象出中间模型，能力由底层自己实现。界面和 Session Service 都不按引擎名称判断。
-- 已有的外部引擎接口：`packages/coding/src/external-runtimes/session-factory.ts` 的 `ExternalRuntimeSession`（`send`、可选的 `steer`、`interrupt`、`releaseIdle`、`close`），能力声明在同目录 `registry/descriptor.ts`。从它扩展，不要另写一套。原生引擎目前不在这层接口后面，走 `agent/*`。
-- **Codex 支持中途插入**（`codex/runtime.ts` 的 `steer`，发 `turn/steer`，带 `expectedTurnId`），Claude 不支持。桌面只在回答目标提问时用它（`main/external-runtime-lifecycle.ts`）；普通追加仍排到下一轮，`useRunController.ts` 里 "An external provider cannot splice input" 这句注释已经过时。
-- `ExternalRuntimeSteerRejected` 表示能证明没有送达；其他错误算未知，不能自动重发。
-- 要收掉的分流：`desktop-host/ingress-methods.ts`（`agent/*`）、`host/composition/external-runtime-workbench.ts` 和 `main/external-runtime-renderer-commands.ts`（`external/*`）、手机的 `run.stop`、`useRunController.ts` 里的 `parseExternalRuntimeModelKey` 判断。选择模型、显示引擎名称的地方可以保留。
-- 协议类型在 `packages/core/src/protocol/session-v2.ts`，改完要重新生成 `tests/fixtures/session-v3.schema.json`。
+1. **定操作契约**。统一发送、追加、停止、重试和 Goal（含设置、继续、答题及其他控制）。沿用第 1 步的提交与回执。修改 `packages/core/src/protocol/session-v2.ts` 后重新生成 `tests/fixtures/session-v3.schema.json`，同步更新 Session Client。
+2. **接通三家适配器**。复用 `packages/coding/src/external-runtimes/session-factory.ts` 的 `ExternalRuntimeSession` 与 `registry/descriptor.ts`。原生、Codex、Claude 实现同一契约。能力声明覆盖 Goal、权限模式和可选操作，无需等待模型发现。不要另建一套引擎注册表。
+3. **拆开模型与能力**。检查 `main/external-runtime-model-service.ts`、`renderer/app/useExternalRuntimeModels.ts`、`renderer/chat/composerModelPolicy.ts` 和 `renderer/App.tsx` 的 `commitModelChange`。把 `supportsGoal` 和 `permissionModes` 的判断迁到 Host 下发的有效能力。用空目录、读取失败、迟到的旧绑定响应验证，模型列表的变化不能替代引擎能力更新。
+4. **收掉旧分流**。逐个迁移 `desktop-host/ingress-methods.ts`、`host/composition/external-runtime-workbench.ts`、`main/external-runtime-renderer-commands.ts`、手机 `run.stop` 和 `useRunController.ts` 里的引擎判断。引擎名称仅用于展示。适配器内部可以继续使用各自的底层协议。
+5. **验证结果处理**。分别模拟已插入、明确不支持且未投递、结果未知、目标轮次过期。依次断言只插入一次、只排队一次、仅查回执、拒绝改投新轮。第 2 步由 Host 决定能否排队。持久化和跨端队列管理留到第 3 步。
+
+**保留现状中的关键区别**。Codex 的 `codex/runtime.ts` 已有 `steer`，调用 `turn/steer` 并携带 `expectedTurnId`。桌面在 `main/external-runtime-lifecycle.ts` 中用它回答运行中的 Goal 提问，Claude 不支持中途插入。保留已接通的目标答复路径。普通追加是否可插入要另行声明，Codex 可以暂时声明不支持。适配器将 `ExternalRuntimeSteerRejected` 转为确定未送达的结果，其他投递异常按未知处理，不得自动重发。
 
 第 3 到 6 步见目标架构。桌面队列在 `renderer/queuedInput.ts`，手机队列在 `main/mobile-remote/turn-queue-host.ts` 和 `packages/server/src/mobile-remote/turn-queue.ts`。
 
 ## 不能破坏的约定
 
-1. 结果只有已接收、已拒绝、未知三种。未知只查回执，不自动重发。
+1. 输入回执仍区分已接收、已拒绝、未知。未知只查回执，不自动重发。“不支持”属于操作结果，“已排队”属于队列状态，均不能当成引擎已接收。
 2. 先看会话记录，再认执行进程的拒绝。
 3. 会话顺序只管到交给引擎为止，模型运行期间不占位。
 4. 停止不排队，并拦下还没交出去的消息；`expectedRunId` 只用来保护更新的一轮。
