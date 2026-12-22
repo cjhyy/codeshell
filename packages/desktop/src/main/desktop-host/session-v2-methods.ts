@@ -637,7 +637,7 @@ export function sessionV2Methods(
     command("session-v2/sessions/submitInput", async (context, params) => {
       const input = parse("session-v2/sessions/submitInput", params);
       const { channel } = input;
-      if (channel === "mobile" || !dispatchDesktop) throw new InvalidParams();
+      if (channel === "mobile" || channel === "session" || !dispatchDesktop) throw new InvalidParams();
       const draftId = draftTarget(input.input);
       const { target: _target, action, ...intent } = input.input;
       if ((draftId && !canDraft) || !isOrdinaryWorkInput(channel, input.input))

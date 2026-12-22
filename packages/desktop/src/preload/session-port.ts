@@ -724,6 +724,7 @@ export class DesktopSessionPort {
     const input = p as SessionInput;
     if (
       input.channel === "mobile" ||
+      input.channel === "session" ||
       !isOrdinaryWorkInput(input.channel, input.input) ||
       (input.input.projectId !== undefined && input.input.projectId !== p.projectId)
     )

@@ -54,6 +54,30 @@ test("draft admission has no client-chosen path, binding or proof", () => {
   expect(result.safeParse({ ...scope, draftId: "" }).success).toBe(false);
 });
 
+test("only Host can choose a child, bind a view or delegate its execution", () => {
+  const parent = { ...address, projectId: "project" };
+  const open = sessionV3["session-v2/sessions/openQuickChat"];
+  expect(open.params.parse(parent)).toEqual(parent);
+  for (const key of ["cwd", "childSessionId", "viewId", "model", "proofId", "principal"])
+    expect(open.params.safeParse({ ...parent, [key]: "forged" }).success).toBe(false);
+  const grant = { ref: "reference", viewId: "view" };
+  expect(open.result.safeParse({ ...parent, ...grant, kind: "open", childSessionId: "qchat-one" }).success).toBe(true);
+  expect(open.result.safeParse({ ...parent, ...grant, kind: "open", childSessionId: "main" }).success).toBe(false);
+  const close = sessionV3["session-v2/sessions/closeQuickChat"];
+  expect(close.params.safeParse({ ...parent, ref: grant.ref }).success).toBe(false);
+  expect(close.params.parse({ ...parent, ...grant })).toEqual({ ...parent, ...grant });
+  const submit = sessionV3["session-v2/sessions/submitInput"].params;
+  const input = { text: "hello", target: { kind: "quickChat", ref: grant.ref } };
+  const message = { ...parent, sessionId: "qchat-one", channel: "session", operationId: "op", inputId: "in", input };
+  expect(submit.parse(message)).toEqual(message);
+  expect(submit.safeParse({ ...message, sessionId: parent.sessionId }).success).toBe(false);
+  for (const field of ["action", "viewId", "cwd", "permissionMode", "model", "behaviorMode", "ephemeral"])
+    expect(submit.safeParse({ ...message, input: { ...input, [field]: "forged" } }).success).toBe(false);
+  const stop = sessionV3["session-v2/sessions/stop"];
+  expect(stop.params.safeParse({ ...parent, ...grant }).success).toBe(false);
+  expect(stop.params.safeParse({ ...parent, expectedRunId: "r" }).success).toBe(true);
+});
+
 test("only a peer offering version 3 can negotiate", () => {
   expect(supportedSessionVersions).toEqual([sessionVersion3]);
   for (const versions of [[3], [3, 2], [2, 3]]) expect(negotiateSessionVersion(versions)).toBe(3);
@@ -65,6 +89,9 @@ test("only a peer offering version 3 can negotiate", () => {
       "session-v2/projects/list",
       "session-v2/sessions/inputCapabilities",
       "session-v2/sessions/prepareDraft",
+      "session-v2/sessions/openQuickChat",
+      "session-v2/sessions/closeQuickChat",
+      "session-v2/sessions/stop",
       "session-v2/sessions/submitInput",
       "session-v2/sessions/getInputReceipt",
       ...Object.keys(sessionV3Methods),

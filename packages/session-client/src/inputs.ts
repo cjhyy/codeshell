@@ -207,7 +207,8 @@ export class Inputs {
     check(identity(receipt) === identity(e.request), "Input receipt mismatch");
     if (e.status !== "accepted" && e.status !== "rejected") {
       this.confirm(receipt);
-      e.status = e.local && receipt.status === "missing" ? "unknown" : receipt.status;
+      e.status = (e.local || e.request.channel === "session") && receipt.status === "missing"
+        ? "unknown" : receipt.status;
       e.result = reply;
       this.changed();
     }
@@ -261,6 +262,9 @@ export class Inputs {
       const receipt = await this.lookup(key(request));
       check(gen === this.generation && entry === this.entries.get(k));
       if (receipt.status !== "missing" || entry.seen) return { receipt };
+      // A missing lookup cannot establish non-delivery. New unified inputs
+      // retain their key and never issue another physical request for it.
+      if (request.channel === "session") return { receipt: { ...key(request), status: "unknown" } };
       if (entry.flight) return entry.flight;
     } else {
       const confirmed = this.confirmed.get(k);
@@ -308,10 +312,11 @@ export class Inputs {
     this.changed();
     return e.flight;
   }
-  async reconcile() {
+  async reconcile(suspended?: ReadonlySet<string>) {
     const jobs: Promise<unknown>[] = [];
     for (const e of this.entries.values())
-      if (e.status === "unknown" && !e.flight && !e.seen && e.local !== "withoutReceipt")
+      if (!suspended?.has(e.request.sessionId) && e.status === "unknown" &&
+          !e.flight && !e.seen && e.local !== "withoutReceipt")
         jobs.push(this.lookup(key(e.request)));
     await Promise.allSettled(jobs);
   }

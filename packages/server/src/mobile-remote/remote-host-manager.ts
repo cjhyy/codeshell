@@ -1225,6 +1225,9 @@ export class RemoteHostManager extends EventEmitter {
     // A phone uses a device-bound selection to authorize its first input.
     // Never expose the workbench draft issuer through this transport.
     if (method === "session-v2/sessions/prepareDraft" ||
+        method === "session-v2/sessions/openQuickChat" ||
+        method === "session-v2/sessions/closeQuickChat" ||
+        method === "session-v2/sessions/stop" ||
         method === "session-v2/sessions/inputCapabilities")
       return refuse(-32601, "Session method not available");
     const mobileOnly =

@@ -278,9 +278,45 @@ export function encodeSessionInputIntent({
 const inputExtensions = [
   "session-v2/sessions/inputCapabilities",
   "session-v2/sessions/prepareDraft",
+  "session-v2/sessions/openQuickChat",
+  "session-v2/sessions/closeQuickChat",
+  "session-v2/sessions/stop",
 ] as const;
 const inputCommands = [...sessionInputMethods, ...inputExtensions] as const;
 const draftAddress = z.strictObject({ hostId: id, projectId: id, sessionId: id });
+const quickView = { ref: id, viewId: id };
+const quickChatId = z.string().max(128).regex(/^qchat-[a-zA-Z0-9-]+$/);
+const inputValue = z.json();
+const quickTarget = z.strictObject({ kind: z.literal("quickChat"), ref: id });
+/** Only user content crosses this boundary. Attachment ownership is verified
+ * by the authenticated transport before dispatch. */
+export const sessionQuickChatInput = z.strictObject({
+  target: quickTarget,
+  text: z.string().max(512 * 1024),
+  displayText: z.string().max(512 * 1024).optional(),
+  attachments: z.array(inputValue).optional(),
+}).refine((value) => !!value.text.trim() || !!value.attachments?.length);
+
+const legacyInput = z.strictObject({
+  ...receiptScope,
+  channel: z.enum(["native", "external", "mobile"]),
+  input: z.record(z.string(), inputValue),
+});
+// Keep the shared input envelope for callers, while publishing each channel's
+// restrictions in the JSON schema as well as enforcing them on the wire.
+type LegacyInput = z.infer<typeof legacyInput>;
+const submitParams: z.ZodType<Omit<LegacyInput, "channel"> & {
+  channel: LegacyInput["channel"] | "session";
+}> = z.union([
+  legacyInput,
+  z.strictObject({
+    ...receiptScope,
+    sessionId: quickChatId,
+    channel: z.literal("session"),
+    input: sessionQuickChatInput,
+  }),
+]);
+
 export const sessionV3 = {
   initialize: {
     params: z.strictObject({
@@ -307,12 +343,27 @@ export const sessionV3 = {
     params: draftAddress,
     result: draftAddress.extend({ draftId: id }),
   },
+  "session-v2/sessions/openQuickChat": {
+    params: draftAddress.extend({ draftId: id.optional(), ref: id.optional() }),
+    result: z.discriminatedUnion("kind", [
+      draftAddress.extend({
+        kind: z.literal("open"),
+        childSessionId: quickChatId,
+        ...quickView,
+      }),
+      z.strictObject({ kind: z.literal("unsupported"), operation: z.literal("quickChat") }),
+    ]),
+  },
+  "session-v2/sessions/closeQuickChat": {
+    params: draftAddress.extend(quickView),
+    result: z.strictObject({ closed: z.literal(true) }),
+  },
+  "session-v2/sessions/stop": {
+    params: draftAddress.extend({ expectedRunId: id, target: quickTarget.optional() }),
+    result: z.strictObject({ stopped: z.boolean() }),
+  },
   "session-v2/sessions/submitInput": {
-    params: z.strictObject({
-      ...receiptScope,
-      channel: z.enum(["native", "external", "mobile"]),
-      input: z.record(z.string(), z.json()),
-    }),
+    params: submitParams,
     result: z.strictObject({ receipt: inputReceipt }),
   },
   "session-v2/sessions/getInputReceipt": {

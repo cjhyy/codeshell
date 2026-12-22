@@ -17,6 +17,7 @@ import {
 import { Directory, type DirectoryOptions, type DirectoryView } from "./directory.js";
 import { Session, readSessionRow, type SessionView } from "./session.js";
 import { Inputs } from "./inputs.js";
+import { QuickChatViews, type QuickChatParent } from "./quick-chat.js";
 import type { History } from "./history.js";
 
 export type { SessionView, SessionState } from "./session.js";
@@ -46,6 +47,21 @@ export class SessionClient {
     () => this.connection(),
     () => this.changed(),
     (id) => this.revoke(id),
+  );
+  private readonly quickChats = new QuickChatViews(
+    this,
+    () => this.link,
+    ({ projectId, sessionId }) => {
+      this.inScope(projectId);
+      check(!this.deniedProjects.has(projectId) && !this.blocked.has(sessionId) &&
+        !this.hidden.has(sessionId) && !sessionId.startsWith("qchat-"), "Invalid Quick Chat parent");
+      const row = this.snapshot(sessionId)?.session;
+      check(!row || row.projectId === projectId, "Quick Chat project changed");
+    },
+    (id) => {
+      this.forget(id);
+      this.changed();
+    },
   );
   private confirmations = new WeakMap<
     History,
@@ -139,18 +155,20 @@ export class SessionClient {
       this.cache.clear();
     }
     if (!this.link.has("session-v2/sessions/list")) for (const d of this.directories) d.close();
-    const failure = await this.resume();
+    const suspended = await this.quickChats.restore(this.link);
+    check(this.attempt === attempt);
+    const failure = await this.resume(suspended);
     check(this.attempt === attempt);
     if (failure) throw failure.reason;
     return reply;
   }
   // Every restore settles before the connection reports back, even when one
   // fails early. The first failure is returned; each view keeps its own error.
-  private async resume() {
+  private async resume(suspended: ReadonlySet<string>) {
     const jobs = [
-      ...[...this.sessions.values()].map((s) => s.refresh()),
+      ...[...this.sessions.values()].filter((s) => !suspended.has(s.id)).map((s) => s.refresh()),
       ...[...this.directories].map((d) => d.refresh()),
-      this.inputs.reconcile(),
+      this.inputs.reconcile(suspended),
     ];
     const results = await Promise.allSettled(jobs);
     this.changed();
@@ -181,6 +199,7 @@ export class SessionClient {
     this.changed();
   }
   private clear() {
+    this.quickChats.clear();
     for (const s of this.sessions.values()) s.release();
     this.sessions.clear();
     this.selected = undefined;
@@ -211,6 +230,7 @@ export class SessionClient {
     for (const [token, sessionId] of this.writes) if (sessionId === id) this.writes.delete(token);
   }
   private forget(id: string) {
+    this.quickChats.forget(id);
     for (const reader of this.readers)
       if (reader.id === id) {
         this.readers.delete(reader);
@@ -267,6 +287,7 @@ export class SessionClient {
   retainProjects(projects: Iterable<string>) {
     const scope = new Set(projects);
     this.scope = scope;
+    this.quickChats.retainProjects(scope);
     const ids = new Set<string>();
     const outside = new Set([...this.projectsSeen].filter((p) => !scope.has(p)));
     for (const r of this.readers)
@@ -299,6 +320,9 @@ export class SessionClient {
       this.cache.delete(id);
       this.inputs.forgetHistory(id);
     }
+  }
+  openQuickChat(parent: QuickChatParent) {
+    return this.quickChats.open(parent);
   }
   open(id: string): Promise<SessionView> {
     this.connection();
