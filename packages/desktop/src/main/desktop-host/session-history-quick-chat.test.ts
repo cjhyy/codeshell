@@ -8,6 +8,7 @@ import { sqliteDriver } from "@cjhyy/code-shell-core/internal/storage";
 import { sessionV3 } from "@cjhyy/code-shell-core/session-v2";
 import { QuickChatService, type DirectorySnapshot } from "@cjhyy/code-shell-host/session-v2";
 import { quickChatStorage } from "../../host/composition/quick-chat-storage.js";
+import { quickChatSnapshots } from "./quick-chat-snapshots.js";
 import { SessionCreation } from "./session-creation.js";
 import { sessionFileOperations } from "../../host/composition/session-files.js";
 import { startupOperations } from "../../host/composition/startup.js";
@@ -218,18 +219,17 @@ async function ownedQuickChat() {
   );
   const files = sessionFileOperations(owner, async () => {});
   const sessions = f.manager.getStorageDir();
+  const create = quickChatSnapshots(
+    new URL("./quick-chat-snapshot-worker.ts", import.meta.url),
+    sessions,
+    creation,
+  );
   const service = new QuickChatService(store, {
     supports: () => true,
     async create(access, child) {
-      const { sessionId, proofId } = child;
+      const { sessionId } = child;
       cleanup.push(() => rmSync(join(sessions, sessionId), { recursive: true, force: true }));
-      f.manager.fork(access.sessionId, {
-        targetSessionId: sessionId,
-        snapshotMode: "completed",
-        ephemeral: true,
-        creationProofId: proofId,
-      });
-      await creation.quickChatFork(sessionId);
+      await create(access, child);
     },
     async stop(sessionId) {
       expect(sessionId).not.toBe(f.scope.sessionId);
@@ -240,6 +240,35 @@ async function ownedQuickChat() {
   });
   return { f, db, service, sessions };
 }
+
+test("a reserved draft opens an empty hidden child without materializing the parent", async () => {
+  const { f, db, service, sessions } = await ownedQuickChat();
+  const root = { rootId: f.rootId, cwd: f.main, identity: "fixture" };
+  const scope = { ...f.scope, sessionId: "s-test-" + randomUUID() };
+  const draftId = await db.request<string>("session-v2/prepareDesktopDraft", [scope, root]);
+  if (!draftId) throw Error("Expected a draft proof");
+  const client = {
+    ...scope,
+    ...root,
+    draftId,
+    principal: "desktop",
+    connection: new AbortController().signal,
+  };
+  const view = await service.open(client);
+  if (view.kind !== "open") throw Error("Expected native draft view");
+  expect(f.manager.readSessionState(view.sessionId)).toMatchObject({
+    ephemeral: true,
+    kind: "work",
+    turnCount: 0,
+    parentSessionId: null,
+    project: { projectId: f.scope.projectId, mainRootId: f.rootId },
+    sessionV2Creation: { origin: "desktop", runtime: "native" },
+  });
+  expect(f.manager.readSessionState(view.sessionId)?.forkedFrom).toBeUndefined();
+  expect(existsSync(join(sessions, scope.sessionId))).toBe(false);
+  await service.close(client, view);
+  expect(hostRows(view.sessionId)).toEqual({ directory: 0, history: 0 });
+});
 
 test("the storage worker admits only a live parent grant and purges child receipts on last close", async () => {
   const { f, db, service, sessions } = await ownedQuickChat();

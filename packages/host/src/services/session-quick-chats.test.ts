@@ -1,3 +1,4 @@
+import { createNativeQuickChatSnapshot } from "./native-quick-chat.js";
 import { QuickChatService } from "./session-quick-chat-service.js";
 import { afterEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
@@ -82,6 +83,8 @@ function fixture(draft = false) {
   };
   return {
     cwd,
+    manager,
+    sessions,
     directory,
     chats,
     access,
@@ -95,6 +98,33 @@ function fixture(draft = false) {
     address,
   };
 }
+
+test("the native writer copies just the last completed boundary and refuses a changed parent", () => {
+  const { sessions, manager, access, chats, begin, cursor } = fixture();
+  const child = begin();
+  const source = manager.resume(access.sessionId);
+  source.transcript.appendMessage("user", "unfinished tail");
+  const snapshot = { sessionsRoot: sessions, access, ...child };
+  expect(() =>
+    createNativeQuickChatSnapshot({
+      ...snapshot,
+      parent: { ...child.parent, incarnation: "stale" },
+    }),
+  ).toThrow("parent changed");
+  expect(manager.readSessionState(child.sessionId)).toBeFalsy();
+  createNativeQuickChatSnapshot(snapshot);
+  const fork = manager.resume(child.sessionId);
+  expect(fork.state.forkedFrom?.throughEventId).toBe(cursor);
+  const events = JSON.stringify(fork.transcript.getEvents());
+  expect(events).toContain("question");
+  expect(events).toContain("answer");
+  expect(events).not.toContain("unfinished tail");
+  fork.transcript.appendMessage("user", "side only");
+  expect(JSON.stringify(manager.resume(access.sessionId).transcript.getEvents())).not.toContain(
+    "side only",
+  );
+  expect(chats.publish(access, child.ref)).toBeNull();
+});
 
 test("one creation right per parent, with independent proof of a hidden side fork", () => {
   const { access, chats, begin, materialize, cursor, directory, root } = fixture();
