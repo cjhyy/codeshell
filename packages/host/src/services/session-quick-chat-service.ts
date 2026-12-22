@@ -61,10 +61,33 @@ export class QuickChatService {
   private readonly deleting = new Set<string>();
   private readonly operations = new Map<string, Set<Promise<unknown>>>();
 
+  private recovery?: Promise<void>;
+
   constructor(
     private readonly storage: QuickChatStorage,
     private readonly runtime: QuickChatRuntime,
+    private readonly retireInterrupted?: () => Promise<string[]>,
   ) {}
+
+  /** Share one generation barrier across simultaneous opens. Re-scan only
+   * if the storage transaction failed before we admitted any new writer. */
+  async ready() {
+    if (!this.retireInterrupted) return;
+    this.recovery ??= this.retireInterrupted().then(async (ids) => {
+      for (const id of ids) {
+        try {
+          await this.dispose(id);
+        } catch {
+          // Already sealed. Retry on parent deletion or the next Host start.
+          console.warn("[session] interrupted Quick Chat cleanup deferred");
+        }
+      }
+    }, (error) => {
+      this.recovery = undefined;
+      throw error;
+    });
+    await this.recovery;
+  }
 
   private assertActive(client: QuickChatClient) {
     if (client.connection.aborted || this.deleting.has(client.sessionId)) unavailable();
@@ -99,6 +122,7 @@ export class QuickChatService {
   /** Reattach is lookup-only. A retired reference can never mint a replacement. */
   async open(client: QuickChatClient, previousRef?: string) {
     this.assertActive(client);
+    if (this.retireInterrupted) await this.ready();
     const { connection: _connection, ...access } = client;
     return this.lifecycle.run(access.sessionId, async () => {
       this.assertActive(client);
@@ -243,6 +267,7 @@ export class QuickChatService {
     if (this.deleting.has(parentId)) unavailable();
     this.deleting.add(parentId);
     try {
+      if (this.recovery) await this.recovery;
       for (const view of this.views.values()) if (view.parentId === parentId) view.detach();
       return await this.lifecycle.run(parentId, async () => {
         for (const sessionId of await this.storage.retireParent(parentId))

@@ -2,7 +2,7 @@ import type { StateStorage } from "@cjhyy/code-shell-core/internal/storage";
 import type { QuickChatStorage, SessionV2Directory } from "@cjhyy/code-shell-host/session-v2";
 
 type Directory = SessionV2Directory["quickChats"];
-type Method = keyof QuickChatStorage;
+type Method = keyof QuickChatStorage | "retireInterrupted";
 type Command = {
   [K in Method]: { method: K; args: Parameters<Directory[K]> };
 }[Method];
@@ -10,7 +10,7 @@ type Command = {
 export const quickChatCommand = "session-v2/quickChat";
 
 /** The envelope distinguishes a denied operation from an unavailable worker. */
-export function quickChatStorage(storage: Promise<StateStorage>): QuickChatStorage {
+export function quickChatStorage(storage: Promise<StateStorage>) {
   const invoke =
     <K extends Method>(method: K) =>
     async (...args: Parameters<Directory[K]>): Promise<ReturnType<Directory[K]>> => {
@@ -26,6 +26,7 @@ export function quickChatStorage(storage: Promise<StateStorage>): QuickChatStora
     publish: invoke("publish"),
     resolve: invoke("resolve"),
     retire: invoke("retire"),
+    retireInterrupted: invoke("retireInterrupted"),
     retireParent: invoke("retireParent"),
   };
 }
@@ -44,6 +45,8 @@ export function runQuickChatCommand(directory: Directory, payload: unknown) {
       return { value: directory.resolve(...input.args) };
     case "retire":
       return { value: directory.retire(...input.args) };
+    case "retireInterrupted":
+      return { value: directory.retireInterrupted() };
     case "retireParent":
       return { value: directory.retireParent(...input.args) };
     default:

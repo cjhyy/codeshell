@@ -297,7 +297,7 @@ function deferred() {
   return { promise, release };
 }
 
-function host() {
+function host(retireInterrupted?: () => Promise<string[]>) {
   const f = fixture();
   const desktop = { ...f.access, connection: new AbortController().signal };
   const mobile = new AbortController();
@@ -326,7 +326,7 @@ function host() {
       disposed.push(id);
       f.directory.purgeQuickChats(id);
     },
-  });
+  }, retireInterrupted);
   const open = async (client = desktop, ref?: string) => {
     const result = await service.open(client, ref);
     if (result.kind !== "open") throw Error("Expected quick chat");
@@ -334,6 +334,34 @@ function host() {
   };
   return { ...f, desktop, phone, mobile, created, disposed, stopped, hooks, service, open };
 }
+
+test("recovery blocks forks until sealed, retries storage failure and never sweeps a live writer", async () => {
+  const entered = deferred();
+  const release = deferred();
+  let starts = 0;
+  const f = host(async () => {
+    if (++starts === 1) throw Error("storage offline");
+    entered.release();
+    await release.promise;
+    return f.chats.retireInterrupted();
+  });
+  const child = f.begin();
+  f.materialize(child);
+  await expect(f.open()).rejects.toThrow("storage offline");
+  expect(f.created).toEqual([]);
+  const both = Promise.all([f.open(), f.open(f.phone)]);
+  await entered.promise;
+  expect(f.created).toEqual([]);
+  release.release();
+  const [first, second] = await both;
+  expect(starts).toBe(2);
+  expect(first.ref).toBe(second.ref);
+  expect(first.ref).not.toBe(child.ref);
+  expect(f.stopped).toEqual([child.sessionId]);
+  expect(f.disposed).toEqual([child.sessionId]);
+  expect(f.created).toEqual([first.sessionId]);
+  expect(await f.chats.publish(f.access, child.ref)).toBeNull();
+});
 
 test("two clients share one fork, disconnect detaches and stale close cannot touch a newer view", async () => {
   const f = host();

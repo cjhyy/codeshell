@@ -215,6 +215,23 @@ export class QuickChatDirectory {
     });
   }
 
+  /** Only the exclusive owner of this store may run this at generation start.
+   * Published views survive a utility restart. Unpublished writers cannot. */
+  retireInterrupted() {
+    return this.db.transaction(() => {
+      const rows = this.db.all<{ sessionId: string }>(
+        "SELECT sessionId FROM quick_chat_links WHERE state IN ('creating', 'closing')",
+      );
+      const ids: string[] = [];
+      for (const { sessionId } of rows) {
+        if (!isHostQuickChatId(sessionId) || !isQuickChatSessionId(sessionId)) continue;
+        this.db.run("UPDATE quick_chat_links SET state='closing' WHERE sessionId=?", [sessionId]);
+        ids.push(sessionId);
+      }
+      return ids;
+    });
+  }
+
   /** Called once, after the Hub owns its listener and before enabling views.
    * Keep the link until file and index cleanup both succeed. */
   retireWorkspace(workspace: Pick<QuickChatAccess, "projectId" | "rootId" | "identity" | "cwd">) {

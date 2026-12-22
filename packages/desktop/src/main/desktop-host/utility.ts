@@ -1077,6 +1077,7 @@ parent.on("message", ({ data, ports }) => {
       ),
       petProjection: projection,
     });
+    void quickChat.service.ready().catch(() => console.warn("[desktop-host] Quick Chat recovery deferred"));
     return;
   }
   if (isDesktopHostControl(data) && data.type === "bind" && server && ports.length === 1) {

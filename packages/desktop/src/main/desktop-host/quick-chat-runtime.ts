@@ -74,6 +74,9 @@ export function desktopQuickChats(options: Options): QuickChatEndpoints {
       await worker().cancelQuickChat(sessionId);
     },
     dispose: (sessionId) => worker().disposeQuickChat(sessionId),
+  }, async () => {
+    await worker().quickChatsReady();
+    return store.retireInterrupted();
   });
   return {
     service,

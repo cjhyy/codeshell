@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 import { sessionV3 } from "@cjhyy/code-shell-core/session-v2";
 import { historyPorts, hello, result } from "./session-history-ports.fixture.js";
 import { SessionCreation } from "./session-creation.js";
+import { quickChatStorage } from "../../host/composition/quick-chat-storage.js";
 import { sessionFileOperations } from "../../host/composition/session-files.js";
 import { HostApprovalState } from "./approval-state.js";
 import { ingressMethods } from "./ingress-methods.js";
@@ -63,7 +64,7 @@ async function setup(draft = false) {
     },
   };
   const storageOwner = Promise.resolve(db);
-  const quickChat = desktopQuickChats({
+  const bind = () => desktopQuickChats({
     storage: storageOwner,
     root,
     worker: () => worker,
@@ -97,6 +98,7 @@ async function setup(draft = false) {
       },
     },
   });
+  const quickChat = bind();
   const files = sessionFileOperations(
     storageOwner,
     async () => {},
@@ -138,8 +140,42 @@ async function setup(draft = false) {
       });
     return { sessionId, send, target, view };
   };
-  return { f, parentId, state, calls, runs, desktop, start, files, root, server, methods, phone, mobile };
+  return { f, parentId, state, calls, runs, desktop, start, files, root, server, methods, phone, mobile, bind };
 }
+
+test("a replacement Host retires interrupted children once and keeps published views reattachable", async () => {
+  const { f, calls, bind, start, root } = await setup();
+  const store = quickChatStorage(Promise.resolve(storage().db));
+  const access = {
+    ...f.scope, rootId: f.rootId, cwd: f.main, identity: "fixture", principal: "desktop",
+  };
+  const parent = await store.inspect(access);
+  if (!parent) throw Error("missing parent");
+  const reserve = async () => {
+    const child = await store.begin(access, parent.incarnation);
+    if (child?.kind !== "create") throw Error("missing reservation");
+    return child;
+  };
+  // Crash before deleting a retired child, then after reserving its replacement.
+  const closing = await reserve();
+  await store.retire(closing.ref);
+  const abandoned = await reserve();
+  const openView = await start();
+  for (const child of [closing, abandoned]) {
+    expect(calls.filter((call) => call === "dispose:" + child.sessionId)).toHaveLength(1);
+    expect(await store.retire(child.ref)).toBeNull();
+  }
+  // Lose the Host, keeping the same SQLite database and the published fork.
+  const replacement = bind().service;
+  const client = { ...access, connection: new AbortController().signal };
+  const [first, second] = await Promise.all([
+    replacement.open(client, openView.view.ref), replacement.open(client),
+  ]);
+  for (const view of [first, second])
+    expect(view).toMatchObject({ kind: "open", ref: openView.view.ref, sessionId: openView.sessionId });
+  expect(calls).not.toContain("dispose:" + openView.sessionId);
+  expect(existsSync(join(root, openView.sessionId, "state.json"))).toBe(true);
+});
 
 test("Quick Chat follows only the proven draft's current choices and refuses external models", async () => {
   const { f, desktop, parentId, runs, root } = await setup(true);
