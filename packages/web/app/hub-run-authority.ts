@@ -49,6 +49,11 @@ export class HubRunAuthority {
     return true;
   }
 
+  running(sessionId: string, generation: number): boolean {
+    const known = this.states.get(sessionId);
+    return known?.running === true && known.generation === generation;
+  }
+
   /** The Hub said on this connection that the Session is not running. */
   idle(sessionId: string, generation: number | undefined): boolean {
     const known = this.states.get(sessionId);

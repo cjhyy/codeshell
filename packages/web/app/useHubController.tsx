@@ -381,11 +381,12 @@ export function useHubController({
   );
 
   const recoverUncertainSubmissions = React.useCallback(
-    async (resumed = false) => {
+    async (resumed = false, onlySession?: string) => {
       const client = clientRef.current;
       if (!client) return;
       const generation = client.connectionGeneration;
       for (const [sessionId, submission] of uncertainSubmissions.current) {
+        if (onlySession !== undefined && sessionId !== onlySession) continue;
         const current = () =>
           mounted.current &&
           client === clientRef.current &&
@@ -400,8 +401,8 @@ export function useHubController({
         try {
           if (link) {
             if (!submission.key || link.readyOn !== generation) continue;
-            // connect already waited for every uncertain input. Only a later
-            // explicit retry or timer may issue a second lookup on this socket.
+            // Reuse the reconnect lookup. A later run ending or retry can
+            // prompt a fresh read, but never proves delivery by itself.
             const receipt = resumed
               ? link.client.knownInputReceipt(submission.key)
               : await link.receipt(submission.key);
@@ -674,7 +675,7 @@ export function useHubController({
       if (running) liveRuns.current.add(sessionId);
       else liveRuns.current.delete(sessionId);
       if (!link && !running && uncertainSubmissions.current.has(sessionId))
-        void recoverUncertainSubmissions();
+        void recoverUncertainSubmissions(false, sessionId);
       if (sessionId === activeIdRef.current) {
         setChat((prev) =>
           running
@@ -752,7 +753,8 @@ export function useHubController({
       setWorkerNote(null);
       setError("");
       reconcileRuns.current([activeIdRef.current, ...liveRuns.current]);
-      void refreshSessions().then(() => {
+      const catalog = refreshSessions();
+      void catalog.then(() => {
         const id = activeIdRef.current;
         if (
           mounted.current &&
@@ -771,13 +773,16 @@ export function useHubController({
       });
       void refreshConfiguration();
       void recoverUncertainSubmissions(resumed);
+      return catalog;
     };
     const offResync = client.onResync(() => {
       recoverConnection();
       refreshApprovals();
     });
     const offState = client.onStateChange((state) => {
-      setConnection(state);
+      // The socket opens before Session negotiation and the project lookup.
+      // A fresh draft cannot be submitted until this connection has both.
+      setConnection(state === "open" && link ? "connecting" : state);
       if (state === "open") {
         // Revisions restart with each Hub process; this connection starts fresh.
         // The close showed idle: a shown run without an end waits for this one.
@@ -786,15 +791,16 @@ export function useHubController({
         else {
           // Negotiate again on this connection; open views reconcile from their watermark.
           const generation = client.connectionGeneration;
+          const current = () =>
+            mounted.current &&
+            clientRef.current === client &&
+            client.connectionGeneration === generation;
           void link
             .connect(client, JSON.stringify([projectId, session?.username ?? null]))
-            .then(() => {
-              if (
-                mounted.current &&
-                clientRef.current === client &&
-                client.connectionGeneration === generation
-              )
-                recoverConnection(true);
+            .then(async () => {
+              if (!current()) return;
+              await recoverConnection(true);
+              if (current()) setConnection("open");
             });
         }
       } else if (state === "closed") {
@@ -893,6 +899,7 @@ export function useHubController({
         const { sessionId, running, revision } = params;
         if (typeof sessionId !== "string" || typeof running !== "boolean") return;
         const numbered = typeof revision === "number" && Number.isSafeInteger(revision);
+        const ended = !running && runAuthority.running(sessionId, client.connectionGeneration);
         // An older numbered broadcast must not undo a newer state.
         if (
           !runAuthority.notice(
@@ -904,6 +911,10 @@ export function useHubController({
         )
           return;
         applyRunStatus(sessionId, running);
+        // Only a live transition on this connection prompts another lookup.
+        // Neither an idle snapshot on reconnect nor a notice proves acceptance.
+        if (link && ended && uncertainSubmissions.current.has(sessionId))
+          void recoverUncertainSubmissions(false, sessionId);
         void refreshSessions();
         return;
       }
@@ -1151,7 +1162,11 @@ export function useHubController({
         operationId: browserId(),
       };
       const { receipt } = await link.submit(submission.key, intent);
-      if (isCurrent()) settleReceipt(submission, receipt);
+      if (!isCurrent()) return;
+      settleReceipt(submission, receipt);
+      // A short run can also finish before the unknown reply is delivered.
+      if (receipt.status === "unknown" && runAuthority.idle(sessionId, generation))
+        void recoverUncertainSubmissions(false, sessionId);
     };
     let preserveRun = false;
     void sendInput()

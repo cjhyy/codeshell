@@ -83,6 +83,7 @@ async function fixture(
     workerCapabilityModules?: string;
     configure?: (cwd: string) => void;
     mode?: "hub" | "passcode";
+    shortResponseTtl?: boolean;
     log?: (event: string, data?: Record<string, unknown>) => void;
   } = {},
 ) {
@@ -110,8 +111,11 @@ async function fixture(
       execPath: options.execPath ?? process.execPath,
       log: options.log,
       authRecheckMs: 20,
-      pendingWorkerResponseTtlMs: 60,
-      pendingWorkerResponseReaperMs: 10,
+      // Only the TTL test should race the reaper against a delayed reply.
+      ...(options.shortResponseTtl && {
+        pendingWorkerResponseTtlMs: 60,
+        pendingWorkerResponseReaperMs: 10,
+      }),
     });
     item.servers.push(server);
     return server;
@@ -159,20 +163,29 @@ async function connect(server: HeadlessServer, cookie: string, origin = server.u
     ws.once("error", reject);
     ws.once("unexpected-response", (_req, res) => reject(new Error(`upgrade ${res.statusCode}`)));
   });
-  const wait = (predicate: (message: any) => boolean, timeout = 4_000): Promise<any> =>
-    new Promise((resolve, reject) => {
-      const start = Date.now();
-      const timer = setInterval(() => {
-        const match = received.find(predicate);
-        if (match) {
-          clearInterval(timer);
-          resolve(match);
-        } else if (Date.now() - start > timeout) {
-          clearInterval(timer);
-          reject(new Error("missing WS message"));
-        }
-      }, 5);
-    });
+  // Consume a buffered reply or observe the next matching frame. A cold
+  // worker may take most of a test's budget before it can send its first reply.
+  const wait = async (predicate: (message: any) => boolean, timeout?: number) => {
+    const buffered = received.find(predicate);
+    if (buffered) return buffered;
+    if (ws.readyState === WebSocket.CLOSED) throw new Error("WS already closed");
+    const pending = Promise.withResolvers<any>();
+    const check = () => {
+      const message = received.at(-1);
+      if (predicate(message)) pending.resolve(message);
+    };
+    const closed = () => pending.reject(new Error("WS closed before expected message"));
+    ws.on("message", check);
+    ws.on("close", closed);
+    const timer = timeout && setTimeout(() => pending.reject(new Error("missing WS message")), timeout);
+    try {
+      return await pending.promise;
+    } finally {
+      if (timer) clearTimeout(timer);
+      ws.off("message", check);
+      ws.off("close", closed);
+    }
+  };
   return {
     ws,
     received,
@@ -917,6 +930,7 @@ test.each([false, true])(
     const firstReply = new Promise<void>((resolve) => {
       release = resolve;
     });
+    const firstRequest = Promise.withResolvers<void>();
     const mainRequests: string[] = [];
     const longReply = "完整的𠮷输出".repeat(24000);
     const model = createServer(async (req, res) => {
@@ -930,7 +944,10 @@ test.each([false, true])(
       const firstMain = request.tools?.length && mainRequests.length === 0;
       if (request.tools?.length) {
         mainRequests.push(JSON.stringify(request.messages));
-        if (mainRequests.length === 1) await firstReply;
+        if (firstMain) {
+          firstRequest.resolve();
+          await firstReply;
+        }
       }
       res.writeHead(200, { "content-type": "text/event-stream" });
       const send = (delta: object, finish_reason: string | null) =>
@@ -1036,7 +1053,9 @@ import(${JSON.stringify(pathToFileURL(coreEntry).href)}).then(() => {
       await act(async () => {
         expect(app().send()).toBe(true);
       });
-      await waitForRender("first Core model dispatch", () => mainRequests.length === 1);
+      // Worker startup and the first HTTP request are not React renders.
+      await act(async () => firstRequest.promise);
+      expect(mainRequests).toHaveLength(1);
       expect(browser.frames.filter((frame) => frame.method === lookup)).toEqual([]);
       const first = browser.frames.find((frame) => frame.method === submit)!;
       const { hostId, projectId, sessionId, inputId, operationId } = first.params;
@@ -1842,12 +1861,21 @@ test("after a network drop the Hub shared client shows the same items as a direc
       finishedRevision = params.revision;
     };
     await finishInput(inputId!);
-    // The receipt may settle on the next 2.5 s recovery tick, past one render wait.
-    for (let tries = 0; tries < 4 && (app().uncertain || app().running); tries++)
-      await waitForRender("first input accepted", () => !app().uncertain && !app().running).catch(
-        () => {},
-      );
-    expect(app().uncertain || app().running).toBe(false);
+    // Idle may precede the receipt. Wait for this exact input, not merely
+    // the absence of a pending flag while the submit RPC is still in flight.
+    await waitForRender(
+      "first input accepted",
+      () =>
+        !app().running &&
+        !!app().sessionFeed?.optimistic?.some(
+          (item) => item.clientMessageId === inputId && item.status === "accepted",
+        ),
+    );
+    // Finish the read triggered by acceptance before publishing synthetic
+    // journal rows. A concurrent selection would reuse the pre-publication read.
+    await act(async () => {
+      await app().selectSession(sessionId!);
+    });
     const sessions = join(root, "sessions");
     const rowIds = () =>
       readFileSync(join(sessions, sessionId!, "transcript.jsonl"), "utf8")
@@ -2359,7 +2387,7 @@ test("an asynchronous answer rejected while configuration saves stays retryable"
 });
 
 test("long-running turns outlive response TTL and persistent sessions survive host restart", async () => {
-  const item = await fixture();
+  const item = await fixture({ shortResponseTtl: true });
   const { cookie } = await login(item.server, true);
   const client = await connect(item.server, cookie);
   client.send("slow", "agent/run", { sessionId: "persisted", task: "slow" });
