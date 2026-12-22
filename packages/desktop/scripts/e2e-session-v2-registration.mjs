@@ -38,8 +38,11 @@ let app, provider, cli;
 const raceText = "desktop v3 racing receipt sample";
 const externalText = "desktop v3 external runtime sample";
 const deliveries = [];
-const sideText = "isolated side prompt";
+const sideQuestions = ["isolated side prompt", "follow-up in private"];
+const sideAnswers = ["private answer one", "private answer two"];
 const sideInputs = [];
+const afterSide = "resume the main conversation";
+const afterSideInputs = [];
 let releaseProvider;
 const holdProvider = new Promise((resolve) => {
   releaseProvider = resolve;
@@ -279,8 +282,13 @@ try {
   provider = await startMockProviderServer({
     async scriptResponse(body) {
       const user = body.messages?.filter((message) => message.role === "user").at(-1);
-      if (JSON.stringify(user ?? null).includes(sideText))
+      const prompt = JSON.stringify(user ?? null);
+      const question = sideQuestions.findIndex((text) => prompt.includes(text));
+      if (question >= 0) {
         sideInputs.push(JSON.stringify(body.messages));
+        return { text: sideAnswers[question] };
+      }
+      if (prompt.includes(afterSide)) afterSideInputs.push(JSON.stringify(body.messages));
       if (JSON.stringify(user ?? null).includes(raceText)) {
         deliveries.push(raceText);
         await holdProvider;
@@ -541,19 +549,33 @@ try {
   );
   assert.equal(side.kind, "open");
   const child = side.childSessionId;
-  const inputId = "fixture-private-input";
-  const sideReply = await page.evaluate(
-    (command) => window.readSession("session-v2/sessions/submitInput", command),
-    {
-      hostId, projectId, sessionId: child, inputId, operationId: inputId, channel: "session",
-      input: { target: { kind: "quickChat", ref: side.ref }, text: sideText },
-    },
-  );
-  await completedWorkbenchTurn(codeShellHome, sideReply.receipt, child, inputId);
-  assert.equal(sideInputs.length, 1);
+  for (const [index, text] of sideQuestions.entries()) {
+    const inputId = "fixture-private-input-" + index;
+    const sideReply = await page.evaluate(
+      (command) => window.readSession("session-v2/sessions/submitInput", command),
+      {
+        hostId, projectId, sessionId: child, inputId, operationId: inputId, channel: "session",
+        input: { target: { kind: "quickChat", ref: side.ref }, text },
+      },
+    );
+    await completedWorkbenchTurn(codeShellHome, sideReply.receipt, child, inputId);
+    assert.equal(sideInputs.length, index + 1);
+    assert.equal((await transcriptRows({ sessionId: child, inputId })).length, 1);
+    // The v3 opening page lists the newest turn first. Check the visible answer for each receipt.
+    const visible = await output(page, hostId, child);
+    assert.equal(visible.turns.length, index + 1);
+    assert.equal(visible.turns[0].turnId, sideReply.receipt.turnId);
+    const messages = visible.turns.flatMap((turn) => turn.items);
+    assert.deepEqual(
+      messages.filter((item) => item.type === "agentMessage").map((item) => item.text.text),
+      sideAnswers.slice(0, index + 1).reverse(),
+    );
+    assert.ok(JSON.stringify(messages).includes(text));
+    assert.ok(!JSON.stringify(messages).includes("Controlled v2 result"));
+  }
+  assert.ok(sideInputs[1].includes(sideAnswers[0]), "child forgot its own first reply");
   assert.ok(sideInputs[0].includes("Reply briefly to this fixture"), "child did not inherit the parent input");
   assert.ok(sideInputs[0].includes("Controlled v2 result"), "child did not inherit the parent answer");
-  assert.equal((await transcriptRows({ sessionId: child, inputId })).length, 1);
   assert.equal(await readFile(parentPath, "utf8"), beforeSide);
   assert.equal((await output(page, hostId, secondId)).turns.length, 3);
   assert.deepEqual(await page.evaluate(
@@ -562,7 +584,14 @@ try {
   ), { closed: true });
   await assert.rejects(readFile(join(sessions, child, "transcript.jsonl")), { code: "ENOENT" });
   assert.ok(!persistedDirectory().rows.some((row) => row.sessionId === child));
-  console.log("Verified private delivery, inherited context, unchanged parent and child cleanup");
+  const resumedParent = await runWorkbenchTurn(page, codeShellHome, afterSide, {
+    cwd, sessionId: secondId, clientMessageId: "after-private", projectId,
+  });
+  assert.equal(resumedParent.status, "completed");
+  assert.equal(afterSideInputs.length, 1);
+  for (const text of [...sideQuestions, ...sideAnswers])
+    assert.ok(!afterSideInputs[0].includes(text), "private history leaked into the next parent turn");
+  console.log("Verified both private replies, inherited context, isolated parent continuation and cleanup");
 
   const draft = await createWorkbenchDraft(page, projectId);
   const blank = await page.evaluate(
