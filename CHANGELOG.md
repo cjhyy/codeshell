@@ -8,6 +8,10 @@ breaking.
 
 ## [Unreleased]
 
+### Fixed
+
+- The desktop model menu lists Codex and Claude Code models at once instead of waiting for the Codex CLI. It shows the last known list, which now survives a restart, and updates it when Codex answers.
+
 ## [0.14.0-rc.4] - 2026-12-21
 
 **Sessions from earlier versions do not appear after this update.** Desktop, phone and web now read every conversation through one turn-by-turn, item-by-item session store. Older sessions stay untouched on disk under `sessions/`. To bring selected ones back, quit CodeShell and run `bun scripts/migrate-sessions-to-v2.ts` from a source checkout: it only lists what it would migrate until you add `--apply`, never changes the original files, and reports sessions it cannot migrate with a reason. Back up the CodeShell data directory before updating.

@@ -84,7 +84,7 @@ import { HostAutomationRuns } from "../../host/composition/automation-run.js";
 import { ExternalRuntimeDirectory } from "../../host/composition/external-runtime-directory.js";
 import { createSeatbeltAcpExecution } from "../../host/composition/acp-seatbelt-execution.js";
 import { externalRuntimeSettingsOperation } from "../../host/composition/external-runtime-settings.js";
-import { externalRuntimeEnabled, externalRuntimeCatalogOperations } from "../../host/composition/external-runtime-catalog.js";
+import { externalRuntimeEnabled, externalRuntimeCatalogOperations, warmExternalRuntimeCatalog } from "../../host/composition/external-runtime-catalog.js";
 import { MessageChannel, Worker } from "node:worker_threads";
 import { checkHostHealth } from "./health-check.js";
 import type { BusinessMethods } from "../../host/composition/business-calls.js";
@@ -297,6 +297,7 @@ const runtimeDirectory = new ExternalRuntimeDirectory(
   () => parent.postMessage({ type: "external-runtime-catalog-changed" }),
 );
 const runtimeCatalog = externalRuntimeCatalogOperations(runtimeDirectory);
+warmExternalRuntimeCatalog(runtimeDirectory);
 const mediaProtocol = hostedMediaProtocol();
 const externalWork: NonNullable<PetDispatchOptions["externalWork"]> = {
   workGeneration: (...args) => runtimeControl?.workGeneration(...args),
