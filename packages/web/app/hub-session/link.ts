@@ -4,7 +4,13 @@ import type {
   SessionInputKey,
   SessionInputReceipt,
 } from "@cjhyy/code-shell-core/session-v2";
-import { SessionClient, type DirectoryView, type SessionView } from "../../src/session/client.js";
+import {
+  SessionClient,
+  watchQuickChat,
+  type QuickChatView,
+  type DirectoryView,
+  type SessionView,
+} from "../../src/session/client.js";
 import type { ProtocolClient } from "../protocol.js";
 import { HubSessionTransport, hubAccessRefused } from "./transport.js";
 import type { HubOptimisticInput, HubSessionFeed } from "./types.js";
@@ -259,6 +265,27 @@ export class HubSessionLink {
     return this.client.getInputReceipt(key);
   }
 
+  async openQuickChat(sessionId: string, current: () => boolean) {
+    const selected = () =>
+      current() &&
+      this.selection(sessionId) === "open" &&
+      this.client.current?.state.session?.sessionId === sessionId;
+    const projectId = this.client.current?.state.session?.projectId;
+    if (!projectId || this.readyOn === undefined || !selected()) return;
+    return watchQuickChat(this.client, { projectId, sessionId }, selected);
+  }
+
+  quickFeed(chat: QuickChatView) {
+    if (
+      this.phase !== "ready" ||
+      !chat.handle.connected() ||
+      chat.client !== this.client ||
+      chat.view.state.session?.sessionId !== chat.sessionId
+    )
+      return;
+    return this.viewFeed(chat.sessionId, chat.view, []);
+  }
+
   /** The v3 feed of the shown Session, or local inputs of a draft not taken yet. */
   feed(sessionId: string, local: readonly HubOptimisticInput[]): HubSessionFeed | undefined {
     const hostId = this.client.hello?.hostId ?? "";
@@ -281,6 +308,16 @@ export class HubSessionLink {
         optimistic: local,
       };
     }
+    return this.viewFeed(sessionId, view, local);
+  }
+
+  private viewFeed(
+    sessionId: string,
+    view: SessionView,
+    local: readonly HubOptimisticInput[],
+  ): HubSessionFeed {
+    const { state } = view;
+    const hostId = this.client.hello?.hostId ?? "";
     const seen = new Set(
       state.visibleItems.flatMap((i) => (i.type === "userMessage" ? [i.clientMessageId] : [])),
     );
@@ -290,7 +327,7 @@ export class HubSessionLink {
       const attachmentNames = names.get(input.clientMessageId);
       return {
         clientMessageId: input.clientMessageId,
-        text: String(input.input.displayText ?? input.input.task ?? ""),
+        text: String(input.input.displayText ?? input.input.task ?? input.input.text ?? ""),
         ...(attachmentNames && { attachmentNames }),
         status: input.status,
       };

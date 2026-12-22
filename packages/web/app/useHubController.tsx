@@ -44,6 +44,7 @@ import { HubSessionContext, unreadHistoryNote } from "./hub-session-context.js";
 import { SessionDrafts } from "./drafts.js";
 import { HubApprovalCard } from "./HubApprovalCard.js";
 import { captureApiScope, type ApiScope } from "./api-context.js";
+import { HubQuickChat } from "./HubQuickChat.js";
 import { HubSessionLink } from "./hub-session/link.js";
 import { HubSessionError, hubAccessRefused, hubNotSent } from "./hub-session/transport.js";
 import type { HubOptimisticInput } from "./hub-session/types.js";
@@ -1395,6 +1396,14 @@ export function useHubController({
     // A paged catalog can omit older sessions. Successful history recovery or
     // Host run acceptance also proves the ID; a local unsent draft never does.
     panelSessionId: established ? activeId : undefined,
+    composerControls: link && established ? (
+      <HubQuickChat
+        key={activeId}
+        link={link}
+        parent={activeId}
+        available={ownership(activeId) === "writable" && link.selection(activeId) === "open"}
+      />
+    ) : undefined,
     loading,
     ...(sessionFeed && { sessionFeed }),
     chat,

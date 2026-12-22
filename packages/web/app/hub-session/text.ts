@@ -3,6 +3,26 @@ import { interpolate, type WebTranslateParams } from "../../src/i18n/translate.j
 import { useWebsiteLanguage } from "../website-language.js";
 
 const messages = {
+  quickChat: ["快聊", "Quick chat"],
+  quickPrivacy: [
+    "快聊会读取主会话已完成的内容，使用相同的模型和权限。问答会临时保存，能访问主会话的其他设备也可以打开。最后一个视图关闭后会清除快聊。",
+    "Quick chat uses completed turns, the model and permissions from this conversation. Other devices with access can open the temporary chat. Closing the last view clears it.",
+  ],
+  quickClose: ["关闭快聊", "Close quick chat"],
+  quickOpen: ["打开快聊", "Open quick chat"],
+  quickQuestion: ["提个问题，不会中断主会话", "Ask without interrupting the main conversation"],
+  quickSend: ["发送问题", "Send question"],
+  quickStop: ["停止快聊", "Stop quick chat"],
+  quickLost: [
+    "快聊视图已失效，请关闭后重新打开。",
+    "This view is unavailable. Close it and open Quick chat again.",
+  ],
+  quickOffline: [
+    "连接中断，恢复后将重新核对快聊。",
+    "Disconnected. Quick chat will be checked on reconnect.",
+  ],
+  quickStopUnknown: ["停止未确认，请查看当前轮次。", "Stop unconfirmed. Check the current turn."],
+  quickUnsupported: ["当前会话暂不支持快聊。", "Quick chat is unavailable for this conversation."],
   loadMore: ["加载更多", "Load more"],
   loading: ["正在打开会话…", "Opening conversation…"],
   failed: ["会话读取失败：{error}", "The conversation could not be read: {error}"],

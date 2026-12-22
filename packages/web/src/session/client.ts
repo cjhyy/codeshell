@@ -1,6 +1,10 @@
 // Web bundles this private dependency under dist/vendor when published.
 export {
   SessionClient,
+  quickChatBusy,
+  quickChatRunId,
+  watchQuickChat,
+  type QuickChatView,
   type DirectoryView,
   type SessionView,
   type Notice,
