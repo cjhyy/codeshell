@@ -46,7 +46,6 @@
     "bidi-js": "^1.0.3",
     "chalk": "^5.4.1",
     "cli-boxes": "^4.0.1",
-    "cli-highlight": "^2.1.11",
     "code-excerpt": "^4.0.0",
     "commander": "^13.1.0",
     "emoji-regex": "^10.6.0",
