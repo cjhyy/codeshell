@@ -184,7 +184,7 @@ test("Quick Chat follows only the proven draft's current choices and refuses ext
   const proof = sessionV3[prepare].result.parse(result(await desktop(prepare, scope)));
   const choices = (model: string, permission = "plan", draftId = proof.draftId) =>
     desktop(prepare, { ...scope, draftId, settings: { model, permission } });
-  expect(await choices("native", "plan", "stale")).toHaveProperty("error");
+  expect(await choices("native", "plan", "stale")).toMatchObject({ error: { code: -32025 } });
   expect(await choices("native", "invalid")).toHaveProperty("error");
   expect(result(await choices("codex/test"))).toEqual(proof);
   expect(result(await desktop(open, proof))).toEqual({ kind: "unsupported", operation: "quickChat" });
@@ -194,12 +194,18 @@ test("Quick Chat follows only the proven draft's current choices and refuses ext
   if (view.kind !== "open") throw Error("missing draft view");
   const sessionId = view.childSessionId;
   cleanup.push(() => rmSync(join(root, sessionId), { recursive: true, force: true }));
-  for (const model of ["custom-native", "another-native"]) {
+  for (const model of ["custom-native", "codex/test", "another-native"]) {
     if (runs.length) expect(result(await choices(model))).toEqual(proof);
+    const inputId = model.replace("/", "-");
     const reply = await desktop(submit, {
-      ...scope, sessionId, operationId: model, inputId: model, channel: "session",
+      ...scope, sessionId, operationId: inputId, inputId, channel: "session",
       input: { text: "question", target: { kind: "quickChat", ref: view.ref } },
     });
+    if (model === "codex/test") {
+      expect(reply).toMatchObject({ error: { code: -32024 } });
+      expect(runs).toHaveLength(1);
+      continue;
+    }
     expect(result(reply)).toMatchObject({ receipt: { status: "accepted" } });
     expect(runs.at(-1)).toMatchObject({ settings: { model, permissionMode: "plan" } });
   }

@@ -1152,6 +1152,173 @@ test("workbench creates once, then opens before the next input and after a port 
   }
 });
 
+const prepareDraft = "session-v2/sessions/prepareDraft";
+const openQuick = "session-v2/sessions/openQuickChat";
+const discardDraft = "session-v2/sessions/discardDraft";
+function draftHandlers(proof: string): Record<string, Handler> {
+  return {
+    "session-v2/sessions/inputCapabilities": () => ({ hostId, drafts: true, goals: true, quickChat: true }),
+    [prepareDraft]: ({ hostId, projectId, sessionId }) => ({ hostId, projectId, sessionId, draftId: proof }),
+    [openQuick]: ({ hostId, projectId, sessionId }) => ({
+      kind: "open", hostId, projectId, sessionId, childSessionId: "qchat-private",
+      ref: "original", viewId: "view-" + proof,
+    }),
+    [discardDraft]: () => ({ discarded: true }),
+    "session-v2/sessions/closeQuickChat": () => ({ closed: true }),
+    [open]: ({ sessionId }) => ({ ...opened, session: { ...opened.session, sessionId } }),
+    [receipt]: ({ inputDigest: _, ...lookup }) => ({ ...lookup, status: "missing" }),
+    [submit]: ({ input: _, channel: _channel, ...lookup }) => ({
+      receipt: { ...lookup, status: "accepted", turnId: "accepted" },
+    }),
+  };
+}
+
+test("same document reconnect renews the draft grant and reattaches the original Quick Chat", async () => {
+  const { host, attach, install } = setup();
+  const owner = install();
+  const first = await attach(draftHandlers("original-proof"));
+  await owner.ready();
+  const projectId = scope.projectId;
+  const sessionId = host.sessionV3.createDraftId(projectId);
+  const draft = { hostId, projectId, sessionId };
+  let model = "one";
+  const view = await owner.client.openQuickChat({
+    projectId, sessionId, draftSettings: () => ({ model, permission: "plan" }),
+  });
+  if (view.kind !== "open") throw Error("expected a view");
+  await view.watch();
+  host.disconnect("reconnecting");
+  model = "two";
+  const next = await attach(draftHandlers("reissued"));
+  await owner.ready();
+  expect(view.connected()).toBe(true);
+  expect(next.requests(prepareDraft).map((r) => r.params)).toEqual([
+    draft, { ...draft, draftId: "reissued", settings: { model, permission: "plan" } },
+  ]);
+  expect(next.requests(openQuick).map((r) => r.params)).toEqual([
+    { ...draft, draftId: "reissued", ref: "original" },
+  ]);
+  expect((await view.submit({ inputId: "q", operationId: "q", text: "private" })).receipt.status)
+    .toBe("accepted");
+  expect(await host.submitWorkInput("native", {
+    sessionId, projectId, clientMessageId: "first", task: "main",
+  })).toMatchObject({ accepted: true });
+  expect(next.requests(submit).map((r) => r.params.sessionId)).toEqual(["qchat-private", sessionId]);
+  expect(next.requests(submit)[1]?.params.input).toMatchObject({ target: { draftId: "reissued" } });
+  expect(first.requests(submit)).toEqual([]);
+  await view.close();
+  expect(next.requests("session-v2/sessions/closeQuickChat")[0]?.params.viewId).toBe("view-reissued");
+});
+
+test("reconnecting before preparation retains only a local draft on the same Host", async () => {
+  for (const changed of [false, true]) {
+    const { host, attach, install } = setup();
+    const owner = install();
+    await attach();
+    await owner.ready();
+    const sessionId = host.sessionV3.createDraftId(scope.projectId);
+    host.disconnect("reconnecting");
+    const next = await attach({
+      ...draftHandlers("next"),
+      initialize: () => ({ ...full(), hostId: changed ? "elsewhere" : hostId }),
+    });
+    await owner.ready();
+    const attempt = host.submitWorkInput("native", {
+      sessionId, projectId: scope.projectId, task: "first", clientMessageId: "first",
+    });
+    if (changed) await expect(attempt).rejects.toThrow();
+    else expect(await attempt).toMatchObject({ accepted: true });
+    expect(next.requests(prepareDraft)).toHaveLength(changed ? 0 : 1);
+    expect(next.requests(submit)).toHaveLength(changed ? 0 : 1);
+  }
+});
+
+test("explicit revocation removes the draft address before a later reconnect", async () => {
+  const { host, attach, install } = setup();
+  const owner = install();
+  const old = await attach(draftHandlers("old"));
+  await owner.ready();
+  const sessionId = host.sessionV3.createDraftId(scope.projectId);
+  const view = await owner.client.openQuickChat({ sessionId, projectId: scope.projectId });
+  if (view.kind !== "open") throw Error("missing view");
+  old.push("session-v2/accessRevoked", { sessionId });
+  await until(() => !view.connected());
+  const next = await attach(draftHandlers("new"));
+  await owner.ready();
+  await expect(host.sessionV3.discardDraft(sessionId)).rejects.toThrow();
+  expect(next.requests(prepareDraft)).toHaveLength(0);
+  expect(next.requests(openQuick)).toHaveLength(0);
+});
+
+test("discard after reconnect obtains a fresh proof even before the next send", async () => {
+  const { host, attach, install } = setup();
+  const owner = install();
+  await attach(draftHandlers("old"));
+  await owner.ready();
+  const sessionId = host.sessionV3.createDraftId(scope.projectId);
+  await owner.client.openQuickChat({ projectId: scope.projectId, sessionId });
+  host.disconnect("reconnecting");
+  const next = await attach({
+    ...draftHandlers("fresh"),
+    "session-v2/sessions/inputCapabilities": () => ({ hostId, drafts: true, goals: true, quickChat: false }),
+  });
+  await owner.ready();
+  await host.sessionV3.discardDraft(sessionId);
+  expect(next.requests(discardDraft)[0]?.params).toEqual({ ...scope, sessionId, draftId: "fresh" });
+});
+
+test("an in-flight first send keeps its receipt when discard is refused", async () => {
+  const { host, attach, install } = setup();
+  const owner = install();
+  const wire = await attach({ ...draftHandlers("first"), [submit]: () => pause, [discardDraft]: () => pause });
+  await owner.ready();
+  const sessionId = host.sessionV3.createDraftId(scope.projectId);
+  const sent = host.submitWorkInput("native", {
+    sessionId, projectId: scope.projectId, task: "first", clientMessageId: "first",
+  });
+  await until(() => wire.requests(submit).length === 1);
+  const discarded = host.sessionV3.discardDraft(sessionId).catch((e) => e);
+  await until(() => wire.requests(discardDraft).length === 1);
+  wire.fail(wire.requests(discardDraft)[0]!, -32010);
+  expect(await discarded).toBeInstanceOf(Error);
+  wire.reply(wire.requests(submit)[0]!, {
+    receipt: { ...scope, sessionId, inputId: "first", operationId: "first", status: "accepted", turnId: "t" },
+  });
+  expect(await sent).toMatchObject({ accepted: true, turnId: "t" });
+  expect(wire.requests(submit)).toHaveLength(1);
+  await owner.client.open(sessionId);
+});
+
+test("a settings refusal overtaken by registration does not revoke the main Session", async () => {
+  const { host, attach, install } = setup();
+  const owner = install();
+  const handlers = draftHandlers("proof");
+  let registering = false;
+  const wire = await attach({
+    ...handlers,
+    [prepareDraft]: (p, r) => registering && p.settings ? pause : handlers[prepareDraft]!(p, r),
+  });
+  await owner.ready();
+  const projectId = scope.projectId;
+  const sessionId = host.sessionV3.createDraftId(projectId);
+  const view = await owner.client.openQuickChat({
+    sessionId, projectId, draftSettings: () => ({ model: "chosen" }),
+  });
+  if (view.kind !== "open") throw Error("missing Quick Chat");
+  registering = true;
+  const question = view.submit({ text: "question", inputId: "q", operationId: "q" }).catch((e) => e);
+  await until(() => wire.requests(prepareDraft).length === 3);
+  await owner.client.open(sessionId);
+  wire.fail(wire.requests(prepareDraft)[2]!, -32010);
+  expect(await question).toMatchObject({ delivery: "not_sent" });
+  expect(wire.requests(submit)).toHaveLength(0);
+  expect(await host.submitWorkInput("native", {
+    sessionId, projectId, task: "continue", clientMessageId: "next",
+  })).toMatchObject({ accepted: true });
+  expect(wire.requests(submit)).toHaveLength(1);
+  await view.close();
+});
+
 test("lost first reply survives reconnect with its original draft digest and no second creation", async () => {
   const { host, install, attach, attempts } = setup();
   const root = install();
@@ -1200,6 +1367,9 @@ test("old Hosts never receive a draft through a fallback command", async () => {
       });
   expect(p.requests(method)).toHaveLength(1);
   expect(p.requests(submit)).toHaveLength(0);
+  // Capability negotiation failed before the Host ever saw the local draft.
+  await host.sessionV3.discardDraft(sessionId);
+  expect(p.requests(discardDraft)).toHaveLength(0);
 });
 
 test("external first input pins startup to a draft without a separate start or open", async () => {
@@ -1300,9 +1470,10 @@ test("workbench does not reuse a stale writable open, changed project draft, or 
   const retired = host.sessionV3.createDraftId("project");
   host.disconnect("reconnecting");
   expect(await run(retired).catch((e) => e)).toBeInstanceOf(Error);
-  const q = await attach();
+  const q = await attach({}, 2);
   await owner.ready();
   expect(await run(retired).catch((e) => e)).toBeInstanceOf(Error);
+  expect(q.requests(prepareDraft)).toHaveLength(0);
   for (const wire of [p, q]) expect(wire.requests(submit)).toHaveLength(0);
 });
 

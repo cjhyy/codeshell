@@ -1,3 +1,5 @@
+import { sessionOperationUnsupported } from "@cjhyy/code-shell-core/session-v2";
+import { DirectoryError } from "@cjhyy/code-shell-host/session-v2";
 import type {
   QuickChatGrant,
   QuickChatService,
@@ -86,6 +88,9 @@ export async function withQuickChat<T>(
     current();
     return { value };
   });
-  if (!("value" in answer)) throw new HostRevokedError();
+  // withView declines unsupported operations before calling run. Keep the
+  // grant so the same view can continue when the parent's choices change.
+  if (!("value" in answer))
+    throw new DirectoryError(sessionOperationUnsupported, "Quick Chat is unsupported");
   return answer.value;
 }

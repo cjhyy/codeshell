@@ -28,12 +28,13 @@ async function setup() {
   const calls: { method: string; params: Record<string, unknown> }[] = [];
   const sent = (method: string) => calls.filter((c) => c.method === method).map((c) => c.params);
   const disk = memorySessionInputAttempts();
-  const flags = { supported: true, refuse: false };
+  const flags = { supported: true, refuse: false, unsupportedAt: "" };
   const port = new DesktopSessionPort(
     1,
     async (method, params, check) => {
       check();
       calls.push({ method, params });
+      if (flags.unsupportedAt === method) throw Object.assign(Error("unsupported"), { code: -32024 });
       switch (method) {
         case "initialize":
           return sessionHostInitialize(
@@ -50,7 +51,7 @@ async function setup() {
         case "session-v2/sessions/prepareDraft":
           return { hostId, projectId: params.projectId, sessionId: params.sessionId, draftId: "proof" };
         case "session-v2/sessions/discardDraft":
-          if (flags.refuse) throw Error("first input in flight");
+          if (flags.refuse) throw Object.assign(Error("first input in flight"), { code: -32010 });
           return { discarded: true };
         case open:
           if (flags.refuse) throw Object.assign(Error("expired"), { code: -32010 });
@@ -137,6 +138,23 @@ test("a draft synchronizes the parent's current choices before opening and each 
   expect(sent(submit)[0]?.input).toEqual({ text: "hello", target });
   await view.close();
 });
+
+for (const method of ["session-v2/sessions/getInputReceipt", submit]) {
+  test(`unsupported at ${method} retains the view and releases the unsent claim`, async () => {
+    const { client, flags, sent } = await setup();
+    const view = await client.openQuickChat(parent);
+    if (view.kind !== "open") throw Error("missing view");
+    flags.unsupportedAt = method;
+    await expect(view.submit(pending)).rejects.toMatchObject({ code: -32024, delivery: "not_sent" });
+    expect(view.connected()).toBe(true);
+    expect(client.localInputs(child, parent.projectId)).toEqual([]);
+    expect(sent(submit)).toHaveLength(method === submit ? 1 : 0);
+    flags.unsupportedAt = "";
+    expect((await view.submit(pending)).receipt.status).toBe("accepted");
+    await view.close();
+    expect(sent(close)).toHaveLength(1);
+  });
+}
 
 test("discard uses the issued proof, keeps refused drafts and revokes their views on success", async () => {
   const { port, sent, client, flags } = await setup();

@@ -1,3 +1,4 @@
+import { isSessionOperationUnsupported } from "@cjhyy/code-shell-session-client";
 import { followAcceptedTurn, untilTurnEnds } from "./acceptedTurns";
 import { workbenchDirectory } from "../workbenchDirectory";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -985,7 +986,9 @@ export function useRunController({
           error.delivery === "not_sent";
         toast({
           variant: "error",
-          message: t(unsent ? "misc.runDelivery.notSent" : "misc.runDelivery.unknown"),
+          message: isSessionOperationUnsupported(error) && unsent
+            ? t("panels.quickChat.unsupported")
+            : t(unsent ? "misc.runDelivery.notSent" : "misc.runDelivery.unknown"),
         });
       });
   };

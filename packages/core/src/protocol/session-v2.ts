@@ -85,6 +85,10 @@ export const sessionInputMethods = [
 export type SessionInputMethod = (typeof sessionInputMethods)[number];
 export const sessionInputConflict = -32022;
 export const sessionHistoryTooLarge = -32023;
+/** The operation was declined before handoff. The Session grant is still valid. */
+export const sessionOperationUnsupported = -32024;
+/** A draft was promoted, is busy, or its preparation proof no longer matches. */
+export const sessionDraftConflict = -32025;
 export const sessionUpgradeRequired = -32020;
 export const sessionDirectoryChanged = -32021;
 export const sessionAccessRevoked = -32010;

@@ -2308,6 +2308,28 @@ describe("App quick-chat integration", () => {
     expect(runCalls).toEqual([]);
   });
 
+  test("a temporarily unsupported input explains why it was not sent and keeps the view", async () => {
+    await mountApp({ withNormalSession: true, panelTabs: [{ id: "quick", kind: "quickChat" }] });
+    const panel = currentQuickPanels()[0]!;
+    const log = spyOn(window.codeshell, "log");
+    const send = spyOn(quickHost.client, "submitInput").mockRejectedValueOnce(
+      Object.assign(Error("unsupported"), { code: -32024, delivery: "not_sent" }),
+    );
+    try {
+      await act(async () => {
+        panel.onSend("temporarily unsupported");
+        await flushMicrotasks();
+      });
+      expect(log).toHaveBeenCalledWith("ui.toast.error", {
+        message: expect.stringContaining("暂不支持快聊"),
+      });
+      expect(quickHost.calls("closeQuickChat")).toEqual([]);
+    } finally {
+      send.mockRestore();
+      log.mockRestore();
+    }
+  });
+
   test("rejection ends busy without marking attachments sent", async () => {
     await mountApp({
       withNormalSession: true,

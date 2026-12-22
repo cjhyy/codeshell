@@ -16,6 +16,7 @@ import {
   type MobileHostReadMethod,
   sessionAccessRevoked,
   sessionDirectoryChanged,
+  sessionDraftConflict,
   sessionInputConflict,
   sessionGoalAction,
   sessionQuickChatInput,
@@ -707,7 +708,7 @@ export function sessionV2Methods(
           ...primaryRoot(roots),
           ...("settings" in request && { draftId: request.draftId, settings: request.settings }),
         });
-        if (!draftId) throw new HostRevokedError();
+        if (!draftId) throw new DirectoryError(sessionDraftConflict, "Draft unavailable");
         return { ...scope, draftId };
       });
     },
@@ -723,10 +724,12 @@ export function sessionV2Methods(
       return projectRead(scope, desktop(context), async (_ids, _scope, _workspace, current, roots) => {
         const root = primaryRoot(roots);
         current();
-        if (!(await storage.discardDesktopDraft!(scope, root, "begin"))) throw new HostRevokedError();
+        if (!(await storage.discardDesktopDraft!(scope, root, "begin")))
+          throw new DirectoryError(sessionDraftConflict, "Cannot discard draft");
         // Once sealed, finish cleanup even if this document disconnects.
         const finish = async () => {
-          if (!(await storage.discardDesktopDraft!(scope, root, "finish"))) throw new HostRevokedError();
+          if (!(await storage.discardDesktopDraft!(scope, root, "finish")))
+            throw new DirectoryError(sessionDraftConflict, "Cannot finish draft discard");
           return { discarded: true as const };
         };
         return quick ? quick.service.deleteParent(scope.sessionId, finish) : finish();

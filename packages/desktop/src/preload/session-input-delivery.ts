@@ -1,6 +1,7 @@
 import {
   encodeSessionInputIntent,
   sessionInputConflict,
+  sessionOperationUnsupported,
   type SessionInput,
   type SessionInputKey,
   type SessionInputReceipt,
@@ -99,7 +100,11 @@ export async function deliverSessionInput(
     result = await route.submitInput(input);
   } catch (error) {
     const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
-    if (error instanceof SessionInputNotSent || code === sessionInputConflict) {
+    if (
+      error instanceof SessionInputNotSent ||
+      code === sessionInputConflict ||
+      code === sessionOperationUnsupported
+    ) {
       await retire();
       throw failure(error, "not_sent");
     }

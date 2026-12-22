@@ -312,7 +312,8 @@ test("explicit draft discard removes a shared child only after validating the or
   const view = sessionV3[side].result.parse(result(await desktop(side, grant)));
   if (view.kind !== "open") throw Error("missing view");
   const child = { hostId: scope.hostId, sessionId: view.childSessionId };
-  expect(await desktop(discard, { ...grant, draftId: "forged" })).toHaveProperty("error");
+  expect(await desktop(discard, { ...grant, draftId: "forged" }))
+    .toMatchObject({ error: { code: -32025 } });
   expect(result(await other(side, grant))).toMatchObject({ childSessionId: child.sessionId });
   expect(existsSync(join(sessions, child.sessionId))).toBe(true);
   expect(result(await desktop(discard, grant))).toEqual({ discarded: true });
