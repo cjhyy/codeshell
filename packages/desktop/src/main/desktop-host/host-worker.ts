@@ -1,3 +1,4 @@
+import { targetsQuickChat } from "../../shared/desktop-agent-methods.js";
 import { isHostQuickChatId } from "@cjhyy/code-shell-host/session-v2";
 import { randomUUID } from "node:crypto";
 import { creationMount } from "@cjhyy/code-shell-core/internal";
@@ -548,8 +549,7 @@ export function bindHostWorker(
           (input.method !== "agent/approve" && input.method !== "agent/approvalKeepWaiting")
         )
           throw new Error("Invalid Quick Chat decision");
-      } else if ([input.params.sessionId, input.params.sourceSessionId,
-          input.params.targetSessionId].some(isHostQuickChatId)) {
+      } else if (targetsQuickChat(input.params)) {
         throw new Error("Quick Chat requires a Session view");
       }
       const { request, manual } = withoutManualMarker(quick ? { ...input, quickChat: true } : input);

@@ -74,7 +74,6 @@ function upgradeInputClient(attempts: ReturnType<typeof memorySessionInputAttemp
       client.submitWorkInput(
         "native",
         { sessionId: scope.sessionId, clientMessageId: id, projectId, task: "Original body" },
-        () => Promise.reject(new Error("Unexpected legacy submission")),
       ),
   };
 }
@@ -227,9 +226,7 @@ test("Desktop input recovery uses the original receipt after a lost reply and pr
   };
   const opts = { sessionId: "session", clientMessageId: "input", task: "sample" };
   const send = (client: DesktopHostClient, params = opts) =>
-    client.submitWorkInput("native", params, async () => {
-      throw new Error("legacy submission");
-    });
+    client.submitWorkInput("native", params);
   const first = setup();
   await expect(send(first)).rejects.toThrow("reply lost");
   lookup = "unknown";
@@ -271,7 +268,6 @@ test("Desktop input recovery retires only settled or provably unsent attempts", 
     client.submitWorkInput(
       "native",
       { sessionId: scope.sessionId, clientMessageId: id, task },
-      () => Promise.reject(new Error("Unexpected legacy submission")),
     );
   const frames: string[] = [];
   const conflict = Object.assign(new Error("Conflict"), { code: -32022 });
@@ -367,7 +363,6 @@ test("offline native and external input are unsent", async () => {
     client.submitWorkInput(
       channel,
       { sessionId: "session", clientMessageId: "input", task: "sample" },
-      () => Promise.reject(new Error("Unexpected legacy submission")),
     );
   await expect(send("native")).rejects.toBeInstanceOf(SessionInputNotSent);
   await expect(send("external")).rejects.toBeInstanceOf(SessionInputNotSent);

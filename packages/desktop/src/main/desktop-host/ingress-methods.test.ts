@@ -151,6 +151,29 @@ test("unowned live controls require an owner while new runs pass only after chec
   expect(() => methods.get("agent/configure")!.sessionId!({ credentials: [] })).toThrow();
 });
 
+test("retired Quick Chat claims cannot dispatch or fork through ordinary workbench commands", async () => {
+  const sent: unknown[] = [];
+  const methods = ingressMethods(async (request) => sent.push(request), async () => "hidden");
+  const identity: DesktopHostIdentity = {
+    webContentsId: 1, frameToken: "trusted", frameGeneration: 1, windowKind: "workbench",
+  };
+  for (const historical of [true, false]) {
+    const ctx = { identity, historical, assertCurrent() {} };
+    for (const [method, params] of [
+      ["agent/run", { sessionId: "qchat-old", quickChatClaimId: "stale" }],
+      ["agent/run", { sessionId: "ordinary", behaviorMode: "quickChatRestricted" }],
+      ["agent/run", { sessionId: "ordinary", quickChatClaimId: "stale" }],
+      ["agent/steer", { sessionId: "QCHAT-host-private" }],
+      ["agent/forkSession", { sourceSessionId: "ordinary", targetSessionId: "qchat-old" }],
+      ["agent/forkSession", { sourceSessionId: "qchat-old", targetSessionId: "ordinary" }],
+      ["agent/forkSession", { sourceSessionId: "ordinary", forkKind: "side" }],
+    ] as const) {
+      await expect(methods.get(method)!.run(ctx, params)).rejects.toThrow();
+    }
+  }
+  expect(sent).toEqual([]);
+});
+
 test("a fork cannot cross recovery of its target while native admission is awaiting a response", async () => {
   const fence = new OutputHistoryFence();
   let sent = 0;

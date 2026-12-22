@@ -9,16 +9,13 @@ import {
 import { captureRendererRunFacts, type RendererRunFacts } from "./renderer-run-facts.js";
 import type { WorkbenchAdmission } from "./ingress-wire.js";
 import type { DesktopWorkerDriver } from "./worker-wire.js";
-import type { QuickChatForkRouter, QuickChatForkLifecycle } from "../quick-chat-fork-router.js";
+import { targetsQuickChat } from "../../shared/desktop-agent-methods.js";
 import {
   buildNoChildFallbackReply,
   forkSourceSessionId,
   compactQuerySessionId,
   goalResumeSessionId,
   isGoalControlMutation,
-  quickChatForkRequest,
-  quickChatRunRequest,
-  quickChatRunSessionId,
 } from "../agent-bridge-fallback.js";
 import { dispatchWorkbenchGoalControl, revokePendingGoalResume } from "../goal-control-admission.js";
 import { assertOutputHistoryWriteAvailable } from "../session-output-history-lease.js";
@@ -50,8 +47,6 @@ export interface RendererCommandDeps {
   goalControlOwner: object;
   handleAgentRunMetadata(prepared: ReturnType<typeof prepareAgentRunMetadata>): string;
   publishFallbackReply(line: string): void;
-  quickChatForkLifecycle?: QuickChatForkLifecycle;
-  quickChatForkRouter: QuickChatForkRouter | null;
   safeSend(channel: string, payload: unknown): void;
   sessionMainRootMigrationClaims: ReadonlyMap<string, string>;
   sessionsForFallback(): SessionManager;
@@ -150,8 +145,7 @@ export async function handleRendererCommand(
   }
   const parsed = prepared.parsed;
   if (direct) direct.assertCurrent();
-  if ([parsed.params?.sessionId, parsed.params?.sourceSessionId,
-      parsed.params?.targetSessionId].some(isHostQuickChatId)) {
+  if (targetsQuickChat(parsed.params)) {
     if (parsed.id !== undefined && !sender.isDestroyed())
       target.send("agent:msg", JSON.stringify({
         jsonrpc: "2.0", id: parsed.id, error: { code: -32010, message: "Quick Chat requires a Session view" },
@@ -250,32 +244,6 @@ export async function handleRendererCommand(
   // (agent/run trust) — everything else is passed through verbatim so we
   // don't re-serialize on the hot path.
   let outLine = line;
-  const quickChatRunId = quickChatRunSessionId(parsed);
-  if (quickChatRunId) {
-    const request = quickChatRunRequest(parsed, sender.id);
-    if (!request || deps.quickChatForkLifecycle?.isClaimActive?.(request) !== true) {
-      if (parsed.id !== undefined && !sender.isDestroyed()) {
-        target.send(
-          "agent:msg",
-          JSON.stringify({
-            jsonrpc: "2.0",
-            id: parsed.id,
-            error: { code: -32602, message: "quick-chat claim is no longer active" },
-          }),
-        );
-      }
-      return;
-    }
-  }
-  const quickChatFork = quickChatForkRequest(parsed, sender.id);
-  let quickChatForkWireId: string | undefined;
-  if (quickChatFork && deps.quickChatForkRouter) {
-    const started = deps.quickChatForkRouter.start(quickChatFork, target, line);
-    if (!started) return;
-    outLine = started.line;
-    quickChatForkWireId = started.wireId;
-  }
-
   if (parsed.method === "agent/run") {
     outLine = deps.handleAgentRunMetadata(prepared);
     const owner = BrowserWindow.fromWebContents(sender);
@@ -350,13 +318,6 @@ export async function handleRendererCommand(
       method: parsed.method,
       answered: fallback !== null,
     });
-    if (quickChatForkWireId) {
-      void deps.quickChatForkRouter
-        ?.fail(quickChatForkWireId)
-        .catch((error) =>
-          dlog("bridge", "quick_chat.fork_settle_failed", { error: String(error) }),
-        );
-    }
     if (direct && fallback === null)
       direct.reply({
         type: "reply",

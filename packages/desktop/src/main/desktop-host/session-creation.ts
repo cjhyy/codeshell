@@ -257,8 +257,7 @@ export class SessionCreation {
   }
 
   /**
-   * Main, once a Quick Chat fork it owns succeeded: commit the proof the fork
-   * wrote. The receipt is hidden, so the chat is readable but never listed.
+   * Commit the hidden creation proof after the Host snapshot writer exits.
    */
   async quickChatFork(sessionId: string) {
     const state = this.sessions.readSessionState(sessionId);

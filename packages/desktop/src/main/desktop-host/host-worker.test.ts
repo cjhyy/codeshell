@@ -134,6 +134,10 @@ test("a Host quick chat uses the checked parent decision and stops only its curr
     params: { sessionId, task: "hi", quickChatClaimId: "forged", permissionMode: "bypassPermissions" },
   };
   await expect(worker.rendererCommand(request, () => {})).rejects.toThrow();
+  for (const id of ["qchat-closed", "QCHAT-host-test"])
+    await expect(worker.rendererCommand(
+      { ...request, params: { sessionId: id, task: "hi" } }, () => {},
+    )).rejects.toThrow("Quick Chat requires a Session view");
   expect(calls).toEqual([]);
   let stale = false;
   const progress = {
@@ -204,14 +208,14 @@ describe("a window's approval through the Host", () => {
   test("an answer nobody marked as a person's is not reported", async () => {
     const accepted: unknown[] = [];
     const worker = await startWorker({ approvalAccepted: (params) => accepted.push(params) });
-    // Full access approving, a closed Quick Chat's late request being denied, and
+    // Full access approving, an automatic denial, and
     // anything but an explicit true.
     for (const params of [
       { sessionId: "s1", requestId: "r2", decision: { approved: true }, decidedOn: "mobile" },
       {
-        sessionId: "qchat-closed",
+        sessionId: "s1",
         requestId: "r3",
-        decision: { approved: false, reason: "quick chat is no longer active" },
+        decision: { approved: false, reason: "request expired" },
       },
       { sessionId: "s1", requestId: "r4", decision, manual: false },
       { sessionId: "s1", requestId: "r5", decision, manual: "true" },

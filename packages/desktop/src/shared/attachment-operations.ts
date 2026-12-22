@@ -10,10 +10,6 @@ export interface AttachmentOperations {
     input: Scoped;
     result: { removed: string[]; sessionsRemoved: string[] };
   };
-  "attachments/cleanupQuickChat": {
-    input: { cwd: string; sessionId: string; device: number; inode: number };
-    result: void;
-  };
   "attachments/markSent": {
     input: DocumentOwner & { cwd: string; sessionId: string; attachments: InputAttachmentMeta[] };
     result: void;

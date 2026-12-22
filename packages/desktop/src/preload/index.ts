@@ -1,3 +1,4 @@
+import type { ExternalSendResult } from "../shared/session-transport.js";
 import type { WorkspaceVersionRequest } from "../shared/workspace-runtime-version.js";
 
 type ExternalStartReceipt = {
@@ -598,10 +599,11 @@ function externalRequest<T>(
   return desktopHost ? desktopHost.externalRuntime<T>(method, params, legacy) : legacy();
 }
 
-function submitExternal<T>(payload: Record<string, unknown>): Promise<T> {
+function submitExternal(payload: Record<string, unknown>): Promise<ExternalSendResult> {
   const { projectId: _project, ...input } = payload;
-  const send = () => externalRequest<T>("external/send", input, input);
-  return desktopHost ? desktopHost.submitWorkInput("external", payload, send) : send();
+  return desktopHost
+    ? desktopHost.submitWorkInput("external", payload)
+    : externalRequest<ExternalSendResult>("external/send", input, input);
 }
 
 function externalModels(
@@ -746,7 +748,6 @@ contextBridge.exposeInMainWorld("codeshell", {
       browserPartition?: string;
       permissionMode?: string;
       planMode?: boolean;
-      behaviorMode?: "quickChatRestricted";
       workspaceProfile?: string;
       profileChoice?: import("@cjhyy/code-shell-core").SessionState["profileChoice"];
       /** Standing brief injected as system context (see SessionState.sessionBrief). */
@@ -757,20 +758,13 @@ contextBridge.exposeInMainWorld("codeshell", {
         workspaceRoot: string;
         workspaceProfile?: string;
       }>;
-      /** Main-process ownership generation for a process-local Quick Chat. */
-      quickChatClaimId?: string;
       clientMessageId?: string;
       attachments?: InputAttachmentMeta[];
     } & Record<string, unknown>,
   ) =>
-    // No timeout: a run resolves only when the whole turn completes (can be
-    // minutes). The Stop button (agent/cancel) is the abort path, not a clock.
-    // Resolve the RunResult itself (the external runtime's shape) and reject an
-    // error reply, such as Main's configuration gate, so the caller shows it.
-    desktopHost && agentCommandsHost
-      ? desktopHost.submitWorkInput("native", { task, ...(opts ?? {}) }, () =>
-          rpc("agent/run", { task, ...(opts ?? {}) }, 0).then(rpcResult<RunResult>),
-        )
+    // The workbench follows accepted turns on the Session stream.
+    desktopHost
+      ? desktopHost.submitWorkInput("native", { task, ...(opts ?? {}) })
       : rpc("agent/run", { task, ...(opts ?? {}) }, 0).then(rpcResult<RunResult>),
   /**
    * Cancel a session's running turn. sessionId is required for the
@@ -1016,7 +1010,6 @@ contextBridge.exposeInMainWorld("codeshell", {
     mime?: string;
     dataUrl: string;
     origin: InputAttachmentOrigin;
-    quickChatClaimId?: string;
   }) =>
     ipcRenderer.invoke("attachments:stageImageDataUrl", payload) as Promise<InputAttachmentMeta>,
   cleanupAttachments: (payload: { cwd: string; sessionId?: string; now?: number }) =>
@@ -1030,7 +1023,6 @@ contextBridge.exposeInMainWorld("codeshell", {
     cwd: string;
     sessionId: string;
     attachments: InputAttachmentMeta[];
-    quickChatClaimId?: string;
   }) => ipcRenderer.invoke("attachments:markSent", payload) as Promise<{ ok: true }>,
   /**
    * Save an image (data: URL) to a user-chosen location via a save dialog.
@@ -1070,12 +1062,6 @@ contextBridge.exposeInMainWorld("codeshell", {
   setSessionArchived: (id: string, archived: boolean) =>
     ipcRenderer.invoke("sessions:setArchived", id, archived),
   deleteSession: (id: string) => ipcRenderer.invoke("sessions:delete", id),
-  claimQuickChatSession: (id: string, claimId: string) =>
-    ipcRenderer.invoke("quickChat:claimSession", id, claimId),
-  isQuickChatClaimActive: (id: string, claimId: string) =>
-    ipcRenderer.invoke("quickChat:isClaimActive", id, claimId),
-  cleanupQuickChatSession: (id: string, claimId: string) =>
-    ipcRenderer.invoke("quickChat:cleanupSession", id, claimId),
   ...createSessionOutputRecoveryApi(ipcRenderer),
   modelTraces: createModelTraceApi(ipcRenderer),
   /**
@@ -1708,7 +1694,7 @@ contextBridge.exposeInMainWorld("codeshell", {
         externalRuntimeSessions.add(payload.sessionId);
         return result;
       }),
-    /** Send one user turn. Resolves when the turn completes. */
+    /** The workbench gets a receipt and follows the turn on its Session stream. */
     send: (payload: {
       projectId?: string | null;
       sessionId: string;
@@ -1719,13 +1705,7 @@ contextBridge.exposeInMainWorld("codeshell", {
       goalReplyKey?: string;
       clientMessageId?: string;
       attachments?: InputAttachmentMeta[];
-    }): Promise<{
-      ok: boolean;
-      reason?: string;
-      text?: string;
-      streamed?: boolean;
-      code?: string;
-    }> => submitExternal(payload),
+    }): Promise<ExternalSendResult> => submitExternal(payload),
     interrupt: (sessionId: string): Promise<void> =>
       externalRequest("external/interrupt", { sessionId }, sessionId),
     answerRunningGoal: (

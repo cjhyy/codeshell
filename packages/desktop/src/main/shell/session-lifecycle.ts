@@ -1,11 +1,11 @@
 import { isHostQuickChatId } from "@cjhyy/code-shell-host/session-v2";
+import { isQuickChatAddress } from "../../shared/desktop-agent-methods.js";
 import { forgetComputerUseSession } from "../computer-use/service.js";
 import { ipcMain, session } from "electron";
 import type { AgentBridge } from "../agent-bridge.js";
 import type { createDesktopHost } from "../desktop-host/main.js";
 import type { ExternalRuntimeControl } from "../external-runtime-control.js";
 import type { NativeMediaProtocol } from "../hosted-media-protocol.js";
-import type { QuickChatOwnershipRegistry } from "../quick-chat-ownership.js";
 import type { RendererBrowserSessionAccess } from "../renderer-browser-session-access.js";
 import { partitionForSession } from "../browser-driver/active-guest.js";
 import {
@@ -17,15 +17,6 @@ import { isBrowserPartition } from "../../shared/browser-partition.js";
 import { assertDesktopSessionId } from "../session-validation.js";
 import { dlog } from "../desktop-logger.js";
 
-export function assertQuickChatClaim(id: unknown, claimId: unknown): asserts id is string {
-  if (isHostQuickChatId(id) || typeof id !== "string" || !/^qchat-[A-Za-z0-9.-]+$/.test(id)) {
-    throw new Error("quick-chat session id required");
-  }
-  if (typeof claimId !== "string" || !/^[A-Za-z0-9.-]{1,128}$/.test(claimId)) {
-    throw new Error("quick-chat claim id required");
-  }
-}
-
 /** Serialize deletion across windows and retire each native and durable owner before reusing an id. */
 export function registerSessionLifecycle({
   desktopHost,
@@ -35,8 +26,6 @@ export function registerSessionLifecycle({
   bridge,
   external,
   deleted,
-  quickChatOwnership,
-  quickChatsReady,
 }: {
   desktopHost: Pick<
     ReturnType<typeof createDesktopHost>,
@@ -48,10 +37,7 @@ export function registerSessionLifecycle({
   bridge(): AgentBridge | null;
   external(): Pick<ExternalRuntimeControl, "stop"> | null;
   deleted(id: string): Promise<unknown>;
-  quickChatOwnership: QuickChatOwnershipRegistry;
-  quickChatsReady: Promise<unknown>;
 }) {
-  const quickChatOwnerCleanupRegistered = new Set<number>();
   const sessionDeletions = new Map<string, Promise<void>>();
   function deleteDesktopSession(id: string): Promise<void> {
     const existing = sessionDeletions.get(id);
@@ -121,38 +107,8 @@ export function registerSessionLifecycle({
   ipcMain.handle("sessions:delete", async (event, id: string) => {
     desktopHost.documentSignal(event).throwIfAborted();
     assertDesktopSessionId(id);
-    if (isHostQuickChatId(id)) throw Error("Release the Quick Chat view instead");
+    if (isQuickChatAddress(id)) throw Error("Release the Quick Chat view instead");
     await deleteDesktopSession(id);
-  });
-
-  ipcMain.handle("quickChat:claimSession", async (event, id: unknown, claimId: unknown) => {
-    assertQuickChatClaim(id, claimId);
-    const document = desktopHost.documentSignal(event);
-    await quickChatsReady;
-    document.throwIfAborted();
-    const ownerId = event.sender.id;
-    quickChatOwnership.claim(id, ownerId, claimId as string);
-    if (!quickChatOwnerCleanupRegistered.has(ownerId)) {
-      quickChatOwnerCleanupRegistered.add(ownerId);
-      event.sender.once("destroyed", () => {
-        quickChatOwnerCleanupRegistered.delete(ownerId);
-        void quickChatOwnership
-          .releaseOwner(ownerId, deleteDesktopSession)
-          .catch((error) =>
-            dlog("main", "quick_chat.owner_cleanup_failed", { ownerId, error: String(error) }),
-          );
-      });
-    }
-  });
-  ipcMain.handle("quickChat:isClaimActive", async (event, id: unknown, claimId: unknown) => {
-    assertQuickChatClaim(id, claimId);
-    return quickChatOwnership.isClaimActive(id, event.sender.id, claimId as string);
-  });
-  ipcMain.handle("quickChat:cleanupSession", async (event, id: unknown, claimId: unknown) => {
-    assertQuickChatClaim(id, claimId);
-    return quickChatOwnership.cleanup(id, event.sender.id, claimId as string, () =>
-      deleteDesktopSession(id),
-    );
   });
 
   return deleteDesktopSession;

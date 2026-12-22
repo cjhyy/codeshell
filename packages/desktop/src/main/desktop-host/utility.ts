@@ -698,7 +698,6 @@ const business = new HostBusinessCalls({
     index.readHistory(command),
   ),
   ...startupOperations(storage),
-  "sessions/quickChatCreated": async ({ sessionId }) => void (await creation.quickChatFork(sessionId)),
   "sessions/quickChatRunning": async ({ sessionId }) => worker?.hasQuickChatRun(sessionId) === true,
   ...cookieFileOperations(storage),
   "sources/addLinkedFiles": linkedFileSourceOperation(storage),

@@ -1,6 +1,8 @@
+import { targetsQuickChat } from "../shared/desktop-agent-methods.js";
 import {
   desktopSessionAttachmentMethod,
   type DesktopSessionBridge,
+  type WorkInputResult,
   type DesktopSessionEvent,
 } from "../shared/session-transport.js";
 import type { Notice } from "@cjhyy/code-shell-session-client";
@@ -861,30 +863,27 @@ export class DesktopHostClient {
     return response.result as WorkbenchEdits[K]["result"];
   }
 
-  /** The registered-session route is decided before the input can leave this preload. */
-  async submitWorkInput<T>(
+  /** Work input has one route. Internal injections and ephemeral tasks have their own APIs. */
+  async submitWorkInput(
     channel: "native" | "external",
     params: Record<string, unknown>,
-    legacy: () => Promise<T>,
-  ): Promise<T> {
+  ): Promise<WorkInputResult> {
     const { sessionId, clientMessageId, ...payload } = params;
-    const transient =
+    if (!isDesktopSessionId(sessionId) || typeof clientMessageId !== "string" || !clientMessageId)
+      throw new SessionInputNotSent(rpcError(-32602, "Missing Session input identity"));
+    if (
+      targetsQuickChat(params) ||
       params.injected !== undefined ||
-      params.quickChatClaimId !== undefined ||
       params.behaviorMode !== undefined ||
-      params.ephemeral !== undefined;
-    if (!isDesktopSessionId(sessionId) || typeof clientMessageId !== "string") {
-      if (!transient && sessionId !== undefined && (this.readerBound || this.sessionReceiver))
-        throw rpcError(-32602, "Missing Session input identity");
-      return legacy();
-    }
+      params.ephemeral !== undefined
+    )
+      throw new SessionInputNotSent(rpcError(-32602, "Invalid work Session input"));
     const original = this.port;
     const binding = this.sessionPort;
     const slot = JSON.stringify([sessionId, clientMessageId]);
     const prior = await this.sessionInputs.get(slot);
     if ((original && this.port !== original) || binding !== this.sessionPort)
       throw rpcError(DesktopHostErrors.revoked, SESSION_INPUT_PORT_CHANGED);
-    if (!prior && transient) return legacy();
     if (!binding) {
       const cause = rpcError(DesktopHostErrors.revoked, SESSION_INPUT_PORT_CHANGED);
       if (!prior) throw new SessionInputNotSent(cause);
@@ -959,9 +958,9 @@ export class DesktopHostClient {
     // The turn itself is followed on the Session's stream, whoever sent this input.
     const { receipt } = result;
     if (receipt.status === "accepted")
-      return { ok: true, accepted: true, turnId: receipt.turnId, receipt } as T;
+      return { ok: true, accepted: true, turnId: receipt.turnId, receipt };
     if (receipt.status === "rejected")
-      return { ok: false, reason: "input_rejected", text: receipt.message, receipt } as T;
+      return { ok: false, reason: "input_rejected", text: receipt.message, receipt };
     throw new Error(sessionInputAwaitingConfirmation(clientMessageId));
   }
 

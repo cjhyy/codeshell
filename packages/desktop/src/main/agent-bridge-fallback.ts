@@ -17,8 +17,6 @@ export interface ParsedRpc {
     injected?: boolean;
     sourceSessionId?: string;
     targetSessionId?: string;
-    forkKind?: "side";
-    quickChatClaimId?: string;
     type?: string;
     objective?: string;
     paused?: boolean;
@@ -36,71 +34,6 @@ export function isGoalControlMutation(method: unknown): method is string {
     method === "agent/goalClear" ||
     method === "agent/goalExtend"
   );
-}
-
-export interface QuickChatForkRequest {
-  requestId: number | string;
-  sessionId: string;
-  sourceSessionId?: string;
-  ownerId: number;
-  claimId: string;
-}
-
-export type QuickChatRunRequest = QuickChatForkRequest;
-
-export function quickChatRunSessionId(parsed: ParsedRpc): string | null {
-  const sessionId = parsed.params?.sessionId;
-  return parsed.method === "agent/run" &&
-    typeof sessionId === "string" &&
-    /^qchat-[A-Za-z0-9.-]+$/.test(sessionId)
-    ? sessionId
-    : null;
-}
-
-export function quickChatRunRequest(
-  parsed: ParsedRpc,
-  ownerId: number,
-): QuickChatRunRequest | null {
-  const sessionId = quickChatRunSessionId(parsed);
-  const quickChatClaimId = parsed.params?.quickChatClaimId;
-  if (
-    sessionId === null ||
-    parsed.id === undefined ||
-    typeof quickChatClaimId !== "string" ||
-    !quickChatClaimId
-  ) {
-    return null;
-  }
-  return {
-    requestId: parsed.id,
-    sessionId,
-    ownerId,
-    claimId: quickChatClaimId,
-  };
-}
-
-export function quickChatForkRequest(
-  parsed: ParsedRpc,
-  ownerId: number,
-): QuickChatForkRequest | null {
-  const { sourceSessionId, targetSessionId, quickChatClaimId } = parsed.params ?? {};
-  if (
-    parsed.method !== "agent/forkSession" ||
-    parsed.id === undefined ||
-    typeof targetSessionId !== "string" ||
-    !/^qchat-[A-Za-z0-9.-]+$/.test(targetSessionId) ||
-    typeof quickChatClaimId !== "string" ||
-    !quickChatClaimId
-  ) {
-    return null;
-  }
-  return {
-    requestId: parsed.id,
-    sessionId: targetSessionId,
-    ...(typeof sourceSessionId === "string" && sourceSessionId ? { sourceSessionId } : {}),
-    ownerId,
-    claimId: quickChatClaimId,
-  };
 }
 
 export function forkSourceSessionId(parsed: ParsedRpc): string | null {

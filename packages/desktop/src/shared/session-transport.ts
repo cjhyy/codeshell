@@ -1,11 +1,23 @@
 import type {
   SessionAttachmentParamsV3,
+  SessionInputReceipt,
   SessionV3Method,
   SessionV3Params,
   SessionV3Result,
 } from "@cjhyy/code-shell-core/session-v2";
 import type { Receiver } from "@cjhyy/code-shell-session-client";
 import type { DesktopHostDelivery } from "./desktop-host-protocol.js";
+
+/** A submission receipt is available before the turn's terminal result. */
+export type WorkInputResult =
+  | { ok: true; accepted: true; turnId: string; reason?: never; text?: never;
+      receipt: Extract<SessionInputReceipt, { status: "accepted" }> }
+  | { ok: false; reason: "input_rejected"; text: string;
+      receipt: Extract<SessionInputReceipt, { status: "rejected" }> };
+
+export type ExternalSendResult = WorkInputResult | {
+  ok: boolean; reason?: string; text?: string; streamed?: boolean; code?: string;
+};
 
 // Error properties are lost across contextBridge. Only transfer the public code
 // and (for input) which side of postMessage failed, never Host error.data.

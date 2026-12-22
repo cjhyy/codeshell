@@ -354,9 +354,6 @@ let lifecycleListener:
   | ((env: { type: "restarted" | "gave_up" | "exited"; code?: number }) => void)
   | null = null;
 let deleteSessionCalls: string[] = [];
-let cleanupQuickChatSessionCalls: string[] = [];
-let claimQuickChatSessionCalls: string[] = [];
-let activeQuickChatClaims = new Map<string, string>();
 let cancelCalls: Array<string | undefined> = [];
 let approveCalls: unknown[][] = [];
 let badgeCounts: number[] = [];
@@ -606,23 +603,9 @@ function installCodeshellStub(
     deleteSession: async (sessionId: string) => {
       deleteSessionCalls.push(sessionId);
     },
-    claimQuickChatSession: async (sessionId: string, claimId: string) => {
-      claimQuickChatSessionCalls.push(sessionId);
-      activeQuickChatClaims.set(sessionId, claimId);
-    },
-    isQuickChatClaimActive: async (sessionId: string, claimId: string) => {
-      return activeQuickChatClaims.get(sessionId) === claimId;
-    },
     forkSession: async (params: Record<string, unknown>) => {
       forkSessionCalls.push(params);
       return forkSession(params);
-    },
-    cleanupQuickChatSession: async (sessionId: string, claimId: string) => {
-      cleanupQuickChatSessionCalls.push(sessionId);
-      if (activeQuickChatClaims.get(sessionId) === claimId) {
-        activeQuickChatClaims.delete(sessionId);
-      }
-      return { deleted: true };
     },
     cancel: async (sessionId?: string) => {
       cancelCalls.push(sessionId);
@@ -888,9 +871,6 @@ afterEach(async () => {
   approvalResolvedListener = null;
   lifecycleListener = null;
   deleteSessionCalls = [];
-  cleanupQuickChatSessionCalls = [];
-  claimQuickChatSessionCalls = [];
-  activeQuickChatClaims = new Map();
   cancelCalls = [];
   approveCalls = [];
   badgeCounts = [];
@@ -2324,7 +2304,6 @@ describe("App quick-chat integration", () => {
       await flushMicrotasks();
     });
     expect(quickHost.calls("submitInput")).toHaveLength(0);
-    expect(claimQuickChatSessionCalls).toEqual([]);
     expect(forkSessionCalls).toEqual([]);
     expect(runCalls).toEqual([]);
   });
@@ -2380,7 +2359,6 @@ describe("App quick-chat integration", () => {
     ]);
     expect(panel.creationStatus).toBe("ready");
     expect(panel.sourceTitle).toBe("Session A");
-    expect(claimQuickChatSessionCalls).toEqual([]);
     expect(forkSessionCalls).toEqual([]);
     await act(async () => {
       emitLifecycle({ type: "exited", code: 0 });
@@ -2489,7 +2467,6 @@ describe("App quick-chat integration", () => {
       expect(currentQuickPanels()).toEqual([]);
       expect(quickHost.calls("closeQuickChat")).toHaveLength(1);
       expect(quickHost.calls("open").map((p) => p.sessionId)).toEqual(["engine-a"]);
-      expect(cleanupQuickChatSessionCalls).toEqual([]);
     });
   }
 
@@ -2499,7 +2476,6 @@ describe("App quick-chat integration", () => {
     await act(async () => view.publish([directoryRow("unrelated", "repoA")]));
     expect(quickChatProps.has(panel.sessionId)).toBe(true);
     expect(quickHost.calls("closeQuickChat")).toHaveLength(0);
-    expect(cleanupQuickChatSessionCalls).toEqual([]);
   });
 
   test("two quick chats and a normal chat isolate drafts; side chats isolate text, tools, busy state, and stop", async () => {
@@ -2621,7 +2597,6 @@ describe("App quick-chat integration", () => {
     });
     expect(quickHost.calls("closeQuickChat")).toHaveLength(2);
     expect(new Set(quickHost.calls("closeQuickChat").map((c) => c.viewId)).size).toBe(2);
-    expect(cleanupQuickChatSessionCalls).toEqual([]);
     expect(deleteSessionCalls).toEqual([]);
     await act(async () => {
       panel.setTabs([{ id: "two", kind: "quickChat" }]);

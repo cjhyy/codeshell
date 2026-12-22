@@ -3,6 +3,7 @@ import type { OutputHistoryFence } from "../../shared/output-history-fence.js";
 import { randomUUID } from "node:crypto";
 import {
   desktopAgentMethods,
+  targetsQuickChat,
   type DesktopAgentMethod,
 } from "../../shared/desktop-agent-methods.js";
 import { isDesktopSessionId } from "../../shared/disk-session-query.js";
@@ -26,6 +27,12 @@ const ownedOnly = new Set<DesktopAgentMethod>([
 
 function scope(method: DesktopAgentMethod, p?: Record<string, unknown>): string | undefined {
   if (!p) throw new InvalidParams();
+  if (
+    targetsQuickChat(p) &&
+    !(isHostQuickChatId(p.sessionId) &&
+      (method === "agent/approve" || method === "agent/approvalKeepWaiting"))
+  )
+    throw new HostRevokedError();
   if (method === "agent/query") {
     if (p.type !== "compact" && p.type !== "permission_profile") throw new InvalidParams();
     if (p.type === "permission_profile" && Object.keys(p).some((key) => key !== "type" && key !== "sessionId"))
@@ -62,7 +69,7 @@ function scope(method: DesktopAgentMethod, p?: Record<string, unknown>): string 
 
 /** A request is admitted by the document owning the transferred port. A cold
  * session needs a visible disk row; fresh runs still pass native project
- * registration, Quick Chat ownership and the shared cwd/trust normalizer. */
+ * registration and the shared cwd/trust normalizer. */
 export function ingressMethods(
   send: (
     request: WorkbenchRequest,
@@ -185,11 +192,7 @@ export function ingressMethods(
             ctx.assertCurrent();
             const newSession =
               (method === "agent/run" || method === "agent/configure") && visibility === "absent";
-            const quickChat =
-              method === "agent/run" &&
-              id.startsWith("qchat-") &&
-              typeof params?.quickChatClaimId === "string";
-            if (visibility !== "visible" && !newSession && !quickChat) throw new HostRevokedError();
+            if (visibility !== "visible" && !newSession) throw new HostRevokedError();
           }
           assertCurrent();
           const result = await send(

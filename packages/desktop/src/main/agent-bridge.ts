@@ -160,7 +160,6 @@ import {
   revokePendingGoalResume,
   revokeWorkerGoalControls,
 } from "./goal-control-admission.js";
-import { QuickChatForkRouter, type QuickChatForkLifecycle } from "./quick-chat-fork-router.js";
 import {
   forgetHostSessionMaps,
   prepareAgentRunMetadata,
@@ -225,7 +224,6 @@ function broadcastBrowserReload(bucket: string): void {
   }
 }
 
-export type { QuickChatForkLifecycle } from "./quick-chat-fork-router.js";
 
 type WorkerAutomationCreate = (input: Record<string, unknown>) => Promise<Record<string, unknown>>;
 
@@ -423,7 +421,6 @@ export class AgentBridge implements PetStateBridge {
   private readonly localOAuthLinkActions = new Map<string | number, AbortController>();
   private localOAuthLinkEpoch = 0;
   private readonly credentialSnapshotCwds = new Set<string>();
-  private readonly quickChatForkRouter: QuickChatForkRouter | null;
   private readonly petProjectionObservers = new Set<
     (event: AgentBridgePetEvent) => void | Promise<void>
   >();
@@ -465,7 +462,6 @@ export class AgentBridge implements PetStateBridge {
       serverUrl: string;
       forceRefresh?: boolean;
     }) => Promise<{ accessToken: string; expiresAt?: string }>,
-    private readonly quickChatForkLifecycle?: QuickChatForkLifecycle,
     private readonly workerAutomationCreate?: WorkerAutomationCreate,
     private readonly modelRequestSigner?: ModelRequestSigner,
     private readonly captureLinkAccount?: CaptureLinkAccountAccess,
@@ -519,7 +515,6 @@ export class AgentBridge implements PetStateBridge {
         this.webConfiguration.workerExited();
         this.childBrowserLifetime.close();
         this.evictPendingTentativeRuns();
-        this.failPendingQuickChatForks();
         // Snapshots intentionally survive worker exit — a respawn may resume
         // the same session, and a remounted renderer still needs to replay.
         this.workerOutputExited(sessionIds);
@@ -533,7 +528,6 @@ export class AgentBridge implements PetStateBridge {
         this.webConfiguration.workerExited();
         this.childBrowserLifetime.close();
         this.evictPendingTentativeRuns();
-        this.failPendingQuickChatForks();
         this.workerOutputExited(sessionIds);
         if (clean) {
           this.emitPetProjection({ kind: "lifecycle", state: "reclaimed" });
@@ -554,27 +548,9 @@ export class AgentBridge implements PetStateBridge {
         const parsed = parseWorkerLine(line);
         this.webConfiguration.observe(line, parsed);
         this.updateTentativeRunLifecycle(line, parsed);
-        await this.quickChatForkRouter?.routeWorkerResponse(line, parsed);
       },
     });
     this.registerWindow(window);
-    this.quickChatForkRouter = quickChatForkLifecycle
-      ? new QuickChatForkRouter(quickChatForkLifecycle, async (request, result) => {
-          if (!request.sourceSessionId) return;
-          const source = await getSessionCwdIndex().lookup(request.sourceSessionId);
-          if (!source || source.status !== "confirmed") return;
-          getSessionCwdIndex().upsert(request.sessionId, {
-            cwd: source.cwd,
-            ...(typeof result.workspace?.root === "string"
-              ? { workspaceRoot: result.workspace.root }
-              : source.workspaceRoot
-                ? { workspaceRoot: source.workspaceRoot }
-                : {}),
-            ...(source.projectId ? { projectId: source.projectId } : {}),
-            ...(source.mainRootId ? { mainRootId: source.mainRootId } : {}),
-          });
-        })
-      : null;
     this.attachIpcListener();
   }
 
@@ -658,8 +634,6 @@ export class AgentBridge implements PetStateBridge {
       isHostQuickChatId((message.params as { sessionId?: unknown } | undefined)?.sessionId)
     )
       return;
-    const quickChatForkSettlement =
-      this.quickChatForkRouter?.routeWorkerResponse(line, parsedLine) ?? null;
     const frame = projectWorkerOutput(
       parsedLine,
       this.mainOutput,
@@ -673,21 +647,16 @@ export class AgentBridge implements PetStateBridge {
       if (++this.forwardedStreamEvents % 256 === 0)
         dlog("bridge", "stream.forwarded", { count: this.forwardedStreamEvents });
       this.safeSend("agent:streamEvent", liveStreamEnvelope);
-    } else if (!quickChatForkSettlement) {
+    } else {
       const message = parsedLine.message as { method?: string; id?: string | number } | null;
       dlog("bridge", "worker→renderer", { method: message?.method, responseId: message?.id });
       this.safeSend("agent:msg", line);
     }
-    void quickChatForkSettlement?.catch((error) =>
-      dlog("bridge", "quick_chat.fork_settle_failed", { error: String(error) }),
-    );
-    if (!quickChatForkSettlement) {
-      for (const tap of this.outboundTaps) {
-        try {
-          tap(projectedLine, snapshotEntry);
-        } catch {
-          /* a tap must never break worker streaming */
-        }
+    for (const tap of this.outboundTaps) {
+      try {
+        tap(projectedLine, snapshotEntry);
+      } catch {
+        /* a tap must never break worker streaming */
       }
     }
   }
@@ -1135,8 +1104,6 @@ export class AgentBridge implements PetStateBridge {
       goalControlOwner: this,
       handleAgentRunMetadata: (p) => this.handleAgentRunMetadata(p),
       publishFallbackReply: (l) => this.publishFallbackReply(l),
-      quickChatForkLifecycle: this.quickChatForkLifecycle,
-      quickChatForkRouter: this.quickChatForkRouter,
       safeSend: (c, p) => this.safeSend(c, p),
       sessionMainRootMigrationClaims: this.sessionMainRootMigrationClaims,
       sessionsForFallback: () => this.sessionsForFallback(),
@@ -1200,12 +1167,6 @@ export class AgentBridge implements PetStateBridge {
       }
       deliverPanelHostResponse(this.pendingPanelHostRequests, event.sender.id, response);
     });
-  }
-
-  private failPendingQuickChatForks(): void {
-    void this.quickChatForkRouter
-      ?.failAll()
-      .catch((error) => dlog("bridge", "quick_chat.fork_settle_failed", { error: String(error) }));
   }
 
   private safeSend(channel: string, payload: unknown): void {

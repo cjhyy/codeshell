@@ -1,5 +1,6 @@
+import { isQuickChatAddress } from "../../shared/desktop-agent-methods.js";
 import { isHostQuickChatId } from "@cjhyy/code-shell-host/session-v2";
-import { realpath, stat, writeFile } from "node:fs/promises";
+import { writeFile } from "node:fs/promises";
 import {
   cleanupAttachments,
   listRecentAttachments,
@@ -39,7 +40,7 @@ type Write = <T>(
   run: (cwd: string, check: () => void) => Promise<T>,
 ) => Promise<T>;
 
-const projectAttachment = (id: string) => !isHostQuickChatId(id.toLowerCase());
+const projectAttachment = (id: string) => !isQuickChatAddress(id);
 
 export function attachmentOperations(quickChatWrite: Write) {
   const write: Write = async (target, grant, run) => {
@@ -80,24 +81,13 @@ export function attachmentOperations(quickChatWrite: Write) {
         commitOnce(grant),
       );
     },
-    async "attachments/cleanupQuickChat"({ cwd, sessionId, device, inode }, grant) {
-      if (
-        !projectAttachment(sessionId) ||
-        !sessionId.startsWith("qchat-") ||
-        (await realpath(cwd)) !== cwd
-      )
-        return;
-      const info = await stat(cwd);
-      if (!info.isDirectory() || info.dev !== device || info.ino !== inode) return;
-      await cleanupAttachments({ cwd, sessionId }, commitOnce(grant));
-    },
     async "attachments/markSent"(input, grant) {
       return write(input, grant, (cwd, commit) =>
         markAttachmentsSent(cwd, input.sessionId, input.attachments, commit),
       );
     },
     async "images/read"({ path, cwd, sessionId }, grant) {
-      if (isHostQuickChatId(sessionId)) throw Error("Use Quick Chat history");
+      if (isQuickChatAddress(sessionId)) throw Error("Use Quick Chat history");
       const root = cwd ? await requireRendererOrSessionPath(cwd, sessionId) : undefined;
       grant.assertCurrent();
       return readImageDataUrl(path, { cwd: root, sessionId });

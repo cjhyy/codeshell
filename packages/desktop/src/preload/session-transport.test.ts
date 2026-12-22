@@ -362,15 +362,21 @@ test("input preflight cannot follow a replacement port or release a foreign clai
   expect(await attempts.get(JSON.stringify([key.sessionId, key.inputId]))).toBeUndefined();
   expect(q.requests(submit)).toHaveLength(0);
   expect(p.requests(submit)).toHaveLength(0);
-  let legacy = 0;
-  const special = async () => ++legacy;
   expect(await host.submitWorkInput(
     "native",
     { sessionId: key.sessionId, clientMessageId: "special", goal: "goal" },
-    special,
   ).catch((error) => error)).toBeInstanceOf(Error);
-  await host.submitWorkInput("native", { task: "first" }, special);
-  expect(legacy).toBe(1);
+  for (const invalid of [
+    { task: "first" },
+    { task: "goal", goal: "plan", injected: false },
+    { task: "hi", ephemeral: true, sessionId: key.sessionId, clientMessageId: "child" },
+    { task: "hi", quickChatClaimId: "stale", sessionId: key.sessionId, clientMessageId: "old" },
+    { task: "hi", behaviorMode: "quickChatRestricted", sessionId: key.sessionId, clientMessageId: "side" },
+  ]) {
+    const error = await host.submitWorkInput("native", invalid).catch((e) => e);
+    expect(error).toMatchObject({ cause: { code: -32602 } });
+    expect(readRunDelivery(new Error(error.message), key.inputId)).toBe("not_sent");
+  }
 });
 
 test("a draft Goal and a continuation use one capability probe and distinct receipt keys", async () => {
@@ -387,7 +393,7 @@ test("a draft Goal and a continuation use one capability probe and distinct rece
   const sessionId = host.sessionV3.createDraftId("project");
   const run = (clientMessageId: string, intent: object) => host.submitWorkInput("native", {
     projectId: "project", sessionId, clientMessageId, task: "hi", ...intent,
-  }, async () => { throw Error("unexpected legacy"); });
+  });
   expect(await run("one", { goal: "finish" })).toMatchObject({ accepted: true });
   const version = { goalId: "g", revision: 7 };
   expect(await run("two", { goalContinuation: version })).toMatchObject({ accepted: true });
@@ -417,21 +423,16 @@ test("native first turns require a fresh draft, never a failed read or a caller-
     }),
   });
   await owner.ready();
-  const invoked: string[] = [];
   const run = (sessionId: string) =>
     host.submitWorkInput(
       "native",
       { sessionId, clientMessageId: "first", task: "sample" },
-      async () => {
-        invoked.push(sessionId);
-      },
     );
   await owner.client.open(address.sessionId).catch(() => {});
   expect(await run(address.sessionId).catch((e) => e)).toMatchObject({ cause: { code: -32012 } });
   const id = host.sessionV3.createDraftId();
   await run(id);
   expect(await run(id).catch((e) => e)).toMatchObject({ cause: { code: -32012 } });
-  expect(invoked).toEqual([]);
   expect(p.requests(submit)).toHaveLength(1);
   expect(p.requests(submit)[0]?.params.input).toEqual({
     task: "sample", target: { kind: "draft", draftId: "host-draft" },
@@ -554,9 +555,6 @@ test("the workbench submit path uses the open row and can confirm a prior claim 
     host.submitWorkInput(
       "native",
       { sessionId: key.sessionId, clientMessageId: key.inputId, ...input.input },
-      async () => {
-        throw new Error("unexpected legacy send");
-      },
     );
   const pending = send().catch((e) => e);
   await until(() => p.requests(submit).length === 1);
@@ -775,9 +773,6 @@ test("a restarted workbench verifies the two original ids and refuses a substitu
   const result = await second.host.submitWorkInput(
     "native",
     { ...input.input, sessionId: key.sessionId, clientMessageId: key.inputId },
-    async () => {
-      throw Error("unexpected fallback");
-    },
   );
   expect(result).toMatchObject({ receipt: { ...original, status: "accepted" } });
   expect(q.requests(receipt)[0]?.params).toMatchObject(original);
@@ -870,7 +865,6 @@ test.each(["denial", "notice"])(
       host.submitWorkInput(
         "native",
         { ...input.input, sessionId: key.sessionId, clientMessageId: key.inputId },
-        async () => true,
       ),
     ).rejects.toThrow();
     expect(client.current).toBeUndefined();
@@ -1123,15 +1117,10 @@ test("workbench creates once, then opens before the next input and after a port 
   const history = install();
   history.dispose();
   const id = host.sessionV3.createDraftId("project");
-  const create = [] as string[];
   const run = (clientMessageId: string, projectId = "project") =>
     host.submitWorkInput(
       "native",
       { sessionId: id, clientMessageId, task: "text", projectId },
-      async () => {
-        create.push(id);
-        return { ok: true };
-      },
     );
   await run("first");
   expect(p.requests(open)).toHaveLength(0);
@@ -1157,7 +1146,6 @@ test("workbench creates once, then opens before the next input and after a port 
   await run("again");
   expect(q.requests(open).length).toBeGreaterThan(0);
   expect(q.requests(submit)).toHaveLength(1);
-  expect(create).toEqual([]);
   expect(p.requests("session-v2/sessions/prepareDraft")).toHaveLength(1);
   for (const wire of [p, q]) {
     expect(wire.requests("initialize").filter((r) => r.params.sessionVersions)).toHaveLength(1);
@@ -1176,7 +1164,7 @@ test("lost first reply survives reconnect with its original draft digest and no 
   const run = () => host.submitWorkInput("native", {
     sessionId, projectId: "project", task: "first", clientMessageId: "input", cwd: "/not-authority",
     model: "model", permissionMode: "default", profileChoice: { kind: "none" },
-  }, async () => { throw Error("unexpected legacy"); }).catch((e) => e);
+  }).catch((e) => e);
   const pending = run();
   await until(() => p.requests(submit).length === 1);
   host.disconnect("reconnecting");
@@ -1204,16 +1192,14 @@ test("old Hosts never receive a draft through a fallback command", async () => {
   const method = "session-v2/sessions/inputCapabilities";
   const p = await attach({ [method]: (_params, req) => { p.fail(req, -32601); return pause; } });
   await root.ready();
-  let legacy = 0;
   const sessionId = host.sessionV3.createDraftId("project");
   for (const clientMessageId of ["one", "two"])
     expect(await host.submitWorkInput("native", { sessionId, projectId: "project", clientMessageId,
-      task: "first" }, async () => ++legacy).catch((e) => e)).toMatchObject({
+      task: "first" }).catch((e) => e)).toMatchObject({
         cause: { message: "Host upgrade required for Session drafts" },
       });
   expect(p.requests(method)).toHaveLength(1);
   expect(p.requests(submit)).toHaveLength(0);
-  expect(legacy).toBe(0);
 });
 
 test("external first input pins startup to a draft without a separate start or open", async () => {
@@ -1228,7 +1214,7 @@ test("external first input pins startup to a draft without a separate start or o
   const startup = { modelKey: "codex/test", sessionBrief: "brief", profileChoice: { kind: "none" } };
   expect(await host.submitWorkInput("external", {
     sessionId, projectId: "project", clientMessageId: "first", text: "first", startup,
-  }, async () => { throw Error("unexpected legacy"); })).toMatchObject({ accepted: true });
+  })).toMatchObject({ accepted: true });
   expect(p.requests(open)).toHaveLength(0);
   expect(p.requests("external/start")).toHaveLength(0);
   expect(p.requests(submit)[0].params.input).toEqual({
@@ -1275,9 +1261,6 @@ test("workbench external start must register before send, including follow-ups",
         text: "sample",
         submissionTarget: "target",
       },
-      async () => {
-        throw Error("legacy");
-      },
     );
   expect(await send("absent").catch((e) => e)).toBeInstanceOf(Error);
   await host.externalRuntime("external/start", { sessionId: id }, async () => {
@@ -1296,12 +1279,10 @@ test("workbench does not reuse a stale writable open, changed project draft, or 
   let row: object = {};
   const p = await attach({ [open]: () => ({ ...opened, session: { ...opened.session, ...row } }) });
   await owner.ready();
-  let creates = 0;
   const run = (sessionId: string) =>
     host.submitWorkInput(
       "native",
       { sessionId, projectId: "project", clientMessageId: key.inputId, task: "test" },
-      async () => ++creates,
     );
   for (const target of [
     { archivedAt: 2 },
@@ -1322,7 +1303,6 @@ test("workbench does not reuse a stale writable open, changed project draft, or 
   const q = await attach();
   await owner.ready();
   expect(await run(retired).catch((e) => e)).toBeInstanceOf(Error);
-  expect(creates).toBe(0);
   for (const wire of [p, q]) expect(wire.requests(submit)).toHaveLength(0);
 });
 
@@ -1331,7 +1311,6 @@ test("late workbench opens cannot route a turn across a new port or Host", async
   const root = install();
   const p = await attach({ [open]: () => pause });
   await root.ready();
-  let creates = 0;
   const run = () =>
     host
       .submitWorkInput(
@@ -1342,7 +1321,6 @@ test("late workbench opens cannot route a turn across a new port or Host", async
           clientMessageId: key.inputId,
           task: "test",
         },
-        async () => ++creates,
       )
       .catch((e) => e);
   const waiting = run();
@@ -1361,7 +1339,6 @@ test("late workbench opens cannot route a turn across a new port or Host", async
     expect(wire.requests(receipt)).toHaveLength(0);
     expect(wire.requests(submit)).toHaveLength(0);
   }
-  expect(creates).toBe(0);
 });
 
 test("workbench preserves an unknown delivery until an explicit retry confirms the original input", async () => {
@@ -1378,9 +1355,6 @@ test("workbench preserves an unknown delivery until an explicit retry confirms t
           projectId: key.projectId,
           clientMessageId: key.inputId,
           task: "sample",
-        },
-        async () => {
-          throw Error("unexpected creation");
         },
       )
       .catch((e) => e);
@@ -1412,18 +1386,13 @@ test("revocation invalidates drafts, and releasing the last owner never renegoti
   const id = host.sessionV3.createDraftId();
   p.push("session-v2/accessRevoked", {});
   await until(() => !owner.client.hello);
-  let created = false;
   const failed = await host
     .submitWorkInput(
       "native",
       { sessionId: id, task: "sample", clientMessageId: "a" },
-      async () => {
-        created = true;
-      },
     )
     .catch((e) => e);
   expect(failed).toBeInstanceOf(Error);
-  expect(created).toBe(false);
   expect(() => host.sessionV3.createDraftId()).toThrow();
   owner.dispose();
   const q = await attach();
@@ -1447,13 +1416,11 @@ test("a replacement advertising v2 cannot inherit a workbench draft or accept it
   const p = await attach({ initialize: () => ({ ...full(), sessionVersion: 2 }) });
   expect(await owner.ready().catch((e) => e)).toBeInstanceOf(Error);
   expect(() => host.sessionV3.createDraftId()).toThrow();
-  let creations = 0;
   const send = () =>
     host
       .submitWorkInput(
         "native",
         { sessionId, task: "sample", clientMessageId: key.inputId },
-        async () => ++creations,
       )
       .catch((e) => e);
   expect(await send()).toBeInstanceOf(Error);
@@ -1462,7 +1429,6 @@ test("a replacement advertising v2 cannot inherit a workbench draft or accept it
   await owner.ready();
   expect(await send()).toBeInstanceOf(Error);
   expect(q.requests(submit)).toHaveLength(0);
-  expect(creations).toBe(0);
 });
 
 test.each(["native", "external"] as const)(
@@ -1481,9 +1447,6 @@ test.each(["native", "external"] as const)(
           sessionId: key.sessionId,
           projectId: key.projectId,
           clientMessageId: key.inputId,
-        },
-        async () => {
-          throw Error("Unexpected creation");
         },
       )
       .catch((e) => e);
