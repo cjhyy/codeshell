@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import type { RunAdmission } from "@cjhyy/code-shell-host/session-v2";
+import { MobilePermissionModes } from "./permission-modes.js";
 import { dispatchSessionInput } from "./dispatch-session-input.js";
 import type { AdmitRun } from "../run-admission-client.js";
 
@@ -14,7 +15,8 @@ const admission = (over: Partial<RunAdmission> = {}): RunAdmission => ({
 /** A phone turn for an external-runtime Session, up to the hand-off to its runtime. */
 function phone(decide: AdmitRun, authorized?: "default" | "bypassPermissions") {
   const prepared: Array<Record<string, unknown>> = [];
-  const modes = new Map<string, any>(authorized ? [["s-1", authorized]] : []);
+  const modes = new MobilePermissionModes();
+  if (authorized) modes.replaceDesktopSnapshot([{ sessionId: "s-1", mode: authorized }]);
   const ctx = {
     remote: {},
     getBridge: () => ({}) as never,
@@ -49,7 +51,7 @@ function phone(decide: AdmitRun, authorized?: "default" | "bypassPermissions") {
       input: { text: "go", ...input } as never,
       selection: { fallbackCwd: () => "/repo" },
     });
-  return { send, prepared };
+  return { send, prepared, modes };
 }
 
 test("the phone's permission and model are a request the Host decides on", async () => {
@@ -122,4 +124,24 @@ test("a cleared Host model blocks the old mobile executor before preparing a run
   expect(await cleared.send({})).toMatchObject({ status: "rejected" });
   expect(await cleared.send({ modelKey: "codex/previous" })).toMatchObject({ status: "rejected" });
   expect(cleared.prepared).toEqual([]);
+});
+
+test("a desktop snapshot authorizes the matching turn only while it remains current", async () => {
+  let revoke = false;
+  const { send, prepared, modes } = phone(async () => {
+    if (revoke) modes.replaceDesktopSnapshot([]);
+    return {
+      admission: admission({ permissionMode: "bypassPermissions", registration: "registered" }),
+      assertCurrent: async () => {},
+    };
+  });
+  const input = { permissionMode: "bypassPermissions" };
+  expect(await send(input)).toMatchObject({ status: "rejected" });
+  modes.replaceDesktopSnapshot([{ sessionId: "s-1", mode: "bypassPermissions" }]);
+  await send(input);
+  expect(prepared).toHaveLength(1);
+  expect(prepared[0]).toMatchObject(input);
+  revoke = true;
+  expect(await send(input)).toMatchObject({ status: "rejected" });
+  expect(prepared).toHaveLength(1);
 });

@@ -349,7 +349,7 @@ function App() {
     setModelOverrides,
     goalOverrides,
     setGoalOverrides,
-  } = useBucketOverrides();
+  } = useBucketOverrides(window.codeshell.mobileRemote?.updatePermissionModes);
   const [settingsRevision, setSettingsRevision] = useState(0);
   const optimizationLabEnabled = useOptimizationLabFeature(settingsRevision, setView);
 
