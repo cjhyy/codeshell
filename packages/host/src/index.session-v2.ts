@@ -79,7 +79,7 @@ import {
 import { quickChatSnapshots } from "./services/quick-chat-snapshots.js";
 import { createNativeQuickChatSnapshot, nativeQuickChatStopResult, type NativeQuickChatSnapshot } from "./services/native-quick-chat.js";
 import { QuickChatService, type QuickChatClient, type QuickChatRuntime, type QuickChatStorage } from "./services/session-quick-chat-service.js";
-import { isHostQuickChatId } from "./services/session-quick-chats.js";
+import { isHostQuickChatId } from "./services/session-files.js";
 import type { QuickChatAccess, QuickChatGrant, QuickChatParent, QuickChatTarget } from "./services/session-quick-chats.js";
 import {
   SessionV2Directory,

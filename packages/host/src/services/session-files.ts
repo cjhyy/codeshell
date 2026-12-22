@@ -13,6 +13,13 @@ export class SessionFileError extends Error {
   }
 }
 
+// Reserved on all transports. This only excludes legacy commands. A valid
+// prefix never grants access without the Host's checked link and live view.
+export const hostQuickChatPrefix = "qchat-host-";
+export function isHostQuickChatId(value: unknown): boolean {
+  return typeof value === "string" && value.startsWith(hostQuickChatPrefix);
+}
+
 export function assertSessionFileId(id: string): void {
   if (!/^[A-Za-z0-9_.-]{1,128}$/.test(id) || id === "." || id.includes(".."))
     throw new SessionFileError("invalid_path", "Invalid session id");

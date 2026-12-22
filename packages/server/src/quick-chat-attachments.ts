@@ -3,7 +3,7 @@ import { link, lstat, readFile, realpath, rm, unlink, writeFile } from "node:fs/
 import { join } from "node:path";
 import { sessionsRoot } from "@cjhyy/code-shell-core";
 import { creationMount } from "@cjhyy/code-shell-core/internal";
-import { isHostQuickChatId } from "@cjhyy/code-shell-host/session-v2";
+import { isHostQuickChatId } from "@cjhyy/code-shell-host/session-files";
 
 async function markerPath(root: string, id: string) {
   if (!isHostQuickChatId(id) || !/^[A-Za-z0-9_.-]+$/.test(id)) throw Error("Invalid Quick Chat");
