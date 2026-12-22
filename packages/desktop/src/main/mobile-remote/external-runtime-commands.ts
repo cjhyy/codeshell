@@ -778,11 +778,13 @@ export class MobileExternalRuntimeCommands {
               message: (!outcome.ok && outcome.text?.trim()) || "External input was not accepted",
               ...(outcome.reason !== "replay_incomplete" && { answered: true as const }),
             }),
-          () =>
-            finish({
-              ok: false,
-              message: "External submission rejected; recover history before retrying",
-            }),
+          (error: unknown) =>
+            finish(
+              sessionInputToken && error instanceof Error &&
+              "code" in error && error.code === "SESSION_COMMAND_STOPPED"
+                ? { ok: false, answered: true, message: error.message }
+                : { ok: false, message: "External submission rejected; recover history before retrying" },
+            ),
         );
       });
     };

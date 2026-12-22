@@ -385,6 +385,50 @@ test("Stop during admission rejects the input instead of letting it start afterw
   expect(sent).toBe(false);
 });
 
+test("a phone reservation survives external startup beyond its lost-owner deadline", async () => {
+  const { submitPhoneSessionInput } = await import("../mobile-remote/session-v2-input.js");
+  const commands = new SessionCommandQueue();
+  const h = await host(async () => { throw Error("unexpected desktop dispatch"); }, commands);
+  const key = h.key("slow-phone");
+  const phone = h.f.phone();
+  let renewals = 0;
+  let sent = 0;
+  const reply = await submitPhoneSessionInput(
+    {
+      lookup: (_, query) => h.methods.mobileRead(receipt, query, phone),
+      reserve: (_, input) => h.methods.mobileReserve(input, phone),
+      renew: async (token) => {
+        renewals++;
+        return h.methods.renewMobileInput(token);
+      },
+      reject: async (scope, token, message) => {
+        await storage().db.request("session-v2/rejectInput", [scope, token, message]);
+      },
+      async capture() {
+        return { cwd: h.f.main, projectId: key.projectId, assertCurrent() {}, release() {} };
+      },
+      async dispatch(_, token) {
+        await new Promise((resolve) => setTimeout(resolve, 10_200));
+        h.methods.takeMobileInput(token);
+        sent++;
+        h.record(key.inputId, { sessionInputToken: token });
+        expect(h.methods.renewMobileInput(token)).toBe(false);
+        return { status: "accepted", cwd: h.f.main, clientMessageId: key.inputId, attachments: [] };
+      },
+    },
+    {
+      viewerId: "tab",
+      deviceId: "a",
+      params: { ...key, channel: "mobile", input: { text: "hi", modelKey: "codex/test" } },
+    },
+    new AbortController().signal,
+  );
+  expect(reply).toMatchObject({ result: { receipt: { status: "accepted" } } });
+  expect(renewals).toBeGreaterThan(0);
+  expect(sent).toBe(1);
+  expect(commands.size).toBe(0);
+});
+
 test("a phone input holds its Session's place until the worker takes it", async () => {
   const commands = new SessionCommandQueue();
   const order: string[] = [];
@@ -420,6 +464,9 @@ test("a phone input holds its Session's place until the worker takes it", async 
   if (!("token" in next)) throw new Error("Expected a reservation");
   await h.methods.mobileRead(receipt, h.key("phone-2"), phone);
   commands.stop(h.f.address.sessionId);
-  expect(() => h.methods.takeMobileInput(next.token)).toThrow("已停止");
+  expect(h.methods.renewMobileInput(next.token)).toBe(false);
+  expect(() => h.methods.takeMobileInput(next.token)).toThrow(
+    expect.objectContaining({ code: "SESSION_COMMAND_STOPPED", message: "已停止，消息没有发送。" }),
+  );
   expect(commands.size).toBe(0);
 });

@@ -247,10 +247,17 @@ describe("SessionCommandQueue", () => {
     void second.then(() => (entered = true));
     await settle();
     expect(entered).toBe(false);
+    expect(lease.renew()).toBe(true);
     lease.release();
+    expect(lease.renew()).toBe(false);
     const expired = await second;
     await queue.run("s", async () => {});
     expect(queue.size).toBe(0);
     expect(() => expired.assertCurrent()).toThrow(SessionCommandStopped);
+    expect(expired.renew()).toBe(false);
+    const stopped = await queue.lease("s", 10_000);
+    queue.stop("s");
+    expect(stopped.renew()).toBe(false);
+    stopped.release();
   });
 });

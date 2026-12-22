@@ -248,6 +248,7 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
                 { deviceId, params, draft },
                 signal,
               ),
+            renew: (token, signal) => desktopHost.callBusiness("mobile/sessionV2Renew", token, signal),
             reject: (key, token, message, signal) =>
               desktopHost.callBusiness("mobile/sessionV2Reject", [key, token, message], signal),
             capture: capturePhoneInput,

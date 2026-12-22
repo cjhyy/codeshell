@@ -116,6 +116,7 @@ export interface ShellBusinessOperations
     };
     result: import("../main/desktop-host/session-v2-methods.js").MobileInputAdmission;
   };
+  "mobile/sessionV2Renew": { input: string; result: boolean };
   "mobile/sessionV2Reject": {
     input: [import("@cjhyy/code-shell-core/session-v2").SessionInputKey, string, string];
     result: void;

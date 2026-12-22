@@ -690,6 +690,10 @@ const business = new HostBusinessCalls({
   ...phoneViews.operations,
   "mobile/sessionV2Reserve": ({ deviceId, params, draft }, grant) =>
     sessionReads.mobileReserve(params, mobileSessionAuthority(deviceId, grant.assertCurrent), draft),
+  "mobile/sessionV2Renew": (token, grant) => {
+    grant.assertCurrent();
+    return sessionReads.renewMobileInput(token);
+  },
   "mobile/sessionV2Reject": async (params, grant) => {
     grant.assertCurrent();
     await (await storage).request("session-v2/rejectInput", params);

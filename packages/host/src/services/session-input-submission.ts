@@ -127,6 +127,7 @@ function messageOf(value: unknown): string {
 }
 
 export class SessionCommandStopped extends Error {
+  readonly code = "SESSION_COMMAND_STOPPED";
   constructor() {
     super("已停止，消息没有发送。");
   }
@@ -167,22 +168,34 @@ export class SessionCommandQueue {
   }
 
   /** A slot for a command another process carries out. `limitMs` bounds a lost release. */
-  async lease(sessionId: string, limitMs: number, onExpire?: () => void): Promise<SessionCommandSlot> {
+  async lease(sessionId: string, limitMs: number, onExpire?: () => void) {
     const slot = await this.enter(sessionId);
-    let expired = false;
+    let released = false;
     const timer = setTimeout(() => {
-      expired = true;
+      released = true;
       slot.release();
       onExpire?.();
     }, limitMs);
     timer.unref?.();
     return {
       pendingStop: slot.pendingStop,
+      renew: () => {
+        if (released) return false;
+        try {
+          slot.assertCurrent();
+        } catch (error) {
+          if (error instanceof SessionCommandStopped) return false;
+          throw error;
+        }
+        timer.refresh();
+        return true;
+      },
       assertCurrent: () => {
-        if (expired) throw new SessionCommandStopped();
+        if (released) throw new SessionCommandStopped();
         slot.assertCurrent();
       },
       release: () => {
+        released = true;
         clearTimeout(timer);
         slot.release();
       },

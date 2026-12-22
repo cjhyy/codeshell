@@ -43,6 +43,7 @@ interface PhoneSessionInputCommands {
     lifetime: AbortSignal,
     draft?: SelectedSessionInput["draft"],
   ): Promise<MobileInputAdmission>;
+  renew?(token: string, lifetime: AbortSignal): Promise<boolean>;
   reject(
     key: SessionInputKey,
     token: string,
@@ -175,10 +176,14 @@ export async function submitPhoneSessionInput(
       return { error: { code: sessionAccessRevoked, message: "Session selection is unavailable" } };
     }
     let failure: Extract<MobileSessionReadReply, { error: unknown }> | undefined;
+    let renewAfterMs: number | undefined;
     const { receipt, fresh } = await submitSessionInput({
       async reserve() {
         const admitted = await deps.reserve(deviceId, submitted, lifetime, authority.draft);
-        if ("token" in admitted) return admitted;
+        if ("token" in admitted) {
+          renewAfterMs = admitted.renewAfterMs;
+          return admitted;
+        }
         if ("error" in admitted) failure = admitted;
         return {
           receipt:
@@ -188,12 +193,31 @@ export async function submitPhoneSessionInput(
         };
       },
       async dispatch(token) {
-        const outcome = await deps.dispatch(
-          { viewerId, deviceId, key, input, sessionVersion: request.sessionVersion },
-          token,
-          authority,
-        );
-        return outcome.status === "no_reply" ? { status: "unknown" } : outcome;
+        // Keep the queue slot while preparing the runtime. A late heartbeat
+        // cannot recreate a consumed slot or decide the delivery outcome.
+        const { renew } = deps;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const schedule = () => {
+          if (!renew || !renewAfterMs || lifetime.aborted) return;
+          timer = setTimeout(async () => {
+            if (lifetime.aborted) return;
+            const held = await renew(token, lifetime).catch(() => false);
+            if (timer && held) schedule();
+          }, renewAfterMs);
+          timer.unref?.();
+        };
+        schedule();
+        try {
+          const outcome = await deps.dispatch(
+            { viewerId, deviceId, key, input, sessionVersion: request.sessionVersion },
+            token,
+            authority,
+          );
+          return outcome.status === "no_reply" ? { status: "unknown" } : outcome;
+        } finally {
+          clearTimeout(timer);
+          timer = undefined;
+        }
       },
       reject: (token, message) => deps.reject(key, token, message, lifetime),
       async receipt() {

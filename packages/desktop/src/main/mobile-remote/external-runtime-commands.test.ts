@@ -370,6 +370,19 @@ function harness(
   };
 }
 
+test("a stopped reservation is a definite refusal but a broken control port remains unknown", async () => {
+  const f = harness();
+  await f.select();
+  const target = await f.commands.prepare("tab", "phone", "external");
+  const request = { ...f.request, params: { ...f.request.params, sessionInputToken: "reserved" } };
+  for (const code of ["SESSION_COMMAND_STOPPED", "PORT_CLOSED"]) {
+    f.service.send = async () => { throw Object.assign(Error("stopped"), { code }); };
+    const reply = await target.submit(request);
+    expect(!reply.ok && reply.answered === true).toBe(code === "SESSION_COMMAND_STOPPED");
+  }
+  expect(f.physical()).toBe(0);
+});
+
 test("external Mobile commands use independent authenticated selected socket, existing owner and producer", async () => {
   const f = harness();
   await expect(f.commands.prepare("tab", "phone", "external")).rejects.toThrow();

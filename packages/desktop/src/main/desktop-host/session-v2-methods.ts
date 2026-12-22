@@ -98,7 +98,7 @@ export type MobileDraftRoot = {
 };
 
 export type MobileInputAdmission =
-  | { token: string }
+  | { token: string; renewAfterMs?: number }
   | { result: { receipt: SessionInputReceipt } }
   | Extract<MobileSessionReadReply, { error: unknown }>;
 
@@ -157,7 +157,7 @@ export type SessionInputControl = Pick<
   "commands" | "takeMobileInput" | "pendingMobileStop"
 >;
 
-/** Enough for a phone input to reach its runtime; a lost release cannot block the Session. */
+/** Bounds a lost carrier, not the time its runtime needs to start. */
 const MOBILE_ADMISSION_MS = 10_000;
 
 /** The worker replied to the command itself, so it has finished with the input. */
@@ -1034,7 +1034,7 @@ export function sessionV2Methods(
   }
   // A phone input is dispatched by Main. It keeps its Session's place in the
   // queue until hand-off, explicit rejection, Stop or lease expiry. Reads never release it.
-  const mobileSlots = new Map<string, SessionCommandSlot>();
+  const mobileSlots = new Map<string, Awaited<ReturnType<SessionCommandQueue["lease"]>>>();
   function releaseMobileInput(token: string) {
     mobileSlots.get(token)?.release();
     mobileSlots.delete(token);
@@ -1072,7 +1072,12 @@ export function sessionV2Methods(
           };
           let token: string | undefined;
           const slot = await commands.lease(key.sessionId, MOBILE_ADMISSION_MS, () => {
-            if (token) mobileSlots.delete(token);
+            if (!token || !mobileSlots.delete(token)) return;
+            // Only an untaken slot can expire. Neither runtime may consume
+            // this token now, even if Main disconnected before its reply.
+            void storage.rejectInput(key, token, "消息交接超时，未发送。").catch(() => {
+              // An unavailable store must leave the receipt unknown.
+            });
           });
           let held = false;
           try {
@@ -1091,7 +1096,7 @@ export function sessionV2Methods(
             token = record.token;
             mobileSlots.set(token, slot);
             held = true;
-            return { token: record.token };
+            return { token: record.token, renewAfterMs: MOBILE_ADMISSION_MS / 3 };
           } finally {
             if (!held) slot.release();
           }
@@ -1117,6 +1122,7 @@ export function sessionV2Methods(
     commands,
     mobileRead,
     mobileReserve,
+    renewMobileInput: (token: string) => mobileSlots.get(token)?.renew() ?? false,
     releaseMobileInput,
     takeMobileInput,
     pendingMobileStop: (token: string) => mobileSlots.get(token)?.pendingStop(),
