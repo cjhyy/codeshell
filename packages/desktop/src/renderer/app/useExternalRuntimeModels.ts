@@ -88,9 +88,7 @@ export function useSelectedExternalRuntimeModel(
     }).catch(() => {});
     return () => { cancelled = true; };
   }, [key, discovered, settingsRevision, enabled, catalogRevision, target]);
-  // While a newer read for the same key is pending, its last answer stands
-  // (stale-while-revalidate): capabilities never flip to "unknown" because the
-  // catalog was refreshed or settings changed. The Host revalidates at launch.
+  // Keep the presentation label during discovery. Operations are read independently.
   const selected = discovered ?? (
     enabled && presentation && presentation.key === key ? presentation.row : undefined
   );

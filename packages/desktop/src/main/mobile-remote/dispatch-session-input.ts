@@ -1,3 +1,4 @@
+import { mobileCapabilities, mobileRuntime } from "./session-runtime.js";
 import { goalRunFields } from "@cjhyy/code-shell-host/session-v2";
 import { unassignedSessionProject } from "@cjhyy/code-shell-core/session-v2";
 import {
@@ -432,12 +433,12 @@ export async function dispatchSessionInput(
           request,
           reserved
             ? async (request): Promise<MobileRunAcceptance> => {
-                const acceptance = externalTarget
-                  ? await externalTarget.submit(request)
-                  : await injectMobileRunAndAwaitAcceptance(bridge, request, {
-                      ...meta,
-                      mirrorMobileChat: true,
-                    });
+                const target = externalTarget;
+                const acceptance = await mobileRuntime.send({
+                  capabilities: mobileCapabilities(!!target, target?.modelKey ?? stored ?? input.modelKey),
+                  send: target ? target.submit : (message: typeof request) =>
+                    injectMobileRunAndAwaitAcceptance(bridge, message, { ...meta, mirrorMobileChat: true }),
+                }, request, { permission: permissionMode, goal: !!goal, effort: choice?.effort });
                 // After the hand-off only the producer's own answer rules out
                 // acceptance. Keep staged bytes for a possibly accepted input.
                 return acceptance.ok || acceptance.answered

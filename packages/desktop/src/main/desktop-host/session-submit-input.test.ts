@@ -518,3 +518,28 @@ test("a phone input holds its Session's place until the worker takes it", async 
   );
   expect(commands.size).toBe(0);
 });
+
+test.each(["fixture-native", "codex/test", "claude-code/test"])(
+  "canonical work input keeps one receipt through adapter translation: %s", async model => {
+    const calls: unknown[] = [];
+    const h = await host(async (channel, params, ctx) => {
+      calls.push({ channel, params });
+      ctx.progress!.handedOff();
+      throw Error("transport lost");
+    });
+    const key = h.key("work");
+    const input = { task: "hi", model, permissionMode: "acceptEdits" };
+    const send = (fields = input) => h.desktop(submit, { ...key, input: fields, channel: "work" });
+    // A failed transport cannot deliver a receipt. Reconcile from the
+    // reservation and verify even an explicit repeat never calls the adapter.
+    expect(await send()).toHaveProperty("error");
+    expect(await h.read("work")).toMatchObject({ status: "unknown" });
+    expect(result(await send())).toMatchObject({ receipt: { status: "unknown" } });
+    expect(await send({ ...input, task: "different" })).toHaveProperty("error");
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject(model === "fixture-native"
+      ? { channel: "native", params: input }
+      : { channel: "external", params: { text: "hi",
+          startup: { modelKey: model, permissionMode: "acceptEdits" } } });
+  },
+);

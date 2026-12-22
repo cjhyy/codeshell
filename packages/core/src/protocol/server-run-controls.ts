@@ -214,20 +214,25 @@ export function handleSteerRequest(req: RpcRequest, host: SteerHost): void {
     if (
       (params.expectedRunId !== undefined &&
         (typeof params.expectedRunId !== "string" || !params.expectedRunId.trim())) ||
-      typeof params.expectedClientMessageId !== "string" ||
-      !params.expectedClientMessageId.trim()
+      (params.expectedClientMessageId !== undefined &&
+        (typeof params.expectedClientMessageId !== "string" || !params.expectedClientMessageId.trim()))
     ) {
       host.transport.send(
         createErrorResponse(
           req.id,
           ErrorCodes.InvalidParams,
-          "expectedClientMessageId must be a non-empty string",
+          "Expected turn identifiers must be non-empty strings",
         ),
       );
       return;
     }
     const session = host.chatManager?.get(params.sessionId);
-    if (!session?.matchesActiveTurn(params.expectedClientMessageId, params.expectedRunId)) {
+    // Workbench views know the physical run even when a different device
+    // started it. Preserve the stronger two-key check for delegated work.
+    const matches = params.expectedClientMessageId === undefined
+      ? session?.activeRunId === params.expectedRunId
+      : session?.matchesActiveTurn(params.expectedClientMessageId, params.expectedRunId);
+    if (!matches) {
       host.transport.send(
         createResponse(req.id, {
           ok: true,

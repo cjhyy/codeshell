@@ -628,6 +628,18 @@ export class DesktopSessionPort {
         throw revoked();
     };
     check();
+    if (method === "session-v2/sessions/control" || method === "session-v2/sessions/runtimeCapabilities") {
+      const request = sessionV3[method].params.parse(p);
+      const target = "target" in request ? request.target : request;
+      const current = () => {
+        check();
+        if ("sessionId" in target && this.denied.has(target.sessionId)) throw revoked();
+      };
+      current();
+      const reply = await this.exchange(method, request, current);
+      current();
+      return sessionV3[method].result.parse(reply) as SessionV3Result<M>;
+    }
     if (method === "session-v2/sessions/inputCapabilities" && this.features)
       return await this.features.capabilities() as SessionV3Result<M>;
     if (method === "session-v2/sessions/prepareDraft") {
@@ -887,7 +899,7 @@ export class DesktopSessionPort {
         throw failure(error, "not_sent");
       }
     }
-    const text = input.channel === "native" ? input.input.task : input.input.text;
+    const text = input.channel === "native" || input.channel === "work" ? input.input.task : input.input.text;
     if (
       typeof text !== "string" ||
       text.length > 512 * 1024 ||

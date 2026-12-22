@@ -764,7 +764,7 @@ contextBridge.exposeInMainWorld("codeshell", {
   ) =>
     // The workbench follows accepted turns on the Session stream.
     desktopHost
-      ? desktopHost.submitWorkInput("native", { task, ...(opts ?? {}) })
+      ? desktopHost.submitWorkInput("work", { task, ...(opts ?? {}) })
       : rpc("agent/run", { task, ...(opts ?? {}) }, 0).then(rpcResult<RunResult>),
   /**
    * Cancel a session's running turn. sessionId is required for the

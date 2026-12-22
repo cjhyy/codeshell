@@ -559,6 +559,13 @@ test.each([
   async (_state, frames, expected) => {
     const { hook, cancels } = await mountBusyExternal(null, false);
     const h = await host({ A: turnOf(frames, "run-shown") });
+    const controls: unknown[] = [];
+    Object.assign(h.handlers, {
+      "session-v2/sessions/control": ({ sessionId, action }: any) => {
+        controls.push({ sessionId, action });
+        return { kind: "completed", value: { ok: true } };
+      },
+    });
     h.client.dispose();
     let emit!: (event: any) => void;
     const bridge = {
@@ -588,7 +595,8 @@ test.each([
         hook.result.current.stop();
         await flushMicrotasks();
       });
-      expect(cancels).toEqual([{ sessionId: "A", options: expected as never }]);
+      expect(cancels).toEqual([]);
+      expect(controls).toEqual([{ sessionId: "A", action: { kind: "stop", ...expected } }]);
     } finally {
       shell.dispose();
     }

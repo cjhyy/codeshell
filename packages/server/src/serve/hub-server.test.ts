@@ -317,6 +317,14 @@ test("Hub Quick Chat shares only authorized views, inherits settings and purges 
   expect(args.permissionMode).toBe("acceptEdits");
   expect(args).not.toHaveProperty("target");
   expect((await ask(first, receipt, key)).result.status).toBe("accepted");
+  const control = "session-v2/sessions/control";
+  const action = { kind: "stop", expectedRunId: "active" };
+  expect((await ask(first, control, { ...child, action })).error?.code).toBe(-32010);
+  const work = { hostId, sessionId: parent.sessionId };
+  expect((await ask(first, control, { ...work, action: { kind: "goalClear" } })).result)
+    .toEqual({ kind: "unsupported" });
+  expect((await ask(first, control, { ...work, action })).result)
+    .toEqual({ kind: "completed", value: { ok: true, stopped: true } });
   expect((await ask(first, stop, { ...halt, expectedRunId: "old" })).result.stopped).toBe(false);
   expect((await ask(first, stop, halt)).result.stopped).toBe(true);
   expect(JSON.stringify(other.received)).not.toContain("private question");

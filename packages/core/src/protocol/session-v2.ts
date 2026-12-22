@@ -285,6 +285,8 @@ export function encodeSessionInputIntent({
 // Additional commands are probed after initialize. Older v3 peers strictly
 // validate both halves of the handshake, including the read method enum.
 const inputExtensions = [
+  "session-v2/sessions/runtimeCapabilities",
+  "session-v2/sessions/control",
   "session-v2/sessions/inputCapabilities",
   "session-v2/sessions/prepareDraft",
   "session-v2/sessions/discardDraft",
@@ -309,7 +311,7 @@ export const sessionQuickChatInput = z.strictObject({
 
 const legacyInput = z.strictObject({
   ...receiptScope,
-  channel: z.enum(["native", "external", "mobile"]),
+  channel: z.enum(["work", "native", "external", "mobile"]),
   input: z.record(z.string(), inputValue),
 });
 // Keep the shared input envelope for callers, while publishing each channel's
@@ -326,6 +328,60 @@ const submitParams: z.ZodType<Omit<LegacyInput, "channel"> & {
     input: sessionQuickChatInput,
   }),
 ]);
+
+// Session commands are additional v3 methods. Keep them out of the strict
+// read-method enum understood by already shipped clients.
+const runtimeCapabilities = z.strictObject({
+  permissionModes: z.array(z.enum(sessionPermissionModes)).min(1).max(sessionPermissionModes.length),
+  goal: z.boolean(),
+  answerRunningGoal: z.boolean(),
+  append: z.boolean(),
+  quickChat: z.boolean(),
+  effort: z.boolean(),
+  compact: z.boolean(),
+  handoff: z.boolean(),
+});
+const goalExpected = { expectedGoalId: id, expectedRevision: revision };
+const control = z.discriminatedUnion("kind", [
+  z.strictObject({
+    kind: z.literal("append"),
+    expectedRunId: id,
+    inputId: operationKey,
+    id: operationKey,
+    text: z.string().max(512 * 1024),
+    queueOnly: z.literal(true).optional(),
+    attachments: z.array(inputValue).max(64).optional(),
+  }),
+  z.strictObject({ kind: z.literal("withdraw"), id: operationKey }),
+  z.strictObject({ kind: z.literal("stop"), expectedRunId: id.optional(), keepGoal: z.boolean().optional() }),
+  z.strictObject({ kind: z.literal("goalGet") }),
+  z.strictObject({ kind: z.literal("goalClear") }),
+  z.strictObject({ kind: z.literal("goalDelete"), ...goalExpected }),
+  z.strictObject({
+    kind: z.literal("goalUpdate"), ...goalExpected,
+    objective: z.string().min(1).max(512 * 1024).optional(),
+    paused: z.boolean().optional(),
+  }),
+  z.strictObject({
+    kind: z.literal("goalExtend"),
+    addTurns: revision.optional(),
+    addTokenBudget: revision.optional(),
+    addTimeBudgetMs: revision.optional(),
+    addStopBlocks: revision.optional(),
+  }),
+]);
+const controlResult = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("completed"), value: inputValue }),
+  z.strictObject({ kind: z.literal("inserted"), turnId: id }),
+  z.strictObject({ kind: z.literal("pending"), turnId: id }),
+  z.strictObject({ kind: z.literal("queued"), turnId: id }),
+  z.strictObject({ kind: z.literal("unsupported") }),
+  z.strictObject({ kind: z.literal("stale") }),
+  z.strictObject({ kind: z.literal("unknown") }),
+]);
+export type SessionRuntimeCapabilities = z.infer<typeof runtimeCapabilities>;
+export type SessionControl = z.infer<typeof control>;
+export type SessionControlResult = z.infer<typeof controlResult>;
 
 export const sessionV3 = {
   initialize: {
@@ -405,6 +461,22 @@ export const sessionV3 = {
     result: z.strictObject({ hostId: id, projects: z.array(project) }),
   },
   ...sessionV3Methods,
+  "session-v2/sessions/runtimeCapabilities": {
+    params: z.strictObject({
+      hostId: id,
+      model: z.string().min(1).max(512).nullable(),
+      target: z.union([
+        z.strictObject({ sessionId: id }),
+        z.strictObject({ projectId: id }),
+        z.strictObject({ noRepo: z.literal(true) }),
+      ]),
+    }),
+    result: z.strictObject({ hostId: id, capabilities: runtimeCapabilities.nullable() }),
+  },
+  "session-v2/sessions/control": {
+    params: z.strictObject({ hostId: id, sessionId: id, action: control }),
+    result: controlResult,
+  },
 } as const;
 export type SessionV3Method = keyof typeof sessionV3;
 export type SessionV3Params<M extends SessionV3Method> = z.infer<(typeof sessionV3)[M]["params"]>;

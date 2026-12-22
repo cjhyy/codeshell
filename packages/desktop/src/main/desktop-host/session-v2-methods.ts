@@ -6,7 +6,7 @@ import { DirectoryError, directoryMethods, isHostQuickChatId } from "@cjhyy/code
 import { readLinkedText } from "../mobile-remote/workspace-preview.js";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { draftTarget, isOrdinaryWorkInput } from "./work-input-fields.js";
+import { draftTarget, isOrdinaryWorkInput, workRuntimeInput } from "./work-input-fields.js";
 import {
   encodeSessionInputIntent,
   isSessionHistoryReadMethod,
@@ -780,8 +780,11 @@ export function sessionV2Methods(
     caller: { desktop: HostRequestContext } | { phone: SessionReadAuthority },
   ) => {
     const input = parse("session-v2/sessions/submitInput", params);
-    const { channel } = input;
-    if (channel === "mobile" || !dispatchDesktop) throw new InvalidParams();
+    if (input.channel === "work" && (!isOrdinaryWorkInput("work", input.input) ||
+        (input.input.projectId !== undefined && input.input.projectId !== input.projectId)))
+      throw new InvalidParams("Invalid work Session input");
+    const { channel, input: fields } = input.channel === "work" ? workRuntimeInput(input.input) : input;
+    if (channel === "work" || channel === "mobile" || !dispatchDesktop) throw new InvalidParams();
     const side = channel === "session";
     if (
       "phone" in caller &&
@@ -790,11 +793,11 @@ export function sessionV2Methods(
       throw new InvalidParams("Phone Quick Chat accepts text only");
     if (side !== input.sessionId.startsWith("qchat-") || (side && !quick))
       throw new InvalidParams();
-    const draftId = draftTarget(input.input);
-    const { target: _target, action, ...intent } = input.input;
+    const draftId = draftTarget(fields);
+    const { target: _target, action, ...intent } = fields;
     if (
       (draftId && !canDraft) ||
-      (channel !== "session" && !isOrdinaryWorkInput(channel, input.input))
+      (channel !== "session" && !isOrdinaryWorkInput(channel, fields))
     )
       throw new InvalidParams("Expected ordinary work session input");
     const goal = action === undefined ? undefined : sessionGoalAction.parse(action);

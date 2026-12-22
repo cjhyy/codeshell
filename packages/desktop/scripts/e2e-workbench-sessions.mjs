@@ -92,6 +92,7 @@ function observePorts({ app, MessageChannelMain, session, ipcMain, utilityProces
             projectId: p.projectId,
             sessionId: p.sessionId,
             inputId: p.inputId ?? p.clientMessageId,
+            channel: p.channel,
             operationId: p.operationId,
             model: p.model ?? p.input?.model,
           };
@@ -281,15 +282,20 @@ async function exercise(order) {
       await button(win, "返回会话历史").click();
       await row.waitFor();
     }
+    // A click only starts the Host capability check. Clicking elsewhere
+    // before it settles dismisses the chooser and cancels the pending pick.
+    async function selectModel(key) {
+      await chat.locator("button[data-active-model]:visible").first().click();
+      await win.locator(`[data-model-key="${key}"]`).first().click();
+      await win.locator(`[data-model-key="${key}"]:visible`).first().waitFor({ state: "hidden" });
+      await chat.locator(`button[data-active-model="${key}"]:visible`).first().waitFor();
+    }
     async function send(i) {
       if (i) {
         await chat.getByText(answers[0], { exact: true }).first().waitFor();
         await chat.getByText(inputs[0], { exact: true }).first().waitFor();
       }
-      if (!i || switchModel) {
-        await chat.locator("button[data-active-model]:visible").first().click();
-        await win.locator(`[data-model-key="${expected[i]}"]`).first().click();
-      }
+      if (!i || switchModel) await selectModel(expected[i]);
       await box.fill(inputs[i]);
       if (!i)
         await app.evaluate((_, fail) => {
@@ -379,10 +385,7 @@ async function exercise(order) {
       // Exercise both an explicit choice and a fresh profile lookup.
       const pick = order === "draft-picked" || order === "draft-reconnect";
       const restart = order === "draft-reconnect" || order === "draft-discard";
-      if (pick) {
-        await chat.locator("button[data-active-model]:visible").first().click();
-        await win.locator(`[data-model-key="${conn.id}"]`).first().click();
-      }
+      if (pick) await selectModel(conn.id);
       const panel = await openPrivatePanel();
       await panel.locator("textarea:visible").last().fill(privateQuestions[0]);
       const isOpen = (call) => call.method === "session-v2/sessions/openQuickChat";
@@ -548,6 +551,8 @@ async function exercise(order) {
     assert.equal(prepared.session, report.sessionId);
     const launches = all(submit);
     assert.equal(launches.length, 2);
+    assert.ok(all("session-v2/sessions/runtimeCapabilities").length > 0);
+    assert.deepEqual(launches.map(call => call.channel), ["work", "work"]);
     const [create, next] = launches;
     assert.deepEqual(
       launches.map((c) => c.turnId),

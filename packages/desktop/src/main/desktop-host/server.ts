@@ -1,3 +1,5 @@
+import { workRuntimeInput } from "./work-input-fields.js";
+import { DesktopSessionRuntime, type RuntimeBindings } from "./session-runtime.js";
 import type { StreamEvent } from "@cjhyy/code-shell-core";
 import type { OutputPublication } from "./stored-output.js";
 import { dlog } from "../desktop-logger.js";
@@ -203,6 +205,8 @@ export class DesktopHostServer {
     { sessionId: string; shared: boolean; input?: MobileUserEvent }
   >();
 
+  private readonly runtime: DesktopSessionRuntime;
+
   constructor(
     private readonly version: string,
     private readonly methods: ReadonlyMap<string, DesktopHostMethod>,
@@ -224,47 +228,17 @@ export class DesktopHostServer {
       checkDelivery?(result: unknown): void;
       desktopSnapshot?(ctx: HostRequestContext, projectId?: string): Promise<DirectorySnapshot>;
     },
-  ) {}
+    bindings?: RuntimeBindings,
+  ) {
+    this.runtime = new DesktopSessionRuntime(methods, bindings);
+  }
 
   async dispatchSessionInput(
     channel: "native" | "external",
     params: Record<string, unknown>,
     ctx: HostRequestContext,
   ) {
-    const method = this.methods.get(channel === "native" ? "agent/run" : "external/send");
-    if (!method) throw new InvalidParams("Session input runtime is unavailable");
-    ctx.assertCurrent();
-    const goal = ctx.progress?.goal;
-    if (channel === "external" && goal?.kind === "answerGoal" &&
-        !(Array.isArray(params.attachments) && params.attachments.length)) {
-      const answer = this.methods.get("external/answerRunningGoal");
-      if (!answer) throw new InvalidParams("Goal answers are unavailable");
-      let pending: Promise<void> | undefined;
-      while ((pending = ctx.progress?.pendingStop?.())) await pending;
-      ctx.assertCurrent();
-      const accepted = await answer.run(ctx, {
-        sessionId: params.sessionId, clientMessageId: params.clientMessageId,
-        sessionInputToken: params.sessionInputToken, key: goal.questionKey, answer: params.text,
-      });
-      // Only a definite decline permits the parked-turn path. Never retry
-      // after an exception or an ambiguous result.
-      if (accepted === true) return ctx.progress!.accepted();
-      if (accepted !== false) throw Error("Missing Goal answer decision");
-      ctx.assertCurrent();
-    }
-    if (channel === "external" && params.startup) {
-      const { startup, cwd, ...turn } = params;
-      const start = this.methods.get("external/start");
-      if (!start || !ctx.progress || typeof cwd !== "string")
-        throw new InvalidParams("Session startup unavailable");
-      const ready = await start.run(ctx, { ...startup as object, sessionId: turn.sessionId, cwd });
-      ctx.assertCurrent();
-      const target = (ready as { submissionTarget?: unknown } | null)?.submissionTarget;
-      if (typeof target !== "string" || !target)
-        throw new Error("Missing external runtime submission target");
-      return method.run(ctx, { ...turn, submissionTarget: target });
-    }
-    return method.run(ctx, params);
+    return this.runtime.send(channel, params, ctx);
   }
 
   observeMobileRun(requestId: string, sessionId: string, input: MobileUserEvent): () => void {
@@ -281,6 +255,7 @@ export class DesktopHostServer {
   }
 
   notifyOutput({ origin, envelope, requestId }: OutputPublication): void {
+    this.runtime.finish(envelope.sessionId, envelope.event);
     this.sessionV2?.liveSource?.publish(envelope.sessionId, envelope.event);
     const run =
       origin === "worker" && typeof requestId === "string"
@@ -870,7 +845,7 @@ export class DesktopHostServer {
           handler = { run: () => connection.directory!.handle(method, params) };
       } else if (session.version === 3 && Object.values(directoryMethods).some((m) => m === method))
         handler = this.sessionV2?.directoryReads?.get(method);
-      else handler = this.sessionV2?.reads.get(method);
+      else handler = this.runtime.method(method) ?? this.sessionV2?.reads.get(method);
     }
     if (!handler) {
       sendError(port, id, -32601, "Method not found");
@@ -904,7 +879,9 @@ export class DesktopHostServer {
       // A reserved start may replace the same window's previous runtime.
       // Only such submissions can cross its single Main-attributed release.
       const replacing = method === "session-v2/sessions/submitInput" &&
-        params?.channel === "external" && !!(params.input as { startup?: unknown })?.startup;
+        ((params?.channel === "external" && !!(params.input as { startup?: unknown })?.startup) ||
+         (params?.channel === "work" && !!params.input &&
+          workRuntimeInput(params.input as Record<string, unknown>).channel === "external"));
       guard =
         (handler.historyRead || handler.admission) && sessionId
           ? authority.captureHistoryRead(

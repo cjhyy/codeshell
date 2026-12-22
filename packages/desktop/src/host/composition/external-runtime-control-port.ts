@@ -195,6 +195,8 @@ export function serveExternalRuntimeControl(
     return reply;
   };
   return {
+    view: (id: string) => owner.view(id),
+    append: (...args: Parameters<ExternalRuntimeLifecycle["append"]>) => owner.append(...args),
     workGeneration: (...args: Parameters<ExternalRuntimeLifecycle["workGeneration"]>) =>
       owner.workGeneration(...args),
     controlDelegatedWork: (...args: Parameters<ExternalRuntimeLifecycle["controlDelegatedWork"]>) =>

@@ -393,6 +393,10 @@ export class MobileExternalRuntimeCommands {
       assertCurrent,
     };
   }
+  boundModel(sessionId: string) {
+    return this.deps.modelKey?.(sessionId);
+  }
+
   isExternal(sessionId: string, viewer?: string, newlyMintedNative = false): boolean {
     const selection = viewer ? this.selections.get(viewer) : undefined;
     const exists = this.deps.exists(sessionId);

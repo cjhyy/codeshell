@@ -1,8 +1,10 @@
 import { sessionVersion3, validateSessionV3HostResult } from "@cjhyy/code-shell-core/session-v2";
-import { DirectoryError, isHostQuickChatId } from "@cjhyy/code-shell-host/session-v2";
+import { DirectoryError, isHostQuickChatId, nativeSessionCapabilities, SessionRuntime } from "@cjhyy/code-shell-host/session-v2";
 import type { HubInputDispatcher, InputDispatch } from "./hub-input-dispatch.js";
 import type { createHubSessionInput, HubSessionConnection } from "./hub-session-input.js";
 import { hostQueryError } from "./worker-request-policy.js";
+
+const runtime = new SessionRuntime();
 
 /** Serialize a tab only through handoff. Charge the still-pending answer to
  * the same connection until the receipt can be delivered. */
@@ -19,6 +21,7 @@ export async function routeHubSessionInput(
   route: (params: Record<string, unknown>, input: InputDispatch) => Promise<void>,
   send: (line: string) => void,
   pending: (delta: number) => void,
+  stop: (params: Record<string, unknown>) => Promise<void>,
 ) {
   const { method, params, id, username } = request;
   const reply = (answer: { result: unknown } | { error: unknown }) => {
@@ -39,11 +42,15 @@ export async function routeHubSessionInput(
     }
     const action = inputs.handle(method, params, username, connection);
     if (!action) return;
+    if ("cancel" in action && action.cancel) return stop(action.cancel);
     if (!("run" in action) || !action.run) return reply(action);
     const { run } = action;
     const { sessionId } = run.params;
     const { handedOff, receipt } = dispatcher.submit(run, (input) => {
-      const dispatch = () => route(run.params, input);
+      const dispatch = () => runtime.send({
+        capabilities: nativeSessionCapabilities(),
+        send: (params: typeof run.params) => route(params, input),
+      }, run.params, { goal: "goal" in run.workerParams || "goalContinuation" in run.workerParams });
       return typeof sessionId === "string" && isHostQuickChatId(sessionId)
         ? inputs.quick.dispatch(connection, username, sessionId, dispatch)
         : dispatch();

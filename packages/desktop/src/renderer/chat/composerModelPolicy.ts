@@ -1,40 +1,22 @@
-import {
-  isExternalRuntimeModelKey,
-  parseExternalRuntimeModelKey,
-} from "../../shared/external-runtime-models";
-import type { ModelOption } from "./ModelPill";
+import type { SessionRuntimeCapabilities } from "@cjhyy/code-shell-core/session-v2";
 import type { PermissionMode } from "./PermissionPill";
 
-/**
- * What the composer may send with the selected model. `activeModel` is the
- * Host-reported row (catalog or `modelInfo`); when it is missing, capabilities
- * are unknown. Built-in runtimes (Codex / Claude Code) are Host-mapped and take
- * Goal and every permission mode, so a row the catalog is still re-reading
- * never blocks them. Only a user-described runtime (`runtimeId`, a reviewed
- * bridge that may lack Goal) keeps the conservative default until known.
- */
+const modes = {
+  plan: "plan", default: "default", accept_edits: "acceptEdits", bypass: "bypassPermissions",
+} as const;
+
+/** Missing capabilities are pending, including when a model row happens to be cached. */
 export function composerModelPolicy(input: {
-  activeModelKey: string | null;
-  activeModel: Pick<ModelOption, "permissionModes" | "supportsGoal"> | undefined;
+  capabilities?: SessionRuntimeCapabilities | null;
   goalActive: boolean;
   permissionMode: PermissionMode | null | undefined;
-}): {
-  supportsGoal: boolean;
-  permissionModes?: ModelOption["permissionModes"];
-  error?: "noGoal" | "permissionMismatch";
-} {
-  const { activeModel, activeModelKey } = input;
-  const external = isExternalRuntimeModelKey(activeModelKey);
-  const unknownBridge =
-    external && !activeModel && !!parseExternalRuntimeModelKey(activeModelKey)?.runtimeId;
-  const permissionModes =
-    activeModel?.permissionModes ?? (unknownBridge ? (["default"] as const) : undefined);
-  const supportsGoal = activeModel ? activeModel.supportsGoal !== false : !unknownBridge;
-  const error =
-    external && !supportsGoal && input.goalActive
-      ? "noGoal"
-      : permissionModes && !permissionModes.includes(input.permissionMode ?? "default")
-        ? "permissionMismatch"
-        : undefined;
-  return { supportsGoal, ...(permissionModes && { permissionModes }), ...(error && { error }) };
+}) {
+  const caps = input.capabilities;
+  const permissionModes = (Object.keys(modes) as PermissionMode[])
+    .filter(mode => caps?.permissionModes.includes(modes[mode]));
+  const error = !caps ? "pending" as const
+    : input.goalActive && !caps.goal ? "noGoal" as const
+    : !permissionModes.includes(input.permissionMode ?? "default") ? "permissionMismatch" as const
+    : undefined;
+  return { supportsGoal: !!caps?.goal, permissionModes, error };
 }

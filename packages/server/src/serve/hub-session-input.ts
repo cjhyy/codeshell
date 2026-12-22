@@ -25,7 +25,7 @@ import {
   type SupportedSessionVersion,
 } from "@cjhyy/code-shell-core/session-v2";
 import { hubQuickChats } from "./hub-quick-chat.js";
-import { goalRunFields, isHostQuickChatId, type QuickChatGrant, SessionV2Directory } from "@cjhyy/code-shell-host/session-v2";
+import { nativeSessionCapabilities, goalRunFields, isHostQuickChatId, type QuickChatGrant, SessionV2Directory } from "@cjhyy/code-shell-host/session-v2";
 import type { SessionIndex } from "../session-index.js";
 import { createHubSessionHistory } from "./hub-session-history.js";
 import { hubDirectory } from "./hub-session-directory.js";
@@ -316,6 +316,31 @@ export function createHubSessionInput(
       const version = connection.version;
       if (!sessionHostMethodAvailable(method, version))
         return error(-32601, "Session method is not available in Hub");
+      if (method === "session-v2/sessions/runtimeCapabilities") {
+        const parsed = sessionV3[method].params.safeParse(params);
+        if (!parsed.success) return invalid();
+        const { hostId: owner, target, model } = parsed.data;
+        if (owner !== hostId || ("projectId" in target ? target.projectId !== projectId
+          : !("sessionId" in target) || isHostQuickChatId(target.sessionId) ||
+            !directory.historyIdentity({ hostId, projectId, sessionId: target.sessionId }, rootIds, workspaceCwd)))
+          return denied();
+        // Hub runs with workspace settings. No browser-selected runtime or
+        // direct worker steering, even if the underlying worker can do it.
+        return { result: { hostId, capabilities: model === null ? {
+          ...nativeSessionCapabilities(), append: false, effort: false,
+          quickChat: quick.authorized(connection, username),
+        } : null } };
+      }
+      if (method === "session-v2/sessions/control") {
+        const parsed = sessionV3[method].params.safeParse(params);
+        if (!parsed.success) return invalid();
+        const { hostId: owner, sessionId, action } = parsed.data;
+        if (owner !== hostId || isHostQuickChatId(sessionId)) return denied();
+        if (action.kind !== "stop" || action.keepGoal) return { result: { kind: "unsupported" as const } };
+        // The worker policy below the route verifies membership including
+        // running drafts without a durable row. Never allow arbitrary RPCs.
+        return { cancel: { sessionId, ...(action.expectedRunId && { expectedRunId: action.expectedRunId }) } };
+      }
       if (method === "session-v2/sessions/inputCapabilities") {
         const request = sessionV3[method].params.safeParse(params);
         if (!request.success) return invalid();
@@ -341,7 +366,7 @@ export function createHubSessionInput(
       }
       if (method !== submitMethod) return error(-32601, "Session method is not available in Hub");
       const parsed = sessionV3[submitMethod].params.safeParse(params);
-      if (!parsed.success || !["session", "native"].includes(parsed.data.channel)) return invalid();
+      if (!parsed.success || !["work", "session", "native"].includes(parsed.data.channel)) return invalid();
       const { input, channel, ...key } = parsed.data;
       const side = channel === "session" ? sessionQuickChatInput.parse(input) : undefined;
       if (side?.attachments !== undefined || side?.displayText !== undefined) return invalid();

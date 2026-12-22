@@ -30,6 +30,7 @@ export function historyBridge(options: {
   projects?(): string[];
   list?(request: SessionV3Params<"session-v2/sessions/list">): Promise<void | HistorySeed[]>;
   rename?(request: Meta): Promise<void>;
+  control?(request: SessionV3Params<"session-v2/sessions/control">): Promise<SessionV3Result<"session-v2/sessions/control">>;
   read?(method: SessionV3Method, params: any): void | Promise<void>;
   /** The settings the Host stores for an `updateSettings` write (default: the patch). */
   updateSettings?(
@@ -74,6 +75,19 @@ export function historyBridge(options: {
       sessionV3.initialize.result.parse(
         sessionHostInitialize(3, hostId, p, sessionHistoryReadMethods, { push: true }, true),
       ),
+    "session-v2/sessions/runtimeCapabilities": ({ model }) => ({
+      hostId,
+      capabilities: {
+        goal: true, permissionModes: ["default", "plan"],
+        append: !model?.startsWith("codex/"), handoff: !!model?.startsWith("codex/"),
+        answerRunningGoal: !!model?.startsWith("codex/"), compact: false,
+        effort: false, quickChat: false,
+      },
+    }),
+    "session-v2/sessions/control": (request) => options.control ? options.control(request)
+      : request.action.kind === "append"
+      ? { kind: "queued", turnId: request.action.expectedRunId }
+      : { kind: "completed", value: { ok: true } },
     "session-v2/projects/list": () => ({
       hostId,
       projects: (options.projects?.() ?? ["p"]).map((projectId) => ({

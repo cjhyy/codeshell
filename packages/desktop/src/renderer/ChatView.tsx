@@ -1,4 +1,4 @@
-import { isExternalRuntimeModelKey } from "../shared/external-runtime-models";
+import type { SessionRuntimeCapabilities } from "@cjhyy/code-shell-core/session-v2";
 import { composerModelPolicy } from "./chat/composerModelPolicy";
 import React, {
   useCallback,
@@ -267,6 +267,7 @@ interface Props {
   onModelPickerOpenChange?: (open: boolean) => void;
   sessionModelError?: string;
   selectedExternalModel?: ModelOption;
+  runtimeCapabilities?: SessionRuntimeCapabilities | null;
   activeModelKey: string | null;
   onModelChange: (
     opt: ModelOption,
@@ -394,6 +395,7 @@ export function ChatView({
   activeModelKey,
   sessionModelError,
   selectedExternalModel,
+  runtimeCapabilities,
   onModelChange,
   contextTokens,
   contextMax,
@@ -867,17 +869,16 @@ export function ChatView({
   const pluginCommands =
     commandResult?.request === commandRequest ? commandResult.commands : EMPTY_PLUGIN_COMMANDS;
 
-  const externalSelection = isExternalRuntimeModelKey(activeModelKey);
-  const activeModel = externalSelection
-    ? (selectedExternalModel ?? modelOptions.find((o) => o.key === activeModelKey && o.provider))
-    : modelOptions.find((o) => o.key === activeModelKey);
+  const activeModel = selectedExternalModel ?? modelOptions.find(o => o.key === activeModelKey);
+  const scoped = localRuntime && variant === "main" && !!window.codeshell.sessionV3;
   const modelPolicy = composerModelPolicy({
-    activeModelKey,
-    activeModel,
+    capabilities: runtimeCapabilities,
     goalActive: !!(goalEnabled || (activeGoal && !activeGoal.paused)),
     permissionMode,
   });
-  const externalPolicyError = modelPolicy.error && t(`chat.model.${modelPolicy.error}`);
+  const externalPolicyError = scoped && modelPolicy.error && (modelPolicy.error === "pending"
+    ? t(runtimeCapabilities === null ? "misc.app.reselectSessionModel" : "misc.app.readingSessionModel")
+    : t(`chat.model.${modelPolicy.error}`));
   // Quick Chat inherits a model at dispatch. The Host validates its images.
   const activeSupportsVision = variant === "quickChat" || activeModel?.supportsVision === true;
   const slashCommands = useMemo<SlashCommandItem[]>(() => {
@@ -2629,12 +2630,12 @@ export function ChatView({
                   {localRuntime && variant === "main" && (
                     <PermissionPill
                       value={permissionMode}
-                      availableModes={modelPolicy.permissionModes}
+                      availableModes={scoped ? modelPolicy.permissionModes : undefined}
                       onChange={onPermissionChange}
-                      disabled={controlsDisabled}
+                      disabled={controlsDisabled || (scoped && !runtimeCapabilities)}
                     />
                   )}
-                  {localRuntime && variant === "main" && modelPolicy.supportsGoal && (
+                  {localRuntime && variant === "main" && (!scoped || modelPolicy.supportsGoal) && (
                     <GoalToggle
                       enabled={goalEnabled}
                       onToggle={onGoalToggle}
@@ -2675,7 +2676,7 @@ export function ChatView({
                     <ModelPill
                       activeKey={activeModelKey}
                       activeLabel={
-                        externalSelection
+                        runtimeCapabilities?.handoff
                           ? (activeModel?.label ??
                             modelOptions.find((o) => o.key === activeModelKey)?.label ??
                             activeModelKey ??
@@ -2757,7 +2758,7 @@ export function ChatView({
                         size="sm"
                         className="h-8 shrink-0 gap-1 rounded-full px-2.5 text-xs text-muted-foreground"
                         onClick={() => {
-                          if (sessionModelError) return;
+                          if (sessionModelError || externalPolicyError) return;
                           if (attachments.some((img) => !img.path)) {
                             setAttachmentError(t("chat.attachment.missingPath"));
                             return;
@@ -2833,7 +2834,7 @@ export function ChatView({
                           anchors.length === 0 &&
                           remoteFiles.length === 0) ||
                         composerDisabled ||
-                        Boolean(sessionModelError) ||
+                        Boolean(sessionModelError || externalPolicyError) ||
                         (attachments.length > 0 && !activeSupportsVision)
                       }
                       aria-label={t(

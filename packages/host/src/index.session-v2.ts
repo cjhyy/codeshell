@@ -86,6 +86,7 @@ import {
   type SessionDirectoryWriteAccess,
   type SessionV2Registration,
 } from "./services/session-v2-directory.js";
+import { SessionRuntime, type SessionRuntimeAdapter, nativeSessionCapabilities } from "./services/session-runtime.js";
 import {
   goalRunFields,
   awaitInputAcceptance,
@@ -103,6 +104,9 @@ export {
   type SessionAttachmentRead,
 } from "./services/session-attachment.js";
 export {
+  SessionRuntime,
+  type SessionRuntimeAdapter,
+  nativeSessionCapabilities,
   goalRunFields,
   awaitInputAcceptance,
   SessionCommandQueue,

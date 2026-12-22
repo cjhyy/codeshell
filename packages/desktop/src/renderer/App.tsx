@@ -100,10 +100,11 @@ import { loadGitPrefs } from "./gitPrefs";
 import { fromSettingsPermissionMode, type PermissionMode } from "./chat/PermissionPill";
 import { finishContextPackage, type ContextPackageCreatedOptions } from "./contextSelection";
 import { MAX_HANDOFF_CHARS } from "./externalRuntimeRun";
-import { parseExternalRuntimeModelKey } from "../shared/external-runtime-models";
+import { useSessionCapabilities } from "./app/useSessionCapabilities";
+import { composerModelPolicy } from "./chat/composerModelPolicy";
+import type { SessionRuntimeCapabilities } from "@cjhyy/code-shell-core/session-v2";
 import type { ModelOption } from "./chat/ModelPill";
 import {
-  isExternalRuntimeModelKey,
   normalizeExternalRuntimeModelKey,
 } from "../shared/external-runtime-models";
 import { catalogModelOptions, type ModelInstance } from "./settings/textConnections";
@@ -144,6 +145,7 @@ import {
   useSessionWorkspaceProfiles,
 } from "./app/useSessionWorkspaceProfiles";
 import { useHostSubscriptions } from "./app/useHostSubscriptions";
+import { goalControls } from "./app/sessionControls";
 import { useRunController } from "./app/useRunController";
 import { submitAskUserAnswer } from "./app/submitAskUserAnswer";
 import { useGoalPendingBuckets } from "./app/useGoalPendingBuckets";
@@ -586,6 +588,10 @@ function App() {
       ? ("message" in modelRoute && modelRoute.message) ||
         t(pendingModelReconcile ? "misc.app.readingSessionModel" : "misc.app.reselectSessionModel")
       : undefined;
+  const runtimeCapabilities = useSessionCapabilities(
+    sessionUiAuthority.configurationTarget, activeModelKey,
+    sessionUiAuthority.configurationAvailable && !cloudSelected, settingsRevision,
+  );
   const selectedExternalModel = useSelectedExternalRuntimeModel(
     activeModelKey,
     externalRuntimeModels,
@@ -624,13 +630,13 @@ function App() {
   useEffect(() => {
     // The Session's own model decides, also while its configuration target
     // is still resolving: an external runtime never takes the renderer bucket.
-    if (!activeSessionId || sessionModelError || isExternalRuntimeModelKey(routeModelKey)) return;
+    if (!activeSessionId || sessionModelError || runtimeCapabilities?.handoff !== false) return;
     window.codeshell.registerBrowserSessionBucket({
       sessionId: activeSessionId,
       bucket: activeBucket,
       partition: browserPartitionForBucket(activeBucket),
     });
-  }, [activeBucket, routeModelKey, activeSessionId, sessionModelError]);
+  }, [activeBucket, runtimeCapabilities?.handoff, activeSessionId, sessionModelError]);
   const composerDraftsRef = useRef(composerDrafts);
   composerDraftsRef.current = composerDrafts;
   const composerDraft = composerDrafts[activeBucket] ?? {
@@ -1118,7 +1124,7 @@ function App() {
   const externalHandoffPending =
     !!activeEngineSessionId &&
     !pendingFirstRun &&
-    isExternalRuntimeModelKey(activeModelKey) &&
+    runtimeCapabilities?.handoff === true &&
     (feed.phase === "loading" || feed.phase === "failed");
 
   const markViewedPetCompletions = useCallback(
@@ -1220,6 +1226,7 @@ function App() {
       ensureActiveSession,
     },
     preferences: {
+      compactAvailable: runtimeCapabilities?.compact,
       pendingPermissions,
       permissionOverrides,
       setPermissionOverrides,
@@ -1928,18 +1935,18 @@ function App() {
     // pill to 完全访问 so the agent isn't interrupted mid-goal. Only applied
     // when this bucket has no explicit override yet — the user can still
     // dial it back afterward, and we never override a deliberate choice.
-    if (next && permissionOverrides[activeBucket] === undefined) {
+    if (next && permissionOverrides[activeBucket] === undefined &&
+        runtimeCapabilities?.permissionModes.includes("bypassPermissions")) {
       onPermissionChange("bypass");
     }
   };
 
-  const commitModelChange = (opt: ModelOption): boolean => {
-    if (opt.supportsGoal === false && (goalEnabled || (activeGoal && !activeGoal.paused))) {
-      toast({ message: t("chat.model.noGoal"), variant: "error" });
-      return false;
-    }
-    if (opt.permissionModes && !opt.permissionModes.includes(permissionMode ?? "default")) {
-      toast({ message: t("chat.model.permissionMismatch"), variant: "error" });
+  const commitModelChange = (opt: ModelOption, capabilities?: SessionRuntimeCapabilities): boolean => {
+    const { error } = composerModelPolicy({
+      capabilities, goalActive: !!(goalEnabled || (activeGoal && !activeGoal.paused)), permissionMode,
+    });
+    if (error && window.codeshell.sessionV3) {
+      toast({ message: error === "pending" ? t("misc.app.readingSessionModel") : t(`chat.model.${error}`), variant: "error" });
       return false;
     }
     void switchActiveModel({
@@ -2194,7 +2201,7 @@ function App() {
 
     void (async () => {
       try {
-        const result = await window.codeshell.goalUpdate(eid, {
+        const result = await goalControls.goalUpdate(eid, {
           ...(next.objective !== before.objective ? { objective: next.objective } : {}),
           ...(next.paused !== before.paused ? { paused: next.paused } : {}),
           expectedGoalId,
@@ -2262,8 +2269,8 @@ function App() {
 
     void (async () => {
       try {
-        const result = window.codeshell.goalDelete
-          ? await window.codeshell.goalDelete(eid, {
+        const result = window.codeshell.sessionV3 || typeof window.codeshell.goalDelete === "function"
+          ? await goalControls.goalDelete(eid, {
               expectedGoalId,
               expectedRevision,
             })
@@ -2925,7 +2932,7 @@ function App() {
                     engineSessionId={engineSessionIdForActive()}
                     onSummarizeToNewSession={requestSummaryHandoff}
                     handoffCharLimit={
-                      parseExternalRuntimeModelKey(activeModelKey) ? MAX_HANDOFF_CHARS : undefined
+                      runtimeCapabilities?.handoff ? MAX_HANDOFF_CHARS : undefined
                     }
                     onContextPackageCreated={handleContextPackageCreated}
                     contextSelectionRequest={contextSelectionRequest}
@@ -3092,6 +3099,7 @@ function App() {
                     activeModelKey={activeModelKey}
                     sessionModelError={sessionModelError}
                     selectedExternalModel={selectedExternalModel}
+                    runtimeCapabilities={runtimeCapabilities}
                     onModelChange={onModelChange}
                     contextTokens={feed.context?.promptTokens}
                     contextMax={

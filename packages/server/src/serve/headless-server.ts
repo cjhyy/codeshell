@@ -765,7 +765,9 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
       }
     }
     deletePendingWorkerResponse(String(message.id), message.error ? undefined : message.result);
-    sendToTab(route.tab, JSON.stringify({ ...message, id: route.originalId }), "worker-response");
+    const reply = route.method === "session-v2/sessions/control" && !message.error
+      ? { ...message, result: { kind: "completed", value: message.result ?? null } } : message;
+    sendToTab(route.tab, JSON.stringify({ ...reply, id: route.originalId }), "worker-response");
   };
 
   const workerUnavailable = (message: string): void => {
@@ -1221,9 +1223,10 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
           (params, input) => routeMessage({ jsonrpc: "2.0", id, method: "agent/run", params }, input),
           (line) => { if (connected()) sendToTab(ws, line, "session-input"); },
           (delta) => { pendingReads += delta; },
+          (params) => routeMessage({ jsonrpc: "2.0", id, method: "agent/cancel", params }, undefined, true),
         );
       };
-      const routeMessage = async (parsed: BrowserRequest, input?: InputDispatch): Promise<void> => {
+      const routeMessage = async (parsed: BrowserRequest, input?: InputDispatch, sessionControl = false): Promise<void> => {
         const routeReply: typeof sendToTab = (tab, line, context) => {
           if (input) {
             input.rejection = (JSON.parse(line).error as { message: string }).message;
@@ -1638,7 +1641,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
                 originalId: workerMessage.id,
                 tabId,
                 insertedAt: Date.now(),
-                method: parsed.method,
+                method: sessionControl ? "session-v2/sessions/control" : parsed.method,
                 ...(submission ? { submission } : {}),
               });
               if (submission) approvalRoute = workerRequestId;

@@ -1230,7 +1230,11 @@ export class RemoteHostManager extends EventEmitter {
       method === "session-v2/sessions/stop" ||
       method === "session-v2/sessions/inputCapabilities";
     const viewGrant = viewCommand && session.readGrant("session-v2/sessions/open");
-    if (method === "session-v2/sessions/prepareDraft" ||
+    // Desktop controls cannot travel over the phone read channel. The
+    // authenticated event path binds the viewer and device before dispatch.
+    if (method === "session-v2/sessions/runtimeCapabilities" ||
+        method === "session-v2/sessions/control" ||
+        method === "session-v2/sessions/prepareDraft" ||
         method === "session-v2/sessions/discardDraft" || (viewCommand && !viewGrant))
       return refuse(-32601, "Session method not available");
     const mobileOnly =

@@ -24,8 +24,6 @@ export interface ModelOption {
   maxContextTokens?: number;
   /** Whether this model accepts image content blocks. */
   supportsVision?: boolean;
-  permissionModes?: readonly import("./PermissionPill").PermissionMode[];
-  supportsGoal?: boolean;
   presentationRevision?: string;
   workspaceVersionExpiresAt?: number;
 }

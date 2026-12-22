@@ -98,7 +98,7 @@ import { catalogEdits } from "../../host/composition/catalog-edits.js";
 import { projectRegistryOperations } from "../../host/composition/project-registry.js";
 import { projectTrustOperations } from "../../host/composition/project-trust.js";
 import { businessRead, noBusinessArguments } from "./business-read.js";
-import { externalRuntimeModelRead } from "./external-runtime-model-read.js";
+import { runtimeBindings, externalRuntimeModelRead } from "./external-runtime-model-read.js";
 import { workspaceRuntimeVersionMethod } from "./workspace-runtime-version.js";
 import { workbenchCatalogEdits } from "../../host/composition/workbench-catalog-edits.js";
 import {
@@ -652,11 +652,9 @@ const sessionReads = sessionV2Methods(
         ...(id.startsWith("room-") && remote?.roomService().directoryState(id.slice(5))),
       };
     },
-    async external(workspaceCwd) {
-      return (await runtimeCatalog["external-runtime/models"]({
-        searchPath: process.env.PATH ?? "", workspaceCwd, includeLocal: true, presentationOnly: true,
-      })).map(row => row.key);
-    },
+    external: async workspaceCwd => (await runtimeCatalog["external-runtime/models"]({
+      searchPath: process.env.PATH ?? "", workspaceCwd, includeLocal: true, presentationOnly: true,
+    })).map(row => row.key),
   },
 );
 
@@ -1286,6 +1284,9 @@ parent.on("message", ({ data, ports }) => {
         runOperations.authorityChanged();
       },
       sessionReads,
+      runtimeBindings(sessionReadHostId, (options) => catalog.list(options), runtimeDirectory,
+        externalRuntimeEnabled, id => runtimeControl?.view(id),
+        (id, caller, input) => runtimeControl?.append(id, caller, input) ?? Promise.resolve("stale")),
     );
     // The Host-owned no-repo root is the unassigned project's only grant. Make
     // it before reporting ready, so a first read waits for it instead of

@@ -584,6 +584,12 @@ export class DesktopHostClient {
       async (method, params, check) => {
         if (this.port !== port) throw rpcError(DesktopHostErrors.revoked, "Session port retired");
         check();
+        if (method === "session-v2/sessions/control") {
+          const action = params.action as { kind: string; expectedRunId?: string };
+          if (action.kind === "stop") this.cancelWorkPreflight(params.sessionId as string, action.expectedRunId);
+          // A control may already have acted. Never retry it as a read.
+          return this.request(port, method, params);
+        }
         return method === "session-v2/sessions/submitInput"
           ? this.request(port, method, params, 0)
           : this.readOnPort(port, method, params, this.timeoutMs, check);
@@ -879,7 +885,7 @@ export class DesktopHostClient {
 
   /** Work input has one route. Internal injections and ephemeral tasks have their own APIs. */
   async submitWorkInput(
-    channel: "native" | "external",
+    channel: "native" | "external" | "work",
     params: Record<string, unknown>,
   ): Promise<WorkInputResult> {
     const { sessionId, clientMessageId, ...payload } = params;
@@ -906,7 +912,7 @@ export class DesktopHostClient {
   }
 
   private async prepareWorkInput(
-    channel: "native" | "external",
+    channel: "native" | "external" | "work",
     sessionId: string,
     clientMessageId: string,
     payload: Record<string, unknown>,
@@ -924,7 +930,7 @@ export class DesktopHostClient {
       throw cause;
     }
     if (!prior) verify();
-    const draft = !prior && (channel === "native" || payload.startup !== undefined)
+    const draft = !prior && (channel !== "external" || payload.startup !== undefined)
       ? await binding.workDraft(sessionId, payload.projectId).catch((error) => {
           throw new SessionInputNotSent(error);
         })

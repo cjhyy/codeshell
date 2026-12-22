@@ -171,6 +171,20 @@ async function setup(w = new Wire(), mobile = false) {
   return c;
 }
 
+test("runtime capabilities cannot cross a replaced connection or revoked binding", async () => {
+  const w = new Wire();
+  const c = await setup(w);
+  const read = () => c.runtimeCapabilities({ target: { sessionId: "s" }, model: "example" });
+  const reply = deferred<{ hostId: string; capabilities: null }>();
+  w.handlers["sessions/runtimeCapabilities"] = () => reply.promise;
+  const old = read();
+  await c.connect(new Wire(), "another-device");
+  reply.resolve({ hostId: "h", capabilities: null });
+  await expect(old).rejects.toThrow();
+  c.revoke("s");
+  await expect(read()).rejects.toThrow();
+});
+
 test("bind before subscribe, no checkpoint on reply or partial frame, resume with opaque cursor", async () => {
   const w = new Wire(),
     c = await setup(w);
@@ -957,6 +971,23 @@ test("a receipt confirmed independently or real history prevents a new send", as
   expect((await c.submitInput(input)).receipt).toEqual(accepted);
   expect(w.requests("sessions/submitInput")).toEqual([]);
 });
+test("a missing work receipt after handoff is not permission to replay the input", async () => {
+  const w = new Wire();
+  const c = await setup(w);
+  await c.open("s");
+  const work = { ...key, channel: "work" as const, input: { task: "hello" } };
+  w.handlers["sessions/submitInput"] = () => ({ receipt: { ...key, status: "unknown" } });
+  await c.submitInput(work);
+  w.handlers["sessions/getInputReceipt"] = () => ({ ...key, status: "missing" });
+  const repeats = await Promise.all([c.submitInput(work), c.submitInput(work)]);
+  expect(repeats.map(r => r.receipt.status)).toEqual(["unknown", "unknown"]);
+  expect(c.current?.state.optimistic.map(i => i.status)).toEqual(["unknown"]);
+  w.handlers["sessions/getInputReceipt"] = () => accepted;
+  expect((await c.submitInput(work)).receipt).toEqual(accepted);
+  expect(w.requests("sessions/submitInput")).toHaveLength(1);
+  c.dispose();
+});
+
 test("retry requires a missing receipt; repeated unknown and pending sends are not sent again", async () => {
   const w = new Wire(),
     c = await setup(w);

@@ -2059,6 +2059,23 @@ export class ExternalRuntimeLifecycle {
     return true;
   }
 
+  async append(sessionId: string, owner: number, input: Parameters<NonNullable<ExternalRuntimeSession["append"]>>[0]) {
+    this.assertOwner(sessionId, owner);
+    this.workspaceMutations.assertAvailable(sessionId);
+    this.deps.captureHistoryWrite(sessionId);
+    const entry = this.sessions.get(sessionId);
+    if (!entry?.lifecycle.active || entry.lifecycle.faulted || !entry.recorder.hasOpenRun ||
+        entry.recorder.outputRunId !== input.expectedRunId || entry.recorder.outputFailed ||
+        !this.runtimeAdmissionCurrent(entry) || !this.authorityStillCurrent(entry.cwd, entry.authority) ||
+        persistedExternalRuntimeProfile(sessionId) !== entry.profileKey) return "stale" as const;
+    if (!entry.session.append) return "unsupported" as const;
+    try {
+      return await entry.session.append(input);
+    } catch (error) {
+      return error instanceof ExternalRuntimeSteerRejected ? "unsupported" as const : "unknown" as const;
+    }
+  }
+
   /** Let queued user input in after the current provider turn; see `yieldAfterTurn`. */
   yieldGoal(sessionId: string, callerWebContentsId?: number): boolean {
     this.assertOwner(sessionId, callerWebContentsId);

@@ -207,7 +207,7 @@ export class Inputs {
     check(identity(receipt) === identity(e.request), "Input receipt mismatch");
     if (e.status !== "accepted" && e.status !== "rejected") {
       this.confirm(receipt);
-      e.status = (e.local || e.request.channel === "session") && receipt.status === "missing"
+      e.status = (e.local || e.request.channel === "session" || e.request.channel === "work") && receipt.status === "missing"
         ? "unknown" : receipt.status;
       e.result = reply;
       this.changed();
@@ -264,7 +264,7 @@ export class Inputs {
       if (receipt.status !== "missing" || entry.seen) return { receipt };
       // A missing lookup cannot establish non-delivery. New unified inputs
       // retain their key and never issue another physical request for it.
-      if (request.channel === "session") return { receipt: { ...key(request), status: "unknown" } };
+      if (request.channel === "session" || request.channel === "work") return { receipt: { ...key(request), status: "unknown" } };
       if (entry.flight) return entry.flight;
     } else {
       const confirmed = this.confirmed.get(k);

@@ -239,6 +239,7 @@ test("an empty read offer still routes input, receipts and both mobile-only meth
   expect((await peer.init()).result).toEqual(offer());
   for (const method of [projects, ...history, "session-v2/sessions/prepareDraft", "session-v2/sessions/discardDraft",
     "session-v2/sessions/openQuickChat", "session-v2/sessions/closeQuickChat",
+    "session-v2/sessions/runtimeCapabilities", "session-v2/sessions/control",
     "session-v2/sessions/stop", "session-v2/sessions/inputCapabilities"] as const)
     expect((await peer.call(method)).error?.code).toBe(-32601);
   expect((await peer.call(submit, { ...key, channel: "mobile", input: {} })).result).toEqual({

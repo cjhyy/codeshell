@@ -1548,8 +1548,11 @@ test("local catalog keeps descriptor identities, missing capabilities and discov
   expect(cold).toMatchObject({
     key,
     label: "Garden Bench · fixture-model",
-    permissionModes: ["plan", "default"],
-    supportsGoal: false,
+  });
+  expect(cold).not.toHaveProperty("permissionModes");
+  expect(cold).not.toHaveProperty("supportsGoal");
+  expect(f.directory.sessionDescriptor(key)).toMatchObject({
+    permissions: "reviewed-bridge", options: expect.arrayContaining(["plan"]),
   });
   expect(existsSync(f.launches)).toBe(false);
   const [first, second] = await Promise.all([list(), list()]);
@@ -1561,16 +1564,14 @@ test("local catalog keeps descriptor identities, missing capabilities and discov
       provider: "letter",
       providerLabel: "Letter Studio",
       supportsVision: false,
-      permissionModes: ["default"],
-      supportsGoal: false,
+
     }),
     expect.objectContaining({
       key: "external-runtime/codex-app-server/garden/fixture-model",
       provider: "garden",
       providerLabel: "Garden Bench",
       supportsVision: false,
-      permissionModes: ["plan", "default"],
-      supportsGoal: false,
+
     }),
   ]);
   expect(readFileSync(f.messages, "utf8").match(/model\/list/g)).toHaveLength(1);

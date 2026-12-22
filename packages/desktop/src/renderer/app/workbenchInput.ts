@@ -45,7 +45,6 @@ export function stageWorkbenchInput(
   projectId: string | null,
   sessionId: string,
   inputId: string,
-  external: boolean,
   payload: WorkbenchPayload,
 ) {
   const input: SessionInput["input"] = JSON.parse(
@@ -56,7 +55,7 @@ export function stageWorkbenchInput(
   );
   return port.client.stageInput({
     ...address(port, projectId, sessionId, inputId),
-    channel: external ? "external" : "native",
+    channel: "work",
     input,
   });
 }
@@ -207,13 +206,11 @@ export async function readSummary(
   }
 }
 
-/** The v3 Host binds the launch to the same reservation as the message. */
+/** Compatibility only for a window without a Session protocol. */
 export async function submitWorkbenchExternal({
-  port, projectId, sessionId, clientMessageId, modelKey, text, opts, first, hasGoal, version,
+  sessionId, clientMessageId, modelKey, text, opts, first, hasGoal,
   replyKey, verify, publish,
 }: {
-  port?: WorkbenchPort;
-  projectId: string | null;
   sessionId: string;
   clientMessageId: string;
   modelKey: string;
@@ -221,7 +218,6 @@ export async function submitWorkbenchExternal({
   opts: ReturnType<typeof workbenchOptions>;
   first: boolean;
   hasGoal: boolean;
-  version: ReturnType<typeof workbenchGoalVersion>;
   replyKey?: string;
   verify(): void;
   publish(): void;
@@ -231,7 +227,7 @@ export async function submitWorkbenchExternal({
     ...(opts.attachments && { attachments: opts.attachments }),
     ...(opts.goal !== undefined && { goal: opts.goal }),
     ...(opts.disableGoal !== undefined && { disableGoal: opts.disableGoal }),
-    ...(!port && replyKey && { goalReplyKey: replyKey }),
+    ...(replyKey && { goalReplyKey: replyKey }),
   };
   const startup = {
     modelKey, hasGoal,
@@ -239,13 +235,9 @@ export async function submitWorkbenchExternal({
     ...(opts.workspaceProfile && { workspaceProfile: opts.workspaceProfile }),
     ...(opts.profileChoice && { profileChoice: opts.profileChoice }),
     ...(first && opts.sessionBrief && { sessionBrief: opts.sessionBrief }),
-    ...(port && !first && { initialContext: await readHandoff(port, projectId, sessionId, clientMessageId) }),
+
   };
-  if (port) {
-    verify();
-    publish();
-    return window.codeshell.externalRuntime.send({ ...turn, ...version, projectId, startup });
-  }
+
   return runExternalRuntimeTurn({
     ...turn, ...startup, cwd: opts.cwd ?? "",
     sessionContextKey: externalRuntimeSessionInstructions(sessionId, opts.sessionBrief, opts.sessionMessageTargets),

@@ -259,7 +259,17 @@ export class HubSessionLink {
 
   /** Submit one native input. The receipt decides; a lost reply stays `unknown`. */
   async submit(key: SessionInputKey, input: SessionInput["input"]) {
-    return this.client.submitInput({ ...key, channel: "native", input });
+    return this.client.submitInput({ ...key, channel: "work", input });
+  }
+  async cancel(sessionId: string) {
+    const turn = this.client.selectedSessionId === sessionId
+      ? this.client.current?.state.turns.at(-1) : undefined;
+    const answer = await this.client.control(sessionId, {
+      kind: "stop", ...(turn?.status === "inProgress" && { expectedRunId: turn.turnId }),
+    });
+    if (answer.kind !== "completed" || !(answer.value as { ok?: boolean } | null)?.ok ||
+        (answer.value as { stopped?: boolean }).stopped === false)
+      throw Error("未能确认停止，请刷新会话后重试。");
   }
   async receipt(key: SessionInputKey): Promise<SessionInputReceipt> {
     return this.client.getInputReceipt(key);

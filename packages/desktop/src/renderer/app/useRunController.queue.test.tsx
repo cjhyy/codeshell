@@ -1,3 +1,4 @@
+import type { SessionControl, SessionControlResult } from "@cjhyy/code-shell-core/session-v2";
 import { seedDirectory } from "../test-utils/directory.fixture";
 import { afterEach, expect, test } from "bun:test";
 import React, { act } from "react";
@@ -30,6 +31,11 @@ const scenarios = [
   "foreground",
   "unconfirmed",
   "removed",
+  "append-inserted",
+  "append-pending",
+  "append-queued",
+  "append-unknown",
+  "append-stale",
 ];
 test.each(scenarios)(
   "checks queued delivery against the current workbench directory (%s)",
@@ -138,7 +144,15 @@ test.each(scenarios)(
     if (work === "unconfirmed") params.runtime.queuedInputs[A]![0]!.unconfirmed = true;
     const gate = Promise.withResolvers<void>();
     let listings = 0;
+    const controls: SessionControl[] = [];
+    const offered = Promise.withResolvers<SessionControlResult>();
     const host = historyBridge({
+      async control({ sessionId, action }) {
+        expect(sessionId).toBe("A");
+        controls.push(action);
+        if (action.kind === "append") return offered.promise;
+        return { kind: "completed", value: { removed: true } };
+      },
       projects: () => [project],
       rows: () =>
         index.sessions
@@ -187,6 +201,34 @@ test.each(scenarios)(
       params.runtime = { ...params.runtime, busyKeys: new Set(busyKeys) };
       endAcceptedTurn(A);
     };
+    if (work.startsWith("append-")) {
+      void untilTurnEnds(A, "first");
+      params.runtime.busyKeys = new Set(busyKeys);
+      await hook.rerender();
+      expect(controls).toMatchObject([
+        { kind: "append", expectedRunId: "first", inputId: "m1", id: "q1" },
+      ]);
+      finish();
+      await hook.rerender();
+      expect(runs).toEqual([]);
+      const kind = work.slice("append-".length) as "inserted" | "pending" | "queued" | "unknown" | "stale";
+      await act(async () => {
+        offered.resolve(kind === "unknown" || kind === "stale" ? { kind } : { kind, turnId: "first" });
+        await flushMicrotasks();
+      });
+      await hook.rerender();
+      expect(controls.map(c => c.kind)).toEqual(kind === "pending" ? ["append", "withdraw"] : ["append"]);
+      if (kind === "unknown" || kind === "stale") {
+        expect(params.runtime.queuedInputs[A]).toMatchObject([{ clientMessageId: "m1", unconfirmed: true }]);
+        expect(runs).toEqual([]);
+      } else {
+        expect(params.runtime.queuedInputs[A] ?? []).toEqual([]);
+        expect(runs).toEqual(kind === "inserted" ? [] : [
+          { task: "then step two", sessionId: "A", clientMessageId: "m1" },
+        ]);
+      }
+      return;
+    }
     if (work === "lost completion") {
       void followAcceptedTurn(
         {

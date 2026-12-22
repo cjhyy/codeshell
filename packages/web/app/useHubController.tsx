@@ -1261,8 +1261,7 @@ export function useHubController({
     if (!client || connection !== "open" || cancelPending.current.has(sessionId)) return;
     cancelPending.current.add(sessionId);
     setError("", sessionId);
-    void client
-      .cancel(sessionId)
+    void (link ? link.cancel(sessionId) : client.cancel(sessionId))
       .catch((cause) => reportError(cause, sessionId))
       .finally(() => cancelPending.current.delete(sessionId));
   };

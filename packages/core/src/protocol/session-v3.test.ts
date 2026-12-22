@@ -92,6 +92,8 @@ test("only a peer offering version 3 can negotiate", () => {
       "initialize",
       "session-v2/projects/list",
       "session-v2/sessions/inputCapabilities",
+      "session-v2/sessions/control",
+      "session-v2/sessions/runtimeCapabilities",
       "session-v2/sessions/prepareDraft",
       "session-v2/sessions/discardDraft",
       "session-v2/sessions/openQuickChat",

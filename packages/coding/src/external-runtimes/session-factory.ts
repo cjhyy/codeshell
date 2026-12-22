@@ -231,6 +231,10 @@ export interface ExternalRuntimeSession {
     accepted?: true;
   }>;
   steer?(text: string, clientMessageId?: string): Promise<void>;
+  /** Ordinary input is separate from the running Goal answer channel.
+   * Only report insertion after confirming delivery to the captured turn. */
+  append?(input: Extract<import("@cjhyy/code-shell-core/session-v2").SessionControl,
+    { kind: "append" }>): Promise<"inserted" | "unsupported" | "stale" | "unknown">;
   interrupt(): Promise<void>;
   /**
    * End a provider process that finished its reply and only lingers for its own

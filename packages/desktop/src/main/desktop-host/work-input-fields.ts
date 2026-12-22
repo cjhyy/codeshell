@@ -1,3 +1,4 @@
+import { parseExternalRuntimeModelKey } from "../../shared/external-runtime-models.js";
 import { sessionGoalAction } from "@cjhyy/code-shell-core/session-v2";
 
 /** Fields an ordinary work-session input may carry through session-v2 submitInput. */
@@ -29,9 +30,17 @@ const EXTERNAL_FIELDS: readonly string[] = [
 ];
 
 export function isOrdinaryWorkInput(
-  channel: "native" | "external",
+  channel: "native" | "external" | "work",
   intent: Record<string, unknown>,
 ): boolean {
+  if (channel === "work") {
+    const { initialContext, hasGoal, ...fields } = intent;
+    return (initialContext === undefined || (typeof initialContext === "string" &&
+        initialContext.length <= 512 * 1024 && !draftTarget(intent))) &&
+      (hasGoal === undefined || typeof hasGoal === "boolean") &&
+      (fields.model === undefined || typeof fields.model === "string") &&
+      isOrdinaryWorkInput("native", fields);
+  }
   const allowed = channel === "native" ? NATIVE_FIELDS : EXTERNAL_FIELDS;
   const draft = draftTarget(intent);
   if (channel === "external" && (draft || intent.startup !== undefined)) {
@@ -46,6 +55,34 @@ export function isOrdinaryWorkInput(
     key === "action" || (channel === "external" && key === "startup") ||
       (draft && key === "target") || (allowed.includes(key) && !(draft && key === "cwd")),
   );
+}
+
+/** Lower an authorized work intent only at the adapter boundary. The
+ * original work intent remains the digest used for every receipt lookup. */
+export function workRuntimeInput(intent: Record<string, unknown>): {
+  channel: "native" | "external";
+  input: Record<string, unknown>;
+} {
+  const { initialContext, hasGoal, ...fields } = intent;
+  if (typeof fields.model !== "string" || !parseExternalRuntimeModelKey(fields.model))
+    return { channel: "native" as const, input: fields };
+  const first = !!draftTarget(fields);
+  const { task, model, planMode, permissionMode, sessionBrief, workspaceProfile,
+    profileChoice, attachments, target, action, disableGoal } = fields;
+  const startup = {
+    modelKey: model, hasGoal: hasGoal === true || !!action,
+    planMode: permissionMode === "plan" || planMode === true,
+    permissionMode: permissionMode === "plan" ? "default" : permissionMode ?? "default",
+    ...(first && !!sessionBrief && { sessionBrief }),
+    ...(!!workspaceProfile && { workspaceProfile }),
+    ...(!!profileChoice && { profileChoice }),
+    ...(initialContext !== undefined && { initialContext }),
+  };
+  return { channel: "external" as const, input: {
+    text: task, startup, ...(!!target && { target }), ...(!!attachments && { attachments }),
+    ...(!!action && { action }), ...(!!disableGoal && { disableGoal }),
+    ...(fields.effort !== undefined && { effort: fields.effort }),
+  } };
 }
 
 /** No transport handles, arbitrary cwd or private instructions in a reserved launch. */

@@ -426,6 +426,33 @@ export class SessionClient {
       },
     };
   }
+  /** Binding-dependent reads are intentionally independent of model discovery. */
+  async runtimeCapabilities(request: Omit<SessionV3Params<"session-v2/sessions/runtimeCapabilities">, "hostId">): Promise<SessionV3Result<"session-v2/sessions/runtimeCapabilities">["capabilities"]> {
+    const c = this.connection();
+    const current = () => {
+      check(c === this.link, "Session binding changed");
+      if ("sessionId" in request.target) check(!this.blocked.has(request.target.sessionId));
+      if ("projectId" in request.target) check(!this.deniedProjects.has(request.target.projectId));
+    };
+    current();
+    const result = await c.wire.request("session-v2/sessions/runtimeCapabilities", {
+      ...request, hostId: c.hostId,
+    });
+    current();
+    check(result.hostId === c.hostId, "Wrong capability owner");
+    return result.capabilities;
+  }
+
+  async control(sessionId: string, action: SessionV3Params<"session-v2/sessions/control">["action"]): Promise<SessionV3Result<"session-v2/sessions/control">> {
+    const c = this.connection();
+    check(!this.blocked.has(sessionId));
+    const reply = await c.wire.request("session-v2/sessions/control", { hostId: c.hostId, sessionId, action });
+    check(c === this.link && !this.blocked.has(sessionId), "Session binding changed");
+    if ("turnId" in reply)
+      check(action.kind === "append" && reply.turnId === action.expectedRunId, "Unexpected append turn");
+    return reply;
+  }
+
   /** Whether this Session was revoked on the current binding. */
   isRevoked(id: string) {
     return this.blocked.has(id);

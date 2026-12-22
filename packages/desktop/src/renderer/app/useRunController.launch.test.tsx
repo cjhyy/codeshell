@@ -183,8 +183,10 @@ test.each([
     const choices: string[] = [];
     const attempts: Array<{ clientMessageId: string; attachments?: unknown }> = [];
     let starts = 0;
+    const posted = Promise.withResolvers<void>();
     const run = (_text: string, opts: { clientMessageId: string; attachments?: unknown }) => {
       attempts.push(opts);
+      posted.resolve();
       return attempts.length === 1 ? first.promise : second.promise;
     };
     Object.assign(window.codeshell, {
@@ -342,10 +344,11 @@ test.each([
       if (settlement === "feed-goal") valid = false;
       await flushMicrotasks();
       if (external) {
+        await posted.promise;
         expect(current()[0]?.status).toBe("sending");
         expect(starts).toBe(0);
-        expect(attempts[0]).toMatchObject({ startup: { modelKey: "codex/gpt-5.6" } });
-        expect(attempts[0]).not.toHaveProperty("cwd");
+        expect(attempts[0]).toMatchObject({ model: "codex/gpt-5.6" });
+        expect(attempts[0]).not.toHaveProperty("startup");
         first.reject(Error(SESSION_INPUT_NOT_POSTED));
       }
       if (settlement === "feed-post" || settlement === "feed-unknown")
