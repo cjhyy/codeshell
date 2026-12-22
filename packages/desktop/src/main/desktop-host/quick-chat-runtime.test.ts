@@ -324,6 +324,57 @@ test("a private child accepts decisions only while this document holds its view"
   expect(dispatched).toEqual(["agent/approve", "agent/approvalKeepWaiting"]);
 });
 
+test("phone-only approvals are declined on the original route unless viewed or retired", async () => {
+  const { f, root, server, methods, phone, mobile, desktop } = await setup();
+  result(await desktop("initialize", { protocolVersions: ["2.0"] }));
+  const viewer = {
+    ...phone(),
+    version: 3 as const,
+    connection: new AbortController().signal,
+    historyVisible: async (id: string) => id === f.scope.sessionId,
+    writable: (id: string) => id === f.scope.sessionId,
+  };
+  const joined = sessionV3[open].result.parse(result(await mobile(open, f.scope, viewer)));
+  if (joined.kind !== "open") throw Error("missing mobile view");
+  const sessionId = joined.childSessionId;
+  cleanup.push(() => rmSync(join(root, sessionId), { recursive: true, force: true }));
+  const declined: unknown[] = [];
+  let published: Promise<void> | undefined;
+  const approvals = new HostApprovalState(() => false, Date.now, undefined, {
+    views: () => methods,
+    publish: (...args) => {
+      published = server.notifyQuickChatApproval(...args);
+    },
+    decline: (route) => declined.push(route),
+  });
+  const request = (requestId: string) => {
+    const params = {
+      sessionId, requestId, connectionId: "route", generation: 7,
+      request: { toolName: "Read" }, expiresAt: Date.now() + 60000,
+    };
+    const message = { jsonrpc: "2.0", method: "agent/approvalRequest", params };
+    approvals.observe({ message, line: JSON.stringify(message) });
+    return published;
+  };
+  await request("alone");
+  expect(declined).toMatchObject([{ sessionId, requestId: "alone", connectionId: "route", generation: 7 }]);
+  const stale = request("stale");
+  approvals.reset(8);
+  await stale;
+  expect(declined).toHaveLength(1);
+  const view = sessionV3[open].result.parse(result(await desktop(open, f.scope)));
+  if (view.kind !== "open") throw Error("missing desktop view");
+  expect(view.childSessionId).toBe(sessionId);
+  await request("shared");
+  expect(declined).toHaveLength(1);
+  result(await desktop("session-v2/sessions/closeQuickChat", {
+    ...f.scope, viewId: view.viewId, ref: view.ref,
+  }));
+  await request("alone-again");
+  expect(declined).toHaveLength(2);
+  expect(declined[1]).toMatchObject({ sessionId, requestId: "alone-again" });
+});
+
 test("private approval notifications and recovery stay on viewing ports", async () => {
   const { server, methods, f, start } = await setup();
   const { sessionId } = await start();
@@ -343,6 +394,7 @@ test("private approval notifications and recovery stay on viewing ports", async 
     publish: (...args) => {
       published = server.notifyQuickChatApproval(...args);
     },
+    decline: () => { throw Error("viewing window can approve"); },
   });
   const snapshot = async (webContentsId: number) => {
     const guard = server.captureOperation(

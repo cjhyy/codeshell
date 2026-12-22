@@ -468,6 +468,23 @@ export function bindHostWorker(
       if (reply.type !== "reply" || reply.error || reply.result !== true)
         throw Error("Quick Chat cleanup not confirmed");
     },
+    async declineQuickChatApproval(route: {
+      sessionId: string; requestId: string; connectionId?: string; generation?: number;
+    }) {
+      const { sessionId, requestId, connectionId, generation } = route;
+      if (!isHostQuickChatId(sessionId) || !active || !core.canSend())
+        throw Error("Quick Chat approval unavailable");
+      const reply = await core.request("agent/approve", {
+        sessionId, requestId, connectionId, generation,
+        decision: { approved: false, reason: "手机快聊暂不支持交互审批，请在桌面打开快聊后重试。" },
+      }, {
+        id: "quick-decline:" + randomUUID(), timeoutMs: 5000, consume: true,
+        ensureWorker: false, failFast: true, settleOnExit: true,
+        meta: { origin: "host", producer: "quick-chat" },
+      });
+      if (reply.status !== "result") throw Error("Quick Chat refusal not confirmed");
+      return reply.result;
+    },
     async cancelQuickChat(sessionId: string, expectedRunId?: string) {
       if (!isHostQuickChatId(sessionId)) throw new Error("Invalid Quick Chat target");
       if (!active || !core.hasLiveWorker()) return { stopped: false };

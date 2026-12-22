@@ -56,6 +56,7 @@ export class HostApprovalState {
         ReturnType<typeof import("./session-v2-methods.js").sessionV2Methods>,
         "hasQuickChatView" | "withQuickChatAccess"
       >;
+      decline(route: NonNullable<ReturnType<PendingMobileApprovals["find"]>>): void;
       publish(
         ...args: Parameters<import("./server.js").DesktopHostServer["notifyQuickChatApproval"]>
       ): void;
@@ -115,6 +116,11 @@ export class HostApprovalState {
         method,
         params!,
         () => this.seen.get(key) === seen && !!this.pending.find(sessionId, requestId),
+        () => {
+          // Private prompts are intentionally absent from the phone's approval list.
+          const route = this.pending.find(sessionId, requestId);
+          if (route && this.seen.get(key) === seen) this.quick?.decline(route);
+        },
       );
   }
 

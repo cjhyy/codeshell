@@ -411,6 +411,9 @@ const approvals = new HostApprovalState(
   {
     views: () => sessionReads,
     publish: (...args) => void server?.notifyQuickChatApproval(...args),
+    decline: (route) => void worker?.declineQuickChatApproval(route).catch(() => {
+      console.warn("[desktop-host] private approval no longer available");
+    }),
   },
 );
 const decisionLog = kernelDecisionLog(storage, (decision) => approvals.logEntry(decision));

@@ -115,6 +115,17 @@ test.each(["old", "current"])("a phone Stop for %s keeps its RPC reply and fence
   slot.release();
 });
 
+test("automatic Quick Chat refusal is private and cannot approve a regular Session", async () => {
+  const accepted: unknown[] = [];
+  const worker = await startWorker({ approvalAccepted: (params) => accepted.push(params) });
+  const route = { sessionId: "qchat-host-phone", requestId: "r", connectionId: "phone", generation: 3 };
+  await expect(worker.declineQuickChatApproval({ ...route, sessionId: "s1" })).rejects.toThrow();
+  expect(await worker.declineQuickChatApproval(route)).toMatchObject({
+    received: { ...route, decision: { approved: false, reason: expect.stringContaining("桌面") } },
+  });
+  expect(accepted).toEqual([]);
+});
+
 test("Quick Chat cleanup accepts an unloaded child but propagates cancellation failures", async () => {
   const worker = await startWorker({ approvalAccepted() {} });
   expect(await worker.cancelQuickChat("qchat-host-idle")).toEqual({ stopped: false });

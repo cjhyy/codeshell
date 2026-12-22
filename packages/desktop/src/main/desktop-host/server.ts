@@ -609,9 +609,14 @@ export class DesktopHostServer {
     method: "agent/approvalRequest" | "agent/approvalResolved",
     params: Record<string, unknown>,
     relevant: () => boolean,
+    undelivered?: () => void,
   ): Promise<void> {
     const sessions = this.sessionV2;
-    if (!sessions?.withQuickChatAccess) return;
+    if (!sessions?.withQuickChatAccess) {
+      if (relevant()) undelivered?.();
+      return;
+    }
+    let delivered = false;
     await Promise.all(
       [...this.windows].map(async ([id, connection]) => {
         if (!connection.initialized) return;
@@ -620,14 +625,18 @@ export class DesktopHostServer {
           if (!sessions.hasQuickChatView?.(ctx, sessionId)) return;
           await sessions.withQuickChatAccess!(ctx, sessionId, async (_cwd, current) => {
             current();
-            if (relevant() && this.windows.get(id) === connection)
+            if (relevant() && this.windows.get(id) === connection) {
               this.notifyWindow(id, method, params);
+              // A failed post detaches the window synchronously.
+              if (this.windows.get(id) === connection) delivered = true;
+            }
           });
         } catch {
           // A revoked document or mount no longer receives the prompt.
         }
       }),
     );
+    if (!delivered && relevant()) undelivered?.();
   }
 
   notifyWindow(id: number, method: string, params: Record<string, unknown>): void {
