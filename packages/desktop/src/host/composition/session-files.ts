@@ -1,3 +1,4 @@
+import type { QuickChatService } from "@cjhyy/code-shell-host/session-v2";
 import type { StateStorage } from "@cjhyy/code-shell-core/internal/storage";
 import {
   archiveDiskSession,
@@ -18,6 +19,7 @@ export function sessionFileOperations(
   /** Output runs on its own lane; let in-flight appends land before files move. */
   drainOutput: () => Promise<void> = async () => {},
   release?: (sessionId: string) => Promise<void>,
+  quickChats?: Pick<QuickChatService, "deleteParent">,
 ) {
   const route = (command: Command) => async (input: Change, grant: BusinessGrant) => {
     const db = await storage;
@@ -59,9 +61,15 @@ export function sessionFileOperations(
     }
     await changed(input.sessionId);
   };
+  const remove = route("sessions/deleteFiles");
   return {
     "sessions/archive": route("sessions/archive"),
-    "sessions/deleteFiles": route("sessions/deleteFiles"),
+    async "sessions/deleteFiles"(input: Change, grant: BusinessGrant) {
+      grant.assertCurrent();
+      assertDesktopSessionId(input.sessionId);
+      if (!quickChats || isQuickChatSessionId(input.sessionId)) return remove(input, grant);
+      return quickChats.deleteParent(input.sessionId, () => remove(input, grant));
+    },
   };
 }
 

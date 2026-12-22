@@ -1,3 +1,4 @@
+import { isHostQuickChatId } from "@cjhyy/code-shell-host/session-v2";
 import { randomUUID } from "node:crypto";
 import { creationMount } from "@cjhyy/code-shell-core/internal";
 import type { NativeRetryScope } from "./native-creation-retry.js";
@@ -213,11 +214,12 @@ export function bindHostWorker(
     }
   });
   function nativeAdmission(
-    request: WorkbenchRequest | import("./ingress-wire.js").ExternalWorkbenchRequest,
+    request: WorkbenchRequest | import("./ingress-wire.js").ExternalWorkbenchRequest
+      | { method: "quick-chat-dispose"; sessionId: string },
   ) {
     const call = ++nextAdmission;
     return new Promise<WorkbenchAdmission>((resolve, reject) => {
-      const timer = request.method.startsWith("external/")
+      const timer = request.method === "quick-chat-dispose" || request.method.startsWith("external/")
         ? undefined
         : setTimeout(() => {
             admissions.delete(call);
@@ -235,13 +237,17 @@ export function bindHostWorker(
           reject(error);
         },
       });
-      post({ type: "renderer-prepare", call, request });
+      if (request.method === "quick-chat-dispose")
+        post({ type: "quick-chat-dispose", call, sessionId: request.sessionId });
+      else post({ type: "renderer-prepare", call, request });
     });
   }
+  const startup = Promise.withResolvers<boolean>();
   let closing: Promise<void> | undefined;
   function close() {
     if (closing) return closing;
     active = false;
+    startup.resolve(false);
     for (const pending of admissions.values()) pending.fail(new Error("Desktop Host was closed"));
     admissions.clear();
     runs?.close();
@@ -257,6 +263,10 @@ export function bindHostWorker(
     for (const foreign of ports) foreign.close();
     if (ports.length || !active || !data || typeof data !== "object") return;
     const message = data as WorkerCommand;
+    if (message.type === "quick-chat-ready") {
+      startup.resolve(true);
+      return;
+    }
     if (message.type === "renderer-admitted") {
       admissions.get(message.call)?.finish(message.admission);
       return;
@@ -438,6 +448,34 @@ export function bindHostWorker(
   return {
     close,
     hasLiveWorker: () => active && core.hasLiveWorker(),
+    async quickChatsReady() {
+      if (!(await startup.promise) || !active) throw Error("Quick Chat Host closed");
+    },
+    async disposeQuickChat(sessionId: string) {
+      if (!isHostQuickChatId(sessionId) || !active) throw Error("Quick Chat cleanup unavailable");
+      const reply = await nativeAdmission({ method: "quick-chat-dispose", sessionId });
+      if (reply.type !== "reply" || reply.error || reply.result !== true)
+        throw Error("Quick Chat cleanup not confirmed");
+    },
+    async cancelQuickChat(sessionId: string, expectedRunId?: string) {
+      if (!isHostQuickChatId(sessionId)) throw new Error("Invalid Quick Chat target");
+      if (!active || !core.hasLiveWorker()) return { stopped: false };
+      const params = { sessionId, expectedRunId };
+      checkNativeWrite("agent/cancel", params);
+      const reply = await core.request("agent/cancel", params, {
+        id: "quick-stop:" + randomUUID(), timeoutMs: 30_000, consume: true,
+        ensureWorker: false, failFast: true, settleOnExit: true,
+        meta: { origin: "host", producer: "quick-chat" },
+      });
+      if (reply.status === "error") throw new WorkerCommandError({
+        code: reply.error.code ?? -32603, message: reply.error.message ?? "Quick Chat stop failed",
+      });
+      if (reply.status !== "result") throw Error("Quick Chat cancellation not confirmed");
+      const result = reply.result as { ok?: boolean; stopped?: boolean } | undefined;
+      if (result?.ok !== true || (expectedRunId !== undefined && typeof result.stopped !== "boolean"))
+        throw Error("Invalid Quick Chat cancellation response");
+      return { stopped: result.stopped === true };
+    },
     async releaseWorkspace(sessionId: string) {
       if (!active || !core.hasLiveWorker()) return;
       const result = await core.request(
@@ -489,7 +527,16 @@ export function bindHostWorker(
       /** Told when the worker takes the command and when Core accepts its input. */
       progress?: import("./authority.js").HostRequestContext["progress"],
     ): Promise<unknown> {
-      const { request, manual } = withoutManualMarker(input);
+      const quick = progress?.quickChat;
+      if (quick) {
+        if (input.method !== "agent/run" || !isHostQuickChatId(quick.sessionId) ||
+            input.params.sessionId !== quick.sessionId || input.params.behaviorMode !== "quickChatRestricted")
+          throw new Error("Invalid Quick Chat dispatch");
+      } else if (input.quickChat || [input.params.sessionId, input.params.sourceSessionId,
+          input.params.targetSessionId].some(isHostQuickChatId)) {
+        throw new Error("Quick Chat requires a Session view");
+      }
+      const { request, manual } = withoutManualMarker(quick ? { ...input, quickChat: true } : input);
       await hostRuntimePath.ready;
       beforeDispatch();
       if (!active || admissions.size >= 128) throw new Error("Agent admission is unavailable");
@@ -530,7 +577,7 @@ export function bindHostWorker(
       // The Host fills permission and model; what the window sent is only a request.
       const admit = () => refusal(admitWorkbenchRun(observers.runAdmission, normalized, 3));
       let settings =
-        request.method === "agent/run" && normalized.sessionId ? await admit() : undefined;
+        request.method === "agent/run" && normalized.sessionId ? (quick ?? await admit()) : undefined;
       const check = () => {
         beforeDispatch();
         if (!active || generation !== admission.generation || !core.canSend())
@@ -538,7 +585,7 @@ export function bindHostWorker(
       };
       check();
       const retry = observers.sessionRegistration?.retry;
-      if (retry && normalized.sessionId && settings && !settings.admission.creating) {
+      if (retry && !quick && normalized.sessionId && settings && !settings.admission.creating) {
         const restored = await retry(
           {
             sessionId: normalized.sessionId,
@@ -564,7 +611,7 @@ export function bindHostWorker(
         tentative?.mainRootId ??
         (projectId === unassignedSessionProject ? unassignedSessionProject : undefined);
       const registration =
-        settings?.admission.creating && sessionId && tentative && projectId && rootId
+        !quick && settings?.admission.creating && sessionId && tentative && projectId && rootId
           ? {
               sessionId,
               projectId,

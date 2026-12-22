@@ -1,3 +1,4 @@
+import { isHostQuickChatId } from "@cjhyy/code-shell-host/session-v2";
 import { BrowserWindow } from "electron";
 import { ErrorCodes, type SessionManager } from "@cjhyy/code-shell-core";
 import {
@@ -37,6 +38,7 @@ import {
 import type { WebConfigurationGate } from "../web-configuration-gate.js";
 
 export interface DirectAdmission {
+  quickChat?: true;
   facts: RendererRunFacts;
   assertCurrent(): void;
   reply(admission: WorkbenchAdmission): void;
@@ -117,6 +119,15 @@ export async function handleRendererCommand(
   }
   const parsed = prepared.parsed;
   if (direct) direct.assertCurrent();
+  const side = direct?.quickChat && parsed.method === "agent/run" && isHostQuickChatId(parsed.params?.sessionId);
+  if (!side && [parsed.params?.sessionId, parsed.params?.sourceSessionId,
+      parsed.params?.targetSessionId].some(isHostQuickChatId)) {
+    if (parsed.id !== undefined && !sender.isDestroyed())
+      target.send("agent:msg", JSON.stringify({
+        jsonrpc: "2.0", id: parsed.id, error: { code: -32010, message: "Quick Chat requires a Session view" },
+      }));
+    return;
+  }
   if (typeof parsed.params?.sessionId === "string") {
     try {
       assertOutputHistoryWriteAvailable(parsed.params.sessionId);
@@ -210,7 +221,7 @@ export async function handleRendererCommand(
   // don't re-serialize on the hot path.
   let outLine = line;
   const quickChatRunId = quickChatRunSessionId(parsed);
-  if (quickChatRunId) {
+  if (quickChatRunId && !side) {
     const request = quickChatRunRequest(parsed, sender.id);
     if (!request || deps.quickChatForkLifecycle?.isClaimActive?.(request) !== true) {
       if (parsed.id !== undefined && !sender.isDestroyed()) {
@@ -238,7 +249,7 @@ export async function handleRendererCommand(
   if (parsed.method === "agent/run") {
     outLine = deps.handleAgentRunMetadata(prepared);
     const owner = BrowserWindow.fromWebContents(sender);
-    if (prepared.sessionId && owner && deps.windows.has(owner)) {
+    if (!side && prepared.sessionId && owner && deps.windows.has(owner)) {
       // The renderer-driven case. Sessions driven from elsewhere (main-owned,
       // external Agent Runtime) never reach this line and must claim
       // ownership explicitly — same method, so there is one code path.

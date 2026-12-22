@@ -45,6 +45,7 @@ export type DesktopWorkerDriver = { readonly hostedOutput?: HostedDesktopOutput 
 >;
 
 export type WorkerCommand =
+  | { type: "quick-chat-ready" }
   | { type: "renderer-admitted"; call: number; admission: WorkbenchAdmission }
   | { type: "output-audiences"; bindings: OutputAudiences }
   | { type: "delta-interest"; all: boolean; sessions: string[] }
@@ -63,6 +64,7 @@ export type WorkerCommand =
   | { type: "stop"; generation: number };
 
 export type WorkerNotice =
+  | { type: "quick-chat-dispose"; call: number; sessionId: string }
   | { type: "renderer-prepare"; call: number; request: WorkbenchRequest | ExternalWorkbenchRequest }
   | { type: "renderer-settled"; line: string }
   | { type: "audience-output"; outputs: AudienceOutput[] }

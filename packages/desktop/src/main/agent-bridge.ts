@@ -1069,6 +1069,7 @@ export class AgentBridge implements PetStateBridge {
     return new Promise((resolve, reject) => {
       try {
         this.handleRendererCommand(window.webContents, line, {
+          quickChat: request.quickChat,
           facts: {},
           assertCurrent: assertSessionOwner,
           reply: resolve,

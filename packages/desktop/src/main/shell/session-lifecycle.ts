@@ -1,3 +1,4 @@
+import { isHostQuickChatId } from "@cjhyy/code-shell-host/session-v2";
 import { forgetComputerUseSession } from "../computer-use/service.js";
 import { ipcMain, session } from "electron";
 import type { AgentBridge } from "../agent-bridge.js";
@@ -17,7 +18,7 @@ import { assertDesktopSessionId } from "../session-validation.js";
 import { dlog } from "../desktop-logger.js";
 
 export function assertQuickChatClaim(id: unknown, claimId: unknown): asserts id is string {
-  if (typeof id !== "string" || !/^qchat-[A-Za-z0-9.-]+$/.test(id)) {
+  if (isHostQuickChatId(id) || typeof id !== "string" || !/^qchat-[A-Za-z0-9.-]+$/.test(id)) {
     throw new Error("quick-chat session id required");
   }
   if (typeof claimId !== "string" || !/^[A-Za-z0-9.-]{1,128}$/.test(claimId)) {
@@ -95,9 +96,13 @@ export function registerSessionLifecycle({
         dlog("external-runtime", "session.delete.stop_failed", { id, error: String(error) });
       });
     // The external binding is a file inside the Session directory.
+    // Keep the closing marker until private attachments have also been released.
+    if (isHostQuickChatId(id))
+      await desktopHost.callBusiness("startup/cleanupAttachments", { sessionId: id });
     await desktopHost.callBusiness("sessions/deleteFiles", { sessionId: id });
     await deleted(id);
-    await desktopHost.callBusiness("startup/cleanupAttachments", { sessionId: id });
+    if (!isHostQuickChatId(id))
+      await desktopHost.callBusiness("startup/cleanupAttachments", { sessionId: id });
     // Drop any in-memory snapshot for the deleted session so it can't be
     // replayed into a fresh tab that happens to reuse the id.
     await bridge()?.forgetSession(id);
@@ -118,6 +123,7 @@ export function registerSessionLifecycle({
   ipcMain.handle("sessions:delete", async (event, id: string) => {
     desktopHost.documentSignal(event).throwIfAborted();
     assertDesktopSessionId(id);
+    if (isHostQuickChatId(id)) throw Error("Release the Quick Chat view instead");
     await deleteDesktopSession(id);
   });
 

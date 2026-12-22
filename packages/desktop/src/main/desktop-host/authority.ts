@@ -248,6 +248,12 @@ export interface HostRequestContext {
   readonly progress?: import("@cjhyy/code-shell-host/session-v2").SessionInputProgress & {
     /** A reserved desktop creation. Never read from renderer parameters. */
     readonly draftToken?: string;
+    /** Only the Session service can supply a live parent's settings and recheck. */
+    readonly quickChat?: {
+      sessionId: string;
+      admission: import("@cjhyy/code-shell-host/session-v2").RunAdmission;
+      assertCurrent(): Promise<void>;
+    };
     /** Private binding only. Called after admission and before Worker dispatch. */
     stageCreation?(event: import("./session-creation.js").NativeCreation): Promise<void>;
   };

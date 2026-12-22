@@ -6,6 +6,7 @@ import {
   type SessionAttachmentParamsV3,
 } from "@cjhyy/code-shell-core/session-v2";
 import {
+  isHostQuickChatId,
   readSessionAttachment,
   type SessionAttachmentRead,
 } from "@cjhyy/code-shell-host/session-v2";
@@ -56,7 +57,7 @@ export function sessionHistoryAuthority(
     authority: SessionReadAuthority,
     read: (context: ProjectionContext, local: LocalRead) => Promise<T>,
   ): Promise<T> {
-    if (storage.quickChat && sessionId.startsWith("qchat-") && !authority.quickGrant)
+    if (storage.quickChat && isHostQuickChatId(sessionId) && !authority.quickGrant)
       return withQuickChat(storage.quickChat, authority, sessionId, undefined, (bound) =>
         withRegisteredHistory({ hostId, sessionId }, bound, read),
       );

@@ -642,7 +642,14 @@ export function sessionV2Methods(
           projectRead(scope, ctx, async (_ids, _scope, _workspace, current) => {
             if (scope.projectId !== grant.access.projectId) throw new HostRevokedError();
             current();
-            return quick.stop({ ...context, assertCurrent: current }, scope.sessionId, expectedRunId);
+            const settle = commands.beginStop({ sessionId: scope.sessionId, expectedRunId });
+            let result: { stopped: boolean } | undefined;
+            try {
+              result = await quick.stop({ ...context, assertCurrent: current }, scope.sessionId, expectedRunId);
+              return result;
+            } finally {
+              settle?.(result);
+            }
           }),
         );
       },

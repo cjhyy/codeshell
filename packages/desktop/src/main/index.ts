@@ -1019,6 +1019,7 @@ const deleteDesktopSession = registerSessionLifecycle({
   quickChatOwnership,
   quickChatsReady: nativeStartup.quickChatsReady,
 });
+desktopHost.setQuickChatDisposal(deleteDesktopSession, nativeStartup.quickChatsReady);
 
 // Is a usable git binary available (PATH, or the configured git.path)? The
 // marketplace UI uses this to show an "install Git" banner up front instead of

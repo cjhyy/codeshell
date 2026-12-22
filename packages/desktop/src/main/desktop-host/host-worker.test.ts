@@ -112,6 +112,55 @@ test.each(["old", "current"])("a phone Stop for %s keeps its RPC reply and fence
 });
 
 const identity = { webContentsId: 7 } as unknown as DesktopHostIdentity;
+test("a Host quick chat uses the checked parent decision and stops only its current physical turn", async () => {
+  const sessionId = "qchat-host-test";
+  const calls: string[] = [];
+  const worker = await startWorker({
+    approvalAccepted() {},
+    runAdmission: {
+      async admit() { throw Error("child admission must not override its parent"); },
+      async assertCurrent() { throw Error("unexpected recheck"); },
+    },
+  }, (request, cwd) => {
+    calls.push(request.quickChat ? "private" : "ordinary");
+    return {
+      type: "dispatch", id: request.id, generation: 1,
+      facts: { session: { id: sessionId, cached: { sessionId, cwd, status: "confirmed" } },
+        trust: { cwd, result: true }, persisted: cwd },
+    };
+  });
+  const request: WorkbenchRequest = {
+    identity, id: "workbench:side", method: "agent/run",
+    params: { sessionId, task: "hi", quickChatClaimId: "forged", permissionMode: "bypassPermissions" },
+  };
+  await expect(worker.rendererCommand(request, () => {})).rejects.toThrow();
+  expect(calls).toEqual([]);
+  let stale = false;
+  const progress = {
+    quickChat: {
+      sessionId, admission: { permissionMode: "default" as const, model: "parent-model",
+        modelExplicit: true, settingsRevision: "parent", planMode: false },
+      async assertCurrent() { calls.push("recheck"); if (stale) throw Error("changed parent"); },
+    },
+    accepted() {},
+    handedOff() { calls.push("sent"); },
+  };
+  const submit = () => worker.rendererCommand(
+    { ...request, params: { sessionId, task: "hi", behaviorMode: "quickChatRestricted" } },
+    () => {}, undefined, undefined, progress,
+  );
+  expect(await submit()).toMatchObject({ received: {
+    sessionId, model: "parent-model", permissionMode: "default", behaviorMode: "quickChatRestricted",
+  } });
+  expect(calls.splice(0)).toEqual(["private", "recheck", "sent"]);
+  stale = true;
+  await expect(submit()).rejects.toThrow("changed parent");
+  expect(calls).toEqual(["private", "recheck"]);
+  await expect(worker.cancelQuickChat("s-parent", "current")).rejects.toThrow();
+  expect(await worker.cancelQuickChat(sessionId, "old")).toEqual({ stopped: false });
+  expect(await worker.cancelQuickChat(sessionId, "current")).toEqual({ stopped: true });
+});
+
 function approve(params: Record<string, unknown>): WorkbenchRequest {
   return { identity, id: "workbench:test", method: "agent/approve", params };
 }

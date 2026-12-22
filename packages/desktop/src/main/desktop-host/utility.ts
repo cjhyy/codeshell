@@ -6,6 +6,7 @@ import { workbenchDirectoryOperation } from "./workbench-directory.js";
 import { unassignedSessionProject } from "@cjhyy/code-shell-core/session-v2";
 import { SessionTitles } from "./session-title.js";
 import { SessionCreation, type RuntimeConfirmation } from "./session-creation.js";
+import { desktopQuickChats } from "./quick-chat-runtime.js";
 import { sessionV2Methods } from "./session-v2-methods.js";
 import { mobileSessionCommandAuthority } from "../mobile-remote/output-recovery-authority.js";
 import { getPersistedTrustSync } from "../trust-store.js";
@@ -592,8 +593,13 @@ async function outputRecoveryRegistration(params: unknown) {
   }
   return result;
 }
+const quickChat = desktopQuickChats({
+  storage, root: sessionsRoot(), creation, admissions: runAdmissions, worker: () => worker,
+  snapshotUrl: new URL("./quick-chat-snapshot-worker.mjs", import.meta.url),
+});
 const sessionReads = sessionV2Methods(
   {
+    quickChat,
     hostId: sessionReadHostId,
     readHistory: (command) => index.readHistory(command),
     async registeredProject(id) {
@@ -822,6 +828,7 @@ const business = new HostBusinessCalls({
     },
     () => output.drain(),
     id => releaseDirectoryWorkspace(id, releaseLiveWorkspace),
+    quickChat.service,
   ),
   ...projectRegistryOperations(
     storage,

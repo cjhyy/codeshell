@@ -608,6 +608,33 @@ class WorkerTestPort extends EventEmitter {
   }
 }
 
+test("Quick Chat cleanup is limited to reserved children on the current Host port", async () => {
+  const client = new DesktopHostWorkerClient({ entryPath: "/internal/worker" });
+  const ready = Promise.withResolvers<void>();
+  const calls: string[] = [];
+  client.quickChatsReady = ready.promise;
+  client.disposeQuickChat = async (id) => { calls.push(id); };
+  const first = new WorkerTestPort();
+  const current = new WorkerTestPort();
+  client.bind(first);
+  client.bind(current);
+  expect(current.commands).toEqual([]);
+  ready.resolve();
+  await ready.promise;
+  expect(first.commands).toEqual([]);
+  expect(current.commands).toEqual([{ type: "quick-chat-ready" }]);
+  first.notice({ type: "quick-chat-dispose", call: 1, sessionId: "qchat-host-stale" });
+  current.notice({ type: "quick-chat-dispose", call: 2, sessionId: "s-parent" });
+  current.notice({ type: "quick-chat-dispose", call: 3, sessionId: "qchat-host-owned" });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(calls).toEqual(["qchat-host-owned"]);
+  expect(current.commands).toContainEqual(expect.objectContaining({
+    call: 2, admission: expect.objectContaining({ error: expect.anything() }),
+  }));
+  expect(current.commands).toContainEqual({ type: "renderer-admitted", call: 3,
+    admission: { type: "reply", result: true } });
+});
+
 test("only trusted mobile and Host submissions request a workbench mirror", () => {
   const client = new DesktopHostWorkerClient({ entryPath: "/owned/worker", buildEnv: () => ({}) });
   const port = new WorkerTestPort();

@@ -5,6 +5,13 @@ import type { StorageDatabase } from "@cjhyy/code-shell-core/internal/storage";
 import type { SessionSettingChoices } from "@cjhyy/code-shell-core/session-v2";
 import type { DirectorySource } from "./session-directory-writes.js";
 
+// Reserved on all transports. This only excludes legacy commands. A valid
+// prefix never grants access without the Host's checked link and live view.
+const hostQuickChatPrefix = "qchat-host-";
+export function isHostQuickChatId(value: unknown): boolean {
+  return typeof value === "string" && value.startsWith(hostQuickChatPrefix);
+}
+
 /** The entry point supplies the authenticated principal and a current mount.
  * sessionId here always identifies the parent, even for a child input. */
 export interface QuickChatAccess {
@@ -93,7 +100,7 @@ export class QuickChatDirectory {
           ref: existing.ref,
         };
       }
-      const sessionId = "qchat-" + randomUUID();
+      const sessionId = hostQuickChatPrefix + randomUUID();
       const ref = randomUUID();
       const proofId = randomUUID();
       this.db.run(

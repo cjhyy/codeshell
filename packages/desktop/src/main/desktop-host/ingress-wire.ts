@@ -9,6 +9,8 @@ export interface WorkbenchRequest {
   params: Record<string, unknown>;
   /** Set by the Host from the port's negotiated session protocol, never by the window. */
   sessionProtocol?: 3;
+  /** Private Host → Main attestation. Never copied from a field in params. */
+  quickChat?: true;
 }
 export type ExternalWorkbenchRequest = Omit<WorkbenchRequest, "method"> & {
   method: "external/start";
