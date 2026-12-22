@@ -9,7 +9,6 @@ import { isDesktopSessionId } from "../../shared/disk-session-query.js";
 import {
   SessionCommandQueue,
   SessionCommandStopped,
-  type SessionInputProgress,
 } from "@cjhyy/code-shell-host/session-v2";
 import { HostRevokedError, type HostRequestContext } from "./authority.js";
 import { InvalidParams, type DesktopHostMethod } from "./server.js";
@@ -70,7 +69,7 @@ export function ingressMethods(
     beforeDispatch: () => void,
     /** Call immediately before the first step that can take effect. */
     sent: () => void,
-    progress?: SessionInputProgress,
+    progress?: HostRequestContext["progress"],
   ) => Promise<unknown>,
   cold: (id: string) => Promise<"visible" | "absent" | "hidden">,
   fence?: OutputHistoryFence,

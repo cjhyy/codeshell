@@ -4,7 +4,6 @@ import type { NativeRetryScope } from "./native-creation-retry.js";
 import { unassignedSessionProject } from "@cjhyy/code-shell-core/session-v2";
 import type { NativeCreation, RuntimeConfirmation } from "./session-creation.js";
 import type {
-  SessionInputProgress,
   SessionV2Registration,
 } from "@cjhyy/code-shell-host/session-v2";
 import { basename } from "node:path";
@@ -488,7 +487,7 @@ export function bindHostWorker(
       /** Marks the command as possibly in effect; called once, right before that. */
       sent: () => void = () => {},
       /** Told when the worker takes the command and when Core accepts its input. */
-      progress?: SessionInputProgress,
+      progress?: import("./authority.js").HostRequestContext["progress"],
     ): Promise<unknown> {
       const { request, manual } = withoutManualMarker(input);
       await hostRuntimePath.ready;
@@ -580,6 +579,11 @@ export function bindHostWorker(
               },
             }
           : undefined;
+      if (progress?.stageCreation) {
+        if (!registration) throw new RunAdmissionError("Session creation authority changed");
+        await progress.stageCreation(registration.creation);
+        check();
+      }
       if (registration) workbenchRuns.set(admission.id, registration);
       let outcome: WorkerRpcOutcome;
       try {

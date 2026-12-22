@@ -610,16 +610,10 @@ const sessionReads = sessionV2Methods(
         mainRoot,
       ]);
     },
-    async inputReservation(key, roots, principal, digest, reserve, draft, authorizedRoots) {
-      return (await storage).request("session-v2/inputReservation", [
-        key,
-        roots,
-        principal,
-        digest,
-        reserve,
-        draft,
-        authorizedRoots,
-      ]);
+    prepareDesktopDraft: async (...args) => (await storage).request("session-v2/prepareDesktopDraft", args),
+    stageDraftSettings: async (...args) => (await storage).request("session-v2/stageDraftSettings", args),
+    async inputReservation(...args) {
+      return (await storage).request("session-v2/inputReservation", args);
     },
     async inputEvidence(key, token) {
       return (await storage).request("session-v2/inputEvidence", { ...key, token });

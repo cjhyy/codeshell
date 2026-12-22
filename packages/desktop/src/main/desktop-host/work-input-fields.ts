@@ -31,5 +31,22 @@ export function isOrdinaryWorkInput(
   intent: Record<string, unknown>,
 ): boolean {
   const allowed = channel === "native" ? NATIVE_FIELDS : EXTERNAL_FIELDS;
-  return Object.keys(intent).every((key) => allowed.includes(key));
+  const draft = channel === "native" && draftTarget(intent);
+  return Object.keys(intent).every((key) =>
+    draft && key === "target" ? true : allowed.includes(key) && !(draft && key === "cwd"),
+  );
+}
+
+export function draftTarget(input: Record<string, unknown>): string | undefined {
+  const target = input.target;
+  if (!target || typeof target !== "object" || Array.isArray(target)) return;
+  const { kind, draftId } = target as Record<string, unknown>;
+  if (
+    kind === "draft" &&
+    typeof draftId === "string" &&
+    draftId &&
+    draftId.length <= 128 &&
+    Object.keys(target).length === 2
+  )
+    return draftId;
 }

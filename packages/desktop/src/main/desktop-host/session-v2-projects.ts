@@ -39,7 +39,7 @@ export async function sessionV2Projects(
           id,
           name: "Unassigned",
           revision: 0,
-          roots: [{ id, path, identity: `${dev}:${ino}:${birthtimeNs}` }],
+          roots: [{ id, path, primary: true, identity: `${dev}:${ino}:${birthtimeNs}` }],
         },
       ];
     } catch {
@@ -49,7 +49,7 @@ export async function sessionV2Projects(
   if (projectId === unassignedSessionProject) return own();
   const trust = await readProjectTrustSnapshot();
   const projects = await getProjectStore().list();
-  const authorized = projects.flatMap(({ id, name, revision, roots }) => {
+  const authorized = projects.flatMap(({ id, name, revision, roots, primaryRootId }) => {
     if (projectId !== undefined && projectId !== id) return [];
     const granted: NonNullable<ReturnType<typeof mountedRoot>>[] = [];
     for (const root of roots) {
@@ -59,7 +59,9 @@ export async function sessionV2Projects(
       granted.push(mount);
       if (projectId === undefined) break; // Project discovery only needs one authorized mount.
     }
-    return granted.length ? [{ id, name, revision, roots: granted }] : [];
+    return granted.length
+      ? [{ id, name, revision, roots: granted.map((root) => ({ ...root, primary: root.id === primaryRootId })) }]
+      : [];
   });
   if (projectId === undefined) authorized.push(...own());
   return authorized;

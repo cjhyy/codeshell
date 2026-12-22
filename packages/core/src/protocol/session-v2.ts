@@ -246,6 +246,14 @@ export function encodeSessionInputIntent({
   );
 }
 
+// Additional commands are probed after initialize. Older v3 peers strictly
+// validate both halves of the handshake, including the read method enum.
+const inputExtensions = [
+  "session-v2/sessions/inputCapabilities",
+  "session-v2/sessions/prepareDraft",
+] as const;
+const inputCommands = [...sessionInputMethods, ...inputExtensions] as const;
+const draftAddress = z.strictObject({ hostId: id, projectId: id, sessionId: id });
 export const sessionV3 = {
   initialize: {
     params: z.strictObject({
@@ -263,6 +271,14 @@ export const sessionV3 = {
         ordinaryInput: z.literal(true).optional(),
       }),
     }),
+  },
+  "session-v2/sessions/inputCapabilities": {
+    params: z.strictObject({ hostId: id }),
+    result: z.strictObject({ hostId: id, drafts: z.boolean(), goals: z.boolean(), quickChat: z.boolean() }),
+  },
+  "session-v2/sessions/prepareDraft": {
+    params: draftAddress,
+    result: draftAddress.extend({ draftId: id }),
   },
   "session-v2/sessions/submitInput": {
     params: z.strictObject({
@@ -326,7 +342,7 @@ const hostV3Reads = [
   ...directoryMethods,
   ...sessionSubscriptionMethods,
 ] as const;
-const hostV3Methods = [...hostV3Reads, ...sessionInputMethods];
+const hostV3Methods = [...hostV3Reads, ...inputCommands];
 type SessionHostMethod = (typeof hostV3Methods)[number];
 
 /** Synchronous Hosts use the same enabled history subset here and in initialize. */
@@ -343,7 +359,7 @@ export function sessionHostMethodAvailable(
       (live === true && isSessionSubscriptionMethod(method)) ||
       (!!directory &&
         directoryMethods.some((name, i) => name === method && (directory.push || i < 3))) ||
-      sessionInputMethods.some((name) => name === method) ||
+      inputCommands.some((name) => name === method) ||
       (isSessionHistoryReadMethod(method) && Array.isArray(history) && history.includes(method)))
   );
 }
@@ -400,7 +416,7 @@ export class SessionNegotiation {
 
   methodAvailable(method: string): method is SessionHostMethod {
     if (!this.selected) return false;
-    return this.reads.has(method) || sessionInputMethods.some((name) => name === method);
+    return this.reads.has(method) || inputCommands.some((name) => name === method);
   }
 
   /** Continuous reads keep their grants. Each new hello retires session watches. */

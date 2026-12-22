@@ -771,7 +771,7 @@ export function useRunController({
       else bind();
       if (opts.goal) setGoalOverrides((prev) => ({ ...prev, [bucket]: false }));
       inFlightItem.manualReviewOnly = "unconfirmed";
-      staged?.posted((!!externalRuntime || !firstRun) && !opts.goal && !sendOpts.goalReplyKey);
+      staged?.posted(!opts.goal && !sendOpts.goalReplyKey);
       markSent(bucket, engineSessionId, opts);
       playThemeSound("send");
       inputSubmitted = true;

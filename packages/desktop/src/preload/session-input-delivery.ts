@@ -12,6 +12,7 @@ import {
   sessionInputAwaitingConfirmation,
 } from "../shared/agent-delivery.js";
 import type { DesktopHostDelivery } from "../shared/desktop-host-protocol.js";
+import { draftTarget } from "../main/desktop-host/work-input-fields.js";
 import { sameSessionInputKey, type SessionInputAttempts } from "./session-input-attempts.js";
 
 export class SessionInputNotSent extends Error {
@@ -54,7 +55,8 @@ export async function deliverSessionInput(
   const digest = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)), (byte) =>
     byte.toString(16).padStart(2, "0"),
   ).join("");
-  const claim = prior ? undefined : await attempts.claim(slot, { key, digest });
+  const draftId = draftTarget(input.input);
+  const claim = prior ? undefined : await attempts.claim(slot, { key, digest, ...(draftId && { draftId }) });
   const attempt = claim && claim.status !== "full" ? claim.attempt : prior;
   const ownsClaim = claim?.status === "claimed";
   if (attempt) assertScope(attempt.key, key);

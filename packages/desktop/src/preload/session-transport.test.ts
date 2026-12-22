@@ -77,6 +77,8 @@ function setup(attempts = memorySessionInputAttempts()) {
     let next = 0;
     const defaults: Record<string, Handler> = {
       initialize: full,
+      "session-v2/sessions/inputCapabilities": () => ({ hostId, drafts: true, goals: false, quickChat: false }),
+      "session-v2/sessions/prepareDraft": (params) => ({ ...params, draftId: "host-draft" }),
       [open]: () => opened,
       [sub]: () => ({ subscriptionId: "watch" + ++next, epoch: "epoch", watermark: 5 }),
       [directory]: () => ({ subscriptionId: "dir" + ++next, epoch: "epoch", directoryVersion: 1 }),
@@ -379,6 +381,10 @@ test("native first turns require a fresh draft, never a failed read or a caller-
       p.fail(req, -32012);
       return pause;
     },
+    [receipt]: ({ inputDigest: _, ...params }) => ({ ...params, status: "missing" }),
+    [submit]: ({ channel: _, input: _body, ...params }) => ({
+      receipt: { ...params, status: "accepted", turnId: "first-turn" },
+    }),
   });
   await owner.ready();
   const invoked: string[] = [];
@@ -391,12 +397,15 @@ test("native first turns require a fresh draft, never a failed read or a caller-
       },
     );
   await owner.client.open(address.sessionId).catch(() => {});
-  await expect(run(address.sessionId)).rejects.toThrow();
+  expect(await run(address.sessionId).catch((e) => e)).toMatchObject({ cause: { code: -32012 } });
   const id = host.sessionV3.createDraftId();
   await run(id);
-  await expect(run(id)).rejects.toThrow();
-  expect(invoked).toEqual([id]);
-  expect(p.requests(submit)).toHaveLength(0);
+  expect(await run(id).catch((e) => e)).toMatchObject({ cause: { code: -32012 } });
+  expect(invoked).toEqual([]);
+  expect(p.requests(submit)).toHaveLength(1);
+  expect(p.requests(submit)[0]?.params.input).toEqual({
+    task: "sample", target: { kind: "draft", draftId: "host-draft" },
+  });
 });
 
 test("a denied project, wrong channel, changed operation or special payload cannot submit through v3", async () => {
@@ -1098,8 +1107,8 @@ test("workbench creates once, then opens before the next input and after a port 
   expect(p.requests(open)).toHaveLength(0);
   expect(await run("next")).toMatchObject({ ok: true, accepted: true, turnId: "t" });
   expect(await run("foreign", "other").catch((e) => e)).toBeInstanceOf(Error);
-  expect(p.requests(submit)).toHaveLength(1);
-  expect(p.requests(receipt)[0]?.params).toMatchObject({
+  expect(p.requests(submit)).toHaveLength(2);
+  expect(p.requests(receipt)[1]?.params).toMatchObject({
     inputId: "next",
     operationId: "next",
     sessionId: id,
@@ -1118,10 +1127,63 @@ test("workbench creates once, then opens before the next input and after a port 
   await run("again");
   expect(q.requests(open).length).toBeGreaterThan(0);
   expect(q.requests(submit)).toHaveLength(1);
-  expect(create).toEqual([id]);
+  expect(create).toEqual([]);
+  expect(p.requests("session-v2/sessions/prepareDraft")).toHaveLength(1);
   for (const wire of [p, q]) {
     expect(wire.requests("initialize").filter((r) => r.params.sessionVersions)).toHaveLength(1);
   }
+});
+
+test("lost first reply survives reconnect with its original draft digest and no second creation", async () => {
+  const { host, install, attach, attempts } = setup();
+  const root = install();
+  const p = await attach({
+    [receipt]: ({ inputDigest: _, ...lookup }) => ({ ...lookup, status: "missing" }),
+    [submit]: () => pause,
+  });
+  await root.ready();
+  const sessionId = host.sessionV3.createDraftId("project");
+  const run = () => host.submitWorkInput("native", {
+    sessionId, projectId: "project", task: "first", clientMessageId: "input", cwd: "/not-authority",
+    model: "model", permissionMode: "default", profileChoice: { kind: "none" },
+  }, async () => { throw Error("unexpected legacy"); }).catch((e) => e);
+  const pending = run();
+  await until(() => p.requests(submit).length === 1);
+  host.disconnect("reconnecting");
+  expect(await pending).toMatchObject({ delivery: "unknown" });
+  const slot = JSON.stringify([sessionId, "input"]);
+  const original = await attempts.get(slot);
+  expect(original?.draftId).toBe("host-draft");
+  expect(p.requests(submit)[0]?.params.input).not.toHaveProperty("cwd");
+  const q = await attach({
+    [receipt]: ({ inputDigest: _, ...lookup }) => ({ ...lookup, status: "accepted", turnId: "turn" }),
+  });
+  await root.ready();
+  expect(await run()).toMatchObject({ accepted: true, turnId: "turn" });
+  expect(q.requests(receipt).map((r) => r.params)).toEqual([
+    { ...original!.key, inputDigest: original!.digest },
+  ]);
+  for (const method of [open, submit, "session-v2/sessions/prepareDraft"])
+    expect(q.requests(method)).toHaveLength(0);
+  expect(await attempts.get(slot)).toBeUndefined();
+});
+
+test("old Hosts never receive a draft through a fallback command", async () => {
+  const { host, install, attach } = setup();
+  const root = install();
+  const method = "session-v2/sessions/inputCapabilities";
+  const p = await attach({ [method]: (_params, req) => { p.fail(req, -32601); return pause; } });
+  await root.ready();
+  let legacy = 0;
+  const sessionId = host.sessionV3.createDraftId("project");
+  for (const clientMessageId of ["one", "two"])
+    expect(await host.submitWorkInput("native", { sessionId, projectId: "project", clientMessageId,
+      task: "first" }, async () => ++legacy).catch((e) => e)).toMatchObject({
+        cause: { message: "Host upgrade required for Session drafts" },
+      });
+  expect(p.requests(method)).toHaveLength(1);
+  expect(p.requests(submit)).toHaveLength(0);
+  expect(legacy).toBe(0);
 });
 
 test("workbench external start must register before send, including follow-ups", async () => {

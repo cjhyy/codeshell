@@ -92,7 +92,7 @@ export class Connection {
     if (method === "session-v2/sessions/getInputReceipt") return !!caps.inputReceipts;
     if (method === "session-v2/sessions/submitInput")
       return !!caps.inputReceipts && !!caps.ordinaryInput;
-    return caps.methods.includes(method);
+    return caps.methods.some((name) => name === method);
   }
   push(directory = false) {
     return (

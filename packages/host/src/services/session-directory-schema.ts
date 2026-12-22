@@ -66,6 +66,10 @@ const TABLES = `
     token TEXT PRIMARY KEY, incarnation TEXT NOT NULL, origin TEXT NOT NULL,
     mount TEXT, settings TEXT NOT NULL
   );
+  -- The creating worker's private proof is distinct from the input token.
+  CREATE TABLE IF NOT EXISTS desktop_draft_proofs (
+    token TEXT PRIMARY KEY, proofId TEXT NOT NULL UNIQUE, runtime TEXT NOT NULL
+  );
   CREATE TABLE IF NOT EXISTS session_title_attempts (
     sessionId TEXT NOT NULL, incarnation TEXT NOT NULL, runId TEXT NOT NULL,
     PRIMARY KEY (sessionId, incarnation)

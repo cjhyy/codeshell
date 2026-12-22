@@ -45,6 +45,15 @@ const entry = {
   pendingApprovals: 0,
 } as const;
 
+test("draft admission has no client-chosen path, binding or proof", () => {
+  const { params, result } = sessionV3["session-v2/sessions/prepareDraft"];
+  const scope = { hostId: "host", projectId: "project", sessionId: "s-local" };
+  expect(params.parse(scope)).toEqual(scope);
+  for (const field of ["cwd", "rootId", "token", "draftId", "principal"])
+    expect(params.safeParse({ ...scope, [field]: "forged" }).success).toBe(false);
+  expect(result.safeParse({ ...scope, draftId: "" }).success).toBe(false);
+});
+
 test("only a peer offering version 3 can negotiate", () => {
   expect(supportedSessionVersions).toEqual([sessionVersion3]);
   for (const versions of [[3], [3, 2], [2, 3]]) expect(negotiateSessionVersion(versions)).toBe(3);
@@ -54,6 +63,8 @@ test("only a peer offering version 3 can negotiate", () => {
     [
       "initialize",
       "session-v2/projects/list",
+      "session-v2/sessions/inputCapabilities",
+      "session-v2/sessions/prepareDraft",
       "session-v2/sessions/submitInput",
       "session-v2/sessions/getInputReceipt",
       ...Object.keys(sessionV3Methods),

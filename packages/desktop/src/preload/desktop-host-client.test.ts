@@ -36,7 +36,7 @@ function inputClient(
     },
   };
   const port = {
-    takeDraft: () => false,
+    workDraft: async () => undefined,
     workKey: async (sessionId: string, inputId: string) => ({
       hostId,
       projectId,

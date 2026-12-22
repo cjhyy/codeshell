@@ -11,7 +11,7 @@ import {
   type SessionV3Params,
   type SessionV3Result,
 } from "@cjhyy/code-shell-core/session-v2";
-import type { Hello, Notice } from "@cjhyy/code-shell-session-client";
+import { SessionInputFeatures, type Hello, type Notice } from "@cjhyy/code-shell-session-client";
 import {
   desktopSessionAttachmentBytes,
   type SessionAttachmentReply,
@@ -19,7 +19,7 @@ import {
   type SessionReply,
 } from "../shared/session-transport.js";
 import { DesktopHostErrors, type DesktopHostDelivery } from "../shared/desktop-host-protocol.js";
-import { isOrdinaryWorkInput } from "../main/desktop-host/work-input-fields.js";
+import { draftTarget, isOrdinaryWorkInput } from "../main/desktop-host/work-input-fields.js";
 import type { SessionInputAttempts } from "./session-input-attempts.js";
 import {
   assertScope,
@@ -278,25 +278,41 @@ export class DesktopSessionPort {
     return this.run("session-v2/sessions/list", { hostId: this.hello.hostId, projectId, limit });
   }
 
-  // Native workbench drafts have a local id before agent/run. Issue the
-  // id here so neither an arbitrary target nor a failed open can claim creation.
-  private drafts = new Map<string, string>();
+  private features?: SessionInputFeatures;
+  private drafts = new Map<string, { projectId: string; draftId?: string; pending?: Promise<string> }>();
+
+  // A synchronous local label keeps rendering independent of Host latency.
+  // It never authorizes a send until this connection has obtained its grant.
   createDraftId(projectId?: string | null) {
     if (this.closed || !this.hello || !this.negotiation.readGrant("session-v2/sessions/open"))
       throw unavailable();
     const id = "s-" + Date.now().toString(36) + "-" + crypto.randomUUID();
     this.scopes.pin(id);
-    this.drafts.set(id, projectId ?? unassignedSessionProject);
+    this.drafts.set(id, { projectId: projectId ?? unassignedSessionProject });
     return id;
   }
-  takeDraft(id: string, projectId: unknown) {
+  async workDraft(id: string, projectId: unknown) {
     if (this.closed || this.denied.has(id)) throw revoked();
-    const project = this.drafts.get(id);
-    if (!project) return false;
-    if (project !== (projectId ?? unassignedSessionProject)) throw revoked();
-    return this.drafts.delete(id);
+    const draft = this.drafts.get(id);
+    if (!draft) return;
+    if (draft.projectId !== (projectId ?? unassignedSessionProject)) throw revoked();
+    const hello = this.hello;
+    if (!hello?.capabilities.ordinaryInput || !this.features) throw unavailable();
+    const current = () => {
+      if (this.closed || this.denied.has(id) || this.drafts.get(id) !== draft) throw revoked();
+    };
+    draft.pending ??= this.features.draft(draft.projectId, id)
+      .then(({ draftId }) => {
+        current();
+        return draft.draftId = draftId;
+      }).catch((error) => {
+        draft.pending = undefined;
+        throw error;
+      });
+    const draftId = await draft.pending;
+    current();
+    return { hostId: hello.hostId, projectId: draft.projectId, draftId };
   }
-
   startExternal(id: unknown) {
     if (this.closed || !this.hello || typeof id !== "string" || this.denied.has(id))
       throw revoked();
@@ -459,6 +475,17 @@ export class DesktopSessionPort {
       if (!p.ordinaryInput || !caps.inputReceipts) delete caps.ordinaryInput;
       if (this.generation !== undefined) this.scopes.bind(hello.hostId);
       this.hello = hello;
+      this.features = new SessionInputFeatures(hello.hostId, async (method, params) => {
+        const check = () => {
+          if (this.closed || this.hello !== hello ||
+              ("sessionId" in params && (this.denied.has(params.sessionId) || !this.drafts.has(params.sessionId))))
+            throw revoked();
+        };
+        check();
+        const reply = await this.exchange(method, params, check);
+        check();
+        return sessionV3[method].result.parse(reply) as SessionV3Result<typeof method>;
+      });
       return hello as SessionV3Result<M>;
     }
     const hello = this.hello;
@@ -658,7 +685,12 @@ export class DesktopSessionPort {
     if (prior) assertScope(p, prior.key);
     const current = () => {
       check();
-      if (!prior) this.scopes.check(p);
+      if (prior) return;
+      const id = "input" in p ? draftTarget(p.input) : undefined;
+      if (!id) return this.scopes.check(p);
+      const draft = this.drafts.get(p.sessionId);
+      if (!draft || draft.draftId !== id || draft.projectId !== p.projectId || this.hello?.hostId !== p.hostId)
+        throw revoked();
     };
     const failure = (e: unknown, delivery: DesktopHostDelivery) =>
       Object.assign(inputFailure(errorCode(e), "Session input failed"), { delivery });
@@ -717,6 +749,8 @@ export class DesktopSessionPort {
       current,
       failure,
     );
+    if (result.receipt.status === "accepted" && draftTarget(input.input))
+      this.drafts.delete(input.sessionId);
     try {
       check();
     } catch (e) {

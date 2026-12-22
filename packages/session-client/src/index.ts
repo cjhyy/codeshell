@@ -21,6 +21,7 @@ import type { History } from "./history.js";
 
 export type { SessionView, SessionState } from "./session.js";
 export type { DirectoryView, DirectoryOptions } from "./directory.js";
+export { SessionInputFeatures } from "./input-features.js";
 export type { OptimisticInput } from "./inputs.js";
 export type { ClientOptions, Receiver, SessionTransport, Notice, Hello } from "./protocol.js";
 

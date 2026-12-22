@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { appendFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { appendFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { SessionCommandQueue } from "@cjhyy/code-shell-host/session-v2";
 import type { HostRequestContext } from "./authority.js";
@@ -17,6 +18,8 @@ async function host(dispatch: Dispatch, commands = new SessionCommandQueue()) {
   const { db } = storage();
   const source: SessionV2Storage = {
     ...f.adapter,
+    prepareDesktopDraft: (...args) => db.request("session-v2/prepareDesktopDraft", args),
+    stageDraftSettings: (...args) => db.request("session-v2/stageDraftSettings", args),
     inputReservation: (...args) => db.request("session-v2/inputReservation", args),
     inputEvidence: (key, token) => db.request("session-v2/inputEvidence", { ...key, token }),
     rejectInput: (...args) => db.request("session-v2/rejectInput", args),
@@ -26,6 +29,7 @@ async function host(dispatch: Dispatch, commands = new SessionCommandQueue()) {
   const key = (inputId: string) => ({ ...f.scope, inputId, operationId: inputId });
   return {
     f,
+    desktop,
     methods,
     key,
     send: (id: string) =>
@@ -50,6 +54,86 @@ async function host(dispatch: Dispatch, commands = new SessionCommandQueue()) {
     },
   };
 }
+
+test("the Host pins first input to the approved mount, replays refusals and keeps unknowns passive", async () => {
+  const calls: Record<string, unknown>[] = [];
+  const h = await host(async (_, params, ctx) => {
+    calls.push(params);
+    ctx.progress!.handedOff();
+    if (calls.length === 1) return { reason: "image_error", text: "bad image", turnCount: 0 };
+    throw Error("lost");
+  });
+  const scope = { ...h.f.scope, sessionId: "s-test-" + randomUUID() };
+  const prepare = "session-v2/sessions/prepareDraft";
+  const { draftId } = result(await h.desktop(prepare, scope));
+  expect(draftId).toBeString();
+  const key = { ...scope, operationId: "first", inputId: "i" };
+  const input = { task: "hi", target: { kind: "draft", draftId } };
+  const send = (payload = input, k = key) => h.desktop(submit, { ...k, channel: "native", input: payload });
+  expect(result(await h.desktop(receipt, key))).toMatchObject({ status: "missing" });
+  for (const patch of [
+    { target: { kind: "draft", draftId: "forged" } },
+    { cwd: "/forged" }, { requireExisting: false }, { sessionInputToken: "fake" },
+  ]) expect(await send({ ...input, ...patch })).toHaveProperty("error");
+  expect(calls).toHaveLength(0);
+  for (let i = 0; i < 2; i++)
+    expect(result(await send())).toMatchObject({ receipt: { status: "rejected" } });
+  expect(calls).toHaveLength(1);
+  expect(calls[0]).toMatchObject({ cwd: h.f.main, projectId: key.projectId, clientMessageId: "i" });
+  expect(calls[0]).not.toHaveProperty("target");
+  expect(calls[0]).not.toHaveProperty("requireExisting");
+  expect(calls[0]).not.toHaveProperty("requireUnarchived");
+  const second = { ...key, operationId: "next", inputId: "j" };
+  await send(input, second);
+  expect(result(await h.desktop(receipt, second))).toMatchObject({ status: "unknown" });
+  expect(result(await send(input, second))).toMatchObject({ receipt: { status: "unknown" } });
+  expect(calls).toHaveLength(2);
+});
+
+test("first input commits the worker's admitted choices with the durable user row", async () => {
+  const sessionId = "s-admit-" + randomUUID();
+  let runs = 0;
+  const h = await host(async (_, params, ctx) => {
+    runs++;
+    const { manager, main: cwd, rootId, scope: { projectId } } = h.f;
+    const proofId = randomUUID();
+    await ctx.progress!.stageCreation!({
+      sessionId, proofId, projectId, rootId, cwd, settings: { model: "accepted-model" },
+    });
+    ctx.progress!.handedOff();
+    manager.create(cwd, "fixture", "openai", sessionId, null, "desktop", "work", false, undefined, {
+      capture: true, project: { projectId, mainRootId: rootId },
+      proof: { id: proofId, origin: "desktop", runtime: "native" },
+    });
+    appendFileSync(join(manager.getStorageDir(), sessionId, "transcript.jsonl"), JSON.stringify({
+      type: "message", id: "first-turn", data: { role: "user", clientMessageId: "i",
+        content: "hello", sessionInputToken: params.sessionInputToken },
+    }) + "\n");
+    ctx.progress!.accepted();
+  });
+  const scope = { ...h.f.scope, sessionId };
+  const key = { ...scope, inputId: "i", operationId: "op" };
+  try {
+    const initial = await storage().db.request<{ directoryVersion: number }>(
+      "session-v2/sessionRecord", [h.f.scope, [h.f.rootId]],
+    );
+    const { draftId } = result(await h.desktop("session-v2/sessions/prepareDraft", scope));
+    const send = () => h.desktop(submit, {
+      ...key, channel: "native", input: { task: "hello", target: { kind: "draft", draftId } },
+    });
+    const accepted = { ...key, status: "accepted", turnId: "first-turn" };
+    expect(result(await send())).toEqual({ receipt: accepted });
+    expect(result(await h.desktop(receipt, key))).toEqual(accepted);
+    expect(result(await send())).toEqual({ receipt: accepted });
+    expect(runs).toBe(1);
+    const record = await storage().db.request("session-v2/sessionRecord", [scope, [h.f.rootId]]);
+    expect(record).toMatchObject({
+      settings: { model: "accepted-model" }, directoryVersion: initial!.directoryVersion + 1,
+    });
+  } finally {
+    rmSync(join(h.f.manager.getStorageDir(), sessionId), { recursive: true, force: true });
+  }
+});
 
 test("an accepted input is answered while its turn is still running", async () => {
   const turn = Promise.withResolvers<unknown>();

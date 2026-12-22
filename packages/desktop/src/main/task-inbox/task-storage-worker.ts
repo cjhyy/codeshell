@@ -167,6 +167,10 @@ await serveSessionIndexWorker({
           return sessionV2.historyIdentity(
             ...(payload as Parameters<SessionV2Directory["historyIdentity"]>),
           );
+        case "session-v2/prepareDesktopDraft":
+          return sessionV2.prepareDesktopDraft(
+            ...(payload as Parameters<SessionV2Directory["prepareDesktopDraft"]>),
+          );
         case "session-v2/stageDraftSettings":
           return sessionV2.stageDraftSettings(
             ...(payload as Parameters<SessionV2Directory["stageDraftSettings"]>),

@@ -83,6 +83,7 @@ type DraftScope = {
   rootId: string;
   identity: string;
   cwd?: string;
+  draftId?: string;
   settings?: SessionSettingChoices;
 };
 type Draft = DraftScope & { projectId: string; principal: string; incarnation: string };
@@ -263,7 +264,8 @@ export class SessionV2Directory {
     finish?: (row: Registration) => void,
   ): "created" | "duplicate" | "conflict" {
     return this.db.transaction(() => {
-      if (this.draft(sessionId)) return "conflict";
+      const draft = this.draft(sessionId);
+      if (draft && (!expected || draft.principal !== "desktop")) return "conflict";
       const current = this.readSession(sessionId);
       if (
         !current ||
@@ -305,24 +307,33 @@ export class SessionV2Directory {
           : "conflict";
       }
       const row = { sessionId, projectId, createdAt, incarnation };
+      if (draft && expected) {
+        const staged = this.desktopCreation(draft, state, incarnation);
+        if (!staged) return "conflict";
+        settings = staged.settings;
+        this.promoteDraft(sessionId, draft, incarnation);
+      }
       this.insert(row, source, settings);
       finish?.(row);
       if (expected) {
-        // A Quick Chat is readable through v3 but never listed.
-        const visible =
-          expected.source.origin === "desktop" &&
-          expected.source.runtime === "native" &&
-          projectId !== unassignedSessionProject &&
-          !state.ephemeral;
-        this.db.run("INSERT INTO session_creation_receipts VALUES (?, ?, ?, ?)", [
-          sessionId,
-          incarnation,
-          expected.proofId,
-          visible ? 0 : 1,
-        ]);
+        this.recordCreation(row, expected.proofId, expected.source, state);
       }
       return "created";
     });
+  }
+
+  private recordCreation(
+    { sessionId, incarnation, projectId }: Registration,
+    proofId: string,
+    source: RegisteredSource,
+    state: SessionState,
+  ) {
+    const visible =
+      source.origin === "desktop" && source.runtime === "native" &&
+      projectId !== unassignedSessionProject && !state.ephemeral;
+    this.db.run("INSERT INTO session_creation_receipts VALUES (?, ?, ?, ?)", [
+      sessionId, incarnation, proofId, visible ? 0 : 1,
+    ]);
   }
 
   /** Registration, source and version are one change inside the caller's transaction. */
@@ -741,6 +752,28 @@ export class SessionV2Directory {
     return !!(this.registeredProject(sessionId) || this.draft(sessionId));
   }
 
+  /** The preload picks an optimistic display id. Only the Host can bind that
+   * id to an authorized creation, and a later open failure never issues one. */
+  prepareDesktopDraft(
+    { hostId, projectId, sessionId }: Pick<SessionInputKey, "hostId" | "projectId" | "sessionId">,
+    { rootId, identity }: DraftScope,
+  ): string | null {
+    return this.db.transaction(() => {
+      if (hostId !== this.hostId || !/^s-[a-z0-9]{1,12}-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(sessionId) ||
+          !identity || !rootId || this.registeredProject(sessionId)) return null;
+      const prior = this.draft(sessionId);
+      if (prior)
+        return prior.principal === "desktop" && prior.projectId === projectId &&
+          prior.rootId === rootId && prior.identity === identity ? prior.incarnation : null;
+      if (existsSync(join(this.root, sessionId, "state.json"))) return null;
+      const id = randomUUID();
+      this.db.run("INSERT INTO mobile_session_drafts VALUES (?, ?, ?, ?, ?, ?)", [
+        sessionId, projectId, "desktop", rootId, identity, id,
+      ]);
+      return id;
+    });
+  }
+
   inputReservation(
     key: SessionInputKey,
     rootIds: readonly string[],
@@ -763,8 +796,11 @@ export class SessionV2Directory {
           return null; // Only room.* owns this CLI and its input receipts.
         incarnation = registration.incarnation;
       } else {
-        if (!principal.startsWith(hub ? "hub:" : "mobile:")) return null;
         const draft = this.draft(key.sessionId);
+        if (principal === "desktop") {
+          if (!draft || hub || (reserve && (!draftScope?.cwd || draftScope.draftId !== draft.incarnation)))
+            return null;
+        } else if (!principal.startsWith(hub ? "hub:" : "mobile:")) return null;
         const root = draft ?? draftScope;
         if (!root || !authorizedRoots?.some(
           ({ rootId, identity }) => rootId === root.rootId && identity === root.identity,
@@ -808,6 +844,9 @@ export class SessionV2Directory {
         };
       }
       if (!reserve || digest === undefined) return { kind: "missing" as const };
+      // Replays can read their old receipt after promotion. A stale first
+      // send cannot start a different turn on the registered Session.
+      if (registration && draftScope?.draftId) return null;
       if (!registration) {
         if (!draftScope) return null;
         if (this.db.get(
@@ -829,7 +868,7 @@ export class SessionV2Directory {
         this.db.run("INSERT INTO draft_creations VALUES (?, ?, ?, ?, ?)", [
           token,
           incarnation,
-          hub ? "hub" : "mobile",
+          principal === "desktop" ? "desktop" : hub ? "hub" : "mobile",
           draftScope.cwd ? creationMount(draftScope.cwd) : null,
           JSON.stringify(draftScope.settings ?? {}),
         ]);
@@ -844,17 +883,27 @@ export class SessionV2Directory {
 
   /** Bind the Host's admission to precisely the first input that can publish it.
    * The directory row and settings stay invisible until saveInputReceipt commits. */
-  stageDraftSettings(sessionId: string, token: string, initial: SessionSettingChoices): boolean {
+  stageDraftSettings(
+    sessionId: string, token: string, initial: SessionSettingChoices,
+    binding?: { proofId: string; runtime: RegisteredSource["runtime"]; rootId: string; projectId: string; cwd: string },
+  ): boolean {
     return this.db.transaction(() => {
       const draft = this.draft(sessionId);
       if (!draft) return false;
-      const pending = this.db.get(
-        `SELECT 1 FROM session_inputs JOIN draft_creations USING (incarnation, token)
+      const pending = this.db.get<{ origin: string; mount: string | null }>(
+        `SELECT origin, mount FROM session_inputs JOIN draft_creations USING (incarnation, token)
          WHERE session_inputs.sessionId=? AND incarnation=? AND token=?
          AND rejection IS NULL AND turnId IS NULL`,
         [sessionId, draft.incarnation, token],
       );
-      if (!pending) return false;
+      if (!pending || (pending.origin === "desktop") !== !!binding) return false;
+      if (binding) {
+        if (!binding.proofId || binding.projectId !== draft.projectId || binding.rootId !== draft.rootId ||
+            pending.mount !== creationMount(binding.cwd) ||
+            this.db.get("SELECT 1 FROM desktop_draft_proofs WHERE token=? OR proofId=?", [token, binding.proofId]))
+          return false;
+        this.db.run("INSERT INTO desktop_draft_proofs VALUES (?, ?, ?)", [token, binding.proofId, binding.runtime]);
+      }
       this.db.run("UPDATE draft_creations SET settings=? WHERE token=? AND incarnation=?", [
         JSON.stringify(initial),
         token,
@@ -1005,10 +1054,13 @@ export class SessionV2Directory {
       const transcript = this.transcriptAfterReservation(key.sessionId, token);
       if (transcript === null) return null;
       let turnId: string | undefined;
+      let pending = false;
       for (const line of transcript.slice(0, transcript.lastIndexOf("\n") + 1).split("\n")) {
         if (!line) continue;
         const record = JSON.parse(line);
         const data = record?.data;
+        if (pending && record?.type === "run_input_admitted" && data?.inputEventId === turnId)
+          pending = false;
         if (record?.type !== "message" || data?.role !== "user" ||
             data.clientMessageId !== key.inputId || data.sessionInputToken !== token) continue;
         if (data.injected || ["system", "agent", "policy"].includes(data.authority) ||
@@ -1016,8 +1068,9 @@ export class SessionV2Directory {
         if (turnId || typeof record.id !== "string" || record.id.length === 0 || record.id.length > 256)
           return null;
         turnId = record.id;
+        pending = data.pendingRunInput === true;
       }
-      if (turnId) return this.saveInputReceipt(key, token, turnId, () => {
+      if (turnId && !pending) return this.saveInputReceipt(key, token, turnId, () => {
         const checked = readProof();
         if (checked?.incarnation === current.incarnation) return checked;
       });
@@ -1045,6 +1098,15 @@ export class SessionV2Directory {
     )
       return false;
     const { incarnation, state } = current;
+    if (draft.principal === "desktop") {
+      const staged = this.desktopCreation(draft, state, incarnation);
+      if (!staged || staged.token !== token) return false;
+      const row = { sessionId, projectId, createdAt: state.startedAt, incarnation };
+      this.insert(row, staged.source, staged.settings);
+      this.recordCreation(row, staged.proofId, staged.source, state);
+      this.promoteDraft(sessionId, draft, incarnation);
+      return true;
+    }
     const creation = this.db.get<{
       origin: "hub" | "mobile";
       mount: string | null;
@@ -1070,13 +1132,40 @@ export class SessionV2Directory {
       { origin: creation.origin, runtime },
       JSON.parse(creation.settings),
     );
+    this.promoteDraft(sessionId, draft, incarnation);
+    return true;
+  }
+
+  /** Either the private creation callback or durable input evidence can win
+   * the race. Both must prove the very same staged worker and mount. */
+  private desktopCreation(draft: Draft, state: SessionState, incarnation: string) {
+    const proof = state.sessionV2Creation;
+    if (proof?.origin !== "desktop" || proof.coverage !== incarnation ||
+        this.project(state) !== draft.projectId || this.rootId(state) !== draft.rootId ||
+        proof.mount !== creationMount(state.cwd) ||
+        (proof.runtime === "native" && state.sessionV2CreatedAt !== state.startedAt)) return;
+    const staged = this.db.get<{ token: string; settings: string }>(
+      `SELECT token, settings FROM draft_creations
+       JOIN desktop_draft_proofs USING (token) JOIN session_inputs USING (token, incarnation)
+       WHERE sessionId=? AND incarnation=? AND origin='desktop' AND mount=?
+       AND proofId=? AND runtime=? AND rejection IS NULL`,
+      [state.sessionId, draft.incarnation, proof.mount, proof.id, proof.runtime],
+    );
+    if (staged) return {
+      token: staged.token, proofId: proof.id,
+      settings: JSON.parse(staged.settings) as SessionSettingChoices,
+      source: { origin: "desktop", runtime: proof.runtime } as const,
+    };
+  }
+
+  private promoteDraft(sessionId: string, draft: Draft, incarnation: string) {
+    this.db.run("DELETE FROM desktop_draft_proofs WHERE token IN (SELECT token FROM draft_creations WHERE incarnation=?)", [draft.incarnation]);
     this.db.run("DELETE FROM draft_creations WHERE incarnation=?", [draft.incarnation]);
     this.db.run(
       "UPDATE session_inputs SET incarnation = ? WHERE sessionId = ? AND incarnation = ?",
       [incarnation, sessionId, draft.incarnation],
     );
     this.db.run("DELETE FROM mobile_session_drafts WHERE sessionId = ?", [sessionId]);
-    return true;
   }
 
   rejectInput(key: SessionInputKey, token: string, message: string) {

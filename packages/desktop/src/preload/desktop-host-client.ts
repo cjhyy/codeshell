@@ -848,13 +848,23 @@ export class DesktopHostClient {
     const prior = await this.sessionInputs.get(slot);
     if ((original && this.port !== original) || binding !== this.sessionPort)
       throw rpcError(DesktopHostErrors.revoked, SESSION_INPUT_PORT_CHANGED);
-    const fresh = channel === "native" && binding?.takeDraft(sessionId, params.projectId);
-    if (!prior && (fresh || transient || (!binding && !this.sessionReceiver && specialInput)))
+    if (!prior && (transient || (!binding && !this.sessionReceiver && specialInput)))
       return legacy();
     if (!binding) {
       const cause = rpcError(DesktopHostErrors.revoked, SESSION_INPUT_PORT_CHANGED);
       if (!prior) throw new SessionInputNotSent(cause);
       throw cause;
+    }
+    const draft = !prior && channel === "native" && !specialInput
+      ? await binding.workDraft(sessionId, params.projectId).catch((error) => {
+          throw new SessionInputNotSent(error);
+        })
+      : undefined;
+    const draftId = draft?.draftId ?? prior?.draftId;
+    if (draftId) {
+      // Only Host-selected mounts may be used for creation.
+      delete payload.cwd;
+      payload.target = { kind: "draft", draftId };
     }
     // A saved input keeps its Host and project. The receipt endpoint checks
     // that scope even when another window owns the live session.
@@ -864,7 +874,10 @@ export class DesktopHostClient {
           sessionId,
           inputId: clientMessageId,
         }
-      : await binding.workKey(sessionId, clientMessageId).catch((error) => {
+      : draft ? {
+          hostId: draft.hostId, projectId: draft.projectId, sessionId,
+          inputId: clientMessageId, operationId: clientMessageId,
+        } : await binding.workKey(sessionId, clientMessageId).catch((error) => {
           // Only Error.message crosses the context bridge. No command
           // has left this preflight and there was no prior reservation.
           throw new SessionInputNotSent(error);

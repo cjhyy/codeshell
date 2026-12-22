@@ -4,7 +4,7 @@ import { DirectoryError, directoryMethods } from "@cjhyy/code-shell-host/session
 import { readLinkedText } from "../mobile-remote/workspace-preview.js";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { isOrdinaryWorkInput } from "./work-input-fields.js";
+import { draftTarget, isOrdinaryWorkInput } from "./work-input-fields.js";
 import {
   encodeSessionInputIntent,
   isSessionHistoryReadMethod,
@@ -35,6 +35,7 @@ import {
   SessionCommandStopped,
   submitSessionInput,
   type SessionCommandSlot,
+  type SessionV2Directory,
   sessionHistoryReply,
   openSessionHistory,
   recoverSessionHistory,
@@ -98,7 +99,7 @@ interface ProjectGrant {
   id: string;
   name: string;
   revision: number;
-  roots: readonly { id: string; path: string; identity: string }[];
+  roots: readonly { id: string; path: string; identity: string; primary?: boolean }[];
 }
 
 export type ProjectRead<T> = (
@@ -122,13 +123,15 @@ export interface SessionV2Storage {
     command: Command,
   ): Promise<SessionHistoryReadReply<Command>>;
   recoverMobileProject?(sessionId: string): Promise<string | null>;
+  prepareDesktopDraft?(...args: Parameters<SessionV2Directory["prepareDesktopDraft"]>): Promise<string | null>;
+  stageDraftSettings?(...args: Parameters<SessionV2Directory["stageDraftSettings"]>): Promise<boolean | null>;
   inputReservation(
     key: SessionInputKey,
     roots: readonly string[],
     principal: string,
     digest?: string,
     reserve?: boolean,
-    draft?: MobileDraftRoot,
+    draft?: MobileDraftRoot & { draftId?: string },
     rootsWithIdentity?: readonly MobileDraftRoot[],
   ): Promise<InputReservation | null>;
   inputEvidence(key: SessionInputKey, token: string): Promise<string | null>;
@@ -525,7 +528,7 @@ export function sessionV2Methods(
     roots: readonly string[],
     fingerprint?: string,
     reserve?: boolean,
-    draft?: MobileDraftRoot,
+    draft?: MobileDraftRoot & { draftId?: string },
     allowed?: ProjectGrant["roots"],
   ) {
     const result = await requireSession(
@@ -561,7 +564,37 @@ export function sessionV2Methods(
     return turnId ? { ...key, status: "accepted", turnId } : { ...key, status: "unknown" };
   }
 
-  async function mobileDraftAuthority(ctx: SessionReadAuthority, sessionId: string) {
+  const canDraft = !!(storage.prepareDesktopDraft && storage.stageDraftSettings && dispatchDesktop);
+  function primaryRoot(roots: ProjectGrant["roots"]) {
+    const primary = roots.find((root) => root.primary) ??
+      (roots.length === 1 && roots[0]?.primary === undefined ? roots[0] : undefined);
+    if (!primary) throw new HostRevokedError();
+    return { rootId: primary.id, cwd: primary.path, identity: primary.identity };
+  }
+
+  reads.set("session-v2/sessions/inputCapabilities", {
+    async run(context, params) {
+      const { hostId } = parse("session-v2/sessions/inputCapabilities", params);
+      await assertHost(hostId, desktop(context));
+      return { hostId, drafts: canDraft, goals: false, quickChat: false };
+    },
+  });
+  reads.set("session-v2/sessions/prepareDraft", {
+    admission: true,
+    sessionId: (p) => parse("session-v2/sessions/prepareDraft", p).sessionId,
+    async run(context, params) {
+      if (!canDraft) throw new InvalidParams();
+      const scope = parse("session-v2/sessions/prepareDraft", params);
+      return projectRead(scope, desktop(context), async (_ids, _scope, _workspace, current, roots) => {
+        current();
+        const draftId = await storage.prepareDesktopDraft!(scope, primaryRoot(roots));
+        if (!draftId) throw new HostRevokedError();
+        return { ...scope, draftId };
+      });
+    },
+  });
+
+  async function draftAuthority(ctx: SessionReadAuthority, sessionId: string) {
     // Storage still requires a selected fresh root to create, or the original durable
     // draft principal for a provisional receipt. Registered Sessions keep disk authority.
     return (await storage.registeredProject(sessionId)) === null
@@ -571,9 +604,7 @@ export function sessionV2Methods(
 
   async function getReceipt(ctx: SessionReadAuthority, params: unknown, draft?: MobileDraftRoot) {
     const { inputDigest, ...key } = parse("session-v2/sessions/getInputReceipt", params);
-    const authority = ctx.principal.startsWith("mobile:")
-      ? await mobileDraftAuthority(ctx, key.sessionId)
-      : ctx;
+    const authority = await draftAuthority(ctx, key.sessionId);
     return projectRead(key, authority, async (roots, _scope, _workspace, current, allowed) => {
       current();
       const record = await reservation(key, ctx, roots, inputDigest, false, draft, allowed);
@@ -605,8 +636,9 @@ export function sessionV2Methods(
       const input = parse("session-v2/sessions/submitInput", params);
       const { channel } = input;
       if (channel === "mobile" || !dispatchDesktop) throw new InvalidParams();
-      const intent = input.input;
-      if (!isOrdinaryWorkInput(channel, intent))
+      const draftId = draftTarget(input.input);
+      const { target: _target, ...intent } = input.input;
+      if ((draftId && !canDraft) || !isOrdinaryWorkInput(channel, input.input))
         throw new InvalidParams("Expected ordinary work session input");
       const text = channel === "native" ? intent.task : intent.text;
       if (
@@ -622,10 +654,11 @@ export function sessionV2Methods(
         intent.projectId !== input.projectId
       )
         throw new HostRevokedError();
-      const ctx = desktop(context, true);
+      const ctx = desktop(context, !draftId);
       const key = keyOf(input);
       const run = (slot: SessionCommandSlot) =>
-        projectRead(key, ctx, async (roots, _scope, currentWorkspace, authorized) => {
+        projectRead(key, ctx, async (roots, _scope, currentWorkspace, authorized, allowed, recheck) => {
+          const draft = draftId ? { ...primaryRoot(allowed), draftId } : undefined;
           let record!: InputReservation;
           const assertCurrent = () => {
             authorized();
@@ -633,7 +666,7 @@ export function sessionV2Methods(
           };
           const { receipt: answer, error } = await submitSessionInput({
             async reserve() {
-              record = await reservation(key, ctx, roots, digest(input));
+              record = await reservation(key, ctx, roots, digest(input), true, draft, allowed);
               return record.kind === "reserved"
                 ? { token: record.token }
                 : { receipt: await receipt(key, record) };
@@ -648,9 +681,8 @@ export function sessionV2Methods(
                     ...(channel === "native" && {
                       projectId:
                         key.projectId === unassignedSessionProject ? undefined : key.projectId,
-                      cwd: currentWorkspace?.cwd,
-                      requireExisting: true,
-                      requireUnarchived: true,
+                      cwd: draft?.cwd ?? currentWorkspace?.cwd,
+                      ...(!draft && { requireExisting: true, requireUnarchived: true }),
                     }),
                     sessionId: key.sessionId,
                     clientMessageId: key.inputId,
@@ -661,6 +693,18 @@ export function sessionV2Methods(
                     assertCurrent,
                     progress: {
                       pendingStop: slot.pendingStop,
+                      ...(draft && {
+                        async stageCreation(event: import("./session-creation.js").NativeCreation) {
+                          assertCurrent();
+                          if (event.sessionId !== key.sessionId || event.projectId !== key.projectId ||
+                              event.rootId !== draft.rootId || event.cwd !== draft.cwd ||
+                              !await storage.stageDraftSettings!(event.sessionId, token, event.settings ?? {}, {
+                                ...event, runtime: "native",
+                              })) throw new HostRevokedError();
+                          await recheck();
+                          assertCurrent();
+                        },
+                      }),
                       handedOff() {
                         progress.handedOff();
                         slot.release();
@@ -672,7 +716,7 @@ export function sessionV2Methods(
               }, producerAnswered),
             async reject(token, message) {
               await storage.rejectInput(key, token, message);
-              record = await reservation(key, ctx, roots);
+              record = await reservation(key, ctx, roots, undefined, false, draft, allowed);
             },
             receipt: () => receipt(key, record),
           });
@@ -812,7 +856,7 @@ export function sessionV2Methods(
       const input = parse("session-v2/sessions/submitInput", params);
       if (input.channel !== "mobile") throw new InvalidParams();
       const key = keyOf(input);
-      const authority = draft ? await mobileDraftAuthority(ctx, key.sessionId) : ctx;
+      const authority = draft ? await draftAuthority(ctx, key.sessionId) : ctx;
       return await projectRead(
         key,
         authority,
