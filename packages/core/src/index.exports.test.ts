@@ -170,6 +170,8 @@ const expectedRuntimeExportsByPartition = {
     "backupOutputJournal",
     "restoreOutputJournalBackup",
     "inspectOutputJournalRepair",
+    "verifyOutputJournalForRecovery",
+    "clearOutputRecoveryBarrier",
     "SessionOutputCoverageStore",
     "outputCoverageIncarnation",
     "outputHistoryEvents",

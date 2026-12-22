@@ -410,7 +410,7 @@ test("a completed turn is folded with the whole-turn duration", async () => {
   ]);
   expect(props(f.find("data-turn-id", "run")[0])["data-turn-status"]).toBe("completed");
   expect(expanded(f)).toBe(false);
-  expect(content(f.find("data-process")[0])).toBe("已处理 3s");
+  expect(content(f.find("data-process-time")[0])).toBe("已处理 3s");
 });
 
 test("a real new user turn folds the prior completed turn while the new one is live", async () => {
@@ -462,7 +462,7 @@ test("the process duration spans the whole turn, not the near-zero tool span", a
     delta("查完了。"),
     done("查完了。", { completedAt: 108_000 }),
   ]);
-  expect(content(f.find("data-process")[0])).toBe("已处理 8s");
+  expect(content(f.find("data-process-time")[0])).toBe("已处理 8s");
 });
 
 // ── live sub-agent updates (old reconcileStreamItems) ───────────────────────

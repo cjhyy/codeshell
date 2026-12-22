@@ -7,6 +7,7 @@ import {
   persistExternalRuntimeModel,
 } from "./external-runtime-session-setup.js";
 import { preserveLegacyAcpTarget } from "./external-runtime-binding-identity.js";
+import { dlog } from "./desktop-logger.js";
 import { lstatSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -118,6 +119,10 @@ export class ExternalRuntimeSessionRecorder {
   private readonly receiptOperations = new Map<string, string | null>();
   private runOrigin: { previousRunId?: string; clientMessageId?: string } = {};
   private runClosed = true;
+  /** The current run durably committed its terminal and receipt (commitTerminal). */
+  private terminalCommitted = false;
+  /** Journal cursor of the committed terminal, for a later tail verification. */
+  private terminalCursor: string | undefined;
   private awaitingGoalReply = false;
   private runTiming: ReturnType<typeof createRunTiming> | undefined;
   private persistenceFailed = false;
@@ -468,6 +473,7 @@ export class ExternalRuntimeSessionRecorder {
           : undefined;
       this.runId = user.id;
       this.runClosed = false;
+      this.terminalCommitted = false;
       this.awaitingGoalReply = !!reply;
       this.manager.startSessionRun(
         state,
@@ -641,6 +647,7 @@ export class ExternalRuntimeSessionRecorder {
     this.runClientMessageId = claim.operationId;
     this.runInputDigest = claim.inputDigest;
     this.runClosed = false;
+    this.terminalCommitted = false;
     this.awaitingGoalReply = true;
     this.openJournal();
     return { user, start };
@@ -777,8 +784,42 @@ export class ExternalRuntimeSessionRecorder {
     return !!this.runId && !this.runClosed && !this.awaitingGoalReply && this.isCurrentOutputOwner;
   }
 
+  /**
+   * The outcome of a run that already committed its terminal and receipt
+   * without an output failure. Output arriving after that point belongs to a
+   * closed run; failing to record it cannot make the committed run incomplete.
+   */
+  get settledOutcome(): ExternalRuntimeTurnOutcome | undefined {
+    return this.terminalCommitted && this.runClosed && !this.persistenceFailed
+      ? this.outcome
+      : undefined;
+  }
+
+  /**
+   * After a committed terminal, whether the journal from that terminal on
+   * still verifies. A later failure that left the journal intact (an owner
+   * proof, a refused independent event) lost only that event; a damaged tail
+   * must still fence the Session.
+   */
+  outputIntactAfterTerminal(): boolean {
+    let after = this.settledOutcome ? this.terminalCursor : undefined;
+    if (!after) return false;
+    try {
+      for (let pages = 0; pages < 64; pages++) {
+        const page = readOutputJournal(this.manager.getStorageDir(), this.sessionId, { after });
+        if (page.status !== "ok" || page.uncommittedTail) return false;
+        if (page.complete) return true;
+        if (!page.next || page.next === after) return false;
+        after = page.next;
+      }
+    } catch {
+      /* An unreadable journal is not intact. */
+    }
+    return false;
+  }
+
   /** Sticky even when a CLI adapter catches its consumer's callback exception. */
-  failOutput(): ExternalRuntimeTurnOutcome {
+  failOutput(_error?: unknown): ExternalRuntimeTurnOutcome {
     this.persistenceFailed = true;
     this.runClosed = true;
     this.outcome = {
@@ -904,6 +945,7 @@ export class ExternalRuntimeSessionRecorder {
       ...(kind ? { completionKind: kind } : {}),
       streamed: true,
     };
+    this.terminalCursor = event.outputCursor;
     this.commitTerminal();
     return event;
   }
@@ -945,6 +987,7 @@ export class ExternalRuntimeSessionRecorder {
       throw new Error("External runtime receipt could not be saved");
     this.rememberReceipt(data);
     this.runClosed = true;
+    this.terminalCommitted = true;
 
     if (operationId) {
       const receipt: ExternalRuntimeReceipt = {
@@ -962,6 +1005,17 @@ export class ExternalRuntimeSessionRecorder {
 
   onEvent(event: StreamEvent, providerTerminalOnly = false): StreamEvent | undefined {
     if (!this.runId && event.type === "session_started") return event;
+    // A run past its terminal publishes nothing more, so a late provider event
+    // needs no owner proof and must not fence the already committed run.
+    if (this.outcome || this.runClosed) {
+      if (!isStreamDelta(event))
+        dlog("external-runtime", "output.late_event_dropped", {
+          sessionId: this.sessionId,
+          type: event.type,
+          ...(this.persistenceFailed ? { outputFailed: true } : {}),
+        });
+      return undefined;
+    }
     // The durable owner proof runs for every durable event and the first delta
     // of each pending run; later deltas rely on the in-memory generation fence
     // until their merged run is committed (at most one flush interval later).
@@ -969,7 +1023,6 @@ export class ExternalRuntimeSessionRecorder {
     else if (!this.manager.isSessionGenerationCurrent(this.sessionId))
       throw new Error("Session output owner was closed");
     if (this.persistenceFailed) throw new Error("Session output recovery is incomplete");
-    if (this.outcome || this.runClosed) return undefined;
     if (this.titleRun && !("agentId" in event && event.agentId)) {
       if (event.type === "tool_use_start" || event.type === "tool_result") this.titleReply = "";
       if (event.type === "text_delta" && this.titleReply.length < 2000)
@@ -1161,7 +1214,10 @@ export class ExternalRuntimeSessionRecorder {
     }
     const published = this.appendOutput(event);
     if (event.type === "tool_result" && published) this.unresolvedTools.delete(event.result.id);
-    if (event.type === "turn_complete") this.commitTerminal();
+    if (event.type === "turn_complete") {
+      this.terminalCursor = published?.outputCursor;
+      this.commitTerminal();
+    }
     return published;
   }
 

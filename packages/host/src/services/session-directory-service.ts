@@ -350,6 +350,8 @@ export class SessionDirectoryService {
             throw new DirectoryError(sessionInputConflict, "操作标识已用于另一项修改");
           case "invalid":
             throw invalid();
+          case "unreadable":
+            throw new DirectoryError(-32603, "会话输出记录不完整，暂时无法读取历史");
           case "denied":
             throw denied();
           case "single":

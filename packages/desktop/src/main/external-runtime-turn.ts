@@ -423,8 +423,8 @@ export async function runTurnExclusive({
     try {
       entry.flushOutput();
       emitSafely(sessionId, entry.recorder.recordControlOutput(event));
-    } catch {
-      entry.outputFailure();
+    } catch (error) {
+      entry.outputFailure("goal_output", error, { afterTerminal: "ignore" });
     }
   };
   entry.lifecycle.goalRunActive = goalRun !== undefined;
@@ -728,7 +728,7 @@ export async function runTurnExclusive({
           await turn.done;
         } catch (error) {
           if (error instanceof ExternalAccountingOwnershipError) onAccountingRejected();
-          if (writingOutput) return entry.outputFailure();
+          if (writingOutput) return entry.outputFailure("turn_setup", error);
           if (!prepared) throw error;
           if (!entry.lifecycle.active || !isCurrent()) {
             return entry.recorder.finishIfMissing();
@@ -873,8 +873,8 @@ export async function runTurnExclusive({
               cutOff,
             );
             if (terminal) emitSafely(sessionId, terminal);
-          } catch {
-            entry.outputFailure();
+          } catch (error) {
+            entry.outputFailure("goal_complete_run", error);
           }
         }
       }

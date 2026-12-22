@@ -1,4 +1,12 @@
-import React, { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
+import React, {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+} from "react";
 import { NativeOutputHistoryRecoveryController } from "./app/NativeOutputHistoryRecovery";
 import { ChatView, type AttachmentSelection } from "./ChatView";
 import { emptyComposerMetadata, type ComposerMetadata } from "./chat/composerMetadata";
@@ -150,6 +158,11 @@ import {
   resumePendingAttachmentRoot,
   type PendingAttachmentRoot,
 } from "./app/composerDraftTargets";
+import {
+  createAuthoritySignal,
+  prepareAttachmentWhenReady,
+  type AuthoritySignal,
+} from "./app/attachmentAuthorityWait";
 import { useQuickChatImages } from "./chat/useQuickChatImages";
 import { AppMainView, AppShell } from "./app/AppShell";
 import { WindowTitleBar } from "./app/WindowTitleBar";
@@ -162,8 +175,13 @@ import { useProjectRegistrySync } from "./app/useProjectRegistrySync";
 import {
   useExternalRuntimeModelCatalog,
   useSelectedExternalRuntimeModel,
+  withCurrentModelOption,
 } from "./app/useExternalRuntimeModels";
-import { useSessionModelReconcile, type WorkbenchModelRoute } from "./app/useSessionModelReconcile";
+import {
+  existingSessionModelRoute,
+  sessionRowModel,
+  type WorkbenchModelRoute,
+} from "./app/sessionModelRoute";
 
 // Large, low-frequency pages stay off the chat startup path. Each route keeps
 // its own visible loading state through the Suspense boundaries below.
@@ -405,16 +423,27 @@ function App() {
       noRepoCwd,
       locallyCreatedSessionIds: locallyCreatedSessionIdsRef,
     });
+  const attachmentAuthoritySignalRef = useRef<AuthoritySignal | null>(null);
+  attachmentAuthoritySignalRef.current ??= createAuthoritySignal(sessionUiAuthority);
+  const attachmentAuthoritySignal = attachmentAuthoritySignalRef.current;
+  // Committed (not merely rendered) authority wakes attachments waiting for it.
+  useLayoutEffect(() => {
+    attachmentAuthoritySignal.publish(sessionUiAuthority);
+  }, [attachmentAuthoritySignal, sessionUiAuthority]);
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const [starterBasesRevision, setStarterBasesRevision] = useState(0);
-  const { models: externalRuntimeModels, removeModel: removeExternalModel } =
-    useExternalRuntimeModelCatalog(
-      sessionUiAuthority.configurationAvailable,
-      settingsRevision,
-      modelPickerOpen,
-      starterBasesRevision,
-      sessionUiAuthority.configurationTarget,
-    );
+  const {
+    models: externalRuntimeModels,
+    removeModel: removeExternalModel,
+    failed: externalModelsFailed,
+    retry: retryExternalModels,
+  } = useExternalRuntimeModelCatalog(
+    sessionUiAuthority.configurationAvailable,
+    settingsRevision,
+    modelPickerOpen,
+    starterBasesRevision,
+    sessionUiAuthority.configurationTarget,
+  );
   // A sidebar click changes the transcript immediately. Give secondary toolbar
   // and repository reads a chance to disappear if the user keeps navigating.
   const [settledSession, setSettledSession] = useState(activeEngineSessionId);
@@ -504,15 +533,15 @@ function App() {
   useEffect(() => {
     if (modelPickerOpen && sessionProfilesFailedRef.current) retrySessionProfiles();
   }, [modelPickerOpen, retrySessionProfiles]);
-  const readWorkbenchModel = useSessionModelReconcile(
-    activeBucket,
-    activeEngineSessionId,
-    setModelOverrides,
-    pendingFirstRun || (Boolean(window.codeshell.sessionV3) && busyKeys.has(activeBucket)),
-    activeProjectId,
-  );
-  // A bound
-  // session needs a resolved identity or an explicit choice for its next turn.
+  // Same recovery for a failed runtime model read: the last list stays shown,
+  // and opening the picker asks again (once per opening).
+  const externalModelsFailedRef = useRef(false);
+  externalModelsFailedRef.current = externalModelsFailed;
+  useEffect(() => {
+    if (modelPickerOpen && externalModelsFailedRef.current) retryExternalModels();
+  }, [modelPickerOpen, retryExternalModels]);
+  // A bound Session's next-turn model is its Host directory row (with an
+  // unconfirmed local pick shown over it), read synchronously from the list.
   const currentWorkbenchModelRoute = (bucket: string): WorkbenchModelRoute => {
     const { projectBucketSegment, projectId, sessionId } = parsePanelBucket(bucket);
     const override = modelOverrides[bucket];
@@ -539,7 +568,7 @@ function App() {
     // The effort needs this bucket's proven list, never the display list.
     return boundExecutionRoute({
       bucket,
-      bound: readWorkbenchModel(bucket, summary?.engineSessionId ?? sessionId, override),
+      bound: existingSessionModelRoute(bucket, summary, override),
       override,
       modelSource: summary?.modelSource,
       choice: sessionProfileChoice(summary),
@@ -558,9 +587,8 @@ function App() {
     [],
   );
   const modelRoute = currentWorkbenchModelRoute(activeBucket);
-  const activeModelKey = sessionUiAuthority.configurationAvailable
-    ? (("key" in modelRoute ? modelRoute.key : modelRoute.held?.key) ?? null)
-    : null;
+  const routeModelKey = ("key" in modelRoute ? modelRoute.key : modelRoute.held?.key) ?? null;
+  const activeModelKey = sessionUiAuthority.configurationAvailable ? routeModelKey : null;
   const pendingModelReconcile = "reason" in modelRoute && modelRoute.reason === "loading";
   const sessionModelError =
     "reason" in modelRoute
@@ -573,6 +601,15 @@ function App() {
     settingsRevision,
     sessionUiAuthority.configurationAvailable,
     sessionUiAuthority.configurationTarget,
+  );
+  const composerModelOptions = useMemo(
+    () =>
+      withCurrentModelOption(modelOptions, activeModelKey, (key, label) => ({
+        key,
+        label,
+        provider: "",
+      })),
+    [modelOptions, activeModelKey],
   );
   const goalEnabled = goalOverrides[activeBucket] ?? false;
   const busy = busyKeys.has(activeBucket);
@@ -594,13 +631,15 @@ function App() {
     forSession: quickChatImageComposer,
   } = useQuickChatImages(quickChatSessionsRef);
   useEffect(() => {
-    if (!activeSessionId || sessionModelError || isExternalRuntimeModelKey(activeModelKey)) return;
+    // The Session's own model decides, also while its configuration target
+    // is still resolving: an external runtime never takes the renderer bucket.
+    if (!activeSessionId || sessionModelError || isExternalRuntimeModelKey(routeModelKey)) return;
     window.codeshell.registerBrowserSessionBucket({
       sessionId: activeSessionId,
       bucket: activeBucket,
       partition: browserPartitionForBucket(activeBucket),
     });
-  }, [activeBucket, activeModelKey, activeSessionId, sessionModelError]);
+  }, [activeBucket, routeModelKey, activeSessionId, sessionModelError]);
   const composerDraftsRef = useRef(composerDrafts);
   composerDraftsRef.current = composerDrafts;
   const composerDraft = composerDrafts[activeBucket] ?? {
@@ -643,7 +682,7 @@ function App() {
   // chip shows it and the wire payload carries it. Reads bytes via IPC.
   const attachImageByPath = async (absPath: string): Promise<void> => {
     const selection = beginAttachmentSelection();
-    const context = selection?.prepare();
+    const context = await selection?.prepareWhenReady?.();
     if (!selection || !context) return;
     const dataUrl = await window.codeshell.readImageDataUrl(absPath, {
       cwd: context.cwd,
@@ -753,6 +792,17 @@ function App() {
     locale: lang,
   });
 
+  function liveAttachmentEngineSessionId(): string | null {
+    const liveBucket = parsePanelBucket(activeBucketRef.current);
+    if (!liveBucket.sessionId) return null;
+    const sessionId = resolveAttachmentSessionId(
+      liveBucket.sessionId,
+      sessionIndices[projectBucketSegmentFor(liveBucket.projectId)]?.sessions ??
+        workbenchDirectory.project(liveBucket.projectId).sessions,
+    );
+    return sessionId ?? liveBucket.sessionId;
+  }
+
   function prepareAttachmentSession(): { cwd: string; sessionId: string } | null {
     // The ref is updated synchronously by navigation actions, while the
     // render-time activeProjectId/activeSessionId can lag until React commits.
@@ -760,13 +810,11 @@ function App() {
     // to the session the user just left.
     const liveBucket = parsePanelBucket(activeBucketRef.current);
     const projectId = liveBucket.projectId;
+    // A selection can outlive the render that began it; always judge it by
+    // the latest committed authority, never the one captured at pick time.
+    const sessionUiAuthority = attachmentAuthoritySignal.current();
     if (liveBucket.sessionId) {
-      const sessionId = resolveAttachmentSessionId(
-        liveBucket.sessionId,
-        sessionIndices[projectBucketSegmentFor(projectId)]?.sessions ??
-          workbenchDirectory.project(projectId).sessions,
-      );
-      const engineSessionId = sessionId ?? liveBucket.sessionId;
+      const engineSessionId = liveAttachmentEngineSessionId() ?? liveBucket.sessionId;
       if (
         !sessionUiAuthority.configurationAvailable ||
         !("sessionId" in sessionUiAuthority.configurationTarget) ||
@@ -812,8 +860,28 @@ function App() {
     return { cwd, sessionId };
   }
 
+  // Late async steps of a selection use the newest render's view of sessions.
+  const attachmentPrepareRef = useRef({
+    prepare: prepareAttachmentSession,
+    liveEngineSessionId: liveAttachmentEngineSessionId,
+  });
+  attachmentPrepareRef.current = {
+    prepare: prepareAttachmentSession,
+    liveEngineSessionId: liveAttachmentEngineSessionId,
+  };
+
   const beginAttachmentSelection = (): AttachmentSelection | null =>
-    composerTargets.beginSelection(activeBucket, prepareAttachmentSession);
+    composerTargets.beginSelection(
+      activeBucket,
+      () => attachmentPrepareRef.current.prepare(),
+      (isCurrent) =>
+        prepareAttachmentWhenReady({
+          prepare: () => attachmentPrepareRef.current.prepare(),
+          isCurrent,
+          liveEngineSessionId: () => attachmentPrepareRef.current.liveEngineSessionId(),
+          signal: attachmentAuthoritySignal,
+        }),
+    );
 
   const materializeActiveSessionForPanel = (): string | null => {
     const current = parsePanelBucket(activeBucketRef.current);
@@ -1878,14 +1946,15 @@ function App() {
       toast({ message: t("chat.model.permissionMismatch"), variant: "error" });
       return false;
     }
-    switchActiveModel({
+    void switchActiveModel({
       currentModelKey: activeModelKey,
       nextModelKey: opt.key,
       activeBucket,
       activeSessionId,
+      hostModelKey: sessionRowModel(activeSessionSummary?.directory),
       setModelOverrides,
+      save: saveChoice,
     });
-    void saveChoice({ model: opt.key, effort: null });
     runController.releaseModelBlockedQueue(activeBucket, opt.key);
     return true;
   };
@@ -3017,7 +3086,7 @@ function App() {
                     onUpdateGoal={handleUpdateGoal}
                     onGoalPausedChange={handleGoalPausedChange}
                     onDeleteGoal={handleDeleteGoal}
-                    modelOptions={modelOptions}
+                    modelOptions={composerModelOptions}
                     onModelPickerOpenChange={setModelPickerOpen}
                     activeModelKey={activeModelKey}
                     sessionModelError={sessionModelError}

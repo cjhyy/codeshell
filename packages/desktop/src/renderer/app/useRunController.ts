@@ -17,11 +17,10 @@ import { compactOutcomeMessage, compactWasNoop } from "../chat/compactFeedback";
 import { externalRuntimeSessionInstructions } from "../../shared/external-runtime-session-instructions.js";
 import {
   holdsWorkbenchRoute,
-  markDesktopModelChoiceSent,
   pendingDesktopModelChoice,
   noteDesktopModelChoice,
   type WorkbenchModelRoute,
-} from "./useSessionModelReconcile";
+} from "./sessionModelRoute";
 import { titleFromWire } from "../chat/attachments";
 
 import {
@@ -450,12 +449,7 @@ export function useRunController({
     if (!("key" in route)) return;
     const stillConfirmed = (target = bucket) => {
       const current = workbenchModelRoute(target);
-      return (
-        "key" in current &&
-        current.key === route.key &&
-        (!route.confirmation || current.confirmation === route.confirmation) &&
-        !modelErrorFor(target, current)
-      );
+      return "key" in current && current.key === route.key && !modelErrorFor(target, current);
     };
     // A choice can answer a running Goal without starting a new turn.
     const key = options.goalReplyKey;
@@ -724,8 +718,7 @@ export function useRunController({
       const handoffWaiting =
         bucket === handoffRef.current.activeBucket && handoffRef.current.externalHandoffPending;
       if (
-        (!handoffWaiting &&
-          holdsWorkbenchRoute(current, draftRoute, firstRun, bucket, sendModelKey)) ||
+        (!handoffWaiting && holdsWorkbenchRoute(current, firstRun, bucket, sendModelKey)) ||
         stillConfirmed(bucket)
       )
         return;
@@ -766,7 +759,6 @@ export function useRunController({
     };
     const publishInput = () => {
       pendingLaunchesRef.current.delete(bucket);
-      markDesktopModelChoiceSent(bucket, sendModelKey);
       // Until the first submission, a materialized draft has no Host
       // transcript. Binding earlier starts a handoff read for a nonexistent
       // Session, which can block the very submission that creates it.

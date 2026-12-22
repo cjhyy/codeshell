@@ -517,7 +517,7 @@ export class ExternalRuntimeLifecycle {
         // Never publish an unjournaled visible event or attach a late source
         // to a replacement Session. The existing failure path retains its fence.
         if (!entry) throw error;
-        entry.outputFailure();
+        entry.outputFailure("independent_output", error, { afterTerminal: "ignore" });
         return;
       }
     }
@@ -1343,8 +1343,8 @@ export class ExternalRuntimeLifecycle {
         try {
           entry.finalizeOperations("aborted_streaming");
           this.deps.cancelApprovals?.(request.sessionId);
-        } catch {
-          entry.outputFailure();
+        } catch (error) {
+          entry.outputFailure("admission_revoked", error);
         }
         this.abortRecordedRun(request.sessionId, true);
         void this.enqueueLifecycle(request.sessionId, async () => {
@@ -2120,8 +2120,8 @@ export class ExternalRuntimeLifecycle {
     if (entry) {
       try {
         entry.finalizeOperations("aborted_streaming");
-      } catch {
-        entry.outputFailure();
+      } catch (error) {
+        entry.outputFailure("interrupt", error);
       }
       entry.toolTurnAbort?.abort("External submission interrupted");
       if (delegated) entry.lifecycle.delegatedStopGeneration++;
@@ -2164,8 +2164,8 @@ export class ExternalRuntimeLifecycle {
       try {
         const terminal = entry.recorder.completeRun("aborted_streaming");
         if (terminal) this.emitSafely(sessionId, terminal);
-      } catch {
-        entry.outputFailure();
+      } catch (error) {
+        entry.outputFailure("goal_stop_terminal", error);
       }
     }
     await this.interruptGoalTurn(sessionId, run);
@@ -2308,8 +2308,8 @@ export class ExternalRuntimeLifecycle {
         this.cancelQueuedTurns(sessionId, entry);
         try {
           entry.finalizeOperations("aborted_streaming");
-        } catch {
-          entry.outputFailure();
+        } catch (error) {
+          entry.outputFailure("trust_revoked", error);
         }
         this.abortRecordedRun(sessionId, true);
         // Refuse new Host calls, provider output and approvals before the
@@ -2377,8 +2377,8 @@ export class ExternalRuntimeLifecycle {
         const terminal =
           entry.recorder.onEvent(terminalEvent) ?? entry.recorder.completeRun(terminalEvent.reason);
         if (terminal) this.emitSafely(sessionId, terminal);
-      } catch {
-        entry.outputFailure();
+      } catch (error) {
+        entry.outputFailure("abort_recorded_run", error);
       }
       entry.lifecycle.turnActive = false;
     }
@@ -2398,8 +2398,8 @@ export class ExternalRuntimeLifecycle {
     }
     try {
       entry.finalizeOperations("aborted_streaming");
-    } catch {
-      entry.outputFailure();
+    } catch (error) {
+      entry.outputFailure("stop", error);
     }
     entry.toolTurnAbort?.abort("External submission stopped");
     entry.unsubscribeAdmission?.();

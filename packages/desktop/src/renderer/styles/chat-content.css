@@ -481,6 +481,16 @@
     padding-inline: 0;
   }
 
+  /* Notices and tool cards share one inset: the process frame owns it inside,
+     and a standalone card outside a process uses the same margin as a notice. */
+  .cs-process [data-item-type="notice"] > * {
+    margin-inline: 0;
+  }
+
+  [data-turn-id] > [data-item-type] > [data-tool-card] {
+    margin-inline: 1rem;
+  }
+
   .cs-process-narration > div > :first-child {
     margin-top: 0;
   }

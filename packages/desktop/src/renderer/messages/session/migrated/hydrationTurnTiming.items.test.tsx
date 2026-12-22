@@ -37,7 +37,7 @@ const turnRow = (frames: Frame[]) => {
   const { items: _items, itemsView: _view, ...turn } = project(frames).open.turns[0]!;
   return turn;
 };
-const label = (f: Awaited<ReturnType<typeof mount>>) => content(f.find("data-process")[0]);
+const label = (f: Awaited<ReturnType<typeof mount>>) => content(f.find("data-process-time")[0]);
 const status = (f: Awaited<ReturnType<typeof mount>>, id = "run") =>
   props(f.find("data-turn-id", id)[0])["data-turn-status"];
 

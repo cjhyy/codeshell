@@ -7,7 +7,7 @@ import {
   type ProfileRuntimePreference,
 } from "../../shared/session-execution-model";
 import type { SessionProfileChoice } from "../sessionProfileChoice";
-import { hasDesktopModelChoice, type WorkbenchModelRoute } from "./useSessionModelReconcile";
+import { hasDesktopModelChoice, type WorkbenchModelRoute } from "./sessionModelRoute";
 
 type RoutingProfile = { name: string; active?: boolean; runtime?: ProfileRuntimePreference };
 
@@ -100,10 +100,7 @@ export function boundExecutionRoute(input: {
     (input.explicit ?? hasDesktopModelChoice)(input.bucket, input.override)
   )
     return bound;
-  const held = {
-    key: bound.key,
-    ...(bound.confirmation ? { confirmation: bound.confirmation } : {}),
-  };
+  const held = { key: bound.key };
   if (profiles.status === "loading")
     return {
       reason: "loading",

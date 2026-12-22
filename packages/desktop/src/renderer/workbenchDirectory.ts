@@ -1,4 +1,3 @@
-import { afterRecoveryStatus } from "./app/workbenchRecoveryStatus";
 import type { SessionDirectoryEntry, SessionMetaPatch } from "@cjhyy/code-shell-core/session-v2";
 import { NO_REPO_KEY, type SessionIndex, type SessionSummary } from "../shared/workbench-session";
 import { withCurrentProjection, workbenchClient } from "./session-connection";
@@ -265,43 +264,6 @@ export class WorkbenchDirectory {
     } finally {
       await this.refreshAfterRegistration();
     }
-  }
-  async inspectModel(
-    engineSessionId: string,
-    projectId: string | null,
-    isCurrent: () => boolean,
-    onClose: (close: () => void) => void,
-  ) {
-    const client = workbenchClient(),
-      hello = client?.hello,
-      bridge = window.codeshell.sessionV3;
-    if (!bridge) throw Error("Session disconnected");
-    if (!client || !hello || client.hello !== hello) throw Error("Desktop Session disconnected");
-    // Like the feed's first open, never read the Session before Main has
-    // finished a recovery the user already confirmed (one shared read).
-    await afterRecoveryStatus(hello, engineSessionId);
-    if (!isCurrent() || client.hello !== hello) throw Error("Desktop Session changed");
-    // Recheck the effective choice after a run without retiring the live feed.
-    const reader = client.inspect(engineSessionId, projectId ?? bridge.unassignedProject);
-    onClose(reader.close);
-    const verify = () => {
-      if (!isCurrent() || client.hello !== hello) throw Error("Desktop Session changed");
-    };
-    await withCurrentProjection(verify, () => reader.view.refresh());
-    verify();
-    const session = reader.view.state.session;
-    const view = client.current;
-    const failure = view?.state.error;
-    if (
-      isCurrent() &&
-      client.selectedSessionId === engineSessionId &&
-      failure &&
-      typeof failure === "object" &&
-      "code" in failure &&
-      failure.code === -32012
-    )
-      void view?.refresh().catch(() => {});
-    return session?.effective.model ?? null;
   }
   async meta(project: string | null, id: string, patch: SessionMetaPatch) {
     const row = this.project(project).sessions.find((row) => row.id === id);

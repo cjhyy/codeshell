@@ -2,7 +2,7 @@ export const sessionItemsNs = {
   zh: {
     sessionItems: {
       empty: "暂无消息",
-      unpublished: "会话已登记，尚无已发布的内容",
+      unpublished: "正在等待会话内容…",
       loading: "正在加载消息…",
       failed: "无法加载消息",
       retry: "重试",
@@ -65,6 +65,11 @@ export const sessionItemsNs = {
       kept: "已保留",
       discarded: "已丢弃",
       detached: "已分离",
+      processSummary: {
+        commands: "{count} 条命令",
+        memories: "回忆 {count} 次",
+        failed: "{count} 项失败",
+      },
       tasks: {
         subagent: "{count} 个子代理",
         shell: "{count} 个后台命令",
@@ -120,7 +125,7 @@ export const sessionItemsNs = {
   en: {
     sessionItems: {
       empty: "No messages",
-      unpublished: "This session has no published output yet",
+      unpublished: "Waiting for session output…",
       loading: "Loading messages…",
       failed: "Could not load messages",
       retry: "Retry",
@@ -183,6 +188,11 @@ export const sessionItemsNs = {
       kept: "Kept",
       discarded: "Discarded",
       detached: "Detached",
+      processSummary: {
+        commands: "Commands: {count}",
+        memories: "Memories recalled: {count}",
+        failed: "Failed: {count}",
+      },
       tasks: {
         subagent: "Subagents · {count}",
         shell: "Background commands · {count}",

@@ -1,4 +1,5 @@
 import { isExternalRuntimeModelKey } from "../shared/external-runtime-models";
+import { composerModelPolicy } from "./chat/composerModelPolicy";
 import React, {
   useCallback,
   useEffect,
@@ -115,6 +116,15 @@ import { isDraftBucket } from "./transcripts";
 export interface AttachmentSelection {
   isCurrent: () => boolean;
   prepare: () => { cwd: string; sessionId: string; quickChatClaimId?: string } | null;
+  /**
+   * Like prepare, but an existing Session whose workspace lookup is still
+   * settling is awaited (bounded) instead of failing immediately.
+   */
+  prepareWhenReady?: () => Promise<{
+    cwd: string;
+    sessionId: string;
+    quickChatClaimId?: string;
+  } | null>;
   updateAttachments: React.Dispatch<React.SetStateAction<ImageAttachment[]>>;
   appendImages: (
     images: ImageAttachment[],
@@ -861,16 +871,13 @@ export function ChatView({
   const activeModel = externalSelection
     ? (selectedExternalModel ?? modelOptions.find((o) => o.key === activeModelKey && o.provider))
     : modelOptions.find((o) => o.key === activeModelKey);
-  const activePermissionModes =
-    activeModel?.permissionModes ??
-    (externalSelection && !activeModel ? (["default"] as const) : undefined);
-  const activeSupportsGoal = activeModel ? activeModel.supportsGoal !== false : !externalSelection;
-  const externalPolicyError =
-    externalSelection && !activeSupportsGoal && (goalEnabled || (activeGoal && !activeGoal.paused))
-      ? t("chat.model.noGoal")
-      : activePermissionModes && !activePermissionModes.includes(permissionMode ?? "default")
-        ? t("chat.model.permissionMismatch")
-        : undefined;
+  const modelPolicy = composerModelPolicy({
+    activeModelKey,
+    activeModel,
+    goalActive: !!(goalEnabled || (activeGoal && !activeGoal.paused)),
+    permissionMode,
+  });
+  const externalPolicyError = modelPolicy.error && t(`chat.model.${modelPolicy.error}`);
   const activeSupportsVision = activeModel?.supportsVision === true;
   const slashCommands = useMemo<SlashCommandItem[]>(() => {
     const commands: SlashCommandItem[] = [];
@@ -1335,6 +1342,20 @@ export function ChatView({
     }
   });
 
+  // Images whose conversation workspace could not be read yet. They stay with
+  // the composer that received them until the user retries or discards them.
+  const [stagingRetry, setStagingRetry] = useState<{
+    owner: string;
+    items: Array<{ files: File[]; origin: "paste" | "os-drop" | "picker" }>;
+  } | null>(null);
+  const visibleStagingRetry = stagingRetry?.owner === draftOwner ? stagingRetry : null;
+  const retryStaging = async (): Promise<void> => {
+    const pending = visibleStagingRetry;
+    if (!pending) return;
+    setStagingRetry(null);
+    for (const item of pending.items) await acceptFiles(item.files, item.origin);
+  };
+
   const attachmentSelectionIsCurrent = (selection: AttachmentSelection | null | undefined) =>
     mountedRef.current && (!onBeginAttachmentSelection || Boolean(selection?.isCurrent()));
 
@@ -1368,13 +1389,23 @@ export function ChatView({
       // gates oversize bytes downstream).
       const compressed = await compressBatch(accepted, imageDetail);
       if (!selectionIsCurrent()) return;
-      const context = selection ? selection.prepare() : onPrepareAttachmentSession?.();
+      const context = selection
+        ? await (selection.prepareWhenReady?.() ?? selection.prepare())
+        : onPrepareAttachmentSession?.();
       if (!selectionIsCurrent()) return;
       if (!context) {
         errors.push({
           kind: "staging-failed",
           message: t("chat.attachment.stagingUnavailable"),
         });
+        // Keep the user's images as unsent; they can retry once the
+        // conversation's workspace is readable instead of losing them.
+        const owner = draftOwnerRef.current;
+        setStagingRetry((current) =>
+          current?.owner === owner
+            ? { owner, items: [...current.items, { files, origin }] }
+            : { owner, items: [{ files, origin }] },
+        );
       } else {
         try {
           const staged = await Promise.all(
@@ -1451,7 +1482,10 @@ export function ChatView({
       attachmentSelectionIsCurrent(selection) &&
       (!imageComposer || Boolean(imageSelection?.isCurrent()));
     if (!selectionIsCurrent()) return;
-    const context = selection ? selection.prepare() : onPrepareAttachmentSession?.();
+    const context = selection
+      ? await (selection.prepareWhenReady?.() ?? selection.prepare())
+      : onPrepareAttachmentSession?.();
+    if (!selectionIsCurrent()) return;
     const dataUrl = context
       ? await window.codeshell
           .readImageDataUrl(absPath, { cwd: context.cwd, sessionId: context.sessionId })
@@ -2333,6 +2367,44 @@ export function ChatView({
             {attachmentError && (
               <div className="mb-2 text-xs text-status-err">{attachmentError}</div>
             )}
+            {visibleStagingRetry && (
+              <div
+                role="status"
+                className="mb-2 flex items-center gap-2 text-xs text-status-warn"
+                data-testid="attachment-staging-retry"
+              >
+                <span>
+                  {t("chat.attachment.stagingPending", {
+                    count: visibleStagingRetry.items.reduce(
+                      (total, item) => total + item.files.length,
+                      0,
+                    ),
+                  })}
+                </span>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="h-6 px-2 text-xs"
+                  disabled={composerDisabled}
+                  onClick={() => void retryStaging()}
+                >
+                  {t("chat.attachment.stagingRetry")}
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="h-6 px-2 text-xs"
+                  onClick={() => {
+                    setStagingRetry(null);
+                    setAttachmentError(null);
+                  }}
+                >
+                  {t("chat.attachment.stagingDiscard")}
+                </Button>
+              </div>
+            )}
 
             <div className="relative">
               {mention && (
@@ -2556,13 +2628,13 @@ export function ChatView({
                   {localRuntime && variant !== "pet" && (
                     <PermissionPill
                       value={permissionMode}
-                      availableModes={activePermissionModes}
+                      availableModes={modelPolicy.permissionModes}
                       onChange={onPermissionChange}
                       disabled={controlsDisabled}
                       compact={variant === "quickChat"}
                     />
                   )}
-                  {localRuntime && variant === "main" && activeSupportsGoal && (
+                  {localRuntime && variant === "main" && modelPolicy.supportsGoal && (
                     <GoalToggle
                       enabled={goalEnabled}
                       onToggle={onGoalToggle}
@@ -2603,7 +2675,10 @@ export function ChatView({
                     activeKey={activeModelKey}
                     activeLabel={
                       externalSelection
-                        ? (activeModel?.label ?? t("chat.model.externalUnavailable"))
+                        ? (activeModel?.label ??
+                          modelOptions.find((o) => o.key === activeModelKey)?.label ??
+                          activeModelKey ??
+                          undefined)
                         : undefined
                     }
                     options={modelOptions}
