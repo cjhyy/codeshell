@@ -20,7 +20,7 @@ export function createExternalRendererCommands(deps: {
         ) => ReturnType<ExternalRuntimeControl[K]> | Awaited<ReturnType<ExternalRuntimeControl[K]>>;
       }
     | null;
-  externalRuntimeMirror: Pick<ExternalRuntimeMirror, "getCwd" | "hasSession">;
+  externalRuntimeMirror: Pick<ExternalRuntimeMirror, "getCwd" | "hasSession" | "captureActiveRun">;
   /** The Host's check that this Session may still take a turn. */
   admitRun?: import("./run-admission-client.js").AdmitRun;
 }) {
@@ -202,6 +202,14 @@ export function createExternalRendererCommands(deps: {
           (payload.ifOwned === true && !deps.externalRuntimeMirror.hasSession(sessionId))
         )
           return { handled: false };
+        const { expectedRunId } = payload;
+        if (expectedRunId !== undefined) {
+          if (typeof expectedRunId !== "string" || !expectedRunId)
+            throw new Error("Invalid external runtime expectedRunId");
+          // Pressed for a run that a newer one has already replaced.
+          const current = deps.externalRuntimeMirror.captureActiveRun(sessionId, ownerId);
+          if (current && current.runId !== expectedRunId) return { handled: true, stopped: false };
+        }
         await control.interrupt(sessionId, ownerId, undefined, {
           keepGoal: payload.keepGoal === true,
         });

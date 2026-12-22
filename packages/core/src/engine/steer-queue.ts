@@ -15,7 +15,15 @@ export interface SteerItem {
   attachments?: InputAttachmentMeta[];
 }
 
-/** Append a steer entry. Blank text is dropped (returns the list unchanged). */
+/** The same message sent again: by message identity, or by queue id. */
+export function hasSteerItem(list: SteerItem[], id: string, clientMessageId?: string): boolean {
+  return list.some(
+    (item) =>
+      item.id === id || (clientMessageId !== undefined && item.clientMessageId === clientMessageId),
+  );
+}
+
+/** Append a steer entry. Blank text and a repeated entry return the list unchanged. */
 export function enqueueSteerItem(
   list: SteerItem[],
   id: string,
@@ -24,7 +32,7 @@ export function enqueueSteerItem(
   attachments?: InputAttachmentMeta[],
 ): SteerItem[] {
   const t = text?.trim();
-  if (!id || !t) return list;
+  if (!id || !t || hasSteerItem(list, id, clientMessageId)) return list;
   return [
     ...list,
     {

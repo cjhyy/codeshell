@@ -141,6 +141,16 @@ export function serveExternalRuntimeControl(
         return view?.live && view.ownerWebContentsId === caller ? view.cwd : undefined;
       },
       hasSession: (id) => owner.view(id)?.live === true,
+      captureActiveRun(id, caller) {
+        const view = owner.view(id);
+        return view?.live &&
+          view.ownerWebContentsId === caller &&
+          view.runActive &&
+          view.runId &&
+          view.runtimeEpoch !== undefined
+          ? { runtimeEpoch: view.runtimeEpoch, runId: view.runId }
+          : undefined;
+      },
     },
   });
   const goalHandler = createExternalGoalRpcHandler({

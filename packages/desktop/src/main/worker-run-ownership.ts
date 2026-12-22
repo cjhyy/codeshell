@@ -92,11 +92,22 @@ export class WorkerRunOwnership {
   consumeScopedStop(
     message: { method?: unknown; params?: unknown; id?: unknown } | undefined,
     interrupt: (sessionId: string) => void,
+    stopSession: (sessionId: string) => void = interrupt,
   ): boolean {
     if (message?.method !== "host/scopedRunStopped") return false;
     const receipt = message.params as
-      | { sessionId?: unknown; clientMessageId?: unknown; runId?: unknown }
+      | {
+          sessionId?: unknown;
+          clientMessageId?: unknown;
+          runId?: unknown;
+          sessionWide?: unknown;
+        }
       | undefined;
+    if (receipt?.sessionWide === true) {
+      if (message.id === undefined && typeof receipt.sessionId === "string")
+        stopSession(receipt.sessionId);
+      return true;
+    }
     if (
       message.id === undefined &&
       typeof receipt?.sessionId === "string" &&

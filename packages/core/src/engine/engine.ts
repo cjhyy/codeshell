@@ -55,6 +55,7 @@ import {
 } from "../session/usage.js";
 import {
   enqueueSteerItem,
+  hasSteerItem,
   consumeSteerItems,
   removeSteerItem,
   type SteerItem,
@@ -1147,6 +1148,14 @@ export class Engine {
         queueLength: q.length,
       });
       return { accepted: false, id: entryId };
+    }
+    // A host that lost the reply may deliver the same message again.
+    if (
+      hasSteerItem(q, entryId, clientMessageId) ||
+      (clientMessageId && this.activeRunSession?.transcript.hasClientMessageId(clientMessageId))
+    ) {
+      logger.info("steer.enqueue.duplicate_ignored", { sessionId, id: entryId, clientMessageId });
+      return { accepted: true, id: entryId };
     }
     const next = enqueueSteerItem(q, entryId, text, clientMessageId, attachments);
     if (next === q) return { accepted: false, id: entryId }; // blank text dropped

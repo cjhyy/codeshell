@@ -18,7 +18,10 @@ export interface ExternalRuntimeIpcDeps {
   callBusiness: CallShellBusiness;
   readSessionContext: ReadExternalRuntimeSessionContext;
   externalRuntimeControl: () => ExternalRuntimeControl | null;
-  externalRuntimeMirror: Pick<ExternalRuntimeMirror, "getCwd" | "hasSession">;
+  externalRuntimeMirror: Pick<
+    ExternalRuntimeMirror,
+    "getCwd" | "hasSession" | "captureActiveRun"
+  >;
   externalRuntimeApprovals: () => ExternalRuntimeApprovals | null;
 }
 
@@ -81,6 +84,7 @@ export function registerExternalRuntimeIpc(deps: ExternalRuntimeIpcDeps) {
     invoke(e, "external/interrupt", {
       keepGoal: options?.keepGoal,
       ifOwned: options?.ifOwned,
+      expectedRunId: options?.expectedRunId,
       sessionId,
     }),
   );

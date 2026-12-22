@@ -206,6 +206,10 @@ export const chat = {
         removeItem: "删除",
         attachmentsDeferred: "这条后续变更包含附件，将在当前轮结束后作为下一条消息发送。",
         attachmentsDeferredHint: "附件将在本轮结束后随这条一起发送",
+        unconfirmed: "未确认是否送达",
+        unconfirmedTitle:
+          "连接中断，没有收到结果。系统不会自动重发，请核对会话后决定重新发送或删除。",
+        resend: "重新发送",
       },
       anchors: {
         diff: "审查",
@@ -627,6 +631,10 @@ export const chat = {
           "This queued follow-up includes attachments and will be sent after the current turn.",
         attachmentsDeferredHint:
           "Attachments will be sent with this message after the current turn",
+        unconfirmed: "Delivery not confirmed",
+        unconfirmedTitle:
+          "The connection dropped before a reply arrived. This is never resent automatically; check the conversation, then resend or delete it.",
+        resend: "Resend",
       },
       anchors: {
         diff: "Review",

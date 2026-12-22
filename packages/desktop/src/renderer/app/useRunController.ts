@@ -41,11 +41,13 @@ import {
   enqueueQueuedInput,
   enqueueSerialTask,
   removeQueuedInputById,
+  setQueuedInputUnconfirmed,
   type QueuedInputState,
   type QueuedItem,
   type SerialTaskQueue,
 } from "../queuedInput";
 import { goalReplyKey } from "../../shared/goal-questions";
+import { steerWasNotSent } from "../../shared/agent-delivery";
 import { readRunDelivery, reconcileRunDelivery } from "./runDeliveryReconcile";
 import { goalQuestionOf } from "../goalClock";
 import { resolveStopBucket } from "../stopRouting";
@@ -302,7 +304,10 @@ export function useRunController({
     }
     pendingLaunchesRef.current.delete(bucket);
     const inputs = new Map(
-      (queuedInputs[bucket] ?? []).map((item) => [item.clientMessageId, item]),
+      (queuedInputs[bucket] ?? []).map((item): [string, RecoveryHeldInput] => [
+        item.clientMessageId,
+        item.unconfirmed ? { ...item, manualReviewOnly: "unconfirmed" } : item,
+      ]),
     );
     for (const [version, input] of inFlightInputsRef.current) {
       if (input.bucket !== bucket) continue;
@@ -1147,6 +1152,38 @@ export function useRunController({
 
   // Answer the open question first. A requested relay merges the remaining
   // follow-ups; otherwise those messages each get their own turn.
+  // The turn an unconfirmed steer was sent into has ended. Taking the entry back
+  // proves it was never delivered; anything else leaves the decision to the user.
+  const settlingSteersRef = useRef(new Set<string>());
+  const settleUnconfirmedSteers = (bucket: string): boolean => {
+    const waiting = (queuedInputs[bucket] ?? []).filter(
+      (item) => item.unconfirmed && steeredIdsRef.current.has(item.id),
+    );
+    const engineSessionId = resolveEngineSessionIdForBucket(bucket);
+    for (const { id } of waiting) {
+      if (settlingSteersRef.current.has(id)) continue;
+      settlingSteersRef.current.add(id);
+      const settle = (removed: boolean) => {
+        settlingSteersRef.current.delete(id);
+        // Dismissed, confirmed or resent by the user meanwhile.
+        if (!steeredIdsRef.current.delete(id)) return;
+        setQueuedInputs((prev) => setQueuedInputUnconfirmed(prev, bucket, id, !removed));
+      };
+      void Promise.resolve(engineSessionId && window.codeshell.unsteer(engineSessionId, id)).then(
+        (reply) =>
+          settle(!!reply && (reply.result as { removed?: boolean } | undefined)?.removed === true),
+        () => settle(false),
+      );
+    }
+    return waiting.length > 0;
+  };
+
+  const resendUnconfirmedInput = (id: string): void => {
+    // Same message identity: the Host and Core ignore it if it did arrive.
+    steeredIdsRef.current.delete(id);
+    setQueuedInputs((prev) => setQueuedInputUnconfirmed(prev, activeBucket, id, false));
+  };
+
   const sendNextQueued = (bucket: string): void => {
     if (
       pendingLaunchesRef.current.has(bucket) ||
@@ -1156,8 +1193,10 @@ export function useRunController({
       recoveryBlocksRef.current.has(bucket)
     )
       return;
+    if (settleUnconfirmedSteers(bucket)) return;
     const isRelay = relayingBuckets.has(bucket) && !modelQueueRecovery.current.has(bucket);
-    const entries = queuedInputs[bucket] ?? [];
+    // An unconfirmed message waits for the user; it neither blocks nor joins the rest.
+    const entries = (queuedInputs[bucket] ?? []).filter((entry) => !entry.unconfirmed);
     const item = entries[0];
     // A yield belongs to the turn that is ending. Remaining messages also need
     // to be able to yield the next turn (including one started by a Goal reply).
@@ -1195,7 +1234,10 @@ export function useRunController({
       return;
     }
     if (isRelay) {
-      const { text, displayText, attachments, ids } = drainQueuedInput(queuedInputs, bucket);
+      const { text, displayText, attachments, ids } = drainQueuedInput(
+        { [bucket]: entries },
+        bucket,
+      );
       ids.forEach((id) => {
         steeredIdsRef.current.delete(id);
         injectedSteerIdsRef.current.delete(id);
@@ -1283,7 +1325,11 @@ export function useRunController({
       if (!engineSessionId) return; // run starting up; re-fires once it resolves
       const bucket = activeBucket;
       for (const item of queued) {
-        if (injectedSteerIdsRef.current.has(item.id) || steeredIdsRef.current.has(item.id)) {
+        if (
+          item.unconfirmed ||
+          injectedSteerIdsRef.current.has(item.id) ||
+          steeredIdsRef.current.has(item.id)
+        ) {
           continue;
         }
         if (!canSteerQueuedItem(item)) {
@@ -1318,7 +1364,9 @@ export function useRunController({
             });
           })
           .catch((err) => {
-            steeredIdsRef.current.delete(item.id);
+            if (steerWasNotSent(err)) steeredIdsRef.current.delete(item.id);
+            else if (steeredIdsRef.current.has(item.id))
+              setQueuedInputs((prev) => setQueuedInputUnconfirmed(prev, bucket, item.id, true));
             window.codeshell.log("steer.enqueue_failed", {
               bucket,
               engineSessionId,
@@ -1459,7 +1507,7 @@ export function useRunController({
     const engineSessionId = resolveEngineSessionIdForBucket(bucket);
     if (!engineSessionId) return;
     for (const item of queuedInputs[bucket] ?? []) {
-      if (!steeredIdsRef.current.has(item.id)) continue;
+      if (item.unconfirmed || !steeredIdsRef.current.has(item.id)) continue;
       void window.codeshell.unsteer(engineSessionId, item.id);
       steeredIdsRef.current.delete(item.id);
     }
@@ -1536,7 +1584,8 @@ export function useRunController({
     // {id, result} envelope, so the flag is at .result.removed.
     void window.codeshell.unsteer(engineSessionId, item.id).then((res) => {
       const removed = (res as { result?: { removed?: boolean } })?.result?.removed;
-      if (removed !== false) drop();
+      // An unconfirmed entry may never have arrived, so no later event would remove it.
+      if (removed !== false || item.unconfirmed) drop();
     });
   };
 
@@ -1616,6 +1665,8 @@ export function useRunController({
         : undefined;
     };
     const turn = latestTurn();
+    // Without a live turn on screen (still starting), Stop means the Session.
+    const target = turn?.status === "inProgress" ? turn.turnId : undefined;
     const stillCurrent = () => {
       if (
         stopping.current.get(bucket) !== attempt ||
@@ -1632,7 +1683,12 @@ export function useRunController({
         if (!engineSessionId) throw new Error("Missing Session for Stop");
         const reply = await window.codeshell.cancel(
           engineSessionId,
-          opts?.relay ? { keepGoal: true } : undefined,
+          opts?.relay || target
+            ? {
+                ...(opts?.relay && { keepGoal: true }),
+                ...(target && { expectedRunId: target }),
+              }
+            : undefined,
         );
         // Preload returns undefined only when the external Host handled
         // the interrupt. Native cancellation returns a JSON-RPC envelope.
@@ -1944,6 +2000,7 @@ export function useRunController({
     forceSend,
     clearActiveQueuedInput,
     removeActiveQueuedInput,
+    resendUnconfirmedInput,
     guideActiveQueuedInput,
     recoveringQueuedInput: modelQueueRecovery.current.has(activeBucket),
     stop,

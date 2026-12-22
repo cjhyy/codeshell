@@ -8360,6 +8360,22 @@ test("expected external run cancellation cannot borrow the same runtime's later 
   };
   await expect(s.interrupt("sess-1", 77, captured)).rejects.toThrow("changed before cancellation");
   expect(cancelled).toBe(0);
+  // The Stop button names the run it was pressed for.
+  const command = createExternalRendererCommands({
+    externalRuntimeControl: () => s,
+    externalRuntimeMirror: mirrorOf(s),
+  });
+  const stop = (expectedRunId: string) =>
+    command(
+      "external/interrupt",
+      { sessionId: "sess-1", ifOwned: true, expectedRunId },
+      77,
+      () => {},
+    );
+  expect(await stop(captured.runId)).toEqual({ handled: true, stopped: false });
+  expect(cancelled).toBe(0);
+  expect(await stop(mirrorOf(s).captureActiveRun("sess-1", 77)!.runId)).toEqual({ handled: true });
+  expect(cancelled).toBe(1);
   release();
   await second;
   await s.stopAll();

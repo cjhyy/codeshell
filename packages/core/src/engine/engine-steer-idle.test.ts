@@ -51,7 +51,10 @@ describe("Engine.enqueueSteer active-run gate", () => {
 
   it("accepts steer only for the currently active session", () => {
     const engine = bareEngine();
-    (engine as any).activeRunSession = { state: { sessionId: "s1" } };
+    (engine as any).activeRunSession = {
+      state: { sessionId: "s1" },
+      transcript: { hasClientMessageId: () => false },
+    };
     (engine as any).activeTurnLoop = {};
 
     expect(engine.enqueueSteer("s2", "wrong session", "steer-2")).toEqual({
@@ -66,6 +69,31 @@ describe("Engine.enqueueSteer active-run gate", () => {
       { id: "steer-3", text: "right session", clientMessageId: "client-3" },
     ]);
     expect((engine as any).steerQueueBySid.get("s2")).toBeUndefined();
+  });
+
+  it("acknowledges a repeated steer without queueing it again", () => {
+    const engine = bareEngine();
+    const delivered = new Set(["client-done"]);
+    (engine as any).activeRunSession = {
+      state: { sessionId: "s1" },
+      transcript: { hasClientMessageId: (id: string) => delivered.has(id) },
+    };
+    (engine as any).activeTurnLoop = {};
+
+    // Still waiting in the queue.
+    engine.enqueueSteer("s1", "once", "steer-1", "client-1");
+    expect(engine.enqueueSteer("s1", "once", "steer-1", "client-1")).toEqual({
+      accepted: true,
+      id: "steer-1",
+    });
+    expect((engine as any).steerQueueBySid.get("s1")).toHaveLength(1);
+
+    // Already part of the conversation.
+    expect(engine.enqueueSteer("s1", "done", "steer-2", "client-done")).toEqual({
+      accepted: true,
+      id: "steer-2",
+    });
+    expect((engine as any).steerQueueBySid.get("s1")).toHaveLength(1);
   });
 
   it("accepts and consumes shutdown steer before activeRunSession is cleared", async () => {

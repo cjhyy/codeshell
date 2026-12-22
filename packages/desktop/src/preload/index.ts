@@ -51,6 +51,7 @@ import type { ExternalWorkbenchMethod } from "../shared/external-runtime-rpc";
 import { normalizeStreamEnvelope } from "../shared/stream-envelope";
 import { contextBridge, ipcRenderer, webFrame, webUtils, type IpcRendererEvent } from "electron";
 import {
+  type StopOptions,
   cancelSessionRun,
   subscribeExternalRuntimeSessionState,
 } from "./external-runtime-session-state";
@@ -772,11 +773,12 @@ contextBridge.exposeInMainWorld("codeshell", {
    * multi-session worker; legacy callers that omitted it routed through
    * the (now-removed) single-flag path — multi-session always wants the id.
    */
-  cancel: (sessionId?: string, options?: { keepGoal?: boolean }) =>
+  cancel: (sessionId?: string, options?: StopOptions) =>
     // Main answers for the external runtimes it owns, including after a reload.
     cancelSessionRun(
       ipcRenderer,
-      (id) => rpc("agent/cancel", { sessionId: id }),
+      (id, expectedRunId) =>
+        rpc("agent/cancel", { sessionId: id, ...(expectedRunId ? { expectedRunId } : {}) }),
       sessionId,
       options,
       (id, flags) => externalRequest("external/interrupt", { sessionId: id, ...flags }, id, flags),

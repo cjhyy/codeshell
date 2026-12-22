@@ -81,6 +81,18 @@ describe("steer-queue helpers (id-keyed, revocable)", () => {
     expect(q).toEqual([]);
   });
 
+  test("a repeated delivery of a queued entry leaves the queue unchanged", () => {
+    const q = enqueueSteerItem([], "a", "hi", "client-a");
+    expect(enqueueSteerItem(q, "a", "hi", "client-a")).toBe(q);
+    // The message identity decides, even when the host issued a new queue id.
+    expect(enqueueSteerItem(q, "b", "hi", "client-a")).toBe(q);
+  });
+
+  test("equal text under different ids stays two messages", () => {
+    const q = enqueueSteerItem([], "a", "hi", "client-a");
+    expect(enqueueSteerItem(q, "b", "hi", "client-b")).toHaveLength(2);
+  });
+
   test("consume drains all and clears", () => {
     const q: SteerItem[] = [
       { id: "a", text: "1" },

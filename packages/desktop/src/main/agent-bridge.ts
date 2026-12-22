@@ -98,7 +98,7 @@ import {
   activateChildBrowserRuntime,
   interactiveBrowserRuntimeOwner,
 } from "./browser-runtime/index.js";
-import { notifyRunInterrupted, observeRunStopFrame } from "./run-stop-signals.js";
+import { notifyRunInterrupted, notifyRunStopRequested, observeRunStopFrame } from "./run-stop-signals.js";
 import {
   executeRemoteLinkAction,
   RemoteLinkError,
@@ -602,6 +602,9 @@ export class AgentBridge implements PetStateBridge {
     if (consumeWorkerPerfLine(message)) return;
     if (this.workerRuns.consumeScopedStop(message, (sessionId) => {
       notifyRunInterrupted(sessionId);
+      cancelBrowserRunForSession(sessionId);
+    }, (sessionId) => {
+      notifyRunStopRequested(sessionId);
       cancelBrowserRunForSession(sessionId);
     })) return;
     if (message?.method === "host/backgroundWorkChanged") {

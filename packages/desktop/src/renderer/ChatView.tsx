@@ -214,6 +214,7 @@ interface Props {
   queuedInputItems?: readonly (string | QueuedInputPreview)[];
   onClearQueuedInput?: () => void;
   onRemoveQueuedInput?: (index: number) => void;
+  onResendQueuedInput?: (index: number) => void;
   /** Interrupt the current turn and send the ENTIRE queue at once (merged).
    *  Replaces the old per-item promote — the user wants everything they queued
    *  to land in the next turn, not one message per turn. */
@@ -368,6 +369,7 @@ export function ChatView({
   queuedInputItems = [],
   onClearQueuedInput,
   onRemoveQueuedInput,
+  onResendQueuedInput,
   onGuideQueuedInput,
   activeProjectId,
   onAskUserAnswer,
@@ -2147,6 +2149,7 @@ export function ChatView({
             onGuide={onGuideQueuedInput}
             onClear={onClearQueuedInput}
             onRemove={onRemoveQueuedInput}
+            onResend={onResendQueuedInput}
             onZoom={(items, index) => setZoomed({ items, index })}
           />
           {variant === "main" && activeGoal && (

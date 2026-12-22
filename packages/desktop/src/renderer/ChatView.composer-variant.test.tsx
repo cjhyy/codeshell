@@ -200,6 +200,7 @@ describe("ChatView queued follow-ups", () => {
       queuedInputItems: items,
       onRemoveQueuedInput: () => undefined,
       onGuideQueuedInput: () => undefined,
+      onResendQueuedInput: () => undefined,
     });
 
   test("shows saved attachments of a queued item next to its text", () => {
@@ -251,6 +252,13 @@ describe("ChatView queued follow-ups", () => {
     expect(html).toContain("plain follow-up");
     expect(html).not.toContain("data-queued-attachments");
     expect(html).toContain("全部引导");
+  });
+
+  test("marks an unconfirmed item and leaves resending to the user", () => {
+    const html = queued([{ text: "lost reply", unconfirmed: true }, { text: "normal" }]);
+    expect(html.split("data-queued-unconfirmed").length - 1).toBe(1);
+    expect(html).toContain("未确认是否送达");
+    expect(html.split(">重新发送<").length - 1).toBe(1);
   });
 
   test("drops the deferred hint once the turn is idle", () => {

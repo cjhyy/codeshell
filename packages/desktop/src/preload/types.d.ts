@@ -1151,8 +1151,12 @@ export interface CodeshellApi
   ): Promise<RunResult>;
   /** Cancel a session's running turn. sessionId optional for legacy callers.
    *  `keepGoal` interrupts an external runtime without pausing its Goal (the
-   *  interrupt-and-send path); a plain Stop pauses it. */
-  cancel(sessionId?: string, options?: { keepGoal?: boolean }): Promise<RpcResponse | undefined>;
+   *  interrupt-and-send path); a plain Stop pauses it. `expectedRunId` is the
+   *  run on screen: a newer run is left alone and the reply says `stopped: false`. */
+  cancel(
+    sessionId?: string,
+    options?: { keepGoal?: boolean; expectedRunId?: string },
+  ): Promise<RpcResponse | undefined>;
   /** Steer an in-flight run: queue a user message spliced at the next turn-loop
    *  step (不打断, for 引导). `id` is a stable handle echoed back on the
    *  steer_injected event and used to revoke via unsteer. Waits for the next

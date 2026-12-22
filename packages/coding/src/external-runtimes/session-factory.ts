@@ -230,7 +230,7 @@ export interface ExternalRuntimeSession {
     /** Explicit provider start acknowledgement; spawning a process does not qualify. */
     accepted?: true;
   }>;
-  steer?(text: string): Promise<void>;
+  steer?(text: string, clientMessageId?: string): Promise<void>;
   interrupt(): Promise<void>;
   /**
    * End a provider process that finished its reply and only lingers for its own
@@ -590,10 +590,10 @@ export async function startExternalRuntimeSession(
     get steer() {
       admission?.assertCurrent();
       if (!effectiveCapabilities().steer) return undefined;
-      return async (text: string) => {
+      return async (text: string, clientMessageId?: string) => {
         admission?.assertCurrent();
         if (!effectiveCapabilities().steer) throw new Error("Runtime steering is unavailable");
-        await activeRuntime.steer!(text);
+        await activeRuntime.steer!(text, clientMessageId);
       };
     },
     interrupt: () => activeRuntime.interrupt(),

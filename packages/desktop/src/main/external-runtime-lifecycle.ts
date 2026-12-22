@@ -2039,7 +2039,11 @@ export class ExternalRuntimeLifecycle {
       // operation from the continuation input before invoking the provider.
       run.unreadUserReply = undefined;
       void steer
-        .call(entry.session, "The user answered your Goal question: " + JSON.stringify(reply))
+        .call(
+          entry.session,
+          "The user answered your Goal question: " + JSON.stringify(reply),
+          operationId,
+        )
         .then(confirm, (error) => {
           if (
             error instanceof ExternalRuntimeSteerRejected &&

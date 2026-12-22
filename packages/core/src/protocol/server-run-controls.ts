@@ -3,6 +3,7 @@ import type { Engine } from "../engine/engine.js";
 import { assertGoalContinuation, type GoalConfig } from "../goal/lifecycle.js";
 import type { ChatSession } from "./chat-session.js";
 import type { ChatSessionManager } from "./chat-session-manager.js";
+import { hasPendingRunStarts } from "./run-start-claims.js";
 import type { Transport } from "./transport.js";
 import {
   ErrorCodes,
@@ -65,13 +66,32 @@ interface SteerHost extends RunControlHost {
   legacyEngine: Engine | null;
 }
 
+/** Another run is current or being prepared, so a Stop for `runId` came too late. */
+function replacedRun(manager: ChatSessionManager, sessionId: string, runId: string): boolean {
+  const session = manager.get(sessionId);
+  if (session?.isBusy()) return session.activeRunId !== runId;
+  return hasPendingRunStarts(manager, sessionId);
+}
+
 export function handleCancelRequest(req: RpcRequest, host: CancelHost): void {
   const params = (req.params ?? {}) as unknown as import("./types.js").CancelParams;
 
-  if (params.expectedClientMessageId !== undefined || params.expectedRunId !== undefined) {
+  const { expectedClientMessageId, expectedRunId } = params;
+  if (
+    expectedRunId !== undefined &&
+    (typeof expectedRunId !== "string" || !expectedRunId.trim() || !host.chatManager)
+  ) {
+    host.transport.send(
+      createErrorResponse(
+        req.id,
+        ErrorCodes.InvalidParams,
+        "expectedRunId must be a non-empty string for a managed session",
+      ),
+    );
+    return;
+  }
+  if (expectedClientMessageId !== undefined) {
     if (
-      (params.expectedRunId !== undefined &&
-        (typeof params.expectedRunId !== "string" || !params.expectedRunId.trim())) ||
       typeof params.expectedClientMessageId !== "string" ||
       !params.expectedClientMessageId.trim() ||
       typeof params.sessionId !== "string" ||
@@ -127,10 +147,28 @@ export function handleCancelRequest(req: RpcRequest, host: CancelHost): void {
       return;
     }
     const manager = host.chatManager;
+    if (expectedRunId !== undefined && replacedRun(manager, params.sessionId, expectedRunId)) {
+      host.transport.send(createResponse(req.id, { ok: true, stopped: false }));
+      return;
+    }
+    const stopped = () => {
+      if (expectedRunId === undefined) {
+        host.transport.send(createResponse(req.id, { ok: true }));
+        return;
+      }
+      host.transport.send(
+        createNotification("host/scopedRunStopped", {
+          sessionId: params.sessionId,
+          runId: expectedRunId,
+          sessionWide: true,
+        }),
+      );
+      host.transport.send(createResponse(req.id, { ok: true, stopped: true }));
+    };
     const stoppedStart = host.cancelRunStarts(manager, params.sessionId);
     const s = manager.get(params.sessionId);
     if (!s && (stoppedStart || host.cancelBackgroundPark?.(params.sessionId))) {
-      host.transport.send(createResponse(req.id, { ok: true }));
+      stopped();
       return;
     }
     if (!s) {
@@ -151,7 +189,7 @@ export function handleCancelRequest(req: RpcRequest, host: CancelHost): void {
     // would wait until APPROVAL_TIMEOUT_MS. Resolve them as cancelled now and
     // clear any matching timers, mirroring the legacy path below.
     host.cancelSessionApprovals(s);
-    host.transport.send(createResponse(req.id, { ok: true }));
+    stopped();
     return;
   }
 

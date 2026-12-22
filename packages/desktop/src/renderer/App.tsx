@@ -3029,7 +3029,12 @@ function App() {
                     queuedInputItems={queuedFollowUps.map((i) => ({
                       text: i.displayText ?? i.text,
                       attachments: i.attachments,
+                      unconfirmed: i.unconfirmed,
                     }))}
+                    onResendQueuedInput={(index) => {
+                      const item = queuedFollowUps[index];
+                      if (item) runController.resendUnconfirmedInput(item.id);
+                    }}
                     onClearQueuedInput={clearActiveQueuedInput}
                     onRemoveQueuedInput={(index) => {
                       const item = queuedFollowUps[index];

@@ -687,7 +687,7 @@ export class CodexRuntime {
     };
   }
 
-  async steer(text: string): Promise<void> {
+  async steer(text: string, clientMessageId?: string): Promise<void> {
     const turnId = this.activeTurn?.id;
     if (!this.threadId || !turnId) throw new ExternalRuntimeSteerRejected("No active Codex turn");
     this.options.threadWriter?.assertCurrent(this.threadId);
@@ -697,6 +697,7 @@ export class CodexRuntime {
         {
           threadId: this.threadId,
           expectedTurnId: turnId,
+          ...(clientMessageId ? { clientUserMessageId: clientMessageId } : {}),
           input: [{ type: "text", text, text_elements: [] }],
         },
         CRITICAL_RPC_TIMEOUT_MS,

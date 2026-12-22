@@ -11,6 +11,8 @@ import { useAttachmentDataUrl, type DisplayAttachment } from "./useAttachmentDat
 export interface QueuedInputPreview {
   text: string;
   attachments?: readonly DisplayAttachment[];
+  /** Sent, but no reply says whether it arrived. */
+  unconfirmed?: boolean;
 }
 
 interface Props {
@@ -19,6 +21,7 @@ interface Props {
   onGuide?: () => void;
   onClear?: () => void;
   onRemove?: (index: number) => void;
+  onResend?: (index: number) => void;
   onZoom: (items: LightboxItem[], index: number) => void;
 }
 
@@ -48,7 +51,15 @@ function previewOf(item: string | QueuedInputPreview) {
   return { text, inlineImages: decoded.images, attachments };
 }
 
-export function QueuedInputCard({ items, busy, onGuide, onClear, onRemove, onZoom }: Props) {
+export function QueuedInputCard({
+  items,
+  busy,
+  onGuide,
+  onClear,
+  onRemove,
+  onResend,
+  onZoom,
+}: Props) {
   const { t } = useT();
   if (items.length === 0) return null;
   return (
@@ -95,6 +106,7 @@ export function QueuedInputCard({ items, busy, onGuide, onClear, onRemove, onZoo
       <div className="flex flex-col gap-1">
         {items.map((item, i) => {
           const preview = previewOf(item);
+          const unconfirmed = typeof item !== "string" && item.unconfirmed === true;
           const hasAttachments = preview.attachments.length > 0 || preview.inlineImages.length > 0;
           return (
             <div
@@ -139,6 +151,26 @@ export function QueuedInputCard({ items, busy, onGuide, onClear, onRemove, onZoo
                   <span className="flex items-center gap-1 text-[11px] text-muted-foreground">
                     <Paperclip size={11} aria-hidden="true" />
                     {t("chat.queue.attachmentsDeferredHint")}
+                  </span>
+                )}
+                {unconfirmed && (
+                  <span
+                    className="flex items-center gap-1 text-xs text-status-warn"
+                    data-queued-unconfirmed
+                    title={t("chat.queue.unconfirmedTitle")}
+                  >
+                    {t("chat.queue.unconfirmed")}
+                    {onResend && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className="h-5 px-1.5 text-xs"
+                        onClick={() => onResend(i)}
+                      >
+                        {t("chat.queue.resend")}
+                      </Button>
+                    )}
                   </span>
                 )}
               </div>

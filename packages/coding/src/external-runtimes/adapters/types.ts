@@ -31,7 +31,7 @@ export interface RuntimeConnection {
     onEvent?: (event: StreamEvent) => void,
   ): Promise<{ done: Promise<void>; accepted?: true }>;
   /** Add input to the running turn. */
-  steer?(text: string): Promise<void>;
+  steer?(text: string, clientMessageId?: string): Promise<void>;
   interrupt(): Promise<void>;
   /** End a process that finished its reply and only lingers for its own background work. */
   releaseIdle?(sticky?: boolean): Promise<boolean>;
