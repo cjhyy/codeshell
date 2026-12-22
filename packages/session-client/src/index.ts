@@ -19,6 +19,8 @@ import { Session, readSessionRow, type SessionView } from "./session.js";
 import { Inputs } from "./inputs.js";
 import { QuickChatViews, type QuickChatParent } from "./quick-chat.js";
 import type { History } from "./history.js";
+import type { QueueAction, QueueSnapshot } from "./queue.js";
+export { SessionQueue, type QueueAction, type QueueItem, type QueueSnapshot } from "./queue.js";
 
 export type { SessionView, SessionState } from "./session.js";
 export type { QuickChatDraftSettings } from "./quick-chat.js";
@@ -42,6 +44,7 @@ export class SessionClient {
   private authority = Symbol();
   private disposed = false;
   private listeners = new Set<() => void>();
+  private queueListeners = new Map<string, Set<() => void>>();
   private sessions = new Map<string, Session>();
   private cache = new Map<string, History>();
   private directories = new Set<Directory>();
@@ -126,7 +129,14 @@ export class SessionClient {
             if (!this.link) return;
             for (const s of this.sessions.values()) s.resync();
             for (const d of this.directories) d.restart();
-          } else this.link?.deliver(event);
+          } else {
+            this.link?.deliver(event);
+            if (event.method === "session-v2/session/upserted") {
+              const row = event.params.session;
+              if (row.hostId === this.link?.hostId)
+                for (const notify of this.queueListeners.get(row.sessionId) ?? []) notify();
+            }
+          }
         },
         disconnected: () => {
           if (current()) this.disconnect();
@@ -425,6 +435,31 @@ export class SessionClient {
         if (this.readers.delete(reader)) reader.release();
       },
     };
+  }
+  observeQueue(sessionId: string, notify: () => void) {
+    const group = this.queueListeners.get(sessionId) ?? new Set();
+    this.queueListeners.set(sessionId, group);
+    group.add(notify);
+    // Read-only reconciliation also covers links without directory push.
+    let cancel: () => void;
+    const tick = () => {
+      cancel = this.options.clock.schedule(5000, tick);
+      if (this.active && this.link) notify();
+    };
+    cancel = this.options.clock.schedule(5000, tick);
+    return () => {
+      cancel();
+      group.delete(notify);
+      if (!group.size) this.queueListeners.delete(sessionId);
+    };
+  }
+  async queue(sessionId: string, action: QueueAction): Promise<QueueSnapshot> {
+    const c = this.connection();
+    check(!this.isRevoked(sessionId) && c.has("session-v2/sessions/updateSettings"));
+    const result = await c.wire.request("session-v2/sessions/queue", { hostId: c.hostId, sessionId, action });
+    check(c === this.link && !this.isRevoked(sessionId) &&
+      result.hostId === c.hostId && result.sessionId === sessionId, "Queue binding changed");
+    return result;
   }
   /** Binding-dependent reads are intentionally independent of model discovery. */
   async runtimeCapabilities(request: Omit<SessionV3Params<"session-v2/sessions/runtimeCapabilities">, "hostId">): Promise<SessionV3Result<"session-v2/sessions/runtimeCapabilities">["capabilities"]> {

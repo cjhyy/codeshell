@@ -195,6 +195,7 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
         if (side) return side;
         if (method !== "session-v2/sessions/submitInput") {
           if (
+            method === "session-v2/sessions/queue" ||
             method === "session-v2/sessions/updateSettings" ||
             method === "session-v2/sessions/updateMeta"
           ) {

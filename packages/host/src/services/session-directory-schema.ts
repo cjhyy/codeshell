@@ -24,6 +24,15 @@ const TABLES = `
     sessionId TEXT PRIMARY KEY, projectId TEXT NOT NULL, principal TEXT NOT NULL,
     rootId TEXT NOT NULL, identity TEXT NOT NULL, incarnation TEXT NOT NULL
   );
+  -- Unsubmitted drafts live alongside receipts, never in the acceptance ledger.
+  CREATE TABLE IF NOT EXISTS session_turn_queue (
+    sessionId TEXT PRIMARY KEY, incarnation TEXT NOT NULL, version INTEGER NOT NULL,
+    paused INTEGER NOT NULL, entries TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS session_queue_keys (
+    sessionId TEXT NOT NULL, incarnation TEXT NOT NULL, id TEXT NOT NULL, inputId TEXT NOT NULL,
+    PRIMARY KEY(sessionId, incarnation, id), UNIQUE(sessionId, incarnation, inputId)
+  );
   CREATE TABLE IF NOT EXISTS session_inputs (
     sessionId TEXT NOT NULL, operationId TEXT NOT NULL, inputId TEXT NOT NULL,
     principal TEXT NOT NULL, digest TEXT NOT NULL, token TEXT NOT NULL,

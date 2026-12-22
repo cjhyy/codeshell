@@ -125,6 +125,7 @@ type Selected = {
  * Host is refused and nothing is read from it.
  */
 export class MobileSessionReads {
+  get queueClient() { return this.link.client; }
   private readonly link: MobileSessionLink;
   private creation?: { id: string; done: Promise<string | undefined>; finish(id?: string): void };
   private readonly inputs = new Map<string, SessionInputKey>();

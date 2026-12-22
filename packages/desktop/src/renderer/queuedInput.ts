@@ -23,6 +23,11 @@ export interface QueuedItem {
   goalReplyKey?: string;
   /** Sent into the running turn, but no reply says whether it arrived. Never resent by itself. */
   unconfirmed?: true;
+  hostQueued?: true;
+  /** Exists only until the first accepted input creates a directory row. */
+  awaitingRegistration?: true;
+  otherSender?: true;
+  paused?: true;
 }
 
 export type QueuedInputState = Record<string, QueuedItem[]>;

@@ -216,8 +216,23 @@ test.each(["unowned", "shared-native", "shared-external"] as const)(
       await Bun.sleep(10);
     expect(view.state.turns.at(-1)?.status).toBe("completed");
     external = false;
+    f.manager.updateSessionState(sessionId, { status: "completed" }, runId);
+    const { SessionQueue } = await import("@cjhyy/code-shell-session-client");
+    const queue = new SessionQueue(client, sessionId, () => {});
+    cleanup.push(() => queue.close());
+    await queue.enqueue({ id: action.id, inputId: action.inputId, text: action.text });
+    if (kind !== "unowned") {
+      // A shared window may see and arrange pending text. It must not take
+      // a delivery token that would immediately fail submission admission.
+      expect(await queue.claim(action.id, "send").catch(e => e)).toMatchObject({ code: -32010 });
+      await queue.refresh();
+      expect(queue.state?.items[0]?.status).toBe("queued");
+      expect(client.isRevoked(sessionId)).toBe(false);
+      expect(dispatched).toEqual([]);
+    }
     server.setOwner(sessionId, null);
     server.setStreamView(sessionId, false);
+    const resolve = await queue.claim(action.id, "send");
     const next = {
       ...f.scope, operationId: "submit", inputId: action.inputId,
       channel: "work" as const, input: { task: action.text },
@@ -226,6 +241,8 @@ test.each(["unowned", "shared-native", "shared-external"] as const)(
     expect(reply.receipt).toMatchObject({ status: "accepted", inputId: action.inputId });
     expect(await client.submitInput(next)).toEqual({ receipt: reply.receipt });
     expect(dispatched).toEqual([action.inputId]);
+    await resolve("delivered").catch(() => queue.refresh());
+    expect(queue.state?.items).toEqual([]);
 
     server.setOwner(sessionId, 9); // No shared view this time.
     for (let i = 0; i < 200 && !client.isRevoked(sessionId); i++) await Bun.sleep(10);
@@ -421,4 +438,63 @@ test("restoring an archived SQLite session reuses its open identity without an e
   expect(a.receipt).toMatchObject({ status: "accepted", turnId: "confirmed" });
   expect(b.receipt).toEqual(a.receipt);
   expect(posts).toBe(1);
+});
+test("desktop SDK and paired phone share one work queue across Host replacement", async () => {
+  const { installDesktopSessions } = await import("../renderer/session-connection.js");
+  const { SessionQueue } = await import("@cjhyy/code-shell-session-client");
+  const f = await fixture();
+  const { sessionId, projectId } = f.scope;
+  const host = new DesktopHostClient();
+  cleanup.push(() => host.disconnect("unavailable"));
+  const owner = installDesktopSessions(host.sessionV3, Object.assign(new EventTarget(), { hidden: false }));
+  cleanup.push(owner.dispose);
+  const { client } = owner;
+  const attach = async (generation: number) => {
+    const endpoints = f.endpoints(f.adapter, true, true);
+    let port!: MessagePort;
+    connect(endpoints.server, 5, [], p => { port = p; });
+    await host.attach(port, generation);
+    await owner.ready();
+    return (action: object, device = "a") =>
+      endpoints.mobile("session-v2/sessions/queue", { ...f.address, action },
+        { ...endpoints.phone(device), version: 3 });
+  };
+  const phone = await attach(1);
+  await client.directory([projectId]);
+  const q = new SessionQueue(client, sessionId, () => {});
+  cleanup.push(() => q.close());
+  await q.enqueue({ id: "d", inputId: "d", text: "desktop", payload: { local: "hidden" } });
+  const generation = q.state!.generation;
+  const reply = await phone({ kind: "enqueue", generation, item: { id: "p", inputId: "p", text: "phone" } });
+  expect(reply).toMatchObject({ result: { items: [{ mine: false, text: "desktop" }, { mine: true, text: "phone" }] } });
+  expect(JSON.stringify(reply)).not.toContain("hidden");
+  // Earlier than the SDK's 5 second polling fallback: this needs a real directory notice.
+  for (let i = 0; i < 120 && q.state?.items.length !== 2; i++) await Bun.sleep(20);
+  expect(q.state!.items.map(i => i.id)).toEqual(["d", "p"]);
+  await q.move("p", 0);
+  await q.pause();
+  host.disconnect("reconnecting");
+  const next = await attach(1); // New Host and port, same document.
+  await q.refresh();
+  expect(q.state?.paused).toBe(true);
+  expect(q.state?.items.map(i => i.id)).toEqual(["p", "d"]);
+  expect(await q.claim("p", "send").catch(e => e)).toMatchObject({ code: -32022 });
+  await q.resume();
+  expect(await q.claim("p", "send").catch(e => e)).toMatchObject({ code: -32022 });
+  const cancel = { kind: "cancel", id: "p", generation, expected: q.state!.version };
+  expect(await next(cancel)).toHaveProperty("result");
+  await q.refresh();
+  expect(q.state?.items.map(i => i.id)).toEqual(["d"]);
+  const settle = await q.claim("d", "send");
+  await settle("delivered");
+  expect(await next({ kind: "read" })).toMatchObject({ result: { items: [] } });
+  await q.enqueue({ id: "left", inputId: "left", text: "reload" });
+  await attach(2);
+  expect(q.state).toBeUndefined(); // No old projection or token crosses an access change.
+  await expect(q.cancel("left")).rejects.toBeDefined();
+  const reopened = new SessionQueue(client, sessionId, () => {});
+  cleanup.push(() => reopened.close());
+  await reopened.refresh();
+  expect(reopened.state?.items.map(i => i.id)).toEqual(["left"]);
+  expect(f.calls.legacy).toBe(0);
 });

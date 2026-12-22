@@ -1264,3 +1264,109 @@ test("仍在运行的会话（status active）即使日志完整也不自愈", a
     outputRecoveryIncomplete: true,
   });
 });
+test("work queues survive a writer restart, share order and fence an ambiguous handoff", async () => {
+  const f = fixture();
+  const sessionId = "queued-work";
+  f.register(sessionId);
+  const phone = { ...f.auth, principal: "mobile:paired" };
+  const ask = async (action: object, auth = f.auth) =>
+    sessionV3[methods.queue].result.parse(await f.service.read(methods.queue,
+      { hostId: f.hostId, sessionId, action }, auth));
+  const read = { kind: "read" };
+  const base = await ask(read);
+  const push = (id: string) => ({
+    kind: "enqueue", generation: base.generation,
+    item: { id, inputId: id, text: id, payload: { private: "origin" } },
+  });
+  const { sub, notices } = await f.watch("a");
+  await ask(push("desktop"));
+  const peer = await ask(push("phone"), phone);
+  expect(peer.items[0]?.payload).toBeUndefined();
+  expect(peer.items[1]?.payload).toEqual({ private: "origin" });
+  await sub.flush();
+  expect(notices.some(n => n.method === "session-v2/session/upserted")).toBe(true);
+  expect(JSON.stringify(notices)).not.toContain('"private"');
+  const stamp = { generation: base.generation, expected: peer.version };
+  const moved = await ask({ kind: "move", id: "phone", to: 0, ...stamp });
+  await expect(ask({ kind: "cancel", id: "phone", ...stamp })).rejects.toBeDefined();
+  f.reopen();
+  expect(await ask(read)).toEqual(moved);
+  const claim = { kind: "claim", id: "phone", ...stamp, expected: moved.version, mode: "send" };
+  await expect(ask(claim)).rejects.toBeDefined();
+  const replies = await Promise.allSettled([ask(claim, phone), ask(claim, phone)]);
+  expect(replies.filter(r => r.status === "fulfilled")).toHaveLength(1);
+  f.reopen();
+  const held = await ask(read, phone);
+  expect(held.items[0]?.status).toBe("unconfirmed");
+  expect(held.token).toBeUndefined();
+  await expect(ask({ ...claim, expected: held.version }, phone)).rejects.toBeDefined();
+  const after = await ask({ kind: "cancel", id: "desktop", ...stamp, expected: held.version }, phone);
+  expect(after.items.map(i => i.id)).toEqual(["phone"]);
+  f.reopen();
+  expect(await ask(read, phone)).toEqual(after);
+  await expect(ask(push("desktop"))).rejects.toBeDefined();
+  f.state.allowWrite = false;
+  await expect(ask(push("other"))).rejects.toBeDefined();
+  f.hidden.add(sessionId);
+  await expect(ask(read)).rejects.toBeDefined();
+});
+test("a relay claims only the sender's exact prefix and reconciles acceptance after a crash", async () => {
+  const f = fixture();
+  const sessionId = "relay";
+  f.register(sessionId);
+  const ask = async (action: object, auth = f.auth) =>
+    sessionV3[methods.queue].result.parse(await f.service.read(methods.queue,
+      { hostId: f.hostId, sessionId, action }, auth));
+  const read = { kind: "read" };
+  const { generation } = await ask(read);
+  const enqueue = (id: string) => ({ kind: "enqueue", generation, item: { id, inputId: id, text: id } });
+  await ask(enqueue("first"));
+  await ask(enqueue("second"));
+  await ask(enqueue("foreign"), { ...f.auth, principal: "mobile:other" });
+  const snapshot = await ask(read);
+  const claim = { kind: "claim", generation, expected: snapshot.version, id: "first", mode: "send" };
+  await expect(ask({ ...claim, relay: ["second", "foreign"] })).rejects.toBeDefined();
+  await expect(ask({ ...claim, relay: ["missing"] })).rejects.toBeDefined();
+  f.state.pendingQuestions = 1;
+  await expect(ask({ ...claim, relay: ["second"] })).rejects.toBeDefined();
+  f.state.pendingQuestions = 0;
+  expect(await ask(read)).toEqual(snapshot);
+  const group = await ask({ ...claim, relay: ["second"] });
+  expect(group.items.map(i => i.status)).toEqual(["unconfirmed", "unconfirmed", "queued"]);
+  const key = { hostId: f.hostId, projectId: "a", sessionId, operationId: "first", inputId: "first" };
+  const reservation = f.store.inputReservation(key, ["r"], f.auth.principal, "digest");
+  if (reservation?.kind !== "reserved") throw Error("missing input reservation");
+  f.reopen();
+  expect((await ask(read)).items).toHaveLength(3);
+  expect(f.store.rememberInput(key, reservation.token, "turn")).toBe("turn");
+  f.reopen();
+  const recovered = await ask(read);
+  expect(recovered.items.map(i => i.id)).toEqual(["foreign"]);
+  expect(await ask(read)).toEqual(recovered);
+  await expect(ask({ kind: "resolve", id: "first", token: group.token, generation, outcome: "queued" }))
+    .rejects.toBeDefined();
+});
+
+test("an offer stays fenced until withdrawal or explicit recovery", async () => {
+  const f = fixture();
+  const sessionId = "offer";
+  f.register(sessionId);
+  const ask = async (action: object) => sessionV3[methods.queue].result.parse(
+    await f.service.read(methods.queue, { hostId: f.hostId, sessionId, action }, f.auth));
+  const { generation } = await ask({ kind: "read" });
+  const item = { id: "offer-id", inputId: "original", text: "later" };
+  const queued = await ask({ kind: "enqueue", generation, item });
+  const offer = { kind: "claim", generation, id: item.id, expected: queued.version, mode: "offer" };
+  const held = await ask(offer);
+  const retry = { kind: "retry", id: item.id, generation, expected: held.version };
+  await expect(ask(retry)).rejects.toBeDefined();
+  const settle = { kind: "resolve", generation, id: item.id, token: held.token };
+  const uncertain = await ask({ ...settle, outcome: "unconfirmed" });
+  expect(uncertain.items[0]?.status).toBe("unconfirmed");
+  const next = await ask({ ...retry, expected: uncertain.version });
+  expect(next.items[0]).toMatchObject({ ...item, status: "queued" });
+  const active = await ask({ ...offer, expected: next.version });
+  await expect(ask({ ...settle, outcome: "delivered" })).rejects.toBeDefined();
+  const released = await ask({ ...settle, token: active.token, outcome: "queued" });
+  expect(released.items[0]?.status).toBe("queued");
+});

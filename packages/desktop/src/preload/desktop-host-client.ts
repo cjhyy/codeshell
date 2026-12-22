@@ -584,6 +584,7 @@ export class DesktopHostClient {
       async (method, params, check) => {
         if (this.port !== port) throw rpcError(DesktopHostErrors.revoked, "Session port retired");
         check();
+        if (method === "session-v2/sessions/queue") return this.request(port, method, params);
         if (method === "session-v2/sessions/control") {
           const action = params.action as { kind: string; expectedRunId?: string };
           if (action.kind === "stop") this.cancelWorkPreflight(params.sessionId as string, action.expectedRunId);

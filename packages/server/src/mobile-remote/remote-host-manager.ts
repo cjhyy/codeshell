@@ -1258,7 +1258,8 @@ export class RemoteHostManager extends EventEmitter {
         await reader.stream.handle(method, params, reply);
         return;
       }
-      const write = method === directoryMethods.settings || method === directoryMethods.meta;
+      const write = method === directoryMethods.settings || method === directoryMethods.meta ||
+        method === directoryMethods.queue;
       const signal = write
         ? AbortSignal.any([
             reader.lifetime.signal,

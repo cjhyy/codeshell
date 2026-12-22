@@ -488,13 +488,14 @@ export function sessionV2Methods(
   if (directory && workspace) {
     for (const method of [
       directoryMethods.list,
+      directoryMethods.queue,
       directoryMethods.settings,
       directoryMethods.meta,
     ] as const) {
       const write = method !== directoryMethods.list;
       directoryReads.set(method, {
         ...(write && {
-          admission: true,
+          ...(method === directoryMethods.queue ? { historyRead: "session-v2" as const } : { admission: true }),
           sessionId(params) {
             const parsed = sessionV3[method].params.safeParse(params);
             if (!parsed.success || !("sessionId" in parsed.data)) throw new InvalidParams();
@@ -1000,6 +1001,7 @@ export function sessionV2Methods(
         directory &&
         (method === directoryMethods.list ||
           method === directoryMethods.settings ||
+          method === directoryMethods.queue ||
           method === directoryMethods.meta)
       ) {
         const result = await directory.service.read(

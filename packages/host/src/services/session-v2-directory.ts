@@ -59,6 +59,8 @@ const purgedTables = [
   "registered_sessions",
   "mobile_session_drafts",
   "session_inputs",
+  "session_turn_queue",
+  "session_queue_keys",
   "session_settings",
   "session_meta",
   "session_meta_context",
@@ -753,6 +755,8 @@ export class SessionV2Directory {
         "session_creation_receipts",
         "session_title_attempts",
         "session_inputs",
+        "session_turn_queue",
+        "session_queue_keys",
         "directory_writes",
       ])
         this.db.run(`UPDATE ${table} SET incarnation=? WHERE sessionId=? AND incarnation=?`, [

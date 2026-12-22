@@ -114,7 +114,7 @@ Claude 第五轮对 `ac836ee6c` 的静态复核为 PASS。交接时另有 11 项
 - `packages/core/src/protocol/session-v2.ts` 和 `packages/session-client/src/index.ts` 增加能力读取和带类型的控制动作。发送沿用 `submitInput`，桌面与 Web Hub 使用 `work`，旧摘要和输入回执仍能查证。
 - `packages/host/src/services/session-runtime.ts` 定义适配器和追加裁决。桌面的 `desktop-host/session-runtime.ts` 对接现有命令与运行时目录。配对手机在 `mobile-remote/session-runtime.ts` 转换原有命令。Hub 在授权后转交运行和停止，其他控制明确返回不支持。
 - 桌面选择模型时按绑定单独查询能力。追加已插入、仍可撤回、已排队、未知及过期五种结果分别处理。运行时返回非法结果按未知处理。停止仍核对所有者和轮次，无需重新读取已被移除的本地描述符。
-- 第 3 步再处理持久化与跨端队列。这里的 `queued` 表示 Host 决定继续保留当前待发项，客户端不得再复制一份。仍未接入的外部能力见上文优先级。
+- 第 2 步的 `queued` 表示 Host 决定继续保留当前待发项，客户端不得再复制一份。仍未接入的外部能力见上文优先级。
 
 ### 第 2 步复审
 
@@ -124,7 +124,7 @@ Claude 在 `22a5a9398` 指出一项阻塞 B-1。非归属窗口收到控制拒�
 
 ### 第 2 步终审
 
-Claude 对 `b1696330c` 的增量静态复核确认 N-1 已闭环，第 2 步整体 PASS，无新增阻塞。终审后另用临时夹具补验了等待期间原轮次仍在运行、结束、换轮及撤权四种情况，全部通过。详见[复核范围与剩余验证](session-unification-step2-20261222.md#终审与补验)。第 3 步尚未开始。
+Claude 对 `b1696330c` 的增量静态复核确认 N-1 已闭环，第 2 步整体 PASS，无新增阻塞。终审后另用临时夹具补验了等待期间原轮次仍在运行、结束、换轮及撤权四种情况，全部通过。详见[复核范围与剩余验证](session-unification-step2-20261222.md#终审与补验)。
 
 ### 第 2 步核对清单
 
@@ -132,11 +132,17 @@ Claude 对 `b1696330c` 的增量静态复核确认 N-1 已闭环，第 2 步整�
 2. **接通三家适配器**。复用 `packages/coding/src/external-runtimes/session-factory.ts` 的 `ExternalRuntimeSession` 与 `registry/descriptor.ts`。原生、Codex、Claude 实现同一契约。能力声明覆盖 Goal、权限模式和可选操作，无需等待模型发现。不要另建一套引擎注册表。
 3. **拆开模型与能力**。检查 `main/external-runtime-model-service.ts`、`renderer/app/useExternalRuntimeModels.ts`、`renderer/chat/composerModelPolicy.ts` 和 `renderer/App.tsx` 的 `commitModelChange`。把 `supportsGoal` 和 `permissionModes` 的判断迁到 Host 下发的有效能力。用空目录、读取失败、迟到的旧绑定响应验证，模型列表的变化不能替代引擎能力更新。
 4. **收掉旧分流**。逐个迁移 `desktop-host/ingress-methods.ts`、`host/composition/external-runtime-workbench.ts`、`main/external-runtime-renderer-commands.ts`、手机 `run.stop` 和 `useRunController.ts` 里的引擎判断。引擎名称仅用于展示。适配器内部可以继续使用各自的底层协议。
-5. **验证结果处理**。分别模拟已插入、明确不支持且未投递、结果未知、目标轮次过期。依次断言只插入一次、只排队一次、仅查回执、拒绝改投新轮。第 2 步由 Host 决定能否排队。持久化和跨端队列管理留到第 3 步。
+5. **验证结果处理**。分别模拟已插入、明确不支持且未投递、结果未知、目标轮次过期。依次断言只插入一次、只排队一次、仅查回执、拒绝改投新轮。第 2 步由 Host 决定能否排队。第 3 步继续复用该裁决。
 
 **保留现状中的关键区别**。Codex 的 `codex/runtime.ts` 已有 `steer`，调用 `turn/steer` 并携带 `expectedTurnId`。桌面在 `main/external-runtime-lifecycle.ts` 中用它回答运行中的 Goal 提问，Claude 不支持中途插入。保留已接通的目标答复路径。普通追加是否可插入要另行声明，Codex 可以暂时声明不支持。适配器将 `ExternalRuntimeSteerRejected` 转为确定未送达的结果，其他投递异常按未知处理，不得自动重发。
 
-第 3 到 6 步见目标架构。桌面队列在 `renderer/queuedInput.ts`，手机队列在 `main/mobile-remote/turn-queue-host.ts` 和 `packages/server/src/mobile-remote/turn-queue.ts`。
+## 第 3 步　跨端待发队列
+
+[核查、设计与验收记录](session-unification-step3-20261223.md)从 `33d1e18dd` 开始。历史、设置、输入回执和手机待确认键此前已持久化，缺的是尚未提交的正文与队列操作。
+
+- Host 在原目录数据库内保存队列和已用键。入口在 `packages/host/src/services/session-turn-queue.ts`，目录通知复用 `session-directory-subscriptions.ts`。
+- 新版工作会话统一使用 `packages/session-client/src/queue.ts`。桌面经 `renderer/app/useWorkQueue.ts` 接入，手机和 Hub 共用 `packages/web/src/hooks/useSessionQueue.ts`。同一 Host 才共享队列。
+- `renderer/queuedInput.ts` 仍有界面投影、未登记草稿和兼容逻辑。`main/mobile-remote/turn-queue-host.ts` 和 `packages/server/src/mobile-remote/turn-queue.ts` 保留旧协议及 CLI 房间路径。第 4 至 6 步见目标架构。
 
 ## 不能破坏的约定
 

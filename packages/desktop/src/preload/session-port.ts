@@ -285,7 +285,7 @@ export class DesktopSessionPort {
       // A control denial can refer to the turn owner alone. Older Hosts
       // also used -32010 for a stale draft or child grant. A denied read
       // or accessRevoked still retires the session.
-      const parentGrant = method !== "session-v2/sessions/control" &&
+      const parentGrant = method !== "session-v2/sessions/control" && method !== "session-v2/sessions/queue" &&
         method !== quickOpen && method !== quickClose &&
         method !== "session-v2/sessions/prepareDraft" && method !== "session-v2/sessions/discardDraft";
       if (!this.closed && parentGrant && errorCode(error) === DesktopHostErrors.revoked) {
@@ -631,7 +631,8 @@ export class DesktopSessionPort {
         throw revoked();
     };
     check();
-    if (method === "session-v2/sessions/control" || method === "session-v2/sessions/runtimeCapabilities") {
+    if (method === "session-v2/sessions/control" || method === "session-v2/sessions/queue" ||
+        method === "session-v2/sessions/runtimeCapabilities") {
       const request = sessionV3[method].params.parse(p);
       const target = "target" in request ? request.target : request;
       const current = () => {

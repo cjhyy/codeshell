@@ -219,6 +219,79 @@ describe("useRemoteApp session switching recovery", () => {
     return { hook, ws, host, sent: () => ws.sent.map((line) => JSON.parse(line)) };
   }
 
+  test("a busy phone work session uses Host order and only drains its own original input", async () => {
+    setupBrowser();
+    const hook = await renderHook(() => useRemoteApp());
+    const ws = FakeWebSocket.instances[0]!;
+    const host = new V3Host(ws, true);
+    host.rows = [v3Row("work")];
+    const method = "session-v2/sessions/queue";
+    const submit = "session-v2/sessions/submitInput";
+    let version = 1;
+    let n = 0;
+    const items: Record<string, unknown>[] = [
+      { id: "desk", inputId: "d", text: "desktop", createdAt: 1, mine: false, status: "queued" },
+    ];
+    host.answers[method] = ({ action }) => {
+      let token: string | undefined;
+      if (action.kind !== "read") version++;
+      if (action.kind === "enqueue")
+        items.push({ ...action.item, createdAt: 2, mine: true, status: "queued" });
+      if (action.kind === "move") items.unshift(...items.splice(1, 1));
+      if (action.kind === "cancel" || action.kind === "resolve")
+        items.splice(items.findIndex(i => i.id === action.id), 1);
+      if (action.kind === "claim") {
+        token = "phone-claim";
+        items[0]!.status = "unconfirmed";
+      }
+      return { result: { sessionId: "work", hostId: v3HostId, generation: "work-v1",
+        version, paused: false, items, ...(token && { token }) } };
+    };
+    const change = async (runState: "running" | "idle") => {
+      await act(async () => {
+        host.notify("session-v2/session/status", { subscriptionId: "body", n: ++n,
+          status: { sessionId: "work", runState, pending: { questions: [], approvals: [] } } });
+        host.notify("session-v2/synchronized", { subscriptionId: "body", n: ++n, watermark: n });
+        await host.drain(settle);
+      });
+    };
+    try {
+      await act(async () => {
+        ws.open();
+        ws.message({ type: "auth.ok", device: { id: "device-1" }, sessionReadHostId: v3HostId, capabilities: {} });
+        await host.drain(settle);
+        hook.result.current.selectSession("work");
+        await host.drain(settle);
+      });
+      await change("running");
+      await act(async () => {
+        const op = hook.result.current.sendChat({ text: "mobile", attachments: [] });
+        await host.drain(settle);
+        expect(await op).toBe(true);
+      });
+      const entries = hook.result.current.turnQueue!.entries;
+      expect(entries.map(i => [i.ownDevice, i.text])).toEqual([[false, "desktop"], [true, "mobile"]]);
+      const phone = entries[1]!;
+      expect(host.reads(submit)).toHaveLength(0);
+      await act(async () => {
+        hook.result.current.moveQueuedTurn!(phone.id, 0);
+        await host.drain(settle);
+      });
+      expect(hook.result.current.turnQueue!.entries[0]?.id).toBe(phone.id);
+      await change("idle");
+      await act(async () => { await host.drain(settle); });
+      await change("idle");
+      expect(host.reads(submit).map(r => r.params.inputId)).toEqual([phone.clientMessageId]);
+      expect(hook.result.current.turnQueue!.entries.map(i => i.text)).toEqual(["desktop"]);
+      await act(async () => {
+        hook.result.current.cancelQueuedTurn!("desk");
+        await host.drain(settle);
+      });
+      expect(hook.result.current.turnQueue!.entries).toEqual([]);
+      expect(host.reads(submit)).toHaveLength(1);
+    } finally { await hook.unmount(); }
+  });
+
   test("a failed work open stays with the conversation while browsing Mimi activity and retrying", async () => {
     let mimi = false;
     setupBrowser();

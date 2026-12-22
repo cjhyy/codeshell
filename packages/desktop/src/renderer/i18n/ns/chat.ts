@@ -196,6 +196,9 @@ export const chat = {
       },
       queue: {
         heading: "后续变更",
+        moveUp: "将第 {index} 条上移",
+        resume: "继续发送",
+        remote: "来自其他设备",
         guideAllAria: "打断当前轮，并把全部后续变更合并发送",
         guideAllTitle: "打断当前轮，并把全部后续变更合并成一条立即发送",
         guideAll: "全部引导",
@@ -618,6 +621,9 @@ export const chat = {
       },
       queue: {
         heading: "Follow-up changes",
+        moveUp: "Move item {index} up",
+        resume: "Resume queue",
+        remote: "From another device",
         guideAllAria: "Interrupt the current turn and merge all follow-up changes to send",
         guideAllTitle:
           "Interrupt the current turn and merge all follow-up changes into one message sent immediately",

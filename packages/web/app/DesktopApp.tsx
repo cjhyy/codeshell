@@ -1308,6 +1308,7 @@ export function useDesktopController(
           state: app.turnQueue,
           online: app.status === "online",
           currentPermissionMode: app.activeRoomId ? undefined : app.permissionMode,
+          move: app.moveQueuedTurn,
           cancel: (entryId) => app.cancelQueuedTurn?.(entryId),
           retry: (entryId) => app.retryQueuedTurn?.(entryId),
           resume: () => app.resumeTurnQueue?.(),

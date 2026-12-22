@@ -102,6 +102,7 @@ export type MobileHostReadMethod =
   | "initialize"
   | "session-v2/projects/list"
   | SessionInputMethod
+  | "session-v2/sessions/queue"
   | "session-v2/sessions/inputCapabilities"
   | "session-v2/sessions/openQuickChat"
   | "session-v2/sessions/closeQuickChat"
@@ -285,6 +286,7 @@ export function encodeSessionInputIntent({
 // Additional commands are probed after initialize. Older v3 peers strictly
 // validate both halves of the handshake, including the read method enum.
 const inputExtensions = [
+  "session-v2/sessions/queue",
   "session-v2/sessions/runtimeCapabilities",
   "session-v2/sessions/control",
   "session-v2/sessions/inputCapabilities",
@@ -341,6 +343,35 @@ const runtimeCapabilities = z.strictObject({
   compact: z.boolean(),
   handoff: z.boolean(),
 });
+// Queue commands share directory authority but do not expand the old hello enum.
+const queueItem = {
+  id: operationKey, inputId: operationKey, text: z.string().max(512 * 1024),
+  payload: z.record(z.string(), inputValue).optional(),
+};
+const queueFence = { generation: id, expected: revision };
+const queueAction = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("read") }),
+  z.strictObject({ kind: z.literal("enqueue"), generation: id,
+    item: z.strictObject(queueItem), priority: z.literal("goal").optional() }),
+  z.strictObject({ kind: z.literal("move"), ...queueFence, id: operationKey, to: revision }),
+  z.strictObject({ kind: z.literal("cancel"), ...queueFence, id: operationKey }),
+  z.strictObject({ kind: z.literal("retry"), ...queueFence, id: operationKey }),
+  z.strictObject({ kind: z.literal("pause"), ...queueFence }),
+  z.strictObject({ kind: z.literal("resume"), ...queueFence }),
+  z.strictObject({ kind: z.literal("claim"), ...queueFence, id: operationKey,
+    mode: z.enum(["offer", "send"]), relay: z.array(operationKey).min(1).max(19).optional() }),
+  z.strictObject({ kind: z.literal("resolve"), generation: id, id: operationKey, token: id,
+    outcome: z.enum(["queued", "delivered", "unconfirmed"]) }),
+]);
+const queueSnapshot = z.strictObject({
+  hostId: id, sessionId: id, generation: id, version: revision, paused: z.boolean(),
+  token: id.optional(),
+  items: z.array(z.strictObject({
+    ...queueItem, mine: z.boolean(), createdAt: revision,
+    status: z.enum(["queued", "unconfirmed"]),
+  })).max(20),
+});
+
 const goalExpected = { expectedGoalId: id, expectedRevision: revision };
 const control = z.discriminatedUnion("kind", [
   z.strictObject({
@@ -461,6 +492,10 @@ export const sessionV3 = {
     result: z.strictObject({ hostId: id, projects: z.array(project) }),
   },
   ...sessionV3Methods,
+  "session-v2/sessions/queue": {
+    params: z.strictObject({ hostId: id, sessionId: id, action: queueAction }),
+    result: queueSnapshot,
+  },
   "session-v2/sessions/runtimeCapabilities": {
     params: z.strictObject({
       hostId: id,
@@ -591,17 +626,18 @@ export class SessionNegotiation {
 
   methodAvailable(method: string): method is SessionHostMethod {
     if (!this.selected) return false;
+    if (method === "session-v2/sessions/queue") return !!this.readGrant(method);
     return this.reads.has(method) || inputCommands.some((name) => name === method);
   }
 
   /** Continuous reads keep their grants. Each new hello retires session watches. */
   readGrant(method: string) {
-    return this.reads.get(method);
+    return this.reads.get(method === "session-v2/sessions/queue" ? "session-v2/sessions/updateSettings" : method);
   }
 
   /** A new hello may have completed while this request was awaiting the Host. */
   acceptsResult(method: string, result: unknown, grant?: symbol): boolean {
-    if (grant !== undefined && grant !== this.reads.get(method)) return false;
+    if (grant !== undefined && grant !== this.readGrant(method)) return false;
     if (!this.methodAvailable(method)) return false;
     validateSessionV3HostResult(method, result);
     return true;

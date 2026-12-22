@@ -886,13 +886,18 @@ export class DesktopHostServer {
       // before admission, never reinterpret a failed dispatch as unsent.
       const spectator = sessionId && this.runtime.isTurnControl(method, params) &&
         !this.sessions.allows(sessionId, authority.identity.webContentsId);
+      // A shared view can arrange a draft or offer it to the current turn.
+      // Taking it for a new submission requires that window's admission.
+      const queueAction = method === directoryMethods.queue
+        ? params?.action as { kind?: string; mode?: string } : undefined;
+      const claiming = queueAction?.kind === "claim" && queueAction.mode === "send";
       guard = spectator
         ? { ...authority.captureHistoryRead(sessionId, "session-v2"), readOnlyTurn: true }
         : (handler.historyRead || handler.admission) && sessionId
           ? authority.captureHistoryRead(
               sessionId,
               replacing ? "external-lifecycle" :
-                handler.admission === true ? "admission" : handler.admission || handler.historyRead,
+                handler.admission === true || claiming ? "admission" : handler.admission || handler.historyRead,
             )
           : authority.capture(sessionId);
       pending.set(id, { guard, method, startedAt: performance.now(), delivery });

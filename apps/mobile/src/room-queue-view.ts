@@ -37,7 +37,7 @@ export function roomQueueView(app: QueueRoomApp, roomId: string) {
 
 type QueueSessionApp = Pick<
   PhoneApp,
-  "turnQueue" | "activeSessionId" | "status" | "accountAccessRequired" | "loading"
+  "turnQueue" | "moveQueuedTurn" | "activeSessionId" | "status" | "accountAccessRequired" | "loading"
 >;
 
 /** The visible Session's queue, listing every input this device has waiting on it. */
@@ -50,7 +50,7 @@ export function sessionQueueView(app: QueueSessionApp, sessionId: string) {
   )
     return undefined;
 
-  const entries = state.entries.filter((entry) => entry.ownDevice);
+  const entries = app.moveQueuedTurn ? state.entries : state.entries.filter((entry) => entry.ownDevice);
   const canControl =
     app.status === "online" && !app.accountAccessRequired && !app.loading.sessionHistory;
   return { state, entries, canControl, canResume: canResumeQueue(state, entries) };

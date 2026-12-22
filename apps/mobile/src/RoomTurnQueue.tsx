@@ -157,7 +157,7 @@ function TurnQueuePanel({
     <View style={styles.container}>
       <View style={styles.heading}>
         <Text accessibilityRole="header" style={ui.text}>
-          {t("roomQueueOwnCount", { count: entries.length })}
+          {t(app.moveQueuedTurn ? "sessionQueueCount" : "roomQueueOwnCount", { count: entries.length })}
         </Text>
         {canResume && app.resumeTurnQueue && (
           <Pressable
@@ -220,7 +220,17 @@ function TurnQueuePanel({
               )}
               {entry.message && <Text style={ui.muted}>{entry.message}</Text>}
               <View style={styles.actions}>
-                {app.cancelQueuedTurn && entry.status !== "dispatching" && (
+                {app.moveQueuedTurn && !entry.ownDevice && <Text style={ui.muted}>{t("sessionQueueOther")}</Text>}
+                {app.moveQueuedTurn && index > 0 && entry.status === "queued" && entries[index - 1]?.status === "queued" && (
+                  <Pressable accessibilityRole="button" disabled={disabled} style={ui.ghostButton}
+                    accessibilityLabel={t("sessionQueueMoveUp", { number: index + 1 })}
+                    onPress={() => {
+                      if (frame.canRun() && app.turnQueue === state) app.moveQueuedTurn?.(entry.id, index - 1);
+                    }}>
+                    <Text style={ui.ghostText}>↑</Text>
+                  </Pressable>
+                )}
+                {app.cancelQueuedTurn && entry.status !== "dispatching" && (entry.ownDevice || entry.status === "queued") && (
                   <Pressable
                     accessibilityRole="button"
                     accessibilityLabel={t("roomQueueCancelItem", { number: index + 1 })}

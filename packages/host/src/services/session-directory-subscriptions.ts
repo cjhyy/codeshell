@@ -17,6 +17,7 @@ type Watch = {
   projectId?: string;
   n: number;
   rows: Map<string, SessionDirectoryEntry>;
+  queueVersions?: Record<string, number>;
   versions: Map<string, number>;
   seen: Set<string>;
   version: number;
@@ -94,6 +95,7 @@ export class SessionDirectorySubscriptions {
       n: 0,
       version: directoryVersion,
       seen: new Set(),
+      queueVersions: snapshot.queueVersions,
       rows: new Map(snapshot.sessions.map((s) => [s.sessionId, s])),
       versions: new Map(Object.entries(snapshot.versions)),
     });
@@ -249,7 +251,10 @@ export class SessionDirectorySubscriptions {
             .map((row) => [row.sessionId, row]),
         );
         for (const [sessionId, row] of current) {
-          if (JSON.stringify(watch.rows.get(sessionId)) === JSON.stringify(row)) continue;
+          // Invalidate the existing authenticated view. No private payload or
+          // new wire field is exposed to older directory subscribers.
+          if (watch.queueVersions?.[sessionId] === snapshot.queueVersions?.[sessionId] &&
+              JSON.stringify(watch.rows.get(sessionId)) === JSON.stringify(row)) continue;
           if (++count > 4096) {
             this.resync = true;
             return;
@@ -267,6 +272,7 @@ export class SessionDirectorySubscriptions {
           watch.seen.delete(id);
         }
         watch.rows = current;
+        watch.queueVersions = snapshot.queueVersions;
         watch.versions =
           watch.projectId === undefined
             ? new Map(Object.entries(snapshot.versions))

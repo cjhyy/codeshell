@@ -1,4 +1,5 @@
 import { isSessionOperationUnsupported } from "@cjhyy/code-shell-session-client";
+import { useWorkQueue } from "./useWorkQueue";
 import { goalControls, offerWork, stopWork, withdrawWork } from "./sessionControls";
 import { acceptedTurn, followAcceptedTurn, untilTurnEnds } from "./acceptedTurns";
 import { workbenchDirectory } from "../workbenchDirectory";
@@ -307,7 +308,7 @@ export function useRunController({
     }
     pendingLaunchesRef.current.delete(bucket);
     const inputs = new Map(
-      (queuedInputs[bucket] ?? []).map((item): [string, RecoveryHeldInput] => [
+      (queuedInputs[bucket] ?? []).filter(item => !item.hostQueued).map((item): [string, RecoveryHeldInput] => [
         item.clientMessageId,
         item.unconfirmed ? { ...item, manualReviewOnly: "unconfirmed" } : item,
       ]),
@@ -320,7 +321,10 @@ export function useRunController({
       inFlightInputsRef.current.delete(version);
     }
     holdInputs(bucket, [...inputs.values()]);
-    setQueuedInputs((previous) => clearQueuedInput(previous, bucket));
+    setQueuedInputs(previous => {
+      const kept = previous[bucket]?.filter(i => i.hostQueued);
+      return kept?.length ? { ...previous, [bucket]: kept } : clearQueuedInput(previous, bucket);
+    });
     for (const item of inputs.values()) {
       steeredIdsRef.current.delete(item.id);
       injectedSteerIdsRef.current.delete(item.id);
@@ -367,18 +371,17 @@ export function useRunController({
       [activeBucket]: all.filter((item) => item.manualReviewOnly),
     };
     setHeldRecoveryInputs(heldRecoveryInputsRef.current);
-    setQueuedInputs((previous) =>
-      held.reduce(
-        (next, item) =>
-          enqueueQueuedInput(next, activeBucket, newQueuedId(), item.text, newQueuedId(), item),
-        previous,
-      ),
-    );
+    for (const item of held) queueInput(item.text, { ...item, bucket: activeBucket, clientMessageId: newQueuedId() });
   };
 
   // Queued ids that already asked a running external Goal to yield.
   const offering = useRef(new Map<string, Promise<unknown>>());
   const [offerRevision, refreshOffers] = useState(0);
+  const queueError = () => toast({ message: t("misc.app.requestRejected"), variant: "error" });
+  const workQueue = useWorkQueue(activeBucket, queuedInputs, {
+    set: setQueuedInputs, injected: injectedSteerIdsRef.current,
+    failed: queueError, wake: () => refreshOffers(v => v + 1),
+  });
   const goalYieldIdsRef = useRef(new Set<string>());
   const dispatchedGoalAnswers = useRef(new WeakSet<QueuedItem>());
   const handoffRef = useRef({ activeBucket, externalHandoffPending });
@@ -428,7 +431,7 @@ export function useRunController({
   const send = (text: string, options: Parameters<typeof sendTurn>[1] = {}): Promise<void> => {
     const bucket = options.bucket ?? activeBucket;
     if (
-      modelQueueRecovery.current.has(bucket) &&
+      (modelQueueRecovery.current.has(bucket) || workQueue.get(bucket)?.hasBacklog) &&
       !options.continueGoal &&
       !options.goalReplyKey &&
       !modelErrorFor(bucket)
@@ -491,6 +494,7 @@ export function useRunController({
       continueGoal?: boolean;
       goalReplyKey?: string;
       goalEnabled?: boolean;
+      onQueuedAccepted?: () => void;
       onUnsent?: (
         bucket: string,
         clientMessageId?: string,
@@ -822,6 +826,7 @@ export function useRunController({
         if (staged && !inputSubmitted) throw new Error("Launch not submitted");
         if (routeRevoked) throw new Error(t("misc.app.reselectSessionModel"));
         const turnId = acceptedTurnId(r);
+        if (turnId) sendOpts.onQueuedAccepted?.();
         const launched = inFlightInputsRef.current.get(launchVersion);
         // The turn may have ended before its acceptance was read.
         const running =
@@ -1028,6 +1033,7 @@ export function useRunController({
         settlingSteersRef.current.delete(id);
         // Dismissed, confirmed or resent by the user meanwhile.
         if (!steeredIdsRef.current.delete(id)) return;
+        workQueue.get(bucket)?.settle(id, removed ? "queued" : "unconfirmed");
         setQueuedInputs((prev) => setQueuedInputUnconfirmed(prev, bucket, id, !removed));
         if (removed) refreshOffers(v => v + 1);
       };
@@ -1043,6 +1049,10 @@ export function useRunController({
   const resendUnconfirmedInput = (id: string): void => {
     // Same message identity: the Host and Core ignore it if it did arrive.
     steeredIdsRef.current.delete(id);
+    if (queuedInputs[activeBucket]?.find(i => i.id === id)?.hostQueued) {
+      workQueue.get(activeBucket)?.resend(id);
+      return;
+    }
     setQueuedInputs((prev) => setQueuedInputUnconfirmed(prev, activeBucket, id, false));
   };
 
@@ -1073,7 +1083,7 @@ export function useRunController({
       recoveryBlocksRef.current.has(bucket)
     )
       return;
-    if (queuedInputs[bucket]?.some(item => offering.current.has(item.id))) return;
+    if (queuedInputs[bucket]?.some(item => offering.current.has(item.id) || item.awaitingRegistration)) return;
     if (settleUnconfirmedSteers(bucket)) return;
     const isRelay = relayingBuckets.has(bucket) && !modelQueueRecovery.current.has(bucket);
     // An unconfirmed message waits for the user; it neither blocks nor joins the rest.
@@ -1089,6 +1099,25 @@ export function useRunController({
         n.delete(bucket);
         return n;
       });
+    }
+    if (item?.hostQueued) {
+      if (item.otherSender || item.paused || item !== queuedInputs[bucket]?.[0]) return;
+      const view = workQueue.get(bucket);
+      const goal = mainChatRef.current[bucket]?.activeGoal;
+      if (item.goalReplyKey && goalReplyKey(goal ?? null, goalQuestionOf(goal ?? null)?.text) !== item.goalReplyKey) {
+        if (goal) view?.cancel(item.id);
+        return;
+      }
+      const relay = isRelay && !item.goalReplyKey && entries.every(i => i.hostQueued && !i.otherSender && !i.goalReplyKey)
+        ? drainQueuedInput({ [bucket]: entries }, bucket) : undefined;
+      view?.send(item, relay?.ids.slice(1) ?? [], (accepted, unsent) =>
+        submitInput(relay?.text ?? item.text, {
+          bucket, clientMessageId: item.clientMessageId,
+          displayText: relay?.displayText ?? item.displayText, attachments: relay?.attachments ?? item.attachments,
+          goalReplyKey: item.goalReplyKey, continueGoal: !!item.goalReplyKey, onQueuedAccepted: accepted,
+          onUnsent: () => { modelQueueRecovery.current.set(bucket, null); unsent(); },
+        }));
+      return;
     }
     if (item?.goalReplyKey) {
       if (dispatchedGoalAnswers.current.has(item)) return;
@@ -1114,7 +1143,7 @@ export function useRunController({
       }
       return;
     }
-    if (isRelay) {
+    if (isRelay && !entries.some(i => i.hostQueued)) {
       const { text, displayText, attachments, ids } = drainQueuedInput(
         { [bucket]: entries },
         bucket,
@@ -1298,6 +1327,8 @@ export function useRunController({
         continue;
       if (!queuedInputs[bucket]?.length || quickChatSessionIdFromBucket(bucket)) continue;
       if (!parsePanelBucket(bucket).sessionId || !queueReady(bucket)) continue;
+      const head = queuedInputs[bucket]?.[0];
+      if (head?.hostQueued && (head.paused || head.otherSender || head.unconfirmed)) continue;
       sendNextQueued(bucket);
       return; // one bucket per pass: its queue update re-runs this effect
     }
@@ -1364,27 +1395,35 @@ export function useRunController({
       ]);
       return;
     }
-    // No optimistic right-side bubble here. A queued draft lives ONLY in the
-    // left waiting panel (enqueueQueuedInput) until the engine consumes it and
-    // echoes steer_injected — the reducer then appends the real user bubble
-    // (types.ts steer_injected fallback). This matches Codex (queued = not
-    // shown in the feed; shown only once actually injected). The optimistic
-    // bubble was a workaround for TurnProcessGroupCard's missing user branch,
-    // now fixed, so it's no longer needed.
     if (attachments.length > 0) {
       toast({ message: t("chat.queue.attachmentsDeferred") });
     }
     const preservingOrder = modelQueueRecovery.current.has(bucket);
+    const awaitingRegistration = !!workbenchClient() && !isQuickChatBucket(bucket) && !!parsePanelBucket(bucket).sessionId;
     // A follow-up and start failure can arrive before React commits the queue.
     pendingLaunchesRef.current.get(bucket)?.followUps.add(id);
+    const view = workQueue.open(bucket);
+    if (view) {
+      const entry = { id, clientMessageId, text: trimmed, displayText, attachments, goalReplyKey: queueOpts.goalReplyKey };
+      void view.enqueue(entry).catch(() => {
+        queueError();
+        holdInputs(bucket, [{ ...entry, manualReviewOnly: "unconfirmed" }]);
+      });
+      return;
+    }
     setQueuedInputs((prev) => {
       if (preservingOrder && prev[bucket]?.some((item) => item.clientMessageId === clientMessageId))
         return prev;
-      return enqueueQueuedInput(prev, bucket, id, trimmed, clientMessageId, {
+      const next = enqueueQueuedInput(prev, bucket, id, trimmed, clientMessageId, {
         goalReplyKey: queueOpts.goalReplyKey,
         attachments,
         displayText,
       });
+      if (next !== prev && awaitingRegistration) {
+        const item = next[bucket]?.find(i => i.id === id);
+        if (item) item.awaitingRegistration = true;
+      }
+      return next;
     });
   };
 
@@ -1425,12 +1464,7 @@ export function useRunController({
       return;
     }
     revokeSteeredForRelay(bucket);
-    setQueuedInputs((prev) =>
-      enqueueQueuedInput(prev, bucket, newQueuedId(), text, forceOpts.clientMessageId, {
-        attachments: forceOpts.attachments,
-        displayText: forceOpts.displayText,
-      }),
-    );
+    queueInput(text, forceOpts);
     setRelayingBuckets((prev) => new Set(prev).add(bucket));
     stop(bucket, { relay: true });
   };
@@ -1466,7 +1500,8 @@ export function useRunController({
       pendingLaunchesRef.current.get(bucket)?.followUps.delete(item.id);
       steeredIdsRef.current.delete(item.id);
       injectedSteerIdsRef.current.delete(item.id);
-      setQueuedInputs((prev) => removeQueuedInputById(prev, bucket, item.id));
+      if (item.hostQueued) workQueue.get(bucket)?.cancel(id);
+      else setQueuedInputs((prev) => removeQueuedInputById(prev, bucket, item.id));
     };
     const engineSessionId = resolveEngineSessionIdForBucket(bucket);
     const pending = offering.current.get(id);
@@ -1504,6 +1539,7 @@ export function useRunController({
       return;
     const queued = queuedInputs[activeBucket];
     if (!queued || queued.length === 0) return;
+    if (queued[0]?.paused) return workQueue.get(activeBucket)?.resume();
     if (modelQueueRecovery.current.has(activeBucket)) {
       if (modelQueueBlocked(activeBucket))
         toast({ message: t("misc.app.reselectSessionModel"), variant: "error" });
@@ -1520,17 +1556,10 @@ export function useRunController({
     // else falls through to the running/active bucket. Without this the event
     // object reaches `bucket.indexOf` and throws — silently breaking Stop.
     const override = typeof bucketOverride === "string" ? bucketOverride : undefined;
-    // opts.relay = 引导打断 (handoff to a queued re-send). The compact stopped
-    // status preserves the interrupted turn's elapsed time and expanded output;
-    // the relayingBuckets marker set by the caller keeps
-    // liveTurnActive lit across the cancel→re-send gap. Keep an external
-    // Goal active through the interrupt.
-    // The composer Stop button belongs to the VIEWED conversation (its
-    // visibility is busy=busyKeys.has(activeBucket)), so default to activeBucket
-    // — NOT the global runningBucket ref, which points at whichever conversation
-    // sent last and would abort the wrong one when two run concurrently.
+    // Relay preserves the Goal. A normal Stop leaves pending work paused on the Host.
     const bucket = resolveStopBucket(override, activeBucket, runningBucketRef.current);
     if (!bucket) return;
+    if (!opts?.relay) workQueue.get(bucket)?.pause();
     const startedAt = busySinceRef.current.get(bucket);
     const launch = launchVersionsRef.current.get(bucket);
     const previous = stopping.current.get(bucket);
@@ -1712,12 +1741,16 @@ export function useRunController({
         if (!turn) continue;
         let queueOnly = false;
         for (const item of queuedInputs[bucket]!) {
+          if (item.otherSender || item.paused || item.awaitingRegistration) break;
           if (!canSteerQueuedItem(item)) queueOnly = true;
           const { id } = item;
           if (item.unconfirmed || goalYieldIdsRef.current.has(id) || injectedSteerIdsRef.current.has(id) ||
               steeredIdsRef.current.has(id) || offering.current.has(id)) continue;
+          const request = item.hostQueued ? workQueue.get(bucket)?.offer(item, turn, queueOnly)
+            : offerWork(engineSessionId, turn, item, queueOnly);
+          if (!request) continue;
           goalYieldIdsRef.current.add(id);
-          const offer = offerWork(engineSessionId, turn, item, queueOnly).then(kind => {
+          const offer = request.then(kind => {
             if (injectedSteerIdsRef.current.has(id)) return;
             if (kind === "pending") steeredIdsRef.current.add(id);
             else if (kind === "inserted") {
@@ -1930,6 +1963,7 @@ export function useRunController({
     forceSend,
     clearActiveQueuedInput,
     removeActiveQueuedInput,
+    moveQueuedInputUp: (id: string) => workQueue.get(activeBucket)?.moveUp(id),
     resendUnconfirmedInput,
     guideActiveQueuedInput,
     recoveringQueuedInput: modelQueueRecovery.current.has(activeBucket),

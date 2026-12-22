@@ -1,3 +1,4 @@
+import { useSessionQueue } from "./useSessionQueue.js";
 import { notifyFailure, notifyLocal, useRemoteNotice } from "./useRemoteNotice.js";
 import { sendMobileInput, MessageRejectedError, type PreparedMessage } from "./mobileInput.js";
 import {
@@ -1730,6 +1731,24 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     [probeRoom, sessionReads, setNotice, clearUncertain],
   );
 
+  const workId = !activeRoomId && workRead.selection?.phase === "ready" &&
+    workRead.selection.sessionId === activeSessionId ? activeSessionId : undefined;
+  const workQueue = useSessionQueue(sessionReads.queueClient, workId,
+    workSelectionRunning(workRead.selection, workId) || !workRead.selection?.session ||
+      workRead.selection.session.status?.runState === "unknown" || socket.status !== "online",
+    async entry => {
+      if (!workId || !entry.payload || boundSessionRef.current !== workId) return "unconfirmed";
+      const scope = await sessionReads.inputScope(workId);
+      const receipt = await sessionReads.submitInput(scope, entry.inputId, entry.payload);
+      if (receipt.status === "accepted" || receipt.status === "rejected") {
+        sessionReads.forgetInput(entry.inputId);
+        void sessionReads.refresh();
+      }
+      if (receipt.status === "rejected") setNotice(receipt.message);
+      return receipt.status === "accepted" ? "delivered" : "unconfirmed";
+    }, () => notifyLocal(setNotice, "mobile.notice.checkSession"));
+  const workQueueRef = useRef(workQueue);
+  workQueueRef.current = workQueue;
   const sendChat = useCallback<RemoteApp["sendChat"]>(
     (input) =>
       sendMobileInput(
@@ -1762,6 +1781,14 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
           roomRecovery,
           composerGeneration,
           sessionReads,
+          queueWork: async (id, key, text, payload) => {
+            const queue = workQueueRef.current;
+            const snapshot = queue.state;
+            if (!workSelectionRunning(sessionReads.getSnapshot().selection, id) &&
+                !(snapshot?.sessionId === id && (snapshot.paused || snapshot.items.length))) return false;
+            await queue.enqueue(id, key, text, payload);
+            return true;
+          },
           socket,
           setNotice,
           beginMobileUpload,
@@ -1804,6 +1831,9 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       return;
     }
     // Name the turn on screen, so a late Stop cannot end the one after it.
+    const queue = workQueueRef.current;
+    if (queue.state?.sessionId === boundSessionRef.current && queue.state?.items.length)
+      queue.edit(q => q.pause());
     const { selection } = sessionReads.getSnapshot();
     const turn =
       selection?.sessionId === boundSessionRef.current ? selection?.session?.turns.at(-1) : undefined;
@@ -2281,7 +2311,18 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   const controlTurnQueue = useCallback(
     (action: "queue.cancel" | "queue.retry" | "queue.resume" | "queue.clear", entryId?: string) => {
       const target = turnQueueTargetRef.current;
-      if (!target || !turnQueueSupportedRef.current) return;
+      if (!target) return;
+      const queue = workQueueRef.current;
+      if (target.kind === "session" && queue.state?.sessionId === target.sessionId) {
+        if (action === "queue.clear") return queue.clear();
+        queue.edit(async q => {
+          if (action === "queue.resume") await q.resume();
+          else if (action === "queue.cancel" && entryId) await q.cancel(entryId);
+          else if (entryId) await q.retry(entryId);
+        });
+        return;
+      }
+      if (!turnQueueSupportedRef.current) return;
       const sent =
         action === "queue.cancel" || action === "queue.retry"
           ? !!entryId && socket.send({ type: action, target, entryId })
@@ -2300,7 +2341,8 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   );
   const resumeTurnQueue = useCallback(() => controlTurnQueue("queue.resume"), [controlTurnQueue]);
   const clearTurnQueue = useCallback(() => controlTurnQueue("queue.clear"), [controlTurnQueue]);
-  const turnQueue = turnQueueTarget ? turnQueues[turnQueueTargetId] : undefined;
+  const shared = workQueue.state;
+  const turnQueue = workQueue.display ?? (turnQueueTarget ? turnQueues[turnQueueTargetId] : undefined);
   const composer = useComposerCatalog({
     generation:
       socket.status === "online" &&
@@ -2361,8 +2403,9 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
 
   return {
     ...composer,
-    turnQueueSupported,
-    turnQueue: turnQueueSupported ? turnQueue : undefined,
+    turnQueueSupported: !!shared || turnQueueSupported,
+    turnQueue: shared || turnQueueSupported ? turnQueue : undefined,
+    moveQueuedTurn: shared ? (id, to) => workQueue.edit(q => q.move(id, to)) : undefined,
     cancelQueuedTurn,
     retryQueuedTurn,
     resumeTurnQueue,

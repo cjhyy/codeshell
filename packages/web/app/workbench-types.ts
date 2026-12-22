@@ -92,7 +92,7 @@ export interface WorkbenchController {
   newPanelSession?: () => Promise<string>;
   /** True only after the current draft has been accepted by the local sender. */
   compaction?: { available: boolean; pending: boolean; message?: string; submit: () => void };
-  send: (options?: { modelTraceSource?: string }) => boolean;
+  send: (options?: { modelTraceSource?: string; queue?: boolean }) => boolean;
   stop: () => void;
   addFiles: (files: FileList | null) => void | Promise<void>;
   refreshSessions: () => void | Promise<void>;
@@ -154,6 +154,7 @@ export interface WorkbenchTurnQueue {
   online: boolean;
   /** The composer's current permission choice, to label entries queued under another one. */
   currentPermissionMode?: string;
+  move?: (id: string, to: number) => void;
   cancel: (entryId: string) => void;
   retry: (entryId: string) => void;
   resume: () => void;

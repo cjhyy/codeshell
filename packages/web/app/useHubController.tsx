@@ -45,6 +45,7 @@ import { SessionDrafts } from "./drafts.js";
 import { HubApprovalCard } from "./HubApprovalCard.js";
 import { captureApiScope, type ApiScope } from "./api-context.js";
 import { HubQuickChat } from "./HubQuickChat.js";
+import { hubInput, useHubQueue } from "./hub-session/queue.js";
 import { HubSessionLink } from "./hub-session/link.js";
 import { HubSessionError, hubAccessRefused, hubNotSent } from "./hub-session/transport.js";
 import type { HubOptimisticInput } from "./hub-session/types.js";
@@ -1073,7 +1074,17 @@ export function useHubController({
     setReplayNote(null);
   };
 
-  const send = (options?: { modelTraceSource?: string }): boolean => {
+  const blocked = (id: string) => runPending.current.has(id) || liveRuns.current.has(id) ||
+    chat.run === "running" || chat.run === "waiting" || uncertainSubmissions.current.has(id) ||
+    Object.values(approvalState).some(({ payload }) =>
+      (!payload.sessionId || payload.sessionId === id) && !isDeferredQuestion(payload));
+  const workQueue = useHubQueue({
+    link, sessionId: activeId, online: connection === "open", drafts: draftStore.current,
+    mounted: () => mounted.current, active: () => mounted.current && activeIdRef.current === activeId,
+    sync: syncDraft, confirm: confirmSession, error: setError,
+    busy: blocked(activeId) || compaction.pending.has(activeId),
+  });
+  const send = (options?: { modelTraceSource?: string; queue?: boolean }): boolean => {
     const currentDraft = draftStore.current.get(activeIdRef.current);
     const text = currentDraft.text.trim();
     const client = clientRef.current;
@@ -1099,19 +1110,9 @@ export function useHubController({
       if (loadingTarget?.sessionId !== sessionId) void loadTranscript(sessionId);
       return false;
     }
-    if (
-      runPending.current.has(sessionId) ||
-      liveRuns.current.has(sessionId) ||
-      chat.run === "running" ||
-      chat.run === "waiting" ||
-      Object.values(approvalState).some(
-        (a) =>
-          (!a.payload.sessionId || a.payload.sessionId === sessionId) &&
-          !isDeferredQuestion(a.payload),
-      ) ||
-      uncertainSubmissions.current.has(sessionId)
-    )
-      return false;
+    if (options?.queue) return !uncertainSubmissions.current.has(sessionId) &&
+      workQueue.enqueue(browserId(), text, options.modelTraceSource);
+    if (workQueue.pending || blocked(sessionId)) return false;
     // Input sent from this selection is on screen: the next turn continues it.
     context.show(sessionId);
     activeIdRef.current = sessionId;
@@ -1130,12 +1131,7 @@ export function useHubController({
     syncDraft(sessionId);
     setError("");
     setChat((prev) => ({ ...showSubmission(prev, submission), run: "running" }));
-    const intent = {
-      task: text,
-      displayText: text,
-      ...(options?.modelTraceSource ? { modelTraceSource: options.modelTraceSource } : {}),
-      ...(attachments.length ? { uploadIds: attachments.map((file) => file.id) } : {}),
-    };
+    const intent = hubInput(text, attachments, options?.modelTraceSource);
     const isCurrent = () =>
       mounted.current && clientRef.current === client && currentInputScope(submission.scope);
     const sendInput = async () => {
@@ -1259,6 +1255,7 @@ export function useHubController({
     const sessionId = activeIdRef.current;
     const client = clientRef.current;
     if (!client || connection !== "open" || cancelPending.current.has(sessionId)) return;
+    workQueue.pause();
     cancelPending.current.add(sessionId);
     setError("", sessionId);
     void (link ? link.cancel(sessionId) : client.cancel(sessionId))
@@ -1424,6 +1421,7 @@ export function useHubController({
       draftStore.current.unsent().length > 0 || submissions.current.size > 0 || hasUncertain,
     localDrafts: localDrafts.map((item) => ({ ...item, cwd: workspaceCwd })),
     uncertain: uncertainSubmissions.current.has(activeId),
+    turnQueue: workQueue.panel,
     running,
     approvals: Object.values(approvalState).map((a) => ({
       id: a.payload.requestId,

@@ -634,7 +634,7 @@ export function Workbench({
       composerHistory.reset();
       return;
     }
-    if (controller.send()) {
+    if (queueing ? controller.send({ queue: true }) : controller.send()) {
       composerHistory.reset();
       latest.resume();
     }

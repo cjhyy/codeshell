@@ -550,6 +550,24 @@ test.each(["before output", "after completion", "cold after user row"])(
           (await request(second, id, "session-v2/sessions/getInputReceipt", key)).result,
         ).toEqual(receipt);
       expect(dispatch.map((row) => row.inputId)).toEqual([key.inputId]);
+      if (window === "after completion") {
+        // The browser and another tab share one queue, independent of the run receipt.
+        const queue = "session-v2/sessions/queue";
+        const target = { hostId, sessionId: key.sessionId };
+        const read = await request(second, "queue-list", queue, { ...target, action: { kind: "read" } });
+        expect(read.result).toMatchObject({ ...target, items: [] });
+        const generation = read.result.generation;
+        const queued = await request(second, "queue-add", queue, { ...target, action: {
+          kind: "enqueue", generation, item: { id: "next", inputId: "next", text: "later" },
+        } });
+        expect(queued.result).toMatchObject({ items: [{ text: "later", mine: true }] });
+        const other = await request(observer, "queue-watch", queue, { ...target, action: { kind: "read" } });
+        expect(other.result).toEqual(queued.result);
+        const removed = await request(observer, "queue-drop", queue, { ...target, action: {
+          kind: "cancel", generation, id: "next", expected: other.result.version,
+        } });
+        expect(removed.result).toMatchObject({ items: [] });
+      }
     } finally {
       db.close();
     }

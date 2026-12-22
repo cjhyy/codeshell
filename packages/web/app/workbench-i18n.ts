@@ -388,6 +388,7 @@ const messages = {
     "Queued messages run in order when the current task ends.",
   ],
   queueCountAria: ["待执行消息，共 {count} 条", "Queued messages ({count})"],
+  queueMoveUp: ["将第 {number} 条上移", "Move item {number} up"],
   queueHeading: ["待执行", "Queued"],
   retryAndResume: ["重试并继续", "Retry and resume"],
   resumeQueue: ["继续执行", "Resume"],

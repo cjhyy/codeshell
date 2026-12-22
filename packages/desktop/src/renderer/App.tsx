@@ -3032,7 +3032,8 @@ function App() {
                     queuedInputItems={queuedFollowUps.map((i) => ({
                       text: i.displayText ?? i.text,
                       attachments: i.attachments,
-                      unconfirmed: i.unconfirmed,
+                      unconfirmed: i.unconfirmed, otherSender: i.otherSender, paused: i.paused,
+                      moveUp: i.hostQueued ? () => runController.moveQueuedInputUp(i.id) : undefined,
                     }))}
                     onResendQueuedInput={(index) => {
                       const item = queuedFollowUps[index];

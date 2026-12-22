@@ -1,0 +1,101 @@
+import type { MobileTurnQueueState } from "@cjhyy/code-shell-core";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { SessionQueue, type QueueItem, type QueueSnapshot, type SessionClient } from "../session/client.js";
+
+type Delivery = "delivered" | "unconfirmed";
+type Binding = { queue: SessionQueue; state: QueueSnapshot };
+type WorkQueue = {
+  state?: QueueSnapshot;
+  display?: MobileTurnQueueState;
+  enqueue(sessionId: string, key: string, text: string, input: object): Promise<void>;
+  edit(action: (queue: SessionQueue) => Promise<void>): void;
+  clear(): void;
+};
+
+function displayQueue(snapshot: QueueSnapshot): MobileTurnQueueState {
+  return {
+    target: { kind: "session", sessionId: snapshot.sessionId },
+    epoch: snapshot.generation, revision: snapshot.version, paused: snapshot.paused ? "stopped" : undefined,
+    entries: snapshot.items.map(i => ({
+      id: i.id, clientMessageId: i.inputId, text: i.text, createdAt: i.createdAt, ownDevice: i.mine,
+      attachments: Array.isArray(i.payload?.attachments) ? i.payload.attachments.flatMap(a => {
+        if (!a || typeof a !== "object" || Array.isArray(a)) return [];
+        const { name, size, mime, clientId } = a;
+        return typeof name === "string" && typeof size === "number" &&
+          typeof clientId === "string" && typeof mime === "string" ? [{ clientId, name, size, mime }] : [];
+      }) : [],
+      status: i.status === "unconfirmed" ? "uncertain" : "queued",
+    })),
+  };
+}
+
+/** A selected, authorized work session. No room state, no offline spool.
+ * Each submission stays on the connection and principal that claimed it. */
+export function useSessionQueue(
+  client: SessionClient | undefined,
+  sessionId: string | undefined,
+  busy: boolean,
+  deliver: (entry: QueueItem) => Promise<Delivery>,
+  failed: () => void,
+): WorkQueue {
+  const current = useRef<SessionQueue | undefined>(undefined);
+  const [view, setView] = useState<Binding>();
+  const [revision, wake] = useState(0);
+  const latest = useRef({ busy, deliver, failed, sessionId, client });
+  latest.current = { busy, deliver, failed, sessionId, client };
+  useEffect(() => {
+    setView(undefined);
+    if (!client || !sessionId) return;
+    const queue = new SessionQueue(client, sessionId, state => {
+      if (current.current === queue) setView(state && { queue, state });
+    });
+    current.current = queue;
+    return () => { current.current = undefined; queue.close(); };
+  }, [client, sessionId]);
+
+  const bound = view?.queue.sessionId === sessionId && view?.queue === current.current ? view : undefined;
+  const submitting = useRef(new Set<SessionQueue>()).current;
+  useEffect(() => {
+    const entry = bound?.state.items[0];
+    if (!bound || busy || bound.state.paused || !entry?.mine || entry.status !== "queued") return;
+    const { queue, state } = bound;
+    if (submitting.has(queue) || queue.state !== state) return;
+    const currentSelection = () => current.current === queue && latest.current.sessionId === sessionId &&
+      latest.current.client === client && !latest.current.busy;
+    submitting.add(queue);
+    void (async () => {
+      const finish = await queue.claim(entry.id, "send");
+      if (!currentSelection()) return finish("queued");
+      let outcome: Delivery = "unconfirmed";
+      try { outcome = await latest.current.deliver(entry); }
+      finally { await finish(outcome); }
+    })().catch(() => {
+      if (currentSelection() && queue.state?.items[0]?.status === "unconfirmed") latest.current.failed();
+    }).finally(() => {
+      submitting.delete(queue);
+      if (current.current === queue && state !== queue.state) wake(n => n + 1);
+    });
+    // A busy Host can outlive its last visible turn. Recheck the head, never retry a submit.
+    const timer = setInterval(() => {
+      if (currentSelection() && !submitting.has(queue)) wake(n => n + 1);
+    }, 3000);
+    return () => clearInterval(timer);
+  }, [bound, sessionId, busy, revision, client, submitting]);
+
+  async function enqueue(id: string, key: string, text: string, input: object) {
+    const queue = current.current;
+    if (!queue || queue.sessionId !== id || latest.current.sessionId !== id)
+      throw Error("Session queue unavailable");
+    await queue.enqueue({ id: key, inputId: key, text, payload: JSON.parse(JSON.stringify(input)) });
+  }
+  function edit(action: (queue: SessionQueue) => Promise<void>) {
+    if (!bound || bound.queue !== current.current || bound.state !== bound.queue.state) return failed();
+    void action(bound.queue).catch(failed);
+  }
+  const display = useMemo(() => bound && displayQueue(bound.state), [bound]);
+  function clear() {
+    const ids = bound?.state.items.filter(i => i.status === "queued").map(i => i.id) ?? [];
+    edit(async q => { for (const id of ids) await q.cancel(id); });
+  }
+  return { state: bound?.state, display, enqueue, edit, clear };
+}

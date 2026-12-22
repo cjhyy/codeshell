@@ -24,6 +24,7 @@ export type PhoneApp = Pick<
   | "subagents"
   | "turnQueue"
   | "retryQueuedTurn"
+  | "moveQueuedTurn"
   | "cancelQueuedTurn"
   | "resumeTurnQueue"
   | "sessionCreationFailures"

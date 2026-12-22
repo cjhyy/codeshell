@@ -468,11 +468,11 @@ async function unverifiedInput(
       socket().readyState = 1;
       socket().onopen?.();
     });
-  const attempt = async (text: string) => {
+  const attempt = async (text: string, queue?: boolean) => {
     await step(() => app().setDraft(text));
     let sent = false;
     await step(() => {
-      sent = app().send();
+      sent = app().send(queue ? { queue } : undefined);
     });
     return sent;
   };
@@ -601,6 +601,20 @@ test("an accepted receipt does not unlock a Session the Host still runs", async 
   expect(f.app().chat.run).toBe("running");
   expect(await f.attempt("follow")).toBe(false);
   expect(f.tasks()).toEqual(["A"]);
+});
+
+test("explicitly queued Hub work waits for the new run to end and drains only once", async () => {
+  const f = await unverifiedInput(false, "held");
+  await f.status(true, 5);
+  expect(await f.attempt("blocked", true)).toBe(false);
+  await f.releaseReceipts();
+  expect(await f.attempt("follow", true)).toBe(true);
+  expect(f.tasks()).toEqual(["A"]);
+  expect(f.app().turnQueue?.state?.entries.map(e => e.text)).toEqual(["follow"]);
+  await f.status(false, 6);
+  expect(f.tasks()).toEqual(["A", "follow"]);
+  await f.status(false, 7);
+  expect(f.tasks()).toEqual(["A", "follow"]);
 });
 
 test("an accepted receipt does not undo a newer run start", async () => {

@@ -75,6 +75,20 @@ function observePorts({ app, MessageChannelMain, session, ipcMain, utilityProces
       const calls = [];
       ports.push({ generation, calls });
       const pending = new Map();
+      // A second controller on this fixture port. Its replies must not be
+      // passed to the workbench, which should learn edits from the Host.
+      let sequence = 0;
+      const edits = new Map();
+      globalThis.fixtureQueue = (params) => new Promise((resolve, reject) => {
+        const id = "fixture-queue-" + ++sequence;
+        const timer = setTimeout(() => reject(Error("No fixture queue reply")), 10000);
+        edits.set(id, reply => {
+          clearTimeout(timer);
+          if (reply.error) reject(Error(JSON.stringify(reply.error)));
+          else resolve(reply.result);
+        });
+        host.postMessage({ jsonrpc: "2.0", id, method: "session-v2/sessions/queue", params });
+      });
       client.on("message", ({ data, ports }) => {
         const { method, id, params: p } = data;
         if (
@@ -87,6 +101,7 @@ function observePorts({ app, MessageChannelMain, session, ipcMain, utilityProces
               reattaching: !!firstRef && p.ref === firstRef,
             }),
             ...(method === "session-v2/sessions/subscribe" && { since: p.since }),
+            ...(method === "session-v2/sessions/queue" && { action: p.action.kind }),
             versions: p.sessionVersions,
             hostId: p.hostId,
             projectId: p.projectId,
@@ -104,6 +119,11 @@ function observePorts({ app, MessageChannelMain, session, ipcMain, utilityProces
       host.on("message", ({ data, ports }) => {
         if (data.method === "host/workSessionRegistered")
           calls.push({ method: data.method, sessionId: data.params.sessionId });
+        if (edits.has(data.id)) {
+          edits.get(data.id)(data);
+          edits.delete(data.id);
+          return;
+        }
         const call = pending.get(data.id);
         if (call) {
           const r = data.result;
@@ -290,6 +310,12 @@ async function exercise(order) {
       await win.locator(`[data-model-key="${key}"]:visible`).first().waitFor({ state: "hidden" });
       await chat.locator(`button[data-active-model="${key}"]:visible`).first().waitFor();
     }
+    const queue = async (action) => {
+      const hostId = (await ports()).at(-1).calls.find(c => c.method === "initialize" && c.host)?.host;
+      assert.ok(hostId && report.sessionId);
+      return app.evaluate((_, params) => globalThis.fixtureQueue(params), { hostId, sessionId: report.sessionId, action });
+    };
+    const queueFence = ({ generation, version }) => ({ generation, expected: version });
     async function send(i) {
       if (i) {
         await chat.getByText(answers[0], { exact: true }).first().waitFor();
@@ -348,6 +374,22 @@ async function exercise(order) {
         assert.equal(await running.getAttribute("data-turn-id"), first);
         assert.equal(await prose.getAttribute("data-item-id"), item);
         await shot("stream-next");
+        if (order === "queue-restart") {
+          report.sessionId = (await acceptedTurn(first)).sessionId;
+          const initial = await queue({ kind: "read" });
+          assert.equal(initial.items.length, 0);
+          await queue({ kind: "pause", ...queueFence(initial) });
+          await chat.getByText(/正在读取此会话的模型/).waitFor({ state: "hidden" });
+          await box.fill(inputs[1]);
+          await box.press("Enter");
+          assert.equal(await box.inputValue(), "");
+          await win.locator('[data-chat-variant="main"][data-queued-input="true"]').waitFor();
+          const saved = await queue({ kind: "read" });
+          assert.equal(saved.paused, true);
+          assert.equal(saved.items.length, 1);
+          assert.equal(saved.items[0].text, inputs[1]);
+          report.nextInput = saved.items[0].inputId;
+        }
         finish.resolve();
       }
       const completed = feed.locator('[data-turn-status="completed"]').nth(i);
@@ -503,6 +545,38 @@ async function exercise(order) {
       await history.waitFor({ state: "hidden" });
     }
     await send(0);
+    if (order === "queue-restart") {
+      const before = await fixture.assertWorker(app);
+      const pid = await app.evaluate(() => {
+        const child = globalThis.workbenchHost;
+        const id = child?.pid;
+        if (!id || !child.kill()) throw Error("Could not stop fixture Host");
+        return id;
+      });
+      await waitForAsyncFunction(app, (_, previous) =>
+        globalThis.workbenchHost?.pid !== previous && globalThis.workbenchPorts.length > 1 &&
+        globalThis.workbenchPorts.at(-1).calls.some(c => c.method === "session-v2/sessions/queue" && c.settled && !c.error),
+        pid, { timeout: 23000 });
+      await chat.getByText(inputs[1], { exact: true }).first().waitFor();
+      const restored = await queue({ kind: "read" });
+      assert.equal(restored.paused, true);
+      assert.equal(restored.items[0]?.inputId, report.nextInput);
+      const launches = async () => (await ports()).flatMap(p => p.calls).filter(c => c.method === submit);
+      assert.equal((await launches()).length, 1);
+      await queue({ kind: "resume", ...queueFence(restored) });
+      // The new utility process starts its own worker. Check its isolation
+      // receipt before allowing that worker to receive any protocol input.
+      await fixture.assertWorker(app, { minimumWorkers: before.spawned.length + 1 });
+      await feed.getByText(answers[1], { exact: true }).first().waitFor({ timeout: 23000 });
+      const next = await turns.last().getAttribute("data-turn-id");
+      assert.equal((await acceptedTurn(next)).inputId, report.nextInput);
+      assert.equal((await launches()).length, 2);
+      assert.deepEqual(delivered.map(d => d.turn), [0, 1]);
+      assert.deepEqual((await queue({ kind: "read" })).items, []);
+      await shot("resumed");
+      console.log("PASS", order);
+      return;
+    }
     if (order === "chat-first") {
       await visit(true);
       await button(history, "新会话").click();
@@ -678,14 +752,17 @@ async function exercise(order) {
   }
 }
 const failures = [];
-for (const order of [
+const orders = [
+  "queue-restart",
   "draft-reconnect",
   "draft-discard",
   "draft-picked",
   "draft-default",
   "chat-first",
   "history-first",
-])
+];
+if (process.argv[3]) assert.ok(orders.includes(process.argv[3]));
+for (const order of process.argv[3] ? [process.argv[3]] : orders)
   await exercise(order).catch((e) => {
     console.error(order, e);
     failures.push(e);
