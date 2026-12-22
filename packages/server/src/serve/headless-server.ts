@@ -28,7 +28,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { WebSocketServer, type WebSocket } from "ws";
 import { CONTRACTS, SessionManager, SettingsManager } from "@cjhyy/code-shell-core";
 import { SessionOutputCoverageStore, readOutputJournal } from "@cjhyy/code-shell-core/internal";
-import { sessionVersion3, validateSessionV3HostResult } from "@cjhyy/code-shell-core/session-v2";
+import { routeHubSessionInput } from "./hub-session-route.js";
 import { AccessPasscode } from "../mobile-remote/access-passcode.js";
 import { resolveSafe } from "../mobile-remote/mobile-static.js";
 import { streamStaticFile } from "../static-files.js";
@@ -813,6 +813,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
     sessionRootDir,
     workspaceCwd,
     (id) => isRunning(id) || isCompacting(id) || leases.hasSession(id),
+    hubInputs?.quick.deleteParent,
   );
   bridge.subscribeLines(routeWorkerLine);
 
@@ -1214,44 +1215,13 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
             });
           return;
         }
-        try {
-          const action = hubInputs.handle(
-            method,
-            parsed.params,
-            identity.username,
-            sessionProtocol,
-          );
-          if (!action) return;
-          const reply = (answer: { result: unknown } | { error: unknown }) => {
-            if (
-              sessionProtocol.version === sessionVersion3 &&
-              method !== "initialize" &&
-              "result" in answer
-            )
-              validateSessionV3HostResult(method, answer.result);
-            sendToTab(ws, JSON.stringify({ jsonrpc: "2.0", id, ...answer }), "session-input");
-          };
-          if (!("run" in action) || !action.run) {
-            reply(action);
-            return;
-          }
-          const { run } = action;
-          const { handedOff, receipt } = inputDispatcher.submit(run, (input) =>
-            routeMessage({ jsonrpc: "2.0", id, method: "agent/run", params: run.params }, input),
-          );
-          pendingReads++;
-          const answered = receipt
-            .then((receipt) => reply({ result: { receipt } }))
-            .catch(() => {
-              log("session-input.route_failed");
-              sendToTab(ws, hostQueryError(id, -32000, "Hub session request could not be verified"), "session-input");
-            })
-            .finally(() => { pendingReads--; });
-          // This tab's next frame follows the hand-off, not the worker's answer.
-          await Promise.race([handedOff, answered]);
-        } catch {
-          sendToTab(ws, hostQueryError(id, -32000, "Hub session request could not be verified"), "session-input");
-        }
+        return routeHubSessionInput(
+          hubInputs, sessionProtocol, inputDispatcher,
+          { id, method, params: parsed.params, username: identity.username },
+          (params, input) => routeMessage({ jsonrpc: "2.0", id, method: "agent/run", params }, input),
+          (line) => { if (connected()) sendToTab(ws, line, "session-input"); },
+          (delta) => { pendingReads += delta; },
+        );
       };
       const routeMessage = async (parsed: BrowserRequest, input?: InputDispatch): Promise<void> => {
         const routeReply: typeof sendToTab = (tab, line, context) => {
@@ -1765,6 +1735,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
         log("tab.closed", { tabs: tabs.size });
       });
       ws.on("error", () => {
+        sessionProtocol.directory?.disconnect();
         tabs.delete(ws);
         tabAuth.delete(ws);
         leases.releaseHolder(holderId);
@@ -1841,6 +1812,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
             throw Error("Project configuration or run preparation is busy");
           const sessionId = job.resumeSessionId!;
           if (
+            isHostQuickChatId(sessionId) ||
             isRunning(sessionId) ||
             isCompacting(sessionId) ||
             sessionDeletion.isDeleting(sessionId) ||
@@ -1911,6 +1883,18 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
         server.off("error", reject);
         resolve();
       });
+    });
+    // Never sweep another process's views when a duplicate launch cannot bind.
+    await hubInputs?.quick.start({
+      bridge,
+      dispatcher: inputDispatcher,
+      async purge(id) {
+        const index = getSessionIndex();
+        if (!index.purgeQuickChat) throw Error("Hub history unavailable");
+        await index.purgeQuickChat(id);
+        streamCoverage.forget(id);
+      },
+      revoke: (id) => liveSource?.revoke(id),
     });
   } catch (error) {
     const failures = [error];

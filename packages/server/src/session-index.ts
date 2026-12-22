@@ -2,6 +2,7 @@ import { lstatSync, watch, type FSWatcher } from "node:fs";
 import { resolve } from "node:path";
 import { openStateStorage, type StateStorage } from "@cjhyy/code-shell-core/internal/storage";
 import { assertSessionFileId } from "@cjhyy/code-shell-host/session-files";
+import { purgeQuickChatsCommand } from "./session-index-host.js";
 import { sessionHistoryNotifications } from "./session-history-notifications.js";
 import {
   requestSessionHistoryRead,
@@ -31,6 +32,7 @@ export interface SessionIndex {
   list(options: ListOptions): ReturnType<typeof listDiskSessions>;
   changed(id: string): Promise<void>;
   outputPublished(sessionId: string): void;
+  purgeQuickChat?(sessionId: string): Promise<void>;
   projectDirectory?(ids: readonly string[]): Promise<void>;
   /**
    * 历史索引的私有读取（四个 v3 读方法和附件定位），在业务存储线程里先续投
@@ -236,6 +238,14 @@ export function createSessionIndex(
     },
     outputPublished(sessionId) {
       if (!closed) notifications?.publish(sessionId);
+    },
+    async purgeQuickChat(sessionId) {
+      if (closed || !notifications) throw Error("Session history unavailable");
+      await notifications.drain();
+      const db = await storage;
+      if (db.mode !== "sqlite" || !(await db.request<boolean>(purgeQuickChatsCommand, sessionId)))
+        throw Error("Quick Chat history cleanup failed");
+      await changed(sessionId);
     },
     async readHistory(command) {
       if (closed || !options.historyDirectory) return { status: "unavailable" };

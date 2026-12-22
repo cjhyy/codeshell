@@ -10,6 +10,7 @@ import {
   negotiateSessionVersion,
   sessionAccessRevoked,
   sessionGoalAction,
+  sessionQuickChatInput,
   sessionHostInitialize,
   sessionHostMethodAvailable,
   sessionInputConflict,
@@ -23,7 +24,8 @@ import {
   type SessionSettingsPatch,
   type SupportedSessionVersion,
 } from "@cjhyy/code-shell-core/session-v2";
-import { goalRunFields, SessionV2Directory } from "@cjhyy/code-shell-host/session-v2";
+import { hubQuickChats } from "./hub-quick-chat.js";
+import { goalRunFields, isHostQuickChatId, type QuickChatGrant, SessionV2Directory } from "@cjhyy/code-shell-host/session-v2";
 import type { SessionIndex } from "../session-index.js";
 import { createHubSessionHistory } from "./hub-session-history.js";
 import { hubDirectory } from "./hub-session-directory.js";
@@ -147,20 +149,22 @@ export function createHubSessionInput(
         sessionsRoot: sessions.getStorageDir(),
         current,
         getSessionIndex,
+        quickGrant: (connection, user, id) => quick.grant(connection, user, id),
       })
     : undefined;
   const fresh = (sessionId: string) =>
     !sessionId.startsWith("qchat-") && !sessions.exists(sessionId);
-  const reserve = (key: SessionInputKey, principal: string, digest?: string, write = false) =>
+  const reserve = (key: SessionInputKey, principal: string, digest?: string, write = false, grant?: QuickChatGrant) =>
     directory.inputReservation(
       key,
       rootIds,
       principal,
       digest,
       write,
-      write ? authorizedRoots[0] : undefined,
+      write && !grant ? authorizedRoots[0] : undefined,
       authorizedRoots,
-      { allowFresh: fresh(key.sessionId) },
+      grant ? undefined : { allowFresh: fresh(key.sessionId) },
+      grant,
     );
   const receipt = (
     key: SessionInputKey,
@@ -190,6 +194,7 @@ export function createHubSessionInput(
     fresh,
     settingDefaults,
   );
+  const quick = hubQuickChats({ sessions, directory, projectId, workspace, current, runSettings });
   const connectDirectory =
     getSessionIndex &&
     hubDirectory({
@@ -205,6 +210,7 @@ export function createHubSessionInput(
   return {
     current,
     history,
+    quick,
     connectDirectory,
     directoryChanged(ids: string[]) {
       void connectDirectory?.refresh(ids).catch(() => {});
@@ -314,7 +320,7 @@ export function createHubSessionInput(
         const request = sessionV3[method].params.safeParse(params);
         if (!request.success) return invalid();
         if (request.data.hostId !== hostId) return denied();
-        return { result: { hostId, drafts: false, goals: true, quickChat: false } };
+        return { result: { hostId, drafts: false, goals: true, quickChat: quick.authorized(connection, username) } };
       }
       if (method === projectsMethod) {
         const parsed = sessionV3[projectsMethod].params.safeParse(params);
@@ -328,26 +334,37 @@ export function createHubSessionInput(
         if (!parsed.success) return invalid();
         const { inputDigest, ...key } = parsed.data;
         if (key.hostId !== hostId || key.projectId !== projectId) return denied();
-        const result = receipt(key, reserve(key, principal, inputDigest));
+        const grant = quick.grant(connection, username, key.sessionId);
+        if (isHostQuickChatId(key.sessionId) && !grant) return denied();
+        const result = receipt(key, reserve(key, principal, inputDigest, false, grant));
         return "error" in result ? result : { result };
       }
       if (method !== submitMethod) return error(-32601, "Session method is not available in Hub");
       const parsed = sessionV3[submitMethod].params.safeParse(params);
-      if (!parsed.success || parsed.data.channel !== "native") return invalid();
+      if (!parsed.success || !["session", "native"].includes(parsed.data.channel)) return invalid();
       const { input, channel, ...key } = parsed.data;
-      const command = nativeInput(input);
+      const side = channel === "session" ? sessionQuickChatInput.parse(input) : undefined;
+      if (side?.attachments !== undefined || side?.displayText !== undefined) return invalid();
+      const grant = side && quick.grant(connection, username, key.sessionId);
+      if (side ? !grant || grant.ref !== side.target.ref : isHostQuickChatId(key.sessionId))
+        return denied();
+      const command = nativeInput(side ? { task: side.text } : input);
       if (!command) return invalid();
       if (key.hostId !== hostId || key.projectId !== projectId) return denied();
       const digest = createHash("sha256")
         .update(encodeSessionInputIntent({ input, channel }))
         .digest("hex");
-      const row = reserve(key, principal, digest, true);
+      const heldInput = (write = false) => {
+        if (grant && quick.grant(connection, username, key.sessionId)?.ref !== grant.ref) return null;
+        return reserve(key, principal, digest, write, grant);
+      };
+      const row = heldInput(true);
       if (row?.kind !== "reserved") {
         const result = receipt(key, row);
         return "error" in result ? result : { result: { receipt: result } };
       }
       const { token } = row;
-      const prepare = () => runSettings(key.sessionId, 3);
+      const prepare = () => runSettings(grant?.access.sessionId ?? key.sessionId, 3);
       const settings = prepare();
       const goal = command.goal;
       const invalidGoal = settings.admission?.creating && goal &&
@@ -372,7 +389,9 @@ export function createHubSessionInput(
           },
           workerParams: {
             workspaceContext,
-            captureSessionV2Creation: true,
+            ...(grant
+              ? { requireExisting: true, requireUnarchived: true, behaviorMode: "quickChatRestricted" }
+              : { captureSessionV2Creation: true }),
             sessionInputToken: token,
             ...(goal && goalRunFields(goal)),
           },
@@ -380,7 +399,7 @@ export function createHubSessionInput(
           // reservation, disk binding and settings together before taking ownership.
           checkDispatch(): string | undefined {
             if (!current()) return "工作区授权已改变。";
-            const held = reserve(key, principal, digest);
+            const held = heldInput();
             if (held?.kind !== "existing" || held.token !== token || held.rejection || held.turnId)
               return "会话输入已失效。";
             const now = prepare();
@@ -391,7 +410,7 @@ export function createHubSessionInput(
           /** Records a refusal, if there is one, and reads what the input became. */
           finish(rejection?: string): { receipt: SessionInputReceipt } {
             if (rejection) directory.rejectInput(key, token, rejection.slice(0, 1024));
-            const result = receipt(key, reserve(key, principal));
+            const result = receipt(key, heldInput());
             return { receipt: "error" in result ? unknown(key) : result };
           },
         },

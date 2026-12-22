@@ -187,6 +187,16 @@ test("an unrelated creation or blank child cannot substitute for the requested f
   expect(chats.publish(access, second.ref)).toBeNull();
 });
 
+test("Hub recovery seals only the current project and mount, keeping failed cleanup retryable", () => {
+  const { chats, begin, access } = fixture();
+  const child = begin();
+  expect(chats.retireWorkspace({ ...access, identity: "other" })).toEqual([]);
+  expect(chats.retireWorkspace({ ...access, projectId: "other" })).toEqual([]);
+  expect(chats.retireWorkspace(access)).toEqual([child.sessionId]);
+  expect(chats.retireWorkspace(access)).toEqual([child.sessionId]);
+  expect(chats.publish(access, child.ref)).toBeNull();
+});
+
 test("retirement fences late forks and duplicates without closing the replacement", () => {
   const { directory, access, chats, begin, materialize } = fixture();
   const old = begin();

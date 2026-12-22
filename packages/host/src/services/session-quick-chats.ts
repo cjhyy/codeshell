@@ -221,6 +221,27 @@ export class QuickChatDirectory {
     });
   }
 
+  /** Called once, after the Hub owns its listener and before enabling views.
+   * Keep the link until file and index cleanup both succeed. */
+  retireWorkspace(workspace: Pick<QuickChatAccess, "projectId" | "rootId" | "identity" | "cwd">) {
+    const { projectId, rootId, identity, cwd } = workspace;
+    const mount = mountOf(cwd);
+    if (!mount) throw Error("Quick Chat workspace is unavailable");
+    return this.db.transaction(() => {
+      const rows = this.db.all<{ sessionId: string; ref: string }>(
+        "SELECT sessionId, ref FROM quick_chat_links WHERE projectId=? AND rootId=? AND identity=? AND mount=?",
+        [projectId, rootId, identity, mount],
+      );
+      const ids: string[] = [];
+      for (const { sessionId, ref } of rows) {
+        if (!isHostQuickChatId(sessionId) || !isQuickChatSessionId(sessionId)) continue;
+        this.db.run("UPDATE quick_chat_links SET state='closing' WHERE ref=?", [ref]);
+        ids.push(sessionId);
+      }
+      return ids;
+    });
+  }
+
   retireParent(parentId: string) {
     return this.db.transaction(() => {
       this.db.run("UPDATE quick_chat_links SET state='closing' WHERE parentId=?", [parentId]);

@@ -231,6 +231,153 @@ test("Hub keeps private Quick Chat events and controls off legacy sockets", asyn
   }
 });
 
+async function quickChatFixture() {
+  const script = receiptWorkerScript()
+    .replace("const {sessionId = 'test-session', cwd, task} = m.params;", `
+      const {sessionId, cwd, task} = m.params;
+      if (sessionId.startsWith('qchat-host-')) {
+        fs.writeFileSync(path.join(process.env.CODE_SHELL_DATA_ROOT, 'private.json'), JSON.stringify(m.params));
+      }
+    `)
+    .replace("...prior,", "...prior, runId:'row-' + m.params.clientMessageId,")
+    .replace("kind: 'work', parentSessionId:", "completedThroughEventId:'row-parent',kind: 'work', parentSessionId:")
+    .replace("} else if (m.method === 'agent/approve')", `
+      } else if (m.method === 'agent/cancel') {
+        reply(m.id,{ok:true,stopped:m.params.expectedRunId==='active'});
+      } else if (m.method === 'agent/closeSession') {
+        reply(m.id,{ok:true});
+      } else if (m.method === 'agent/approve')`);
+  const { server, dir, boot } = await fixture({ script });
+  const { cookie } = await login(server, true);
+  const first = await connect(server, cookie);
+  const other = await connect(server, cookie);
+  let next = 0;
+  const ask = (client: typeof first, method: string, params: unknown) => {
+    const id = "quick-" + ++next;
+    client.send(id, method, params);
+    return client.wait((m) => m.id === id);
+  };
+  const hello = { sessionVersions: [3], inputReceipts: true, ordinaryInput: true };
+  const { hostId } = (await ask(first, "initialize", hello)).result;
+  await ask(other, "initialize", hello);
+  const { projectId } = (await ask(first, "session-v2/projects/list", { hostId })).result.projects[0];
+  const parent = { hostId, projectId, sessionId: "work" };
+  const root = join(dir, "data", "worker");
+  const submit = "session-v2/sessions/submitInput";
+  const open = "session-v2/sessions/openQuickChat";
+  const close = "session-v2/sessions/closeQuickChat";
+  const read = "session-v2/sessions/open";
+  const stop = "session-v2/sessions/stop";
+  const receipt = "session-v2/sessions/getInputReceipt";
+  const capabilities = await ask(first, "session-v2/sessions/inputCapabilities", { hostId });
+  expect(capabilities.result.quickChat).toBe(true);
+  for (const id of ["parent", "question"]) {
+    writeFileSync(join(root, "persist-" + id), "");
+    writeFileSync(join(root, "finish-" + id), "");
+  }
+  await ask(first, submit, {
+    ...parent, inputId: "parent", operationId: "parent", channel: "native",
+    input: { task: "main context" },
+  });
+  await first.wait((m) => m.method === "serve/sessionStatus" && !m.params.running);
+  return {
+    server, root, boot, cookie, first, other, ask, hello, hostId, projectId, parent, submit, open, close, read, stop, receipt,
+  };
+}
+
+test("Hub Quick Chat shares only authorized views, inherits settings and purges after last close", async () => {
+  const { first, other, ask, root, hostId, projectId, parent, submit, open, close, read, stop, receipt } = await quickChatFixture();
+  const main = join(root, "sessions", "work", "transcript.jsonl");
+  const before = readFileSync(main, "utf8");
+  expect((await ask(first, open, { ...parent, projectId: "forged" })).error).toBeDefined();
+  const opened = await ask(first, open, parent);
+  expect(opened).toMatchObject({ result: { kind: "open" } });
+  const { childSessionId: sessionId, viewId, ref } = opened.result;
+  const child = { hostId, sessionId };
+  const key = { ...child, projectId, inputId: "question", operationId: "once" };
+  const target = { kind: "quickChat", ref };
+  const input = { target, text: "private question" };
+  const request = { ...key, channel: "session", input };
+  const halt = { ...child, projectId, target, expectedRunId: "active" };
+  for (const [method, params] of [[read, child], [submit, request], [receipt, key], [stop, halt]] as const)
+    expect((await ask(other, method, params)).error?.code).toBe(-32010);
+  expect((await ask(first, submit, { ...request, input: { ...input, attachments: [{}] } })).error).toBeDefined();
+  const change = await ask(other, "session-v2/sessions/updateSettings", {
+    hostId, sessionId: parent.sessionId, operationId: "settings", permission: "acceptEdits",
+  });
+  expect(change.error).toBeUndefined();
+  expect((await ask(first, submit, request)).result.receipt.status).toBe("accepted");
+  const args = JSON.parse(readFileSync(join(root, "private.json"), "utf8"));
+  expect(args).toMatchObject({ sessionId, behaviorMode: "quickChatRestricted", requireExisting: true });
+  expect(args.permissionMode).toBe("acceptEdits");
+  expect(args).not.toHaveProperty("target");
+  expect((await ask(first, receipt, key)).result.status).toBe("accepted");
+  expect((await ask(first, stop, { ...halt, expectedRunId: "old" })).result.stopped).toBe(false);
+  expect((await ask(first, stop, halt)).result.stopped).toBe(true);
+  expect(JSON.stringify(other.received)).not.toContain("private question");
+  const second = (await ask(other, open, parent)).result;
+  expect(second.childSessionId).toBe(sessionId);
+  expect(second.viewId).not.toBe(viewId);
+  expect((await ask(first, close, { ...parent, ref, viewId })).result.closed).toBe(true);
+  expect((await ask(first, read, child)).error?.code).toBe(-32010);
+  const runId = "row-question";
+  new SessionOutputJournal(join(root, "sessions"), sessionId, runId).appendBatch([
+    { type: "session_started", sessionId, runId, promptTokens: 0 },
+    { type: "session_user_message", sessionId, runId, clientMessageId: key.inputId, text: input.text },
+    { type: "text_delta", text: "private answer", runId },
+    { type: "turn_complete", reason: "completed", runId },
+  ]);
+  const visible = await ask(other, read, child);
+  expect(visible.error).toBeUndefined();
+  expect(visible.result.turns.map((turn) => turn.turnId)).toEqual([runId]);
+  const items = await ask(other, "session-v2/items/list", { ...child, turnId: runId });
+  expect(items.result.data.map((item) => item.type)).toEqual(["userMessage", "agentMessage"]);
+  expect(JSON.stringify(items.result)).not.toContain("main context");
+  const list = await ask(other, "session-v2/sessions/list", { hostId, projectId });
+  expect(JSON.stringify(list.result)).not.toContain(sessionId);
+  expect((await ask(other, close, { ...parent, ref, viewId: second.viewId })).result.closed).toBe(true);
+  expect(existsSync(join(root, "sessions", sessionId))).toBe(false);
+  expect((await ask(other, open, { ...parent, ref })).error?.code).toBe(-32010);
+  expect(readFileSync(main, "utf8")).toBe(before);
+});
+
+test("Hub Quick Chat restores the exact view on reconnect and retires it on parent deletion", async () => {
+  const { first, other, ask, server, root, hostId, parent, open, close, read } = await quickChatFixture();
+  const initial = (await ask(first, open, parent)).result;
+  const closed = once(first.ws, "close");
+  first.ws.terminate();
+  await closed;
+  const child = { hostId, sessionId: initial.childSessionId };
+  expect((await ask(other, read, child)).error.code).toBe(-32010);
+  const next = (await ask(other, open, { ...parent, ref: initial.ref })).result;
+  expect(next.childSessionId).toBe(initial.childSessionId);
+  expect(next.viewId).not.toBe(initial.viewId);
+  await ask(other, close, { ...parent, ref: initial.ref, viewId: initial.viewId });
+  expect((await ask(other, read, child)).result.session.sessionId).toBe(child.sessionId);
+  const response = await fetch(server.url + "/api/v1/sessions/work", {
+    method: "DELETE", headers: { cookie: (await login(server)).cookie, origin: server.url },
+  });
+  expect(response.ok).toBe(true);
+  expect((await ask(other, read, child)).error.code).toBe(-32010);
+  expect(existsSync(join(root, "sessions", initial.childSessionId))).toBe(false);
+  expect(existsSync(join(root, "sessions", parent.sessionId))).toBe(false);
+});
+
+test("Hub Quick Chat restart sweeps its own child and preserves the parent", async () => {
+  const { server, first, ask, open, parent, root, boot, cookie, hello } = await quickChatFixture();
+  const initial = (await ask(first, open, parent)).result;
+  const folder = join(root, "sessions", initial.childSessionId);
+  expect(existsSync(folder)).toBe(true);
+  await server.close();
+  const restarted = await boot();
+  expect(existsSync(folder)).toBe(false);
+  expect(existsSync(join(root, "sessions", parent.sessionId))).toBe(true);
+  const tab = await connect(restarted, cookie);
+  await ask(tab, "initialize", hello);
+  expect((await ask(tab, open, { ...parent, ref: initial.ref })).error.code).toBe(-32010);
+  expect((await ask(tab, open, parent)).result.childSessionId).not.toBe(initial.childSessionId);
+});
+
 function receiptWorkerScript() {
   return WORKER.replace(
     / {4}fs\.mkdirSync[\s\S]*?(?= {2}\} else if \(m\.method === 'agent\/approve'\))/,

@@ -1,6 +1,6 @@
 import { Worker } from "node:worker_threads";
-import type { NativeQuickChatSnapshot, QuickChatRuntime } from "@cjhyy/code-shell-host/session-v2";
-import type { SessionCreation } from "./session-creation.js";
+import type { NativeQuickChatSnapshot } from "./native-quick-chat.js";
+import type { QuickChatRuntime } from "./session-quick-chat-service.js";
 
 /** Snapshotting reads and replays a potentially large transcript. Keep that
  * work off both the Host event loop and the serial storage command queue.
@@ -8,7 +8,7 @@ import type { SessionCreation } from "./session-creation.js";
 export function quickChatSnapshots(
   url: URL,
   sessionsRoot: string,
-  registration: Pick<SessionCreation, "quickChatFork">,
+  registration: { quickChatFork(sessionId: string, proofId: string): Promise<unknown> },
 ): QuickChatRuntime["create"] {
   return async (access, { sessionId, proofId, parent }) => {
     const workerData: NativeQuickChatSnapshot = {
@@ -39,6 +39,6 @@ export function quickChatSnapshots(
         else resolve();
       });
     });
-    await registration.quickChatFork(sessionId);
+    await registration.quickChatFork(sessionId, proofId);
   };
 }

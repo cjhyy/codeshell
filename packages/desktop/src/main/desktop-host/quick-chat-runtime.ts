@@ -3,7 +3,7 @@ import { SessionManager } from "@cjhyy/code-shell-core";
 import type { StateStorage } from "@cjhyy/code-shell-core/internal/storage";
 import { unassignedSessionProject } from "@cjhyy/code-shell-core/session-v2";
 import {
-  QuickChatService,
+  QuickChatService, quickChatSnapshots,
   type QuickChatParent,
   type QuickChatAccess,
 } from "@cjhyy/code-shell-host/session-v2";
@@ -15,7 +15,6 @@ import {
 import { inspectExternalRuntimeBinding } from "../external-runtime-binding.js";
 import { HostRevokedError } from "./authority.js";
 import type { bindHostWorker } from "./host-worker.js";
-import { quickChatSnapshots } from "./quick-chat-snapshots.js";
 import type { QuickChatEndpoints } from "./quick-chat-views.js";
 import type { SessionCreation } from "./session-creation.js";
 import type { RunAdmissionRequest, SessionRunAdmissions } from "./session-run-admission.js";

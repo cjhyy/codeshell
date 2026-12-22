@@ -76,6 +76,7 @@ import {
   type LiveDecision,
   type SessionPending,
 } from "./services/session-live-decisions.js";
+import { quickChatSnapshots } from "./services/quick-chat-snapshots.js";
 import { createNativeQuickChatSnapshot, type NativeQuickChatSnapshot } from "./services/native-quick-chat.js";
 import { QuickChatService, type QuickChatClient, type QuickChatRuntime, type QuickChatStorage } from "./services/session-quick-chat-service.js";
 import { isHostQuickChatId } from "./services/session-quick-chats.js";
@@ -162,6 +163,7 @@ export {
   settingDefaultsLayer,
   SessionV2Directory,
   QuickChatService,
+  quickChatSnapshots,
   createNativeQuickChatSnapshot,
   type NativeQuickChatSnapshot,
   type QuickChatClient,

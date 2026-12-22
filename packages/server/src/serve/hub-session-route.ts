@@ -1,0 +1,60 @@
+import { sessionVersion3, validateSessionV3HostResult } from "@cjhyy/code-shell-core/session-v2";
+import { DirectoryError, isHostQuickChatId } from "@cjhyy/code-shell-host/session-v2";
+import type { HubInputDispatcher, InputDispatch } from "./hub-input-dispatch.js";
+import type { createHubSessionInput, HubSessionConnection } from "./hub-session-input.js";
+import { hostQueryError } from "./worker-request-policy.js";
+
+/** Serialize a tab only through handoff. Charge the still-pending answer to
+ * the same connection until the receipt can be delivered. */
+export async function routeHubSessionInput(
+  inputs: ReturnType<typeof createHubSessionInput>,
+  connection: HubSessionConnection,
+  dispatcher: HubInputDispatcher,
+  request: {
+    method: string;
+    params?: Record<string, unknown>;
+    id: string | number;
+    username: string;
+  },
+  route: (params: Record<string, unknown>, input: InputDispatch) => Promise<void>,
+  send: (line: string) => void,
+  pending: (delta: number) => void,
+) {
+  const { method, params, id, username } = request;
+  const reply = (answer: { result: unknown } | { error: unknown }) => {
+    if (connection.version === sessionVersion3 && method !== "initialize" && "result" in answer)
+      validateSessionV3HostResult(method, answer.result);
+    send(JSON.stringify({ jsonrpc: "2.0", id, ...answer }));
+  };
+  const fail = (error: unknown) =>
+    send(
+      error instanceof DirectoryError
+        ? hostQueryError(id, error.code, error.message)
+        : hostQueryError(id, -32000, "Hub session request could not be verified"),
+    );
+  try {
+    if (inputs.quick.handles(method)) {
+      reply({ result: await inputs.quick.control(method, params, username, connection) });
+      return;
+    }
+    const action = inputs.handle(method, params, username, connection);
+    if (!action) return;
+    if (!("run" in action) || !action.run) return reply(action);
+    const { run } = action;
+    const { sessionId } = run.params;
+    const { handedOff, receipt } = dispatcher.submit(run, (input) => {
+      const dispatch = () => route(run.params, input);
+      return typeof sessionId === "string" && isHostQuickChatId(sessionId)
+        ? inputs.quick.dispatch(connection, username, sessionId, dispatch)
+        : dispatch();
+    });
+    pending(1);
+    const answered = receipt
+      .then((receipt) => reply({ result: { receipt } }))
+      .catch(fail)
+      .finally(() => pending(-1));
+    await Promise.race([handedOff, answered]);
+  } catch (error) {
+    fail(error);
+  }
+}
