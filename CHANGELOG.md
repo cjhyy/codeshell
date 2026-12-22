@@ -8,6 +8,16 @@ breaking.
 
 ## [Unreleased]
 
+### Changed
+
+- Desktop, phone and Hub submit messages the same way. A message is confirmed as soon as the session accepts it, and messages to one session arrive in the order they were sent.
+
+### Fixed
+
+- A message the runtime refuses is shown as not sent, with the reason, instead of staying unconfirmed. This covers unsupported images, archived sessions and invalid models.
+- Stop ends the turn you see, not the one after it, and drops messages that were still on their way.
+- The phone app checks unconfirmed messages again after a restart.
+
 ## [0.14.0-rc.4] - 2026-12-21
 
 **Sessions from earlier versions do not appear after this update.** Desktop, phone and web now read every conversation through one turn-by-turn, item-by-item session store. Older sessions stay untouched on disk under `sessions/`. To bring selected ones back, quit CodeShell and run `bun scripts/migrate-sessions-to-v2.ts` from a source checkout: it only lists what it would migrate until you add `--apply`, never changes the original files, and reports sessions it cannot migrate with a reason. Back up the CodeShell data directory before updating.
