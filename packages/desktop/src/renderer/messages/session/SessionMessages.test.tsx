@@ -642,7 +642,8 @@ test("turn process and first expanded tool keep their nodes when a second stream
   ]).open.turns[0]!.items!.at(-1)!;
   await act(async () => f.send("session-v2/item/started", { item: other }));
   expect(content(f.find("data-process")[0])).toContain("pwd");
-  expect(content(f.find("data-disclosure", "operations")[0])).toContain("pwd");
+  // Open, the group leaves the command to the row below it.
+  expect(content(f.find("data-disclosure", "operations")[0])).toBe("已处理 2 条命令");
   expect(f.find("data-process")[0] === header).toBe(true);
   expect(f.find("data-item-id", "a")[0] === old).toBe(true);
   const item = f.client.current!.state.items.find((i) => i.itemId === "a")!;
@@ -1108,10 +1109,115 @@ test("goal warning supersession respects goal and revision and leaves unrelated 
     mark(4, "approaching_limit", "other"),
     mark(5, "met", "other"),
   ]);
-  expect(f.text().split("接近上限")).toHaveLength(2);
-  expect(f.text()).toContain("剩余轮数 2");
-  expect(f.text()).toContain("目标尚未达成");
+  expect(f.text().split("目标接近轮次上限")).toHaveLength(2);
+  expect(f.text()).toContain("还剩 2 轮");
+  expect(f.text()).toContain("目标未达成 · 第 3 轮");
   expect(f.text()).toContain("目标已达成");
+});
+
+test("a goal round recorded twice is one line with what is missing", async () => {
+  const round = (n: number, gaps?: string, goalId = "g"): Frame => ({
+    type: "goal_progress",
+    goalId,
+    status: "not_met",
+    round: n,
+    gaps,
+  });
+  const f = await mount([
+    user("input"),
+    round(5),
+    round(5, "缺测试"),
+    round(6, "缺类型"),
+    round(6, undefined),
+    round(6, "另一个目标", "other"),
+  ]);
+  expect(f.find("data-item-type", "goal").map(content)).toEqual([
+    "目标未达成 · 第 5 轮— 还差:缺测试",
+    "目标未达成 · 第 6 轮— 还差:缺类型",
+    "目标未达成 · 第 6 轮— 还差:另一个目标",
+  ]);
+});
+
+test("a goal question stays open until it is answered, then keeps its text one click away", async () => {
+  const ask: Frame = {
+    type: "goal_progress",
+    goalId: "g",
+    status: "not_met",
+    round: 2,
+    waitingForUser: "需要决定",
+    waitingForUserDetail: {
+      level: "consent",
+      questions: [{ id: "x", question: "继续吗", options: [{ label: "继续" }] }],
+    },
+  };
+  const shell = (f: Awaited<ReturnType<typeof mount>>) =>
+    all(f.find("data-item-type", "goal")[0]).some((n) => n.nodeName === "DETAILS");
+  const open = await mount([user("input"), ask]);
+  expect(shell(open)).toBe(false);
+  expect(open.text()).toContain("继续吗");
+  const answered = await mount([
+    user("input"),
+    ask,
+    done("asked"),
+    { ...user("同意", "next"), runId: "second" },
+  ]);
+  expect(shell(answered)).toBe(true);
+  for (const s of ["需要决定", "继续吗", "继续"]) expect(answered.text()).toContain(s);
+});
+
+test("blank prose leaves no process frame and a waiting turn says so once", async () => {
+  const f = await mount([
+    user("input"),
+    tool("a"),
+    result("a", "ok"),
+    { type: "error", error: "notice" },
+    thinking(" \n"),
+    {
+      type: "goal_progress",
+      goalId: "g",
+      status: "not_met",
+      round: 1,
+      waiting: { sinceMs: 1, tasks: [{ kind: "shell", label: "检查" }] },
+    },
+    done("", { completionKind: "background_wait" }),
+  ]);
+  const frames = all(f.el).filter((n) => props(n)?.className === "cs-process-surface");
+  expect(frames).toHaveLength(1);
+  expect(f.text().split("等待后台任务")).toHaveLength(2);
+  expect(f.find("data-terminal")).toHaveLength(0);
+});
+
+test("a background wait stops counting when the next turn starts", async () => {
+  const f = await mount([
+    { ...user("input"), timestamp: 1000 },
+    {
+      type: "goal_progress",
+      goalId: "g",
+      status: "not_met",
+      round: 1,
+      waiting: { sinceMs: 60_000, tasks: [{ kind: "shell", label: "检查" }] },
+      timestamp: 60_000,
+    },
+    { ...done("", { completionKind: "background_wait" }), timestamp: 60_000 },
+    { ...user("继续", "next"), runId: "second", timestamp: 1_260_000 },
+  ]);
+  expect(content(f.find("data-item-type", "goal")[0])).toContain("等了后台任务 20m");
+});
+
+test("a command row reads as its description and keeps the command one step away", async () => {
+  const f = await mount([
+    user("input"),
+    tool("a", "commandExecution", { command: "cd /x && bun test", description: " 运行测试 " }),
+    result("a", "ok"),
+    tool("b", "commandExecution", { command: "pwd", description: " " }),
+  ]);
+  const row = (id: string) => f.find("data-item-id", id)[0];
+  expect(content(row("a"))).toContain("运行测试");
+  expect(content(row("a"))).not.toContain("bun test");
+  expect(all(row("a")).some((n) => props(n)?.title === "cd /x && bun test")).toBe(true);
+  expect(content(row("b"))).toContain("pwd");
+  await f.click("data-disclosure", "commandExecution");
+  expect(content(row("a"))).toContain("cd /x && bun test");
 });
 
 test("zero-net complete diff vanishes, an omitted snapshot remains explicit and separate after steer", async () => {

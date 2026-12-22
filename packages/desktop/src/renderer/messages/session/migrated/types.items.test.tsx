@@ -154,8 +154,7 @@ test("an approaching-limit marker shows the remaining turns", async () => {
     { type: "goal_progress", status: "approaching_limit", round: 0, turnsRemaining: 2 },
   ]);
   expect(f.find("data-item-type", "goal")).toHaveLength(1);
-  expect(f.text()).toContain("接近上限");
-  expect(f.text()).toContain("剩余轮数 2");
+  expect(f.text()).toContain("目标接近轮次上限 · 还剩 2 轮");
 });
 
 test.each(["met", "exhausted"] as const)(
@@ -170,8 +169,8 @@ test.each(["met", "exhausted"] as const)(
       turnsRemaining: 2,
     });
     const f = await mount([user("input"), mark("approaching_limit", 0), mark(status, 5)]);
-    expect(f.text()).not.toContain("接近上限");
-    expect(f.text()).toContain(status === "met" ? "目标已达成" : "已达到上限");
+    expect(f.text()).not.toContain("目标接近");
+    expect(f.text()).toContain(status === "met" ? "目标已达成" : "已达上限");
   },
 );
 
@@ -189,9 +188,9 @@ test("not_met keeps the stop-block approaching-limit marker alongside its own ro
     },
     { type: "goal_progress", goalId: "g", revision: 1, status: "not_met", round: 1, gaps: "还差" },
   ]);
-  expect(f.text().split("接近上限")).toHaveLength(2);
-  expect(f.text()).toContain("剩余停止次数 2");
-  expect(f.text()).toContain("目标尚未达成 · 1");
+  expect(f.text().split("目标接近续跑上限")).toHaveLength(2);
+  expect(f.text()).toContain("还剩 2 次");
+  expect(f.text()).toContain("目标未达成 · 第 1 轮");
   expect(f.text()).toContain("还差");
 });
 
@@ -203,8 +202,8 @@ test("each goal_progress event is one marker, so not_met markers count the re-pr
     { type: "goal_progress", status: "met", round: 3 },
   ]);
   expect(f.find("data-item-type", "goal")).toHaveLength(3);
-  expect(f.text().split("目标尚未达成")).toHaveLength(3);
-  expect(f.text()).toContain("目标已达成 · 3");
+  expect(f.text().split("目标未达成")).toHaveLength(3);
+  expect(f.text()).toContain("目标已达成 · 共 3 轮");
   for (const gap of ["缺测试", "缺类型"]) expect(f.text()).toContain(gap);
 });
 

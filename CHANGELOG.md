@@ -11,6 +11,7 @@ breaking.
 ### Fixed
 
 - The desktop model menu lists Codex and Claude Code models at once instead of waiting for the Codex CLI. It shows the last known list, which now survives a restart, and updates it when Codex answers.
+- The desktop conversation is compact again. Process and command-group labels stay on one line, empty steps no longer leave blank frames, each Goal round is one short line, and tool rows drop their extra borders. A command shows its description when it has one; hover or open the row for the full command.
 
 ## [0.14.0-rc.4] - 2026-12-21
 
