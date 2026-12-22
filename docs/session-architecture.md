@@ -70,7 +70,7 @@ flowchart TB
 
 ## 现状与差距
 
-核对基线：任务分支 `codex/session-v2/write-side`。
+下表记录交接提交 `554569c03` 的基线。任务分支 `codex/session-v2/write-side` 后续将桌面首发与目标输入并入 `submitInput`。桌面与配对手机通过 Session Client 打开同一主会话下的原生快聊，Host 按连接授权、继承设置、清理子数据。手机只从已登记的主会话发送文字，旧 HTTP 直调模型入口已关闭。Hub 接入与真机验收进度见[交接记录](todo/session-unification-handoff-20261222.md)。
 
 | 方面 | 已经统一 | 还没统一 |
 |---|---|---|
