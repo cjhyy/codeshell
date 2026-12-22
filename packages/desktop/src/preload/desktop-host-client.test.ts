@@ -246,7 +246,8 @@ test("Desktop input recovery uses the original receipt after a lost reply and pr
   });
   lookup = "accepted";
   await expect(send(reopened)).resolves.toMatchObject({
-    reason: "replay_incomplete",
+    accepted: true,
+    turnId: "turn",
     receipt: { inputId: "input", operationId: "input", turnId: "turn" },
   });
   expect(frames).toEqual([
@@ -306,7 +307,11 @@ test("Desktop input recovery retires only settled or provably unsent attempts", 
   await expect(send("preflight")).rejects.toThrow("Read connection lost");
   expect(await attempts.get(slot("preflight"))).toBeUndefined();
   preflightLost = false;
-  await expect(send("preflight")).rejects.toThrow("Rejected by Host");
+  await expect(send("preflight")).resolves.toMatchObject({
+    ok: false,
+    reason: "input_rejected",
+    text: "Rejected by Host",
+  });
   expect(await attempts.get(slot("preflight"))).toBeUndefined();
   await expect(send("invalid")).rejects.toMatchObject({ code: -32602 });
   expect(await attempts.get(slot("invalid"))).toBeUndefined();

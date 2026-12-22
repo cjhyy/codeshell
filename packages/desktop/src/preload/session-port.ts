@@ -707,32 +707,6 @@ export class DesktopSessionPort {
       current();
       const result = sessionV3[submit].result.parse(reply);
       assertScope(value, result.receipt);
-      // execution is an opaque JSON extension on the wire. Only expose the
-      // public turn outcome fields used by the workbench.
-      const execution = result.execution;
-      if (execution && typeof execution === "object" && !Array.isArray(execution)) {
-        if (execution.sessionId !== undefined && execution.sessionId !== value.sessionId)
-          throw malformed();
-        const fields = [
-          "ok",
-          "reason",
-          "text",
-          "code",
-          "runId",
-          "sessionId",
-          "completionKind",
-          "streamed",
-          "replayed",
-          "turnCount",
-          "backgroundWaitId",
-        ];
-        result.execution = Object.fromEntries(
-          Object.entries(execution).filter(
-            ([name, v]) =>
-              fields.includes(name) && ["boolean", "string", "number"].includes(typeof v),
-          ),
-        );
-      } else delete result.execution;
       return result;
     };
     const result = await deliverSessionInput(

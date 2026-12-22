@@ -1,4 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
+import { bucketKey } from "../transcripts";
+import { endAcceptedTurn, untilTurnEnds } from "./acceptedTurns";
 import {
   cleanupWorkbench,
   mount,
@@ -155,4 +157,17 @@ test("顶栏与活动提示按当前轮的工具条目和任务列表更新", as
   });
   expect(overview?.showActivity).toBe(true);
   expect(overview?.tasks?.tasks[0]?.subject).toBe("Task");
+});
+
+test("a turn that was already over when its input was accepted releases the conversation", async () => {
+  const h = await mount(completed());
+  const turnId = h.client.current!.state.turns.at(-1)!.turnId;
+  const bucket = bucketKey("p", A);
+  void untilTurnEnds(bucket, "another-turn");
+  await h.sendStatus({ ...cachedA, revision: 8 });
+  expect(h.busy).toEqual([]);
+  void untilTurnEnds(bucket, turnId);
+  await h.sendStatus({ ...cachedA, revision: 9 });
+  expect(h.busy).toEqual([[bucket, false]]);
+  endAcceptedTurn(bucket);
 });

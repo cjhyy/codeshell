@@ -12,7 +12,7 @@ import { MobileNativeSubmissions } from "./native-submissions.js";
 import { answerMobileModelCatalog, prepareMobileNativeModel } from "./native-model.js";
 import { BUILTIN_CATALOG, createWorkspaceContext } from "@cjhyy/code-shell-core/internal";
 import { MobilePermissionModes } from "./permission-modes.js";
-import { fenceMobileRunAdmissionsOnStop } from "./run-admission.js";
+import { captureMobileRunAdmission, fenceMobileRunAdmissionsOnStop } from "./run-admission.js";
 import { notifyRunStopRequested } from "../run-stop-signals.js";
 import { bindGoalControlWorker, handleGoalControlClaim } from "../goal-control-admission.js";
 import { PendingMobileApprovals } from "@cjhyy/code-shell-server/mobile-remote";
@@ -1465,6 +1465,27 @@ for (const [stoppedSession, source] of [
     }
     unfence();
   });
+
+test("a phone Stop names the turn it saw, and drops what was still being prepared", async () => {
+  const h = createHarness({
+    requestedWorkspaceRoot: "/primary",
+    lookupSession: () => undefined,
+  });
+  const cancels: unknown[] = [];
+  h.ctx.getBridge()!.injectWorkerMessage = (line: string) => {
+    const message = JSON.parse(line);
+    if (message.method === "agent/cancel") cancels.push(message.params);
+  };
+  const admission = captureMobileRunAdmission(h.ctx.remote, "session-1");
+  const stop = { type: "run.stop", deviceId: "phone-1", sessionId: "session-1" } as const;
+  await handleClientEvent({ ...h.ctx }, { ...stop, expectedRunId: "run-1" });
+  await handleClientEvent({ ...h.ctx }, stop);
+  expect(() => admission.assertCurrent()).toThrow();
+  expect(cancels).toEqual([
+    { sessionId: "session-1", expectedRunId: "run-1" },
+    { sessionId: "session-1" },
+  ]);
+});
 
 describe("mobile keep-waiting on a model question", () => {
   for (const success of [true, false]) {

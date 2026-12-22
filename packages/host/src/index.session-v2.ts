@@ -83,6 +83,16 @@ import {
 } from "./services/session-v2-directory.js";
 
 export {
+  awaitInputAcceptance,
+  SessionCommandQueue,
+  SessionCommandStopped,
+  submitSessionInput,
+  type SessionCommandSlot,
+  type SessionInputOutcome,
+  type SessionInputProgress,
+  type SessionInputSubmission,
+} from "./services/session-input-submission.js";
+export {
   readSessionAttachment,
   type SessionAttachmentRead,
 } from "./services/session-attachment.js";

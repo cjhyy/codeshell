@@ -372,13 +372,12 @@ export function createHubSessionInput(
             if (now.revision !== settings.revision || !current())
               return now.rejection ?? "会话设置或身份已改变，请重新发送。";
           },
-          finish(rejection?: string) {
-            if (rejection) directory.rejectInput(key, token, rejection);
-            return {
-              receipt: rejection
-                ? { ...key, status: "rejected", message: rejection.slice(0, 1024) }
-                : unknown(key),
-            };
+          token,
+          /** Records a refusal, if there is one, and reads what the input became. */
+          finish(rejection?: string): { receipt: SessionInputReceipt } {
+            if (rejection) directory.rejectInput(key, token, rejection.slice(0, 1024));
+            const result = receipt(key, reserve(key, principal));
+            return { receipt: "error" in result ? unknown(key) : result };
           },
         },
       };

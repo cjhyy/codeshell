@@ -241,6 +241,11 @@ export interface HostRequestContext {
    * effect. A failure after this is reported as delivery unknown.
    */
   markSent?(): void;
+  /**
+   * A command that already holds its Session's place in the command queue.
+   * It reports when the producer takes it and when its input is accepted.
+   */
+  readonly progress?: import("@cjhyy/code-shell-host/session-v2").SessionInputProgress;
 }
 
 /** This object belongs to one transferred port, never to a renderer request. */

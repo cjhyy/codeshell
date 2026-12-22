@@ -32,6 +32,7 @@ import type { DesktopAgentMethod } from "../shared/desktop-agent-methods";
 import {
   agentDeliveryMessage,
   SESSION_INPUT_PORT_CHANGED,
+  sessionInputAwaitingConfirmation,
 } from "../shared/agent-delivery.js";
 import {
   DesktopHostErrors,
@@ -892,14 +893,13 @@ export class DesktopHostClient {
         if (error?.delivery === "not_sent" && !prior) throw new SessionInputNotSent(error);
         throw error;
       });
-    const { receipt, execution } = result;
-    if (execution !== undefined) return execution as T;
-    if (receipt.status === "rejected") {
-      if (prior && prior.claimId === undefined)
-        return { ok: false, reason: "input_rejected", text: receipt.message, receipt } as T;
-      throw new Error(receipt.message);
-    }
-    return { ok: false, reason: "replay_incomplete", streamed: true, receipt } as T;
+    // The turn itself is followed on the Session's stream, whoever sent this input.
+    const { receipt } = result;
+    if (receipt.status === "accepted")
+      return { ok: true, accepted: true, turnId: receipt.turnId, receipt } as T;
+    if (receipt.status === "rejected")
+      return { ok: false, reason: "input_rejected", text: receipt.message, receipt } as T;
+    throw new Error(sessionInputAwaitingConfirmation(clientMessageId));
   }
 
   async externalRuntime<T>(

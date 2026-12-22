@@ -6,7 +6,12 @@ import {
   type DesktopAgentMethod,
 } from "../../shared/desktop-agent-methods.js";
 import { isDesktopSessionId } from "../../shared/disk-session-query.js";
-import { HostRevokedError } from "./authority.js";
+import {
+  SessionCommandQueue,
+  SessionCommandStopped,
+  type SessionInputProgress,
+} from "@cjhyy/code-shell-host/session-v2";
+import { HostRevokedError, type HostRequestContext } from "./authority.js";
 import { InvalidParams, type DesktopHostMethod } from "./server.js";
 import type { WorkbenchRequest } from "./ingress-wire.js";
 
@@ -65,15 +70,58 @@ export function ingressMethods(
     beforeDispatch: () => void,
     /** Call immediately before the first step that can take effect. */
     sent: () => void,
+    progress?: SessionInputProgress,
   ) => Promise<unknown>,
   cold: (id: string) => Promise<"visible" | "absent" | "hidden">,
   fence?: OutputHistoryFence,
   authorizeFork?: ReturnType<typeof contextForks>,
+  commands = new SessionCommandQueue(),
 ) {
+  /** Inputs of one Session reach their runtime in the order they were sent. */
+  function inOrder(method: DesktopAgentMethod, command: DesktopHostMethod): DesktopHostMethod {
+    if (method === "agent/cancel")
+      return {
+        ...command,
+        run(ctx, params) {
+          // Every Stop also drops what was sent before it and not handed over yet,
+          // so nothing starts a new run right after the user stopped this one.
+          if (!ctx.historical) commands.stop(scope(method, params)!);
+          return command.run(ctx, params);
+        },
+      };
+    if (method !== "agent/run" && method !== "agent/steer" && method !== "agent/unsteer")
+      return command;
+    return {
+      ...command,
+      async run(ctx, params) {
+        const id = scope(method, params);
+        // `progress`: the Session input flow already holds the place.
+        if (!id || ctx.progress) return command.run(ctx, params);
+        const stoppable = method === "agent/run";
+        const run = commands.run(id, async (slot) => {
+          const queued = Object.create(ctx, {
+            assertCurrent: {
+              value() {
+                ctx.assertCurrent();
+                if (stoppable) slot.assertCurrent();
+              },
+            },
+            progress: { value: { handedOff: () => slot.release(), accepted() {} } },
+          }) as HostRequestContext;
+          return command.run(queued, params);
+        });
+        return run.catch((error) => {
+          if (!(error instanceof SessionCommandStopped)) throw error;
+          // The same answer Core gives a run that was stopped before it started.
+          return { text: "", reason: "aborted_streaming", sessionId: id, turnCount: 0 };
+        });
+      },
+    };
+  }
   return new Map<string, DesktopHostMethod>(
     desktopAgentMethods.map((method) => [
       method,
-      {
+      inOrder(method, {
         admission: true,
         sessionId: (params) => scope(method, params),
         async run(ctx, params) {
@@ -116,11 +164,12 @@ export function ingressMethods(
             ctx.assertCurrent,
             assertCurrent,
             () => ctx.markSent?.(),
+            ctx.progress,
           );
           if (fork) await fork.register(result);
           return result;
         },
-      },
+      }),
     ]),
   );
 }

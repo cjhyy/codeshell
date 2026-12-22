@@ -1,6 +1,7 @@
+import { acceptedTurn, checkTurnAfterReconnect, untilTurnEnds } from "./acceptedTurns";
 import { workbenchDirectory } from "../workbenchDirectory";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { reportRunResult } from "./workbenchResult";
+import { acceptedTurnId, reportRunResult } from "./workbenchResult";
 import {
   readRetry,
   answerGoal,
@@ -625,25 +626,18 @@ export function useRunController({
     // persisted a provider id from session_started as engineSessionId.
     const engineSessionId = resolveRunSessionId(sid, summary?.engineSessionId, !!externalRuntime);
 
-    const staged =
-      answer ??
-      (port &&
-        stageWorkbenchInput(
-          port,
-          targetProjectId,
-          engineSessionId,
-          clientMessageId,
-          !!externalRuntime,
-          {
-            text,
-            displayText,
-            attachments: sendOpts.attachments,
-            continueGoal: sendOpts.continueGoal,
-            suppressGoal: sendOpts.suppressGoal,
-            goalReplyKey: sendOpts.goalReplyKey,
-            goalEnabled: sendGoalEnabled,
-          },
-        ));
+    const stage = (inputId: string) =>
+      port &&
+      stageWorkbenchInput(port, targetProjectId, engineSessionId, inputId, !!externalRuntime, {
+        text,
+        displayText,
+        attachments: sendOpts.attachments,
+        continueGoal: sendOpts.continueGoal,
+        suppressGoal: sendOpts.suppressGoal,
+        goalReplyKey: sendOpts.goalReplyKey,
+        goalEnabled: sendGoalEnabled,
+      });
+    const staged = answer ?? stage(clientMessageId);
     launchVersionsRef.current.set(bucket, launchVersion);
     window.codeshell.log("send", {
       textLen: text.length,
@@ -867,11 +861,26 @@ export function useRunController({
           });
     });
     return startRun
-      .then((r) => {
+      .then(async (r) => {
+        const rejected = r?.reason === "input_rejected";
+        if (rejected && staged) {
+          // The Host keeps this refusal under the input's identity. Trying
+          // again is a new input, even if Stop already retired this launch.
+          staged.discard();
+          if (!recoveryBlocksRef.current.has(bucket)) stage(newQueuedId())?.unsent();
+        }
         if (pendingLaunch.cancelled || !ownsCurrentLaunch()) return;
         if (staged && !inputSubmitted) throw new Error("Launch not submitted");
         if (routeRevoked) throw new Error(t("misc.app.reselectSessionModel"));
-        if (staged) {
+        const turnId = acceptedTurnId(r);
+        const launched = inFlightInputsRef.current.get(launchVersion);
+        // The turn may have ended before its acceptance was read.
+        const running =
+          turnId !== undefined &&
+          busySinceRef.current.has(bucket) &&
+          busySinceRef.current.get(bucket) === launched?.startedAt;
+        const ended = running ? untilTurnEnds(bucket, turnId) : undefined;
+        if (staged && !rejected) {
           if (
             r?.reason === "external_runtime_error" &&
             readRunDelivery(r.text, clientMessageId) === "not_sent"
@@ -887,6 +896,20 @@ export function useRunController({
             throw new Error(r.text?.replace(/^ERROR:\s*/, "") || t("misc.app.requestRejected"));
           }
           pendingLaunchesRef.current.delete(bucket);
+        }
+        if (ended) {
+          window.codeshell.log("run.accepted", { bucket, turnId });
+          reportRunResult(r, sendOpts.continueGoal, t, toast);
+          const stopChecking =
+            port &&
+            checkTurnAfterReconnect(port, targetProjectId, engineSessionId, () => {
+              if (acceptedTurn(bucket) === turnId) setBusyForKey(bucket, false);
+            });
+          await ended;
+          stopChecking?.();
+          if (ownsCurrentLaunch() && runningBucketRef.current === bucket)
+            runningBucketRef.current = null;
+          return;
         }
         // Belt-and-braces: clear busy for THIS run's bucket even if the
         // stream never delivered turn_complete (e.g. error in setup, or

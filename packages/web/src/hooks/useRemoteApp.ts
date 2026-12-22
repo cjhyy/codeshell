@@ -1803,8 +1803,16 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       socket.send({ type: "room.close", roomId });
       return;
     }
-    socket.send({ type: "run.stop", sessionId: boundSessionRef.current });
-  }, [socket]);
+    // Name the turn on screen, so a late Stop cannot end the one after it.
+    const { selection } = sessionReads.getSnapshot();
+    const turn =
+      selection?.sessionId === boundSessionRef.current ? selection?.session?.turns.at(-1) : undefined;
+    socket.send({
+      type: "run.stop",
+      sessionId: boundSessionRef.current,
+      ...(turn?.status === "inProgress" && { expectedRunId: turn.turnId }),
+    });
+  }, [socket, sessionReads]);
 
   // The shared directory already walks every authorized page.
   const loadMoreSessions = refreshSessions;

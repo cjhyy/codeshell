@@ -253,7 +253,8 @@ export type MobileClientEvent =
       cwd?: string | null;
       name?: string;
     }
-  | { type: "run.stop"; sessionId?: string }
+  // `expectedRunId` is the turn on the phone's screen; a newer one is left alone.
+  | { type: "run.stop"; sessionId?: string; expectedRunId?: string }
   // Approval — full desktop parity: deny reason, AskUser answer, remembered
   // scope (once/session/project) + path scope (file/dir/tool).
   | {

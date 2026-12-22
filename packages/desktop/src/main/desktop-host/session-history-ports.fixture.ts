@@ -80,16 +80,18 @@ export function historyPorts() {
     );
     bindPort?.(port2);
     let next = 0;
+    const replies = new Map<unknown, (reply: RpcResponse) => void>();
+    port2.onmessage = ({ data }) => {
+      if ("method" in data) notices.push(data);
+      else replies.get(data.id)?.(data);
+    };
     return async (
       method: string,
       params: object,
       id: string | number = ++next,
     ): Promise<MobileSessionReadReply> => {
       const reply = await new Promise<RpcResponse>((resolve) => {
-        port2.onmessage = ({ data }) => {
-          if ("method" in data) notices.push(data);
-          else resolve(data);
-        };
+        replies.set(id, resolve);
         port2.postMessage({ jsonrpc: "2.0", method, params, id });
       });
       expect(reply.jsonrpc).toBe("2.0");
@@ -164,6 +166,7 @@ export function historyPorts() {
       recoverMobileProject: forbidden,
       inputReservation: forbidden,
       inputEvidence: forbidden,
+      rejectInput: forbidden,
     } satisfies SessionV2Storage;
     const grants = async () => [
       {
@@ -197,6 +200,7 @@ export function historyPorts() {
       workspace = true,
       directory = false,
       dispatch?: Parameters<typeof sessionV2Methods>[7],
+      commands?: Parameters<typeof sessionV2Methods>[9],
     ) {
       const service = new SessionDirectoryService({
         hostId: source.hostId,
@@ -227,6 +231,7 @@ export function historyPorts() {
               external: async () => [],
             }
           : undefined,
+        commands,
       );
       const server = new DesktopHostServer(
         "fixture",

@@ -101,7 +101,8 @@ test("real desktop input admission and reservations keep the original operation 
       expect(params.clientMessageId).toBe(channel);
       if (channel === "native") expect(params.requireExisting).toBe(true);
       dispatched.push(channel);
-      return { ok: true, reason: "completed", private: "hidden" };
+      context.progress!.accepted();
+      return new Promise(() => {}); // The turn goes on; only its input is answered here.
     },
   );
   const connectWindow = async (id: number) => {
@@ -127,7 +128,6 @@ test("real desktop input admission and reservations keep the original operation 
       channel === "native" ? { task: "hello" } : { text: "hello" };
     const value = { ...key, channel, input };
     const result = await a.submitInput(value);
-    expect(result.execution).toEqual({ ok: true, reason: "completed" });
     expect(result.receipt).toEqual({ ...key, status: "accepted", turnId: "accepted-turn" });
     expect(await b.submitInput(value)).toEqual({ receipt: result.receipt });
   }

@@ -824,7 +824,10 @@ export async function handleClientEvent(
         jsonrpc: "2.0",
         id: `mobile-cancel-${Date.now()}`,
         method: "agent/cancel",
-        params: { sessionId },
+        params: {
+          sessionId,
+          ...(event.expectedRunId ? { expectedRunId: event.expectedRunId } : {}),
+        },
       }),
       { origin: "mobile", producer: "mobile-run-stop" },
     );

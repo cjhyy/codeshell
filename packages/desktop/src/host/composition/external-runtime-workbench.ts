@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { SessionCommandQueue, SessionCommandStopped } from "@cjhyy/code-shell-host/session-v2";
 import { isDesktopSessionId } from "../../shared/disk-session-query.js";
 import {
   externalRendererMethods,
@@ -15,7 +16,34 @@ export function externalRuntimeWorkbench(
     params: Record<string, unknown>,
     ctx: HostRequestContext,
   ) => Promise<unknown>,
+  commands = new SessionCommandQueue(),
 ) {
+  /** External inputs keep the same per-Session order as native ones. */
+  const inOrder: typeof live = (method, params, ctx) => {
+    const sessionId = params.sessionId as string;
+    if (!ctx.historical && (method === "external/stop" || method === "external/interrupt"))
+      commands.stop(sessionId);
+    if (method !== "external/send" || ctx.progress) return live(method, params, ctx);
+    const run = commands.run(sessionId, (slot) =>
+      live(
+        method,
+        params,
+        Object.create(ctx, {
+          assertCurrent: {
+            value() {
+              ctx.assertCurrent();
+              slot.assertCurrent();
+            },
+          },
+          progress: { value: { handedOff: () => slot.release(), accepted() {} } },
+        }) as HostRequestContext,
+      ),
+    );
+    return run.catch((error) => {
+      if (!(error instanceof SessionCommandStopped)) throw error;
+      return { ok: false, reason: "aborted_streaming", text: "" };
+    });
+  };
   return new Map<string, DesktopHostMethod>(
     externalRendererMethods.map((method) => [
       method,
@@ -40,7 +68,7 @@ export function externalRuntimeWorkbench(
                 },
                 ctx.assertCurrent,
               )
-            : live(method, params!, ctx);
+            : inOrder(method, params!, ctx);
         },
       },
     ]),

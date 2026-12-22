@@ -1,0 +1,199 @@
+/**
+ * One way to submit a Session input, shared by the desktop window, the phone
+ * and the Hub.
+ *
+ * An input is answered when it is accepted, not when its turn ends. Every
+ * submission ends in one of three receipts: accepted (its turn then ends on the
+ * stream), rejected (it never became a message) or unknown (nothing proves
+ * either; the client asks for the receipt and never sends again on its own).
+ */
+import { setTimeout as delay } from "node:timers/promises";
+import type { SessionInputReceipt } from "@cjhyy/code-shell-core/session-v2";
+
+export type SessionInputOutcome =
+  | { status: "accepted" }
+  | { status: "rejected"; message: string }
+  | { status: "unknown"; error?: unknown };
+
+export interface SessionInputSubmission {
+  /** Durably claims the input, or answers for an earlier submission of it. */
+  reserve(): Promise<{ token: string } | { receipt: SessionInputReceipt }>;
+  dispatch(token: string): Promise<SessionInputOutcome>;
+  reject(token: string, message: string): Promise<unknown>;
+  receipt(token: string): Promise<SessionInputReceipt>;
+}
+
+/** The recorder can trail the acceptance notice while a first turn is still being written. */
+const EVIDENCE_RETRY_MS = [25, 75, 150, 300, 600];
+const NOT_ACCEPTED = "消息没有发送，请重试。";
+
+export async function submitSessionInput(submission: SessionInputSubmission): Promise<{
+  receipt: SessionInputReceipt;
+  /** False when an earlier submission of the same input answered. */
+  fresh: boolean;
+  /** Why the outcome is unknown, when the dispatch said so. */
+  error?: unknown;
+}> {
+  const claim = await submission.reserve();
+  if ("receipt" in claim) return { receipt: claim.receipt, fresh: false };
+  const { token } = claim;
+  const outcome = await submission
+    .dispatch(token)
+    .catch((error): SessionInputOutcome => ({ status: "unknown", error }));
+  let receipt = await submission.receipt(token);
+  if (receipt.status === "unknown") {
+    if (outcome.status === "rejected") {
+      await submission.reject(token, outcome.message.trim() || NOT_ACCEPTED);
+      receipt = await submission.receipt(token);
+    } else if (outcome.status === "accepted") {
+      for (const wait of EVIDENCE_RETRY_MS) {
+        await delay(wait);
+        receipt = await submission.receipt(token);
+        if (receipt.status !== "unknown") break;
+      }
+    }
+  }
+  return {
+    receipt,
+    fresh: true,
+    ...(outcome.status === "unknown" && outcome.error !== undefined && { error: outcome.error }),
+  };
+}
+
+export interface SessionInputProgress {
+  /** Call right before the producer may record the input. */
+  handedOff(): void;
+  /** The input is recorded and its turn has started. */
+  accepted(): void;
+}
+
+/**
+ * Runs a producer that answers when its turn ends, and settles at acceptance.
+ * A producer that ends without accepting has not recorded the input. An error
+ * after the hand-off proves that only if `answered` says the producer sent it.
+ */
+export function awaitInputAcceptance(
+  produce: (progress: SessionInputProgress) => Promise<unknown>,
+  answered: (error: unknown) => boolean = () => false,
+): Promise<SessionInputOutcome> {
+  return new Promise((resolve) => {
+    let handedOff = false;
+    const failed = (error: unknown) =>
+      resolve(
+        !handedOff || answered(error)
+          ? { status: "rejected", message: messageOf(error) }
+          : { status: "unknown", error },
+      );
+    Promise.resolve()
+      .then(() =>
+        produce({
+          handedOff: () => {
+            handedOff = true;
+          },
+          accepted: () => resolve({ status: "accepted" }),
+        }),
+      )
+      .then((value) => {
+        const result = value as {
+          reason?: unknown;
+          replayed?: unknown;
+          text?: unknown;
+        } | null;
+        if (result?.replayed || result?.reason === "replay_incomplete")
+          resolve({ status: "unknown" });
+        else resolve({ status: "rejected", message: messageOf(result?.text) });
+      })
+      .catch(failed);
+  });
+}
+
+function messageOf(value: unknown): string {
+  const text = value instanceof Error ? value.message : value;
+  return (typeof text === "string" && text.replace(/^ERROR:\s*/, "").trim()) || NOT_ACCEPTED;
+}
+
+export class SessionCommandStopped extends Error {
+  constructor() {
+    super("已停止，消息没有发送。");
+  }
+}
+
+export interface SessionCommandSlot {
+  /** Throws if Stop was pressed before the hand-off. */
+  assertCurrent(): void;
+  /** The producer has the command; the next one may start. Never held while a model runs. */
+  release(): void;
+}
+
+type Waiting = { stopped: boolean; done: Promise<void>; leave(): void };
+
+/** Keeps each Session's commands in arrival order up to their hand-off. */
+export class SessionCommandQueue {
+  private readonly lanes = new Map<string, Waiting[]>();
+
+  /** Sessions with a command that was not handed off yet. */
+  get size(): number {
+    return this.lanes.size;
+  }
+
+  /** The command itself decides, with `assertCurrent`, whether a Stop drops it. */
+  async run<T>(sessionId: string, command: (slot: SessionCommandSlot) => Promise<T>): Promise<T> {
+    const slot = await this.enter(sessionId);
+    try {
+      return await command(slot);
+    } finally {
+      slot.release();
+    }
+  }
+
+  /** A slot for a command another process carries out. `limitMs` bounds a lost release. */
+  async lease(sessionId: string, limitMs: number): Promise<SessionCommandSlot> {
+    const slot = await this.enter(sessionId);
+    const timer = setTimeout(() => slot.release(), limitMs);
+    timer.unref?.();
+    return {
+      assertCurrent: () => slot.assertCurrent(),
+      release: () => {
+        clearTimeout(timer);
+        slot.release();
+      },
+    };
+  }
+
+  /** Stop never waits: commands not handed off yet will not be sent, nor hold up later ones. */
+  stop(sessionId: string): void {
+    for (const waiting of [...(this.lanes.get(sessionId) ?? [])]) {
+      waiting.stopped = true;
+      waiting.leave();
+    }
+  }
+
+  private async enter(sessionId: string): Promise<SessionCommandSlot> {
+    const lane = this.lanes.get(sessionId) ?? [];
+    this.lanes.set(sessionId, lane);
+    let resolve!: () => void;
+    const done = new Promise<void>((settle) => {
+      resolve = settle;
+    });
+    const entry: Waiting = {
+      stopped: false,
+      done,
+      leave: () => {
+        const at = lane.indexOf(entry);
+        if (at < 0) return;
+        lane.splice(at, 1);
+        if (!lane.length) this.lanes.delete(sessionId);
+        resolve();
+      },
+    };
+    const ahead = lane.map((waiting) => waiting.done);
+    lane.push(entry);
+    await Promise.race([Promise.all(ahead), done]);
+    return {
+      assertCurrent: () => {
+        if (entry.stopped) throw new SessionCommandStopped();
+      },
+      release: entry.leave,
+    };
+  }
+}

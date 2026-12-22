@@ -165,7 +165,9 @@ export function parseMobileClientEvent(value: unknown): MobileClientEvent | unde
         optionalBoundedString(event.name, MAX_NAME_LENGTH);
       break;
     case "run.stop":
-      valid = optionalBoundedString(event.sessionId, MAX_ID_LENGTH);
+      valid =
+        optionalBoundedString(event.sessionId, MAX_ID_LENGTH) &&
+        optionalBoundedString(event.expectedRunId, MAX_ID_LENGTH);
       break;
     case "approval.respond":
       valid =

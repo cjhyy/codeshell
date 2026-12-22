@@ -68,7 +68,7 @@ export async function deliverSessionInput(
   const settle = async (result: SubmitResult) => {
     const { receipt } = result;
     if (receipt.status === "accepted" || receipt.status === "rejected") await retire();
-    else if (result.execution === undefined) {
+    else {
       if (digestChanged) throw conflict();
       throw failure(new Error(sessionInputAwaitingConfirmation(key.inputId)), "unknown");
     }

@@ -678,7 +678,7 @@ export class MobileExternalRuntimeCommands {
       let expired = false;
       return new Promise((resolve) => {
         let settled = false;
-        const finish = (result: { ok: true } | { ok: false; message: string }) => {
+        const finish = (result: { ok: true } | { ok: false; message: string; answered?: true }) => {
           if (settled) return;
           settled = true;
           clearTimeout(timer);
@@ -771,7 +771,13 @@ export class MobileExternalRuntimeCommands {
           },
         );
         void task.then(
-          () => finish({ ok: false, message: "External input was not accepted" }),
+          // The runtime records an input before it reports acceptance.
+          (outcome) =>
+            finish({
+              ok: false,
+              message: (!outcome.ok && outcome.text?.trim()) || "External input was not accepted",
+              ...(outcome.reason !== "replay_incomplete" && { answered: true as const }),
+            }),
           () =>
             finish({
               ok: false,

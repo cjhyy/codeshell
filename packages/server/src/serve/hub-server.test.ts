@@ -189,6 +189,10 @@ function receiptWorkerScript() {
     fs.appendFileSync(path.join(process.env.CODE_SHELL_DATA_ROOT, 'dispatch.jsonl'), JSON.stringify({
       inputId: m.params.clientMessageId, transportId: m.id,
     }) + '\\n');
+    if (task === 'refused') return process.stdout.write(JSON.stringify({
+      jsonrpc: '2.0', id: m.id, error: {code: -32602, message: 'No such model'},
+    }) + '\\n');
+    if (task === 'ended early') return reply(m.id, {reason: 'image_error', text: 'ERROR: no vision'});
     notify('agent/runAccepted', {sessionId, requestId: m.id});
     if (task === 'leave unresolved') return;
     const persist = () => {
@@ -425,6 +429,54 @@ test("Hub session versions are isolated across tabs sharing a login and across r
   expect((await ask(replacement, list, project)).result.sessions).toEqual([]);
   await ask(replacement, "initialize", { sessionVersions: [2] });
   expect((await ask(replacement, list, project)).result.sessions).toEqual([]);
+});
+
+test("Hub records a worker's refusal, and answers an accepted input while its turn runs", async () => {
+  const { server, dir } = await fixture({ script: receiptWorkerScript() });
+  const { cookie } = await login(server, true);
+  const tab = await connect(server, cookie);
+  const observer = await connect(server, cookie);
+  let next = 0;
+  const ask = (client: typeof tab, method: string, params: unknown) => {
+    const id = "ask-" + ++next;
+    client.send(id, method, params);
+    return client.wait((message) => message.id === id);
+  };
+  const hello = { sessionVersions: [3], inputReceipts: true, ordinaryInput: true };
+  const { hostId } = (await ask(tab, "initialize", hello)).result;
+  await ask(observer, "initialize", hello);
+  const { projectId } = (await ask(tab, "session-v2/projects/list", { hostId })).result.projects[0];
+  const submit = (inputId: string, task: string) =>
+    ask(tab, "session-v2/sessions/submitInput", {
+      ...key(inputId),
+      channel: "native",
+      input: { task },
+    });
+  const key = (inputId: string) => ({
+    hostId,
+    projectId,
+    sessionId: "work-" + inputId,
+    operationId: inputId,
+    inputId,
+  });
+  for (const [id, task, message] of [
+    ["a", "refused", "No such model"],
+    ["b", "ended early", "no vision"],
+  ] as const) {
+    const rejected = { ...key(id), status: "rejected", message };
+    expect((await submit(id, task)).result).toEqual({ receipt: rejected });
+    expect((await ask(observer, "session-v2/sessions/getInputReceipt", key(id))).result).toEqual(
+      rejected,
+    );
+  }
+  writeFileSync(join(dir, "data", "worker", "persist-c"), "");
+  // Nothing in the turn finishes it here: the answer comes from the acceptance.
+  expect((await submit("c", "keeps running")).result).toEqual({
+    receipt: { ...key("c"), status: "accepted", turnId: "row-c" },
+  });
+  expect(
+    (await ask(observer, "serve/sessionRunStatus", { sessionIds: ["work-c"] })).result.sessions,
+  ).toEqual([{ sessionId: "work-c", running: true }]);
 });
 
 test("Hub ordinary input receipts survive missing output, competing tabs and restart", async () => {

@@ -292,6 +292,7 @@ test("a replaced document and a failed dispatch keep the same distinction", asyn
   calls.get("agent/cancel:a")!.reject(new Error("Agent admission is unavailable"));
   calls.get("agent/steer:a")!.sent();
   calls.get("agent/steer:a")!.reject(new Error("Agent admission timed out"));
+  await settle(); // The next command of the Session follows once this one is out of the way.
   // A definitive worker answer is a result, not a delivery question.
   calls.get("agent/unsteer:a")!.sent();
   calls
@@ -328,4 +329,36 @@ test("non-command reads and session v2 input keep their existing revocation repl
       code: DesktopHostErrors.revoked,
       message: "Desktop Host authority was revoked",
     });
+});
+
+test("a Session's run and steer reach the worker in order, and Stop overtakes a pending run", async () => {
+  const sent: string[] = [];
+  const admission = Promise.withResolvers<void>();
+  const methods = ingressMethods(
+    async (request, _current, beforeDispatch, _sent, progress) => {
+      const label = `${request.method}:${request.params.sessionId}`;
+      if (request.method === "agent/run") await admission.promise;
+      beforeDispatch();
+      progress?.handedOff();
+      sent.push(label);
+      return { ok: true };
+    },
+    async () => "visible",
+  );
+  const ctx = {
+    identity: {},
+    documentSignal: new AbortController().signal,
+    assertCurrent() {},
+  } as unknown as Parameters<DesktopHostMethod["run"]>[0];
+  const call = (method: string, params: Record<string, unknown>) =>
+    methods.get(method)!.run(ctx, params);
+  const run = call("agent/run", { sessionId: "a", task: "x" });
+  const steer = call("agent/steer", { sessionId: "a", text: "y" });
+  await call("agent/steer", { sessionId: "b", text: "z" });
+  expect(sent).toEqual(["agent/steer:b"]);
+  await call("agent/cancel", { sessionId: "a", expectedRunId: "on-screen" });
+  admission.resolve();
+  expect(await run).toMatchObject({ reason: "aborted_streaming", sessionId: "a" });
+  await steer;
+  expect(sent).toEqual(["agent/steer:b", "agent/cancel:a", "agent/steer:a"]);
 });

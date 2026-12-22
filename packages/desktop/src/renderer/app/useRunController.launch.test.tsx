@@ -8,6 +8,7 @@ import { act } from "react";
 import { ensureMiniDom, flushMicrotasks, renderHook } from "../test-utils/renderHook";
 import { NO_REPO_KEY } from "../transcripts";
 import { useRunController } from "./useRunController";
+import { acceptedTurn, endAcceptedTurn } from "./acceptedTurns";
 import { mainChatReducer } from "./mainChatLocal";
 
 function deferred() {
@@ -39,6 +40,9 @@ test.each([
   "feed-goal",
   "feed-running-goal",
   "feed-replace",
+  "feed-accepted",
+  "feed-accepted-late",
+  "feed-rejected",
   "before-submit",
   "terminal-before-stop",
   "late-stop",
@@ -162,6 +166,18 @@ test.each([
       },
     });
     if (settlement === "feed-start") Object.assign(index.sessions[0]!, { pendingFirstRun: true });
+    const accepting = settlement.startsWith("feed-accepted") || settlement === "feed-rejected";
+    if (accepting) {
+      const since = params.runtime.busySinceRef.current;
+      params.runtime.setBusyForKey = (key, value) => {
+        busy = value;
+        if (value) since.set(key, since.get(key) ?? 1);
+        else {
+          since.delete(key);
+          endAcceptedTurn(key);
+        }
+      };
+    }
     const live = settlement === "feed-running-goal";
     const choices: string[] = [];
     const attempts: Array<{ clientMessageId: string; attachments?: unknown }> = [];
@@ -239,6 +255,56 @@ test.each([
       goalReplyKey: live ? JSON.stringify(["g", 1, "which?"]) : undefined,
     };
     let id = "";
+    if (accepting) {
+      let ended = false;
+      let launch!: Promise<void>;
+      await act(async () => {
+        launch = hook.result.current.send("wire", options).then(() => void (ended = true));
+        id = current()[0]!.clientMessageId;
+        await flushMicrotasks();
+        // A very short turn can end before its acceptance is read.
+        if (settlement === "feed-accepted-late") params.runtime.setBusyForKey(bucket, false);
+        first.resolve(
+          settlement === "feed-rejected"
+            ? { ok: false, reason: "input_rejected", text: "no vision" }
+            : { ok: true, accepted: true, turnId: "turn-1" },
+        );
+        await flushMicrotasks();
+      });
+      if (settlement === "feed-rejected") {
+        await launch;
+        expect(busy).toBe(false);
+        expect(toasts).toEqual([{ message: "no vision", variant: "error" }]);
+        // The refused identity is spent: a retry is a new input.
+        const [row] = current();
+        expect(current()).toHaveLength(1);
+        expect(row).toMatchObject({ status: "unsent", input: { text: "wire" } });
+        expect(row!.clientMessageId).not.toBe(id);
+        await act(async () => {
+          hook.result.current.retryInput(row!.clientMessageId);
+          await flushMicrotasks();
+        });
+        expect(attempts.at(-1)).toMatchObject({ clientMessageId: row!.clientMessageId });
+        return;
+      }
+      expect(current()[0]?.status).toBe("accepted");
+      expect(restored).toBe(0);
+      if (settlement === "feed-accepted") {
+        // The turn is still running: only the Session's own end releases it.
+        expect(busy).toBe(true);
+        expect(ended).toBe(false);
+        expect(acceptedTurn(bucket)).toBe("turn-1");
+        await act(async () => {
+          params.runtime.setBusyForKey(bucket, false);
+          await flushMicrotasks();
+        });
+      }
+      await launch;
+      expect(busy).toBe(false);
+      expect(acceptedTurn(bucket)).toBeUndefined();
+      expect(attempts).toHaveLength(1);
+      return;
+    }
     await act(async () => {
       const launch = hook.result.current.send("wire", options).catch(() => {});
       expect(current()).toHaveLength(1);

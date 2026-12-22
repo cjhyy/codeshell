@@ -1,7 +1,7 @@
 import { bindMobileLive } from "./mobile-session-live.js";
 import { releaseDirectoryWorkspace, directoryStorage } from "./session-directory.js";
 import { setSessionArchiveAuthority, sessionArchiveTime } from "../session-archive-authority.js";
-import { SessionDirectoryService } from "@cjhyy/code-shell-host/session-v2";
+import { SessionCommandQueue, SessionDirectoryService } from "@cjhyy/code-shell-host/session-v2";
 import { workbenchDirectoryOperation } from "./workbench-directory.js";
 import { unassignedSessionProject } from "@cjhyy/code-shell-core/session-v2";
 import { SessionTitles } from "./session-title.js";
@@ -592,6 +592,8 @@ async function outputRecoveryRegistration(params: unknown) {
   }
   return result;
 }
+/** One order per Session for what the window and the phone send to it. */
+const sessionCommands = new SessionCommandQueue();
 const sessionReads = sessionV2Methods(
   {
     hostId: sessionReadHostId,
@@ -624,6 +626,9 @@ const sessionReads = sessionV2Methods(
     async inputEvidence(key, token) {
       return (await storage).request("session-v2/inputEvidence", { ...key, token });
     },
+    async rejectInput(key, token, message) {
+      return (await storage).request("session-v2/rejectInput", [key, token, message]);
+    },
   },
   (ctx, projectId) => readSessionProjects(projectId, ctx.sessionProtocol === 3),
   (ctx, id) => server!.allowsSessionV2Read(id, ctx.identity.webContentsId),
@@ -651,6 +656,7 @@ const sessionReads = sessionV2Methods(
       })).map(row => row.key);
     },
   },
+  sessionCommands,
 );
 
 const business = new HostBusinessCalls({
@@ -705,6 +711,7 @@ const business = new HostBusinessCalls({
   "mobile/sessionV2Reject": async (params, grant) => {
     grant.assertCurrent();
     await (await storage).request("session-v2/rejectInput", params);
+    sessionReads.releaseMobileInput(params[1]);
   },
   ...sessionHistoryAttachmentOperation(sessionReads, mobileSessionAuthority, (command) =>
     index.readHistory(command),
@@ -1060,6 +1067,8 @@ parent.on("message", ({ data, ports }) => {
     worker = bindHostWorker(ports[0], data, {
       sessionLive: sessionReads.liveSource,
       observeMobileRun: (requestId, id, input) => server!.observeMobileRun(requestId, id, input),
+      takeMobileInput: (token) => sessionReads.takeMobileInput(token),
+      stopCommands: (sessionId) => sessionCommands.stop(sessionId),
       historyFence,
       runAdmission: runAdmissions,
       runOperations,
@@ -1182,8 +1191,10 @@ parent.on("message", ({ data, ports }) => {
               ctx.identity.webContentsId,
               check,
               ctx.sessionProtocol,
+              ctx.progress,
             );
           },
+          sessionCommands,
         ),
         businessRead("external/available", noBusinessArguments, () =>
           runtimeCatalog["external-runtime/available"]({ searchPath: process.env.PATH ?? "" }),
@@ -1236,7 +1247,7 @@ parent.on("message", ({ data, ports }) => {
         ...scopedConfigurationReads((options) => catalog.list(options), historyWorker),
         ...workspaceReads((options) => catalog.list(options), reportGitRoot),
         ...ingressMethods(
-          async (req, current, beforeDispatch, sent) => {
+          async (req, current, beforeDispatch, sent, progress) => {
             const connection = runtimeControl;
             const check = () => {
               beforeDispatch?.();
@@ -1254,7 +1265,7 @@ parent.on("message", ({ data, ports }) => {
               return reply.result;
             }
             if (!worker) throw new Error("Desktop worker is unavailable");
-            return worker.rendererCommand(req, current, beforeDispatch, sent);
+            return worker.rendererCommand(req, current, beforeDispatch, sent, progress);
           },
           async (id) => {
             if (await hostSessionVisible((options) => catalog.list(options), id)) return "visible";
@@ -1268,6 +1279,7 @@ parent.on("message", ({ data, ports }) => {
           },
           historyFence,
           contextForks(sessionReads, creation, sessionReadHostId),
+          sessionCommands,
         ),
         ["agent/pendingApprovals", approvals.method] as const,
         ...outputMethods(

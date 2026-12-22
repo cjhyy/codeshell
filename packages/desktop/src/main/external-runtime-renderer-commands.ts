@@ -1,6 +1,7 @@
 import type { ExternalRuntimeControl, ExternalRuntimeMirror } from "./external-runtime-control.js";
 import { parseExternalGoalInput } from "./external-runtime-goal-rpc.js";
 import type { ExternalRuntimeAttachment } from "@cjhyy/code-shell-capability-coding/external-runtimes";
+import type { SessionInputProgress } from "@cjhyy/code-shell-host/session-v2";
 import { requireRendererProjectEntryPath } from "./renderer-project-path.js";
 import { assertDesktopSessionId } from "./session-validation.js";
 import type { ExternalRendererMethod } from "../shared/external-runtime-rpc.js";
@@ -30,6 +31,8 @@ export function createExternalRendererCommands(deps: {
     ownerId: number,
     assertCurrent: () => void,
     version: 3 = 3,
+    /** Told when the runtime takes an input and when it has recorded it. */
+    progress?: SessionInputProgress,
   ): Promise<unknown> => {
     assertCurrent();
     const { sessionId } = payload;
@@ -132,6 +135,7 @@ export function createExternalRendererCommands(deps: {
           identityOnly: true,
         });
         assertCurrent();
+        progress?.handedOff();
         try {
           return await control.send(
             sessionId,
@@ -155,7 +159,7 @@ export function createExternalRendererCommands(deps: {
                 assertCurrent();
               },
               assertInputOwner: assertCurrent,
-              accepted: () => {},
+              accepted: () => progress?.accepted(),
             },
           );
         } catch (error) {

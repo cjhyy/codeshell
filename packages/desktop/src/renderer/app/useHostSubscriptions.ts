@@ -1,3 +1,4 @@
+import { noteExternalRuntimeStopped } from "../externalRuntimeRun";
 import { advanceAutoCompaction, type AutoCompaction } from "./autoCompaction";
 import { useEffect, useRef, useState } from "react";
 import { playThemeSound } from "../theme-audio";
@@ -332,6 +333,10 @@ export function useHostSubscriptions({
         ownsCurrentTurn
       ) {
         setBusyForKey(target, false);
+        // An external turn that did not complete may have lost its backend. The
+        // next send starts it again instead of writing into a stopped runtime.
+        if (env.sessionId && (event.type === "error" || event.reason !== "completed"))
+          noteExternalRuntimeStopped(env.sessionId);
         const sound =
           event.type === "error" ||
           event.reason?.endsWith("error") ||

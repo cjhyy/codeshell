@@ -93,6 +93,30 @@ describe("injectMobileRunAndAwaitAcceptance", () => {
       ok: false,
       message: "task or a valid attachment is required",
       code: -32602,
+      answered: true,
+    });
+  });
+
+  test("a Session input whose run ends without acceptance is refused, unless it was a replay", async () => {
+    const outcome = (result: object) => {
+      const fake = fakeBridge((line, emit) => {
+        const { id } = JSON.parse(line);
+        queueMicrotask(() => emit(JSON.stringify({ jsonrpc: "2.0", id, result })));
+      });
+      return injectMobileRunAndAwaitAcceptance(
+        fake.bridge,
+        { id: "input-run", params: { task: "look", sessionInputToken: "token" } },
+        { origin: "mobile", producer: "mobile-chat" },
+      );
+    };
+    expect(await outcome({ reason: "image_error", text: "ERROR: no vision" })).toEqual({
+      ok: false,
+      message: "no vision",
+      answered: true,
+    });
+    expect(await outcome({ reason: "completed", replayed: true, text: "old" })).toMatchObject({
+      ok: false,
+      uncertain: true,
     });
   });
 

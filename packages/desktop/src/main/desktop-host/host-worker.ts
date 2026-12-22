@@ -3,7 +3,10 @@ import { creationMount } from "@cjhyy/code-shell-core/internal";
 import type { NativeRetryScope } from "./native-creation-retry.js";
 import { unassignedSessionProject } from "@cjhyy/code-shell-core/session-v2";
 import type { NativeCreation, RuntimeConfirmation } from "./session-creation.js";
-import type { SessionV2Registration } from "@cjhyy/code-shell-host/session-v2";
+import type {
+  SessionInputProgress,
+  SessionV2Registration,
+} from "@cjhyy/code-shell-host/session-v2";
 import { basename } from "node:path";
 import type { InputAttachmentMeta } from "@cjhyy/code-shell-server/storage";
 import { isRootMigrationReply } from "../../shared/project-migration.js";
@@ -61,6 +64,10 @@ export function bindHostWorker(
     /** Decides the permission and model of each workbench run. */
     runAdmission?: SessionRunAdmissions;
     observeMobileRun?: DesktopHostServer["observeMobileRun"];
+    /** Main is handing over a reserved phone input. Throws if it was stopped first. */
+    takeMobileInput?(token: string): void;
+    /** Main is stopping this Session's run, for the phone or for itself. */
+    stopCommands?(sessionId: string): void;
     runOperations?: HostRunOperations;
     sessionLive?: Pick<
       import("@cjhyy/code-shell-host/session-v2").SessionLiveSource,
@@ -92,6 +99,8 @@ export function bindHostWorker(
       registration?: Promise<boolean | null>;
     }
   >();
+  /** Runs waiting for Core's `agent/runAccepted`, by request id. */
+  const acceptances = new Map<unknown, () => void>();
   let audiences: OutputAudiences = { windows: [] };
   let allDeltas = false;
   let deltaSessions = new Set<string>();
@@ -196,6 +205,8 @@ export function bindHostWorker(
     if (observers.petProjection?.observe(parsed)) return;
     runs?.observe(parsed.message);
     const method = (parsed.message as { method?: string } | null)?.method;
+    if (method === "agent/runAccepted")
+      acceptances.get((notification?.params as { requestId?: unknown } | null)?.requestId)?.();
     try {
       observers.observeWorkerLine?.(parsed);
     } finally {
@@ -339,6 +350,13 @@ export function bindHostWorker(
           | undefined;
         try {
           checkNativeWrite(frame?.method, frame?.params);
+          const token = (frame?.params as { sessionInputToken?: unknown } | undefined)
+            ?.sessionInputToken;
+          if (message.mobileChat && frame?.method === "agent/run" && typeof token === "string")
+            observers.takeMobileInput?.(token);
+          const stopped = (frame?.params as { sessionId?: unknown } | undefined)?.sessionId;
+          if (frame?.method === "agent/cancel" && typeof stopped === "string")
+            observers.stopCommands?.(stopped);
         } catch (error) {
           if (typeof frame?.id === "string" || typeof frame?.id === "number")
             post({
@@ -456,6 +474,8 @@ export function bindHostWorker(
       beforeDispatch = current,
       /** Marks the command as possibly in effect; called once, right before that. */
       sent: () => void = () => {},
+      /** Told when the worker takes the command and when Core accepts its input. */
+      progress?: SessionInputProgress,
     ): Promise<unknown> {
       const { request, manual } = withoutManualMarker(input);
       await hostRuntimePath.ready;
@@ -555,6 +575,8 @@ export function bindHostWorker(
         if (settings) await refusal(settings.assertCurrent());
         check();
         sent();
+        progress?.handedOff();
+        if (progress) acceptances.set(admission.id, () => progress.accepted());
         outcome = await core.request(request.method, params, {
           id: admission.id,
           timeoutMs: request.method === "agent/run" ? 0 : 30_000,
@@ -579,6 +601,7 @@ export function bindHostWorker(
           }
         }
       } finally {
+        acceptances.delete(admission.id);
         if (registration && workbenchRuns.get(admission.id) === registration)
           workbenchRuns.delete(admission.id);
       }

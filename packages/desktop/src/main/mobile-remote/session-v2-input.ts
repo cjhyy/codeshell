@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import { setTimeout as delay } from "node:timers/promises";
 import {
   encodeSessionInputIntent,
   mobileInputAttachmentBatch,
@@ -15,6 +14,7 @@ import {
   type MobileUploadService,
   type MobileSessionInputFields,
 } from "@cjhyy/code-shell-server/mobile-remote";
+import { submitSessionInput } from "@cjhyy/code-shell-host/session-v2";
 import type { MobileInputAdmission } from "../desktop-host/session-v2-methods.js";
 import {
   externalInputImageOnlyMessage,
@@ -174,35 +174,40 @@ export async function submitPhoneSessionInput(
     } catch {
       return { error: { code: sessionAccessRevoked, message: "Session selection is unavailable" } };
     }
-    const admitted = await deps.reserve(deviceId, submitted, lifetime, authority.draft);
-    if (!("token" in admitted)) return admitted;
-    // An exception can arrive after a producer has written. The durable
-    // receipt remains authoritative unless dispatch proves a rejection.
-    const outcome = await deps
-      .dispatch(
-        { viewerId, deviceId, key, input, sessionVersion: request.sessionVersion },
-        admitted.token,
-        authority,
-      )
-      .catch(() => undefined);
-    if (outcome?.status === "rejected")
-      await deps.reject(key, admitted.token, outcome.message, lifetime);
-    let final = await lookup();
-    if ("error" in final) return final;
-    const parseReceipt = sessionV3["session-v2/sessions/getInputReceipt"].result;
-    let confirmed = parseReceipt.parse(final.result);
-    // The worker can acknowledge admission while its initial transcript and
-    // journal are still being written. Retry the read only for a fresh input.
-    if (authority.draft && outcome?.status === "accepted") {
-      for (const wait of [25, 75, 150]) {
-        if (confirmed.status !== "unknown" || lifetime.aborted) break;
-        await delay(wait, undefined, { signal: lifetime });
-        final = await lookup();
-        if ("error" in final) return final;
-        confirmed = parseReceipt.parse(final.result);
-      }
-    }
-    if (outcome?.status === "rejected" && confirmed.status === "rejected" && input.attachments) {
+    let failure: Extract<MobileSessionReadReply, { error: unknown }> | undefined;
+    const { receipt, fresh } = await submitSessionInput({
+      async reserve() {
+        const admitted = await deps.reserve(deviceId, submitted, lifetime, authority.draft);
+        if ("token" in admitted) return admitted;
+        if ("error" in admitted) failure = admitted;
+        return {
+          receipt:
+            "error" in admitted
+              ? { ...key, status: "unknown" }
+              : sessionV3["session-v2/sessions/submitInput"].result.parse(admitted.result).receipt,
+        };
+      },
+      async dispatch(token) {
+        const outcome = await deps.dispatch(
+          { viewerId, deviceId, key, input, sessionVersion: request.sessionVersion },
+          token,
+          authority,
+        );
+        return outcome.status === "no_reply" ? { status: "unknown" } : outcome;
+      },
+      reject: (token, message) => deps.reject(key, token, message, lifetime),
+      async receipt() {
+        const reply = await lookup();
+        if ("error" in reply) {
+          failure = reply;
+          return { ...key, status: "unknown" };
+        }
+        failure = undefined;
+        return sessionV3["session-v2/sessions/getInputReceipt"].result.parse(reply.result);
+      },
+    });
+    if (failure) return failure;
+    if (fresh && receipt.status === "rejected" && input.attachments) {
       try {
         authority.assertCurrent();
         await deps.uploads?.retireRejectedInput(deviceId, { ...key, viewerId }, input.attachments);
@@ -211,7 +216,7 @@ export async function submitPhoneSessionInput(
         // or an unlink fails. Unlink retry follows ordinary spool expiry.
       }
     }
-    return { result: { receipt: confirmed } };
+    return { result: { receipt } };
   } finally {
     authority.release();
   }

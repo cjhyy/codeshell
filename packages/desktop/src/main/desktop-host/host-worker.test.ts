@@ -657,3 +657,37 @@ describe("HO-8: where a command counts as sent", () => {
     });
   });
 });
+
+test("a command's progress follows the worker: taken before the write, accepted on Core's notice", async () => {
+  const steps: string[] = [];
+  const worker = await startWorker({ approvalAccepted() {} });
+  const id = "workbench:progress";
+  const accepted = (requestId: string) => ({
+    jsonrpc: "2.0",
+    method: "agent/runAccepted",
+    params: { requestId, sessionId: "s1" },
+  });
+  const progress = {
+    handedOff: () => void steps.push("taken"),
+    accepted: () => void steps.push("accepted"),
+  };
+  const run = async (requestId: string) => {
+    await worker.rendererCommand(
+      {
+        identity,
+        id,
+        method: "agent/query",
+        params: { type: "compact", sessionId: "s1", emit: accepted(requestId) },
+      },
+      () => {},
+      undefined,
+      undefined,
+      progress,
+    );
+    steps.push("ended");
+  };
+  await run("workbench:another-run");
+  expect(steps.splice(0)).toEqual(["taken", "ended"]);
+  await run(id);
+  expect(steps).toEqual(["taken", "accepted", "ended"]);
+});

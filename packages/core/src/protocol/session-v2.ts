@@ -270,7 +270,7 @@ export const sessionV3 = {
       channel: z.enum(["native", "external", "mobile"]),
       input: z.record(z.string(), z.json()),
     }),
-    result: z.strictObject({ receipt: inputReceipt, execution: z.json().optional() }),
+    result: z.strictObject({ receipt: inputReceipt }),
   },
   "session-v2/sessions/getInputReceipt": {
     params: inputKey.extend({

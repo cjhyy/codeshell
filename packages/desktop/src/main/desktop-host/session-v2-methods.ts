@@ -30,6 +30,10 @@ import {
   type SessionV3Result,
 } from "@cjhyy/code-shell-core/session-v2";
 import {
+  awaitInputAcceptance,
+  SessionCommandQueue,
+  submitSessionInput,
+  type SessionCommandSlot,
   sessionHistoryReply,
   openSessionHistory,
   recoverSessionHistory,
@@ -127,6 +131,18 @@ export interface SessionV2Storage {
     rootsWithIdentity?: readonly MobileDraftRoot[],
   ): Promise<InputReservation | null>;
   inputEvidence(key: SessionInputKey, token: string): Promise<string | null>;
+  /** Records why an input was never accepted. Leaves an accepted one alone. */
+  rejectInput(key: SessionInputKey, token: string, message: string): Promise<unknown>;
+}
+
+/** Enough for a phone input to reach its runtime; a lost release cannot block the Session. */
+const MOBILE_ADMISSION_MS = 10_000;
+
+/** The worker replied to the command itself, so it has finished with the input. */
+function producerAnswered(error: unknown): boolean {
+  if (!(error instanceof WorkerCommandError)) return false;
+  const data = error.rpcError.data as { delivery?: unknown } | undefined;
+  return data?.delivery !== "unknown";
 }
 
 export function sessionV2Methods(
@@ -147,6 +163,7 @@ export function sessionV2Methods(
     ctx: HostRequestContext,
   ) => Promise<unknown>,
   directory?: DesktopDirectory,
+  commands = new SessionCommandQueue(),
 ) {
   const handlers = new Map<
     string,
@@ -551,7 +568,9 @@ export function sessionV2Methods(
       : ctx;
     return projectRead(key, authority, async (roots, _scope, _workspace, current, allowed) => {
       current();
-      return receipt(key, await reservation(key, ctx, roots, inputDigest, false, draft, allowed));
+      const record = await reservation(key, ctx, roots, inputDigest, false, draft, allowed);
+      if ("token" in record) releaseMobileInput(record.token);
+      return receipt(key, record);
     });
   }
 
@@ -598,40 +617,62 @@ export function sessionV2Methods(
         throw new HostRevokedError();
       const ctx = desktop(context, true);
       const key = keyOf(input);
-      return projectRead(key, ctx, async (roots, _scope, currentWorkspace, assertCurrent) => {
-        const record = await reservation(key, ctx, roots, digest(input));
-        if (record.kind !== "reserved") return { receipt: await receipt(key, record) };
-        assertCurrent();
-        let execution: unknown;
-        try {
-          execution = await dispatchDesktop(
-            channel,
-            {
-              ...intent,
-              ...(channel === "native" && {
-                projectId: key.projectId === unassignedSessionProject ? undefined : key.projectId,
-                cwd: currentWorkspace?.cwd,
-                requireExisting: true,
-                requireUnarchived: true,
-              }),
-              sessionId: key.sessionId,
-              clientMessageId: key.inputId,
-              sessionInputToken: record.token,
+      const run = (slot: SessionCommandSlot) =>
+        projectRead(key, ctx, async (roots, _scope, currentWorkspace, authorized) => {
+          let record!: InputReservation;
+          const assertCurrent = () => {
+            authorized();
+            slot.assertCurrent();
+          };
+          const { receipt: answer, error } = await submitSessionInput({
+            async reserve() {
+              record = await reservation(key, ctx, roots, digest(input));
+              return record.kind === "reserved"
+                ? { token: record.token }
+                : { receipt: await receipt(key, record) };
             },
-            { ...context, assertCurrent },
-          );
-        } catch (error) {
-          assertCurrent();
-          // A failed transport or executor can have written the input already.
-          const recovered = await receipt(key, record);
-          if (recovered.status === "accepted") return { receipt: recovered };
-          throw error;
-        }
-        return {
-          receipt: await receipt(key, record),
-          ...(execution !== undefined && { execution: JSON.parse(JSON.stringify(execution)) }),
-        };
-      });
+            dispatch: (token) =>
+              awaitInputAcceptance((progress) => {
+                assertCurrent();
+                return dispatchDesktop(
+                  channel,
+                  {
+                    ...intent,
+                    ...(channel === "native" && {
+                      projectId:
+                        key.projectId === unassignedSessionProject ? undefined : key.projectId,
+                      cwd: currentWorkspace?.cwd,
+                      requireExisting: true,
+                      requireUnarchived: true,
+                    }),
+                    sessionId: key.sessionId,
+                    clientMessageId: key.inputId,
+                    sessionInputToken: token,
+                  },
+                  {
+                    ...context,
+                    assertCurrent,
+                    progress: {
+                      handedOff() {
+                        progress.handedOff();
+                        slot.release();
+                      },
+                      accepted: progress.accepted,
+                    },
+                  },
+                );
+              }, producerAnswered),
+            async reject(token, message) {
+              await storage.rejectInput(key, token, message);
+              record = await reservation(key, ctx, roots);
+            },
+            receipt: () => receipt(key, record),
+          });
+          // Nothing proves what became of the input: report the cause, as for any command.
+          if (answer.status === "unknown" && error) throw error;
+          return { receipt: answer };
+        });
+      return commands.run(key.sessionId, run);
     }),
   );
 
@@ -736,6 +777,20 @@ export function sessionV2Methods(
       return { code: -32602, message: "Invalid session parameters" };
     throw error;
   }
+  // A phone input is dispatched by Main. It keeps its Session's place in the
+  // queue until the runtime takes it, or its outcome is read or recorded.
+  const mobileSlots = new Map<string, SessionCommandSlot>();
+  function releaseMobileInput(token: string) {
+    mobileSlots.get(token)?.release();
+    mobileSlots.delete(token);
+  }
+  /** The runtime is about to receive this input. Throws if it was stopped first. */
+  function takeMobileInput(token: string) {
+    const slot = mobileSlots.get(token);
+    releaseMobileInput(token);
+    slot?.assertCurrent();
+  }
+
   async function mobileReserve(
     params: unknown,
     ctx: SessionReadAuthority,
@@ -756,10 +811,19 @@ export function sessionV2Methods(
             identity: draft.identity,
             cwd: allowed.find(({ id }) => id === draft.rootId)?.path,
           };
-          const record = await reservation(key, ctx, roots, digest(input), true, bound, allowed);
-          return record.kind === "reserved"
-            ? { token: record.token }
-            : { result: { receipt: await receipt(key, record) } };
+          const slot = await commands.lease(key.sessionId, MOBILE_ADMISSION_MS);
+          let held = false;
+          try {
+            current();
+            const record = await reservation(key, ctx, roots, digest(input), true, bound, allowed);
+            if (record.kind !== "reserved")
+              return { result: { receipt: await receipt(key, record) } };
+            mobileSlots.set(record.token, slot);
+            held = true;
+            return { token: record.token };
+          } finally {
+            if (!held) slot.release();
+          }
         },
       );
     } catch (error) {
@@ -781,6 +845,8 @@ export function sessionV2Methods(
     reads,
     mobileRead,
     mobileReserve,
+    releaseMobileInput,
+    takeMobileInput,
     desktopHistoryAuthority,
     ...history,
   };

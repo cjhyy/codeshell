@@ -442,9 +442,11 @@ export async function dispatchSessionInput(
                       ...meta,
                       mirrorMobileChat: true,
                     });
-                // After producer handoff only the durable recorder can rule out
+                // After the hand-off only the producer's own answer rules out
                 // acceptance. Keep staged bytes for a possibly accepted input.
-                return acceptance.ok ? acceptance : { ...acceptance, uncertain: true };
+                return acceptance.ok || acceptance.answered
+                  ? acceptance
+                  : { ...acceptance, uncertain: true };
               }
             : externalTarget?.submit,
         );

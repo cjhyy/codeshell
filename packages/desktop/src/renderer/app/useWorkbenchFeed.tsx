@@ -1,3 +1,4 @@
+import { acceptedTurn } from "./acceptedTurns";
 import { reviewSessionChange } from "../messages/session/review";
 import type { AskUserMessage } from "../types";
 import { describeActivity } from "../topbar/liveActivity";
@@ -220,6 +221,8 @@ export function useWorkbenchFeed(controls: Controls) {
         turn?.turnId,
         turn?.status,
         state.status?.runState,
+        // A turn can close here before its send learns that it was accepted.
+        acceptedTurn(bucket),
       ]);
       if (previous === key) return;
       previous = key;
@@ -230,7 +233,12 @@ export function useWorkbenchFeed(controls: Controls) {
       ) {
         running = turn?.turnId ?? "";
         c.setBusyForKey(bucket, true);
-      } else if (turn && (running === turn.turnId || running === "")) {
+      } else if (
+        turn &&
+        (running === turn.turnId ||
+          running === "" ||
+          state.turns.some((row) => row.turnId === acceptedTurn(bucket)))
+      ) {
         running = undefined;
         c.setBusyForKey(bucket, false);
         if (turn.status !== "interrupted")

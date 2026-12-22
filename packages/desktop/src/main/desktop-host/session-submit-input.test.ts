@@ -1,0 +1,192 @@
+import { expect, test } from "bun:test";
+import { appendFileSync } from "node:fs";
+import { join } from "node:path";
+import { SessionCommandQueue } from "@cjhyy/code-shell-host/session-v2";
+import type { HostRequestContext } from "./authority.js";
+import { WorkerCommandError } from "./server.js";
+import type { sessionV2Methods, SessionV2Storage } from "./session-v2-methods.js";
+import { hello, historyPorts, result } from "./session-history-ports.fixture.js";
+
+const submit = "session-v2/sessions/submitInput";
+const receipt = "session-v2/sessions/getInputReceipt";
+const { fixture, storage } = historyPorts();
+type Dispatch = NonNullable<Parameters<typeof sessionV2Methods>[7]>;
+
+async function host(dispatch: Dispatch, commands = new SessionCommandQueue()) {
+  const f = await fixture();
+  const { db } = storage();
+  const source: SessionV2Storage = {
+    ...f.adapter,
+    inputReservation: (...args) => db.request("session-v2/inputReservation", args),
+    inputEvidence: (key, token) => db.request("session-v2/inputEvidence", { ...key, token }),
+    rejectInput: (...args) => db.request("session-v2/rejectInput", args),
+  };
+  const { desktop, methods } = f.endpoints(source, true, false, dispatch, commands);
+  result(await desktop("initialize", hello));
+  const key = (inputId: string) => ({ ...f.scope, inputId, operationId: inputId });
+  return {
+    f,
+    methods,
+    key,
+    send: (id: string) =>
+      desktop(submit, { ...key(id), channel: "native", input: { task: "hi" } }, "send-" + id),
+    read: async (id: string) => result(await desktop(receipt, key(id), "read-" + id)),
+    /** What the Engine writes when it opens a run for this input. */
+    record(id: string, params: Record<string, unknown>) {
+      appendFileSync(
+        join(f.manager.getStorageDir(), f.address.sessionId, "transcript.jsonl"),
+        JSON.stringify({
+          id: "turn-" + id,
+          type: "message",
+          timestamp: Date.now(),
+          data: {
+            role: "user",
+            content: "hi",
+            clientMessageId: id,
+            sessionInputToken: params.sessionInputToken,
+          },
+        }) + "\n",
+      );
+    },
+  };
+}
+
+test("an accepted input is answered while its turn is still running", async () => {
+  const turn = Promise.withResolvers<unknown>();
+  const h = await host(async (_channel, params, ctx) => {
+    ctx.progress!.handedOff();
+    h.record("a", params);
+    ctx.progress!.accepted();
+    return turn.promise;
+  });
+  expect(result(await h.send("a"))).toEqual({
+    receipt: { ...h.key("a"), status: "accepted", turnId: "turn-a" },
+  });
+  turn.reject(new Error("the model failed later"));
+  expect(await h.read("a")).toMatchObject({ status: "accepted", turnId: "turn-a" });
+});
+
+test("an input the Engine refuses before opening a turn leaves a rejection receipt", async () => {
+  let runs = 0;
+  const h = await host(async (_channel, _params, ctx) => {
+    runs++;
+    ctx.progress!.handedOff();
+    return { reason: "image_error", text: "ERROR: this model cannot read images", turnCount: 0 };
+  });
+  const rejected = {
+    ...h.key("a"),
+    status: "rejected",
+    message: "this model cannot read images",
+  };
+  expect(result(await h.send("a"))).toEqual({ receipt: rejected });
+  expect(await h.read("a")).toEqual(rejected);
+  expect(result(await h.send("a"))).toEqual({ receipt: rejected });
+  expect(runs).toBe(1);
+});
+
+test("a refused admission and a worker's own error are rejections; a lost worker is unknown", async () => {
+  const failures: Record<string, (ctx: HostRequestContext) => never> = {
+    archived: () => {
+      throw new WorkerCommandError({ code: -32001, message: "Session is archived" });
+    },
+    answered: (ctx) => {
+      ctx.progress!.handedOff();
+      throw new WorkerCommandError({ code: -32602, message: "No such model" });
+    },
+    lost: (ctx) => {
+      ctx.progress!.handedOff();
+      throw new WorkerCommandError({
+        code: -32002,
+        message: "Worker request ended: workerExit",
+        data: { delivery: "unknown" },
+      });
+    },
+  };
+  const h = await host(async (_channel, params, ctx) =>
+    failures[params.clientMessageId as string]!(ctx),
+  );
+  await h.send("archived");
+  expect(await h.read("archived")).toMatchObject({
+    status: "rejected",
+    message: "Session is archived",
+  });
+  await h.send("answered");
+  expect(await h.read("answered")).toMatchObject({ status: "rejected", message: "No such model" });
+  expect(await h.send("lost")).toMatchObject({ error: { code: -32002 } });
+  expect(await h.read("lost")).toMatchObject({ status: "unknown" });
+});
+
+test("two inputs reach the worker in the order they were sent, without waiting for a turn", async () => {
+  const admission = Promise.withResolvers<void>();
+  const order: string[] = [];
+  const h = await host(async (_channel, params, ctx) => {
+    const id = params.clientMessageId as string;
+    if (id === "a") await admission.promise;
+    ctx.progress!.handedOff();
+    order.push(id);
+    h.record(id, params);
+    ctx.progress!.accepted();
+    return new Promise(() => {});
+  });
+  const replies = [h.send("a"), h.send("b")];
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(order).toEqual([]);
+  admission.resolve();
+  for (const reply of await Promise.all(replies))
+    expect(result(reply)).toMatchObject({ receipt: { status: "accepted" } });
+  expect(order).toEqual(["a", "b"]);
+});
+
+test("Stop during admission rejects the input instead of letting it start afterwards", async () => {
+  const commands = new SessionCommandQueue();
+  const admitting = Promise.withResolvers<void>();
+  const admission = Promise.withResolvers<void>();
+  let sent = false;
+  const h = await host(async (_channel, _params, ctx) => {
+    admitting.resolve();
+    await admission.promise;
+    ctx.assertCurrent();
+    sent = true;
+    return new Promise(() => {});
+  }, commands);
+  const reply = h.send("a");
+  await admitting.promise;
+  commands.stop(h.f.address.sessionId);
+  admission.resolve();
+  expect(result(await reply)).toMatchObject({ receipt: { status: "rejected" } });
+  expect(sent).toBe(false);
+});
+
+test("a phone input holds its Session's place until the worker takes it", async () => {
+  const commands = new SessionCommandQueue();
+  const order: string[] = [];
+  const h = await host(async (_channel, params, ctx) => {
+    ctx.progress!.handedOff();
+    order.push("desktop");
+    h.record("desk", params);
+    ctx.progress!.accepted();
+    return new Promise(() => {});
+  }, commands);
+  const phone = h.f.phone();
+  const admitted = await h.methods.mobileReserve(
+    { ...h.key("phone"), channel: "mobile", input: { text: "from the phone" } },
+    phone,
+  );
+  if (!("token" in admitted)) throw new Error("Expected a reservation");
+  const desktop = h.send("desk");
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(order).toEqual([]);
+  order.push("phone");
+  h.methods.takeMobileInput(admitted.token);
+  expect(result(await desktop)).toMatchObject({ receipt: { status: "accepted" } });
+  expect(order).toEqual(["phone", "desktop"]);
+
+  const next = await h.methods.mobileReserve(
+    { ...h.key("phone-2"), channel: "mobile", input: { text: "stopped" } },
+    phone,
+  );
+  if (!("token" in next)) throw new Error("Expected a reservation");
+  commands.stop(h.f.address.sessionId);
+  expect(() => h.methods.takeMobileInput(next.token)).toThrow("已停止");
+  expect(commands.size).toBe(0);
+});

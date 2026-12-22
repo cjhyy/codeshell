@@ -60,6 +60,11 @@ import { WorkerBridgeCore, previewLine, type WorkerBridgeLog } from "../worker-b
 import { headlessWorkerEnv } from "../headless-worker-env.js";
 import { HostRuntime, interceptHostRequest } from "@cjhyy/code-shell-host";
 import {
+  awaitInputAcceptance,
+  SessionCommandQueue,
+  type SessionCommandSlot,
+  type SessionInputOutcome,
+  submitSessionInput,
   SessionLiveSource,
   SessionLiveDecisions,
   decisionEventPublisher,
@@ -86,9 +91,20 @@ type BrowserRequest = {
 type InputDispatch = {
   checkDispatch(): string | undefined;
   workerParams: Record<string, unknown>;
-  dispatched: boolean;
+  /** Called right before the worker receives the run. */
+  dispatched(requestId: string): void;
   rejection?: string;
 };
+/** What the worker says about one Session input it was handed. */
+type InputAnswer = {
+  accepted(): void;
+  ended(result: unknown): void;
+  failed(error: Error): void;
+};
+/** The worker replied to the run with an error: it has finished with the input. */
+class InputRefused extends Error {}
+/** A worker that says nothing leaves the input unknown; the tab asks for the receipt. */
+const INPUT_ANSWER_MS = 30_000;
 
 /** Hub Session IDs, including older dotted IDs, without traversal. */
 const RUN_STATUS_SESSION_ID = /^(?!.*\.\.)[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}$/;
@@ -446,6 +462,8 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
     }
   };
 
+  const inputAnswers = new Map<string, InputAnswer>();
+  const inputCommands = new SessionCommandQueue();
   const failPendingWorkerResponses = (message: string): void => {
     for (const { tab, originalId } of pendingWorkerResponses.values()) {
       sendToTab(tab, hostQueryError(originalId, -32000, message), "worker-exit");
@@ -453,6 +471,8 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
     pendingWorkerResponses.clear();
     pendingResponsesByTab.clear();
     runningSessions.clear();
+    for (const answer of [...inputAnswers.values()]) answer.failed(new Error(message));
+    inputAnswers.clear();
     compactingSessions.clear();
     streamRuns.clear();
     runOwners.clear();
@@ -624,6 +644,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
       if (hubAuth && message?.method === "agent/runAccepted") {
         const params = message.params as { requestId?: unknown; sessionId?: unknown } | undefined;
         const requestId = String(params?.requestId);
+        inputAnswers.get(requestId)?.accepted();
         const input = runInputs.get(requestId);
         if (input?.firstOutput === "pending") input.firstOutput = "accepted";
         else if (input && !input.echoed && !input.firstOutput) {
@@ -707,6 +728,15 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
       }
       broadcast(line);
       return;
+    }
+    const inputAnswer = inputAnswers.get(String(message.id));
+    if (inputAnswer) {
+      inputAnswers.delete(String(message.id));
+      if (message.error)
+        inputAnswer.failed(
+          new InputRefused(String((message.error as { message?: unknown }).message ?? "")),
+        );
+      else inputAnswer.ended(message.result);
     }
     const completedInput = runInputs.get(String(message.id));
     if (completedInput?.firstOutput === "accepted" && !completedInput.echoed && message.result) {
@@ -1222,25 +1252,81 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
             reply(action);
             return;
           }
-          const input: InputDispatch = {
-            checkDispatch: action.run.checkDispatch,
-            workerParams: action.run.workerParams,
-            dispatched: false,
-          };
-          try {
-            await routeMessage({ jsonrpc: "2.0", id, method: "agent/run", params: action.run.params }, input);
-          } catch {
-            log("session-input.route_failed");
-          } finally {
-            if (!closing) {
-              const result = action.run.finish(input.dispatched ? undefined :
-                input.rejection ?? "发送前连接或工作区已改变，请重试。");
-              reply({ result });
-            }
-          }
+          const { run } = action;
+          let handedOff!: () => void;
+          const handOff = new Promise<void>((resolve) => { handedOff = resolve; });
+          const submission = inputCommands.run(run.params.sessionId, (slot) =>
+            submitSessionInput({
+              reserve: async () => ({ token: run.token }),
+              dispatch: () => dispatchInput(id, run, slot, handedOff),
+              reject: async (_token, message) => run.finish(message),
+              receipt: async () => run.finish().receipt,
+            }),
+          );
+          pendingReads++;
+          const answered = submission
+            .then(({ receipt }) => reply({ result: { receipt } }))
+            .catch(() => {
+              log("session-input.route_failed");
+              sendToTab(ws, hostQueryError(id, -32000, "Hub session request could not be verified"), "session-input");
+            })
+            .finally(() => { pendingReads--; });
+          // This tab's next frame follows the hand-off, not the worker's answer.
+          await Promise.race([handOff, answered]);
         } catch {
           sendToTab(ws, hostQueryError(id, -32000, "Hub session request could not be verified"), "session-input");
         }
+      };
+      type HubRun = {
+        params: Record<string, unknown>;
+        workerParams: Record<string, unknown>;
+        checkDispatch(): string | undefined;
+      };
+      const dispatchInput = (
+        id: string | number,
+        run: HubRun,
+        slot: SessionCommandSlot,
+        handedOff: () => void,
+      ): Promise<SessionInputOutcome> => {
+        let requestId: string | undefined;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const outcome = awaitInputAcceptance(
+          (progress) =>
+            new Promise((ended, failed) => {
+              const input: InputDispatch = {
+                workerParams: run.workerParams,
+                checkDispatch() {
+                  const rejection = run.checkDispatch();
+                  if (rejection) return rejection;
+                  try {
+                    slot.assertCurrent();
+                  } catch (error) {
+                    return (error as Error).message;
+                  }
+                },
+                dispatched(workerRequestId) {
+                  requestId = workerRequestId;
+                  inputAnswers.set(requestId, { accepted: progress.accepted, ended, failed });
+                  progress.handedOff();
+                  slot.release();
+                  handedOff();
+                },
+              };
+              void routeMessage({ jsonrpc: "2.0", id, method: "agent/run", params: run.params }, input)
+                .then(() => {
+                  if (!requestId) failed(new Error(input.rejection ?? "发送前连接或工作区已改变，请重试。"));
+                }, failed);
+            }),
+          (error) => error instanceof InputRefused,
+        );
+        const limit = new Promise<SessionInputOutcome>((resolve) => {
+          timer = setTimeout(() => resolve({ status: "unknown" }), INPUT_ANSWER_MS);
+          timer.unref?.();
+        });
+        return Promise.race([outcome, limit]).finally(() => {
+          clearTimeout(timer);
+          if (requestId) inputAnswers.delete(requestId);
+        });
       };
       const routeMessage = async (parsed: BrowserRequest, input?: InputDispatch): Promise<void> => {
         const routeReply: typeof sendToTab = (tab, line, context) => {
@@ -1703,7 +1789,10 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
             if (input) input.rejection = "无法启动会话执行进程，请重试。";
             return;
           }
-          if (input) input.dispatched = true;
+          input?.dispatched(String(workerMessage.id));
+          // Stop overtakes inputs that another tab is still preparing.
+          if (parsed.method === "agent/cancel" && typeof parsed.params?.sessionId === "string")
+            inputCommands.stop(parsed.params.sessionId);
           bridge.injectWorkerMessage(workerLine, { origin: "serve", producer: "serve-ws" });
           approvalRouted = true;
         } finally {

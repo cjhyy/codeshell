@@ -1077,7 +1077,6 @@ test("workbench creates once, then opens before the next input and after a port 
     [receipt]: ({ inputDigest: _, ...params }) => ({ ...params, status: "missing" }),
     [submit]: ({ channel: _, input: _body, ...params }) => ({
       receipt: { ...params, status: "accepted", turnId: "t" },
-      execution: { ok: true },
     }),
   };
   const p = await attach(handlers);
@@ -1097,7 +1096,7 @@ test("workbench creates once, then opens before the next input and after a port 
     );
   await run("first");
   expect(p.requests(open)).toHaveLength(0);
-  expect(await run("next")).toEqual({ ok: true });
+  expect(await run("next")).toMatchObject({ ok: true, accepted: true, turnId: "t" });
   expect(await run("foreign", "other").catch((e) => e)).toBeInstanceOf(Error);
   expect(p.requests(submit)).toHaveLength(1);
   expect(p.requests(receipt)[0]?.params).toMatchObject({
@@ -1150,7 +1149,6 @@ test("workbench external start must register before send, including follow-ups",
     [receipt]: ({ inputDigest: _, ...params }) => ({ ...params, status: "missing" }),
     [submit]: ({ channel: _, input: _body, ...params }) => ({
       receipt: { ...params, status: "accepted", turnId: "turn" },
-      execution: { ok: true },
     }),
   });
   await root.ready();
