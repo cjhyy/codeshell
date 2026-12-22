@@ -62,6 +62,17 @@ const TABLES = `
   CREATE TABLE IF NOT EXISTS session_creation_receipts (
     sessionId TEXT PRIMARY KEY, incarnation TEXT NOT NULL, proofId TEXT NOT NULL, hiddenV2 INTEGER NOT NULL
   );
+  -- Keep the reservation through physical cleanup. Old closes identify only
+  -- their own generation, even if a new side chat is already open.
+  CREATE TABLE IF NOT EXISTS quick_chat_links (
+    sessionId TEXT PRIMARY KEY, ref TEXT NOT NULL UNIQUE, proofId TEXT NOT NULL UNIQUE,
+    projectId TEXT NOT NULL, parentId TEXT NOT NULL, parentIncarnation TEXT NOT NULL,
+    rootId TEXT NOT NULL, identity TEXT NOT NULL, mount TEXT NOT NULL,
+    fromDraft INTEGER NOT NULL, childIncarnation TEXT, throughEventId TEXT,
+    state TEXT NOT NULL CHECK(state IN ('creating', 'open', 'closing'))
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS one_active_quick_chat
+    ON quick_chat_links(projectId, parentId, parentIncarnation) WHERE state <> 'closing';
   CREATE TABLE IF NOT EXISTS draft_creations (
     token TEXT PRIMARY KEY, incarnation TEXT NOT NULL, origin TEXT NOT NULL,
     mount TEXT, settings TEXT NOT NULL

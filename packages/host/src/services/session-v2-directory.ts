@@ -1,3 +1,4 @@
+import { QuickChatDirectory, type QuickChatAccess, type QuickChatGrant, type QuickChatParent } from "./session-quick-chats.js";
 import { importSessionHistory } from "./session-history-import.js";
 import { DirectoryArchives } from "./session-directory-archive.js";
 import {
@@ -67,6 +68,7 @@ const purgedTables = [
   "directory_writes",
   "directory_recovery_rebinds",
   "session_child_links",
+  "quick_chat_links",
 ] as const;
 /** Whole-record confirmation bound, kept for reservations without an offset. */
 const LEGACY_CONFIRM_BYTES = 16 * 1024 * 1024;
@@ -123,6 +125,7 @@ export class SessionV2Directory {
   private readonly db: StorageDatabase;
   readonly hostId: string;
   readonly directory: SessionDirectoryQuery;
+  readonly quickChats: QuickChatDirectory;
   private readonly archives: DirectoryArchives;
 
   constructor(
@@ -155,6 +158,10 @@ export class SessionV2Directory {
       const row = db.get<Registration>("SELECT * FROM registered_sessions WHERE sessionId=?", [sessionId]);
       return row?.incarnation === coverage ? this.current(row) : undefined;
     });
+    this.quickChats = new QuickChatDirectory(
+      db, (access) => this.quickChatParent(access),
+      (access, sessionId) => this.quickChatSession(access, sessionId),
+    );
     if (!offline) this.archives.resume();
     const selfHeal = offline ? undefined : new SessionOutputSelfHeal(root);
     this.directory = new SessionDirectoryQuery(
@@ -561,6 +568,7 @@ export class SessionV2Directory {
     { principal, rootIds, cwd }: SessionDirectoryWriteAccess,
     apply: (target: DirectoryWriteTarget) => DirectoryWrite<T>,
   ): DirectoryWrite<T> | null {
+    if (isQuickChatSessionId(sessionId) && this.quickChats.managed(sessionId)) return null;
     if (typeof principal !== "string" || !principal || typeof operationId !== "string" || !operationId)
       return null;
     // The identity check and the write share one transaction, so the
@@ -581,6 +589,44 @@ export class SessionV2Directory {
       [sessionId],
     );
     return row && this.current(row, rootIds, cwd) ? row : undefined;
+  }
+
+  private quickChatSession(access: QuickChatAccess, sessionId: string) {
+    if (!SESSION_ID.test(sessionId) || this.archives.blocked(sessionId)) return null;
+    const row = this.lookup({ ...access, sessionId });
+    const state = row && this.current(row, [access.rootId], access.cwd);
+    if (!state || state.archivedAt !== undefined || state.outputRecoveryIncomplete) return null;
+    return { state, incarnation: row.incarnation };
+  }
+
+  private quickChatParent(access: QuickChatAccess): QuickChatParent | null {
+    const { sessionId, hostId, projectId, rootId, identity, principal, cwd } = access;
+    if (this.offline || hostId !== this.hostId || !SESSION_ID.test(sessionId) ||
+        isQuickChatSessionId(sessionId) || !principal || !identity || !rootId || !cwd)
+      return null;
+    const draft = this.draft(sessionId);
+    if (draft) {
+      if (draft.projectId !== projectId || draft.principal !== principal ||
+          draft.rootId !== rootId || draft.identity !== identity || draft.incarnation !== access.draftId)
+        return null;
+      return { incarnation: draft.incarnation, draft: true, source: { origin: "unknown" }, settings: {} };
+    }
+    const current = this.quickChatSession(access, sessionId);
+    if (!current || current.state.ephemeral) return null;
+    const { incarnation, state } = current;
+    if (state.sessionV2Creation) {
+      try {
+        if (state.sessionV2Creation.mount !== creationMount(cwd)) return null;
+      } catch {
+        return null;
+      }
+    }
+    const source = storedSessionSource(this.db, sessionId, incarnation);
+    if (source.origin === "cli-room") return null;
+    return {
+      incarnation, draft: false, source, workspace: state.workspace,
+      ...storedSessionSettings(this.db, sessionId),
+    };
   }
 
   private draft(sessionId: string) {
@@ -796,9 +842,13 @@ export class SessionV2Directory {
     draftScope?: DraftScope,
     authorizedRoots?: readonly DraftScope[],
     hub?: { allowFresh: boolean },
+    quickChat?: QuickChatGrant,
   ) {
     return this.db.transaction(() => {
       if (key.hostId !== this.hostId || !SESSION_ID.test(key.sessionId)) return null;
+      if (isQuickChatSessionId(key.sessionId)) {
+        if (draftScope || !this.quickChats.permits(key, quickChat, principal)) return null;
+      } else if (quickChat) return null;
       const registration = this.lookup(key);
       if (!registration && this.registeredProject(key.sessionId)) return null;
       const state = registration && this.current(registration, rootIds);
@@ -1172,6 +1222,10 @@ export class SessionV2Directory {
   }
 
   private promoteDraft(sessionId: string, draft: Draft, incarnation: string) {
+    this.db.run(
+      "UPDATE quick_chat_links SET parentIncarnation=? WHERE parentId=? AND parentIncarnation=?",
+      [incarnation, sessionId, draft.incarnation],
+    );
     this.db.run("DELETE FROM desktop_draft_proofs WHERE token IN (SELECT token FROM draft_creations WHERE incarnation=?)", [draft.incarnation]);
     this.db.run("DELETE FROM draft_creations WHERE incarnation=?", [draft.incarnation]);
     this.db.run(
@@ -1205,8 +1259,14 @@ export class SessionV2Directory {
     scope: Pick<SessionInputKey, "hostId" | "projectId" | "sessionId">,
     rootIds: readonly string[],
     cwd?: string,
+    quickChat?: QuickChatGrant,
   ): string | null {
     if (!Array.isArray(rootIds) || !rootIds.length) return null;
+    // Legacy side forks still use the window's claim until their callers migrate.
+    if (isQuickChatSessionId(scope.sessionId)) {
+      if (this.offline || ((quickChat || this.quickChats.managed(scope.sessionId)) &&
+          !this.quickChats.permits(scope, quickChat))) return null;
+    } else if (quickChat) return null;
     const row = this.lookup(scope);
     return row && this.current(row, rootIds, cwd) ? row.incarnation : null;
   }

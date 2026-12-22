@@ -20,6 +20,7 @@ import { readTranscriptContext } from "../../host/composition/transcript-context
 import { storedAttentionReceipts } from "../../host/composition/mimi-attention-receipts.js";
 import { storedMimiProactiveState } from "../../host/composition/mimi-proactive-state.js";
 import { StoredMimiConversationRoutes } from "../../host/composition/mimi-conversation-routes.js";
+import { quickChatCommand, runQuickChatCommand } from "../../host/composition/quick-chat-storage.js";
 import { changeSessionFiles } from "../../host/composition/session-files.js";
 import { StoredMimiNoticeLedger } from "../../host/composition/mimi-notice-ledger.js";
 import { SessionManager } from "@cjhyy/code-shell-core";
@@ -147,6 +148,8 @@ await serveSessionIndexWorker({
           return sessionV2.confirmRuntime(
             payload as Parameters<SessionV2Directory["confirmRuntime"]>[0],
           );
+        case quickChatCommand:
+          return runQuickChatCommand(sessionV2.quickChats, payload);
         case "session-v2/purgeQuickChats":
           sessionV2.purgeQuickChats((payload as string | null) ?? undefined);
           return true;

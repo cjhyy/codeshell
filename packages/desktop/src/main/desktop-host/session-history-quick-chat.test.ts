@@ -6,7 +6,9 @@ import { codeShellHome, type StreamEvent } from "@cjhyy/code-shell-core";
 import { SessionOutputJournal } from "@cjhyy/code-shell-core/internal";
 import { sqliteDriver } from "@cjhyy/code-shell-core/internal/storage";
 import { sessionV3 } from "@cjhyy/code-shell-core/session-v2";
-import type { DirectorySnapshot } from "@cjhyy/code-shell-host/session-v2";
+import { QuickChatService, type DirectorySnapshot } from "@cjhyy/code-shell-host/session-v2";
+import { quickChatStorage } from "../../host/composition/quick-chat-storage.js";
+import { SessionCreation } from "./session-creation.js";
 import { sessionFileOperations } from "../../host/composition/session-files.js";
 import { startupOperations } from "../../host/composition/startup.js";
 import type { BusinessGrant } from "../../host/composition/business-calls.js";
@@ -51,6 +53,8 @@ function hostRows(sessionId: string) {
       "session_sources",
       "session_settings",
       "session_creation_receipts",
+      "quick_chat_links",
+      "session_inputs",
     ]),
     history: count("history-2.sqlite", ["items", "turns", "projection_state"]),
   };
@@ -201,4 +205,75 @@ test("the startup sweep removes leftover quick chats with their Host rows", asyn
   }
   expect(existsSync(join(sessions, f.address.sessionId))).toBe(true);
   expect(hostRows(f.address.sessionId).directory).toBeGreaterThan(0);
+});
+
+test("the storage worker admits only a live parent grant and purges child receipts on last close", async () => {
+  const f = await fixture();
+  const { db } = storage();
+  const owner = Promise.resolve(db);
+  const store = quickChatStorage(owner);
+  const creation = new SessionCreation(
+    (input) => db.request("session-v2/commitCreation", input),
+    f.manager,
+  );
+  const files = sessionFileOperations(owner, async () => {});
+  const sessions = f.manager.getStorageDir();
+  const service = new QuickChatService(store, {
+    supports: () => true,
+    async create(access, child) {
+      const { sessionId, proofId } = child;
+      cleanup.push(() => rmSync(join(sessions, sessionId), { recursive: true, force: true }));
+      f.manager.fork(access.sessionId, {
+        targetSessionId: sessionId,
+        snapshotMode: "completed",
+        ephemeral: true,
+        creationProofId: proofId,
+      });
+      await creation.quickChatFork(sessionId);
+    },
+    async stop(sessionId) {
+      expect(sessionId).not.toBe(f.scope.sessionId);
+    },
+    async dispose(sessionId) {
+      await files["sessions/deleteFiles"]({ sessionId }, grant());
+    },
+  });
+  const root = { rootId: f.rootId, cwd: f.main, identity: "fixture" };
+  const desktop = {
+    ...f.scope,
+    ...root,
+    principal: "desktop",
+    connection: new AbortController().signal,
+  };
+  const phone = { ...desktop, principal: "mobile:a", connection: new AbortController().signal };
+  const [a, b] = await Promise.all([service.open(desktop), service.open(phone)]);
+  if (a.kind !== "open" || b.kind !== "open") throw Error("expected shared view");
+  expect(a.ref).toBe(b.ref);
+  const sessionId = a.sessionId;
+  const key = { ...f.scope, sessionId, inputId: "question", operationId: "op" };
+  const scope = [key, [root.rootId], f.main];
+  expect(await db.request("session-v2/historyIdentity", scope)).toBeNull();
+  const receipt = await service.withView(phone, b, async ({ target, grant }) => {
+    expect(await db.request("session-v2/historyIdentity", [...scope, grant])).toBe(
+      target.incarnation,
+    );
+    return db.request("session-v2/inputReservation", [
+      key,
+      [root.rootId],
+      phone.principal,
+      "digest",
+      true,
+      undefined,
+      [root],
+      undefined,
+      grant,
+    ]);
+  });
+  expect(receipt).toMatchObject({ kind: "reserved" });
+  await service.close(desktop, a);
+  expect(hostRows(sessionId).directory).toBeGreaterThan(0);
+  await service.close(phone, b);
+  expect(hostRows(sessionId)).toEqual({ directory: 0, history: 0 });
+  expect(existsSync(join(sessions, sessionId))).toBe(false);
+  expect(existsSync(join(sessions, f.address.sessionId))).toBe(true);
 });

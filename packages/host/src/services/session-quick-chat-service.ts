@@ -1,0 +1,226 @@
+import { randomUUID } from "node:crypto";
+import { SessionCommandQueue } from "./session-input-submission.js";
+import type {
+  QuickChatAccess,
+  QuickChatDirectory,
+  QuickChatGrant,
+  QuickChatParent,
+  QuickChatTarget,
+} from "./session-quick-chats.js";
+
+type StorageMethods = "inspect" | "begin" | "publish" | "resolve" | "retire" | "retireParent";
+export type QuickChatStorage = {
+  [K in StorageMethods]: (
+    ...args: Parameters<QuickChatDirectory[K]>
+  ) => ReturnType<QuickChatDirectory[K]> | Promise<ReturnType<QuickChatDirectory[K]>>;
+};
+
+export interface QuickChatRuntime {
+  /** Evaluated on the current binding, independently of model discovery. */
+  supports(parent: QuickChatParent, access: QuickChatAccess): boolean | Promise<boolean>;
+  /** Materialize the frozen fork (or an empty child of a draft), register its
+   * private proof, and settle only after the writer has finished. */
+  create(
+    access: QuickChatAccess,
+    child: Extract<ReturnType<QuickChatDirectory["begin"]>, { kind: "create" }>,
+  ): Promise<void>;
+  stop(sessionId: string): Promise<void>;
+  /** Remove files and attachments before purging the directory and history rows. */
+  dispose(sessionId: string): Promise<void>;
+}
+
+/** A fresh signal for each authenticated connection, not per RPC or window id. */
+export type QuickChatClient = QuickChatAccess & { connection: AbortSignal };
+type ViewKey = { viewId: string; ref: string };
+type View = ViewKey & {
+  sessionId: string;
+  parentId: string;
+  principal: string;
+  connection: AbortSignal;
+  detach(): void;
+  lifetime: AbortController;
+};
+
+const unsupported = { kind: "unsupported", operation: "quickChat" } as const;
+function unavailable(): never {
+  throw Error("Quick Chat is no longer available");
+}
+
+/** One instance per Host. Only open/close/delete are serialized on the
+ * parent's lifecycle lane. Parent turns and child turns never enter it. */
+export class QuickChatService {
+  private readonly lifecycle = new SessionCommandQueue();
+  private readonly views = new Map<string, View>();
+  private readonly deleting = new Set<string>();
+  private readonly operations = new Map<string, Set<Promise<unknown>>>();
+
+  constructor(
+    private readonly storage: QuickChatStorage,
+    private readonly runtime: QuickChatRuntime,
+  ) {}
+
+  private assertActive(client: QuickChatClient) {
+    if (client.connection.aborted || this.deleting.has(client.sessionId)) unavailable();
+  }
+
+  private attach(client: QuickChatClient, target: QuickChatTarget) {
+    this.assertActive(client);
+    const viewId = randomUUID();
+    const { connection, principal, sessionId: parentId } = client;
+    const { sessionId, ref } = target;
+    const lifetime = new AbortController();
+    const detach = () => {
+      connection.removeEventListener("abort", detach);
+      this.views.delete(viewId);
+      lifetime.abort();
+    };
+    connection.addEventListener("abort", detach, { once: true });
+    this.views.set(viewId, {
+      viewId,
+      sessionId,
+      parentId,
+      principal,
+      connection,
+      lifetime,
+      detach,
+      ref,
+    });
+    return { kind: "open" as const, sessionId, ref, viewId };
+  }
+
+  /** Reattach is lookup-only. A retired reference can never mint a replacement. */
+  async open(client: QuickChatClient, previousRef?: string) {
+    this.assertActive(client);
+    const { connection: _connection, ...access } = client;
+    return this.lifecycle.run(access.sessionId, async () => {
+      this.assertActive(client);
+      if (previousRef !== undefined) {
+        const target = await this.storage.resolve(access, previousRef);
+        if (!target) unavailable();
+        if (!(await this.runtime.supports(target.parent, access))) return unsupported;
+        return this.attach(client, target);
+      }
+      const parent = await this.storage.inspect(access);
+      if (!parent) unavailable();
+      if (!(await this.runtime.supports(parent, access))) return unsupported;
+      this.assertActive(client);
+      const result = await this.storage.begin(access, parent.incarnation);
+      // The same Host serializes callers. A pending reservation from a lost
+      // writer is not permission to fork a second time.
+      if (!result) unavailable();
+      if (result.kind !== "create") {
+        if (result.kind !== "open") unavailable();
+        const target = await this.storage.resolve(access, result.ref);
+        if (!target) unavailable();
+        if (!(await this.runtime.supports(target.parent, access))) return unsupported;
+        return this.attach(client, target);
+      }
+      let attached = false;
+      try {
+        this.assertActive(client);
+        if (!(await this.runtime.supports(result.parent, access))) return unsupported;
+        await this.runtime.create(access, result);
+        this.assertActive(client);
+        const target = await this.storage.publish(access, result.ref);
+        if (!target) unavailable();
+        if (!(await this.runtime.supports(target.parent, access))) return unsupported;
+        const view = this.attach(client, target);
+        attached = true;
+        return view;
+      } finally {
+        if (!attached) await this.retire(result.ref);
+      }
+    });
+  }
+
+  private owned(client: QuickChatClient, key: ViewKey) {
+    const view = this.views.get(key.viewId);
+    return view &&
+      view.ref === key.ref &&
+      view.connection === client.connection &&
+      view.principal === client.principal &&
+      view.parentId === client.sessionId
+      ? view
+      : undefined;
+  }
+
+  /** The caller recaptures parent authorization for each operation, including
+   * history, attachments and stops. It must check the signal at hand-off. */
+  async withView<T>(
+    client: QuickChatClient,
+    key: ViewKey,
+    use: (operation: {
+      grant: QuickChatGrant;
+      target: QuickChatTarget;
+      signal: AbortSignal;
+    }) => Promise<T>,
+  ) {
+    this.assertActive(client);
+    const view = this.owned(client, key);
+    if (!view) unavailable();
+    const { connection: _connection, ...access } = client;
+    const { signal } = view.lifetime;
+    const run = async () => {
+      const target = await this.storage.resolve(access, view.ref);
+      if (!target || target.sessionId !== view.sessionId) unavailable();
+      if (!(await this.runtime.supports(target.parent, access))) return unsupported;
+      signal.throwIfAborted();
+      const reply = await use({ grant: { access, ref: view.ref }, target, signal });
+      signal.throwIfAborted();
+      // A read can race archive or revocation even without a disconnect.
+      const current = await this.storage.resolve(access, view.ref);
+      if (!current || current.incarnation !== target.incarnation) unavailable();
+      signal.throwIfAborted();
+      return reply;
+    };
+    const pending = this.operations.get(view.sessionId) ?? new Set<Promise<unknown>>();
+    this.operations.set(view.sessionId, pending);
+    const operation = run();
+    pending.add(operation);
+    try {
+      return await operation;
+    } finally {
+      pending.delete(operation);
+      if (!pending.size) this.operations.delete(view.sessionId);
+    }
+  }
+
+  async close(client: QuickChatClient, key: ViewKey) {
+    const view = this.owned(client, key);
+    if (!view) return;
+    await this.lifecycle.run(view.parentId, async () => {
+      if (!this.owned(client, key)) return;
+      view.detach();
+      for (const other of this.views.values()) if (other.ref === view.ref) return;
+      await this.retire(view.ref);
+    });
+  }
+
+  private async retire(ref: string) {
+    const sessionId = await this.storage.retire(ref);
+    if (sessionId) await this.dispose(sessionId);
+  }
+
+  private async dispose(sessionId: string) {
+    await this.runtime.stop(sessionId);
+    await Promise.allSettled(this.operations.get(sessionId) ?? []);
+    await this.runtime.dispose(sessionId);
+  }
+
+  /** Trusted deletion and explicit draft discard only. Keep new opens out
+   * until the parent itself is gone, including the asynchronous file work. */
+  async deleteParent<T>(parentId: string, remove: () => Promise<T>) {
+    if (this.deleting.has(parentId)) unavailable();
+    this.deleting.add(parentId);
+    try {
+      for (const view of this.views.values()) if (view.parentId === parentId) view.detach();
+      return await this.lifecycle.run(parentId, async () => {
+        for (const sessionId of await this.storage.retireParent(parentId))
+          await this.dispose(sessionId);
+        return remove();
+      });
+    } finally {
+      this.deleting.delete(parentId);
+    }
+  }
+}

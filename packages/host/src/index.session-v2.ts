@@ -76,6 +76,8 @@ import {
   type LiveDecision,
   type SessionPending,
 } from "./services/session-live-decisions.js";
+import { QuickChatService, type QuickChatClient, type QuickChatRuntime, type QuickChatStorage } from "./services/session-quick-chat-service.js";
+import type { QuickChatAccess, QuickChatGrant, QuickChatParent, QuickChatTarget } from "./services/session-quick-chats.js";
 import {
   SessionV2Directory,
   type SessionDirectoryWriteAccess,
@@ -157,6 +159,14 @@ export {
   sessionSettingDefaults,
   settingDefaultsLayer,
   SessionV2Directory,
+  QuickChatService,
+  type QuickChatClient,
+  type QuickChatRuntime,
+  type QuickChatStorage,
+  type QuickChatAccess,
+  type QuickChatGrant,
+  type QuickChatParent,
+  type QuickChatTarget,
   type DirectorySource,
   type DirectoryWrite,
   type RegisteredSource,
