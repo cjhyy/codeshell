@@ -41,6 +41,7 @@ export type MobileRuntimeModel = Extract<
 import type { PendingApproval } from "./pendingApproval.js";
 
 export interface RemoteApp {
+  openQuickChat: MobileSessionReads["openQuickChat"];
   workSessionRead: WorkSessionSnapshot & {
     hostId?: string;
     readItem: MobileSessionReads["readItem"];

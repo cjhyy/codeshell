@@ -124,6 +124,7 @@ export class QuickChatViews {
     const watch = () => this.watch(active(), sessionId);
     return {
       kind: "open" as const,
+      connected: () => this.views.has(binding) && this.current() === binding.connection,
       async watch() {
         const view = await watch();
         active();

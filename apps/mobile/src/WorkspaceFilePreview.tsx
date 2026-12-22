@@ -17,7 +17,7 @@ import { MarkdownBody } from "./MarkdownBody";
 import { useChatWorkbenchApi } from "./ChatImage";
 import { colors, ui } from "./theme";
 
-type Read = NonNullable<RemoteApp["workSessionRead"]>;
+type Read = Pick<RemoteApp["workSessionRead"], "readFile" | "selection" | "draftAuthority">;
 type Result = Awaited<ReturnType<Read["readFile"]>> | { status: "disconnected" | "denied" };
 export type OpenFile = (detail: Parameters<Read["readFile"]>[0], target: string) => void;
 export type FileRequest = {

@@ -2378,6 +2378,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     logoutError: socket.logoutError,
     deviceName: socket.deviceName,
     hostIdentity: socket.hostIdentity,
+    openQuickChat: sessionReads.openQuickChat,
     workSessionRead: {
       ...workRead,
       hostId: sessionReads.hostId,

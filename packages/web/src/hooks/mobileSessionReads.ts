@@ -11,6 +11,7 @@ import {
   type SessionInputKey,
   type SessionItem,
 } from "@cjhyy/code-shell-core/session-v2";
+import { watchQuickChat } from "@cjhyy/code-shell-session-client";
 import { t, type WebTranslationKey } from "../i18n/translate.js";
 import type { RemoteKeyValueStore } from "../lib/platform.js";
 import {
@@ -112,6 +113,7 @@ type Selected = {
   error?: string;
   /** The socket this Session was opened and bound on. */
   bound?: MobileSessionPort;
+  quickViews?: Set<symbol>;
   scope?: Scope;
   loading?: { run: Promise<void>; port: MobileSessionPort; token: object };
 };
@@ -285,7 +287,14 @@ export class MobileSessionReads {
       files: event.workFilePreview === 1,
     };
     this.identity = { hostId, deviceId };
+    const selected = this.selected;
+    // The shared client restores child references during connect(), before
+    // its ready event. Bind this same parent's selection on the new socket
+    // first. Main waits for its authorization before accepting the reattach.
+    const rebind = !changed && selected?.phase === "ready" && selected.quickViews?.size &&
+      !this.link.connection && send({ type: "session.select", sessionId: selected.sessionId });
     this.socket = this.link.connect(event, send);
+    if (selected && rebind) selected.bound = this.socket;
     this.publish();
   }
 
@@ -787,6 +796,40 @@ export class MobileSessionReads {
   }
 
   /** A catalog detail can coexist with the foreground conversation. */
+  openQuickChat = async (sessionId: string, visible: () => boolean) => {
+    const selected = this.selected;
+    const projectId = this.snapshot.selection?.projectId;
+    const bound = () => selected === this.selected && this.isBound(sessionId) &&
+      selected?.registered?.current() !== false && this.snapshot.selection?.projectId === projectId;
+    if (!selected || !projectId || !bound() || !visible())
+      throw new MobileInputNotSent("mobile.notice.chooseSession");
+    const panel = await watchQuickChat(this.link.client, { sessionId, projectId }, () => visible() && bound());
+    if (panel?.kind !== "open") return panel;
+    const { handle, view } = panel;
+    const token = Symbol();
+    const views = (selected.quickViews ??= new Set<symbol>());
+    views.add(token);
+    const current = () => views.has(token) && visible() && bound() &&
+      handle.connected() && !panel.client.isRevoked(panel.sessionId);
+    const check = () => {
+      if (!current()) throw new MobileInputNotSent("mobile.notice.selectionChanged");
+    };
+    return {
+      kind: "open" as const, view, current,
+      async submit(inputId: string, text: string) {
+        check();
+        return handle.submit({ operationId: inputId, inputId, text });
+      },
+      async stop(expectedRunId: string) {
+        check();
+        return handle.stop(expectedRunId);
+      },
+      async close() {
+        if (views.delete(token)) await handle.close();
+      },
+    };
+  };
+
   watchRoom(sessionId: string) {
     const client = this.link.client;
     const port = this.link.connection;

@@ -18,7 +18,6 @@ import {
 } from "../mobile-remote/background-tasks.js";
 import { taskInboxEnabled } from "../task-inbox/task-host-reads.js";
 import { phoneQuickChatView } from "../mobile-remote/quick-chat-view.js";
-import { createMobileQuickChat } from "../mobile-remote/quick-chat.js";
 import { listDiskSessions } from "@cjhyy/code-shell-server/storage";
 import { hostname } from "node:os";
 import { environmentIdentity } from "@cjhyy/code-shell-server/remote-relay";
@@ -147,8 +146,6 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
     notify: (eventId) => mobileRemote.notifyPairedPhones("reminder", eventId),
     onError: (error) => dlog("main", "mobileRemote.task_reminder.failed", { error: String(error) }),
   });
-  // The phone's temporary quick chat: no Session, no tools, nothing kept.
-  const quickChat = createMobileQuickChat();
   const lookupPhoneInput = (
     deviceId: string,
     params: SessionInputKey & { inputDigest?: string },
@@ -310,7 +307,6 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
         notifyPhone: (deviceId, outcome, clientMessageId) =>
           mobileRemote.notifyPairedPhones(outcome, clientMessageId, deviceId),
         backgroundTasks: backgroundTasks.read,
-        quickChat,
         ...(options.mimiSessionId && { mimiSessionId: options.mimiSessionId }),
         ...(options.mimiAppearance && { mimiAppearance: options.mimiAppearance }),
       }),
@@ -552,7 +548,6 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
     },
     async stop() {
       backgroundTasks.dispose();
-      quickChat.dispose();
       releaseMobileKeepAwake();
       await Promise.allSettled([
         mobileRemoteController.dispose(),

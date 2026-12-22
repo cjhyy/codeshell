@@ -736,6 +736,58 @@ test("project removal retires an open input scope and held changes, including on
   }
 });
 
+test("phone Quick Chat rebinds the parent before reattaching and never resends an uncertain question", async () => {
+  const { host, reads, select } = await fixture(true);
+  const child = "qchat-host-phone";
+  const install = (target: Host) => {
+    target.answers[dir + "inputCapabilities"] = () => ({
+      result: { hostId, drafts: false, goals: true, quickChat: true },
+    });
+    target.answers[dir + "openQuickChat"] = () => ({
+      result: { kind: "open", hostId, projectId, sessionId, childSessionId: child, viewId: "phone", ref: "original" },
+    });
+    target.answers[dir + "closeQuickChat"] = () => ({ result: { closed: true } });
+    target.answers[dir + "stop"] = () => ({ result: { stopped: true } });
+  };
+  install(host);
+  try {
+    await expect(reads.openQuickChat(sessionId, () => true)).rejects.toThrow();
+    await select();
+    const panel = await reads.openQuickChat(sessionId, () => true);
+    if (panel?.kind !== "open") throw Error("missing Quick Chat");
+    expect(panel.view.state.session?.sessionId).toBe(child);
+    expect(reads.getSnapshot().selection?.sessionId).toBe(sessionId);
+    host.park.add(dir + "submitInput");
+    const send = panel.submit("question", "hi").catch(() => undefined);
+    await settle();
+    expect(host.held[0]?.params).toMatchObject({
+      sessionId: child, channel: "session", input: { text: "hi", target: { kind: "quickChat", ref: "original" } },
+    });
+    reads.disconnect();
+    await send;
+    const replacement = new Host(true);
+    replacement.reads = reads;
+    install(replacement);
+    reads.connect(auth(), replacement.send);
+    await settle();
+    const operations = replacement.sent.map((e) => e.type === "session.v2.read" ? e.method : e.type);
+    const bind = operations.indexOf("session.select");
+    const attach = operations.indexOf(dir + "openQuickChat" as Read["method"]);
+    expect(bind).toBeGreaterThanOrEqual(0);
+    expect(attach).toBeGreaterThan(bind);
+    expect(replacement.sent[attach]).toMatchObject({ params: { sessionId, projectId, ref: "original" } });
+    expect(replacement.count(dir + "submitInput")).toBe(0);
+    expect(replacement.count(dir + "getInputReceipt")).toBe(1);
+    expect(reads.isBound(sessionId)).toBe(true);
+    expect(panel.current()).toBe(true);
+    await panel.stop("turn-2");
+    expect(replacement.sent.at(-1)).toMatchObject({ params: { sessionId: child, expectedRunId: "turn-2" } });
+    await panel.close();
+    expect(replacement.count(dir + "closeQuickChat")).toBe(1);
+    expect(reads.getSnapshot().selection?.sessionId).toBe(sessionId);
+  } finally { reads.disconnect(); }
+});
+
 test("CLI room browser watches v3 independently, expands and reads details without changing selection", async () => {
   const { reads, host, select, binds } = await fixture(true);
   try {
