@@ -16,6 +16,17 @@ type Question = Pick<SessionInput, "inputId" | "operationId"> & {
   displayText?: string;
   attachments?: SessionInput["input"][string][];
 };
+/** Keep the public client and watcher declarations on the shared protocol types.
+ * Inlining the inferred submit parameter exposes the schema library to Web. */
+export interface QuickChatHandle {
+  kind: "open";
+  connected(): boolean;
+  watch(): Promise<SessionView>;
+  submit(question: Question): Promise<SessionV3Result<"session-v2/sessions/submitInput">>;
+  stop(expectedRunId: string): Promise<SessionV3Result<"session-v2/sessions/stop">>;
+  close(): Promise<void>;
+}
+
 type Binding = {
   parent: QuickChatParent;
   granted: Opened;
@@ -96,7 +107,7 @@ export class QuickChatViews {
     return read;
   }
 
-  async open(parent: QuickChatParent) {
+  async open(parent: QuickChatParent): Promise<QuickChatHandle | typeof unsupported> {
     const connection = this.current();
     check(connection, "Session Host disconnected");
     const address = { ...parent };
@@ -131,7 +142,7 @@ export class QuickChatViews {
         check(view.state.session?.projectId === projectId, "Quick Chat project changed");
         return view;
       },
-      async submit({ operationId, inputId, text, displayText, attachments }: Question) {
+      async submit({ operationId, inputId, text, displayText, attachments }) {
         active();
         return client.submitInput({
           hostId,

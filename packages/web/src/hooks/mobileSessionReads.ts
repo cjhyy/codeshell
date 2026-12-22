@@ -11,7 +11,7 @@ import {
   type SessionInputKey,
   type SessionItem,
 } from "@cjhyy/code-shell-core/session-v2";
-import { watchQuickChat } from "@cjhyy/code-shell-session-client";
+import { watchQuickChat } from "../session/client.js";
 import { t, type WebTranslationKey } from "../i18n/translate.js";
 import type { RemoteKeyValueStore } from "../lib/platform.js";
 import {
