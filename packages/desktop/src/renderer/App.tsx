@@ -179,6 +179,7 @@ import {
 } from "./app/useExternalRuntimeModels";
 import {
   existingSessionModelRoute,
+  moveDesktopModelChoice,
   sessionRowModel,
   type WorkbenchModelRoute,
 } from "./app/sessionModelRoute";
@@ -846,6 +847,7 @@ function App() {
     });
     setPermissionOverrides((prev) => migrateBucketOverride(prev, draftBucket, nextBucket));
     setGoalOverrides((prev) => migrateBucketOverride(prev, draftBucket, nextBucket));
+    moveDesktopModelChoice(draftBucket, nextBucket);
     setModelOverrides((prev) => migrateBucketOverride(prev, draftBucket, nextBucket));
     return { cwd, sessionId };
   }
@@ -1333,12 +1335,13 @@ function App() {
       sessionIndices,
       sessionIndicesRef,
       materializeActiveSessionForPanel,
+      draftSettingsPending: pendingFirstRun && pendingModelReconcile,
       draftSettings(bucket) {
         const { projectId, sessionId } = parsePanelBucket(bucket);
         const parent = workbenchDirectory.project(projectId).sessions.find((s) => s.id === sessionId);
         if (!parent?.pendingFirstRun || parent.engineSessionId) return;
         const route = workbenchModelRoute(bucket);
-        if ("reason" in route) throw Error(t("misc.app.reselectSessionModel"));
+        if ("reason" in route) throw Error(route.message ?? t("misc.app.reselectSessionModel"));
         return {
           ...(route.key && { model: route.key }),
           ...(route.effort && { effort: route.effort }),

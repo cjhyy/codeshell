@@ -142,7 +142,11 @@ async function exercise(order) {
       scriptResponse: async (body) => {
         if (!body.stream) return { text: "Local conversation" };
         const messages = JSON.stringify(body.messages);
-        const user = body.messages.findLast((message) => message.role === "user");
+        // A cold first turn may end with a separate Goal reminder in the user role.
+        const user = body.messages.findLast(
+          ({ role, content }) =>
+            role === "user" && !(typeof content === "string" && content.startsWith("<system-reminder>")),
+        );
         const side = privateQuestions.findIndex((text) =>
           JSON.stringify(user ?? null).includes(text),
         );
@@ -236,6 +240,13 @@ async function exercise(order) {
       assert.ok(launch.sessionId && !launch.error);
       return launch;
     };
+    async function openPrivatePanel() {
+      await win.keyboard.press(process.platform === "darwin" ? "Meta+k" : "Control+k");
+      const palette = win.getByRole("dialog", { name: "命令面板", exact: true });
+      await palette.getByRole("combobox").fill("快聊");
+      await palette.getByRole("option", { name: "打开 快聊", exact: true }).click();
+      return win.locator('[data-chat-variant="quickChat"]');
+    }
     async function visit(created) {
       await win.keyboard.press(process.platform === "darwin" ? "Meta+k" : "Control+k");
       const palette = win.getByRole("dialog", { name: "命令面板", exact: true });
@@ -347,6 +358,34 @@ async function exercise(order) {
       if (state.modelConnectionId !== undefined) assert.equal(state.modelConnectionId, expected[i]);
       assert.equal(state.turnSeq, i + 1);
       await shot("turn-" + i);
+    }
+    if (order.startsWith("draft-")) {
+      // Exercise both an explicit choice and a fresh profile lookup.
+      const pick = order === "draft-picked";
+      if (pick) {
+        await chat.locator("button[data-active-model]:visible").first().click();
+        await win.locator(`[data-model-key="${conn.id}"]`).first().click();
+      }
+      const panel = await openPrivatePanel();
+      await panel.locator("textarea:visible").last().fill(privateQuestions[0]);
+      await button(panel, "发送").click();
+      report.guarded = (await fixture.assertWorker(app)).workerCreated;
+      const turn = panel.locator('[data-turn-status="completed"]').first();
+      await turn.getByText(privateAnswers[0], { exact: true }).waitFor({ timeout: 23000 });
+      const receipt = await acceptedTurn(await turn.getAttribute("data-turn-id"));
+      const calls = (await ports())[0].calls;
+      const parent = calls.find((call) => call.method === "session-v2/sessions/openQuickChat");
+      assert.ok(parent?.sessionId && parent.sessionId !== receipt.sessionId);
+      assert.equal(calls.filter((call) => call.method === submit).length, 1);
+      assert.equal(calls.some((call) => call.method === "agent/run"), false);
+      assert.deepEqual(delivered, []);
+      assert.deepEqual(privateCalls, [
+        { turn: 0, model: pick ? "deepseek-v4-flash" : "deepseek-v4-pro", inherited: false },
+      ]);
+      assert.equal(await turns.count(), 0);
+      await shot("quick-chat");
+      console.log("PASS", order);
+      return;
     }
     if (order === "history-first") {
       await visit(false);
@@ -464,11 +503,7 @@ async function exercise(order) {
     assert.ok(calls.every((c) => !c.hostId || c.hostId === hello[0].host));
     if (order === "chat-first") {
       // B-01: the Host's terminal receipt alone does not prove that a reply was painted.
-      await win.keyboard.press(process.platform === "darwin" ? "Meta+k" : "Control+k");
-      const palette = win.getByRole("dialog", { name: "命令面板", exact: true });
-      await palette.getByRole("combobox").fill("快聊");
-      await palette.getByRole("option", { name: "打开 快聊", exact: true }).click();
-      const panel = win.locator('[data-chat-variant="quickChat"]');
+      const panel = await openPrivatePanel();
       const privateFeed = panel.locator("[data-session-feed]");
       let child;
       for (const [i, question] of privateQuestions.entries()) {
@@ -531,7 +566,7 @@ async function exercise(order) {
   }
 }
 const failures = [];
-for (const order of ["chat-first", "history-first"])
+for (const order of ["draft-picked", "draft-default", "chat-first", "history-first"])
   await exercise(order).catch((e) => {
     console.error(order, e);
     failures.push(e);

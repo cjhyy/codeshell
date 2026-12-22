@@ -61,6 +61,7 @@ interface Params {
     sessionIndices: Record<string, SessionIndex>;
     sessionIndicesRef: MutableRefObject<Record<string, SessionIndex>>;
 
+    draftSettingsPending?: boolean;
     draftSettings?: (bucket: string) => QuickChatDraftSettings | undefined;
     /** Materialize the active draft and return its real session bucket. */
     materializeActiveSessionForPanel: () => string | null;
@@ -310,9 +311,8 @@ export function usePanelBuckets({ sessions, quickChat, controls, stream, shell }
       };
       quickChatSessionsRef.current = { ...quickChatSessionsRef.current, [key]: session };
       setQuickChatSessions(quickChatSessionsRef.current);
-      void startQuickChatCreation(session);
     },
-    [resolveEngineSessionIdForBucket, sessionIndices, startQuickChatCreation],
+    [resolveEngineSessionIdForBucket, sessionIndices],
   );
 
   const cleanupQuickChatPanelSession = useCallback((session: QuickChatSessionRef) => {
@@ -341,9 +341,8 @@ export function usePanelBuckets({ sessions, quickChat, controls, stream, shell }
       };
       quickChatSessionsRef.current = { ...quickChatSessionsRef.current, [session.key]: next };
       setQuickChatSessions(quickChatSessionsRef.current);
-      void startQuickChatCreation(next);
     },
-    [quickChatSessionsRef, setQuickChatSessions, startQuickChatCreation],
+    [quickChatSessionsRef, setQuickChatSessions],
   );
 
   const setQuickChatDraft = useCallback(
@@ -462,6 +461,19 @@ export function usePanelBuckets({ sessions, quickChat, controls, stream, shell }
       forgetLocal(session.bucket);
     }
   }, [cleanupQuickChatPanelSession, panelByBucket, quickChatSessions]);
+
+  // Materializing the draft can start a fresh profile lookup. Open once
+  // after that parent's route settles, never against another tab's defaults.
+  const started = useRef(new WeakSet<QuickChatSessionRef>());
+  useEffect(() => {
+    if (sessions.draftSettingsPending) return;
+    for (const session of Object.values(quickChatSessions)) {
+      if (session.ownerBucket !== activeBucket || session.status !== "creating" ||
+          quickChatSessionsRef.current[session.key] !== session || started.current.has(session)) continue;
+      started.current.add(session);
+      void startQuickChatCreation(session);
+    }
+  }, [sessions.draftSettingsPending, activeBucket, quickChatSessions, quickChatSessionsRef, startQuickChatCreation]);
 
   useEffect(
     () => () => {
