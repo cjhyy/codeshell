@@ -8,10 +8,18 @@ breaking.
 
 ## [Unreleased]
 
+## [0.14.0-rc.5] - 2026-12-22
+
+Updating from 0.14.0-rc.1 or earlier? Read the 0.14.0-rc.4 notes first: older sessions do not appear until you migrate them.
+
 ### Fixed
 
 - The desktop model menu lists Codex and Claude Code models at once instead of waiting for the Codex CLI. It shows the last known list, which now survives a restart, and updates it when Codex answers.
 - The desktop conversation is compact again. Process and command-group labels stay on one line, empty steps no longer leave blank frames, each Goal round is one short line, and tool rows drop their extra borders. A command shows its description when it has one; hover or open the row for the full command.
+- A finished external Codex or Claude Code turn stays completed when a late write fails. Sessions whose output record is incomplete stay in the list, and open again on their own once the record verifies.
+- The composer keeps the selected model between turns and when you switch sessions. Attachments wait for the session's own workspace, and a slow re-read no longer drops a project's trust decision.
+- Loading a session keeps the transcript height, and a finished turn folds its whole process.
+- Chat HTML rendering uses parse5 8.1.1 to address GHSA-wp8c-jm64-5g84. Build tooling uses plist 5.2.2 and http-cache-semantics 4.3.0 to address GHSA-rwwr-mcmf-whxp and GHSA-f27v-pv5m-c5g6.
 
 ## [0.14.0-rc.4] - 2026-12-21
 
