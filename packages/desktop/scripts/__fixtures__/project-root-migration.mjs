@@ -1,5 +1,5 @@
 /* global window */
-import { createWorkbenchDraft } from "../workbench-session-fixture.mjs";
+import { createWorkbenchDraft, runWorkbenchTurn } from "../workbench-session-fixture.mjs";
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
@@ -84,22 +84,9 @@ export async function verifyRootMigrations({
   );
   assert.equal((await moveSession(second, "root")).mainRoot, mount);
   const liveId = await createWorkbenchDraft(first, projectId);
-  const { run, errors } = await first.evaluate(async ({ cwd, projectId, liveId }) => {
-    const errors = [];
-    const stop = window.codeshell.onStreamEvent(({ sessionId, event }) => {
-      if (sessionId === liveId && event.type === "error" && errors.length < 3)
-        errors.push(String(event.error).slice(0, 600));
-    });
-    try {
-      const run = await window.codeshell.run("Reply briefly to this local fixture", {
-        cwd, projectId, sessionId: liveId, clientMessageId: "host-migration-turn",
-      });
-      return { run, errors };
-    } finally {
-      stop();
-    }
-  }, { cwd: mount, projectId, liveId });
-  assert.equal(run.reason, "completed", JSON.stringify({ run, errors }));
+  await runWorkbenchTurn(first, isolated.codeShellHome, "Reply briefly to this local fixture", {
+    cwd: mount, projectId, sessionId: liveId, clientMessageId: "host-migration-turn",
+  });
   const live = await first.evaluate(
     (id) => window.codeshell.projectRegistry.migrateSessionMainRoot(id, "secondary"),
     liveId,

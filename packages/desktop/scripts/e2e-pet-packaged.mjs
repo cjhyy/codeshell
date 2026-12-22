@@ -1,7 +1,7 @@
 /* Signed official packaged Electron → its Node-mode worker → Pet → cold reload.
  * Local scripted model and a fixed-version synthetic installed MCP plugin only. */
 /* global window */
-import { createWorkbenchDraft } from "./workbench-session-fixture.mjs";
+import { createWorkbenchDraft, runWorkbenchTurn } from "./workbench-session-fixture.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
@@ -345,30 +345,13 @@ try {
   const memory = await win.evaluate(() => window.codeshell.pet.addMemory("Runtime fixture memory"));
   const projectId = await registerProject(win);
   const sessionId = await createWorkbenchDraft(win, projectId);
-  const work = await win.evaluate(
-    ({ project, projectId, sessionId }) =>
-      window.codeshell.run("RUNTIME_WORK: reply briefly", {
-        cwd: project,
-        projectId,
-        sessionId,
-        clientMessageId: "runtime-work-input",
-      }),
-    { project, projectId, sessionId },
-  );
-  assert.equal(work.reason, "completed");
-  assert.equal(work.sessionId, sessionId);
-  const continuedWork = await win.evaluate(
-    ({ project, projectId, sessionId }) =>
-      window.codeshell.run("RUNTIME_WORK_CONTINUE: continue this same work", {
-        cwd: project,
-        projectId,
-        sessionId,
-        clientMessageId: "runtime-work-continued",
-      }),
-    { project, projectId, sessionId },
-  );
-  assert.equal(continuedWork.reason, "completed");
-  assert.equal(continuedWork.sessionId, work.sessionId);
+  const work = { cwd: project, projectId, sessionId };
+  await runWorkbenchTurn(win, isolated.codeShellHome, "RUNTIME_WORK: reply briefly", {
+    ...work, clientMessageId: "runtime-work-input",
+  });
+  await runWorkbenchTurn(win, isolated.codeShellHome, "RUNTIME_WORK_CONTINUE: continue this same work", {
+    ...work, clientMessageId: "runtime-work-continued",
+  });
   assert.ok(
     model.requests.some(
       (entry) =>

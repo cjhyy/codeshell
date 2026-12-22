@@ -1,5 +1,7 @@
 /* global window, document */
 import assert from "node:assert/strict";
+import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 
 // Desktop Host readiness precedes the document's session handshake. Wait
 // for issuance, never retry the run itself or supply a replacement id.
@@ -56,4 +58,46 @@ export async function startSessionReader(page) {
         });
       }),
   );
+}
+
+// Acceptance and terminal delivery are independent. Observe the durable turn
+// named by this receipt, even if it finished before the renderer got the reply.
+export async function completedWorkbenchTurn(home, receipt, sessionId, inputId) {
+  assert.equal(receipt?.status, "accepted", JSON.stringify(receipt));
+  assert.equal(receipt.sessionId, sessionId);
+  assert.equal(receipt.inputId, inputId);
+  assert.ok(receipt.turnId);
+  const { DatabaseSync } = await import("node:sqlite");
+  const file = join(home, "session-v2", "history-2.sqlite");
+  const deadline = Date.now() + 10_000;
+  let turn;
+  do {
+    // A concurrent projection commit can briefly own the writer lock. Retry
+    // the observation alone and never keep a read transaction across waits.
+    const db = new DatabaseSync(file, { readOnly: true, timeout: 100 });
+    try {
+      turn = db.prepare("SELECT status, reason, error FROM turns WHERE sessionId = ? AND turnId = ?")
+        .get(sessionId, receipt.turnId);
+      if (turn && turn.status !== "inProgress") {
+        assert.equal(turn.status, "completed", JSON.stringify(turn));
+        return turn;
+      }
+    } catch (error) {
+      if (error.code !== "ERR_SQLITE_ERROR" || error.errcode !== 5) throw error;
+    } finally {
+      db.close();
+    }
+    await delay(25);
+  } while (Date.now() < deadline);
+  assert.fail(JSON.stringify({ sessionId, inputId, turnId: receipt.turnId, turn }));
+}
+
+export async function runWorkbenchTurn(page, home, task, options) {
+  const result = await page.evaluate(
+    ({ task, options }) => window.codeshell.run(task, options),
+    { task, options },
+  );
+  assert.equal(result?.accepted, true, JSON.stringify(result));
+  assert.equal(result.turnId, result.receipt.turnId);
+  return completedWorkbenchTurn(home, result.receipt, options.sessionId, options.clientMessageId);
 }
