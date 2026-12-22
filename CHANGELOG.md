@@ -19,6 +19,7 @@ Updating from 0.14.0-rc.1 or earlier? Read the 0.14.0-rc.4 notes first: older se
 - A finished external Codex or Claude Code turn stays completed when a late write fails. Sessions whose output record is incomplete stay in the list, and open again on their own once the record verifies.
 - The composer keeps the selected model between turns and when you switch sessions. Attachments wait for the session's own workspace, and a slow re-read no longer drops a project's trust decision.
 - Loading a session keeps the transcript height, and a finished turn folds its whole process.
+- Chat HTML rendering uses parse5 8.1.1 to address GHSA-wp8c-jm64-5g84. Build tooling uses plist 5.2.2 and http-cache-semantics 4.3.0 to address GHSA-rwwr-mcmf-whxp and GHSA-f27v-pv5m-c5g6.
 
 ## [0.14.0-rc.4] - 2026-12-21
 
