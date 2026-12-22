@@ -219,7 +219,7 @@ describe("useRemoteApp session switching recovery", () => {
     return { hook, ws, host, sent: () => ws.sent.map((line) => JSON.parse(line)) };
   }
 
-  test.each(["current", "old", "denied", "lost-write", "rejected"])(
+  test.each(["current", "old", "denied", "lost-write", "rejected", "unconfirmed"])(
     "a busy phone work session uses Host order and only drains its own original input (%s)", async mode => {
     setupBrowser();
     const hook = await renderHook(() => useRemoteApp());
@@ -231,6 +231,13 @@ describe("useRemoteApp session switching recovery", () => {
     let version = 1;
     let n = 0;
     let reject = mode === "rejected";
+    let interrupted = mode === "unconfirmed";
+    if (interrupted) {
+      host.answers[submit] = params => ({ result: { receipt: { ...V3Host.scope(params),
+        ...(interrupted ? { status: "unknown" } : { status: "accepted", turnId: "retry" }) } } });
+      host.answers["session-v2/sessions/getInputReceipt"] = params =>
+        ({ result: { ...V3Host.scope(params), status: "missing" } });
+    }
     if (reject) host.answers[submit] = params => ({
       result: { receipt: { ...V3Host.scope(params), ...(reject ?
         { status: "rejected", message: "settings changed" } : { status: "accepted", turnId: "retry" }) } },
@@ -247,7 +254,12 @@ describe("useRemoteApp session switching recovery", () => {
       if (action.kind === "enqueue")
         items.push({ ...action.item, createdAt: 2, mine: true, status: "queued" });
       if (action.kind === "move") items.unshift(...items.splice(1, 1));
-      if (action.kind === "resolve" && reject) {
+      if (action.kind === "resolve" && interrupted) {
+        interrupted = false;
+        Object.assign(items[0]!, { retryable: true, removable: true });
+      } else if (action.kind === "retry" && mode === "unconfirmed") {
+        items[0] = { ...items[0], status: "queued", retryable: undefined, removable: undefined };
+      } else if (action.kind === "resolve" && reject) {
         reject = false;
         const failed = items.shift()!;
         items.push({ ...failed, status: "rejected", retryable: true });
@@ -286,7 +298,7 @@ describe("useRemoteApp session switching recovery", () => {
         const sent = await op;
         if (mode === "current" || mode === "old") expect(sent).toBe(true);
       });
-      if (mode !== "current" && mode !== "rejected") {
+      if (mode !== "current" && mode !== "rejected" && mode !== "unconfirmed") {
         expect(host.reads(method).some(r => r.params.action.kind === "read")).toBe(true);
         expect(host.reads(method).filter(r => r.params.action.kind === "enqueue")).toHaveLength(mode === "lost-write" ? 1 : 0);
         expect(host.reads(submit)).toHaveLength(mode === "old" ? 1 : 0);
@@ -305,8 +317,11 @@ describe("useRemoteApp session switching recovery", () => {
       await act(async () => { await host.drain(settle); });
       await change("idle");
       expect(host.reads(submit).map(r => r.params.inputId)).toEqual([phone.clientMessageId]);
-      if (mode === "rejected") {
-        expect(hook.result.current.turnQueue!.entries[1]).toMatchObject({ status: "failed", retryable: true });
+      if (mode === "rejected" || mode === "unconfirmed") {
+        const refused = mode === "rejected";
+        expect(hook.result.current.turnQueue!.entries[refused ? 1 : 0]).toMatchObject({
+          status: refused ? "failed" : "uncertain", retryable: true,
+        });
         await act(async () => {
           hook.result.current.retryQueuedTurn!(phone.id);
           await host.drain(settle);
@@ -321,7 +336,8 @@ describe("useRemoteApp session switching recovery", () => {
       await act(async () => { await host.drain(settle); });
       expect(hook.result.current.turnQueue!.entries).toEqual([]);
       expect(host.reads(submit).map(r => r.params.inputId)).toEqual(
-        mode === "rejected" ? [phone.clientMessageId, "new-key"] : [phone.clientMessageId]);
+        mode === "rejected" ? [phone.clientMessageId, "new-key"] :
+        mode === "unconfirmed" ? [phone.clientMessageId, phone.clientMessageId] : [phone.clientMessageId]);
     } finally { await hook.unmount(); }
   });
 

@@ -835,3 +835,69 @@ test("CLI room browser watches v3 independently, expands and reads details witho
     expect(reads.isBound(sessionId)).toBe(true);
   } finally { reads.disconnect(); }
 });
+test.each(["reconnect", "reload", "accepted", "unknown", "retired port", "changed payload"])(
+  "phone claimed queue retry checks the saved input and receipt (%s)", async scenario => {
+    const kept = storage();
+    const first = await fixture(true, new Host(true), kept);
+    await first.select();
+    await settle();
+    const id = "queued-message";
+    const payload = { text: "from phone", attachments: [] };
+    const submit = dir + "submitInput";
+    const lookup = dir + "getInputReceipt";
+    first.host.park.add(submit);
+    const pending = first.reads.submitInput(await first.reads.inputScope(sessionId), id, payload).catch(() => {});
+    await settle();
+    expect(first.host.count(submit)).toBe(1);
+    first.reads.disconnect();
+    await pending;
+    let proof = "missing";
+    const host = new Host(true);
+    host.answers[lookup] = p => ({ result: { ...p, status: proof, ...(proof === "accepted" && { turnId: "late" }) } });
+    host.answers[dir + "queue"] = ({ action }) => ({ result: {
+      hostId, sessionId, generation: "g", version: action.expected + 1, paused: false,
+      ...(action.kind === "claim" && { token: "held" }),
+      items: [{ id, inputId: id, mine: true, text: payload.text, payload, createdAt: 1,
+        status: action.kind === "claim" ? "unconfirmed" : "queued" }],
+    } });
+    const page = scenario === "reconnect" ? first : await fixture(true, host, kept);
+    const { reads } = page;
+    try {
+      if (page === first) {
+        host.reads = reads;
+        reads.connect(auth(), host.send);
+        await settle();
+      }
+      await page.select();
+      await settle();
+      const scope = await reads.inputScope(sessionId);
+      const run = () => reads.submitInput(scope, id, payload);
+      expect((await reads.recoverInput(sessionId, id))?.status).toBe("missing");
+      expect(host.count(submit)).toBe(0);
+      const client = reads.queueClient;
+      await client.queue(sessionId, { kind: "retry", id, generation: "g", expected: 1 });
+      await run().catch(() => {});
+      expect(host.count(submit)).toBe(0);
+      await client.queue(sessionId, { kind: "claim", mode: "send", id, generation: "g", expected: 2 });
+      const before = host.count(lookup);
+      if (scenario === "retired port") {
+        reads.disconnect();
+        reads.connect(auth(), host.send);
+        await settle();
+        await run().catch(() => {});
+      } else if (scenario === "changed payload") {
+        await expect(reads.submitInput(scope, id, { text: "different" })).rejects.toThrow();
+      } else {
+        if (scenario === "accepted" || scenario === "unknown") proof = scenario;
+        expect((await run()).status).toBe(proof === "unknown" ? "unknown" : "accepted");
+        expect(host.count(lookup)).toBe(before + 1);
+        proof = "missing";
+        await run().catch(() => {});
+      }
+      expect(host.count(submit)).toBe(["reconnect", "reload"].includes(scenario) ? 1 : 0);
+    } finally {
+      reads.disconnect(true);
+      if (page !== first) first.reads.disconnect(true);
+    }
+  },
+);

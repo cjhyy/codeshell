@@ -718,17 +718,24 @@ export class MobileSessionReads {
 
   async submitInput(scope: Scope, inputId: string, input: SessionInput["input"]) {
     this.assertInputScope(scope);
-    if (this.inputs.has(inputId) || this.inputs.size >= MAX_INPUTS)
+    const prior = this.inputs.get(inputId);
+    if (prior && (prior.hostId !== scope.hostId || prior.sessionId !== scope.sessionId ||
+        prior.projectId !== scope.projectId || prior.operationId !== inputId))
+      throw new Error("Input identity conflict");
+    if (!prior && this.inputs.size >= MAX_INPUTS)
       throw new Error("Too many Session inputs await confirmation");
     const key: SessionInputKey = { ...scope, operationId: inputId, inputId };
     this.inputs.set(inputId, key);
     this.saveInputs();
     try {
-      const { receipt } = await this.link.client.submitInput({ ...key, channel: "mobile", input });
+      const { receipt } = await this.link.client.submitInput(
+        { ...key, channel: "mobile", input }, { previouslyPosted: !!prior },
+      );
       if (receipt.status === "accepted") this.accepted(scope.sessionId);
       return receipt;
     } catch (error) {
       const code = errorCode(error);
+      if (prior) throw error;
       if (notSent(error)) {
         this.forgetInput(inputId);
         throw new MobileInputNotSent("mobile.notice.sendConnectionChanged");

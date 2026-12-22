@@ -20,6 +20,7 @@ import { Inputs } from "./inputs.js";
 import { QuickChatViews, type QuickChatParent } from "./quick-chat.js";
 import type { History } from "./history.js";
 import type { QueueAction, QueueSnapshot } from "./queue.js";
+export { QueueRetries } from "./queue-retries.js";
 export { SessionQueue, type QueueAction, type QueueItem, type QueueSnapshot } from "./queue.js";
 
 export type { SessionView, SessionState } from "./session.js";
@@ -459,7 +460,7 @@ export class SessionClient {
     const result = await c.wire.request("session-v2/sessions/queue", { hostId: c.hostId, sessionId, action });
     check(c === this.link && !this.isRevoked(sessionId) &&
       result.hostId === c.hostId && result.sessionId === sessionId, "Queue binding changed");
-    this.inputs.observeQueue(action, result);
+    this.inputs.retries.observe(action, result);
     return result;
   }
   /** Binding-dependent reads are intentionally independent of model discovery. */
@@ -687,9 +688,16 @@ export class SessionClient {
     );
     const h = this.snapshot(p.sessionId);
     check(!h || h.session.projectId === p.projectId);
-    return this.inputs.stage(p);
+    return this.inputs.stage(p, () => this.delivered(p));
   }
-  async submitInput(p: SessionInput): Promise<SessionV3Result<"session-v2/sessions/submitInput">> {
+  private delivered(p: SessionInput) {
+    const known = this.sessions.get(p.sessionId)?.state.items ?? [
+      ...(this.cache.get(p.sessionId)?.items.values() ?? []),
+    ];
+    return known.some(i => i.type === "userMessage" && i.clientMessageId === p.inputId);
+  }
+  async submitInput(p: SessionInput, options?: { previouslyPosted: boolean }):
+    Promise<SessionV3Result<"session-v2/sessions/submitInput">> {
     this.inScope(p.projectId);
     this.projectsSeen.add(p.projectId);
     check(
@@ -697,13 +705,7 @@ export class SessionClient {
         !this.deniedProjects.has(p.projectId) &&
         !this.hidden.has(p.sessionId),
     );
-    const known = this.sessions.get(p.sessionId)?.state.items ?? [
-      ...(this.cache.get(p.sessionId)?.items.values() ?? []),
-    ];
-    const delivered = known.some(
-      (i) => i.type === "userMessage" && i.clientMessageId === p.inputId,
-    );
-    return this.inputs.submit(p, delivered);
+    return this.inputs.submit(p, () => this.delivered(p), !!options?.previouslyPosted);
   }
   /** Consult the verified receipt already reconciled on this binding, without another RPC. */
   knownInputReceipt(p: SessionV3Params<"session-v2/sessions/getInputReceipt">) {

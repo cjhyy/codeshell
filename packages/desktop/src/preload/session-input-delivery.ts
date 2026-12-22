@@ -29,6 +29,7 @@ export type Lookup = SessionV3Params<"session-v2/sessions/getInputReceipt">;
 export type InputRoute = {
   getInputReceipt(key: Lookup): Promise<SessionInputReceipt>;
   submitInput(input: SessionInput): Promise<SubmitResult>;
+  retry?: () => boolean;
 };
 export function inputFailure(code: number, message: string) {
   return Object.assign(new Error(message), { code });
@@ -40,8 +41,8 @@ export function assertScope(expected: SessionInputKey, actual: SessionInputKey) 
 const conflict = () =>
   inputFailure(sessionInputConflict, "Input operation conflicts with a previous submission");
 
-// Both desktop readers share the same profile transaction. Only the owner of a
-// new claim can post, and only after a missing digest-scoped receipt.
+// Both readers share one profile transaction. A manual retry reuses the
+// original claim and digest. Failed preflight must not retire that claim.
 export async function deliverSessionInput(
   attempts: SessionInputAttempts,
   prior: Attempt,
@@ -88,12 +89,12 @@ export async function deliverSessionInput(
   }
   if (receipt.status !== "missing") return settle({ receipt });
   if (claim?.status === "full") throw new Error("Too many Session inputs await confirmation");
-  if (!ownsClaim) return settle({ receipt });
+  if (!ownsClaim && !(prior?.claimId && !digestChanged && route.retry?.())) return settle({ receipt });
   try {
     assertCurrent();
   } catch (error) {
-    await retire();
-    throw failure(error, "not_sent");
+    if (ownsClaim) await retire();
+    throw failure(error, ownsClaim ? "not_sent" : "unknown");
   }
   let result: SubmitResult;
   try {
@@ -105,8 +106,8 @@ export async function deliverSessionInput(
       code === sessionInputConflict ||
       code === sessionOperationUnsupported
     ) {
-      await retire();
-      throw failure(error, "not_sent");
+      if (ownsClaim) await retire();
+      throw failure(error, ownsClaim ? "not_sent" : "unknown");
     }
     // Never read a replacement connection to settle the original operation.
     const recovered = await (async () => {
@@ -115,7 +116,7 @@ export async function deliverSessionInput(
     })().catch(() => undefined);
     if (recovered?.status === "accepted" || recovered?.status === "rejected")
       return settle({ receipt: recovered });
-    if (code === -32602 && recovered?.status === "missing") await retire();
+    if (ownsClaim && code === -32602 && recovered?.status === "missing") await retire();
     throw failure(error, "unknown");
   }
   return settle(result);

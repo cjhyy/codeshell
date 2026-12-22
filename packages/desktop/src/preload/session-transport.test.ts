@@ -1778,3 +1778,76 @@ test.each(["native", "external"] as const)(
     expect(readRunDelivery(new Error(error.message), key.inputId)).toBe("not_sent");
   },
 );
+test.each(["same window", "reload", "Host restart", "accepted", "unknown", "retired port", "changed intent"])(
+  "workbench claimed queue retry only posts an unchanged missing input once (%s)", async scenario => {
+    let page = setup();
+    let owner = page.install();
+    const attempts = page.attempts;
+    const slot = JSON.stringify([key.sessionId, key.inputId]);
+    const draft = { id: "draft", inputId: key.inputId, text: "sample", mine: true, createdAt: 1 };
+    const queue = "session-v2/sessions/queue";
+    let version = 0;
+    let proof = "missing";
+    let posts = 0;
+    const routes: Record<string, Handler> = {
+      [queue]: ({ action }) => {
+        const claim = (action as { kind: string }).kind === "claim";
+        return { ...address, generation: "g", version: ++version, paused: false,
+          ...(claim && { token: "held" }), items: [{ ...draft, status: claim ? "unconfirmed" : "queued" }] };
+      },
+      [receipt]: () => ({ ...key, status: proof, ...(proof === "accepted" && { turnId: "late" }) }),
+      [submit]: () => ({ receipt: ++posts === 1 ? { ...key, status: "unknown" } :
+        { ...key, status: "accepted", turnId: "retry" } }),
+    };
+    await page.attach(routes);
+    await owner.ready();
+    const run = (extra = {}) => page.host.submitWorkInput("work", {
+      sessionId: key.sessionId, clientMessageId: key.inputId, task: draft.text, projectId: scope.projectId, ...extra,
+    });
+    const stage = () => owner.client.stageInput({ ...key, channel: "work", input: { text: draft.text } });
+    const first = stage();
+    first.posted();
+    expect(await run().catch(e => e)).toBeInstanceOf(Error);
+    expect(posts).toBe(1);
+    first.unknown();
+    expect((await owner.client.getInputReceipt(key)).status).toBe("missing");
+    const original = await attempts.get(slot);
+    expect(original?.key).toEqual(key);
+    if (scenario === "reload" || scenario === "Host restart") {
+      page.host.disconnect("reconnecting");
+      if (scenario === "reload") {
+        owner.dispose();
+        page = setup(attempts);
+        owner = page.install();
+      }
+      await page.attach(routes);
+      await owner.ready();
+    }
+    const fence = { generation: "g", id: draft.id, expected: version };
+    await owner.client.queue(address.sessionId, { kind: "retry", ...fence });
+    expect(await run().catch(e => e)).toBeInstanceOf(Error);
+    expect(posts).toBe(1);
+    if (scenario === "same window") expect(stage).toThrow();
+    await owner.client.queue(address.sessionId, { kind: "claim", mode: "send", ...fence, expected: version });
+    if (scenario === "retired port") {
+      page.host.disconnect("reconnecting");
+      await page.attach(routes);
+      await owner.ready();
+      expect(await run().catch(e => e)).toBeInstanceOf(Error);
+    } else {
+      const next = stage();
+      next.posted();
+      if (scenario === "accepted" || scenario === "unknown") proof = scenario;
+      if (scenario === "changed intent") expect(await run({ effort: "high" }).catch(e => e)).toBeInstanceOf(Error);
+      else if (proof === "unknown") {
+        expect(await run().catch(e => e)).toBeInstanceOf(Error);
+        proof = "missing";
+        expect(await run().catch(e => e)).toBeInstanceOf(Error);
+      } else {
+        expect(await run()).toMatchObject({ accepted: true, turnId: proof === "accepted" ? "late" : "retry" });
+        expect(await attempts.get(slot)).toBeUndefined();
+      }
+    }
+    expect(posts).toBe(["same window", "reload", "Host restart"].includes(scenario) ? 2 : 1);
+  },
+);

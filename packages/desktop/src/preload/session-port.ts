@@ -12,7 +12,7 @@ import {
   type SessionV3Params,
   type SessionV3Result,
 } from "@cjhyy/code-shell-core/session-v2";
-import { SessionInputFeatures, type Hello, type Notice } from "@cjhyy/code-shell-session-client";
+import { QueueRetries, SessionInputFeatures, type Hello, type Notice } from "@cjhyy/code-shell-session-client";
 import {
   desktopSessionAttachmentBytes,
   type SessionAttachmentReply,
@@ -213,6 +213,7 @@ export class SessionInputScopes {
 /** One immutable physical binding. No call is routed through a mutable "latest" port. */
 export class DesktopSessionPort {
   private negotiation = new SessionNegotiation();
+  private readonly retries = new QueueRetries();
   private hello?: Hello;
   private initializing = false;
   private closed = false;
@@ -459,6 +460,7 @@ export class DesktopSessionPort {
   }
   close() {
     this.closed = true;
+    this.retries.clear();
     this.quickViews.clear();
     this.quickAttempts.clear();
     for (const [id, watch] of this.watches) this.release(id, watch);
@@ -474,6 +476,7 @@ export class DesktopSessionPort {
     );
   }
   revoke(id?: string) {
+    this.retries.clear(id);
     if (id !== undefined) {
       for (const view of this.quickViews.values())
         if (id === view.sessionId || id === view.childSessionId) this.detachQuickView(view);
@@ -631,7 +634,16 @@ export class DesktopSessionPort {
         throw revoked();
     };
     check();
-    if (method === "session-v2/sessions/control" || method === "session-v2/sessions/queue" ||
+    if (method === "session-v2/sessions/queue") {
+      const request = sessionV3[method].params.parse(p);
+      const reply = await this.exchange(method, request, check);
+      check();
+      const result = sessionV3[method].result.parse(reply);
+      if (result.hostId !== request.hostId || result.sessionId !== request.sessionId) throw malformed();
+      this.retries.observe(request.action, result);
+      return result as SessionV3Result<M>;
+    }
+    if (method === "session-v2/sessions/control" ||
         method === "session-v2/sessions/runtimeCapabilities") {
       const request = sessionV3[method].params.parse(p);
       const target = "target" in request ? request.target : request;
@@ -671,7 +683,7 @@ export class DesktopSessionPort {
       return await this.quickCommand(method, p, check) as SessionV3Result<M>;
     if (method === submit || method === receipt) {
       // Only the internal workbench caller can supply its already observed
-      // claim. This path can verify a receipt, never acquire a new claim.
+      // claim. Reposting it requires a separately witnessed queue retry.
       if (
         !hello.capabilities.inputReceipts ||
         (method === submit && !prior && !hello.capabilities.ordinaryInput)
@@ -851,6 +863,20 @@ export class DesktopSessionPort {
     // The transcript id names the durable slot. The operation id is an
     // independent part of its immutable receipt scope.
     if (prior) assertScope(p, prior.key);
+    // A persisted address authorizes receipt reads only. An explicit retry
+    // must establish a fresh writable scope on this very port.
+    const retry = observed && !observed.draftId && beforeSubmit && "input" in p && p.channel === "work"
+      ? this.retries.take(p) : undefined;
+    if (retry) {
+      const verify = () => {
+        check();
+        beforeSubmit?.();
+        if (!retry()) throw unavailable();
+      };
+      const key = await withCurrentProjection(verify, () => this.workKey(p.sessionId, p.inputId));
+      verify();
+      assertScope(p, key);
+    }
     let submittedDraft = false;
     const current = () => {
       check();
@@ -859,7 +885,7 @@ export class DesktopSessionPort {
         const ref = "input" in p ? sessionQuickChatInput.parse(p.input).target.ref : undefined;
         return this.checkQuickChild(p.sessionId, p.projectId, ref);
       }
-      if (prior) return;
+      if (prior && !retry) return;
       const id = "input" in p ? draftTarget(p.input) : undefined;
       if (!id) return this.scopes.check(p);
       const draft = this.scopes.drafts.get(p.sessionId);
@@ -902,7 +928,7 @@ export class DesktopSessionPort {
       (input.input.projectId !== undefined && input.input.projectId !== p.projectId)
     )
       throw invalid();
-    if (!prior && input.input.action !== undefined) {
+    if ((!prior || retry) && input.input.action !== undefined) {
       try {
         if (!(await this.features?.capabilities())?.goals) throw unavailable();
         current();
@@ -920,7 +946,12 @@ export class DesktopSessionPort {
     )
       throw invalid();
     const submitInput = async (value: SessionInput) => {
-      if (observed || !this.hello?.capabilities.ordinaryInput) throw unavailable();
+      if (!this.hello?.capabilities.ordinaryInput) throw unavailable();
+      if (observed) {
+        // A concurrent definitive receipt retires the durable attempt.
+        const saved = await attempts.get(slot);
+        if (!retry?.() || !saved || saved.claimId !== observed.claimId) throw unavailable();
+      }
       current();
       beforeSubmit?.();
       submittedDraft = !!draftTarget(value.input);
@@ -934,7 +965,7 @@ export class DesktopSessionPort {
       attempts,
       prior,
       input,
-      { getInputReceipt, submitInput },
+      { getInputReceipt, submitInput, retry },
       current,
       failure,
     );

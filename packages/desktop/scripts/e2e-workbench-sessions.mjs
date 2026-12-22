@@ -112,6 +112,14 @@ function observePorts({ app, MessageChannelMain, session, ipcMain, utilityProces
             model: p.model ?? p.input?.model,
           };
           calls.push(call);
+          // Lose exactly one request between the real preload post and Host
+          // admission. No reservation or receipt can exist for this attempt.
+          if (method === "session-v2/sessions/submitInput" && globalThis.dropQueued === p.inputId) {
+            globalThis.dropQueued = undefined;
+            call.dropped = true;
+            client.postMessage({ jsonrpc: "2.0", id, error: { code: -32603, message: "fixture interrupted" } });
+            return;
+          }
           pending.set(id, call);
         }
         host.postMessage(data, ports);
@@ -374,7 +382,7 @@ async function exercise(order) {
         assert.equal(await running.getAttribute("data-turn-id"), first);
         assert.equal(await prose.getAttribute("data-item-id"), item);
         await shot("stream-next");
-        if (order === "queue-restart") {
+        if (order === "queue-restart" || order === "queue-retry") {
           report.sessionId = (await acceptedTurn(first)).sessionId;
           const initial = await queue({ kind: "read" });
           assert.equal(initial.items.length, 0);
@@ -545,6 +553,31 @@ async function exercise(order) {
       await history.waitFor({ state: "hidden" });
     }
     await send(0);
+    if (order === "queue-retry") {
+      const saved = await queue({ kind: "read" });
+      assert.equal(saved.paused, true);
+      await app.evaluate((_, id) => { globalThis.dropQueued = id; }, report.nextInput);
+      await queue({ kind: "resume", ...queueFence(saved) });
+      const retry = win.locator('[data-queued-unconfirmed="true"] button');
+      await retry.waitFor();
+      const attempts = async () => (await ports()).flatMap(p => p.calls)
+        .filter(c => c.method === submit && c.inputId === report.nextInput);
+      const pending = await queue({ kind: "read" });
+      assert.equal(pending.items[0]?.retryable, true);
+      assert.equal((await attempts()).length, 1);
+      assert.equal((await attempts())[0].dropped, true);
+      assert.deepEqual(delivered.map(d => d.turn), [0]);
+      await retry.click();
+      await feed.getByText(answers[1], { exact: true }).first().waitFor({ timeout: 23000 });
+      const next = await turns.last().getAttribute("data-turn-id");
+      assert.equal((await acceptedTurn(next)).inputId, report.nextInput);
+      assert.equal((await attempts()).length, 2);
+      assert.deepEqual(delivered.map(d => d.turn), [0, 1]);
+      assert.deepEqual((await queue({ kind: "read" })).items, []);
+      await shot("retried");
+      console.log("PASS", order);
+      return;
+    }
     if (order === "queue-restart") {
       const before = await fixture.assertWorker(app);
       const pid = await app.evaluate(() => {
@@ -754,6 +787,7 @@ async function exercise(order) {
 const failures = [];
 const orders = [
   "queue-restart",
+  "queue-retry",
   "draft-reconnect",
   "draft-discard",
   "draft-picked",

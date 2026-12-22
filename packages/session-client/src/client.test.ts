@@ -1015,7 +1015,7 @@ test.each(["missing", "accepted", "unknown", "released"])(
     wire.handlers["sessions/queue"] = ({ action }) => ({
       ...address, version: 1, generation: "g", paused: false,
       token: action.kind === "claim" ? "held" : undefined,
-      items: [{ id: "draft", mine: true, inputId: key.inputId,
+      items: [{ id: "draft", mine: true, inputId: key.inputId, text: "hello",
         status: action.kind === "retry" ? "queued" : "unconfirmed" }],
     });
     const fence = { id: "draft", generation: "g", expected: 0 };
@@ -2046,4 +2046,81 @@ test("narrowing the project scope releases manual readers and unposted drafts", 
   expect(() => c.inspect("s", "p")).toThrow();
   expect(() => c.stageInput(draft)).toThrow();
   c.dispose();
+});
+test("a missing mobile receipt alone cannot replay a posted input", async () => {
+  const w = new Wire();
+  const client = await setup(w);
+  const request = { ...input, channel: "mobile" as const };
+  w.handlers["sessions/submitInput"] = () => ({ receipt: { ...key, status: "unknown" } });
+  w.handlers["sessions/getInputReceipt"] = () => ({ ...key, status: "missing" });
+  await client.submitInput(request);
+  await client.submitInput(request);
+  expect(w.requests("sessions/submitInput")).toHaveLength(1);
+  client.dispose();
+});
+test.each(["history", "resolve", "disconnect", "concurrent"])(
+  "a manual mobile retry rechecks its claim after receipt lookup (%s)", async scenario => {
+    const wire = new Wire();
+    const client = await setup(wire);
+    await client.open("s");
+    const scope = { ...key, operationId: key.inputId };
+    const request = { ...scope, channel: "mobile" as const, input: { text: "hello" } };
+    const fence = { id: "draft", generation: "g", expected: 1 };
+    const held = deferred<unknown>();
+    const method = "sessions/submitInput";
+    wire.handlers[method] = () => ({ receipt: { ...scope, status: "unknown" } });
+    wire.handlers["sessions/getInputReceipt"] = () => held.promise;
+    wire.handlers["sessions/queue"] = ({ action }) => ({
+      ...address, version: 1, generation: "g", paused: false,
+      token: action.kind === "claim" ? "claim" : undefined,
+      items: [{ id: fence.id, mine: true, inputId: key.inputId, text: "hello", payload: request.input,
+        status: action.kind === "retry" ? "queued" : "unconfirmed" }],
+    });
+    await client.queue("s", { ...fence, kind: "retry" });
+    await client.queue("s", { ...fence, kind: "claim", mode: "send" });
+    const retry = () => client.submitInput(request, { previouslyPosted: true });
+    const attempts = [retry()];
+    expect(wire.requests("sessions/getInputReceipt")).toHaveLength(1);
+    if (scenario === "history") {
+      wire.send("item/completed", { item: {
+        ...item, type: "userMessage", clientMessageId: key.inputId, updatedOrdinal: 2,
+      } }, 1);
+      wire.send("synchronized", { watermark: 2 }, 2);
+    }
+    if (scenario === "resolve") await client.queue("s", {
+      id: fence.id, generation: fence.generation, kind: "resolve", token: "claim", outcome: "unconfirmed",
+    });
+    if (scenario === "disconnect") wire.receiver.disconnected();
+    if (scenario === "concurrent") attempts.push(retry());
+    held.resolve({ ...scope, status: "missing" });
+    const results = await Promise.allSettled(attempts);
+    expect(results[0]!.status).toBe(scenario === "disconnect" ? "rejected" : "fulfilled");
+    expect(wire.requests(method)).toHaveLength(scenario === "concurrent" ? 1 : 0);
+    client.dispose();
+  },
+);
+
+test("interrupted desktop retry preflight cannot make a posted input unsent", async () => {
+  const wire = new Wire();
+  const client = await setup(wire);
+  const request = { ...key, channel: "work" as const, input: { text: "same" } };
+  wire.handlers["sessions/getInputReceipt"] = () => ({ ...key, status: "missing" });
+  const first = client.stageInput(request);
+  first.posted();
+  first.unknown();
+  wire.handlers["sessions/queue"] = ({ action }) => ({
+    ...address, version: 1, generation: "g", paused: false,
+    token: action.kind === "claim" ? "claim" : undefined,
+    items: [{ id: "draft", mine: true, inputId: key.inputId, text: "same",
+      status: action.kind === "retry" ? "queued" : "unconfirmed" }],
+  });
+  const fence = { id: "draft", generation: "g", expected: 0 };
+  await client.queue("s", { kind: "retry", ...fence });
+  await client.queue("s", { kind: "claim", ...fence, mode: "send" });
+  const stage = client.stageInput(request);
+  stage.unsent();
+  expect(client.retryInput(key)).toBeUndefined();
+  expect(() => client.stageInput(request)).toThrow();
+  expect(client.localInputs("s", "p")[0]?.status).toBe("unknown");
+  client.dispose();
 });
