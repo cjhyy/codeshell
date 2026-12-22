@@ -12,7 +12,16 @@ export type BrowserPeer = {
 };
 // Installed only by the owner of the local Host connection. A remote view
 // never falls through to a similarly named session on this computer.
+// One peer per Host: its identity is a dependency of the card's title and
+// page reads, and the feed asks for it on every render.
+const peers = new Map<string, BrowserPeer>();
 export function desktopBrowserActions(hostId: string): BrowserPeer {
+  let peer = peers.get(hostId);
+  if (!peer) peers.set(hostId, (peer = createDesktopBrowserActions(hostId)));
+  return peer;
+}
+
+function createDesktopBrowserActions(hostId: string): BrowserPeer {
   return {
     hostId,
     title: async (sessionId, ids) => window.codeshell.browserActivityTitle(sessionId, ids),
