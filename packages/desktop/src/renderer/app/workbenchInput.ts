@@ -3,9 +3,10 @@ import { workbenchDirectory } from "../workbenchDirectory";
 import { type SessionIndex } from "../transcripts";
 import { sessionProfileRunFields } from "../sessionProfileChoice";
 import { browserPartitionForBucket } from "./appUtils";
-import { toCorePermissionMode, type PermissionMode } from "../chat/PermissionPill";
+import { toCorePermissionMode, toExternalRuntimePermission, type PermissionMode } from "../chat/PermissionPill";
 import type { TrackedProject } from "../projects";
-import { buildItemHandoff } from "../externalRuntimeRun";
+import { externalRuntimeSessionInstructions } from "../../shared/external-runtime-session-instructions";
+import { buildItemHandoff, runExternalRuntimeTurn } from "../externalRuntimeRun";
 import type { SessionInput, SessionInputKey } from "@cjhyy/code-shell-core/session-v2";
 import type { InputAttachmentMeta } from "../../preload/types";
 import { captureWorkbenchPort } from "../session-connection";
@@ -204,6 +205,64 @@ export async function readSummary(
   } finally {
     reader.close();
   }
+}
+
+/** The v3 Host binds the launch to the same reservation as the message. */
+export async function submitWorkbenchExternal({
+  port, projectId, sessionId, clientMessageId, modelKey, text, opts, first, hasGoal, version,
+  replyKey, verify, publish,
+}: {
+  port?: WorkbenchPort;
+  projectId: string | null;
+  sessionId: string;
+  clientMessageId: string;
+  modelKey: string;
+  text: string;
+  opts: ReturnType<typeof workbenchOptions>;
+  first: boolean;
+  hasGoal: boolean;
+  version: ReturnType<typeof workbenchGoalVersion>;
+  replyKey?: string;
+  verify(): void;
+  publish(): void;
+}) {
+  const turn = {
+    sessionId, clientMessageId, text,
+    ...(opts.attachments && { attachments: opts.attachments }),
+    ...(opts.goal !== undefined && { goal: opts.goal }),
+    ...(opts.disableGoal !== undefined && { disableGoal: opts.disableGoal }),
+    ...(replyKey && { goalReplyKey: replyKey }),
+  };
+  const startup = {
+    modelKey, hasGoal,
+    ...toExternalRuntimePermission(opts.permissionMode),
+    ...(opts.workspaceProfile && { workspaceProfile: opts.workspaceProfile }),
+    ...(opts.profileChoice && { profileChoice: opts.profileChoice }),
+    ...(first && opts.sessionBrief && { sessionBrief: opts.sessionBrief }),
+    ...(port && !first && { initialContext: await readHandoff(port, projectId, sessionId, clientMessageId) }),
+  };
+  if (port && !replyKey) {
+    verify();
+    publish();
+    return window.codeshell.externalRuntime.send({ ...turn, ...version, projectId, startup });
+  }
+  return runExternalRuntimeTurn({
+    ...turn, ...startup, cwd: opts.cwd ?? "",
+    sessionContextKey: externalRuntimeSessionInstructions(sessionId, opts.sessionBrief, opts.sessionMessageTargets),
+    runtime: {
+      start(payload) {
+        verify();
+        return window.codeshell.externalRuntime.start({
+          ...payload, ...(startup.sessionBrief && { sessionBrief: startup.sessionBrief }),
+        });
+      },
+      send(payload) {
+        verify();
+        publish();
+        return window.codeshell.externalRuntime.send(port ? { ...payload, projectId } : payload);
+      },
+    },
+  });
 }
 
 /** Bind an explicit operation to the version the user actually saw.

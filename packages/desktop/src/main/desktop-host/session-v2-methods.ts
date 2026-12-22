@@ -682,6 +682,9 @@ export function sessionV2Methods(
                   {
                     ...intent,
                     ...(goal && goalRunFields(goal)),
+                    ...(channel === "external" && intent.startup !== undefined && {
+                      cwd: draft?.cwd ?? currentWorkspace?.cwd,
+                    }),
                     ...(channel === "native" && {
                       projectId:
                         key.projectId === unassignedSessionProject ? undefined : key.projectId,
@@ -699,6 +702,7 @@ export function sessionV2Methods(
                       pendingStop: slot.pendingStop,
                       ...(goal && { goal }),
                       ...(draft && {
+                        draftToken: token,
                         async stageCreation(event: import("./session-creation.js").NativeCreation) {
                           assertCurrent();
                           if (event.sessionId !== key.sessionId || event.projectId !== key.projectId ||

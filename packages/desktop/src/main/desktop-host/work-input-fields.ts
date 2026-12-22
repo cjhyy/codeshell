@@ -33,15 +33,41 @@ export function isOrdinaryWorkInput(
   intent: Record<string, unknown>,
 ): boolean {
   const allowed = channel === "native" ? NATIVE_FIELDS : EXTERNAL_FIELDS;
-  const draft = channel === "native" && draftTarget(intent);
+  const draft = draftTarget(intent);
+  if (channel === "external" && (draft || intent.startup !== undefined)) {
+    if (intent.submissionTarget !== undefined || !validStartup(intent.startup, !!draft)) return false;
+  }
   if (intent.action !== undefined) {
     const action = sessionGoalAction.safeParse(intent.action);
     if (!action.success || intent.disableGoal ||
         (draft && (action.data.kind !== "startGoal" || action.data.expected !== null))) return false;
   }
   return Object.keys(intent).every((key) =>
-    key === "action" || (draft && key === "target") || (allowed.includes(key) && !(draft && key === "cwd")),
+    key === "action" || (channel === "external" && key === "startup") ||
+      (draft && key === "target") || (allowed.includes(key) && !(draft && key === "cwd")),
   );
+}
+
+/** No transport handles, arbitrary cwd or private instructions in a reserved launch. */
+function validStartup(value: unknown, first: boolean) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const start = value as Record<string, unknown>;
+  if (typeof start.modelKey !== "string" || !start.modelKey.trim() || start.modelKey.length > 512)
+    return false;
+  return Object.entries(start).every(([field, v]) => {
+    switch (field) {
+      case "modelKey": return true;
+      case "hasGoal":
+      case "planMode": return typeof v === "boolean";
+      case "permissionMode": return typeof v === "string" &&
+        ["default", "acceptEdits", "dontAsk", "bypassPermissions", "auto"].includes(v);
+      case "sessionBrief": return first && typeof v === "string" && v.length <= 512 * 1024;
+      case "initialContext": return !first && typeof v === "string" && v.length <= 512 * 1024;
+      case "workspaceProfile": return typeof v === "string" && v.length <= 512;
+      case "profileChoice": return !!v && typeof v === "object" && !Array.isArray(v);
+      default: return false;
+    }
+  });
 }
 
 export function draftTarget(input: Record<string, unknown>): string | undefined {

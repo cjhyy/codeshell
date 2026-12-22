@@ -230,6 +230,18 @@ export class DesktopHostServer {
     const method = this.methods.get(channel === "native" ? "agent/run" : "external/send");
     if (!method) throw new InvalidParams("Session input runtime is unavailable");
     ctx.assertCurrent();
+    if (channel === "external" && params.startup) {
+      const { startup, cwd, ...turn } = params;
+      const start = this.methods.get("external/start");
+      if (!start || !ctx.progress || typeof cwd !== "string")
+        throw new InvalidParams("Session startup unavailable");
+      const ready = await start.run(ctx, { ...startup as object, sessionId: turn.sessionId, cwd });
+      ctx.assertCurrent();
+      const target = (ready as { submissionTarget?: unknown } | null)?.submissionTarget;
+      if (typeof target !== "string" || !target)
+        throw new Error("Missing external runtime submission target");
+      return method.run(ctx, { ...turn, submissionTarget: target });
+    }
     return method.run(ctx, params);
   }
 
@@ -832,11 +844,16 @@ export class DesktopHostServer {
         (typeof sessionId !== "string" || !sessionId)
       )
         throw new InvalidParams();
+      // A reserved start may replace the same window's previous runtime.
+      // Only such submissions can cross its single Main-attributed release.
+      const replacing = method === "session-v2/sessions/submitInput" &&
+        params?.channel === "external" && !!(params.input as { startup?: unknown })?.startup;
       guard =
         (handler.historyRead || handler.admission) && sessionId
           ? authority.captureHistoryRead(
               sessionId,
-              handler.admission === true ? "admission" : handler.admission || handler.historyRead,
+              replacing ? "external-lifecycle" :
+                handler.admission === true ? "admission" : handler.admission || handler.historyRead,
             )
           : authority.capture(sessionId);
       pending.set(id, { guard, method, startedAt: performance.now(), delivery });

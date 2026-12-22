@@ -1156,6 +1156,7 @@ desktopHost.setExternalAdmission((request, check) =>
     request.identity.webContentsId,
     check,
     request.sessionProtocol,
+    request.draftToken,
   ),
 );
 const { sweepStaleWorktrees } = registerGitReviewIpc({

@@ -253,6 +253,8 @@ export class SessionV2Directory {
       cwd: string;
       rootId: string;
       source: RegisteredSource;
+      /** Supplied by the external recorder, never by a session client. */
+      draftToken?: string;
     },
   ) {
     return this.commit(input, input);
@@ -308,9 +310,20 @@ export class SessionV2Directory {
       }
       const row = { sessionId, projectId, createdAt, incarnation };
       if (draft && expected) {
-        const staged = this.desktopCreation(draft, state, incarnation);
-        if (!staged) return "conflict";
-        settings = staged.settings;
+        if (expected.draftToken && expected.source.origin === "desktop" && expected.source.runtime !== "native") {
+          // The external recorder registers before it can take the first turn.
+          // Consume exactly its pending reservation, without marking it accepted.
+          if (!this.db.get(
+            `SELECT 1 FROM draft_creations JOIN session_inputs USING (incarnation, token)
+             WHERE sessionId=? AND incarnation=? AND token=? AND origin='desktop'
+             AND mount=? AND rejection IS NULL AND turnId IS NULL`,
+            [sessionId, draft.incarnation, expected.draftToken, creationMount(state.cwd)],
+          )) return "conflict";
+        } else {
+          const staged = this.desktopCreation(draft, state, incarnation);
+          if (!staged) return "conflict";
+          settings = staged.settings;
+        }
         this.promoteDraft(sessionId, draft, incarnation);
       }
       this.insert(row, source, settings);

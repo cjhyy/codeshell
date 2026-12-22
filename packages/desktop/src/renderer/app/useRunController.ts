@@ -10,14 +10,13 @@ import {
   workbenchGoalVersion,
   markSent,
   settleInput,
-  readHandoff,
+  submitWorkbenchExternal,
 } from "./workbenchInput";
 import { captureWorkbenchPort, workbenchClient } from "../session-connection";
 import { playThemeSound } from "../theme-audio";
 import type { Dispatch, MutableRefObject, SetStateAction } from "react";
 
 import { compactOutcomeMessage, compactWasNoop } from "../chat/compactFeedback";
-import { externalRuntimeSessionInstructions } from "../../shared/external-runtime-session-instructions.js";
 import {
   holdsWorkbenchRoute,
   pendingDesktopModelChoice,
@@ -28,7 +27,6 @@ import { titleFromWire } from "../chat/attachments";
 
 import {
   toCorePermissionMode,
-  toExternalRuntimePermission,
   type PermissionMode,
 } from "../chat/PermissionPill";
 import {
@@ -78,7 +76,6 @@ import {
   forgetExternalRuntimeSession,
   noteExternalRuntimeStopped,
   resolveRunSessionId,
-  runExternalRuntimeTurn,
 } from "../externalRuntimeRun";
 
 export interface RecoveryHeldInput extends QueuedItem {
@@ -692,13 +689,6 @@ export function useRunController({
     // inherit there instead of replacing the goal with a renderer snapshot.
     const hasActiveGoal =
       !sendOpts.suppressGoal && (!!opts.goal || (!!goalBeforeSend && !goalBeforeSend.paused));
-    const sessionContextKey = externalRuntime
-      ? externalRuntimeSessionInstructions(
-          engineSessionId,
-          opts.sessionBrief,
-          opts.sessionMessageTargets,
-        )
-      : undefined;
     // v3 takes settings from the registered row. Only an explicit local
     // choice can edit it. Never publish cached UI defaults over Host settings.
     const permissionEdit = preferences.pendingPermissions?.current.get(bucket);
@@ -767,7 +757,7 @@ export function useRunController({
       // Until the first submission, a materialized draft has no Host
       // transcript. Binding earlier starts a handoff read for a nonexistent
       // Session, which can block the very submission that creates it.
-      if (port && firstRun && !externalRuntime)
+      if (port && firstRun)
         retireRegistration = port.onRegistered(engineSessionId, bind);
       else bind();
       if (opts.goal) setGoalOverrides((prev) => ({ ...prev, [bucket]: false }));
@@ -813,48 +803,10 @@ export function useRunController({
       const version = port ? workbenchGoalVersion(goalBeforeSend, !!opts.goal,
         !!sendOpts.continueGoal && !sendOpts.goalReplyKey && !sendOpts.suppressGoal) : {};
       return externalRuntime && sendModelKey !== null
-        ? runExternalRuntimeTurn({
-            sessionId: engineSessionId,
-            // `opts.cwd` is the same value the native path sends to agent/run.
-            cwd: opts.cwd ?? "",
-            modelKey: sendModelKey,
-            text,
-            clientMessageId,
-            attachments: opts.attachments,
-            ...toExternalRuntimePermission(opts.permissionMode),
-            hasGoal: hasActiveGoal,
-            goalReplyKey: sendOpts.goalReplyKey,
-            ...(opts.goal !== undefined ? { goal: opts.goal } : {}),
-            ...(opts.disableGoal !== undefined ? { disableGoal: opts.disableGoal } : {}),
-            initialContext:
-              port && !firstRun
-                ? await readHandoff(port, targetProjectId, engineSessionId, clientMessageId)
-                : undefined,
-            sessionContextKey,
-            // Main pins and resolves the Profile; its role text no longer rides
-            // in renderer-built instructions.
-            ...(opts.workspaceProfile ? { workspaceProfile: opts.workspaceProfile } : {}),
-            ...(opts.profileChoice ? { profileChoice: opts.profileChoice } : {}),
-            runtime: {
-              start: (payload) => {
-                verifyTarget();
-                return window.codeshell.externalRuntime.start({
-                  ...payload,
-                  ...(firstRun && opts.sessionBrief && { sessionBrief: opts.sessionBrief }),
-                });
-              },
-              send: (payload) => {
-                // A successful external start has already registered the
-                // conversation, including when Stop arrived during startup.
-                port?.verify();
-                if (port && pendingLaunch.cancelled) bind();
-                verifyTarget();
-                publishInput();
-                return window.codeshell.externalRuntime.send(
-                  port ? { ...payload, ...version, projectId: targetProjectId } : payload,
-                );
-              },
-            },
+        ? submitWorkbenchExternal({
+            port, projectId: targetProjectId, sessionId: engineSessionId, clientMessageId,
+            modelKey: sendModelKey, text, opts, first: firstRun, hasGoal: hasActiveGoal, version,
+            replyKey: sendOpts.goalReplyKey, verify: verifyTarget, publish: publishInput,
           })
         : runAfterModelSwitch({
             sessionId: engineSessionId,

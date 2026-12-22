@@ -246,6 +246,8 @@ export interface HostRequestContext {
    * It reports when the producer takes it and when its input is accepted.
    */
   readonly progress?: import("@cjhyy/code-shell-host/session-v2").SessionInputProgress & {
+    /** A reserved desktop creation. Never read from renderer parameters. */
+    readonly draftToken?: string;
     /** Private binding only. Called after admission and before Worker dispatch. */
     stageCreation?(event: import("./session-creation.js").NativeCreation): Promise<void>;
   };

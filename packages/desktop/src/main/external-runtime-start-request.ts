@@ -7,7 +7,7 @@ export interface ExternalRuntimeStartRequest {
   kind: ExternalRuntimeKind;
   /** Selected by Main on the private control path, never copied from a renderer payload. */
   creation?:
-    | { origin: "desktop"; sessionBrief?: string; settings: SessionSettingChoices }
+    | { origin: "desktop"; draftToken?: string; sessionBrief?: string; settings: SessionSettingChoices }
     | { origin: "automation"; occurrence: string; settings?: SessionSettingChoices };
   /** Private Host selection. Public Desktop, mobile and room requests select built-ins. */
   runtimeId?: string;

@@ -4,7 +4,7 @@ import { appendFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { SessionCommandQueue } from "@cjhyy/code-shell-host/session-v2";
 import type { HostRequestContext } from "./authority.js";
-import { WorkerCommandError } from "./server.js";
+import { DesktopHostServer, WorkerCommandError } from "./server.js";
 import type { sessionV2Methods, SessionV2Storage } from "./session-v2-methods.js";
 import { hello, historyPorts, result } from "./session-history-ports.fixture.js";
 
@@ -88,6 +88,75 @@ test("the Host pins first input to the approved mount, replays refusals and keep
   expect(result(await h.desktop(receipt, second))).toMatchObject({ status: "unknown" });
   expect(result(await send(input, second))).toMatchObject({ receipt: { status: "unknown" } });
   expect(calls).toHaveLength(2);
+});
+
+test("only a reserved external draft may start, and registration alone is not acceptance", async () => {
+  const sessionId = "s-ext-" + randomUUID();
+  const scopeOf = (): typeof h.f.scope => ({ ...h.f.scope, sessionId });
+  const calls: string[] = [];
+  const target = randomUUID();
+  let token: string | undefined;
+  const bridge = new DesktopHostServer("1", new Map([
+    ["external/start", { async run(ctx, params) {
+      const scope = scopeOf();
+      const { db } = storage();
+      const { manager, main: cwd, rootId } = h.f;
+      calls.push("start");
+      expect(params).toEqual({ sessionId, cwd, modelKey: "codex/test", sessionBrief: "brief" });
+      const key = { ...scope, operationId: "op", inputId: "first" };
+      const reservation = await db.request<{ token: string }>(
+        "session-v2/inputReservation", [key, [rootId], "desktop", undefined, false, undefined,
+          [{ rootId, identity: "fixture" }]],
+      );
+      token = ctx.progress?.draftToken;
+      expect(token).toBeString();
+      expect(reservation?.token).toBe(token);
+      const proofId = randomUUID();
+      const { state } = manager.create(cwd, "test", "codex", sessionId, null, "desktop", "work", false, undefined, {
+        project: { projectId: scope.projectId, mainRootId: rootId },
+        proof: { id: proofId, origin: "desktop", runtime: "codex" },
+      });
+      const command = { ...scope, cwd, rootId, createdAt: state.startedAt, proofId,
+        incarnation: state.sessionV2Creation!.coverage, source: { origin: "desktop", runtime: "codex" },
+        settings: { model: "codex/test" } };
+      const commit = (draftToken?: string) => db.request("session-v2/commitCreation", { ...command, draftToken });
+      expect(await commit()).toBe("conflict");
+      expect(await commit("forged")).toBe("conflict");
+      expect(await commit(token)).toBe("created");
+      expect(await commit(token)).toBe("duplicate");
+      return { submissionTarget: target };
+    } }],
+    ["external/send", { async run(ctx, params) {
+      calls.push("send");
+      expect(params).toEqual({ sessionId, text: "hello", clientMessageId: "first",
+        submissionTarget: target, sessionInputToken: token });
+      ctx.progress!.handedOff();
+      throw Error("connection lost after startup");
+    } }],
+  ]));
+  const h = await host((...args) => bridge.dispatchSessionInput(...args));
+  const scope = scopeOf();
+  try {
+    const { draftId } = result(await h.desktop("session-v2/sessions/prepareDraft", scope));
+    const key = { ...scope, inputId: "first", operationId: "op" };
+    const startup = { modelKey: "codex/test", sessionBrief: "brief" };
+    const send = (patch = {}) => h.desktop(submit, { ...key, channel: "external",
+      input: { text: "hello", target: { kind: "draft", draftId }, startup, ...patch } });
+    for (const patch of [{ startup: undefined }, { submissionTarget: target },
+      { startup: { ...startup, cwd: "/" } }, { startup: { ...startup, draftToken: "forged" } },
+      { startup: { ...startup, developerInstructions: "override" } }])
+      expect(await send(patch)).toHaveProperty("error");
+    expect(calls).toEqual([]);
+    await send();
+    expect(calls).toEqual(["start", "send"]);
+    expect(result(await h.desktop(receipt, key)).status).toBe("unknown");
+    expect(result(await send())).toMatchObject({ receipt: { status: "unknown" } });
+    expect(calls).toHaveLength(2);
+    const record = await storage().db.request("session-v2/sessionRecord", [scope, [h.f.rootId]]);
+    expect(record).toMatchObject({ settings: { model: "codex/test" } });
+  } finally {
+    rmSync(join(h.f.manager.getStorageDir(), sessionId), { recursive: true, force: true });
+  }
 });
 
 test("first input commits the worker's admitted choices with the durable user row", async () => {

@@ -683,12 +683,16 @@ export class DesktopSessionPort {
     // The transcript id names the durable slot. The operation id is an
     // independent part of its immutable receipt scope.
     if (prior) assertScope(p, prior.key);
+    let submittedDraft = false;
     const current = () => {
       check();
       if (prior) return;
       const id = "input" in p ? draftTarget(p.input) : undefined;
       if (!id) return this.scopes.check(p);
       const draft = this.drafts.get(p.sessionId);
+      // Registration can trigger a successful open before dispatch returns.
+      // Only the already posted operation may continue on that writable scope.
+      if (submittedDraft && !draft) return this.scopes.check(p);
       if (!draft || draft.draftId !== id || draft.projectId !== p.projectId || this.hello?.hostId !== p.hostId)
         throw revoked();
     };
@@ -743,6 +747,8 @@ export class DesktopSessionPort {
       throw invalid();
     const submitInput = async (value: SessionInput) => {
       if (observed || !this.hello?.capabilities.ordinaryInput) throw unavailable();
+      current();
+      submittedDraft = !!draftTarget(value.input);
       const reply = await this.exchange(submit, value, current);
       current();
       const result = sessionV3[submit].result.parse(reply);

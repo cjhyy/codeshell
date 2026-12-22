@@ -64,6 +64,7 @@ export function externalRuntimeWorkbench(
                   identity: ctx.identity,
                   method,
                   params: params!,
+                  ...(ctx.progress?.draftToken && { draftToken: ctx.progress.draftToken }),
                   ...(ctx.sessionProtocol === 3 && { sessionProtocol: 3 as const }),
                 },
                 ctx.assertCurrent,

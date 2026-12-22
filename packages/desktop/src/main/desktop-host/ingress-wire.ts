@@ -12,6 +12,8 @@ export interface WorkbenchRequest {
 }
 export type ExternalWorkbenchRequest = Omit<WorkbenchRequest, "method"> & {
   method: "external/start";
+  /** Only the Host can bind an external creation to a reserved input. */
+  draftToken?: string;
 };
 export type WorkbenchAdmission =
   | { type: "dispatch"; id: string; generation: number; facts?: RendererRunFacts }

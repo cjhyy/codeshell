@@ -1213,6 +1213,26 @@ test("old Hosts never receive a draft through a fallback command", async () => {
   expect(legacy).toBe(0);
 });
 
+test("external first input pins startup to a draft without a separate start or open", async () => {
+  const { host, install, attach } = setup();
+  const root = install();
+  const p = await attach({
+    [receipt]: ({ inputDigest: _, ...key }) => ({ ...key, status: "missing" }),
+    [submit]: ({ input: _, channel: __, ...key }) => ({ receipt: { ...key, status: "accepted", turnId: "t" } }),
+  });
+  await root.ready();
+  const sessionId = host.sessionV3.createDraftId("project");
+  const startup = { modelKey: "codex/test", sessionBrief: "brief", profileChoice: { kind: "none" } };
+  expect(await host.submitWorkInput("external", {
+    sessionId, projectId: "project", clientMessageId: "first", text: "first", startup,
+  }, async () => { throw Error("unexpected legacy"); })).toMatchObject({ accepted: true });
+  expect(p.requests(open)).toHaveLength(0);
+  expect(p.requests("external/start")).toHaveLength(0);
+  expect(p.requests(submit)[0].params.input).toEqual({
+    text: "first", target: { kind: "draft", draftId: "host-draft" }, startup,
+  });
+});
+
 test("workbench external start must register before send, including follow-ups", async () => {
   const { host, install, attach } = setup();
   const root = install();

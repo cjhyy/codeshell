@@ -1545,6 +1545,16 @@ export interface CodeshellApi
     }>;
     send(payload: {
       projectId?: string | null;
+      startup?: {
+        modelKey: string;
+        permissionMode?: string;
+        planMode?: boolean;
+        hasGoal?: boolean;
+        initialContext?: string;
+        sessionBrief?: string;
+        workspaceProfile?: string;
+        profileChoice?: import("@cjhyy/code-shell-core").SessionState["profileChoice"];
+      };
       sessionId: string;
       text: string;
       submissionTarget?: string;

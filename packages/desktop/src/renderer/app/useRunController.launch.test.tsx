@@ -181,7 +181,7 @@ test.each([
     const live = settlement === "feed-running-goal";
     const choices: string[] = [];
     const attempts: Array<{ clientMessageId: string; attachments?: unknown }> = [];
-    const start = deferred();
+    let starts = 0;
     const run = (_text: string, opts: { clientMessageId: string; attachments?: unknown }) => {
       attempts.push(opts);
       return attempts.length === 1 ? first.promise : second.promise;
@@ -195,7 +195,7 @@ test.each([
           choices.push(id);
           return false;
         },
-        start: () => start.promise,
+        start: () => { starts++; throw Error("Unexpected renderer start"); },
         send: (opts: any) => run(opts.text, opts),
       },
     });
@@ -326,7 +326,10 @@ test.each([
       await flushMicrotasks();
       if (external) {
         expect(current()[0]?.status).toBe("sending");
-        start.resolve({ ok: false, text: "failed" });
+        expect(starts).toBe(0);
+        expect(attempts[0]).toMatchObject({ startup: { modelKey: "codex/gpt-5.6" } });
+        expect(attempts[0]).not.toHaveProperty("cwd");
+        first.reject(Error(SESSION_INPUT_NOT_POSTED));
       }
       if (settlement === "feed-post" || settlement === "feed-unknown")
         first.reject(Error(settlement === "feed-post" ? SESSION_INPUT_NOT_POSTED : "unknown"));
@@ -350,10 +353,8 @@ test.each([
         "which?",
       );
     expect(current()[0]?.status).toBe("unsent");
-    expect(attempts.length).toBe(settlement === "feed-post" ? 1 : 0);
+    expect(attempts.length).toBe(settlement === "feed-post" || external ? 1 : 0);
     valid = true;
-    if (external)
-      Object.assign(window.codeshell.externalRuntime, { start: async () => ({ ok: true }) });
     await act(async () => {
       hook.result.current.retryInput(id);
       hook.result.current.retryInput(id);
@@ -364,7 +365,7 @@ test.each([
       await flushMicrotasks();
     });
     if (live) expect(choices).toEqual([id, id]);
-    expect(attempts).toHaveLength(settlement === "feed-post" ? 2 : 1);
+    expect(attempts).toHaveLength(settlement === "feed-post" || external ? 2 : 1);
     expect(attempts.at(-1)).toMatchObject({
       clientMessageId: id,
       ...(live ? {} : { attachments }),

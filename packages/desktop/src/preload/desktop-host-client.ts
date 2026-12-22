@@ -851,7 +851,7 @@ export class DesktopHostClient {
       if (!prior) throw new SessionInputNotSent(cause);
       throw cause;
     }
-    const draft = !prior && channel === "native" && !runningAnswer
+    const draft = !prior && (channel === "native" || payload.startup !== undefined) && !runningAnswer
       ? await binding.workDraft(sessionId, params.projectId).catch((error) => {
           throw new SessionInputNotSent(error);
         })

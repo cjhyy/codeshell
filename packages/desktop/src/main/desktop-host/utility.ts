@@ -206,12 +206,12 @@ const creation = new SessionCreation(async (input) => {
     ReturnType<import("@cjhyy/code-shell-host/session-v2").SessionV2Directory["commitCreation"]>
   >("session-v2/commitCreation", input);
   // session_started precedes the directory transaction. Only its commit
-  // can wake an authorized workbench waiting to open a native draft.
+  // can wake an authorized workbench waiting to open a draft.
   if (
     result &&
     result !== "conflict" &&
     input.source.origin === "desktop" &&
-    input.source.runtime === "native"
+    (input.source.runtime === "native" || input.draftToken)
   )
     server?.notifySession(input.sessionId, "host/workSessionRegistered", {
       sessionId: input.sessionId,

@@ -35,6 +35,7 @@ export type NativeCreation = {
   mount?: string;
 };
 export type ExternalCreation = {
+  draftToken?: string;
   sessionId: string;
   proofId: string;
   createdAt: number;
@@ -335,14 +336,14 @@ export class SessionCreation {
       state.provider !== event.runtime
     )
       throw new SessionCreationConflict("External Session creation identity changed");
-    const result = await this.commit(
-      state,
-      {
-        origin: event.occurrence === undefined ? "desktop" : "automation",
-        runtime: event.runtime,
-      },
-      event.settings,
-    );
+    const command = this.command(state, {
+      origin: event.occurrence === undefined ? "desktop" : "automation",
+      runtime: event.runtime,
+    }, event.settings);
+    const result = await this.submit({
+      ...command,
+      ...(event.draftToken && { draftToken: event.draftToken }),
+    });
     this.sessions.confirmSessionCreation(event.sessionId, event.proofId);
     return result;
   }
