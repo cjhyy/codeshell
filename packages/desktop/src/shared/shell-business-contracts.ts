@@ -153,6 +153,7 @@ export interface ShellBusinessOperations
   "sessions/deleteFiles": { input: { sessionId: string }; result: void };
   /** Main, after a Quick Chat fork it owns succeeded: register it hidden for v3 reads. */
   "sessions/quickChatCreated": { input: { sessionId: string }; result: void };
+  "sessions/quickChatRunning": { input: { sessionId: string }; result: boolean };
   "startup/workspaces": { input: Record<string, never>; result: string[] };
   "startup/settingsSchema": { input: Record<string, never>; result: void };
   "startup/quickChats": { input: Record<string, never>; result: string[] };

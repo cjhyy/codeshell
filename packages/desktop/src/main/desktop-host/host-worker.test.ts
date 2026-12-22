@@ -143,7 +143,11 @@ test("a Host quick chat uses the checked parent decision and stops only its curr
       async assertCurrent() { calls.push("recheck"); if (stale) throw Error("changed parent"); },
     },
     accepted() {},
-    handedOff() { calls.push("sent"); },
+    handedOff() {
+      expect(worker.hasQuickChatRun(sessionId)).toBe(true);
+      expect(worker.hasQuickChatRun("qchat-host-other")).toBe(false);
+      calls.push("sent");
+    },
   };
   const submit = () => worker.rendererCommand(
     { ...request, params: { sessionId, task: "hi", behaviorMode: "quickChatRestricted" } },
@@ -152,10 +156,12 @@ test("a Host quick chat uses the checked parent decision and stops only its curr
   expect(await submit()).toMatchObject({ received: {
     sessionId, model: "parent-model", permissionMode: "default", behaviorMode: "quickChatRestricted",
   } });
+  expect(worker.hasQuickChatRun(sessionId)).toBe(false);
   expect(calls.splice(0)).toEqual(["private", "recheck", "sent"]);
   stale = true;
   await expect(submit()).rejects.toThrow("changed parent");
   expect(calls).toEqual(["private", "recheck"]);
+  expect(worker.hasQuickChatRun(sessionId)).toBe(false);
   await expect(worker.cancelQuickChat("s-parent", "current")).rejects.toThrow();
   expect(await worker.cancelQuickChat(sessionId, "old")).toEqual({ stopped: false });
   expect(await worker.cancelQuickChat(sessionId, "current")).toEqual({ stopped: true });

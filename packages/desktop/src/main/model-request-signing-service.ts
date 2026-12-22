@@ -14,7 +14,7 @@ export function createDesktopModelRequestSigner(options: {
   sessionStorageDir: string;
   cipher: EncryptionCipher;
   encryptionAvailable: () => boolean | Promise<boolean>;
-  hasActiveEphemeralOwner: (sessionId: string) => boolean;
+  hasActiveEphemeralOwner: (sessionId: string) => boolean | Promise<boolean>;
   /** Explicit running Host tasks; absence grants no additional ephemeral authority. */
   hasActiveHostTaskOwner?: (sessionId: string) => boolean;
 }): ModelRequestSigner {
@@ -25,9 +25,10 @@ export function createDesktopModelRequestSigner(options: {
     custodyMode: "host-encrypted",
   });
   const ephemeralIncarnations = new Map<string, string>();
-  const hasActiveOwner = (sessionId: string) =>
-    options.hasActiveEphemeralOwner(sessionId) ||
-    options.hasActiveHostTaskOwner?.(sessionId) === true;
+  let generation = 0;
+  const hasActiveOwner = async (sessionId: string) =>
+    options.hasActiveHostTaskOwner?.(sessionId) === true ||
+    (await options.hasActiveEphemeralOwner(sessionId)) === true;
   return {
     async sign(input: ModelRequestSignInput) {
       const subject = input?.subject;
@@ -39,7 +40,8 @@ export function createDesktopModelRequestSigner(options: {
       )
         throw new Error("Request signing owner mismatch");
       if (subject.ephemeral === true) {
-        if (!hasActiveOwner(subject.sessionId))
+        const started = generation;
+        if (!(await hasActiveOwner(subject.sessionId)) || started !== generation)
           throw new Error("Ephemeral request signing owner is no longer active");
         const bound = ephemeralIncarnations.get(subject.sessionId);
         if (bound && bound !== subject.sessionInstanceId)
@@ -50,13 +52,13 @@ export function createDesktopModelRequestSigner(options: {
         try {
           const signatures = await keys.sign(input);
           if (
-            !hasActiveOwner(subject.sessionId) ||
+            !(await hasActiveOwner(subject.sessionId)) || started !== generation ||
             ephemeralIncarnations.get(subject.sessionId) !== subject.sessionInstanceId
           )
             throw new Error("Ephemeral request signing owner changed");
           return signatures;
         } catch (error) {
-          if (!bound && ephemeralIncarnations.get(subject.sessionId) === subject.sessionInstanceId)
+          if (!bound && started === generation && ephemeralIncarnations.get(subject.sessionId) === subject.sessionInstanceId)
             ephemeralIncarnations.delete(subject.sessionId);
           throw error;
         }
@@ -69,6 +71,7 @@ export function createDesktopModelRequestSigner(options: {
       return signatures;
     },
     dispose() {
+      generation++;
       ephemeralIncarnations.clear();
       keys.dispose();
     },

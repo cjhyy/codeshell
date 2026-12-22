@@ -73,6 +73,7 @@ import { sessionRouteHandler } from "./pet/session-bridge-wiring.js";
 import { installedThemeToPack } from "./theme-pack-conversion.js";
 import { themeImportDialogOptions } from "./theme-import-dialog.js";
 import { SafeStorageCipher } from "./credential-cipher.js";
+import { isHostQuickChatId } from "@cjhyy/code-shell-host/session-v2";
 import { createDesktopModelRequestSigner } from "./model-request-signing-service.js";
 import { McpOAuthService, type McpOAuthLoginInput } from "./mcp-oauth-service.js";
 import { LinkDeviceOAuthBroker } from "./link-device-oauth.js";
@@ -577,7 +578,9 @@ async function createWindow(): Promise<BrowserWindow> {
           (await safeStorage.isAsyncEncryptionAvailable()) &&
           (process.platform !== "linux" ||
             !["basic_text", "unknown"].includes(safeStorage.getSelectedStorageBackend())),
-        hasActiveEphemeralOwner: (sessionId) => quickChatOwnership.hasActiveOwner(sessionId),
+        hasActiveEphemeralOwner: (sessionId) => isHostQuickChatId(sessionId)
+          ? desktopHost.callBusiness("sessions/quickChatRunning", { sessionId })
+          : quickChatOwnership.hasActiveOwner(sessionId),
         hasActiveHostTaskOwner: (sessionId) => panelAppBridge.hasActiveAgentTaskOwner(sessionId),
       }),
       captureLinkAccount,

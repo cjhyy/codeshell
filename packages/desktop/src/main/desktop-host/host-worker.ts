@@ -98,6 +98,9 @@ export function bindHostWorker(
   >();
   /** Runs waiting for Core's `agent/runAccepted`, by request id. */
   const acceptances = new Map<unknown, () => void>();
+  // A view alone cannot authorize model requests. Keep each admitted child
+  // bound only while that physical request is owned by this worker generation.
+  const privateRuns = new Set<{ sessionId: string; generation: number }>();
   let audiences: OutputAudiences = { windows: [] };
   let allDeltas = false;
   let deltaSessions = new Set<string>();
@@ -162,6 +165,7 @@ export function bindHostWorker(
       observers.petProjection?.workerState(generation, "disconnected");
     },
     onExit: (info) => {
+      privateRuns.clear();
       runs?.close();
       try {
         observers.workerExited?.(generation);
@@ -448,6 +452,12 @@ export function bindHostWorker(
   return {
     close,
     hasLiveWorker: () => active && core.hasLiveWorker(),
+    hasQuickChatRun(sessionId: string) {
+      if (!active || !isHostQuickChatId(sessionId) || !core.hasLiveWorker()) return false;
+      for (const run of privateRuns)
+        if (run.generation === generation && run.sessionId === sessionId) return true;
+      return false;
+    },
     async quickChatsReady() {
       if (!(await startup.promise) || !active) throw Error("Quick Chat Host closed");
     },
@@ -639,6 +649,7 @@ export function bindHostWorker(
         check();
       }
       if (registration) workbenchRuns.set(admission.id, registration);
+      const privateRun = quick && { sessionId: quick.sessionId, generation: admission.generation };
       let outcome: WorkerRpcOutcome;
       try {
         const params = JSON.parse(normalized.outLine).params;
@@ -651,6 +662,7 @@ export function bindHostWorker(
         }
         check();
         sent();
+        if (privateRun) privateRuns.add(privateRun);
         progress?.handedOff();
         if (progress) acceptances.set(admission.id, () => progress.accepted());
         outcome = await core.request(request.method, params, {
@@ -677,6 +689,7 @@ export function bindHostWorker(
           }
         }
       } finally {
+        if (privateRun) privateRuns.delete(privateRun);
         acceptances.delete(admission.id);
         if (registration && workbenchRuns.get(admission.id) === registration)
           workbenchRuns.delete(admission.id);
