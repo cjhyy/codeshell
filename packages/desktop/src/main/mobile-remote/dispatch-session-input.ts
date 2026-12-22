@@ -136,7 +136,7 @@ export async function dispatchSessionInput(
   let settings: AdmittedRunSettings | undefined;
   const assertMode = () => {
     if (ctx.requireModeReceipt && permissionMode !== authorizedMode())
-      throw Error("会话批准方式已改变，请在电脑确认后重新发送。");
+      throw Error("手机与电脑的会话权限尚未同步，请重新打开会话后再发送。");
   };
   const assertSubmissionCurrent = (options?: { allowUnownedWindow: true }) => {
     ctx.beforePhysicalSubmit?.();

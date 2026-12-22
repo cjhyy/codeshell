@@ -412,7 +412,15 @@ test("同 Host 桌面双端口和手机按协商读写，旁观窗口和中途�
   expect(result(await mobile(settings, { ...key, permission: "plan" }, viewer))).toMatchObject({
     settings: { permission: "plan" },
   });
-  failure(await mobile(settings, { ...key, permission: null }, viewer), -32022);
+  failure(await mobile(settings, { ...key, permission: "default" }, viewer), -32022);
+  // A raw directory patch must never manufacture a desktop grant, including
+  // by clearing a restriction and inheriting a more powerful default.
+  for (const permission of ["acceptEdits", "bypassPermissions", "auto", null]) {
+    failure(
+      await mobile(settings, { ...key, operationId: "grant-" + permission, permission }, viewer),
+      -32010,
+    );
+  }
   failure(
     await mobile(meta, { ...key, customTitle: "x" }, { ...viewer, writable: () => false }),
     -32010,

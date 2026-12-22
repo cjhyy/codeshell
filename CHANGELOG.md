@@ -8,6 +8,14 @@ breaking.
 
 ## [Unreleased]
 
+## [0.14.0-rc.6] - 2026-12-22
+
+### Fixed
+
+- Paired phones can send to existing desktop sessions again, including active Codex sessions. Desktop syncs the session’s approved mode after opening or reconnecting and checks it again before dispatch.
+- On mobile, the composer stays at the bottom when a new chat opens, while history loads, and when a read needs a retry.
+- The mobile session list now shows where to enable Claude Code or Codex on the computer when a source is off. Refresh the list after enabling it. A disabled source no longer appears as a failed search.
+
 ## [0.14.0-rc.5] - 2026-12-22
 
 Updating from 0.14.0-rc.1 or earlier? Read the 0.14.0-rc.4 notes first: older sessions do not appear until you migrate them.
