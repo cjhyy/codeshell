@@ -21,6 +21,11 @@ export function createExternalRendererCommands(deps: {
         ) => ReturnType<ExternalRuntimeControl[K]> | Awaited<ReturnType<ExternalRuntimeControl[K]>>;
       }
     | null;
+  /** Only the owning Host can atomically record a live reply and its receipt. */
+  answerReserved?(
+    id: string, key: string, answer: string, owner: number, inputId: string,
+    reservation: { token: string; handedOff(): void },
+  ): boolean;
   externalRuntimeMirror: Pick<ExternalRuntimeMirror, "getCwd" | "hasSession" | "captureActiveRun">;
   /** The Host's check that this Session may still take a turn. */
   admitRun?: import("./run-admission-client.js").AdmitRun;
@@ -53,7 +58,8 @@ export function createExternalRendererCommands(deps: {
         if (payload?.disableGoal !== undefined && typeof payload.disableGoal !== "boolean") {
           throw new Error("disableGoal must be a boolean");
         }
-        const goalReplyKey = payload?.goalReplyKey;
+        const goalReplyKey = progress?.goal?.kind === "answerGoal"
+          ? progress.goal.questionKey : payload?.goalReplyKey;
         if (
           goalReplyKey !== undefined &&
           (typeof goalReplyKey !== "string" ||
@@ -155,7 +161,7 @@ export function createExternalRendererCommands(deps: {
               ...(attachments.length > 0 ? { attachments } : {}),
             },
             ownerId,
-            progress?.goal?.kind === "continueGoal"
+            progress?.goal?.kind === "continueGoal" || progress?.goal?.kind === "answerGoal"
               ? { goalId: progress.goal.goalId, revision: progress.goal.revision }
               : undefined,
             {
@@ -199,6 +205,13 @@ export function createExternalRendererCommands(deps: {
           throw new Error("Invalid external runtime clientMessageId");
         const control = deps.externalRuntimeControl();
         if (!control) throw new Error("External runtime control unavailable.");
+        if (progress?.goal?.kind === "answerGoal") {
+          const token = payload.sessionInputToken;
+          if (!deps.answerReserved || !clientMessageId || typeof token !== "string" || !token ||
+              key !== progress.goal.questionKey) throw Error("Invalid Goal reservation");
+          return deps.answerReserved(sessionId, key, answer, ownerId, clientMessageId,
+            { token, handedOff: () => progress.handedOff() });
+        }
         return control.answerRunningGoal(sessionId, key, answer, ownerId, clientMessageId);
       }
       case "external/interrupt": {

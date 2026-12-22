@@ -231,7 +231,7 @@ export async function submitWorkbenchExternal({
     ...(opts.attachments && { attachments: opts.attachments }),
     ...(opts.goal !== undefined && { goal: opts.goal }),
     ...(opts.disableGoal !== undefined && { disableGoal: opts.disableGoal }),
-    ...(replyKey && { goalReplyKey: replyKey }),
+    ...(!port && replyKey && { goalReplyKey: replyKey }),
   };
   const startup = {
     modelKey, hasGoal,
@@ -241,7 +241,7 @@ export async function submitWorkbenchExternal({
     ...(first && opts.sessionBrief && { sessionBrief: opts.sessionBrief }),
     ...(port && !first && { initialContext: await readHandoff(port, projectId, sessionId, clientMessageId) }),
   };
-  if (port && !replyKey) {
+  if (port) {
     verify();
     publish();
     return window.codeshell.externalRuntime.send({ ...turn, ...version, projectId, startup });
@@ -259,7 +259,7 @@ export async function submitWorkbenchExternal({
       send(payload) {
         verify();
         publish();
-        return window.codeshell.externalRuntime.send(port ? { ...payload, projectId } : payload);
+        return window.codeshell.externalRuntime.send(payload);
       },
     },
   });
@@ -268,7 +268,7 @@ export async function submitWorkbenchExternal({
 /** Bind an explicit operation to the version the user actually saw.
  * An ordinary follow-up must remain free to inherit the live Goal. */
 export function workbenchGoalVersion(
-  visible: ActiveGoal | null, start: boolean, resume: boolean,
+  visible: ActiveGoal | null, start: boolean, resume: boolean, questionKey?: string,
 ) {
   const expected = visible?.goalId && visible.revision
     ? { goalId: visible.goalId, revision: visible.revision }
@@ -276,7 +276,9 @@ export function workbenchGoalVersion(
   if (start) return { goalExpected: expected };
   if (resume) {
     if (!expected || visible?.paused) throw Error("请先刷新目标，再继续。");
-    return { goalContinuation: expected };
+    if (questionKey && questionKey !== goalReplyKey(visible, goalQuestionOf(visible)?.text))
+      throw Error("目标问题已变化，请刷新后再回答。");
+    return { goalContinuation: { ...expected, ...(questionKey && { questionKey }) } };
   }
   return {};
 }
@@ -387,60 +389,4 @@ export function markSent(
         });
       });
   }
-}
-
-// A live Goal may consume a reply before the parked-turn path runs.
-// The same staged entry follows the explicit decline into the ordinary launch.
-export async function answerGoal({
-  sessionId,
-  projectId,
-  clientMessageId,
-  external,
-  answerRunningGoal,
-  stillConfirmed,
-  invalid,
-  payload,
-}: {
-  sessionId: string;
-  projectId: string | null;
-  clientMessageId: string;
-  external: boolean;
-  answerRunningGoal: (id: string, key: string, text: string, inputId: string) => Promise<boolean>;
-  stillConfirmed: () => boolean;
-  invalid: () => unknown;
-  payload: WorkbenchPayload & { goalReplyKey: string };
-}) {
-  const port = captureWorkbenchPort();
-  const pending =
-    port && stageWorkbenchInput(port, projectId, sessionId, clientMessageId, external, payload);
-  pending?.posted(false);
-  let accepted: boolean;
-  try {
-    accepted = await answerRunningGoal(
-      sessionId,
-      payload.goalReplyKey,
-      payload.text,
-      clientMessageId,
-    );
-  } catch (error) {
-    pending?.unknown();
-    throw error;
-  }
-  if (accepted) {
-    pending?.accepted();
-    return true as const;
-  }
-  try {
-    port?.verify();
-  } catch (error) {
-    pending?.unsent();
-    throw error;
-  }
-  if (!stillConfirmed()) {
-    if (pending) pending.unsent();
-    else invalid();
-    return false as const;
-  }
-  pending?.declined();
-  return { pending };
 }

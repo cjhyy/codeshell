@@ -236,6 +236,18 @@ export const sessionGoalAction = z.discriminatedUnion("kind", [
     expected: goalVersion.nullable(),
   }),
   goalVersion.extend({ kind: z.literal("continueGoal") }),
+  goalVersion.extend({
+    kind: z.literal("answerGoal"),
+    questionKey: z.string().min(1).max(512 * 1024),
+  }).refine(({ questionKey, goalId, revision }) => {
+    try {
+      const parts: unknown = JSON.parse(questionKey);
+      return Array.isArray(parts) && typeof parts[2] === "string" && !!parts[2].trim() &&
+        parts[2].length <= 64 * 1024 && questionKey === JSON.stringify([goalId, revision, parts[2]]);
+    } catch {
+      return false;
+    }
+  }),
 ]);
 export type SessionGoalAction = z.infer<typeof sessionGoalAction>;
 const inputReceipt = z.discriminatedUnion("status", [

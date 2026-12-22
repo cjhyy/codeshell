@@ -92,7 +92,7 @@ export interface GoalStopHookOptions {
    * finite background work (its time counts toward the goal); `user` = only
    * the user can unblock it (time does not count).
    */
-  onWaiting?: (kind: "background" | "user") => boolean | void;
+  onWaiting?: (kind: "background" | "user", question?: string) => boolean | void;
   /**
    * Clock source for the current time fed to the judge. Injectable so tests
    * pin a fixed instant (the judge prompt is a fresh sub-call, not part of the
@@ -610,9 +610,9 @@ export function createGoalStopHook(opts: GoalStopHookOptions): HookHandler {
     // Persist active → waiting. Undefined on success; otherwise the result
     // that keeps the run going, because an unpersisted park would let a later
     // bare send miss the parked goal.
-    const persistWaiting = (kind: "background" | "user"): HookResult | undefined => {
+    const persistWaiting = (kind: "background" | "user", question?: string): HookResult | undefined => {
       try {
-        if (opts.onWaiting?.(kind) !== false) return undefined;
+        if (opts.onWaiting?.(kind, question) !== false) return undefined;
         log.warn("goal_stop.waiting_persist_failed", { cat: "goal", sessionId });
       } catch (error) {
         log.warn("goal_stop.waiting_persist_failed", {
@@ -639,11 +639,12 @@ export function createGoalStopHook(opts: GoalStopHookOptions): HookHandler {
         streak: blockedOnUserStreak,
         gaps,
       });
-      const persistFailure = persistWaiting("user");
+      const waitingForUser = gaps || "目标需要你的回复才能继续。";
+      const persistFailure = persistWaiting("user", waitingForUser);
       if (persistFailure) return persistFailure;
       const result: HookResult = {
         data: {
-          goalVerdict: { met: false, gaps, waitingForUser: gaps || "目标需要你的回复才能继续。" },
+          goalVerdict: { met: false, gaps, waitingForUser },
         },
       };
       blockedOnUserStreak = 0;

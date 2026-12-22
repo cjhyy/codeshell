@@ -1149,7 +1149,7 @@ export interface CodeshellApi
       goal?: string;
       /** Explicit Goal operations carry the revision displayed by the workbench. */
       goalExpected?: { goalId: string; revision: number } | null;
-      goalContinuation?: { goalId: string; revision: number };
+      goalContinuation?: { goalId: string; revision: number; questionKey?: string };
     },
   ): Promise<RunResult>;
   /** Cancel a session's running turn. sessionId optional for legacy callers.
@@ -1545,6 +1545,8 @@ export interface CodeshellApi
     }>;
     send(payload: {
       projectId?: string | null;
+      goalExpected?: { goalId: string; revision: number } | null;
+      goalContinuation?: { goalId: string; revision: number; questionKey?: string };
       startup?: {
         modelKey: string;
         permissionMode?: string;

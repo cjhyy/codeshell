@@ -361,8 +361,9 @@ describe("createGoalStopHook — three-state judge", () => {
       log: noopLog,
       // Fresh evidence each round (the model polls a job between stops).
       getJudgeContext: () => conversationContext(`poll ${round}`, `digest-poll-${round}`),
-      onWaiting: (kind) => {
+      onWaiting: (kind, question) => {
         waitingCalls += 1;
+        expect(question).toBe("需要用户允许启动测试窗口");
         // Parked for the user: this idle time must not count as goal time.
         expect(kind).toBe("user");
       },

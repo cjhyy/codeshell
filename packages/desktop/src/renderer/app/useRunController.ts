@@ -4,7 +4,6 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { acceptedTurnId, reportRunResult } from "./workbenchResult";
 import {
   readRetry,
-  answerGoal,
   stageWorkbenchInput,
   workbenchOptions,
   workbenchGoalVersion,
@@ -460,47 +459,21 @@ export function useRunController({
       const current = workbenchModelRoute(target);
       return "key" in current && current.key === route.key && !modelErrorFor(target, current);
     };
-    // A choice can answer a running Goal without starting a new turn.
+    // Older workbenches lack reserved submissions. A v3 reply has a single
+    // command even when the provider reaches a turn boundary during the call.
     const key = options.goalReplyKey;
     if (key && recoveryBlocksRef.current.has(bucket))
       throw new Error("Recover the conversation before answering this Goal question.");
     const sessionId = parsePanelBucket(bucket).sessionId;
-    const answerRunningGoal = window.codeshell.externalRuntime?.answerRunningGoal;
-    if (
-      key &&
-      options.continueGoal &&
-      sessionId &&
-      !options.attachments?.length &&
-      typeof answerRunningGoal === "function"
-    ) {
-      const clientMessageId = options.clientMessageId ?? newQueuedId();
-      const handled = await answerGoal({
-        sessionId,
-        projectId: parsePanelBucket(bucket).projectId,
-        clientMessageId,
-        external: !!parseExternalRuntimeModelKey(route.key),
-        answerRunningGoal,
-        stillConfirmed,
-        invalid: () => options.onUnsent?.(bucket),
-        payload: {
-          text,
-          displayText: options.displayText ?? text,
-          goalEnabled: false,
-          continueGoal: true,
-          goalReplyKey: key,
-          suppressGoal: options.suppressGoal,
-          attachments: options.attachments,
-        },
-      });
-      if (handled === true) return;
-      if (handled === false) throw new Error(t("misc.app.reselectSessionModel"));
-      return sendTurn(
-        text,
-        { ...options, clientMessageId },
-        route.key,
-        stillConfirmed,
-        handled.pending,
-      );
+    if (!window.codeshell.sessionV3 && key && options.continueGoal && sessionId &&
+        !options.attachments?.length && window.codeshell.externalRuntime?.answerRunningGoal) {
+      const id = options.clientMessageId ?? newQueuedId();
+      if (await window.codeshell.externalRuntime.answerRunningGoal(sessionId, key, text, id)) return;
+      if (!stillConfirmed()) {
+        options.onUnsent?.(bucket);
+        throw new Error(t("misc.app.reselectSessionModel"));
+      }
+      options = { ...options, clientMessageId: id };
     }
     return sendTurn(text, options, route.key, stillConfirmed);
   };
@@ -525,7 +498,6 @@ export function useRunController({
     },
     sendModelKey: string | null,
     stillConfirmed: (bucket?: string) => boolean,
-    answer?: ReturnType<typeof stageWorkbenchInput>,
   ): Promise<void> => {
     // createSession updates the local projection immediately; Main must
     // acknowledge its durable directory entry before either runtime starts.
@@ -549,7 +521,6 @@ export function useRunController({
     const sid = targetSessionId ?? ensureActiveSession(targetProjectId);
     const bucket = bucketKey(targetProjectId, sid);
     if (recoveryBlocksRef.current.has(bucket)) {
-      answer?.discard();
       holdInputs(bucket, [
         {
           id: newQueuedId(),
@@ -563,8 +534,14 @@ export function useRunController({
       return Promise.resolve();
     }
 
+    // A reply can join a live turn. Its receipt must not retire that turn's
+    // busy state, stop target or completion watcher.
+    const joining = !!(port && sendOpts.goalReplyKey &&
+      (busySinceRef.current.has(bucket) || busyKeys.has(bucket)));
+    const original = launchVersionsRef.current.get(bucket);
     const launchVersion = Symbol();
-    const ownsCurrentLaunch = () => launchVersionsRef.current.get(bucket) === launchVersion;
+    const ownsCurrentLaunch = () => launchVersionsRef.current.get(bucket) ===
+      (joining ? original : launchVersion);
     const projectBucketSegment = projectBucketSegmentFor(targetProjectId);
     const targetProject = projects.find((project) => project.id === targetProjectId) ?? null;
     // A draft's pre-send toggles (permission/goal/model) were keyed under the
@@ -640,8 +617,8 @@ export function useRunController({
         goalReplyKey: sendOpts.goalReplyKey,
         goalEnabled: sendGoalEnabled,
       });
-    const staged = answer ?? stage(clientMessageId);
-    launchVersionsRef.current.set(bucket, launchVersion);
+    const staged = stage(clientMessageId);
+    if (!joining) launchVersionsRef.current.set(bucket, launchVersion);
     window.codeshell.log("send", {
       textLen: text.length,
       repo: targetProject?.name ?? null,
@@ -649,7 +626,10 @@ export function useRunController({
       engineSessionId,
       clientMessageId,
     });
-    setBusyForKey(bucket, true);
+    if (!joining) {
+      setBusyForKey(bucket, true);
+      runningBucketRef.current = bucket;
+    }
     inFlightInputsRef.current.set(launchVersion, {
       bucket,
       item: inFlightItem,
@@ -657,7 +637,6 @@ export function useRunController({
       external: !!externalRuntime,
       startedAt: busySinceRef.current.get(bucket),
     });
-    runningBucketRef.current = bucket;
     // Register the route NOW so concurrent sends can each find their own
     // bucket. session_started will reinforce this with the same value (or
     // overwrite with the engine-generated id for legacy sessions).
@@ -753,7 +732,7 @@ export function useRunController({
       }
     };
     const publishInput = () => {
-      pendingLaunchesRef.current.delete(bucket);
+      if (!joining) pendingLaunchesRef.current.delete(bucket);
       // Until the first submission, a materialized draft has no Host
       // transcript. Binding earlier starts a handoff read for a nonexistent
       // Session, which can block the very submission that creates it.
@@ -762,7 +741,7 @@ export function useRunController({
       else bind();
       if (opts.goal) setGoalOverrides((prev) => ({ ...prev, [bucket]: false }));
       inFlightItem.manualReviewOnly = "unconfirmed";
-      staged?.posted(!sendOpts.goalReplyKey);
+      staged?.posted(true);
       markSent(bucket, engineSessionId, opts);
       playThemeSound("send");
       inputSubmitted = true;
@@ -780,7 +759,7 @@ export function useRunController({
       if ((!sendOpts.onUnsent || restored === false) && !sendOpts.continueGoal)
         returnToQueue(bucket, [inFlightItem]);
     };
-    pendingLaunchesRef.current.set(bucket, pendingLaunch);
+    if (!joining) pendingLaunchesRef.current.set(bucket, pendingLaunch);
     const startRun = Promise.resolve().then(async () => {
       if (pendingLaunch.cancelled || !ownsCurrentLaunch()) return null;
 
@@ -788,7 +767,7 @@ export function useRunController({
       // External runtimes have no effort channel yet: refuse with the exact reason.
       if (externalRuntime && sendModelKey !== null && sendEffort)
         throw new Error(t("misc.app.effortUnsupported", { effort: sendEffort }));
-      if (port && !firstRun && (modelEdit || permissionEdit)) {
+      if (port && !firstRun && !joining && (modelEdit || permissionEdit)) {
         await port.configure(engineSessionId, targetProjectId, {
           ...(modelEdit && { model: modelEdit, effort: sendEffort ?? null }),
           ...(permissionEdit && { permission: opts.permissionMode ?? null }),
@@ -801,7 +780,7 @@ export function useRunController({
           preferences.pendingPermissions.current.delete(bucket);
       }
       const version = port ? workbenchGoalVersion(goalBeforeSend, !!opts.goal,
-        !!sendOpts.continueGoal && !sendOpts.goalReplyKey && !sendOpts.suppressGoal) : {};
+        !!sendOpts.continueGoal && !sendOpts.suppressGoal, sendOpts.goalReplyKey) : {};
       return externalRuntime && sendModelKey !== null
         ? submitWorkbenchExternal({
             port, projectId: targetProjectId, sessionId: engineSessionId, clientMessageId,
@@ -839,8 +818,12 @@ export function useRunController({
           turnId !== undefined &&
           busySinceRef.current.has(bucket) &&
           busySinceRef.current.get(bucket) === launched?.startedAt;
-        const ended = running && untilTurnEnds(bucket, turnId);
+        const ended = !joining && running && untilTurnEnds(bucket, turnId);
         if (staged && !rejected) settleInput(staged, r, clientMessageId);
+        if (joining) {
+          reportRunResult(r, true, t, toast);
+          return;
+        }
         if (pendingLaunchesRef.current.get(bucket) === pendingLaunch) {
           if (!inputSubmitted && r && "startupFailed" in r && r.startupFailed === true) {
             startupFailed = true;
@@ -880,7 +863,7 @@ export function useRunController({
           const unsent = !inputSubmitted || readRunDelivery(err, clientMessageId) === "not_sent";
           if (unsent) staged.unsent();
           else staged.unknown();
-          clearBusy(bucket);
+          if (!joining) clearBusy(bucket);
           if (unsent && sendOpts.continueGoal) throw err;
           return;
         }

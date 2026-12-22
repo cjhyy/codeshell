@@ -228,7 +228,13 @@ test("Goal input is versioned, reserved once, and never forwards client control 
   expect(await send("a", { ...start, objective: "different" })).toMatchObject({ error: { code: -32022 } });
   expect(result(await send("b", { ...start, expected: revision }))).toMatchObject({ receipt: { status: "accepted" } });
   expect(result(await send("c", { kind: "continueGoal", ...revision }))).toMatchObject({ receipt: { status: "accepted" } });
-  expect(calls).toHaveLength(3);
+  const questionKey = JSON.stringify(["g1", 2, "which?"]);
+  const answer = { kind: "answerGoal", ...revision, questionKey };
+  expect(await send("wrong", { ...answer, revision: 3 })).toHaveProperty("error");
+  expect(await send("wrong", { ...answer, questionKey: "broken" })).toHaveProperty("error");
+  expect(result(await send("reply", answer))).toMatchObject({ receipt: { status: "accepted" } });
+  expect(calls).toHaveLength(4);
+  expect(calls[3]).toMatchObject({ goalContinuation: { ...revision, questionKey } });
   expect(calls[0]).toMatchObject({ goal: "finish", mobileGoalBase: null });
   expect(calls[1]).toMatchObject({ goal: "finish", mobileGoalBase: revision });
   expect(calls[2]).toMatchObject({ goalContinuation: revision });
@@ -237,6 +243,40 @@ test("Goal input is versioned, reserved once, and never forwards client control 
     expect(params).not.toHaveProperty("action");
     expect(params.sessionInputToken).toBeString();
   }
+});
+
+test("a live Goal answer keeps the physical run, and a declined answer starts once under the same key", async () => {
+  const calls: string[] = [];
+  const questionKey = JSON.stringify(["g", 1, "which?"]);
+  const runtime = new DesktopHostServer("1", new Map([
+    ["external/answerRunningGoal", { run(ctx, p) {
+      calls.push("answer");
+      expect(p?.key).toBe(questionKey);
+      if (p?.clientMessageId === "parked") return false;
+      ctx.progress!.handedOff();
+      const path = join(h.f.manager.getStorageDir(), h.f.address.sessionId, "transcript.jsonl");
+      appendFileSync(path, JSON.stringify({ type: "message", id: "choice-row", data: {
+        role: "user", source: "goal-control", content: "yes", clientMessageId: "live",
+        sessionInputToken: p?.sessionInputToken, externalRuntimeSubmission: { sourceRunId: "physical" },
+      } }) + "\n");
+      return true;
+    } }],
+    ["external/send", { run(ctx, p) {
+      calls.push("send");
+      ctx.progress!.handedOff();
+      h.record("parked", p!);
+      ctx.progress!.accepted();
+    } }],
+  ]));
+  const h = await host((...args) => runtime.dispatchSessionInput(...args));
+  const answer = (id: string) => h.desktop(submit, { ...h.key(id), channel: "external", input: {
+    text: "yes", action: { kind: "answerGoal", goalId: "g", revision: 1, questionKey },
+  } });
+  for (let i = 0; i < 2; i++) {
+    expect(result(await answer("live"))).toMatchObject({ receipt: { turnId: "physical" } });
+    expect(result(await answer("parked"))).toMatchObject({ receipt: { turnId: "turn-parked" } });
+  }
+  expect(calls).toEqual(["answer", "answer", "send"]);
 });
 
 test("an accepted input is answered while its turn is still running", async () => {

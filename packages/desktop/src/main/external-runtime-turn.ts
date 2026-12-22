@@ -299,6 +299,8 @@ export async function runTurnExclusive({
     }
     const openReplyKey = goalReplyKey(inheritedGoal, goals.pendingQuestion(sessionId));
     const replyKey = !turnInput.injected ? openReplyKey : undefined;
+    if (turnInput.sessionInputToken && replyKey && !turnInput.goalReplyKey)
+      throw new Error("Answer the current Goal question explicitly.");
     if (turnInput.goalReplyKey !== undefined && turnInput.goalReplyKey !== replyKey)
       throw new Error("This Goal question is no longer open.");
     return { inheritedGoal, openReplyKey, replyKey };
@@ -579,6 +581,7 @@ export async function runTurnExclusive({
             // verified staged run is proof no send has been attempted.
             if (!runId || !goals.userReplied(sessionId, replyKey, runId))
               throw new Error("Could not close this Goal question.");
+            if (turnInput.sessionInputToken) entry.recorder.admitGoalInput(runId);
             entry.recorder.markGoalReplyAccepted();
           }
           if (acceptingReply) refreshGoal();

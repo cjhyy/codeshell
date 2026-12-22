@@ -2267,8 +2267,19 @@ describe("ExternalRuntimeService", () => {
         const key = goalReplyKey(goal, question)!;
         expect(() => svc.answerRunningGoal(request.sessionId, key, response, 88)).toThrow();
         expect(() => svc.answerRunningGoal(request.sessionId, "other", response, 77)).toThrow();
-        expect(svc.answerRunningGoal(request.sessionId, key, response, 77, "choice-id")).toBe(true);
-        expect(svc.answerRunningGoal(request.sessionId, key, response, 77, "choice-id")).toBe(true);
+        let handed = 0;
+        const reserved = { token: "choice-token", handedOff: () => { handed++; } };
+        expect(svc.answerRunningGoal(request.sessionId, key, response, 77, "choice-id", undefined, reserved)).toBe(true);
+        expect(svc.answerRunningGoal(request.sessionId, key, response, 77, "choice-id", undefined, reserved)).toBe(true);
+        expect(handed).toBe(1);
+        const { transcript, state } = new SessionManager().resume(request.sessionId);
+        const recorded = transcript.findMessageByClientId("choice-id")!;
+        expect(recorded.data).toMatchObject({
+          source: "goal-control", sessionInputToken: "choice-token",
+          externalRuntimeSubmission: { sourceRunId: state.runId },
+        });
+        expect(recorded.id).not.toBe(state.runId);
+        expect(transcript.getEvents("run_input_admitted").some((e) => e.data.inputEventId === recorded.id)).toBe(true);
         expect(svc.getGoal(request.sessionId).openQuestion).toBeUndefined();
         expect(
           new ExternalRuntimeGoals(() => {}).pendingQuestion(request.sessionId),

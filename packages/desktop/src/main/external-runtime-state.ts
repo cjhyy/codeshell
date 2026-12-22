@@ -317,7 +317,11 @@ export class ExternalRuntimeSessionRecorder {
       return claim;
   }
 
-  recordGoalReply(text: string, intent: GoalReplyIntent) {
+  admitGoalInput(id: string) {
+    this.transcript.admitRunInput(id);
+  }
+
+  recordGoalReply(text: string, intent: GoalReplyIntent, sessionInputToken?: string) {
     this.assertOwner();
     const sourceRunId = this.runId!;
     this.assertNewSubmission({ text, clientMessageId: intent.operationId });
@@ -332,7 +336,8 @@ export class ExternalRuntimeSessionRecorder {
       clientMessageId: intent.operationId,
       displayText: text,
       source: "goal-control",
-      externalRuntimeSubmission: { inputDigest: intent.questionDigest },
+      ...(sessionInputToken && { sessionInputToken, pendingRunInput: true }),
+      externalRuntimeSubmission: { inputDigest: intent.questionDigest, sourceRunId },
     });
     this.transcript.sync();
     const event = this.appendDurable({
@@ -445,6 +450,7 @@ export class ExternalRuntimeSessionRecorder {
           ? {
               externalRuntimeSubmission: { inputDigest },
               sessionInputToken: input.sessionInputToken,
+              ...(reply && input.sessionInputToken && { pendingRunInput: true }),
               ...(input.sessionInputToken &&
                 !input.injected && { historyAttachments: input.historyAttachments }),
             }

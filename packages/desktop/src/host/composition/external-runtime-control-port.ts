@@ -132,6 +132,8 @@ export function serveExternalRuntimeControl(
   }
   const owner = service;
   const renderer = createExternalRendererCommands({
+    answerReserved: (id, key, text, caller, inputId, reservation) =>
+      owner.answerRunningGoal(id, key, text, caller, inputId, undefined, reservation),
     externalRuntimeControl: () => ({
       send: owner.sendWithHooks.bind(owner),
       interrupt: owner.interrupt.bind(owner),

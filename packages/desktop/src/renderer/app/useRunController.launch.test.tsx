@@ -39,6 +39,7 @@ test.each([
   "feed-unknown",
   "feed-goal",
   "feed-running-goal",
+  "feed-joining-goal",
   "feed-replace",
   "feed-accepted",
   "feed-accepted-late",
@@ -178,7 +179,8 @@ test.each([
         }
       };
     }
-    const live = settlement === "feed-running-goal";
+    const joining = settlement === "feed-joining-goal";
+    const live = joining || settlement === "feed-running-goal";
     const choices: string[] = [];
     const attempts: Array<{ clientMessageId: string; attachments?: unknown }> = [];
     let starts = 0;
@@ -255,6 +257,22 @@ test.each([
       goalReplyKey: live ? JSON.stringify(["g", 1, "which?"]) : undefined,
     };
     let id = "";
+    if (joining) {
+      busy = true;
+      params.runtime.busySinceRef.current.set(bucket, 1);
+      await act(async () => {
+        const send = hook.result.current.send("wire", options);
+        await flushMicrotasks();
+        first.resolve({ ok: true, accepted: true, turnId: "existing" });
+        await send;
+      });
+      expect(choices).toEqual([]);
+      expect(attempts).toHaveLength(1);
+      expect(current()[0]?.status).toBe("accepted");
+      expect(busy).toBe(true);
+      expect(acceptedTurn(bucket)).toBeUndefined();
+      return;
+    }
     if (accepting) {
       let ended = false;
       let launch!: Promise<void>;
@@ -364,7 +382,12 @@ test.each([
       await new Promise<void>((resolve) => setImmediate(resolve));
       await flushMicrotasks();
     });
-    if (live) expect(choices).toEqual([id, id]);
+    if (live) {
+      expect(choices).toEqual([]);
+      expect(attempts.at(-1)).toMatchObject({
+        goalContinuation: { goalId: "g", revision: 1, questionKey: options.goalReplyKey },
+      });
+    }
     expect(attempts).toHaveLength(settlement === "feed-post" || external ? 2 : 1);
     expect(attempts.at(-1)).toMatchObject({
       clientMessageId: id,

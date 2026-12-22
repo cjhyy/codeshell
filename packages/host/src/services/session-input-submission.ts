@@ -13,8 +13,10 @@ import type { SessionGoalAction, SessionInputReceipt } from "@cjhyy/code-shell-c
 /** Translate only a validated, reserved user intent. mobileGoalBase is the
  * existing private Worker CAS field, shared across transports. */
 export function goalRunFields(action: SessionGoalAction) {
-  if (action.kind === "continueGoal")
-    return { goalContinuation: { goalId: action.goalId, revision: action.revision } };
+  if (action.kind !== "startGoal") {
+    const { kind: _kind, ...goalContinuation } = action;
+    return { goalContinuation };
+  }
   return { goal: action.objective, mobileGoalBase: action.expected };
 }
 

@@ -95,7 +95,7 @@ interface TranscriptMessageOptions {
   clientMessageId?: string;
   displayText?: string;
   historyAttachments?: import("./history-attachments.js").HistoryAttachmentInput;
-  externalRuntimeSubmission?: { inputDigest?: string };
+  externalRuntimeSubmission?: { inputDigest?: string; sourceRunId?: string };
   sessionInputToken?: string;
   authority?: "user" | "agent" | "system" | "policy";
   source?: "agent-direction" | "goal-control" | "host-input" | "native-plugin";

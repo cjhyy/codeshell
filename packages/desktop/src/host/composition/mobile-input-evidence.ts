@@ -109,11 +109,13 @@ export function rememberMobileInput(
     inputId,
     token,
   );
-  const turnId =
-    accepted?.data.role === "user" &&
-    !accepted.data.injected &&
-    accepted.data.sessionInputToken === token
-      ? accepted.id
-      : null;
+  if (accepted?.data.role !== "user" || accepted.data.injected ||
+      accepted.data.sessionInputToken !== token) return null;
+  // A choice entered during a run has its own transcript row. Stop and
+  // completion notifications still belong to the provider's original run.
+  const turnId = accepted.data.source === "goal-control"
+    ? (accepted.data.externalRuntimeSubmission as { sourceRunId?: unknown })?.sourceRunId
+    : accepted.id;
+  if (typeof turnId !== "string" || !turnId || turnId.length > 256) return null;
   return directory.rememberInput(key, token, turnId);
 }

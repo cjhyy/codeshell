@@ -832,7 +832,6 @@ export class DesktopHostClient {
       params.quickChatClaimId !== undefined ||
       params.behaviorMode !== undefined ||
       params.ephemeral !== undefined;
-    const runningAnswer = params.goalReplyKey !== undefined;
     if (!isDesktopSessionId(sessionId) || typeof clientMessageId !== "string") {
       if (!transient && sessionId !== undefined && (this.readerBound || this.sessionReceiver))
         throw rpcError(-32602, "Missing Session input identity");
@@ -844,14 +843,13 @@ export class DesktopHostClient {
     const prior = await this.sessionInputs.get(slot);
     if ((original && this.port !== original) || binding !== this.sessionPort)
       throw rpcError(DesktopHostErrors.revoked, SESSION_INPUT_PORT_CHANGED);
-    if (!prior && (transient || (!binding && !this.sessionReceiver && runningAnswer)))
-      return legacy();
+    if (!prior && transient) return legacy();
     if (!binding) {
       const cause = rpcError(DesktopHostErrors.revoked, SESSION_INPUT_PORT_CHANGED);
       if (!prior) throw new SessionInputNotSent(cause);
       throw cause;
     }
-    const draft = !prior && (channel === "native" || payload.startup !== undefined) && !runningAnswer
+    const draft = !prior && (channel === "native" || payload.startup !== undefined)
       ? await binding.workDraft(sessionId, params.projectId).catch((error) => {
           throw new SessionInputNotSent(error);
         })
@@ -887,7 +885,8 @@ export class DesktopHostClient {
         : undefined);
     if (expectedProject !== undefined && expectedProject !== key.projectId)
       throw rpcError(DesktopHostErrors.revoked, "Session input project changed");
-    if (!prior && runningAnswer) return legacy();
+    if (payload.goalReplyKey !== undefined)
+      throw new SessionInputNotSent(rpcError(-32602, "Goal replies require a versioned action"));
     const { goal, goalExpected, goalContinuation } = payload;
     if (goal !== undefined || goalContinuation !== undefined || goalExpected !== undefined) {
       if (payload.action !== undefined || (goal !== undefined && goalContinuation !== undefined) ||
@@ -896,7 +895,10 @@ export class DesktopHostClient {
         throw new SessionInputNotSent(rpcError(-32602, "Conflicting Goal actions"));
       payload.action = goal !== undefined
         ? { kind: "startGoal", objective: goal, expected: goalExpected ?? null }
-        : { ...goalContinuation as object, kind: "continueGoal" };
+        : {
+            ...goalContinuation as object,
+            kind: "questionKey" in (goalContinuation as object) ? "answerGoal" : "continueGoal",
+          };
       delete payload.goal;
       delete payload.goalExpected;
       delete payload.goalContinuation;

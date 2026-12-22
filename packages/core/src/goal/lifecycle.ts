@@ -97,6 +97,8 @@ export function isGoalPauseReason(value: unknown): value is GoalPauseReason {
 export interface GoalContinuation {
   goalId: string;
   revision: number;
+  /** Present only for an explicit answer to a displayed question. */
+  questionKey?: string;
 }
 
 export function assertGoalContinuation(

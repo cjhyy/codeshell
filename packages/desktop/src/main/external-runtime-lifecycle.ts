@@ -1957,6 +1957,7 @@ export class ExternalRuntimeLifecycle {
     ownerId: number,
     clientMessageId?: string,
     deviceId?: string,
+    reservation?: { token: string; handedOff(): void },
   ): boolean {
     this.assertOwner(sessionId, ownerId);
     this.workspaceMutations.assertAvailable(sessionId);
@@ -2005,13 +2006,14 @@ export class ExternalRuntimeLifecycle {
     if (claim) {
       entry.recorder.recordedRunningReplyRow(claim, answer);
     } else {
+      reservation?.handedOff();
       const recorded = entry.recorder.recordGoalReply(answer, {
         operationId,
         questionDigest,
         inputDigest,
         deviceId,
         ...(deviceId && (answer === "Agree" || answer === "Disagree") ? { decision: answer } : {}),
-      });
+      }, reservation?.token);
       claim = recorded.claim;
       this.emitSafely(sessionId, recorded.event);
     }
@@ -2021,6 +2023,7 @@ export class ExternalRuntimeLifecycle {
       (event) => this.emitSafely(sessionId, entry.recorder.recordControlOutput(event)),
       () => this.goals.answerOpenQuestion(run, key, answer, replyTurnId),
     );
+    if (reservation) entry.recorder.admitGoalInput(replyTurnId);
     const confirm = () => {
       try {
         entry.recorder.markGoalReplyDelivered(replyTurnId);

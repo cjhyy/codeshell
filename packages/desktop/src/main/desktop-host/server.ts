@@ -230,6 +230,24 @@ export class DesktopHostServer {
     const method = this.methods.get(channel === "native" ? "agent/run" : "external/send");
     if (!method) throw new InvalidParams("Session input runtime is unavailable");
     ctx.assertCurrent();
+    const goal = ctx.progress?.goal;
+    if (channel === "external" && goal?.kind === "answerGoal" &&
+        !(Array.isArray(params.attachments) && params.attachments.length)) {
+      const answer = this.methods.get("external/answerRunningGoal");
+      if (!answer) throw new InvalidParams("Goal answers are unavailable");
+      let pending: Promise<void> | undefined;
+      while ((pending = ctx.progress?.pendingStop?.())) await pending;
+      ctx.assertCurrent();
+      const accepted = await answer.run(ctx, {
+        sessionId: params.sessionId, clientMessageId: params.clientMessageId,
+        sessionInputToken: params.sessionInputToken, key: goal.questionKey, answer: params.text,
+      });
+      // Only a definite decline permits the parked-turn path. Never retry
+      // after an exception or an ambiguous result.
+      if (accepted === true) return ctx.progress!.accepted();
+      if (accepted !== false) throw Error("Missing Goal answer decision");
+      ctx.assertCurrent();
+    }
     if (channel === "external" && params.startup) {
       const { startup, cwd, ...turn } = params;
       const start = this.methods.get("external/start");

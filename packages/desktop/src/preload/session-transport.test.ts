@@ -391,12 +391,15 @@ test("a draft Goal and a continuation use one capability probe and distinct rece
   expect(await run("one", { goal: "finish" })).toMatchObject({ accepted: true });
   const version = { goalId: "g", revision: 7 };
   expect(await run("two", { goalContinuation: version })).toMatchObject({ accepted: true });
+  const questionKey = JSON.stringify(["g", 7, "which?"]);
+  expect(await run("answer", { goalContinuation: { ...version, questionKey } })).toMatchObject({ accepted: true });
   expect(p.requests(submit).map((req) => req.params.input)).toEqual([
     { projectId: "project", task: "hi", target: { kind: "draft", draftId: "host-draft" },
       action: { kind: "startGoal", objective: "finish", expected: null } },
     { projectId: "project", task: "hi", action: { kind: "continueGoal", ...version } },
+    { projectId: "project", task: "hi", action: { kind: "answerGoal", ...version, questionKey } },
   ]);
-  expect(p.requests(receipt).map((req) => req.params.inputId)).toEqual(["one", "two"]);
+  expect(p.requests(receipt).map((req) => req.params.inputId)).toEqual(["one", "two", "answer"]);
   expect(p.requests("session-v2/sessions/inputCapabilities")).toHaveLength(1);
 });
 
