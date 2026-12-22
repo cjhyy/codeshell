@@ -647,7 +647,7 @@ export function sessionV2Methods(
     const stopView = async (authority: SessionReadAuthority, params: unknown) => {
       const { target, expectedRunId, ...scope } = parse(stop, params);
       if (!target) throw new InvalidParams();
-      return withQuickChat(quick, authority, scope.sessionId, target.ref, async (ctx, { grant }) =>
+      return withQuickChat(quick, authority, scope.sessionId, { kind: "stop", ref: target.ref }, async (ctx, { grant }) =>
         projectRead(scope, ctx, async (_ids, _scope, _workspace, current) => {
           if (scope.projectId !== grant.access.projectId) throw new HostRevokedError();
           current();
@@ -748,7 +748,7 @@ export function sessionV2Methods(
   async function getReceipt(ctx: SessionReadAuthority, params: unknown, draft?: MobileDraftRoot): Promise<SessionInputReceipt> {
     const { inputDigest, ...key } = parse("session-v2/sessions/getInputReceipt", params);
     if (quick && key.sessionId.startsWith("qchat-") && !ctx.quickGrant)
-      return withQuickChat(quick, ctx, key.sessionId, undefined, (bound) => getReceipt(bound, params));
+      return withQuickChat(quick, ctx, key.sessionId, { kind: "read" }, (bound) => getReceipt(bound, params));
     const authority = await draftAuthority(ctx, key.sessionId);
     return projectRead(key, authority, async (roots, _scope, _workspace, current, allowed) => {
       current();
@@ -922,7 +922,7 @@ export function sessionV2Methods(
     return commands.run(key.sessionId, (slot) => {
       if (!side || !quick) return run(slot, ctx);
       const { target } = sessionQuickChatInput.parse(input.input);
-      return withQuickChat(quick, ctx, key.sessionId, target.ref, (bound, operation) =>
+      return withQuickChat(quick, ctx, key.sessionId, { kind: "submit", ref: target.ref }, (bound, operation) =>
         run(slot, bound, operation),
       );
     });

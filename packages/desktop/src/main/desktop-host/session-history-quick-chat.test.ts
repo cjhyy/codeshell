@@ -409,7 +409,7 @@ test("the storage worker admits only a live parent grant and purges child receip
   const key = { ...f.scope, sessionId, inputId: "question", operationId: "op" };
   const scope = [key, [root.rootId], f.main];
   expect(await db.request("session-v2/historyIdentity", scope)).toBeNull();
-  const receipt = await service.withView(phone, b, async ({ target, grant }) => {
+  const receipt = await service.withView(phone, b, "submit", async ({ target, grant }) => {
     expect(await db.request("session-v2/historyIdentity", [...scope, grant])).toBe(
       target.incarnation,
     );

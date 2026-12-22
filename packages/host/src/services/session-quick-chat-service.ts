@@ -141,7 +141,8 @@ export class QuickChatService {
       if (previousRef !== undefined) {
         const target = await this.storage.resolve(access, previousRef);
         if (!target) unavailable();
-        if (!(await this.runtime.supports(target.parent, access))) return unsupported;
+        // Resume the original child even when the current parent settings
+        // cannot start another turn. No new child or execution is admitted.
         return this.attach(client, target);
       }
       const parent = await this.storage.inspect(access);
@@ -215,6 +216,7 @@ export class QuickChatService {
   async withView<T>(
     client: QuickChatClient,
     key: ViewKey,
+    purpose: "read" | "stop" | "submit",
     use: (operation: {
       grant: QuickChatGrant;
       target: QuickChatTarget;
@@ -229,7 +231,10 @@ export class QuickChatService {
     const run = async () => {
       const target = await this.storage.resolve(access, view.ref);
       if (!target || target.sessionId !== view.sessionId) unavailable();
-      if (!(await this.runtime.supports(target.parent, access))) return unsupported;
+      // The next input depends on current execution capabilities. Reads,
+      // decisions and stops belong to the already-authorized child.
+      if (purpose === "submit" && !(await this.runtime.supports(target.parent, access)))
+        return unsupported;
       signal.throwIfAborted();
       const reply = await use({ grant: { access, ref: view.ref }, target, signal });
       signal.throwIfAborted();

@@ -375,7 +375,7 @@ test("only the last connection per principal ends private interaction, including
   await f.service.close(second, two);
   expect(f.detached).toEqual([[one.sessionId, f.desktop.principal]]);
   expect(f.stopped).toEqual([]);
-  expect(await f.service.withView(f.phone, phone, async () => true)).toBe(true);
+  expect(await f.service.withView(f.phone, phone, "read", async () => true)).toBe(true);
   await f.service.close(f.phone, phone);
   expect(f.detached.at(-1)).toEqual([one.sessionId, f.phone.principal]);
   expect(f.disposed).toEqual([one.sessionId]);
@@ -388,7 +388,7 @@ test("two clients share one fork, disconnect detaches and stale close cannot tou
   expect(a.viewId).not.toBe(b.viewId);
   expect(f.created).toEqual([a.sessionId]);
   const foreign = { ...f.desktop, connection: new AbortController().signal };
-  await expect(f.service.withView(foreign, a, async () => true)).rejects.toThrow();
+  await expect(f.service.withView(foreign, a, "read", async () => true)).rejects.toThrow();
   await f.service.close(foreign, a);
   await f.service.close(f.desktop, a);
   expect(f.stopped).toEqual([]);
@@ -410,7 +410,7 @@ test("two clients share one fork, disconnect detaches and stale close cannot tou
   expect(f.disposed).toEqual([c.sessionId]);
 });
 
-test("a view inherits current parent settings and unsupported is explicit before creation and use", async () => {
+test("unsupported settings block new views and submissions but preserve reads, stops and reattachment", async () => {
   const f = host();
   f.hooks.supported = false;
   expect(await f.service.open(f.desktop)).toEqual({ kind: "unsupported", operation: "quickChat" });
@@ -418,7 +418,7 @@ test("a view inherits current parent settings and unsupported is explicit before
   f.hooks.supported = true;
   const view = await f.open();
   const read = () =>
-    f.service.withView(f.desktop, view, async ({ target }) => target.parent.settings);
+    f.service.withView(f.desktop, view, "read", async ({ target }) => target.parent.settings);
   expect(await read()).toEqual({});
   const choices = { permission: "acceptEdits", model: "switched" };
   const update = (sessionId: string) =>
@@ -431,7 +431,15 @@ test("a view inherits current parent settings and unsupported is explicit before
   expect(update(f.address.sessionId)?.kind).toBe("committed");
   expect(await read()).toMatchObject(choices);
   f.hooks.supported = false;
-  expect(await read()).toEqual({ kind: "unsupported", operation: "quickChat" });
+  expect(await read()).toMatchObject(choices);
+  const replacement = { ...f.desktop, connection: new AbortController().signal };
+  const restored = await f.open(replacement, view.ref);
+  expect(restored.sessionId).toBe(view.sessionId);
+  expect(await f.service.withView(replacement, restored, "stop", async () => true)).toBe(true);
+  expect(await f.service.withView(replacement, restored, "submit", async () => {
+    throw Error("unsupported turn dispatched");
+  })).toEqual({ kind: "unsupported", operation: "quickChat" });
+  await expect(f.open(replacement, "stale")).rejects.toThrow();
   expect(f.created).toHaveLength(1);
 });
 
@@ -465,7 +473,7 @@ test("last close revokes reads, stops only the child and drains in-flight work b
   const entered = deferred();
   const stopped = deferred();
   const finish = deferred();
-  const reading = f.service.withView(f.desktop, view, async ({ signal }) => {
+  const reading = f.service.withView(f.desktop, view, "read", async ({ signal }) => {
     entered.release();
     signal.addEventListener("abort", stopped.release, { once: true });
     await finish.promise;

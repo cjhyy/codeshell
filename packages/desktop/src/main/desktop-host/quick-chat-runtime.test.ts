@@ -2,6 +2,7 @@ import { test, expect } from "bun:test";
 import { appendFileSync, existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
+import { SessionOutputJournal } from "@cjhyy/code-shell-core/internal";
 import { sessionV3 } from "@cjhyy/code-shell-core/session-v2";
 import { historyPorts, hello, result } from "./session-history-ports.fixture.js";
 import { SessionCreation } from "./session-creation.js";
@@ -204,6 +205,19 @@ test("Quick Chat follows only the proven draft's current choices and refuses ext
     });
     if (model === "codex/test") {
       expect(reply).toMatchObject({ error: { code: -32024 } });
+      expect(result(await desktop(open, proof))).toMatchObject({ kind: "unsupported" });
+      // A model change can block the next input, never output or control of
+      // a turn that already went to the native worker.
+      expect(await desktop("session-v2/sessions/open", { hostId: scope.hostId, sessionId }))
+        .toHaveProperty("result");
+      expect(await desktop("session-v2/sessions/getInputReceipt", {
+        ...scope, sessionId, inputId: "custom-native", operationId: "custom-native",
+      })).toMatchObject({ result: { status: "accepted" } });
+      const stop = (ref: string) => desktop("session-v2/sessions/stop", {
+        ...scope, sessionId, expectedRunId: "run", target: { kind: "quickChat", ref },
+      });
+      expect(await stop("wrong")).toHaveProperty("error");
+      expect(await stop(view.ref)).toEqual({ result: { stopped: true } });
       expect(runs).toHaveLength(1);
       continue;
     }
@@ -212,6 +226,48 @@ test("Quick Chat follows only the proven draft's current choices and refuses ext
   }
   expect(runs).toHaveLength(2);
   expect(existsSync(join(root, parentId))).toBe(false);
+});
+
+test("switching away from a supported model preserves the private output subscription", async () => {
+  const { f, start, server, state, root, methods } = await setup();
+  const { sessionId, view } = await start();
+  const frames: { method: string; params: { subscriptionId?: string } }[] = [];
+  const update = Promise.withResolvers<string>();
+  const peer = connect(server, 2, frames, (port) => {
+    port.addEventListener("message", ({ data }) => {
+      if (data.method === "host/streamResync" || data.method === "session-v2/session/unsubscribed")
+        update.resolve(data.method);
+      if (data.method === "session-v2/item/completed" && data.params.item.type === "agentMessage")
+        update.resolve(data.params.item.text.text);
+    });
+  });
+  result(await peer("initialize", hello));
+  result(await peer(open, { ...f.scope, ref: view.ref }));
+  const runId = "private-turn";
+  f.manager.startSessionRun(f.manager.readSessionState(sessionId)!, runId);
+  const journal = new SessionOutputJournal(root, sessionId, runId);
+  journal.append({ type: "session_started", sessionId, runId, promptTokens: 0 });
+  journal.append({
+    type: "session_user_message", sessionId, runId, clientMessageId: "earlier", text: "question",
+  });
+  const address = { hostId: f.scope.hostId, sessionId };
+  const read = "session-v2/sessions/open";
+  const { incarnation, watermark } = sessionV3[read].result.parse(result(await peer(read, address)));
+  const sub = "session-v2/sessions/subscribe";
+  const request = { ...address, incarnation, since: watermark };
+  const { subscriptionId } = sessionV3[sub].result.parse(result(await peer(sub, request)));
+  result(await peer("session-v2/sessions/changes", request));
+  expect(frames.at(-1)).toMatchObject({ method: "session-v2/synchronized", params: { subscriptionId } });
+
+  state.model = "codex/test";
+  expect(result(await peer(open, f.scope))).toMatchObject({ kind: "unsupported" });
+  const event = { type: "turn_complete", runId, reason: "completed", text: "still live" } as const;
+  const outputCursor = journal.append(event);
+  methods.liveSource!.publish(sessionId, { ...event, outputCursor });
+  expect(await update.promise).toBe(event.text);
+  expect(frames).toContainEqual(expect.objectContaining({
+    method: "session-v2/item/completed", params: expect.objectContaining({ subscriptionId }),
+  }));
 });
 
 test("a paired viewer joins the desktop child without borrowing a window or another socket", async () => {
@@ -318,7 +374,7 @@ test("each child run gets current parent choices, and parent deletion seals the 
 });
 
 test("a private child accepts decisions only while this document holds its view", async () => {
-  const { desktop, methods, server, f, start } = await setup();
+  const { desktop, methods, server, f, start, state } = await setup();
   const { sessionId, view } = await start();
   const peer = connect(server, 2);
   result(await peer("initialize", hello));
@@ -352,6 +408,8 @@ test("a private child accepts decisions only while this document holds its view"
       guard.release?.();
     }
   }
+  state.model = "codex/test";
+  expect(result(await desktop(open, f.scope))).toMatchObject({ kind: "unsupported" });
   await expect(answer(2)).rejects.toThrow();
   await expect(answer(1, "agent/steer")).rejects.toThrow();
   expect(await answer(1)).toBe(true);

@@ -58,7 +58,7 @@ export function sessionHistoryAuthority(
     read: (context: ProjectionContext, local: LocalRead) => Promise<T>,
   ): Promise<T> {
     if (storage.quickChat && isHostQuickChatId(sessionId) && !authority.quickGrant)
-      return withQuickChat(storage.quickChat, authority, sessionId, undefined, (bound) =>
+      return withQuickChat(storage.quickChat, authority, sessionId, { kind: "read" }, (bound) =>
         withRegisteredHistory({ hostId, sessionId }, bound, read),
       );
     const ctx: SessionReadAuthority = {

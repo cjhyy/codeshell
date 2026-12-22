@@ -38,13 +38,13 @@ export async function withQuickChat<T>(
   endpoints: QuickChatEndpoints,
   authority: SessionReadAuthority,
   sessionId: string,
-  ref: string | undefined,
+  request: { kind: "read" } | { kind: "submit" | "stop"; ref: string },
   run: (authorized: SessionReadAuthority, operation: QuickChatOperation) => Promise<T>,
 ): Promise<T> {
   const { connection, principal } = authority;
   const view = connection && endpoints.service.viewFor(connection, principal, sessionId);
-  if (!view || (ref !== undefined && ref !== view.ref)) throw new HostRevokedError();
-  const answer = await endpoints.service.withView(view.client, view, async (operation) => {
+  if (!view || (request.kind !== "read" && request.ref !== view.ref)) throw new HostRevokedError();
+  const answer = await endpoints.service.withView(view.client, view, request.kind, async (operation) => {
     const { access } = operation.grant;
     const current = () => {
       authority.assertCurrent();
@@ -88,7 +88,7 @@ export async function withQuickChat<T>(
     current();
     return { value };
   });
-  // withView declines unsupported operations before calling run. Keep the
+  // withView declines unsupported submissions before calling run. Keep the
   // grant so the same view can continue when the parent's choices change.
   if (!("value" in answer))
     throw new DirectoryError(sessionOperationUnsupported, "Quick Chat is unsupported");

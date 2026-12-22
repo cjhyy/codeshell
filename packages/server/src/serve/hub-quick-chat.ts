@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { SessionManager } from "@cjhyy/code-shell-core";
-import { sessionAccessRevoked, sessionV3 } from "@cjhyy/code-shell-core/session-v2";
+import { sessionAccessRevoked, sessionOperationUnsupported, sessionV3 } from "@cjhyy/code-shell-core/session-v2";
 import {
   DirectoryError,
   isHostQuickChatId,
@@ -183,12 +183,13 @@ export function hubQuickChats(options: Options) {
     ) {
       const held = view(connection, username, sessionId);
       if (!held) throw denied();
-      const result = await service.withView(held.client, held, async ({ signal }) => {
+      const result = await service.withView(held.client, held, "submit", async ({ signal }) => {
         if (signal.aborted || !authorized(connection, username)) throw denied();
         await run();
         return true;
       });
-      if (result !== true) throw denied();
+      if (result !== true)
+        throw new DirectoryError(sessionOperationUnsupported, "快聊不支持当前的执行设置");
     },
     handles(method: string) {
       return method === open || method === close || method === stop;
@@ -246,7 +247,7 @@ export function hubQuickChats(options: Options) {
       client(parsed.data);
       const held = view(connection, username, sessionId);
       if (!held || held.ref !== target.ref) throw denied();
-      const result = await service.withView(held.client, held, async ({ signal }) => {
+      const result = await service.withView(held.client, held, "stop", async ({ signal }) => {
         if (signal.aborted || !authorized(connection, username)) throw denied();
         return command("agent/cancel", sessionId, expectedRunId);
       });
