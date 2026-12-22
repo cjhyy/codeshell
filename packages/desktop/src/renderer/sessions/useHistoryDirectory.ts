@@ -10,6 +10,7 @@ type Listing = {
   refreshing: boolean;
   error?: unknown;
   unavailable?: boolean;
+  denied?: boolean;
   generation: number;
 };
 type Directory = { view: DirectoryView; ids: string[] };
@@ -67,6 +68,7 @@ export function connectDirectory(publish: (listing: Listing, projects?: string[]
         refreshing: loading || !!directory?.view.loading,
         error,
         unavailable,
+        denied: errorCode(error) === -32010,
       },
       directory?.ids ?? [],
     );

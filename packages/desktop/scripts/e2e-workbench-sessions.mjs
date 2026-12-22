@@ -43,7 +43,14 @@ function holdFirstSend({ contextBridge, ipcRenderer }) {
 
 // Install before the first document. Forward both directions verbatim. Retain
 // only public addressing and receipt fields, never message or credential data.
-function observePorts({ app, MessageChannelMain, session, ipcMain }, preload) {
+function observePorts({ app, MessageChannelMain, session, ipcMain, utilityProcess }, preload) {
+  const fork = utilityProcess.fork;
+  utilityProcess.fork = function (...args) {
+    const child = fork.apply(this, args);
+    if (args[2]?.serviceName === "CodeShell Desktop Host") globalThis.workbenchHost = child;
+    return child;
+  };
+  let firstRef;
   app.whenReady().then(() => session.defaultSession.setPreloads([preload]));
   const gate = (globalThis.draftGate = { armed: false, hit: false });
   const hold = new Promise((resolve) => {
@@ -76,6 +83,9 @@ function observePorts({ app, MessageChannelMain, session, ipcMain }, preload) {
         ) {
           const call = {
             method,
+            ...(method === "session-v2/sessions/openQuickChat" && {
+              reattaching: !!firstRef && p.ref === firstRef,
+            }),
             ...(method === "session-v2/sessions/subscribe" && { since: p.since }),
             versions: p.sessionVersions,
             hostId: p.hostId,
@@ -96,6 +106,11 @@ function observePorts({ app, MessageChannelMain, session, ipcMain }, preload) {
         const call = pending.get(data.id);
         if (call) {
           const r = data.result;
+          if (r?.kind === "open" && r.childSessionId) {
+            firstRef ??= r.ref;
+            call.sameRef = !!firstRef && r.ref === firstRef;
+            call.child = r.childSessionId;
+          }
           call.settled = true;
           call.error = data.error?.code;
           if (data.error?.code === -32012)
@@ -145,7 +160,8 @@ async function exercise(order) {
         // A cold first turn may end with a separate Goal reminder in the user role.
         const user = body.messages.findLast(
           ({ role, content }) =>
-            role === "user" && !(typeof content === "string" && content.startsWith("<system-reminder>")),
+            role === "user" &&
+            !(typeof content === "string" && content.startsWith("<system-reminder>")),
         );
         const side = privateQuestions.findIndex((text) =>
           JSON.stringify(user ?? null).includes(text),
@@ -229,9 +245,9 @@ async function exercise(order) {
       const launch = await waitForAsyncFunction(
         app,
         (_, { method, turn }) =>
-          globalThis.workbenchPorts[0].calls.find(
-            (c) => c.method === method && c.settled && c.turnId === turn,
-          ),
+          globalThis.workbenchPorts
+            .flatMap((port) => port.calls)
+            .find((c) => c.method === method && c.settled && c.turnId === turn),
         { method: submit, turn: turnId },
         { timeout: 10000 },
       );
@@ -361,29 +377,118 @@ async function exercise(order) {
     }
     if (order.startsWith("draft-")) {
       // Exercise both an explicit choice and a fresh profile lookup.
-      const pick = order === "draft-picked";
+      const pick = order === "draft-picked" || order === "draft-reconnect";
+      const restart = order === "draft-reconnect" || order === "draft-discard";
       if (pick) {
         await chat.locator("button[data-active-model]:visible").first().click();
         await win.locator(`[data-model-key="${conn.id}"]`).first().click();
       }
       const panel = await openPrivatePanel();
       await panel.locator("textarea:visible").last().fill(privateQuestions[0]);
+      const isOpen = (call) => call.method === "session-v2/sessions/openQuickChat";
+      if (restart) {
+        await box.fill(inputs[0]);
+        await waitForAsyncFunction(
+          app,
+          () => globalThis.workbenchPorts[0].calls.some((c) => c.child && c.sameRef),
+          null,
+          { timeout: 10000 },
+        );
+        const [before] = await ports();
+        const original = before.calls.find(isOpen);
+        assert.ok(original?.child && original.sameRef);
+        const selected = () =>
+          win.evaluate(() =>
+            localStorage.getItem("codeshell.selectedSession." + window.codeshell.workbenchSlot),
+          );
+        assert.equal(await selected(), original.sessionId);
+        await fixture.assertWorker(app, { requireWorker: false });
+        // Only the utility process forked by this isolated app. Keep the
+        // document, SDK, draft and private panel mounted throughout recovery.
+        const pid = await app.evaluate(() => {
+          const child = globalThis.workbenchHost;
+          const id = child?.pid;
+          if (!id || !child.kill()) throw Error("Could not stop fixture Host");
+          return id;
+        });
+        await waitForAsyncFunction(
+          app,
+          (_, previous) =>
+            globalThis.workbenchHost?.pid !== previous &&
+            globalThis.workbenchPorts.length > 1 &&
+            globalThis.workbenchPorts
+              .at(-1)
+              .calls.some((c) => c.method === "session-v2/sessions/list" && c.settled && !c.error),
+          pid,
+          { timeout: 23000 },
+        );
+        await box.waitFor();
+        const after = (await ports()).at(-1);
+        assert.equal(after.generation, before.generation);
+        assert.equal(await selected(), original.sessionId);
+        assert.equal(await box.inputValue(), inputs[0]);
+        assert.equal(
+          await panel.locator("textarea:visible").last().inputValue(),
+          privateQuestions[0],
+        );
+        const restored = after.calls.filter(isOpen);
+        assert.equal(restored.length, 1);
+        assert.equal(restored[0].sessionId, original.sessionId);
+        assert.equal(restored[0].child, original.child);
+        assert.ok(restored[0].reattaching && restored[0].sameRef);
+        assert.ok(![...before.calls, ...after.calls].some((c) => c.method === submit));
+        await shot("recovered");
+      }
       await button(panel, "发送").click();
       report.guarded = (await fixture.assertWorker(app)).workerCreated;
       const turn = panel.locator('[data-turn-status="completed"]').first();
       await turn.getByText(privateAnswers[0], { exact: true }).waitFor({ timeout: 23000 });
       const receipt = await acceptedTurn(await turn.getAttribute("data-turn-id"));
-      const calls = (await ports())[0].calls;
-      const parent = calls.find((call) => call.method === "session-v2/sessions/openQuickChat");
+      const calls = (await ports()).flatMap((port) => port.calls);
+      const parent = calls.find(isOpen);
+      assert.equal(receipt.sessionId, parent?.child);
       assert.ok(parent?.sessionId && parent.sessionId !== receipt.sessionId);
       assert.equal(calls.filter((call) => call.method === submit).length, 1);
-      assert.equal(calls.some((call) => call.method === "agent/run"), false);
+      assert.equal(
+        calls.some((call) => call.method === "agent/run"),
+        false,
+      );
       assert.deepEqual(delivered, []);
       assert.deepEqual(privateCalls, [
         { turn: 0, model: pick ? "deepseek-v4-flash" : "deepseek-v4-pro", inherited: false },
       ]);
       assert.equal(await turns.count(), 0);
       await shot("quick-chat");
+      if (order === "draft-reconnect") {
+        output.resolve();
+        finish.resolve();
+        await button(chat, "发送").click();
+        const main = feed.locator('[data-turn-status="completed"]').first();
+        await main.getByText(answers[0], { exact: true }).waitFor({ timeout: 23000 });
+        const accepted = await acceptedTurn(await main.getAttribute("data-turn-id"));
+        assert.equal(accepted.sessionId, parent.sessionId);
+        assert.deepEqual(delivered, [{ turn: 0, model: "deepseek-v4-flash" }]);
+        assert.equal(
+          (await ports()).flatMap((p) => p.calls).filter((c) => c.method === submit).length,
+          2,
+        );
+      } else if (order === "draft-discard") {
+        await win.locator('aside li button[aria-current="page"]').click({ button: "right" });
+        await win.getByText("删除", { exact: true }).last().click();
+        await button(win, "删除").click();
+        await panel.waitFor({ state: "hidden" });
+        const discards = (await ports())
+          .at(-1)
+          .calls.filter((c) => c.method === "session-v2/sessions/discardDraft");
+        assert.equal(discards.length, 1);
+        assert.equal(discards[0].sessionId, parent.sessionId);
+        assert.ok(discards[0].settled && !discards[0].error);
+        await assert.rejects(
+          readFile(join(isolated.codeShellHome, "sessions", receipt.sessionId, "state.json")),
+          { code: "ENOENT" },
+        );
+        assert.deepEqual(delivered, []);
+      }
       console.log("PASS", order);
       return;
     }
@@ -566,7 +671,14 @@ async function exercise(order) {
   }
 }
 const failures = [];
-for (const order of ["draft-picked", "draft-default", "chat-first", "history-first"])
+for (const order of [
+  "draft-reconnect",
+  "draft-discard",
+  "draft-picked",
+  "draft-default",
+  "chat-first",
+  "history-first",
+])
   await exercise(order).catch((e) => {
     console.error(order, e);
     failures.push(e);

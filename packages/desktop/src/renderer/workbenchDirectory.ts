@@ -94,15 +94,26 @@ export class WorkbenchDirectory {
     }
     return this.refresh();
   }
-  disconnect() {
+  /** Invalidate pending reads and force a fresh project reconciliation
+   * even if both ports report zero registered sessions. */
+  rebind() {
     this.attach(this.reader?.read);
+    this.scope = "";
+  }
+  disconnect() {
+    this.rebind();
     this.previous = [];
     this.restore = true;
     this.drafts.clear();
     this.pendingArchive.clear();
     this.emit({});
   }
-  publish(rows: SessionDirectoryEntry[], unassigned?: string, projects?: readonly string[]) {
+  publish(
+    rows: SessionDirectoryEntry[],
+    unassigned?: string,
+    projects?: readonly string[],
+    revoked?: (id: string) => boolean,
+  ) {
     const next: Index = Object.create(null);
     const keyFor = (id: string) => (id === unassigned ? NO_REPO_KEY : id);
     const available = projects && new Set(projects.map(keyFor));
@@ -113,6 +124,7 @@ export class WorkbenchDirectory {
     if (
       !this.restore &&
       this.scope === scope &&
+      !(revoked && [...this.drafts.keys()].some(revoked)) &&
       this.previous.length === rows.length &&
       this.previous.every((r, i) => r === rows[i])
     )
@@ -151,7 +163,7 @@ export class WorkbenchDirectory {
       group(key).sessions.push(view);
     }
     for (const [id, draft] of this.drafts) {
-      if (available && !available.has(draft.key)) {
+      if (revoked?.(id) || (available && !available.has(draft.key))) {
         this.drafts.delete(id);
         continue;
       }

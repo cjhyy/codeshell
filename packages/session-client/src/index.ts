@@ -39,6 +39,7 @@ export class SessionClient {
   private access?: string;
   private host?: string;
   private bound?: symbol;
+  private authority = Symbol();
   private disposed = false;
   private listeners = new Set<() => void>();
   private sessions = new Map<string, Session>();
@@ -84,6 +85,11 @@ export class SessionClient {
   }
   get current(): SessionView | undefined {
     return this.selected ? this.sessions.get(this.selected) : undefined;
+  }
+  /** Opaque identity for local UI state. Survives transport loss, never
+   * a new Host, access binding or explicit unbind. It grants no access. */
+  get authorityEpoch(): symbol {
+    return this.authority;
   }
   get hello(): Hello | undefined {
     return this.link?.hello;
@@ -202,6 +208,7 @@ export class SessionClient {
     this.changed();
   }
   private clear() {
+    this.authority = Symbol();
     this.quickChats.clear();
     for (const s of this.sessions.values()) s.release();
     this.sessions.clear();

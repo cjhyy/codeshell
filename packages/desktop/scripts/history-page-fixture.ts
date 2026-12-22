@@ -157,9 +157,9 @@ export function historyBridge(options: {
       result: sessionV3[method].result.parse(await handler(params)) as SessionV3Result<M>,
     };
   }
-  function ready(host = "host") {
+  function ready(host = "host", frameGeneration = 1) {
     hostId = host;
-    receive?.({ type: "ready", frameGeneration: 1, request, retireSession() {} });
+    receive?.({ type: "ready", frameGeneration, request, retireSession() {} });
   }
   const bridge: DesktopSessionBridge = {
     unassignedProject: unassignedSessionProject,
