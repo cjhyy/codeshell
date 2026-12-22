@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { appendFileSync, existsSync, rmSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { codeShellHome, type StreamEvent } from "@cjhyy/code-shell-core";
+import { codeShellHome, estimateTokens, type StreamEvent } from "@cjhyy/code-shell-core";
 import { SessionOutputJournal } from "@cjhyy/code-shell-core/internal";
 import { sqliteDriver } from "@cjhyy/code-shell-core/internal/storage";
 import { sessionV3 } from "@cjhyy/code-shell-core/session-v2";
@@ -321,6 +321,74 @@ test("explicit draft discard removes a shared child only after validating the or
   expect(await other(open, child)).toHaveProperty("error");
   expect(await other(side, grant)).toHaveProperty("error");
   expect(result(await desktop(prepare, scope))).not.toMatchObject(grant);
+});
+
+test("failed snapshot creation leaves no blank view and permits a later verified fork", async () => {
+  const { f, service, sessions } = await ownedQuickChat();
+  const { state, transcript } = f.manager.resume(f.scope.sessionId);
+  const client = {
+    ...f.scope, rootId: f.rootId, cwd: f.main, identity: "fixture",
+    principal: "desktop", connection: new AbortController().signal,
+  };
+  transcript.appendMessage("user", "question");
+  Object.assign(state, { status: "completed", completedSnapshotVersion: 1 });
+  expect(f.manager.saveState(state)).toBe(true);
+  const failure = await service.open(client).catch((error: unknown) => error);
+  expect(failure).toBeInstanceOf(Error);
+  expect((failure as Error).message).toMatch(/completed snapshot/i);
+  transcript.appendMessage("assistant", "verified answer");
+  state.completedThroughEventId = transcript.appendTurnBoundary().id;
+  expect(f.manager.saveState(state)).toBe(true);
+  const view = await service.open(client);
+  if (view.kind !== "open") throw Error("Expected a verified snapshot");
+  expect(f.manager.resume(view.sessionId).transcript.toMessages().map((m) => m.content))
+    .toEqual(["question", "verified answer"]);
+  await service.close(client, view);
+  expect(existsSync(join(sessions, view.sessionId))).toBe(false);
+});
+
+test("a long completed prefix is inherited once and excludes a running turn", async () => {
+  const { f, service, sessions } = await ownedQuickChat();
+  const { state, transcript } = f.manager.resume(f.scope.sessionId);
+  const client = {
+    ...f.scope, rootId: f.rootId, cwd: f.main, identity: "fixture",
+    principal: "desktop", connection: new AbortController().signal,
+  };
+  const turns = 64;
+  const answer = "会话历史记录。".repeat(384);
+  for (let i = 0; i < turns; i++) {
+    transcript.appendMessage("user", "question-" + i);
+    transcript.appendMessage("assistant", answer + i);
+    state.completedThroughEventId = transcript.appendTurnBoundary().id;
+  }
+  state.completedSnapshotVersion = 1;
+  expect(f.manager.saveState(state)).toBe(true);
+  const messages = transcript.toMessages();
+  transcript.appendMessage("user", "still running");
+  const file = (id: string) => join(sessions, id, "transcript.jsonl");
+  const before = readFileSync(file(state.sessionId));
+  const started = performance.now();
+  const view = await service.open(client);
+  const elapsedMs = Math.round(performance.now() - started);
+  if (view.kind !== "open") throw Error("Expected a snapshot");
+  const other = { ...client, connection: new AbortController().signal };
+  const another = await service.open(other);
+  if (another.kind !== "open") throw Error("Expected a shared snapshot");
+  expect(another.sessionId).toBe(view.sessionId);
+  const child = f.manager.resume(view.sessionId);
+  expect(child.state.forkedFrom?.throughEventId).toBe(state.completedThroughEventId);
+  const inherited = child.transcript.toMessages();
+  expect(inherited).toHaveLength(2 * turns);
+  expect(inherited.map((m) => m.content)).toEqual(messages.map((m) => m.content));
+  expect(readFileSync(file(state.sessionId)).equals(before)).toBe(true);
+  console.log("Quick Chat snapshot", JSON.stringify({
+    parentBytes: before.length, childBytes: statSync(file(view.sessionId)).size,
+    elapsedMs, estimatedTokens: estimateTokens(inherited),
+  }));
+  await service.close(client, view);
+  expect(existsSync(file(view.sessionId))).toBe(true);
+  await service.close(other, another);
+  expect(existsSync(file(view.sessionId))).toBe(false);
 });
 
 test("the storage worker admits only a live parent grant and purges child receipts on last close", async () => {

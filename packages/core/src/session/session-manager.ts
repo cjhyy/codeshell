@@ -2291,6 +2291,11 @@ export class SessionManager {
     // Only a hidden Quick Chat fork carries a proof; it covers the published directory.
     if (proofId !== undefined && (!isQuickChatSessionId(targetSessionId) || !state.ephemeral))
       throw new SessionError("Only a Quick Chat fork carries a creation proof");
+    // A completed marker without a persisted cursor is degraded, unlike a new empty parent.
+    const { completedSnapshotVersion, completedThroughEventId } = snapshot.sourceState;
+    if (proofId !== undefined && options.snapshotMode === "completed" &&
+        completedSnapshotVersion !== undefined && completedThroughEventId === undefined)
+      throw new SessionError("Cannot verify the completed snapshot for Quick Chat");
     const events = buildForkTranscript(snapshot.replayEvents ?? snapshot.copiedEvents, state);
     const bundle = this.publishSessionAtomically(targetSessionId, state, events);
     if (proofId !== undefined) {
