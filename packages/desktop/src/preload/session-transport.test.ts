@@ -409,6 +409,91 @@ test("a draft Goal and a continuation use one capability probe and distinct rece
   expect(p.requests("session-v2/sessions/inputCapabilities")).toHaveLength(1);
 });
 
+test.each(["settled", "busy", "denied", "replaced", "stopped", "older stop"])(
+  "an immediate follow-up only retries the preflight read on its original port (%s)",
+  async (outcome) => {
+    const { host, install, attach } = setup();
+    const owner = install();
+    const p = await attach({ [open]: () => pause });
+    await owner.ready();
+    const pending = host.submitWorkInput("native", {
+      task: "follow up",
+      sessionId: key.sessionId,
+      projectId: key.projectId,
+      clientMessageId: key.inputId,
+    }).catch((error) => error);
+    await until(() => p.requests(open).length === 1);
+    const initial = p.requests(open)[0]!;
+    p.fail(initial, outcome === "denied" ? -32010 : -32012);
+    if (outcome === "denied") {
+      expect(await pending).toMatchObject({ cause: { code: -32010 } });
+      expect(p.requests(open)).toHaveLength(1);
+    } else {
+      await until(() => p.requests(open).length === 2);
+      expect(p.requests(receipt)).toHaveLength(0);
+      expect(p.requests(submit)).toHaveLength(0);
+      if (outcome === "replaced") {
+        const next = await attach();
+        await owner.ready();
+        expect(await pending).toBeInstanceOf(Error);
+        expect(next.requests(open)).toHaveLength(0);
+        expect(next.requests(submit)).toHaveLength(0);
+      } else if (outcome === "busy") {
+        for (let n = 2; n <= 4; n++) {
+          await until(() => p.requests(open).length === n);
+          p.fail(p.requests(open)[n - 1]!, -32012);
+        }
+        expect(await pending).toMatchObject({ cause: { code: -32012 } });
+        expect(p.requests(open)).toHaveLength(4);
+      } else {
+        if (outcome === "stopped" || outcome === "older stop")
+          host.cancelWorkPreflight(key.sessionId, outcome === "older stop" ? "previous" : undefined);
+        p.reply(p.requests(open)[1]!, opened);
+        const result = await pending;
+        if (outcome !== "stopped") {
+          expect(result).toMatchObject({ accepted: true, turnId: "t" });
+          expect(p.requests(receipt)).toHaveLength(1);
+          expect(p.requests(submit)).toHaveLength(1);
+          expect(p.requests(submit)[0]?.params).toMatchObject(key);
+          return;
+        }
+        expect(readRunDelivery(new Error(result.message), key.inputId)).toBe("not_sent");
+      }
+    }
+    expect(p.requests(submit)).toHaveLength(0);
+    expect(p.requests(receipt)).toHaveLength(0);
+  },
+);
+
+test.each(["before", "after"])("Session Stop %s posting preserves the actual handoff result", async (when) => {
+  const { host, install, attach, attempts } = setup();
+  const owner = install();
+  const p = await attach({
+    [receipt]: () => pause,
+    [submit]: () => pause,
+  });
+  await owner.ready();
+  const send = () => host.submitWorkInput("native", {
+    task: "follow up", sessionId: key.sessionId, clientMessageId: key.inputId,
+  }).catch((error) => error);
+  const pending = send();
+  await until(() => p.requests(receipt).length === 1);
+  if (when === "before") host.cancelWorkPreflight(key.sessionId);
+  p.reply(p.requests(receipt)[0]!, { ...key, status: "missing" });
+  if (when === "before") {
+    const error = await pending;
+    expect(readRunDelivery(new Error(error.message), key.inputId)).toBe("not_sent");
+    expect(p.requests(submit)).toHaveLength(0);
+    expect(await attempts.get(JSON.stringify([key.sessionId, key.inputId]))).toBeUndefined();
+  } else {
+    await until(() => p.requests(submit).length === 1);
+    host.cancelWorkPreflight(key.sessionId);
+    p.reply(p.requests(submit)[0]!, { receipt: { ...key, status: "accepted", turnId: "t" } });
+    expect(await pending).toMatchObject({ accepted: true, turnId: "t" });
+    expect(p.requests(submit)).toHaveLength(1);
+  }
+});
+
 test("native first turns require a fresh draft, never a failed read or a caller-supplied flag", async () => {
   const { host, install, attach } = setup();
   const owner = install();

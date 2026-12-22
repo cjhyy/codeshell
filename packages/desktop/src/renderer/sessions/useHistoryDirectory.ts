@@ -1,7 +1,8 @@
+import { withCurrentProjection } from "../../shared/current-projection.js";
 import { useEffect, useRef, useState } from "react";
 import type { DirectoryView, Hello, SessionClient } from "@cjhyy/code-shell-session-client";
 import type { SessionDirectoryEntry } from "@cjhyy/code-shell-core/session-v2";
-import { installDesktopSessions, withCurrentProjection } from "../session-connection";
+import { installDesktopSessions } from "../session-connection";
 
 export type HistoryRow = SessionDirectoryEntry;
 type Listing = {

@@ -1,3 +1,4 @@
+import { withCurrentProjection } from "../shared/current-projection.js";
 import { targetsQuickChat } from "../shared/desktop-agent-methods.js";
 import {
   desktopSessionAttachmentMethod,
@@ -867,6 +868,15 @@ export class DesktopHostClient {
     return response.result as WorkbenchEdits[K]["result"];
   }
 
+  // Only local, unposted preparations. A scoped Stop belongs to the
+  // named turn and must not invalidate a newer submission.
+  private readonly preparingWork = new Set<{ sessionId: string }>();
+  cancelWorkPreflight(sessionId: string, expectedRunId?: string) {
+    if (expectedRunId) return;
+    for (const preparation of this.preparingWork)
+      if (preparation.sessionId === sessionId) this.preparingWork.delete(preparation);
+  }
+
   /** Work input has one route. Internal injections and ephemeral tasks have their own APIs. */
   async submitWorkInput(
     channel: "native" | "external",
@@ -882,6 +892,26 @@ export class DesktopHostClient {
       params.ephemeral !== undefined
     )
       throw new SessionInputNotSent(rpcError(-32602, "Invalid work Session input"));
+    const preparation = { sessionId };
+    this.preparingWork.add(preparation);
+    const verify = () => {
+      if (!this.preparingWork.has(preparation))
+        throw new SessionInputNotSent(new Error("Stopped before Session input handoff"));
+    };
+    try {
+      return await this.prepareWorkInput(channel, sessionId, clientMessageId, payload, verify);
+    } finally {
+      this.preparingWork.delete(preparation);
+    }
+  }
+
+  private async prepareWorkInput(
+    channel: "native" | "external",
+    sessionId: string,
+    clientMessageId: string,
+    payload: Record<string, unknown>,
+    verify: () => void,
+  ): Promise<WorkInputResult> {
     const original = this.port;
     const binding = this.sessionPort;
     const slot = JSON.stringify([sessionId, clientMessageId]);
@@ -893,8 +923,9 @@ export class DesktopHostClient {
       if (!prior) throw new SessionInputNotSent(cause);
       throw cause;
     }
+    if (!prior) verify();
     const draft = !prior && (channel === "native" || payload.startup !== undefined)
-      ? await binding.workDraft(sessionId, params.projectId).catch((error) => {
+      ? await binding.workDraft(sessionId, payload.projectId).catch((error) => {
           throw new SessionInputNotSent(error);
         })
       : undefined;
@@ -915,16 +946,20 @@ export class DesktopHostClient {
       : draft ? {
           hostId: draft.hostId, projectId: draft.projectId, sessionId,
           inputId: clientMessageId, operationId: clientMessageId,
-        } : await binding.workKey(sessionId, clientMessageId).catch((error) => {
+        } : await withCurrentProjection(
+          verify,
+          () => binding.workKey(sessionId, clientMessageId),
+        ).catch((error) => {
           // Only Error.message crosses the context bridge. No command
           // has left this preflight and there was no prior reservation.
-          throw new SessionInputNotSent(error);
+          throw error instanceof SessionInputNotSent ? error : new SessionInputNotSent(error);
         });
+    if (!prior) verify();
     if (original && this.port !== original)
       throw rpcError(DesktopHostErrors.revoked, SESSION_INPUT_PORT_CHANGED);
     const expectedProject =
-      params.projectId ??
-      (params.bucket !== undefined || params.projectId === null
+      payload.projectId ??
+      (payload.bucket !== undefined || payload.projectId === null
         ? unassignedSessionProject
         : undefined);
     if (expectedProject !== undefined && expectedProject !== key.projectId)
@@ -954,7 +989,7 @@ export class DesktopHostClient {
       input: JSON.parse(JSON.stringify(payload)),
     });
     const result = await binding
-      .run("session-v2/sessions/submitInput", input, prior)
+      .run("session-v2/sessions/submitInput", input, prior, { beforeSubmit: verify })
       .catch((error) => {
         if (error?.delivery === "not_sent" && !prior) throw new SessionInputNotSent(error);
         throw error;

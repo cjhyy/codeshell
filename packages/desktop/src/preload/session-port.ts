@@ -448,7 +448,7 @@ export class DesktopSessionPort {
         initialTurnsPage: { itemsView: "notLoaded", limit: 1 },
       },
       undefined,
-      true,
+      { commandRead: true },
     );
     const key = this.scopes.key(sessionId, inputId);
     if (this.closed || session.projectId !== key.projectId) throw revoked();
@@ -563,7 +563,7 @@ export class DesktopSessionPort {
     method: M,
     params: SessionV3Params<M>,
     prior?: Attempt,
-    commandRead = false,
+    options: { commandRead?: boolean; beforeSubmit?: Check } = {},
   ): Promise<SessionV3Result<M>> {
     if (this.closed) throw revoked();
     if (typeof method !== "string" || !Object.hasOwn(sessionV3, method)) throw unavailable();
@@ -615,7 +615,7 @@ export class DesktopSessionPort {
     if (p.hostId !== hello.hostId) throw revoked();
     const grant = this.negotiation.readGrant(method);
     const read: Watch | undefined =
-      !commandRead &&
+      !options.commandRead &&
       (method === subscribe || isSessionHistoryReadMethod(method)) &&
       "sessionId" in p &&
       typeof p.sessionId === "string"
@@ -659,6 +659,7 @@ export class DesktopSessionPort {
         p as SessionInput | Lookup,
         check,
         prior,
+        options.beforeSubmit,
       )) as SessionV3Result<M>;
     }
     if (!grant) throw unavailable();
@@ -817,6 +818,7 @@ export class DesktopSessionPort {
     p: SessionInput | Lookup,
     check: Check,
     observed?: Attempt,
+    beforeSubmit?: Check,
   ) {
     const slot = inputSlot(p);
     const quick = p.sessionId.startsWith("qchat-");
@@ -897,6 +899,7 @@ export class DesktopSessionPort {
     const submitInput = async (value: SessionInput) => {
       if (observed || !this.hello?.capabilities.ordinaryInput) throw unavailable();
       current();
+      beforeSubmit?.();
       submittedDraft = !!draftTarget(value.input);
       const reply = await this.exchange(submit, value, current);
       current();

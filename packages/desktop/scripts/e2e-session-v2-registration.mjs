@@ -458,8 +458,10 @@ try {
   await mkdir(restartReceipts);
   const reopened = await launch(restartReceipts);
   const { page } = reopened;
-  // Wait for the new workbench to negotiate and regain project access
-  // before replacing its document with the standalone reader.
+  // The preload exists before the replacement workbench has its first
+  // authorized listing. Wait for the directory gate, then check the exact
+  // project and session. A denied read must still fail this test.
+  await page.locator('[data-chat-variant="main"]:visible').first().waitFor();
   await waitForAsyncFunction(
     page,
     async ({ projectId, sessionId }) => {

@@ -1,7 +1,8 @@
+import { withCurrentProjection } from "../shared/current-projection.js";
 import type { Hello } from "@cjhyy/code-shell-session-client";
 import type { SessionDirectoryEntry, SessionMetaPatch } from "@cjhyy/code-shell-core/session-v2";
 import { NO_REPO_KEY, type SessionIndex, type SessionSummary } from "../shared/workbench-session";
-import { withCurrentProjection, workbenchClient } from "./session-connection";
+import { workbenchClient } from "./session-connection";
 
 type Selection = { read(): string | null; write(id: string | null): void };
 type Index = Record<string, SessionIndex>;
