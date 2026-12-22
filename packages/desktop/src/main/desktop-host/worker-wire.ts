@@ -1,7 +1,7 @@
 import type { AudienceOutput, OutputAudiences } from "../../shared/output-audiences.js";
 import type { IpcMainEvent } from "electron";
 import type {
-  WorkbenchRequest,
+  HostWorkerRequest,
   ExternalWorkbenchRequest,
   WorkbenchAdmission,
   WorkbenchIngressAdapter,
@@ -65,7 +65,7 @@ export type WorkerCommand =
 
 export type WorkerNotice =
   | { type: "quick-chat-dispose"; call: number; sessionId: string }
-  | { type: "renderer-prepare"; call: number; request: WorkbenchRequest | ExternalWorkbenchRequest }
+  | { type: "renderer-prepare"; call: number; request: HostWorkerRequest | ExternalWorkbenchRequest }
   | { type: "renderer-settled"; line: string }
   | { type: "audience-output"; outputs: AudienceOutput[] }
   | { type: "frames"; frames: OutputPublication[] }

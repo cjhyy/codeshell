@@ -90,6 +90,10 @@ export interface ShellBusinessOperations
     input: { deviceId: string; viewerId: string; projectId?: string };
     result: import("@cjhyy/code-shell-host/session-v2").DirectorySnapshot;
   };
+  "mobile/dropSessionView": {
+    input: { deviceId: string; viewerId: string; key: string };
+    result: void;
+  };
   "mobile/sessionV2Read": {
     input: {
       deviceId: string;
@@ -97,6 +101,7 @@ export interface ShellBusinessOperations
       sessionVersion?: 3;
       push?: boolean;
       sessionPush?: boolean;
+      view?: { parentId: string; key: string };
       method: import("@cjhyy/code-shell-core/session-v2").MobileHostReadMethod;
       params: unknown;
       draft?: import("../main/desktop-host/session-v2-methods.js").MobileDraftRoot;

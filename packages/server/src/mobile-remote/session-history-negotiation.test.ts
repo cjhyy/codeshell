@@ -190,6 +190,36 @@ test("all five history methods validate successful replies, while v2 and other v
   expect(calls).toEqual(history.flatMap((method) => [method, method]));
 });
 
+test("Quick Chat commands require a v3 history grant and stay on their authenticated viewer", async () => {
+  const scope = { ...address, projectId: "p" };
+  const view = { ...scope, kind: "open", childSessionId: "qchat-host-test", ref: "fork", viewId: "view" };
+  const viewers = new Set<string>();
+  const { connect } = await listen(async ({ method, viewerId }) => {
+    if (method === "initialize") return { result: offer(...history) };
+    viewers.add(viewerId);
+    if (method === "session-v2/sessions/inputCapabilities")
+      return { result: { hostId, drafts: false, goals: true, quickChat: true } };
+    if (method === "session-v2/sessions/openQuickChat") return { result: view };
+    if (method === "session-v2/sessions/closeQuickChat") return { result: { closed: true } };
+    if (method === "session-v2/sessions/stop") return { result: { stopped: true } };
+    throw Error("Unexpected method");
+  });
+  for (const peer of [await connect(), await connect()]) {
+    await peer.init();
+    expect((await peer.call("session-v2/sessions/prepareDraft", scope)).error?.code).toBe(-32601);
+    expect((await peer.call("session-v2/sessions/inputCapabilities", { hostId })).result)
+      .toMatchObject({ quickChat: true, drafts: false });
+    expect((await peer.call("session-v2/sessions/openQuickChat", scope)).result).toEqual(view);
+    expect((await peer.call("session-v2/sessions/stop", {
+      ...scope, sessionId: view.childSessionId, target: { kind: "quickChat", ref: view.ref }, expectedRunId: "run",
+    })).result).toEqual({ stopped: true });
+    expect((await peer.call("session-v2/sessions/closeQuickChat", {
+      ...scope, viewId: view.viewId, ref: view.ref,
+    })).result).toEqual({ closed: true });
+  }
+  expect(viewers.size).toBe(2);
+});
+
 test("an empty read offer still routes input, receipts and both mobile-only methods", async () => {
   const key = { ...address, projectId: "p", operationId: "o", inputId: "i" };
   const receipt = { ...key, status: "missing" };

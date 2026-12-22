@@ -165,9 +165,17 @@ export class DesktopHostWorkerClient implements DesktopWorkerDriver {
     if (message.type === "renderer-prepare") {
       const port = this.port;
       const assertCurrent = () => {
-        if (!this.assertWorkbench || !port || this.port !== port)
-          throw new Error("Workbench document was revoked");
-        this.assertWorkbench(message.request.identity);
+        if (!port || this.port !== port) throw new Error("Host connection was revoked");
+        const request = message.request;
+        if (!request.identity) {
+          if (request.method !== "agent/run" || request.quickChat !== true ||
+              request.sessionProtocol !== 3 || !isHostQuickChatId(request.params.sessionId) ||
+              request.params.behaviorMode !== "quickChatRestricted")
+            throw Error("Invalid private Quick Chat command");
+          return;
+        }
+        if (!this.assertWorkbench) throw new Error("Workbench document was revoked");
+        this.assertWorkbench(request.identity);
       };
       const fail = (error: unknown) => {
         if (port && port === this.port)

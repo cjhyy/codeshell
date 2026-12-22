@@ -103,7 +103,7 @@ async function setup() {
     undefined,
     quickChat.service,
   );
-  const { desktop, server, methods } = f.endpoints(
+  const { desktop, server, methods, phone, mobile } = f.endpoints(
     {
       ...f.adapter,
       quickChat,
@@ -135,8 +135,83 @@ async function setup() {
       });
     return { sessionId, send, target, view };
   };
-  return { f, state, calls, runs, desktop, start, files, root, server, methods };
+  return { f, state, calls, runs, desktop, start, files, root, server, methods, phone, mobile };
 }
+
+test("a paired viewer joins the desktop child without borrowing a window or another socket", async () => {
+  const { f, calls, runs, start, desktop, mobile, phone } = await setup();
+  const { sessionId, target, view } = await start();
+  const { hostId } = f.scope;
+  const connectPhone = () => {
+    const lifetime = new AbortController();
+    const authority = {
+      ...phone(),
+      version: 3 as const,
+      connection: lifetime.signal,
+      historyVisible: async (id: string) => id === f.scope.sessionId,
+      writable: (id: string) => id === f.scope.sessionId,
+    };
+    return { lifetime, authority };
+  };
+  const { lifetime, authority } = connectPhone();
+  const other = connectPhone().authority;
+  const key = { ...f.scope, sessionId, operationId: "phone", inputId: "phone" };
+  const input = { ...key, channel: "session", input: { text: "from phone", target } };
+  const stop = "session-v2/sessions/stop";
+  const cancel = { ...f.scope, sessionId, target, expectedRunId: "run" };
+  const receipt = "session-v2/sessions/getInputReceipt";
+  const read = "session-v2/sessions/open";
+  const address = { hostId, sessionId };
+  expect(
+    await mobile("session-v2/sessions/inputCapabilities", { hostId }, authority),
+  ).toMatchObject({ result: { quickChat: true, drafts: false } });
+  expect(await mobile(open, f.scope, { ...authority, writable: () => false })).toHaveProperty(
+    "error",
+  );
+  expect(await mobile(open, { ...f.scope, draftId: "forged" }, authority)).toHaveProperty("error");
+  const joined = sessionV3[open].result.parse(result(await mobile(open, f.scope, authority)));
+  if (joined.kind !== "open") throw Error("missing phone view");
+  expect(joined.childSessionId).toBe(sessionId);
+  expect(joined.ref).toBe(view.ref);
+  expect(joined.viewId).not.toBe(view.viewId);
+  expect(await mobile(read, address, authority)).toHaveProperty("result");
+  expect(
+    await mobile(
+      submit,
+      { ...input, input: { ...input.input, attachments: [{ path: "/private" }] } },
+      authority,
+    ),
+  ).toHaveProperty("error");
+  expect(await mobile(submit, input, authority)).toMatchObject({
+    result: { receipt: { status: "accepted" } },
+  });
+  expect(await mobile(submit, input, authority)).toMatchObject({
+    result: { receipt: { status: "accepted" } },
+  });
+  expect(await mobile(receipt, key, authority)).toMatchObject({ result: { status: "accepted" } });
+  expect(await mobile(stop, cancel, authority)).toEqual({ result: { stopped: true } });
+  lifetime.abort();
+  for (const viewer of [other, authority]) {
+    for (const [method, params] of [
+      [submit, input],
+      [receipt, key],
+      [stop, cancel],
+      [read, address],
+    ] as const)
+      expect(await mobile(method, params, viewer)).toHaveProperty("error");
+  }
+  expect(runs).toHaveLength(1);
+  expect(calls).toEqual(["stop:" + sessionId]);
+  const restored = sessionV3[open].result.parse(
+    result(await mobile(open, { ...f.scope, ref: view.ref }, other)),
+  );
+  if (restored.kind !== "open") throw Error("missing restored view");
+  const close = "session-v2/sessions/closeQuickChat";
+  result(await desktop(close, { ...f.scope, ref: view.ref, viewId: view.viewId }));
+  expect(calls).toHaveLength(1);
+  result(await mobile(close, { ...f.scope, ref: view.ref, viewId: restored.viewId }, other));
+  expect(calls.at(-1)).toBe("dispose:" + sessionId);
+});
 
 test("each child run gets current parent choices, and parent deletion seals the view first", async () => {
   const { f, state, calls, runs, start, files, root } = await setup();

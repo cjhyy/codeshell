@@ -12,15 +12,19 @@ export interface QuickChatOperation {
   signal: AbortSignal;
 }
 
+/** A private phone connection has no workbench identity. */
+export type QuickChatContext = Pick<HostRequestContext, "assertCurrent" | "progress"> &
+  Partial<Pick<HostRequestContext, "identity">>;
+
 export interface QuickChatEndpoints {
   service: QuickChatService;
   dispatch(
-    context: HostRequestContext,
+    context: QuickChatContext,
     operation: QuickChatOperation,
     params: Record<string, unknown>,
   ): Promise<unknown>;
   stop(
-    context: HostRequestContext,
+    context: Pick<HostRequestContext, "assertCurrent">,
     sessionId: string,
     expectedRunId: string,
   ): Promise<{ stopped: boolean }>;
@@ -45,7 +49,8 @@ export async function withQuickChat<T>(
       if (
         operation.signal.aborted ||
         !authority.visible(sessionId) ||
-        !authority.visible(access.sessionId)
+        !authority.visible(access.sessionId) ||
+        authority.writable?.(access.sessionId) === false
       )
         throw new HostRevokedError();
     };
@@ -54,9 +59,16 @@ export async function withQuickChat<T>(
       {
         ...authority,
         quickGrant: operation.grant,
+        // The public catalog intentionally hides the child. Recheck the parent
+        // here, and the child's proof and generation through the grant.
+        historyVisible:
+          authority.historyVisible &&
+          (async (id) => id === sessionId || authority.historyVisible!(id)),
         assertCurrent: current,
         async projects(id) {
           const projects = await authority.projects(id);
+          if (authority.historyVisible && !(await authority.historyVisible(access.sessionId)))
+            throw new HostRevokedError();
           current();
           if (
             !projects.some(

@@ -3,9 +3,11 @@ import { OutputAudienceConnections } from "./output-audience-connections.js";
 import { isRootMigrationReply, rootMigrationRequestPrefix } from "../shared/project-migration.js";
 import {
   handleRendererCommand,
+  prepareQuickChatRun,
+  type RendererCommandDeps,
   type DirectAdmission,
 } from "./desktop-host/main-renderer-ingress.js";
-import type { WorkbenchAdmission, WorkbenchRequest } from "./desktop-host/ingress-wire.js";
+import type { WorkbenchAdmission, HostWorkerRequest } from "./desktop-host/ingress-wire.js";
 import type { DesktopWorkerDriver } from "./desktop-host/worker-wire.js";
 import { isBackgroundWorkChange, type BackgroundWorkChange } from "@cjhyy/code-shell-core/internal";
 import { WorkerCredentialInputs } from "./worker-credential-inputs.js";
@@ -331,7 +333,8 @@ export class AgentBridge implements PetStateBridge {
   private readonly audiences = new OutputAudienceConnections((bindings) =>
     this.core.hostedOutput?.setOutputAudiences(bindings),
   );
-  readonly mobileOutput: Pick<OutputAudienceConnections, "setViewers" | "setMobileSink"> = this.audiences;
+  readonly mobileOutput: Pick<OutputAudienceConnections, "setViewers" | "setMobileSink"> =
+    this.audiences;
   private deltaReaders = new Map<string, number>();
   private mimiSessionId?: string;
   private petWindows = new Set<BrowserWindow>();
@@ -366,11 +369,17 @@ export class AgentBridge implements PetStateBridge {
    * the renderer's single run/permission path rather than a second runtime.
    */
   private readonly outboundTaps = new Set<
-    (line: string, snapshotEntry?: SnapshotEntry & { sessionId: string; epoch: string }, hosted?: boolean) => void
+    (
+      line: string,
+      snapshotEntry?: SnapshotEntry & { sessionId: string; epoch: string },
+      hosted?: boolean,
+    ) => void
   >();
   // Kept separate from worker taps: native streams, RPC replies and approvals
   // must not be duplicated or impersonated by an in-Main producer.
-  private readonly ownedExternalTaps = new Set<(entry: OwnedExternalStreamEntry, hosted?: boolean) => void>();
+  private readonly ownedExternalTaps = new Set<
+    (entry: OwnedExternalStreamEntry, hosted?: boolean) => void
+  >();
   /** Every committed external-runtime event, owner window or not (Mimi notices). */
   private readonly externalSessionTaps = new Set<ExternalSessionStreamListener>();
   private readonly ownedExternalOutputSources = new Map<string, MainOutputSource>();
@@ -464,7 +473,11 @@ export class AgentBridge implements PetStateBridge {
       sessionId: string,
       webContentsId: number,
     ) => void,
-    onSessionPanelOwnerChanged?: (sessionId: string, webContentsId: number | null, externalRelease?: boolean) => void,
+    onSessionPanelOwnerChanged?: (
+      sessionId: string,
+      webContentsId: number | null,
+      externalRelease?: boolean,
+    ) => void,
     private readonly onSessionsChanged?: (ids: string[]) => void,
     private readonly onUserRunAccepted?: (id: string) => void,
     createDriver: (options: WorkerBridgeCoreOptions) => DesktopWorkerDriver = (options) =>
@@ -594,20 +607,30 @@ export class AgentBridge implements PetStateBridge {
       | undefined;
     if (
       message?.method === "desktop/goalControlClaim" &&
-      handleGoalControlClaim(this, message, () => this.workerGeneration(), (reply) =>
-        this.core.sendLine(reply),
+      handleGoalControlClaim(
+        this,
+        message,
+        () => this.workerGeneration(),
+        (reply) => this.core.sendLine(reply),
       )
     )
       return;
     if (this.steerReadiness.consume(message)) return;
     if (consumeWorkerPerfLine(message)) return;
-    if (this.workerRuns.consumeScopedStop(message, (sessionId) => {
-      notifyRunInterrupted(sessionId);
-      cancelBrowserRunForSession(sessionId);
-    }, (sessionId) => {
-      notifyRunStopRequested(sessionId);
-      cancelBrowserRunForSession(sessionId);
-    })) return;
+    if (
+      this.workerRuns.consumeScopedStop(
+        message,
+        (sessionId) => {
+          notifyRunInterrupted(sessionId);
+          cancelBrowserRunForSession(sessionId);
+        },
+        (sessionId) => {
+          notifyRunStopRequested(sessionId);
+          cancelBrowserRunForSession(sessionId);
+        },
+      )
+    )
+      return;
     if (message?.method === "host/backgroundWorkChanged") {
       if (message.id === undefined && isBackgroundWorkChange(message.params))
         this.onWorkerBackgroundWorkChanged?.(message.params);
@@ -630,7 +653,8 @@ export class AgentBridge implements PetStateBridge {
     if (this.routePetReportLine(line, parsedLine)) return;
     // Private child prompts travel on authorized document ports only.
     if (
-      (message?.method === "agent/approvalRequest" || message?.method === "agent/approvalResolved") &&
+      (message?.method === "agent/approvalRequest" ||
+        message?.method === "agent/approvalResolved") &&
       isHostQuickChatId((message.params as { sessionId?: unknown } | undefined)?.sessionId)
     )
       return;
@@ -681,7 +705,12 @@ export class AgentBridge implements PetStateBridge {
     if (!this.core.hostedOutput) this.snapshots.onWorkerExit(ids);
   }
 
-  private observeHostedOutput({ origin, envelope, line, queuedAtTerminal }: OutputPublication): void {
+  private observeHostedOutput({
+    origin,
+    envelope,
+    line,
+    queuedAtTerminal,
+  }: OutputPublication): void {
     const { sessionId, event, seq, epoch } = envelope;
     if (origin === "worker") {
       if (!line) return;
@@ -1053,15 +1082,19 @@ export class AgentBridge implements PetStateBridge {
   }
 
   private admitWorkbenchCommand(
-    request: WorkbenchRequest,
+    request: HostWorkerRequest,
     assertCurrent: () => void,
   ): Promise<WorkbenchAdmission> {
     assertCurrent();
+    const { method, params, identity } = request;
+    const line = JSON.stringify({ jsonrpc: "2.0", id: request.id, method, params });
+    if (request.quickChat && method === "agent/run")
+      return Promise.resolve(prepareQuickChatRun(this.rendererCommandDeps(), line, assertCurrent));
+    if (!identity) throw Error("Missing workbench identity");
     const window = [...this.windows].find(
-      (w) => !w.isDestroyed() && w.webContents.id === request.identity.webContentsId,
+      (w) => !w.isDestroyed() && w.webContents.id === identity.webContentsId,
     );
     if (!window) throw new Error("Workbench window was closed");
-    const { method, params } = request;
     const assertSessionOwner = () => {
       assertCurrent();
       for (const id of [params.sessionId, params.sourceSessionId, params.targetSessionId]) {
@@ -1072,11 +1105,9 @@ export class AgentBridge implements PetStateBridge {
       }
     };
     assertSessionOwner();
-    const line = JSON.stringify({ jsonrpc: "2.0", id: request.id, method, params });
     return new Promise((resolve, reject) => {
       try {
         this.handleRendererCommand(window.webContents, line, {
-          quickChat: request.quickChat,
           facts: {},
           assertCurrent: assertSessionOwner,
           reply: resolve,
@@ -1092,29 +1123,28 @@ export class AgentBridge implements PetStateBridge {
     line: string,
     direct?: DirectAdmission,
   ): Promise<void> {
-    return handleRendererCommand(
-      {
-        agentRunMetadataDeps: () => this.agentRunMetadataDeps(),
-        claimSessionPanelOwner: (id, owner) => this.claimSessionPanelOwner(id, owner),
-        core: this.core,
-        externalGoalRpcHandler: this.externalGoalRpcHandler,
-        goalControlOwner: this,
-        handleAgentRunMetadata: (p) => this.handleAgentRunMetadata(p),
-        publishFallbackReply: (l) => this.publishFallbackReply(l),
-        quickChatForkLifecycle: this.quickChatForkLifecycle,
-        quickChatForkRouter: this.quickChatForkRouter,
-        safeSend: (c, p) => this.safeSend(c, p),
-        sessionMainRootMigrationClaims: this.sessionMainRootMigrationClaims,
-        sessionsForFallback: () => this.sessionsForFallback(),
-        tentativeRunsByRequest: this.tentativeRunsByRequest,
-        webConfiguration: this.webConfiguration,
-        windows: this.windows,
-        workerGeneration: () => this.workerGeneration(),
-      },
-      sender,
-      line,
-      direct,
-    );
+    return handleRendererCommand(this.rendererCommandDeps(), sender, line, direct);
+  }
+
+  private rendererCommandDeps(): RendererCommandDeps {
+    return {
+      agentRunMetadataDeps: () => this.agentRunMetadataDeps(),
+      claimSessionPanelOwner: (id, owner) => this.claimSessionPanelOwner(id, owner),
+      core: this.core,
+      externalGoalRpcHandler: this.externalGoalRpcHandler,
+      goalControlOwner: this,
+      handleAgentRunMetadata: (p) => this.handleAgentRunMetadata(p),
+      publishFallbackReply: (l) => this.publishFallbackReply(l),
+      quickChatForkLifecycle: this.quickChatForkLifecycle,
+      quickChatForkRouter: this.quickChatForkRouter,
+      safeSend: (c, p) => this.safeSend(c, p),
+      sessionMainRootMigrationClaims: this.sessionMainRootMigrationClaims,
+      sessionsForFallback: () => this.sessionsForFallback(),
+      tentativeRunsByRequest: this.tentativeRunsByRequest,
+      webConfiguration: this.webConfiguration,
+      windows: this.windows,
+      workerGeneration: () => this.workerGeneration(),
+    };
   }
 
   private cwdForSessionOrThrow(sessionId: string): string {
@@ -2035,18 +2065,25 @@ export class AgentBridge implements PetStateBridge {
       this.core.workerGeneration?.() ?? epoch,
       () => this.buildLatestCredentialSnapshot(),
       () => this.credentialSnapshotRevision,
-      (line) => this.core.hasLiveWorker() && epoch === this.localOAuthLinkEpoch && this.core.sendLine(line),
+      (line) =>
+        this.core.hasLiveWorker() && epoch === this.localOAuthLinkEpoch && this.core.sendLine(line),
     );
   }
 
   private buildLatestCredentialSnapshot(): Promise<CredentialSnapshot> {
-    return buildCredentialSnapshot([...this.credentialSnapshotCwds], ++this.credentialSnapshotRevision, true);
+    return buildCredentialSnapshot(
+      [...this.credentialSnapshotCwds],
+      ++this.credentialSnapshotRevision,
+      true,
+    );
   }
 
   async drainLinkCleanup(ids: readonly string[]): Promise<void> {
     if (!this.core.hasLiveWorker() || !ids.length) return;
     await (this.credentialInputs ??= new WorkerCredentialInputs()).drainLinks(
-      ids, () => this.workerGeneration(), () => this.buildLatestCredentialSnapshot(),
+      ids,
+      () => this.workerGeneration(),
+      () => this.buildLatestCredentialSnapshot(),
       (line) => this.core.hasLiveWorker() && this.core.sendLine(line),
     );
   }
@@ -2467,7 +2504,9 @@ export class AgentBridge implements PetStateBridge {
   }
 
   /** Observe each committed external-runtime entry, whether or not a Desktop window shows it. */
-  subscribeOwnedExternalStream(tap: (entry: OwnedExternalStreamEntry, hosted?: boolean) => void): () => void {
+  subscribeOwnedExternalStream(
+    tap: (entry: OwnedExternalStreamEntry, hosted?: boolean) => void,
+  ): () => void {
     this.ownedExternalTaps.add(tap);
     return () => this.ownedExternalTaps.delete(tap);
   }
@@ -2816,7 +2855,11 @@ export class AgentBridge implements PetStateBridge {
     );
   }
 
-  private publishOwnedExternalEvent(sessionId: string, event: unknown, queuedAtTerminal?: number): boolean {
+  private publishOwnedExternalEvent(
+    sessionId: string,
+    event: unknown,
+    queuedAtTerminal?: number,
+  ): boolean {
     this.workerRuns.observeExternal(sessionId, event);
     observeComputerUseRunEvent(sessionId, event);
     const entry = publishOwnedExternalStream(

@@ -97,6 +97,10 @@ export type MobileHostReadMethod =
   | "initialize"
   | "session-v2/projects/list"
   | SessionInputMethod
+  | "session-v2/sessions/inputCapabilities"
+  | "session-v2/sessions/openQuickChat"
+  | "session-v2/sessions/closeQuickChat"
+  | "session-v2/sessions/stop"
   | SessionHistoryReadMethod
   | SessionDirectoryMethod
   | typeof mobileReadWorkspaceFile;

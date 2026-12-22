@@ -608,6 +608,40 @@ class WorkerTestPort extends EventEmitter {
   }
 }
 
+test("only private restricted child runs can be admitted without a workbench", async () => {
+  const client = new DesktopHostWorkerClient({ entryPath: "/internal/worker" });
+  const port = new WorkerTestPort();
+  const accepted: string[] = [];
+  client.setIngress({
+    async prepare(request, current) {
+      current();
+      accepted.push(request.id);
+      return { type: "reply", result: true };
+    },
+    async settled() {},
+  });
+  client.bind(port);
+  for (const [id, sessionId, behaviorMode] of [
+    ["child", "qchat-host-owned", "quickChatRestricted"],
+    ["parent", "s-parent", "quickChatRestricted"],
+    ["unrestricted", "qchat-host-owned", "default"],
+  ]) {
+    port.notice({
+      type: "renderer-prepare",
+      call: 1,
+      request: {
+        id,
+        method: "agent/run",
+        quickChat: true,
+        sessionProtocol: 3,
+        params: { sessionId, behaviorMode },
+      },
+    });
+  }
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(accepted).toEqual(["child"]);
+});
+
 test("Quick Chat cleanup is limited to reserved children on the current Host port", async () => {
   const client = new DesktopHostWorkerClient({ entryPath: "/internal/worker" });
   const ready = Promise.withResolvers<void>();

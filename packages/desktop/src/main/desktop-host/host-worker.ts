@@ -22,7 +22,7 @@ import { rendererRunFactReader } from "./renderer-run-facts.js";
 import { WorkerCommandError, type DesktopHostServer } from "./server.js";
 import { routeAudienceOutput } from "../../host/composition/output-audiences.js";
 import type { OutputAudiences } from "../../shared/output-audiences.js";
-import type { WorkbenchAdmission, WorkbenchRequest } from "./ingress-wire.js";
+import type { WorkbenchAdmission, HostWorkerRequest } from "./ingress-wire.js";
 import { WorkerRunOperations } from "./worker-run-operations.js";
 import type { HostRunOperations } from "../../host/composition/run-operations.js";
 import type { OutputHistoryFence } from "../../shared/output-history-fence.js";
@@ -34,7 +34,7 @@ import { parseWorkerLine, type ParsedWorkerLine } from "../worker-line.js";
 import type { WorkerCommand, WorkerNotice, WorkerPort } from "./worker-wire.js";
 
 /** A person's own decision is marked `manual` by the window; the marker stops at the Host. */
-function withoutManualMarker(request: WorkbenchRequest) {
+function withoutManualMarker(request: HostWorkerRequest) {
   const params: unknown = request.params;
   if (request.method !== "agent/approve" || !params || typeof params !== "object")
     return { request, manual: false };
@@ -214,7 +214,7 @@ export function bindHostWorker(
     }
   });
   function nativeAdmission(
-    request: WorkbenchRequest | import("./ingress-wire.js").ExternalWorkbenchRequest
+    request: HostWorkerRequest | import("./ingress-wire.js").ExternalWorkbenchRequest
       | { method: "quick-chat-dispose"; sessionId: string },
   ) {
     const call = ++nextAdmission;
@@ -519,7 +519,7 @@ export function bindHostWorker(
       return admission.result;
     },
     async rendererCommand(
-      input: WorkbenchRequest,
+      input: HostWorkerRequest,
       current: () => void,
       beforeDispatch = current,
       /** Marks the command as possibly in effect; called once, right before that. */
@@ -560,7 +560,7 @@ export function bindHostWorker(
           "agent/query",
         ].includes(request.method);
       // Main's admission already acts (stop signals, Goal control, run claims).
-      if (input.quickChat && !local) throw new Error("Quick Chat worker unavailable");
+      if (!quick && input.quickChat && !local) throw new Error("Quick Chat worker unavailable");
       if (!local) sent();
       const admission: WorkbenchAdmission = local
         ? { type: "dispatch", id: request.id, generation }

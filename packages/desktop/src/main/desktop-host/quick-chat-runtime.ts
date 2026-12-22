@@ -114,7 +114,7 @@ export function desktopQuickChats(options: Options): QuickChatEndpoints {
       const { text, displayText, attachments, clientMessageId, sessionInputToken } = params;
       return worker().rendererCommand(
         {
-          identity: context.identity,
+          ...(context.identity ? { identity: context.identity } : { quickChat: true as const }),
           id: "workbench:" + randomUUID(),
           method: "agent/run",
           sessionProtocol: 3,

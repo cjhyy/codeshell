@@ -1,3 +1,4 @@
+import { mobileSessionViews } from "./mobile-session-views.js";
 import { bindMobileLive } from "./mobile-session-live.js";
 import { releaseDirectoryWorkspace, directoryStorage } from "./session-directory.js";
 import { setSessionArchiveAuthority, sessionArchiveTime } from "../session-archive-authority.js";
@@ -654,6 +655,7 @@ const sessionReads = sessionV2Methods(
   },
 );
 
+const phoneViews = mobileSessionViews(sessionReads, mobileSessionAuthority);
 const business = new HostBusinessCalls({
   "session/admitRun": async (request) => {
     const { admission } = await runAdmissions.admit(request);
@@ -684,23 +686,7 @@ const business = new HostBusinessCalls({
       },
       projectId,
     ),
-  "mobile/sessionV2Read": (
-    { deviceId, method, params, draft, sessionVersion, viewerId, push, sessionPush },
-    grant,
-  ) =>
-    sessionReads.mobileRead(
-      method,
-      params,
-      {
-        ...mobileSessionAuthority(deviceId, grant.assertCurrent),
-        ...(viewerId && { key: viewerId }),
-        version: sessionVersion,
-        push,
-        sessionPush,
-        permit: grant.permit,
-      },
-      draft,
-    ),
+  ...phoneViews.operations,
   "mobile/sessionV2Reserve": ({ deviceId, params, draft }, grant) =>
     sessionReads.mobileReserve(params, mobileSessionAuthority(deviceId, grant.assertCurrent), draft),
   "mobile/sessionV2Reject": async (params, grant) => {
@@ -955,7 +941,9 @@ parent.on("message", ({ data, ports }) => {
       if (closed || stopping) throw new HostRevokedError();
     });
     bindMobileLive(electronPrivatePort(port), hostId, sessionReads.liveSource, (params, refresh) =>
-      sessionReads.liveRead({ ...mobile, version: 3, key: viewerId }, params, refresh),
+      sessionReads.liveRead({
+        ...mobile, ...phoneViews.access(deviceId, viewerId), version: 3, key: viewerId,
+      }, params, refresh),
     );
     return;
   }

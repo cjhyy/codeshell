@@ -38,12 +38,11 @@ import {
 import type { WebConfigurationGate } from "../web-configuration-gate.js";
 
 export interface DirectAdmission {
-  quickChat?: true;
   facts: RendererRunFacts;
   assertCurrent(): void;
   reply(admission: WorkbenchAdmission): void;
 }
-interface RendererCommandDeps {
+export interface RendererCommandDeps {
   agentRunMetadataDeps(): AgentRunMetadataDeps;
   claimSessionPanelOwner(sessionId: string, id: number): void;
   core: DesktopWorkerDriver;
@@ -60,6 +59,38 @@ interface RendererCommandDeps {
   webConfiguration: WebConfigurationGate;
   windows: ReadonlySet<BrowserWindow>;
   workerGeneration(): number;
+}
+
+/** This path has no window effects. Both the paired phone and a local view
+ * must present Host-validated parent settings again before the actual send. */
+export function prepareQuickChatRun(
+  deps: RendererCommandDeps,
+  line: string,
+  current: () => void,
+): WorkbenchAdmission {
+  const facts: RendererRunFacts = {};
+  const prepared = prepareAgentRunMetadata(
+    line,
+    { origin: "renderer", producer: "agent:msg" },
+    captureRendererRunFacts(deps.agentRunMetadataDeps(), facts),
+  );
+  const { parsed, sessionId } = prepared;
+  if (
+    !sessionId ||
+    !isHostQuickChatId(sessionId) ||
+    parsed.method !== "agent/run" ||
+    parsed.params?.sessionId !== sessionId ||
+    !("behaviorMode" in parsed.params) ||
+    parsed.params.behaviorMode !== "quickChatRestricted"
+  )
+    throw Error("Invalid Quick Chat run");
+  current();
+  assertOutputHistoryWriteAvailable(sessionId);
+  if (deps.webConfiguration.runBlocked || deps.sessionMainRootMigrationClaims.has(sessionId))
+    throw Error("Quick Chat workspace is changing");
+  const id = JSON.parse(deps.handleAgentRunMetadata(prepared)).id;
+  if (!deps.core.canSend()) throw Error("Quick Chat worker unavailable");
+  return { type: "dispatch", id, generation: deps.workerGeneration(), facts };
 }
 
 export async function handleRendererCommand(
@@ -119,8 +150,7 @@ export async function handleRendererCommand(
   }
   const parsed = prepared.parsed;
   if (direct) direct.assertCurrent();
-  const side = direct?.quickChat && parsed.method === "agent/run" && isHostQuickChatId(parsed.params?.sessionId);
-  if (!side && [parsed.params?.sessionId, parsed.params?.sourceSessionId,
+  if ([parsed.params?.sessionId, parsed.params?.sourceSessionId,
       parsed.params?.targetSessionId].some(isHostQuickChatId)) {
     if (parsed.id !== undefined && !sender.isDestroyed())
       target.send("agent:msg", JSON.stringify({
@@ -221,7 +251,7 @@ export async function handleRendererCommand(
   // don't re-serialize on the hot path.
   let outLine = line;
   const quickChatRunId = quickChatRunSessionId(parsed);
-  if (quickChatRunId && !side) {
+  if (quickChatRunId) {
     const request = quickChatRunRequest(parsed, sender.id);
     if (!request || deps.quickChatForkLifecycle?.isClaimActive?.(request) !== true) {
       if (parsed.id !== undefined && !sender.isDestroyed()) {
@@ -249,7 +279,7 @@ export async function handleRendererCommand(
   if (parsed.method === "agent/run") {
     outLine = deps.handleAgentRunMetadata(prepared);
     const owner = BrowserWindow.fromWebContents(sender);
-    if (!side && prepared.sessionId && owner && deps.windows.has(owner)) {
+    if (prepared.sessionId && owner && deps.windows.has(owner)) {
       // The renderer-driven case. Sessions driven from elsewhere (main-owned,
       // external Agent Runtime) never reach this line and must claim
       // ownership explicitly — same method, so there is one code path.

@@ -17,6 +17,7 @@ import {
   type MobileTaskInboxSource,
 } from "../mobile-remote/background-tasks.js";
 import { taskInboxEnabled } from "../task-inbox/task-host-reads.js";
+import { phoneQuickChatView } from "../mobile-remote/quick-chat-view.js";
 import { createMobileQuickChat } from "../mobile-remote/quick-chat.js";
 import { listDiskSessions } from "@cjhyy/code-shell-server/storage";
 import { hostname } from "node:os";
@@ -165,6 +166,11 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
     key: SessionInputKey,
     signal: AbortSignal,
   ) => mobileOrchestrator.captureSessionV2Input(viewer, device, key, signal);
+  const quickView = phoneQuickChatView({
+    capture: (...args) => mobileOrchestrator.captureDirectoryWrite(...args),
+    read: (input, signal) => desktopHost.callBusiness("mobile/sessionV2Read", input, signal),
+    drop: (input) => desktopHost.callBusiness("mobile/dropSessionView", input),
+  });
   const mobileRemote = new RemoteHostManager({
     pushGateway: mobilePush,
     sessionRead: {
@@ -188,6 +194,8 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
             input,
             lifetime,
           );
+        const side = quickView({ ...input, method }, lifetime);
+        if (side) return side;
         if (method !== "session-v2/sessions/submitInput") {
           if (
             method === "session-v2/sessions/updateSettings" ||
@@ -338,7 +346,11 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
       // The remote host tags authenticated events with both the device id and a
       // per-socket viewer id. Device state/replies remain shared per phone, while
       // transcript ownership follows the exact tab that subscribed.
-      await mobileOrchestrator.handleMobileClientEvent(event as AuthenticatedMobileClientEvent);
+      const command = event as AuthenticatedMobileClientEvent;
+      const verified = mobileOrchestrator.handleMobileClientEvent(command);
+      if (command.type === "session.select" && command.viewerId)
+        await quickView.selecting(command.viewerId, verified);
+      else await verified;
     },
   });
   const pendingMobileApprovals = nativePendingApprovals(desktopHost.callBusiness);

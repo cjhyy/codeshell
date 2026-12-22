@@ -12,6 +12,16 @@ export interface WorkbenchRequest {
   /** Private Host → Main attestation. Never copied from a field in params. */
   quickChat?: true;
 }
+/** The only command a paired viewer can issue through this private wire.
+ * The Host has already bound the child to its parent and to a live view. */
+export type HostWorkerRequest = WorkbenchRequest | {
+  identity?: never;
+  id: string;
+  method: "agent/run";
+  params: Record<string, unknown>;
+  quickChat: true;
+  sessionProtocol: 3;
+};
 export type ExternalWorkbenchRequest = Omit<WorkbenchRequest, "method"> & {
   method: "external/start";
   /** Only the Host can bind an external creation to a reserved input. */
@@ -22,6 +32,6 @@ export type WorkbenchAdmission =
   | { type: "reply"; result?: unknown; error?: { code: number; message: string; data?: unknown } };
 
 export interface WorkbenchIngressAdapter {
-  prepare(request: WorkbenchRequest, assertCurrent: () => void): Promise<WorkbenchAdmission>;
+  prepare(request: HostWorkerRequest, assertCurrent: () => void): Promise<WorkbenchAdmission>;
   settled(line: string): Promise<void>;
 }

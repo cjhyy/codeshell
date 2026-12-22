@@ -1224,11 +1224,13 @@ export class RemoteHostManager extends EventEmitter {
     const { session } = reader;
     // A phone uses a device-bound selection to authorize its first input.
     // Never expose the workbench draft issuer through this transport.
-    if (method === "session-v2/sessions/prepareDraft" ||
-        method === "session-v2/sessions/openQuickChat" ||
-        method === "session-v2/sessions/closeQuickChat" ||
-        method === "session-v2/sessions/stop" ||
-        method === "session-v2/sessions/inputCapabilities")
+    const viewCommand =
+      method === "session-v2/sessions/openQuickChat" ||
+      method === "session-v2/sessions/closeQuickChat" ||
+      method === "session-v2/sessions/stop" ||
+      method === "session-v2/sessions/inputCapabilities";
+    const viewGrant = viewCommand && session.readGrant("session-v2/sessions/open");
+    if (method === "session-v2/sessions/prepareDraft" || (viewCommand && !viewGrant))
       return refuse(-32601, "Session method not available");
     const mobileOnly =
       method === mobilePrepareInputAttachments || method === mobileReadWorkspaceFile;
@@ -1288,7 +1290,8 @@ export class RemoteHostManager extends EventEmitter {
       if (
         !finish &&
         method !== mobilePrepareInputAttachments &&
-        (session.version !== version || session.readGrant(readMethod) !== grant)
+        (session.version !== version || session.readGrant(readMethod) !== grant ||
+          (viewGrant && session.readGrant("session-v2/sessions/open") !== viewGrant))
       ) {
         refuse(-32601, "Session method not available");
         return;
