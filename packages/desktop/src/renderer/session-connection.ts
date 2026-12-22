@@ -214,7 +214,12 @@ export function captureWorkbenchPort() {
         if (owner.registrations.get(id) === bind) owner.registrations.delete(id);
       };
     },
-    async configure(sessionId: string, projectId: string | null, patch: SessionSettingsPatch) {
+    async configure(
+      sessionId: string,
+      projectId: string | null,
+      patch: SessionSettingsPatch,
+      intent: "edit" | "confirm" = "edit",
+    ) {
       verify();
       const queue = queues.get(hello) ?? new SessionSettingsQueue();
       queues.set(hello, queue);
@@ -233,6 +238,15 @@ export function captureWorkbenchPort() {
             row.link === "observing"
           )
             throw Error("Session is not writable");
+          const matches = (settings: SessionSettingsPatch) =>
+            Object.entries(patch).every(
+              ([field, value]) => (settings[field as keyof SessionSettingsPatch] ?? null) === value,
+            );
+          // A picker write can settle during the launch's capability check,
+          // before the directory retires the optimistic choice. Only skip a
+          // launch confirmation, never an explicit edit or a default match.
+          if (intent === "confirm" && matches(row.settings) &&
+              (patch.model === undefined || row.modelSource === undefined)) return;
           const result = await owner.client.updateSettings({
             hostId: hello.hostId,
             sessionId,
@@ -240,13 +254,7 @@ export function captureWorkbenchPort() {
             ...patch,
           });
           verify();
-          if (
-            Object.entries(patch).some(
-              ([field, value]) =>
-                (result.settings[field as keyof SessionSettingsPatch] ?? null) !== value,
-            )
-          )
-            throw Error("Session settings changed");
+          if (!matches(result.settings)) throw Error("Session settings changed");
         } finally {
           reader.close();
         }

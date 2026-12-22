@@ -778,7 +778,7 @@ export function useRunController({
         await port.configure(engineSessionId, targetProjectId, {
           ...(modelEdit && { model: modelEdit, effort: sendEffort ?? null }),
           ...(permissionEdit && { permission: opts.permissionMode ?? null }),
-        });
+        }, "confirm");
         verifyTarget();
         if (
           permissionEdit &&

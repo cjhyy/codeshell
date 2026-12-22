@@ -20,6 +20,8 @@ export type HistorySeed = {
   title?: string;
   updatedAt: number;
   model?: string;
+  settings?: SessionDirectoryEntry["settings"];
+  modelSource?: SessionDirectoryEntry["modelSource"];
   projectId?: string;
   archivedAt?: number;
   parentSessionId?: string;
@@ -50,6 +52,8 @@ export function historyBridge(options: {
       projectId: s.projectId ?? "p",
       sessionId: s.id,
       title: s.title ?? s.id,
+      ...(s.settings && { settings: s.settings }),
+      ...(s.modelSource && { modelSource: s.modelSource }),
       ...(s.model && { effective: { model: s.model } }),
       lastActivityAt: s.updatedAt,
       archivedAt: s.archivedAt,
