@@ -68,16 +68,20 @@ flowchart TB
 
 第 1 步由 Host 统一管理归属、上下文和设置继承、独立执行与清理，先用原生引擎跑通。客户端只表达“在会话 X 里快聊”。隐藏的临时会话属于 Host 内部存储。外部引擎快聊可以后接。适配器明确声明不支持时，Host 返回原因，不能暗换引擎或把问题发到主会话。
 
+**快照与回收边界**。同一个 Host 按主会话创建代次复用快照。首次打开只继承最近一个可验证的完成边界，主会话正在执行的输入留在原处。确实没有已完成内容时可以从空上下文开始。已有完成标记却无法验证游标时，创建失败，不发布空白视图。
+
+最后一个视图显式关闭时，Host 撤销访问，停止执行，等在途操作结束，再清除文件和索引。断线允许重新附着到原引用。丢弃仍未首发的草稿需要原始凭证，先封存草稿再清理子会话。已登记或首发结果未明的会话不能走草稿丢弃流程。重启清扫会接续未完成的回收。
+
 ## 现状与差距
 
-下表记录交接提交 `554569c03` 的基线。任务分支 `codex/session-v2/write-side` 后续将桌面首发与目标输入并入 `submitInput`。桌面与配对手机通过 Session Client 打开同一主会话下的原生快聊，Host 按连接授权、继承设置、清理子数据。手机只从已登记的主会话发送文字，旧 HTTP 直调模型入口已关闭。Hub 接入与真机验收进度见[交接记录](todo/session-unification-handoff-20261222.md)。
+下表记录任务分支 `codex/session-v2/write-side` 第 1 步的范围。各项实现和验收证据见[交接记录](todo/session-unification-handoff-20261222.md)。
 
 | 方面 | 已经统一 | 还没统一 |
 |---|---|---|
 | 客户端 SDK | 桌面、Web Hub、手机和桌面云端页面都用 `packages/session-client`，手机经 `packages/web` 接入 | TUI 没有接入，在 `packages/tui/src/cli/commands/repl.ts` 里自建 Engine 和进程内 `AgentClient` |
 | 历史与同步 | `session-v2/*` 的列表、打开、订阅、增量和按需详情，实现在 `packages/host/src/services/session-*` | 手机上的 CLI 房间仍走 `room.*`、`ccRoom.*` 旧消息 |
-| 发送 | `submitInput` 与持久回执，三个入口共用 `session-input-submission.ts`，见[写入侧说明](todo/session-v2-write-side-20261222.md) | 新会话首次发送、目标输入仍走 `agent/run` 或 `external/send` |
-| 快聊 | 桌面快聊历史走 `session-v2/*`，默认带主会话的上下文，不进会话列表 | 桌面由渲染层管理归属（`ownerBucket`）、创建、继承和清理，支持独立空白快聊，发送走 `agent/run`。手机同名入口自行拼接历史并直调工作区模型，没有主会话归属。 |
+| 发送 | 三端共用 `submitInput` 和持久回执，覆盖桌面原生及外部首发、Goal 设置、继续和答题。见[写入侧说明](todo/session-v2-write-side-20261222.md) | 执行器派发与不带输入的目标控制留到第 2 步统一 |
+| 快聊 | 桌面、配对手机、Web Hub 通过 Session Client 访问原生快聊。各 Host 按父会话代次共享快照，校验视图、继承设置并回收子数据 | 手机和 Web 只发文字，手机须选中已登记的父会话。Hub 暂时拒绝私有交互审批。外部引擎快聊后接 |
 | 追加、停止 | 同一会话按到达顺序交接，停止可以指明轮次 | 仍有 `agent/*`、`external/*` 和手机 `run.stop` 几套命令。Codex 已支持 `turn/steer`，桌面只用它回答正在运行的 Goal 提问，普通追加仍在下一轮处理。Claude 不支持中途插入。 |
 | 排队 | 无 | 桌面在渲染层（`renderer/queuedInput.ts`），手机在主进程（`mobile-remote/turn-queue-host.ts`），两边互相看不到 |
 | 审批 | 待审批计数和提问随会话状态下发 | 桌面主进程、外部运行时、Server 的手机审批和房间审批各有一套处理 |
@@ -90,7 +94,7 @@ flowchart TB
 
 每一步都要能单独交付：先让服务端具备能力，再把各端切过去，最后在同一步里删掉旧路径。
 
-1. **发送收尾与快聊**。首次发送、目标输入并入 `submitInput`。快聊复用提交流程，归属、继承和清理由 Host 负责。见[第 1 步设计草案](todo/session-unification-step1-20261222.md)。
+1. **发送收尾与快聊**。首次发送、目标输入并入 `submitInput`。快聊复用提交流程，归属、继承和清理由 Host 负责。见[第 1 步设计](todo/session-unification-step1-20261222.md)。
 2. **统一操作和 Runtime 接口**。在 `session-v2/*` 下统一发送、追加、停止、重试和 Goal 的请求、结果与能力查询。三家适配器全部接入，移除客户端和 Session Service 的引擎分流。Host 决定追加是否排队，下一步再统一队列的持久化和跨端管理。
 3. **队列归 Host**：排队、取消、调整由 Host 持久保存并广播，删除桌面和手机的本地队列。
 4. **审批归 Host**：一处裁决，先到先得，结果广播给所有端。各引擎的审批请求由 Adapter 转成同一种格式。
