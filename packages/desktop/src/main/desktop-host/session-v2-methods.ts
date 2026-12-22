@@ -1,3 +1,5 @@
+import { withQuickChat, type QuickChatEndpoints, type QuickChatOperation } from "./quick-chat-views.js";
+import type { QuickChatGrant } from "@cjhyy/code-shell-host/session-v2";
 import { externalPromptsReady } from "../external-runtime-approval-turn.js";
 import { desktopDirectoryAuthority, type DesktopDirectory } from "./session-directory.js";
 import { DirectoryError, directoryMethods } from "@cjhyy/code-shell-host/session-v2";
@@ -16,6 +18,7 @@ import {
   sessionDirectoryChanged,
   sessionInputConflict,
   sessionGoalAction,
+  sessionQuickChatInput,
   type SessionInput,
   type SessionInputKey,
   type SessionInputReceipt,
@@ -67,6 +70,8 @@ interface ReadWorkspace {
 }
 
 export interface SessionReadAuthority {
+  connection?: AbortSignal;
+  quickGrant?: QuickChatGrant;
   version?: 3;
   push?: boolean;
   sessionPush?: boolean;
@@ -114,12 +119,14 @@ export type ProjectRead<T> = (
 ) => Promise<T>;
 
 export interface SessionV2Storage {
+  quickChat?: QuickChatEndpoints;
   hostId(): Promise<string>;
   registeredProject(sessionId: string): Promise<string | null>;
   historyIdentity?(
     scope: Pick<SessionInputKey, "hostId" | "projectId" | "sessionId">,
     rootIds: readonly string[],
     mainRoot: string,
+    quickChat?: QuickChatGrant,
   ): Promise<string | null>;
   readHistory?<Command extends SessionHistoryReadCommand>(
     command: Command,
@@ -135,6 +142,8 @@ export interface SessionV2Storage {
     reserve?: boolean,
     draft?: MobileDraftRoot & { draftId?: string },
     rootsWithIdentity?: readonly MobileDraftRoot[],
+    hub?: undefined,
+    quickChat?: QuickChatGrant,
   ): Promise<InputReservation | null>;
   inputEvidence(key: SessionInputKey, token: string): Promise<string | null>;
   /** Records why an input was never accepted. Leaves an accepted one alone. */
@@ -184,6 +193,7 @@ export function sessionV2Methods(
   >();
   const desktop = (ctx: HostRequestContext, input = false): SessionReadAuthority => ({
     key: ctx.identity.webContentsId,
+    connection: ctx.documentSignal,
     principal: "desktop",
     version: ctx.sessionProtocol,
     push: true,
@@ -542,6 +552,8 @@ export function sessionV2Methods(
         reserve,
         draft,
         allowed?.map(({ id, identity }) => ({ rootId: id, identity })),
+        undefined,
+        ctx.quickGrant,
       ),
     );
     if (result.kind === "conflict")
@@ -574,11 +586,74 @@ export function sessionV2Methods(
     return { rootId: primary.id, cwd: primary.path, identity: primary.identity };
   }
 
+  const quick = dispatchDesktop && liveSource ? storage.quickChat : undefined;
+  if (quick) {
+    const open = "session-v2/sessions/openQuickChat";
+    const close = "session-v2/sessions/closeQuickChat";
+    const stop = "session-v2/sessions/stop";
+    reads.set(open, {
+      historyRead: "session-v2",
+      sessionId: (p) => parse(open, p).sessionId,
+      async run(context, params) {
+        const { ref, draftId, ...scope } = parse(open, params);
+        const ctx = await draftAuthority(desktop(context, true), scope.sessionId);
+        return projectRead(scope, ctx, async (_ids, _scope, workspace, current, roots, recheck) => {
+          const root = workspace?.rootId ? roots.find(r => r.id === workspace.rootId) : undefined;
+          if (workspace?.rootId && !root) throw new HostRevokedError();
+          current();
+          const client = {
+            ...scope,
+            ...(root ? { rootId: root.id, identity: root.identity, cwd: root.path } : primaryRoot(roots)),
+            principal: ctx.principal,
+            connection: context.documentSignal,
+            draftId,
+          };
+          const view = await quick.service.open(client, ref);
+          if (view.kind === "unsupported") return view;
+          try {
+            await recheck();
+            current();
+            return { ...scope, kind: view.kind, childSessionId: view.sessionId, viewId: view.viewId, ref: view.ref };
+          } catch (error) {
+            await quick.service.close(client, view);
+            throw error;
+          }
+        });
+      },
+    });
+    reads.set(close, {
+      async run(context, params) {
+        const scope = parse(close, params);
+        const ctx = desktop(context);
+        await assertHost(scope.hostId, ctx);
+        await quick.service.close(
+          { ...scope, principal: ctx.principal, connection: context.documentSignal }, scope,
+        );
+        return { closed: true };
+      },
+    });
+    reads.set(stop, {
+      admission: true,
+      sessionId: (params) => parse(stop, params).sessionId,
+      async run(context, params) {
+        const { target, expectedRunId, ...scope } = parse(stop, params);
+        if (!target) throw new InvalidParams();
+        return withQuickChat(quick, desktop(context, true), scope.sessionId, target.ref, async (ctx, { grant }) =>
+          projectRead(scope, ctx, async (_ids, _scope, _workspace, current) => {
+            if (scope.projectId !== grant.access.projectId) throw new HostRevokedError();
+            current();
+            return quick.stop({ ...context, assertCurrent: current }, scope.sessionId, expectedRunId);
+          }),
+        );
+      },
+    });
+  }
+
   reads.set("session-v2/sessions/inputCapabilities", {
     async run(context, params) {
       const { hostId } = parse("session-v2/sessions/inputCapabilities", params);
       await assertHost(hostId, desktop(context));
-      return { hostId, drafts: canDraft, goals: !!dispatchDesktop, quickChat: false };
+      return { hostId, drafts: canDraft, goals: !!dispatchDesktop, quickChat: !!quick };
     },
   });
   reads.set("session-v2/sessions/prepareDraft", {
@@ -604,8 +679,10 @@ export function sessionV2Methods(
       : ctx;
   }
 
-  async function getReceipt(ctx: SessionReadAuthority, params: unknown, draft?: MobileDraftRoot) {
+  async function getReceipt(ctx: SessionReadAuthority, params: unknown, draft?: MobileDraftRoot): Promise<SessionInputReceipt> {
     const { inputDigest, ...key } = parse("session-v2/sessions/getInputReceipt", params);
+    if (quick && key.sessionId.startsWith("qchat-") && !ctx.quickGrant)
+      return withQuickChat(quick, ctx, key.sessionId, undefined, (bound) => getReceipt(bound, params));
     const authority = await draftAuthority(ctx, key.sessionId);
     return projectRead(key, authority, async (roots, _scope, _workspace, current, allowed) => {
       current();
@@ -637,10 +714,13 @@ export function sessionV2Methods(
     command("session-v2/sessions/submitInput", async (context, params) => {
       const input = parse("session-v2/sessions/submitInput", params);
       const { channel } = input;
-      if (channel === "mobile" || channel === "session" || !dispatchDesktop) throw new InvalidParams();
+      if (channel === "mobile" || !dispatchDesktop) throw new InvalidParams();
+      const side = channel === "session";
+      if (side !== input.sessionId.startsWith("qchat-") || (side && !quick))
+        throw new InvalidParams();
       const draftId = draftTarget(input.input);
       const { target: _target, action, ...intent } = input.input;
-      if ((draftId && !canDraft) || !isOrdinaryWorkInput(channel, input.input))
+      if ((draftId && !canDraft) || (channel !== "session" && !isOrdinaryWorkInput(channel, input.input)))
         throw new InvalidParams("Expected ordinary work session input");
       const goal = action === undefined ? undefined : sessionGoalAction.parse(action);
       const text = channel === "native" ? intent.task : intent.text;
@@ -657,9 +737,8 @@ export function sessionV2Methods(
         intent.projectId !== input.projectId
       )
         throw new HostRevokedError();
-      const ctx = desktop(context, !draftId);
       const key = keyOf(input);
-      const run = (slot: SessionCommandSlot) =>
+      const run = (slot: SessionCommandSlot, ctx: SessionReadAuthority, operation?: QuickChatOperation) =>
         projectRead(key, ctx, async (roots, _scope, currentWorkspace, authorized, allowed, recheck) => {
           const draft = draftId ? { ...primaryRoot(allowed), draftId } : undefined;
           let record!: InputReservation;
@@ -677,8 +756,12 @@ export function sessionV2Methods(
             dispatch: (token) =>
               awaitInputAcceptance((progress) => {
                 assertCurrent();
-                return dispatchDesktop(
-                  channel,
+                const send = (params: Record<string, unknown>, request: HostRequestContext) => {
+                  if (channel !== "session") return dispatchDesktop(channel, params, request);
+                  if (!quick || !operation) throw new HostRevokedError();
+                  return quick.dispatch(request, operation, params);
+                };
+                return send(
                   {
                     ...intent,
                     ...(goal && goalRunFields(goal)),
@@ -733,7 +816,14 @@ export function sessionV2Methods(
           if (answer.status === "unknown" && error) throw error;
           return { receipt: answer };
         });
-      return commands.run(key.sessionId, run);
+      const ctx = desktop(context, !draftId);
+      return commands.run(key.sessionId, (slot) => {
+        if (!side || !quick) return run(slot, ctx);
+        const { target } = sessionQuickChatInput.parse(input.input);
+        return withQuickChat(quick, ctx, key.sessionId, target.ref, (bound, operation) =>
+          run(slot, bound, operation),
+        );
+      });
     }),
   );
 

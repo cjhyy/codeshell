@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { sessionAccessRevoked } from "@cjhyy/code-shell-core/session-v2";
+import { DirectoryError } from "./session-directory-service.js";
 import { SessionCommandQueue } from "./session-input-submission.js";
 import type {
   QuickChatAccess,
@@ -32,6 +34,10 @@ export interface QuickChatRuntime {
 /** A fresh signal for each authenticated connection, not per RPC or window id. */
 export type QuickChatClient = QuickChatAccess & { connection: AbortSignal };
 type ViewKey = { viewId: string; ref: string };
+type Owner = Pick<
+  QuickChatClient,
+  "connection" | "principal" | "sessionId" | "hostId" | "projectId"
+>;
 type View = ViewKey & {
   sessionId: string;
   parentId: string;
@@ -39,11 +45,12 @@ type View = ViewKey & {
   connection: AbortSignal;
   detach(): void;
   lifetime: AbortController;
+  client: QuickChatClient;
 };
 
 const unsupported = { kind: "unsupported", operation: "quickChat" } as const;
 function unavailable(): never {
-  throw Error("Quick Chat is no longer available");
+  throw new DirectoryError(sessionAccessRevoked, "快聊访问已失效");
 }
 
 /** One instance per Host. Only open/close/delete are serialized on the
@@ -82,6 +89,7 @@ export class QuickChatService {
       principal,
       connection,
       lifetime,
+      client: { ...client },
       detach,
       ref,
     });
@@ -133,12 +141,34 @@ export class QuickChatService {
     });
   }
 
-  private owned(client: QuickChatClient, key: ViewKey) {
+  /** On an authenticated port the regular read and receipt RPCs identify
+   * the child. Recover its original parent here, never from caller fields.
+   * The caller still has to recheck the current project and mount. */
+  viewFor(
+    connection: AbortSignal,
+    principal: string,
+    sessionId: string,
+  ): (ViewKey & { client: QuickChatClient }) | undefined {
+    for (const view of this.views.values()) {
+      if (
+        view.connection === connection &&
+        view.principal === principal &&
+        view.sessionId === sessionId &&
+        !this.deleting.has(view.parentId)
+      ) {
+        return { client: { ...view.client }, ref: view.ref, viewId: view.viewId };
+      }
+    }
+  }
+
+  private owned(client: Owner, key: ViewKey) {
     const view = this.views.get(key.viewId);
     return view &&
       view.ref === key.ref &&
       view.connection === client.connection &&
       view.principal === client.principal &&
+      view.client.hostId === client.hostId &&
+      view.client.projectId === client.projectId &&
       view.parentId === client.sessionId
       ? view
       : undefined;
@@ -185,7 +215,7 @@ export class QuickChatService {
     }
   }
 
-  async close(client: QuickChatClient, key: ViewKey) {
+  async close(client: Owner, key: ViewKey) {
     const view = this.owned(client, key);
     if (!view) return;
     await this.lifecycle.run(view.parentId, async () => {

@@ -11,6 +11,7 @@ import {
 } from "@cjhyy/code-shell-host/session-v2";
 import type { OutputHistoryFence } from "../../shared/output-history-fence.js";
 import { captureProjectRootIdentity } from "../mounted-project-root.js";
+import { withQuickChat } from "./quick-chat-views.js";
 import { HostRevokedError } from "./authority.js";
 import type { ProjectRead, SessionReadAuthority, SessionV2Storage } from "./session-v2-methods.js";
 
@@ -55,6 +56,10 @@ export function sessionHistoryAuthority(
     authority: SessionReadAuthority,
     read: (context: ProjectionContext, local: LocalRead) => Promise<T>,
   ): Promise<T> {
+    if (storage.quickChat && sessionId.startsWith("qchat-") && !authority.quickGrant)
+      return withQuickChat(storage.quickChat, authority, sessionId, undefined, (bound) =>
+        withRegisteredHistory({ hostId, sessionId }, bound, read),
+      );
     const ctx: SessionReadAuthority = {
       ...authority,
       async projects(id) {
@@ -91,7 +96,7 @@ export function sessionHistoryAuthority(
         // 目录按 state.cwd 验证主根。切换工作树不会改变登记身份。
         const identity = async () => {
           current();
-          const value = await storage.historyIdentity?.(scope, [root.id], mainRoot);
+          const value = await storage.historyIdentity?.(scope, [root.id], mainRoot, ...(ctx.quickGrant ? [ctx.quickGrant] as const : []));
           current();
           if (!value) throw new HostRevokedError();
           return value;

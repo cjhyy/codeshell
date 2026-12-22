@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { existsSync, rmSync } from "node:fs";
+import { appendFileSync, existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { codeShellHome, type StreamEvent } from "@cjhyy/code-shell-core";
 import { SessionOutputJournal } from "@cjhyy/code-shell-core/internal";
@@ -207,7 +207,7 @@ test("the startup sweep removes leftover quick chats with their Host rows", asyn
   expect(hostRows(f.address.sessionId).directory).toBeGreaterThan(0);
 });
 
-test("the storage worker admits only a live parent grant and purges child receipts on last close", async () => {
+async function ownedQuickChat() {
   const f = await fixture();
   const { db } = storage();
   const owner = Promise.resolve(db);
@@ -238,6 +238,11 @@ test("the storage worker admits only a live parent grant and purges child receip
       await files["sessions/deleteFiles"]({ sessionId }, grant());
     },
   });
+  return { f, db, service, sessions };
+}
+
+test("the storage worker admits only a live parent grant and purges child receipts on last close", async () => {
+  const { f, db, service, sessions } = await ownedQuickChat();
   const root = { rootId: f.rootId, cwd: f.main, identity: "fixture" };
   const desktop = {
     ...f.scope,
@@ -276,4 +281,108 @@ test("the storage worker admits only a live parent grant and purges child receip
   expect(hostRows(sessionId)).toEqual({ directory: 0, history: 0 });
   expect(existsSync(join(sessions, sessionId))).toBe(false);
   expect(existsSync(join(sessions, f.address.sessionId))).toBe(true);
+});
+
+test("the v3 port resolves its own view for history, receipt and exact stop, never another port's", async () => {
+  const { f, db, service, sessions } = await ownedQuickChat();
+  const dispatched: string[] = [];
+  const stops: string[] = [];
+  const { desktop, server } = f.endpoints(
+    {
+      ...f.adapter,
+      inputReservation: (...args) => db.request("session-v2/inputReservation", args),
+      inputEvidence: (key, token) => db.request("session-v2/inputEvidence", { ...key, token }),
+      rejectInput: (...args) => db.request("session-v2/rejectInput", args),
+      quickChat: {
+        service,
+        async dispatch(context, operation, params) {
+          context.assertCurrent();
+          const id = operation.target.sessionId;
+          expect(operation.grant.access.sessionId).toBe(f.scope.sessionId);
+          expect(params.sessionId).toBe(id);
+          expect(params).not.toHaveProperty("target");
+          dispatched.push(id);
+          context.progress!.handedOff();
+          appendFileSync(
+            join(sessions, id, "transcript.jsonl"),
+            JSON.stringify({
+              id: "physical",
+              type: "message",
+              timestamp: Date.now(),
+              data: {
+                role: "user",
+                content: "hi",
+                clientMessageId: params.clientMessageId,
+                sessionInputToken: params.sessionInputToken,
+              },
+            }) + "\n",
+          );
+          context.progress!.accepted();
+          return {};
+        },
+        async stop(ctx, id, expected) {
+          ctx.assertCurrent();
+          stops.push(id);
+          return { stopped: expected === "physical" };
+        },
+      },
+    },
+    true,
+    true,
+    async () => {
+      throw Error("ordinary route must not run");
+    },
+  );
+  const peer = connect(server, 2);
+  for (const port of [desktop, peer]) result(await port("initialize", hello));
+  const method = "session-v2/sessions/openQuickChat";
+  const close = "session-v2/sessions/closeQuickChat";
+  const stop = "session-v2/sessions/stop";
+  const submit = "session-v2/sessions/submitInput";
+  const lookup = "session-v2/sessions/getInputReceipt";
+  const parse = (reply: Parameters<typeof result>[0]) => {
+    const view = sessionV3[method].result.parse(result(reply));
+    if (view.kind !== "open") throw Error("missing view");
+    return view;
+  };
+  const a = parse(await desktop(method, f.scope));
+  const { childSessionId: sessionId, ref } = a;
+  const scope = { ...f.scope, sessionId };
+  const address = { hostId: f.address.hostId, sessionId };
+  const key = { ...scope, inputId: "input", operationId: "op" };
+  const target = { kind: "quickChat", ref };
+  const send = { ...key, channel: "session", input: { text: "hi", target } };
+  const cancel = { ...scope, expectedRunId: "physical", target };
+  for (const [call, args] of [
+    [open, address],
+    [submit, send],
+    [stop, cancel],
+    [lookup, key],
+  ] as const)
+    expect(await peer(call, args)).toHaveProperty("error");
+  expect(
+    await desktop(submit, { ...send, channel: "native", input: { task: "bypass" } }),
+  ).toHaveProperty("error");
+  expect(
+    await desktop(submit, { ...send, input: { text: "hi", target: { ...target, ref: "bad" } } }),
+  ).toHaveProperty("error");
+  expect(dispatched).toEqual([]);
+  expect(stops).toEqual([]);
+  const b = parse(await peer(method, f.scope));
+  expect(b.childSessionId).toBe(sessionId);
+  expect(result(await desktop(open, address))).toMatchObject({ session: scope });
+  for (const port of [desktop, peer])
+    expect(result(await port(submit, send))).toMatchObject({
+      receipt: { status: "accepted", turnId: "physical" },
+    });
+  expect(dispatched).toEqual([sessionId]);
+  expect(result(await peer(lookup, key))).toMatchObject({ status: "accepted", turnId: "physical" });
+  expect(result(await desktop(stop, cancel))).toEqual({ stopped: true });
+  expect(stops).toEqual([sessionId]);
+  result(await desktop(close, { ...f.scope, ref, viewId: a.viewId }));
+  expect(await desktop(lookup, key)).toHaveProperty("error");
+  expect(result(await peer(open, address))).toMatchObject({ session: scope });
+  result(await peer(close, { ...f.scope, ref, viewId: b.viewId }));
+  expect(await peer(method, { ...f.scope, ref })).toMatchObject({ error: { code: -32010 } });
+  expect(hostRows(sessionId)).toEqual({ directory: 0, history: 0 });
 });

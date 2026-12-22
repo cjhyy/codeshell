@@ -603,12 +603,8 @@ const sessionReads = sessionV2Methods(
       if (!answer) throw new Error("Session registration is unavailable");
       return answer.projectId;
     },
-    async historyIdentity(scope, rootIds, mainRoot) {
-      return (await storage).request<string>("session-v2/historyIdentity", [
-        scope,
-        rootIds,
-        mainRoot,
-      ]);
+    async historyIdentity(...args) {
+      return (await storage).request<string>("session-v2/historyIdentity", args);
     },
     prepareDesktopDraft: async (...args) => (await storage).request("session-v2/prepareDesktopDraft", args),
     stageDraftSettings: async (...args) => (await storage).request("session-v2/stageDraftSettings", args),
