@@ -602,6 +602,7 @@ async function outputRecoveryRegistration(params: unknown) {
   return result;
 }
 const quickChat = desktopQuickChats({
+  onDesktopViewsGone: (id) => approvals.declineUnattendedQuickChat(id),
   storage, root: sessionsRoot(), creation, admissions: runAdmissions, worker: () => worker,
   snapshotUrl: new URL("./quick-chat-snapshot-worker.mjs", import.meta.url),
 });

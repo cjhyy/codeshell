@@ -30,7 +30,7 @@ async function setup(draft = false) {
   const parentId = draft ? "s-test-" + randomUUID() : f.scope.sessionId;
   const { db } = storage();
   const root = f.manager.getStorageDir();
-  const state = { model: "first", trusted: true };
+  const state = { model: "first", trusted: true, approvals: undefined as HostApprovalState | undefined };
   const calls: string[] = [];
   const runs: unknown[] = [];
   const worker: QuickChatWorker = {
@@ -65,6 +65,7 @@ async function setup(draft = false) {
   };
   const storageOwner = Promise.resolve(db);
   const bind = () => desktopQuickChats({
+    onDesktopViewsGone: (id) => state.approvals?.declineUnattendedQuickChat(id),
     storage: storageOwner,
     root,
     worker: () => worker,
@@ -367,7 +368,7 @@ test("a private child accepts decisions only while this document holds its view"
 });
 
 test("phone-only approvals are declined on the original route unless viewed or retired", async () => {
-  const { f, root, server, methods, phone, mobile, desktop } = await setup();
+  const { f, root, server, methods, phone, mobile, desktop, state } = await setup();
   result(await desktop("initialize", { protocolVersions: ["2.0"] }));
   const viewer = {
     ...phone(),
@@ -389,6 +390,7 @@ test("phone-only approvals are declined on the original route unless viewed or r
     },
     decline: (route) => declined.push(route),
   });
+  state.approvals = approvals;
   const request = (requestId: string) => {
     const params = {
       sessionId, requestId, connectionId: "route", generation: 7,
@@ -407,14 +409,24 @@ test("phone-only approvals are declined on the original route unless viewed or r
   const view = sessionV3[open].result.parse(result(await desktop(open, f.scope)));
   if (view.kind !== "open") throw Error("missing desktop view");
   expect(view.childSessionId).toBe(sessionId);
+  const second = sessionV3[open].result.parse(result(await desktop(open, f.scope)));
+  if (second.kind !== "open") throw Error("missing second view");
   await request("shared");
   expect(declined).toHaveLength(1);
   result(await desktop("session-v2/sessions/closeQuickChat", {
     ...f.scope, viewId: view.viewId, ref: view.ref,
   }));
-  await request("alone-again");
+  expect(declined).toHaveLength(1);
+  // Only the phone remains. The prompt already delivered to the desktop
+  // must be answered exactly once, with its original worker route.
+  result(await desktop("session-v2/sessions/closeQuickChat", {
+    ...f.scope, viewId: second.viewId, ref: second.ref,
+  }));
   expect(declined).toHaveLength(2);
-  expect(declined[1]).toMatchObject({ sessionId, requestId: "alone-again" });
+  expect(declined[1]).toMatchObject({ sessionId, requestId: "shared", connectionId: "route", generation: 7 });
+  await request("alone-again");
+  expect(declined).toHaveLength(3);
+  expect(declined[2]).toMatchObject({ sessionId, requestId: "alone-again" });
 });
 
 test("private approval notifications and recovery stay on viewing ports", async () => {

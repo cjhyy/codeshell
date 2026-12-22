@@ -305,6 +305,7 @@ function host(retireInterrupted?: () => Promise<string[]>) {
   const created: string[] = [];
   const disposed: string[] = [];
   const stopped: string[] = [];
+  const detached: [string, string][] = [];
   const hooks = {
     supported: true,
     async beforeFork() {},
@@ -326,13 +327,13 @@ function host(retireInterrupted?: () => Promise<string[]>) {
       disposed.push(id);
       f.directory.purgeQuickChats(id);
     },
-  }, retireInterrupted);
+  }, retireInterrupted, (id, principal) => detached.push([id, principal]));
   const open = async (client = desktop, ref?: string) => {
     const result = await service.open(client, ref);
     if (result.kind !== "open") throw Error("Expected quick chat");
     return result;
   };
-  return { ...f, desktop, phone, mobile, created, disposed, stopped, hooks, service, open };
+  return { ...f, desktop, phone, mobile, created, disposed, stopped, hooks, service, open, detached };
 }
 
 test("recovery blocks forks until sealed, retries storage failure and never sweeps a live writer", async () => {
@@ -361,6 +362,23 @@ test("recovery blocks forks until sealed, retries storage failure and never swee
   expect(f.disposed).toEqual([child.sessionId]);
   expect(f.created).toEqual([first.sessionId]);
   expect(await f.chats.publish(f.access, child.ref)).toBeNull();
+});
+
+test("only the last connection per principal ends private interaction, including a disconnect", async () => {
+  const f = host();
+  const port = new AbortController();
+  const second = { ...f.desktop, connection: port.signal };
+  const [one, two, phone] = await Promise.all([f.open(), f.open(second), f.open(f.phone)]);
+  await f.service.close(f.desktop, one);
+  expect(f.detached).toEqual([]);
+  port.abort();
+  await f.service.close(second, two);
+  expect(f.detached).toEqual([[one.sessionId, f.desktop.principal]]);
+  expect(f.stopped).toEqual([]);
+  expect(await f.service.withView(f.phone, phone, async () => true)).toBe(true);
+  await f.service.close(f.phone, phone);
+  expect(f.detached.at(-1)).toEqual([one.sessionId, f.phone.principal]);
+  expect(f.disposed).toEqual([one.sessionId]);
 });
 
 test("two clients share one fork, disconnect detaches and stale close cannot touch a newer view", async () => {

@@ -27,6 +27,8 @@ interface CallerView {
 /** What the approval log needs of a request after Core has resolved and dropped it. */
 interface SeenRequest {
   sessionId: string;
+  requestId: string;
+  declineSent?: boolean;
   subject: { toolName: string; summary: string };
   settledAt?: number;
 }
@@ -107,7 +109,7 @@ export class HostApprovalState {
     this.pending.observeOutboundLine(line);
     const key = seenKey(sessionId, requestId);
     this.seen.delete(key);
-    const seen = { sessionId, subject: approvalLogSubject(params?.request as never) };
+    const seen: SeenRequest = { sessionId, requestId, subject: approvalLogSubject(params?.request as never) };
     this.seen.set(key, seen);
     this.prune();
     if (isHostQuickChatId(sessionId))
@@ -115,13 +117,27 @@ export class HostApprovalState {
         sessionId,
         method,
         params!,
-        () => this.seen.get(key) === seen && !!this.pending.find(sessionId, requestId),
-        () => {
-          // Private prompts are intentionally absent from the phone's approval list.
-          const route = this.pending.find(sessionId, requestId);
-          if (route && this.seen.get(key) === seen) this.quick?.decline(route);
-        },
+        () => this.seen.get(key) === seen && !seen.declineSent && !!this.pending.find(sessionId, requestId),
+        () => this.declinePrivate(seen),
       );
+  }
+
+  private declinePrivate(seen: SeenRequest) {
+    const { sessionId, requestId } = seen;
+    if (!this.quick || seen.declineSent || seen.settledAt !== undefined ||
+        this.seen.get(seenKey(sessionId, requestId)) !== seen) return;
+    const route = this.pending.find(sessionId, requestId);
+    if (!route) return;
+    seen.declineSent = true;
+    this.quick.decline(route);
+  }
+
+  /** Phone views cannot answer private prompts, even if the desktop
+   * successfully received the prompt before its last view detached. */
+  declineUnattendedQuickChat(sessionId: string) {
+    if (!isHostQuickChatId(sessionId)) return;
+    for (const seen of this.seen.values())
+      if (seen.sessionId === sessionId) this.declinePrivate(seen);
   }
 
   /** Main reports an external runtime's prompt; this Host records and keeps it. */

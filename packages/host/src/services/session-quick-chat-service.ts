@@ -67,6 +67,7 @@ export class QuickChatService {
     private readonly storage: QuickChatStorage,
     private readonly runtime: QuickChatRuntime,
     private readonly retireInterrupted?: () => Promise<string[]>,
+    private readonly onPrincipalDetached?: (sessionId: string, principal: string) => void,
   ) {}
 
   /** Share one generation barrier across simultaneous opens. Re-scan only
@@ -101,8 +102,19 @@ export class QuickChatService {
     const lifetime = new AbortController();
     const detach = () => {
       connection.removeEventListener("abort", detach);
-      this.views.delete(viewId);
+      if (!this.views.delete(viewId)) return;
       lifetime.abort();
+      // A principal can hold multiple windows on the same private child.
+      // Release its interactive work only when its last view has gone.
+      if (!this.onPrincipalDetached) return;
+      for (const view of this.views.values())
+        if (view.ref === ref && view.principal === principal) return;
+      try {
+        this.onPrincipalDetached(sessionId, principal);
+      } catch {
+        // A failed notification must never strand the last view's cleanup.
+        console.warn("[session] Quick Chat viewer notification failed");
+      }
     };
     connection.addEventListener("abort", detach, { once: true });
     this.views.set(viewId, {

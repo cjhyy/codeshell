@@ -399,6 +399,7 @@ test("a phone reservation survives external startup beyond its lost-owner deadli
       reserve: (_, input) => h.methods.mobileReserve(input, phone),
       renew: async (token) => {
         renewals++;
+        if (renewals === 1) throw Error("lost first heartbeat");
         return h.methods.renewMobileInput(token);
       },
       reject: async (scope, token, message) => {
@@ -424,8 +425,55 @@ test("a phone reservation survives external startup beyond its lost-owner deadli
     new AbortController().signal,
   );
   expect(reply).toMatchObject({ result: { receipt: { status: "accepted" } } });
-  expect(renewals).toBeGreaterThan(0);
+  expect(renewals).toBeGreaterThan(1);
   expect(sent).toBe(1);
+  expect(commands.size).toBe(0);
+});
+
+test("a stopped phone handoff replays a rejection and permits exactly one new key", async () => {
+  const { submitPhoneSessionInput } = await import("../mobile-remote/session-v2-input.js");
+  const commands = new SessionCommandQueue();
+  const h = await host(async () => { throw Error("unexpected desktop dispatch"); }, commands);
+  const phone = h.f.phone();
+  const attempts: string[] = [];
+  const sent: string[] = [];
+  const send = (id: string) => submitPhoneSessionInput(
+    {
+      lookup: (_, query) => h.methods.mobileRead(receipt, query, phone),
+      reserve: (_, input) => h.methods.mobileReserve(input, phone),
+      async reject(key, token, message) {
+        await storage().db.request("session-v2/rejectInput", [key, token, message]);
+      },
+      async capture() {
+        return { cwd: h.f.main, projectId: h.f.scope.projectId, assertCurrent() {}, release() {} };
+      },
+      async dispatch(_, token) {
+        attempts.push(id);
+        if (id === "stopped") commands.stop(h.f.scope.sessionId);
+        try {
+          h.methods.takeMobileInput(token);
+        } catch (error) {
+          if (error instanceof Error && "code" in error && error.code === "SESSION_COMMAND_STOPPED")
+            return { status: "rejected", message: error.message };
+          throw error;
+        }
+        sent.push(id);
+        h.record(id, { sessionInputToken: token });
+        return { status: "accepted", cwd: h.f.main, clientMessageId: id, attachments: [] };
+      },
+    },
+    {
+      viewerId: "tab", deviceId: "a",
+      params: { ...h.key(id), channel: "mobile", input: { text: "hi", modelKey: "codex/test" } },
+    },
+    new AbortController().signal,
+  );
+  for (const id of ["stopped", "stopped", "resend", "resend"]) {
+    const status = id === "stopped" ? "rejected" : "accepted";
+    expect(await send(id)).toMatchObject({ result: { receipt: { status } } });
+  }
+  expect(attempts).toEqual(["stopped", "resend"]);
+  expect(sent).toEqual(["resend"]);
   expect(commands.size).toBe(0);
 });
 

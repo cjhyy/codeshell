@@ -197,12 +197,18 @@ export async function submitPhoneSessionInput(
         // cannot recreate a consumed slot or decide the delivery outcome.
         const { renew } = deps;
         let timer: ReturnType<typeof setTimeout> | undefined;
-        const schedule = () => {
+        const schedule = (retry = false) => {
           if (!renew || !renewAfterMs || lifetime.aborted) return;
           timer = setTimeout(async () => {
             if (lifetime.aborted) return;
-            const held = await renew(token, lifetime).catch(() => false);
-            if (timer && held) schedule();
+            try {
+              const held = await renew(token, lifetime);
+              if (timer && held) schedule();
+            } catch {
+              // The first heartbeat is due after one third of the lease.
+              // Retry a lost reply once, never an explicit refusal or input.
+              if (timer && !retry) schedule(true);
+            }
           }, renewAfterMs);
           timer.unref?.();
         };

@@ -31,6 +31,7 @@ type Options = {
   creation: SessionCreation;
   admissions: SessionRunAdmissions;
   worker(): QuickChatWorker | undefined;
+  onDesktopViewsGone(sessionId: string): void;
 };
 
 /** The native adapter is the only layer that interprets the desktop runtime
@@ -77,6 +78,8 @@ export function desktopQuickChats(options: Options): QuickChatEndpoints {
   }, async () => {
     await worker().quickChatsReady();
     return store.retireInterrupted();
+  }, (sessionId, principal) => {
+    if (principal === "desktop") options.onDesktopViewsGone(sessionId);
   });
   return {
     service,
