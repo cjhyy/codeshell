@@ -4,7 +4,7 @@
 export { QUICK_CHAT_REPO_KEY, QUICK_CHAT_BUCKET_PREFIX } from "../shared/browser-partition";
 import { QUICK_CHAT_BUCKET_PREFIX } from "../shared/browser-partition";
 
-export type QuickChatContextMode = "full" | "blank";
+import type { QuickChatPanelView } from "./app/quickChatPanelView";
 export type QuickChatCreationStatus = "creating" | "ready" | "error";
 
 export interface QuickChatSessionRef {
@@ -16,20 +16,10 @@ export interface QuickChatSessionRef {
   cwd: string | null;
   sourceSessionId: string | null;
   sourceTitle?: string;
-  /** Number of completed source events inherited by the side snapshot. */
-  copiedEventCount?: number;
-  contextMode: QuickChatContextMode;
+  binding?: QuickChatPanelView;
   status: QuickChatCreationStatus;
   error?: { code?: number; message: string };
   creationNonce: string;
-}
-
-export function makeQuickChatSessionId(): string {
-  const rand =
-    typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
-      ? crypto.randomUUID().replace(/-/g, "").slice(0, 10)
-      : Math.random().toString(36).slice(2, 12);
-  return `qchat-${Date.now().toString(36)}-${rand}`;
 }
 
 export function makeQuickChatCreationNonce(): string {

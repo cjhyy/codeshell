@@ -75,7 +75,6 @@ test.each(["run", "compaction"])(
         setGoalOverrides: noop,
         modelOverrides: {},
         setModelOverrides: noop,
-        quickChatDefaultModelKey: null,
         workbenchModelRoute: (bucket) =>
           bucket === A || bucket === B ? { key: "fixture-native" } : { reason: "reselect" },
         externalHandoffPending: false,

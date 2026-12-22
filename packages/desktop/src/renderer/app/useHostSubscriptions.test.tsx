@@ -210,14 +210,12 @@ describe("host subscriptions and recovery", () => {
         setUnreadBuckets: () => {},
         setSessionIndices: indices.set,
         setProjects: () => {},
-        setQuickChatSessions: () => {},
         setCollapsedProjects: collapsed.set,
         setRevealedSessionIds: revealed.set,
         setModelOverrides: () => {},
       },
       activity: {
         setLifecycle: () => {},
-        setBusyKeys: () => {},
         setBusyForKey: (key, value) => {
           if (value) busy.add(key);
           else busy.delete(key);
@@ -325,9 +323,6 @@ describe("host subscriptions and recovery", () => {
         ["automation", automation],
       ]);
       params.routing.runningBucketRef.current = external;
-      params.activity.setBusyKeys = (action) => {
-        busy = typeof action === "function" ? action(busy) : action;
-      };
       params.activity.setBusyForKey = (key, value) => {
         if (value) busy.add(key);
         else {
@@ -349,9 +344,6 @@ describe("host subscriptions and recovery", () => {
     const external = bucketKey("project", "external");
     busy.add(external);
     params.routing.engineToBucketRef.current.set("external", external);
-    params.activity.setBusyKeys = (action) => {
-      busy = typeof action === "function" ? action(busy) : action;
-    };
     hook = await renderHook(() => useHostSubscriptions(params));
     await act(async () => {
       listeners.get("onAgentLifecycle")!({ type: "exited", code: 0, sessionIds: [] });
@@ -367,9 +359,6 @@ describe("host subscriptions and recovery", () => {
       ["native", native],
       ["external", external],
     ]);
-    params.activity.setBusyKeys = (action) => {
-      busy = typeof action === "function" ? action(busy) : action;
-    };
     hook = await renderHook(() => useHostSubscriptions(params));
     await act(async () => {
       listeners.get("onExternalSessionState")!({ sessionId: "external", active: true });
@@ -1063,7 +1052,6 @@ describe("host subscriptions and recovery", () => {
         bucket,
         cwd: "/work/codeshell",
         sourceSessionId: "pinned-1",
-        contextMode: "blank",
         status: "ready",
         creationNonce: "nonce",
       },

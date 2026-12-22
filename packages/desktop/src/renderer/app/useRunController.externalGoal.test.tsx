@@ -118,7 +118,6 @@ async function mountBusyExternal(goal: ActiveGoal | null, queued: boolean) {
       setGoalOverrides: noop,
       modelOverrides: { [A]: "codex/gpt-test" },
       setModelOverrides: noop,
-      quickChatDefaultModelKey: null,
       workbenchModelRoute: (bucket) =>
         bucket === A || bucket === B
           ? { key: params.preferences.modelOverrides[bucket] ?? "fixture-native" }

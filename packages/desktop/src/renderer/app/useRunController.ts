@@ -24,10 +24,7 @@ import {
 } from "./sessionModelRoute";
 import { titleFromWire } from "../chat/attachments";
 
-import {
-  toCorePermissionMode,
-  type PermissionMode,
-} from "../chat/PermissionPill";
+import type { PermissionMode } from "../chat/PermissionPill";
 import {
   bucketKey,
   migrateBucketOverride,
@@ -57,8 +54,8 @@ import {
   quickChatSessionIdFromBucket,
   type QuickChatSessionRef,
 } from "../quickChatSession";
-import { browserPartitionForBucket, parsePanelBucket } from "./appUtils";
-import { quickChatView } from "./useQuickChatFeed";
+import { parsePanelBucket } from "./appUtils";
+import { quickChatRunId } from "./quickChatPanelView";
 import type { ApprovalState } from "../types";
 import type { MainChatAction, MainChatLocalMap } from "./mainChatLocal";
 import { timePhase } from "../perf";
@@ -109,7 +106,6 @@ interface Params {
     setGoalOverrides: Dispatch<SetStateAction<Record<string, boolean>>>;
     modelOverrides: Record<string, string>;
     setModelOverrides: Dispatch<SetStateAction<Record<string, string>>>;
-    quickChatDefaultModelKey: string | null;
     workbenchModelRoute: (bucket: string) => WorkbenchModelRoute;
     sessionModelError?: string;
     externalHandoffPending: boolean;
@@ -175,7 +171,6 @@ export function useRunController({
     setGoalOverrides,
     modelOverrides,
     setModelOverrides,
-    quickChatDefaultModelKey,
     workbenchModelRoute,
     sessionModelError,
     externalHandoffPending,
@@ -946,145 +941,52 @@ export function useRunController({
   ): void => {
     const prompt = text.trim();
     const attachments = sendOpts.attachments ?? [];
-    if ((!prompt && attachments.length === 0) || session.status !== "ready") return;
-
-    const bucket = session.bucket;
-    const launchVersion = Symbol();
-    launchVersionsRef.current.set(bucket, launchVersion);
-    const engineSessionId = session.sessionId;
-    const clientMessageId = newQueuedId();
-    const sendPermissionMode =
-      permissionOverrides[bucket] ??
-      permissionOverrides[session.ownerBucket] ??
-      defaultPermissionMode ??
-      "default";
-    const configuredModelKey = modelOverrides[bucket];
-    const sendModelKey =
-      configuredModelKey && !parseExternalRuntimeModelKey(configuredModelKey)
-        ? configuredModelKey
-        : quickChatDefaultModelKey;
-    const cwd = session.cwd ?? noRepoCwdRef.current ?? undefined;
-    const opts: {
-      cwd?: string;
-      projectId?: string;
-      sessionId: string;
-      bucket: string;
-      browserPartition: string;
-      permissionMode?: ReturnType<typeof toCorePermissionMode>;
-      behaviorMode?: "quickChatRestricted";
-      quickChatClaimId: string;
-      clientMessageId: string;
-      attachments?: InputAttachmentMeta[];
-    } = {
-      sessionId: engineSessionId,
-      bucket,
-      browserPartition: browserPartitionForBucket(bucket),
-      clientMessageId,
-      behaviorMode: "quickChatRestricted",
-      quickChatClaimId: session.creationNonce,
-    };
-    if (cwd) opts.cwd = cwd;
-    const quickChatProjectId = parsePanelBucket(session.ownerBucket).projectId;
-    if (quickChatProjectId) opts.projectId = quickChatProjectId;
-    if (attachments.length > 0) opts.attachments = attachments;
-    if (sendPermissionMode !== null) {
-      opts.permissionMode = toCorePermissionMode(sendPermissionMode);
-    }
-
-    // Like the main chat, the input shows at once through the Session client
-    // and stays there, with a retry, if it never reached the Host.
-    let staged: ReturnType<typeof stageWorkbenchInput> | undefined;
-    try {
-      const port = captureWorkbenchPort();
-      staged =
-        port &&
-        stageWorkbenchInput(
-          port,
-          quickChatProjectId ?? null,
-          engineSessionId,
-          clientMessageId,
-          false,
-          {
-            text: prompt,
-            displayText: sendOpts.displayText ?? prompt,
-            ...(attachments.length > 0 ? { attachments } : {}),
-            goalEnabled: false,
-          },
-        );
-    } catch (error) {
-      toast({ message: String((error as Error)?.message ?? error), variant: "error" });
-      return;
-    }
-    setBusyForKey(bucket, true);
-    runningBucketRef.current = bucket;
-    engineToBucketRef.current.set(engineSessionId, bucket);
-    window.codeshell.registerBrowserSessionBucket({
-      sessionId: engineSessionId,
-      bucket,
-      partition: browserPartitionForBucket(bucket),
-    });
-    if (cwd && attachments.length > 0) {
-      void window.codeshell
-        .markAttachmentsSent({
-          cwd,
-          sessionId: engineSessionId,
-          attachments,
-          quickChatClaimId: session.creationNonce,
-        })
-        .catch((err) => {
-          window.codeshell.log("quick_chat.attachments.mark_sent_failed", {
-            bucket,
-            error: String((err as Error)?.message ?? err),
-          });
-        });
-    }
-
-    const isLiveGeneration = (): boolean =>
-      launchVersionsRef.current.get(bucket) === launchVersion &&
-      Object.values(quickChatSessionsRef.current).some(
-        (liveSession) =>
-          liveSession.sessionId === engineSessionId &&
-          liveSession.creationNonce === session.creationNonce,
-      );
-
+    const { binding, bucket, sessionId, key } = session;
+    const current = () => quickChatSessionsRef.current[key]?.binding === binding;
+    if ((!prompt && !attachments.length) || !binding || !current()) return;
+    const inputId = newQueuedId();
     playThemeSound("send");
-    staged?.posted();
-    void runAfterModelSwitch({
-      sessionId: engineSessionId,
-      model: sendModelKey,
-      text: prompt,
-      opts,
-      run: window.codeshell.run,
-    })
-      .then((r) => {
-        staged?.accepted();
-        if (!isLiveGeneration()) return;
-        clearBusy(bucket);
-        window.codeshell.log("quick_chat.run.resolved", {
-          bucket,
-          sessionId: engineSessionId,
-          result: r as unknown as Record<string, unknown>,
-        });
-        const result = r as { reason?: string; text?: string } | null;
-        const reason = result?.reason;
-        if (reason === "image_error" || reason === "model_error" || reason === "prompt_too_long") {
-          playThemeSound("error");
-          const detail = result?.text?.replace(/^ERROR:\s*/, "") || t("misc.app.requestRejected");
-          toast({ message: detail, variant: "error" });
+    void binding.handle
+      .submit({
+        operationId: inputId,
+        inputId,
+        text: prompt,
+        displayText: sendOpts.displayText ?? prompt,
+        ...(attachments.length > 0 && { attachments: JSON.parse(JSON.stringify(attachments)) }),
+      })
+      .then(async ({ receipt }) => {
+        if (!current()) return;
+        if (receipt.status !== "accepted") {
+          toast({
+            variant: "error",
+            message:
+              receipt.status === "rejected"
+                ? receipt.message || t("misc.app.requestRejected")
+                : t("misc.runDelivery.unknown"),
+          });
+          return;
+        }
+        const cwd = session.cwd ?? noRepoCwdRef.current;
+        if (cwd && attachments.length) {
+          await window.codeshell.markAttachmentsSent({ cwd, sessionId, attachments }).catch((err) =>
+            window.codeshell.log("quick_chat.attachments.mark_sent_failed", {
+              bucket,
+              error: String(err),
+            }),
+          );
         }
       })
-      .catch((err) => {
-        staged?.unknown();
-        if (!isLiveGeneration()) return;
-        playThemeSound("error");
-        clearBusy(bucket);
-        window.codeshell.log("quick_chat.run.rejected", {
-          bucket,
-          sessionId: engineSessionId,
-          error: String((err as Error)?.message ?? err),
+      .catch((error: unknown) => {
+        if (!current()) return;
+        const unsent =
+          error &&
+          typeof error === "object" &&
+          "delivery" in error &&
+          error.delivery === "not_sent";
+        toast({
+          variant: "error",
+          message: t(unsent ? "misc.runDelivery.notSent" : "misc.runDelivery.unknown"),
         });
-        const detail = String((err as Error)?.message ?? err) || t("misc.app.requestRejected");
-        toast({ message: detail, variant: "error" });
       });
   };
 
@@ -1593,12 +1495,33 @@ export function useRunController({
     window.codeshell.log("stop.click", { bucket, engineSessionId });
     const attempt = { launch, startedAt, relay: !!opts?.relay };
     stopping.current.set(bucket, attempt);
-    const quickChat = isQuickChatBucket(bucket);
-    // The run is the Session's latest turn, as the shared client holds it: the
-    // selected view for the main chat, the watched view for a quick chat.
+    if (isQuickChatBucket(bucket)) {
+      const binding = Object.values(quickChatSessionsRef.current).find(
+        (s) => s.bucket === bucket,
+      )?.binding;
+      const target = binding && quickChatRunId(binding.view);
+      const cancel = async () => {
+        if (binding && target && (await binding.handle.stop(target)).stopped) return;
+        throw Error("Unconfirmed Quick Chat stop");
+      };
+      // Never fall back to a session-wide cancel. The watched turn's terminal
+      // state, including a concurrent newer turn, comes from the Host.
+      void cancel()
+        .catch(() => {
+          if (
+            binding &&
+            Object.values(quickChatSessionsRef.current).some((s) => s.binding === binding) &&
+            quickChatRunId(binding.view) === target
+          )
+            toast({ message: t("misc.app.stopUnconfirmed"), variant: "error" });
+        })
+        .finally(() => {
+          if (stopping.current.get(bucket) === attempt) stopping.current.delete(bucket);
+        });
+      return;
+    }
     const latestTurn = () => {
       if (!engineSessionId) return undefined;
-      if (quickChat) return quickChatView(engineSessionId)?.state.turns.at(-1);
       const client = workbenchClient();
       return client?.selectedSessionId === engineSessionId
         ? client.current?.state.turns.at(-1)

@@ -15,16 +15,14 @@ import {
   updateAnchorCommentIn,
   type AnchorsByBucket,
 } from "../chat/anchorBuckets";
-import type { ModelOption } from "../chat/ModelPill";
-import type { PermissionMode } from "../chat/PermissionPill";
+import { workbenchClient } from "../session-connection";
+import { openPanelQuickChat } from "./quickChatPanelView";
 import type { OpenCliSessionEventDetail } from "../cc-room/types";
 import { nextOpenCliSessionNonce, resolveOpenCliSessionBucket } from "../cc-room/openCliSession";
 import {
   makeQuickChatCreationNonce,
-  makeQuickChatSessionId,
   quickChatBucket,
   quickChatTabKey,
-  type QuickChatContextMode,
   type QuickChatSessionRef,
 } from "../quickChatSession";
 import {
@@ -40,7 +38,6 @@ import { approvalKey } from "../approvals/approvalRecords";
 import { isHtmlPreviewPath } from "../../shared/html-preview";
 import { fileUrlForPath, resolveLocalPath } from "../browser/localPage";
 import type { PanelTab, ViewMode } from "../view";
-import { isExternalRuntimeModelKey } from "../../shared/external-runtime-models";
 import { onComposerSeedRequest } from "../chat/composerSeed";
 import { useToast } from "../ui/ToastProvider";
 import { useT } from "../i18n/I18nProvider";
@@ -78,10 +75,6 @@ interface Params {
   controls: {
     gitReviewAvailable: boolean;
     engineToBucketRef: MutableRefObject<Map<string, string>>;
-    setPermissionOverrides: Dispatch<SetStateAction<Record<string, PermissionMode>>>;
-    setModelOverrides: Dispatch<SetStateAction<Record<string, string>>>;
-    defaultPermissionMode: PermissionMode | null;
-    quickChatDefaultModelKey: string | null;
     resolveEngineSessionIdForBucket: (bucket: string) => string | undefined;
     /** Drop a closed conversation's local question cards. */
     forgetLocal: (bucket: string) => void;
@@ -98,24 +91,6 @@ interface Params {
     t: ReturnType<typeof useT>["t"];
     setViewMode: (view: ViewMode) => void;
   };
-}
-
-async function cleanupQuickChatWithRetry(sessionId: string, claimId: string): Promise<void> {
-  let lastError: unknown;
-  for (let attempt = 1; attempt <= 3; attempt += 1) {
-    try {
-      await window.codeshell.cleanupQuickChatSession(sessionId, claimId);
-      return;
-    } catch (error) {
-      lastError = error;
-      if (attempt < 3) {
-        await new Promise<void>((resolve) => {
-          setTimeout(resolve, attempt * 100);
-        });
-      }
-    }
-  }
-  throw lastError;
 }
 
 /** Bucket-owned panel/quick-chat lifecycle; hidden panel buckets stay mounted. */
@@ -139,10 +114,6 @@ export function usePanelBuckets({ sessions, quickChat, controls, stream, shell }
   const {
     gitReviewAvailable,
     engineToBucketRef,
-    setPermissionOverrides,
-    setModelOverrides,
-    defaultPermissionMode,
-    quickChatDefaultModelKey,
     resolveEngineSessionIdForBucket,
     forgetLocal,
     approvalBucketsRef,
@@ -160,7 +131,6 @@ export function usePanelBuckets({ sessions, quickChat, controls, stream, shell }
   // Monotonic nonce source for revealFile, in a ref so the open-file handler
   // (registered once) doesn't close over a stale `revealFile`.
   const revealFileNonceRef = useRef<number>(0);
-  const quickChatLifecycleCleanupRef = useRef<Set<string>>(new Set());
   // A Files panel reports it has actually revealed the requested file; mark that
   // nonce consumed so the request keeps lingering on its bucket prop (a later
   // manually-opened Files tab reads it as already-handled and won't replay the
@@ -239,98 +209,51 @@ export function usePanelBuckets({ sessions, quickChat, controls, stream, shell }
   );
 
   const startQuickChatCreation = useCallback(
-    async (session: QuickChatSessionRef): Promise<void> => {
-      const { key, creationNonce: nonce, sessionId, bucket } = session;
+    async (session: QuickChatSessionRef) => {
+      const { key, creationNonce: nonce, sourceSessionId, ownerBucket } = session;
+      const current = () => quickChatSessionsRef.current[key]?.creationNonce === nonce;
       try {
-        await window.codeshell.claimQuickChatSession(sessionId, nonce);
-        const claimStillActive = await window.codeshell.isQuickChatClaimActive(sessionId, nonce);
-        if (
-          !claimStillActive ||
-          !quickChatSessionsRef.current[key] ||
-          quickChatSessionsRef.current[key].creationNonce !== nonce
-        ) {
-          await cleanupQuickChatWithRetry(sessionId, nonce);
-          return;
-        }
-        if (session.contextMode === "blank" || !session.sourceSessionId) {
-          if (
-            !quickChatSessionsRef.current[key] ||
-            quickChatSessionsRef.current[key].creationNonce !== nonce
-          ) {
-            await cleanupQuickChatWithRetry(sessionId, nonce);
-            return;
-          }
-          engineToBucketRef.current.set(sessionId, bucket);
-          setModelOverrides((current) => {
-            const inherited = current[session.ownerBucket];
-            const model =
-              inherited && !isExternalRuntimeModelKey(inherited)
-                ? inherited
-                : quickChatDefaultModelKey;
-            return model && current[bucket] !== model ? { ...current, [bucket]: model } : current;
-          });
-          setPermissionOverrides((current) => ({
-            ...current,
-            [bucket]: current[session.ownerBucket] ?? defaultPermissionMode ?? "default",
-          }));
-          updateQuickChatCreation(key, nonce, (current) => ({
-            ...current,
-            copiedEventCount: 0,
-            status: "ready",
-          }));
-          return;
-        }
-
-        const result = await window.codeshell.forkSession({
-          sourceSessionId: session.sourceSessionId,
-          targetSessionId: sessionId,
-          mode: "full",
-          forkKind: "side",
-          quickChatClaimId: nonce,
-        });
-        const mainClaimStillActive = await window.codeshell.isQuickChatClaimActive(
-          result.sessionId,
-          nonce,
+        const client = workbenchClient();
+        const projectId =
+          parsePanelBucket(ownerBucket).projectId ?? window.codeshell.sessionV3?.unassignedProject;
+        if (!client || !sourceSessionId || !projectId)
+          throw Error(t("panels.quickChat.forkFailedHint"));
+        const binding = await openPanelQuickChat(
+          client,
+          { sessionId: sourceSessionId, projectId },
+          current,
         );
+        if (!binding) return;
+        if (binding.kind === "unsupported") throw Error(t("panels.quickChat.unsupported"));
+        const { sessionId } = binding;
+        const bucket = quickChatBucket(sessionId);
         if (
-          !mainClaimStillActive ||
-          !quickChatSessionsRef.current[key] ||
-          quickChatSessionsRef.current[key].creationNonce !== nonce
+          !updateQuickChatCreation(key, nonce, (old) => ({
+            ...old,
+            sessionId,
+            binding,
+            bucket,
+            status: "ready",
+            error: undefined,
+          }))
         ) {
-          await cleanupQuickChatWithRetry(result.sessionId, nonce);
+          await binding.handle.close();
           return;
         }
-        engineToBucketRef.current.set(result.sessionId, bucket);
-        setModelOverrides((current) => {
-          const inherited = current[session.ownerBucket];
-          const model =
-            inherited && !isExternalRuntimeModelKey(inherited)
-              ? inherited
-              : quickChatDefaultModelKey;
-          return model && current[bucket] !== model ? { ...current, [bucket]: model } : current;
-        });
-        setPermissionOverrides((current) => ({
-          ...current,
-          [bucket]: current[session.ownerBucket] ?? defaultPermissionMode ?? "default",
-        }));
-        updateQuickChatCreation(key, nonce, (current) => ({
-          ...current,
-          cwd: result.workspace.root,
-          copiedEventCount: "copiedEventCount" in result ? result.copiedEventCount : 0,
-          status: "ready",
-          error: undefined,
-        }));
+        engineToBucketRef.current.set(sessionId, bucket);
       } catch (err) {
-        await cleanupQuickChatWithRetry(sessionId, nonce).catch(() => undefined);
         const error = err as Error & { code?: number };
-        updateQuickChatCreation(key, nonce, (current) => ({
-          ...current,
+        updateQuickChatCreation(key, nonce, (old) => ({
+          ...old,
           status: "error",
-          error: { code: error.code, message: error.message || String(err) },
+          error: {
+            code: error?.code,
+            message: error?.message || t("panels.quickChat.forkFailedHint"),
+          },
         }));
       }
     },
-    [defaultPermissionMode, quickChatDefaultModelKey, updateQuickChatCreation],
+    [engineToBucketRef, quickChatSessionsRef, t, updateQuickChatCreation],
   );
 
   const onOpenCliSessionConsumed = useCallback(
@@ -350,9 +273,7 @@ export function usePanelBuckets({ sessions, quickChat, controls, stream, shell }
     (ownerBucket: string, tabId: string, cwd: string | null) => {
       const key = quickChatTabKey(ownerBucket, tabId);
       if (quickChatSessionsRef.current[key]) return;
-      const sessionId = makeQuickChatSessionId();
-      const bucket = quickChatBucket(sessionId);
-      const sourceSessionId = resolveEngineSessionIdForBucket(ownerBucket) ?? null;
+      const creationNonce = makeQuickChatCreationNonce();
       const {
         projectBucketSegment,
         projectId,
@@ -366,19 +287,18 @@ export function usePanelBuckets({ sessions, quickChat, controls, stream, shell }
             .project(projectId)
             .sessions.find((item) => item.id === ownerUiSessionId)?.title)
         : undefined;
-      const contextMode: QuickChatContextMode = sourceSessionId ? "full" : "blank";
+      const sourceSessionId = resolveEngineSessionIdForBucket(ownerBucket) ?? ownerUiSessionId;
       const session: QuickChatSessionRef = {
         key,
         ownerBucket,
         tabId,
-        sessionId,
-        bucket,
+        sessionId: "",
+        bucket: quickChatBucket(creationNonce),
         cwd,
         sourceSessionId,
         sourceTitle,
-        contextMode,
         status: "creating",
-        creationNonce: makeQuickChatCreationNonce(),
+        creationNonce,
       };
       quickChatSessionsRef.current = { ...quickChatSessionsRef.current, [key]: session };
       setQuickChatSessions(quickChatSessionsRef.current);
@@ -388,90 +308,59 @@ export function usePanelBuckets({ sessions, quickChat, controls, stream, shell }
   );
 
   const cleanupQuickChatPanelSession = useCallback((session: QuickChatSessionRef) => {
-    const claimKey = `${session.sessionId}\0${session.creationNonce}`;
-    if (quickChatLifecycleCleanupRef.current.has(claimKey)) return;
-    quickChatLifecycleCleanupRef.current.add(claimKey);
-    void cleanupQuickChatWithRetry(session.sessionId, session.creationNonce)
-      .catch((error) => {
-        window.codeshell.log("quick_chat.delete_session_failed", {
-          sessionId: session.sessionId,
-          error: String(error),
-        });
-      })
-      .finally(() => {
-        quickChatLifecycleCleanupRef.current.delete(claimKey);
+    void session.binding?.handle.close().catch((error) => {
+      window.codeshell.log("quick_chat.close_failed", {
+        sessionId: session.sessionId,
+        error: String(error),
       });
-  }, []);
-
-  const restartQuickChatSession = useCallback(
-    (session: QuickChatSessionRef, contextMode: QuickChatContextMode) => {
-      const sessionId = makeQuickChatSessionId();
-      const bucket = quickChatBucket(sessionId);
-      const next: QuickChatSessionRef = {
-        ...session,
-        sessionId,
-        bucket,
-        contextMode,
-        copiedEventCount: undefined,
-        status: "creating",
-        error: undefined,
-        creationNonce: makeQuickChatCreationNonce(),
-      };
-      quickChatSessionsRef.current = { ...quickChatSessionsRef.current, [session.key]: next };
-      setQuickChatSessions(quickChatSessionsRef.current);
-      setPermissionOverrides((current) => {
-        const { [session.bucket]: _oldMode, ...rest } = current;
-        return {
-          ...rest,
-          [bucket]: current[session.ownerBucket] ?? defaultPermissionMode ?? "default",
-        };
-      });
-      setModelOverrides((current) => {
-        const { [session.bucket]: _oldModel, ...rest } = current;
-        return rest;
-      });
-      setQuickChatDrafts((current) => {
-        const { [session.bucket]: _oldDraft, ...rest } = current;
-        return rest;
-      });
-      setQuickChatAttachments((current) => {
-        const { [session.bucket]: _oldAttachments, ...rest } = current;
-        return rest;
-      });
-      engineToBucketRef.current.delete(session.sessionId);
-      forgetLocal(session.bucket);
-      cleanupQuickChatPanelSession(session);
-      void startQuickChatCreation(next);
-    },
-    [cleanupQuickChatPanelSession, defaultPermissionMode, startQuickChatCreation],
-  );
-
-  const setQuickChatDraft = useCallback((bucket: string, next: React.SetStateAction<string>) => {
-    setQuickChatDrafts((prev) => {
-      if (
-        !Object.values(quickChatSessionsRef.current).some((session) => session.bucket === bucket)
-      ) {
-        return prev;
-      }
-      const current = prev[bucket] ?? "";
-      const text = typeof next === "function" ? next(current) : next;
-      if (prev[bucket] === text) return prev;
-      if (!text) {
-        const { [bucket]: _drop, ...rest } = prev;
-        return rest;
-      }
-      return { ...prev, [bucket]: text };
     });
   }, []);
 
-  const setQuickChatAttachmentState = useCallback(
-    (bucket: string, next: React.SetStateAction<ImageAttachment[]>) => {
-      setQuickChatAttachments((prev) => {
-        if (
-          !Object.values(quickChatSessionsRef.current).some((session) => session.bucket === bucket)
-        ) {
-          return prev;
+  const restartQuickChatSession = useCallback(
+    (session: QuickChatSessionRef) => {
+      if (
+        session.status !== "error" ||
+        quickChatSessionsRef.current[session.key]?.creationNonce !== session.creationNonce
+      )
+        return;
+      const creationNonce = makeQuickChatCreationNonce();
+      const next: QuickChatSessionRef = {
+        ...session,
+        creationNonce,
+        bucket: quickChatBucket(creationNonce),
+        status: "creating",
+        error: undefined,
+      };
+      quickChatSessionsRef.current = { ...quickChatSessionsRef.current, [session.key]: next };
+      setQuickChatSessions(quickChatSessionsRef.current);
+      void startQuickChatCreation(next);
+    },
+    [quickChatSessionsRef, setQuickChatSessions, startQuickChatCreation],
+  );
+
+  const setQuickChatDraft = useCallback(
+    (session: QuickChatSessionRef, next: React.SetStateAction<string>) => {
+      const { key, creationNonce, bucket } = session;
+      setQuickChatDrafts((prev) => {
+        if (quickChatSessionsRef.current[key]?.creationNonce !== creationNonce) return prev;
+        const current = prev[bucket] ?? "";
+        const text = typeof next === "function" ? next(current) : next;
+        if (prev[bucket] === text) return prev;
+        if (!text) {
+          const { [bucket]: _drop, ...rest } = prev;
+          return rest;
         }
+        return { ...prev, [bucket]: text };
+      });
+    },
+    [],
+  );
+
+  const setQuickChatAttachmentState = useCallback(
+    (session: QuickChatSessionRef, next: React.SetStateAction<ImageAttachment[]>) => {
+      const { key, creationNonce, bucket } = session;
+      setQuickChatAttachments((prev) => {
+        if (quickChatSessionsRef.current[key]?.creationNonce !== creationNonce) return prev;
         const current = prev[bucket] ?? EMPTY_ATTACHMENTS;
         const attachments = typeof next === "function" ? next(current) : next;
         if (attachments === current) return prev;
@@ -485,21 +374,6 @@ export function usePanelBuckets({ sessions, quickChat, controls, stream, shell }
     [],
   );
 
-  const setQuickChatPermission = useCallback((bucket: string, mode: PermissionMode) => {
-    setPermissionOverrides((current) => ({ ...current, [bucket]: mode }));
-  }, []);
-
-  const setQuickChatModel = useCallback((bucket: string, option: ModelOption) => {
-    // Side-chat model choice is ephemeral and bucket-local: unlike the main
-    // composer, it must not update the global default or any sibling session.
-    if (isExternalRuntimeModelKey(option.key)) return;
-    setModelOverrides((current) =>
-      Object.values(quickChatSessionsRef.current).some((session) => session.bucket === bucket)
-        ? { ...current, [bucket]: option.key }
-        : current,
-    );
-  }, []);
-
   useEffect(() => {
     const liveQuickChatKeys = new Set<string>();
     for (const [ownerBucket, panelState] of Object.entries(panelByBucket)) {
@@ -508,10 +382,30 @@ export function usePanelBuckets({ sessions, quickChat, controls, stream, shell }
       }
     }
 
-    const stale = Object.entries(quickChatSessions).filter(([key]) => !liveQuickChatKeys.has(key));
+    // Binding may have completed after this render but before the close effect.
+    // Release the latest handle for this generation, never its replacement.
+    const stale = Object.entries(quickChatSessions).flatMap(([key, rendered]) => {
+      const latest = quickChatSessionsRef.current[key];
+      return !liveQuickChatKeys.has(key) && latest?.creationNonce === rendered.creationNonce
+        ? [[key, latest] as const]
+        : [];
+    });
     if (stale.length === 0) return;
 
-    const staleBuckets = new Set(stale.map(([, session]) => session.bucket));
+    // Several tabs can view the same Host child. Closing one retires only
+    // that handle, never the draft, routing or approvals of a surviving tab.
+    const nextQuickChatSessions = { ...quickChatSessionsRef.current };
+    for (const [key, session] of stale) {
+      delete nextQuickChatSessions[key];
+      cleanupQuickChatPanelSession(session);
+    }
+    quickChatSessionsRef.current = nextQuickChatSessions;
+    setQuickChatSessions(nextQuickChatSessions);
+    const liveBuckets = new Set(Object.values(nextQuickChatSessions).map((s) => s.bucket));
+    const staleBuckets = new Set(
+      stale.map(([, session]) => session.bucket).filter((id) => !liveBuckets.has(id)),
+    );
+    if (!staleBuckets.size) return;
     // Routes are keyed by request identity: another session may reuse the id.
     const staleApprovalKeys = new Set(
       [...approvalBucketsRef.current.entries()]
@@ -530,15 +424,11 @@ export function usePanelBuckets({ sessions, quickChat, controls, stream, shell }
       for (const key of staleApprovalKeys) approvalBucketsRef.current.delete(key);
     }
 
-    const nextQuickChatSessions = { ...quickChatSessionsRef.current };
-    for (const [key] of stale) delete nextQuickChatSessions[key];
-    quickChatSessionsRef.current = nextQuickChatSessions;
-    setQuickChatSessions(nextQuickChatSessions);
     setQuickChatDrafts((prev) => {
       let changed = false;
       const next = { ...prev };
       for (const [, session] of stale) {
-        if (session.bucket in next) {
+        if (staleBuckets.has(session.bucket) && session.bucket in next) {
           delete next[session.bucket];
           changed = true;
         }
@@ -549,29 +439,7 @@ export function usePanelBuckets({ sessions, quickChat, controls, stream, shell }
       let changed = false;
       const next = { ...prev };
       for (const [, session] of stale) {
-        if (session.bucket in next) {
-          delete next[session.bucket];
-          changed = true;
-        }
-      }
-      return changed ? next : prev;
-    });
-    setPermissionOverrides((prev) => {
-      let changed = false;
-      const next = { ...prev };
-      for (const [, session] of stale) {
-        if (session.bucket in next) {
-          delete next[session.bucket];
-          changed = true;
-        }
-      }
-      return changed ? next : prev;
-    });
-    setModelOverrides((prev) => {
-      let changed = false;
-      const next = { ...prev };
-      for (const [, session] of stale) {
-        if (session.bucket in next) {
+        if (staleBuckets.has(session.bucket) && session.bucket in next) {
           delete next[session.bucket];
           changed = true;
         }
@@ -579,10 +447,10 @@ export function usePanelBuckets({ sessions, quickChat, controls, stream, shell }
       return changed ? next : prev;
     });
     for (const [, session] of stale) {
+      if (!staleBuckets.has(session.bucket)) continue;
       setBusyForKey(session.bucket, false);
       if (runningBucketRef.current === session.bucket) runningBucketRef.current = null;
-      engineToBucketRef.current.delete(session.sessionId);
-      cleanupQuickChatPanelSession(session);
+      if (session.sessionId) engineToBucketRef.current.delete(session.sessionId);
       forgetLocal(session.bucket);
     }
   }, [cleanupQuickChatPanelSession, panelByBucket, quickChatSessions]);
@@ -1098,12 +966,9 @@ export function usePanelBuckets({ sessions, quickChat, controls, stream, shell }
     onRevealConsumed,
     onOpenCliSessionConsumed,
     ensureQuickChatSession,
-    cleanupQuickChatPanelSession,
     restartQuickChatSession,
     setQuickChatDraft,
     setQuickChatAttachmentState,
-    setQuickChatPermission,
-    setQuickChatModel,
     activePanelState,
     panelBuckets,
     togglePanel,

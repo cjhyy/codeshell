@@ -2,7 +2,6 @@ import { describe, expect, test } from "bun:test";
 import {
   isQuickChatBucket,
   isQuickChatSessionId,
-  makeQuickChatSessionId,
   makeQuickChatCreationNonce,
   quickChatBucket,
   quickChatSessionIdFromBucket,
@@ -10,15 +9,9 @@ import {
 } from "./quickChatSession";
 
 describe("quickChatSession", () => {
-  test("creates safe temporary engine session ids", () => {
-    const id = makeQuickChatSessionId();
-
-    expect(id).toMatch(/^qchat-[A-Za-z0-9.-]+$/);
-    expect(id.length).toBeLessThanOrEqual(128);
-    expect(isQuickChatSessionId(id)).toBe(true);
-    expect(id.includes("/")).toBe(false);
-    expect(id.includes("\\")).toBe(false);
-    expect(id.includes("..")).toBe(false);
+  test("recognizes Host-issued child ids without issuing one in the panel", () => {
+    expect(isQuickChatSessionId("qchat-host-view")).toBe(true);
+    expect(isQuickChatSessionId("main")).toBe(false);
   });
 
   test("maps quick chat sessions to their own bucket namespace", () => {

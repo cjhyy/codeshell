@@ -1,3 +1,5 @@
+import { panelHost } from "./test-utils/quickChatHost.fixture";
+import * as connection from "./session-connection";
 import { workbenchDirectory as view } from "./workbenchDirectory";
 import { mockDirectoryModel, directoryRow } from "./test-utils/directory.fixture";
 import { persistedWorkbenchModelKey } from "../shared/external-runtime-models";
@@ -35,20 +37,13 @@ import {
 
 interface QuickChatPanelProps {
   sessionId: string;
-  creationNonce: string;
   messages: Message[];
   busy: boolean;
   creationStatus: "creating" | "ready" | "error";
-  contextMode: "full" | "blank";
+  creationError?: string;
   sourceTitle?: string;
-  copiedEventCount?: number;
   draft: string;
   attachments: unknown[];
-  permissionMode: PermissionMode;
-  modelOptions: ModelOption[];
-  activeModelKey: string | null;
-  onPermissionChange: (mode: PermissionMode) => void;
-  onModelChange: (option: ModelOption) => void;
   onDraftChange: (next: React.SetStateAction<string>) => void;
   onAttachmentsChange: (next: React.SetStateAction<unknown[]>) => void;
   onSend: (
@@ -57,7 +52,6 @@ interface QuickChatPanelProps {
   ) => void;
   onStop: () => void;
   onRetry: () => void;
-  onUseBlank: () => void;
   onAskUserAnswer?: (
     requestId: string,
     answer: string,
@@ -359,7 +353,6 @@ let approvalResolvedListener: ((env: ApprovalResolvedEnvelope) => void) | null =
 let lifecycleListener:
   | ((env: { type: "restarted" | "gave_up" | "exited"; code?: number }) => void)
   | null = null;
-let readModelRecordsCalls = 0;
 let deleteSessionCalls: string[] = [];
 let cleanupQuickChatSessionCalls: string[] = [];
 let claimQuickChatSessionCalls: string[] = [];
@@ -517,7 +510,6 @@ function installCodeshellStub(
   externalRuntimeModels?: () => Promise<ExternalRuntimeModelEntry[]>,
 ): void {
   restoreModel = mockDirectoryModel(async (sessionId) => {
-    readModelRecordsCalls++;
     const { sessions } = await readModelRecords({ sessionId });
     const row = sessions.find(
       (s: { id: string; engineSessionId?: string }) =>
@@ -703,7 +695,10 @@ async function flushApp(waitMs = 0): Promise<void> {
   });
 }
 
+let restoreQuick: (() => void) | undefined;
+let quickHost: Awaited<ReturnType<typeof panelHost>>;
 async function mountApp(options: {
+  quick?: Parameters<typeof panelHost>[1];
   withNormalSession: boolean;
   withSecondSession?: boolean;
   withSecondProject?: boolean;
@@ -783,6 +778,14 @@ async function mountApp(options: {
     options.modelCatalog,
     options.externalRuntimeModels,
   );
+  if (options.quick || options.panelTabs.some((tab) => tab.kind === "quickChat")) {
+    quickHost = await panelHost({ sessionId: "engine-a", projectId: "repoA" }, options.quick);
+    const spy = spyOn(connection, "workbenchClient").mockReturnValue(quickHost.client);
+    restoreQuick = () => {
+      spy.mockRestore();
+      quickHost.client.dispose();
+    };
+  }
   if (options.projectSettings) {
     window.codeshell.getConfigurationSettings = async () => options.projectSettings!;
   }
@@ -876,13 +879,14 @@ afterEach(async () => {
       await flushMicrotasks();
     });
   }
+  restoreQuick?.();
+  restoreQuick = undefined;
   root = null;
   container = null;
   streamListeners.clear();
   approvalListener = null;
   approvalResolvedListener = null;
   lifecycleListener = null;
-  readModelRecordsCalls = 0;
   deleteSessionCalls = [];
   cleanupQuickChatSessionCalls = [];
   claimQuickChatSessionCalls = [];
@@ -2257,263 +2261,139 @@ describe("App quick-chat integration", () => {
       await flushMicrotasks();
     });
 
-    expect(runCalls.at(-1)).toEqual({
-      prompt: "describe this",
-      opts: expect.objectContaining({
+    expect(runCalls).toEqual([]);
+    expect(quickHost.calls("submitInput")).toEqual([
+      {
+        hostId: "host",
+        projectId: "repoA",
         sessionId: quick.sessionId,
-        attachments: [attachment],
-      }),
-    });
+        channel: "session",
+        inputId: expect.any(String),
+        operationId: expect.any(String),
+        input: {
+          text: "describe this",
+          displayText: "describe this\n[image:quick-image.png]",
+          target: { kind: "quickChat", ref: "ref-" + quick.sessionId },
+          attachments: [attachment],
+        },
+      },
+    ]);
     expect(markAttachmentsSentCalls).toEqual([
-      expect.objectContaining({
+      {
+        cwd: "/tmp/repo-a",
         sessionId: quick.sessionId,
-        quickChatClaimId: quick.creationNonce,
         attachments: [attachment],
-      }),
+      },
     ]);
   });
 
-  test("keeps a quick-chat model selection local and uses it for that side session", async () => {
+  test("uses the parent's Host settings without submitting a model or permission override", async () => {
+    await mountApp({ withNormalSession: true, panelTabs: [{ id: "quick", kind: "quickChat" }] });
+    const quick = currentQuickPanels()[0]!;
+    const initial = [chatProps?.activeModelKey, chatProps?.permissionMode];
+    expect(quick).not.toHaveProperty("onModelChange");
+    expect(quick).not.toHaveProperty("onPermissionChange");
+    expect(quick).not.toHaveProperty("onUseBlank");
+    const calls = configureCalls.length;
+    await act(async () => {
+      quick.onSend("ask");
+      await flushMicrotasks();
+    });
+    expect(quickHost.calls("submitInput")[0]?.input).toEqual({
+      text: "ask",
+      displayText: "ask",
+      target: { kind: "quickChat", ref: "ref-" + quick.sessionId },
+    });
+    expect(configureCalls).toHaveLength(calls);
+    expect([chatProps?.activeModelKey, chatProps?.permissionMode]).toEqual(initial);
+    expect(runCalls).toEqual([]);
+  });
+
+  test("an unsupported view never falls back to another model or a blank fork", async () => {
     await mountApp({
       withNormalSession: true,
-      panelTabs: [
-        { id: "quickChat-model-one", kind: "quickChat" },
-        { id: "quickChat-model-two", kind: "quickChat" },
-      ],
+      panelTabs: [{ id: "unsupported", kind: "quickChat" }],
+      quick: { enabled: false },
     });
-    const [quickOne, quickTwo] = currentQuickPanels();
-    if (!quickOne || !quickTwo || !chatProps) throw new Error("chat surfaces were not created");
-    const mainModel = chatProps.activeModelKey;
-    const siblingModel = quickTwo.activeModelKey;
-    const sideModel: ModelOption = {
-      key: "side-only-model",
-      label: "Side only",
-      provider: "test",
-      supportsVision: true,
-    };
-
+    const panel = currentQuickPanels()[0]!;
+    expect(panel.creationStatus).toBe("error");
+    expect(panel.creationError).toContain("暂不支持快聊");
+    expect(panel).not.toHaveProperty("onUseBlank");
     await act(async () => {
-      quickOne.onModelChange(sideModel);
+      panel.onSend("must not run");
       await flushMicrotasks();
     });
+    expect(quickHost.calls("submitInput")).toHaveLength(0);
+    expect(claimQuickChatSessionCalls).toEqual([]);
+    expect(forkSessionCalls).toEqual([]);
+    expect(runCalls).toEqual([]);
+  });
 
-    expect(quickChatProps.get(quickOne.sessionId)?.activeModelKey).toBe("side-only-model");
-    expect(quickChatProps.get(quickTwo.sessionId)?.activeModelKey).toBe(siblingModel);
-    expect(chatProps.activeModelKey).toBe(mainModel);
-
+  test("rejection ends busy without marking attachments sent", async () => {
+    await mountApp({
+      withNormalSession: true,
+      panelTabs: [{ id: "denied", kind: "quickChat" }],
+      quick: { reject: "Denied by Host" },
+    });
+    const panel = currentQuickPanels()[0]!;
     await act(async () => {
-      quickChatProps.get(quickOne.sessionId)?.onSend("inspect with side model");
+      panel.onSend("deny", { attachments: [{ sessionId: panel.sessionId, id: "i" }] });
       await flushMicrotasks();
     });
-    expect(runCalls.at(-1)).toEqual({
-      prompt: "inspect with side model",
-      opts: expect.objectContaining({
-        sessionId: quickOne.sessionId,
-        model: "side-only-model",
+    expect(quickHost.calls("submitInput")).toHaveLength(1);
+    expect(quickChatProps.get(panel.sessionId)?.busy).toBe(false);
+    expect(markAttachmentsSentCalls).toEqual([]);
+    const submitted = quickHost.calls("submitInput")[0]!;
+    expect(
+      quickHost.client.knownInputReceipt({
+        hostId: "host",
+        projectId: "repoA",
+        sessionId: panel.sessionId,
+        inputId: String(submitted.inputId),
+        operationId: String(submitted.operationId),
       }),
-    });
+    ).toMatchObject({ status: "rejected", message: "Denied by Host" });
+    expect(quickHost.client.localInputs(panel.sessionId, "repoA")).toEqual([]);
   });
 
-  test("filters external Agent Runtime models out of Quick Chat and uses a native fallback", async () => {
+  test("a missing reply stays unknown and is never resubmitted", async () => {
     await mountApp({
       withNormalSession: true,
-      panelTabs: [{ id: "quickChat-native-model", kind: "quickChat" }],
-      persistedModel: { provider: "codex", model: "codex/gpt-5.6-sol" },
-      externalRuntimeKinds: ["codex"],
-      settings: {
-        defaults: { text: "codex/gpt-5.6-sol" },
-        modelConnections: [
-          {
-            id: "native-model",
-            tag: "text",
-            catalogId: "native-provider",
-            model: "native-1",
-          },
-        ],
-      },
-      modelCatalog: [
-        {
-          id: "native-provider",
-          displayName: "Native Provider",
-          modelPresets: [{ value: "native-1", label: "Native 1" }],
-        },
-      ],
+      panelTabs: [{ id: "lost", kind: "quickChat" }],
+      quick: { failSend: true },
     });
-    const [quick] = currentQuickPanels();
-    if (!quick) throw new Error("quick chat session was not created");
-
-    expect(chatProps?.activeModelKey).toBe("codex/gpt-5.6-sol");
-    expect(quick.modelOptions.map((option) => option.key)).toEqual(["native-model"]);
-    expect(quick.activeModelKey).toBe("native-model");
-
+    const panel = currentQuickPanels()[0]!;
     await act(async () => {
-      quick.onSend("use the native engine");
+      panel.onSend("once");
       await flushMicrotasks();
     });
-    expect(runCalls.at(-1)?.opts).toEqual(
-      expect.objectContaining({ sessionId: quick.sessionId, model: "native-model" }),
-    );
+    expect(quickHost.calls("submitInput")).toHaveLength(1);
+    expect(quickHost.client.localInputs(panel.sessionId, "repoA")[0]?.status).toBe("unknown");
+    expect(runCalls).toEqual([]);
   });
 
-  test("round-trips one quick chat through every elevation while another quick chat and main stay unchanged", async () => {
-    await mountApp({
-      withNormalSession: true,
-      panelTabs: [
-        { id: "quickChat-permission-one", kind: "quickChat" },
-        { id: "quickChat-permission-two", kind: "quickChat" },
-      ],
-    });
-    const [quickOne, quickTwo] = currentQuickPanels();
-    if (!quickOne || !quickTwo || !chatProps) throw new Error("chat surfaces were not created");
-    const mainMode = chatProps.permissionMode;
-
-    expect(quickOne.permissionMode).toBe(mainMode);
-    expect(quickTwo.permissionMode).toBe(mainMode);
-
-    const modes = [
-      ["plan", "plan"],
-      ["default", "default"],
-      ["accept_edits", "acceptEdits"],
-      ["bypass", "bypassPermissions"],
-    ] as const;
-    for (const [mode, coreMode] of modes) {
-      await act(async () => {
-        quickChatProps.get(quickOne.sessionId)?.onPermissionChange(mode);
-        await flushMicrotasks();
-      });
-      expect(quickChatProps.get(quickOne.sessionId)?.permissionMode).toBe(mode);
-      expect(quickChatProps.get(quickTwo.sessionId)?.permissionMode).toBe(mainMode);
-      expect(chatProps.permissionMode).toBe(mainMode);
-
-      const prompt = `send with ${mode}`;
-      await act(async () => {
-        quickChatProps.get(quickOne.sessionId)?.onSend(prompt);
-        await flushMicrotasks();
-      });
-      expect(runCalls.at(-1)).toEqual({
-        prompt,
-        opts: expect.objectContaining({
-          sessionId: quickOne.sessionId,
-          permissionMode: coreMode,
-          behaviorMode: "quickChatRestricted",
-        }),
-      });
-    }
-  });
-
-  test("always sends side guidance while the pill changes only the real permission mode", async () => {
-    await mountApp({
-      withNormalSession: true,
-      panelTabs: [{ id: "quickChat-restricted", kind: "quickChat" }],
-    });
-    const [quick] = currentQuickPanels();
-    if (!quick) throw new Error("quick chat session was not created");
-
-    expect(quick.permissionMode).toBe(chatProps?.permissionMode);
-    await act(async () => {
-      quick.onSend("inspect only");
-      await flushMicrotasks();
-    });
-    expect(runCalls.at(-1)).toEqual({
-      prompt: "inspect only",
-      opts: expect.objectContaining({
-        sessionId: quick.sessionId,
-        quickChatClaimId: quick.creationNonce,
-        permissionMode: "default",
-        behaviorMode: "quickChatRestricted",
-      }),
-    });
-
-    await act(async () => {
-      quickChatProps.get(quick.sessionId)?.onPermissionChange("bypass");
-      await flushMicrotasks();
-    });
-    const elevated = quickChatProps.get(quick.sessionId);
-    expect(elevated?.permissionMode).toBe("bypass");
-
-    await act(async () => {
-      elevated?.onSend("make the requested edit");
-      await flushMicrotasks();
-    });
-    expect(runCalls.at(-1)).toEqual({
-      prompt: "make the requested edit",
-      opts: expect.objectContaining({
-        sessionId: quick.sessionId,
-        permissionMode: "bypassPermissions",
-        behaviorMode: "quickChatRestricted",
-      }),
-    });
-  });
-
-  test("renders a visible error and clears busy when a quick-chat run is rejected", async () => {
-    await mountApp({
-      withNormalSession: true,
-      panelTabs: [{ id: "quickChat-run-rejection", kind: "quickChat" }],
-    });
-    const [quick] = currentQuickPanels();
-    if (!quick) throw new Error("quick chat session was not created");
-    (window.codeshell as any).run = async () => {
-      throw new Error("worker unavailable");
-    };
-    const errorToasts: unknown[] = [];
-    (window.codeshell as any).log = (event: string, data: unknown) => {
-      if (event === "ui.toast.error") errorToasts.push(data);
-    };
-
-    await act(async () => {
-      quick.onSend("show the failure");
-      await flushMicrotasks();
-    });
-    await flushApp();
-
-    const current = quickChatProps.get(quick.sessionId);
-    expect(current?.busy).toBe(false);
-    // The rejection is an error toast; the Session's own history comes from the Host.
-    expect(errorToasts).toEqual([{ message: "worker unavailable" }]);
-  });
-
-  test("defaults to a full fork of the owner engine session before becoming ready", async () => {
-    await mountApp({
-      withNormalSession: true,
-      panelTabs: [{ id: "quickChat-context", kind: "quickChat" }],
-    });
-    const [panel] = currentQuickPanels();
-    if (!panel) throw new Error("quick chat session was not created");
-    expect(forkSessionCalls).toEqual([
-      expect.objectContaining({
-        sourceSessionId: "engine-a",
-        targetSessionId: panel.sessionId,
-        mode: "full",
-        forkKind: "side",
-        quickChatClaimId: expect.any(String),
-      }),
+  test("opens the owner engine Session and keeps the same child across worker exit", async () => {
+    await mountApp({ withNormalSession: true, panelTabs: [{ id: "quick", kind: "quickChat" }] });
+    const panel = currentQuickPanels()[0]!;
+    expect(quickHost.calls("openQuickChat")).toEqual([
+      { hostId: "host", projectId: "repoA", sessionId: "engine-a" },
     ]);
     expect(panel.creationStatus).toBe("ready");
-    expect(panel.contextMode).toBe("full");
     expect(panel.sourceTitle).toBe("Session A");
-    expect(panel.copiedEventCount).toBe(0);
-    expect(claimQuickChatSessionCalls[0]).toBe(panel.sessionId);
-  });
-
-  test("expires process-local quick chats when their worker exits", async () => {
-    await mountApp({
-      withNormalSession: true,
-      panelTabs: [{ id: "quickChat-worker-exit", kind: "quickChat" }],
-    });
-    const [quick] = currentQuickPanels();
-    if (!quick) throw new Error("quick chat session was not created");
-    expect(quick.creationStatus).toBe("ready");
-
+    expect(claimQuickChatSessionCalls).toEqual([]);
+    expect(forkSessionCalls).toEqual([]);
     await act(async () => {
       emitLifecycle({ type: "exited", code: 0 });
       await flushMicrotasks();
     });
-
-    const expired = quickChatProps.get(quick.sessionId);
-    expect(expired?.creationStatus).toBe("error");
-    const runCount = runCalls.length;
-    expired?.onSend("must not reopen stale context");
-    expect(runCalls).toHaveLength(runCount);
+    const current = quickChatProps.get(panel.sessionId)!;
+    expect(current.creationStatus).toBe("ready");
+    await act(async () => {
+      current.onSend("continue");
+      await flushMicrotasks();
+    });
+    expect(quickHost.calls("submitInput")[0]?.sessionId).toBe(panel.sessionId);
+    expect(quickHost.calls("closeQuickChat")).toEqual([]);
   });
 
   test("starts the full quick-chat UI empty without reading the inherited target transcript", async () => {
@@ -2555,157 +2435,70 @@ describe("App quick-chat integration", () => {
     expect(quickChatProps.get(quick.sessionId)?.busy).toBe(false);
   });
 
-  test("a failed fork can explicitly fall back to a blank quick chat", async () => {
+  test("failed creation retries the same parent and never asks for a blank fork", async () => {
+    let first = true;
     await mountApp({
       withNormalSession: true,
-      panelTabs: [{ id: "quickChat-failure", kind: "quickChat" }],
-      forkSession: async () => {
-        throw new Error("source session is still producing");
+      panelTabs: [{ id: "retry", kind: "quickChat" }],
+      quick: {
+        beforeOpen: async () => {
+          if (first) {
+            first = false;
+            throw Error("busy");
+          }
+        },
       },
     });
-    const [failed] = currentQuickPanels();
-    if (!failed) throw new Error("failed quick chat was not rendered");
-    expect(failed.creationStatus).toBe("error");
-
+    const panel = currentQuickPanels()[0]!;
+    expect(panel.creationStatus).toBe("error");
+    expect(panel.creationError).toContain("busy");
+    expect(panel).not.toHaveProperty("onUseBlank");
     await act(async () => {
-      failed.onUseBlank();
+      panel.onRetry();
       await flushMicrotasks();
     });
-    await flushApp();
-    const [blank] = currentQuickPanels();
-    expect(blank?.creationStatus).toBe("ready");
-    expect(blank?.contextMode).toBe("blank");
-    expect(blank?.sessionId).not.toBe(failed.sessionId);
-    expect(forkSessionCalls).toHaveLength(1);
+    expect(currentQuickPanels()[0]?.creationStatus).toBe("ready");
+    expect(quickHost.calls("openQuickChat").map((p) => p.sessionId)).toEqual([
+      "engine-a",
+      "engine-a",
+    ]);
+    expect(forkSessionCalls).toEqual([]);
   });
 
-  test("switching to blank while a fork is pending ignores and cleans the late fork", async () => {
-    const pendingFork = deferred<any>();
-    await mountApp({
-      withNormalSession: true,
-      panelTabs: [{ id: "quickChat-pending", kind: "quickChat" }],
-      forkSession: () => pendingFork.promise,
+  for (const action of ["close", "unmount"]) {
+    test(action + " releases a late grant without loading the child", async () => {
+      const gate = deferred<void>();
+      const owner = await mountApp({
+        withNormalSession: true,
+        panelTabs: [{ id: "pending", kind: "quickChat" }],
+        quick: { beforeOpen: () => gate.promise },
+      });
+      expect(currentQuickPanels()[0]?.creationStatus).toBe("creating");
+      await act(async () => {
+        if (action === "close") panelAreaProps.get(owner)!.setTabs([]);
+        else {
+          root?.unmount();
+          root = null;
+        }
+        await flushMicrotasks();
+      });
+      await act(async () => {
+        gate.resolve();
+        await flushMicrotasks();
+      });
+      expect(currentQuickPanels()).toEqual([]);
+      expect(quickHost.calls("closeQuickChat")).toHaveLength(1);
+      expect(quickHost.calls("open").map((p) => p.sessionId)).toEqual(["engine-a"]);
+      expect(cleanupQuickChatSessionCalls).toEqual([]);
     });
-    const [creating] = currentQuickPanels();
-    if (!creating) throw new Error("creating quick chat was not rendered");
-    expect(creating.creationStatus).toBe("creating");
+  }
 
-    await act(async () => {
-      creating.onUseBlank();
-      await flushMicrotasks();
-    });
-    await flushApp();
-    const [blank] = currentQuickPanels();
-    expect(blank.contextMode).toBe("blank");
-    expect(blank.creationStatus).toBe("ready");
-
-    pendingFork.resolve({
-      sessionId: creating.sessionId,
-      mode: "full",
-      forkedFrom: {
-        sessionId: "engine-a",
-        mode: "full",
-        sourceEventCount: 1,
-        createdAt: 1,
-      },
-      workspace: { root: "/tmp/repo-a", kind: "main" },
-      copiedEventCount: 1,
-    });
-    await flushApp();
-    expect(cleanupQuickChatSessionCalls).toContain(creating.sessionId);
-    expect(currentQuickPanels()[0]?.sessionId).toBe(blank.sessionId);
-  });
-
-  test("closing a tab while fork is deferred prevents late hydrate and cleans the claim", async () => {
-    const pendingFork = deferred<any>();
-    const ownerBucket = await mountApp({
-      withNormalSession: true,
-      panelTabs: [{ id: "quickChat-close-pending", kind: "quickChat" }],
-      forkSession: () => pendingFork.promise,
-    });
-    const [creating] = currentQuickPanels();
-    const panel = panelAreaProps.get(ownerBucket);
-    if (!creating || !panel) throw new Error("pending quick chat was not rendered");
-
-    await act(async () => {
-      panel.setTabs([]);
-      panel.setActiveId(null);
-      await flushMicrotasks();
-    });
-    await flushApp();
-    expect(currentQuickPanels()).toEqual([]);
-    expect(activeQuickChatClaims.has(creating.sessionId)).toBe(false);
-
-    pendingFork.resolve({
-      sessionId: creating.sessionId,
-      mode: "full",
-      forkedFrom: { sessionId: "engine-a", mode: "full", sourceEventCount: 1, createdAt: 1 },
-      workspace: { root: "/tmp/repo-a", kind: "main" },
-      copiedEventCount: 1,
-    });
-    await flushApp();
-
-    expect(currentQuickPanels()).toEqual([]);
-    expect(cleanupQuickChatSessionCalls).toContain(creating.sessionId);
-  });
-
-  test("unmount while fork is deferred prevents late hydrate and cleans the claim", async () => {
-    const pendingFork = deferred<any>();
-    await mountApp({
-      withNormalSession: true,
-      panelTabs: [{ id: "quickChat-unmount-pending", kind: "quickChat" }],
-      forkSession: () => pendingFork.promise,
-    });
-    const [creating] = currentQuickPanels();
-    if (!creating) throw new Error("pending quick chat was not rendered");
-
-    await act(async () => {
-      root?.unmount();
-      await flushMicrotasks();
-    });
-    root = null;
-    expect(activeQuickChatClaims.has(creating.sessionId)).toBe(false);
-
-    pendingFork.resolve({
-      sessionId: creating.sessionId,
-      mode: "full",
-      forkedFrom: { sessionId: "engine-a", mode: "full", sourceEventCount: 1, createdAt: 1 },
-      workspace: { root: "/tmp/repo-a", kind: "main" },
-      copiedEventCount: 1,
-    });
-    await act(async () => {
-      await flushMicrotasks();
-    });
-
-    expect(currentQuickPanels()).toEqual([]);
-    expect(cleanupQuickChatSessionCalls).toContain(creating.sessionId);
-  });
-
-  test("a directory update never deletes quick chats owned by Main", async () => {
-    const ownerBucket = await mountApp({
-      withNormalSession: false,
-      panelTabs: [{ id: "files-1", kind: "files" }],
-    });
-
-    expect(readModelRecordsCalls).toBe(0);
-    const panel = panelAreaProps.get(ownerBucket);
-    if (!panel) throw new Error("panel area was not rendered");
-
-    await act(async () => {
-      panel.setTabs([{ id: "quickChat-live", kind: "quickChat" }]);
-      panel.setActiveId("quickChat-live");
-      await flushMicrotasks();
-    });
-    await flushApp();
-
-    const [livePanel] = currentQuickPanels();
-    if (!livePanel) throw new Error("quick chat session was not created");
+  test("a directory update never deletes an open child", async () => {
+    await mountApp({ withNormalSession: true, panelTabs: [{ id: "existing", kind: "quickChat" }] });
+    const panel = currentQuickPanels()[0]!;
     await act(async () => view.publish([directoryRow("unrelated", "repoA")]));
-    expect(claimQuickChatSessionCalls).toContain(livePanel.sessionId);
-    // Crash-leftover cleanup is a main-process startup responsibility now.
-    // The paged sidebar catalog must stay read-only even if an older/mock main
-    // leaks qchat rows into a page; it has no ownership claim with which to
-    // delete either the stale row or the live row safely.
+    expect(quickChatProps.has(panel.sessionId)).toBe(true);
+    expect(quickHost.calls("closeQuickChat")).toHaveLength(0);
     expect(cleanupQuickChatSessionCalls).toEqual([]);
   });
 
@@ -2766,124 +2559,76 @@ describe("App quick-chat integration", () => {
       await flushMicrotasks();
     });
 
-    expect(cancelCalls).toEqual([quickOne.sessionId]);
-    expect(quickChatProps.get(quickOne.sessionId)?.busy).toBe(false);
+    // The stream hint alone did not name a Host turn. Do not issue an unfenced stop.
+    expect(cancelCalls).toEqual([]);
+    expect(quickHost.calls("stop")).toHaveLength(0);
+    await act(async () => {
+      quickOne.onSend("question-one");
+      quickTwo.onSend("question-two");
+      await flushMicrotasks();
+    });
+    await act(async () => {
+      quickChatProps.get(quickOne.sessionId)?.onStop();
+      await flushMicrotasks();
+    });
+    expect(quickHost.calls("stop")).toEqual([
+      {
+        hostId: "host",
+        projectId: "repoA",
+        sessionId: quickOne.sessionId,
+        expectedRunId: "physical",
+        target: { kind: "quickChat", ref: "ref-" + quickOne.sessionId },
+      },
+    ]);
+    expect(cancelCalls).toEqual([]);
     expect(quickChatProps.get(quickTwo.sessionId)?.busy).toBe(true);
   });
 
-  test("closing a quick-chat tab cleans its Session at once and a reused tab id gets a fresh one", async () => {
-    const ownerBucket = await mountApp({
+  test("closing one tab keeps the same child for another live view and leaves final cleanup to Host", async () => {
+    const bucket = await mountApp({
       withNormalSession: true,
+      quick: { sameChild: true },
       panelTabs: [
-        { id: "quickChat-one", kind: "quickChat" },
-        { id: "quickChat-two", kind: "quickChat" },
+        { id: "one", kind: "quickChat" },
+        { id: "two", kind: "quickChat" },
       ],
     });
-    const [quickOne, quickTwo] = currentQuickPanels();
-    const panel = panelAreaProps.get(ownerBucket);
-    if (!quickOne || !quickTwo || !chatProps || !panel) {
-      throw new Error("quick-chat close test surfaces were not ready");
-    }
-
+    const panel = panelAreaProps.get(bucket)!;
+    expect(
+      currentQuickPanels().map((p) => [p.sessionId, p.creationStatus, p.creationError]),
+    ).toEqual([["qchat-host-1", "ready", undefined]]);
+    const first = currentQuickPanels()[0]!;
+    expect(quickHost.calls("openQuickChat")).toHaveLength(2);
     await act(async () => {
-      for (const [sessionId, text] of [
-        [quickOne.sessionId, "one-kept-until-close"],
-        [quickTwo.sessionId, "two-must-survive"],
-        ["engine-a", "normal-must-survive"],
-      ]) {
-        emitStream(sessionId, { type: "stream_request_start", messageId: `msg-${sessionId}` });
-        emitStream(sessionId, { type: "text_delta", text });
-      }
-    });
-    await flushApp(70);
-
-    const cleanup = deferred<{ deleted: boolean }>();
-    (window.codeshell as any).cleanupQuickChatSession = async (
-      sessionId: string,
-      claimId: string,
-    ) => {
-      cleanupQuickChatSessionCalls.push(sessionId);
-      if (activeQuickChatClaims.get(sessionId) === claimId) {
-        activeQuickChatClaims.delete(sessionId);
-      }
-      return cleanup.promise;
-    };
-    await act(async () => {
-      panel.setTabs((tabs) => tabs.filter((tab) => tab.id !== "quickChat-one"));
+      first.onDraftChange("retained");
       await flushMicrotasks();
     });
-    await flushApp();
-
-    expect(cleanupQuickChatSessionCalls).toEqual([quickOne.sessionId]);
-    expect(quickChatProps.has(quickOne.sessionId)).toBe(false);
-
-    // A later event from the deleted engine may not revive the old bucket
-    // while main-side deletion is still pending.
     await act(async () => {
-      emitStream(quickOne.sessionId, { type: "text_delta", text: "late-orphan" });
-      emitStream("engine-a", {
-        type: "stream_request_start",
-        messageId: "parent-after-side-close",
-      });
-      emitStream("engine-a", { type: "text_delta", text: "parent-late-stays-parent" });
-    });
-    await flushApp(70);
-    expect(quickChatProps.has(quickOne.sessionId)).toBe(false);
-    expect(quickChatProps.has(quickTwo.sessionId)).toBe(true);
-
-    // Reusing the same panel tab id must allocate a fresh Session.
-    await act(async () => {
-      panel.setTabs((tabs) => [...tabs, { id: "quickChat-one", kind: "quickChat" }]);
+      panel.setTabs([{ id: "two", kind: "quickChat" }]);
       await flushMicrotasks();
     });
-    await flushApp();
-    const replacement = currentQuickPanels().find(
-      (candidate) => candidate.sessionId !== quickTwo.sessionId,
-    );
-    if (!replacement) throw new Error("replacement quick chat was not created");
-    expect(replacement.sessionId).not.toBe(quickOne.sessionId);
-    expect(replacement.messages).toEqual([]);
-
-    cleanup.resolve({ deleted: true });
-    await flushApp();
-  });
-
-  test("retries transient main-process cleanup failures when a quick-chat tab closes", async () => {
-    const ownerBucket = await mountApp({
-      withNormalSession: true,
-      panelTabs: [{ id: "quickChat-cleanup-retry", kind: "quickChat" }],
+    expect(quickHost.calls("closeQuickChat")).toHaveLength(1);
+    expect(quickHost.calls("closeQuickChat")[0]?.ref).toBe("ref-" + first.sessionId);
+    expect(currentQuickPanels()[0]?.draft).toBe("retained");
+    await act(async () => {
+      currentQuickPanels()[0]!.onSend("still here");
+      await flushMicrotasks();
     });
-    const [quick] = currentQuickPanels();
-    const panel = panelAreaProps.get(ownerBucket);
-    if (!quick || !panel) throw new Error("quick-chat cleanup surface was not ready");
-
-    let attempts = 0;
-    (window.codeshell as any).cleanupQuickChatSession = async (
-      sessionId: string,
-      claimId: string,
-    ) => {
-      attempts += 1;
-      cleanupQuickChatSessionCalls.push(sessionId);
-      if (attempts < 3) throw new Error("temporary cleanup failure");
-      if (activeQuickChatClaims.get(sessionId) === claimId) {
-        activeQuickChatClaims.delete(sessionId);
-      }
-      return { deleted: true };
-    };
-
+    expect(quickHost.calls("submitInput")[0]?.sessionId).toBe(first.sessionId);
     await act(async () => {
       panel.setTabs([]);
-      panel.setActiveId(null);
       await flushMicrotasks();
     });
-    await flushApp(350);
-
-    expect(cleanupQuickChatSessionCalls).toEqual([
-      quick.sessionId,
-      quick.sessionId,
-      quick.sessionId,
-    ]);
-    expect(activeQuickChatClaims.has(quick.sessionId)).toBe(false);
+    expect(quickHost.calls("closeQuickChat")).toHaveLength(2);
+    expect(new Set(quickHost.calls("closeQuickChat").map((c) => c.viewId)).size).toBe(2);
+    expect(cleanupQuickChatSessionCalls).toEqual([]);
+    expect(deleteSessionCalls).toEqual([]);
+    await act(async () => {
+      panel.setTabs([{ id: "two", kind: "quickChat" }]);
+      await flushMicrotasks();
+    });
+    expect(currentQuickPanels()[0]?.sessionId).not.toBe(first.sessionId);
+    expect(currentQuickPanels()[0]?.draft).toBe("");
   });
 
   test("late composer setters cannot restore state after close or replacement", async () => {
@@ -2896,7 +2641,7 @@ describe("App quick-chat integration", () => {
     if (!oldQuick || !panel) throw new Error("quick-chat composer was not ready");
     const lateDraft = oldQuick.onDraftChange;
     const lateAttachments = oldQuick.onAttachmentsChange;
-    const lateModel = oldQuick.onModelChange;
+    const lateSend = oldQuick.onSend;
 
     await act(async () => {
       panel.setTabs([]);
@@ -2917,7 +2662,7 @@ describe("App quick-chat integration", () => {
           size: 1,
         },
       ]);
-      lateModel({ key: "late-model", label: "Late", provider: "test" });
+      lateSend("stale");
       panel.setTabs([{ id: "quickChat-late-composer", kind: "quickChat" }]);
       await flushMicrotasks();
     });
@@ -2928,7 +2673,7 @@ describe("App quick-chat integration", () => {
     expect(replacement.sessionId).not.toBe(oldQuick.sessionId);
     expect(replacement.draft).toBe("");
     expect(replacement.attachments).toEqual([]);
-    expect(replacement.activeModelKey).not.toBe("late-model");
+    expect(quickHost.calls("submitInput")).toHaveLength(0);
   });
 
   test("late approvals and AskUser from a closed quick chat fail closed while parent approval routes normally", async () => {
@@ -2977,7 +2722,13 @@ describe("App quick-chat integration", () => {
     if (!oldQuick || !chatProps) throw new Error("quick chat replacement surface was not ready");
 
     await act(async () => {
-      oldQuick.onUseBlank();
+      panelAreaProps.get("repoA::session-a")!.setTabs([]);
+      await flushMicrotasks();
+    });
+    await act(async () => {
+      panelAreaProps
+        .get("repoA::session-a")!
+        .setTabs([{ id: "quickChat-replace-approval", kind: "quickChat" }]);
       await flushMicrotasks();
     });
     await flushApp();

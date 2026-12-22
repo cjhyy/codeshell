@@ -209,7 +209,9 @@ test("two handles share one watch, closing one retains the other and removing sc
   const { client, wire } = await setup();
   const [one, two] = await Promise.all([client.openQuickChat(main), client.openQuickChat(main)]);
   if (one.kind !== "open" || two.kind !== "open") throw Error("no views");
-  const watch = await one.watch();
+  const [watch, sibling] = await Promise.all([one.watch(), two.watch()]);
+  expect(sibling).toBe(watch);
+  expect(wire.sent("open").filter((p) => p.sessionId === child)).toHaveLength(1);
   expect(await two.watch()).toBe(watch);
   await one.close();
   expect(await two.watch()).toBe(watch);

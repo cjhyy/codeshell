@@ -10,7 +10,6 @@ import {
 import { anchorsIn, type AnchorsByBucket } from "../chat/anchorBuckets";
 import type { ImageAttachment } from "../chat/attachments";
 import type { QuickChatImageComposer } from "../chat/useQuickChatImages";
-import type { ModelOption } from "../chat/ModelPill";
 import {
   toCorePermissionMode,
   toExternalRuntimePermission,
@@ -63,19 +62,14 @@ interface SessionPanelDockProps {
   permissionOverrides: Record<string, PermissionMode>;
   defaultPermissionMode: PermissionMode | null;
   modelOverrides: Record<string, string>;
-  /** Default model for the owning Session (separate from Quick Chat's default). */
   defaultSessionModelKey: string | null;
-  defaultActiveModelKey: string | null;
   quickChatDrafts: Record<string, string>;
   quickChatAttachments: Record<string, ImageAttachment[]>;
   quickChatImageComposer: (session: QuickChatSessionRef) => QuickChatImageComposer;
-  modelOptions: ModelOption[];
   imageDetail: "low" | "standard" | "high" | undefined;
-  setQuickChatPermission: (bucket: string, mode: PermissionMode) => void;
-  setQuickChatModel: (bucket: string, model: ModelOption) => void;
   ensureQuickChatSession: (ownerBucket: string, tabId: string, cwd: string | null) => void;
-  cleanupQuickChatPanelSession: (session: QuickChatSessionRef) => void;
-  restartQuickChatSession: (session: QuickChatSessionRef, mode: "full" | "blank") => void;
+  activeWorkspace?: string | null;
+  restartQuickChatSession: (session: QuickChatSessionRef) => void;
   setQuickChatDraft: React.ComponentProps<typeof QuickChatPanelHost>["onDraftChange"];
   setQuickChatAttachmentState: React.ComponentProps<
     typeof QuickChatPanelHost
@@ -189,13 +183,13 @@ export function SessionPanelDock(props: SessionPanelDockProps) {
         if (appId !== QUICK_CHAT_PANEL_APP_ID) return undefined;
         const service: QuickChatPanelAppService = {
           ensure: ({ bucket: ownerBucket, tabId, cwd }) => {
-            latest.current.ensureQuickChatSession(ownerBucket, tabId, cwd);
-          },
-          release: ({ bucket: ownerBucket, tabId }) => {
             const props = latest.current;
-            const session = props.quickChatSessions[quickChatTabKey(ownerBucket, tabId)];
-            if (session) props.cleanupQuickChatPanelSession(session);
+            const workspace = ownerBucket === props.activeBucket ? props.activeWorkspace : null;
+            props.ensureQuickChatSession(ownerBucket, tabId, workspace ?? cwd ?? props.noRepoCwd);
           },
+          // A dock remount (including materializing a draft) is not a tab
+          // close. usePanelBuckets releases views when their tabs disappear.
+          release: () => {},
           render: (context) => {
             const props = latest.current;
             const ownerBucket = context.bucket;
@@ -206,15 +200,6 @@ export function SessionPanelDock(props: SessionPanelDockProps) {
             const busy = session ? props.busyKeys.has(session.bucket) : false;
             const approval = session ? props.approvalForBucket(session.bucket) : null;
             const quickCwd = cwd ?? props.noRepoCwd;
-            const permissionMode = session
-              ? (props.permissionOverrides[session.bucket] ??
-                props.permissionOverrides[session.ownerBucket] ??
-                props.defaultPermissionMode ??
-                "default")
-              : (props.defaultPermissionMode ?? "default");
-            const activeModelKey = session
-              ? (props.modelOverrides[session.bucket] ?? props.defaultActiveModelKey)
-              : props.defaultActiveModelKey;
             return (
               <QuickChatPanelHost
                 cwd={quickCwd}
@@ -229,14 +214,8 @@ export function SessionPanelDock(props: SessionPanelDockProps) {
                     : EMPTY_ATTACHMENTS
                 }
                 imageComposer={session ? props.quickChatImageComposer(session) : undefined}
-                permissionMode={permissionMode}
-                modelOptions={props.modelOptions}
-                activeModelKey={activeModelKey}
                 imageDetail={props.imageDetail}
-                onPermissionChange={props.setQuickChatPermission}
-                onModelChange={props.setQuickChatModel}
-                onRetry={(item) => props.restartQuickChatSession(item, "full")}
-                onUseBlank={(item) => props.restartQuickChatSession(item, "blank")}
+                onRetry={props.restartQuickChatSession}
                 onDraftChange={props.setQuickChatDraft}
                 onAttachmentsChange={props.setQuickChatAttachmentState}
                 onSend={props.sendQuickChat}

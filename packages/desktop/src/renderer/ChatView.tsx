@@ -115,7 +115,7 @@ import { isDraftBucket } from "./transcripts";
 
 export interface AttachmentSelection {
   isCurrent: () => boolean;
-  prepare: () => { cwd: string; sessionId: string; quickChatClaimId?: string } | null;
+  prepare: () => { cwd: string; sessionId: string } | null;
   /**
    * Like prepare, but an existing Session whose workspace lookup is still
    * settling is awaited (bounded) instead of failing immediately.
@@ -123,7 +123,6 @@ export interface AttachmentSelection {
   prepareWhenReady?: () => Promise<{
     cwd: string;
     sessionId: string;
-    quickChatClaimId?: string;
   } | null>;
   updateAttachments: React.Dispatch<React.SetStateAction<ImageAttachment[]>>;
   appendImages: (
@@ -237,7 +236,6 @@ interface Props {
     cwd: string;
     sessionId: string;
     /** Ephemeral side-chat generation; main validates it before/after disk IO. */
-    quickChatClaimId?: string;
   } | null;
   /** Captures the main composer's live owner before any file read or compression. */
   onBeginAttachmentSelection?: () => AttachmentSelection | null;
@@ -880,7 +878,8 @@ export function ChatView({
     permissionMode,
   });
   const externalPolicyError = modelPolicy.error && t(`chat.model.${modelPolicy.error}`);
-  const activeSupportsVision = activeModel?.supportsVision === true;
+  // Quick Chat inherits a model at dispatch. The Host validates its images.
+  const activeSupportsVision = variant === "quickChat" || activeModel?.supportsVision === true;
   const slashCommands = useMemo<SlashCommandItem[]>(() => {
     const commands: SlashCommandItem[] = [];
     if (onCompactCommand) {
@@ -1419,7 +1418,6 @@ export function ChatView({
                 mime: att.mime,
                 dataUrl: att.dataUrl,
                 origin,
-                quickChatClaimId: context.quickChatClaimId,
               });
               return {
                 ...att,
@@ -2628,13 +2626,12 @@ export function ChatView({
                       <Paperclip size={14} />
                     </Button>
                   )}
-                  {localRuntime && variant !== "pet" && (
+                  {localRuntime && variant === "main" && (
                     <PermissionPill
                       value={permissionMode}
                       availableModes={modelPolicy.permissionModes}
                       onChange={onPermissionChange}
                       disabled={controlsDisabled}
-                      compact={variant === "quickChat"}
                     />
                   )}
                   {localRuntime && variant === "main" && modelPolicy.supportsGoal && (
@@ -2674,33 +2671,34 @@ export function ChatView({
                       />
                     </div>
                   )}
-                  <ModelPill
-                    activeKey={activeModelKey}
-                    activeLabel={
-                      externalSelection
-                        ? (activeModel?.label ??
-                          modelOptions.find((o) => o.key === activeModelKey)?.label ??
-                          activeModelKey ??
-                          undefined)
-                        : undefined
-                    }
-                    options={modelOptions}
-                    onOpenChange={onModelPickerOpenChange}
-                    onSelect={onModelChange}
-                    menuActions={
-                      variant === "main" &&
-                      localRuntime &&
-                      configurationAvailable &&
-                      !("noRepo" in pluginCommandTarget) && (
-                        <WorkspaceRuntimeVersionControls
-                          key={draftOwner}
-                          target={pluginCommandTarget}
-                        />
-                      )
-                    }
-                    disabled={controlsDisabled}
-                    compact={variant === "quickChat"}
-                  />
+                  {variant !== "quickChat" && (
+                    <ModelPill
+                      activeKey={activeModelKey}
+                      activeLabel={
+                        externalSelection
+                          ? (activeModel?.label ??
+                            modelOptions.find((o) => o.key === activeModelKey)?.label ??
+                            activeModelKey ??
+                            undefined)
+                          : undefined
+                      }
+                      options={modelOptions}
+                      onOpenChange={onModelPickerOpenChange}
+                      onSelect={onModelChange}
+                      menuActions={
+                        variant === "main" &&
+                        localRuntime &&
+                        configurationAvailable &&
+                        !("noRepo" in pluginCommandTarget) && (
+                          <WorkspaceRuntimeVersionControls
+                            key={draftOwner}
+                            target={pluginCommandTarget}
+                          />
+                        )
+                      }
+                      disabled={controlsDisabled}
+                    />
+                  )}
                   {/* 语音输入(听写):点击录音 → 再点停止 → 转写填进输入框(不自动发)。
                     idle=Mic / recording=红色 Square 脉冲 / transcribing=spinner。 */}
                   {localRuntime && (

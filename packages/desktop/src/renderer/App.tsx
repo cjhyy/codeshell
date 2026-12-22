@@ -481,20 +481,10 @@ function App() {
   }, [configuredModelOptions, externalRuntimeModels, defaultActiveModelKey, t]);
   // DK-25 starter cards read the very snapshot the model picker shows.
   const starterBases = useMemo(() => runtimeBasesFromDirectory(modelOptions), [modelOptions]);
-  const quickChatModelOptions = useMemo(
-    () => modelOptions.filter((option) => !isExternalRuntimeModelKey(option.key)),
-    [modelOptions],
-  );
   const petModelOptions = useMemo(
     () => modelOptions.filter((option) => option.provider !== "" && isPetChatModelKey(option.key)),
     [modelOptions],
   );
-  const quickChatDefaultModelKey = useMemo(() => {
-    if (defaultActiveModelKey && !isExternalRuntimeModelKey(defaultActiveModelKey)) {
-      return defaultActiveModelKey;
-    }
-    return quickChatModelOptions[0]?.key ?? null;
-  }, [defaultActiveModelKey, quickChatModelOptions]);
   const activeBucket = bucketKey(activeProjectId, activeSessionId);
   const activeBucketRef = useRef(activeBucket);
   activeBucketRef.current = activeBucket;
@@ -1210,11 +1200,10 @@ function App() {
     sessions: {
       setQueuedInputs,
       setUnreadBuckets,
-      setQuickChatSessions,
       setCollapsedProjects,
       setRevealedSessionIds,
     },
-    activity: { setBusyForKey, setLifecycle, setBusyKeys },
+    activity: { setBusyForKey, setLifecycle },
   });
 
   const pendingPermissions = useRef(new Map<string, symbol>());
@@ -1237,7 +1226,6 @@ function App() {
       setGoalOverrides,
       modelOverrides,
       setModelOverrides,
-      quickChatDefaultModelKey,
       workbenchModelRoute,
       sessionModelError,
       externalHandoffPending,
@@ -1318,12 +1306,9 @@ function App() {
     onRevealConsumed,
     onOpenCliSessionConsumed,
     ensureQuickChatSession,
-    cleanupQuickChatPanelSession,
     restartQuickChatSession,
     setQuickChatDraft,
     setQuickChatAttachmentState,
-    setQuickChatPermission,
-    setQuickChatModel,
     activePanelState,
     panelBuckets,
     togglePanel,
@@ -1360,10 +1345,6 @@ function App() {
     controls: {
       gitReviewAvailable: reviewAvailability.available,
       engineToBucketRef,
-      setPermissionOverrides,
-      setModelOverrides,
-      defaultPermissionMode,
-      quickChatDefaultModelKey,
       resolveEngineSessionIdForBucket,
       forgetLocal: (bucket) => dispatchMain({ type: "forget", bucket }),
       approvalBucketsRef,
@@ -3181,6 +3162,7 @@ function App() {
                     updateAnchorComment={updateAnchorComment}
                     resolveEngineSessionIdForBucket={resolveEngineSessionIdForBucket}
                     quickChatSessions={quickChatSessions}
+                    activeWorkspace={sessionUiAuthority.workspaceRoot ?? null}
                     mainChat={mainChat}
                     busyKeys={busyKeys}
                     approvalForBucket={approvalForBucket}
@@ -3189,16 +3171,11 @@ function App() {
                     defaultPermissionMode={defaultPermissionMode}
                     modelOverrides={modelOverrides}
                     defaultSessionModelKey={defaultActiveModelKey}
-                    defaultActiveModelKey={quickChatDefaultModelKey}
                     quickChatDrafts={quickChatDrafts}
                     quickChatAttachments={quickChatAttachments}
                     quickChatImageComposer={quickChatImageComposer}
-                    modelOptions={quickChatModelOptions}
                     imageDetail={imageDetail}
-                    setQuickChatPermission={setQuickChatPermission}
-                    setQuickChatModel={setQuickChatModel}
                     ensureQuickChatSession={ensureQuickChatSession}
-                    cleanupQuickChatPanelSession={cleanupQuickChatPanelSession}
                     restartQuickChatSession={restartQuickChatSession}
                     setQuickChatDraft={setQuickChatDraft}
                     setQuickChatAttachmentState={setQuickChatAttachmentState}

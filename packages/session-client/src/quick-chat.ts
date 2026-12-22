@@ -3,7 +3,7 @@ import type {
   SessionV3Params,
   SessionV3Result,
 } from "@cjhyy/code-shell-core/session-v2";
-import type { SessionClient } from "./index.js";
+import type { SessionClient, SessionView } from "./index.js";
 import { SessionInputFeatures } from "./input-features.js";
 import { check, code, type Connection } from "./protocol.js";
 
@@ -30,6 +30,10 @@ const unsupported = { kind: "unsupported", operation: "quickChat" } as const;
  * the last view closes. A disconnect never generates a close command. */
 export class QuickChatViews {
   private readonly views = new Set<Binding>();
+  private readonly watching = new Map<
+    string,
+    { connection: Connection; read: Promise<SessionView> }
+  >();
   private readonly features = new WeakMap<Connection, SessionInputFeatures>();
   constructor(
     private readonly client: SessionClient,
@@ -79,6 +83,19 @@ export class QuickChatViews {
     return reply;
   }
 
+  // A second client.watch() while the first is opening would refresh the
+  // same Session and retire the first read. Share only overlapping requests
+  // on this connection. Each handle still verifies its own grant afterwards.
+  private watch(connection: Connection, id: string) {
+    const pending = this.watching.get(id);
+    if (pending?.connection === connection) return pending.read;
+    const read = this.client.watch(id).finally(() => {
+      if (this.watching.get(id)?.read === read) this.watching.delete(id);
+    });
+    this.watching.set(id, { connection, read });
+    return read;
+  }
+
   async open(parent: QuickChatParent) {
     const connection = this.current();
     check(connection, "Session Host disconnected");
@@ -104,11 +121,11 @@ export class QuickChatViews {
       return binding.connection;
     };
     const client = this.client;
+    const watch = () => this.watch(active(), sessionId);
     return {
       kind: "open" as const,
       async watch() {
-        active();
-        const view = await client.watch(sessionId);
+        const view = await watch();
         active();
         check(view.state.session?.projectId === projectId, "Quick Chat project changed");
         return view;
@@ -163,10 +180,12 @@ export class QuickChatViews {
   }
 
   clear() {
+    this.watching.clear();
     this.views.clear();
   }
 
   forget(sessionId: string) {
+    this.watching.delete(sessionId);
     for (const view of this.views) {
       if (view.granted.childSessionId === sessionId) this.views.delete(view);
       else if (view.parent.sessionId === sessionId) {

@@ -6,9 +6,7 @@ import { useT } from "../i18n/I18nProvider";
 import { MessageSquare } from "../ui/icons";
 import { AlertCircle, ArrowUpRight, GitBranch, Loader2, MessageCircle } from "lucide-react";
 import { Button } from "../components/ui/button";
-import type { QuickChatContextMode, QuickChatCreationStatus } from "../quickChatSession";
-import type { PermissionMode } from "../chat/PermissionPill";
-import type { ModelOption } from "../chat/ModelPill";
+import type { QuickChatCreationStatus } from "../quickChatSession";
 import type { ImageAttachment } from "../chat/attachments";
 import type { QuickChatImageComposer } from "../chat/useQuickChatImages";
 import type { ImageDetail } from "../chat/compress";
@@ -18,7 +16,6 @@ interface Props {
   /** Test seam for rendering the real child despite Bun's process-wide module mocks. */
   chatComponent?: React.ComponentType<React.ComponentProps<typeof ChatView>>;
   sessionId: string;
-  creationNonce: string;
   /** Live question cards only; the history is `sessionFeed`. */
   messages: AskUserMessage[];
   sessionFeed?: React.ComponentProps<typeof ChatView>["sessionFeed"];
@@ -26,18 +23,11 @@ interface Props {
   busy: boolean;
   creationStatus: QuickChatCreationStatus;
   creationError?: string;
-  contextMode: QuickChatContextMode;
   sourceTitle?: string;
-  copiedEventCount?: number;
   draft: string;
   attachments: ImageAttachment[];
   imageComposer?: QuickChatImageComposer;
-  permissionMode: PermissionMode;
-  modelOptions: ModelOption[];
-  activeModelKey: string | null;
   imageDetail?: ImageDetail;
-  onPermissionChange: (mode: PermissionMode) => void;
-  onModelChange: (option: ModelOption) => void;
   onDraftChange: React.Dispatch<React.SetStateAction<string>>;
   onAttachmentsChange: React.Dispatch<React.SetStateAction<ImageAttachment[]>>;
   onSend: (
@@ -46,7 +36,6 @@ interface Props {
   ) => void;
   onStop: () => void;
   onRetry: () => void;
-  onUseBlank: () => void;
   onAskUserAnswer?: AskUserAnswerHandler;
   pendingApproval?: ApprovalRequestEnvelope | null;
   onApprovalDecide?: (
@@ -60,47 +49,31 @@ interface Props {
 export function QuickChatPanel({
   chatComponent: ChatComponent = ChatView,
   sessionId,
-  creationNonce,
   messages,
   sessionFeed,
   cwd,
   busy,
   creationStatus,
   creationError,
-  contextMode,
   sourceTitle,
-  copiedEventCount,
   draft,
   attachments,
   imageComposer,
-  permissionMode,
-  modelOptions,
-  activeModelKey,
   imageDetail,
-  onPermissionChange,
-  onModelChange,
   onDraftChange,
   onAttachmentsChange,
   onSend,
   onStop,
   onRetry,
-  onUseBlank,
   onAskUserAnswer,
   pendingApproval,
   onApprovalDecide,
 }: Props) {
   const { t } = useT();
   const [starter, setStarter] = useState({ text: "", nonce: 0 });
-  const contextLabel =
-    contextMode === "full" && copiedEventCount === 0
-      ? t("panels.quickChat.noInheritedContext")
-      : contextMode === "full" && sourceTitle
-        ? t("panels.quickChat.fromSource", { title: sourceTitle })
-        : t(
-            contextMode === "full"
-              ? "panels.quickChat.sourceContext"
-              : "panels.quickChat.independentContext",
-          );
+  const contextLabel = sourceTitle
+    ? t("panels.quickChat.fromSource", { title: sourceTitle })
+    : t("panels.quickChat.sourceContext");
   const starters = [
     { label: t("panels.quickChat.explain"), prompt: t("panels.quickChat.explainPrompt") },
     { label: t("panels.quickChat.compare"), prompt: t("panels.quickChat.comparePrompt") },
@@ -128,12 +101,10 @@ export function QuickChatPanel({
           >
             {contextLabel}
           </div>
-          {contextMode === "full" && (
-            <div className="mt-1 flex items-center gap-1 text-[10px] text-muted-foreground">
-              <GitBranch size={11} aria-hidden="true" />
-              {t("panels.quickChat.sharedWorkspace")}
-            </div>
-          )}
+          <div className="mt-1 flex items-center gap-1 text-[10px] text-muted-foreground">
+            <GitBranch size={11} aria-hidden="true" />
+            {t("panels.quickChat.sharedWorkspace")}
+          </div>
         </div>
         {(busy || creationStatus === "creating") && (
           <span role="status" className="mt-1.5 shrink-0 text-muted-foreground">
@@ -163,9 +134,6 @@ export function QuickChatPanel({
               <Button type="button" size="sm" onClick={onRetry}>
                 {t("panels.quickChat.retryFork")}
               </Button>
-              <Button type="button" variant="outline" size="sm" onClick={onUseBlank}>
-                {t("panels.quickChat.useBlank")}
-              </Button>
             </div>
           </div>
         </div>
@@ -176,17 +144,6 @@ export function QuickChatPanel({
             <p role="status" className="mt-4 text-sm leading-6 text-muted-foreground">
               {t("panels.quickChat.forking")}
             </p>
-            {contextMode === "full" && (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                className="mt-5"
-                onClick={onUseBlank}
-              >
-                {t("panels.quickChat.useBlank")}
-              </Button>
-            )}
           </div>
         </div>
       ) : (
@@ -203,13 +160,13 @@ export function QuickChatPanel({
             onAskUserAnswer={onAskUserAnswer}
             pendingApproval={pendingApproval}
             onApprovalDecide={onApprovalDecide}
-            permissionMode={permissionMode}
-            onPermissionChange={onPermissionChange}
+            permissionMode={null}
+            onPermissionChange={() => undefined}
             goalEnabled={false}
             onGoalToggle={() => undefined}
-            modelOptions={modelOptions}
-            activeModelKey={activeModelKey}
-            onModelChange={onModelChange}
+            modelOptions={[]}
+            activeModelKey={null}
+            onModelChange={() => undefined}
             contextTokens={0}
             projects={[]}
             onSelectProject={() => undefined}
@@ -263,9 +220,7 @@ export function QuickChatPanel({
             attachments={imageComposer?.attachments ?? attachments}
             onAttachmentsChange={onAttachmentsChange}
             imageComposer={imageComposer}
-            onPrepareAttachmentSession={() =>
-              cwd ? { cwd, sessionId, quickChatClaimId: creationNonce } : null
-            }
+            onPrepareAttachmentSession={() => (cwd ? { cwd, sessionId } : null)}
             imageDetail={imageDetail}
           />
         </div>
