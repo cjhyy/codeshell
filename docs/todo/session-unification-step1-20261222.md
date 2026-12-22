@@ -1,6 +1,6 @@
 # 会话统一第 1 步设计草案｜首次发送、目标输入和快聊
 
-2026-12-22，用户已确认 `8c888cc82` 版本。依据 [目标架构](../session-architecture.md)、[写入侧约定](session-v2-write-side-20261222.md) 和 [交接说明](session-unification-handoff-20261222.md)。现状以本地分支 `codex/session-v2/write-side` 的 `554569c03` 为准。本文件描述提案，尚未实现。
+2026-12-22，用户已确认 `8c888cc82` 版本。依据 [目标架构](../session-architecture.md)、[写入侧约定](session-v2-write-side-20261222.md) 和 [交接说明](session-unification-handoff-20261222.md)。下文的改造前状态以本地分支 `codex/session-v2/write-side` 的 `554569c03` 为准。实施中的提交和验证范围记录在[交接说明](session-unification-handoff-20261222.md)。
 
 ## 实施范围
 

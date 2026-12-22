@@ -22,7 +22,7 @@
 ## 第 0 步进度
 
 - `4c2e653a6` 修复 Hub 首发就绪、待确认回执和测试夹具问题。4 路并行跑 12 轮完整 Hub 测试，修复前 21 次失败，修复后 468 次全部通过。手机已安装锁定依赖并通过类型检查。
-- `eafa8dff4` 记录了[审查和复现实验](session-write-side-review-20261222.md)。B-43 至 B-45 涉及手机外部停止丢失轮次、旧轮停止误伤待交接输入、查回执提前释放占位。三处修复后的定向回归共 622 项通过。
+- `eafa8dff4` 记录了[审查和复现实验](session-write-side-review-20261222.md)。B-43 至 B-45 涉及手机外部停止丢失轮次、旧轮停止误伤待交接输入、查回执提前释放占位。修复提交 `efb4d3232` 的定向回归共 622 项通过。
 - [第 1 步设计草案](session-unification-step1-20261222.md) 已按 `8c888cc82` 获用户确认，先修复三处问题，再实施第 1 步。真实应用中的发送、追加、停止、断线重连和手机重启仍待验证。
 - 最终改动集中到同一任务分支后交给 Claude 审查。推送、开 PR、合并和发版前分别先征得用户同意。
 
@@ -30,14 +30,17 @@
 
 **1a 首次发送、目标输入**
 
-- 分流点是 `packages/desktop/src/preload/desktop-host-client.ts` 的 `submitWorkInput`：`fresh`、`transient`、`specialInput` 三种情况走 `legacy()`。删除首发、目标和快聊的旧分流，保留非会话内部任务的专用入口。
-- 渲染层在 `packages/desktop/src/renderer/app/useRunController.ts` 的 `sendTurn`，用 `firstRun` 区分首轮。首轮还带模型、权限、工作目录和绑定信息，要一起进入提交参数。
-- 桌面 Host 的 `submitInput` 现在给原生输入固定加 `requireExisting: true`（`desktop-host/session-v2-methods.ts`），首次发送要能创建会话。手机草稿首发已有一条路可参考：同文件的 `mobileReserve` 和 `mobileDraftAuthority`。
-- 现有外部首发先调 `external/start`，见 `renderer/externalRuntimeRun.ts` 和 `main/external-runtime-renderer-start.ts`。迁移后由 Host 编排创建，具体启动留给适配器，界面只提交一次。
-- 普通消息和目标输入都要能查回执。渲染层移除等待旧 RPC 返回整轮结果的分支，仍通过会话流跟踪该轮结束。
+- `1996eb32d` 将桌面原生首发纳入 `submitInput`。预加载层先显示本地草稿，Host 绑定草稿、主体和授权根。创建证明与用户行证据各自核验，登记不能替代接收回执。
+- `3737a0adb` 为新设、替换和继续 Goal 加上版本检查。`a5791a5a5` 以开放问题标识校验答复，沿用原轮次和监听。桌面、手机和 Hub 的授权入口仍各自核验，手机的授权类答复保留设备校验。
+- `88690b1d4` 将桌面外部引擎首发的启动和绑定移到预留之后。启动仍由运行时处理，普通提交按五元键查询。目标答复这批定向回归共 944 项通过。
+- 继续核对未绑定的旧客户端与内部任务的兼容分支，真实客户端联调前不能据此认定所有入口已经迁完。
 
 **1b 快聊**
 
+- `b34f3b4ca` 在 Host 增加 `QuickChatService` 和 `quick_chat_links`。同一父会话代次只保留一条活跃快聊。草稿登记时迁移关联，每次访问核对当前挂载、创建证明、归档状态和子会话代次。断线只解除连接，最后显式关闭或删除父会话时停止子任务、等在途操作退出、清理数据。
+- 覆盖 Host、桌面存储 Worker 和 Hub 输入等 178 项定向测试。真实 Worker 用例使用合成的原生分叉，验证父会话保留和子会话目录、历史、回执清理。尚未验证多台真实设备。
+- `6b30e32f8` 增加握手后的快聊协商、`openQuickChat`、`closeQuickChat` 和按轮停止。SDK 沿用 `watch`、`submitInput` 和 `getInputReceipt`，断线按原引用重新附着。快聊正文只含用户输入与目标引用，视图凭据不入摘要。原回执查不到时保持未知，不重发。
+- 协议与 SDK 共 177 项测试通过。另有架构预算、桌面预加载、手机协商、桌面 Host、Hub 输入共 106 项通过。新端尚未启用运行时快聊能力，以下旧入口仍待迁移。
 - 规则见目标架构的“快聊”一节，是用户定的：必须属于一个主会话，带上下文，不写回主会话，不打断主会话，随主会话删除，取消空白快聊。可以连续追问。
 - 现在的实现：创建和继承在 `renderer/app/usePanelBuckets.ts`，发送在 `useRunController.ts` 的 `sendQuickChat`，读取在 `renderer/app/useQuickChatFeed.tsx`，标识在 `renderer/quickChatSession.ts`。
 - 手机另有同名入口，见 `apps/mobile/src/QuickChatSheet.tsx` 和 `main/mobile-remote/quick-chat.ts`。迁移后从主会话取得快聊视图，不再由手机拼装历史。
