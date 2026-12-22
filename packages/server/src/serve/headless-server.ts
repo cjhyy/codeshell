@@ -36,7 +36,7 @@ import { sessionAttachmentPath } from "../desktop-web/session-attachment.js";
 import { historyLogin, isHubHistoryMethod } from "./hub-session-history.js";
 import { createHubAuth } from "../hub/auth-http.js";
 import { answerHubBackground } from "./hub-run-settings.js";
-import { routeHubDecision } from "./hub-session-decisions.js";
+import { declinePrivateApproval, routeHubDecision } from "./hub-session-decisions.js";
 import { ApprovalLeases, type HubApproval, type HubSubmission } from "../hub/approval-lease.js";
 import { HubUploads, hubJson, type PreparedHubUploads } from "../hub/uploads.js";
 import { createHubConfiguration, HubConfigurationError } from "../hub/configuration.js";
@@ -61,6 +61,7 @@ import { HubInputDispatcher, type InputDispatch } from "./hub-input-dispatch.js"
 import { headlessWorkerEnv } from "../headless-worker-env.js";
 import { HostRuntime, interceptHostRequest } from "@cjhyy/code-shell-host";
 import {
+  isHostQuickChatId,
   SessionLiveSource,
   SessionLiveDecisions,
   decisionEventPublisher,
@@ -354,9 +355,11 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
   let runStatusRevision = 0;
   const notifyRunStatus = (sessionId: string, running: boolean): void => {
     liveSource?.invalidate(sessionId);
+    if (isHostQuickChatId(sessionId)) return;
     notify("serve/sessionStatus", { sessionId, running, revision: ++runStatusRevision });
   };
   const legacyStream = (sessionId: string, method: string, params: unknown) => {
+    if (isHostQuickChatId(sessionId)) return;
     const line = JSON.stringify({ jsonrpc: "2.0", method, params });
     for (const tab of tabs)
       if (!protocols.get(tab)?.directory?.sessions?.has(sessionId)) sendToTab(tab, line, "stream");
@@ -640,6 +643,14 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
             }),
             "run-accepted",
           );
+        return;
+      }
+      // Private streams have already entered the authorized Session live source.
+      // Never expose private decisions or other worker events to the legacy fanout.
+      const notice = message?.params as HubApproval | undefined;
+      if (notice && isHostQuickChatId(notice.sessionId)) {
+        if (message?.method === "agent/approvalRequest" && typeof notice.requestId === "string")
+          declinePrivateApproval(bridge, notice);
         return;
       }
       if (hubAuth && message?.method === "agent/approvalRequest") {
@@ -1250,6 +1261,10 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
           }
           return sendToTab(tab, line, context);
         };
+        if (!input && isHostQuickChatId(parsed.params?.sessionId)) {
+          routeReply(ws, hostQueryError(parsed.id ?? null, -32010, "会话访问已失效"), "private");
+          return;
+        }
         if (hubAuth && parsed.method === "serve/sessionRunStatus") {
           // Read-only, same authenticated workspace: the authoritative run state
           // a reconnecting or reselecting tab uses instead of missed notifications.
@@ -1260,7 +1275,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
             routeReply(ws, hostQueryError(null, -32600, "request id required"), "run-status");
           } else if (
             !Array.isArray(ids) || ids.length < 1 || ids.length > 64 ||
-            ids.some((value) => typeof value !== "string" || !RUN_STATUS_SESSION_ID.test(value))
+            ids.some((value) => typeof value !== "string" || !RUN_STATUS_SESSION_ID.test(value) || isHostQuickChatId(value))
           ) {
             routeReply(ws, hostQueryError(id, -32602, "sessionIds must list 1-64 session ids"), "run-status");
           } else {

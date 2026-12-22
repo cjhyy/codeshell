@@ -195,6 +195,42 @@ async function connect(server: HeadlessServer, cookie: string, origin = server.u
   };
 }
 
+test("Hub keeps private Quick Chat events and controls off legacy sockets", async () => {
+  const child = "qchat-host-hidden";
+  const script = WORKER.replace("if (m.method === 'agent/run') {", `
+    if (m.method === 'agent/run') {
+    {
+    const sessionId = '${child}';
+    notify('agent/streamEvent', {sessionId,event:{type:'session_started'}});
+    notify('agent/streamEvent', {sessionId,event:{type:'session_user_message',text:'private'}});
+    notify('agent/approvalRequest',{sessionId,requestId:'hidden-approval',connectionId:'worker-connection',generation:7,request:{toolName:'Read',args:{},description:'private',riskLevel:'medium'}});
+    notify('agent/other', {sessionId,text:'private'});
+    notify('test/public', {sessionId:'public'});
+    }
+  `);
+  const { server } = await fixture({ script });
+  const { cookie } = await login(server, true);
+  const first = await connect(server, cookie);
+  const passive = await connect(server, cookie);
+  first.send("start", "agent/run", { sessionId: "public", task: "hello" });
+  expect((await first.wait((m) => m.id === "start")).error).toBeUndefined();
+  for (const tab of [first, passive]) {
+    await tab.wait((m) => m.method === "test/public");
+    tab.send("snapshot", "serve/approval.snapshot", {});
+    await tab.wait((m) => m.id === "snapshot");
+    expect(JSON.stringify(tab.received)).not.toContain(child);
+    expect(JSON.stringify(tab.received)).not.toContain("hidden-approval");
+  }
+  for (const [id, method, params] of [
+    ["status", "serve/sessionRunStatus", { sessionIds: [child] }],
+    ["cancel", "agent/cancel", { sessionId: child }],
+    ["run", "agent/run", { sessionId: child, task: "no" }],
+  ] as const) {
+    passive.send(id, method, params);
+    expect((await passive.wait((m) => m.id === id)).error).toBeDefined();
+  }
+});
+
 function receiptWorkerScript() {
   return WORKER.replace(
     / {4}fs\.mkdirSync[\s\S]*?(?= {2}\} else if \(m\.method === 'agent\/approve'\))/,
