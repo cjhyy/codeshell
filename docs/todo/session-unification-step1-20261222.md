@@ -1,6 +1,6 @@
 # 会话统一第 1 步设计草案｜首次发送、目标输入和快聊
 
-2026-12-22，待确认。依据 [目标架构](../session-architecture.md)、[写入侧约定](session-v2-write-side-20261222.md) 和 [交接说明](session-unification-handoff-20261222.md)。现状以本地分支 `codex/session-v2/write-side` 的 `554569c03` 为准。本文件描述提案，尚未实现。
+2026-12-22，用户已确认 `8c888cc82` 版本。依据 [目标架构](../session-architecture.md)、[写入侧约定](session-v2-write-side-20261222.md) 和 [交接说明](session-unification-handoff-20261222.md)。现状以本地分支 `codex/session-v2/write-side` 的 `554569c03` 为准。本文件描述提案，尚未实现。
 
 ## 实施范围
 
@@ -129,7 +129,7 @@ type Action =
 4. **手机有一条同名的独立路径**。`apps/mobile/src/QuickChatSheet.tsx` 和 `quick-chat.ts` 当前自行拼历史，通过 `main/mobile-remote/quick-chat.ts` 的 HTTP 接口直调工作区模型，没有主会话。改为从有权限的主会话进入，旧入口无父会话时先选会话。移除本地对话状态机和直调模型的接口，旧手机收到明确的功能不可用提示。迁移时提醒用户快聊将使用父上下文、受权端可见、会临时落盘。旧的本地问题不要自动导入或发送。
 5. **清点旧调用**。逐一核对 `submitWorkInput` 的 `fresh / transient / specialInput`。用户会话输入不再绕回 `legacy()`。注入消息、非会话行为模式、面板任务等仍走内部专用接口，不能因为携带 `ephemeral` 就取得快聊权限。移除已无调用者的 IPC、路由和测试桩。保留原有只读旧数据兼容和本步之外的操作。
 
-交付边界为首发、目标和快聊。第 2 步将发送、追加、停止、重试和 Goal 的全部控制统一到 Runtime 接口。以后接入 Codex 普通插话仅改其适配器和能力声明，界面和 Session Service 均无需修改。持久队列、审批归属、普通会话删除、TUI 接入分别留给后续步骤。[第 0 步审查发现](../../TODO.md) B-43 至 B-45 涉及停止与占位，须独立处置和复验，不在这个设计里假设它们已修复。
+交付边界为首发、目标和快聊。第 2 步将发送、追加、停止、重试和 Goal 的全部控制统一到 Runtime 接口。以后接入 Codex 普通插话仅改其适配器和能力声明，界面和 Session Service 均无需修改。持久队列、审批归属、普通会话删除、TUI 接入分别留给后续步骤。[第 0 步审查发现](session-write-side-review-20261222.md) B-43 至 B-45 涉及停止与占位，已独立修复和复验。后续入口必须复用同一套交接和停止约定。
 
 ## 验收矩阵
 

@@ -12,7 +12,12 @@
 | 高 · B-44 | 给同一会话持有一个未交接的 `SessionCommandQueue.lease`，经 `desktop-host/ingress-methods.ts:88` 发旧轮停止。模拟下游返回 `stopped: false`，占位的 `assertCurrent()` 已失败。 | 旧轮停止在判断是否命中前已取消待交接命令。将核对和截取取消范围放在同一边界。另查手机 `cancelMobileRunAdmissions`、外部工作台、Host Worker 和 Hub 的同类调用，尚未逐个复现。 |
 | 高 · B-45 | 使用真实目录和队列，在 `desktop-host/session-v2-methods.ts:573` 调用 `mobileReserve → mobileRead(getInputReceipt)`。查询返回 `unknown`，队列从 1 变成 0。再 `stop → takeMobileInput`，队列未拦截该 token。 | 查询释放占位，后续输入可能抢先，停止也可能漏掉待交接输入。把释放限定为交接、明确拒绝、取消或到期。验证过期 token 无法派发。其他入口的保护仍可能生效，端到端误发尚未证实。 |
 
-复验条件见 [TODO.md](../../TODO.md) 的 B-43 至 B-45。建议独立修复后再把更多入口接到同一提交路径。
+### 后续修复（B-43 至 B-45）
+
+- 手机把界面所见轮次传给外部运行时，适配器按运行代次与轮次复核。旧请求无权替换成正在运行的新轮。
+- Host 只截取停止请求到达前仍在等待交接的命令。精准停止不排队，等待中的输入在交接前等这一轮的确认。未命中、失败或只取消单条输入都不清除会话队列。外部中断在运行时实际校验后才通知 Host。
+- 查询回执不再释放手机占位。原生与外部派发在交接时消费一次令牌，过期、被取消或重复的令牌均不能继续派发。
+- 修复后的定向回归覆盖共享队列、桌面 Worker 和入口、手机、预加载、外部引擎、Hub 和架构预算，共 622 项通过。受影响文件的 ESLint、Host 测试类型检查和 Server、桌面类型检查通过。尚未进行真实设备验证。
 
 ## 可复现的超时机制
 
@@ -53,4 +58,4 @@ node scripts/run-bun-test-shard.mjs --timeout 30000 ./packages/web/app/useHubCon
 | 跨端定向回归 | 200 项通过。架构预算 6 项，协议、Host 与 Hub 输入 54 项，桌面与手机桥接 32 项，手机存储 1 项，Session Client 107 项。 |
 | 静态检查 | Web、Server 和独立安装锁定依赖后的手机应用类型检查通过。修改的 4 个代码和测试文件通过 ESLint，`git diff --check` 通过。 |
 
-这些是本地自动化结果。未覆盖真实桌面与手机操作，也没有复跑全仓 112 个分片。上面的三处风险仍保留在交接代码中。第 1 步的抽象和迁移顺序见 [设计草案](session-unification-step1-20261222.md)。
+这些是本地自动化结果。未覆盖真实桌面与手机操作，也没有复跑全仓 112 个分片。以上结果针对第 0 步提交，后续三处修复另见前文。第 1 步的抽象和迁移顺序见 [设计草案](session-unification-step1-20261222.md)。

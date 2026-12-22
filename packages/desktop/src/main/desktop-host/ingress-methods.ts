@@ -82,11 +82,16 @@ export function ingressMethods(
     if (method === "agent/cancel")
       return {
         ...command,
-        run(ctx, params) {
-          // Every Stop also drops what was sent before it and not handed over yet,
-          // so nothing starts a new run right after the user stopped this one.
-          if (!ctx.historical) commands.stop(scope(method, params)!);
-          return command.run(ctx, params);
+        async run(ctx, params) {
+          ctx.assertCurrent();
+          const settle = !ctx.historical && params ? commands.beginStop(params) : undefined;
+          let result: unknown;
+          try {
+            result = await command.run(ctx, params);
+            return result;
+          } finally {
+            settle?.(result);
+          }
         },
       };
     if (method !== "agent/run" && method !== "agent/steer" && method !== "agent/unsteer")
@@ -106,7 +111,7 @@ export function ingressMethods(
                 if (stoppable) slot.assertCurrent();
               },
             },
-            progress: { value: { handedOff: () => slot.release(), accepted() {} } },
+            progress: { value: { pendingStop: slot.pendingStop, handedOff: slot.release, accepted() {} } },
           }) as HostRequestContext;
           return command.run(queued, params);
         });

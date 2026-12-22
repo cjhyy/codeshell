@@ -495,6 +495,16 @@ for (const change of ["revoke", "replace", "changeProject", "closeOwner"] as con
   });
 }
 
+test("a phone Stop cannot substitute the active external run for the one on screen", async () => {
+  const f = harness();
+  await f.select();
+  f.changeRun();
+  await f.commands.stop("tab", "phone", "external", "run-a");
+  expect(f.cancelled()).toBe(0);
+  await f.commands.stop("tab", "phone", "external", "run-b");
+  expect(f.cancelled()).toBe(1);
+});
+
 test("cancel checks the actual run after authority awaits and never cancels a later run", async () => {
   const f = harness();
   await f.select();

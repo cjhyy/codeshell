@@ -806,10 +806,11 @@ export async function handleClientEvent(
   }
   if (event.type === "run.stop") {
     const sessionId = resolveSessionId(event.sessionId);
-    cancelMobileRunAdmissions(ctx.remote, sessionId);
+    // Scoped stops are fenced by the confirmed worker or runtime stop signal.
+    if (event.expectedRunId === undefined) cancelMobileRunAdmissions(ctx.remote, sessionId);
     if (ctx.externalCommands?.isExternal(sessionId, event.viewerId)) {
       try {
-        await ctx.externalCommands.stop(event.viewerId, deviceId, sessionId);
+        await ctx.externalCommands.stop(event.viewerId, deviceId, sessionId, event.expectedRunId);
       } catch {
         if (event.viewerId)
           ctx.remote.sendToViewer(event.viewerId, {
@@ -826,7 +827,7 @@ export async function handleClientEvent(
         method: "agent/cancel",
         params: {
           sessionId,
-          ...(event.expectedRunId ? { expectedRunId: event.expectedRunId } : {}),
+          ...(event.expectedRunId !== undefined ? { expectedRunId: event.expectedRunId } : {}),
         },
       }),
       { origin: "mobile", producer: "mobile-run-stop" },

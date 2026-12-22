@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionManager } from "@cjhyy/code-shell-core";
 import { sessionV3 } from "@cjhyy/code-shell-core/session-v2";
+import { HubInputDispatcher } from "./hub-input-dispatch.js";
 import { answerHubBackground } from "./hub-run-settings.js";
 import { createHubSessionInput, isHubSessionMethod } from "./hub-session-input.js";
 
@@ -54,6 +55,41 @@ function hub() {
     call("session-v2/sessions/getInputReceipt", key(sessionId, name)).result;
   return { root, workspace, sessions, handler, submit, receipt, call, hostId };
 }
+
+test.each([false, true])("Hub only drops a prepared input when Core confirms the Stop (%s)", async (stopped) => {
+  const h = hub();
+  try {
+    const dispatcher = new HubInputDispatcher();
+    const { run } = h.submit("session-a", "work");
+    const ready = Promise.withResolvers<void>();
+    const proceed = Promise.withResolvers<void>();
+    let sent = false;
+    const pending = dispatcher.submit(run, async (input) => {
+      ready.resolve();
+      await proceed.promise;
+      const decision = input.pendingStop();
+      expect(decision).toBeDefined();
+      await decision;
+      input.rejection = input.checkDispatch();
+      if (input.rejection) return;
+      sent = true;
+      input.dispatched("worker");
+      dispatcher.accepted("worker");
+    });
+    await ready.promise;
+    const settle = dispatcher.beginStop({ sessionId: "session-a", expectedRunId: "turn" })!;
+    proceed.resolve();
+    await Promise.resolve();
+    expect(sent).toBe(false);
+    settle({ stopped });
+    const answer = await pending.receipt;
+    expect(sent).toBe(!stopped);
+    expect(answer.status).toBe(stopped ? "rejected" : "unknown");
+  } finally {
+    h.handler.close();
+    rmSync(h.root, { recursive: true, force: true });
+  }
+});
 
 test("Hub accepts exact protocol names and only offers ordinary input with receipts", () => {
   for (const method of ["initialize", ...Object.keys(sessionV3)])

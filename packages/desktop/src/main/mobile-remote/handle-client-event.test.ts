@@ -1466,6 +1466,23 @@ for (const [stoppedSession, source] of [
     unfence();
   });
 
+test("a scoped external phone Stop passes the observed run and leaves admissions to the confirmed stop", async () => {
+  const h = createHarness({ requestedWorkspaceRoot: "/primary", lookupSession: () => undefined });
+  const calls: unknown[][] = [];
+  h.ctx.externalCommands = {
+    observe: () => undefined,
+    isExternal: () => true,
+    stop: async (...args: unknown[]) => { calls.push(args); },
+  } as unknown as MobileExternalRuntimeCommands;
+  const admission = captureMobileRunAdmission(h.ctx.remote, "session-1");
+  await handleClientEvent(h.ctx, {
+    type: "run.stop", deviceId: "phone-1", sessionId: "session-1", expectedRunId: "old",
+  });
+  expect(calls).toEqual([[undefined, "phone-1", "session-1", "old"]]);
+  expect(() => admission.assertCurrent()).not.toThrow();
+  admission.release();
+});
+
 test("a phone Stop names the turn it saw, and drops what was still being prepared", async () => {
   const h = createHarness({
     requestedWorkspaceRoot: "/primary",
@@ -1479,6 +1496,7 @@ test("a phone Stop names the turn it saw, and drops what was still being prepare
   const admission = captureMobileRunAdmission(h.ctx.remote, "session-1");
   const stop = { type: "run.stop", deviceId: "phone-1", sessionId: "session-1" } as const;
   await handleClientEvent({ ...h.ctx }, { ...stop, expectedRunId: "run-1" });
+  expect(() => admission.assertCurrent()).not.toThrow();
   await handleClientEvent({ ...h.ctx }, stop);
   expect(() => admission.assertCurrent()).toThrow();
   expect(cancels).toEqual([

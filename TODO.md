@@ -8,10 +8,6 @@
 
 ### 影响正常使用
 
-- **B-43**　手机停止外部运行时丢失轮次（2026-12-22，写入侧 `554569c03` 隔离复现）。`mobile-remote/handle-client-event.ts` 收到 `run.stop(expectedRunId="old")`，调用外部 `stop` 只有 viewer、device 和 session 三个参数。`external-runtime-commands.ts` 在授权后才取当前运行，旧请求可能选中新轮。把所见轮次传到底，执行时再验运行代次和轮次。验收用 A 的停止晚于 B 启动，B 的运行、目标、审批和队列均保留，停止 B 一次生效。
-- **B-44**　迟到的停止提前清掉 Host 里的输入（2026-12-22，写入侧 `554569c03` 隔离复现）。持有同会话一个未交接的占位，经 `desktop-host/ingress-methods.ts` 发旧轮停止，下游回 `stopped: false`，占位的 `assertCurrent()` 仍抛错。`external-runtime-workbench.ts`、`host-worker.ts` 和 Hub 也在核对前调用停止，需逐入口验证。让 Host 在判定轮次与截取待取消命令时使用同一边界。验收覆盖旧轮、当前轮、仅针对单条输入的取消以及停止后才来的命令。
-- **B-45**　手机查回执释放仍待交接的占位（2026-12-22，写入侧 `554569c03` 隔离复现）。`desktop-host/session-v2-methods.ts` 中 `mobileReserve → mobileRead(getInputReceipt) → stop → takeMobileInput`，查询返回 `unknown` 就把队列大小从 1 降至 0，随后取走 token 未被该队列拦截。尚未验证其他入口的停止保护是否还会拦住执行。查询应只读，显式交接、拒绝或租约过期时回收；过期或已停止的 token 不能迟到派发。验收加上并发桌面发送、外部引擎、断线和租约超时。
-
 - **B-01**　快聊已完成却只显示用户消息（待运行确认）。`qchat-` 和临时会话在 `core/src/session/output-coverage-state.ts` 被当成不存在，`SessionSnapshotStore` 随即报 unavailable，`worker-output.ts` 把创建气泡、最终回复和结束事件整帧丢掉；增量能过，所以只剩用户消息。没有覆盖 `qchat-` 流的测试。
 - **B-02**　后台唤醒后审批卡能看到、提交却报 `-32010`（待运行确认）。`agent/approve` 只认会话的属主窗口，而后台唤醒的那一轮不认领属主；审批请求又广播给所有窗口，所以谁都能看到卡、谁都交不了。验收：冷启动恢复、切换窗口和重试，只有获授权窗口能提交，同一请求只执行一次。
 - **B-03**　撤权错误没有任何日志。`desktop-host/server.ts` 的 `detach()`、`revoke()` 和异常分支都静默返回 `-32010`，不记方法名也不记原因；这个错误码还有四处别的来源。先补这条，B-02 和 Q-01 才查得动。

@@ -32,6 +32,7 @@ import {
 import {
   awaitInputAcceptance,
   SessionCommandQueue,
+  SessionCommandStopped,
   submitSessionInput,
   type SessionCommandSlot,
   sessionHistoryReply,
@@ -134,6 +135,12 @@ export interface SessionV2Storage {
   /** Records why an input was never accepted. Leaves an accepted one alone. */
   rejectInput(key: SessionInputKey, token: string, message: string): Promise<unknown>;
 }
+
+/** Host-local admission ownership shared by native and external hand-offs. */
+export type SessionInputControl = Pick<
+  ReturnType<typeof sessionV2Methods>,
+  "commands" | "takeMobileInput" | "pendingMobileStop"
+>;
 
 /** Enough for a phone input to reach its runtime; a lost release cannot block the Session. */
 const MOBILE_ADMISSION_MS = 10_000;
@@ -570,7 +577,6 @@ export function sessionV2Methods(
     return projectRead(key, authority, async (roots, _scope, _workspace, current, allowed) => {
       current();
       const record = await reservation(key, ctx, roots, inputDigest, false, draft, allowed);
-      if ("token" in record) releaseMobileInput(record.token);
       return receipt(key, record);
     });
   }
@@ -654,6 +660,7 @@ export function sessionV2Methods(
                     ...context,
                     assertCurrent,
                     progress: {
+                      pendingStop: slot.pendingStop,
                       handedOff() {
                         progress.handedOff();
                         slot.release();
@@ -779,7 +786,7 @@ export function sessionV2Methods(
     throw error;
   }
   // A phone input is dispatched by Main. It keeps its Session's place in the
-  // queue until the runtime takes it, or its outcome is read or recorded.
+  // queue until hand-off, explicit rejection, Stop or lease expiry. Reads never release it.
   const mobileSlots = new Map<string, SessionCommandSlot>();
   function releaseMobileInput(token: string) {
     mobileSlots.get(token)?.release();
@@ -788,8 +795,12 @@ export function sessionV2Methods(
   /** The runtime is about to receive this input. Throws if it was stopped first. */
   function takeMobileInput(token: string) {
     const slot = mobileSlots.get(token);
-    releaseMobileInput(token);
-    slot?.assertCurrent();
+    if (!slot) throw new SessionCommandStopped();
+    try {
+      slot.assertCurrent();
+    } finally {
+      releaseMobileInput(token);
+    }
   }
 
   async function mobileReserve(
@@ -812,14 +823,26 @@ export function sessionV2Methods(
             identity: draft.identity,
             cwd: allowed.find(({ id }) => id === draft.rootId)?.path,
           };
-          const slot = await commands.lease(key.sessionId, MOBILE_ADMISSION_MS);
+          let token: string | undefined;
+          const slot = await commands.lease(key.sessionId, MOBILE_ADMISSION_MS, () => {
+            if (token) mobileSlots.delete(token);
+          });
           let held = false;
           try {
             current();
             const record = await reservation(key, ctx, roots, digest(input), true, bound, allowed);
             if (record.kind !== "reserved")
               return { result: { receipt: await receipt(key, record) } };
-            mobileSlots.set(record.token, slot);
+            try {
+              slot.assertCurrent();
+            } catch (error) {
+              if (!(error instanceof SessionCommandStopped)) throw error;
+              await storage.rejectInput(key, record.token, error.message);
+              const saved = await reservation(key, ctx, roots);
+              return { result: { receipt: await receipt(key, saved) } };
+            }
+            token = record.token;
+            mobileSlots.set(token, slot);
             held = true;
             return { token: record.token };
           } finally {
@@ -849,6 +872,7 @@ export function sessionV2Methods(
     mobileReserve,
     releaseMobileInput,
     takeMobileInput,
+    pendingMobileStop: (token: string) => mobileSlots.get(token)?.pendingStop(),
     desktopHistoryAuthority,
     ...history,
   };

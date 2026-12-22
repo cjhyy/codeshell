@@ -21,8 +21,8 @@ export function externalRuntimeWorkbench(
   /** External inputs keep the same per-Session order as native ones. */
   const inOrder: typeof live = (method, params, ctx) => {
     const sessionId = params.sessionId as string;
-    if (!ctx.historical && (method === "external/stop" || method === "external/interrupt"))
-      commands.stop(sessionId);
+    // Interrupt is fenced by the lifecycle only after it verifies the run.
+    if (!ctx.historical && method === "external/stop") commands.stop(sessionId);
     if (method !== "external/send" || ctx.progress) return live(method, params, ctx);
     const run = commands.run(sessionId, (slot) =>
       live(
@@ -35,7 +35,7 @@ export function externalRuntimeWorkbench(
               slot.assertCurrent();
             },
           },
-          progress: { value: { handedOff: () => slot.release(), accepted() {} } },
+          progress: { value: { pendingStop: slot.pendingStop, handedOff: slot.release, accepted() {} } },
         }) as HostRequestContext,
       ),
     );

@@ -33,6 +33,7 @@ export function serveExternalRuntimeControl(
   background?: HostedRuntimeBackground & {
     observe: typeof import("@cjhyy/code-shell-core/internal").observeBackgroundWorkChange;
   },
+  inputs?: import("../../main/desktop-host/session-v2-methods.js").SessionInputControl,
 ) {
   let commands: ReturnType<typeof createExternalRuntimeCommands> | undefined;
   let unobserve: (() => void) | undefined;
@@ -114,9 +115,13 @@ export function serveExternalRuntimeControl(
         peer.notify("input/accepted", receipt ? { token, receipt } : token),
       stateChanged: (sessionId, active, ownerId) =>
         peer.notify("session/state", { sessionId, active, ownerId }),
-      beforeInterrupt: (sessionId, keepGoal) => peer.call("run/interrupt", { sessionId, keepGoal }),
+      beforeInterrupt: (sessionId, keepGoal) => {
+        // The lifecycle has checked the owner, runtime epoch and exact run.
+        if (!keepGoal) inputs?.commands.stop(sessionId);
+        return peer.call("run/interrupt", { sessionId, keepGoal });
+      },
     });
-    commands = createExternalRuntimeCommands(service, background);
+    commands = createExternalRuntimeCommands(service, background, inputs);
     unobserve = background?.observe((change) => peer.notify("background/changed", change));
     unsubscribe = service.subscribeViews((sessionId, view) =>
       peer.notify("view", { sessionId, view }),

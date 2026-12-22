@@ -222,6 +222,23 @@ describe("SessionCommandQueue", () => {
     expect(await run).toBe("ran");
   });
 
+  test("the stop decision holds only earlier admissions and a failed check releases them", async () => {
+    const queue = new SessionCommandQueue();
+    const slot = await queue.lease("s", 10_000);
+    const settleFirst = queue.beginStop({ sessionId: "s", expectedRunId: "old" })!;
+    const settleNext = queue.beginStop({ sessionId: "s", expectedRunId: "active" })!;
+    const first = slot.pendingStop();
+    expect(first).toBeDefined();
+    settleFirst({ stopped: false });
+    await first;
+    expect(slot.pendingStop()).toBeDefined();
+    settleNext(undefined);
+    expect(slot.pendingStop()).toBeUndefined();
+    slot.assertCurrent();
+    slot.release();
+    expect(queue.size).toBe(0);
+  });
+
   test("a lease held for another process ends when released or after its limit", async () => {
     const queue = new SessionCommandQueue();
     const lease = await queue.lease("s", 10_000);
@@ -231,8 +248,9 @@ describe("SessionCommandQueue", () => {
     await settle();
     expect(entered).toBe(false);
     lease.release();
-    await second;
+    const expired = await second;
     await queue.run("s", async () => {});
     expect(queue.size).toBe(0);
+    expect(() => expired.assertCurrent()).toThrow(SessionCommandStopped);
   });
 });

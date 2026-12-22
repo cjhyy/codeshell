@@ -992,7 +992,7 @@ parent.on("message", ({ data, ports }) => {
         list: async () => listBackgroundWorkForUI("task-inbox", {scope: "all"}).filter(entry => entry.canCancel),
         cancel: cancelBackgroundWorkForUI,
         observe: observeBackgroundWorkChange,
-      });
+      }, sessionReads);
       runtimeControl = connection;
       const retire = () => { if (runtimeControl === connection) runtimeControl = undefined; };
       void connection.closed.then(retire, retire);
@@ -1062,8 +1062,7 @@ parent.on("message", ({ data, ports }) => {
     worker = bindHostWorker(ports[0], data, {
       sessionLive: sessionReads.liveSource,
       observeMobileRun: (requestId, id, input) => server!.observeMobileRun(requestId, id, input),
-      takeMobileInput: (token) => sessionReads.takeMobileInput(token),
-      stopCommands: (sessionId) => sessionReads.commands.stop(sessionId),
+      inputs: sessionReads,
       historyFence,
       runAdmission: runAdmissions,
       runOperations,

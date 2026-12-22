@@ -7,7 +7,7 @@ import { kernelDecisionLog } from "../../host/composition/approval-log.js";
 import { HostApprovalState } from "./approval-state.js";
 import { sessionRunAdmissions } from "./session-run-admission.js";
 import { SessionManager } from "@cjhyy/code-shell-core";
-import { SessionV2Directory } from "@cjhyy/code-shell-host/session-v2";
+import { SessionCommandQueue, SessionV2Directory } from "@cjhyy/code-shell-host/session-v2";
 import { SessionCreation } from "./session-creation.js";
 import { bindHostWorker } from "./host-worker.js";
 import type { WorkbenchAdmission, WorkbenchRequest } from "./ingress-wire.js";
@@ -24,7 +24,9 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   if (message.params?.requestId === "crash") process.exit(3);
   if (message.params?.emit) process.stdout.write(JSON.stringify(message.params.emit) + "\\n");
   const reply =
-    message.params?.requestId === "stale"
+    message.method === "agent/cancel"
+      ? { result: { ok: true, stopped: message.params.expectedRunId === "current" } }
+      : message.params?.requestId === "stale"
       ? { error: { code: -32602, message: "No pending approval" } }
       : { result: { ok: true, received: message.params } };
   process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: message.id, ...reply }) + "\\n");
@@ -77,8 +79,37 @@ async function startWorker(
     });
   for (let i = 0; i < 200 && !posted.some((message) => message.type === "started"); i++)
     await new Promise((resolve) => setTimeout(resolve, 10));
-  return worker;
+  return {
+    ...worker,
+    write(line: string) {
+      for (const listener of listeners)
+        listener({ data: { type: "write", generation: 1, line }, ports: [] });
+    },
+  };
 }
+
+test.each(["old", "current"])("a phone Stop for %s keeps its RPC reply and fences only a matched turn", async (expectedRunId) => {
+  const commands = new SessionCommandQueue();
+  const slot = await commands.lease("s", 10_000);
+  const response = Promise.withResolvers<unknown>();
+  const worker = await startWorker({
+    inputs: { commands, takeMobileInput() {}, pendingMobileStop: () => undefined },
+    approvalAccepted() {},
+    observeWorkerLine: ({ message }) => response.resolve(message),
+  });
+  worker.write(JSON.stringify({
+    jsonrpc: "2.0", id: "phone-stop", method: "agent/cancel", params: { sessionId: "s", expectedRunId },
+  }));
+  const decision = slot.pendingStop();
+  expect(decision).toBeDefined();
+  expect(await response.promise).toMatchObject({
+    id: "phone-stop", result: { stopped: expectedRunId === "current" },
+  });
+  await decision;
+  if (expectedRunId === "current") expect(() => slot.assertCurrent()).toThrow();
+  else slot.assertCurrent();
+  slot.release();
+});
 
 const identity = { webContentsId: 7 } as unknown as DesktopHostIdentity;
 function approve(params: Record<string, unknown>): WorkbenchRequest {

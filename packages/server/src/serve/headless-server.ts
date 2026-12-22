@@ -283,6 +283,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
       insertedAt: number;
       method?: string;
       submission?: HubSubmission;
+      settleStop?: (result: unknown) => void;
     }
   >();
   const pendingResponsesByTab = new Map<number, number>();
@@ -423,9 +424,10 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
     : undefined;
   authReaper?.unref?.();
 
-  const deletePendingWorkerResponse = (requestId: string): void => {
+  const deletePendingWorkerResponse = (requestId: string, result?: unknown): void => {
     const route = pendingWorkerResponses.get(requestId);
     if (!route) return;
+    route.settleStop?.(result);
     pendingWorkerResponses.delete(requestId);
     const remaining = (pendingResponsesByTab.get(route.tabId) ?? 1) - 1;
     if (remaining > 0) pendingResponsesByTab.set(route.tabId, remaining);
@@ -434,15 +436,17 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
 
   const clearPendingWorkerResponsesForTab = (tabId: number): void => {
     for (const [requestId, route] of pendingWorkerResponses) {
-      // A submitted approval still needs its worker ACK after this tab leaves.
-      // In particular, an error must reopen the card on the remaining devices.
-      if (route.tabId === tabId && !route.submission) deletePendingWorkerResponse(requestId);
+      // Approval and targeted Stop decisions outlive the tab. The reply may
+      // reopen a card or unblock another tab's pending submission.
+      if (route.tabId === tabId && !route.submission && !route.settleStop)
+        deletePendingWorkerResponse(requestId);
     }
   };
 
   const inputDispatcher = new HubInputDispatcher();
   const failPendingWorkerResponses = (message: string): void => {
-    for (const { tab, originalId } of pendingWorkerResponses.values()) {
+    for (const { tab, originalId, settleStop } of pendingWorkerResponses.values()) {
+      settleStop?.(undefined);
       sendToTab(tab, hostQueryError(originalId, -32000, message), "worker-exit");
     }
     pendingWorkerResponses.clear();
@@ -749,7 +753,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
         notify("agent/approvalResolved", { requestId: route.submission.requestId });
       }
     }
-    deletePendingWorkerResponse(String(message.id));
+    deletePendingWorkerResponse(String(message.id), message.error ? undefined : message.result);
     sendToTab(route.tab, JSON.stringify({ ...message, id: route.originalId }), "worker-response");
   };
 
@@ -1496,6 +1500,8 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
             if (!current || current.id !== session?.id || current.username !== session.username)
               return;
           }
+          let pendingStop: Promise<void> | undefined;
+          while ((pendingStop = input?.pendingStop())) await pendingStop;
           if (closing || ws.readyState !== ws.OPEN || (input && !hubInputs?.current())) return;
           // Upload staging yielded. A different tab may have admitted this ID
           // through the durable route while the legacy frame was suspended.
@@ -1700,7 +1706,10 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
             return;
           }
           input?.dispatched(String(workerMessage.id));
-          if (parsed.method === "agent/cancel") inputDispatcher.stop(parsed.params?.sessionId);
+          if (parsed.method === "agent/cancel") {
+            const route = pendingWorkerResponses.get(String(workerMessage.id));
+            if (route) route.settleStop = inputDispatcher.beginStop(parsed.params ?? {});
+          }
           bridge.injectWorkerMessage(workerLine, { origin: "serve", producer: "serve-ws" });
           approvalRouted = true;
         } finally {

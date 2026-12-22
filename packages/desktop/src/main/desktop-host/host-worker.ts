@@ -64,10 +64,7 @@ export function bindHostWorker(
     /** Decides the permission and model of each workbench run. */
     runAdmission?: SessionRunAdmissions;
     observeMobileRun?: DesktopHostServer["observeMobileRun"];
-    /** Main is handing over a reserved phone input. Throws if it was stopped first. */
-    takeMobileInput?(token: string): void;
-    /** Main is stopping this Session's run, for the phone or for itself. */
-    stopCommands?(sessionId: string): void;
+    inputs?: import("./session-v2-methods.js").SessionInputControl;
     runOperations?: HostRunOperations;
     sessionLive?: Pick<
       import("@cjhyy/code-shell-host/session-v2").SessionLiveSource,
@@ -256,7 +253,8 @@ export function bindHostWorker(
   port.on("close", () => {
     void close();
   });
-  port.on("message", ({ data, ports }) => {
+  port.on("message", function receive(event) {
+    const { data, ports } = event;
     for (const foreign of ports) foreign.close();
     if (ports.length || !active || !data || typeof data !== "object") return;
     const message = data as WorkerCommand;
@@ -352,11 +350,26 @@ export function bindHostWorker(
           checkNativeWrite(frame?.method, frame?.params);
           const token = (frame?.params as { sessionInputToken?: unknown } | undefined)
             ?.sessionInputToken;
-          if (message.mobileChat && frame?.method === "agent/run" && typeof token === "string")
-            observers.takeMobileInput?.(token);
-          const stopped = (frame?.params as { sessionId?: unknown } | undefined)?.sessionId;
-          if (frame?.method === "agent/cancel" && typeof stopped === "string")
-            observers.stopCommands?.(stopped);
+          if (message.mobileChat && frame?.method === "agent/run" && typeof token === "string") {
+            const pending = observers.inputs?.pendingMobileStop(token);
+            // Re-enter through the generation and history checks after Core answers.
+            if (pending) return void pending.then(() => receive(event));
+            observers.inputs?.takeMobileInput(token);
+          }
+          if (frame?.method === "agent/cancel" && frame.params && typeof frame.params === "object") {
+            const settle = observers.inputs?.commands.beginStop(frame.params);
+            if (settle) {
+              if (typeof frame.id !== "string" && typeof frame.id !== "number") {
+                settle(undefined);
+                throw new Error("A targeted Stop requires a request ID");
+              }
+              void core.request("agent/cancel", frame.params, {
+                id: frame.id, timeoutMs: 30_000, failFast: true, settleOnExit: true, consume: false,
+                meta: { origin: "host", producer: "scoped-stop" },
+              }).then((reply) => settle(reply.status === "result" ? reply.result : undefined));
+              return;
+            }
+          }
         } catch (error) {
           if (typeof frame?.id === "string" || typeof frame?.id === "number")
             post({
@@ -573,6 +586,11 @@ export function bindHostWorker(
         const params = JSON.parse(normalized.outLine).params;
         if (registration) params.captureSessionV2Creation = registration.creation.proofId;
         if (settings) await refusal(settings.assertCurrent());
+        let pending: Promise<void> | undefined;
+        while ((pending = progress?.pendingStop?.())) {
+          await pending;
+          if (settings) await refusal(settings.assertCurrent());
+        }
         check();
         sent();
         progress?.handedOff();

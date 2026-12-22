@@ -9,6 +9,7 @@ import {
 
 /** One Session input on its way through the Hub's worker routing. */
 export type InputDispatch = {
+  pendingStop(): Promise<void> | undefined;
   checkDispatch(): string | undefined;
   workerParams: Record<string, unknown>;
   /** Called right before the worker receives the run. */
@@ -63,9 +64,9 @@ export class HubInputDispatcher {
     this.answers.clear();
   }
 
-  /** Stop overtakes inputs that a tab is still preparing. */
-  stop(sessionId: unknown) {
-    if (typeof sessionId === "string") this.commands.stop(sessionId);
+  /** A targeted Stop settles with its own worker reply, even if its tab leaves. */
+  beginStop(params: Record<string, unknown>) {
+    return this.commands.beginStop(params);
   }
 
   /** `handedOff` settles once the worker has the input; `receipt` once it answered. */
@@ -98,6 +99,7 @@ export class HubInputDispatcher {
         new Promise((ended, failed) => {
           const input: InputDispatch = {
             workerParams: run.workerParams,
+            pendingStop: slot.pendingStop,
             checkDispatch() {
               const rejection = run.checkDispatch();
               if (rejection) return rejection;

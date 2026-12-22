@@ -15,6 +15,7 @@ import { join } from "node:path";
 import { MessageChannel } from "node:worker_threads";
 import { readOutputJournal, SessionOutputJournal } from "@cjhyy/code-shell-core/internal";
 import { SessionManager, sessionsRoot, type StreamEvent } from "@cjhyy/code-shell-core";
+import { SessionCommandQueue } from "@cjhyy/code-shell-host/session-v2";
 import { ExternalRuntimeDirectory } from "./external-runtime-directory.js";
 import { ExternalRuntimeService } from "../../main/external-runtime-service.js";
 import { createExternalRuntimeCommands } from "./external-runtime-commands.js";
@@ -205,6 +206,38 @@ createInterface({ input: process.stdin }).on("line", line => {
     events,
   };
 }
+
+test("an external phone input takes its Host slot exactly once before runtime submission", async () => {
+  const { service, request } = fixture();
+  const commands = new SessionCommandQueue();
+  const slot = await commands.lease(request.sessionId, 10_000);
+  let taken = false;
+  const order: string[] = [];
+  const control = createExternalRuntimeCommands(service, undefined, {
+    commands,
+    pendingMobileStop: () => slot.pendingStop(),
+    takeMobileInput(token) {
+      if (taken || token !== "reserved") throw Error("stale token");
+      slot.assertCurrent();
+      slot.release();
+      taken = true;
+      order.push("take");
+    },
+  });
+  service.send = async () => {
+    order.push("send");
+    return { ok: true, reason: "completed", text: "" };
+  };
+  const submit = () => control.methods.send(request.sessionId, { text: "hi", sessionInputToken: "reserved" });
+  const finish = commands.beginStop({ sessionId: request.sessionId, expectedRunId: "old" })!;
+  const sending = submit();
+  expect(order).toEqual([]);
+  finish({ stopped: false });
+  await sending;
+  await expect(submit()).rejects.toThrow("stale token");
+  expect(order).toEqual(["take", "send"]);
+  expect(commands.size).toBe(0);
+});
 
 test("local review binds Host startup to the same bytes and rejects changed, replaced and revoked approvals", async () => {
   const f = fixture();

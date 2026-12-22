@@ -1,4 +1,4 @@
-import type { ExternalRuntimeControl, ExternalRuntimeMirror } from "./external-runtime-control.js";
+import type { CapturedExternalRun, ExternalRuntimeControl, ExternalRuntimeMirror } from "./external-runtime-control.js";
 import { parseExternalGoalInput } from "./external-runtime-goal-rpc.js";
 import type { ExternalRuntimeAttachment } from "@cjhyy/code-shell-capability-coding/external-runtimes";
 import type { SessionInputProgress } from "@cjhyy/code-shell-host/session-v2";
@@ -134,6 +134,8 @@ export function createExternalRendererCommands(deps: {
           requested: {},
           identityOnly: true,
         });
+        let pending: Promise<void> | undefined;
+        while ((pending = progress?.pendingStop?.())) await pending;
         assertCurrent();
         progress?.handedOff();
         try {
@@ -207,14 +209,15 @@ export function createExternalRendererCommands(deps: {
         )
           return { handled: false };
         const { expectedRunId } = payload;
+        let expected: CapturedExternalRun | undefined;
         if (expectedRunId !== undefined) {
           if (typeof expectedRunId !== "string" || !expectedRunId)
             throw new Error("Invalid external runtime expectedRunId");
           // Pressed for a run that a newer one has already replaced.
-          const current = deps.externalRuntimeMirror.captureActiveRun(sessionId, ownerId);
-          if (current && current.runId !== expectedRunId) return { handled: true, stopped: false };
+          expected = deps.externalRuntimeMirror.captureActiveRun(sessionId, ownerId);
+          if (!expected || expected.runId !== expectedRunId) return { handled: true, stopped: false };
         }
-        await control.interrupt(sessionId, ownerId, undefined, {
+        await control.interrupt(sessionId, ownerId, expected, {
           keepGoal: payload.keepGoal === true,
         });
         return { handled: true };

@@ -61,6 +61,8 @@ export async function submitSessionInput(submission: SessionInputSubmission): Pr
 }
 
 export interface SessionInputProgress {
+  /** A targeted Stop is at the worker. Wait for its decision before handing off. */
+  pendingStop?(): Promise<void> | undefined;
   /** Call right before the producer may record the input. */
   handedOff(): void;
   /** The input is recorded and its turn has started. */
@@ -119,13 +121,19 @@ export class SessionCommandStopped extends Error {
 }
 
 export interface SessionCommandSlot {
+  pendingStop(): Promise<void> | undefined;
   /** Throws if Stop was pressed before the hand-off. */
   assertCurrent(): void;
   /** The producer has the command; the next one may start. Never held while a model runs. */
   release(): void;
 }
 
-type Waiting = { stopped: boolean; done: Promise<void>; leave(): void };
+type Waiting = {
+  stopped: boolean;
+  done: Promise<void>;
+  stops: Set<Promise<void>>;
+  leave(): void;
+};
 
 /** Keeps each Session's commands in arrival order up to their hand-off. */
 export class SessionCommandQueue {
@@ -147,16 +155,61 @@ export class SessionCommandQueue {
   }
 
   /** A slot for a command another process carries out. `limitMs` bounds a lost release. */
-  async lease(sessionId: string, limitMs: number): Promise<SessionCommandSlot> {
+  async lease(sessionId: string, limitMs: number, onExpire?: () => void): Promise<SessionCommandSlot> {
     const slot = await this.enter(sessionId);
-    const timer = setTimeout(() => slot.release(), limitMs);
+    let expired = false;
+    const timer = setTimeout(() => {
+      expired = true;
+      slot.release();
+      onExpire?.();
+    }, limitMs);
     timer.unref?.();
     return {
-      assertCurrent: () => slot.assertCurrent(),
+      pendingStop: slot.pendingStop,
+      assertCurrent: () => {
+        if (expired) throw new SessionCommandStopped();
+        slot.assertCurrent();
+      },
       release: () => {
         clearTimeout(timer);
         slot.release();
       },
+    };
+  }
+
+  /**
+   * Capture only commands already waiting when Stop arrived. A targeted Stop
+   * runs immediately, but cannot discard those commands until Core confirms
+   * the turn. A stop of one input never affects the rest of the Session.
+   * Settle on every reply, error or disconnect.
+   */
+  beginStop(params: {
+    sessionId?: unknown;
+    expectedRunId?: unknown;
+    expectedClientMessageId?: unknown;
+  }): ((result: unknown) => void) | undefined {
+    const { sessionId, expectedRunId, expectedClientMessageId } = params;
+    if (typeof sessionId !== "string" || expectedClientMessageId !== undefined) return;
+    if (expectedRunId === undefined) {
+      this.stop(sessionId);
+      return;
+    }
+    const targets = [...(this.lanes.get(sessionId) ?? [])];
+    if (!targets.length) return;
+    let resolve!: () => void;
+    const decision = new Promise<void>((settle) => {
+      resolve = settle;
+    });
+    for (const entry of targets) entry.stops.add(decision);
+    return (result: unknown) => {
+      for (const entry of targets) {
+        if (!entry.stops.delete(decision)) continue;
+        if ((result as { stopped?: unknown } | undefined)?.stopped === true) {
+          entry.stopped = true;
+          entry.leave();
+        }
+      }
+      resolve();
     };
   }
 
@@ -177,10 +230,12 @@ export class SessionCommandQueue {
     });
     const entry: Waiting = {
       stopped: false,
+      stops: new Set(),
       done,
       leave: () => {
         const at = lane.indexOf(entry);
         if (at < 0) return;
+        entry.stops.clear();
         lane.splice(at, 1);
         if (!lane.length) this.lanes.delete(sessionId);
         resolve();
@@ -190,6 +245,10 @@ export class SessionCommandQueue {
     lane.push(entry);
     await Promise.race([Promise.all(ahead), done]);
     return {
+      pendingStop: () => {
+        if (!entry.stops.size || entry.stopped) return;
+        return Promise.race([entry.done, ...entry.stops]);
+      },
       assertCurrent: () => {
         if (entry.stopped) throw new SessionCommandStopped();
       },

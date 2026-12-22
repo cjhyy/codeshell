@@ -173,11 +173,15 @@ test("a phone input holds its Session's place until the worker takes it", async 
     phone,
   );
   if (!("token" in admitted)) throw new Error("Expected a reservation");
+  const lookup = await h.methods.mobileRead(receipt, h.key("phone"), phone);
+  expect(lookup).toMatchObject({ result: { status: "unknown" } });
+  expect(commands.size).toBe(1);
   const desktop = h.send("desk");
   await new Promise((resolve) => setTimeout(resolve, 50));
   expect(order).toEqual([]);
   order.push("phone");
   h.methods.takeMobileInput(admitted.token);
+  expect(() => h.methods.takeMobileInput(admitted.token)).toThrow();
   expect(result(await desktop)).toMatchObject({ receipt: { status: "accepted" } });
   expect(order).toEqual(["phone", "desktop"]);
 
@@ -186,6 +190,7 @@ test("a phone input holds its Session's place until the worker takes it", async 
     phone,
   );
   if (!("token" in next)) throw new Error("Expected a reservation");
+  await h.methods.mobileRead(receipt, h.key("phone-2"), phone);
   commands.stop(h.f.address.sessionId);
   expect(() => h.methods.takeMobileInput(next.token)).toThrow("已停止");
   expect(commands.size).toBe(0);

@@ -9,6 +9,7 @@ import {
   type RendererRunFacts,
 } from "./renderer-run-facts.js";
 import { ingressMethods } from "./ingress-methods.js";
+import { SessionCommandQueue } from "@cjhyy/code-shell-host/session-v2";
 import { DesktopHostErrors, type DesktopHostIdentity } from "../../shared/desktop-host-protocol.js";
 import { DesktopHostServer, WorkerCommandError, type DesktopHostMethod } from "./server.js";
 
@@ -331,6 +332,30 @@ test("non-command reads and session v2 input keep their existing revocation repl
     });
 });
 
+test.each([
+  { stopped: false, single: false },
+  { stopped: true, single: true },
+  { stopped: true, single: false },
+])("Stop applies only to commands in scope at request time %o", async ({ stopped, single }) => {
+  const queue = new SessionCommandQueue();
+  const reply = Promise.withResolvers<{ ok: true; stopped: boolean }>();
+  const methods = ingressMethods(() => reply.promise, async () => "visible", undefined, undefined, queue);
+  const first = await queue.lease("a", 10_000);
+  const ctx = { assertCurrent() {} } as Parameters<DesktopHostMethod["run"]>[0];
+  const stop = methods.get("agent/cancel")!.run(ctx, {
+    sessionId: "a", expectedRunId: "old", ...(single && { expectedClientMessageId: "one" }),
+  });
+  const later = queue.lease("a", 10_000);
+  reply.resolve({ ok: true, stopped });
+  await stop;
+  if (stopped && !single) expect(() => first.assertCurrent()).toThrow("已停止");
+  else expect(() => first.assertCurrent()).not.toThrow();
+  first.release();
+  const next = await later;
+  expect(() => next.assertCurrent()).not.toThrow();
+  next.release();
+});
+
 test("a Session's run and steer reach the worker in order, and Stop overtakes a pending run", async () => {
   const sent: string[] = [];
   const admission = Promise.withResolvers<void>();
@@ -341,7 +366,7 @@ test("a Session's run and steer reach the worker in order, and Stop overtakes a 
       beforeDispatch();
       progress?.handedOff();
       sent.push(label);
-      return { ok: true };
+      return request.method === "agent/cancel" ? { ok: true, stopped: true } : { ok: true };
     },
     async () => "visible",
   );

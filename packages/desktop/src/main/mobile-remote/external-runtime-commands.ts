@@ -1159,10 +1159,11 @@ export class MobileExternalRuntimeCommands {
     viewer: string | undefined,
     device: string | undefined,
     sessionId: string,
+    expectedRunId?: string,
   ): Promise<void> {
     const captured = await this.authorize(viewer, device, sessionId);
     const run = this.deps.mirror.captureActiveRun(sessionId, captured.owner);
-    if (!run) return;
+    if (!run || (expectedRunId !== undefined && run.runId !== expectedRunId)) return;
     const final = await this.authorize(viewer, device, sessionId);
     if (final.selection !== captured.selection || final.runtime !== captured.runtime)
       throw new Error("External cancel authority changed");
