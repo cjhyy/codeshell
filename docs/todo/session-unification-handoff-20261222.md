@@ -138,6 +138,8 @@ Claude 对 `b1696330c` 的增量静态复核确认 N-1 已闭环，第 2 步整�
 
 ## 第 3 步　跨端待发队列
 
+**已通过 Claude 静态终审。** 最后一次复核基于 `87f92b92b`，确认 R-2b 已修复。定向回归 1,599 项、隔离工作台 12 个场景和另外四组隔离检查通过。详见[终审范围与验证边界](session-unification-step3-20261223.md#终审结论)。
+
 [核查、设计与验收记录](session-unification-step3-20261223.md)从 `33d1e18dd` 开始。历史、设置、输入回执和手机待确认键此前已持久化，缺的是尚未提交的正文与队列操作。
 
 - Host 在原目录数据库内保存队列和已用键。入口在 `packages/host/src/services/session-turn-queue.ts`，目录通知复用 `session-directory-subscriptions.ts`。
