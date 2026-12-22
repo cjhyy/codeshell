@@ -1,5 +1,8 @@
 /* global window */
-import { completedWorkbenchTurn, createWorkbenchDraft, runWorkbenchTurn, startSessionReader } from "./workbench-session-fixture.mjs";
+import {
+  completedWorkbenchTurn, createWorkbenchDraft, readFixtureSnapshot, runWorkbenchTurn,
+  startSessionReader, waitForWorkbenchTitle,
+} from "./workbench-session-fixture.mjs";
 import assert from "node:assert/strict";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
@@ -127,8 +130,7 @@ function observeDirectory() {
 }
 
 function persistedDirectory() {
-  const db = new DatabaseSync(dbPath, { readOnly: true, timeout: 100 });
-  try {
+  return readFixtureSnapshot(dbPath, (db) => {
     db.exec("BEGIN");
     const events = db.prepare("SELECT * FROM observed_changes ORDER BY rowid");
     events.setReturnArrays(true);
@@ -145,16 +147,13 @@ function persistedDirectory() {
       rows: rows.all().map((row) => ({ ...row })),
       events: events.all(),
     };
-  } finally {
-    db.close();
-  }
+  });
 }
 
 // A completed Run can reach the renderer before its terminal frame is indexed.
 // Verify each completed turn and the directory watermark.
 async function waitForProjection(sessionId, turnCount) {
-  const db = new DatabaseSync(dbPath, { readOnly: true, timeout: 100 });
-  try {
+  const projected = () => readFixtureSnapshot(dbPath, (db) => {
     db.prepare("ATTACH DATABASE ? AS history").run(
       join(codeShellHome, "session-v2", "history-2.sqlite"),
     );
@@ -166,16 +165,15 @@ async function waitForProjection(sessionId, turnCount) {
       ) = ? AND a.incarnation = p.incarnation AND a.watermark = p.nextSequence - 1
           AND a.head = p.hash AND a.activity IS NOT NULL
     `);
-    const deadline = performance.now() + 10_000;
-    while (!query.get(sessionId, turnCount)) {
-      assert.ok(
-        performance.now() < deadline,
-        `Projection did not reach turn ${turnCount} for ${sessionId}`,
-      );
-      await delay(25);
-    }
-  } finally {
-    db.close();
+    return query.get(sessionId, turnCount);
+  });
+  const deadline = performance.now() + 10_000;
+  while (!(await projected())) {
+    assert.ok(
+      performance.now() < deadline,
+      `Projection did not reach turn ${turnCount} for ${sessionId}`,
+    );
+    await delay(25);
   }
 }
 
@@ -191,12 +189,12 @@ function trust(page, level) {
 }
 
 async function directorySnapshot(page, hostId) {
-  const before = persistedDirectory();
+  const before = await persistedDirectory();
   const { directoryVersion, sessions } = await page.evaluate(
     (query) => window.readSession("session-v2/sessions/list", query),
     { hostId, projectId },
   );
-  const snapshot = persistedDirectory();
+  const snapshot = await persistedDirectory();
   assert.deepEqual(snapshot, before, "Listing the committed projection must not publish changes");
   assert.equal(directoryVersion, snapshot.directoryVersion);
   assert.deepEqual(
@@ -344,12 +342,13 @@ try {
   await trust(first.page, "trusted");
   observeDirectory();
   const empty = { directoryVersion: 0, rows: [], events: [] };
-  assert.deepEqual(persistedDirectory(), empty);
+  assert.deepEqual(await persistedDirectory(), empty);
   const [, firstRun] = await Promise.all([
     first.fixture.assertWorker(app),
     run(first.page, controlId, "control-first"),
   ]);
   assert.equal(firstRun, "completed");
+  await waitForWorkbenchTitle(codeShellHome, controlId, "Controlled v2 result");
   const { hostId } = await startSessionReader(first.page);
   const controlOutput = await output(first.page, hostId, controlId);
   assert.equal(controlOutput.turns.length, 1);
@@ -439,6 +438,7 @@ try {
   await first.page.reload();
   const secondId = await createWorkbenchDraft(first.page, projectId);
   assert.equal(await run(first.page, secondId, "second-first"), "completed");
+  await waitForWorkbenchTitle(codeShellHome, secondId, "Controlled v2 result");
   const created = await state(secondId);
   assert.equal(created.turnSeq, 1);
   assert.deepEqual(created.project, { projectId, mainRootId });
@@ -452,7 +452,7 @@ try {
   assertRun(before, registered, secondId, created);
   before = registered;
   await app.close();
-  assert.deepEqual(persistedDirectory(), before);
+  assert.deepEqual(await persistedDirectory(), before);
   app = undefined;
   const restartReceipts = join(home, "restart-receipts");
   await mkdir(restartReceipts);
@@ -493,7 +493,7 @@ try {
   );
   assert.equal(resumed.reset, false);
   assert.ok(resumed.items.length);
-  assert.deepEqual(persistedDirectory(), before);
+  assert.deepEqual(await persistedDirectory(), before);
   console.log("Restart, receipt replay and cursor read preserved registrations and version");
 
   const [, secondRun] = await Promise.all([
@@ -523,7 +523,7 @@ try {
   );
   assert.deepEqual(detail.data, [item]);
   console.log("Restart preserved the Host, change watermark and item details");
-  assert.deepEqual(persistedDirectory(), continued);
+  assert.deepEqual(await persistedDirectory(), continued);
   assert.equal(await run(page, secondId, "deferred-repeat", false), "completed");
   assert.equal((await state(secondId)).turnSeq, 3);
   await waitForProjection(secondId, 3);
@@ -538,7 +538,7 @@ try {
   const otherScope = { ...operation, sessionId: secondId };
   assert.equal((await getReceipt(page, otherScope)).status, "missing");
   await assertDenied(page, "sessions/getInputReceipt", { ...operation, sessionId: legacyId });
-  assert.deepEqual(persistedDirectory(), repeated);
+  assert.deepEqual(await persistedDirectory(), repeated);
 
   // Run against a live Host, Worker and isolated provider. A hidden child
   // must inherit completed parent turns without changing the parent journal.
@@ -585,7 +585,7 @@ try {
     { ...parent, ref: side.ref, viewId: side.viewId },
   ), { closed: true });
   await assert.rejects(readFile(join(sessions, child, "transcript.jsonl")), { code: "ENOENT" });
-  assert.ok(!persistedDirectory().rows.some((row) => row.sessionId === child));
+  assert.ok(!(await persistedDirectory()).rows.some((row) => row.sessionId === child));
   const resumedParent = await runWorkbenchTurn(page, codeShellHome, afterSide, {
     cwd, sessionId: secondId, clientMessageId: "after-private", projectId,
   });
@@ -605,7 +605,7 @@ try {
   assert.equal(JSON.parse(await readFile(childState, "utf8")).ephemeral, true);
   await page.evaluate((id) => window.codeshell.sessionV3.discardDraft(id), draft);
   await assert.rejects(readFile(childState), { code: "ENOENT" });
-  assert.ok(!persistedDirectory().rows.some((row) => [draft, blank.childSessionId].includes(row.sessionId)));
+  assert.ok(!(await persistedDirectory()).rows.some((row) => [draft, blank.childSessionId].includes(row.sessionId)));
   console.log("Verified explicit draft discard through the workbench preload and Host");
 
   const externalKey = {
@@ -687,7 +687,7 @@ try {
   await trust(page, "trusted");
   await page.reload();
   const newId = await createWorkbenchDraft(page, projectId);
-  assert.ok(!persistedDirectory().rows.some((row) => row.sessionId === newId));
+  assert.ok(!(await persistedDirectory()).rows.some((row) => row.sessionId === newId));
   const baseline = (await cli.invocations()).length;
   for (const inputId of ["first-external", "next-external"]) {
     const result = await page.evaluate(
@@ -702,7 +702,7 @@ try {
     );
     assert.ok(result.accepted, JSON.stringify(result));
     await completedWorkbenchTurn(codeShellHome, result.receipt, newId, inputId);
-    assert.equal(persistedDirectory().rows.filter(
+    assert.equal((await persistedDirectory()).rows.filter(
       (row) => row.sessionId === newId && row.projectId === projectId,
     ).length, 1);
     assert.equal((await transcriptRows({ sessionId: newId, inputId })).length, 1);

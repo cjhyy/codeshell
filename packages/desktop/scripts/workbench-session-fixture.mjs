@@ -60,6 +60,42 @@ export async function startSessionReader(page) {
   );
 }
 
+// A projection commit can hold the database even during prepare or ATTACH.
+// Only repeat the read, with a fresh connection and no transaction across waits.
+export async function readFixtureSnapshot(file, read) {
+  const { DatabaseSync } = await import("node:sqlite");
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const db = new DatabaseSync(file, { readOnly: true, timeout: 100 });
+      try {
+        return read(db);
+      } finally {
+        db.close();
+      }
+    } catch (error) {
+      if (error.code !== "ERR_SQLITE_ERROR" || error.errcode !== 5 || attempt >= 3) throw error;
+      await delay(25);
+    }
+  }
+}
+
+// The mock provider answers the independent first-turn title request too.
+// A completed turn alone does not mean this last directory write has arrived.
+export async function waitForWorkbenchTitle(home, sessionId, expected) {
+  const file = join(home, "session-v2", "directory.sqlite");
+  const deadline = Date.now() + 10_000;
+  let facts;
+  do {
+    const row = await readFixtureSnapshot(file, (db) =>
+      db.prepare("SELECT facts FROM directory_state WHERE sessionId = ?").get(sessionId),
+    );
+    facts = row && JSON.parse(row.facts);
+    if (facts?.title === expected && !facts.running && facts.status === "completed") return;
+    await delay(25);
+  } while (Date.now() < deadline);
+  assert.fail(JSON.stringify({ sessionId, expected, facts }));
+}
+
 // Acceptance and terminal delivery are independent. Observe the durable turn
 // named by this receipt, even if it finished before the renderer got the reply.
 export async function completedWorkbenchTurn(home, receipt, sessionId, inputId) {

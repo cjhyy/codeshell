@@ -1,5 +1,5 @@
 /** Workbench → native worker → host-owned MCP → app check (no prompt) → recording fixture driver. */
-import { createWorkbenchDraft, runWorkbenchTurn } from "./workbench-session-fixture.mjs";
+import { createWorkbenchDraft, runWorkbenchTurn, waitForWorkbenchTitle } from "./workbench-session-fixture.mjs";
 import assert from "node:assert/strict";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -113,6 +113,7 @@ try {
     "the native worker's first app call",
   );
   assert(!probeError, probeError);
+  await waitForWorkbenchTitle(isolated.codeShellHome, sid, "Fixture title");
   await run("grant-reuse");
   await waitFor(
     async () => (await standIn.driverCalls()).length === 2,
