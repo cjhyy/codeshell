@@ -3,6 +3,7 @@ import {
   unassignedSessionProject,
   isSessionHistoryReadMethod,
   sessionAttachmentParamsV3,
+  sessionQuickChatInput,
   sessionV3,
   type SessionDirectoryEntry,
   type SessionInput,
@@ -20,7 +21,7 @@ import {
 } from "../shared/session-transport.js";
 import { DesktopHostErrors, type DesktopHostDelivery } from "../shared/desktop-host-protocol.js";
 import { draftTarget, isOrdinaryWorkInput } from "../main/desktop-host/work-input-fields.js";
-import type { SessionInputAttempts } from "./session-input-attempts.js";
+import { memorySessionInputAttempts, type SessionInputAttempts } from "./session-input-attempts.js";
 import {
   assertScope,
   deliverSessionInput,
@@ -30,6 +31,10 @@ import {
   type Lookup,
 } from "./session-input-delivery.js";
 
+const quickOpen = "session-v2/sessions/openQuickChat";
+const quickClose = "session-v2/sessions/closeQuickChat";
+const stop = "session-v2/sessions/stop";
+type QuickView = Extract<SessionV3Result<typeof quickOpen>, { kind: "open" }>;
 const submit = "session-v2/sessions/submitInput",
   receipt = "session-v2/sessions/getInputReceipt";
 const directory = "session-v2/sessions/subscribeDirectory",
@@ -262,7 +267,9 @@ export class DesktopSessionPort {
       return await this.send(method, params, check);
     } catch (error) {
       // The Host may deny a pending call before its access notice arrives.
-      if (!this.closed && errorCode(error) === DesktopHostErrors.revoked) {
+      // Expiry of a child ref is not revocation of its parent.
+      if (!this.closed && method !== quickOpen && method !== quickClose &&
+          errorCode(error) === DesktopHostErrors.revoked) {
         if (method === subscribe || isSessionHistoryReadMethod(method)) check();
         if (typeof params.sessionId === "string") this.revoke(params.sessionId);
         else if (typeof params.projectId === "string") this.scopes.revokeProject(params.projectId);
@@ -279,6 +286,71 @@ export class DesktopSessionPort {
   }
 
   private features?: SessionInputFeatures;
+  private readonly quickViews = new Map<string, QuickView>();
+  private readonly quickAttempts = new Map<string, SessionInputAttempts>();
+
+  private checkQuickChild(sessionId: string, projectId: string, ref?: string) {
+    for (const view of this.quickViews.values()) {
+      if (view.childSessionId === sessionId && view.projectId === projectId &&
+          (ref === undefined || ref === view.ref) && !this.denied.has(view.sessionId))
+        return;
+    }
+    throw revoked();
+  }
+
+  private detachQuickView(view: QuickView) {
+    this.quickViews.delete(view.viewId);
+    for (const other of this.quickViews.values())
+      if (other.childSessionId === view.childSessionId) return;
+    this.quickAttempts.delete(view.childSessionId);
+    this.retireSession(view.childSessionId);
+    this.scopes.revoke(view.childSessionId);
+  }
+
+  private async quickCommand(
+    method: typeof quickOpen | typeof quickClose | typeof stop,
+    params: unknown,
+    check: Check,
+  ) {
+    if (!(await this.features?.capabilities())?.quickChat) throw unavailable();
+    check();
+    if (method === quickOpen) {
+      const p = sessionV3[method].params.parse(params);
+      const draft = await this.workDraft(p.sessionId, p.projectId);
+      if (p.draftId && p.draftId !== draft?.draftId && !p.ref) throw revoked();
+      check();
+      const request = { ...p, ...(draft && { draftId: draft.draftId }) };
+      const result = sessionV3[method].result.parse(await this.exchange(method, request, check));
+      check();
+      if (result.kind === "open") {
+        if (result.hostId !== p.hostId || result.projectId !== p.projectId ||
+            result.sessionId !== p.sessionId || (p.ref && result.ref !== p.ref) ||
+            this.quickViews.has(result.viewId) || this.denied.has(result.childSessionId)) throw revoked();
+        this.quickViews.set(result.viewId, result);
+        if (!this.quickAttempts.has(result.childSessionId))
+          this.quickAttempts.set(result.childSessionId, memorySessionInputAttempts());
+      }
+      return result;
+    }
+    if (method === quickClose) {
+      const p = sessionV3[method].params.parse(params);
+      const view = this.quickViews.get(p.viewId);
+      if (!view || view.ref !== p.ref || view.sessionId !== p.sessionId || view.projectId !== p.projectId)
+        throw revoked();
+      this.detachQuickView(view);
+      return sessionV3[method].result.parse(await this.exchange(method, p, check));
+    }
+    const p = sessionV3[method].params.parse(params);
+    if (!p.target) throw unavailable();
+    const ref = p.target.ref;
+    const current = () => {
+      check();
+      this.checkQuickChild(p.sessionId, p.projectId, ref);
+    };
+    current();
+    return sessionV3[method].result.parse(await this.exchange(method, p, current));
+  }
+
   private drafts = new Map<string, { projectId: string; draftId?: string; pending?: Promise<string> }>();
 
   // A synchronous local label keeps rendering independent of Host latency.
@@ -342,6 +414,8 @@ export class DesktopSessionPort {
   close() {
     this.closed = true;
     this.drafts.clear();
+    this.quickViews.clear();
+    this.quickAttempts.clear();
     for (const [id, watch] of this.watches) this.release(id, watch);
     this.watches.clear();
     this.pageVersions.clear();
@@ -355,7 +429,11 @@ export class DesktopSessionPort {
     );
   }
   revoke(id?: string) {
-    if (id !== undefined) this.drafts.delete(id);
+    if (id !== undefined) {
+      this.drafts.delete(id);
+      for (const view of this.quickViews.values())
+        if (id === view.sessionId || id === view.childSessionId) this.detachQuickView(view);
+    }
     this.scopes.revoke(id);
     if (id === undefined) this.close();
     else this.denied.add(id);
@@ -506,6 +584,10 @@ export class DesktopSessionPort {
         throw revoked();
     };
     check();
+    if (method === "session-v2/sessions/inputCapabilities" && this.features)
+      return await this.features.capabilities() as SessionV3Result<M>;
+    if (method === quickOpen || method === quickClose || method === stop)
+      return await this.quickCommand(method, p, check) as SessionV3Result<M>;
     if (method === submit || method === receipt) {
       // Only the internal workbench caller can supply its already observed
       // claim. This path can verify a receipt, never acquire a new claim.
@@ -679,13 +761,21 @@ export class DesktopSessionPort {
     observed?: Attempt,
   ) {
     const slot = inputSlot(p);
-    const prior = observed ?? (await this.attempts.get(slot));
+    const quick = p.sessionId.startsWith("qchat-");
+    const attempts = quick ? this.quickAttempts.get(p.sessionId) : this.attempts;
+    if (!attempts) throw revoked();
+    const prior = observed ?? (await attempts.get(slot));
     // The transcript id names the durable slot. The operation id is an
     // independent part of its immutable receipt scope.
     if (prior) assertScope(p, prior.key);
     let submittedDraft = false;
     const current = () => {
       check();
+      if (quick) {
+        if ("input" in p && p.channel !== "session") throw invalid();
+        const ref = "input" in p ? sessionQuickChatInput.parse(p.input).target.ref : undefined;
+        return this.checkQuickChild(p.sessionId, p.projectId, ref);
+      }
       if (prior) return;
       const id = "input" in p ? draftTarget(p.input) : undefined;
       if (!id) return this.scopes.check(p);
@@ -716,7 +806,7 @@ export class DesktopSessionPort {
         throw invalid();
       const r = await getInputReceipt(prior ? { ...key, inputDigest: prior.digest } : key);
       if (prior && (r.status === "accepted" || r.status === "rejected"))
-        await this.attempts.forget(slot, prior);
+        await attempts.forget(slot, prior);
       check();
       return r;
     }
@@ -724,8 +814,7 @@ export class DesktopSessionPort {
     const input = p as SessionInput;
     if (
       input.channel === "mobile" ||
-      input.channel === "session" ||
-      !isOrdinaryWorkInput(input.channel, input.input) ||
+      (input.channel === "session" ? !quick : !isOrdinaryWorkInput(input.channel, input.input)) ||
       (input.input.projectId !== undefined && input.input.projectId !== p.projectId)
     )
       throw invalid();
@@ -757,7 +846,7 @@ export class DesktopSessionPort {
       return result;
     };
     const result = await deliverSessionInput(
-      this.attempts,
+      attempts,
       prior,
       input,
       { getInputReceipt, submitInput },
