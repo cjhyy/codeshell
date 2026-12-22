@@ -11,6 +11,26 @@ import type { BusinessMethods } from "./business-calls.js";
 export const externalRuntimeEnabled = () =>
   isFeatureEnabled(readUserFeatureFlags(resolveNoRepoCwd()), "external_agent_runtime");
 
+const WARM_DELAY_MS = 3_000;
+
+/**
+ * Ask the installed CLIs for their models once startup has settled, so the first
+ * model menu does not wait for a CLI launch and its network refresh.
+ */
+export function warmExternalRuntimeCatalog(
+  directory: { models: Pick<ExternalRuntimeDirectory["models"], "list"> },
+  isEnabled = externalRuntimeEnabled,
+  delayMs = WARM_DELAY_MS,
+): void {
+  hostRuntimePath.whenReady(() => {
+    setTimeout(() => {
+      if (!isEnabled()) return;
+      const searchPath = hostRuntimePath.searchPath(process.env.PATH ?? "");
+      void directory.models.list(searchPath).catch(() => undefined);
+    }, delayMs).unref?.();
+  });
+}
+
 export function externalRuntimeCatalogOperations(
   directory: ExternalRuntimeDirectory,
   isEnabled = externalRuntimeEnabled,

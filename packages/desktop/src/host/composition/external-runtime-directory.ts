@@ -34,6 +34,10 @@ import {
 import { findOnPath } from "../../main/external-runtime-availability.js";
 import type { AcpIsolationState, HostAcpExecution } from "./acp-seatbelt-execution.js";
 import {
+  fileRuntimeModelSnapshots,
+  type RuntimeModelSnapshots,
+} from "../../main/external-runtime-model-snapshot.js";
+import {
   ExternalRuntimeModelService,
   runtimeFileRevision,
   runtimeModelEntries,
@@ -208,7 +212,12 @@ export class ExternalRuntimeDirectory {
     }
   >();
   private modelGeneration = 0;
-  readonly models = new ExternalRuntimeModelService({
+  private readonly modelSnapshots: RuntimeModelSnapshots;
+  readonly models: ExternalRuntimeModelService = new ExternalRuntimeModelService({
+    snapshots: {
+      read: (id) => this.modelSnapshots.read(id),
+      write: (id, models) => this.modelSnapshots.write(id, models),
+    },
     isEnabled: () => true,
     onDiscovered: () => this.onWorkspaceVersionChanged?.(),
     probe: (path) => this.probeBuiltins(path),
@@ -229,6 +238,9 @@ export class ExternalRuntimeDirectory {
     private readonly onWorkspaceVersionChanged?: () => void,
   ) {
     if (!isAbsolute(root)) throw new Error("External runtime data root must be absolute");
+    this.modelSnapshots = fileRuntimeModelSnapshots(
+      join(root, "cache", "external-runtime-models.json"),
+    );
   }
 
   resolveBuiltin(id: string, searchPath = this.environment.PATH) {

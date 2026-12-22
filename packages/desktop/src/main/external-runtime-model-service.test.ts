@@ -165,6 +165,29 @@ describe("external runtime model discovery cache", () => {
     expect(await service.list()).toEqual(first);
   });
 
+  test("a cold presentation read shows the last saved catalog, and so does a failed discovery", async () => {
+    const saved = new Map<string, readonly CodexDiscoveredModel[]>();
+    const snapshots = {
+      read: (id: string) => saved.get(id),
+      write: (id: string, models: readonly CodexDiscoveredModel[]) => void saved.set(id, models),
+    };
+    const options = { isEnabled: () => true, probe: () => installed, snapshots };
+    await new ExternalRuntimeModelService({ ...options, discover: async () => [futureModel] }).list();
+
+    let discoveries = 0;
+    const restarted = new ExternalRuntimeModelService({
+      ...options,
+      discover: async () => {
+        discoveries++;
+        throw new Error("offline");
+      },
+    });
+    expect((await restarted.list("/safe", true))[0]?.key).toBe("codex/future-model");
+    expect(discoveries).toBe(0);
+    expect((await restarted.list("/safe"))[0]?.key).toBe("codex/future-model");
+    expect(discoveries).toBe(1);
+  });
+
   test("respects a successful empty catalog instead of advertising unavailable models", async () => {
     const service = new ExternalRuntimeModelService({
       isEnabled: () => true,
