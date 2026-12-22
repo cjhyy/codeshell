@@ -24,8 +24,7 @@ const submit = "session-v2/sessions/submitInput",
   lookup = "session-v2/sessions/getInputReceipt";
 const open = "session-v2/sessions/open";
 
-// A refusal after agent/run would already have consumed the one-use draft.
-// Stop at the renderer's submit boundary, before the real preload takes it.
+// A simulated local post failure must precede the first Host reservation.
 function holdFirstSend({ contextBridge, ipcRenderer }) {
   const expose = contextBridge.exposeInMainWorld;
   contextBridge.exposeInMainWorld = function (name, api) {
@@ -77,6 +76,7 @@ function observePorts({ app, MessageChannelMain, session, ipcMain }, preload) {
         ) {
           const call = {
             method,
+            ...(method === "session-v2/sessions/subscribe" && { since: p.since }),
             versions: p.sessionVersions,
             hostId: p.hostId,
             projectId: p.projectId,
@@ -98,8 +98,11 @@ function observePorts({ app, MessageChannelMain, session, ipcMain }, preload) {
           const r = data.result;
           call.settled = true;
           call.error = data.error?.code;
+          if (data.error?.code === -32012)
+            call.snapshotChanged = data.error.message === "首屏已变化，请重试";
           call.host = r?.hostId ?? r?.session?.hostId;
           call.version = r?.sessionVersion;
+          if (r?.watermark !== undefined) call.watermark = r.watermark;
           call.selected = r?.session?.settings.model;
           call.effective = r?.session?.effective.model;
           call.status = r?.receipt?.status ?? r?.status;
@@ -125,8 +128,11 @@ async function exercise(order) {
     reply = "Archived fixture answer";
   const inputs = ["First workbench turn", "Second workbench turn"];
   const answers = ["First local answer", "Second local answer"];
+  const privateQuestions = ["First private question", "Second private question"];
+  const privateAnswers = ["First private answer", "Second private answer"];
+  const privateCalls = [];
   const delivered = [];
-  const report = { order, delivered, bindings: [] };
+  const report = { order, delivered, privateCalls, bindings: [] };
   const output = Promise.withResolvers();
   const finish = Promise.withResolvers();
   let model, app, win;
@@ -136,6 +142,20 @@ async function exercise(order) {
       scriptResponse: async (body) => {
         if (!body.stream) return { text: "Local conversation" };
         const messages = JSON.stringify(body.messages);
+        const user = body.messages.findLast((message) => message.role === "user");
+        const side = privateQuestions.findIndex((text) =>
+          JSON.stringify(user ?? null).includes(text),
+        );
+        if (side !== -1) {
+          privateCalls.push({
+            turn: side,
+            model: body.model,
+            inherited: [...answers, ...privateAnswers.slice(0, side)].every((text) =>
+              messages.includes(text),
+            ),
+          });
+          return { text: privateAnswers[side] };
+        }
         const i = inputs.findLastIndex((text) => messages.includes(text));
         delivered.push({ turn: i, model: body.model });
         if (!i)
@@ -200,6 +220,22 @@ async function exercise(order) {
     const turns = feed.locator("[data-turn-id]");
     const subscribe = "session-v2/sessions/subscribe";
     const turnIds = [];
+    // The receipt and last stream event can arrive in either order.
+    const acceptedTurn = async (turnId) => {
+      const launch = await waitForAsyncFunction(
+        app,
+        (_, { method, turn }) =>
+          globalThis.workbenchPorts[0].calls.find(
+            (c) => c.method === method && c.settled && c.turnId === turn,
+          ),
+        { method: submit, turn: turnId },
+        { timeout: 10000 },
+      );
+      assert.equal(launch.status, "accepted");
+      assert.equal(launch.receipt, launch.inputId);
+      assert.ok(launch.sessionId && !launch.error);
+      return launch;
+    };
     async function visit(created) {
       await win.keyboard.press(process.platform === "darwin" ? "Meta+k" : "Control+k");
       const palette = win.getByRole("dialog", { name: "命令面板", exact: true });
@@ -240,7 +276,7 @@ async function exercise(order) {
         const own = chat.getByText(inputs[i], { exact: true });
         await own.waitFor();
         assert.equal(
-          (await ports())[0].calls.some((c) => c.method === "agent/run"),
+          (await ports())[0].calls.some((c) => c.method === "agent/run" || c.method === submit),
           false,
         );
         await shot("gate");
@@ -296,20 +332,10 @@ async function exercise(order) {
       const turnId = await completed.getAttribute("data-turn-id");
       assert.ok(turnId && !turnIds.includes(turnId));
       turnIds.push(turnId);
-      await waitForAsyncFunction(
-        app,
-        (_, method) =>
-          globalThis.workbenchPorts.some((p) =>
-            p.calls.some((c) => c.method === method && c.settled),
-          ),
-        i ? submit : "agent/run",
-        { timeout: 10000 },
-      );
-      const launch = (await ports())[0].calls.find((c) => c.method === (i ? submit : "agent/run"));
-      assert.ok(launch.sessionId && !launch.error);
+      const launch = await acceptedTurn(turnId);
       report.sessionId ??= launch.sessionId;
       assert.equal(launch.sessionId, report.sessionId);
-      assert.equal(turnId, i ? launch.turnId : report.streaming.first);
+      if (!i) assert.equal(turnId, report.streaming.first);
       if (!i && report.retry) assert.equal(report.retry, launch.inputId);
       const state = JSON.parse(
         await readFile(
@@ -351,20 +377,6 @@ async function exercise(order) {
         model: id === conn.id ? "deepseek-v4-flash" : "deepseek-v4-pro",
       })),
     );
-    // The last stream event can precede the RPC response. Wait for that
-    // response, including an error, without issuing another request.
-    await waitForAsyncFunction(
-      app,
-      (_, method) =>
-        globalThis.workbenchPorts.some((port) =>
-          port.calls.some(
-            (call) =>
-              call.method === method && (call.status !== undefined || call.error !== undefined),
-          ),
-        ),
-      submit,
-      { timeout: 10000 },
-    );
     const wires = await ports();
     assert.equal(wires.length, 1);
     const { calls, generation } = wires[0];
@@ -385,35 +397,44 @@ async function exercise(order) {
     assert.ok(all("session-v2/sessions/list").some((c) => c.host === hello[0].host));
     assert.ok(all(open).some((c) => c.session === "history-proof" && c.host === hello[0].host));
     assert.ok(hello[0].host);
-    const create = only("agent/run"),
-      next = only(submit),
-      check = only(lookup);
+    assert.equal(all("agent/run").length, 0);
+    const prepared = only("session-v2/sessions/prepareDraft");
+    assert.equal(prepared.session, report.sessionId);
+    const launches = all(submit);
+    assert.equal(launches.length, 2);
+    const [create, next] = launches;
+    assert.deepEqual(
+      launches.map((c) => c.turnId),
+      turnIds,
+    );
     assert.ok(create.inputId && next.inputId && next.inputId !== create.inputId);
+    const checks = all(lookup);
+    assert.equal(checks.length, launches.length);
+    assert.ok(calls.indexOf(prepared) < calls.indexOf(checks[0]));
     assert.ok(
       calls
-        .slice(0, calls.indexOf(check))
+        .slice(0, calls.indexOf(checks[1]))
         .some((c) => c.method === open && c.session === report.sessionId),
     );
-    for (const [turn, c] of [create, next].entries()) {
-      assert.equal(c.sessionId, report.sessionId);
-      assert.equal(c.model, expected[turn]);
+    for (const [turn, launch] of launches.entries()) {
+      const check = checks[turn];
+      assert.ok(calls.indexOf(check) < calls.indexOf(launch));
+      assert.equal(check.status, "missing");
+      assert.equal(launch.model, expected[turn]);
+      for (const c of [check, launch]) {
+        assert.equal(c.hostId, hello[0].host);
+        assert.equal(c.projectId, "session-v2:unassigned");
+        assert.equal(c.sessionId, report.sessionId);
+        assert.equal(c.inputId, launch.inputId);
+        assert.equal(c.operationId, launch.inputId);
+      }
     }
     const edits = all("session-v2/sessions/updateSettings");
     assert.deepEqual(
       edits.map((c) => c.model),
       switchModel ? ["control"] : [],
     );
-    if (switchModel) assert.ok(calls.indexOf(edits[0]) < calls.indexOf(check));
-    for (const c of [check, next]) {
-      assert.equal(c.hostId, hello[0].host);
-      assert.equal(c.projectId, "session-v2:unassigned");
-      assert.equal(c.inputId, next.inputId);
-      assert.equal(c.operationId, next.inputId);
-    }
-    assert.equal(check.status, "missing");
-    assert.equal(next.status, "accepted");
-    assert.equal(next.receipt, next.inputId);
-    assert.ok(next.turnId);
+    if (switchModel) assert.ok(calls.indexOf(edits[0]) < calls.indexOf(checks[1]));
     assert.ok(all(subscribe).length);
     assert.ok(
       all(subscribe).every(
@@ -422,17 +443,13 @@ async function exercise(order) {
     );
     const registered = only("host/workSessionRegistered");
     assert.equal(registered.sessionId, report.sessionId);
+    // An accepted receipt can trigger a read before the registration notice
+    // arrives. Both must follow the first submission to this session.
+    assert.ok(calls.indexOf(registered) > calls.indexOf(create));
     assert.ok(
       all(open)
         .filter((c) => c.sessionId === report.sessionId)
-        .every(
-          (c) => calls.indexOf(c) > calls.indexOf(registered) && (!c.error || c.error === -32012),
-        ),
-    );
-    assert.equal(
-      calls.findIndex((c) => c.method === open && c.sessionId === report.sessionId) >
-        calls.indexOf(create),
-      true,
+        .every((c) => calls.indexOf(c) > calls.indexOf(create) && (!c.error || c.error === -32012)),
     );
     // v3 records the explicit connection and the Host's effective choice
     // in its directory. state.json is the legacy model projection.
@@ -445,6 +462,53 @@ async function exercise(order) {
       assert.equal(row.host, hello[0].host);
     }
     assert.ok(calls.every((c) => !c.hostId || c.hostId === hello[0].host));
+    if (order === "chat-first") {
+      // B-01: the Host's terminal receipt alone does not prove that a reply was painted.
+      await win.keyboard.press(process.platform === "darwin" ? "Meta+k" : "Control+k");
+      const palette = win.getByRole("dialog", { name: "命令面板", exact: true });
+      await palette.getByRole("combobox").fill("快聊");
+      await palette.getByRole("option", { name: "打开 快聊", exact: true }).click();
+      const panel = win.locator('[data-chat-variant="quickChat"]');
+      const privateFeed = panel.locator("[data-session-feed]");
+      let child;
+      for (const [i, question] of privateQuestions.entries()) {
+        await panel.locator("textarea:visible").last().fill(question);
+        await button(panel, "发送").click();
+        const completed = privateFeed.locator('[data-turn-status="completed"]').nth(i);
+        await completed
+          .locator('[data-item-type="agentMessage"]')
+          .getByText(privateAnswers[i], { exact: true })
+          .waitFor({ timeout: 23000 });
+        await completed
+          .locator('[data-item-type="userMessage"]')
+          .getByText(question, { exact: true })
+          .waitFor();
+        const receipt = await acceptedTurn(await completed.getAttribute("data-turn-id"));
+        child ??= receipt.sessionId;
+        assert.notEqual(child, report.sessionId);
+        assert.equal(receipt.sessionId, child);
+        assert.equal(await privateFeed.locator("[data-turn-id]").count(), i + 1);
+        assert.equal(await privateFeed.locator("[data-optimistic]").count(), 0);
+      }
+      const submissions = (await ports())[0].calls.filter((call) => call.method === submit);
+      assert.equal(submissions.length, inputs.length + privateQuestions.length);
+      assert.deepEqual(
+        privateCalls,
+        privateQuestions.map((_, turn) => ({
+          turn,
+          model: delivered[1].model,
+          inherited: true,
+        })),
+      );
+      for (const text of [...privateQuestions, ...privateAnswers]) {
+        assert.equal(await privateFeed.getByText(text, { exact: true }).count(), 1);
+        assert.equal(await chat.getByText(text, { exact: true }).count(), 0);
+      }
+      for (const text of [...inputs, ...answers])
+        assert.equal(await privateFeed.getByText(text, { exact: true }).count(), 0);
+      assert.equal(await turns.count(), 2);
+      await shot("quick-chat");
+    }
     console.log("PASS", order);
   } catch (e) {
     if (win) await shot("failure").catch(() => {});

@@ -603,23 +603,15 @@ export class MobileSessionReads {
       return this.load(selected);
     const view = this.link.client.current;
     if (!view) return;
-    // A live producer can advance the journal between changes and subscribe.
-    // Recover from the last watermark, never by submitting the input again.
-    for (const delay of [50, 100, 200, 0]) {
-      try {
-        await view.refresh();
-        return;
-      } catch (error) {
-        if (!delay || errorCode(error) !== -32012) return this.publish();
-        await new Promise((resolve) => setTimeout(resolve, delay));
-        if (
-          !this.current(selected, port) ||
-          selected.bound !== port ||
-          this.link.client.current !== view ||
-          view.state.error !== error
-        )
-          return;
-      }
+    try {
+      await view.refresh({
+        retryWhile: () =>
+          this.current(selected, port) &&
+          selected.bound === port &&
+          this.link.client.current === view,
+      });
+    } catch {
+      if (this.current(selected, port)) this.publish();
     }
   }
 

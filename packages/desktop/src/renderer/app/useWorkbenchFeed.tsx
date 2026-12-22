@@ -280,16 +280,7 @@ export function useWorkbenchFeed(controls: Controls) {
       latest.current.sessionId === sessionId &&
       client.selectedSessionId !== sessionId;
     const open = () => {
-      const opening = client.open(sessionId);
-      const view = client.current;
-      // A commit makes the id addressable. A simultaneous append can still
-      // invalidate the Host's two snapshots of the first page (-32012).
-      void opening
-        .catch(async (error) => {
-          if (error?.code === -32012 && view && client.hello === hello && client.current === view)
-            await view.refresh();
-        })
-        .catch(() => {});
+      void client.open(sessionId).catch(() => {});
     };
     // Main may first finish a recovery the user already confirmed; the
     // previous registration identity must never be opened (and revoked).

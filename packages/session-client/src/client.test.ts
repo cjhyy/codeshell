@@ -62,8 +62,14 @@ class Wire implements SessionTransport {
   receiver!: Receiver;
   calls: { method: string; params: any }[] = [];
   timers = new Set<() => void>();
+  retries: number[] = [];
   clock = {
     schedule: (ms: number, f: () => void) => {
+      if (ms < 1500) {
+        this.retries.push(ms);
+        queueMicrotask(f);
+        return () => {};
+      }
       expect(ms).toBe(1500);
       this.timers.add(f);
       return () => {
@@ -343,6 +349,90 @@ test("disposed during an offer releases the eventual subscription and ignores it
   await expect(opening).rejects.toThrow();
   expect(w.requests("sessions/unsubscribe")).toEqual([{ hostId: "h", subscriptionId: "late" }]);
   expect(c.current).toBeUndefined();
+});
+test("a busy subscription after first publication resumes from the opened watermark", async () => {
+  const w = new Wire(),
+    c = await setup(w);
+  w.handlers["sessions/open"] = () => ({
+    ...opened,
+    turns: [],
+    watermark: 0,
+    incarnation: "blank",
+  });
+  const view = await c.watch("s");
+  w.handlers["sessions/open"] = () => ({ ...opened, watermark: 3 });
+  w.handlers["sessions/subscribe"] = () => {
+    if (++w.sub === 2) throw error(-32012);
+    return { subscriptionId: "sub" + w.sub, epoch: "e", watermark: 7 };
+  };
+  w.send("session/unsubscribed", { sessionId: "s", reason: "removed" }, 1);
+  await tick();
+  const attempts = w.requests("sessions/subscribe");
+  expect(attempts.map((p) => p.since)).toEqual([0, 3, 3]);
+  expect(attempts[2]).toEqual(attempts[1]);
+  expect(w.requests("sessions/open")).toHaveLength(2);
+  expect(view.state.watermark).toBe(3);
+  w.send("item/started", { item: { ...item, ordinal: 4, updatedOrdinal: 4 } }, 1);
+  w.send("synchronized", { watermark: 7 }, 2);
+  expect(view.state.watermark).toBe(7);
+  expect(view.state.items.map((i) => i.itemId)).toEqual(["a"]);
+  expect(w.requests("sessions/submitInput")).toHaveLength(0);
+  c.dispose();
+});
+test("a busy subscription has one bounded budget, never retries after revocation or disposal", async () => {
+  for (const mode of ["busy", "revoked", "disposed"]) {
+    const w = new Wire(),
+      c = await setup(w);
+    w.handlers["sessions/subscribe"] = () => {
+      if (mode === "disposed") c.dispose();
+      throw error(mode === "revoked" ? -32010 : -32012);
+    };
+    await expect(c.open("s")).rejects.toThrow();
+    expect(w.requests("sessions/subscribe")).toHaveLength(mode === "busy" ? 4 : 1);
+    expect(w.retries).toEqual(mode === "busy" ? [50, 100, 200] : []);
+    if (mode === "busy") expect(c.current?.state.phase).toBe("failed");
+    else expect(c.current).toBeUndefined();
+    c.dispose();
+  }
+});
+test("open and subscribe share a retry budget and no new input is posted", async () => {
+  const w = new Wire(),
+    c = await setup(w);
+  w.handlers["sessions/open"] = () => {
+    if (w.requests("sessions/open").length < 3) throw error(-32012);
+    return opened;
+  };
+  w.handlers["sessions/subscribe"] = () => {
+    throw error(-32012);
+  };
+  await expect(c.open("s")).rejects.toMatchObject({ code: -32012 });
+  expect(w.retries).toEqual([50, 100, 200]);
+  expect(w.requests("sessions/subscribe")).toHaveLength(2);
+  expect(w.requests("sessions/submitInput")).toHaveLength(0);
+  c.dispose();
+});
+test("closing a view cancels its scheduled read and settles the pending watch", async () => {
+  const w = new Wire(),
+    c = await setup(w);
+  let cancelled = false;
+  const scheduled = deferred<void>();
+  w.clock.schedule = (ms) => {
+    expect(ms).toBe(50);
+    scheduled.resolve();
+    return () => {
+      cancelled = true;
+    };
+  };
+  w.handlers["sessions/subscribe"] = () => {
+    throw error(-32012);
+  };
+  const pending = c.watch("s");
+  await scheduled.promise;
+  c.close("s");
+  await expect(pending).rejects.toThrow();
+  expect(cancelled).toBe(true);
+  expect(w.requests("sessions/subscribe")).toHaveLength(1);
+  c.dispose();
 });
 test("loading, unpublished, first publication, empty and failure are distinct", async () => {
   const w = new Wire(),

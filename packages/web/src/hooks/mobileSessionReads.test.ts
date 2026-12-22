@@ -219,7 +219,15 @@ function storage() {
 }
 
 async function fixture(push: boolean, host = new Host(push), kept = storage()) {
-  const reads = new MobileSessionReads(kept.get, { clock });
+  const retries = new Map<() => void, number>();
+  const reads = new MobileSessionReads(kept.get, {
+    clock: {
+      schedule(ms, callback) {
+        if (ms !== 1500) retries.set(callback, ms);
+        return () => void retries.delete(callback);
+      },
+    },
+  });
   host.reads = reads;
   reads.connect(auth(), host.send);
   await settle();
@@ -234,7 +242,7 @@ async function fixture(push: boolean, host = new Host(push), kept = storage()) {
         return bound;
       },
     );
-  return { reads, host, binds, unregistered, select, kept };
+  return { reads, host, binds, unregistered, select, kept, retries };
 }
 
 for (const push of [true, false]) {
@@ -546,7 +554,7 @@ test("a directory read failure marks the reader and the next success clears it",
 });
 
 test("a busy live subscription after input recovers on the same phone without another send", async () => {
-  const { reads, host, select, binds } = await fixture(true);
+  const { reads, host, select, binds, retries } = await fixture(true);
   try {
     await select();
     const scope = await reads.inputScope(sessionId);
@@ -555,7 +563,15 @@ test("a busy live subscription after input recovers on the same phone without an
     let attempts = 0;
     host.answers[dir + "subscribe"] = (p) =>
       ++attempts <= 2 ? fail(-32012, "busy") : subscribe(p);
-    await reads.refresh();
+    const refresh = reads.refresh();
+    for (const ms of [50, 100]) {
+      await settle();
+      expect([...retries.values()]).toEqual([ms]);
+      const [resume] = retries.keys();
+      retries.delete(resume);
+      resume();
+    }
+    await refresh;
     expect(attempts).toBe(3);
     expect(reads.getSnapshot().selection?.session?.error).toBeUndefined();
     expect(host.count(dir + "submitInput")).toBe(1);
@@ -566,7 +582,7 @@ test("a busy live subscription after input recovers on the same phone without an
 });
 
 test("a busy refresh cannot follow the phone to a different selection", async () => {
-  const { reads, host, select } = await fixture(true);
+  const { reads, host, select, retries } = await fixture(true);
   try {
     await select();
     const subscribe = host.answers[dir + "subscribe"]!;
@@ -575,8 +591,10 @@ test("a busy refresh cannot follow the phone to a different selection", async ()
       p.sessionId === sessionId ? fail(-32012, String(++attempts)) : subscribe(p);
     const pending = reads.refresh();
     await settle();
+    expect([...retries.values()]).toEqual([50]);
     await select("other");
     await pending;
+    expect(retries.size).toBe(0);
     expect(attempts).toBe(1);
     expect(reads.isBound("other")).toBe(true);
   } finally {
