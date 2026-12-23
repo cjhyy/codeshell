@@ -1,3 +1,4 @@
+import { externalSessionsHidden } from "../../shared/external-session-visibility.js";
 import { describe, expect, spyOn, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -732,7 +733,7 @@ test("Sessions shares bounded Codex rollout evidence across search and describe"
       readSettings: (cwd, scope) =>
         scope === "project" && (cwd === project || (otherVisible && cwd === other))
           ? { capabilityOverrides: { pet: { "externalSessions.visible.codex": "on" } } }
-          : {},
+          : externalSessionsHidden(scope),
     });
     await activity.snapshot({ projectCwds: [project, other] });
     const message = (role: "user" | "assistant", text: string) => ({

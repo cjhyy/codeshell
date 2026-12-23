@@ -73,12 +73,21 @@ test("real history scans leave the caller responsive and retain validation, owne
   });
   await traces.flushMaintenance();
   const before = readFileSync(join(root, "owned", "state.json"), "utf8");
-  const history = new ActivityHistoryWorker({ sessionsDir: root }, (options) => {
-    const worker = createActivityHistoryWorker(options);
-    workers.push(worker);
-    worker.once("exit", () => workers.splice(workers.indexOf(worker), 1));
-    return worker;
-  });
+  const history = new ActivityHistoryWorker(
+    {
+      sessionsDir: root,
+      mimiHistoryHomes: {
+        claudeHome: join(root, ".no-claude"),
+        codexHome: join(root, ".no-codex"),
+      },
+    },
+    (options) => {
+      const worker = createActivityHistoryWorker(options);
+      workers.push(worker);
+      worker.once("exit", () => workers.splice(workers.indexOf(worker), 1));
+      return worker;
+    },
+  );
   try {
     await history.getConfig(); // Start the actual worker before measuring the scan.
     // One Focus organize read: a session's new messages come back as a day segment.
@@ -105,7 +114,7 @@ test("real history scans leave the caller responsive and retain validation, owne
     Atomics.store(revoked, 0, -1);
     await assert.rejects(history.focusDigests({ request, native }, revoked), /revoked/);
     const digests = await history.focusDigests({ request, native });
-    assert.deepEqual(digests.sources, { claude: { enabled: false }, codex: { enabled: false } });
+    assert.deepEqual(digests.sources, { claude: { enabled: true }, codex: { enabled: true } });
     // A read that fails comes back as an error, not as an empty read.
     await assert.rejects(history.focusDigests({ request, native: undefined }), Error);
     assert.deepEqual(

@@ -84,7 +84,9 @@ export function PetRecentSessions({
   const [grouping, setGrouping] = React.useState<RecentGrouping>("time");
   const [query, setQuery] = React.useState("");
   const [showCodeShell, setShowCodeShell] = React.useState(true);
-  const [pet, setPet] = React.useState<Record<string, unknown>>({});
+  const [pet, setPet] = React.useState<Record<string, unknown>>(() =>
+    externalSessionVisibility({}),
+  );
   const [snapshot, setSnapshot] = React.useState<MimiRecentSessionsSnapshot | null>(null);
   const [loading, setLoading] = React.useState(false);
   const [loadError, setLoadError] = React.useState<string | null>(null);

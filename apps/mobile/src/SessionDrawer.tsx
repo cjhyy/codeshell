@@ -228,7 +228,7 @@ export function SessionDrawer({
               aria-checked={value === options.provider}
               accessibilityState={{ checked: value === options.provider }}
               style={[styles.filter, options.provider === value && styles.activeLine]}
-              // External sessions are off by default; asking for one CLI's turns them on.
+              // Asking for one CLI's sessions turns external ones back on.
               onPress={() =>
                 onChange({
                   ...options,
@@ -368,7 +368,9 @@ export function SessionDrawer({
           );
         }}
         ListEmptyComponent={
-          stale || external.failure || (externalOnly && external.disabled.length > 0) ? undefined : (
+          stale ||
+          external.failure ||
+          (externalOnly && external.disabled.length > 0) ? undefined : (
             <ReadStatus
               busy={busy}
               text={
