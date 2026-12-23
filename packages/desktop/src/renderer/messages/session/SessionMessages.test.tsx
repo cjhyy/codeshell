@@ -641,8 +641,8 @@ test("turn process and first expanded tool keep their nodes when a second stream
     tool("b", "commandExecution", { command: "pwd" }),
   ]).open.turns[0]!.items!.at(-1)!;
   await act(async () => f.send("session-v2/item/started", { item: other }));
-  expect(content(f.find("data-process")[0])).toContain("pwd");
-  // Open, the group leaves the command to the row below it.
+  // Open, both headers leave the command to the row below them.
+  expect(content(f.find("data-process")[0])).toBe("处理中");
   expect(content(f.find("data-disclosure", "operations")[0])).toBe("已处理 2 条命令");
   expect(f.find("data-process")[0] === header).toBe(true);
   expect(f.find("data-item-id", "a")[0] === old).toBe(true);

@@ -205,7 +205,9 @@ export function Turn({
                       anchor(event.currentTarget, () => setChoice({ collapse, open: !open }))
                     }
                   >
-                    <span className={"cs-process-label" + (live && last ? " flex-none" : "")}>
+                    <span
+                      className={"cs-process-label" + (live && !open && last ? " flex-none" : "")}
+                    >
                       {live && <LoaderCircle size={13} className="motion-safe:animate-spin" />}
                       <span className="shrink-0 whitespace-nowrap" data-process-time="">
                         {label}
@@ -225,7 +227,8 @@ export function Turn({
                         </span>
                       )}
                     </span>
-                    {live && last && !last.withheld && (
+                    {/* Open, the rows below already name the current step. */}
+                    {live && !open && last && !last.withheld && (
                       <span className="min-w-0 flex-1 truncate">
                         {t(`sessionItems.${last.type}`)} {toolTitle(last)}
                       </span>
