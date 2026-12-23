@@ -1,3 +1,4 @@
+import { isWorkerDecision, type workerApprovalDispatch } from "./worker-approvals.js";
 import { targetsQuickChat } from "../../shared/desktop-agent-methods.js";
 import { isHostQuickChatId, nativeQuickChatStopResult } from "@cjhyy/code-shell-host/session-v2";
 import { randomUUID } from "node:crypto";
@@ -71,7 +72,8 @@ export function bindHostWorker(
       import("@cjhyy/code-shell-host/session-v2").SessionLiveSource,
       "background" | "workerExited" | "updateSubagents"
     >;
-    observeWorkerLine?(line: ParsedWorkerLine): void;
+    dispatchApproval: ReturnType<typeof workerApprovalDispatch>;
+    observeWorkerLine?(line: ParsedWorkerLine): void | "stale";
     workerExited?(generation: number): void;
     /** Core accepted a decision a person made in the window (marked `manual`). */
     approvalAccepted(params: Record<string, unknown>): void;
@@ -188,7 +190,7 @@ export function bindHostWorker(
     if (observers.output) void observers.output.drain().then(() => post(message));
     else post(message);
   };
-  core.subscribeLines((line) => {
+  const forwardLine = (line: string) => {
     const parsed = parseWorkerLine(line);
     if (isRootMigrationReply(parsed.message)) return;
     const notification = parsed.message as {
@@ -209,15 +211,23 @@ export function bindHostWorker(
     const method = (parsed.message as { method?: string } | null)?.method;
     if (method === "agent/runAccepted")
       acceptances.get((notification?.params as { requestId?: unknown } | null)?.requestId)?.();
+    let stale = false;
     try {
-      observers.observeWorkerLine?.(parsed);
+      stale = observers.observeWorkerLine?.(parsed) === "stale";
     } finally {
       if (method === "agent/streamEvent" && observers.output) observers.output.push(line);
       else if (typeof method === "string" && method.startsWith("desktop/"))
         post({ type: "line", generation, line });
-      else later({ type: "line", generation, line });
+      else if (!stale) later({ type: "line", generation, line });
     }
-  });
+  };
+  core.subscribeLines(forwardLine);
+  const requestWorker: WorkerBridgeCore["request"] = (method, params, options) => {
+    if (!isWorkerDecision(method))
+      return core.request(method, params, options);
+    return observers.dispatchApproval(method, params, (answer) =>
+      core.request(method, answer, { ...options, ensureWorker: false }), forwardLine);
+  };
   function nativeAdmission(
     request: HostWorkerRequest | import("./ingress-wire.js").ExternalWorkbenchRequest
       | { method: "quick-chat-dispose"; sessionId: string },
@@ -348,8 +358,7 @@ export function bindHostWorker(
         });
         return;
       }
-      void core
-        .request(message.method, message.params, { ...message.options, ensureWorker: false })
+      void requestWorker(message.method, message.params, { ...message.options, ensureWorker: false })
         .then((outcome) => later({ type: "result", call: message.call, outcome }));
     } else if (message.generation === generation) {
       if (message.type === "stop") {
@@ -362,6 +371,24 @@ export function bindHostWorker(
           | undefined;
         try {
           checkNativeWrite(frame?.method, frame?.params);
+          // Main sends its private tool callbacks as raw writes. Only
+          // user-originated frames enter the human approval service.
+          if (message.userInput && isWorkerDecision(frame?.method)) {
+            const id = frame.id;
+            if (typeof id !== "number" && typeof id !== "string") return;
+            void requestWorker(frame.method, frame.params, {
+              id, timeoutMs: 30_000, failFast: true, settleOnExit: true, consume: true,
+              meta: { origin: "mobile", producer: "mobile-approval" },
+            }).then((reply) => {
+              if (!active || message.generation !== generation) return;
+              if (reply.status === "result" || reply.status === "error")
+                forwardLine(JSON.stringify({
+                  jsonrpc: "2.0", id,
+                  ...(reply.status === "result" ? { result: reply.result } : { error: reply.error }),
+                }));
+            });
+            return;
+          }
           const token = (frame?.params as { sessionInputToken?: unknown } | undefined)
             ?.sessionInputToken;
           if (message.mobileChat && frame?.method === "agent/run" && typeof token === "string") {
@@ -474,7 +501,7 @@ export function bindHostWorker(
       const { sessionId, requestId, connectionId, generation } = route;
       if (!isHostQuickChatId(sessionId) || !active || !core.canSend())
         throw Error("Quick Chat approval unavailable");
-      const reply = await core.request("agent/approve", {
+      const reply = await requestWorker("agent/approve", {
         sessionId, requestId, connectionId, generation,
         decision: { approved: false, reason: "手机快聊暂不支持交互审批，请在桌面打开快聊后重试。" },
       }, {
@@ -680,7 +707,7 @@ export function bindHostWorker(
         if (privateRun) privateRuns.add(privateRun);
         progress?.handedOff();
         if (progress) acceptances.set(admission.id, () => progress.accepted());
-        outcome = await core.request(request.method, params, {
+        outcome = await requestWorker(request.method, params, {
           id: admission.id,
           timeoutMs: request.method === "agent/run" ? 0 : 30_000,
           failFast: true,

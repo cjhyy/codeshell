@@ -35,6 +35,7 @@ import {
   type CcRoomOpenRequest,
   type CcRoomSettingSelection,
 } from "./ccRoomSettingsRequests.js";
+import { sessionApproval } from "../session/client.js";
 import { localDeadline } from "../remote-deadline.js";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type {
@@ -2126,18 +2127,9 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
         return;
       }
       if (a.asynchronous && submittingAsyncApprovalsRef.current.has(requestId)) return;
-      const sent = socket.send({
-        type: "approval.respond",
-        approvalId: requestId,
-        decision,
-        sessionId: a?.sessionId,
-        ...(a.connectionId !== undefined ? { connectionId: a.connectionId } : {}),
-        ...(a.generation !== undefined ? { generation: a.generation } : {}),
-        reason: opts?.reason,
-        answer: opts?.answer,
-        scope: opts?.scope,
-        pathScope: opts?.pathScope,
-      });
+      const sent = socket.send(sessionApproval(a, {
+        ...opts, approved: decision === "approve",
+      }).paired());
       if (!sent) return;
       if (a.asynchronous) {
         // Keep the card until the worker accepts this late answer. A rejected
@@ -2173,13 +2165,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
         );
         pending.set(requestId, { route: approvalRouteKey(a), resolve: done, reject: settle });
         // Core republishes the request without a deadline; addApproval settles it.
-        const sent = socket.send({
-          type: "approval.keepWaiting",
-          approvalId: requestId,
-          sessionId: a.sessionId,
-          ...(a.connectionId !== undefined ? { connectionId: a.connectionId } : {}),
-          ...(a.generation !== undefined ? { generation: a.generation } : {}),
-        });
+        const sent = socket.send(sessionApproval(a, "keepWaiting").paired());
         if (!sent) settle(new Error(t("mobile.notice.waitOffline")));
       });
     },

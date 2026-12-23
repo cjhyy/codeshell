@@ -36,7 +36,7 @@ import { sessionAttachmentPath } from "../desktop-web/session-attachment.js";
 import { historyLogin, isHubHistoryMethod } from "./hub-session-history.js";
 import { createHubAuth } from "../hub/auth-http.js";
 import { answerHubBackground } from "./hub-run-settings.js";
-import { declinePrivateApproval, routeHubDecision } from "./hub-session-decisions.js";
+import { declinePrivateApproval, finishHubDecision, routeHubDecision } from "./hub-session-decisions.js";
 import { ApprovalLeases, type HubApproval, type HubSubmission } from "../hub/approval-lease.js";
 import { HubUploads, hubJson, type PreparedHubUploads } from "../hub/uploads.js";
 import { createHubConfiguration, HubConfigurationError } from "../hub/configuration.js";
@@ -755,15 +755,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
       log("worker.response_dropped", { reason: "unknown request id", id: message.id });
       return;
     }
-    if (route.submission && leases.finishSubmission(route.submission, !message.error)) {
-      if (message.error) {
-        notify("serve/approvalSnapshot", { approvals: leases.snapshot() });
-      } else {
-        // The worker's successful ACK is authoritative even if an implementation
-        // omits the separate approvalResolved notification.
-        notify("agent/approvalResolved", { requestId: route.submission.requestId });
-      }
-    }
+    if (route.submission) finishHubDecision(leases, route.submission, message.error, notify);
     deletePendingWorkerResponse(String(message.id), message.error ? undefined : message.result);
     const reply = route.method === "session-v2/sessions/control" && !message.error
       ? { ...message, result: { kind: "completed", value: message.result ?? null } } : message;

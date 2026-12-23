@@ -1,9 +1,10 @@
+import { sessionApproval } from "../src/session/client.js";
 import { apiUrl } from "./api-context.js";
 import { ConnectionLiveness, connectionPageHidden } from "../src/lib/connectionLiveness.js";
 // packages/web/app/protocol.ts
 //
 // Browser-side client for the CodeShell core JSON-RPC protocol over the
-// headless serve WS pipe (/ws). Deliberately dependency-free: SessionSummary,
+// headless serve WS pipe (/ws). SessionSummary,
 // ApprovalRequestPayload, and StreamEventPayload stay as minimal local mirrors
 // because core does not export these UI-facing payload shapes. Auth rides the
 // same-origin HttpOnly session cookie (or the legacy passcode cookie), so the
@@ -436,24 +437,12 @@ export class ProtocolClient {
   }
 
   approve(payload: ApprovalRequestPayload, approved: boolean, answer?: string): Promise<unknown> {
-    return this.request("agent/approve", {
-      sessionId: payload.sessionId ?? "",
-      ...(payload.connectionId ? { connectionId: payload.connectionId } : {}),
-      ...(payload.generation !== undefined ? { generation: payload.generation } : {}),
-      requestId: payload.requestId,
-      decision: approved ? { approved: true, ...(answer ? { answer } : {}) } : { approved: false },
-    });
+    return this.request("agent/approve", sessionApproval(payload, { approved, answer }).worker());
   }
 
   /** Drop a model question's auto-resolve deadline; the host republishes it. */
   keepWaiting(payload: ApprovalRequestPayload): Promise<unknown> {
-    // Same route fields as approve(): strict serve routing matches on them.
-    return this.request("agent/approvalKeepWaiting", {
-      sessionId: payload.sessionId ?? "",
-      ...(payload.connectionId ? { connectionId: payload.connectionId } : {}),
-      ...(payload.generation !== undefined ? { generation: payload.generation } : {}),
-      requestId: payload.requestId,
-    });
+    return this.request("agent/approvalKeepWaiting", sessionApproval(payload, "keepWaiting").worker());
   }
 
   cancel(sessionId: string): Promise<unknown> {

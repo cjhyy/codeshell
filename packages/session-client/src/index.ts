@@ -20,6 +20,7 @@ import { Inputs } from "./inputs.js";
 import { QuickChatViews, type QuickChatParent } from "./quick-chat.js";
 import type { History } from "./history.js";
 import type { QueueAction, QueueSnapshot } from "./queue.js";
+export { sessionApproval, type SessionApprovalAnswer } from "./approvals.js";
 export { QueueRetries } from "./queue-retries.js";
 export { SessionQueue, type QueueAction, type QueueItem, type QueueSnapshot } from "./queue.js";
 

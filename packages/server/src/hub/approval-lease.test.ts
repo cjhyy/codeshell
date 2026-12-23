@@ -1,3 +1,4 @@
+import { finishHubDecision } from "../serve/hub-session-decisions.js";
 import { describe, expect, test } from "bun:test";
 import { SessionLiveDecisions } from "@cjhyy/code-shell-host/session-v2";
 import { ApprovalLeases, type ApprovalLease } from "./approval-lease.js";
@@ -298,4 +299,34 @@ test("a routed worker ending must include the entire original producer route", (
   expect(leases.get("ack")).toBeUndefined();
   expect(leases.finishSubmission(next, true)).toBe(true);
   expect(leases.finishSubmission(next, true)).toBe(false);
+});
+
+test("a claim notification cannot route an answer to a replacement prompt", () => {
+  const route = { sessionId: "one", requestId: "r", generation: 1 };
+  const leases = new ApprovalLeases((lease) => {
+    if (!lease.holderId) return;
+    leases.resolved("r", route);
+    leases.add({ ...route, sessionId: "two", generation: 2 });
+  });
+  leases.add(route);
+  expect(() => leases.submit("r", "tab")).toThrow(/no longer pending/);
+  expect(leases.get("r")?.sessionId).toBe("two");
+});
+
+test("an uncertain handoff stays locked and a stale worker card is retired, never restored", () => {
+  const route = { sessionId: "s", requestId: "r", connectionId: "c", generation: 2 };
+  const leases = new ApprovalLeases(() => {});
+  leases.add(route);
+  const attempt = leases.submit("r", "tab");
+  const events: unknown[] = [];
+  const notify = (method: string, params: unknown) => { events.push([method, params]); };
+  finishHubDecision(leases, attempt, { data: { delivery: "unknown" } }, notify);
+  expect(leases.hasSession("s")).toBe(true);
+  expect(() => leases.submit("r", "another")).toThrow();
+  expect(events).toEqual([]);
+  finishHubDecision(leases, attempt, { data: { failure: "not_pending" } }, notify);
+  expect(leases.hasSession("s")).toBe(false);
+  expect(events).toEqual([["agent/approvalResolved", route]]);
+  finishHubDecision(leases, attempt, undefined, notify);
+  expect(events).toHaveLength(1);
 });

@@ -82,6 +82,7 @@ import { createPreloadRpcIdFactory, takePreloadRpcResponse } from "./rpc-identit
 import {
   externalDecisionPayload,
   kernelApproveParams,
+  keepWaitingParams,
   readApprovalSubmission,
 } from "./approval-submission";
 import { rpcResult } from "./rpc-result";
@@ -854,7 +855,7 @@ contextBridge.exposeInMainWorld("codeshell", {
     return rpc("agent/approve", kernelApproveParams(submission));
   },
   keepWaitingForQuestion: (sessionId: string, requestId: string) =>
-    rpc("agent/approvalKeepWaiting", { sessionId, requestId }),
+    rpc("agent/approvalKeepWaiting", keepWaitingParams(sessionId, requestId)),
   closeSession: (sessionId: string) => rpc("agent/closeSession", { sessionId }),
   forkSession: (params: ForkSessionParams) =>
     rpc("agent/forkSession", { ...params }).then(rpcResult<ForkSessionResult>),

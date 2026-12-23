@@ -2,6 +2,7 @@
 export {
   SessionClient,
   SessionQueue,
+  sessionApproval,
   type QueueItem,
   type QueueSnapshot,
   quickChatBusy,

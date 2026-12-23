@@ -1,3 +1,5 @@
+import { SessionApprovals } from "@cjhyy/code-shell-host/session-v2";
+
 export type ApprovalDecision =
   // `answer` carries the user's AskUserQuestion choice (string; multiSelect joins
   // labels with ", "); RoomManager bakes it into the CLI's `answers` record.
@@ -68,16 +70,16 @@ export interface ApprovalBridgeOptions {
  *  Parks a Promise keyed by requestId, pushes the request out, auto-denies on
  *  timeout (guards against the host hanging — claude-code#52084). */
 export class ApprovalBridge {
-  private pending = new Map<string, Pending>(); // key = `${roomId}:${requestId}`
+  private readonly pending = new SessionApprovals<Pending>();
   // Only malformed duplicate IDs need a terminal cache: a third delivery must
   // not create a new prompt while the original denial is reaching the process.
-  private conflictDecisions = new Map<string, ApprovalDecision>();
+  private conflictDecisions = new Map<string, { roomId: string; decision: ApprovalDecision }>();
   private readonly timeoutMs: number;
   constructor(private readonly opts: ApprovalBridgeOptions) {
     this.timeoutMs = opts.timeoutMs ?? 5 * 60_000;
   }
   private key(roomId: string, requestId: string): string {
-    return `${roomId}:${requestId}`;
+    return JSON.stringify([roomId, requestId]);
   }
 
   request(
@@ -87,8 +89,8 @@ export class ApprovalBridge {
   ): Promise<ApprovalDecision> {
     const k = this.key(roomId, requestId);
     const conflict = this.conflictDecisions.get(k);
-    if (conflict) return Promise.resolve(conflict);
-    if (this.pending.has(k)) {
+    if (conflict) return Promise.resolve(conflict.decision);
+    if (this.pending.lookup(roomId, requestId)) {
       // A control ID names exactly one pending decision. Never replace its
       // resolver/timer (which would strand the original request), or let a
       // duplicate with different input inherit an approval for the old input.
@@ -99,7 +101,7 @@ export class ApprovalBridge {
         behavior: "deny",
         message: "duplicate approval request",
       };
-      this.conflictDecisions.set(k, decision);
+      this.conflictDecisions.set(k, { roomId, decision });
       if (this.conflictDecisions.size > MAX_CONFLICT_DECISIONS) {
         this.conflictDecisions.delete(this.conflictDecisions.keys().next().value!);
       }
@@ -108,25 +110,18 @@ export class ApprovalBridge {
     }
     return new Promise<ApprovalDecision>((resolve) => {
       const timer = setTimeout(() => {
-        if (this.pending.delete(k)) {
-          const decision: ApprovalDecision = { behavior: "deny", message: "approval timed out" };
-          this.publishResolution(roomId, requestId, decision, "timeout");
-          resolve(decision);
-        }
+        this.respond(roomId, requestId, { behavior: "deny", message: "approval timed out" }, "timeout");
       }, this.timeoutMs);
       const request = { ...payload, requestId };
-      this.pending.set(k, { roomId, resolve, timer, request });
+      this.pending.open({ sessionId: roomId, requestId }, { roomId, resolve, timer, request });
       try {
         this.opts.onPush(roomId, request);
       } catch {
-        if (!this.pending.delete(k)) return;
-        clearTimeout(timer);
-        const decision: ApprovalDecision = {
-          behavior: "deny",
-          message: "approval prompt could not be delivered",
-        };
-        this.publishResolution(roomId, requestId, decision);
-        resolve(decision);
+        // A synchronous viewer can already have answered, even if delivery threw.
+        if (this.pending.lookup(roomId, requestId)?.request === request)
+          this.respond(roomId, requestId, {
+            behavior: "deny", message: "approval prompt could not be delivered",
+          });
       }
     });
   }
@@ -137,11 +132,9 @@ export class ApprovalBridge {
     decision: ApprovalDecision,
     source: ResolutionSource = "host",
   ): boolean {
-    const k = this.key(roomId, requestId);
-    const p = this.pending.get(k);
+    const p = this.pending.take({ sessionId: roomId, requestId });
     if (!p) return false;
     clearTimeout(p.timer);
-    this.pending.delete(k);
     this.publishResolution(roomId, requestId, decision, source);
     p.resolve(decision);
     return true;
@@ -150,7 +143,7 @@ export class ApprovalBridge {
   /** Requests the room is still waiting on, oldest first. A viewer that was
    *  away from the room or offline when they were pushed replays these. */
   pendingRequests(roomId: string): Array<ApprovalRequestPayload & { requestId: string }> {
-    return [...this.pending.values()]
+    return this.pending.snapshot()
       .filter((pending) => pending.roomId === roomId)
       .map((pending) => pending.request);
   }
@@ -158,7 +151,7 @@ export class ApprovalBridge {
   /** Catalog snapshots reveal IDs only. Mode confirmations belong to their requesting tab. */
   pendingToolIdsByRoom(): Map<string, string[]> {
     const ids = new Map<string, string[]>();
-    for (const { roomId, request } of this.pending.values()) {
+    for (const { roomId, request } of this.pending.snapshot()) {
       if (request.purpose === "room-permission-mode") continue;
       const existing = ids.get(roomId);
       if (existing) existing.push(request.requestId);
@@ -169,23 +162,15 @@ export class ApprovalBridge {
 
   /** Deny every request owned by a room that can no longer answer controls. */
   cancelRoom(roomId: string): number {
-    const prefix = `${roomId}:`;
-    for (const key of this.conflictDecisions.keys()) {
-      if (key.startsWith(prefix)) this.conflictDecisions.delete(key);
+    for (const [key, conflict] of this.conflictDecisions) {
+      if (conflict.roomId === roomId) this.conflictDecisions.delete(key);
     }
     let cancelled = 0;
-    for (const [key, pending] of [...this.pending]) {
-      if (!key.startsWith(prefix)) continue;
-      const requestId = key.slice(prefix.length);
-      this.pending.delete(key);
-      clearTimeout(pending.timer);
-      const decision: ApprovalDecision = {
-        behavior: "deny",
-        message: "room closed before approval was answered",
-      };
-      this.publishResolution(roomId, requestId, decision);
-      pending.resolve(decision);
-      cancelled += 1;
+    for (const pending of this.pending.snapshot()) {
+      if (pending.roomId !== roomId) continue;
+      if (this.respond(roomId, pending.request.requestId, {
+        behavior: "deny", message: "room closed before approval was answered",
+      })) cancelled += 1;
     }
     return cancelled;
   }

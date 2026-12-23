@@ -1,16 +1,12 @@
-import { announcedDecision, type SessionLiveDecisions } from "@cjhyy/code-shell-host/session-v2";
+import { announcedDecision, SessionApprovals, type ApprovalRoute, type ApprovalSubmission, type SessionLiveDecisions } from "@cjhyy/code-shell-host/session-v2";
 
 /** One runtime's live approvals. A lease reserves a decision; commit is one-shot. */
-export interface HubApproval {
-  requestId: string;
-  sessionId: string;
+export interface HubApproval extends ApprovalRoute {
   [key: string]: unknown;
 }
 
 /** Private dispatch identity. Never serialized into worker or device messages. */
-export interface HubSubmission {
-  readonly requestId: string;
-}
+export type HubSubmission = Readonly<ApprovalRoute>;
 
 export interface ApprovalLease {
   requestId: string;
@@ -18,11 +14,15 @@ export interface ApprovalLease {
   expiresAt: number | null;
 }
 
+interface HeldPrompt {
+  approval: HubApproval;
+  holderId: string | null;
+  expiresAt: number;
+  submitted?: HubSubmission & { finish: ApprovalSubmission<HeldPrompt>["finish"] };
+}
+
 export class ApprovalLeases {
-  private readonly entries = new Map<
-    string,
-    { approval: HubApproval; holderId: string | null; expiresAt: number; submitted?: HubSubmission }
-  >();
+  private readonly entries = new SessionApprovals<HeldPrompt>("producer");
 
   constructor(
     private readonly onChange: (lease: ApprovalLease) => void,
@@ -36,7 +36,7 @@ export class ApprovalLeases {
   private generation = 0;
 
   add(approval: HubApproval) {
-    const existing = this.entries.get(approval.requestId);
+    const existing = this.entries.byRequest(approval.requestId);
     if (typeof approval.expiresAt === "number" && approval.expiresAt <= this.now()) return false;
     if (
       existing &&
@@ -53,7 +53,7 @@ export class ApprovalLeases {
       existing.approval = approval;
       return !existing.submitted;
     }
-    this.entries.set(approval.requestId, {
+    this.entries.open(approval, {
       approval,
       holderId: null,
       expiresAt: 0,
@@ -65,20 +65,19 @@ export class ApprovalLeases {
   }
 
   hasSession(sessionId: string): boolean {
-    for (const { approval, submitted } of this.entries.values()) {
+    for (const { approval, submitted } of this.entries.snapshot(true)) {
       if (approval.sessionId === sessionId && (submitted || this.active(approval))) return true;
     }
     return false;
   }
 
   get(requestId: string): HubApproval | undefined {
-    const entry = this.entries.get(requestId);
+    const entry = this.entries.byRequest(requestId);
     return entry && !entry.submitted && this.active(entry.approval) ? entry.approval : undefined;
   }
 
   snapshot(): HubApproval[] {
-    return [...this.entries.values()]
-      .filter((entry) => !entry.submitted && this.active(entry.approval))
+    return this.entries.snapshot().filter((entry) => this.active(entry.approval))
       .map((entry) => entry.approval);
   }
 
@@ -86,8 +85,7 @@ export class ApprovalLeases {
    * Submitted decisions remain excluded until their worker ACK resolves/retries. */
   snapshotLeases(): ApprovalLease[] {
     const now = this.now();
-    return [...this.entries.values()]
-      .filter((entry) => !entry.submitted && this.active(entry.approval))
+    return this.entries.snapshot().filter((entry) => this.active(entry.approval))
       .map((entry) => ({
         requestId: entry.approval.requestId,
         holderId: entry.expiresAt > now ? entry.holderId : null,
@@ -97,7 +95,7 @@ export class ApprovalLeases {
 
   claim(requestId: string, holderId: string): ApprovalLease {
     this.sweep();
-    const entry = this.entries.get(requestId);
+    const entry = this.entries.byRequest(requestId);
     if (!entry || entry.submitted || !this.active(entry.approval))
       throw new Error("approval is no longer pending");
     if (entry.holderId && entry.holderId !== holderId) {
@@ -112,15 +110,21 @@ export class ApprovalLeases {
 
   /** Hold until worker acknowledgement; expiry must never permit duplicate decisions. */
   submit(requestId: string, holderId: string): HubSubmission {
+    const entry = this.entries.byRequest(requestId);
     this.claim(requestId, holderId);
-    const entry = this.entries.get(requestId)!;
-    entry.submitted = { requestId };
+    // A claim notification can synchronously release, submit or replace a prompt.
+    if (!entry || entry !== this.entries.byRequest(requestId) || entry.holderId !== holderId)
+      throw new Error("approval is no longer pending");
+    const attempt = this.entries.submit(entry.approval);
+    if (!attempt) throw new Error("approval is no longer pending");
+    const { sessionId, connectionId, generation } = entry.approval;
+    entry.submitted = { requestId, sessionId, connectionId, generation, finish: attempt.finish };
     this.live?.submitted(entry.approval.sessionId, requestId, true);
     return entry.submitted;
   }
 
   release(requestId: string, holderId: string): void {
-    const entry = this.entries.get(requestId);
+    const entry = this.entries.byRequest(requestId);
     if (!entry || entry.submitted || entry.holderId !== holderId) return;
     entry.holderId = null;
     entry.expiresAt = 0;
@@ -128,21 +132,23 @@ export class ApprovalLeases {
   }
 
   releaseHolder(holderId: string): void {
-    for (const requestId of this.entries.keys()) this.release(requestId, holderId);
+    for (const { approval } of this.entries.snapshot()) this.release(approval.requestId, holderId);
   }
 
   /** An ACK belongs to exactly one dispatch, even after retry or reuse of an id. */
   finishSubmission(submission: HubSubmission, accepted: boolean) {
     const { requestId } = submission;
-    const entry = this.entries.get(requestId);
+    const entry = this.entries.byRequest(requestId);
     if (!entry || entry.submitted !== submission) return false;
-    if (accepted) return this.resolved(requestId, entry.approval);
-    this.retry(requestId);
+    if (accepted) {
+      if (!entry.submitted.finish("accepted")) return false;
+      this.ended(entry.approval);
+    } else this.retry(requestId);
     return true;
   }
 
   resolved(requestId: string, route: Record<string, unknown> = {}) {
-    const approval = this.entries.get(requestId)?.approval;
+    const approval = this.entries.byRequest(requestId)?.approval;
     if (!approval) return false;
     if (
       route.connectionId !== approval.connectionId ||
@@ -153,18 +159,19 @@ export class ApprovalLeases {
         route.sessionId !== approval.sessionId)
     )
       return false;
-    const sessionId = approval.sessionId;
-    // The worker recorded this ending itself; the request just stops waiting.
-    if (sessionId) this.live?.settle(sessionId, requestId);
-    if (this.entries.delete(requestId)) {
-      this.onChange({ requestId, holderId: null, expiresAt: null });
-    }
+    if (!this.entries.resolve(approval)) return false;
+    this.ended(approval);
     return true;
   }
 
+  private ended({ sessionId, requestId }: HubApproval) {
+    if (sessionId) this.live?.settle(sessionId, requestId);
+    this.onChange({ requestId, holderId: null, expiresAt: null });
+  }
+
   retry(requestId: string): void {
-    const entry = this.entries.get(requestId);
-    if (!entry?.submitted) return;
+    const entry = this.entries.byRequest(requestId);
+    if (!entry?.submitted?.finish("retry")) return;
     this.live?.submitted(entry.approval.sessionId, requestId, false);
     delete entry.submitted;
     entry.holderId = null;
@@ -174,17 +181,18 @@ export class ApprovalLeases {
 
   /** The worker is gone: nobody can answer, and what it recorded gets its ending. */
   clear(): void {
+    const held = this.entries.snapshot(true);
+    this.entries.clear();
     this.live?.closeGeneration(this.generation++);
-    for (const requestId of this.entries.keys()) {
-      this.entries.delete(requestId);
+    for (const { approval: { requestId } } of held) {
       this.onChange({ requestId, holderId: null, expiresAt: null });
     }
   }
 
   sweep(): void {
-    for (const [requestId, entry] of this.entries) {
-      if (!entry.submitted && entry.holderId && entry.expiresAt <= this.now()) {
-        this.release(requestId, entry.holderId);
+    for (const entry of this.entries.snapshot()) {
+      if (entry.holderId && entry.expiresAt <= this.now()) {
+        this.release(entry.approval.requestId, entry.holderId);
       }
     }
   }

@@ -6,7 +6,7 @@ import type {
   SessionV3Method,
   SessionV3Result,
 } from "@cjhyy/code-shell-core/session-v2";
-import { SessionClient, SessionQueue, type SessionTransport, type Receiver } from "./index.js";
+import { sessionApproval, SessionClient, SessionQueue, type SessionTransport, type Receiver } from "./index.js";
 
 const address = { hostId: "h", sessionId: "s" };
 const row: SessionDirectoryEntry = {
@@ -2123,4 +2123,31 @@ test("interrupted desktop retry preflight cannot make a posted input unsent", as
   expect(() => client.stageInput(request)).toThrow();
   expect(client.localInputs("s", "p")[0]?.status).toBe("unknown");
   client.dispose();
+});
+
+test("approval transports carry only the prompt address and explicit decision", () => {
+  const route = { sessionId: "s", connectionId: "owner", generation: 0 };
+  const prompt = { ...route, requestId: "r", request: { secret: "private" }, manual: true };
+  const answer = sessionApproval(prompt, {
+    approved: true, scope: "session", pathScope: "file", answer: "ok", reason: "unused",
+  });
+  expect(answer.worker()).toEqual({
+    ...route, requestId: "r",
+    decision: { approved: true, always: true, scope: "session", pathScope: "file", answer: "ok" },
+  });
+  expect(answer.paired()).toEqual({
+    ...route, type: "approval.respond", approvalId: "r",
+    decision: "approve", scope: "session", pathScope: "file", answer: "ok",
+  });
+  const deny = sessionApproval(prompt, {
+    approved: false, reason: "no", answer: "unused", scope: "project",
+  });
+  expect(deny.local()).toEqual({ requestId: "r", approved: false, reason: "no" });
+  expect(deny.paired()).toEqual({
+    ...route, type: "approval.respond", approvalId: "r", decision: "reject", reason: "no",
+  });
+  const wait = sessionApproval(prompt, "keepWaiting");
+  expect(wait.worker()).toEqual({ ...route, requestId: "r" });
+  expect(wait.paired()).toEqual({ ...route, approvalId: "r", type: "approval.keepWaiting" });
+  expect(() => wait.local()).toThrow();
 });

@@ -42,8 +42,10 @@ afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step();
 });
 
+type WorkerObservers = Parameters<typeof bindHostWorker>[2];
+
 async function startWorker(
-  observers: Parameters<typeof bindHostWorker>[2],
+  observers: Omit<WorkerObservers, "dispatchApproval"> & Partial<Pick<WorkerObservers, "dispatchApproval">>,
   prepare?: (request: WorkbenchRequest, cwd: string) => WorkbenchAdmission,
 ) {
   const directory = mkdtempSync(join(tmpdir(), "host-worker-"));
@@ -51,7 +53,7 @@ async function startWorker(
   const entryPath = join(directory, "core.mjs");
   writeFileSync(entryPath, FIXTURE);
   const listeners: ((event: { data: unknown; ports: [] }) => void)[] = [];
-  const posted: { type?: string }[] = [];
+  const posted: { type?: string; line?: string }[] = [];
   const port = {
     postMessage: (message: { type: string; call: number; request: WorkbenchRequest }) => {
       posted.push(message);
@@ -74,7 +76,11 @@ async function startWorker(
     start() {},
     close() {},
   } as unknown as WorkerPort;
-  const worker = bindHostWorker(port, { execPath: process.execPath, entryPath }, observers);
+  const approvals = new HostApprovalState(() => true);
+  const worker = bindHostWorker(port, { execPath: process.execPath, entryPath }, {
+    ...approvals.workerObservers({ recordWindowDecision() {} }, () => {}),
+    ...observers,
+  });
   cleanup.push(() => worker.close());
   for (const listener of listeners)
     listener({
@@ -85,9 +91,22 @@ async function startWorker(
     await new Promise((resolve) => setTimeout(resolve, 10));
   return {
     ...worker,
+    forwarded(method: string) {
+      return posted.flatMap(({ type, line }) =>
+        type === "line" && line && JSON.parse(line).method === method ? [JSON.parse(line).params] : []);
+    },
+    async prompt({ sessionId, requestId, connectionId, generation }: {
+      sessionId: string; requestId: string; connectionId?: string; generation?: number;
+    }) {
+      const params = { sessionId, requestId, connectionId, generation, request: { toolName: "Bash" } };
+      await worker.rendererCommand({
+        identity, id: "workbench:prompt", method: "agent/query",
+        params: { emit: { jsonrpc: "2.0", method: "agent/approvalRequest", params } },
+      }, () => {});
+    },
     write(line: string) {
       for (const listener of listeners)
-        listener({ data: { type: "write", generation: 1, line }, ports: [] });
+        listener({ data: { type: "write", generation: 1, line, userInput: true }, ports: [] });
     },
   };
 }
@@ -119,6 +138,7 @@ test("automatic Quick Chat refusal is private and cannot approve a regular Sessi
   const accepted: unknown[] = [];
   const worker = await startWorker({ approvalAccepted: (params) => accepted.push(params) });
   const route = { sessionId: "qchat-host-phone", requestId: "r", connectionId: "phone", generation: 3 };
+  await worker.prompt(route);
   await expect(worker.declineQuickChatApproval({ ...route, sessionId: "s1" })).rejects.toThrow();
   expect(await worker.declineQuickChatApproval(route)).toMatchObject({
     received: { ...route, decision: { approved: false, reason: expect.stringContaining("桌面") } },
@@ -203,6 +223,7 @@ describe("a window's approval through the Host", () => {
     const accepted: unknown[] = [];
     const worker = await startWorker({ approvalAccepted: (params) => accepted.push(params) });
     const params = { sessionId: "qchat-host-test", requestId: "r1", decision };
+    await worker.prompt(params);
     const send = (request: WorkbenchRequest) => worker.rendererCommand(request, () => {});
     await expect(send(approve({ ...params, quickChat: true }))).rejects.toThrow();
     const authorized = { ...approve({ ...params, manual: true }), quickChat: true as const };
@@ -219,6 +240,7 @@ describe("a window's approval through the Host", () => {
     const accepted: unknown[] = [];
     const worker = await startWorker({ approvalAccepted: (params) => accepted.push(params) });
     const params = { sessionId: "s1", requestId: "r1", decision };
+    await worker.prompt(params);
     expect(await worker.rendererCommand(approve({ ...params, manual: true }), () => {})).toEqual({
       ok: true,
       // The Host, not the window, names the surface for the history event.
@@ -242,6 +264,7 @@ describe("a window's approval through the Host", () => {
       { sessionId: "s1", requestId: "r4", decision, manual: false },
       { sessionId: "s1", requestId: "r5", decision, manual: "true" },
     ]) {
+      await worker.prompt(params);
       const { manual: _manual, decidedOn: _client, ...forCore } = params as Record<string, unknown>;
       expect(await worker.rendererCommand(approve(params), () => {})).toEqual({
         ok: true,
@@ -254,6 +277,8 @@ describe("a window's approval through the Host", () => {
   test("is not reported when Core refuses it or the worker ends first", async () => {
     const accepted: unknown[] = [];
     const worker = await startWorker({ approvalAccepted: (params) => accepted.push(params) });
+    await worker.prompt({ sessionId: "s1", requestId: "stale" });
+    await worker.prompt({ sessionId: "s1", requestId: "crash" });
     await expect(
       worker.rendererCommand(
         approve({ sessionId: "s1", requestId: "stale", decision, manual: true }),
@@ -275,6 +300,7 @@ describe("a window's approval through the Host", () => {
         throw new Error("log unavailable");
       },
     });
+    await worker.prompt({ sessionId: "s1", requestId: "r3" });
     expect(
       await worker.rendererCommand(
         approve({ sessionId: "s1", requestId: "r3", decision, manual: true }),
@@ -287,6 +313,7 @@ describe("a window's approval through the Host", () => {
     const accepted: unknown[] = [];
     const worker = await startWorker({ approvalAccepted: (params) => accepted.push(params) });
     const params = { sessionId: "s1", requestId: "r4", manual: true };
+    await worker.prompt(params);
     expect(
       await worker.rendererCommand(
         { identity, id: "workbench:keep", method: "agent/approvalKeepWaiting", params },
@@ -330,6 +357,11 @@ describe("a window's approval through the Host", () => {
       approve({ sessionId: "s1", requestId: "r1", decision: { approved: true }, manual: true }),
       () => {},
     );
+    await worker.rendererCommand({
+      identity, id: "workbench:emit2", method: "agent/query",
+      params: { emit: { jsonrpc: "2.0", method: "agent/approvalRequest",
+        params: { ...asked, requestId: "r9" } } },
+    }, () => {});
     // Full access answering the same kind of request writes nothing.
     await worker.rendererCommand(
       approve({ sessionId: "s1", requestId: "r9", decision: { approved: true } }),
@@ -726,6 +758,7 @@ describe("HO-8: where a command counts as sent", () => {
   test("a local command is sent at the worker write; a lost worker answer is unknown", async () => {
     const worker = await startWorker({ approvalAccepted: () => {} });
     let sent = 0;
+    for (const requestId of ["r1", "r2", "crash"]) await worker.prompt({ sessionId: "s1", requestId });
     const blocked = worker.rendererCommand(
       approve({ sessionId: "s1", requestId: "r1", decision }),
       () => {},
@@ -818,4 +851,45 @@ test("a command's progress follows the worker: taken before the write, accepted 
   expect(steps.splice(0)).toEqual(["taken", "ended"]);
   await run(id);
   expect(steps).toEqual(["taken", "accepted", "ended"]);
+});
+
+test("a phone and a window can deliver only one answer to the same worker", async () => {
+  const approvals = new HostApprovalState(() => true);
+  const observers = approvals.workerObservers({ recordWindowDecision() {} }, () => {});
+  const reply = Promise.withResolvers<unknown>();
+  const worker = await startWorker({
+    ...observers,
+    observeWorkerLine(line) {
+      observers.observeWorkerLine(line);
+      if ((line.message as { id?: string })?.id === "phone-reply") reply.resolve(line.message);
+    },
+  });
+  const route = { sessionId: "s1", requestId: "same" };
+  await worker.prompt(route);
+  worker.write(JSON.stringify({
+    jsonrpc: "2.0", id: "phone-reply", method: "agent/approve",
+    params: { ...route, decidedOn: "mobile", decision: { approved: false } },
+  }));
+  // The fixture would accept both and never emits an approvalResolved event.
+  const second = () => worker.rendererCommand(approve({ ...route, decision: { approved: true } }), () => {});
+  await expect(second()).rejects.toThrow(/already|pending/);
+  expect(await reply.promise).toMatchObject({ result: { ok: true } });
+  await expect(second()).rejects.toThrow(/pending/);
+  expect(approvals.native["approvals/replay"]({ scope: "session", sessionId: "s1" })).toEqual([]);
+});
+
+test("a stale producer ending cannot remove the current card from the window or phone", async () => {
+  const worker = await startWorker({ approvalAccepted() {} });
+  const route = { sessionId: "s1", requestId: "r", connectionId: "source", generation: 7 };
+  const method = "agent/approvalResolved";
+  const end = (params: object) => worker.rendererCommand({
+    identity, id: "workbench:end", method: "agent/query",
+    params: { emit: { jsonrpc: "2.0", method, params } },
+  }, () => {});
+  await worker.prompt(route);
+  await end({ ...route, generation: 6 });
+  await end({ requestId: "r" });
+  expect(worker.forwarded(method)).toEqual([]);
+  await end(route);
+  expect(worker.forwarded(method)).toEqual([route]);
 });

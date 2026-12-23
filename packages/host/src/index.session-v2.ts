@@ -65,6 +65,8 @@ import type {
   RegisteredSource,
   SessionMeta,
 } from "./services/session-directory-writes.js";
+import { SessionApprovals, type ApprovalRoute, type ApprovalSubmission } from "./services/session-approvals.js";
+import { SessionWorkerApprovals, type WorkerApprovalRoute } from "./services/session-worker-approvals.js";
 import {
   announcedDecision,
   decisionEventPublisher,
@@ -104,6 +106,11 @@ export {
   type SessionAttachmentRead,
 } from "./services/session-attachment.js";
 export {
+  SessionApprovals,
+  type ApprovalRoute,
+  type ApprovalSubmission,
+  SessionWorkerApprovals,
+  type WorkerApprovalRoute,
   SessionRuntime,
   type SessionRuntimeAdapter,
   nativeSessionCapabilities,

@@ -67,3 +67,20 @@ export function routeHubDecision(
     return { error: -32009, message: (error as Error).message };
   }
 }
+
+/** A successful ACK may be the only ending from a legacy worker. A worker
+ * that no longer has the prompt cannot accept another answer either. */
+export function finishHubDecision(
+  leases: ApprovalLeases,
+  submission: HubSubmission,
+  error: unknown,
+  notify: (method: string, params: Record<string, unknown>) => void,
+) {
+  const data = (error as { data?: { failure?: string; delivery?: string } } | null)?.data;
+  const terminal = !error || data?.failure === "not_pending";
+  if (!terminal && data?.delivery === "unknown") return;
+  if (!leases.finishSubmission(submission, terminal)) return;
+  if (!terminal) return notify("serve/approvalSnapshot", { approvals: leases.snapshot() });
+  const { sessionId, requestId, connectionId, generation } = submission;
+  notify("agent/approvalResolved", { sessionId, requestId, connectionId, generation });
+}

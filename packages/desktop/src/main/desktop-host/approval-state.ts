@@ -2,7 +2,7 @@ import { bindExternalPrompt } from "../external-runtime-approval-turn.js";
 import type { BusinessMethods } from "../../host/composition/business-calls.js";
 import type { PendingApprovalOperations } from "../../shared/pending-approvals.js";
 import { randomUUID } from "node:crypto";
-import { PendingMobileApprovals } from "@cjhyy/code-shell-server/mobile-remote";
+import { workerApprovalDispatch } from "./worker-approvals.js";
 import { classifyHostRequest } from "@cjhyy/code-shell-host";
 import {
   approvalLogEntry,
@@ -14,7 +14,7 @@ import type { ApprovalRequestEnvelope } from "../../preload/types.js";
 import type { DesktopHostIdentity } from "../../shared/desktop-host-protocol.js";
 import type { ParsedWorkerLine } from "../worker-line.js";
 import type { DesktopHostMethod } from "./server.js";
-import { announcedDecision, isHostQuickChatId } from "@cjhyy/code-shell-host/session-v2";
+import { announcedDecision, isHostQuickChatId, SessionWorkerApprovals } from "@cjhyy/code-shell-host/session-v2";
 import type { HostLiveDecisions } from "./live-decisions.js";
 import type { ExternalDecisionChange } from "../../shared/pending-approvals.js";
 
@@ -41,7 +41,7 @@ const EXTERNAL_GENERATION = Number.MAX_SAFE_INTEGER;
  * a revision for just the sessions it can currently see. Journal cursors play
  * no role in restoring approval state. */
 export class HostApprovalState {
-  private readonly pending: PendingMobileApprovals;
+  private readonly pending: SessionWorkerApprovals;
   private callers = new WeakMap<Readonly<DesktopHostIdentity>, CallerView>();
   private readonly seen = new Map<string, SeenRequest>();
 
@@ -58,13 +58,13 @@ export class HostApprovalState {
         ReturnType<typeof import("./session-v2-methods.js").sessionV2Methods>,
         "hasQuickChatView" | "withQuickChatAccess"
       >;
-      decline(route: NonNullable<ReturnType<PendingMobileApprovals["find"]>>): void;
+      decline(route: NonNullable<ReturnType<SessionWorkerApprovals["find"]>>): void;
       publish(
         ...args: Parameters<import("./server.js").DesktopHostServer["notifyQuickChatApproval"]>
       ): void;
     },
   ) {
-    this.pending = new PendingMobileApprovals(now);
+    this.pending = new SessionWorkerApprovals(now);
   }
 
   /** The native queue verifies the producer route, including legacy unrouted endings. */
@@ -77,7 +77,7 @@ export class HostApprovalState {
       decisions.settle(sessionId, requestId);
   }
 
-  observe({ message, line }: ParsedWorkerLine) {
+  observe({ message, line }: ParsedWorkerLine): void | "stale" {
     const method = (message as { method?: unknown } | null)?.method;
     if (method !== "agent/approvalRequest" && method !== "agent/approvalResolved") return;
 
@@ -86,7 +86,7 @@ export class HostApprovalState {
     const requestId = params?.requestId;
     if (typeof requestId !== "string") return;
     if (method === "agent/approvalResolved") {
-      this.pending.observeOutboundLine(line);
+      if (this.pending.observeOutboundLine(line) === "stale") return "stale";
       if (typeof sessionId === "string") {
         const key = seenKey(sessionId, requestId);
         const seen = this.seen.get(key);
@@ -104,9 +104,9 @@ export class HostApprovalState {
     if (classifyHostRequest(message, line)) return;
     if (this.live) {
       const announced = announcedDecision(params ?? {}, this.generation);
-      if (announced && !this.live.decisions.open(announced)) return;
+      if (announced && !this.live.decisions.open(announced)) return "stale";
     }
-    this.pending.observeOutboundLine(line);
+    if (this.pending.observeOutboundLine(line) === "stale") return "stale";
     const key = seenKey(sessionId, requestId);
     this.seen.delete(key);
     const seen: SeenRequest = { sessionId, requestId, subject: approvalLogSubject(params?.request as never) };
@@ -230,6 +230,7 @@ export class HostApprovalState {
     failed: (error: unknown) => void,
   ) {
     return {
+      dispatchApproval: workerApprovalDispatch(this.pending, this.live),
       observeWorkerLine: (line: ParsedWorkerLine) => this.observe(line),
       workerExited: (generation: number) => this.reset(generation),
       approvalAccepted: (params: Record<string, unknown>) =>

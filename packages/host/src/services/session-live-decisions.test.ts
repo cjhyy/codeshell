@@ -1,3 +1,4 @@
+import { SessionApprovals } from "./session-approvals.js";
 import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -336,4 +337,41 @@ test("a reader tracks only its session, including replacement, deadline and subm
   const third = decisions.snapshot("s-1");
   advance(201);
   expect(third.current()).toBe(false);
+});
+
+test("submission ownership survives disconnect and late answers cannot settle a reused id", () => {
+  const service = new SessionApprovals<string>();
+  const id = { sessionId: "s", requestId: "r", connectionId: "A", generation: 1 };
+  expect(service.open(id, "one")).toBe(true);
+  expect(service.open(id, "other")).toBe(false);
+  expect(service.submit({ ...id, generation: 2 })).toBeUndefined();
+  expect(service.submit({ ...id, connectionId: "B" })).toBeUndefined();
+  const attempt = service.submit(id)!;
+  expect(attempt.value).toBe("one");
+  expect(service.submit(id)).toBeUndefined();
+  expect(service.snapshot()).toEqual([]);
+  expect(attempt.finish("unknown")).toBe(false);
+  expect(service.submit(id)).toBeUndefined();
+  expect(service.resolve(id)).toBe("one");
+  expect(service.open(id, "two")).toBe(true);
+  expect(attempt.finish("accepted")).toBe(false);
+  const retry = service.submit(id)!;
+  expect(retry.finish("retry")).toBe(true);
+  const next = service.submit(id)!;
+  expect(retry.finish("accepted")).toBe(false);
+  expect(service.submit(id)).toBeUndefined();
+  expect(next.finish("accepted")).toBe(true);
+  expect(service.snapshot()).toEqual([]);
+});
+
+test("same prompt id in different sessions is independent and local delivery cannot reenter", () => {
+  const service = new SessionApprovals<string>();
+  const a = { sessionId: "first", requestId: "same" };
+  const b = { ...a, sessionId: "second" };
+  service.open(a, "A");
+  service.open(b, "B");
+  expect(service.take(a)).toBe("A");
+  expect(service.take(a)).toBeUndefined();
+  expect(service.snapshot()).toEqual(["B"]);
+  expect(service.take(b)).toBe("B");
 });

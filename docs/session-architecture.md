@@ -86,7 +86,7 @@ flowchart TB
 
 ## 现状与差距
 
-下表记录任务分支 `codex/session-v2/write-side` 到第 3 步的范围。各项实现和验收证据见[交接记录](todo/session-unification-handoff-20261222.md)。
+下表记录任务分支 `codex/session-v2/write-side` 到第 4 步的范围。各项实现和验收证据见[交接记录](todo/session-unification-handoff-20261222.md)。
 
 | 方面 | 已经统一 | 还没统一 |
 |---|---|---|
@@ -96,7 +96,7 @@ flowchart TB
 | 快聊 | 桌面、配对手机、Web Hub 通过 Session Client 访问原生快聊。各 Host 按父会话代次共享快照，校验视图、继承设置并回收子数据 | 手机和 Web 只发文字，手机须选中已登记的父会话。手机单独查看时和 Hub 暂不支持私有交互审批。外部引擎快聊后接 |
 | 追加、停止 | 桌面 v3 的 `sessions/control` 绑定运行中轮次。Host 按声明和投递结果决定插入、等待确认或留到下一轮。配对手机将停止翻译成同一控制动作，Hub 只开放授权范围内的停止 | Codex 的 `turn/steer` 仅用于回答运行中的 Goal 提问。普通追加在 Codex、Claude 上仍排到下一轮 |
 | 排队 | 已登记的工作会话用 `sessions/queue`。同一 Host 上，授权端共享待发文字、顺序与暂停状态，排队、取消和调整都先写目录库 | 首发登记前的草稿仍由界面暂存。旧版连接、CLI 房间和快聊不使用此队列。不同 Host 不互相复制数据 |
-| 审批 | 待审批计数和提问随会话状态下发 | 桌面主进程、外部运行时、Server 的手机审批和房间审批各有一套处理 |
+| 审批 | Host 在派发前按会话、请求和生产者路由裁决。原生、外部运行时、Hub 和 CLI 房间复用同一服务，已提交的请求不再作为可答问题重放 | Hub 保留认领租约，配对端保留设备校验，CLI 房间的卡片仍经房间协议投递 |
 | 生命周期 | 重命名、置顶等元数据走 `updateMeta` | 桌面删除和归档走 `sessions:delete`、`sessions:setArchived`，Hub 自有删除流程，分叉走 `agent/forkSession` |
 | 模型与权限 | `updateSettings` 持久保存，Host 解析生效值 | 手机仍有 `model.set`、`permission.setMode` |
 | 能力与模型 | `sessions/runtimeCapabilities` 从运行时描述和绑定读取能力。桌面输入框和候选模型切换不再从模型行读取 Goal 或权限 | 模型发现、描述符授权和模型选择仍有各自的刷新周期 |
@@ -117,7 +117,7 @@ flowchart TB
 1. **发送收尾与快聊**。首次发送、目标输入并入 `submitInput`。快聊复用提交流程，归属、继承和清理由 Host 负责。见[第 1 步设计](todo/session-unification-step1-20261222.md)。
 2. **统一操作和 Runtime 接口**。在 `session-v2/*` 下统一发送、追加、停止、重试和 Goal 的请求、结果与能力查询。三家适配器全部接入，移除客户端和 Session Service 的引擎分流。Host 决定追加是否排队。见[第 2 步设计](todo/session-unification-step2-20261222.md)。
 3. **队列归 Host**。桌面、配对手机和 Web Hub 的新版工作会话都使用 Host 队列，客户端仅保留视图与正在交接的操作。见[第 3 步设计和验收](todo/session-unification-step3-20261223.md)。
-4. **审批归 Host**：一处裁决，先到先得，结果广播给所有端。各引擎的审批请求由 Adapter 转成同一种格式。
+4. **审批归 Host**。各端先核对权限，适配器按请求来源登记。第一个有效回答占用请求，结果只广播给授权视图。未确认交接结果时不重新开放。见[第 4 步设计和验收](todo/session-unification-step4-20261223.md)。
 5. **生命周期归 Host**：创建、归档、删除、分叉走同一个服务，删除时一并清理历史行（对应 TODO 的 B-41）。
 6. **TUI 和 CLI 房间接入 Session Client**，删除剩余旧协议。
 
