@@ -174,7 +174,7 @@ describe("open items on routed notices", () => {
     await current.idle();
     const text = current.ownerSends[0]!.text;
     expect(text).toBe(
-      "「修登录」已暂停：本轮额度用完了，现在没有在运行。\n回我“继续”就接着做；也可以让它停下，或交给 Mimi。",
+      "「修登录」已暂停：本轮额度用完了，现在没有在运行。\n回我“继续”就接着做；也可以让它停下。",
     );
     const [item] = await current.wiring.router.openActionItems("wechat");
     expect(item?.actions).toMatchObject({

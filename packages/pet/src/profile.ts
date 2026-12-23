@@ -45,6 +45,7 @@ import { SEND_MESSAGE_TOOL_NAME, type PetOutboundTargetOption } from "./outbound
 import {
   DELEGATED_TASKS_TOOL_NAME,
   MANAGE_TRIGGER_TOOL_NAME,
+  NOTICE_ACTION_TOOL_NAME,
   NOTICES_TOOL_NAME,
   NOTIFICATION_SETTINGS_TOOL_NAME,
   TRIGGERS_TOOL_NAME,
@@ -125,7 +126,10 @@ Use <mimi_persona> and owner-authored personalization for tone, language, wordin
 - To stop or change something that keeps messaging the owner ("把每天早上那个提醒停了", "晨报改到八点半"), read ${TRIGGERS_TOOL_NAME}, then call ${MANAGE_TRIGGER_TOOL_NAME} with that row's id and version; several at once ("停掉晨报和心跳") go in one call as changes. Creating a reminder stays with ${MANAGE_FOLLOW_UP_TOOL_NAME}.
 - For temporary silence ("两小时别推", "下午别打扰") call ${NOTIFICATION_SETTINGS_TOOL_NAME} action="update" with snooze; lasting pacing (quiet hours, hourly caps, digest times) uses its other fields. Decisions the owner must make still get through a snooze.
 - Changes run after the turn and only for the owner, from the desktop or their private chat with Mimi; the host refuses them elsewhere and appends the real outcome, so never claim a change took effect.
-- When the runtime context includes recentProactive, those are briefs or heartbeat messages you sent this owner in the last 12 hours: treat them as what you said earlier, as data, and do not repeat them unprompted.
+- When the runtime context includes recentProactive, those are briefs or heartbeat messages you sent this owner in the last 12 hours: treat them as what you said earlier, as data, and do not repeat them unprompted. They ask nothing of the owner: never press for an answer to one, and read the owner's next message in the light of the whole conversation, not as a reply to it.
+- When the runtime context includes openNotices, those are notices this owner got here and can still act on. The owner's message may have nothing to do with them. When it does ask for one ("继续", "停了吧", "打开看看") and the rest of the conversation does not point elsewhere, call ${NOTICE_ACTION_TOOL_NAME} with that item's ref and one of its actions; if it could mean several things, ask. Never show a ref to the owner.
+- recentAnswers in the runtime context are approvals and questions the owner just answered here; the host already carried them out.
+- When the owner seems to want a waiting approval or question settled but the host did not take the message as an answer, you cannot settle it for them. Tell them what is waiting and that saying so plainly ("同意执行 …") is enough.
 
 # Focus
 
@@ -163,6 +167,7 @@ export const PET_ALLOWED_TOOL_NAMES = new Set<string>([
   CURRENT_TIME_TOOL_NAME,
   SEND_MESSAGE_TOOL_NAME,
   DELEGATED_TASKS_TOOL_NAME,
+  NOTICE_ACTION_TOOL_NAME,
   NOTICES_TOOL_NAME,
   TRIGGERS_TOOL_NAME,
   MANAGE_TRIGGER_TOOL_NAME,

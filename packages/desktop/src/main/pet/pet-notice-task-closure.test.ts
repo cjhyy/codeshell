@@ -126,7 +126,7 @@ describe("long-task closure", () => {
     expect(current.ownerSends).toEqual([
       {
         targetId: "lark:owner",
-        text: "「修登录」没做完：编译失败\n要重试，还是交给 Mimi？直接回我就行。",
+        text: "「修登录」没做完：编译失败\n要重试，或让我看看怎么回事，直接回我就行。",
       },
     ]);
     expect(current.submitted[0]!.actions).toEqual({

@@ -11,8 +11,8 @@ import type {
  * answer addresses the only open item. Answers: 1 / 允许本次 approve, 2 /
  * 拒绝 decline, 跳过 / 等待 skip or wait, numbers pick options, an option's
  * label picks it, anything else is free text (bare chat is unrelated).
- * Several items without a code are ambiguous, and so is an answer the item
- * cannot take.
+ * Several items without a code, and an answer the item cannot take, are
+ * unrelated: Mimi gets the message.
  */
 export async function scriptedReplyModel(
   message: string,
@@ -24,7 +24,7 @@ export async function scriptedReplyModel(
     : items.length === 1
       ? items[0]
       : undefined;
-  if (!item) return coded ? { kind: "unrelated" } : { kind: "ambiguous", question: "是哪一件？" };
+  if (!item) return { kind: "unrelated" };
   const answer = (coded ? coded[2]! : message).trim();
   const resolve = (
     action: ReplyAction,
@@ -32,13 +32,13 @@ export async function scriptedReplyModel(
   ): ReplyInterpretation | undefined =>
     item.actions.includes(action)
       ? { kind: "resolve", item: item.ordinal, action, explicit: true, ...extra }
-      : { kind: "ambiguous", question: "选项无效，请按消息里的选项回答。" };
+      : { kind: "unrelated" };
   if (item.kind === "approval") {
     if (["1", "允许本次"].includes(answer)) return resolve("approve");
     if (["2", "拒绝"].includes(answer)) return resolve("deny");
-    // Ordinary chat while something waits is not an answer.
-    if (!coded) return { kind: "unrelated" };
-    return { kind: "ambiguous", question: "请回复选项 1（允许本次）或 2（拒绝）。" };
+    // Ordinary chat while something waits is not an answer; a coded one it
+    // cannot take reads as "no model could tell".
+    return coded ? undefined : { kind: "unrelated" };
   }
   if (item.kind === "question") {
     const options = item.options ?? [];
@@ -59,7 +59,7 @@ export async function scriptedReplyModel(
         picked.some((label) => label === undefined) ||
         (picked.length > 1 && item.multiSelect !== true)
       )
-        return { kind: "ambiguous", question: "选项无效，请按消息里的选项回答。" };
+        return { kind: "unrelated" };
       return resolve("answer", { choices: picked as string[] });
     }
     if (!coded) return { kind: "unrelated" };

@@ -13,7 +13,11 @@ import type {
   DesktopPetProjectionSnapshot,
 } from "./pet-state-aggregator.js";
 import { normalizePetWorkDelegation, petExecutionOptions } from "@cjhyy/code-shell-pet";
-import { petNoticeWorld, type PetRecentProactiveSource } from "./pet-notice-world.js";
+import {
+  petNoticeWorld,
+  type PetNoticeStateSource,
+  PetRecentProactiveSource,
+} from "./pet-notice-world.js";
 import * as noticeGate from "./pet-notice-turn-gate.js";
 import {
   parseSessionDirectoryQuery,
@@ -46,7 +50,11 @@ import type { InputAttachmentMeta } from "@cjhyy/code-shell-server/storage";
 import type { HostWorkerRequestOptions } from "../worker-steer-readiness.js";
 import type { PetHostActionReceiptStore } from "./pet-host-action-receipts.js";
 import { formatPetPersona, PET_PERSONA_PRESETS } from "@cjhyy/code-shell-pet";
-import { isPetChatModelKey, PET_MODEL_RESELECT, type PetPersonalization } from "../../shared/pet-settings.js";
+import {
+  isPetChatModelKey,
+  PET_MODEL_RESELECT,
+  type PetPersonalization,
+} from "../../shared/pet-settings.js";
 import { parseExternalRuntimeModelKey } from "../../shared/external-runtime-models.js";
 import type { PetSegmentClosed, PetSegmentTurnStart } from "./pet-segment-controller.js";
 import type { PetChatAttachment } from "../../shared/pet-chat-attachments.js";
@@ -244,7 +252,6 @@ export type PetDispatchCommand =
         kind: "im-gateway";
         /** Original inbound text before a host handoff adds other context. */
         originalMessage?: string;
-        referencedTaskId?: string;
         unstableMessageId?: true;
         accountId?: string;
         threadId?: string;
@@ -435,6 +442,8 @@ export interface PetDispatchOptions {
     Partial<Pick<PetHostActionReceiptStore, "delegationReceipts" | "prepareDelegation" | "find">>;
   /** Mimi's own recent briefs / heartbeat for the conversation a chat turn answers. */
   recentProactive?: PetRecentProactiveSource;
+  /** What the owner can still act on in that conversation, and what they just answered there. */
+  noticeState?: PetNoticeStateSource;
   /** Whose turn it is, for Mimi's notice tools (shown and readable only in the owner's). */
   noticeTurns?: noticeGate.PetNoticeTurnGate;
   /** Extra bounded world fields (memories, tunnel status, ...) for each turn. */
@@ -869,7 +878,10 @@ export class PetDispatchService {
   private async requestManagerRun(
     params: Record<string, unknown>,
     producer: string,
-    { onAdmission, managerTurnHeld = false }: {
+    {
+      onAdmission,
+      managerTurnHeld = false,
+    }: {
       onAdmission?: () => void;
       managerTurnHeld?: boolean;
     } = {},
@@ -1102,7 +1114,10 @@ export class PetDispatchService {
 
   private async dispatchNow(
     command: PetDispatchCommand,
-    { receipt, managerTurnHeld = false }: {
+    {
+      receipt,
+      managerTurnHeld = false,
+    }: {
       receipt?: ClaimedReceipt;
       managerTurnHeld?: boolean;
     } = {},
@@ -1534,6 +1549,8 @@ export class PetDispatchService {
           "outboundTargets",
           "hostWake",
           "recentProactive",
+          "openNotices",
+          "recentAnswers",
           "contextAssociation",
           "inputAttachments",
         ]);
@@ -1547,7 +1564,11 @@ export class PetDispatchService {
         );
         const longTaskContext = await this.options.longTasks?.context();
         const taskInbox = await taskInboxTask;
-        const noticeWorld = await petNoticeWorld(command, this.options.recentProactive);
+        const noticeWorld = await petNoticeWorld(
+          command,
+          this.options.recentProactive,
+          this.options.noticeState,
+        );
         const closureCanContinue = receipt
           ? (await canContinueTaskClosure(this.turnHost(), receipt.task)).canContinue
           : false;
@@ -1857,7 +1878,10 @@ export class PetDispatchService {
         }
         const replayed = isPetRunReplay(response.result);
         const workDelegations = readPetWorkDelegations(response.result);
-        if (!replayed && workDelegations.some((entry) => !workspacePathById.has(entry.workspaceId))) {
+        if (
+          !replayed &&
+          workDelegations.some((entry) => !workspacePathById.has(entry.workspaceId))
+        ) {
           return {
             ok: false,
             code: "worker-error",
@@ -1939,7 +1963,10 @@ export class PetDispatchService {
               let selectedAttachments: InputAttachmentMeta[] = [];
               try {
                 if (!replayed) {
-                  selectedAttachments = selectPetChatAttachments(consumedAttachments, entry.objective);
+                  selectedAttachments = selectPetChatAttachments(
+                    consumedAttachments,
+                    entry.objective,
+                  );
                 }
               } catch (error) {
                 selectionErrors[index] = new Error(
@@ -2085,7 +2112,11 @@ export class PetDispatchService {
           response.result,
           new Set(hostActionKinds),
         );
-        if (!replayed && delegationError && (runReason === "completed" || runReason === undefined)) {
+        if (
+          !replayed &&
+          delegationError &&
+          (runReason === "completed" || runReason === undefined)
+        ) {
           const receiptRuntimeContext = boundPetWorld({
             delegationLaunchReceipt: {
               error: delegationError.slice(0, 2_000),
