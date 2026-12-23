@@ -12,6 +12,7 @@ breaking.
 
 - Codex and Claude Code sessions now also trigger the periodic memory consolidation, using the auxiliary model you selected. Without one, their memories are still not processed.
 - The model can report an automatic memory as outdated or duplicated (`MemoryFlag`). Nothing changes at once; the next consolidation checks reported entries first. Memories you saved yourself are never changed.
+- Mimi has a new companion appearance, iKun, a basketball chick that reacts to typing, clicks, scrolling and dragging.
 
 ### Changed
 
@@ -29,6 +30,8 @@ breaking.
 - A message the runtime refuses is shown as not sent, with the reason, instead of staying unconfirmed. This covers unsupported images, archived sessions and invalid models.
 - Stop ends the turn you see, not the one after it, and drops messages that were still on their way.
 - The phone app checks unconfirmed messages again after a restart.
+- Input you type while a Codex or Claude Code goal is running is taken before the goal's next turn.
+- The background task count of a session stays correct after long output, after you switch away and back, and with many sessions open.
 - A session whose output record failed stays in the sidebar and shows the read failure in place. Sessions that only a failure notice had marked incomplete open again on their own once the record verifies.
 - A known gap in old output no longer locks the composer. Only a record that cannot be extended does.
 - A refused output write is kept and tried again before the session is marked incomplete.
