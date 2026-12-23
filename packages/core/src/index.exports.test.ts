@@ -147,6 +147,7 @@ const expectedRuntimeExportsByPartition = {
   turnOutcomes: ["createTurnOutcomeTracker", "withOutcomeTrigger"],
   memoryMaintenance: [
     "MemoryOrchestrator",
+    "runDueDream",
     "MEMORY_CLOSURE_IDLE_MS",
     "planMemoryClosure",
     "withMemoryClosureLease",

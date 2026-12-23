@@ -75,6 +75,7 @@ export { createTurnOutcomeTracker, withOutcomeTrigger } from "./engine/turn-outc
 export { normalizeCumulativeUsageCounters } from "./session/usage.js";
 export {
   MemoryOrchestrator,
+  runDueDream,
   type MemoryOrchestratorOptions,
 } from "./services/memory-orchestrator.js";
 export { auxCachedRequest } from "./llm/aux-prompt-cache.js";

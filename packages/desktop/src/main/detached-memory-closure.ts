@@ -3,17 +3,21 @@ import { dirname, join } from "node:path";
 import {
   SettingsManager,
   SessionManager,
+  ToolRegistry,
   UsageLedger,
   createLLMClient,
   resolveLLMConfigForTag,
+  runDreamConsolidation,
   sessionsRoot,
   withUsageOwner,
+  type ToolContext,
   type TranscriptEvent,
 } from "@cjhyy/code-shell-core";
 import {
   MemoryOrchestrator,
   auxCachedRequest,
   planMemoryClosure,
+  runDueDream,
   withMemoryClosureLease,
   withModelTraceContext,
   type MemoryOrchestratorOptions,
@@ -193,30 +197,33 @@ export async function runDetachedMemoryClosure(
         throw new Error("Memory response exceeded its output token budget");
       return response.text;
     };
-    const result = await withModelTraceContext(
-      {
-        storageDir: join(storage, ".model-traces"),
-        sessionId: snapshot.sessionId,
-        runId: snapshot.runId,
-        parentSessionId: undefined,
-        workspacePath: snapshot.cwd,
-        source: "desktop-memory",
-        purpose: "aux_summary",
-        ephemeral: false,
-      },
-      () =>
-        withUsageOwner(
-          ledger.owner(snapshot.sessionId, snapshot.runId, [], "aux_summary", storage),
-          () =>
-            new MemoryOrchestrator({
-              projectDir: snapshot.cwd,
-              baseDir: dirname(storage),
-              autoExtract: settings.memories?.autoExtract,
-              maxCount: settings.memories?.maxCount,
-              assertCurrent,
-              callLLM,
-            }).run(transcript, snapshot.sessionId),
-        ),
+    const accounted = <T>(operation: () => Promise<T>) =>
+      withModelTraceContext(
+        {
+          storageDir: join(storage, ".model-traces"),
+          sessionId: snapshot.sessionId,
+          runId: snapshot.runId,
+          parentSessionId: undefined,
+          workspacePath: snapshot.cwd,
+          source: "desktop-memory",
+          purpose: "aux_summary",
+          ephemeral: false,
+        },
+        () =>
+          withUsageOwner(
+            ledger.owner(snapshot.sessionId, snapshot.runId, [], "aux_summary", storage),
+            operation,
+          ),
+      );
+    const result = await accounted(() =>
+      new MemoryOrchestrator({
+        projectDir: snapshot.cwd,
+        baseDir: dirname(storage),
+        autoExtract: settings.memories?.autoExtract,
+        maxCount: settings.memories?.maxCount,
+        assertCurrent,
+        callLLM,
+      }).run(transcript, snapshot.sessionId),
     );
     // A failed extraction keeps the cursor, so the next closure reads the same stretch.
     if (result.completed && window.through) {
@@ -237,6 +244,45 @@ export async function runDetachedMemoryClosure(
       changed: result.changed,
       completed: result.completed,
     });
+    // The transcript is settled, so an interrupted consolidation never causes a
+    // second extraction. It works on the memory store, not on this session: a
+    // moved cursor is fine, lost ownership or changed model settings are not.
+    if (!result.completed) return;
+    const consolidated = await accounted(() =>
+      runDueDream({
+        projectDir: snapshot.cwd,
+        baseDir: dirname(storage),
+        sessionId: snapshot.sessionId,
+        assertCurrent: () => {
+          assertOwned();
+          signal.throwIfAborted();
+          if (memorySettingsFingerprint(readSettings(snapshot.cwd)) !== fingerprint)
+            throw new Error("Memory model settings changed");
+        },
+        runDream: async ({ projectDir, baseDir }) => {
+          const toolRegistry = new ToolRegistry({
+            builtinTools: ["MemoryList", "MemoryRead", "MemorySave", "MemoryDelete"],
+          });
+          const { ran } = await runDreamConsolidation({
+            signal,
+            llmClient: client,
+            toolRegistry,
+            toolContext: {
+              cwd: snapshot.cwd,
+              memoryBaseDir: baseDir,
+              llmConfig: selected.config,
+              toolRegistry,
+              signal,
+            } as ToolContext,
+            projectDir,
+            baseDir,
+            sessionId: snapshot.sessionId,
+          });
+          return ran;
+        },
+      }),
+    );
+    if (consolidated) dlog(source, "memory.consolidated", { sessionId: snapshot.sessionId });
   });
   return attempted;
 }

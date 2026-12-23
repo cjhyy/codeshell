@@ -157,7 +157,7 @@ const GENERAL_ROUTING_RULES = [
       "记忆",
       "笔记",
     ],
-    toolNames: ["SearchHistory", "MemoryList", "MemoryRead", "Read"],
+    toolNames: ["SearchHistory", "MemoryList", "MemoryRead", "MemoryFlag", "Read"],
   },
 ] as const;
 

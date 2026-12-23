@@ -92,16 +92,7 @@ import {
 } from "./sources.js";
 import { replToolDef, replTool } from "./repl.js";
 import { powershellToolDef, powershellTool } from "./powershell.js";
-import {
-  memoryListToolDef,
-  memoryListTool,
-  memoryReadToolDef,
-  memoryReadTool,
-  memorySaveToolDef,
-  memorySaveTool,
-  memoryDeleteToolDef,
-  memoryDeleteTool,
-} from "./memory.js";
+import { memoryTools } from "./memory-tools.js";
 import { completeGoalToolDef, completeGoalTool } from "./complete-goal.js";
 import { cancelGoalToolDef, cancelGoalTool } from "./cancel-goal.js";
 import { addMarketplaceToolDef, addMarketplaceTool } from "./add-marketplace.js";
@@ -1019,82 +1010,7 @@ const BUILTIN_CONTRIBUTIONS: Array<{
     execute: powershellTool,
     exposure: expose(GENERAL_TAGS),
   },
-  // ─── Memory tools (persistent cross-session memory) ────────────
-  // Save/Delete default to "ask" so user-scope modifications go through a
-  // permission prompt; dream-scope is whitelisted via a PermissionRule in
-  // Engine.buildPermissionConfig so the LLM can freely manage its own
-  // workspace without prompting.
-  {
-    definition: {
-      ...memoryListToolDef,
-      source: "builtin",
-      permissionDefault: "allow",
-      isReadOnly: true,
-      isConcurrencySafe: true,
-    },
-    execute: memoryListTool,
-    exposure: expose(HARNESS_TAGS, {
-      external: {
-        kind: "self-contained",
-        status: "exposed",
-        reason: "Enumerates memory entries. No side effects.",
-      },
-      defaultPermissionRules: allow(memoryListToolDef.name),
-    }),
-  },
-  {
-    definition: {
-      ...memoryReadToolDef,
-      source: "builtin",
-      permissionDefault: "allow",
-      isReadOnly: true,
-      isConcurrencySafe: true,
-    },
-    execute: memoryReadTool,
-    exposure: expose(HARNESS_TAGS, {
-      external: {
-        kind: "self-contained",
-        status: "exposed",
-        reason: "Reads the user's memory store. No side effects.",
-      },
-      defaultPermissionRules: allow(memoryReadToolDef.name),
-    }),
-  },
-  {
-    definition: {
-      ...memorySaveToolDef,
-      source: "builtin",
-      permissionDefault: "ask",
-      isReadOnly: false,
-      isConcurrencySafe: false,
-    },
-    execute: memorySaveTool,
-    exposure: expose(HARNESS_TAGS, {
-      external: {
-        kind: "self-contained",
-        status: "exposed",
-        reason:
-          "Writes to the memory store, so it is a mutation — but a scoped one, into a store the user can read and edit, and it carries the same permission rules as on the native path.",
-      },
-    }),
-  },
-  {
-    definition: {
-      ...memoryDeleteToolDef,
-      source: "builtin",
-      permissionDefault: "ask",
-      isReadOnly: false,
-      isConcurrencySafe: false,
-    },
-    execute: memoryDeleteTool,
-    exposure: expose(HARNESS_TAGS, {
-      external: {
-        kind: "self-contained",
-        status: "exposed",
-        reason: "Mutation, same store and same rules as MemorySave.",
-      },
-    }),
-  },
+  ...memoryTools(expose, HARNESS_TAGS, allow),
   // ─── Goal mode: model-declared completion ──────────────────────
   // Lets the model explicitly declare the active goal complete. The
   // turn-loop short-circuits on this call; the tool itself only records an

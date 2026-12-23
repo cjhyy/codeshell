@@ -19,7 +19,9 @@ import {
   type MemoryEntry,
   type MemoryOrigin,
 } from "../session/memory.js";
-import { resolve } from "node:path";
+import { mkdirSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { lock } from "../utils/lockfile.js";
 import {
   buildExtractionPromptSegments,
   parseExtractionResponse,
@@ -105,7 +107,6 @@ export interface MemoryOrchestratorOptions {
    * Absent/true = extract (default behavior).
    */
   autoExtract?: boolean;
-
 }
 
 export interface MemoryOrchestratorResult {
@@ -420,50 +421,16 @@ export class MemoryOrchestrator {
     //   - the cadence isn't due yet (shouldAutoDream returns false)
     //   - the caller didn't wire a runDream driver (e.g. headless tests)
     //   - the workspace is empty (nothing to consolidate)
-    let dreamTriggered = false;
-    try {
-      if (shouldAutoDream(undefined, storage.baseDir) && this.options.runDream) {
-        // Dream sees project user/ (read-only context) + project dream/
-        // (workspace) + global dream/ (cross-project workspace it also cleans).
-        const userMems = mm.loadScope("user");
-        const dreamMems = mm.loadScope("dream");
-        const globalDreamMems = this.projectDir
-          ? memoryManagerForDecision("global", "dream", storage).loadScope("dream")
-          : [];
-        if (userMems.length + dreamMems.length + globalDreamMems.length > 0) {
-          // Snapshot the cadence counter BEFORE the (async) run so sessions that
-          // finish while it is in flight are carried into the next cycle rather
-          // than being zeroed away on completion.
-          const consumed = sessionsSinceLastDream(storage.baseDir);
-          this.assertCurrent();
-          const ran = await this.options.runDream({
-            systemPrompt: buildDreamSystemPrompt(),
-            userPrompt: buildDreamUserPrompt(userMems, dreamMems, globalDreamMems),
-            projectDir: this.projectDir,
-            baseDir: storage.baseDir,
-          });
-          this.assertCurrent();
-          if (ran) {
-            this.assertCurrent();
-            recordDreamComplete(consumed, storage.baseDir);
-            dreamTriggered = true;
-            logger.info("memory.auto_dream_done", {
-              sessionId,
-              userMemoryCount: userMems.length,
-              dreamMemoryCount: dreamMems.length,
-              elapsedMs: Date.now() - startTime,
-            });
-          }
-        }
-      }
-    } catch (err) {
-      if (err instanceof MemoryMaintenanceCustodyError) throw err;
-      this.assertCurrent();
-      logger.warn("memory.auto_dream_failed", {
-        sessionId,
-        error: (err as Error).message,
-      });
-    }
+    //   - another process or session is consolidating right now
+    const dreamTriggered = this.options.runDream
+      ? await runDueDream({
+          projectDir: this.projectDir,
+          baseDir: storage.baseDir,
+          sessionId,
+          assertCurrent: () => this.assertCurrent(),
+          runDream: this.options.runDream,
+        })
+      : false;
 
     const pruned: string[] = [];
     try {
@@ -486,6 +453,92 @@ export class MemoryOrchestrator {
     }
 
     return { extracted, changed, completed, dreamTriggered, pruned };
+  }
+}
+
+/**
+ * Consolidate when the cadence is due. A failure is logged and leaves the
+ * cadence due, so a later closure tries again; only lost ownership throws.
+ */
+export async function runDueDream(input: {
+  projectDir?: string;
+  baseDir?: string;
+  sessionId: string;
+  assertCurrent?: () => void;
+  runDream: NonNullable<MemoryOrchestratorOptions["runDream"]>;
+}): Promise<boolean> {
+  const { projectDir, sessionId } = input;
+  const baseDir = resolveMemoryBaseDir(input.baseDir);
+  const assertCurrent = () => input.assertCurrent?.();
+  if (!shouldAutoDream(undefined, baseDir)) return false;
+  const startTime = Date.now();
+  let done = false;
+  try {
+    await withDreamLease(baseDir, async () => {
+      // Whoever held the lease before may have just consolidated.
+      if (!shouldAutoDream(undefined, baseDir)) return;
+      const mm = new MemoryManager({ projectDir, baseDir });
+      // Dream sees project user/ (read-only context) + project dream/
+      // (workspace) + global dream/ (cross-project workspace it also cleans).
+      const userMems = mm.loadScope("user");
+      const dreamMems = mm.loadScope("dream");
+      const globalDreamMems = projectDir
+        ? new MemoryManager({ baseDir, scope: "dream" }).loadAll()
+        : [];
+      if (userMems.length + dreamMems.length + globalDreamMems.length === 0) return;
+      // Snapshot the cadence counter BEFORE the (async) run so sessions that
+      // finish while it is in flight are carried into the next cycle rather
+      // than being zeroed away on completion.
+      const consumed = sessionsSinceLastDream(baseDir);
+      assertCurrent();
+      const ran = await input.runDream({
+        systemPrompt: buildDreamSystemPrompt(),
+        userPrompt: buildDreamUserPrompt(userMems, dreamMems, globalDreamMems),
+        projectDir,
+        baseDir,
+      });
+      assertCurrent();
+      if (!ran) return;
+      recordDreamComplete(consumed, baseDir);
+      done = true;
+      logger.info("memory.auto_dream_done", {
+        sessionId,
+        userMemoryCount: userMems.length,
+        dreamMemoryCount: dreamMems.length,
+        elapsedMs: Date.now() - startTime,
+      });
+    });
+  } catch (err) {
+    if (err instanceof MemoryMaintenanceCustodyError) throw err;
+    assertCurrent();
+    logger.warn("memory.auto_dream_failed", { sessionId, error: (err as Error).message });
+  }
+  return done;
+}
+
+/** One consolidation at a time across processes; skipped, not queued, when held. */
+async function withDreamLease(baseDir: string, operation: () => Promise<void>): Promise<void> {
+  mkdirSync(baseDir, { recursive: true });
+  let compromised = false;
+  let release: () => Promise<void>;
+  try {
+    release = await lock(join(baseDir, "auto-dream"), {
+      realpath: false,
+      lockfilePath: join(baseDir, ".auto-dream.lock"),
+      stale: 60_000,
+      retries: 0,
+      onCompromised: () => {
+        compromised = true;
+      },
+    });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ELOCKED") return;
+    throw error;
+  }
+  try {
+    await operation();
+  } finally {
+    if (!compromised) await release();
   }
 }
 

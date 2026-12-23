@@ -35,6 +35,7 @@ describe("first-phase external tool exposure", () => {
         "ListShells",
         "ListSources",
         "MemoryDelete",
+        "MemoryFlag",
         "MemoryList",
         "MemoryRead",
         "MemorySave",

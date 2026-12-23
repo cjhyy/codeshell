@@ -85,6 +85,11 @@ export interface MemoryEntry {
   lastUsed?: string;
   created?: string;
   /**
+   * Why a reader found this entry stale, wrong or duplicated (MemoryFlag). The
+   * next consolidation looks at it first. Changing the entry clears it.
+   */
+  reviewReason?: string;
+  /**
    * 审批门 (用户拍板): for `pending`-scope entries, the project cwd the memory
    * was extracted in. On "不批准/降级" the entry falls back to THIS project's
    * user store (not the current one). Absent → fall back to no-repo / global.
@@ -244,7 +249,10 @@ export class MemoryManager {
     return this.withWriteLock(() => this.saveLocked(entry, opts));
   }
 
-  private saveLocked(entry: Omit<MemoryEntry, "fileName" | "scope">, opts: SaveMemoryOptions): string {
+  private saveLocked(
+    entry: Omit<MemoryEntry, "fileName" | "scope">,
+    opts: SaveMemoryOptions,
+  ): string {
     const nowIso = new Date().toISOString();
     const inputId = entry.id;
     const syntheticLegacy = inputId ? this.parseSyntheticLegacyId(inputId) : null;
@@ -282,6 +290,10 @@ export class MemoryManager {
     const incrementUpdateCount = opts.incrementUpdateCount !== false && contentChanged;
     const updateCount =
       (entry.updateCount ?? existing?.updateCount ?? 0) + (incrementUpdateCount ? 1 : 0);
+    // Lifecycle writes keep the flag; new content answers it.
+    const reviewReason = contentChanged
+      ? undefined
+      : (entry.reviewReason ?? existing?.reviewReason);
     const updatedAt = incrementUpdateCount
       ? nowIso
       : (entry.updatedAt ?? existing?.updatedAt ?? nowIso);
@@ -294,6 +306,7 @@ export class MemoryManager {
       frontmatterLine("type", entry.type) +
       frontmatterLine("origin", origin) +
       (pinned ? frontmatterLine("pinned", true) : "") +
+      (reviewReason ? frontmatterLine("reviewReason", reviewReason) : "") +
       (originProject ? frontmatterLine("originProject", originProject) : "") +
       (promotionKey ? frontmatterLine("promotionKey", promotionKey) : "") +
       (originProjects && originProjects.length > 0
@@ -463,6 +476,7 @@ export class MemoryManager {
           ? originRaw
           : "manual";
       const originProject = read("originProject") || undefined;
+      const reviewReason = read("reviewReason") || undefined;
 
       let mtimeMs = 0;
       try {
@@ -513,6 +527,7 @@ export class MemoryManager {
         usageCount: useCount,
         lastUsed: lastUsedAt,
         created: createdAt,
+        reviewReason,
         originProject,
         promotionKey,
         originProjects,
@@ -608,6 +623,20 @@ export class MemoryManager {
     }
   }
 
+  /**
+   * Set or clear (empty reason) why an entry needs another look. Content and
+   * provenance stay as they are. False when the entry is gone, or, when
+   * clearing `expected`, when somebody flagged it again meanwhile.
+   */
+  setReviewReason(id: string, reason: string, expected?: string): boolean {
+    return this.withWriteLock(() => {
+      const entry = this.findById(id);
+      if (!entry || (expected !== undefined && entry.reviewReason !== expected)) return false;
+      this.saveLocked({ ...entry, reviewReason: reason }, { incrementUpdateCount: false });
+      return true;
+    });
+  }
+
   /** Sweep only unread automatic dream entries after their retention period. */
   pruneExpiredAutomaticMemories(now = Date.now()): string[] {
     if (this.scope !== "dream") return [];
@@ -620,7 +649,12 @@ export class MemoryManager {
       try {
         for (const candidate of candidates) {
           const current = this.loadFile(candidate.fileName);
-          if (current && current.id === candidate.id && expired(current) && this.moveToTrash(current)) {
+          if (
+            current &&
+            current.id === candidate.id &&
+            expired(current) &&
+            this.moveToTrash(current)
+          ) {
             removed.push(current.name);
           }
         }
@@ -1048,8 +1082,13 @@ export class MemoryManager {
 
   /** The caller holds the directory lock across the body change and index rebuild. */
   private writeIndex(): void {
-    const lines = this.loadAll().map((entry) => `- [${entry.name}](${entry.fileName}) — ${entry.description}`);
-    writeFileAtomic(this.indexPath, lines.length ? lines.join("\n") + "\n" : "(no memories stored)\n");
+    const lines = this.loadAll().map(
+      (entry) => `- [${entry.name}](${entry.fileName}) — ${entry.description}`,
+    );
+    writeFileAtomic(
+      this.indexPath,
+      lines.length ? lines.join("\n") + "\n" : "(no memories stored)\n",
+    );
   }
 
   private generateId(): string {

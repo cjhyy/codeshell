@@ -233,6 +233,11 @@ export function buildDreamUserPrompt(
     useCount?: number;
     updateCount?: number;
   }> = [],
+  flagged: ReadonlyArray<{
+    entry: { id?: string; name: string; reviewReason?: string };
+    location: string;
+    scope: string;
+  }> = [],
 ): string {
   const fmt = (m: {
     id?: string;
@@ -268,6 +273,16 @@ export function buildDreamUserPrompt(
   );
   sections.push(listOrNone(globalMemories, "  (none)"));
   sections.push("");
+  if (flagged.length > 0) {
+    sections.push(
+      "Reported while in use as outdated or duplicated. Check these FIRST: read each one, then correct, merge or delete it, or leave it if the report does not hold:",
+    );
+    for (const { entry, location, scope } of flagged)
+      sections.push(
+        `  - ${entry.name} (id:${entry.id}, scope:${scope}, location:${location}): ${entry.reviewReason}`,
+      );
+    sections.push("");
+  }
   sections.push(
     "Begin consolidation. Use MemoryRead to inspect any entries whose names suggest duplication or staleness, then MemorySave/MemoryDelete (with the right id/location/scope) to clean up.",
   );

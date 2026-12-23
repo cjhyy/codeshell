@@ -8,6 +8,11 @@ breaking.
 
 ## [Unreleased]
 
+### Added
+
+- Codex and Claude Code sessions now also trigger the periodic memory consolidation, using the auxiliary model you selected. Without one, their memories are still not processed.
+- The model can report an automatic memory as outdated or duplicated (`MemoryFlag`). Nothing changes at once; the next consolidation checks reported entries first. Memories you saved yourself are never changed.
+
 ### Changed
 
 - Desktop, paired phones and Hub share a persistent queue for each work session. You can see pending messages after reconnecting. Messages with an unknown outcome stay on hold until you check them.
