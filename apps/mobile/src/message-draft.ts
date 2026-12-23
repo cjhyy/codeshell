@@ -26,7 +26,14 @@ export type PhoneModelChoice =
 type Submitted = Pick<
   MobileMessageDraft,
   "text" | "attachments" | "goalInput" | "command" | "model"
-> & { id: string; unknown: boolean };
+> & {
+  id: string;
+  unknown: boolean;
+  /** The composer already went on from this text, so it is not added to it again. */
+  reworded: boolean;
+  /** The Host answers a lookup once. Kept until the composer can take the message back. */
+  answer?: "accepted" | "rejected" | "missing";
+};
 
 /** Owned by one conversation for as long as the phone stays connected to this Host. */
 export class MobileMessageDraft {
@@ -45,7 +52,7 @@ export class MobileMessageDraft {
     if (this.locked) return;
     this.goalInput = intent;
     if (intent) this.command = undefined;
-    this.retryId = undefined;
+    this.abandonRetry();
     this.revision++;
   }
   command?: SendOptions["command"];
@@ -53,11 +60,19 @@ export class MobileMessageDraft {
   private deliveryObserved = false;
   private retryId?: string;
   private checking?: string;
-  private flight?: { id?: string; revision: number; shown?: Submitted };
+  private flight?: { id?: string; revision: number; text: string; shown?: Submitted };
   private submitted: Submitted[] = [];
+  /** Messages the Host never recorded and the person replaced instead of resending. */
+  private readonly abandoned = new Set<string>();
+
+  private abandonRetry(): void {
+    if (this.retryId) this.abandoned.add(this.retryId);
+    this.retryId = undefined;
+  }
 
   /** Whether this message is still in the composer, so nothing else should show it. */
   holds(id: string): boolean {
+    if (this.abandoned.has(id)) return true;
     if (this.submitted.some((message) => message.id === id)) return false;
     return (
       this.uncertain?.id === id || this.retryId === id || (this.sending && this.flight?.id === id)
@@ -71,7 +86,7 @@ export class MobileMessageDraft {
 
   /** Messages in the transcript whose delivery only a read of the original receipt can settle. */
   get awaitingReceipt(): boolean {
-    return this.submitted.some((message) => message.unknown);
+    return this.submitted.some((message) => message.unknown && !message.answer);
   }
 
   /**
@@ -87,7 +102,8 @@ export class MobileMessageDraft {
     const message: Submitted = {
       id,
       unknown: !!this.uncertain,
-      text: edited ? "" : this.text,
+      reworded: edited,
+      text: flight?.text ?? this.text,
       attachments: this.attachments,
       goalInput: this.goalInput,
       command: this.command,
@@ -106,27 +122,40 @@ export class MobileMessageDraft {
     return true;
   }
 
-  private settle(message: Submitted, status: "accepted" | "rejected" | "missing"): void {
-    // The Host has no record, but the original key must be kept for a manual
-    // resend. Next to a newer draft it could not be, so it stays unconfirmed.
-    if (status === "missing" && !(this.empty && !this.locked)) return;
+  /** Apply recorded answers. False if none could be applied yet. */
+  private settle(): boolean {
+    const ready = this.submitted.filter((message) => this.settleOne(message));
+    return ready.length > 0;
+  }
+
+  private settleOne(message: Submitted): boolean {
+    const status = message.answer;
+    if (!status) return false;
+    if (status !== "accepted") {
+      // Content in flight cannot be added to. A message the Host has no record
+      // of keeps its key for a manual resend, which a newer draft could not.
+      if (this.locked || (status === "missing" && !this.empty)) return false;
+    }
     this.submitted = this.submitted.filter((entry) => entry !== message);
     if (status === "accepted") {
       for (const attachment of message.attachments) attachment.dispose?.();
-      return;
+      return true;
     }
     // Give everything back; whatever was written since then follows it.
     const free = this.empty;
-    this.text = [message.text, this.text].filter((part) => part.trim()).join("\n\n");
+    if (free) this.text = message.text;
+    else if (!message.reworded)
+      this.text = [message.text, this.text].filter((part) => part.trim()).join("\n\n");
     this.attachments = [...message.attachments, ...this.attachments];
     if (free) {
       this.command = message.command;
       this.goalInput = message.goalInput;
     }
     this.model ??= message.model;
-    this.retryId = status === "missing" ? message.id : undefined;
-    this.uncertain = undefined;
+    this.abandonRetry();
+    if (status === "missing") this.retryId = message.id;
     this.revision++;
+    return true;
   }
 
   /** Called on terminal output or reconnect. The transcript only triggers the read. */
@@ -136,14 +165,16 @@ export class MobileMessageDraft {
     id: string,
     refresh: () => void,
   ) {
+    if (this.settle()) refresh();
     for (const message of check ? this.submitted.filter((entry) => entry.unknown) : []) {
-      if (this.checking === message.id || this.flight?.shown === message) continue;
+      if (message.answer || this.checking === message.id || this.flight?.shown === message)
+        continue;
       this.checking = message.id;
       try {
         const status = await check!(kind, id, message.id);
         if (status === "unknown" || !this.submitted.includes(message)) continue;
-        this.settle(message, status);
-        refresh();
+        message.answer = status;
+        if (this.settle()) refresh();
       } finally {
         if (this.checking === message.id) this.checking = undefined;
       }
@@ -184,7 +215,7 @@ export class MobileMessageDraft {
     if (this.command && text.trim().split(/\s/, 1)[0] !== this.command.name)
       this.command = undefined;
     this.revision++;
-    this.retryId = undefined;
+    this.abandonRetry();
     this.uncertain = undefined;
   }
 
@@ -203,7 +234,7 @@ export class MobileMessageDraft {
       for (const attachment of files) attachment.dispose?.();
       throw new Error(t("attachmentLimit"));
     }
-    this.retryId = undefined;
+    this.abandonRetry();
     this.attachments = all;
     this.revision++;
   }
@@ -213,7 +244,7 @@ export class MobileMessageDraft {
     const found = this.attachments.find((attachment) => attachment.clientId === id);
     if (!found) return;
     this.attachments = this.attachments.filter((attachment) => attachment !== found);
-    this.retryId = undefined;
+    this.abandonRetry();
     found.dispose?.();
     this.revision++;
   }
@@ -336,7 +367,11 @@ export class MobileMessageDraft {
       }
     }
     this.sending = true;
-    const flight: NonNullable<MobileMessageDraft["flight"]> = { id: clientMessageId, revision };
+    const flight: NonNullable<MobileMessageDraft["flight"]> = {
+      id: clientMessageId,
+      revision,
+      text: this.text,
+    };
     this.flight = flight;
     // Only an explicit answer makes a delivery check anything but unconfirmed.
     let answer: "accepted" | "unknown" | "missing" | "rejected" = this.uncertain
@@ -413,8 +448,9 @@ export class MobileMessageDraft {
       this.flight = undefined;
       if (flight.shown) {
         flight.shown.unknown = true;
-        if (answer !== "unknown") this.settle(flight.shown, answer);
+        if (answer !== "unknown") flight.shown.answer = answer;
       }
+      this.settle();
       refresh();
     }
   }

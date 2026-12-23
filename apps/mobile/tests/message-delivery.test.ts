@@ -139,12 +139,15 @@ test("a missing receipt offers the original for a manual resend under its key, n
   const first = sending(draft);
   first.show();
   await first.lose();
-  const check = async () => "missing" as const;
+  // The Host's answer is read once; afterwards the key is no longer looked up.
+  let asked = 0;
+  const check = async () => (asked++ ? ("unknown" as const) : ("missing" as const));
   draft.edit("newer");
   await draft.verify(check, "session", "session", refresh);
-  expect([draft.text, draft.awaitingReceipt]).toEqual(["newer", true]);
+  expect([draft.text, draft.holds(first.id)]).toEqual(["newer", false]);
   draft.edit("");
   await draft.verify(check, "session", "session", refresh);
+  expect(asked).toBe(1);
   expect([draft.text, draft.awaitingReceipt, draft.holds(first.id)]).toEqual([
     "first",
     false,
@@ -168,6 +171,39 @@ test("text edited while the message leaves is the next draft and is not duplicat
   expect(draft.text).toBe("first, reworded");
   await first.refuse();
   expect(draft.text).toBe("first, reworded");
+});
+
+test("a refusal that arrives while the next message leaves waits, and loses neither one's files", async () => {
+  const draft = new MobileMessageDraft();
+  const image = picture("one");
+  draft.edit("first");
+  draft.addAttachments([image]);
+  const first = sending(draft);
+  first.show();
+  await first.lose();
+  draft.edit("second");
+  draft.addAttachments([picture("two")]);
+  const second = sending(draft);
+  await draft.verify(async () => "rejected", "session", "session", refresh);
+  expect([draft.text, second.input.attachments.length]).toEqual(["second", 1]);
+  await second.accept();
+  expect([draft.text, draft.attachments]).toEqual(["first", [image]]);
+  expect(image.dispose).not.toHaveBeenCalled();
+});
+
+test("a message replaced instead of resent does not linger as unconfirmed", async () => {
+  const draft = new MobileMessageDraft();
+  draft.edit("first");
+  const first = sending(draft);
+  first.show();
+  await first.lose();
+  await draft.verify(async () => "missing", "session", "session", refresh);
+  draft.edit("first, reworded");
+  expect(draft.holds(first.id)).toBe(true);
+  const second = sending(draft);
+  expect([second.id === first.id, second.input.resend]).toEqual([false, undefined]);
+  await second.accept();
+  expect(draft.holds(first.id)).toBe(true);
 });
 
 test("closing the Session releases the files of messages still waiting for an answer", async () => {
