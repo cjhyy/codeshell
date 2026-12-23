@@ -22,6 +22,12 @@ export type PhoneModelChoice =
   | { kind: "native"; id: string; label: string }
   | { kind: "external"; id: string; label: string };
 
+/** A message the transcript already shows. Its content stays here until the Host answers. */
+type Submitted = Pick<
+  MobileMessageDraft,
+  "text" | "attachments" | "goalInput" | "command" | "model"
+> & { id: string; unknown: boolean };
+
 /** Owned by one conversation for as long as the phone stays connected to this Host. */
 export class MobileMessageDraft {
   text = "";
@@ -36,7 +42,7 @@ export class MobileMessageDraft {
   model?: PhoneModelChoice;
   goalInput?: SendOptions["goalInput"];
   setGoal(intent?: SendOptions["goalInput"]) {
-    if (this.sending || this.deliveryUncertain) return;
+    if (this.locked) return;
     this.goalInput = intent;
     if (intent) this.command = undefined;
     this.retryId = undefined;
@@ -47,6 +53,81 @@ export class MobileMessageDraft {
   private deliveryObserved = false;
   private retryId?: string;
   private checking?: string;
+  private flight?: { id?: string; revision: number; shown?: Submitted };
+  private submitted: Submitted[] = [];
+
+  /** Whether this message is still in the composer, so nothing else should show it. */
+  holds(id: string): boolean {
+    if (this.submitted.some((message) => message.id === id)) return false;
+    return (
+      this.uncertain?.id === id || this.retryId === id || (this.sending && this.flight?.id === id)
+    );
+  }
+
+  /** The composer's own content cannot change: it is being sent or its delivery is unproven. */
+  get locked(): boolean {
+    return (this.sending && !this.flight?.shown) || this.deliveryUncertain;
+  }
+
+  /** Messages in the transcript whose delivery only a read of the original receipt can settle. */
+  get awaitingReceipt(): boolean {
+    return this.submitted.some((message) => message.unknown);
+  }
+
+  /**
+   * The transcript shows these inputs now. Move the matching message out of the
+   * composer: one message is on screen once, and the next one can be written.
+   */
+  project(shown: ReadonlySet<string>): boolean {
+    const flight = this.sending ? this.flight : undefined;
+    const id = flight ? flight.id : this.uncertain?.id;
+    if (!id || flight?.shown || !shown.has(id)) return false;
+    // Text edited while the message left is already the next draft.
+    const edited = !!flight && flight.revision !== this.revision;
+    const message: Submitted = {
+      id,
+      unknown: !!this.uncertain,
+      text: edited ? "" : this.text,
+      attachments: this.attachments,
+      goalInput: this.goalInput,
+      command: this.command,
+      model: this.model?.kind === "turn" ? this.model : undefined,
+    };
+    this.submitted.push(message);
+    if (flight) flight.shown = message;
+    this.attachments = [];
+    this.goalInput = undefined;
+    this.command = undefined;
+    if (message.model) this.model = undefined;
+    if (!edited) this.text = "";
+    this.uncertain = undefined;
+    this.retryId = undefined;
+    this.revision++;
+    return true;
+  }
+
+  private settle(message: Submitted, status: "accepted" | "rejected" | "missing"): void {
+    // The Host has no record, but the original key must be kept for a manual
+    // resend. Next to a newer draft it could not be, so it stays unconfirmed.
+    if (status === "missing" && !(this.empty && !this.locked)) return;
+    this.submitted = this.submitted.filter((entry) => entry !== message);
+    if (status === "accepted") {
+      for (const attachment of message.attachments) attachment.dispose?.();
+      return;
+    }
+    // Give everything back; whatever was written since then follows it.
+    const free = this.empty;
+    this.text = [message.text, this.text].filter((part) => part.trim()).join("\n\n");
+    this.attachments = [...message.attachments, ...this.attachments];
+    if (free) {
+      this.command = message.command;
+      this.goalInput = message.goalInput;
+    }
+    this.model ??= message.model;
+    this.retryId = status === "missing" ? message.id : undefined;
+    this.uncertain = undefined;
+    this.revision++;
+  }
 
   /** Called on terminal output or reconnect. The transcript only triggers the read. */
   async verify(
@@ -55,6 +136,18 @@ export class MobileMessageDraft {
     id: string,
     refresh: () => void,
   ) {
+    for (const message of check ? this.submitted.filter((entry) => entry.unknown) : []) {
+      if (this.checking === message.id || this.flight?.shown === message) continue;
+      this.checking = message.id;
+      try {
+        const status = await check!(kind, id, message.id);
+        if (status === "unknown" || !this.submitted.includes(message)) continue;
+        this.settle(message, status);
+        refresh();
+      } finally {
+        if (this.checking === message.id) this.checking = undefined;
+      }
+    }
     const original = this.uncertain;
     if (!check || !original || this.sending || this.checking === original.id) return;
     this.checking = original.id;
@@ -82,7 +175,7 @@ export class MobileMessageDraft {
   }
 
   get canMoveToReplacement(): boolean {
-    return !this.sending && !this.deliveryObserved;
+    return !this.sending && !this.deliveryObserved && !this.submitted.length;
   }
 
   edit(text: string) {
@@ -102,8 +195,7 @@ export class MobileMessageDraft {
     if (!files.length) return;
     const all = [...this.attachments, ...files];
     if (
-      this.sending ||
-      this.deliveryUncertain ||
+      this.locked ||
       all.length > MOBILE_MAX_ATTACHMENTS ||
       all.reduce((bytes, attachment) => bytes + attachment.file.size, 0) >
         MOBILE_MAX_ATTACHMENT_TOTAL_BYTES
@@ -117,7 +209,7 @@ export class MobileMessageDraft {
   }
 
   removeAttachment(id: string): void {
-    if (this.sending || this.deliveryUncertain) return;
+    if (this.locked) return;
     const found = this.attachments.find((attachment) => attachment.clientId === id);
     if (!found) return;
     this.attachments = this.attachments.filter((attachment) => attachment !== found);
@@ -129,6 +221,9 @@ export class MobileMessageDraft {
   dispose(): void {
     this.sentPreviews.clear();
     this.clearAttachments();
+    for (const { attachments } of this.submitted)
+      for (const attachment of attachments) attachment.dispose?.();
+    this.submitted = [];
   }
 
   private clearAttachments(): void {
@@ -159,7 +254,9 @@ export class MobileMessageDraft {
     id: string,
     kind: "session" | "room" = "session",
   ): boolean {
-    const messageId = this.uncertain?.id;
+    // A queued message left the composer even when its enqueue reply was lost
+    // and no input receipt exists yet.
+    const messageId = this.sending ? undefined : (this.uncertain?.id ?? this.retryId);
     const selectedId = kind === "room" ? app.activeRoomId : app.activeSessionId;
     if (!messageId || selectedId !== id) return false;
     const target = app.turnQueue?.target;
@@ -169,7 +266,9 @@ export class MobileMessageDraft {
       targetId === id &&
       app.turnQueue!.entries.some(
         (entry) =>
-          entry.ownDevice && entry.clientMessageId === messageId && entry.status !== "uncertain",
+          entry.ownDevice &&
+          entry.clientMessageId === messageId &&
+          (kind === "session" || entry.status !== "uncertain"),
       );
     // A partial transcript has no proof of device ownership or intent.
     if (!listed) return false;
@@ -205,12 +304,14 @@ export class MobileMessageDraft {
       ...(permissionMode ? { permissionMode } : {}),
     };
     const hasPreview = kind === "session" && this.attachments.some((item) => item.previewUri);
+    const resend = !this.uncertain && !!this.retryId;
+    // A Session message is named before it leaves, so its transcript copy can be recognized.
     const clientMessageId =
       this.uncertain?.id ??
       this.retryId ??
-      (hasPreview
+      (kind === "session"
         ? (globalThis.crypto?.randomUUID?.() ??
-          "mobile-image-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2))
+          "mobile-input-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2))
         : undefined);
     if (clientMessageId && hasPreview) {
       this.sentPreviews.set(
@@ -235,6 +336,12 @@ export class MobileMessageDraft {
       }
     }
     this.sending = true;
+    const flight: NonNullable<MobileMessageDraft["flight"]> = { id: clientMessageId, revision };
+    this.flight = flight;
+    // Only an explicit answer makes a delivery check anything but unconfirmed.
+    let answer: "accepted" | "unknown" | "missing" | "rejected" = this.uncertain
+      ? "unknown"
+      : "rejected";
     refresh();
     try {
       const ok = await sendChat({
@@ -245,6 +352,7 @@ export class MobileMessageDraft {
         clientMessageId,
         ...options,
         ...(this.uncertain && { checkOnly: true }),
+        ...(resend && { resend: true }),
         onLateReceipt: (id, accepted) => {
           if (this.revision !== revision || this.uncertain?.id !== id) return;
           if (accepted) this.clearDelivered();
@@ -255,23 +363,36 @@ export class MobileMessageDraft {
           refresh();
         },
         onRetryable: (id) => {
-          if (this.revision !== revision || (this.uncertain && this.uncertain.id !== id)) return;
+          answer = "missing";
+          if (
+            flight.shown ||
+            this.revision !== revision ||
+            (this.uncertain && this.uncertain.id !== id)
+          )
+            return;
           this.retryId = id;
           this.uncertain = undefined;
         },
         onUncertain: (id) => {
           this.deliveryObserved = true;
+          answer = "unknown";
+          if (flight.shown) return;
           if (revision === this.revision) this.uncertain = { id, options };
         },
         onRetired: () => {
-          if (revision === this.revision) {
+          answer = "rejected";
+          if (!flight.shown && revision === this.revision) {
             this.uncertain = undefined;
             this.retryId = undefined;
           }
         },
       });
       if (ok) {
+        answer = "accepted";
         this.deliveryObserved = true;
+      }
+      if (flight.shown) return;
+      if (ok) {
         if (this.model?.kind === "turn") this.model = undefined;
         this.command = undefined;
         this.goalInput = undefined;
@@ -284,8 +405,16 @@ export class MobileMessageDraft {
         this.uncertain = undefined;
         this.revision++;
       }
+    } catch (error) {
+      answer = "unknown";
+      throw error;
     } finally {
       this.sending = false;
+      this.flight = undefined;
+      if (flight.shown) {
+        flight.shown.unknown = true;
+        if (answer !== "unknown") this.settle(flight.shown, answer);
+      }
       refresh();
     }
   }

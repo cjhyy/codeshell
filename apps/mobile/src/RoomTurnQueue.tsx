@@ -84,6 +84,7 @@ function TurnQueuePanel({
         entries: MobileTurnQueueEntry[];
         canControl: boolean;
         canResume: boolean;
+        unproven: boolean;
       }
     | undefined;
   /** Room or Session ID: an expanded item belongs to one conversation. */
@@ -92,7 +93,7 @@ function TurnQueuePanel({
   invokeControl: InvokeQueueControl;
 }) {
   const { t } = usePhoneLanguage();
-  const { state, entries = [], canControl = false, canResume } = view ?? {};
+  const { state, entries = [], canControl = false, canResume, unproven } = view ?? {};
   const stamp = state ? JSON.stringify([roomQueueStamp(state), identity]) : "";
   const frame = useMemo(() => new RoomQueueFrame(canControl), [stamp, canControl]);
   useLayoutEffect(() => frame.mount(), [frame]);
@@ -145,7 +146,7 @@ function TurnQueuePanel({
   };
 
   const note =
-    state.paused === "uncertain" || state.entries.some((entry) => entry.status === "uncertain")
+    state.paused === "uncertain" || unproven
       ? "roomQueueCheckHistory"
       : state.paused === "failed"
         ? "roomQueueFailedPause"
@@ -226,7 +227,7 @@ function TurnQueuePanel({
                   <Pressable accessibilityRole="button" disabled={disabled} style={ui.ghostButton}
                     accessibilityLabel={t("sessionQueueMoveUp", { number: index + 1 })}
                     onPress={() => {
-                      if (frame.canRun() && app.turnQueue === state) app.moveQueuedTurn?.(entry.id, index - 1);
+                      if (frame.canRun() && app.turnQueue === state) app.moveQueuedTurn?.(entry.id, state.entries.indexOf(entry) - 1);
                     }}>
                     <Text style={ui.ghostText}>↑</Text>
                   </Pressable>

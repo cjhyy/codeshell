@@ -19,6 +19,12 @@ type Selection = NonNullable<Read["selection"]>;
 type State = NonNullable<Selection["session"]>;
 type Optimistic = State["optimistic"][number];
 type Row = { key: string; turn?: WorkTurnView; input?: Optimistic };
+export type PendingInputs = {
+  /** Another part of the screen shows this message, so the transcript must not repeat it. */
+  elsewhere(id: string, status: Optimistic["status"]): boolean;
+  /** Reads the receipts of unconfirmed messages again. Never sends anything. */
+  verify?(): void;
+};
 type OpenSubagent = WorkItemProps["openSubagent"];
 
 /**
@@ -31,10 +37,12 @@ export function WorkSessionTranscript({
   read,
   selection,
   openSubagent,
+  inputs,
 }: {
   read: Read;
   selection?: Selection;
   openSubagent?: OpenSubagent;
+  inputs?: PendingInputs;
 }) {
   const [file, setFile] = useState<FileRequest>();
   const cwd = selection?.cwd;
@@ -52,6 +60,7 @@ export function WorkSessionTranscript({
           selection={selection}
           openFile={openFile}
           openSubagent={openSubagent}
+          inputs={inputs}
         />
       </View>
       {file && file.detail.sessionId === selection?.sessionId && (
@@ -82,11 +91,13 @@ function SessionBody({
   selection,
   openFile,
   openSubagent,
+  inputs,
 }: {
   read: Read;
   selection?: Selection;
   openFile: OpenFile;
   openSubagent?: OpenSubagent;
+  inputs?: PendingInputs;
 }) {
   const { t } = usePhoneLanguage();
   const screen = workScreen(selection);
@@ -108,6 +119,7 @@ function SessionBody({
       selection={selection!}
       openFile={openFile}
       openSubagent={openSubagent}
+      inputs={inputs}
     />
   );
 }
@@ -118,12 +130,14 @@ function Turns({
   selection,
   openFile,
   openSubagent,
+  inputs,
 }: {
   read: Read;
   state: State;
   selection: Selection;
   openFile: OpenFile;
   openSubagent?: OpenSubagent;
+  inputs?: PendingInputs;
 }) {
   const { t } = usePhoneLanguage();
   const list = useRef<FlatList<Row>>(null);
@@ -131,7 +145,11 @@ function Turns({
   const [older, setOlder] = useState<"loading" | "failed">();
   const rows: Row[] = [
     ...state.optimistic
-      .filter((input) => input.status !== "accepted" || !input.turnId)
+      .filter(
+        (input) =>
+          (input.status !== "accepted" || !input.turnId) &&
+          !inputs?.elsewhere(input.clientMessageId, input.status),
+      )
       .reverse()
       .map((input) => ({ key: "input:" + input.clientMessageId, input })),
     ...workTurns(state).map((turn) => ({ key: turn.turn.turnId, turn })),
@@ -193,7 +211,7 @@ function Turns({
         }
         renderItem={({ item: row }) =>
           row.input ? (
-            <PendingInput input={row.input} />
+            <PendingInput input={row.input} verify={inputs?.verify} />
           ) : (
             <Turn
               view={row.turn!}
@@ -215,7 +233,7 @@ function Turns({
   );
 }
 
-function PendingInput({ input }: { input: Optimistic }) {
+function PendingInput({ input, verify }: { input: Optimistic; verify?: () => void }) {
   const { t } = usePhoneLanguage();
   return (
     <View style={[styles.row, styles.owner]}>
@@ -228,6 +246,11 @@ function PendingInput({ input }: { input: Optimistic }) {
               ? t("workInputRejected")
               : t("workInputUnconfirmed")}
         </Text>
+        {input.status === "unknown" && verify && (
+          <Pressable accessibilityRole="button" style={ui.ghostButton} onPress={verify}>
+            <Text style={ui.ghostText}>{t("verifyDelivery")}</Text>
+          </Pressable>
+        )}
       </View>
     </View>
   );

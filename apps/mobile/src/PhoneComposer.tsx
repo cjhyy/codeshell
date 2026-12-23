@@ -59,7 +59,7 @@ export function PhoneComposer({
   }, []);
 
   const limit = MOBILE_MAX_ATTACHMENTS - draft.attachments.length;
-  const locked = draft.sending || draft.deliveryUncertain;
+  const locked = draft.locked;
   const disabled = !online || !editable || locked || picking;
   const mediaDisabled = disabled || limit === 0;
   const pick = async (kind: "camera" | "photos" | "files") => {
@@ -142,7 +142,7 @@ export function PhoneComposer({
       editable={
         editable &&
         !draft.deliveryUncertain &&
-        !(draft.sending && (draft.attachments.length > 0 || !!intent))
+        !(locked && (draft.attachments.length > 0 || !!intent))
       }
       placeholder={
         intent && intent.action !== "continue"
@@ -202,7 +202,7 @@ export function PhoneComposer({
           {error}
         </Text>
       )}
-      {(draft.deliveryUncertain || draft.sending) && (
+      {locked && (
         <Text accessibilityLiveRegion="polite" style={[ui.muted, styles.state]}>
           {t(
             draft.deliveryUncertain
