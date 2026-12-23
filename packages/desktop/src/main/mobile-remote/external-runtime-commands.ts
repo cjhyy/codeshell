@@ -680,6 +680,14 @@ export class MobileExternalRuntimeCommands {
         }),
       );
       let expired = false;
+      // The runtime may write this input only after the synchronous check below.
+      // Until it has passed, a refusal proves that nothing was sent.
+      let admitted = false;
+      let refused = false;
+      const refuse = (error: unknown): never => {
+        refused = true;
+        throw error;
+      };
       return new Promise((resolve) => {
         let settled = false;
         const finish = (result: { ok: true } | { ok: false; message: string; answered?: true }) => {
@@ -688,11 +696,14 @@ export class MobileExternalRuntimeCommands {
           clearTimeout(timer);
           resolve(result);
         };
+        // Expiry closes the gate first, so a turn that starts later can no longer
+        // send this input: the answer is a definite refusal, never "unknown".
         const timer = setTimeout(() => {
           expired = true;
           finish({
             ok: false,
-            message: "External input was not accepted before the queue deadline",
+            answered: true,
+            message: "上一轮还没有结束，这条消息没有发送，请稍后重试。",
           });
         }, 5_000);
         const task = captured.control.send(
@@ -729,7 +740,7 @@ export class MobileExternalRuntimeCommands {
             ? (request.params.goalContinuation as { goalId: string; revision: number } | undefined)
             : undefined,
           {
-            beforeInput: async () => {
+            beforeInput: () => (async () => {
               await options?.checkGoal?.();
               const current = await this.authorize(viewer, device, sessionId);
               if (
@@ -755,21 +766,29 @@ export class MobileExternalRuntimeCommands {
                 final.runtime !== captured.runtime
               )
                 throw new Error("External queued submission was revoked");
-            },
+            })().catch(refuse),
             assertInputOwner: () => {
-              options?.assertSubmissionCurrent?.();
-              captured.authority.assertCurrent();
-              if (
-                expired ||
-                !viewer ||
-                !device ||
-                this.selections.get(viewer) !== captured.selection ||
-                !this.deps.authenticated(viewer, device) ||
-                this.deps.owner(sessionId) !== captured.owner ||
-                this.deps.control()?.epoch !== captured.control.epoch ||
-                this.deps.mirror.runtimeEpoch(sessionId) !== captured.runtime
-              )
-                throw new Error("External queued submission was revoked");
+              try {
+                options?.assertSubmissionCurrent?.();
+                captured.authority.assertCurrent();
+                if (
+                  expired ||
+                  !viewer ||
+                  !device ||
+                  this.selections.get(viewer) !== captured.selection ||
+                  !this.deps.authenticated(viewer, device) ||
+                  this.deps.owner(sessionId) !== captured.owner ||
+                  this.deps.control()?.epoch !== captured.control.epoch ||
+                  this.deps.mirror.runtimeEpoch(sessionId) !== captured.runtime
+                )
+                  throw new Error("External queued submission was revoked");
+                // From here the input may be written. Only acceptance or the
+                // runtime's own outcome can answer, not a queue deadline.
+                admitted = true;
+                clearTimeout(timer);
+              } catch (error) {
+                refuse(error);
+              }
             },
             accepted: () => finish({ ok: true }),
           },
@@ -787,6 +806,8 @@ export class MobileExternalRuntimeCommands {
               sessionInputToken && error instanceof Error &&
               "code" in error && error.code === "SESSION_COMMAND_STOPPED"
                 ? { ok: false, answered: true, message: error.message }
+                : refused && !admitted
+                ? { ok: false, answered: true, message: "会话或授权已改变，这条消息没有发送，请重新打开会话后重试。" }
                 : { ok: false, message: "External submission rejected; recover history before retrying" },
             ),
         );

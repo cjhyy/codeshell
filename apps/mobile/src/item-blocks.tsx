@@ -3,6 +3,7 @@ import { Pressable, StyleSheet, Text, View } from "react-native";
 import type { RoomDiffLine } from "@codeshell/web/lib/itemDiff";
 import { usePhoneLanguage } from "./phone-language";
 import { MarkdownBody } from "./MarkdownBody";
+import { useHeldSection } from "./transcript-anchor";
 import { colors, ui } from "./theme";
 
 /**
@@ -24,17 +25,21 @@ export function LongText({
 }) {
   const { t } = usePhoneLanguage();
   const [length, setLength] = useState(STEP);
+  const { ref, hold } = useHeldSection();
   return (
     <>
       {markdown !== undefined ? (
         <MarkdownBody text={text.slice(0, length)} done={markdown} />
       ) : (
-        <Text selectable style={code ? blocks.toolResult : ui.chatText}>
+        <Text ref={ref} selectable style={code ? blocks.toolResult : ui.chatText}>
           {text.slice(0, length)}
         </Text>
       )}
       {text.length > length && (
-        <Pressable accessibilityRole="button" onPress={() => setLength((n) => n + STEP)}>
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => hold(() => setLength((n) => n + STEP))}
+        >
           <Text style={blocks.action}>{t("showMore")}</Text>
         </Pressable>
       )}
@@ -75,8 +80,9 @@ export function TerminalBlock({
 }) {
   const [length, setLength] = useState(STEP);
   const { t } = usePhoneLanguage();
+  const { ref, hold } = useHeldSection();
   return (
-    <View testID="terminal-block" style={blocks.terminal}>
+    <View ref={ref} testID="terminal-block" style={blocks.terminal}>
       {!!command && (
         <Text selectable style={[blocks.terminalText, blocks.prompt]}>
           {"$ " + command}
@@ -88,7 +94,10 @@ export function TerminalBlock({
         </Text>
       )}
       {!!output && output.length > length && (
-        <Pressable accessibilityRole="button" onPress={() => setLength((n) => n + STEP)}>
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => hold(() => setLength((n) => n + STEP))}
+        >
           <Text style={blocks.terminalMore}>{t("showMore")}</Text>
         </Pressable>
       )}

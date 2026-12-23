@@ -157,6 +157,8 @@ export interface RemoteApp {
     onUncertain?: (clientMessageId: string) => void;
     checkOnly?: boolean;
     onRetryable?: (clientMessageId: string) => void;
+    /** The user sends again, under the original key, after the Host answered it has no record of it. */
+    resend?: boolean;
     onLateReceipt?: (clientMessageId: string, accepted: boolean) => void;
     onRetired?: () => void;
     /** This attempt was not sent or was explicitly rejected by the host.

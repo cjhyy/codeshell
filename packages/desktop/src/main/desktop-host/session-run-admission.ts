@@ -210,7 +210,8 @@ export function sessionRunAdmissions(deps: RunAdmissionDeps) {
         mainRoot,
         authority.stamp,
         record.createdAt,
-        record.directoryVersion,
+        // Not the project's version: other Sessions move that one.
+        record.revision,
       ]),
       storedPermission:
         record.settings.permission ??

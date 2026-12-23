@@ -1,7 +1,8 @@
 import { useQuickChat } from "./QuickChatSheet";
 import { SessionSearch } from "./SessionSearch";
 import { SessionListRow } from "./SessionListRow";
-import { WorkSessionTranscript } from "./WorkSessionTranscript";
+import { WorkSessionTranscript, type PendingInputs } from "./WorkSessionTranscript";
+import { sessionQueueView } from "./room-queue-view";
 import { MobilePushSettings, useNotificationOpen } from "./MobilePushSettings";
 import Feather from "@expo/vector-icons/Feather";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -1830,6 +1831,12 @@ function ChatView({
     (a) => !a.roomId && (!a.sessionId || a.sessionId === sessionId),
   );
 
+  const optimistic = selectedRead?.session?.optimistic;
+  useLayoutEffect(() => {
+    if (composer.project(new Set(optimistic?.map((input) => input.clientMessageId))))
+      refreshDraft();
+  }, [composer, composer.sending, composer.deliveryUncertain, optimistic, refreshDraft]);
+
   useEffect(() => {
     if (composer.reconcile(app, sessionId)) refreshDraft();
   }, [
@@ -1840,6 +1847,7 @@ function ChatView({
     sessionId,
     refreshDraft,
     composer.sending,
+    composer.unsent.length,
   ]);
 
   useEffect(() => {
@@ -1848,6 +1856,7 @@ function ChatView({
   }, [
     composer,
     composer.deliveryUncertain,
+    composer.awaitingReceipt,
     online,
     lastTurn?.turnId,
     lastTurn?.status,
@@ -1855,6 +1864,17 @@ function ChatView({
     app.checkDelivery,
     refreshDraft,
   ]);
+
+  const queued = sessionQueueView(app, sessionId)?.entries;
+  const inputs: PendingInputs = {
+    elsewhere: (id, status) =>
+      composer.holds(id) ||
+      (status === "unknown" && !!queued?.some((entry) => entry.clientMessageId === id)),
+    ...(online &&
+      composer.awaitingReceipt && {
+        verify: () => void composer.verify(app.checkDelivery, "session", sessionId, refreshDraft),
+      }),
+  };
 
   const send = () => {
     list.current?.scrollToOffset({ offset: 0, animated: false });
@@ -1879,6 +1899,7 @@ function ChatView({
         key={sessionId}
         read={read}
         selection={selectedRead}
+        inputs={inputs}
         openSubagent={
           app.subagents ? (item) => app.subagents?.open(sessionId, item.itemId) : undefined
         }

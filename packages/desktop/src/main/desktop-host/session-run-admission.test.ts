@@ -19,7 +19,10 @@ function host() {
     ["/home/settings.json", JSON.stringify({ permissionMode: "default" })],
   ]);
   const state = {
-    registered: new Map<string, { settings: Record<string, string>; archivedAt?: number }>(),
+    registered: new Map<
+      string,
+      { settings: Record<string, string>; revision: number; archivedAt?: number }
+    >(),
     existing: new Set<string>(),
     outside: new Set<string>(),
     revoked: new Set<string>(),
@@ -37,6 +40,7 @@ function host() {
           projectId: "project",
           createdAt: 1,
           directoryVersion: state.version,
+          revision: String(row.revision),
           settings: row.settings,
           meta: row.archivedAt === undefined ? {} : { archivedAt: row.archivedAt },
           source: { origin: "unknown" as const },
@@ -68,8 +72,8 @@ function host() {
   };
   const service = sessionRunAdmissions(deps);
   const set = (id: string, settings: Record<string, string>) => {
-    state.registered.set(id, { ...state.registered.get(id), settings });
     state.version += 1;
+    state.registered.set(id, { ...state.registered.get(id), settings, revision: state.version });
   };
   return { state, service, set };
 }
@@ -121,6 +125,15 @@ test("a default the Session follows changing in between also stops the prepared 
     permissionMode: "plan",
     planMode: true,
   });
+});
+
+test("another Session of the project does not touch a prepared turn", async () => {
+  const { service, set } = host();
+  set("s", { permission: "default" });
+  const prepared = request("s");
+  const { admission } = await service.admit(prepared);
+  set("neighbour", { permission: "plan" });
+  await service.assertCurrent(prepared, admission);
 });
 
 test("a queued turn is refused once the Session is archived or its root is revoked", async () => {

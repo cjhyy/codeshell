@@ -181,6 +181,7 @@ test("a library from before the settings tables keeps its host id, drafts, recei
       projectId: projectA,
       createdAt: (before.registered[0] as { createdAt: number }).createdAt,
       directoryVersion: 1,
+      revision: expect.any(String),
       settings: {},
       meta: {},
       source: { origin: "unknown" },

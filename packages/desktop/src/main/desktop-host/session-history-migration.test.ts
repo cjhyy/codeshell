@@ -120,5 +120,6 @@ test("file previews require the linked message, active project and current works
   for (const patch of [{ workspace: f.base }, { projectId: "other" }])
     expect(await preview(patch)).toHaveProperty("error");
   f.switchWorkspace();
-  expect(await preview()).toHaveProperty("error");
+  // The code by which the phone tells ended access from a passing failure.
+  expect(await preview()).toMatchObject({ error: { code: -32010 } });
 });

@@ -16,6 +16,7 @@ const purgedTables = [
   "session_settings",
   "session_meta",
   "session_meta_context",
+  "session_revisions",
   "session_sources",
   "session_creation_receipts",
   "session_title_attempts",

@@ -341,6 +341,200 @@ describe("useRemoteApp session switching recovery", () => {
     } finally { await hook.unmount(); }
   });
 
+  test.each([
+    ["the Host has no record", "delivered"],
+    ["the original arrives before the resend is queued", "enqueue refused"],
+    ["the original arrives while the resend waits", "late receipt"],
+    ["the receipt is unknown at the claim", "unknown receipt"],
+    ["the connection drops while the resend waits", "disconnected"],
+    ["the resend is withdrawn from the queue", "withdrawn"],
+    ["the same key is queued without a request to resend", "ordinary"],
+  ])("a message resent by hand while the phone session is busy: %s", async (_case, scenario) => {
+    setupBrowser();
+    const hook = await renderHook(() => useRemoteApp());
+    let ws = FakeWebSocket.instances[0]!;
+    let host = new V3Host(ws, true);
+    const method = "session-v2/sessions/queue";
+    const submit = "session-v2/sessions/submitInput";
+    const receiptOf = "session-v2/sessions/getInputReceipt";
+    let version = 1;
+    let n = 0;
+    let receipt: object = { status: "missing" };
+    let conflict = false;
+    let answer: object = { status: "unknown" };
+    const items: Record<string, unknown>[] = [];
+    const prepare = () => {
+      host.rows = [v3Row("work")];
+      host.answers[submit] = (params) => ({
+        result: { receipt: { ...V3Host.scope(params), ...answer } },
+      });
+      host.answers[receiptOf] = (params) => ({ result: { ...V3Host.scope(params), ...receipt } });
+      host.answers[method] = ({ action }) => {
+        let token: string | undefined;
+        if (action.kind !== "read") version++;
+        if (action.kind === "enqueue") {
+          if (conflict) return v3Error(-32022, "Input operation conflicts");
+          items.push({ ...action.item, createdAt: 2, mine: true, status: "queued" });
+        }
+        if (action.kind === "claim") {
+          token = "phone-claim";
+          items[0]!.status = "unconfirmed";
+        }
+        if (action.kind === "resolve" && action.outcome === "unconfirmed")
+          Object.assign(items[0]!, { retryable: true, removable: true });
+        else if (action.kind === "resolve" || action.kind === "cancel") items.shift();
+        return {
+          result: {
+            sessionId: "work",
+            hostId: v3HostId,
+            generation: "work-v1",
+            version,
+            paused: false,
+            items: items.map((item) => ({ ...item })),
+            ...(token && { token }),
+          },
+        };
+      };
+    };
+    prepare();
+    const connect = async () => {
+      await act(async () => {
+        ws.open();
+        ws.message({
+          type: "auth.ok",
+          device: { id: "device-1" },
+          sessionReadHostId: v3HostId,
+          capabilities: {},
+        });
+        await host.drain(settle);
+        hook.result.current.selectSession("work");
+        await host.drain(settle);
+      });
+    };
+    const change = async (runState: "running" | "idle") => {
+      await act(async () => {
+        host.notify("session-v2/session/status", {
+          subscriptionId: "body",
+          n: ++n,
+          status: { sessionId: "work", runState, pending: { questions: [], approvals: [] } },
+        });
+        host.notify("session-v2/synchronized", { subscriptionId: "body", n: ++n, watermark: n });
+        await host.drain(settle);
+      });
+      await act(async () => {
+        await host.drain(settle);
+      });
+    };
+    const draft = new MobileMessageDraft();
+    const refresh = () => {};
+    const send = () =>
+      act(async () => {
+        const sent = draft.send(hook.result.current.sendChat, "work", refresh, "default");
+        await host.drain(settle);
+        await sent;
+      });
+    const verify = () =>
+      act(async () => {
+        const read = draft.verify(hook.result.current.checkDelivery, "session", "work", refresh);
+        await host.drain(settle);
+        await read;
+      });
+    const kinds = () =>
+      host
+        .reads(method)
+        .map(({ params: { action } }) => action.kind + (action.outcome ? ":" + action.outcome : ""))
+        .filter((kind) => kind !== "read");
+    try {
+      await connect();
+      draft.edit("mobile");
+      await send();
+      expect(host.reads(submit)).toHaveLength(1);
+      expect(draft.deliveryUncertain).toBe(true);
+      await verify();
+      expect([draft.deliveryUncertain, draft.text]).toEqual([false, "mobile"]);
+      const key = host.reads(submit)[0]!.params.inputId;
+
+      await change("running");
+      answer = { status: "accepted", turnId: "t" };
+      if (scenario === "enqueue refused") {
+        // The lookup before the resend still misses it; the queue then refuses the key.
+        conflict = true;
+        const missing = host.answers[method]!;
+        host.answers[method] = (params) => {
+          if (params.action.kind === "enqueue") receipt = answer;
+          return missing(params);
+        };
+      }
+      if (scenario === "ordinary") {
+        await act(async () => {
+          const sent = hook.result.current.sendChat({
+            text: "mobile",
+            attachments: [],
+            clientMessageId: key,
+            permissionMode: "default",
+          });
+          await host.drain(settle);
+          expect(await sent).toBe(true);
+        });
+        draft.edit("");
+      } else await send();
+      expect(kinds()).toEqual(["enqueue"]);
+      expect(host.reads(submit)).toHaveLength(1);
+      // Queued by the Host, or already delivered: either way it left the composer.
+      expect([draft.text, draft.deliveryUncertain]).toEqual(["", false]);
+
+      if (scenario === "late receipt") receipt = answer;
+      if (scenario === "unknown receipt") receipt = { status: "unknown" };
+      if (scenario === "withdrawn") {
+        await act(async () => {
+          hook.result.current.cancelQueuedTurn!(key);
+          await host.drain(settle);
+        });
+        expect(items).toEqual([]);
+        // It was taken back, so nothing is left to call unconfirmed.
+        expect(hook.result.current.workSessionRead?.selection?.session?.optimistic).toEqual([]);
+      }
+      if (scenario === "disconnected") {
+        const before = host;
+        await act(async () => {
+          ws.close();
+          hook.result.current.reconnectNow();
+          await settle();
+        });
+        ws = FakeWebSocket.instances.at(-1)!;
+        expect(ws).not.toBe(before.ws);
+        host = new V3Host(ws, true);
+        prepare();
+        n = 0;
+        await connect();
+      }
+      await change("idle");
+      await change("idle");
+      await change("idle");
+
+      const submitted = host.reads(submit).map((read) => read.params.inputId);
+      if (scenario === "delivered") {
+        expect(submitted).toEqual([key, key]);
+        expect(kinds()).toEqual(["enqueue", "claim", "resolve:delivered"]);
+        expect(host.reads(submit)[1]!.params.input).toEqual(
+          host.reads(method).find((read) => read.params.action.kind === "enqueue")!.params.action
+            .item.payload,
+        );
+      } else if (scenario === "disconnected") {
+        // The permission ended with its connection; the Host still offers the row's Retry.
+        expect(submitted).toEqual([]);
+        expect(kinds()).toEqual(["claim", "resolve:unconfirmed"]);
+        expect(items).toMatchObject([{ id: key, status: "unconfirmed", retryable: true }]);
+      } else expect(submitted).toEqual([key]);
+      if (scenario === "late receipt")
+        expect(kinds()).toEqual(["enqueue", "claim", "resolve:delivered"]);
+      if (scenario === "unknown receipt" || scenario === "ordinary")
+        expect(kinds()).toEqual(["enqueue", "claim", "resolve:unconfirmed"]);
+    } finally {
+      await hook.unmount();
+    }
+  });
+
   test("a failed work open stays with the conversation while browsing Mimi activity and retrying", async () => {
     let mimi = false;
     setupBrowser();
@@ -3689,6 +3883,19 @@ describe("ordinary work selection during session creation", () => {
         expect(requests(submitMethod)).toHaveLength(1);
         expect(ws.sent).toEqual(frames);
         expect(FakeWebSocket.instances).toEqual([ws]);
+        // Sending again is the person's decision. After "missing" it keeps the
+        // key, so the Host can still admit only one of the two.
+        const original = requests(submitMethod)[0].params.inputId;
+        await act(async () => {
+          void draft.send(hook.result.current.sendChat, "assigned", () => {});
+          await settle();
+          const check = requests(method)[1];
+          if (check) reply(check, { ...check.params, status });
+          await settle();
+        });
+        const resent = requests(submitMethod);
+        expect(resent).toHaveLength(2);
+        expect(resent[1].params.inputId === original).toBe(status === "missing");
       } finally {
         await hook.unmount();
         setRuntimeUILanguage(undefined);

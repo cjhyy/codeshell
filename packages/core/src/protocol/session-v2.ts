@@ -161,7 +161,11 @@ export const mobileWorkspaceFile = z.strictObject({
 });
 export const mobileFilePreview = z.discriminatedUnion("status", [
   z.strictObject({ status: z.literal("ok"), text: z.string().max(524288) }),
-  z.strictObject({ status: z.enum(["missing", "denied", "binary", "too-large", "unavailable"]) }),
+  // "unsupported" is a place previews never read; "denied" is lost authority. A
+  // phone that predates "unsupported" reports such a file as unavailable.
+  z.strictObject({
+    status: z.enum(["missing", "denied", "unsupported", "binary", "too-large", "unavailable"]),
+  }),
 ]);
 export type MobileFilePreview = z.infer<typeof mobileFilePreview>;
 

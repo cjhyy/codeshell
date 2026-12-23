@@ -2058,6 +2058,135 @@ test("a missing mobile receipt alone cannot replay a posted input", async () => 
   expect(w.requests("sessions/submitInput")).toHaveLength(1);
   client.dispose();
 });
+test("a person can resend a message the Host has no record of, once per press and under its key", async () => {
+  const w = new Wire();
+  const client = await setup(w);
+  const submit = "sessions/submitInput";
+  const scope = { ...key, operationId: key.inputId };
+  const file = { clientId: "f", name: "a.pdf", mime: "application/pdf", size: 4, transport: "upload" };
+  const request = { ...scope, channel: "mobile" as const,
+    input: { text: "hello", permissionMode: "default", attachments: [{ ...file, uploadId: "1" }] } };
+  w.handlers[submit] = () => ({ receipt: { ...scope, status: "unknown" } });
+  const receipt = { status: "unknown" };
+  w.handlers["sessions/getInputReceipt"] = () => ({ ...scope, ...receipt });
+  await client.submitInput(request);
+  // Anything but "missing" only answers. The permission shown now and the ticket
+  // of the repeated upload may differ; it is still the same message.
+  const again = { ...request, input: { ...request.input, permissionMode: "plan",
+    attachments: [{ ...file, uploadId: "2" }] } };
+  const resend = () => client.submitInput(again, { previouslyPosted: false, resend: true });
+  expect((await resend()).receipt.status).toBe("unknown");
+  expect(w.requests(submit)).toHaveLength(1);
+  receipt.status = "missing";
+  w.handlers[submit] = () => ({ receipt: { ...scope, status: "accepted", turnId: "t" } });
+  const results = await Promise.all([resend(), resend()]);
+  expect(results.map((result) => result.receipt.status)).toEqual(["accepted", "accepted"]);
+  expect(w.requests(submit)).toHaveLength(2);
+  expect(w.requests(submit)[1]).toMatchObject(again);
+  await resend();
+  expect(w.requests(submit)).toHaveLength(2);
+  client.dispose();
+});
+/** A mobile input whose reply was lost and whose receipt the Host then reported missing. */
+async function missingMobileInput() {
+  const wire = new Wire();
+  const client = await setup(wire);
+  const scope = { ...key, operationId: key.inputId };
+  const file = { clientId: "f", name: "a.pdf", mime: "application/pdf", size: 4, transport: "upload" };
+  const request = { ...scope, channel: "mobile" as const,
+    input: { text: "hello", permissionMode: "default", modelKey: "m", attachments: [{ ...file, uploadId: "1" }] } };
+  const submit = "sessions/submitInput";
+  wire.handlers[submit] = () => ({ receipt: { ...scope, status: "unknown" } });
+  wire.handlers["sessions/getInputReceipt"] = () => ({ ...scope, status: "missing" });
+  await client.submitInput(request);
+  await client.getInputReceipt(scope);
+  const items: Record<string, unknown>[] = [];
+  wire.handlers["sessions/queue"] = ({ action }) => {
+    if (action.kind === "enqueue") items.push({ ...action.item, mine: true, status: "queued" });
+    if (action.kind === "claim") items[0]!.status = "unconfirmed";
+    if (action.kind === "cancel") items.shift();
+    return { ...address, version: 1, generation: "g", paused: false,
+      token: action.kind === "claim" ? "claim" : undefined, items: items.map((item) => ({ ...item })) };
+  };
+  const sent = () => wire.requests(submit).length;
+  const enqueue = (input: Record<string, unknown>, resend = true) =>
+    client.queue("s", { kind: "enqueue", generation: "g",
+      item: { id: key.inputId, inputId: key.inputId, text: "hello", payload: input as never } }, resend);
+  const claim = () => client.queue("s",
+    { kind: "claim", id: key.inputId, generation: "g", expected: 1, mode: "send" });
+  return { wire, client, scope, file, request, sent, enqueue, claim };
+}
+const otherContent: [string, object][] = [
+  ["text", { text: "other" }],
+  ["model", { modelKey: "n" }],
+  ["an added command", { command: { name: "/compact", revision: "r" } }],
+  ["an added Goal", { goalInput: { action: "create", revision: "r" } }],
+  ["another file", { attachments: [{ clientId: "g", name: "a.pdf", mime: "application/pdf", size: 4, transport: "upload", uploadId: "1" }] }],
+  ["no file", { attachments: [] }],
+];
+test.each(otherContent)("a resend cannot put other content under the original key: %s", async (_name, change) => {
+  const { wire, client, request, sent, enqueue } = await missingMobileInput();
+  const input = { ...request.input, ...change };
+  await expect(
+    client.submitInput({ ...request, input } as never, { previouslyPosted: true, resend: true }),
+  ).rejects.toThrow("Input identity conflict");
+  await expect(enqueue(input)).rejects.toThrow("Input identity conflict");
+  expect(wire.requests("sessions/queue")).toHaveLength(0);
+  expect(sent()).toBe(1);
+  client.dispose();
+});
+test("only a mobile input the client itself recorded can be resent", async () => {
+  const wire = new Wire();
+  const client = await setup(wire);
+  wire.handlers["sessions/submitInput"] = () => ({ receipt: { ...key, status: "unknown" } });
+  wire.handlers["sessions/getInputReceipt"] = () => ({ ...key, status: "missing" });
+  const resend = { previouslyPosted: true, resend: true };
+  for (const channel of ["work", "session"] as const) {
+    const request = { ...key, inputId: channel, operationId: channel, channel, input: { text: "hello", task: "hello" } };
+    await expect(client.submitInput(request, resend)).rejects.toThrow("Input identity conflict");
+  }
+  const mobile = { ...key, operationId: key.inputId, channel: "mobile" as const, input: { text: "hello" } };
+  await expect(client.submitInput({ ...mobile, operationId: "elsewhere" }, resend)).rejects.toThrow("Input identity conflict");
+  await expect(client.submitInput(mobile, resend)).rejects.toThrow("Input awaits confirmation");
+  expect(wire.requests("sessions/submitInput")).toHaveLength(0);
+  client.dispose();
+});
+test.each(["resent", "ordinary", "disconnected", "withdrawn", "changed", "accepted"])(
+  "a queued resend is sent once, by its own claim: %s", async (scenario) => {
+    const { wire, client, scope, file, request, sent, enqueue, claim } = await missingMobileInput();
+    const input = { ...request.input, permissionMode: "plan", attachments: [{ ...file, uploadId: "2" }] };
+    // Without a request to resend, the queue holds the message exactly as first sent.
+    const payload = scenario === "ordinary" ? request.input : input;
+    await enqueue(payload, scenario !== "ordinary");
+    const submit = (value: object = payload) =>
+      client.submitInput({ ...request, input: value } as never, { previouslyPosted: true });
+    // Queued is not sent: only the claim opens the way.
+    expect((await submit()).receipt.status).toBe("unknown");
+    expect(sent()).toBe(1);
+    if (scenario === "withdrawn")
+      await client.queue("s", { kind: "cancel", id: key.inputId, generation: "g", expected: 1 });
+    else await claim();
+    if (scenario === "disconnected") {
+      wire.receiver.disconnected();
+      await client.connect(wire, "device");
+    }
+    if (scenario === "accepted")
+      wire.handlers["sessions/getInputReceipt"] = () => ({ ...scope, status: "accepted", turnId: "t" });
+    const results = await Promise.allSettled([
+      submit(scenario === "changed" ? { ...input, permissionMode: "default" } : undefined), submit(),
+    ]);
+    if (scenario === "resent" || scenario === "changed") {
+      expect(sent()).toBe(2);
+      expect(wire.requests("sessions/submitInput")[1]).toMatchObject({ input });
+    } else expect(sent()).toBe(1);
+    if (scenario === "changed" || scenario === "withdrawn") expect(results[0]!.status).toBe("rejected");
+    if (scenario === "ordinary" || scenario === "disconnected")
+      expect(results).toMatchObject(Array(2).fill({ value: { receipt: { status: "unknown" } } }));
+    await Promise.allSettled([submit()]);
+    expect(sent()).toBe(scenario === "resent" || scenario === "changed" ? 2 : 1);
+    client.dispose();
+  },
+);
 test.each(["history", "resolve", "disconnect", "concurrent"])(
   "a manual mobile retry rechecks its claim after receipt lookup (%s)", async scenario => {
     const wire = new Wire();

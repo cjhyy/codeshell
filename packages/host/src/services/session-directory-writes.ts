@@ -8,7 +8,11 @@ import {
   type SessionSource,
 } from "@cjhyy/code-shell-core/session-v2";
 import type { StorageDatabase } from "@cjhyy/code-shell-core/internal/storage";
-import { advanceProjectVersion, projectVersion } from "./session-directory-schema.js";
+import {
+  advanceProjectVersion,
+  advanceSessionRevision,
+  projectVersion,
+} from "./session-directory-schema.js";
 
 /** What a trusted creation event recorded. `unknown` is never stored. */
 export type RegisteredSource = SessionSource & {
@@ -210,7 +214,8 @@ export function writeSessionSettings(
         target.sessionId,
       ]);
     const changed = clearSource || SETTING_FIELDS.some((field) => after[field] !== before[field]);
-    if (changed || next !== written)
+    if (changed || next !== written) {
+      advanceSessionRevision(db, target.sessionId);
       db.run(
         "INSERT INTO session_settings VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(sessionId) DO UPDATE SET " +
           "permission = excluded.permission, model = excluded.model, effort = excluded.effort, " +
@@ -224,6 +229,7 @@ export function writeSessionSettings(
           next,
         ],
       );
+    }
     return { changed, value: present(after) };
   });
 }
@@ -280,6 +286,9 @@ export function writeSessionMeta(
       context.team?.id !== selection?.id ||
       context.team?.role !== selection?.role ||
       context.modelSource !== (source ?? undefined);
+    // A name or a pin does not change what a prepared turn runs with.
+    if (contextChanged || after.archivedAt !== before.archivedAt)
+      advanceSessionRevision(db, target.sessionId);
     if (contextChanged)
       db.run("INSERT OR REPLACE INTO session_meta_context VALUES (?,?,?,?)", [
         target.sessionId,

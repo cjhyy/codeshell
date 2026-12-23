@@ -572,10 +572,17 @@ export const workbenchMessages = {
   noPublicTextForThisItem: ["此条目没有公开的正文。", "No public text for this item."],
   fileOffline: ["电脑已断开连接，重新连接后请再试。", "Disconnected. Reconnect and try again."],
   fileAccessDenied: [
-    "当前没有读取此文件的权限，请核对原工作区授权。",
-    "Read access denied. Check permissions for the original workspace.",
+    "读取授权已失效，或电脑拒绝读取此文件。请返回后重新打开会话；仍无法读取时，在电脑上检查该项目的授权。",
+    "Read access has ended, or the computer refused this file. Go back and reopen the session. If it still fails, check the project's permissions on the computer.",
   ],
-  fileDeletedOrMoved: ["文件已删除或移动。", "File deleted or moved."],
+  fileOutsidePreview: [
+    "手机不能预览此位置的文件：它在隐藏目录、依赖目录或本会话的工作区之外，或经过了符号链接。请在电脑上打开；如果它属于另一个工作树，可打开在那个工作树里运行的会话查看。",
+    "Files in this location cannot be previewed on the phone: it is in a hidden or dependency folder, outside this session's workspace, or behind a symbolic link. Open it on the computer. If it belongs to another worktree, open the session running in that worktree.",
+  ],
+  fileDeletedOrMoved: [
+    "本会话的工作区里没有这个文件。它可能已删除、移动，或只存在于另一个分支或工作树。",
+    "This session's workspace has no such file. It may have been deleted or moved, or exist only in another branch or worktree.",
+  ],
   thisFileIsNotUtf8Text: ["此文件不是可预览的 UTF-8 文本。", "This file is not UTF-8 text."],
   fileTooLarge: ["文件超过 512 KiB，暂不支持预览。", "Files over 512 KiB cannot be previewed."],
   fileUnavailable: [

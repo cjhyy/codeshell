@@ -81,7 +81,7 @@ export function hubRunSettings(
       revision: JSON.stringify([
         row?.projectId,
         row?.createdAt,
-        row?.directoryVersion,
+        row?.revision,
         admission.creating,
         admission.settingsRevision,
       ]),

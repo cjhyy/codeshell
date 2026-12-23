@@ -456,13 +456,15 @@ export class SessionClient {
       if (!group.size) this.queueListeners.delete(sessionId);
     };
   }
-  async queue(sessionId: string, action: QueueAction): Promise<QueueSnapshot> {
+  /** `resend` marks an enqueue as a person sending a missing input again. */
+  async queue(sessionId: string, action: QueueAction, resend = false): Promise<QueueSnapshot> {
     const c = this.connection();
     check(!this.isRevoked(sessionId) && c.has("session-v2/sessions/updateSettings"));
+    const settle = this.inputs.queueing(c.hostId, sessionId, action, resend);
     const result = await c.wire.request("session-v2/sessions/queue", { hostId: c.hostId, sessionId, action });
     check(c === this.link && !this.isRevoked(sessionId) &&
       result.hostId === c.hostId && result.sessionId === sessionId, "Queue binding changed");
-    this.inputs.retries.observe(action, result);
+    settle(result);
     return result;
   }
   /** Binding-dependent reads are intentionally independent of model discovery. */
@@ -698,7 +700,7 @@ export class SessionClient {
     ];
     return known.some(i => i.type === "userMessage" && i.clientMessageId === p.inputId);
   }
-  async submitInput(p: SessionInput, options?: { previouslyPosted: boolean }):
+  async submitInput(p: SessionInput, options?: { previouslyPosted: boolean; resend?: boolean }):
     Promise<SessionV3Result<"session-v2/sessions/submitInput">> {
     this.inScope(p.projectId);
     this.projectsSeen.add(p.projectId);
@@ -707,7 +709,7 @@ export class SessionClient {
         !this.deniedProjects.has(p.projectId) &&
         !this.hidden.has(p.sessionId),
     );
-    return this.inputs.submit(p, () => this.delivered(p), !!options?.previouslyPosted);
+    return this.inputs.submit(p, () => this.delivered(p), !!options?.previouslyPosted, options?.resend);
   }
   /** Consult the verified receipt already reconciled on this binding, without another RPC. */
   knownInputReceipt(p: SessionV3Params<"session-v2/sessions/getInputReceipt">) {

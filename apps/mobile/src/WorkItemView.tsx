@@ -8,6 +8,7 @@ import type { PhoneTranslate } from "./phone-messages";
 import type { OpenFile } from "./WorkspaceFilePreview";
 import { WorkSessionAttachment } from "./WorkSessionAttachment";
 import { MarkdownBody } from "./MarkdownBody";
+import { useHeldSection } from "./transcript-anchor";
 import { blocks, DiffLines, LongText, TerminalBlock } from "./item-blocks";
 import { commandTerminal, changedFileTitle, fileDiffLines, itemText, itemTitle, workItemKind } from "./work-turns";
 import { colors, ui } from "./theme";
@@ -89,7 +90,7 @@ function useFullItem<T extends SessionItem>(read: Read, item: T) {
   const load = () => {
     if (full || state === "loading") return;
     setState("loading");
-    read.readItem(item.turnId, item.itemId).then(
+    return read.readItem(item.turnId, item.itemId).then(
       (value) => {
         setFull(value as T);
         setState("idle");
@@ -118,6 +119,7 @@ function Header({
   open,
   onPress,
   label,
+  anchor,
 }: {
   icon: React.ComponentProps<typeof Feather>["name"];
   title: string;
@@ -125,11 +127,13 @@ function Header({
   open: boolean;
   onPress: () => void;
   label?: string;
+  anchor: React.Ref<React.ComponentRef<typeof View>>;
 }) {
   const { t } = usePhoneLanguage();
   const failed = item.status === "failed" || item.type === "notice";
   return (
     <Pressable
+      ref={anchor}
       accessibilityRole="button"
       style={styles.label}
       hitSlop={{ top: 6, bottom: 6 }}
@@ -166,6 +170,7 @@ function Pending({
 
 function Command({ item, read }: WorkItemProps & { item: Of<"commandExecution"> }) {
   const { t } = usePhoneLanguage();
+  const { ref, hold } = useHeldSection();
   const [open, setOpen] = useState(false);
   const { full, state, load } = useFullItem(read, item);
   return (
@@ -175,10 +180,13 @@ function Command({ item, read }: WorkItemProps & { item: Of<"commandExecution"> 
         title={itemTitle(item, t)}
         item={item}
         open={open}
-        onPress={() => {
-          setOpen(!open);
-          if (!open) load();
-        }}
+        anchor={ref}
+        onPress={() =>
+          hold(() => {
+            setOpen(!open);
+            return open ? undefined : load();
+          })
+        }
       />
       {open && (
         <Pending state={state}>{full && <TerminalBlock {...commandTerminal(full)} />}</Pending>
@@ -195,10 +203,11 @@ function FileDiffRow({
 }: {
   file: ChangedFile;
   open: boolean;
-  toggle: () => void;
+  toggle: () => unknown;
   state: "idle" | "loading" | "failed";
 }) {
   const { t } = usePhoneLanguage();
+  const { ref, hold } = useHeldSection();
   const lines = fileDiffLines(file);
   const counts =
     file.added !== undefined || file.removed !== undefined
@@ -207,11 +216,12 @@ function FileDiffRow({
   return (
     <View style={styles.file}>
       <Pressable
+        ref={ref}
         accessibilityRole="button"
         accessibilityState={{ expanded: open }}
         accessibilityLabel={changedFileTitle(file, t) + counts}
         style={[ui.row, styles.fileHeader]}
-        onPress={toggle}
+        onPress={() => hold(toggle)}
       >
         <Feather name={open ? "chevron-down" : "chevron-right"} size={14} color={colors.muted} />
         <Text numberOfLines={2} style={styles.filePath}>
@@ -240,6 +250,7 @@ function FileDiffRow({
 
 function FileChange({ item, read }: WorkItemProps & { item: Of<"fileChange"> }) {
   const { t } = usePhoneLanguage();
+  const { ref, hold } = useHeldSection();
   const [open, setOpen] = useState(false);
   const [files, setFiles] = useState<ReadonlySet<string>>(new Set());
   const { full, state, load } = useFullItem(read, item);
@@ -251,7 +262,8 @@ function FileChange({ item, read }: WorkItemProps & { item: Of<"fileChange"> }) 
         title={itemTitle(item, t)}
         item={item}
         open={open}
-        onPress={() => setOpen(!open)}
+        anchor={ref}
+        onPress={() => hold(() => setOpen(!open))}
       />
       {open &&
         list.map((file, index) => (
@@ -262,13 +274,11 @@ function FileChange({ item, read }: WorkItemProps & { item: Of<"fileChange"> }) 
             open={files.has(file.path)}
             toggle={() => {
               const next = new Set(files);
-              if (next.has(file.path)) next.delete(file.path);
-              else {
-                next.add(file.path);
-                // The listing defers each diff; read the item once a file opens.
-                if (!file.diff) load();
-              }
+              const opening = !next.delete(file.path);
+              if (opening) next.add(file.path);
               setFiles(next);
+              // The listing defers each diff; read the item once a file opens.
+              return opening && !file.diff ? load() : undefined;
             }}
           />
         ))}
@@ -319,6 +329,7 @@ function SubAgent({ item, openSubagent }: WorkItemProps & { item: Of<"subAgent">
 
 function Generic({ item, read }: WorkItemProps) {
   const { t } = usePhoneLanguage();
+  const { ref, hold } = useHeldSection();
   const [open, setOpen] = useState(false);
   const { full, state, load } = useFullItem(read, item);
   const text = full ? itemText(full) : undefined;
@@ -330,10 +341,13 @@ function Generic({ item, read }: WorkItemProps) {
         title={itemTitle(item, t)}
         item={item}
         open={open}
-        onPress={() => {
-          setOpen(!open);
-          if (!open) load();
-        }}
+        anchor={ref}
+        onPress={() =>
+          hold(() => {
+            setOpen(!open);
+            return open ? undefined : load();
+          })
+        }
       />
       {item.type === "notice" && <Text style={{ color: colors.err }}>{item.text.text}</Text>}
       {item.type === "approval" && item.status === "waiting" && (

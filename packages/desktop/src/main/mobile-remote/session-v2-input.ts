@@ -23,6 +23,8 @@ import {
 } from "./dispatch-session-input.js";
 
 type WorkUploads = Pick<MobileUploadService, "beginForInput" | "retireRejectedInput">;
+/** Bounds the Host-only bookkeeping that outlives a phone connection. */
+const HOST_SETTLE_MS = 10_000;
 type PhoneRequest = {
   viewerId: string;
   deviceId: string;
@@ -151,7 +153,18 @@ export async function submitPhoneSessionInput(
   const inputDigest = createHash("sha256")
     .update(encodeSessionInputIntent(submitted))
     .digest("hex");
-  const lookup = () => deps.lookup(deviceId, { ...key, inputDigest }, lifetime);
+  const lookup = (signal = lifetime) => deps.lookup(deviceId, { ...key, inputDigest }, signal);
+  // Once an input is reserved its outcome belongs to the Host. A phone that
+  // disconnects meanwhile must still find the recorded answer when it returns.
+  const settle = async <T>(work: (signal: AbortSignal) => Promise<T>): Promise<T> => {
+    if (!lifetime.aborted)
+      try {
+        return await work(lifetime);
+      } catch (error) {
+        if (!lifetime.aborted) throw error;
+      }
+    return work(AbortSignal.timeout(HOST_SETTLE_MS));
+  };
   // Recovery is scoped by the Host and the full intent. It can be done from
   // another selected page without admitting another execution.
   const prior = await lookup();
@@ -225,9 +238,10 @@ export async function submitPhoneSessionInput(
           timer = undefined;
         }
       },
-      reject: (token, message) => deps.reject(key, token, message, lifetime),
+      reject: (token, message) =>
+        settle((signal) => deps.reject(key, token, message, signal)),
       async receipt() {
-        const reply = await lookup();
+        const reply = await settle(lookup);
         if ("error" in reply) {
           failure = reply;
           return { ...key, status: "unknown" };

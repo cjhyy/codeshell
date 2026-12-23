@@ -32,13 +32,40 @@ export function roomQueueView(app: QueueRoomApp, roomId: string) {
     !app.ccRoomCreating &&
     !app.ccModeRequest &&
     !room.observing;
-  return { state, room, entries, canControl, canResume: canResumeQueue(state, entries) };
+  return {
+    state,
+    room,
+    entries,
+    canControl,
+    canResume: canResumeQueue(state, entries),
+    unproven: state.entries.some((entry) => entry.status === "uncertain"),
+  };
 }
 
 type QueueSessionApp = Pick<
   PhoneApp,
   "turnQueue" | "moveQueuedTurn" | "activeSessionId" | "status" | "accountAccessRequired" | "loading"
->;
+> & { workSessionRead?: { selection?: NonNullable<PhoneApp["workSessionRead"]>["selection"] } };
+
+/**
+ * Queued inputs whose copy in the transcript is the one to show. The Host marks
+ * an item unconfirmed while it is being submitted; it leaves the queue here once
+ * its message is being sent or is part of a turn. An unproven one stays in the
+ * queue, which has its controls.
+ */
+function shownInTranscript(app: QueueSessionApp, sessionId: string): ReadonlySet<string> {
+  const selection = app.workSessionRead?.selection;
+  if (selection?.sessionId !== sessionId || !selection.session) return new Set();
+  const { optimistic, visibleItems } = selection.session;
+  return new Set([
+    ...optimistic.flatMap((input) =>
+      input.status === "sending" || input.status === "accepted" ? [input.clientMessageId] : [],
+    ),
+    ...visibleItems.flatMap((item) =>
+      item.type === "userMessage" && item.clientMessageId ? [item.clientMessageId] : [],
+    ),
+  ]);
+}
 
 /** The visible Session's queue, listing every input this device has waiting on it. */
 export function sessionQueueView(app: QueueSessionApp, sessionId: string) {
@@ -50,10 +77,21 @@ export function sessionQueueView(app: QueueSessionApp, sessionId: string) {
   )
     return undefined;
 
-  const entries = app.moveQueuedTurn ? state.entries : state.entries.filter((entry) => entry.ownDevice);
+  const shown = shownInTranscript(app, sessionId);
+  const leaving = (entry: (typeof state.entries)[number]) =>
+    entry.status === "uncertain" && shown.has(entry.clientMessageId);
+  const entries = state.entries.filter(
+    (entry) => (app.moveQueuedTurn || entry.ownDevice) && !leaving(entry),
+  );
   const canControl =
     app.status === "online" && !app.accountAccessRequired && !app.loading.sessionHistory;
-  return { state, entries, canControl, canResume: canResumeQueue(state, entries) };
+  return {
+    state,
+    entries,
+    canControl,
+    canResume: canResumeQueue(state, entries),
+    unproven: state.entries.some((entry) => entry.status === "uncertain" && !leaving(entry)),
+  };
 }
 
 /** The Host resumes a stopped or failed queue only while nothing may still be running. */

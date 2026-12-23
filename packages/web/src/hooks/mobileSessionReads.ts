@@ -716,7 +716,20 @@ export class MobileSessionReads {
     return receipt;
   }
 
-  async submitInput(scope: Scope, inputId: string, input: SessionInput["input"]) {
+  /** Read an input's receipt again although its last answer had settled the question. */
+  async recheckInput(scope: Scope, inputId: string) {
+    this.assertInputScope(scope);
+    this.inputs.set(inputId, { ...scope, operationId: inputId, inputId });
+    this.saveInputs();
+    return (await this.recoverInput(scope.sessionId, inputId))!;
+  }
+
+  async submitInput(
+    scope: Scope,
+    inputId: string,
+    input: SessionInput["input"],
+    resend = false,
+  ) {
     this.assertInputScope(scope);
     const prior = this.inputs.get(inputId);
     if (prior && (prior.hostId !== scope.hostId || prior.sessionId !== scope.sessionId ||
@@ -729,7 +742,7 @@ export class MobileSessionReads {
     this.saveInputs();
     try {
       const { receipt } = await this.link.client.submitInput(
-        { ...key, channel: "mobile", input }, { previouslyPosted: !!prior },
+        { ...key, channel: "mobile", input }, { previouslyPosted: !!prior, resend },
       );
       if (receipt.status === "accepted") this.accepted(scope.sessionId);
       return receipt;
@@ -912,8 +925,9 @@ export class MobileSessionReads {
       return this.selected === selected && this.auth === auth && this.isBound(item.sessionId)
         ? result
         : unavailable;
-    } catch {
-      return unavailable;
+    } catch (error) {
+      // The Host no longer lets this phone read the Session's workspace.
+      return errorCode(error) === -32010 ? { status: "denied" } : unavailable;
     }
   };
 }

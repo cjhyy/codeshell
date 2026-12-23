@@ -7,7 +7,8 @@ type Binding = { queue: SessionQueue; state: QueueSnapshot };
 type WorkQueue = {
   state?: QueueSnapshot;
   display?: MobileTurnQueueState;
-  enqueue(sessionId: string, key: string, text: string, input: object): Promise<boolean>;
+  /** `resend`: a person is sending a missing message again under its own key. */
+  enqueue(sessionId: string, key: string, text: string, input: object, resend?: boolean): Promise<boolean>;
   edit(action: (queue: SessionQueue) => Promise<void>): void;
   clear(): void;
 };
@@ -83,7 +84,7 @@ export function useSessionQueue(
     return () => clearInterval(timer);
   }, [bound, sessionId, busy, revision, client, submitting]);
 
-  async function enqueue(id: string, key: string, text: string, input: object) {
+  async function enqueue(id: string, key: string, text: string, input: object, resend = false) {
     const queue = current.current;
     if (!queue || queue.sessionId !== id || latest.current.sessionId !== id)
       throw Error("Session queue unavailable");
@@ -91,7 +92,8 @@ export function useSessionQueue(
     if (queue !== current.current || queue.sessionId !== latest.current.sessionId)
       throw Error("Selection changed");
     if (queue.unsupported) return false;
-    await queue.enqueue({ id: key, inputId: key, text, payload: JSON.parse(JSON.stringify(input)) });
+    await queue.enqueue(
+      { id: key, inputId: key, text, payload: JSON.parse(JSON.stringify(input)) }, undefined, resend);
     return true;
   }
   function edit(action: (queue: SessionQueue) => Promise<void>) {
