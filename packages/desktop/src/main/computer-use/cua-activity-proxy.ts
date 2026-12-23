@@ -46,6 +46,7 @@ import {
 } from "./companion-window-tracker.js";
 import type { CompanionNotice } from "./cua-activity-server.js";
 import { CuaNativeCursorBridge } from "./cua-native-cursor.js";
+import { SnapshotTargets } from "./snapshot-targets.js";
 import {
   applicationTarget,
   gateDecision,
@@ -63,6 +64,7 @@ import {
   refusalResponse,
   SESSION_META_KEY,
   type InputGateState,
+  type InputRefusalReason,
 } from "./input-gate-policy.js";
 
 const ACK_TIMEOUT_MS = 180;
@@ -86,7 +88,10 @@ export class CuaActivityChannel {
   private gateState?: InputGateState;
   private reconnectTimer?: ReturnType<typeof setTimeout>;
   private readonly gateWaiters = new Set<() => void>();
-  private readonly acknowledgements = new Map<string, (ok: boolean) => void>();
+  private readonly acknowledgements = new Map<
+    string,
+    (ok: boolean, reason?: InputRefusalReason) => void
+  >();
 
   constructor(
     private readonly path: string | undefined,
@@ -166,19 +171,19 @@ export class CuaActivityChannel {
 
   async authorize(
     id: string,
-    target: NonNullable<ReturnType<typeof applicationTarget>>,
+    target: Exclude<ReturnType<typeof applicationTarget>, null | undefined>,
     session: string,
-  ): Promise<(() => boolean) | undefined> {
+  ): Promise<(() => boolean) | InputRefusalReason> {
     const socket = this.socket;
-    if (!socket || socket.destroyed || !this.gate()?.appGrants) return;
+    if (!socket || socket.destroyed || !this.gate()?.appGrants) return "host-unavailable";
     const stillAllowed = () =>
       this.socket === socket && !socket.destroyed && !!this.gate()?.appGrants;
     return new Promise((resolve) => {
       const key = id + ":authorize";
-      const finish = (ok: boolean) => {
+      const finish = (ok: boolean, reason?: InputRefusalReason) => {
         clearTimeout(timer);
         this.acknowledgements.delete(key);
-        resolve(ok && stillAllowed() ? stillAllowed : undefined);
+        resolve(ok && stillAllowed() ? stillAllowed : (reason ?? "host-unavailable"));
       };
       const timer = setTimeout(() => {
         socket.destroy();
@@ -186,7 +191,13 @@ export class CuaActivityChannel {
       }, 60_000);
       this.acknowledgements.set(key, finish);
       socket.write(
-        JSON.stringify({ token: this.token, type: "application", id, target, session }) + "\n",
+        JSON.stringify({
+          token: this.token,
+          type: "application",
+          id,
+          ...(target === "no-application" ? {} : { target }),
+          session,
+        }) + "\n",
         (error) => {
           if (error) finish(false);
         },
@@ -298,7 +309,10 @@ export class CuaActivityChannel {
                 message.phase === "update" ||
                 message.phase === "end")
             ) {
-              this.acknowledgements.get(`${message.id}:${message.phase}`)?.(message.ok === true);
+              this.acknowledgements.get(`${message.id}:${message.phase}`)?.(
+                message.ok === true,
+                message.reason,
+              );
             }
           } catch {
             socket.destroy();
@@ -526,6 +540,7 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
     process.stderr.write(`CUA app profile ${file} skipped: ${reason}\n`),
   );
   const tabSearches = new Map<string | number, string>();
+  const snapshots = new SnapshotTargets();
   // App notes reach the model once per Session root and app, on the result of
   // the call that first describes that app. Bounded; content-free keys only.
   const noteRequests = new Map<string | number, string>();
@@ -641,7 +656,7 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
     const reason = !decision.allow
       ? decision.reason
       : appOperation && !appOperation.stillAllowed()
-        ? "app-permission"
+        ? "host-unavailable"
         : !userYielded
           ? "user-in-target"
           : undefined;
@@ -700,8 +715,15 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
         continue;
       }
       let message = pinSessionLineage(parsed(part.bytes), pinnedSession);
-      const call = toolCall(message);
       let bytes = part.bytes;
+      // Before anything looks at the target: authorization, the wait for the
+      // user and the driver must all be about the same window.
+      const bound = snapshots.bind(message);
+      if (bound) {
+        message = bound;
+        bytes = line(bound);
+      }
+      const call = toolCall(message);
       const inputStartedAt = performance.now();
       let aimed: WindowTarget | undefined;
       // Only protocol traffic and classified calls may cross the app grant boundary.
@@ -786,11 +808,22 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
         if (target !== null && (requiresAppGrants || current?.appGrants || !current)) {
           const id = randomUUID();
           const session = call.sessionIds.at(-1);
-          const stillAllowed =
-            target && session && current?.appGrants
-              ? await channel.authorize(id, target, session)
-              : undefined;
-          if (!stillAllowed?.() || !gateDecision(channel.gate(), call).allow) {
+          const answer = !target
+            ? "target-unresolved"
+            : !current?.appGrants
+              ? "host-unavailable"
+              : session
+                ? await channel.authorize(id, target, session)
+                : "turn-ended";
+          const latest = gateDecision(channel.gate(), call);
+          const reason = !latest.allow
+            ? latest.reason
+            : typeof answer === "string"
+              ? answer
+              : answer()
+                ? undefined
+                : "host-unavailable";
+          if (reason || typeof answer === "string") {
             channel.releaseApp(id);
             await write(
               process.stdout,
@@ -798,13 +831,13 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
                 refusalResponse(call.id, {
                   allow: false,
                   lane: inputLane(call.name, call.args),
-                  reason: "app-permission",
+                  reason: reason ?? "host-unavailable",
                 }),
               ),
             );
             continue;
           }
-          appOperation = { id, stillAllowed };
+          appOperation = { id, stillAllowed: answer };
         }
         if (call.stripped) bytes = line(call.stripped);
         const tabs = browserTabRequest(call.stripped ?? message);
@@ -930,7 +963,7 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
       if (part.overflow) {
         const id = requestId(turnId);
         if (id !== undefined && tabSearches.has(id)) {
-          // An unparseable frame cannot be attributed or safely title-filtered.
+          // An unparseable frame cannot be attributed or safely filtered.
           // Close this driver connection before any unfiltered bytes can escape.
           await write(
             process.stdout,
@@ -977,6 +1010,7 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
           continue;
         }
       }
+      snapshots.observe(message);
       const response = record(message);
       const id = requestId(response?.id);
       let bytes = replaced ?? part.bytes;

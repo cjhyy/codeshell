@@ -11,7 +11,12 @@ export type InputRefusalReason =
   | "tool-withheld"
   | "tool-not-offered"
   | "user-in-target"
-  | "app-permission";
+  | "target-unresolved"
+  | "turn-ended"
+  | "app-busy"
+  | "app-unidentified"
+  | "app-protected"
+  | "approval-pending";
 
 export interface InputGateState {
   /** Monotonic; the proxy ignores an older push. */
@@ -113,6 +118,7 @@ const READ_TOOLS = new Set([
   "check_permissions",
   "zoom",
   "verify_state",
+  "parse_visual_regions",
   "start_session",
   "end_session",
 ]);
@@ -237,11 +243,20 @@ export function inputTarget(
   return found ?? (own.pid ? { pid: own.pid, windowId: own.windowId } : undefined);
 }
 
-/** null means OS inventory or cursor metadata. An unbound input or capture is refused. */
+/** Whole-desktop and clipboard calls: no application to name or to protect. */
+const NO_APPLICATION_TOOLS = new Set([
+  "clipboard_read",
+  "clipboard_write",
+  "get_desktop_state",
+  "parse_visual_regions",
+]);
+
+/** null means OS inventory or cursor metadata; "no-application" still needs a
+ * live turn. An input whose application is unknown (undefined) is refused. */
 export function applicationTarget(
   name: string,
   args: Record<string, unknown>,
-): import("./app-grants.js").ApplicationTarget | null | undefined {
+): import("./app-grants.js").ApplicationTarget | "no-application" | null | undefined {
   if (name === "launch_app") {
     if (
       (args.bundle_id !== undefined && args.name !== undefined) ||
@@ -266,6 +281,7 @@ export function applicationTarget(
     ].includes(name)
   )
     return null;
+  if (NO_APPLICATION_TOOLS.has(name)) return "no-application";
   const own = windowOf(args);
   if (
     args.scope === "desktop" ||
@@ -314,7 +330,6 @@ export function applicationTarget(
     }
     return { kind: "pid", value: String(pid) };
   }
-  if (["clipboard_read", "clipboard_write", "get_desktop_state"].includes(name)) return;
   return own.pid ? { kind: "pid", value: String(own.pid) } : undefined;
 }
 
@@ -416,10 +431,20 @@ const GUIDANCE: Record<InputRefusalReason, string> = {
   "user-active":
     'The user kept using the keyboard or mouse while CodeShell waited for them to pause, so input that brings an app forward or moves the real pointer was refused. Prefer background accessibility input (without delivery_mode:"foreground"). Otherwise continue with steps that do not need it and retry this action once a little later, or ask the user to let you take over.',
   "session-cancelled": "The user cancelled this task. Do not send any further computer input.",
-  "app-permission":
-    "CodeShell could not authorize this operation for the target application. Stop and report this result.",
+  "target-unresolved":
+    "Nothing was sent: CodeShell cannot tell which application this call is for. This is not a permission problem. Read the window with get_window_state, then retry with its pid and window_id together with the new element_token. A run_steps batch must stay in one application: give the batch its pid and window_id, and call launch_app and the clipboard tools on their own. For launch_app pass either bundle_id or name.",
+  "turn-ended":
+    "The turn this call belongs to has ended or the user stopped it. Do not send further computer calls in it.",
+  "app-busy":
+    "Another computer call is using this application right now. This is not a permission problem. Wait a few seconds, then retry.",
+  "app-unidentified":
+    "Nothing was sent: macOS did not identify the target process, which usually means it has quit or its pid changed. This is not a permission setting the user can change. Call list_windows for the current pid and window_id and retry once; if it is refused again, use another window or tell the user this application cannot be identified.",
+  "app-protected":
+    "CodeShell never controls this application (terminals and system security prompts). Do not try another way into it. Continue with the parts of the task that do not need it, and ask the user to do this step.",
+  "approval-pending":
+    "CodeShell has an approval waiting for the user, so its own window cannot be controlled now. Continue elsewhere or wait until the user has answered it.",
   "host-unavailable":
-    "CodeShell cannot confirm the user's control state, so computer input is refused. Do not retry; report the problem to the user.",
+    "CodeShell's control connection is not available, so nothing was sent. Wait a few seconds and retry once; if it is refused again, report the problem to the user.",
   "tool-withheld":
     "The driver's DevTools browser tools are not offered. To work in the user's own browser (Chrome, Safari, Edge…), use the computer tools on its window: read it with get_window_state, write fields with set_value, press elements with click on their element_token. CodeShell's built-in browser tools are another option when the user does not need their own browser.",
   "tool-not-offered":
@@ -474,4 +499,4 @@ export const INPUT_POLICY_NOTES: Readonly<Record<string, string>> = {
 };
 
 export const REFUSAL_POLICY_NOTE =
-  "If any computer tool returns computer_input_refused, follow its guidance and do not retry the same action.";
+  "If any computer tool returns computer_input_refused, follow its guidance; retry only when it says so.";
