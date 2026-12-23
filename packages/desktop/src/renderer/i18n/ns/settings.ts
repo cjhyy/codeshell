@@ -5,7 +5,7 @@ export const settingsNs = {
       computerUse: {
         title: "电脑操作（试用）",
         description:
-          "启用后，模型可以直接读取和操控你的应用，不再逐个应用询问。终端、密码管理器和 CodeShell 自己的审批界面始终不可操控；你可以随时停止操控。",
+          "启用后，模型可以直接读取和操控你的应用，不再逐个应用询问。终端、系统登录与授权窗口，以及 CodeShell 自己的审批界面始终不可操控；密码管理器也可以操控，其中显示或复制的内容可能会发送给模型服务商；你可以随时停止操控。",
         permissionOwner:
           "请为 CodeShell Computer Use 开启辅助功能和屏幕录制权限。此前授予 code-shell 的权限不会自动转移。",
         upgradeConsent:
@@ -1275,7 +1275,7 @@ export const settingsNs = {
       computerUse: {
         title: "Computer use (preview)",
         description:
-          "Once enabled, the model reads and controls your apps directly, with no per-app prompt. Terminals, password managers and CodeShell's own approval screens can never be controlled; you can stop control at any time.",
+          "Once enabled, the model reads and controls your apps directly, with no per-app prompt. Terminals, system login and authorization prompts, and CodeShell's own approval screens can never be controlled. Password managers can be, and what they show or copy may be sent to the model provider; you can stop control at any time.",
         permissionOwner:
           "Grant Accessibility and Screen Recording to CodeShell Computer Use. Existing code-shell permissions do not transfer to this component.",
         upgradeConsent:

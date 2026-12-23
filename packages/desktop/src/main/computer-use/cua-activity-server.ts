@@ -74,7 +74,12 @@ const REASONS = new Set<InputRefusalReason>([
   "tool-withheld",
   "tool-not-offered",
   "user-in-target",
-  "app-permission",
+  "target-unresolved",
+  "turn-ended",
+  "app-busy",
+  "app-unidentified",
+  "app-protected",
+  "approval-pending",
 ]);
 const positiveId = (value: unknown): value is number =>
   typeof value === "number" && Number.isSafeInteger(value) && value > 0 && value < 2 ** 53;
@@ -315,11 +320,11 @@ export async function createCuaActivityServer(
           }
           const target = input.target as Partial<ApplicationTarget> | undefined;
           if (
-            !target ||
-            (target.kind !== "pid" && target.kind !== "name" && target.kind !== "bundle") ||
-            typeof target.value !== "string" ||
-            !target.value ||
-            target.value.length > 256 ||
+            (target !== undefined &&
+              ((target?.kind !== "pid" && target?.kind !== "name" && target?.kind !== "bundle") ||
+                typeof target.value !== "string" ||
+                !target.value ||
+                target.value.length > 256)) ||
             typeof input.session !== "string" ||
             !input.session ||
             input.session.length > 160 ||
@@ -331,16 +336,23 @@ export async function createCuaActivityServer(
           operations.set(id, op);
           const authority = options.grants;
           void authority
-            .authorize(target as ApplicationTarget, input.session, op, lifetime.signal)
-            .catch(() => false)
-            .then((ok) => {
-              if (socket.destroyed || operations.get(id) !== op || !ok) {
+            .authorize(target as ApplicationTarget | undefined, input.session, op, lifetime.signal)
+            .catch(() => "app-unidentified" as const)
+            .then((result) => {
+              const ok = !socket.destroyed && operations.get(id) === op && result === "allowed";
+              if (!ok) {
                 authority.release(op);
                 operations.delete(id);
-                ok = false;
               }
               if (!socket.destroyed)
-                socket.write(JSON.stringify({ id, phase: "authorize", ok }) + "\n");
+                socket.write(
+                  JSON.stringify({
+                    id,
+                    phase: "authorize",
+                    ok,
+                    ...(result === "allowed" ? {} : { reason: result }),
+                  }) + "\n",
+                );
             });
           continue;
         }

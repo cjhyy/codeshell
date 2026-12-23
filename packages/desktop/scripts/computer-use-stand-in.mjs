@@ -20,7 +20,7 @@ if (args[0] === "app-identity") {
   if (!(args[1] === "pid" && args[2] === "1") &&
       !(args[1] === "bundle" && args[2] === "com.example.acceptance")) process.exit(64);
   process.stdout.write(JSON.stringify({bundle: "com.example.acceptance", path: "/Applications/Fixture.app",
-    requirement: "identifier com.example.acceptance", launch: args[1] === "pid" ? 1 : 0}));
+    requirement: "identifier com.example.acceptance"}));
   process.exit(0);
 }
 if (args[0] !== "launch") process.exit(64);

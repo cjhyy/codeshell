@@ -46,6 +46,22 @@ character), `agent_display` and `kill_app` (`tool-not-offered`). A tool a
 future driver adds stays hidden until it is reviewed and added to the list, so
 nothing needs to name deprecated tools.
 
+### Which application a call acts in
+
+Turning computer use on is consent for every application except terminals,
+system security prompts, and CodeShell itself while it waits for an approval.
+Password managers are ordinary applications. Main checks each call for a live turn, that list, and one
+operation per application. The proxy finds the application from the call's
+`pid`. When a call names only an `element_token`, it adds the `pid` and
+`window_id` of the snapshot the token came from; a `pid` the model named is
+never rewritten, and the driver refuses a mismatch. Clipboard and whole-desktop
+reads belong to no application and need only the live turn. Clipboard text
+is returned as is, including what a password manager marked as confidential.
+
+Each refusal has its own reason and says whether to retry:
+`target-unresolved`, `turn-ended`, `app-busy`, `app-unidentified`,
+`app-protected` and `approval-pending`.
+
 `run_steps` combines known actions and an optional final window observation in
 one driver call. The input gate classifies its steps individually. For a named
 control, read the accessibility tree with `include_screenshot: false`. A

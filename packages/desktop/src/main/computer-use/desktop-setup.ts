@@ -5,7 +5,7 @@ import { promisify } from "node:util";
 import {
   ApplicationGrants,
   isControlHostApplication,
-  type ApplicationIdentity,
+  parseApplicationIdentity,
 } from "./app-grants.js";
 import { globalShortcut, powerMonitor, type App } from "electron";
 import { showSystemNotification } from "../system-notification.js";
@@ -173,19 +173,7 @@ export async function initializeDesktopComputerUse(options: {
             encoding: "utf8",
           },
         );
-        const identity: ApplicationIdentity = JSON.parse(stdout);
-        if (
-          typeof identity.bundle !== "string" ||
-          !identity.bundle ||
-          (target.kind === "bundle" && target.value !== identity.bundle) ||
-          (target.kind === "pid" && identity.launch <= 0) ||
-          typeof identity.requirement !== "string" ||
-          !identity.requirement ||
-          !identity.path?.startsWith("/") ||
-          !Number.isFinite(identity.launch)
-        )
-          throw new Error("Unknown application identity");
-        return identity;
+        return parseApplicationIdentity(target, stdout);
       },
       async (app) => isControlHostApplication(app.bundle) && (await options.pendingApproval()),
     );
