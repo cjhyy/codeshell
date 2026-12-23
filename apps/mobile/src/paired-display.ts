@@ -21,7 +21,7 @@ export type PairedAppearance = (typeof APPEARANCES)[number];
 export type DrawerSource = { provider: (typeof PROVIDERS)[number]; external: boolean };
 export const DEFAULT_DRAWER_SOURCE: DrawerSource = Object.freeze({
   provider: "all",
-  external: false,
+  external: true,
 });
 
 export type PairedStorage = {
@@ -71,7 +71,7 @@ const EMPTY: PairedSnapshot = Object.freeze({
 function encode(fields: Fields) {
   const entry: Record<string, string | boolean> = {};
   if (fields.appearance) entry.appearance = fields.appearance;
-  if (fields.source && (fields.source.provider !== "all" || fields.source.external)) {
+  if (fields.source && (fields.source.provider !== "all" || !fields.source.external)) {
     entry.provider = fields.source.provider;
     entry.external = fields.source.external;
   }

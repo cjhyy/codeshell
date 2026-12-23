@@ -494,7 +494,8 @@ export const settingsNs = {
           "仅用于备份、迁移或发布数字人定义，日常使用无需操作。导出内容不包含长期记忆。",
         skillsLoadFailed: "技能列表加载失败：{message}",
         externalSessionsTitle: "外部 CLI 会话",
-        externalSessionsSubtitle: "在 Pet 全局视图显示本机其他 CLI 工具的会话状态。默认关闭。",
+        externalSessionsSubtitle:
+          "在 Mimi 工作台和手机上显示本机其他 CLI 工具的会话，Mimi 整理近况时也会读取。默认打开。",
         externalSessionsProjectSubtitle:
           "单独覆盖本项目的外部 CLI 会话可见性；未覆盖时跟随全局设置。",
         projectOverride: "本项目已覆盖全局设置",
@@ -1811,7 +1812,7 @@ export const settingsNs = {
         skillsLoadFailed: "Failed to load skills: {message}",
         externalSessionsTitle: "External CLI sessions",
         externalSessionsSubtitle:
-          "Show sessions from other local CLI tools in the Pet global view. Off by default.",
+          "Show sessions from other local CLI tools in the Mimi workbench and on your phone. Mimi also reads them when organizing recent work. On by default.",
         externalSessionsProjectSubtitle:
           "Override external CLI session visibility for this project, or leave it following the global setting.",
         projectOverride: "This project overrides the global setting",

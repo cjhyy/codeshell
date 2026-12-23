@@ -229,7 +229,9 @@ async function withClaudeShown(run: () => Promise<void>): Promise<void> {
   try {
     writeFileSync(
       file,
-      JSON.stringify({ pet: { externalSessions: { visible: { "claude-code": true } } } }),
+      JSON.stringify({
+        pet: { externalSessions: { visible: { "claude-code": true, codex: false } } },
+      }),
     );
     await run();
   } finally {

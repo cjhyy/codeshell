@@ -7,10 +7,15 @@ import {
   watchExternalSessionProjects,
   touchesExternalSessionVisibility,
 } from "./external-session-visibility";
+import { externalSessionsHidden } from "../../shared/external-session-visibility";
+
+const off = { pet: { externalSessions: { visible: { codex: false, "claude-code": false } } } };
 
 describe("resolveExternalSessionVisibility", () => {
-  test("defaults off and lets project on/off override the global baseline", () => {
-    expect(resolveExternalSessionVisibility("codex", {})).toBe(false);
+  test("defaults on, stays off once turned off, and lets a project override the baseline", () => {
+    expect(resolveExternalSessionVisibility("codex", {})).toBe(true);
+    expect(resolveExternalSessionVisibility("claude", {}, {})).toBe(true);
+    expect(resolveExternalSessionVisibility("codex", off)).toBe(false);
     expect(
       resolveExternalSessionVisibility(
         "codex",
@@ -57,16 +62,29 @@ describe("resolveExternalSessionVisibility", () => {
 });
 
 describe("resolveExternalDiscoveryScopes", () => {
+  test("settings that could not be read keep the source hidden", () => {
+    expect(resolveExternalDiscoveryScopes(externalSessionsHidden("user"), new Map())).toEqual({
+      codex: null,
+      claude: null,
+    });
+    const scopes = resolveExternalDiscoveryScopes(
+      {},
+      new Map([["/work/a", externalSessionsHidden("project")]]),
+    );
+    expect(externalSessionCwdEnabled("/work/a", scopes.codex!)).toBe(false);
+    expect(externalSessionCwdEnabled("/work/a", scopes.claude!)).toBe(false);
+  });
+
   test("a source with every effective setting off is never read", () => {
-    const scopes = resolveExternalDiscoveryScopes({}, new Map([["/work/a", {}]]));
+    const scopes = resolveExternalDiscoveryScopes(off, new Map([["/work/a", {}]]));
     expect(scopes).toEqual({ codex: null, claude: null });
   });
 
   test("project overrides decide their own sessions and the baseline covers the rest", () => {
     const on = { capabilityOverrides: { pet: { "externalSessions.visible.codex": "on" } } };
-    const off = { capabilityOverrides: { pet: { "externalSessions.visible.codex": "off" } } };
+    const hidden = { capabilityOverrides: { pet: { "externalSessions.visible.codex": "off" } } };
     const onlyA = resolveExternalDiscoveryScopes(
-      {},
+      off,
       new Map([
         ["/work/a/", on],
         ["/work/b/", {}],
@@ -83,7 +101,7 @@ describe("resolveExternalDiscoveryScopes", () => {
     const allButA = resolveExternalDiscoveryScopes(
       { pet: { externalSessions: { visible: { codex: true } } } },
       new Map([
-        ["/work/a", off],
+        ["/work/a", hidden],
         ["/work/b", {}],
       ]),
     );
@@ -97,7 +115,7 @@ describe("resolveExternalDiscoveryScopes", () => {
       capabilityOverrides: { pet: { "externalSessions.visible.codex": value } },
     });
     const scopes = resolveExternalDiscoveryScopes(
-      {},
+      off,
       new Map([
         ["/work/repo/", override("off")],
         ["/work/repo/packages/app/", override("on")],
@@ -168,11 +186,11 @@ describe("sending the project list to the external-session readers", () => {
 test("renamed runtime visibility ignores retired fields and preserves project inheritance", () => {
   const user = {
     pet: {
-      showExternalClaudeSessions: true,
+      showExternalClaudeSessions: false,
       externalSessions: { visible: { codex: true, "local-fixture": true } },
     },
   };
-  expect(resolveExternalSessionVisibility("claude", user)).toBe(false);
+  expect(resolveExternalSessionVisibility("claude", user)).toBe(true);
   expect(
     resolveExternalSessionVisibility("codex", user, {
       capabilityOverrides: { pet: { showExternalCodexSessions: "off" } },

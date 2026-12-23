@@ -282,7 +282,7 @@ describe("PetRecentSessions", () => {
     try {
       await view.click("data-pet-recent-source", "codex");
       expect(view.calls.settings).toEqual([
-        ["user", { pet: { externalSessions: { visible: { codex: true } } } }],
+        ["user", { pet: { externalSessions: { visible: { codex: false } } } }],
       ]);
     } finally {
       await view.done();

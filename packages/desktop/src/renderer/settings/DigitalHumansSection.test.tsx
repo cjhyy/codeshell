@@ -62,7 +62,7 @@ describe("DigitalHumansSection — pet external session toggles (global scope)",
     expect(switches.length).toBe(2);
   });
 
-  test("both toggles default to unchecked (aria-checked=false) before settings load", () => {
+  test("both toggles default to checked (aria-checked=true) before settings load", () => {
     const html = renderToStaticMarkup(
       // The editor dialog now uses useConfirm (unsaved-changes guard), which
       // requires the provider main.tsx wraps the whole app in.
@@ -74,9 +74,9 @@ describe("DigitalHumansSection — pet external session toggles (global scope)",
         />
       </DialogProvider>,
     );
-    const unchecked = html.match(/aria-checked="false"/g) ?? [];
-    expect(unchecked.length).toBe(2);
-    expect(html).not.toContain('aria-checked="true"');
+    const checked = html.match(/aria-checked="true"/g) ?? [];
+    expect(checked.length).toBe(2);
+    expect(html).not.toContain('aria-checked="false"');
   });
 
   test("renders both pet toggles alongside ProfileSection in project scope", () => {
@@ -217,29 +217,29 @@ describe("PetExternalSessionsToggles — toggle interaction (global scope)", () 
     });
   }
 
-  test("(a) clicking the Codex switch flips it to checked (optimistic + persisted)", async () => {
+  test("(a) clicking the Codex switch flips it to unchecked (optimistic + persisted)", async () => {
     ensureMiniDom();
     installFake({});
     const container = await mount();
 
     const [codexSwitch] = switchButtons(container);
-    expect(reactPropsOf(codexSwitch)["aria-checked"]).toBe(false);
+    expect(reactPropsOf(codexSwitch)["aria-checked"]).toBe(true);
 
     await clickSwitch(codexSwitch);
 
     const [codexAfter] = switchButtons(container);
-    expect(reactPropsOf(codexAfter)["aria-checked"]).toBe(true);
+    expect(reactPropsOf(codexAfter)["aria-checked"]).toBe(false);
   });
 
   test("(b) writes only the changed runtime visibility", async () => {
     ensureMiniDom();
-    const fake = installFake({ externalSessions: { visible: { "claude-code": true } } });
+    const fake = installFake({ externalSessions: { visible: { "claude-code": false } } });
     const container = await mount();
 
     // Codex is the first switch, Claude the second; initial state reflects load.
     const [codexSwitch, claudeSwitch] = switchButtons(container);
-    expect(reactPropsOf(codexSwitch)["aria-checked"]).toBe(false);
-    expect(reactPropsOf(claudeSwitch)["aria-checked"]).toBe(true);
+    expect(reactPropsOf(codexSwitch)["aria-checked"]).toBe(true);
+    expect(reactPropsOf(claudeSwitch)["aria-checked"]).toBe(false);
 
     await clickSwitch(codexSwitch);
 
@@ -249,11 +249,11 @@ describe("PetExternalSessionsToggles — toggle interaction (global scope)", () 
     expect(projectPath).toBeUndefined();
     // The merge patch touches only the changed runtime.
     expect(patch).toEqual({
-      pet: { externalSessions: { visible: { codex: true } } },
+      pet: { externalSessions: { visible: { codex: false } } },
     });
   });
 
-  test("(c) a rejected write rolls the switch back to unchecked", async () => {
+  test("(c) a rejected write rolls the switch back to checked", async () => {
     ensureMiniDom();
     const fake = installFake({});
     fake.rejectUpdate = true;
@@ -264,7 +264,7 @@ describe("PetExternalSessionsToggles — toggle interaction (global scope)", () 
 
     expect(fake.updateArgs).toHaveLength(1);
     const [codexAfter] = switchButtons(container);
-    expect(reactPropsOf(codexAfter)["aria-checked"]).toBe(false);
+    expect(reactPropsOf(codexAfter)["aria-checked"]).toBe(true);
   });
 
   test("project switch resolves the global baseline and writes a force-off override", async () => {

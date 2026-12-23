@@ -72,7 +72,7 @@ test("a cold start restores both choices for the same approved identity only", a
 
   const cold = new PairedDisplayStore(d.storage, sha256);
   expect(cold.get(A)).toEqual({
-    source: { provider: "all", external: false },
+    source: { provider: "all", external: true },
     restored: false,
     appearanceReady: false,
   });
@@ -87,7 +87,7 @@ test("a cold start restores both choices for the same approved identity only", a
   for (const other of [B, A2]) {
     await cold.restore(other);
     expect(cold.get(other)).toEqual({
-      source: { provider: "all", external: false },
+      source: { provider: "all", external: true },
       restored: true,
       appearanceReady: true,
     });
@@ -103,6 +103,17 @@ test("a cold start restores both choices for the same approved identity only", a
     ],
   ]);
   expect(Object.keys(JSON.parse(text))).toEqual(["v", "scopes"]);
+});
+
+test("turning external sessions off is remembered against the default", async () => {
+  const d = disk();
+  const first = new PairedDisplayStore(d.storage, sha256);
+  await first.restore(A);
+  first.chooseSource(A, { provider: "all", external: false });
+  await first.flush();
+  const cold = new PairedDisplayStore(d.storage, sha256);
+  await cold.restore(A);
+  expect(cold.get(A).source).toEqual({ provider: "all", external: false });
 });
 
 test("a slow read never undoes a tap or a Host answer, and each side keeps its own field", async () => {
@@ -205,8 +216,8 @@ test("forgetting one identity or all of them is final, even with writes and read
   const late = store.beginAppearanceRead(A);
   const forgetting = store.forget(A);
   late("maki-sprite");
-  store.chooseSource(A, { provider: "codex", external: false });
-  expect(store.get(A)).toMatchObject({ source: { provider: "all", external: false } });
+  store.chooseSource(A, { provider: "all", external: true });
+  expect(store.get(A)).toMatchObject({ source: { provider: "all", external: true } });
   held.open();
   await forgetting;
   await store.flush();
@@ -274,8 +285,9 @@ test("only known enums are kept; damaged, foreign or unavailable storage degrade
     const d = disk(initial);
     const store = new PairedDisplayStore(d.storage, sha256);
     await store.restore(A);
+    // The damaged entry still says external sessions were turned off.
     expect(store.get(A)).toEqual({
-      source: { provider: "all", external: false },
+      source: { provider: "all", external: initial !== damaged },
       restored: true,
       appearanceReady: true,
     });

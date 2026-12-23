@@ -13,6 +13,7 @@ import type {
 import type { FocusDigestRequest } from "../../shared/focus-log.js";
 import { readFocusDigests, type FocusDigestsRead, type FocusReadNote } from "./focus-digests.js";
 import type { FocusNativeSession } from "./focus-native-sessions.js";
+import { externalSessionsHidden } from "../../shared/external-session-visibility.js";
 import { externalSessionPage, readMimiRecentSessions } from "./mimi-recent-sessions.js";
 import {
   readMimiSessionDirectory,
@@ -55,7 +56,7 @@ export function createMimiExternalActivity(
           scope === "project" ? cwd : undefined,
         ) as SettingsRecord;
       } catch {
-        return {};
+        return externalSessionsHidden(scope);
       }
     });
   /**
