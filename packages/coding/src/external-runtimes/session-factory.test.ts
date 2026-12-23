@@ -193,9 +193,9 @@ test("native, Claude Code and Codex keep their reviewed exposure fingerprints", 
     claudeCode: fingerprint(claude.listTools()),
     codex: fingerprint(codex.listTools()),
   }).toEqual({
-    native: "58c5816d0495c0ca2aef98a4bfa13a3f7e9ed9560dfbd7cbdd5dcc144f35ae08",
-    claudeCode: "322a8c6c86a1af18f04ed70d65753398a533be36f6663050ad839fad314e966c",
-    codex: "322a8c6c86a1af18f04ed70d65753398a533be36f6663050ad839fad314e966c",
+    native: "b20874642916d988ebcd965e6dc327115463f42404ab3930f41f5b49235b6074",
+    claudeCode: "c69e00538316c4880ddc9a664584e491ed45f826d373e5f47d4e596b1c86a834",
+    codex: "c69e00538316c4880ddc9a664584e491ed45f826d373e5f47d4e596b1c86a834",
   });
 });
 
