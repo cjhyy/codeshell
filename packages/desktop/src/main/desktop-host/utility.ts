@@ -16,12 +16,7 @@ import { HostRevokedError } from "./authority.js";
 import type { PetDispatchOptions } from "../pet/pet-dispatch-service.js";
 import { DeferredMemoryRecovery } from "../../host/composition/startup-memory-host.js";
 import { externalRuntimeWorkbench } from "../../host/composition/external-runtime-workbench.js";
-import {
-  listBackgroundWorkForUI,
-  cancelBackgroundWorkForUI,
-  observeBackgroundWorkChange,
-  isQuickChatSessionId,
-} from "@cjhyy/code-shell-core/internal";
+import { listBackgroundWorkForUI, cancelBackgroundWorkForUI, observeBackgroundWorkChange, isQuickChatSessionId } from "@cjhyy/code-shell-core/internal";
 import { HostedExternalRuntimeScopes } from "../../host/composition/external-runtime-scopes.js";
 import { serveExternalRuntimeControl } from "../../host/composition/external-runtime-control-port.js";
 import { createHostedExternalRuntime } from "../../host/composition/external-runtime-lifecycle.js";
@@ -47,7 +42,7 @@ import { HostedMimiChat, mimiSegmentDivider } from "../../host/composition/mimi-
 import { mimiClosureRowId, mimiCorrectedResult } from "../pet/mimi-chat-turn-rows.js";
 import { randomUUID } from "node:crypto";
 import { labFiles } from "../../host/composition/optimization-lab.js";
-import { hostedMarketplace } from "../../host/composition/marketplace.js";
+import {hostedMarketplace} from "../../host/composition/marketplace.js";
 import { agentDefinitionChanges } from "../../host/composition/agent-definitions.js";
 import { hostedProfileLibrary } from "../../host/composition/profile-library.js";
 import { configuredMcpProbe } from "../../host/composition/configured-mcp-probe.js";
@@ -90,11 +85,7 @@ import { HostAutomationRuns } from "../../host/composition/automation-run.js";
 import { ExternalRuntimeDirectory } from "../../host/composition/external-runtime-directory.js";
 import { createSeatbeltAcpExecution } from "../../host/composition/acp-seatbelt-execution.js";
 import { externalRuntimeSettingsOperation } from "../../host/composition/external-runtime-settings.js";
-import {
-  externalRuntimeEnabled,
-  externalRuntimeCatalogOperations,
-  warmExternalRuntimeCatalog,
-} from "../../host/composition/external-runtime-catalog.js";
+import { externalRuntimeEnabled, externalRuntimeCatalogOperations, warmExternalRuntimeCatalog } from "../../host/composition/external-runtime-catalog.js";
 import { MessageChannel, Worker } from "node:worker_threads";
 import { checkHostHealth } from "./health-check.js";
 import type { BusinessMethods } from "../../host/composition/business-calls.js";
@@ -143,13 +134,7 @@ import { notifySessionHistory } from "./session-history-notifications.js";
 import { startOutputLane } from "./output-lane.js";
 import { outputMethods } from "./output-methods.js";
 import { bindHostWorker } from "./host-worker.js";
-import {
-  SessionManager,
-  SettingsManager,
-  codeShellHome,
-  registerOpenRouterCatalogCache,
-  sessionsRoot,
-} from "@cjhyy/code-shell-core";
+import { SessionManager, SettingsManager, codeShellHome, registerOpenRouterCatalogCache, sessionsRoot } from "@cjhyy/code-shell-core";
 import { cookieFileOperations } from "../../host/composition/cookie-files.js";
 import { approvalLogOperations, kernelDecisionLog } from "../../host/composition/approval-log.js";
 import { approvalLogWorkbench } from "../../host/composition/approval-log-workbench.js";
@@ -196,11 +181,7 @@ const storage = openStateStorage(sessionsRoot(), {
   readerConfig: { historyDirectory, unassignedRoot: join(codeShellHome(), "no-repo") },
 });
 async function archiveState(id: string) {
-  const state = await (
-    await storage
-  ).request<
-    ReturnType<import("@cjhyy/code-shell-host/session-v2").SessionV2Directory["archiveState"]>
-  >("session-v2/archiveState", id);
+  const state = await (await storage).request<ReturnType<import("@cjhyy/code-shell-host/session-v2").SessionV2Directory["archiveState"]>>("session-v2/archiveState", id);
   if (!state) throw Error("Session archive unavailable");
   return state;
 }
@@ -284,9 +265,7 @@ const projection = new HostedMimiProjection({
   catalog: (options) => catalog.list(options),
   worker: () => worker,
   memory: async () => {
-    const stored = await (
-      await storage
-    ).request<MimiWorkSnapshot>("mimi/workMemory", { type: "snapshot" });
+    const stored = await (await storage).request<MimiWorkSnapshot>("mimi/workMemory",{type:"snapshot"});
     if (!stored) throw Error("Mimi work memory unavailable");
     return stored;
   },
@@ -295,24 +274,16 @@ const projection = new HostedMimiProjection({
     taskChanges.projection(update);
     parent.postMessage({ type: "mimi-projection", update });
   },
-  report: (operation, error) => console.warn("[Desktop Host] Mimi projection", operation, error),
+  report: (operation,error) => console.warn("[Desktop Host] Mimi projection",operation,error),
 });
-const attention = hostedMimiAttention(
-  projection,
-  async (call, permit) => {
-    const result = await (
-      await storage
-    ).request<string[]>("mimi/attentionReceipts", { call, permit });
-    if (!result) throw Error("Mimi attention storage unavailable");
-    return result;
-  },
-  (event) => parent.postMessage({ type: "mimi-attention", event }),
-  (error) => console.warn("[Desktop Host] Mimi attention", error),
-);
+const attention = hostedMimiAttention(projection, async (call, permit) => {
+  const result = await (await storage).request<string[]>("mimi/attentionReceipts", {call, permit});
+  if (!result) throw Error("Mimi attention storage unavailable");
+  return result;
+}, (event) => parent.postMessage({type: "mimi-attention", event}),
+  (error) => console.warn("[Desktop Host] Mimi attention", error));
 historyWorker.onExternalActivityChanged = () => projection.activityChanged();
-const profileLibrary = hostedProfileLibrary(storage, historyWorker, (options) =>
-  catalog.list(options),
-);
+const profileLibrary = hostedProfileLibrary(storage, historyWorker, (options) => catalog.list(options));
 const activities = hostedActivityHistory(historyWorker, storage);
 // Index usage receipts once startup has settled; reads stay correct meanwhile.
 void backfillUsageIndex(storage).catch((error) =>
@@ -351,30 +322,16 @@ const mimiTasks = new HostedMimiTasks(
 const segments = hostedMimiSegments(storage, historyWorker, (domain) =>
   parent.postMessage({ type: "mimi-records-changed", domain }),
 );
-const pluginCommandsChanged = (requestId: string) => {
+const pluginCommandsChanged=(requestId:string)=>{
   pluginEdits.changed(requestId);
   parent.postMessage({
-    type: "settings-committed",
-    requestId,
-    effects: {
-      panelApps: false,
-      git: false,
-      pet: false,
-      externalVisibility: false,
-      pluginCommands: true,
-    },
+    type:"settings-committed",requestId,effects:{panelApps:false,git:false,pet:false,externalVisibility:false,pluginCommands:true}
   });
 };
-const startupMemory = new DeferredMemoryRecovery(
-  new URL("./startup-memory-worker.mjs", import.meta.url),
-);
+const startupMemory = new DeferredMemoryRecovery(new URL("./startup-memory-worker.mjs", import.meta.url));
 const dreams = new HostDreamJobs(new URL("./dream-worker.mjs", import.meta.url));
-const skills = hostedSkills(new URL("./skill-worker.mjs", import.meta.url), pluginCommandsChanged);
-const marketplace = hostedMarketplace(
-  new URL("./marketplace-worker.mjs", import.meta.url),
-  (jobs) => parent.postMessage({ type: "plugin-jobs", jobs }),
-  pluginCommandsChanged,
-);
+const skills=hostedSkills(new URL("./skill-worker.mjs",import.meta.url),pluginCommandsChanged);
+const marketplace=hostedMarketplace(new URL("./marketplace-worker.mjs",import.meta.url),jobs=>parent.postMessage({type:"plugin-jobs",jobs}),pluginCommandsChanged);
 async function mimiBusiness(
   method: "mimi/tasks" | "mimi/records" | "mimi/turnStorage" | "mimi/rules" | "automation/command",
   input: unknown,
@@ -399,9 +356,8 @@ const followUps = hostedMimiFollowUps({
   inbox: (grant) => ({
     getSnapshot: () => readMimiList(storage, "inboxSnapshot"),
     addIfAbsentDurably: (id) =>
-      mimiBusiness("mimi/records", { action: "inboxClaim", args: [id] }, grant.signal) as Promise<
-        ReturnType<MimiRecords["inboxClaim"]>
-      >,
+      mimiBusiness("mimi/records", { action: "inboxClaim", args: [id] }, grant.signal) as
+        Promise<ReturnType<MimiRecords["inboxClaim"]>>,
   }),
 });
 const mimiChat = new HostedMimiChat({
@@ -461,11 +417,8 @@ function reportGitRoot(root: string) {
   parent.postMessage({ type: "git-root-observed", root });
   reportedGitRoots.add(root);
 }
-const externalTrust = new ExternalProjectTrust(
-  async (root) =>
-    (await (
-      await storage
-    ).request<"trusted" | "untrusted" | "unknown">("trust/readProjection", root)) ?? "unknown",
+const externalTrust = new ExternalProjectTrust(async (root) =>
+  (await (await storage).request<"trusted" | "untrusted" | "unknown">("trust/readProjection", root)) ?? "unknown",
 );
 const callExternalRuntime: import("../../shared/external-runtime-rpc.js").CallExternalRuntime = (
   route,
@@ -475,10 +428,7 @@ const callExternalRuntime: import("../../shared/external-runtime-rpc.js").CallEx
   if (!runtimeControl) throw Error("External runtime unavailable");
   return runtimeControl.call(route, input, signal);
 };
-const reserveWorkbenchCommit = (
-  context: import("./authority.js").HostRequestContext,
-  abort?: () => void,
-) => {
+const reserveWorkbenchCommit = (context: import("./authority.js").HostRequestContext, abort?: () => void) => {
   if (!server) throw new Error("Desktop Host unavailable");
   return server.reserveDocumentCommit(context.identity, context, abort);
 };
@@ -548,12 +498,7 @@ const runAdmissions = sessionRunAdmissions({
   async authority(sessionId) {
     const state = new SessionManager().readSessionState(sessionId);
     // A Quick Chat is the one ephemeral Session the directory holds.
-    if (
-      state &&
-      ((state.ephemeral && !isQuickChatSessionId(sessionId)) ||
-        state.parentSessionId ||
-        state.kind !== "work")
-    )
+    if (state && ((state.ephemeral && !isQuickChatSessionId(sessionId)) || state.parentSessionId || state.kind !== "work"))
       return "outside";
     // The directory's own archive mark decides; the disk flag is not an access boundary.
     return mobileSessionCommandAuthority(sessionId);
@@ -587,12 +532,8 @@ async function releaseLiveWorkspace(id: string) {
 }
 const directoryService = new SessionDirectoryService({
   ...directoryStorage(storage, sessionReadHostId),
-  async repair(ids) {
-    await index.projectDirectory?.(ids);
-  },
-  changed(id) {
-    void index.changed(id).catch(() => {});
-  },
+  async repair(ids) { await index.projectDirectory?.(ids); },
+  changed(id) { void index.changed(id).catch(() => {}); },
 });
 /**
  * Private Main pipe only. Prepare and settle require the output-history write
@@ -679,14 +620,9 @@ const sessionReads = sessionV2Methods(
       };
     },
     async external(workspaceCwd) {
-      return (
-        await runtimeCatalog["external-runtime/models"]({
-          searchPath: process.env.PATH ?? "",
-          workspaceCwd,
-          includeLocal: true,
-          presentationOnly: true,
-        })
-      ).map((row) => row.key);
+      return (await runtimeCatalog["external-runtime/models"]({
+        searchPath: process.env.PATH ?? "", workspaceCwd, includeLocal: true, presentationOnly: true,
+      })).map(row => row.key);
     },
   },
 );
@@ -695,15 +631,10 @@ const business = new HostBusinessCalls({
   "session/admitRun": async (request) => {
     const { admission } = await runAdmissions.admit(request);
     if (request.draftToken) {
-      const staged =
-        admission.creating &&
-        (await (
-          await storage
-        ).request("session-v2/stageDraftSettings", [
-          request.sessionId,
-          request.draftToken,
-          admission.initial ?? {},
-        ]));
+      const staged = admission.creating && (await (await storage).request(
+        "session-v2/stageDraftSettings",
+        [request.sessionId, request.draftToken, admission.initial ?? {}],
+      ));
       if (!staged) throw Error("手机会话草稿已失效。");
     }
     return admission;
@@ -744,11 +675,7 @@ const business = new HostBusinessCalls({
       draft,
     ),
   "mobile/sessionV2Reserve": ({ deviceId, params, draft }, grant) =>
-    sessionReads.mobileReserve(
-      params,
-      mobileSessionAuthority(deviceId, grant.assertCurrent),
-      draft,
-    ),
+    sessionReads.mobileReserve(params, mobileSessionAuthority(deviceId, grant.assertCurrent), draft),
   "mobile/sessionV2Reject": async (params, grant) => {
     grant.assertCurrent();
     await (await storage).request("session-v2/rejectInput", params);
@@ -757,8 +684,7 @@ const business = new HostBusinessCalls({
     index.readHistory(command),
   ),
   ...startupOperations(storage),
-  "sessions/quickChatCreated": async ({ sessionId }) =>
-    void (await creation.quickChatFork(sessionId)),
+  "sessions/quickChatCreated": async ({ sessionId }) => void (await creation.quickChatFork(sessionId)),
   ...cookieFileOperations(storage),
   "sources/addLinkedFiles": linkedFileSourceOperation(storage),
   "panels/taskModels": readPanelTaskModels,
@@ -775,27 +701,21 @@ const business = new HostBusinessCalls({
   "mobile/externalSessionPage": async (input) => {
     const request = parseExternalSessionPage(input);
     const projects = await getProjectStore().list();
-    const roots = projects.flatMap((project) => project.roots.map((root) => root.path));
-    return historyWorker.externalSessionPage({ request, roots });
+    const roots = projects.flatMap(project => project.roots.map(root => root.path));
+    return historyWorker.externalSessionPage({request, roots});
   },
   "mimi/recentSessions": (input) =>
     historyWorker.mimiRecentSessions(parseMimiRecentSessionsParams(input)),
-  "mimi/proactiveState": async (call, grant) => {
-    const db = await storage;
-    grant.assertCurrent();
-    const reply = await db.request<
-      import("../../shared/mimi-proactive-state.js").MimiProactiveReply
-    >("mimi/proactiveState", { call, permit: grant.permit });
-    if (!reply) throw Error("Mimi heartbeat state unavailable");
+  "mimi/proactiveState":async(call,grant)=>{
+    const db=await storage;grant.assertCurrent();
+    const reply=await db.request<import("../../shared/mimi-proactive-state.js").MimiProactiveReply>("mimi/proactiveState",{call,permit:grant.permit});
+    if(!reply)throw Error("Mimi heartbeat state unavailable");
     return reply;
   },
-  "mimi/conversationRoutes": async (call, grant) => {
-    const db = await storage;
-    grant.assertCurrent();
-    const reply = await db.request<
-      import("../../shared/mimi-conversation-routes.js").MimiRouteReply
-    >("mimi/conversationRoutes", { call, permit: grant.permit });
-    if (!reply) throw Error("Mimi conversation routes unavailable");
+  "mimi/conversationRoutes":async(call,grant)=>{
+    const db=await storage;grant.assertCurrent();
+    const reply=await db.request<import("../../shared/mimi-conversation-routes.js").MimiRouteReply>("mimi/conversationRoutes",{call,permit:grant.permit});
+    if(!reply)throw Error("Mimi conversation routes unavailable");
     if (
       (reply.value &&
         (call.method === "upsert" || call.method === "leave" || call.method === "suspend")) ||
@@ -804,14 +724,10 @@ const business = new HostBusinessCalls({
       parent.postMessage({ type: "mimi-rules-changed" });
     return reply;
   },
-  "mimi/noticeLedger": async (call, grant) => {
-    const db = await storage;
-    grant.assertCurrent();
-    const row = await db.request<import("../../shared/mimi-notice-ledger.js").NoticeLedgerReply>(
-      "mimi/noticeLedger",
-      { call, permit: grant.permit },
-    );
-    if (!row) throw Error("Mimi notice ledger unavailable");
+  "mimi/noticeLedger":async(call,grant)=>{
+    const db=await storage; grant.assertCurrent();
+    const row=await db.request<import("../../shared/mimi-notice-ledger.js").NoticeLedgerReply>("mimi/noticeLedger",{call,permit:grant.permit});
+    if(!row)throw Error("Mimi notice ledger unavailable");
     return row;
   },
   "mimi/ruleScheduler": (command) => ruleScheduler.run(command),
@@ -859,15 +775,10 @@ const business = new HostBusinessCalls({
   "automation/command": (cmd, grant) => scheduler.command(cmd, grant.permit, grant.signal),
   ...runtimeCatalog,
   "external-runtime/settings": externalRuntimeSettingsOperation(
-    runtimeDirectory,
-    externalRuntimeEnabled,
-    codeShellHome(),
-    hostRuntimePath.ready,
+    runtimeDirectory, externalRuntimeEnabled, codeShellHome(), hostRuntimePath.ready,
   ),
-  "external-runtime/session": (input, grant) =>
-    callExternalRuntime("external-runtime/session", input, grant.signal),
-  "external-runtime/goal": (input, grant) =>
-    callExternalRuntime("external-runtime/goal", input, grant.signal),
+  "external-runtime/session": (input, grant) => callExternalRuntime("external-runtime/session", input, grant.signal),
+  "external-runtime/goal": (input, grant) => callExternalRuntime("external-runtime/goal", input, grant.signal),
   ...roomReads.native,
   ...operations.methods,
   ...goalRecoveryOperations(storage),
@@ -875,9 +786,7 @@ const business = new HostBusinessCalls({
   ...memory,
   ...projectTrustOperations(storage, externalTrust, () => server?.notifySessionV2Revocation()),
   "transcripts/mobileInput": async (input) =>
-    (await (
-      await storage
-    ).request<"delivered" | "absent" | "unknown">("transcripts/mobileInput", input)) ?? "unknown",
+    (await (await storage).request<"delivered" | "absent" | "unknown">("transcripts/mobileInput", input)) ?? "unknown",
   "transcripts/context": transcriptContextOperation(storage),
   "focus/log": async (input, grant) => {
     const owner = await storage;
@@ -894,12 +803,11 @@ const business = new HostBusinessCalls({
       return index.changed(id);
     },
     () => output.drain(),
-    (id) => releaseDirectoryWorkspace(id, releaseLiveWorkspace),
+    id => releaseDirectoryWorkspace(id, releaseLiveWorkspace),
   ),
   ...projectRegistryOperations(
     storage,
-    (requestId, projects) =>
-      parent.postMessage({ type: "project-registry-committed", requestId, projects }),
+    (requestId, projects) => parent.postMessage({ type: "project-registry-committed", requestId, projects }),
     (sessionId) => server?.sessionV2WorkspaceChanged(sessionId),
   ),
   ...settingsOperations(storage, (requestId, effects) =>
@@ -913,9 +821,9 @@ const index = createSessionIndex(sessionsRoot(), {
 });
 // One startup pass proves every registered Session's directory facts and
 // projects publications a notification missed. Lists never open those files.
-void directoryService
-  .reconcile()
-  .catch((error) => console.warn("[Desktop Host] session directory reconcile", error));
+void directoryService.reconcile().catch((error) =>
+  console.warn("[Desktop Host] session directory reconcile", error),
+);
 const catalog = new DesktopSessionListVisibility(index);
 const terminals = hostedTerminals(
   () => server!,
@@ -930,7 +838,8 @@ let worker: ReturnType<typeof bindHostWorker> | undefined;
 // Output appends get their own thread instead of the shared storage queue.
 const outputLane = startOutputLane(
   sessionsRoot(),
-  (workerData) => new Worker(new URL("./output-lane-worker.mjs", import.meta.url), { workerData }),
+  (workerData) =>
+    new Worker(new URL("./output-lane-worker.mjs", import.meta.url), { workerData }),
 );
 function failSessionOutput(error: unknown): never {
   // An append failure requires a new epoch. Clients recover from their durable cursor.
@@ -958,17 +867,9 @@ const output = new HostOutput(
   failSessionOutput,
 );
 
-const runtimePorts = new HostedExternalRuntimePorts(
-  () => output.drain(),
-  historyFence,
-  externalTrust,
-);
+const runtimePorts = new HostedExternalRuntimePorts(() => output.drain(), historyFence, externalTrust);
 
-const runtimeScopes = new HostedExternalRuntimeScopes(
-  runtimePorts,
-  () => output.drain(),
-  hostRuntimePath.ready,
-);
+const runtimeScopes = new HostedExternalRuntimeScopes(runtimePorts, () => output.drain(), hostRuntimePath.ready);
 let runtimeControl: ReturnType<typeof serveExternalRuntimeControl> | undefined;
 
 parent.on("message", ({ data, ports }) => {
@@ -990,28 +891,17 @@ parent.on("message", ({ data, ports }) => {
   }
   if (!ports.length && isRpcRequest(data) && data.method === "host/checkOutputRecoveryFence") {
     const { sessionId, token } = data.params ?? {};
-    parent.postMessage({
-      jsonrpc: "2.0",
-      id: data.id,
-      result:
-        typeof sessionId === "string" &&
-        typeof token === "string" &&
-        historyFence.owns(sessionId, token),
-    });
+    parent.postMessage({ jsonrpc: "2.0", id: data.id, result: typeof sessionId === "string" &&
+      typeof token === "string" && historyFence.owns(sessionId, token) });
     return;
   }
   if (!ports.length && isRpcRequest(data) && data.method === "host/outputRecoveryRegistration") {
     void outputRecoveryRegistration(data.params).then(
       (result) => parent.postMessage({ jsonrpc: "2.0", id: data.id, result }),
-      (error) =>
-        parent.postMessage({
-          jsonrpc: "2.0",
-          id: data.id,
-          error: {
-            code: -32603,
-            message: error instanceof Error ? error.message : "Output recovery registration failed",
-          },
-        }),
+      (error) => parent.postMessage({ jsonrpc: "2.0", id: data.id, error: {
+        code: -32603,
+        message: error instanceof Error ? error.message : "Output recovery registration failed",
+      } }),
     );
     return;
   }
@@ -1040,93 +930,48 @@ parent.on("message", ({ data, ports }) => {
     );
     return;
   }
-  if (
-    isDesktopHostControl(data) &&
-    data.type === "im-gateway-port" &&
-    server &&
-    ports.length === 1 &&
-    !im
-  ) {
+  if (isDesktopHostControl(data) && data.type === "im-gateway-port" && server && ports.length === 1 && !im) {
     im = bindImGateway(electronPrivatePort(ports[0]));
     return;
   }
-  if (
-    isDesktopHostControl(data) &&
-    data.type === "mimi-dispatch-port" &&
-    server &&
-    ports.length === 1
-  ) {
+  if (isDesktopHostControl(data) && data.type === "mimi-dispatch-port" && server && ports.length === 1) {
     mimiDispatch.bind(electronPrivatePort(ports[0]));
     return;
   }
-  if (
-    isDesktopHostControl(data) &&
-    data.type === "mimi-tasks-port" &&
-    server &&
-    ports.length === 1
-  ) {
+  if (isDesktopHostControl(data) && data.type === "mimi-tasks-port" && server && ports.length === 1) {
     mimiTasks.bind(electronPrivatePort(ports[0]));
     return;
   }
-  if (
-    isDesktopHostControl(data) &&
-    data.type === "external-runtime-control-port" &&
-    server &&
-    ports.length === 1
-  ) {
+  if (isDesktopHostControl(data) && data.type === "external-runtime-control-port" && server && ports.length === 1) {
     if (runtimeControl) ports[0].close();
     else {
-      const connection = serveExternalRuntimeControl(
-        electronPrivatePort(ports[0]),
-        (callbacks) =>
-          createHostedExternalRuntime(
-            runtimeScopes,
-            callbacks,
-            output,
-            failSessionOutput,
-            historyFence,
-            () =>
-              new SettingsManager(resolveNoRepoCwd(), "full").getForScope("user").featureFlags ??
-              {},
-            (input) => historyWorker.externalMemoryIndex(input),
-            (id, args) => mimiDispatch.requestImmediateDelegation(id, { ...args }),
-            runtimeDirectory,
-            join(process.argv[2], "..", "mobile-remote", "room-processes"),
-            titles,
-            {
-              external: creation.external.bind(creation),
-              failed: creation.failed,
-              confirmRuntime,
-              externalDraft: async (sessionId, inputId, token) =>
-                (await storage).request("session-v2/externalDraft", { sessionId, inputId, token }),
-            },
-            (id, args) => mimiDispatch.readSessions(id, args),
-            admitLocalRun,
-          ),
-        runtimeScopes,
+      const connection = serveExternalRuntimeControl(electronPrivatePort(ports[0]), callbacks =>
+      createHostedExternalRuntime(runtimeScopes, callbacks, output, failSessionOutput, historyFence,
+        () => new SettingsManager(resolveNoRepoCwd(), "full").getForScope("user").featureFlags ?? {},
+        (input) => historyWorker.externalMemoryIndex(input),
+        (id,args) => mimiDispatch.requestImmediateDelegation(id,{...args}), runtimeDirectory,
+        join(process.argv[2], "..", "mobile-remote", "room-processes"),
+        titles,
         {
-          list: async () =>
-            listBackgroundWorkForUI("task-inbox", { scope: "all" }).filter(
-              (entry) => entry.canCancel,
-            ),
-          cancel: cancelBackgroundWorkForUI,
-          observe: observeBackgroundWorkChange,
+          external: creation.external.bind(creation), failed: creation.failed, confirmRuntime,
+          externalDraft: async (sessionId, inputId, token) =>
+            (await storage).request("session-v2/externalDraft", { sessionId, inputId, token }),
         },
-      );
+        (id, args) => mimiDispatch.readSessions(id, args),
+        admitLocalRun,
+      ),
+      runtimeScopes, {
+        list: async () => listBackgroundWorkForUI("task-inbox", {scope: "all"}).filter(entry => entry.canCancel),
+        cancel: cancelBackgroundWorkForUI,
+        observe: observeBackgroundWorkChange,
+      });
       runtimeControl = connection;
-      const retire = () => {
-        if (runtimeControl === connection) runtimeControl = undefined;
-      };
+      const retire = () => { if (runtimeControl === connection) runtimeControl = undefined; };
       void connection.closed.then(retire, retire);
     }
     return;
   }
-  if (
-    isDesktopHostControl(data) &&
-    data.type === "external-runtime-port" &&
-    server &&
-    ports.length === 1
-  ) {
+  if (isDesktopHostControl(data) && data.type === "external-runtime-port" && server && ports.length === 1) {
     runtimePorts.bind(data.id, data.sessionId, data.mainRoot, electronPrivatePort(ports[0]));
     return;
   }
@@ -1155,7 +1000,7 @@ parent.on("message", ({ data, ports }) => {
       models: () =>
         runtimeCatalog["external-runtime/models"]({ searchPath: process.env.PATH ?? "" }),
       async beforeTurn(sessionId) {
-        if ((await sessionArchiveTime(sessionId)) !== undefined) throw Error("Room is archived");
+        if (await sessionArchiveTime(sessionId) !== undefined) throw Error("Room is archived");
       },
       codexRoomLaunch: desktopCodexRoomLaunch(runtimeDirectory),
       claudeRoomLaunch: desktopClaudeRoomLaunch(runtimeDirectory),
@@ -1218,9 +1063,7 @@ parent.on("message", ({ data, ports }) => {
   if (isDesktopHostControl(data) && data.type === "shutdown") {
     stopping = true;
     taskRefreshPorts.port1.close();
-    const closingRuntime = (runtimeControl?.close() ?? Promise.resolve()).finally(() =>
-      runtimePorts.close(),
-    );
+    const closingRuntime = (runtimeControl?.close() ?? Promise.resolve()).finally(() => runtimePorts.close());
     ruleScheduler.coordinator.stop();
     closeRemoteTerminals?.();
     terminals.close();
@@ -1233,26 +1076,24 @@ parent.on("message", ({ data, ports }) => {
     // Start Git cancellation before waiting for scheduled work. Wait for both
     // owners even if another service fails to close.
     const closingMarketplace = marketplace.close();
-    const closingServices = scheduler
-      .close()
-      .then(() =>
-        Promise.all([
-          index.close(),
-          historyWorker.close(),
-          skills.close(),
-          dreams.close(),
-          startupMemory.close(),
-          mimiDispatch.close(),
-          followUps.close(),
-          mimiTasks.close(),
-          projection.close(),
-          worker?.close(),
-          automation.close(),
-          remote?.close(),
-          im?.close(),
-          mediaProtocol.close(),
-        ]),
-      );
+    const closingServices = scheduler.close().then(() =>
+      Promise.all([
+        index.close(),
+        historyWorker.close(),
+        skills.close(),
+        dreams.close(),
+        startupMemory.close(),
+        mimiDispatch.close(),
+        followUps.close(),
+        mimiTasks.close(),
+        projection.close(),
+        worker?.close(),
+        automation.close(),
+        remote?.close(),
+        im?.close(),
+        mediaProtocol.close(),
+      ]),
+    );
     void Promise.allSettled([closingMarketplace, closingServices, closingRuntime])
       .then((closures) => {
         for (const result of closures) if (result.status === "rejected") throw result.reason;
