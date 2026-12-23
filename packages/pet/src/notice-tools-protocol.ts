@@ -9,7 +9,9 @@
  *   - {@link PET_NOTICES_QUERY_ACTION} with {@link PetNoticesQuery};
  *   - {@link PET_TRIGGERS_QUERY_ACTION} with `{ includeEnded?: boolean }`;
  *   - {@link PET_NOTIFICATION_SETTINGS_QUERY_ACTION} with `{}`.
- * Changes are deferred host actions (`noticeTriggerMutation`,
+ * One synchronous change: {@link PET_NOTICE_ACT_ACTION} with
+ * {@link PetNoticeActRequest}, on an item of the turn's openNotices.
+ * Other changes are deferred host actions (`noticeTriggerMutation`,
  * `notificationSettingsMutation`) the host runs after the turn.
  */
 
@@ -17,6 +19,7 @@ import { isPetLongTaskStatus, type PetLongTaskStatus } from "./long-task.js";
 
 export const PET_DELEGATED_TASKS_QUERY_ACTION = "pet.tasks.query";
 export const PET_NOTICES_QUERY_ACTION = "pet.notices.query";
+export const PET_NOTICE_ACT_ACTION = "pet.notices.act";
 export const PET_TRIGGERS_QUERY_ACTION = "pet.triggers.query";
 export const PET_NOTIFICATION_SETTINGS_QUERY_ACTION = "pet.notifications.read";
 
@@ -41,6 +44,28 @@ export const PET_NOTICES_MAX_LIMIT = 30;
 export const PET_NOTICE_TEXT_MAX = 600;
 /** A snooze holds non-decision notices for at most a day. */
 export const PET_SNOOZE_MAX_MINUTES = 24 * 60;
+
+/** What an open notice item can be asked to do (each item lists its own). */
+export const PET_NOTICE_ACT_VERBS = [
+  "continue",
+  "reply",
+  "retry",
+  "stop",
+  "open",
+  "confirm",
+] as const;
+export type PetNoticeActVerb = (typeof PET_NOTICE_ACT_VERBS)[number];
+export const PET_NOTICE_ACT_TEXT_MAX = 12_000;
+
+export interface PetNoticeActRequest {
+  /** The item's ref from the runtime context's openNotices. */
+  ref: string;
+  action: PetNoticeActVerb;
+  /** reply: what the Session is told. */
+  text?: string;
+  /** open: which artifact (1-based). */
+  index?: number;
+}
 
 export interface PetNoticesQuery {
   kinds?: PetNoticeKind[];
@@ -138,6 +163,30 @@ export function isPetNoticeKind(value: unknown): value is PetNoticeKind {
   return (PET_NOTICE_KINDS as readonly unknown[]).includes(value);
 }
 
+const NOTICE_REF = /^[0-9A-F]{12}$/u;
+
+/** A NoticeAction call as the host accepts it; undefined when malformed. */
+export function parsePetNoticeAct(value: unknown): PetNoticeActRequest | undefined {
+  if (!isRecord(value) || !onlyKeys(value, ["ref", "action", "text", "index"])) return undefined;
+  const { ref, action, text, index } = value;
+  if (typeof ref !== "string" || !NOTICE_REF.test(ref)) return undefined;
+  if (!(PET_NOTICE_ACT_VERBS as readonly unknown[]).includes(action)) return undefined;
+  if (
+    action === "reply"
+      ? typeof text !== "string" || !text.trim() || text.length > PET_NOTICE_ACT_TEXT_MAX
+      : text !== undefined
+  )
+    return undefined;
+  if (index !== undefined && (action !== "open" || !inRange(index, { min: 1, max: 99 })))
+    return undefined;
+  return {
+    ref,
+    action: action as PetNoticeActVerb,
+    ...(text !== undefined ? { text: text as string } : {}),
+    ...(index !== undefined ? { index: index as number } : {}),
+  };
+}
+
 /** The Notices query as the host accepts it; undefined when malformed. */
 export function parsePetNoticesQuery(value: unknown): PetNoticesQuery | undefined {
   if (!isRecord(value) || !onlyKeys(value, ["kinds", "sessionId", "since", "until", "limit"]))
@@ -188,8 +237,7 @@ export function parsePetDelegatedTasksQuery(value: unknown): PetDelegatedTasksQu
     return undefined;
   if (sessionId !== undefined && (typeof sessionId !== "string" || !OPAQUE_ID.test(sessionId)))
     return undefined;
-  if (status !== undefined && !isPetLongTaskStatus(status))
-    return undefined;
+  if (status !== undefined && !isPetLongTaskStatus(status)) return undefined;
   if (query !== undefined && (typeof query !== "string" || !query.trim() || query.length > 128))
     return undefined;
   if (since !== undefined && !isEpoch(since)) return undefined;

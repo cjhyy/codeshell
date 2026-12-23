@@ -8,7 +8,6 @@ import {
   createNoticeActionExecutor,
   type NoticeActionControls,
   type NoticeActionRequest,
-  type NoticeHandoff,
   type NoticeLiveGoal,
 } from "./pet-notice-actions";
 import { PetNoticeLedger } from "./pet-notice-ledger";
@@ -145,7 +144,7 @@ describe("arming a notice", () => {
     const h = harness();
     const code = await h.notify({ family: "goal", goalId: "goal-1", revision: 3 });
     expect(h.im[0]!.body).toBe(
-      "「登录页」需要你决定：用哪个方案？\n直接回我要对它说的话就行；也可以让它停下，或交给 Mimi。",
+      "「登录页」需要你决定：用哪个方案？\n直接回我要对它说的话就行；也可以让它停下。",
     );
     expect(h.im[0]!.body).not.toContain(code);
     expect(h.im[0]!.nonDirect).toBe("「登录页」需要你决定：用哪个方案？");
@@ -166,7 +165,7 @@ describe("arming a notice", () => {
       { family: "failure", retry: true },
       { kind: "session.failed", body: "Mimi：这次没做完。" },
     );
-    expect(h.im[0]!.body).toBe("Mimi：这次没做完。\n要重试，还是交给 Mimi？直接回我就行。");
+    expect(h.im[0]!.body).toBe("Mimi：这次没做完。\n要重试，或让我看看怎么回事，直接回我就行。");
   });
 
   test("open items in one chat are numbered ①②; one alone carries no number", async () => {
@@ -247,7 +246,7 @@ describe("recheck before acting", () => {
   test("reply without words asks for them", async () => {
     const h = harness();
     const code = await h.notify({ family: "goal", goalId: "goal-1", revision: 3 });
-    expect(await h.run(code, "reply")).toContain("直接回我那句话");
+    expect(await h.run(code, "reply")).toContain("没有要转达的话");
     expect(h.calls.sent).toHaveLength(0);
   });
 
@@ -336,7 +335,7 @@ describe("actions", () => {
     const h = harness();
     h.state.goal = null;
     const code = await h.notify({ family: "limit", reason: "limit" });
-    expect(h.im[0]!.body).toContain("回我“继续”就接着做；也可以让它停下，或交给 Mimi。");
+    expect(h.im[0]!.body).toContain("回我“继续”就接着做；也可以让它停下。");
     expect(await h.run(code, "continue")).toBe("已让会话接着做。");
     expect(h.calls.sent).toEqual([
       {
@@ -390,30 +389,7 @@ describe("actions", () => {
 
     h.state.lastUser = undefined;
     const none = await h.notify({ family: "failure", retry: true });
-    expect(await h.run(none, "retry")).toContain("要交给 Mimi 处理吗");
-  });
-
-  test("handoff gives Mimi's turn the notice's data, once; never from a bound chat", async () => {
-    const h = harness();
-    const code = await h.notify({ family: "goal", goalId: "goal-1", revision: 3 });
-    expect(await h.run(code, "handoff", { handoff: false })).toContain("/mimi");
-    const reply = (await h.run(code, "handoff", { message: "你看着办" })) as NoticeHandoff;
-    expect(reply.handoff).toContain('"ownerSaid":"你看着办"');
-    expect(reply.handoff).toContain('"sessionId":"work-1"');
-    expect(reply.handoff).toContain('"question":"用哪个方案？"');
-    expect(reply.handoff).not.toContain(code);
-    // Not used until Mimi's turn is dispatched; meanwhile nobody else takes it.
-    expect(h.ledger.byActionCode(code)!.actions!.usedAt).toBeUndefined();
-    expect(await h.run(code, "handoff")).toBe("这件事正在处理，请稍等。");
-    reply.abandoned();
-    const again = (await h.run(code, "handoff")) as NoticeHandoff;
-    const marking = again.dispatched();
-    // The caller's finally after a dispatched turn frees nothing.
-    again.abandoned();
-    expect(await h.run(code, "handoff")).toBe("这件事正在处理，请稍等。");
-    await marking;
-    expect(h.ledger.byActionCode(code)!.actions!.usedAt).toBe(NOON);
-    expect(await h.run(code, "handoff")).toBe("这件事已经处理过了，没有再执行。");
+    expect(await h.run(none, "retry")).toContain("找不到上一条消息");
   });
 });
 
@@ -506,7 +482,9 @@ describe("open", () => {
       artifacts: [{ kind: "url", url: "https://preview.example.com/x" }],
     });
     expect(await h.run(code, "confirm")).toBe("这件事不能这样处理，没有执行。");
-    expect(await h.run(code, "open")).toBe("要打开 `preview.example.com` 吗？回我一声就打开。");
+    expect(await h.run(code, "open")).toContain(
+      "还没打开：要先问主人是否打开 `preview.example.com`",
+    );
     expect(h.calls.links).toEqual([]);
     expect(h.ledger.byActionCode(code)!.actions!.confirm).toEqual({
       item: 1,

@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import type { NoticeRecord } from "./pet-notice-ledger.js";
+import { isOpenActions } from "./pet-notice-slots.js";
 import {
   actionHints,
   actionVerbs,
@@ -73,10 +75,10 @@ describe("ids, actions and the reply line", () => {
   });
 
   test("each family offers its actions; a pending link adds confirm", () => {
-    expect(actionVerbs(actions({ family: "goal" }))).toEqual(["reply", "stop", "handoff"]);
-    expect(actionVerbs(actions({ family: "limit" }))).toEqual(["continue", "stop", "handoff"]);
-    expect(actionVerbs(actions({ family: "failure", retry: true }))).toEqual(["retry", "handoff"]);
-    expect(actionVerbs(actions({ family: "failure" }))).toEqual(["handoff"]);
+    expect(actionVerbs(actions({ family: "goal" }))).toEqual(["reply", "stop"]);
+    expect(actionVerbs(actions({ family: "limit" }))).toEqual(["continue", "stop"]);
+    expect(actionVerbs(actions({ family: "failure", retry: true }))).toEqual(["retry"]);
+    expect(actionVerbs(actions({ family: "failure" }))).toEqual([]);
     expect(actionVerbs(actions({ family: "open" }))).toEqual(["open"]);
     expect(actionVerbs(actions({ family: "open", confirm: { item: 1, expiresAt: 5 } }))).toEqual([
       "open",
@@ -107,17 +109,19 @@ describe("ids, actions and the reply line", () => {
   });
 });
 
-describe("Mimi's own messages", () => {
-  test("a notice item is not tied to a Session and can only be put off, quietly", () => {
+describe("a brief an older build stored as put-off-able", () => {
+  test("is still read, so its ledger is not rejected", () => {
     const item = { code: CODE, family: "notice", expiresAt: 1_000 };
-    expect(parseNoticeActions(item)).toEqual(item);
+    expect(parseNoticeActions(item)).toEqual(item as never);
     expect(parseNoticeActions({ ...item, slot: { channel: "wechat", ordinal: 2 } })).toBeDefined();
     // Session fields do not belong on it.
     expect(parseNoticeActions({ ...item, sessionId: "work-1", runtime: "native" })).toBeUndefined();
     expect(parseNoticeActions({ ...item, code: "bad" })).toBeUndefined();
-    expect(actionVerbs({ family: "notice" })).toEqual(["defer"]);
-    // No hint line: the message reads as it is.
-    expect(actionHints({ family: "notice" })).toBe("");
+  });
+
+  test("is never open: the message asks nothing of the owner", () => {
+    const actions = { code: CODE, family: "notice" as const, expiresAt: 1_000 };
+    expect(isOpenActions({ createdAt: 0, actions } as NoticeRecord, 10)).toBe(false);
   });
 });
 

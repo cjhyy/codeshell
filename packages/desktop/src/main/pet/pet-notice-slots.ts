@@ -36,6 +36,8 @@ interface OpenSlot {
  */
 export function isOpenActions(record: NoticeRecord, now: number): boolean {
   const actions = record.actions;
+  // Older briefs and heartbeats: they were put-off-able, and ask nothing now.
+  if (actions?.family === "notice") return false;
   if (!actions || now >= actions.expiresAt || actions.closedAt !== undefined) return false;
   if (actions.family === "open") return now - record.createdAt < NOTICE_OPEN_ITEM_TTL_MS;
   return actions.usedAt === undefined;

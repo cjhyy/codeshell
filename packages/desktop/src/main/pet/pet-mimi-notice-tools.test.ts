@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   PET_DELEGATED_TASKS_QUERY_ACTION,
+  PET_NOTICE_ACT_ACTION,
   PET_NOTICES_QUERY_ACTION,
   PET_NOTIFICATION_SETTINGS_QUERY_ACTION,
   PET_TRIGGERS_QUERY_ACTION,
@@ -156,7 +157,15 @@ function fixture() {
   });
   const handlers = new Map<string, HostActionHandler>();
   const ledger = new PetNoticeLedger({ path: join(dir, "mimi-ledger.json"), now: () => clock });
+  const acted: unknown[] = [];
   const tools = wireMimiNoticeTools({
+    noticeActions: () => ({
+      noticeState: async () => ({ open: [], answered: [] }),
+      actOnNotice: async (request) => {
+        acted.push(request);
+        return "已让会话接着做。";
+      },
+    }),
     bridge: {
       setHostActionHandler: (action, handler) => {
         handlers.set(action, handler);
@@ -178,7 +187,17 @@ function fixture() {
     now: () => clock,
     timezoneOffsetMin: () => OFFSET,
   });
-  return { wiring: created, controls, settings, writes, focusWrites, handlers, ledger, tools };
+  return {
+    acted,
+    wiring: created,
+    controls,
+    settings,
+    writes,
+    focusWrites,
+    handlers,
+    ledger,
+    tools,
+  };
 }
 
 function draft(overrides: Partial<NoticeRecordInput> = {}): NoticeRecordInput {
@@ -233,6 +252,33 @@ test("task history resolves only during an owner turn and rejects extra argument
     "Invalid delegated task query",
   );
   expect(await query(MIMI, { limit: 1 })).toEqual({ tasks: [] });
+});
+
+test("Mimi acts on an open notice only in the owner's turn; a link waits for a later message", async () => {
+  const f = fixture();
+  const act = f.handlers.get(PET_NOTICE_ACT_ACTION)!;
+  const ref = "AAAAAAAAAAAA";
+  await expect(act(MIMI, { ref, action: "continue" })).rejects.toThrow("only in the owner's turn");
+  f.tools.turnGate.begin(MIMI, false);
+  await expect(act(MIMI, { ref, action: "continue" })).rejects.toThrow("only in the owner's turn");
+  f.tools.turnGate.begin(MIMI, true);
+  await expect(act(SID, { ref, action: "continue" })).rejects.toThrow("only Mimi");
+  await expect(act(MIMI, { ref, action: "approve" })).rejects.toThrow("invalid notice action");
+  expect(f.acted).toEqual([]);
+  expect(await act(MIMI, { ref, action: "continue" })).toEqual({ result: "已让会话接着做。" });
+  await act(MIMI, { ref, action: "open", index: 2 });
+  // The same turn cannot also agree for the owner.
+  expect(await act(MIMI, { ref, action: "confirm" })).toEqual({
+    result: expect.stringContaining("下一条消息"),
+  });
+  expect(f.acted).toEqual([
+    { code: ref, action: "continue" },
+    { code: ref, action: "open", index: 2 },
+  ]);
+  f.tools.turnGate.end(MIMI);
+  f.tools.turnGate.begin(MIMI, true);
+  await act(MIMI, { ref, action: "confirm" });
+  expect(f.acted.at(-1)).toEqual({ code: ref, action: "confirm" });
 });
 
 describe("Notices query", () => {
@@ -318,7 +364,7 @@ describe("Notices query", () => {
         kind: "session.failed",
         dedupeKey: "fail:1",
         facts: { title: "修登录", error: "编译失败", target: { kind: "owner" } },
-        body: "② 「修登录」没做完：编译失败\n要重试，还是交给 Mimi？直接回我就行。",
+        body: "② 「修登录」没做完：编译失败\n要重试，或让我看看怎么回事，直接回我就行。",
         actions: {
           family: "failure",
           code: "ABCDEF012345",

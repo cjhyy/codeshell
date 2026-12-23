@@ -13,6 +13,8 @@ import { createOwnerReplyHandling } from "../pet/pet-notice-action-controls.js";
 import { createPetExternalReplyModel } from "../pet/pet-external-reply-model.js";
 import { dlog } from "../desktop-logger.js";
 import { approvalLogSink, type ApprovalLogCall } from "../../shared/approval-log.js";
+import type { MimiChatPage, MimiChatReadInput } from "../../shared/mimi-chat.js";
+import { recentChatLines, RECENT_CHAT_READ } from "../pet/pet-im-reply-context.js";
 import type { MimiShellOptions, NativeMimiHost, MimiBoundTasks } from "./mimi-shell-types.js";
 export function startMimiDecisions({
   lastUserMessage,
@@ -24,7 +26,10 @@ export function startMimiDecisions({
   longTaskCoordinator,
   currentSession,
   callBusiness,
+  readChat,
 }: {
+  /** Mimi's chat, for what a short IM reply refers to. */
+  readChat(input: MimiChatReadInput): Promise<MimiChatPage>;
   lastUserMessage(sessionId: string): Promise<string | undefined>;
   /** The Host's private append: an owner's IM answer is kept in its approval log. */
   callBusiness: ApprovalLogCall<"approvalLog/append">;
@@ -83,7 +88,8 @@ export function startMimiDecisions({
     nudges: [notices.decisions.onBlocked],
     onAwayChange: notices.decisions.onAwayChange,
     onError: (error) => dlog("main", "pet.im-decision.failed", { error: String(error) }),
-    // Owner replies are read by a model against the open items (no text patterns).
+    recent: async () => recentChatLines(await readChat({ limit: RECENT_CHAT_READ })),
+    // While an approval or a question waits, a model reads whether a message answers it (no text patterns).
     ...createOwnerReplyHandling({
       router: notices.router,
       openHosts: () => notices.settingsView().openHosts ?? [],

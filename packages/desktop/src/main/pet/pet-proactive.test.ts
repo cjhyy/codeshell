@@ -196,9 +196,10 @@ describe("briefs", () => {
     expect(f.h.submitted).toMatchObject([
       { kind: "brief.morning", priority: "P1", target: { kind: "owner" }, channel: "auto" },
     ]);
-    expect(f.h.ownerSends.map((send) => send.text)).toEqual([
-      "早！\n- 【完成】登录修好了\n今天先做哪个？",
-    ]);
+    expect(f.h.ownerSends.map((send) => send.text)).toEqual(["早！\n- 【完成】登录修好了"]);
+    // A plain notice: nothing in the chat waits on an answer to it.
+    expect(f.h.submitted[0]!.actions).toBeUndefined();
+    expect(await f.h.wiring.router.openActionItems("wechat")).toEqual([]);
     // The records went to the model as data, with refs.
     expect(JSON.parse(f.calls[0]!.user).records[0]).toMatchObject({ ref: "r1", type: "done" });
     // The notice keeps what each line pointed at, for Mimi's Notices tool.

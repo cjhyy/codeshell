@@ -22,6 +22,7 @@ export type NativeMimiServices = Required<
     | "taskInbox"
     | "validateFollowUpContinuation"
     | "recentProactive"
+    | "noticeState"
     | "noticeTurns"
     | "hostActions"
     | "listFollowUps"

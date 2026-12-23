@@ -4,12 +4,12 @@ import type { PetLongTaskArtifact } from "@cjhyy/code-shell-pet";
 
 /**
  * Open items on owner notices (design §7 / §9, phase 2b). A notice about a
- * stuck, failed or finished Session can be answered from the owner's private
- * IM chat in their own words ("继续吧", "交给 Mimi", "打开看看"): the reply is
- * read by a model against the open items of that conversation, never by a
- * text pattern (pet-notice-reply-interpreter.ts). What the item may do, its
- * internal code and its one-shot state live on the notice's ledger record
- * (`NoticeRecord.actions`), apart from decision prompts (`prompt`).
+ * stuck, failed or finished Session can be acted on from the owner's private
+ * IM chat in their own words ("继续吧", "停了吧", "打开看看"): Mimi sees the
+ * items open in that conversation with each message and calls NoticeAction
+ * when the owner asks for one. What the item may do, its internal code and its
+ * one-shot state live on the notice's ledger record (`NoticeRecord.actions`),
+ * apart from decision prompts (`prompt`).
  *
  * This module is pure: types, the stored shape's parser, the internal code,
  * the item's natural reply line, and artifact collection for "打开" (from
@@ -17,20 +17,11 @@ import type { PetLongTaskArtifact } from "@cjhyy/code-shell-pet";
  */
 
 export type NoticeActionFamily = "goal" | "limit" | "failure" | "open" | "notice";
-/** The families tied to one work Session (all but Mimi's own `notice`). */
+/** The families tied to one work Session. `notice` is only read from older ledgers. */
 export type SessionActionFamily = Exclude<NoticeActionFamily, "notice">;
 export type NoticeActionRuntime = "native" | "external";
 /** What an open item can be asked to do (the model picks one of an item's own). */
-export type NoticeActionVerb =
-  | "reply"
-  | "stop"
-  | "continue"
-  | "retry"
-  | "handoff"
-  | "open"
-  | "confirm"
-  /** Put a brief or heartbeat message off ("现在别说，明早再说"). */
-  | "defer";
+export type NoticeActionVerb = "reply" | "stop" | "continue" | "retry" | "open" | "confirm";
 
 /** Where an item went out over IM and its number there (①②③, stable while it is open). */
 export interface NoticeSlot {
@@ -59,8 +50,8 @@ interface NoticeActionsBase {
 }
 
 /**
- * Mimi's own message (a brief, a heartbeat): the owner may put it
- * off ("明早再说"). Not tied to a Session.
+ * What older builds stored on a brief or heartbeat so it could be put off.
+ * Such records are still read, but never open: those messages ask nothing.
  */
 export interface MimiNoticeActions extends NoticeActionsBase {
   family: "notice";
@@ -89,9 +80,7 @@ export interface SessionNoticeActions extends NoticeActionsBase {
 
 type RouterSet = "code" | "expiresAt" | "usedAt" | "closedAt" | "confirm" | "slot";
 /** What a notice asks for; the router gives it its code and expiry when it records it. */
-export type NoticeActionsInput =
-  | Omit<SessionNoticeActions, RouterSet>
-  | Omit<MimiNoticeActions, RouterSet>;
+export type NoticeActionsInput = Omit<SessionNoticeActions, RouterSet>;
 
 /** A result stays openable this long (or until the next notice about its Session). */
 export const NOTICE_OPEN_ITEM_TTL_MS = 2 * 60 * 60_000;
@@ -241,19 +230,17 @@ export function noticeActionCode(seed: readonly unknown[]): string {
 
 /** What an item of this family can be asked to do (a pending link adds `confirm`). */
 export function actionVerbs(
-  actions: { family: NoticeActionFamily } & Partial<
+  actions: { family: SessionActionFamily } & Partial<
     Pick<SessionNoticeActions, "retry" | "confirm">
   >,
 ): NoticeActionVerb[] {
   switch (actions.family) {
-    case "notice":
-      return ["defer"];
     case "goal":
-      return ["reply", "stop", "handoff"];
+      return ["reply", "stop"];
     case "limit":
-      return ["continue", "stop", "handoff"];
+      return ["continue", "stop"];
     case "failure":
-      return actions.retry ? ["retry", "handoff"] : ["handoff"];
+      return actions.retry ? ["retry"] : [];
     case "open":
       return actions.confirm && actions.confirm.usedAt === undefined
         ? ["open", "confirm"]
@@ -263,23 +250,20 @@ export function actionVerbs(
 
 /** The line that ends the notice: what the owner can say, in plain words (no code). */
 export function actionHints(
-  actions: { family: NoticeActionFamily } & Partial<
+  actions: { family: SessionActionFamily } & Partial<
     Pick<SessionNoticeActions, "retry" | "artifacts">
   >,
 ): string {
   const count = actions.artifacts?.length ?? 0;
   switch (actions.family) {
-    // Mimi's own message reads as it is: "not now" needs no instructions.
-    case "notice":
-      return "";
     case "goal":
-      return "直接回我要对它说的话就行；也可以让它停下，或交给 Mimi。";
+      return "直接回我要对它说的话就行；也可以让它停下。";
     case "limit":
-      return "回我“继续”就接着做；也可以让它停下，或交给 Mimi。";
+      return "回我“继续”就接着做；也可以让它停下。";
     case "failure":
       return actions.retry
-        ? "要重试，还是交给 Mimi？直接回我就行。"
-        : "要交给 Mimi 处理吗？直接回我就行。";
+        ? "要重试，或让我看看怎么回事，直接回我就行。"
+        : "要我看看怎么回事，直接回我就行。";
     case "open":
       return count > 1
         ? `想在电脑上打开结果（共 ${count} 项）就回我。`
