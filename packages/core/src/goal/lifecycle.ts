@@ -70,7 +70,9 @@ export interface GoalConfig {
  * Why a goal is paused. A budget or limit that ran out (`time_budget`,
  * `token_budget`, `turn_limit`) and a stop for lack of progress
  * (`no_progress`) are pauses the user did not ask for; `user_stop` (the user
- * stopped the run) and `user` (the user paused the goal) are theirs.
+ * stopped the run) and `user` (the user paused the goal) are theirs. A resume
+ * that could not start leaves `start_failed`. The user's next message resumes
+ * the goal whatever the reason.
  */
 export type GoalPauseReason =
   | "time_budget"
@@ -78,6 +80,7 @@ export type GoalPauseReason =
   | "turn_limit"
   | "no_progress"
   | "user_stop"
+  | "start_failed"
   | "user";
 
 const GOAL_PAUSE_REASONS: readonly string[] = [
@@ -86,6 +89,7 @@ const GOAL_PAUSE_REASONS: readonly string[] = [
   "turn_limit",
   "no_progress",
   "user_stop",
+  "start_failed",
   "user",
 ];
 

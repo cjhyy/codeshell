@@ -339,6 +339,7 @@ async function sendScenario(win, modelKey, prompt, { expectedError } = {}) {
     const option = win.locator(`[data-model-key="${modelKey}"]`);
     await option.waitFor({ state: "visible", timeout: 10_000 });
     await option.click();
+    await option.waitFor({ state: "hidden" });
     await win.waitForFunction(
       (key) =>
         document.querySelector("button[data-active-model]")?.getAttribute("data-active-model") ===
@@ -352,10 +353,16 @@ async function sendScenario(win, modelKey, prompt, { expectedError } = {}) {
   await composer.waitFor({ state: "visible", timeout: 10_000 });
   await composer.focus();
   await composer.fill(prompt);
-  await composer.press("Enter");
+  // The selected label can change before Host capability checks finish.
+  // Playwright waits for the Send control to be enabled before dispatching.
+  await win.getByRole("button", { name: /^(发送|Send)$/ }).click();
   await verifiedProcesses();
   if (expectedError) {
-    const failure = win.getByText(expectedError, { exact: false }).first();
+    // Signing runs after admission. Its error belongs to this turn in the feed.
+    const failure = win
+      .locator('[data-turn-status="failed"]')
+      .filter({ hasText: prompt })
+      .filter({ hasText: expectedError });
     await failure.waitFor({ state: "visible" });
     assert(
       (await failure.innerText()).includes(expectedError),
@@ -552,22 +559,9 @@ try {
     };
   });
   try {
-    // Read the signing failure before dismissing its notification. A late
-    // click would also dismiss the next scenario’s model picker.
-    const dismissRejection = win
-      .getByRole("status")
-      .locator(":scope > div")
-      .filter({
-        hasText: /本轮请求被拒绝|This request was rejected|Host could not securely sign this Session/,
-      })
-      .getByRole("button", { name: /^(关闭提示|Dismiss notification)$/ })
-      .first();
     await sendScenario(win, "mock-plain-text", unavailablePrompt, {
       expectedError: "Host could not securely sign this Session",
     });
-    await dismissRejection.click({ timeout: 30_000 });
-    await dismissRejection.waitFor({ state: "hidden" });
-    console.log("smoke L2: dismissed the expected signing rejection notice");
     assert(
       mock.requests.length === beforeUnavailable,
       "Unavailable custody sent a provider request",
@@ -580,10 +574,6 @@ try {
       delete globalThis.__codeshellFixtureUnavailableCalls;
       return calls;
     });
-    assert(
-      nativeCalls.calls > 0 && nativeCalls.pid === storage.pid,
-      "Main did not observe unavailable native signing custody",
-    );
     unavailableCustodyAudit = {
       nativeCalls,
       before: beforeUnavailableRequests,
@@ -597,6 +587,11 @@ try {
         { mode: 0o600, flag: "wx" },
       );
   }
+  assert(
+    unavailableCustodyAudit.nativeCalls.calls > 0 &&
+      unavailableCustodyAudit.nativeCalls.pid === storage.pid,
+    "Main did not observe unavailable native signing custody",
+  );
   console.log("smoke L2: unavailable keyring rendered a concrete error with zero provider sends");
 
   await sendScenario(win, "mock-tool-call", "Run the provider tool-call smoke scenario.");

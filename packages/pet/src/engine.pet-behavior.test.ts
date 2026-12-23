@@ -523,6 +523,7 @@ describe("Engine pet behavior", () => {
       type: "turn_complete",
       reason: "completed",
       text: result.text,
+      usage: result.usage,
       // GatewayReply is not declared as bookkeeping, as before this field existed.
       outcome: { didWork: true, backgroundPending: false },
       timestamp: expect.any(Number),

@@ -516,7 +516,6 @@ function Body({ item, childRows, nested }: RowProps) {
             (item.level === "error" ? "text-destructive" : "text-muted-foreground")
           }
         >
-          {item.notice === "memoryRecalled" && t("sessionItems.memoryRecalled") + " · "}
           <Field item={item} field="text" value={item.text}>
             {(text) => text}
           </Field>
@@ -526,6 +525,8 @@ function Body({ item, childRows, nested }: RowProps) {
 }
 /** An item with nothing to draw. It must not leave an empty frame behind. */
 export function blank(item: SessionItem): boolean {
+  // The MemoryRead row beside it already names the memory.
+  if (item.type === "notice" && item.notice === "memoryRecalled") return true;
   if (item.type === "fileChange")
     return (
       item.scope === "turn" &&

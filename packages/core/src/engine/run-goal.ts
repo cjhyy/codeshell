@@ -151,7 +151,7 @@ export function commitRunInput(
 export function resolveRunGoal(args: {
   options: EngineRunOptions | undefined;
   session: SessionBundle;
-  sessionManager: Pick<SessionManager, "saveActiveGoal" | "readSessionState">;
+  sessionManager: Pick<SessionManager, "saveActiveGoal" | "readSessionState" | "updateActiveGoal">;
   configGoal: EngineConfig["goal"];
   isSubAgent: boolean;
   sid: string;
@@ -172,7 +172,7 @@ export function resolveRunGoal(args: {
   session.state.goalLifecycle = latest.goalLifecycle;
   const storedLifecycle = latest.goalLifecycle;
   if (!goalDisabled && options?.injected) assertStartupGoal(openedLifecycle, storedLifecycle);
-  const storedGoal =
+  let storedGoal =
     !goalDisabled &&
     isSubAgent !== true &&
     storedLifecycle &&
@@ -188,6 +188,33 @@ export function resolveRunGoal(args: {
       storedLifecycle.goalId, storedLifecycle.revision, storedLifecycle.question.text,
     ])
   )) throw Error("Goal question is no longer open. Refresh the session.");
+  // A message somebody sent resumes a stopped goal, whatever stopped it. An
+  // automatic continuation was refused above.
+  if (
+    storedGoal?.paused &&
+    !explicitGoal &&
+    !condition &&
+    !options?.injected &&
+    (options?.trigger ?? "user") === "user"
+  ) {
+    const resumed = sessionManager.updateActiveGoal(sid, {
+      paused: false,
+      expectedGoalId: storedGoal.goalId,
+      expectedRevision: storedGoal.revision,
+    });
+    if (resumed) {
+      session.state.goalLifecycle = resumed.state.goalLifecycle;
+      storedGoal = resumed.goal;
+      onStream?.({
+        type: "goal_updated",
+        goalId: storedGoal.goalId,
+        revision: storedGoal.revision,
+        objective: storedGoal.objective,
+        paused: false,
+        ...(storedGoal.setAtMs ? { setAtMs: storedGoal.setAtMs } : {}),
+      });
+    }
+  }
   if (
     storedGoal &&
     !explicitGoal &&

@@ -14,6 +14,7 @@ import {
   type SessionMessageActions,
 } from "./scope";
 import { useContextSelection } from "./ContextSelection";
+import { BackgroundTasks } from "./BackgroundTasks";
 import { Turn } from "./Turn";
 import { Optimistic } from "./Item";
 
@@ -436,7 +437,7 @@ function Feed({
               );
               return picker ? picker.wrap(turn.turnId, row) : row;
             })}
-            {state.hasNewer && edge("newer")}
+            {state.hasNewer ? edge("newer") : !picker && <BackgroundTasks state={state} />}
             {state.optimistic.map((entry) => (
               <Optimistic key={entry.clientMessageId} entry={entry} onRetry={onRetry} />
             ))}

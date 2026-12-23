@@ -226,10 +226,16 @@ export interface ActiveGoal {
   round: number;
   paused: boolean;
   /**
-   * Why it is paused, when the pause said so. A limit that ran out is resumed
-   * by the next message; `user_stop` (and an unmarked pause) only by Resume.
+   * Why it is paused, when the pause said so; unmarked is the user's own pause.
+   * Resume and the user's next message both continue it.
    */
-  pauseReason?: "time_budget" | "token_budget" | "turn_limit" | "no_progress" | "user_stop";
+  pauseReason?:
+    | "time_budget"
+    | "token_budget"
+    | "turn_limit"
+    | "no_progress"
+    | "user_stop"
+    | "start_failed";
   /** When the objective was set (epoch ms); not elapsed working time. */
   setAtMs?: number;
   /** The Goal stopped to wait for the user's answer to this question. */

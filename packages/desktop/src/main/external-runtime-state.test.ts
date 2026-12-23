@@ -1670,3 +1670,40 @@ test("a late failure over a damaged journal tail still fences the completed Sess
   expect(recorder.outputFailed).toBe(true);
   expect(manager.readSessionState("late-damage")?.outputRecoveryIncomplete).toBe(true);
 });
+
+test("the terminal states the usage of the whole run, across its provider rounds", () => {
+  const recorder = new ExternalRuntimeSessionRecorder("usage-run", testHome, "fixture", "codex");
+  const report = (prompt: number, completion: number, cached?: number) =>
+    recorder.onEvent({
+      type: "usage_update",
+      promptTokens: prompt,
+      completionTokens: completion,
+      ...(cached === undefined ? {} : { singleTurnCacheReadTokens: cached }),
+    });
+  recorder.beginTurn({ text: "goal" });
+  report(20, 3, 10);
+  recorder.onEvent({ type: "turn_complete", reason: "completed" }, true);
+  recorder.beginTurn({ text: "continue", injected: true }, true);
+  report(40, 7, 30);
+  recorder.onEvent({ type: "turn_complete", reason: "completed" }, true);
+  const usage = {
+    promptTokens: 60,
+    completionTokens: 10,
+    totalTokens: 70,
+    cacheReadTokens: 40,
+  };
+  expect(recorder.completeRun("completed")).toMatchObject({ usage });
+  const journal = readOutputJournal(new SessionManager().getStorageDir(), "usage-run");
+  expect(journal.frames.at(-1)?.event).toMatchObject({ type: "turn_complete", usage });
+
+  // The next run starts from zero, and one without a report states nothing.
+  recorder.beginTurn({ text: "next" });
+  report(5, 1);
+  expect(recorder.onEvent({ type: "turn_complete", reason: "completed" })).toMatchObject({
+    usage: { promptTokens: 5, completionTokens: 1, totalTokens: 6 },
+  });
+  recorder.beginTurn({ text: "silent" });
+  expect(recorder.onEvent({ type: "turn_complete", reason: "completed" })).not.toHaveProperty(
+    "usage",
+  );
+});

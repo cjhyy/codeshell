@@ -1033,8 +1033,7 @@ describe("a paused external Goal and the next message", () => {
     expect(restarted.get(sessionId)).not.toHaveProperty("pauseReason");
     restarted.end(resumed);
 
-    // The user's own pause survives a restart as theirs, even beside a stale
-    // `limit_stop` run outcome.
+    // The user's own pause survives a restart as theirs; their message ends it too.
     restarted.update(sessionId, {
       paused: true,
       expectedGoalId: resumed.goal.goalId!,
@@ -1046,8 +1045,10 @@ describe("a paused external Goal and the next message", () => {
       pauseReason: "user",
     });
     const again = new ExternalRuntimeGoals(() => {});
-    expect(again.start(sessionId, undefined, false, true)).toBeUndefined();
     expect(again.get(sessionId)).toMatchObject({ paused: true, pauseReason: "user" });
+    expect(again.start(sessionId)).toBeUndefined();
+    expect(again.start(sessionId, undefined, false, true)?.goal.goalId).toBe(run.goal.goalId);
+    expect(again.get(sessionId)).toMatchObject({ paused: false });
   });
 
   test("editing a limit-paused Goal keeps why it paused", () => {
@@ -1066,7 +1067,7 @@ describe("a paused external Goal and the next message", () => {
     });
   });
 
-  test("a paused record from before the reason was persisted behaves as it did", () => {
+  test("a message resumes a paused record from before the reason was persisted", () => {
     const run = goals.start(sessionId, "旧记录")!;
     goals.end(run);
     // What an older build wrote: paused, no reason.
@@ -1074,34 +1075,19 @@ describe("a paused external Goal and the next message", () => {
     expect(manager.readSessionState(sessionId)?.goalLifecycle).not.toHaveProperty("pauseReason");
     const restarted = new ExternalRuntimeGoals(() => {});
     expect(restarted.get(sessionId)).not.toHaveProperty("pauseReason");
-    expect(restarted.start(sessionId, undefined, false, true)).toBeUndefined();
-    closeRunOnLimit();
+    expect(restarted.start(sessionId)).toBeUndefined();
     expect(restarted.start(sessionId, undefined, false, true)?.goal.goalId).toBe(run.goal.goalId);
   });
 
-  test("a pause the user asked for is not resumed by a message", () => {
+  test("a pause the user asked for is resumed by their next message only", () => {
     const run = goals.start(sessionId, "用户暂停")!;
     goals.pause(run, "user_stop", true);
     expect(events.at(-1)).toMatchObject({ type: "goal_progress", pauseReason: "user_stop" });
     goals.end(run);
-    expect(goals.start(sessionId, undefined, false, true)).toBeUndefined();
-    expect(goals.get(sessionId)).toMatchObject({ paused: true });
-
-    // Paused by the user after a limit pause was resumed: still the user's pause.
-    const other = "external-goal-user-pause";
-    manager.create("/tmp/project", "codex/test", "codex", other, null, "desktop");
-    const limited = goals.start(other, { objective: "先限额后手动", maxTurns: 1 })!;
-    goals.afterTurn(limited, 10, "第一轮");
-    goals.end(limited);
-    manager.updateSessionState(other, { lastCompletionKind: "limit_stop" });
-    const again = goals.start(other, undefined, false, true)!;
-    goals.end(again);
-    goals.update(other, {
-      paused: true,
-      expectedGoalId: again.goal.goalId!,
-      expectedRevision: again.goal.revision!,
-    });
-    expect(goals.start(other, undefined, false, true)).toBeUndefined();
+    expect(goals.start(sessionId)).toBeUndefined();
+    expect(goals.get(sessionId)).toMatchObject({ paused: true, pauseReason: "user_stop" });
+    expect(goals.start(sessionId, undefined, false, true)?.goal.goalId).toBe(run.goal.goalId);
+    expect(goals.get(sessionId)).toMatchObject({ paused: false });
   });
 
   test("a turn that opts out of the Goal leaves a limit pause in place", () => {

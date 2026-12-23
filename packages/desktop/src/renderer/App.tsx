@@ -2205,20 +2205,22 @@ function App() {
     const mutationSeq = (goalMutationSeqRef.current.get(bucket) ?? 0) + 1;
     goalMutationSeqRef.current.set(bucket, mutationSeq);
     markGoalPending(bucket, true);
-    dispatchMain({
-      type: "goal_updated",
-      bucket,
-      goalId: optimistic.goalId,
-      revision: optimistic.revision,
-      objective: optimistic.objective,
-      paused: optimistic.paused,
-    });
+    // A resume is shown only once the host confirms it: it can fail to start.
+    if (operation !== "resume")
+      dispatchMain({
+        type: "goal_updated",
+        bucket,
+        goalId: optimistic.goalId,
+        revision: optimistic.revision,
+        objective: optimistic.objective,
+        paused: optimistic.paused,
+      });
 
     void (async () => {
       try {
         const result = await goalControls.goalUpdate(eid, {
           ...(next.objective !== before.objective ? { objective: next.objective } : {}),
-          ...(next.paused !== before.paused ? { paused: next.paused } : {}),
+          ...(operation !== "edit" ? { paused: next.paused } : {}),
           expectedGoalId,
           expectedRevision,
         });
@@ -2240,7 +2242,20 @@ function App() {
           sessionId: eid,
           error: error instanceof Error ? error.message : String(error),
         });
-        await reconcileGoalMutation(eid, bucket, before, optimistic, mutationSeq);
+        if (operation === "resume")
+          toast({
+            message: t("chat.goal.resumeFailed", {
+              error: error instanceof Error ? error.message : String(error),
+            }),
+            variant: "error",
+          });
+        await reconcileGoalMutation(
+          eid,
+          bucket,
+          before,
+          operation === "resume" ? before : optimistic,
+          mutationSeq,
+        );
       } finally {
         if (goalMutationSeqRef.current.get(bucket) === mutationSeq) markGoalPending(bucket, false);
       }
@@ -2256,7 +2271,8 @@ function App() {
 
   const handleGoalPausedChange = (paused: boolean): void => {
     const goal = activeGoal;
-    if (!goal || paused === goal.paused) return;
+    // An unpaused Goal whose last turn ended early still needs a start.
+    if (!goal || (paused && goal.paused)) return;
     mutateActiveGoal({ ...goal, paused }, paused ? "pause" : "resume");
   };
 
@@ -3108,6 +3124,7 @@ function App() {
                     onGoalToggle={onGoalToggle}
                     activeGoal={cloudSelected ? null : activeGoal}
                     goalPending={goalPendingBuckets.has(activeBucket)}
+                    goalActivity={cloudSelected ? undefined : feed.goalActivity}
                     onUpdateGoal={handleUpdateGoal}
                     onGoalPausedChange={handleGoalPausedChange}
                     onDeleteGoal={handleDeleteGoal}

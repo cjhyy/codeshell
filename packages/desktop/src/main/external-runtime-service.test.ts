@@ -2316,7 +2316,7 @@ describe("ExternalRuntimeService", () => {
   );
 
   test.each(["completed", "cancelled"] as const)(
-    "a fresh user turn can record a paused Goal as %s without resuming it",
+    "a fresh user turn resumes a paused Goal and can record it as %s",
     async (status) => {
       const svc = service({ external_agent_runtime: true, external_host_tools: true });
       await svc.start(request);
@@ -2368,6 +2368,7 @@ describe("ExternalRuntimeService", () => {
         await running;
         expect(goal).toMatchObject({ updated: true, paused: true });
         const identity = { goalId: goal.goalId!, revision: goal.revision! };
+        let resumed = identity;
         expect(attempts).toEqual([expect.objectContaining({ ok: false })]);
 
         providerSend = async (args) => {
@@ -2382,9 +2383,12 @@ describe("ExternalRuntimeService", () => {
         expect(svc.getGoal(request.sessionId)).toMatchObject({ ...identity, paused: true });
 
         providerSend = async (args) => {
-          attempts.push(await settle(args, { ...identity, revision: active.revision! }));
-          if (!completed) attempts.push(await settle(args, identity, { reason: decision.reason }));
+          const live = svc.getGoal(request.sessionId);
+          expect(live).toMatchObject({ goalId: identity.goalId, paused: false });
+          resumed = { goalId: live.goalId!, revision: live.revision! };
           attempts.push(await settle(args, identity));
+          if (!completed) attempts.push(await settle(args, resumed, { reason: decision.reason }));
+          attempts.push(await settle(args, resumed));
         };
         const text = completed ? "完成目标了，总结一下" : "取消这个目标，已经不用继续了";
         await svc.send(request.sessionId, { text }, 77);
@@ -2396,7 +2400,7 @@ describe("ExternalRuntimeService", () => {
         expect(providerInputs).toHaveLength(4);
         expect(providerInputs[1]!.text).toBe("自动通知");
         expect(providerInputs[2]!.text).toBe("单独提问");
-        expect(providerInputs[3]!.text).toContain("<codeshell_paused_goal>");
+        expect(providerInputs[3]!.text).not.toContain("<codeshell_paused_goal>");
         expect(providerInputs[3]!.injected).toBeFalsy();
         expect(svc.getGoal(request.sessionId).goal).toBeNull();
         expect(
@@ -2408,8 +2412,8 @@ describe("ExternalRuntimeService", () => {
         expect(streamEvents).toContainEqual(
           expect.objectContaining(
             completed
-              ? { ...identity, type: "goal_progress", status: "met", gaps: "验收通过" }
-              : { ...identity, type: "goal_cleared" },
+              ? { ...resumed, type: "goal_progress", status: "met", gaps: "验收通过" }
+              : { ...resumed, type: "goal_cleared" },
           ),
         );
       } finally {
@@ -7599,13 +7603,12 @@ describe("ExternalRuntimeService", () => {
     await svc.stopAll();
   });
 
-  test("a paused Goal remains paused when its runtime is replaced and a result arrives", async () => {
+  test("a paused Goal stays paused when a result arrives; the next message resumes it with the result", async () => {
     const background = backgroundDelivery();
     const svc = service({ external_agent_runtime: true, external_host_tools: true }, undefined, {
       backgroundWork: background.delivery,
     });
     await svc.start(request);
-    // Paused by the user: a limit pause would be resumed by the message below.
     providerSend = async () => {
       const live = svc.getGoal(request.sessionId);
       await svc.updateGoal(request.sessionId, {
@@ -7624,16 +7627,17 @@ describe("ExternalRuntimeService", () => {
     expect(providerInputs).toHaveLength(1);
     expect(svc.getGoal(request.sessionId)).toEqual(goal);
     expect(background.pending.has(request.sessionId)).toBe(true);
+    let resumed: ReturnType<typeof svc.getGoal> | undefined;
+    providerSend = async () => {
+      resumed ??= svc.getGoal(request.sessionId);
+    };
     await svc.send(request.sessionId, "Review the background result", 77);
     await settleBackgroundWakeup();
-    expect(providerInputs).toHaveLength(2);
-    expect(providerInputs[1]!.text).toStartWith(
-      "Review the background result\n\n<codeshell_paused_goal>\n",
-    );
-    expect(providerInputs[1]!.text).toContain("</codeshell_paused_goal>\n\n<system-reminder>\n");
+    expect(providerInputs[1]!.text).toStartWith("Review the background result\n\n");
+    expect(providerInputs[1]!.text).not.toContain("<codeshell_paused_goal>");
     expect(providerInputs[1]!.text).toContain("delegated result");
     expect(background.pending.size).toBe(0);
-    expect(svc.getGoal(request.sessionId)).toEqual(goal);
+    expect(resumed).toMatchObject({ goalId: goal.goalId, paused: false });
     await svc.stopAll();
   });
 
@@ -8538,7 +8542,7 @@ describe("a paused Goal, a working session, and replaced runtimes", () => {
     await svc.stop(request.sessionId);
   });
 
-  test("a Stop pause is not resumed by the next message, which runs as an ordinary turn", async () => {
+  test("a Stop pause is resumed by the next message, which drives the Goal again", async () => {
     const svc = service(flags);
     await svc.start(request);
     providerSend = async () => {
@@ -8546,12 +8550,17 @@ describe("a paused Goal, a working session, and replaced runtimes", () => {
     };
     await svc.send(request.sessionId, { text: "开始", goal: "用户会停下它" }, 77);
     expect(svc.getGoal(request.sessionId)).toMatchObject({ paused: true });
-    providerSend = undefined;
-    await svc.send(request.sessionId, { text: "顺便问一句" }, 77);
+    let resumed: unknown;
+    providerSend = async () => {
+      resumed = svc.getGoal(request.sessionId).paused;
+      await svc.interrupt(request.sessionId, 77);
+    };
+    await svc.send(request.sessionId, { text: "继续" }, 77);
     expect(providerInputs).toHaveLength(2);
-    expect(providerInputs[1]!.text).toStartWith("顺便问一句\n\n<codeshell_paused_goal>\n");
+    expect(providerInputs[1]!.text).toStartWith("继续");
+    expect(providerInputs[1]!.text).not.toContain("<codeshell_paused_goal>");
     expect(providerInputs[1]!.injected).toBeFalsy();
-    expect(svc.getGoal(request.sessionId)).toMatchObject({ paused: true });
+    expect(resumed).toBe(false);
     await svc.stop(request.sessionId);
   });
 

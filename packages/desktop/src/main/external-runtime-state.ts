@@ -107,6 +107,8 @@ export class ExternalRuntimeSessionRecorder {
   private recordUsage: ReturnType<typeof captureExternalRuntimeUsage> | undefined;
   private usageReported = false;
   private usageComplete = true;
+  /** What the whole logical run reported so far, across its provider rounds. */
+  private runUsage: TokenUsage | undefined;
   private cacheReadReported = false;
   private cacheCreationReported = false;
   /** The native run envelope (trigger, run identity, outcome) on this Session's output. */
@@ -536,6 +538,7 @@ export class ExternalRuntimeSessionRecorder {
   ): void {
     if (!continueRun) {
       this.runTiming = createRunTiming();
+      this.runUsage = undefined;
       this.envelope?.open(trigger);
       this.takeProfileResult = takeProfileResult;
     }
@@ -943,6 +946,7 @@ export class ExternalRuntimeSessionRecorder {
       reason,
       ...(cutOff ? {} : this.completedText(reason)),
       ...(kind ? { completionKind: kind } : {}),
+      ...(this.runUsage ? { usage: this.runUsage } : {}),
     });
     this.outcome = {
       ...this.outcome,
@@ -1197,7 +1201,12 @@ export class ExternalRuntimeSessionRecorder {
         break;
     }
     if (event.type === "turn_complete" && providerTerminalOnly) return undefined;
-    if (event.type === "turn_complete") event = { ...event, ...this.completedText(event.reason) };
+    if (event.type === "turn_complete")
+      event = {
+        ...event,
+        ...this.completedText(event.reason),
+        ...(this.runUsage ? { usage: this.runUsage } : {}),
+      };
     if (event.type === "usage_update") {
       const state = this.manager.readSessionState(this.sessionId);
       const cache = normalizeCumulativeUsageCounters(state, state?.tokenUsage);
@@ -1380,6 +1389,12 @@ export class ExternalRuntimeSessionRecorder {
       ...(this.cacheReadReported ? { cacheReadTokens: turnCacheReadTokens } : {}),
       ...(this.cacheCreationReported ? { cacheCreationTokens: turnCacheCreationTokens } : {}),
     };
+    if (this.usageReported) {
+      const run = { ...this.runUsage } as Partial<TokenUsage>;
+      for (const key of Object.keys(usage) as (keyof TokenUsage)[])
+        run[key] = (run[key] ?? 0) + (usage[key] ?? 0);
+      this.runUsage = run as TokenUsage;
+    }
     // The immutable receipt is written once, after normalization, before the
     // Session's resettable display counters advance. Never import those counters.
     this.recordUsage?.(

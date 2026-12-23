@@ -7,7 +7,7 @@ import {
   EXTERNAL_RUNTIME_SUBMISSION_STOPPED,
   externalTargetChanged,
 } from "../shared/external-runtime-rpc.js";
-import { runTurnExclusive } from "./external-runtime-turn.js";
+import { deliverRunningGoalReply, runTurnExclusive } from "./external-runtime-turn.js";
 import {
   queueExternalRuntimeTurn,
   type QueuedSubmissionReplay,
@@ -334,11 +334,23 @@ export class ExternalRuntimeLifecycle {
     );
   }
 
-  canResumeGoal(sessionId: string, callerWebContentsId?: number): boolean {
+  /** `required`: the settings the Host decided now; a runtime started with others is replaced. */
+  canResumeGoal(
+    sessionId: string,
+    callerWebContentsId?: number,
+    required?: { modelKey: string; permissionMode: string },
+  ): boolean {
     this.assertOwner(sessionId, callerWebContentsId);
     const entry = this.sessions.get(sessionId);
     return (
-      !!entry && entry.lifecycle.active && !entry.lifecycle.faulted && entry.goalToolsAvailable
+      !!entry &&
+      entry.lifecycle.active &&
+      !entry.lifecycle.faulted &&
+      entry.goalToolsAvailable &&
+      (!required ||
+        (entry.modelKey === required.modelKey &&
+          (entry.continuationConfiguration.permissionMode ?? "default") ===
+            required.permissionMode))
     );
   }
 
@@ -382,11 +394,15 @@ export class ExternalRuntimeLifecycle {
         callerWebContentsId,
         expected,
       ).catch((error) => {
-        this.goals.update(sessionId, {
-          paused: true,
-          expectedGoalId: expected.goalId,
-          expectedRevision: expected.revision,
-        });
+        this.goals.update(
+          sessionId,
+          {
+            paused: true,
+            expectedGoalId: expected.goalId,
+            expectedRevision: expected.revision,
+          },
+          "start_failed",
+        );
         dlog("external-runtime", "goal.resume_failed", { sessionId, error: String(error) });
       });
     }
@@ -2024,38 +2040,7 @@ export class ExternalRuntimeLifecycle {
       () => this.goals.answerOpenQuestion(run, key, answer, replyTurnId),
     );
     if (reservation) entry.recorder.admitGoalInput(replyTurnId);
-    const confirm = () => {
-      try {
-        entry.recorder.markGoalReplyDelivered(replyTurnId);
-      } catch (error) {
-        dlog("external-runtime", "goal.delivery_receipt_failed", {
-          sessionId,
-          error: String(error),
-        });
-      }
-    };
-    run.confirmUserReplyDelivery = confirm;
-    const reply = run.unreadUserReply;
-    const steer = entry.session.steer;
-    if (steer && reply) {
-      // Dispatch or its result may outlive the provider round. Remove this
-      // operation from the continuation input before invoking the provider.
-      run.unreadUserReply = undefined;
-      void steer
-        .call(
-          entry.session,
-          "The user answered your Goal question: " + JSON.stringify(reply),
-          operationId,
-        )
-        .then(confirm, (error) => {
-          if (
-            error instanceof ExternalRuntimeSteerRejected &&
-            this.goals.running(sessionId) === run &&
-            run.confirmUserReplyDelivery === confirm
-          )
-            run.unreadUserReply = reply;
-        });
-    }
+    deliverRunningGoalReply(this.goals, entry, run, sessionId, replyTurnId, operationId);
     return true;
   }
 

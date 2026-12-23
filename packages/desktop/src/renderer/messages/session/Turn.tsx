@@ -3,12 +3,12 @@ import { browserStep, browserGroups } from "./browserGroups";
 import React, { useId, useState } from "react";
 import { ChevronRight, LoaderCircle } from "lucide-react";
 import type { SessionItem, SessionTurn } from "@cjhyy/code-shell-core/session-v2";
-import { TurnUsageMessageView } from "../TurnUsageMessageView";
+import { formatTok } from "../../chat/ContextRing";
 import { useAnchoredLayoutChange } from "../../chat/TranscriptScrollContext";
 import { useT } from "../../i18n/I18nProvider";
 import { blank, goalRound, Item, type Children } from "./Item";
 import { duration, span } from "./Fields";
-import { Disclosure, ItemPages, itemKey, TurnPages, useScope, type PageRoute } from "./scope";
+import { Disclosure, ItemPages, itemKey, TurnPages, type PageRoute } from "./scope";
 import { toolTitle } from "./Tools";
 
 function background(item: SessionItem) {
@@ -31,8 +31,8 @@ function operation(item: SessionItem) {
       return item.scope === "tool" ? item : undefined;
   }
 }
-// Finished side records a collapsed process absorbs: recalled memories and
-// completed background work. Errors and still-running work stay in the stream.
+// Finished side records a collapsed process absorbs: notices and completed
+// background work. Errors and still-running work stay in the stream.
 function aside(item: SessionItem) {
   if (item.type === "notice") return item.level !== "error";
   return item.type !== "fileChange" && item.type !== "subAgent" && background(item)
@@ -73,21 +73,6 @@ function withoutRepeatedRounds(items: SessionItem[]) {
     } else rows.push(item);
   }
   return rows;
-}
-
-function BackgroundTasks() {
-  const { t } = useT();
-  const { status, active } = useScope();
-  const tasks = status?.backgroundTasks;
-  if (!active() || !tasks?.length) return null;
-  return (
-    <footer role="status" className="flex gap-2 px-4 py-1 text-xs text-muted-foreground">
-      {(["subagent", "shell", "other"] as const).map((kind) => {
-        const count = tasks.filter((task) => task.kind === kind).length;
-        return count ? <span key={kind}>{t(`sessionItems.tasks.${kind}`, { count })}</span> : null;
-      })}
-    </footer>
-  );
 }
 
 export function Turn({
@@ -161,26 +146,33 @@ export function Turn({
         : t("msg.process.elapsedUnknown");
   const folded = parts.filter((p) => show && process(p[0]!)).flat();
   const commands = folded.filter(tool);
-  const memories = folded.filter((i) => i.type === "notice" && i.notice === "memoryRecalled");
-  const failures = commands.filter(
-    (i) => i.status === "failed" && !("cancelled" in i && i.cancelled),
-  );
-  // Collapsed, the header summarizes what it hides.
+  // Collapsed, the header summarizes what it hides. A command that failed on
+  // the way says nothing about the outcome, so only its own row reports it.
+  // A long turn loads in pages: until all are here, count from its record.
+  const whole = turn.itemsView !== "summary" && turn.itemsView !== "notLoaded";
+  const commandCount = whole ? commands.length : Math.max(commands.length, turn.stats.operations);
   const summary =
-    !live && !open
-      ? [
-          commands.length && t("sessionItems.processSummary.commands", { count: commands.length }),
-          memories.length && t("sessionItems.processSummary.memories", { count: memories.length }),
-        ]
-          .filter(Boolean)
-          .join(" · ")
+    !live && !open && commandCount
+      ? t("sessionItems.processSummary.commands", { count: commandCount })
       : "";
   const usage = turn.usage;
-  // The Goal's own row already says what this turn is waiting for.
-  const waits =
-    show &&
-    turn.completionKind === "background_wait" &&
-    items.some((i) => i.type === "goal" && i.waitingOnBackground);
+  // History states how long this turn ran. What the Session waits for now is
+  // said once, by its task list and Goal bar.
+  const waits = turn.completionKind === "background_wait";
+  const cache = [
+    usage?.cacheReadTokens &&
+      t("sessionItems.turnCached", { count: formatTok(usage.cacheReadTokens) }),
+    usage?.cacheCreationTokens &&
+      t("sessionItems.turnCacheWrite", { count: formatTok(usage.cacheCreationTokens) }),
+  ].filter(Boolean);
+  const spent =
+    !!usage?.promptTokens &&
+    t("sessionItems.turnUsage", { count: formatTok(usage.promptTokens) }) +
+      (cache.length ? t("sessionItems.turnCache", { detail: cache.join(" · ") }) : "");
+  const totals =
+    !live && (waits || spent)
+      ? [time && t("sessionItems.turnTime", { time }), spent].filter(Boolean).join(" · ")
+      : "";
   return (
     <TurnPages.Provider value={routes}>
       <article
@@ -220,7 +212,9 @@ export function Turn({
                       anchor(event.currentTarget, () => setChoice({ collapse, open: !open }))
                     }
                   >
-                    <span className={"cs-process-label" + (live && last ? " flex-none" : "")}>
+                    <span
+                      className={"cs-process-label" + (live && !open && last ? " flex-none" : "")}
+                    >
                       {live && <LoaderCircle size={13} className="motion-safe:animate-spin" />}
                       <span className="shrink-0 whitespace-nowrap" data-process-time="">
                         {label}
@@ -230,17 +224,9 @@ export function Turn({
                           {"· " + summary}
                         </span>
                       )}
-                      {!live && failures.length > 0 && (
-                        <span
-                          className="shrink-0 font-normal text-destructive"
-                          data-process-failed=""
-                        >
-                          {"· " +
-                            t("sessionItems.processSummary.failed", { count: failures.length })}
-                        </span>
-                      )}
                     </span>
-                    {live && last && !last.withheld && (
+                    {/* Open, the rows below already name the current step. */}
+                    {live && !open && last && !last.withheld && (
                       <span className="min-w-0 flex-1 truncate">
                         {t(`sessionItems.${last.type}`)} {toolTitle(last)}
                       </span>
@@ -258,7 +244,6 @@ export function Turn({
         {(turn.itemsView === "summary" || turn.itemsView === "notLoaded") && (
           <ItemPages turnId={turn.turnId} />
         )}
-        {live && <BackgroundTasks />}
         {turn.modelStop && (
           <p
             role="status"
@@ -271,28 +256,26 @@ export function Turn({
         {((ended && !show) ||
           errorText ||
           (turn.completionKind && !waits) ||
-          (!live && !show && time)) && (
+          (!live && !show && time && !totals)) && (
           <footer
             className="px-4 py-1 text-xs text-muted-foreground"
             data-terminal={ended && show ? undefined : turn.status}
           >
-            {turn.completionKind
+            {turn.completionKind && turn.completionKind !== "background_wait"
               ? t(`sessionItems.${turn.completionKind}`) + " "
               : !(ended && show) && outcome + " "}
-            {!(ended && show) && time}
+            {!(ended && show) && !totals && time}
             {errorText && <p role="alert">{errorText}</p>}
           </footer>
         )}
-        {!!usage?.promptTokens && (
-          <TurnUsageMessageView
-            message={{
-              kind: "turn_usage",
-              id: turn.turnId,
-              promptTokens: usage.promptTokens,
-              cacheReadTokens: usage.cacheReadTokens ?? 0,
-              cacheCreationTokens: usage.cacheCreationTokens ?? 0,
-            }}
-          />
+        {totals && (
+          <p
+            className="px-4 py-1 text-xs tabular-nums text-muted-foreground"
+            data-message-kind={spent ? "turn-usage" : undefined}
+            data-turn-totals=""
+          >
+            {totals}
+          </p>
         )}
       </article>
     </TurnPages.Provider>

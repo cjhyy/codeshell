@@ -1,6 +1,10 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createGoalLifecycle, waitGoalLifecycle, type GoalConfig } from "../goal/lifecycle.js";
-import type { SessionBundle } from "../session/session-manager.js";
+import { SessionManager, type SessionBundle } from "../session/session-manager.js";
+import type { StreamEvent } from "../types.js";
 import { applyRunGoalUpdate, resolveRunGoal } from "./run-goal.js";
 
 describe("applyRunGoalUpdate", () => {
@@ -43,6 +47,7 @@ describe("resolveRunGoal", () => {
         session,
         sessionManager: {
           readSessionState: () => session.state,
+          updateActiveGoal: () => undefined,
           saveActiveGoal: () => {
             saves++;
             return true;
@@ -81,6 +86,7 @@ describe("resolveRunGoal", () => {
         session,
         sessionManager: {
           readSessionState: () => session.state,
+          updateActiveGoal: () => undefined,
           saveActiveGoal: () => {
             throw new Error("must not re-arm");
           },
@@ -119,6 +125,7 @@ describe("resolveRunGoal", () => {
         session,
         sessionManager: {
           readSessionState: () => session.state,
+          updateActiveGoal: () => undefined,
           saveActiveGoal: (_state, value) => {
             expect(value).toEqual(goal);
             return true;
@@ -147,6 +154,7 @@ describe("resolveRunGoal", () => {
       session,
       sessionManager: {
         readSessionState: () => session.state,
+        updateActiveGoal: () => { writes++; return undefined; },
         saveActiveGoal: () => { writes++; session.state.goalLifecycle = lifecycle; return true; },
       },
       configGoal: undefined, isSubAgent: false, sid: "s", onStream: undefined,
@@ -155,6 +163,10 @@ describe("resolveRunGoal", () => {
     expect(writes).toBe(0);
     expect(answer("which?").normalizedGoal?.goalId).toBe("original");
     expect(() => answer("which?")).toThrow("question");
+    expect(writes).toBe(1);
+    session.state.goalLifecycle = { ...lifecycle, phase: "paused", pauseReason: "user_stop" };
+    expect(() => answer("which?")).toThrow();
+    expect(session.state.goalLifecycle.phase).toBe("paused");
     expect(writes).toBe(1);
   });
 
@@ -186,6 +198,7 @@ describe("resolveRunGoal", () => {
           session,
           sessionManager: {
             readSessionState: () => session.state,
+            updateActiveGoal: () => undefined,
             saveActiveGoal: () => {
               throw new Error("must not mutate Goal");
             },
@@ -216,6 +229,7 @@ describe("resolveRunGoal", () => {
       session,
       sessionManager: {
         readSessionState: () => session.state,
+        updateActiveGoal: () => { throw Error("Goal disabled"); },
         saveActiveGoal: () => {
           saves += 1;
           return true;
@@ -245,6 +259,7 @@ test.each([true, false])(
         session,
         sessionManager: {
           readSessionState: () => latest,
+          updateActiveGoal: () => undefined,
           saveActiveGoal: (_state, _goal, expected) => {
             expect(expected).toEqual({ expectedGoalId: "race", expectedRevision: 7 });
             if (paused)
@@ -261,5 +276,49 @@ test.each([true, false])(
         onStream: undefined,
       });
     expect(attempt).toThrow(paused ? "automatic continuation held" : "Failed to arm waiting goal");
+  },
+);
+
+test.each(["user", "user_stop", "no_progress", "start_failed"] as const)(
+  "the user's next message resumes a Goal stopped by %s; an automatic one does not",
+  (pauseReason) => {
+    const dir = mkdtempSync(join(tmpdir(), "goal-message-resume-"));
+    try {
+      const manager = new SessionManager(dir);
+      const created = manager.create(dir, "model", "provider", "s");
+      expect(
+        manager.saveActiveGoal(created.state, { objective: "finish", goalId: "g", revision: 1 }),
+      ).toBe(true);
+      expect(manager.updateActiveGoal("s", { paused: true, pauseReason })?.goal.revision).toBe(2);
+      const events: StreamEvent[] = [];
+      const session = manager.resume("s");
+      const resolve = (options: { injected?: boolean; trigger?: "user" | "host_message" }) =>
+        resolveRunGoal({
+          options,
+          session,
+          sessionManager: manager,
+          configGoal: undefined,
+          isSubAgent: false,
+          sid: "s",
+          onStream: (event) => events.push(event),
+        });
+      expect(() => resolve({ injected: true })).toThrow("automatic continuation held");
+      expect(resolve({ trigger: "host_message" }).normalizedGoal).toBeUndefined();
+      expect(events).toEqual([]);
+      const goal = { objective: "finish", goalId: "g", revision: 3 };
+      const result = resolve({ trigger: "user" });
+      expect(result.normalizedGoal).toMatchObject(goal);
+      expect(result.persistedRunGoal).toMatchObject(goal);
+      expect(events).toEqual([
+        expect.objectContaining({ type: "goal_updated", goalId: "g", revision: 3, paused: false }),
+      ]);
+      // Later writes of the run's own state keep the resumed Goal.
+      manager.saveState(session.state);
+      const stored = new SessionManager(dir).readSessionState("s")?.goalLifecycle;
+      expect(stored).toMatchObject({ goalId: "g", revision: 3, phase: "active" });
+      expect(stored).not.toHaveProperty("pauseReason");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   },
 );

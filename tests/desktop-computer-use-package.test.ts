@@ -37,7 +37,7 @@ async function fixture() {
     LSUIElement: true,
   };
   const outputs = new Map([
-    [driver, "cua-driver 0.66.0\n"],
+    [driver, "cua-driver 0.73.7\n"],
     [permissions, "codeshell-computer-use 1\n"],
   ]);
   const run = async (command: string, args: string[]) => {
@@ -54,7 +54,7 @@ describe("packaged computer use release acceptance", () => {
     const f = await fixture();
     expect(await verifyComputerUsePackage(f.app, { run: f.run })).toEqual({
       app: f.app,
-      driverVersion: "0.66.0",
+      driverVersion: "0.73.7",
       helperVersion: 1,
       helperBundleId: "com.cjhyy.codeshell.computer-use",
       architectures: ["arm64", "x64"],

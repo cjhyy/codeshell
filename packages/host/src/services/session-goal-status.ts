@@ -15,7 +15,9 @@ export function activeGoalStatus(lifecycle: SessionState["goalLifecycle"]) {
     revision,
     paused: phase === "paused",
     setAtMs: config.setAtMs,
-    ...(phase === "paused" && { pauseReason: lifecycle.pauseReason }),
+    // The user's own pause is stated by `paused` alone: the wire names other causes.
+    ...(phase === "paused" &&
+      lifecycle.pauseReason !== "user" && { pauseReason: lifecycle.pauseReason }),
     ...(progress && {
       progress: {
         rounds: progress.rounds,

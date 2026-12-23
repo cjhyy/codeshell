@@ -66,6 +66,7 @@ export const misc = {
       },
       activity: {
         thinking: "正在思考…",
+        working: "处理中…",
         running: "正在运行",
         ranPast: "已运行",
         editing: "正在编辑",
@@ -227,6 +228,7 @@ export const misc = {
       },
       activity: {
         thinking: "Thinking…",
+        working: "Working…",
         running: "Running",
         ranPast: "Ran",
         editing: "Editing",

@@ -3,6 +3,7 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { formatGoalElapsed, GoalBar } from "./GoalBar";
 import { goalChoicesAnswer, goalChoicesComplete } from "./GoalReplyChoices";
+import type { GoalActivity } from "../messages/session/background";
 import type { ActiveGoal, GoalUserQuestion } from "../types";
 import { goalQuestionsText } from "../../shared/goal-questions";
 
@@ -67,12 +68,12 @@ describe("GoalBar", () => {
       />,
     );
     expect(html).toContain('data-goal-state="paused"');
-    expect(html).toContain("目标已停下（设定的预算用完）");
-    expect(html).toContain("发一条消息或点击恢复");
+    expect(html).toContain("目标已停止 · 时间预算用完");
+    expect(html).toContain("点击继续或发一条消息");
     expect(html).toContain('data-goal-pause="time_budget"');
   });
 
-  test("a Goal stopped for lack of progress is shown as blocked, not as the user's pause", () => {
+  test("a Goal stopped for lack of progress says why", () => {
     const html = renderToStaticMarkup(
       <GoalBar
         goal={{ ...goal, paused: true, pauseReason: "no_progress" }}
@@ -82,8 +83,7 @@ describe("GoalBar", () => {
       />,
     );
     expect(html).toContain('data-goal-pause="no_progress"');
-    expect(html).toContain("目标卡住了（连续几轮没有进展）");
-    expect(html).not.toContain("已暂停的目标");
+    expect(html).toContain("目标已停止 · 连续几轮没有进展");
   });
 
   test("a turn running beside a Goal the user paused is not shown as the Goal's", () => {
@@ -98,6 +98,41 @@ describe("GoalBar", () => {
     expect(html).toContain('data-goal-state="paused"');
     expect(html).toContain("已暂停的目标 · 当前这轮不属于它");
     expect(html).not.toContain("预算用完");
+  });
+
+  test.each([
+    [{ paused: true, pauseReason: "start_failed" as const }, {}, "目标已停止 · 启动失败"],
+    [{ paused: true }, { resultsReady: true }, "目标已停止 · 后台结果已就绪"],
+    [{}, { stopped: "failed" as const }, "目标已停止 · 本轮出错"],
+    [{}, { stopped: "interrupted" as const }, "目标已停止<"],
+  ])("every stop reads as stopped and offers Resume %#", (patch, activity, label) => {
+    const html = renderToStaticMarkup(
+      <GoalBar
+        goal={{ ...goal, ...patch }}
+        activity={{ stopped: undefined, background: false, resultsReady: false, ...activity }}
+        busy={false}
+        now={at(1_000_000)}
+        onPausedChange={() => {}}
+      />,
+    );
+    expect(html).toContain('data-goal-state="paused"');
+    expect(html).toContain(label);
+    expect(html).toContain("lucide-play");
+  });
+
+  test("a Goal waiting for background work says so, and a running turn is never stopped", () => {
+    const bar = (busy: boolean, activity: Partial<GoalActivity>) =>
+      renderToStaticMarkup(
+        <GoalBar
+          goal={goal}
+          activity={{ stopped: undefined, background: false, resultsReady: false, ...activity }}
+          busy={busy}
+          now={at(1_000_000)}
+          onPausedChange={() => {}}
+        />,
+      );
+    expect(bar(false, { background: true })).toContain("等待后台任务");
+    expect(bar(true, { background: true, stopped: "failed" })).toContain("进行中的目标");
   });
 
   test("controls are disabled while a Goal control is in flight", () => {

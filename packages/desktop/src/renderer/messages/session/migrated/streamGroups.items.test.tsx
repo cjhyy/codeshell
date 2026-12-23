@@ -428,12 +428,15 @@ test("a real new user turn folds the prior completed turn while the new one is l
 
 // ── activity labels ─────────────────────────────────────────────────────────
 
-test("DIFFERS: the live process label names the latest tool, but not from its arguments", async () => {
+test("DIFFERS: the closed live process names the latest tool, but not from its arguments", async () => {
   const f = await mount([
     user("hi"),
     ...ran("read", "Read", { file_path: "/repo/src/index.ts" }),
     ...ran("grep", "Grep", { pattern: "runner.permission" }),
   ]);
+  // Open, the rows name each step, so the header stays still.
+  expect(content(f.find("data-process")[0])).toBe("处理中");
+  await f.click("data-process");
   const label = content(f.find("data-process")[0]);
   // Old: "已搜索 runner.permission" (parsed from args). New: type + tool name.
   expect(label).toContain("搜索");

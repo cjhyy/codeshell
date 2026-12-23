@@ -29,6 +29,8 @@ describe("quickChatSession", () => {
   });
 
   test("creation nonces distinguish late async completions", () => {
-    expect(makeQuickChatCreationNonce()).not.toBe(makeQuickChatCreationNonce());
+    const nonce = makeQuickChatCreationNonce();
+    expect(nonce).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    expect(nonce).not.toBe(makeQuickChatCreationNonce());
   });
 });
