@@ -238,6 +238,64 @@ test("other Sessions and labels in the same project leave a prepared turn valid"
   expect(f.record(sessionId)!.directoryVersion).toBeGreaterThan(before);
 });
 
+test("a confirmed provider switch refuses turns prepared before it, even after switching back", async () => {
+  const f = fixture();
+  const { sessionId, create, prepare } = workbench(f);
+  await create({ model: "first", permissionMode: "default" });
+  const { startedAt: createdAt } = f.sessions.readSessionState(sessionId)!;
+  const external = (at = createdAt) =>
+    f.directory.confirmRuntime({ sessionId, createdAt: at, runtime: "codex" });
+  const native = (runId: string) =>
+    f.directory.confirmRuntime({ sessionId, runtime: "native", runId });
+
+  const beforeSwitch = await prepare({});
+  // Nothing confirmed yet: the state still names the native provider.
+  expect(external()).toBe(false);
+  await beforeSwitch.assertCurrent();
+  f.sessions.updateSessionState(sessionId, { provider: "codex" });
+  // An event of an earlier occurrence is not this Session's switch.
+  expect(external(createdAt - 1)).toBe(false);
+  await beforeSwitch.assertCurrent();
+  expect(external()).toBe(true);
+  expect(f.record(sessionId)!.source.runtime).toBe("codex");
+  await expect(beforeSwitch.assertCurrent()).rejects.toThrow("会话设置已改变");
+
+  const whileExternal = await prepare({});
+  // Every start confirms its provider again; that changes nothing.
+  expect(external()).toBe(false);
+  await whileExternal.assertCurrent();
+
+  f.sessions.startSessionRun(f.sessions.readSessionState(sessionId)!, "native-run");
+  expect(native("stale-run")).toBe(false);
+  await whileExternal.assertCurrent();
+  expect(native("native-run")).toBe(true);
+  expect(f.record(sessionId)!.source.runtime).toBe("native");
+  await expect(whileExternal.assertCurrent()).rejects.toThrow("会话设置已改变");
+  // The provider is the first one again, but the Session changed in between.
+  await expect(beforeSwitch.assertCurrent()).rejects.toThrow("会话设置已改变");
+  await (await prepare({})).assertCurrent();
+});
+
+test("a provider switch of another Session leaves a prepared turn valid", async () => {
+  const f = fixture();
+  const { create, prepare, sessionId } = workbench(f);
+  await create({ model: "first", permissionMode: "default" });
+  const neighbour = f.native("neighbour");
+  await f.creation.native(neighbour);
+  const queued = await prepare({});
+  const before = f.record(sessionId)!.directoryVersion;
+  f.sessions.updateSessionState("neighbour", { provider: "codex" });
+  expect(
+    f.directory.confirmRuntime({
+      sessionId: "neighbour",
+      createdAt: neighbour.createdAt,
+      runtime: "codex",
+    }),
+  ).toBe(true);
+  expect(f.record(sessionId)!.directoryVersion).toBeGreaterThan(before);
+  await queued.assertCurrent();
+});
+
 test("a prepared turn is refused after its own Session was changed, archived or restored", async () => {
   const f = fixture();
   const { sessionId, create, prepare, update } = workbench(f);

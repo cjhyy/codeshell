@@ -455,6 +455,8 @@ export class SessionV2Directory {
         "UPDATE session_sources SET runtime=?, runtimeName=NULL WHERE sessionId=? AND incarnation=?",
         [runtime, sessionId, row.incarnation],
       );
+      // Also when it switches back: a turn prepared for either provider is stale.
+      advanceSessionRevision(this.db, sessionId);
       this.directory.refreshState(sessionId, false);
       advanceProjectVersion(this.db, projectId);
       return true;
