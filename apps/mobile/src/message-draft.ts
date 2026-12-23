@@ -330,7 +330,10 @@ export class MobileMessageDraft {
   }
 
   reconcile(
-    app: Pick<RemoteApp, "turnQueue" | "chat" | "activeSessionId" | "activeRoomId">,
+    app: Pick<
+      RemoteApp,
+      "turnQueue" | "moveQueuedTurn" | "chat" | "activeSessionId" | "activeRoomId"
+    >,
     id: string,
     kind: "session" | "room" = "session",
   ): boolean {
@@ -343,12 +346,13 @@ export class MobileMessageDraft {
     const target = app.turnQueue?.target;
     const targetId = target?.kind === "room" ? target.roomId : target?.sessionId;
     if (target?.kind !== kind || targetId !== id) return false;
-    // A partial transcript has no proof of device ownership or intent.
+    // Only the shared Session queue exposes moveQueuedTurn. It has already
+    // stored the payload when it reports an unconfirmed claim. Legacy queues
+    // and rooms still need the original draft until admission is confirmed.
+    const shared = kind === "session" && !!app.moveQueuedTurn;
     const listed = new Set(
       app.turnQueue!.entries.flatMap((entry) =>
-        entry.ownDevice && (kind === "session" || entry.status !== "uncertain")
-          ? [entry.clientMessageId]
-          : [],
+        entry.ownDevice && (shared || entry.status !== "uncertain") ? [entry.clientMessageId] : [],
       ),
     );
     const queued = missing.filter((message) => listed.has(message.id));

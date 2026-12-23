@@ -3,6 +3,13 @@ import { MobileMessageDraft } from "../apps/mobile/src/message-draft";
 
 const refresh = () => {};
 
+// The phone names a Session input before sending it, so an optimistic row can
+// take over from the composer even when the receipt has not arrived.
+function sessionInputId(id: string | undefined): string {
+  expect(id).toMatch(/\S/);
+  return id!;
+}
+
 test("one send in flight per draft, and even editing back to the same text preserves it", async () => {
   const draft = new MobileMessageDraft();
   draft.edit("first");
@@ -39,10 +46,12 @@ test("one send in flight per draft, and even editing back to the same text prese
 test("an uncertain receipt stays attached to the unchanged draft until accepted", async () => {
   const draft = new MobileMessageDraft();
   draft.edit("retry me");
+  let original!: string;
   await draft.send(
     async (input) => {
-      expect(input.clientMessageId).toBeUndefined();
-      input.onUncertain?.("original-id");
+      original = sessionInputId(input.clientMessageId);
+      expect(input.checkOnly).toBeUndefined();
+      input.onUncertain?.(original);
       return false;
     },
     "A",
@@ -50,7 +59,9 @@ test("an uncertain receipt stays attached to the unchanged draft until accepted"
   );
   await draft.send(
     async (input) => {
-      expect(input.clientMessageId).toBe("original-id");
+      expect(input.clientMessageId).toBe(original);
+      expect(input.checkOnly).toBe(true);
+      expect(input.resend).toBeUndefined();
       return true;
     },
     "A",
@@ -62,10 +73,12 @@ test("an uncertain receipt stays attached to the unchanged draft until accepted"
 test("editing the draft while a receipt is pending starts a distinct intent", async () => {
   const draft = new MobileMessageDraft();
   draft.edit("first");
+  let original!: string;
   await draft.send(
     async (input) => {
+      original = sessionInputId(input.clientMessageId);
       draft.edit("second");
-      input.onUncertain?.("old-id");
+      input.onUncertain?.(original);
       return false;
     },
     "A",
@@ -74,7 +87,9 @@ test("editing the draft while a receipt is pending starts a distinct intent", as
   await draft.send(
     async (input) => {
       expect(input.text).toBe("second");
-      expect(input.clientMessageId).toBeUndefined();
+      expect(sessionInputId(input.clientMessageId)).not.toBe(original);
+      expect(input.checkOnly).toBeUndefined();
+      expect(input.resend).toBeUndefined();
       return true;
     },
     "A",
@@ -128,6 +143,57 @@ test("hand off the original composer to its own Host draft without clearing newe
   draft.edit("new message");
   expect(draft.reconcile(app, "A")).toBe(false);
   expect(draft.text).toBe("new message");
+});
+
+test("only the shared queue can take custody of an unconfirmed Session attachment", async () => {
+  const draft = new MobileMessageDraft();
+  const image = {
+    clientId: "picture",
+    file: new File(["photo"], "photo.png", { type: "image/png" }),
+  };
+  draft.addAttachments([image]);
+  let original!: string;
+  await draft.send(
+    async (input) => {
+      original = sessionInputId(input.clientMessageId);
+      input.onUncertain?.(original);
+      return false;
+    },
+    "A",
+    refresh,
+  );
+  const app = {
+    activeSessionId: "A",
+    chat: { items: [] } as Parameters<typeof draft.reconcile>[0]["chat"],
+    turnQueue: {
+      target: { kind: "session" as const, sessionId: "A" },
+      epoch: "h",
+      revision: 1,
+      entries: [
+        {
+          id: original,
+          clientMessageId: original,
+          text: "",
+          createdAt: 1,
+          attachments: [{ clientId: "picture", name: "photo.png", mime: "image/png", size: 5 }],
+          status: "uncertain" as const,
+          ownDevice: true,
+        },
+      ],
+    },
+  };
+  expect(draft.reconcile(app, "A")).toBe(false);
+  expect(draft.attachments).toEqual([image]);
+  expect(draft.deliveryUncertain).toBe(true);
+  const shared = { ...app, moveQueuedTurn: () => {} };
+  const other = { ...app.turnQueue.entries[0], ownDevice: false };
+  expect(
+    draft.reconcile({ ...shared, turnQueue: { ...app.turnQueue, entries: [other] } }, "A"),
+  ).toBe(false);
+  expect(draft.attachments).toEqual([image]);
+  expect(draft.reconcile(shared, "A")).toBe(true);
+  expect(draft.empty).toBe(true);
+  expect(draft.deliveryUncertain).toBe(false);
 });
 
 test("an uncertain receipt retries the original model under the permission mode now shown", async () => {
@@ -206,9 +272,11 @@ test("confirmed history recovery preserves the phone draft with a fresh delivery
   };
   draft.edit("look");
   draft.addAttachments([attachment]);
+  let original!: string;
   await draft.send(
     async (input) => {
-      input.onUncertain?.("old-intent");
+      original = sessionInputId(input.clientMessageId);
+      input.onUncertain?.(original);
       return false;
     },
     "A",
@@ -221,7 +289,10 @@ test("confirmed history recovery preserves the phone draft with a fresh delivery
   expect(draft.attachments).toEqual([attachment]);
   await draft.send(
     async (input) => {
-      expect(input.clientMessageId).toBeUndefined();
+      expect(sessionInputId(input.clientMessageId)).not.toBe(original);
+      expect(input.checkOnly).toBeUndefined();
+      expect(input.resend).toBeUndefined();
+      expect(input.attachments).toEqual([attachment]);
       return true;
     },
     "A",
@@ -329,9 +400,11 @@ for (const status of ["accepted", "rejected", "missing", "unknown"] as const)
         file: new File([clientId], clientId + ".png", { type: "image/png" }),
       }));
       draft.addAttachments(images);
+      let original!: string;
       await draft.send(
         async (input) => {
-          input.onUncertain?.("exact");
+          original = sessionInputId(input.clientMessageId);
+          input.onUncertain?.(original);
           return false;
         },
         "s",
@@ -339,7 +412,7 @@ for (const status of ["accepted", "rejected", "missing", "unknown"] as const)
       );
       await draft.verify(
         async (kind, sessionId, id) => {
-          expect([kind, sessionId, id]).toEqual(["session", "s", "exact"]);
+          expect([kind, sessionId, id]).toEqual(["session", "s", original]);
           return status;
         },
         "session",
@@ -352,7 +425,10 @@ for (const status of ["accepted", "rejected", "missing", "unknown"] as const)
         await draft.send(
           async (input) => {
             expect(!!input.checkOnly).toBe(status === "unknown");
-            expect(input.clientMessageId).toBe(status === "rejected" ? undefined : "exact");
+            expect(!!input.resend).toBe(status === "missing");
+            const id = sessionInputId(input.clientMessageId);
+            if (status === "rejected") expect(id).not.toBe(original);
+            else expect(id).toBe(original);
             expect(input.attachments).toEqual(images);
             return false;
           },
