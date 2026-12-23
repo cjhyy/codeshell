@@ -1,7 +1,8 @@
+import { withCurrentProjection } from "../../shared/current-projection.js";
 import { useEffect, useRef, useState } from "react";
 import type { DirectoryView, Hello, SessionClient } from "@cjhyy/code-shell-session-client";
 import type { SessionDirectoryEntry } from "@cjhyy/code-shell-core/session-v2";
-import { installDesktopSessions, withCurrentProjection } from "../session-connection";
+import { installDesktopSessions } from "../session-connection";
 
 export type HistoryRow = SessionDirectoryEntry;
 type Listing = {
@@ -10,6 +11,7 @@ type Listing = {
   refreshing: boolean;
   error?: unknown;
   unavailable?: boolean;
+  denied?: boolean;
   generation: number;
 };
 type Directory = { view: DirectoryView; ids: string[] };
@@ -67,6 +69,7 @@ export function connectDirectory(publish: (listing: Listing, projects?: string[]
         refreshing: loading || !!directory?.view.loading,
         error,
         unavailable,
+        denied: errorCode(error) === -32010,
       },
       directory?.ids ?? [],
     );

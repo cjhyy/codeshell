@@ -43,3 +43,9 @@ export function readRunDelivery(error: unknown, inputId: string): DesktopHostDel
   if (message === sessionInputAwaitingConfirmation(inputId)) return "unknown";
   return transportCodes.some((code) => message.endsWith(` (${code})`)) ? "unknown" : undefined;
 }
+
+/** Anything else, a timeout included, may have reached the session. */
+export function steerWasNotSent(error: unknown): boolean {
+  const message = (error as { message?: unknown } | null)?.message;
+  return typeof message === "string" && message.startsWith(`agent/steer${NOT_SENT}`);
+}

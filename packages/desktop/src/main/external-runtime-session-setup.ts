@@ -110,6 +110,8 @@ export function openExternalRuntimeSession(
     proof.runtime === provider &&
     state.model === model &&
     state.provider === provider;
+  if (intent?.origin === "desktop" && intent.draftToken && !pending)
+    throw new Error("External draft has no matching creation proof");
   const creation = pending
     ? {
         sessionId,
@@ -118,6 +120,7 @@ export function openExternalRuntimeSession(
         runtime: provider,
         occurrence,
         settings: intent.settings,
+        ...(intent.origin === "desktop" && intent.draftToken && { draftToken: intent.draftToken }),
       }
     : undefined;
   return {

@@ -43,13 +43,30 @@ async function waitFor(check, message, ms = 15_000) {
 
 async function observe() {
   await win.evaluate(() => {
-    window.__agentProbe = { events: [], states: [] };
+    window.__agentProbe = { events: [], states: [], lifecycle: [] };
+    window.codeshell.onAgentLifecycle((value) => window.__agentProbe.lifecycle.push(value));
     window.codeshell.onDesktopHostStatus((value) => window.__agentProbe.states.push(value));
     window.codeshell.onStreamEvent((env) =>
       window.__agentProbe.events.push({ env, at: Date.now() }),
     );
   });
   await win.waitForFunction(() => window.__agentProbe.states.at(-1) === "ready");
+}
+
+async function acceptedTurn(sessionId) {
+  await win.waitForFunction(() => window.__agentProbe.result || window.__agentProbe.error);
+  const { result, error } = await win.evaluate(() => ({
+    result: window.__agentProbe.result, error: window.__agentProbe.error,
+  }));
+  assert.equal(error, undefined);
+  assert.equal(result?.ok, true);
+  assert.equal(result.accepted, true);
+  assert.equal(result.receipt.status, "accepted");
+  assert.equal(result.receipt.sessionId, sessionId);
+  assert.equal(result.receipt.inputId, sessionId + "-input");
+  assert.ok(result.turnId);
+  assert.equal(result.turnId, result.receipt.turnId);
+  return result.turnId;
 }
 
 async function run(prompt, sessionId, cwd, options = {}) {
@@ -461,13 +478,15 @@ try {
       ),
     manualSession,
   );
-  // The turn's own response settles before the next phase watches for one.
-  await win.waitForFunction(() => window.__agentProbe.result || window.__agentProbe.error);
-  assert.equal(
-    await win.evaluate(() => window.__agentProbe.result?.sessionId),
-    manualSession,
-    "The approved turn completed",
+  // Reception and completion are independent. Check both for this exact turn.
+  const manualTurn = await acceptedTurn(manualSession);
+  const endings = await win.evaluate(({ id, runId }) =>
+    window.__agentProbe.events.filter(({ env }) =>
+      env.sessionId === id && env.event.runId === runId && !env.event.agentId &&
+      env.event.type === "turn_complete").map(({ env }) => env.event.reason),
+    { id: manualSession, runId: manualTurn },
   );
+  assert.deepEqual(endings, ["completed"], "The approved turn completed exactly once");
   const records = approvalsPage
     .getByRole("region", { name: "历史", exact: true })
     .locator("[data-approval-record]");
@@ -508,6 +527,7 @@ try {
       setTimeout(() => reject(Error("Worker never reached the fixture")), 15000).unref(),
     ),
   ]);
+  const brokenTurn = await acceptedTurn(broken);
   const originalWorker = beforeCrash.spawned.at(-1);
   const originalPid = originalWorker.pid;
   await writeFile(join(isolated.home, `worker-${originalPid}.crash`), "", {
@@ -515,17 +535,18 @@ try {
     mode: 0o600,
   });
   await win.waitForFunction(
-    () => window.__agentProbe.error || window.__agentProbe.result,
-    undefined,
+    (id) => window.__agentProbe.lifecycle.some((event) =>
+      event.type === "exited" && event.sessionIds?.includes(id)),
+    broken,
     { timeout: 25000 },
   );
-  const interrupted = await win.evaluate(() => ({
-    error: window.__agentProbe.error,
-    result: window.__agentProbe.result,
-  }));
-  assert(
-    interrupted.error || interrupted.result?.error || interrupted.result?.ok === false,
-    "Worker death must not acknowledge successful completion: " + JSON.stringify(interrupted),
+  assert.equal(
+    await win.evaluate(({ id, runId }) => window.__agentProbe.events.some(({ env }) =>
+      env.sessionId === id && env.event.runId === runId && !env.event.agentId &&
+      env.event.type === "turn_complete" && env.event.reason === "completed"),
+      { id: broken, runId: brokenTurn }),
+    false,
+    "An accepted turn must not report successful completion on Worker death",
   );
   finishCrashedResponse.resolve();
   assert.equal(
@@ -599,6 +620,7 @@ try {
     "Workbench",
     await win
       ?.evaluate(() => ({
+        lifecycle: window.__agentProbe.lifecycle,
         result: window.__agentProbe.result,
         error: window.__agentProbe.error,
         events: window.__agentProbe.events

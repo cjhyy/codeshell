@@ -229,18 +229,18 @@ test("keepWaiting updates only the original live question, late frames cannot re
   const first = { ...updated, args: { ...args, keepWaitable: true } };
   for (const id of ["q", "expired"]) f.request(id, { ...route, expiresAt: 1020 }, first);
   f.advance(10);
-  f.request("expired", { ...route, connectionId: "another" }, updated);
+  expect(f.request("expired", { ...route, connectionId: "another" }, updated)).toBe("stale");
   f.request("expired", route, { ...updated, args: { ...args, question: "replacement" } });
   f.state.observe(frame("agent/approvalResolved", { requestId: "q" }));
   expect(f.decisions.counts("s-1").pendingQuestions).toBe(2);
-  f.request("q", route, updated);
-  f.request("q", { ...route, expiresAt: 1020 }, first);
+  expect(f.request("q", route, updated)).toBeUndefined();
+  expect(f.request("q", { ...route, expiresAt: 1020 }, first)).toBe("stale");
   f.advance(11);
   expect(f.decisions.counts("s-1").pendingQuestions).toBe(1);
   expect(f.decisions.find("s-1", "q")?.expiresAt).toBeUndefined();
   f.state.observe(frame("agent/approvalResolved", { sessionId: "s-1", requestId: "q", ...route }));
   f.request("q", route, updated);
-  f.request("expired", route, updated);
+  expect(f.request("expired", route, updated)).toBe("stale");
   expect(f.decisions.counts("s-1").pendingQuestions).toBe(0);
   expect(f.state.native["approvals/replay"]({ scope: "session", sessionId: "s-1" })).toEqual([]);
 });
@@ -281,3 +281,121 @@ test("external prompt history binds the captured turn, not a later run", async (
     },
   );
 });
+
+test("invalid routes and correctable rejections keep the card, lost ACKs never re-open it", async () => {
+  const f = fixture();
+  const { dispatchApproval } = f.state.workerObservers({ recordWindowDecision() {} }, () => {});
+  const target = { sessionId: "s-1", requestId: "a", connectionId: "worker", generation: 7 };
+  const answer = { ...target, decision: { approved: true } };
+  f.request("a", { ...target, ...recorded("a") });
+  const calls: unknown[] = [];
+  const publish = (line: string) => f.state.observe(parseWorkerLine(line));
+  const respond = (params: unknown, result: import("@cjhyy/code-shell-server/worker").WorkerRpcOutcome) =>
+    dispatchApproval("agent/approve", params, async (wire) => { calls.push(wire); return result; }, publish);
+  const ok = { status: "result", result: { ok: true } } as const;
+  for (const invalid of [
+    { ...answer, connectionId: "old" }, { ...answer, generation: 6 },
+    { ...answer, decision: {} }, { ...answer, sessionId: "other" },
+  ]) expect((await respond(invalid, ok)).status).toBe("error");
+  expect(calls).toEqual([]);
+  await respond(answer, { status: "error", error: { code: -32602 } });
+  expect(f.decisions.counts("s-1").pendingApprovals).toBe(1);
+  await respond({ requestId: "a", sessionId: "s-1", decision: answer.decision }, { status: "timeout" });
+  expect(calls).toEqual([answer, answer]);
+  expect(f.decisions.counts("s-1").pendingApprovals).toBe(0);
+  expect(f.state.native["approvals/replay"]({ scope: "mimi" })).toHaveLength(0);
+  expect((await respond(answer, ok)).status).toBe("error");
+  expect(calls).toHaveLength(2);
+  f.state.observe(frame("agent/approvalResolved", target));
+  expect(f.decisions.find("s-1", "a")).toBeUndefined();
+});
+
+test("a worker exit followed by ID reuse fences a late approval ACK", async () => {
+  const f = fixture();
+  const { dispatchApproval } = f.state.workerObservers({ recordWindowDecision() {} }, () => {});
+  const answer = { sessionId: "s-1", requestId: "a", decision: { approved: false } };
+  const publish: string[] = [];
+  const sent = Promise.withResolvers<{ status: "result"; result: unknown }>();
+  f.request("a", recorded("a"));
+  const ack = dispatchApproval("agent/approve", answer, () => sent.promise, line => publish.push(line));
+  f.state.reset(1);
+  f.request("a", recorded("a"));
+  sent.resolve({ status: "result", result: { ok: true } });
+  await ack;
+  expect(publish).toEqual([]);
+  expect(f.decisions.counts("s-1").pendingApprovals).toBe(1);
+  expect(f.state.native["approvals/replay"]({ scope: "mimi" })).toHaveLength(1);
+});
+
+test("the prompt deadline cannot erase a dispatched answer awaiting its ACK", async () => {
+  const f = fixture();
+  const { dispatchApproval } = f.state.workerObservers({ recordWindowDecision() {} }, () => {});
+  const route = { sessionId: "s-1", requestId: "late", connectionId: "c", generation: 7 };
+  f.request("late", { ...recorded("late"), ...route, expiresAt: 1_010 });
+  const result = Promise.withResolvers<{ status: "result"; result: unknown }>();
+  const endings: unknown[] = [];
+  let calls = 0;
+  const send = () => dispatchApproval("agent/approve", { ...route, decision: { approved: true } },
+    () => { calls++; return result.promise; }, (line) => {
+      const parsed = parseWorkerLine(line);
+      endings.push(parsed.message);
+      f.state.observe(parsed);
+    });
+  const accepted = send();
+  f.advance(20);
+  expect((await send()).status).toBe("error");
+  expect(calls).toBe(1);
+  expect(f.state.native["approvals/replay"]({ scope: "session", sessionId: "s-1" })).toEqual([]);
+  f.state.observe(frame("agent/approvalResolved", { ...route, generation: 6 }));
+  expect(f.decisions.find("s-1", "late")?.submitted).toBe(true);
+  result.resolve({ status: "result", result: { ok: true } });
+  await accepted;
+  expect(endings).toHaveLength(1);
+  expect(f.decisions.find("s-1", "late")).toBeUndefined();
+});
+
+test("keep waiting accepted just before expiry survives a delayed continuation", async () => {
+  const f = fixture();
+  const { dispatchApproval } = f.state.workerObservers({ recordWindowDecision() {} }, () => {});
+  const route = { sessionId: "s-1", requestId: "q", generation: 3, connectionId: "source" };
+  const args = { question: "which?", skippable: true, toolCallId: "ask" };
+  f.request("q", { ...route, expiresAt: 1005 }, {
+    toolName: "__ask_user__", args: { ...args, keepWaitable: true },
+  });
+  const publish = (line: string) => f.state.observe(parseWorkerLine(line));
+  const ok = { status: "result", result: { ok: true } } as const;
+  await dispatchApproval("agent/approvalKeepWaiting", route, async () => {
+    f.advance(10);
+    f.state.native["approvals/replay"]({ scope: "session", sessionId: "s-1" });
+    f.decisions.counts("s-1");
+    expect(f.request("q", route, { toolName: "__ask_user__", args })).toBeUndefined();
+    return ok;
+  }, publish);
+  expect(f.decisions.counts("s-1").pendingQuestions).toBe(1);
+  let calls = 0;
+  for (let i = 0; i < 2; i++)
+    await dispatchApproval("agent/approve", { ...route, decision: { approved: true, answer: "yes" } },
+      async () => { calls++; return ok; }, publish);
+  expect(calls).toBe(1);
+});
+
+test.each(["result", "error"] as const)("a late worker %s settles a timed out answer once", async status => {
+  const f = fixture();
+  const { dispatchApproval } = f.state.workerObservers({ recordWindowDecision() {} }, () => {});
+  f.request("a", recorded("a"));
+  const input = { sessionId: "s-1", requestId: "a", decision: { approved: true } };
+  const result = Promise.withResolvers<import("@cjhyy/code-shell-server/worker").WorkerRpcOutcome>();
+  let endings = 0;
+  const publish = (line: string) => { endings++; f.state.observe(parseWorkerLine(line)); };
+  const ok = { status: "result", result: { ok: true } } as const;
+  const timeout = await dispatchApproval("agent/approve", input, () => result.promise, publish, 5);
+  expect(timeout.status).toBe("timeout");
+  expect(f.decisions.counts("s-1").pendingApprovals).toBe(0);
+  result.resolve(status === "result" ? ok : { status: "error", error: { code: -32602 } });
+  await result.promise;
+  expect(f.decisions.counts("s-1").pendingApprovals).toBe(status === "result" ? 0 : 1);
+  let retried = 0;
+  await dispatchApproval("agent/approve", input, async () => { retried++; return ok; }, publish);
+  expect(retried).toBe(status === "result" ? 0 : 1);
+  expect(endings).toBe(1);
+}, 1000);

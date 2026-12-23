@@ -35,6 +35,7 @@ export type NativeCreation = {
   mount?: string;
 };
 export type ExternalCreation = {
+  draftToken?: string;
   sessionId: string;
   proofId: string;
   createdAt: number;
@@ -256,8 +257,7 @@ export class SessionCreation {
   }
 
   /**
-   * Main, once a Quick Chat fork it owns succeeded: commit the proof the fork
-   * wrote. The receipt is hidden, so the chat is readable but never listed.
+   * Commit the hidden creation proof after the Host snapshot writer exits.
    */
   async quickChatFork(sessionId: string) {
     const state = this.sessions.readSessionState(sessionId);
@@ -276,6 +276,7 @@ export class SessionCreation {
     source: {
       sessionId: string;
       projectId: string;
+      createdAt: number;
       settings: SessionSettingChoices;
       effective: SessionSettingChoices;
     },
@@ -293,18 +294,13 @@ export class SessionCreation {
       throw new SessionCreationConflict(
         "Context fork has no matching creation proof: " + sessionId,
       );
-    // Pin the source choices, including defaults resolved by the authorized open.
-    // Effort still follows the default unless explicitly set. Goal belongs to the source.
-    const { model, permission } = source.effective;
-    return this.commit(
-      state,
-      { origin: "desktop", runtime: "native" },
-      {
-        ...(model && { model }),
-        ...(permission && { permission }),
-        ...source.settings,
+    return this.submit({
+      ...this.command(state, { origin: "desktop", runtime: "native" }),
+      fork: {
+        mode, sessionId: source.sessionId, createdAt: source.createdAt,
+        settings: source.settings, effective: source.effective,
       },
-    );
+    });
   }
 
   async automation(
@@ -335,14 +331,14 @@ export class SessionCreation {
       state.provider !== event.runtime
     )
       throw new SessionCreationConflict("External Session creation identity changed");
-    const result = await this.commit(
-      state,
-      {
-        origin: event.occurrence === undefined ? "desktop" : "automation",
-        runtime: event.runtime,
-      },
-      event.settings,
-    );
+    const command = this.command(state, {
+      origin: event.occurrence === undefined ? "desktop" : "automation",
+      runtime: event.runtime,
+    }, event.settings);
+    const result = await this.submit({
+      ...command,
+      ...(event.draftToken && { draftToken: event.draftToken }),
+    });
     this.sessions.confirmSessionCreation(event.sessionId, event.proofId);
     return result;
   }

@@ -1,13 +1,6 @@
 import React, { useEffect, useSyncExternalStore } from "react";
-import type { SessionView } from "@cjhyy/code-shell-session-client";
-import { useWatchedSession } from "./useWatchedSession";
+import { quickChatBusy, type QuickChatPanelView } from "./quickChatPanelView";
 import { SessionMessages, type SessionMessageActions } from "../messages/session/SessionMessages";
-
-/** Live quick-chat views by engine Session id, for Stop's latest-turn fence. */
-const views = new Map<string, SessionView>();
-export function quickChatView(sessionId: string): SessionView | undefined {
-  return views.get(sessionId);
-}
 
 type Feed = (
   sendEpoch: number,
@@ -22,42 +15,28 @@ type Feed = (
  * stays in the child Engine's model context.
  */
 export function useQuickChatFeed({
-  sessionId,
-  projectId,
+  binding,
+  busy: initialBusy = false,
   bucket,
-  ready,
   setBusyForKey,
 }: {
-  sessionId: string;
-  /** null: the unassigned project. */
-  projectId: string | null;
+  binding?: QuickChatPanelView;
+  busy?: boolean;
   bucket: string;
-  ready: boolean;
   setBusyForKey: (bucket: string, busy: boolean) => void;
 }): Feed | undefined {
-  const project = projectId ?? window.codeshell.sessionV3?.unassignedProject;
-  const { client, view } = useWatchedSession(sessionId, ready && project);
-  useEffect(() => {
-    if (!view) return;
-    views.set(sessionId, view);
-    return () => {
-      if (views.get(sessionId) === view) views.delete(sessionId);
-    };
-  }, [sessionId, view]);
-  // A run started elsewhere (or still running after a remount) is the Host's.
+  const { client, view } = binding ?? {};
+  // Reconcile on mount. A stream start can precede the first SDK turn, so
+  // a busy hint alone must not trigger a fresh subscription and clear it.
+  const last = React.useRef(initialBusy);
+  // The tab owns the watch. A React remount must not close the shared history.
   useEffect(() => {
     if (!client || !view) return;
-    let running: string | undefined;
     const update = () => {
-      const turn = view.state.turns.at(-1);
-      if (turn?.status === "inProgress") {
-        if (running === turn.turnId) return;
-        running = turn.turnId;
-        setBusyForKey(bucket, true);
-      } else if (running !== undefined) {
-        running = undefined;
-        setBusyForKey(bucket, false);
-      }
+      const busy = quickChatBusy(view);
+      if (busy === last.current) return;
+      last.current = busy;
+      setBusyForKey(bucket, busy);
     };
     const stop = client.observe(update);
     update();

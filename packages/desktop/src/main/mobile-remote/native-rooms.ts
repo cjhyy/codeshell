@@ -38,7 +38,7 @@ export function bindNativeRooms(
         case "room.changed":
           publishToWindows("ccRoom:roomState", event.room);
           return;
-        case "ccRoom.approvalRequest":
+        case "session-v2/rooms/cli/approvalRequest":
           remote.notifyPairedPhones(
             "approval",
             JSON.stringify([event.roomId, event.req.requestId]),

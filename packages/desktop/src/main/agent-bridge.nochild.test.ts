@@ -20,9 +20,6 @@ import {
   compactQuerySessionId,
   forkSourceSessionId,
   goalResumeSessionId,
-  quickChatForkRequest,
-  quickChatRunRequest,
-  quickChatRunSessionId,
 } from "./agent-bridge-fallback.js";
 import {
   forgetHostSessionMaps,
@@ -189,71 +186,6 @@ describe("forkSourceSessionId", () => {
       forkSourceSessionId({ method: "agent/run", params: { sourceSessionId: "source-session" } }),
     ).toBeNull();
     expect(forkSourceSessionId({ method: "agent/forkSession", params: {} })).toBeNull();
-  });
-
-  test("extracts a quick-chat claim generation only from a tracked fork request", () => {
-    expect(
-      quickChatForkRequest(
-        {
-          id: 42,
-          method: "agent/forkSession",
-          params: {
-            sourceSessionId: "source-session",
-            targetSessionId: "qchat-target-1",
-            quickChatClaimId: "generation-1",
-          },
-        },
-        101,
-      ),
-    ).toEqual({
-      requestId: 42,
-      sessionId: "qchat-target-1",
-      sourceSessionId: "source-session",
-      ownerId: 101,
-      claimId: "generation-1",
-    });
-    expect(
-      quickChatForkRequest(
-        {
-          id: 43,
-          method: "agent/forkSession",
-          params: { targetSessionId: "normal-session", quickChatClaimId: "generation-1" },
-        },
-        101,
-      ),
-    ).toBeNull();
-    expect(
-      quickChatForkRequest(
-        { id: 44, method: "agent/forkSession", params: { targetSessionId: "qchat-target-2" } },
-        101,
-      ),
-    ).toBeNull();
-  });
-});
-
-describe("quick-chat run ownership parsing", () => {
-  test("requires a claim on process-local runs and ignores ordinary runs", () => {
-    const parsed = {
-      id: 45,
-      method: "agent/run",
-      params: { sessionId: "qchat-run-1", quickChatClaimId: "generation-1" },
-    };
-    expect(quickChatRunSessionId(parsed)).toBe("qchat-run-1");
-    expect(quickChatRunRequest(parsed, 101)).toEqual({
-      requestId: 45,
-      sessionId: "qchat-run-1",
-      ownerId: 101,
-      claimId: "generation-1",
-    });
-    expect(
-      quickChatRunRequest(
-        { id: 46, method: "agent/run", params: { sessionId: "qchat-run-2" } },
-        101,
-      ),
-    ).toBeNull();
-    expect(
-      quickChatRunSessionId({ id: 47, method: "agent/run", params: { sessionId: "regular" } }),
-    ).toBeNull();
   });
 });
 

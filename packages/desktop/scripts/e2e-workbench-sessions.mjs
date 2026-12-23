@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdir, writeFile, readFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { delimiter, join, resolve } from "node:path";
 import { prepareConfinedElectronFixture } from "./confined-electron-fixture.mjs";
+import { registerFixtureSessions, seedFixtureProjects } from "./workbench-directory-fixture.mjs";
+import { installExternalCliFixture } from "./external-cli-fixture.mjs";
 import { seedHistory } from "./history-page-acceptance.mjs";
 import { startMockProviderServer } from "./mock-provider-server.mjs";
 import {
@@ -24,8 +26,7 @@ const submit = "session-v2/sessions/submitInput",
   lookup = "session-v2/sessions/getInputReceipt";
 const open = "session-v2/sessions/open";
 
-// A refusal after agent/run would already have consumed the one-use draft.
-// Stop at the renderer's submit boundary, before the real preload takes it.
+// A simulated local post failure must precede the first Host reservation.
 function holdFirstSend({ contextBridge, ipcRenderer }) {
   const expose = contextBridge.exposeInMainWorld;
   contextBridge.exposeInMainWorld = function (name, api) {
@@ -44,7 +45,14 @@ function holdFirstSend({ contextBridge, ipcRenderer }) {
 
 // Install before the first document. Forward both directions verbatim. Retain
 // only public addressing and receipt fields, never message or credential data.
-function observePorts({ app, MessageChannelMain, session, ipcMain }, preload) {
+function observePorts({ app, MessageChannelMain, session, ipcMain, utilityProcess }, preload) {
+  const fork = utilityProcess.fork;
+  utilityProcess.fork = function (...args) {
+    const child = fork.apply(this, args);
+    if (args[2]?.serviceName === "CodeShell Desktop Host") globalThis.workbenchHost = child;
+    return child;
+  };
+  let firstRef;
   app.whenReady().then(() => session.defaultSession.setPreloads([preload]));
   const gate = (globalThis.draftGate = { armed: false, hit: false });
   const hold = new Promise((resolve) => {
@@ -69,6 +77,20 @@ function observePorts({ app, MessageChannelMain, session, ipcMain }, preload) {
       const calls = [];
       ports.push({ generation, calls });
       const pending = new Map();
+      // A second controller on this fixture port. Its replies must not be
+      // passed to the workbench, which should learn edits from the Host.
+      let sequence = 0;
+      const edits = new Map();
+      globalThis.fixtureRequest = (method, params) => new Promise((resolve, reject) => {
+        const id = "fixture-request-" + ++sequence;
+        const timer = setTimeout(() => reject(Error("No fixture reply for " + method)), 10000);
+        edits.set(id, reply => {
+          clearTimeout(timer);
+          if (reply.error) reject(Error(JSON.stringify(reply.error)));
+          else resolve(reply.result);
+        });
+        host.postMessage({ jsonrpc: "2.0", id, method, params });
+      });
       client.on("message", ({ data, ports }) => {
         const { method, id, params: p } = data;
         if (
@@ -77,15 +99,31 @@ function observePorts({ app, MessageChannelMain, session, ipcMain }, preload) {
         ) {
           const call = {
             method,
+            ...(method === "session-v2/sessions/openQuickChat" && {
+              reattaching: !!firstRef && p.ref === firstRef,
+            }),
+            ...(method === "session-v2/sessions/subscribe" && { since: p.since }),
+            ...(method === "session-v2/sessions/queue" && { action: p.action.kind }),
             versions: p.sessionVersions,
             hostId: p.hostId,
             projectId: p.projectId,
             sessionId: p.sessionId,
             inputId: p.inputId ?? p.clientMessageId,
+            channel: p.channel,
             operationId: p.operationId,
+            targetIds: p.input?.sessionMessageTargets?.map(target => target.sessionId),
+            handoffStart: p.input?.initialContext?.match(/USER: Question (\d+)/)?.[1],
             model: p.model ?? p.input?.model,
           };
           calls.push(call);
+          // Lose exactly one request between the real preload post and Host
+          // admission. No reservation or receipt can exist for this attempt.
+          if (method === "session-v2/sessions/submitInput" && globalThis.dropQueued === p.inputId) {
+            globalThis.dropQueued = undefined;
+            call.dropped = true;
+            client.postMessage({ jsonrpc: "2.0", id, error: { code: -32603, message: "fixture interrupted" } });
+            return;
+          }
           pending.set(id, call);
         }
         host.postMessage(data, ports);
@@ -93,13 +131,26 @@ function observePorts({ app, MessageChannelMain, session, ipcMain }, preload) {
       host.on("message", ({ data, ports }) => {
         if (data.method === "host/workSessionRegistered")
           calls.push({ method: data.method, sessionId: data.params.sessionId });
+        if (edits.has(data.id)) {
+          edits.get(data.id)(data);
+          edits.delete(data.id);
+          return;
+        }
         const call = pending.get(data.id);
         if (call) {
           const r = data.result;
+          if (r?.kind === "open" && r.childSessionId) {
+            firstRef ??= r.ref;
+            call.sameRef = !!firstRef && r.ref === firstRef;
+            call.child = r.childSessionId;
+          }
           call.settled = true;
           call.error = data.error?.code;
+          if (data.error?.code === -32012)
+            call.snapshotChanged = data.error.message === "首屏已变化，请重试";
           call.host = r?.hostId ?? r?.session?.hostId;
           call.version = r?.sessionVersion;
+          if (r?.watermark !== undefined) call.watermark = r.watermark;
           call.selected = r?.session?.settings.model;
           call.effective = r?.session?.effective.model;
           call.status = r?.receipt?.status ?? r?.status;
@@ -121,12 +172,19 @@ function observePorts({ app, MessageChannelMain, session, ipcMain }, preload) {
 
 async function exercise(order) {
   const isolated = await makeIsolatedElectronHome("workbench-sessions-");
-  const title = "归档记录",
-    reply = "Archived fixture answer";
+  const handoffRetry = order === "queue-handoff" || order === "queue-handoff-reload";
+  const title = handoffRetry ? "Handoff history" : "归档记录",
+    reply = handoffRetry ? "Handoff fixture answer" : "Archived fixture answer";
   const inputs = ["First workbench turn", "Second workbench turn"];
   const answers = ["First local answer", "Second local answer"];
+  const privateQuestions = ["First private question", "Second private question"];
+  const privateAnswers = ["First private answer", "Second private answer"];
+  const privateCalls = [];
   const delivered = [];
-  const report = { order, delivered, bindings: [] };
+  const report = { order, delivered, privateCalls, bindings: [] };
+  const projectRetry = order === "queue-retry" || order === "queue-retry-reload";
+  const retryQueue = projectRetry || order === "queue-retry-unassigned";
+  const peer = "retry-peer";
   const output = Promise.withResolvers();
   const finish = Promise.withResolvers();
   let model, app, win;
@@ -136,6 +194,25 @@ async function exercise(order) {
       scriptResponse: async (body) => {
         if (!body.stream) return { text: "Local conversation" };
         const messages = JSON.stringify(body.messages);
+        // A cold first turn may end with a separate Goal reminder in the user role.
+        const user = body.messages.findLast(
+          ({ role, content }) =>
+            role === "user" &&
+            !(typeof content === "string" && content.startsWith("<system-reminder>")),
+        );
+        const side = privateQuestions.findIndex((text) =>
+          JSON.stringify(user ?? null).includes(text),
+        );
+        if (side !== -1) {
+          privateCalls.push({
+            turn: side,
+            model: body.model,
+            inherited: [...answers, ...privateAnswers.slice(0, side)].every((text) =>
+              messages.includes(text),
+            ),
+          });
+          return { text: privateAnswers[side] };
+        }
         const i = inputs.findLastIndex((text) => messages.includes(text));
         delivered.push({ turn: i, model: body.model });
         if (!i)
@@ -160,8 +237,24 @@ async function exercise(order) {
       `(${observePorts.toString()})(require("electron"), ${JSON.stringify(gatePreload)});`,
     );
     await seedOfflinePluginBootstrap(isolated.codeShellHome);
-    await seedViewOnlyWorkbench(isolated);
-    await seedHistory(isolated, "history-proof", title, "Archived fixture input", reply);
+    const cli = handoffRetry ? await installExternalCliFixture(join(isolated.home, "fake-cli")) : null;
+    if (cli) await cli.script([{ text: answers[1], expectedInput: inputs[1] }]);
+    await seedHistory(
+      isolated, "history-proof", title, cli ? "History fixture input" : "Archived fixture input", reply,
+      cli ? { archived: false, settings: { model: "claude-code/sonnet" } } : undefined,
+    );
+    if (projectRetry) {
+      const path = join(isolated.home, "retry-project");
+      await mkdir(path);
+      const [project] = await seedFixtureProjects(isolated, [{ name: "Retry", path }]);
+      await writeFile(
+        join(isolated.codeShellHome, "desktop/trust.json"),
+        JSON.stringify({ [path]: "trusted", [join(isolated.codeShellHome, "no-repo")]: "untrusted" }),
+        { mode: 0o600, flag: "wx" },
+      );
+      await registerFixtureSessions(isolated.codeShellHome, [{ id: peer, title: "Peer" }], project);
+      report.projectId = project.id;
+    } else await seedViewOnlyWorkbench(isolated);
     const conn = { id: "local-mock", catalogId: "deepseek" };
     const switchModel = order === "history-first";
     const expected = [conn.id, switchModel ? "control" : conn.id];
@@ -181,7 +274,12 @@ async function exercise(order) {
     app = await launchCodeShellElectron({
       appDir,
       ...isolated,
-      env: fixture.env,
+      env: cli ? {
+        ...fixture.env,
+        PATH: cli.bin + delimiter + fixture.env.PATH,
+        CODE_SHELL_EXTERNAL_CLI_DIR: cli.bin,
+        ...(process.platform !== "linux" && { CODESHELL_E2E_MOCK_KEYCHAIN: "1" }),
+      } : fixture.env,
       mainEntry: fixture.mainEntry,
       mainBootstrap,
     });
@@ -200,6 +298,29 @@ async function exercise(order) {
     const turns = feed.locator("[data-turn-id]");
     const subscribe = "session-v2/sessions/subscribe";
     const turnIds = [];
+    // The receipt and last stream event can arrive in either order.
+    const acceptedTurn = async (turnId) => {
+      const launch = await waitForAsyncFunction(
+        app,
+        (_, { method, turn }) =>
+          globalThis.workbenchPorts
+            .flatMap((port) => port.calls)
+            .find((c) => c.method === method && c.settled && c.turnId === turn),
+        { method: submit, turn: turnId },
+        { timeout: 10000 },
+      );
+      assert.equal(launch.status, "accepted");
+      assert.equal(launch.receipt, launch.inputId);
+      assert.ok(launch.sessionId && !launch.error);
+      return launch;
+    };
+    async function openPrivatePanel() {
+      await win.keyboard.press(process.platform === "darwin" ? "Meta+k" : "Control+k");
+      const palette = win.getByRole("dialog", { name: "命令面板", exact: true });
+      await palette.getByRole("combobox").fill("快聊");
+      await palette.getByRole("option", { name: "打开 快聊", exact: true }).click();
+      return win.locator('[data-chat-variant="quickChat"]');
+    }
     async function visit(created) {
       await win.keyboard.press(process.platform === "darwin" ? "Meta+k" : "Control+k");
       const palette = win.getByRole("dialog", { name: "命令面板", exact: true });
@@ -218,15 +339,29 @@ async function exercise(order) {
       await button(win, "返回会话历史").click();
       await row.waitFor();
     }
+    // A click only starts the Host capability check. Clicking elsewhere
+    // before it settles dismisses the chooser and cancels the pending pick.
+    async function selectModel(key) {
+      await chat.locator("button[data-active-model]:visible").first().click();
+      await win.locator(`[data-model-key="${key}"]`).first().click();
+      await win.locator(`[data-model-key="${key}"]:visible`).first().waitFor({ state: "hidden" });
+      await chat.locator(`button[data-active-model="${key}"]:visible`).first().waitFor();
+    }
+    const queue = async (action) => {
+      const hostId = (await ports()).at(-1).calls.find(c => c.method === "initialize" && c.host)?.host;
+      assert.ok(hostId && report.sessionId);
+      return app.evaluate(
+        (_, params) => globalThis.fixtureRequest("session-v2/sessions/queue", params),
+        { hostId, sessionId: report.sessionId, action },
+      );
+    };
+    const queueFence = ({ generation, version }) => ({ generation, expected: version });
     async function send(i) {
       if (i) {
         await chat.getByText(answers[0], { exact: true }).first().waitFor();
         await chat.getByText(inputs[0], { exact: true }).first().waitFor();
       }
-      if (!i || switchModel) {
-        await chat.locator("button[data-active-model]:visible").first().click();
-        await win.locator(`[data-model-key="${expected[i]}"]`).first().click();
-      }
+      if (!i || switchModel) await selectModel(expected[i]);
       await box.fill(inputs[i]);
       if (!i)
         await app.evaluate((_, fail) => {
@@ -240,7 +375,7 @@ async function exercise(order) {
         const own = chat.getByText(inputs[i], { exact: true });
         await own.waitFor();
         assert.equal(
-          (await ports())[0].calls.some((c) => c.method === "agent/run"),
+          (await ports())[0].calls.some((c) => c.method === "agent/run" || c.method === submit),
           false,
         );
         await shot("gate");
@@ -270,15 +405,38 @@ async function exercise(order) {
         assert.ok(first && item);
         report.streaming = { first, item };
         assert.equal(await own.count(), 1);
-        assert.ok(
-          (await ports())[0].calls.some((c) => c.method === subscribe && c.settled && !c.error),
+        // The first visible delta can also come from sessions/open. Check
+        // the first port's subscription once its own response has arrived.
+        const subscription = await waitForAsyncFunction(
+          app,
+          (_, method) => globalThis.workbenchPorts[0].calls.find(c => c.method === method && c.settled),
+          subscribe,
+          { timeout: 10000 },
         );
+        assert.ok(!subscription.error);
+        assert.equal(subscription.sessionId, (await acceptedTurn(first)).sessionId);
         await shot("stream-start");
         output.resolve();
         await prose.getByText("First local", { exact: true }).first().waitFor({ timeout: 23000 });
         assert.equal(await running.getAttribute("data-turn-id"), first);
         assert.equal(await prose.getAttribute("data-item-id"), item);
         await shot("stream-next");
+        if (order === "queue-restart" || retryQueue) {
+          report.sessionId = (await acceptedTurn(first)).sessionId;
+          const initial = await queue({ kind: "read" });
+          assert.equal(initial.items.length, 0);
+          await queue({ kind: "pause", ...queueFence(initial) });
+          await chat.getByText(/正在读取此会话的模型/).waitFor({ state: "hidden" });
+          await box.fill(inputs[1]);
+          await box.press("Enter");
+          assert.equal(await box.inputValue(), "");
+          await win.locator('[data-chat-variant="main"][data-queued-input="true"]').waitFor();
+          const saved = await queue({ kind: "read" });
+          assert.equal(saved.paused, true);
+          assert.equal(saved.items.length, 1);
+          assert.equal(saved.items[0].text, inputs[1]);
+          report.nextInput = saved.items[0].inputId;
+        }
         finish.resolve();
       }
       const completed = feed.locator('[data-turn-status="completed"]').nth(i);
@@ -296,20 +454,10 @@ async function exercise(order) {
       const turnId = await completed.getAttribute("data-turn-id");
       assert.ok(turnId && !turnIds.includes(turnId));
       turnIds.push(turnId);
-      await waitForAsyncFunction(
-        app,
-        (_, method) =>
-          globalThis.workbenchPorts.some((p) =>
-            p.calls.some((c) => c.method === method && c.settled),
-          ),
-        i ? submit : "agent/run",
-        { timeout: 10000 },
-      );
-      const launch = (await ports())[0].calls.find((c) => c.method === (i ? submit : "agent/run"));
-      assert.ok(launch.sessionId && !launch.error);
+      const launch = await acceptedTurn(turnId);
       report.sessionId ??= launch.sessionId;
       assert.equal(launch.sessionId, report.sessionId);
-      assert.equal(turnId, i ? launch.turnId : report.streaming.first);
+      if (!i) assert.equal(turnId, report.streaming.first);
       if (!i && report.retry) assert.equal(report.retry, launch.inputId);
       const state = JSON.parse(
         await readFile(
@@ -322,12 +470,273 @@ async function exercise(order) {
       assert.equal(state.turnSeq, i + 1);
       await shot("turn-" + i);
     }
+    // Lose a claimed input before reservation, then change just the history
+    // window. The real workbench and the fake CLI must agree on the new page.
+    if (handoffRetry) {
+      const reload = order === "queue-handoff-reload";
+      report.sessionId = "history-proof";
+      report.nextInput = randomUUID();
+      const selectHistory = async () => {
+        await win.locator("aside").getByText(title, { exact: true }).first().click();
+        await feed.getByText(reply, { exact: true }).waitFor();
+        await feed.locator('[data-page="older"]').waitFor();
+        assert.equal(await turns.count(), 10);
+        await chat.locator('button[data-active-model="claude-code/sonnet"]').waitFor();
+        await chat.getByText(/正在读取此会话的模型/).waitFor({ state: "hidden" });
+      };
+      const older = async () => {
+        await feed.locator('[data-page="older"]').click();
+        await feed.getByText("Question 1", { exact: true }).waitFor();
+        assert.equal(await turns.count(), 12);
+      };
+      await selectHistory();
+      if (reload) await older();
+      const { generation } = await queue({ kind: "read" });
+      await app.evaluate((_, id) => { globalThis.dropQueued = id; }, report.nextInput);
+      await queue({
+        kind: "enqueue", generation,
+        item: { id: report.nextInput, inputId: report.nextInput, text: inputs[1] },
+      });
+      const retry = win.locator('[data-queued-unconfirmed="true"] button');
+      await retry.waitFor();
+      const attempts = async () => (await ports()).flatMap(p => p.calls)
+        .filter(c => c.method === submit && c.inputId === report.nextInput);
+      const [lost] = await attempts();
+      assert.equal(lost?.dropped, true);
+      assert.equal(lost.channel, "work");
+      assert.equal(lost.model, "claude-code/sonnet");
+      assert.equal(lost.handoffStart, reload ? "1" : "3");
+      if (reload) {
+        await win.reload();
+        await selectHistory();
+        assert.ok((await ports()).length > 1);
+      } else await older();
+      await retry.waitFor();
+      assert.equal((await attempts()).length, 1);
+      assert.equal((await cli.invocations()).length, 0);
+      await retry.click();
+      await feed.getByText(answers[1], { exact: true }).first().waitFor({ timeout: 23000 });
+      const turnId = await turns.last().getAttribute("data-turn-id");
+      assert.equal((await acceptedTurn(turnId)).inputId, report.nextInput);
+      const posts = await attempts();
+      assert.equal(posts.length, 2);
+      assert.equal(posts[1].handoffStart, reload ? "3" : "1");
+      assert.equal(posts[1].model, lost.model);
+      assert.equal(posts[1].operationId, lost.operationId);
+      const executions = await cli.invocations();
+      assert.equal(executions.length, 1);
+      assert.equal(executions[0].expectedInputOccurrences, 1);
+      assert.equal(executions[0].prompt.match(/USER: Question (\d+)/)?.[1], posts[1].handoffStart);
+      report.externalExecutions = executions.length;
+      await fixture.assertWorker(app, { requireWorker: false });
+      assert.deepEqual((await queue({ kind: "read" })).items, []);
+      assert.deepEqual(delivered, []);
+      console.log("PASS", order);
+      return;
+    }
+    if (order.startsWith("draft-")) {
+      // Exercise both an explicit choice and a fresh profile lookup.
+      const pick = order === "draft-picked" || order === "draft-reconnect";
+      const restart = order === "draft-reconnect" || order === "draft-discard";
+      if (pick) await selectModel(conn.id);
+      const panel = await openPrivatePanel();
+      await panel.locator("textarea:visible").last().fill(privateQuestions[0]);
+      const isOpen = (call) => call.method === "session-v2/sessions/openQuickChat";
+      if (restart) {
+        await box.fill(inputs[0]);
+        await waitForAsyncFunction(
+          app,
+          () => globalThis.workbenchPorts[0].calls.some((c) => c.child && c.sameRef),
+          null,
+          { timeout: 10000 },
+        );
+        const [before] = await ports();
+        const original = before.calls.find(isOpen);
+        assert.ok(original?.child && original.sameRef);
+        const selected = () =>
+          win.evaluate(() =>
+            globalThis.localStorage.getItem(
+              "codeshell.selectedSession." + globalThis.codeshell.workbenchSlot,
+            ),
+          );
+        assert.equal(await selected(), original.sessionId);
+        await fixture.assertWorker(app, { requireWorker: false });
+        // Only the utility process forked by this isolated app. Keep the
+        // document, SDK, draft and private panel mounted throughout recovery.
+        const pid = await app.evaluate(() => {
+          const child = globalThis.workbenchHost;
+          const id = child?.pid;
+          if (!id || !child.kill()) throw Error("Could not stop fixture Host");
+          return id;
+        });
+        await waitForAsyncFunction(
+          app,
+          (_, previous) =>
+            globalThis.workbenchHost?.pid !== previous &&
+            globalThis.workbenchPorts.length > 1 &&
+            globalThis.workbenchPorts
+              .at(-1)
+              .calls.some((c) => c.method === "session-v2/sessions/list" && c.settled && !c.error),
+          pid,
+          { timeout: 23000 },
+        );
+        await box.waitFor();
+        const after = (await ports()).at(-1);
+        assert.equal(after.generation, before.generation);
+        assert.equal(await selected(), original.sessionId);
+        assert.equal(await box.inputValue(), inputs[0]);
+        assert.equal(
+          await panel.locator("textarea:visible").last().inputValue(),
+          privateQuestions[0],
+        );
+        const restored = after.calls.filter(isOpen);
+        assert.equal(restored.length, 1);
+        assert.equal(restored[0].sessionId, original.sessionId);
+        assert.equal(restored[0].child, original.child);
+        assert.ok(restored[0].reattaching && restored[0].sameRef);
+        assert.ok(![...before.calls, ...after.calls].some((c) => c.method === submit));
+        await shot("recovered");
+      }
+      await button(panel, "发送").click();
+      report.guarded = (await fixture.assertWorker(app)).workerCreated;
+      const turn = panel.locator('[data-turn-status="completed"]').first();
+      await turn.getByText(privateAnswers[0], { exact: true }).waitFor({ timeout: 23000 });
+      const receipt = await acceptedTurn(await turn.getAttribute("data-turn-id"));
+      const calls = (await ports()).flatMap((port) => port.calls);
+      const parent = calls.find(isOpen);
+      assert.equal(receipt.sessionId, parent?.child);
+      assert.ok(parent?.sessionId && parent.sessionId !== receipt.sessionId);
+      assert.equal(calls.filter((call) => call.method === submit).length, 1);
+      assert.equal(
+        calls.some((call) => call.method === "agent/run"),
+        false,
+      );
+      assert.deepEqual(delivered, []);
+      assert.deepEqual(privateCalls, [
+        { turn: 0, model: pick ? "deepseek-v4-flash" : "deepseek-v4-pro", inherited: false },
+      ]);
+      assert.equal(await turns.count(), 0);
+      await shot("quick-chat");
+      if (order === "draft-reconnect") {
+        output.resolve();
+        finish.resolve();
+        await button(chat, "发送").click();
+        const main = feed.locator('[data-turn-status="completed"]').first();
+        await main.getByText(answers[0], { exact: true }).waitFor({ timeout: 23000 });
+        const accepted = await acceptedTurn(await main.getAttribute("data-turn-id"));
+        assert.equal(accepted.sessionId, parent.sessionId);
+        assert.deepEqual(delivered, [{ turn: 0, model: "deepseek-v4-flash" }]);
+        assert.equal(
+          (await ports()).flatMap((p) => p.calls).filter((c) => c.method === submit).length,
+          2,
+        );
+      } else if (order === "draft-discard") {
+        await win.locator('aside li button[aria-current="page"]').click({ button: "right" });
+        await win.getByText("删除", { exact: true }).last().click();
+        await button(win, "删除").click();
+        await panel.waitFor({ state: "hidden" });
+        const discards = (await ports())
+          .at(-1)
+          .calls.filter((c) => c.method === "session-v2/sessions/discardDraft");
+        assert.equal(discards.length, 1);
+        assert.equal(discards[0].sessionId, parent.sessionId);
+        assert.ok(discards[0].settled && !discards[0].error);
+        await assert.rejects(
+          readFile(join(isolated.codeShellHome, "sessions", receipt.sessionId, "state.json")),
+          { code: "ENOENT" },
+        );
+        assert.deepEqual(delivered, []);
+      }
+      console.log("PASS", order);
+      return;
+    }
     if (order === "history-first") {
       await visit(false);
       await button(history, "新会话").click();
       await history.waitFor({ state: "hidden" });
     }
+    if (projectRetry) {
+      await button(win, "在 Retry 中开始新对话").click();
+      await box.waitFor();
+    }
     await send(0);
+    if (retryQueue) {
+      const saved = await queue({ kind: "read" });
+      assert.equal(saved.paused, true);
+      await app.evaluate((_, id) => { globalThis.dropQueued = id; }, report.nextInput);
+      await queue({ kind: "resume", ...queueFence(saved) });
+      const retry = win.locator('[data-queued-unconfirmed="true"] button');
+      await retry.waitFor();
+      const attempts = async () => (await ports()).flatMap(p => p.calls)
+        .filter(c => c.method === submit && c.inputId === report.nextInput);
+      const pending = await queue({ kind: "read" });
+      assert.equal(pending.items[0]?.retryable, true);
+      assert.equal((await attempts()).length, 1);
+      const [lost] = await attempts();
+      assert.equal(lost.dropped, true);
+      if (projectRetry) {
+        assert.equal(lost.projectId, report.projectId);
+        assert.deepEqual(lost.targetIds, [report.sessionId, peer]);
+        await app.evaluate(
+          (_, params) => globalThis.fixtureRequest("session-v2/sessions/updateMeta", params),
+          { hostId: lost.hostId, sessionId: peer, operationId: randomUUID(), pinned: true, customTitle: "Updated peer" },
+        );
+        const updated = win.locator("aside").getByText("Updated peer", { exact: true });
+        await updated.waitFor();
+        if (order === "queue-retry-reload") {
+          await win.reload();
+          await updated.waitFor();
+          await retry.waitFor();
+          assert.ok((await ports()).length > 1);
+        }
+      }
+      assert.equal((await attempts()).length, 1);
+      assert.deepEqual(delivered.map(d => d.turn), [0]);
+      await retry.click();
+      await feed.getByText(answers[1], { exact: true }).first().waitFor({ timeout: 23000 });
+      const next = await turns.last().getAttribute("data-turn-id");
+      assert.equal((await acceptedTurn(next)).inputId, report.nextInput);
+      const retried = await attempts();
+      assert.equal(retried.length, 2);
+      if (projectRetry) assert.deepEqual(retried[1].targetIds, [peer, report.sessionId]);
+      assert.deepEqual(delivered.map(d => d.turn), [0, 1]);
+      assert.deepEqual((await queue({ kind: "read" })).items, []);
+      await shot("retried");
+      console.log("PASS", order);
+      return;
+    }
+    if (order === "queue-restart") {
+      const before = await fixture.assertWorker(app);
+      const pid = await app.evaluate(() => {
+        const child = globalThis.workbenchHost;
+        const id = child?.pid;
+        if (!id || !child.kill()) throw Error("Could not stop fixture Host");
+        return id;
+      });
+      await waitForAsyncFunction(app, (_, previous) =>
+        globalThis.workbenchHost?.pid !== previous && globalThis.workbenchPorts.length > 1 &&
+        globalThis.workbenchPorts.at(-1).calls.some(c => c.method === "session-v2/sessions/queue" && c.settled && !c.error),
+        pid, { timeout: 23000 });
+      await chat.getByText(inputs[1], { exact: true }).first().waitFor();
+      const restored = await queue({ kind: "read" });
+      assert.equal(restored.paused, true);
+      assert.equal(restored.items[0]?.inputId, report.nextInput);
+      const launches = async () => (await ports()).flatMap(p => p.calls).filter(c => c.method === submit);
+      assert.equal((await launches()).length, 1);
+      await queue({ kind: "resume", ...queueFence(restored) });
+      // The new utility process starts its own worker. Check its isolation
+      // receipt before allowing that worker to receive any protocol input.
+      await fixture.assertWorker(app, { minimumWorkers: before.spawned.length + 1 });
+      await feed.getByText(answers[1], { exact: true }).first().waitFor({ timeout: 23000 });
+      const next = await turns.last().getAttribute("data-turn-id");
+      assert.equal((await acceptedTurn(next)).inputId, report.nextInput);
+      assert.equal((await launches()).length, 2);
+      assert.deepEqual(delivered.map(d => d.turn), [0, 1]);
+      assert.deepEqual((await queue({ kind: "read" })).items, []);
+      await shot("resumed");
+      console.log("PASS", order);
+      return;
+    }
     if (order === "chat-first") {
       await visit(true);
       await button(history, "新会话").click();
@@ -351,20 +760,6 @@ async function exercise(order) {
         model: id === conn.id ? "deepseek-v4-flash" : "deepseek-v4-pro",
       })),
     );
-    // The last stream event can precede the RPC response. Wait for that
-    // response, including an error, without issuing another request.
-    await waitForAsyncFunction(
-      app,
-      (_, method) =>
-        globalThis.workbenchPorts.some((port) =>
-          port.calls.some(
-            (call) =>
-              call.method === method && (call.status !== undefined || call.error !== undefined),
-          ),
-        ),
-      submit,
-      { timeout: 10000 },
-    );
     const wires = await ports();
     assert.equal(wires.length, 1);
     const { calls, generation } = wires[0];
@@ -385,35 +780,46 @@ async function exercise(order) {
     assert.ok(all("session-v2/sessions/list").some((c) => c.host === hello[0].host));
     assert.ok(all(open).some((c) => c.session === "history-proof" && c.host === hello[0].host));
     assert.ok(hello[0].host);
-    const create = only("agent/run"),
-      next = only(submit),
-      check = only(lookup);
+    assert.equal(all("agent/run").length, 0);
+    const prepared = only("session-v2/sessions/prepareDraft");
+    assert.equal(prepared.session, report.sessionId);
+    const launches = all(submit);
+    assert.equal(launches.length, 2);
+    assert.ok(all("session-v2/sessions/runtimeCapabilities").length > 0);
+    assert.deepEqual(launches.map(call => call.channel), ["work", "work"]);
+    const [create, next] = launches;
+    assert.deepEqual(
+      launches.map((c) => c.turnId),
+      turnIds,
+    );
     assert.ok(create.inputId && next.inputId && next.inputId !== create.inputId);
+    const checks = all(lookup);
+    assert.equal(checks.length, launches.length);
+    assert.ok(calls.indexOf(prepared) < calls.indexOf(checks[0]));
     assert.ok(
       calls
-        .slice(0, calls.indexOf(check))
+        .slice(0, calls.indexOf(checks[1]))
         .some((c) => c.method === open && c.session === report.sessionId),
     );
-    for (const [turn, c] of [create, next].entries()) {
-      assert.equal(c.sessionId, report.sessionId);
-      assert.equal(c.model, expected[turn]);
+    for (const [turn, launch] of launches.entries()) {
+      const check = checks[turn];
+      assert.ok(calls.indexOf(check) < calls.indexOf(launch));
+      assert.equal(check.status, "missing");
+      assert.equal(launch.model, expected[turn]);
+      for (const c of [check, launch]) {
+        assert.equal(c.hostId, hello[0].host);
+        assert.equal(c.projectId, "session-v2:unassigned");
+        assert.equal(c.sessionId, report.sessionId);
+        assert.equal(c.inputId, launch.inputId);
+        assert.equal(c.operationId, launch.inputId);
+      }
     }
     const edits = all("session-v2/sessions/updateSettings");
     assert.deepEqual(
       edits.map((c) => c.model),
       switchModel ? ["control"] : [],
     );
-    if (switchModel) assert.ok(calls.indexOf(edits[0]) < calls.indexOf(check));
-    for (const c of [check, next]) {
-      assert.equal(c.hostId, hello[0].host);
-      assert.equal(c.projectId, "session-v2:unassigned");
-      assert.equal(c.inputId, next.inputId);
-      assert.equal(c.operationId, next.inputId);
-    }
-    assert.equal(check.status, "missing");
-    assert.equal(next.status, "accepted");
-    assert.equal(next.receipt, next.inputId);
-    assert.ok(next.turnId);
+    if (switchModel) assert.ok(calls.indexOf(edits[0]) < calls.indexOf(checks[1]));
     assert.ok(all(subscribe).length);
     assert.ok(
       all(subscribe).every(
@@ -422,17 +828,13 @@ async function exercise(order) {
     );
     const registered = only("host/workSessionRegistered");
     assert.equal(registered.sessionId, report.sessionId);
+    // An accepted receipt can trigger a read before the registration notice
+    // arrives. Both must follow the first submission to this session.
+    assert.ok(calls.indexOf(registered) > calls.indexOf(create));
     assert.ok(
       all(open)
         .filter((c) => c.sessionId === report.sessionId)
-        .every(
-          (c) => calls.indexOf(c) > calls.indexOf(registered) && (!c.error || c.error === -32012),
-        ),
-    );
-    assert.equal(
-      calls.findIndex((c) => c.method === open && c.sessionId === report.sessionId) >
-        calls.indexOf(create),
-      true,
+        .every((c) => calls.indexOf(c) > calls.indexOf(create) && (!c.error || c.error === -32012)),
     );
     // v3 records the explicit connection and the Host's effective choice
     // in its directory. state.json is the legacy model projection.
@@ -445,6 +847,49 @@ async function exercise(order) {
       assert.equal(row.host, hello[0].host);
     }
     assert.ok(calls.every((c) => !c.hostId || c.hostId === hello[0].host));
+    if (order === "chat-first") {
+      // B-01: the Host's terminal receipt alone does not prove that a reply was painted.
+      const panel = await openPrivatePanel();
+      const privateFeed = panel.locator("[data-session-feed]");
+      let child;
+      for (const [i, question] of privateQuestions.entries()) {
+        await panel.locator("textarea:visible").last().fill(question);
+        await button(panel, "发送").click();
+        const completed = privateFeed.locator('[data-turn-status="completed"]').nth(i);
+        await completed
+          .locator('[data-item-type="agentMessage"]')
+          .getByText(privateAnswers[i], { exact: true })
+          .waitFor({ timeout: 23000 });
+        await completed
+          .locator('[data-item-type="userMessage"]')
+          .getByText(question, { exact: true })
+          .waitFor();
+        const receipt = await acceptedTurn(await completed.getAttribute("data-turn-id"));
+        child ??= receipt.sessionId;
+        assert.notEqual(child, report.sessionId);
+        assert.equal(receipt.sessionId, child);
+        assert.equal(await privateFeed.locator("[data-turn-id]").count(), i + 1);
+        assert.equal(await privateFeed.locator("[data-optimistic]").count(), 0);
+      }
+      const submissions = (await ports())[0].calls.filter((call) => call.method === submit);
+      assert.equal(submissions.length, inputs.length + privateQuestions.length);
+      assert.deepEqual(
+        privateCalls,
+        privateQuestions.map((_, turn) => ({
+          turn,
+          model: delivered[1].model,
+          inherited: true,
+        })),
+      );
+      for (const text of [...privateQuestions, ...privateAnswers]) {
+        assert.equal(await privateFeed.getByText(text, { exact: true }).count(), 1);
+        assert.equal(await chat.getByText(text, { exact: true }).count(), 0);
+      }
+      for (const text of [...inputs, ...answers])
+        assert.equal(await privateFeed.getByText(text, { exact: true }).count(), 0);
+      assert.equal(await turns.count(), 2);
+      await shot("quick-chat");
+    }
     console.log("PASS", order);
   } catch (e) {
     if (win) await shot("failure").catch(() => {});
@@ -467,7 +912,22 @@ async function exercise(order) {
   }
 }
 const failures = [];
-for (const order of ["chat-first", "history-first"])
+const orders = [
+  "queue-restart",
+  "queue-retry",
+  "queue-retry-reload",
+  "queue-retry-unassigned",
+  "queue-handoff",
+  "queue-handoff-reload",
+  "draft-reconnect",
+  "draft-discard",
+  "draft-picked",
+  "draft-default",
+  "chat-first",
+  "history-first",
+];
+if (process.argv[3]) assert.ok(orders.includes(process.argv[3]));
+for (const order of process.argv[3] ? [process.argv[3]] : orders)
   await exercise(order).catch((e) => {
     console.error(order, e);
     failures.push(e);

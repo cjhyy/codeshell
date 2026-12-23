@@ -20,6 +20,7 @@ import { readTranscriptContext } from "../../host/composition/transcript-context
 import { storedAttentionReceipts } from "../../host/composition/mimi-attention-receipts.js";
 import { storedMimiProactiveState } from "../../host/composition/mimi-proactive-state.js";
 import { StoredMimiConversationRoutes } from "../../host/composition/mimi-conversation-routes.js";
+import { quickChatCommand, runQuickChatCommand } from "../../host/composition/quick-chat-storage.js";
 import { changeSessionFiles } from "../../host/composition/session-files.js";
 import { StoredMimiNoticeLedger } from "../../host/composition/mimi-notice-ledger.js";
 import { SessionManager } from "@cjhyy/code-shell-core";
@@ -147,6 +148,8 @@ await serveSessionIndexWorker({
           return sessionV2.confirmRuntime(
             payload as Parameters<SessionV2Directory["confirmRuntime"]>[0],
           );
+        case quickChatCommand:
+          return runQuickChatCommand(sessionV2.quickChats, payload);
         case "session-v2/purgeQuickChats":
           sessionV2.purgeQuickChats((payload as string | null) ?? undefined);
           return true;
@@ -166,6 +169,14 @@ await serveSessionIndexWorker({
         case "session-v2/historyIdentity":
           return sessionV2.historyIdentity(
             ...(payload as Parameters<SessionV2Directory["historyIdentity"]>),
+          );
+        case "session-v2/prepareDesktopDraft":
+          return sessionV2.prepareDesktopDraft(
+            ...(payload as Parameters<SessionV2Directory["prepareDesktopDraft"]>),
+          );
+        case "session-v2/discardDesktopDraft":
+          return sessionV2.discardDesktopDraft(
+            ...(payload as Parameters<SessionV2Directory["discardDesktopDraft"]>),
           );
         case "session-v2/stageDraftSettings":
           return sessionV2.stageDraftSettings(
@@ -233,12 +244,11 @@ await serveSessionIndexWorker({
     }
     if (isApprovalLogCommand(command)) return runApprovalLog(ctx.sessionsRoot, command, payload);
     if (command === "sessions/archive" || command === "sessions/deleteFiles") {
-      if (command === "sessions/archive") sessionV2 = directory();
       return changeSessionFiles(
         ctx.sessionsRoot,
         command,
         payload as Parameters<typeof changeSessionFiles>[2],
-        sessionV2,
+        directory(),
       );
     }
     if (

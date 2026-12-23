@@ -189,7 +189,6 @@ async function mount(options: {
         setGoalOverrides: noop,
         modelOverrides: overrides,
         setModelOverrides: noop,
-        quickChatDefaultModelKey: null,
         workbenchModelRoute: (bucket) => routeRef.current(bucket),
         externalHandoffPending: live.externalHandoffPending,
       },

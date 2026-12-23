@@ -11,7 +11,9 @@ import { unassignedSessionProject } from "@cjhyy/code-shell-core/session-v2";
 import { SessionV2Directory } from "@cjhyy/code-shell-host/session-v2";
 import { installWorkbenchReadFixture } from "./workbench-read-fixture.mjs";
 
-export async function seedHistory(isolated, sessionId, title, objective, summary) {
+export async function seedHistory(isolated, sessionId, title, objective, summary, {
+  archived = true, settings,
+} = {}) {
   const root = isolated.codeShellHome,
     cwd = join(root, "no-repo"),
     sessions = join(root, "sessions");
@@ -24,6 +26,7 @@ export async function seedHistory(isolated, sessionId, title, objective, summary
       directory.register({
         projectId: unassignedSessionProject,
         sessionId,
+        settings,
         createdAt: state.startedAt,
       }),
     );
@@ -55,8 +58,10 @@ export async function seedHistory(isolated, sessionId, title, objective, summary
       journal.append({ type: "turn_complete", runId, reason: "completed", text });
     }
     manager.updateSessionState(sessionId, { title, status: "completed" });
-    assert.ok(directory.archiveRegistered(sessionId, true));
-    assert.ok(directory.archiveState(sessionId).archivedAt);
+    if (archived) {
+      assert.ok(directory.archiveRegistered(sessionId, true));
+      assert.ok(directory.archiveState(sessionId).archivedAt);
+    }
   } finally {
     directory.close();
   }

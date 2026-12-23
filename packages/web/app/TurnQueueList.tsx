@@ -31,7 +31,7 @@ function statusLabel(
     case "draft":
       return translate("retryDraft");
     case "uncertain":
-      return translate("queueVerifying");
+      return translate(entry.removable ? "queueOrphaned" : "queueVerifying");
     default:
       return paused
         ? translate("queuePaused")
@@ -167,7 +167,13 @@ export function TurnQueueList({ queue }: { queue: WorkbenchTurnQueue }) {
                 ) : null}
               </div>
               <span className="turn-queue-item-actions">
-                {entry.status === "failed" || (entry.status === "draft" && entry.ownDevice) ? (
+                {queue.move && index > 0 && entry.status === "queued" && entries[index - 1]?.status === "queued" && (
+                  <button type="button" className="turn-queue-action" disabled={!queue.online}
+                    aria-label={translate("queueMoveUp", { number: index + 1 })}
+                    onClick={() => queue.move?.(entry.id, index - 1)}>↑</button>
+                )}
+                {entry.retryable || (!queue.move && entry.status === "failed") ||
+                  (entry.status === "draft" && entry.ownDevice) ? (
                   <button
                     type="button"
                     className="turn-queue-action"
@@ -186,7 +192,8 @@ export function TurnQueueList({ queue }: { queue: WorkbenchTurnQueue }) {
                       ? translate("queueSubmitting")
                       : translate("cancelMessage")
                   }
-                  disabled={entry.status === "dispatching" || !queue.online}
+                  disabled={entry.status === "dispatching" || !queue.online ||
+                    (entry.status === "uncertain" && (queue.move ? !entry.removable : !entry.ownDevice))}
                   onClick={() => queue.cancel(entry.id)}
                 >
                   <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">

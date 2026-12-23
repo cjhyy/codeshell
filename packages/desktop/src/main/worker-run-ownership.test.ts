@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { observeRunStopFrame, onRunStopRequested } from "./run-stop-signals";
+import { isSessionWideStop, observeRunStopFrame, onRunStopRequested } from "./run-stop-signals";
 import { WorkerSteerReadiness } from "./worker-steer-readiness";
 import { WorkerRunOwnership } from "./worker-run-ownership";
 import { SessionSnapshotStore } from "./SessionSnapshotStore";
@@ -216,4 +216,30 @@ test("a scoped stop only interrupts the observed input and preserves queued mobi
   } finally {
     unsubscribe();
   }
+});
+
+test("a confirmed session-wide receipt is reported as a Stop, not as an input interrupt", () => {
+  const ownership = new WorkerRunOwnership();
+  const scoped: string[] = [];
+  const sessionWide: string[] = [];
+  const receipt = {
+    method: "host/scopedRunStopped",
+    params: { sessionId: "work", runId: "run", sessionWide: true },
+  };
+  // Asking for a run-bound Stop is not yet a Stop: Core may find a newer run.
+  expect(
+    isSessionWideStop({
+      method: "agent/cancel",
+      params: { sessionId: "work", expectedRunId: "run" },
+    }),
+  ).toBe(false);
+  expect(
+    ownership.consumeScopedStop(
+      receipt,
+      (id) => scoped.push(id),
+      (id) => sessionWide.push(id),
+    ),
+  ).toBe(true);
+  expect(scoped).toEqual([]);
+  expect(sessionWide).toEqual(["work"]);
 });

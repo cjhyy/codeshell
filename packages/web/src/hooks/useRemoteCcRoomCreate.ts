@@ -120,7 +120,7 @@ export function useRemoteCcRoomCreate(options: {
       startedAt: Date.now(),
     };
     o.superseding?.();
-    if (!o.send({ type: "room.create", cwd, kind, permissionMode, requestId })) {
+    if (!o.send({ type: "session-v2/rooms/create", cwd, kind, permissionMode, requestId })) {
       settle();
       return void notifyLocal(o.notice, "mobile.connection.offlineTitle");
     }
@@ -130,14 +130,14 @@ export function useRemoteCcRoomCreate(options: {
       if (pending.current?.requestId !== requestId) return;
       settle();
       notifyLocal(current.current.notice, "mobile.notice.ccRoomCreateTimeout");
-      current.current.send({ type: "room.list" });
+      current.current.send({ type: "session-v2/rooms/list" });
     }, CC_ROOM_CREATE_TIMEOUT_MS);
   }, []);
 
   /** The Host answered this create (or a recovered room list did). */
   const resolved = (
     request: Pending,
-    event: Extract<MobileServerEvent, { type: "room.opened" }>,
+    event: Extract<MobileServerEvent, { type: "session-v2/rooms/opened" }>,
   ): true | CreatedCcRoom => {
     settle();
     if (event.status === "missing") {
@@ -167,7 +167,7 @@ export function useRemoteCcRoomCreate(options: {
       // room.opened broadcast of a create still running) tells what happened.
       if (pending.current && supportedRef.current) {
         pending.current.reconnected = true;
-        current.current.send({ type: "room.list" });
+        current.current.send({ type: "session-v2/rooms/list" });
       } else if (pending.current) {
         settle();
         notifyLocal(current.current.notice, "mobile.notice.ccRoomCreateTimeout");
@@ -175,11 +175,11 @@ export function useRemoteCcRoomCreate(options: {
       return false;
     }
     const request = pending.current;
-    if (request?.reconnected && event.type === "room.list.ok") {
+    if (request?.reconnected && event.type === "session-v2/rooms/list/ok") {
       const room = recoveredCcRoom(request, event.rooms);
       if (!room) return false;
       return resolved(request, {
-        type: "room.opened",
+        type: "session-v2/rooms/opened",
         roomId: room.id,
         status: room.observing ? "observing" : "running",
         permissionMode: room.permissionMode,
@@ -187,11 +187,11 @@ export function useRemoteCcRoomCreate(options: {
     }
     if (
       !request ||
-      (event.type !== "room.opened" && event.type !== "room.error") ||
+      (event.type !== "session-v2/rooms/opened" && event.type !== "session-v2/rooms/error") ||
       event.requestId !== request.requestId
     )
       return false;
-    if (event.type === "room.error") {
+    if (event.type === "session-v2/rooms/error") {
       settle();
       notifyFailure(current.current.notice, event.message, "mobile.notice.ccRoomCreateFailed");
       return true;

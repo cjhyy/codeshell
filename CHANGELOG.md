@@ -13,8 +13,16 @@ breaking.
 - Codex and Claude Code sessions now also trigger the periodic memory consolidation, using the auxiliary model you selected. Without one, their memories are still not processed.
 - The model can report an automatic memory as outdated or duplicated (`MemoryFlag`). Nothing changes at once; the next consolidation checks reported entries first. Memories you saved yourself are never changed.
 
+### Changed
+
+- Desktop, paired phones and Hub share a persistent queue for each work session. You can see pending messages after reconnecting. Messages with an unknown outcome stay on hold until you check them.
+- Desktop, phone and Hub submit messages the same way. A message is confirmed as soon as the session accepts it, and messages to one session arrive in the order they were sent.
+
 ### Fixed
 
+- A message the runtime refuses is shown as not sent, with the reason, instead of staying unconfirmed. This covers unsupported images, archived sessions and invalid models.
+- Stop ends the turn you see, not the one after it, and drops messages that were still on their way.
+- The phone app checks unconfirmed messages again after a restart.
 - A session whose output record failed stays in the sidebar and shows the read failure in place. Sessions that only a failure notice had marked incomplete open again on their own once the record verifies.
 - A known gap in old output no longer locks the composer. Only a record that cannot be extended does.
 - A refused output write is kept and tried again before the session is marked incomplete.
@@ -24,6 +32,11 @@ breaking.
 - Computer use no longer reports a missing permission (`app-permission`) when nothing is wrong with the permissions. Finder and applications started from the command line can be controlled, a click or edit that names only the control's token works, and the clipboard and whole-desktop screenshots work during a turn.
 - Computer use can now control password managers and read what they copy to the clipboard. That content may be sent to the model provider. Terminals, system security prompts, and CodeShell while it waits for an approval stay off limits.
 - When computer use does refuse a call, the reason now says what happened and whether to retry, so the agent continues instead of stopping to ask about settings.
+- Computer use no longer loses text it types into Chrome while another application is in front.
+
+### Changed
+
+- Computer use now ships cua-driver 0.73.7 (was 0.66.0). It clicks more web controls, makes `set_value` reach native text fields, and no longer hangs while reading a window.
 
 ## [0.14.0-rc.6] - 2026-12-22
 

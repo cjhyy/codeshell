@@ -43,19 +43,19 @@ type Effects = {
 };
 const allowedReplies = new Set([
   "composer.result",
-  "ccRoom.approvalRequest",
-  "ccRoom.inspectedApproval",
-  "ccRoom.listSessions.ok",
-  "ccRoom.opened",
-  "ccRoom.probe.ok",
+  "session-v2/rooms/cli/approvalRequest",
+  "session-v2/rooms/cli/inspectedApproval",
+  "session-v2/rooms/cli/listSessions/ok",
+  "session-v2/rooms/cli/opened",
+  "session-v2/rooms/cli/probe/ok",
   "chat.queued",
   "queue.error",
   "queue.state",
-  "room.accepted",
-  "room.checked",
-  "room.error",
-  "room.list.ok",
-  "room.opened",
+  "session-v2/rooms/accepted",
+  "session-v2/rooms/checked",
+  "session-v2/rooms/error",
+  "session-v2/rooms/list/ok",
+  "session-v2/rooms/opened",
 ]);
 export class NativeRooms {
   private resumeViews = false;
@@ -76,10 +76,10 @@ export class NativeRooms {
     const rooms = await peer.call<RoomPublic[]>("rooms/catalog", {});
     if (this.peer() !== peer) return;
     this.presence();
-    this.deps.publish({ type: "room.list.ok", rooms });
+    this.deps.publish({ type: "session-v2/rooms/list/ok", rooms });
     for (const room of rooms)
       if (this.openRooms.has(room.id) && !room.open) {
-        this.deps.publish({ type: "room.closed", roomId: room.id });
+        this.deps.publish({ type: "session-v2/rooms/closed", roomId: room.id });
         this.deps.publish({ type: "room.changed", room });
       }
     this.openRooms.clear();
@@ -131,7 +131,7 @@ export class NativeRooms {
     const flow = randomUUID();
     const keys: string[] = [];
     try {
-      if (event.type === "room.send") {
+      if (event.type === "session-v2/rooms/send") {
         this.sweepTickets();
         const roomInput = event.clientMessageId
           ? {
@@ -151,7 +151,7 @@ export class NativeRooms {
             };
             if (JSON.stringify(ticket.roomInput) !== JSON.stringify(roomInput)) {
               this.deps.remote.sendToViewer(viewerId, {
-                type: "room.error",
+                type: "session-v2/rooms/error",
                 roomId: event.roomId,
                 clientMessageId: event.clientMessageId,
                 message: "附件已绑定其他输入，未发送。",
@@ -333,11 +333,11 @@ export class NativeRooms {
       if (
         event &&
         [
-          "room.list.ok",
-          "room.closed",
+          "session-v2/rooms/list/ok",
+          "session-v2/rooms/closed",
           "room.changed",
-          "ccRoom.approvalRequest",
-          "ccRoom.approvalResolved",
+          "session-v2/rooms/cli/approvalRequest",
+          "session-v2/rooms/cli/approvalResolved",
         ].includes(event.type)
       )
         this.deps.publish(event);

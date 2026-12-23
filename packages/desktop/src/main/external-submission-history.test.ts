@@ -12,6 +12,26 @@ const user = (id: string, operation: string) =>
 const result = (turnId: string, operationId: string, reason: string) =>
   row("external_run_result", reason, { version: 1, turnId, operationId, reason });
 
+test("a reserved Goal is invisible until the matching later admission arrives", () => {
+  const dir = mkdtempSync(join(tmpdir(), "pending-goal-"));
+  const file = join(dir, "transcript.jsonl");
+  try {
+    const admit = (inputEventId: string) => row("run_input_admitted", "marker", { inputEventId });
+    writeFileSync(file, admit("turn") + row("message", "turn", {
+      role: "user", clientMessageId: "goal", sessionInputToken: "reservation", pendingRunInput: true,
+    }) + admit("another"));
+    const lookup = () => readExternalSubmissionHistory(file, "goal", "reservation").accepted;
+    expect(lookup()).toBeUndefined();
+    const commit = admit("turn");
+    appendFileSync(file, commit.slice(0, -1));
+    expect(lookup()).toBeUndefined();
+    appendFileSync(file, "\n");
+    expect(lookup()?.id).toBe("turn");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("covers old acceptances and fresh IDs beyond 64 MiB with an incremental disk index", () => {
   const dir = mkdtempSync(join(tmpdir(), "external-submissions-"));
   const file = join(dir, "transcript.jsonl");

@@ -8,6 +8,7 @@ import { act } from "react";
 import { ensureMiniDom, flushMicrotasks, renderHook } from "../test-utils/renderHook";
 import { NO_REPO_KEY } from "../transcripts";
 import { useRunController } from "./useRunController";
+import { acceptedTurn, endAcceptedTurn } from "./acceptedTurns";
 import { mainChatReducer } from "./mainChatLocal";
 
 function deferred() {
@@ -38,7 +39,11 @@ test.each([
   "feed-unknown",
   "feed-goal",
   "feed-running-goal",
+  "feed-joining-goal",
   "feed-replace",
+  "feed-accepted",
+  "feed-accepted-late",
+  "feed-rejected",
   "before-submit",
   "terminal-before-stop",
   "late-stop",
@@ -107,7 +112,6 @@ test.each([
       setGoalOverrides: noop,
       modelOverrides: {},
       setModelOverrides: noop,
-      quickChatDefaultModelKey: null,
       workbenchModelRoute: (target) =>
         target === bucket ? { key: "fixture-native" } : { reason: "reselect" },
       externalHandoffPending: false,
@@ -162,12 +166,27 @@ test.each([
       },
     });
     if (settlement === "feed-start") Object.assign(index.sessions[0]!, { pendingFirstRun: true });
-    const live = settlement === "feed-running-goal";
+    const accepting = settlement.startsWith("feed-accepted") || settlement === "feed-rejected";
+    if (accepting) {
+      const since = params.runtime.busySinceRef.current;
+      params.runtime.setBusyForKey = (key, value) => {
+        busy = value;
+        if (value) since.set(key, since.get(key) ?? 1);
+        else {
+          since.delete(key);
+          endAcceptedTurn(key);
+        }
+      };
+    }
+    const joining = settlement === "feed-joining-goal";
+    const live = joining || settlement === "feed-running-goal";
     const choices: string[] = [];
     const attempts: Array<{ clientMessageId: string; attachments?: unknown }> = [];
-    const start = deferred();
+    let starts = 0;
+    const posted = Promise.withResolvers<void>();
     const run = (_text: string, opts: { clientMessageId: string; attachments?: unknown }) => {
       attempts.push(opts);
+      posted.resolve();
       return attempts.length === 1 ? first.promise : second.promise;
     };
     Object.assign(window.codeshell, {
@@ -179,7 +198,7 @@ test.each([
           choices.push(id);
           return false;
         },
-        start: () => start.promise,
+        start: () => { starts++; throw Error("Unexpected renderer start"); },
         send: (opts: any) => run(opts.text, opts),
       },
     });
@@ -239,6 +258,72 @@ test.each([
       goalReplyKey: live ? JSON.stringify(["g", 1, "which?"]) : undefined,
     };
     let id = "";
+    if (joining) {
+      busy = true;
+      params.runtime.busySinceRef.current.set(bucket, 1);
+      await act(async () => {
+        const send = hook.result.current.send("wire", options);
+        await flushMicrotasks();
+        first.resolve({ ok: true, accepted: true, turnId: "existing" });
+        await send;
+      });
+      expect(choices).toEqual([]);
+      expect(attempts).toHaveLength(1);
+      expect(current()[0]?.status).toBe("accepted");
+      expect(busy).toBe(true);
+      expect(acceptedTurn(bucket)).toBeUndefined();
+      return;
+    }
+    if (accepting) {
+      let ended = false;
+      let launch!: Promise<void>;
+      await act(async () => {
+        launch = hook.result.current.send("wire", options).then(() => void (ended = true));
+        id = current()[0]!.clientMessageId;
+        await flushMicrotasks();
+        // A very short turn can end before its acceptance is read.
+        if (settlement === "feed-accepted-late") params.runtime.setBusyForKey(bucket, false);
+        first.resolve(
+          settlement === "feed-rejected"
+            ? { ok: false, reason: "input_rejected", text: "no vision" }
+            : { ok: true, accepted: true, turnId: "turn-1" },
+        );
+        await flushMicrotasks();
+      });
+      if (settlement === "feed-rejected") {
+        await launch;
+        expect(busy).toBe(false);
+        expect(toasts).toEqual([{ message: "no vision", variant: "error" }]);
+        // The refused identity is spent: a retry is a new input.
+        const [row] = current();
+        expect(current()).toHaveLength(1);
+        expect(row).toMatchObject({ status: "unsent", input: { text: "wire" } });
+        expect(row!.clientMessageId).not.toBe(id);
+        await act(async () => {
+          hook.result.current.retryInput(row!.clientMessageId);
+          await flushMicrotasks();
+        });
+        expect(attempts.at(-1)).toMatchObject({ clientMessageId: row!.clientMessageId });
+        return;
+      }
+      expect(current()[0]?.status).toBe("accepted");
+      expect(restored).toBe(0);
+      if (settlement === "feed-accepted") {
+        // The turn is still running: only the Session's own end releases it.
+        expect(busy).toBe(true);
+        expect(ended).toBe(false);
+        expect(acceptedTurn(bucket)).toBe("turn-1");
+        await act(async () => {
+          params.runtime.setBusyForKey(bucket, false);
+          await flushMicrotasks();
+        });
+      }
+      await launch;
+      expect(busy).toBe(false);
+      expect(acceptedTurn(bucket)).toBeUndefined();
+      expect(attempts).toHaveLength(1);
+      return;
+    }
     await act(async () => {
       const launch = hook.result.current.send("wire", options).catch(() => {});
       expect(current()).toHaveLength(1);
@@ -259,8 +344,12 @@ test.each([
       if (settlement === "feed-goal") valid = false;
       await flushMicrotasks();
       if (external) {
+        await posted.promise;
         expect(current()[0]?.status).toBe("sending");
-        start.resolve({ ok: false, text: "failed" });
+        expect(starts).toBe(0);
+        expect(attempts[0]).toMatchObject({ model: "codex/gpt-5.6" });
+        expect(attempts[0]).not.toHaveProperty("startup");
+        first.reject(Error(SESSION_INPUT_NOT_POSTED));
       }
       if (settlement === "feed-post" || settlement === "feed-unknown")
         first.reject(Error(settlement === "feed-post" ? SESSION_INPUT_NOT_POSTED : "unknown"));
@@ -284,10 +373,8 @@ test.each([
         "which?",
       );
     expect(current()[0]?.status).toBe("unsent");
-    expect(attempts.length).toBe(settlement === "feed-post" ? 1 : 0);
+    expect(attempts.length).toBe(settlement === "feed-post" || external ? 1 : 0);
     valid = true;
-    if (external)
-      Object.assign(window.codeshell.externalRuntime, { start: async () => ({ ok: true }) });
     await act(async () => {
       hook.result.current.retryInput(id);
       hook.result.current.retryInput(id);
@@ -297,8 +384,13 @@ test.each([
       await new Promise<void>((resolve) => setImmediate(resolve));
       await flushMicrotasks();
     });
-    if (live) expect(choices).toEqual([id, id]);
-    expect(attempts).toHaveLength(settlement === "feed-post" ? 2 : 1);
+    if (live) {
+      expect(choices).toEqual([]);
+      expect(attempts.at(-1)).toMatchObject({
+        goalContinuation: { goalId: "g", revision: 1, questionKey: options.goalReplyKey },
+      });
+    }
+    expect(attempts).toHaveLength(settlement === "feed-post" || external ? 2 : 1);
     expect(attempts.at(-1)).toMatchObject({
       clientMessageId: id,
       ...(live ? {} : { attachments }),

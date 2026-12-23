@@ -12,7 +12,7 @@ const CHUNK_BYTES = 64 * 1024;
 const MAX_RECORD_BYTES = 64 * 1024 * 1024;
 const ANCHOR_BYTES = 4096;
 const INDEX_FILE = ".external-submissions-v1.sqlite";
-const INDEX_SCHEMA_VERSION = 2;
+const INDEX_SCHEMA_VERSION = 3;
 
 type Span = { start: number; bytes: number };
 type Checkpoint = {
@@ -165,6 +165,9 @@ export function readExternalSubmissionHistory(
             identity TEXT, revision TEXT, offset INTEGER, size INTEGER, anchor TEXT, damaged INTEGER
           );
           CREATE TABLE IF NOT EXISTS accepted (id TEXT PRIMARY KEY, start INTEGER, bytes INTEGER);
+          CREATE TABLE IF NOT EXISTS pending_inputs (
+            event_id TEXT PRIMARY KEY, id TEXT NOT NULL, start INTEGER, bytes INTEGER
+          );
           CREATE TABLE IF NOT EXISTS receipts (id TEXT PRIMARY KEY, start INTEGER, bytes INTEGER);
           CREATE TABLE IF NOT EXISTS operation_receipts (operation_id TEXT PRIMARY KEY, turn_id TEXT);
         `);
@@ -193,7 +196,7 @@ export function readExternalSubmissionHistory(
             offset = previous.offset;
             damaged = previous.damaged === 1;
           } else {
-            db.exec("DELETE FROM accepted; DELETE FROM receipts; DELETE FROM operation_receipts;");
+            db.exec("DELETE FROM pending_inputs; DELETE FROM accepted; DELETE FROM receipts; DELETE FROM operation_receipts;");
           }
           if (!reusable || previous.revision !== currentRevision) {
             offset = scan(fd, offset, size, (event, { start, bytes }) => {
@@ -203,11 +206,22 @@ export function readExternalSubmissionHistory(
                 event.type === "message" &&
                 typeof event.data.clientMessageId === "string"
               ) {
-                db.run("INSERT OR IGNORE INTO accepted VALUES (?, ?, ?)", [
-                  event.data.clientMessageId,
-                  start,
-                  bytes,
-                ]);
+                const input = [event.data.clientMessageId, start, bytes];
+                // A reserved Goal is written before Core checks the live revision.
+                // Keep its span across incremental scans until Core admits this row.
+                if (event.data.pendingRunInput === true)
+                  db.run("INSERT OR IGNORE INTO pending_inputs VALUES (?, ?, ?, ?)", [event.id, ...input]);
+                else db.run("INSERT OR IGNORE INTO accepted VALUES (?, ?, ?)", input);
+              } else if (
+                event.type === "run_input_admitted" &&
+                typeof event.data.inputEventId === "string"
+              ) {
+                const args = [event.data.inputEventId];
+                db.run(
+                  "INSERT OR IGNORE INTO accepted SELECT id, start, bytes FROM pending_inputs WHERE event_id=?",
+                  args,
+                );
+                db.run("DELETE FROM pending_inputs WHERE event_id=?", args);
               } else if (
                 event.type === "external_run_result" &&
                 event.data.version === 1 &&

@@ -54,7 +54,7 @@ export function runtimeModelEntries(
   descriptor: ExternalRuntimeDescriptor,
   discovered?: readonly RuntimeDiscoveredModel[],
 ): ExternalRuntimeModelEntry[] {
-  const { id, displayName, protocol, options, models, modelSource } = descriptor;
+  const { id, displayName, protocol, models, modelSource } = descriptor;
   const local = !isBuiltinRuntimeId(id);
   const visionDefault = descriptor.modelVisionDefault === true;
   const rows = discovered
@@ -85,14 +85,6 @@ export function runtimeModelEntries(
     kind: RUNTIME_PROTOCOL_KIND[protocol],
     maxContextTokens: model.maxContextTokens ?? EXTERNAL_RUNTIME_FALLBACK_CONTEXT_TOKENS,
     supportsVision: model.supportsVision === true,
-    ...(descriptor.permissions === "reviewed-bridge"
-      ? {
-          permissionModes: options.includes("plan")
-            ? (["plan", "default"] as const)
-            : (["default"] as const),
-          supportsGoal: false,
-        }
-      : {}),
     ...(local ? { runtimeId: id } : {}),
   }));
 }

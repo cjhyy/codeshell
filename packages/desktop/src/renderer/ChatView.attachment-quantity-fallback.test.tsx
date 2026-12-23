@@ -133,7 +133,6 @@ const OWNER_SESSION: QuickChatSessionRef = {
   bucket: BUCKET,
   cwd: CWD,
   sourceSessionId: null,
-  contextMode: "blank",
   status: "ready",
   creationNonce: CLAIM,
 };
@@ -191,28 +190,18 @@ function ControlledParent() {
         <QuickChatPanel
           chatComponent={ObservedChatView}
           sessionId={OWNER}
-          creationNonce={session.creationNonce}
           cwd={CWD}
           messages={[]}
           busy={false}
           creationStatus="ready"
-          contextMode="blank"
           draft={draft}
           onDraftChange={setDraft}
           attachments={composer.attachments}
           onAttachmentsChange={composer.setAttachments}
           imageComposer={composer}
-          permissionMode="plan"
-          modelOptions={[
-            { key: "fixture-vision", label: "Vision", provider: "fixture", supportsVision: true },
-          ]}
-          activeModelKey="fixture-vision"
-          onPermissionChange={() => undefined}
-          onModelChange={() => undefined}
           onSend={(text, options) => sent.push({ text, options })}
           onStop={denied}
           onRetry={denied}
-          onUseBlank={denied}
         />
       )}
     </>
@@ -366,7 +355,7 @@ async function seedCompletedImages(count: number) {
     });
     expect(staged).toHaveLength(stageStart + 1);
     expect(staged[stageStart].input.sessionId).toBe(OWNER);
-    expect(staged[stageStart].input.quickChatClaimId).toBe(CLAIM);
+    expect(staged[stageStart].input.quickChatClaimId).toBeUndefined();
     await act(async () => {
       staged[stageStart].result.resolve(imageMeta(staged[stageStart].input, stageStart));
       await settle();
@@ -436,7 +425,6 @@ function recordObservation(
       sessionId: input.sessionId,
       name: input.name,
       origin: input.origin,
-      quickChatClaimId: input.quickChatClaimId,
     })),
     original,
     final: attachments(),
@@ -502,7 +490,7 @@ test("a concurrent pair within capacity retains both independent results", async
   expect(result.readers).toHaveLength(2);
   expect(result.requests).toHaveLength(2);
   expect(result.requests.map(({ input }) => input.sessionId)).toEqual([OWNER, OWNER]);
-  expect(result.requests.map(({ input }) => input.quickChatClaimId)).toEqual([CLAIM, CLAIM]);
+  expect(result.requests.map(({ input }) => input.quickChatClaimId)).toEqual([undefined, undefined]);
   expectOriginals(original);
   expect(observation.final).toHaveLength(6);
   for (const meta of result.returned) {
@@ -619,7 +607,7 @@ test("closed and restarted QuickChat generations reject old success and error re
     await settle();
   });
   expect(staged).toHaveLength(4);
-  expect(staged[2].input.quickChatClaimId).toBe(`${CLAIM}-restarted`);
+  expect(staged[2].input.quickChatClaimId).toBeUndefined();
   // Unlike close, this ready -> ready transition keeps the same ChatView
   // mounted. Old results must be rejected by the exact nonce, not unmount.
   await act(async () => {
@@ -640,7 +628,7 @@ test("closed and restarted QuickChat generations reject old success and error re
     await settle();
   });
   expect(staged).toHaveLength(5);
-  expect(staged[4].input.quickChatClaimId).toBe(`${CLAIM}-restarted-restarted`);
+  expect(staged[4].input.quickChatClaimId).toBeUndefined();
   await act(async () => {
     staged[4].result.resolve(imageMeta(staged[4].input, 4));
     await settle();

@@ -122,7 +122,16 @@ test("only a dispatch rejection reaches Host rejection; ambiguous handoff stays 
   expect(await refused.submit()).toEqual({
     result: { receipt: { ...key, status: "rejected", message: "Stopped before handoff" } },
   });
-  expect(refused.calls).toEqual(["lookup", "capture", "reserve", "reject", "lookup", "release"]);
+  // The record is read first: a written input outranks a reported rejection.
+  expect(refused.calls).toEqual([
+    "lookup",
+    "capture",
+    "reserve",
+    "lookup",
+    "reject",
+    "lookup",
+    "release",
+  ]);
   const lost = fixture();
   lost.deps.dispatch = async () => {
     throw Error("Transport response lost");

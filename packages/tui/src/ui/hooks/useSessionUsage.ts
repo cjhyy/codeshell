@@ -1,5 +1,6 @@
+import type { LocalSession } from "@cjhyy/code-shell-session-client";
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
-import type { AgentClient, UsageSummary } from "@cjhyy/code-shell-core";
+import type { UsageSummary } from "@cjhyy/code-shell-core";
 
 function isOwnedSummary(value: unknown, sessionId: string): value is UsageSummary {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
@@ -21,7 +22,7 @@ function isOwnedSummary(value: unknown, sessionId: string): value is UsageSummar
 
 /** A response belongs to the selected Session and the latest requested snapshot. */
 export function useSessionUsage(
-  client: Pick<AgentClient, "query">,
+  client: Pick<LocalSession, "query">,
   sessionId: string | undefined,
   currentSessionId: RefObject<string | undefined>,
 ) {

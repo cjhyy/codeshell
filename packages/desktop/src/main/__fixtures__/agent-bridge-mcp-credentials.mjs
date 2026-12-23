@@ -246,15 +246,11 @@ assert.equal(replies[6].credentialSnapshot.revision, 3);
 const forwarded = [];
 const tapped = [];
 const privateReplies = [];
-const forkReplies = [];
 const fakeWindow = new EventEmitter();
 fakeWindow.id = 101;
 fakeWindow.isDestroyed = () => false;
 fakeWindow.webContents = { id: 101, send: (channel, payload) => forwarded.push({ channel, payload }) };
-const parsingBridge = new AgentBridge(fakeWindow, undefined, {
-  begin: () => true,
-  settle: () => {},
-});
+const parsingBridge = new AgentBridge(fakeWindow);
 parsingBridge.core.sendLine = (line) => privateReplies.push(line);
 parsingBridge.mainOutput = { observeWorker: (_sessionId, event) => event.text !== "drop-source" };
 let nextSeq = 0;
@@ -266,12 +262,6 @@ parsingBridge.snapshots = {
   },
 };
 parsingBridge.outboundTaps.add((line) => tapped.push(line));
-const fork = parsingBridge.quickChatForkRouter.start(
-  { requestId: 42, sessionId: "qchat-parse-once" },
-  { id: 101, isDestroyed: () => false, send: (_channel, payload) => forkReplies.push(payload) },
-  JSON.stringify({ jsonrpc: "2.0", id: 42, method: "agent/forkSession", params: {} }),
-);
-assert(fork);
 const stream = (event) => JSON.stringify({
   jsonrpc: "2.0", method: "agent/streamEvent", params: { sessionId: "parse-once", event },
 });
@@ -299,7 +289,7 @@ const lines = [
   approval("__credential_action__", { action: "unsupported", credentialId: "fixture" }),
   approval("__workspace_action__", {}),
   approval("__panel_action__", {}),
-  JSON.stringify({ jsonrpc: "2.0", id: fork.wireId, result: { sessionId: "qchat-parse-once" } }),
+  JSON.stringify({ jsonrpc: "2.0", id: 42, result: { sessionId: "ordinary-fork" } }),
   stream({ type: "text_delta", text: "drop-source" }),
   stream({ type: "text_delta", text: "snapshot-error" }),
 ];
@@ -317,8 +307,7 @@ trace(parsingBridge.workerHost, "intercept", "host");
 trace(parsingBridge, "maybeHandleCronChanged", "cron");
 trace(parsingBridge, "routePetProjectionLine", "projection");
 trace(parsingBridge, "routePetReportLine", "report");
-trace(parsingBridge.quickChatForkRouter, "routeWorkerResponse", "fork");
-const stageOrder = ["configuration", "tentative", "host", "cron", "projection", "report", "fork"];
+const stageOrder = ["configuration", "tentative", "host", "cron", "projection", "report"];
 const originalParse = JSON.parse;
 const sharedMessages = [];
 const freezeMessage = (value) => {
@@ -346,7 +335,7 @@ try {
     if (line === lines[6]) assert.equal(stages.length, 5, "projection must stop the intercept chain");
     if (line === lines[7]) assert.equal(stages.length, 6, "report must stop the intercept chain");
     if (line === lines[8]) assert.equal(stages.length, 3, "Host authority must return first");
-    if (line === lines[3]) assert.equal(stages.length, 7, "invalid JSON still reaches forwarding");
+    if (line === lines[3]) assert.equal(stages.length, 6, "invalid JSON still reaches forwarding");
   }
 } finally {
   JSON.parse = originalParse;
@@ -365,10 +354,9 @@ assert(forwarded.some(({ channel, payload }) => channel === "agent:msg" && paylo
 assert(!tapped.includes(lines[5]), "cron notification must be consumed");
 assert(!tapped.includes(lines[6]), "pet projection must be consumed");
 assert(!tapped.includes(lines[7]), "pet report must be consumed");
-assert(!tapped.includes(lines[19]), "quick-chat reply belongs only to its original window");
+assert(tapped.includes(lines[19]), "ordinary fork replies still reach subscribers");
 assert(!tapped.includes(lines[20]), "unowned source must stop before snapshot/forwarding");
 assert(!tapped.includes(lines[21]), "failed snapshot must stop before forwarding");
-assert.equal(JSON.parse(forkReplies[0]).id, 42);
 const projectedBrowser = tapped.map((line) => {
   try { return JSON.parse(line); } catch { return undefined; }
 }).find((message) => message?.params?.event?.toolCall?.id === "browser-call");

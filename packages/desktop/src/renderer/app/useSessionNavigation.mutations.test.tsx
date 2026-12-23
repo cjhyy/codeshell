@@ -213,6 +213,25 @@ describe("sidebar project and session mutations", () => {
     expect(result.current.projects[0]!.displayName).toBe("Renamed");
     expect(errorToasts()).toEqual([]);
   });
+  test("discarding a draft waits for Host cleanup and never issues an ordinary delete", async () => {
+    view.addDraft(project.id, {
+      id: "draft", title: "draft", createdAt: 3, updatedAt: 3, pendingFirstRun: true,
+    }, false);
+    bridge.sessionV3 = { discardDraft: async (id: string) => {
+      calls.push("discard:" + id);
+      if (calls.length === 1) throw Error("First input pending");
+    } };
+    await mount();
+    const discard = () => act(async () => {
+      await result.current.handleDeleteSession(project.id, "draft");
+    });
+    await discard();
+    expect(directoryProject(project.id).sessions.some((s) => s.id === "draft")).toBe(true);
+    await discard();
+    expect(directoryProject(project.id).sessions.some((s) => s.id === "draft")).toBe(false);
+    expect(calls).toEqual(["discard:draft", "discard:draft"]);
+  });
+
   test("a failed sidebar delete keeps the Session row and reports the failure", async () => {
     bridge.deleteSession = async () => {
       throw new Error("EACCES: permission denied");

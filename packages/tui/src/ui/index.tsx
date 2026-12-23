@@ -1,3 +1,4 @@
+import type { LocalSession } from "@cjhyy/code-shell-session-client";
 /**
  * REPL entry point — uses the in-tree render engine (src/render/) for rendering.
  *
@@ -9,7 +10,7 @@ import React from "react";
 import render, { type Instance } from "../render/root.js";
 import { App } from "./App.js";
 import { ThemeProvider } from "./theme.js";
-import type { AgentClient } from "@cjhyy/code-shell-core";
+
 import { initHistory, flushHistorySync } from "./input-history.js";
 import { applyDevSeed } from "./dev-seed.js";
 import { getOpenRouterSnapshot } from "@cjhyy/code-shell-core";
@@ -19,7 +20,7 @@ import { recordInkFrame } from "./perf-probes.js";
 import { renderDevtools } from "../render/devtools.js";
 
 export interface InkReplOptions {
-  client: AgentClient;
+  client: LocalSession;
   model: string;
   effort: string;
   maxTurns: number;

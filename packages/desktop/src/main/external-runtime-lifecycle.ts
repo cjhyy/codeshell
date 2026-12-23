@@ -7,7 +7,7 @@ import {
   EXTERNAL_RUNTIME_SUBMISSION_STOPPED,
   externalTargetChanged,
 } from "../shared/external-runtime-rpc.js";
-import { runTurnExclusive } from "./external-runtime-turn.js";
+import { deliverRunningGoalReply, runTurnExclusive } from "./external-runtime-turn.js";
 import {
   queueExternalRuntimeTurn,
   type QueuedSubmissionReplay,
@@ -1973,6 +1973,7 @@ export class ExternalRuntimeLifecycle {
     ownerId: number,
     clientMessageId?: string,
     deviceId?: string,
+    reservation?: { token: string; handedOff(): void },
   ): boolean {
     this.assertOwner(sessionId, ownerId);
     this.workspaceMutations.assertAvailable(sessionId);
@@ -2021,13 +2022,14 @@ export class ExternalRuntimeLifecycle {
     if (claim) {
       entry.recorder.recordedRunningReplyRow(claim, answer);
     } else {
+      reservation?.handedOff();
       const recorded = entry.recorder.recordGoalReply(answer, {
         operationId,
         questionDigest,
         inputDigest,
         deviceId,
         ...(deviceId && (answer === "Agree" || answer === "Disagree") ? { decision: answer } : {}),
-      });
+      }, reservation?.token);
       claim = recorded.claim;
       this.emitSafely(sessionId, recorded.event);
     }
@@ -2037,35 +2039,26 @@ export class ExternalRuntimeLifecycle {
       (event) => this.emitSafely(sessionId, entry.recorder.recordControlOutput(event)),
       () => this.goals.answerOpenQuestion(run, key, answer, replyTurnId),
     );
-    const confirm = () => {
-      try {
-        entry.recorder.markGoalReplyDelivered(replyTurnId);
-      } catch (error) {
-        dlog("external-runtime", "goal.delivery_receipt_failed", {
-          sessionId,
-          error: String(error),
-        });
-      }
-    };
-    run.confirmUserReplyDelivery = confirm;
-    const reply = run.unreadUserReply;
-    const steer = entry.session.steer;
-    if (steer && reply) {
-      // Dispatch or its result may outlive the provider round. Remove this
-      // operation from the continuation input before invoking the provider.
-      run.unreadUserReply = undefined;
-      void steer
-        .call(entry.session, "The user answered your Goal question: " + JSON.stringify(reply))
-        .then(confirm, (error) => {
-          if (
-            error instanceof ExternalRuntimeSteerRejected &&
-            this.goals.running(sessionId) === run &&
-            run.confirmUserReplyDelivery === confirm
-          )
-            run.unreadUserReply = reply;
-        });
-    }
+    if (reservation) entry.recorder.admitGoalInput(replyTurnId);
+    deliverRunningGoalReply(this.goals, entry, run, sessionId, replyTurnId, operationId);
     return true;
+  }
+
+  async append(sessionId: string, owner: number, input: Parameters<NonNullable<ExternalRuntimeSession["append"]>>[0]) {
+    this.assertOwner(sessionId, owner);
+    this.workspaceMutations.assertAvailable(sessionId);
+    this.deps.captureHistoryWrite(sessionId);
+    const entry = this.sessions.get(sessionId);
+    if (!entry?.lifecycle.active || entry.lifecycle.faulted || !entry.recorder.hasOpenRun ||
+        entry.recorder.outputRunId !== input.expectedRunId || entry.recorder.outputFailed ||
+        !this.runtimeAdmissionCurrent(entry) || !this.authorityStillCurrent(entry.cwd, entry.authority) ||
+        persistedExternalRuntimeProfile(sessionId) !== entry.profileKey) return "stale" as const;
+    if (!entry.session.append) return "unsupported" as const;
+    try {
+      return await entry.session.append(input);
+    } catch (error) {
+      return error instanceof ExternalRuntimeSteerRejected ? "unsupported" as const : "unknown" as const;
+    }
   }
 
   /** Let queued user input in after the current provider turn; see `yieldAfterTurn`. */

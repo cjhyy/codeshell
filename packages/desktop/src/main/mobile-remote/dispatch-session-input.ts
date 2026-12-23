@@ -1,3 +1,5 @@
+import { mobileCapabilities, mobileRuntime } from "./session-runtime.js";
+import { goalRunFields } from "@cjhyy/code-shell-host/session-v2";
 import { unassignedSessionProject } from "@cjhyy/code-shell-core/session-v2";
 import {
   expandComposerCommand,
@@ -391,18 +393,13 @@ export async function dispatchSessionInput(
         try {
           if (goal && checkGoal) {
             await checkGoal();
-            if (goal.action === "continue")
-              request.params.goalContinuation = {
-                goalId: goal.expectedGoalId,
-                revision: goal.expectedRevision,
-              };
-            else {
-              request.params.goal = text;
-              request.params.mobileGoalBase =
-                goal.action === "create"
-                  ? null
-                  : { goalId: goal.expectedGoalId, revision: goal.expectedRevision };
-            }
+            const expected = goal.action === "create" ? null :
+              { goalId: goal.expectedGoalId, revision: goal.expectedRevision };
+            Object.assign(request.params, goalRunFields(
+              goal.action === "continue" && expected
+                ? { kind: "continueGoal", ...expected }
+                : { kind: "startGoal", objective: text, expected },
+            ));
           }
           // Identity, archive, mount and settings again, at the physical hand-off.
           await settings?.assertCurrent();
@@ -436,15 +433,17 @@ export async function dispatchSessionInput(
           request,
           reserved
             ? async (request): Promise<MobileRunAcceptance> => {
-                const acceptance = externalTarget
-                  ? await externalTarget.submit(request)
-                  : await injectMobileRunAndAwaitAcceptance(bridge, request, {
-                      ...meta,
-                      mirrorMobileChat: true,
-                    });
-                // After producer handoff only the durable recorder can rule out
+                const target = externalTarget;
+                const acceptance = await mobileRuntime.send({
+                  capabilities: mobileCapabilities(!!target, target?.modelKey ?? stored ?? input.modelKey),
+                  send: target ? target.submit : (message: typeof request) =>
+                    injectMobileRunAndAwaitAcceptance(bridge, message, { ...meta, mirrorMobileChat: true }),
+                }, request, { permission: permissionMode, goal: !!goal, effort: choice?.effort });
+                // After the hand-off only the producer's own answer rules out
                 // acceptance. Keep staged bytes for a possibly accepted input.
-                return acceptance.ok ? acceptance : { ...acceptance, uncertain: true };
+                return acceptance.ok || acceptance.answered
+                  ? acceptance
+                  : { ...acceptance, uncertain: true };
               }
             : externalTarget?.submit,
         );

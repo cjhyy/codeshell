@@ -2,44 +2,25 @@ import { expect, test } from "bun:test";
 import { composerModelPolicy } from "./composerModelPolicy";
 
 const base = { goalActive: true, permissionMode: "bypass" as const };
+const caps = {
+  permissionModes: ["default", "bypassPermissions"] as Array<"default" | "bypassPermissions">,
+  goal: true, answerRunningGoal: false, append: false, effort: false,
+  quickChat: false, handoff: true, compact: false,
+};
 
-test("a Codex model the catalog is still re-reading never reports that it lacks Goal", () => {
-  expect(
-    composerModelPolicy({ ...base, activeModelKey: "codex/gpt-6.3-astra", activeModel: undefined }),
-  ).toEqual({ supportsGoal: true });
-  expect(
-    composerModelPolicy({ ...base, activeModelKey: "claude-code/opus", activeModel: undefined }),
-  ).toEqual({ supportsGoal: true });
+test("unresolved authority cannot grant Goal or a permission", () => {
+  for (const capabilities of [null, undefined])
+    expect(composerModelPolicy({ ...base, capabilities })).toEqual({
+      supportsGoal: false, permissionModes: [], error: "pending",
+    });
 });
 
-test("Host-reported capabilities decide when the row is known", () => {
-  expect(
-    composerModelPolicy({
-      ...base,
-      activeModelKey: "codex/gpt-6.3-astra",
-      activeModel: { supportsGoal: false },
-    }),
-  ).toEqual({ supportsGoal: false, error: "noGoal" });
-  expect(
-    composerModelPolicy({
-      ...base,
-      goalActive: false,
-      activeModelKey: "codex/gpt-6.3-astra",
-      activeModel: { permissionModes: ["plan", "default"] },
-    }),
-  ).toEqual({
-    supportsGoal: true,
-    permissionModes: ["plan", "default"],
-    error: "permissionMismatch",
+test("only explicit runtime capabilities authorize Goal and permission changes", () => {
+  expect(composerModelPolicy({ ...base, capabilities: caps })).toEqual({
+    supportsGoal: true, permissionModes: ["default", "bypass"], error: undefined,
   });
-});
-
-test("an unknown user-described runtime stays conservative until the Host reports it", () => {
-  expect(
-    composerModelPolicy({
-      ...base,
-      activeModelKey: "external-runtime/acp/local/pick",
-      activeModel: undefined,
-    }),
-  ).toEqual({ supportsGoal: false, permissionModes: ["default"], error: "noGoal" });
+  expect(composerModelPolicy({ ...base, capabilities: { ...caps, goal: false } }).error)
+    .toBe("noGoal");
+  expect(composerModelPolicy({ ...base, capabilities: { ...caps, permissionModes: ["plan"] } }).error)
+    .toBe("permissionMismatch");
 });

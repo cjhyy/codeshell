@@ -27,14 +27,14 @@ test("a failed authorization answers a room.create on its correlation id", async
     throw new Error("device is no longer trusted");
   });
   await actions.handle(
-    { ...authenticated, type: "room.create", cwd: "/repo", requestId: "create-1" } as never,
+    { ...authenticated, type: "session-v2/rooms/create", cwd: "/repo", requestId: "create-1" } as never,
     new AbortController().signal,
   );
   expect(sent).toEqual([
     {
       scope: "viewer",
       id: "viewer-1",
-      event: { type: "room.error", requestId: "create-1", message: "device is no longer trusted" },
+      event: { type: "session-v2/rooms/error", requestId: "create-1", message: "device is no longer trusted" },
     },
   ]);
   actions.close();
@@ -47,7 +47,7 @@ test("a failed authorization answers a CLI open on its correlation id", async ()
   await actions.handle(
     {
       ...authenticated,
-      type: "ccRoom.openSession",
+      type: "session-v2/rooms/cli/openSession",
       sessionId: "s",
       cwd: "/repo",
       mode: "default",
@@ -56,7 +56,7 @@ test("a failed authorization answers a CLI open on its correlation id", async ()
     new AbortController().signal,
   );
   expect(sent.map((entry) => entry.event)).toEqual([
-    { type: "room.error", requestId: "open-1", message: "authorization unavailable" },
+    { type: "session-v2/rooms/error", requestId: "open-1", message: "authorization unavailable" },
   ]);
   actions.close();
 });
@@ -66,7 +66,7 @@ test("an uncorrelated room command still fails as before", async () => {
     throw new Error("denied");
   });
   await expect(
-    actions.handle({ ...authenticated, type: "room.list" } as never, new AbortController().signal),
+    actions.handle({ ...authenticated, type: "session-v2/rooms/list" } as never, new AbortController().signal),
   ).rejects.toThrow("denied");
   expect(sent).toEqual([]);
   actions.close();
@@ -102,7 +102,7 @@ test("a view open starts tracking before the phone can open its v3 session", asy
   });
   const open = {
     ...authenticated,
-    type: "ccRoom.openSession",
+    type: "session-v2/rooms/cli/openSession",
     sessionId: "s",
     cwd: "/repo",
     mode: "default",
@@ -111,7 +111,7 @@ test("a view open starts tracking before the phone can open its v3 session", asy
   };
   await actions.handle(open as never, new AbortController().signal);
   expect(tracked).toEqual(["room-v", "idle"]);
-  expect(sent.at(-1)?.event).toMatchObject({ type: "ccRoom.opened", status: "idle" });
+  expect(sent.at(-1)?.event).toMatchObject({ type: "session-v2/rooms/cli/opened", status: "idle" });
   expect(sent.at(-1)?.event).not.toHaveProperty("transcript");
   actions.close();
 });
@@ -265,7 +265,7 @@ for (const result of ["delivered", "absent", "unknown"]) {
       const signal = new AbortController().signal;
       const input = {
         ...authenticated,
-        type: "room.send",
+        type: "session-v2/rooms/send",
         roomId: room.id,
         clientMessageId: "input",
         text: "same",
@@ -283,7 +283,7 @@ for (const result of ["delivered", "absent", "unknown"]) {
           await Bun.sleep(5);
         expect(state()?.entries[0]?.status).toBe("uncertain");
         await actions.handle(input, signal);
-        expect(sent.at(-1)).toMatchObject({ type: "room.error", uncertain: true });
+        expect(sent.at(-1)).toMatchObject({ type: "session-v2/rooms/error", uncertain: true });
         terminal = true;
         boundary(room.id, "completed");
         for (let i = 0; i < 30 && state()?.entries[0]?.status === "uncertain"; i++)
@@ -291,7 +291,7 @@ for (const result of ["delivered", "absent", "unknown"]) {
         expect(state().entries.map((e) => e.status)).toEqual(
           result === "delivered" ? [] : [result === "absent" ? "draft" : "uncertain"],
         );
-        expect(sent.filter((e) => e.type === "room.accepted")).toHaveLength(
+        expect(sent.filter((e) => e.type === "session-v2/rooms/accepted")).toHaveLength(
           result === "delivered" ? 1 : 0,
         );
         if (result === "absent") {

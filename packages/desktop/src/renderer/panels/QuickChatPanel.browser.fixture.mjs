@@ -25,28 +25,18 @@ const source = `
   import {I18nProvider} from './i18n/I18nProvider';
   import {translate} from './i18n/translate';
   import {saveUILanguage} from './uiLanguage';
-  // The clipping, scrolling popup surface of a listbox: the listbox itself (permission)
-  // or the menu that wraps it (model).
-  window.menuSurface=node=>{for(let e=node.closest('[role=listbox]');e;e=e.parentElement)if(/(auto|scroll)/.test(getComputedStyle(e).overflowY))return e;throw new Error('Menu has no scrolling surface');};
   window.codeshell={
     sttAvailable:async()=>({available:false}),
     listPluginCommands:async()=>[],onPluginCommandsChanged:()=>()=>{},
     listSkills:async()=>[],inspectAttachments:async()=>[],searchProjectFiles:async()=>[],
     getProjectGitBranches:async()=>({isRepo:true,current:'main',branches:['main']}),
   };
-  const models=Array.from({length:18},(_,index)=>({
-    key:'model-'+index,label:'Fixture Model '+index+' with a descriptive name',
-    provider:'fixture',supportsVision:true,
-  }));
   function Fixture({state,width,lang,presentation}) {
     const [mode,setMode]=React.useState(state);
     const [draft,setDraft]=React.useState('');
     const [attachments,setAttachments]=React.useState([]);
-    const [permission,setPermission]=React.useState('plan');
-    const [model,setModel]=React.useState('model-0');
     const [busy,setBusy]=React.useState(false);
     const [sent,setSent]=React.useState([]);
-    const inherited=mode!=='empty';
     const messages=mode==='active'?[
       {kind:'user',id:'question',text:lang==='zh'?'帮我整理这个方案的重点，给出下一步建议。':'Summarize this approach and suggest the next step.'},
       {kind:'assistant',id:'answer',done:true,text:lang==='zh'
@@ -56,22 +46,17 @@ const source = `
     ]:sent;
     return <main style={{position:'fixed',inset:0,display:'flex',justifyContent:'flex-end',overflow:'hidden',background:'var(--color-muted)'}}>
       <section id="quick-chat-fixture" style={{width,height:'100%',minWidth:0,overflow:'hidden',transform:'translateZ(0)',borderLeft:'1px solid var(--color-border)'}}>
-        <QuickChatPanel sessionId="qchat-fixture-private-session-id" creationNonce="fixture-generation"
+        <QuickChatPanel sessionId="qchat-fixture-private-session-id"
           messages={[]} cwd="/fixture/project" busy={busy}
           sessionFeed={messages.length?()=> <div data-session-feed="">{messages.map(m=> <p key={m.id} style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{m.text}</p>)}</div>:undefined}
           creationStatus={mode==='creating'?'creating':mode==='error'?'error':'ready'}
           creationError={lang==='zh'?'暂时无法复制对话上下文，请重试。':'The conversation context could not be copied. Please try again.'}
-          contextMode={inherited?'full':'blank'} copiedEventCount={inherited?12:0}
-          sourceTitle={lang==='zh'?'一个很长的原始对话标题，用来验证上下文摘要在窄面板中的呈现方式':'A long source conversation title to verify the context summary in a narrow panel'}
-          draft={draft} attachments={attachments} permissionMode={permission}
-          modelOptions={presentation?[{...models[0],label:lang==='zh'?'默认模型':'Default model'},...models.slice(1)]:models} activeModelKey={model}
-          onPermissionChange={value=>{window.actions.push(['permission',value]);setPermission(value)}}
-          onModelChange={value=>{window.actions.push(['model',value.key]);setModel(value.key)}}
+          sourceTitle={mode==="empty" ? undefined : lang==='zh'?'一个很长的原始对话标题，用来验证上下文摘要在窄面板中的呈现方式':'A long source conversation title to verify the context summary in a narrow panel'}
+          draft={draft} attachments={attachments}
           onDraftChange={setDraft} onAttachmentsChange={setAttachments}
           onSend={text=>{window.actions.push(['send',text]);setSent(value=>[...value,{kind:'user',id:'sent-'+value.length,text}]);setBusy(true)}}
           onStop={()=>{window.actions.push(['stop']);setBusy(false)}}
-          onRetry={()=>{window.actions.push(['retry']);setMode('creating')}}
-          onUseBlank={()=>{window.actions.push(['blank']);setMode('empty')}}/>
+          onRetry={()=>{window.actions.push(['retry']);setMode('creating')}}/>
       </section>
     </main>;
   }
@@ -81,7 +66,7 @@ const source = `
     document.documentElement.classList.toggle('dark',props.theme==='dark');
     window.actions=[];
     window.labels={send:translate(props.lang,'chat.composer.send'),stop:translate(props.lang,'chat.composer.stop'),
-      retry:translate(props.lang,'panels.quickChat.retryFork'),blank:translate(props.lang,'panels.quickChat.useBlank'),
+      retry:translate(props.lang,'panels.quickChat.retryFork'),
       starters:translate(props.lang,'panels.quickChat.starters'),
       firstPrompt:translate(props.lang,'panels.quickChat.explainPrompt'),
       lastPrompt:translate(props.lang,'panels.quickChat.brainstormPrompt')};
@@ -209,76 +194,6 @@ async function reachable(locator, label) {
   );
 }
 
-async function menuWorks(page, opener, kind, label) {
-  await reachable(opener, `${label}/${kind} trigger`);
-  await opener.click();
-  const menu = page.getByRole("listbox");
-  await menu.waitFor();
-  await page.waitForFunction(() => {
-    const node = document.querySelector('[role="listbox"]');
-    const box = node && window.menuSurface(node).getBoundingClientRect();
-    return (
-      box &&
-      box.left >= 9 &&
-      box.top >= 9 &&
-      box.right <= window.innerWidth - 9 &&
-      box.bottom <= window.innerHeight - 9
-    );
-  });
-  assert.ok(
-    await menu.evaluate((node) => window.menuSurface(node).parentElement === document.body),
-    `${label}/${kind}: menu escapes transformed clipping ancestor`,
-  );
-  assert.ok(
-    await menu.evaluate((node) => {
-      const surface = window.menuSurface(node);
-      return (
-        surface.scrollWidth <= surface.clientWidth + 1 && node.scrollWidth <= node.clientWidth + 1
-      );
-    }),
-    `${label}/${kind}: menu has no horizontal overflow`,
-  );
-  if (label === "zh/light/260x280/empty") {
-    await page.screenshot({ path: path.join(output, `zh-light-260x280-${kind}-menu.png`) });
-  }
-  if (kind === "model") {
-    // Eighteen fixture models exceed the menu's height, so its surface must scroll.
-    assert.ok(
-      await menu.evaluate((node) => {
-        const surface = window.menuSurface(node);
-        return surface.scrollHeight > surface.clientHeight + 1;
-      }),
-      `${label}/${kind}: long menu scrolls inside its surface`,
-    );
-  }
-  const option = menu.getByRole("option").last();
-  await option.scrollIntoViewIfNeeded();
-  assert.ok(
-    await option.evaluate((node) => {
-      const box = node.getBoundingClientRect();
-      const clip = window.menuSurface(node).getBoundingClientRect();
-      const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
-      return (
-        box.top >= clip.top - 1 &&
-        box.bottom <= clip.bottom + 1 &&
-        (hit === node || node.contains(hit))
-      );
-    }),
-    `${label}/${kind}: final option is reachable`,
-  );
-  await page.keyboard.press("Escape");
-  await menu.waitFor({ state: "hidden" });
-  assert.ok(
-    await opener.evaluate((node) => document.activeElement === node),
-    `${label}/${kind}: Escape restores trigger focus`,
-  );
-  await opener.click();
-  await menu.getByRole("option").last().click();
-  await menu.waitFor({ state: "hidden" });
-  const actions = await page.evaluate(() => window.actions);
-  assert.equal(actions.at(-1)?.[0], kind, `${label}/${kind}: selection callback`);
-}
-
 try {
   const page = await browser.newPage({ viewport: { width: 900, height: 680 } });
   page.setDefaultTimeout(5000);
@@ -346,11 +261,8 @@ try {
                   await retry.click();
                   assert.deepEqual(await page.evaluate(() => window.actions), [["retry"]]);
                 }
-                const blank = page.getByRole("button", { name: labels.blank, exact: true });
-                await reachable(blank, `${label}/blank`);
-                await blank.click();
-                await page.locator("textarea").waitFor();
-                assert.equal((await page.evaluate(() => window.actions)).at(-1)?.[0], "blank");
+                assert.equal(await page.locator("textarea").count(), 0);
+                assert.equal(await page.locator(".cs-quick-chat-state button").count(), 0);
               } else {
                 const input = page.locator("textarea");
                 await reachable(input, `${label}/textarea`);
@@ -389,13 +301,7 @@ try {
                     await input.fill("");
                   }
                 }
-                await menuWorks(
-                  page,
-                  page.locator('button[aria-haspopup="listbox"]:not([data-active-model])'),
-                  "permission",
-                  label,
-                );
-                await menuWorks(page, page.locator("[data-active-model]"), "model", label);
+                assert.equal(await page.locator("[data-active-model],button[aria-haspopup=listbox]").count(), 0);
                 await input.fill("A focused quick-chat message");
                 await send.click();
                 assert.ok(
@@ -506,9 +412,7 @@ try {
       presentation: true,
     }),
   );
-  await page.waitForFunction(() =>
-    document.querySelector("[data-active-model]")?.getAttribute("aria-label")?.includes("默认模型"),
-  );
+  await page.locator("textarea").waitFor();
   await page
     .locator("#quick-chat-fixture")
     .screenshot({ path: path.join(output, "preview-light.png") });

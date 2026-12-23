@@ -69,14 +69,16 @@ control, read the accessibility tree with `include_screenshot: false`. A
 when the tree is unchanged. Use that ID for the next element token.
 
 On macOS, use `set_value` to replace a field and read back its value. The stock
-0.66.0 MCP exposes `type_text` for insertion into a native control. It prefers
+0.73.7 MCP exposes `type_text` for insertion into a native control. It prefers
 accessibility insertion and can fall back to keyboard events. A positive
-`delay_ms` (1–200) paces key events. Chrome also supports this path on
+`delay_ms` (1–200) paces key events. Without one the driver sends text in
+chunks, which a background Chrome window drops, so the proxy fills in 5 ms for
+text up to 4,000 characters (`paced-typing.ts`). Chrome also supports this path on
 compatible web inputs. For visible typing or per-key search, send the whole
 string once to the observed field token and verify the page response.
 
 See the upstream
-[embedding contract](https://github.com/trycua/cua/blob/cua-driver-rs-v0.66.0/libs/cua-driver/rust/Skills/cua-driver/EMBEDDING.md)
+[embedding contract](https://github.com/trycua/cua/blob/cua-driver-rs-v0.73.7/libs/cua-driver/rust/Skills/cua-driver/EMBEDDING.md)
 for TCC responsibility inheritance, and Apple's
 [NSWorkspace launch configuration](https://developer.apple.com/documentation/appkit/nsworkspace/openconfiguration)
 for launching a new instance at an exact application URL.

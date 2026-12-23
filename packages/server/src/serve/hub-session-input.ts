@@ -9,6 +9,8 @@ import {
   isSessionMethod,
   negotiateSessionVersion,
   sessionAccessRevoked,
+  sessionGoalAction,
+  sessionQuickChatInput,
   sessionHostInitialize,
   sessionHostMethodAvailable,
   sessionInputConflict,
@@ -22,7 +24,8 @@ import {
   type SessionSettingsPatch,
   type SupportedSessionVersion,
 } from "@cjhyy/code-shell-core/session-v2";
-import { SessionV2Directory } from "@cjhyy/code-shell-host/session-v2";
+import { hubQuickChats } from "./hub-quick-chat.js";
+import { nativeSessionCapabilities, goalRunFields, isHostQuickChatId, type QuickChatGrant, SessionV2Directory } from "@cjhyy/code-shell-host/session-v2";
 import type { SessionIndex } from "../session-index.js";
 import { createHubSessionHistory } from "./hub-session-history.js";
 import { hubDirectory } from "./hub-session-directory.js";
@@ -44,11 +47,14 @@ export interface HubSessionConnection {
 }
 
 function nativeInput(input: SessionInput["input"]) {
-  const { task, displayText, modelTraceSource, uploadIds } = input;
+  const { action, ...fields } = input;
+  const goal = action === undefined ? undefined : sessionGoalAction.safeParse(action);
+  if (goal && !goal.success) return;
+  const { task, displayText, modelTraceSource, uploadIds } = fields;
   const optionalText = (value: unknown, max: number) =>
     value === undefined || (typeof value === "string" && value.length <= max);
   if (
-    Object.keys(input).some((key) => !inputFields.has(key)) ||
+    Object.keys(fields).some((key) => !inputFields.has(key)) ||
     typeof task !== "string" ||
     task.length > 1024 * 1024 ||
     !optionalText(displayText, 1024 * 1024) ||
@@ -60,7 +66,7 @@ function nativeInput(input: SessionInput["input"]) {
     (!task.trim() && (!Array.isArray(uploadIds) || uploadIds.length === 0))
   )
     return;
-  return input;
+  return { fields, goal: goal?.data };
 }
 
 const error = (code: number, message: string) => ({ error: { code, message } });
@@ -143,20 +149,22 @@ export function createHubSessionInput(
         sessionsRoot: sessions.getStorageDir(),
         current,
         getSessionIndex,
+        quickGrant: (connection, user, id) => quick.grant(connection, user, id),
       })
     : undefined;
   const fresh = (sessionId: string) =>
     !sessionId.startsWith("qchat-") && !sessions.exists(sessionId);
-  const reserve = (key: SessionInputKey, principal: string, digest?: string, write = false) =>
+  const reserve = (key: SessionInputKey, principal: string, digest?: string, write = false, grant?: QuickChatGrant) =>
     directory.inputReservation(
       key,
       rootIds,
       principal,
       digest,
       write,
-      write ? authorizedRoots[0] : undefined,
+      write && !grant ? authorizedRoots[0] : undefined,
       authorizedRoots,
-      { allowFresh: fresh(key.sessionId) },
+      grant ? undefined : { allowFresh: fresh(key.sessionId) },
+      grant,
     );
   const receipt = (
     key: SessionInputKey,
@@ -186,6 +194,7 @@ export function createHubSessionInput(
     fresh,
     settingDefaults,
   );
+  const quick = hubQuickChats({ sessions, directory, projectId, workspace, current, runSettings });
   const connectDirectory =
     getSessionIndex &&
     hubDirectory({
@@ -201,6 +210,9 @@ export function createHubSessionInput(
   return {
     current,
     history,
+    quick,
+    deleteSession: directory.deleteSession.bind(directory),
+    resumeDeletion: (id: string) => current() && directory.resumeDeletion(id),
     connectDirectory,
     directoryChanged(ids: string[]) {
       void connectDirectory?.refresh(ids).catch(() => {});
@@ -306,6 +318,37 @@ export function createHubSessionInput(
       const version = connection.version;
       if (!sessionHostMethodAvailable(method, version))
         return error(-32601, "Session method is not available in Hub");
+      if (method === "session-v2/sessions/runtimeCapabilities") {
+        const parsed = sessionV3[method].params.safeParse(params);
+        if (!parsed.success) return invalid();
+        const { hostId: owner, target, model } = parsed.data;
+        if (owner !== hostId || ("projectId" in target ? target.projectId !== projectId
+          : !("sessionId" in target) || isHostQuickChatId(target.sessionId) ||
+            !directory.historyIdentity({ hostId, projectId, sessionId: target.sessionId }, rootIds, workspaceCwd)))
+          return denied();
+        // Hub runs with workspace settings. No browser-selected runtime or
+        // direct worker steering, even if the underlying worker can do it.
+        return { result: { hostId, capabilities: model === null ? {
+          ...nativeSessionCapabilities(), append: false, effort: false,
+          quickChat: quick.authorized(connection, username),
+        } : null } };
+      }
+      if (method === "session-v2/sessions/control") {
+        const parsed = sessionV3[method].params.safeParse(params);
+        if (!parsed.success) return invalid();
+        const { hostId: owner, sessionId, action } = parsed.data;
+        if (owner !== hostId || isHostQuickChatId(sessionId)) return denied();
+        if (action.kind !== "stop" || action.keepGoal) return { result: { kind: "unsupported" as const } };
+        // The worker policy below the route verifies membership including
+        // running drafts without a durable row. Never allow arbitrary RPCs.
+        return { cancel: { sessionId, ...(action.expectedRunId && { expectedRunId: action.expectedRunId }) } };
+      }
+      if (method === "session-v2/sessions/inputCapabilities") {
+        const request = sessionV3[method].params.safeParse(params);
+        if (!request.success) return invalid();
+        if (request.data.hostId !== hostId) return denied();
+        return { result: { hostId, drafts: false, goals: true, quickChat: quick.authorized(connection, username) } };
+      }
       if (method === projectsMethod) {
         const parsed = sessionV3[projectsMethod].params.safeParse(params);
         if (!parsed.success) return invalid();
@@ -318,67 +361,84 @@ export function createHubSessionInput(
         if (!parsed.success) return invalid();
         const { inputDigest, ...key } = parsed.data;
         if (key.hostId !== hostId || key.projectId !== projectId) return denied();
-        const result = receipt(key, reserve(key, principal, inputDigest));
+        const grant = quick.grant(connection, username, key.sessionId);
+        if (isHostQuickChatId(key.sessionId) && !grant) return denied();
+        const result = receipt(key, reserve(key, principal, inputDigest, false, grant));
         return "error" in result ? result : { result };
       }
       if (method !== submitMethod) return error(-32601, "Session method is not available in Hub");
       const parsed = sessionV3[submitMethod].params.safeParse(params);
-      if (!parsed.success || parsed.data.channel !== "native") return invalid();
+      if (!parsed.success || !["work", "session", "native"].includes(parsed.data.channel)) return invalid();
       const { input, channel, ...key } = parsed.data;
-      const command = nativeInput(input);
+      const side = channel === "session" ? sessionQuickChatInput.parse(input) : undefined;
+      if (side?.attachments !== undefined || side?.displayText !== undefined) return invalid();
+      const grant = side && quick.grant(connection, username, key.sessionId);
+      if (side ? !grant || grant.ref !== side.target.ref : isHostQuickChatId(key.sessionId))
+        return denied();
+      const command = nativeInput(side ? { task: side.text } : input);
       if (!command) return invalid();
       if (key.hostId !== hostId || key.projectId !== projectId) return denied();
       const digest = createHash("sha256")
         .update(encodeSessionInputIntent({ input, channel }))
         .digest("hex");
-      const row = reserve(key, principal, digest, true);
+      const heldInput = (write = false) => {
+        if (grant && quick.grant(connection, username, key.sessionId)?.ref !== grant.ref) return null;
+        return reserve(key, principal, digest, write, grant);
+      };
+      const row = heldInput(true);
       if (row?.kind !== "reserved") {
         const result = receipt(key, row);
         return "error" in result ? result : { result: { receipt: result } };
       }
       const { token } = row;
-      const prepare = () => runSettings(key.sessionId, 3);
+      const prepare = () => runSettings(grant?.access.sessionId ?? key.sessionId, 3);
       const settings = prepare();
+      const goal = command.goal;
+      const invalidGoal = settings.admission?.creating && goal &&
+        (goal.kind !== "startGoal" || goal.expected !== null);
       if (
+        invalidGoal ||
         !settings.admission ||
         (settings.admission.creating &&
           !directory.stageDraftSettings(key.sessionId, token, settings.admission.initial ?? {}))
       ) {
-        const message = settings.rejection ?? "会话草稿已失效。";
+        const message = invalidGoal ? "新会话不能继续或替换已有目标。" : settings.rejection ?? "会话草稿已失效。";
         directory.rejectInput(key, token, message);
         return { result: { receipt: { ...key, status: "rejected", message } } };
       }
       return {
         run: {
           params: {
-            ...command,
+            ...command.fields,
             ...settings.params,
             sessionId: key.sessionId,
             clientMessageId: key.inputId,
           },
           workerParams: {
             workspaceContext,
-            captureSessionV2Creation: true,
+            ...(grant
+              ? { requireExisting: true, requireUnarchived: true, behaviorMode: "quickChatRestricted" }
+              : { captureSessionV2Creation: true }),
             sessionInputToken: token,
+            ...(goal && goalRunFields(goal)),
           },
           // Upload preparation and authentication both yield. Check the original
           // reservation, disk binding and settings together before taking ownership.
           checkDispatch(): string | undefined {
             if (!current()) return "工作区授权已改变。";
-            const held = reserve(key, principal, digest);
+            const held = heldInput();
             if (held?.kind !== "existing" || held.token !== token || held.rejection || held.turnId)
               return "会话输入已失效。";
             const now = prepare();
             if (now.revision !== settings.revision || !current())
               return now.rejection ?? "会话设置或身份已改变，请重新发送。";
           },
-          finish(rejection?: string) {
-            if (rejection) directory.rejectInput(key, token, rejection);
-            return {
-              receipt: rejection
-                ? { ...key, status: "rejected", message: rejection.slice(0, 1024) }
-                : unknown(key),
-            };
+          token,
+          /** Records a refusal, if there is one, and reads what the input became. */
+          finish(rejection?: string): { receipt: SessionInputReceipt } {
+            if (rejection) directory.rejectInput(key, token, rejection.slice(0, 1024));
+            const result = receipt(key, heldInput());
+            return { receipt: "error" in result ? unknown(key) : result };
           },
         },
       };

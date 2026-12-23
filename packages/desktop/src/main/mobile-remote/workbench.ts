@@ -1,5 +1,5 @@
 import { parseExternalSessionPage } from "../../shared/mimi-recent-sessions.js";
-import { MessageChannelMain, type BrowserWindow } from "electron";
+import type { BrowserWindow } from "electron";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DesktopWebRequestContext } from "@cjhyy/code-shell-server/desktop-web";
 import { listPlugins } from "../plugins-service.js";
@@ -11,7 +11,6 @@ import type {
   MimiRecentSessionsSnapshot,
 } from "../../shared/mimi-recent-sessions.js";
 import type { MimiChatPage, MimiChatReadInput } from "../../shared/mimi-chat.js";
-import { MOBILE_QUICK_CHAT_PATH, type createMobileQuickChat } from "./quick-chat.js";
 import {
   MOBILE_BACKGROUND_TASKS_PATH,
   respondMobileBackgroundTasks,
@@ -50,8 +49,6 @@ export function mobileWorkbench(options: {
   ) => void;
   /** Read-only background work this device may see; "unavailable" until the Task inbox is ready. */
   backgroundTasks?: ReadMobileBackgroundTasks;
-  /** Temporary text-only quick chat with this workspace's native text model; no Session. */
-  quickChat?: Pick<ReturnType<typeof createMobileQuickChat>, "respond">;
 }) {
   const mimiSessionId = async () => {
     try {
@@ -106,6 +103,7 @@ export function mobileWorkbench(options: {
     ) {
       result = await readMobileRecentActivity(options.list, options.recentSessions);
     } else if (req.method === "GET" && url.pathname.endsWith("/activity")) {
+      const { MessageChannelMain } = await import("electron");
       const live = new Map<string, string[]>();
       const snapshots = await Promise.all(
         [...options.windows]
@@ -158,28 +156,10 @@ export function mobileWorkbench(options: {
       );
       if (reply.status !== 200) return json(reply.status, reply.body);
       result = reply.body;
-    } else if (
-      options.quickChat &&
-      url.pathname === MOBILE_QUICK_CHAT_PATH &&
-      (req.method === "GET" || req.method === "POST")
-    ) {
-      // The phone leaving cancels its question; a response already written is unaffected.
-      const controller = new AbortController();
-      const cancel = () => {
-        if (!res.writableEnded) controller.abort();
-      };
-      res.once("close", cancel);
-      let reply: Awaited<ReturnType<typeof options.quickChat.respond>>;
-      try {
-        reply = await options.quickChat.respond(
-          { method: req.method, body: req, signal: controller.signal },
-          ctx,
-        );
-      } finally {
-        res.off("close", cancel);
-      }
-      if (reply.status !== 200) return json(reply.status, reply.body);
-      result = reply.body;
+    } else if (url.pathname === "/api/v1/mobile-workbench/quick-chat") {
+      // Legacy phones interpret 404 as an unavailable capability. Never
+      // forward an old local transcript to a Session or to a model.
+      return json(404, { error: "请更新手机端并从已保存的主会话打开快聊。" });
     } else if (req.method === "GET" && url.pathname === "/api/v1/mobile-workbench/mimi") {
       const sessionId = await mimiSessionId();
       if (!sessionId) return json(503, { error: "Mimi 尚未就绪，请稍后重试" });

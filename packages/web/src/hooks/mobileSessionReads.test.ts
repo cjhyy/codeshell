@@ -219,7 +219,15 @@ function storage() {
 }
 
 async function fixture(push: boolean, host = new Host(push), kept = storage()) {
-  const reads = new MobileSessionReads(kept.get, { clock });
+  const retries = new Map<() => void, number>();
+  const reads = new MobileSessionReads(kept.get, {
+    clock: {
+      schedule(ms, callback) {
+        if (ms !== 1500) retries.set(callback, ms);
+        return () => void retries.delete(callback);
+      },
+    },
+  });
   host.reads = reads;
   reads.connect(auth(), host.send);
   await settle();
@@ -234,7 +242,7 @@ async function fixture(push: boolean, host = new Host(push), kept = storage()) {
         return bound;
       },
     );
-  return { reads, host, binds, unregistered, select, kept };
+  return { reads, host, binds, unregistered, select, kept, retries };
 }
 
 for (const push of [true, false]) {
@@ -546,7 +554,7 @@ test("a directory read failure marks the reader and the next success clears it",
 });
 
 test("a busy live subscription after input recovers on the same phone without another send", async () => {
-  const { reads, host, select, binds } = await fixture(true);
+  const { reads, host, select, binds, retries } = await fixture(true);
   try {
     await select();
     const scope = await reads.inputScope(sessionId);
@@ -555,7 +563,15 @@ test("a busy live subscription after input recovers on the same phone without an
     let attempts = 0;
     host.answers[dir + "subscribe"] = (p) =>
       ++attempts <= 2 ? fail(-32012, "busy") : subscribe(p);
-    await reads.refresh();
+    const refresh = reads.refresh();
+    for (const ms of [50, 100]) {
+      await settle();
+      expect([...retries.values()]).toEqual([ms]);
+      const [resume] = retries.keys();
+      retries.delete(resume);
+      resume();
+    }
+    await refresh;
     expect(attempts).toBe(3);
     expect(reads.getSnapshot().selection?.session?.error).toBeUndefined();
     expect(host.count(dir + "submitInput")).toBe(1);
@@ -566,7 +582,7 @@ test("a busy live subscription after input recovers on the same phone without an
 });
 
 test("a busy refresh cannot follow the phone to a different selection", async () => {
-  const { reads, host, select } = await fixture(true);
+  const { reads, host, select, retries } = await fixture(true);
   try {
     await select();
     const subscribe = host.answers[dir + "subscribe"]!;
@@ -575,8 +591,10 @@ test("a busy refresh cannot follow the phone to a different selection", async ()
       p.sessionId === sessionId ? fail(-32012, String(++attempts)) : subscribe(p);
     const pending = reads.refresh();
     await settle();
+    expect([...retries.values()]).toEqual([50]);
     await select("other");
     await pending;
+    expect(retries.size).toBe(0);
     expect(attempts).toBe(1);
     expect(reads.isBound("other")).toBe(true);
   } finally {
@@ -736,6 +754,58 @@ test("project removal retires an open input scope and held changes, including on
   }
 });
 
+test("phone Quick Chat rebinds the parent before reattaching and never resends an uncertain question", async () => {
+  const { host, reads, select } = await fixture(true);
+  const child = "qchat-host-phone";
+  const install = (target: Host) => {
+    target.answers[dir + "inputCapabilities"] = () => ({
+      result: { hostId, drafts: false, goals: true, quickChat: true },
+    });
+    target.answers[dir + "openQuickChat"] = () => ({
+      result: { kind: "open", hostId, projectId, sessionId, childSessionId: child, viewId: "phone", ref: "original" },
+    });
+    target.answers[dir + "closeQuickChat"] = () => ({ result: { closed: true } });
+    target.answers[dir + "stop"] = () => ({ result: { stopped: true } });
+  };
+  install(host);
+  try {
+    await expect(reads.openQuickChat(sessionId, () => true)).rejects.toThrow();
+    await select();
+    const panel = await reads.openQuickChat(sessionId, () => true);
+    if (panel?.kind !== "open") throw Error("missing Quick Chat");
+    expect(panel.view.state.session?.sessionId).toBe(child);
+    expect(reads.getSnapshot().selection?.sessionId).toBe(sessionId);
+    host.park.add(dir + "submitInput");
+    const send = panel.submit("question", "hi").catch(() => undefined);
+    await settle();
+    expect(host.held[0]?.params).toMatchObject({
+      sessionId: child, channel: "session", input: { text: "hi", target: { kind: "quickChat", ref: "original" } },
+    });
+    reads.disconnect();
+    await send;
+    const replacement = new Host(true);
+    replacement.reads = reads;
+    install(replacement);
+    reads.connect(auth(), replacement.send);
+    await settle();
+    const operations = replacement.sent.map((e) => e.type === "session.v2.read" ? e.method : e.type);
+    const bind = operations.indexOf("session.select");
+    const attach = operations.indexOf(dir + "openQuickChat" as Read["method"]);
+    expect(bind).toBeGreaterThanOrEqual(0);
+    expect(attach).toBeGreaterThan(bind);
+    expect(replacement.sent[attach]).toMatchObject({ params: { sessionId, projectId, ref: "original" } });
+    expect(replacement.count(dir + "submitInput")).toBe(0);
+    expect(replacement.count(dir + "getInputReceipt")).toBe(1);
+    expect(reads.isBound(sessionId)).toBe(true);
+    expect(panel.current()).toBe(true);
+    await panel.stop("turn-2");
+    expect(replacement.sent.at(-1)).toMatchObject({ params: { sessionId: child, expectedRunId: "turn-2" } });
+    await panel.close();
+    expect(replacement.count(dir + "closeQuickChat")).toBe(1);
+    expect(reads.getSnapshot().selection?.sessionId).toBe(sessionId);
+  } finally { reads.disconnect(); }
+});
+
 test("CLI room browser watches v3 independently, expands and reads details without changing selection", async () => {
   const { reads, host, select, binds } = await fixture(true);
   try {
@@ -765,3 +835,69 @@ test("CLI room browser watches v3 independently, expands and reads details witho
     expect(reads.isBound(sessionId)).toBe(true);
   } finally { reads.disconnect(); }
 });
+test.each(["reconnect", "reload", "accepted", "unknown", "retired port", "changed payload"])(
+  "phone claimed queue retry checks the saved input and receipt (%s)", async scenario => {
+    const kept = storage();
+    const first = await fixture(true, new Host(true), kept);
+    await first.select();
+    await settle();
+    const id = "queued-message";
+    const payload = { text: "from phone", attachments: [] };
+    const submit = dir + "submitInput";
+    const lookup = dir + "getInputReceipt";
+    first.host.park.add(submit);
+    const pending = first.reads.submitInput(await first.reads.inputScope(sessionId), id, payload).catch(() => {});
+    await settle();
+    expect(first.host.count(submit)).toBe(1);
+    first.reads.disconnect();
+    await pending;
+    let proof = "missing";
+    const host = new Host(true);
+    host.answers[lookup] = p => ({ result: { ...p, status: proof, ...(proof === "accepted" && { turnId: "late" }) } });
+    host.answers[dir + "queue"] = ({ action }) => ({ result: {
+      hostId, sessionId, generation: "g", version: action.expected + 1, paused: false,
+      ...(action.kind === "claim" && { token: "held" }),
+      items: [{ id, inputId: id, mine: true, text: payload.text, payload, createdAt: 1,
+        status: action.kind === "claim" ? "unconfirmed" : "queued" }],
+    } });
+    const page = scenario === "reconnect" ? first : await fixture(true, host, kept);
+    const { reads } = page;
+    try {
+      if (page === first) {
+        host.reads = reads;
+        reads.connect(auth(), host.send);
+        await settle();
+      }
+      await page.select();
+      await settle();
+      const scope = await reads.inputScope(sessionId);
+      const run = () => reads.submitInput(scope, id, payload);
+      expect((await reads.recoverInput(sessionId, id))?.status).toBe("missing");
+      expect(host.count(submit)).toBe(0);
+      const client = reads.queueClient;
+      await client.queue(sessionId, { kind: "retry", id, generation: "g", expected: 1 });
+      await run().catch(() => {});
+      expect(host.count(submit)).toBe(0);
+      await client.queue(sessionId, { kind: "claim", mode: "send", id, generation: "g", expected: 2 });
+      const before = host.count(lookup);
+      if (scenario === "retired port") {
+        reads.disconnect();
+        reads.connect(auth(), host.send);
+        await settle();
+        await run().catch(() => {});
+      } else if (scenario === "changed payload") {
+        await expect(reads.submitInput(scope, id, { text: "different" })).rejects.toThrow();
+      } else {
+        if (scenario === "accepted" || scenario === "unknown") proof = scenario;
+        expect((await run()).status).toBe(proof === "unknown" ? "unknown" : "accepted");
+        expect(host.count(lookup)).toBe(before + 1);
+        proof = "missing";
+        await run().catch(() => {});
+      }
+      expect(host.count(submit)).toBe(["reconnect", "reload"].includes(scenario) ? 1 : 0);
+    } finally {
+      reads.disconnect(true);
+      if (page !== first) first.reads.disconnect(true);
+    }
+  },
+);

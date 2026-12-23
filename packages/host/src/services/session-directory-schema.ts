@@ -16,6 +16,9 @@ const TABLES = `
   CREATE TABLE IF NOT EXISTS project_versions (
     projectId TEXT PRIMARY KEY, version INTEGER NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS session_deletions (
+    sessionId TEXT PRIMARY KEY, incarnation TEXT
+  );
   CREATE TABLE IF NOT EXISTS registered_sessions (
     sessionId TEXT PRIMARY KEY, projectId TEXT NOT NULL,
     createdAt INTEGER NOT NULL, incarnation TEXT NOT NULL
@@ -23,6 +26,15 @@ const TABLES = `
   CREATE TABLE IF NOT EXISTS mobile_session_drafts (
     sessionId TEXT PRIMARY KEY, projectId TEXT NOT NULL, principal TEXT NOT NULL,
     rootId TEXT NOT NULL, identity TEXT NOT NULL, incarnation TEXT NOT NULL
+  );
+  -- Unsubmitted drafts live alongside receipts, never in the acceptance ledger.
+  CREATE TABLE IF NOT EXISTS session_turn_queue (
+    sessionId TEXT PRIMARY KEY, incarnation TEXT NOT NULL, version INTEGER NOT NULL,
+    paused INTEGER NOT NULL, entries TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS session_queue_keys (
+    sessionId TEXT NOT NULL, incarnation TEXT NOT NULL, id TEXT NOT NULL, inputId TEXT NOT NULL,
+    PRIMARY KEY(sessionId, incarnation, id), UNIQUE(sessionId, incarnation, inputId)
   );
   CREATE TABLE IF NOT EXISTS session_inputs (
     sessionId TEXT NOT NULL, operationId TEXT NOT NULL, inputId TEXT NOT NULL,
@@ -62,9 +74,24 @@ const TABLES = `
   CREATE TABLE IF NOT EXISTS session_creation_receipts (
     sessionId TEXT PRIMARY KEY, incarnation TEXT NOT NULL, proofId TEXT NOT NULL, hiddenV2 INTEGER NOT NULL
   );
+  -- Keep the reservation through physical cleanup. Old closes identify only
+  -- their own generation, even if a new side chat is already open.
+  CREATE TABLE IF NOT EXISTS quick_chat_links (
+    sessionId TEXT PRIMARY KEY, ref TEXT NOT NULL UNIQUE, proofId TEXT NOT NULL UNIQUE,
+    projectId TEXT NOT NULL, parentId TEXT NOT NULL, parentIncarnation TEXT NOT NULL,
+    rootId TEXT NOT NULL, identity TEXT NOT NULL, mount TEXT NOT NULL,
+    fromDraft INTEGER NOT NULL, childIncarnation TEXT, throughEventId TEXT,
+    state TEXT NOT NULL CHECK(state IN ('creating', 'open', 'closing'))
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS one_active_quick_chat
+    ON quick_chat_links(projectId, parentId, parentIncarnation) WHERE state <> 'closing';
   CREATE TABLE IF NOT EXISTS draft_creations (
     token TEXT PRIMARY KEY, incarnation TEXT NOT NULL, origin TEXT NOT NULL,
     mount TEXT, settings TEXT NOT NULL
+  );
+  -- The creating worker's private proof is distinct from the input token.
+  CREATE TABLE IF NOT EXISTS desktop_draft_proofs (
+    token TEXT PRIMARY KEY, proofId TEXT NOT NULL UNIQUE, runtime TEXT NOT NULL
   );
   CREATE TABLE IF NOT EXISTS session_title_attempts (
     sessionId TEXT NOT NULL, incarnation TEXT NOT NULL, runId TEXT NOT NULL,

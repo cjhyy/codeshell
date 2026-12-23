@@ -88,10 +88,6 @@ describe("subagent conversation dock requests", () => {
             ["engine-parent-b", secondBucket],
           ]),
         ),
-        setPermissionOverrides: () => {},
-        setModelOverrides: () => {},
-        defaultPermissionMode: "default",
-        quickChatDefaultModelKey: null,
         resolveEngineSessionIdForBucket: (bucket) =>
           bucket === firstBucket ? "engine-parent-a" : "engine-parent-b",
         forgetLocal: () => {},

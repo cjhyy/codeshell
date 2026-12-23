@@ -100,6 +100,28 @@ describe("AgentServer steer", () => {
     });
   });
 
+  it("checks a Session append against the physical turn immediately before enqueue", () => {
+    const t = makeTransport();
+    const calls: string[] = [];
+    const session = {
+      activeRunId: "current",
+      engine: { enqueueSteer: (_: string, text: string) => {
+        calls.push(text);
+        return { accepted: true };
+      } },
+    };
+    new AgentServer({
+      transport: t.transport,
+      chatManager: { get: () => session, isUnavailable: () => false } as any,
+    });
+    for (const [id, expectedRunId] of [[21, "old"], [22, "current"]] as const)
+      t.deliver({ jsonrpc: "2.0", id, method: "agent/steer",
+        params: { sessionId: "s1", text: expectedRunId, expectedRunId } });
+    expect(t.sent.find((m) => m.id === 21).result.accepted).toBe(false);
+    expect(t.sent.find((m) => m.id === 22).result.accepted).toBe(true);
+    expect(calls).toEqual(["current"]);
+  });
+
   it("returns the engine accepted flag and id", () => {
     const calls: unknown[] = [];
     const attachments = [

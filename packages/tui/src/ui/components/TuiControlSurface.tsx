@@ -1,5 +1,6 @@
+import type { LocalSession } from "@cjhyy/code-shell-session-client";
 import { memo, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
-import type { AgentClient } from "@cjhyy/code-shell-core";
+
 import {
   asyncAgentRegistry,
   recommendedAnswer,
@@ -35,7 +36,7 @@ interface CommandDef {
 }
 
 interface TuiControlSurfaceProps {
-  client: AgentClient;
+  client: LocalSession;
   screen: "prompt" | "transcript";
   cursorIdx: number | null;
   showOnboarding: boolean;

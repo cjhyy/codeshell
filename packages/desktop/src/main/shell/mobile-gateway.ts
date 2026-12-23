@@ -17,7 +17,7 @@ import {
   type MobileTaskInboxSource,
 } from "../mobile-remote/background-tasks.js";
 import { taskInboxEnabled } from "../task-inbox/task-host-reads.js";
-import { createMobileQuickChat } from "../mobile-remote/quick-chat.js";
+import { phoneQuickChatView } from "../mobile-remote/quick-chat-view.js";
 import { listDiskSessions } from "@cjhyy/code-shell-server/storage";
 import { hostname } from "node:os";
 import { environmentIdentity } from "@cjhyy/code-shell-server/remote-relay";
@@ -146,8 +146,6 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
     notify: (eventId) => mobileRemote.notifyPairedPhones("reminder", eventId),
     onError: (error) => dlog("main", "mobileRemote.task_reminder.failed", { error: String(error) }),
   });
-  // The phone's temporary quick chat: no Session, no tools, nothing kept.
-  const quickChat = createMobileQuickChat();
   const lookupPhoneInput = (
     deviceId: string,
     params: SessionInputKey & { inputDigest?: string },
@@ -165,6 +163,12 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
     key: SessionInputKey,
     signal: AbortSignal,
   ) => mobileOrchestrator.captureSessionV2Input(viewer, device, key, signal);
+  const queueViews = new WeakSet<AbortSignal>();
+  const quickView = phoneQuickChatView({
+    capture: (...args) => mobileOrchestrator.captureDirectoryWrite(...args),
+    read: (input, signal) => desktopHost.callBusiness("mobile/sessionV2Read", input, signal),
+    drop: (input) => desktopHost.callBusiness("mobile/dropSessionView", input),
+  });
   const mobileRemote = new RemoteHostManager({
     pushGateway: mobilePush,
     sessionRead: {
@@ -188,8 +192,11 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
             input,
             lifetime,
           );
+        const side = quickView({ ...input, method }, lifetime);
+        if (side) return side;
         if (method !== "session-v2/sessions/submitInput") {
           if (
+            method === "session-v2/sessions/queue" ||
             method === "session-v2/sessions/updateSettings" ||
             method === "session-v2/sessions/updateMeta"
           ) {
@@ -202,6 +209,16 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
                 deviceId,
                 parsed.data.sessionId,
               );
+              const signal = AbortSignal.any([lifetime, selection.signal]);
+              const claim = "action" in parsed.data && parsed.data.action.kind === "claim";
+              if (claim && !queueViews.has(selection.signal)) {
+                queueViews.add(selection.signal);
+                const binding = { deviceId, viewerId: input.viewerId, key: selection.key };
+                signal.addEventListener("abort", () => {
+                  queueViews.delete(selection.signal);
+                  void desktopHost.callBusiness("mobile/dropSessionView", binding).catch(() => {});
+                }, { once: true });
+              }
               const reply = await desktopHost.callBusiness(
                 "mobile/sessionV2Read",
                 {
@@ -210,8 +227,9 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
                   params: parsed.data,
                   sessionVersion: input.sessionVersion,
                   viewerId: input.viewerId,
+                  ...(claim && { view: { parentId: parsed.data.sessionId, key: selection.key } }),
                 },
-                AbortSignal.any([lifetime, selection.signal]),
+                signal,
               );
               selection.assertCurrent();
               return reply;
@@ -243,6 +261,7 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
                 { deviceId, params, draft },
                 signal,
               ),
+            renew: (token, signal) => desktopHost.callBusiness("mobile/sessionV2Renew", token, signal),
             reject: (key, token, message, signal) =>
               desktopHost.callBusiness("mobile/sessionV2Reject", [key, token, message], signal),
             capture: capturePhoneInput,
@@ -302,7 +321,6 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
         notifyPhone: (deviceId, outcome, clientMessageId) =>
           mobileRemote.notifyPairedPhones(outcome, clientMessageId, deviceId),
         backgroundTasks: backgroundTasks.read,
-        quickChat,
         ...(options.mimiSessionId && { mimiSessionId: options.mimiSessionId }),
         ...(options.mimiAppearance && { mimiAppearance: options.mimiAppearance }),
       }),
@@ -338,7 +356,11 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
       // The remote host tags authenticated events with both the device id and a
       // per-socket viewer id. Device state/replies remain shared per phone, while
       // transcript ownership follows the exact tab that subscribed.
-      await mobileOrchestrator.handleMobileClientEvent(event as AuthenticatedMobileClientEvent);
+      const command = event as AuthenticatedMobileClientEvent;
+      const verified = mobileOrchestrator.handleMobileClientEvent(command);
+      if (command.type === "session.select" && command.viewerId)
+        await quickView.selecting(command.viewerId, verified);
+      else await verified;
     },
   });
   const pendingMobileApprovals = nativePendingApprovals(desktopHost.callBusiness);
@@ -540,7 +562,6 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
     },
     async stop() {
       backgroundTasks.dispose();
-      quickChat.dispose();
       releaseMobileKeepAwake();
       await Promise.allSettled([
         mobileRemoteController.dispose(),

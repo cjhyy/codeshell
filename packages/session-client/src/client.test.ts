@@ -6,7 +6,7 @@ import type {
   SessionV3Method,
   SessionV3Result,
 } from "@cjhyy/code-shell-core/session-v2";
-import { SessionClient, type SessionTransport, type Receiver } from "./index.js";
+import { sessionApproval, SessionClient, SessionQueue, type SessionTransport, type Receiver } from "./index.js";
 
 const address = { hostId: "h", sessionId: "s" };
 const row: SessionDirectoryEntry = {
@@ -62,8 +62,14 @@ class Wire implements SessionTransport {
   receiver!: Receiver;
   calls: { method: string; params: any }[] = [];
   timers = new Set<() => void>();
+  retries: number[] = [];
   clock = {
     schedule: (ms: number, f: () => void) => {
+      if (ms < 1500) {
+        this.retries.push(ms);
+        queueMicrotask(f);
+        return () => {};
+      }
       expect(ms).toBe(1500);
       this.timers.add(f);
       return () => {
@@ -164,6 +170,51 @@ async function setup(w = new Wire(), mobile = false) {
   await c.connect(w, "device");
   return c;
 }
+
+test.each(["close", "replace", "revoke"])("queue settlement stays on the original connection after %s", async change => {
+  const wire = new Wire();
+  const client = new SessionClient({ profile: "desktop", clock: { schedule: () => () => {} } });
+  await client.connect(wire, "device");
+  const method = "sessions/queue";
+  let version = 0;
+  const snapshot = () => ({ ...address, version: ++version, generation: "g", paused: false, items: [] });
+  wire.handlers[method] = ({ action }) =>
+    ({ ...snapshot(), ...(action.kind === "claim" && { token: "t" }) });
+  let notifications = 0;
+  const queue = new SessionQueue(client, "s", () => notifications++);
+  await queue.refresh();
+  const finish = await queue.claim("x", "send");
+  queue.close();
+  const closedAt = notifications;
+  const next = new Wire();
+  next.handlers[method] = snapshot;
+  if (change === "replace") await client.connect(next, "device");
+  if (change === "revoke") client.revoke("s");
+  if (change === "close") await finish("unconfirmed");
+  else await expect(finish("unconfirmed")).rejects.toBeDefined();
+  await expect(finish("queued")).rejects.toBeDefined();
+  await expect(queue.cancel("x")).rejects.toBeDefined();
+  const outcomes = wire.requests(method).flatMap(({ action }) => action.outcome ? [action.outcome] : []);
+  expect(outcomes).toEqual(change === "close" ? ["unconfirmed"] : []);
+  expect(next.requests(method)).toEqual([]);
+  expect(queue.state).toBeUndefined();
+  expect(notifications).toBe(closedAt);
+  client.dispose();
+});
+
+test("runtime capabilities cannot cross a replaced connection or revoked binding", async () => {
+  const w = new Wire();
+  const c = await setup(w);
+  const read = () => c.runtimeCapabilities({ target: { sessionId: "s" }, model: "example" });
+  const reply = deferred<{ hostId: string; capabilities: null }>();
+  w.handlers["sessions/runtimeCapabilities"] = () => reply.promise;
+  const old = read();
+  await c.connect(new Wire(), "another-device");
+  reply.resolve({ hostId: "h", capabilities: null });
+  await expect(old).rejects.toThrow();
+  c.revoke("s");
+  await expect(read()).rejects.toThrow();
+});
 
 test("bind before subscribe, no checkpoint on reply or partial frame, resume with opaque cursor", async () => {
   const w = new Wire(),
@@ -343,6 +394,90 @@ test("disposed during an offer releases the eventual subscription and ignores it
   await expect(opening).rejects.toThrow();
   expect(w.requests("sessions/unsubscribe")).toEqual([{ hostId: "h", subscriptionId: "late" }]);
   expect(c.current).toBeUndefined();
+});
+test("a busy subscription after first publication resumes from the opened watermark", async () => {
+  const w = new Wire(),
+    c = await setup(w);
+  w.handlers["sessions/open"] = () => ({
+    ...opened,
+    turns: [],
+    watermark: 0,
+    incarnation: "blank",
+  });
+  const view = await c.watch("s");
+  w.handlers["sessions/open"] = () => ({ ...opened, watermark: 3 });
+  w.handlers["sessions/subscribe"] = () => {
+    if (++w.sub === 2) throw error(-32012);
+    return { subscriptionId: "sub" + w.sub, epoch: "e", watermark: 7 };
+  };
+  w.send("session/unsubscribed", { sessionId: "s", reason: "removed" }, 1);
+  await tick();
+  const attempts = w.requests("sessions/subscribe");
+  expect(attempts.map((p) => p.since)).toEqual([0, 3, 3]);
+  expect(attempts[2]).toEqual(attempts[1]);
+  expect(w.requests("sessions/open")).toHaveLength(2);
+  expect(view.state.watermark).toBe(3);
+  w.send("item/started", { item: { ...item, ordinal: 4, updatedOrdinal: 4 } }, 1);
+  w.send("synchronized", { watermark: 7 }, 2);
+  expect(view.state.watermark).toBe(7);
+  expect(view.state.items.map((i) => i.itemId)).toEqual(["a"]);
+  expect(w.requests("sessions/submitInput")).toHaveLength(0);
+  c.dispose();
+});
+test("a busy subscription has one bounded budget, never retries after revocation or disposal", async () => {
+  for (const mode of ["busy", "revoked", "disposed"]) {
+    const w = new Wire(),
+      c = await setup(w);
+    w.handlers["sessions/subscribe"] = () => {
+      if (mode === "disposed") c.dispose();
+      throw error(mode === "revoked" ? -32010 : -32012);
+    };
+    await expect(c.open("s")).rejects.toThrow();
+    expect(w.requests("sessions/subscribe")).toHaveLength(mode === "busy" ? 4 : 1);
+    expect(w.retries).toEqual(mode === "busy" ? [50, 100, 200] : []);
+    if (mode === "busy") expect(c.current?.state.phase).toBe("failed");
+    else expect(c.current).toBeUndefined();
+    c.dispose();
+  }
+});
+test("open and subscribe share a retry budget and no new input is posted", async () => {
+  const w = new Wire(),
+    c = await setup(w);
+  w.handlers["sessions/open"] = () => {
+    if (w.requests("sessions/open").length < 3) throw error(-32012);
+    return opened;
+  };
+  w.handlers["sessions/subscribe"] = () => {
+    throw error(-32012);
+  };
+  await expect(c.open("s")).rejects.toMatchObject({ code: -32012 });
+  expect(w.retries).toEqual([50, 100, 200]);
+  expect(w.requests("sessions/subscribe")).toHaveLength(2);
+  expect(w.requests("sessions/submitInput")).toHaveLength(0);
+  c.dispose();
+});
+test("closing a view cancels its scheduled read and settles the pending watch", async () => {
+  const w = new Wire(),
+    c = await setup(w);
+  let cancelled = false;
+  const scheduled = deferred<void>();
+  w.clock.schedule = (ms) => {
+    expect(ms).toBe(50);
+    scheduled.resolve();
+    return () => {
+      cancelled = true;
+    };
+  };
+  w.handlers["sessions/subscribe"] = () => {
+    throw error(-32012);
+  };
+  const pending = c.watch("s");
+  await scheduled.promise;
+  c.close("s");
+  await expect(pending).rejects.toThrow();
+  expect(cancelled).toBe(true);
+  expect(w.requests("sessions/subscribe")).toHaveLength(1);
+  c.dispose();
 });
 test("loading, unpublished, first publication, empty and failure are distinct", async () => {
   const w = new Wire(),
@@ -867,6 +1002,57 @@ test("a receipt confirmed independently or real history prevents a new send", as
   expect((await c.submitInput(input)).receipt).toEqual(accepted);
   expect(w.requests("sessions/submitInput")).toEqual([]);
 });
+test.each(["missing", "accepted", "unknown", "released"])(
+  "manual queue retry needs its own claim and a final missing receipt: %s", async proof => {
+    const wire = new Wire();
+    const client = await setup(wire);
+    const work = { ...key, channel: "work" as const, input: { task: "hello" } };
+    const submit = "sessions/submitInput";
+    const missing = { ...key, status: "missing" };
+    wire.handlers[submit] = () => ({ receipt: { ...key, status: "unknown" } });
+    wire.handlers["sessions/getInputReceipt"] = () => missing;
+    await client.submitInput(work);
+    wire.handlers["sessions/queue"] = ({ action }) => ({
+      ...address, version: 1, generation: "g", paused: false,
+      token: action.kind === "claim" ? "held" : undefined,
+      items: [{ id: "draft", mine: true, inputId: key.inputId, text: "hello",
+        status: action.kind === "retry" ? "queued" : "unconfirmed" }],
+    });
+    const fence = { id: "draft", generation: "g", expected: 0 };
+    await client.queue("s", { kind: "retry", ...fence });
+    await client.submitInput(work);
+    expect(wire.requests(submit)).toHaveLength(1);
+    await client.queue("s", { kind: "claim", ...fence, mode: "send" });
+    if (proof === "released") await client.queue("s", {
+      kind: "resolve", id: "draft", generation: "g", token: "held", outcome: "unconfirmed",
+    });
+    wire.handlers["sessions/getInputReceipt"] = () => proof === "accepted" ? accepted :
+      proof === "unknown" ? { ...key, status: "unknown" } : missing;
+    const result = await client.submitInput(work);
+    expect(result.receipt.status).toBe(proof === "accepted" ? "accepted" : "unknown");
+    await client.submitInput(work);
+    expect(wire.requests(submit)).toHaveLength(proof === "missing" ? 2 : 1);
+    client.dispose();
+  },
+);
+
+test("a missing work receipt after handoff is not permission to replay the input", async () => {
+  const w = new Wire();
+  const c = await setup(w);
+  await c.open("s");
+  const work = { ...key, channel: "work" as const, input: { task: "hello" } };
+  w.handlers["sessions/submitInput"] = () => ({ receipt: { ...key, status: "unknown" } });
+  await c.submitInput(work);
+  w.handlers["sessions/getInputReceipt"] = () => ({ ...key, status: "missing" });
+  const repeats = await Promise.all([c.submitInput(work), c.submitInput(work)]);
+  expect(repeats.map(r => r.receipt.status)).toEqual(["unknown", "unknown"]);
+  expect(c.current?.state.optimistic.map(i => i.status)).toEqual(["unknown"]);
+  w.handlers["sessions/getInputReceipt"] = () => accepted;
+  expect((await c.submitInput(work)).receipt).toEqual(accepted);
+  expect(w.requests("sessions/submitInput")).toHaveLength(1);
+  c.dispose();
+});
+
 test("retry requires a missing receipt; repeated unknown and pending sends are not sent again", async () => {
   const w = new Wire(),
     c = await setup(w);
@@ -1860,4 +2046,108 @@ test("narrowing the project scope releases manual readers and unposted drafts", 
   expect(() => c.inspect("s", "p")).toThrow();
   expect(() => c.stageInput(draft)).toThrow();
   c.dispose();
+});
+test("a missing mobile receipt alone cannot replay a posted input", async () => {
+  const w = new Wire();
+  const client = await setup(w);
+  const request = { ...input, channel: "mobile" as const };
+  w.handlers["sessions/submitInput"] = () => ({ receipt: { ...key, status: "unknown" } });
+  w.handlers["sessions/getInputReceipt"] = () => ({ ...key, status: "missing" });
+  await client.submitInput(request);
+  await client.submitInput(request);
+  expect(w.requests("sessions/submitInput")).toHaveLength(1);
+  client.dispose();
+});
+test.each(["history", "resolve", "disconnect", "concurrent"])(
+  "a manual mobile retry rechecks its claim after receipt lookup (%s)", async scenario => {
+    const wire = new Wire();
+    const client = await setup(wire);
+    await client.open("s");
+    const scope = { ...key, operationId: key.inputId };
+    const request = { ...scope, channel: "mobile" as const, input: { text: "hello" } };
+    const fence = { id: "draft", generation: "g", expected: 1 };
+    const held = deferred<unknown>();
+    const method = "sessions/submitInput";
+    wire.handlers[method] = () => ({ receipt: { ...scope, status: "unknown" } });
+    wire.handlers["sessions/getInputReceipt"] = () => held.promise;
+    wire.handlers["sessions/queue"] = ({ action }) => ({
+      ...address, version: 1, generation: "g", paused: false,
+      token: action.kind === "claim" ? "claim" : undefined,
+      items: [{ id: fence.id, mine: true, inputId: key.inputId, text: "hello", payload: request.input,
+        status: action.kind === "retry" ? "queued" : "unconfirmed" }],
+    });
+    await client.queue("s", { ...fence, kind: "retry" });
+    await client.queue("s", { ...fence, kind: "claim", mode: "send" });
+    const retry = () => client.submitInput(request, { previouslyPosted: true });
+    const attempts = [retry()];
+    expect(wire.requests("sessions/getInputReceipt")).toHaveLength(1);
+    if (scenario === "history") {
+      wire.send("item/completed", { item: {
+        ...item, type: "userMessage", clientMessageId: key.inputId, updatedOrdinal: 2,
+      } }, 1);
+      wire.send("synchronized", { watermark: 2 }, 2);
+    }
+    if (scenario === "resolve") await client.queue("s", {
+      id: fence.id, generation: fence.generation, kind: "resolve", token: "claim", outcome: "unconfirmed",
+    });
+    if (scenario === "disconnect") wire.receiver.disconnected();
+    if (scenario === "concurrent") attempts.push(retry());
+    held.resolve({ ...scope, status: "missing" });
+    const results = await Promise.allSettled(attempts);
+    expect(results[0]!.status).toBe(scenario === "disconnect" ? "rejected" : "fulfilled");
+    expect(wire.requests(method)).toHaveLength(scenario === "concurrent" ? 1 : 0);
+    client.dispose();
+  },
+);
+
+test("interrupted desktop retry preflight cannot make a posted input unsent", async () => {
+  const wire = new Wire();
+  const client = await setup(wire);
+  const request = { ...key, channel: "work" as const, input: { text: "same" } };
+  wire.handlers["sessions/getInputReceipt"] = () => ({ ...key, status: "missing" });
+  const first = client.stageInput(request);
+  first.posted();
+  first.unknown();
+  wire.handlers["sessions/queue"] = ({ action }) => ({
+    ...address, version: 1, generation: "g", paused: false,
+    token: action.kind === "claim" ? "claim" : undefined,
+    items: [{ id: "draft", mine: true, inputId: key.inputId, text: "same",
+      status: action.kind === "retry" ? "queued" : "unconfirmed" }],
+  });
+  const fence = { id: "draft", generation: "g", expected: 0 };
+  await client.queue("s", { kind: "retry", ...fence });
+  await client.queue("s", { kind: "claim", ...fence, mode: "send" });
+  const stage = client.stageInput(request);
+  stage.unsent();
+  expect(client.retryInput(key)).toBeUndefined();
+  expect(() => client.stageInput(request)).toThrow();
+  expect(client.localInputs("s", "p")[0]?.status).toBe("unknown");
+  client.dispose();
+});
+
+test("approval transports carry only the prompt address and explicit decision", () => {
+  const route = { sessionId: "s", connectionId: "owner", generation: 0 };
+  const prompt = { ...route, requestId: "r", request: { secret: "private" }, manual: true };
+  const answer = sessionApproval(prompt, {
+    approved: true, scope: "session", pathScope: "file", answer: "ok", reason: "unused",
+  });
+  expect(answer.worker()).toEqual({
+    ...route, requestId: "r",
+    decision: { approved: true, always: true, scope: "session", pathScope: "file", answer: "ok" },
+  });
+  expect(answer.paired()).toEqual({
+    ...route, type: "approval.respond", approvalId: "r",
+    decision: "approve", scope: "session", pathScope: "file", answer: "ok",
+  });
+  const deny = sessionApproval(prompt, {
+    approved: false, reason: "no", answer: "unused", scope: "project",
+  });
+  expect(deny.local()).toEqual({ requestId: "r", approved: false, reason: "no" });
+  expect(deny.paired()).toEqual({
+    ...route, type: "approval.respond", approvalId: "r", decision: "reject", reason: "no",
+  });
+  const wait = sessionApproval(prompt, "keepWaiting");
+  expect(wait.worker()).toEqual({ ...route, requestId: "r" });
+  expect(wait.paired()).toEqual({ ...route, approvalId: "r", type: "approval.keepWaiting" });
+  expect(() => wait.local()).toThrow();
 });

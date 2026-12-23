@@ -4,6 +4,7 @@ import { verifyHostedAgentDefinitions } from "./__fixtures__/hosted-agent-defini
 import { withdrawPendingRootMigration, verifyRootMigrations } from "./__fixtures__/project-root-migration.mjs";
 import { gitRepositoryId } from "@cjhyy/code-shell-capability-coding/git";
 import { execFileSync } from "node:child_process";
+import { setTimeout as delay } from "node:timers/promises";
 /* global window, performance */
 import { verifyPairedHostTerminal } from "./paired-host-terminal.mjs";
 import assert from "node:assert/strict";
@@ -24,6 +25,20 @@ const appDir = fileURLToPath(new URL("../", import.meta.url));
 const isolated = await makeIsolatedElectronHome("codeshell-desktop-host-");
 let application;
 let provider;
+
+async function assertEventuallyRemoved(directory) {
+  const deadline = performance.now() + 10_000;
+  while (performance.now() < deadline) {
+    try {
+      await stat(directory);
+    } catch (error) {
+      if (error.code === "ENOENT") return;
+      throw error;
+    }
+    await delay(25);
+  }
+  assert.fail("Startup cleanup did not remove the stale Quick Chat");
+}
 
 async function observeHost(page) {
   await page.waitForFunction(() => typeof window.codeshell?.onDesktopHostStatus === "function");
@@ -293,19 +308,14 @@ utilityProcess.fork = function (...args) {
   await first.waitForFunction(() => performance.getEntriesByName("first-contentful-paint", "paint").length > 0);
   assert.equal(await application.evaluate(() => globalThis.coldSessionReads), 0,
     "Painting a workbench must not open unrelated persisted sessions in Electron Main");
-  const claimId = "new-workbench";
-  assert.equal(await first.evaluate(async ([id, claim]) => {
-    window.startupQuickChatClaim = window.codeshell.claimQuickChatSession(id, claim);
-    return window.codeshell.isQuickChatClaimActive(id, claim);
-  }, [staleQuickChat, claimId]), false, "A new claim must wait for startup cleanup");
+  assert.equal(await first.evaluate(() => "claimQuickChatSession" in window.codeshell), false,
+    "A workbench cannot reclaim a child left by the previous process");
   assert.equal(await readFile(join(staleDirectory, "transcript.jsonl"), "utf8"), "previous process");
   await application.evaluate(() => globalThis.releaseStartupHost());
-  await first.evaluate(() => window.startupQuickChatClaim);
-  assert.equal(await first.evaluate(([id, claim]) => window.codeshell.isQuickChatClaimActive(id, claim),
-    [staleQuickChat, claimId]), true);
-  await assert.rejects(stat(staleDirectory), { code: "ENOENT" });
-  await fixture.assertWorker(application, { requireWorker: false });
   await observeHost(first);
+  await fixture.assertWorker(application, { requireWorker: false });
+  // Wait for actual removal. The Host can serve ordinary work during the sweep.
+  await assertEventuallyRemoved(staleDirectory);
   const [known, legacy, missing] = await first.evaluate((paths) =>
     window.codeshell.projectRegistry.resolveForCwdBatch(paths, "disk-rebuild"), [mount, legacyProject, unregistered]);
   assert.equal(known.projectId, "host-smoke-project");

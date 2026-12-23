@@ -1,5 +1,4 @@
 import { phoneText } from "./phone-messages";
-import { QUICK_PATH, type Question, type QuickReply } from "./quick-chat";
 import { TASKS_PATH, TasksUnavailable } from "./activity-feed";
 import { imageDataUri } from "./chat-image-source";
 import type {
@@ -75,9 +74,6 @@ export function workbenchApi(origin: string, display: DisplayStore) {
       },
       body: body ? JSON.stringify(body) : undefined,
     });
-    if (path === QUICK_PATH && ![401, 403, 410].includes(response.status)) {
-      return { status: response.status, body: await response.json().catch(() => undefined) };
-    }
     if (!response.ok) {
       // A missing original or unsupported thumbnail does not revoke the paired computer.
       if (responseType === "attachment" && response.status === 410)
@@ -188,22 +184,6 @@ export function workbenchApi(origin: string, display: DisplayStore) {
   }
   return {
     ready,
-    // A POST can incur usage even when the receipt is lost. Never replay it on 401.
-    async quickChat(
-      cwd: string | undefined,
-      signal: AbortSignal,
-      body?: Question,
-    ): Promise<QuickReply> {
-      const link = platform.nativeAccountRelay;
-      await ready();
-      if (signal.aborted || link !== platform.nativeAccountRelay) throw new Error("Disconnected");
-      return withDeadline(
-        body ? 70000 : 20000,
-        "Quick chat timed out",
-        (s) => request(QUICK_PATH, body, cwd, s),
-        signal,
-      );
-    },
     /** 401 is an expired session that may recover; 403 and 410 are refusals. */
     onAccessLost(invalidate: (status: number) => void) {
       invalidations.add(invalidate);

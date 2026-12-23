@@ -1,4 +1,4 @@
-// Web is published; @cjhyy/code-shell-session-client stays private. After
+// Web and TUI are published; @cjhyy/code-shell-session-client stays private. After
 // `tsc` emits dist/, compile that one shared package into dist/vendor and point
 // every emitted JS and declaration import of it there. Nothing is copied into
 // the source tree, and the build fails if any reference to the private name
@@ -9,11 +9,11 @@ import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const name = "@cjhyy/code-shell-session-client";
-const web = join(dirname(fileURLToPath(import.meta.url)), "..");
-const ts = createRequire(join(web, "package.json"))("typescript");
-const dist = join(web, "dist");
+const consumer = join(dirname(fileURLToPath(import.meta.url)), "../..", process.argv[2] === "tui" ? "tui" : "web");
+const ts = createRequire(join(consumer, "package.json"))("typescript");
+const dist = join(consumer, "dist");
 const vendor = join(dist, "vendor", "session-client");
-const shared = realpathSync(join(web, "node_modules", ...name.split("/")));
+const shared = realpathSync(join(consumer, "node_modules", ...name.split("/")));
 
 function fail(message) {
   throw new Error(`bundle-session-client: ${message}`);
@@ -77,7 +77,7 @@ function rewrite(file) {
     output = output.slice(0, start) + JSON.stringify(path) + output.slice(node.getEnd());
   }
   if (output !== text) writeFileSync(file, output);
-  if (output.includes(name)) fail(`${relative(web, file)} still names ${name}`);
+  if (output.includes(name)) fail(`${relative(consumer, file)} still names ${name}`);
 }
 
 compile();
@@ -86,8 +86,8 @@ for (const file of files(vendor)) {
     const allowed =
       /^\.\/[\w-]+\.js$/.test(node.text) ||
       (file.endsWith(".d.ts") && node.text === "@cjhyy/code-shell-core/session-v2");
-    if (!allowed) fail(`${relative(web, file)} imports ${node.text}`);
+    if (!allowed) fail(`${relative(consumer, file)} imports ${node.text}`);
   }
 }
 for (const file of files(dist)) if (!file.startsWith(vendor + sep)) rewrite(file);
-console.log(`bundled ${name} into ${relative(web, vendor)}`);
+console.log(`bundled ${name} into ${relative(consumer, vendor)}`);

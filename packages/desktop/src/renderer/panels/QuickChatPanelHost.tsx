@@ -4,12 +4,9 @@ import type { ApprovalRequestEnvelope, InputAttachmentMeta } from "../../preload
 import type { ApproveChoice, ApprovePathScope } from "../approvals/approvalDecision";
 import type { ImageAttachment } from "../chat/attachments";
 import type { QuickChatImageComposer } from "../chat/useQuickChatImages";
-import type { ModelOption } from "../chat/ModelPill";
-import type { PermissionMode } from "../chat/PermissionPill";
 import { useT } from "../i18n/I18nProvider";
 import type { QuickChatSessionRef } from "../quickChatSession";
 import type { AskUserAnswerHandler, AskUserMessage } from "../types";
-import { parsePanelBucket } from "../app/appUtils";
 import { useQuickChatFeed } from "../app/useQuickChatFeed";
 import { QuickChatPanel } from "./QuickChatPanel";
 
@@ -23,16 +20,13 @@ interface QuickChatPanelHostProps {
   draft: string;
   attachments: ImageAttachment[];
   imageComposer?: QuickChatImageComposer;
-  permissionMode: PermissionMode;
-  modelOptions: ModelOption[];
-  activeModelKey: string | null;
   imageDetail?: "low" | "standard" | "high";
-  onPermissionChange: (bucket: string, mode: PermissionMode) => void;
-  onModelChange: (bucket: string, option: ModelOption) => void;
   onRetry: (session: QuickChatSessionRef) => void;
-  onUseBlank: (session: QuickChatSessionRef) => void;
-  onDraftChange: (bucket: string, next: React.SetStateAction<string>) => void;
-  onAttachmentsChange: (bucket: string, next: React.SetStateAction<ImageAttachment[]>) => void;
+  onDraftChange: (session: QuickChatSessionRef, next: React.SetStateAction<string>) => void;
+  onAttachmentsChange: (
+    session: QuickChatSessionRef,
+    next: React.SetStateAction<ImageAttachment[]>,
+  ) => void;
   onSend: (
     session: QuickChatSessionRef,
     text: string,
@@ -58,14 +52,8 @@ export function QuickChatPanelHost({
   draft,
   attachments,
   imageComposer,
-  permissionMode,
-  modelOptions,
-  activeModelKey,
   imageDetail,
-  onPermissionChange,
-  onModelChange,
   onRetry,
-  onUseBlank,
   onDraftChange,
   onAttachmentsChange,
   onSend,
@@ -76,10 +64,9 @@ export function QuickChatPanelHost({
 }: QuickChatPanelHostProps) {
   const { t } = useT();
   const feed = useQuickChatFeed({
-    sessionId: session?.sessionId ?? "",
-    projectId: session ? parsePanelBucket(session.ownerBucket).projectId : null,
+    binding: session?.binding,
+    busy,
     bucket: session?.bucket ?? "",
-    ready: session?.status === "ready",
     setBusyForKey,
   });
 
@@ -96,31 +83,22 @@ export function QuickChatPanelHost({
   return (
     <QuickChatPanel
       sessionId={session.sessionId}
-      creationNonce={session.creationNonce}
       messages={questions}
       sessionFeed={feed}
       cwd={effectiveCwd}
       busy={busy}
       creationStatus={session.status}
       creationError={session.error?.message}
-      contextMode={session.contextMode}
       sourceTitle={session.sourceTitle}
-      copiedEventCount={session.copiedEventCount}
       draft={draft}
       attachments={attachments}
       imageComposer={imageComposer}
-      permissionMode={permissionMode}
-      modelOptions={modelOptions}
-      activeModelKey={activeModelKey}
       imageDetail={imageDetail}
-      onPermissionChange={(mode) => onPermissionChange(session.bucket, mode)}
-      onModelChange={(option) => onModelChange(session.bucket, option)}
-      onDraftChange={(next) => onDraftChange(session.bucket, next)}
-      onAttachmentsChange={(next) => onAttachmentsChange(session.bucket, next)}
+      onDraftChange={(next) => onDraftChange(session, next)}
+      onAttachmentsChange={(next) => onAttachmentsChange(session, next)}
       onSend={(text, opts) => onSend(session, text, opts)}
       onStop={() => onStop(session.bucket)}
       onRetry={() => onRetry(session)}
-      onUseBlank={() => onUseBlank(session)}
       onAskUserAnswer={(requestId, answer, skip, origin) =>
         onAskUserAnswer(requestId, answer, skip, { ...origin, bucket: session.bucket })
       }

@@ -72,6 +72,7 @@ type InputServices = {
   roomRecovery: RoomRecovery;
   composerGeneration?: number;
   sessionReads: MobileSessionReads;
+  queueWork?: (sessionId: string, inputId: string, text: string, payload: object) => Promise<boolean>;
   socket: RemoteSocket;
   setNotice(message: string, inputId?: string): void;
   beginMobileUpload(
@@ -101,6 +102,7 @@ export async function sendMobileInput(
     roomRecovery,
     composerGeneration,
     sessionReads,
+    queueWork,
     socket,
     setNotice,
     beginMobileUpload,
@@ -371,7 +373,7 @@ export async function sendMobileInput(
   if (!roomId) {
     if (!workScope) return rejectLocal("mobile.notice.sendUnauthorized");
     try {
-      const receipt = await sessionReads.submitInput(workScope, clientMessageId, {
+      const payload = {
         text,
         permissionMode,
         ...(input.goalInput && { goalInput: { ...input.goalInput } }),
@@ -381,7 +383,12 @@ export async function sendMobileInput(
         ...(input.modelKey ? { modelKey: input.modelKey } : {}),
         ...(input.nativeConnectionId ? { nativeConnectionId: input.nativeConnectionId } : {}),
         ...(input.modelTraceSource ? { modelTraceSource: input.modelTraceSource } : {}),
-      });
+      };
+      if (queueWork && !input.command && !input.goalInput) {
+        sessionReads.assertInputScope(workScope);
+        if (await queueWork(workScope.sessionId, clientMessageId, text, payload)) return true;
+      }
+      const receipt = await sessionReads.submitInput(workScope, clientMessageId, payload);
       return finishWorkInput(receipt);
     } catch (error) {
       const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
@@ -410,7 +417,7 @@ export async function sendMobileInput(
   );
   const queued = socket.send(
     {
-      type: "room.send",
+      type: "session-v2/rooms/send",
       ...(roomInput?.sessionId && { expectedSessionId: roomInput.sessionId }),
       roomId,
       text,

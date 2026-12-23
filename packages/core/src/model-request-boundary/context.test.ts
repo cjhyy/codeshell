@@ -105,6 +105,60 @@ describe("request boundary at the configured provider fetch", () => {
     expect(resumed.getEvents("model_request_attempt")).toHaveLength(2);
   });
 
+  test("a persisted Quick Chat keeps its signing key in memory and its attempt in the child log", async () => {
+    const { binding, transcript } = fixture();
+    binding.subject = { ...binding.subject, sessionId: "qchat-host-fixture", ephemeral: true };
+    const send = requestBoundaryFetch(async () => new Response("{}"), () => receipt(binding));
+    await withModelRequestBoundary(binding, undefined, undefined, () =>
+      withProviderRequestProjection("openai-chat", body, () =>
+        send("http://fixture.invalid", { body: JSON.stringify(body) }),
+      ),
+    );
+    const log = Transcript.loadFromFile(transcript.getFilePath());
+    expect(log.getEvents("model_request_attempt").map((entry) => entry.data)).toMatchObject([
+      { custodyMode: "ephemeral-memory", persistence: "durable" },
+    ]);
+  });
+
+  test("a durable subject cannot sign against a memory-only journal", async () => {
+    const { binding } = fixture();
+    binding.transcript = Transcript.inMemory("without-disk");
+    binding.transcript.appendMessage("user", "synthetic question");
+    let signed = false;
+    binding.signer = { async sign() { signed = true; throw Error("unexpected signature"); } };
+    const send = requestBoundaryFetch(async () => new Response("{}"), () => receipt(binding));
+    await expect(withModelRequestBoundary(binding, undefined, undefined, () =>
+      withProviderRequestProjection("openai-chat", body, () =>
+        send("http://fixture.invalid", { body: JSON.stringify(body) }),
+      ),
+    )).rejects.toBeInstanceOf(ModelRequestBoundaryError);
+    expect(signed).toBe(false);
+  });
+
+  test.each([true, false])("a persistent log cannot override the owner's custody (ephemeral=%s)", async (ephemeral) => {
+    const { binding, transcript } = fixture();
+    binding.subject = { ...binding.subject, ephemeral };
+    const signer = binding.signer;
+    binding.signer = {
+      async sign(input) {
+        const signed = await signer.sign(input);
+        return { ...signed, custodyMode: ephemeral ? "host-encrypted" : "ephemeral-memory" };
+      },
+    };
+    let sent = false;
+    const send = requestBoundaryFetch(async () => {
+      sent = true;
+      return new Response("{}");
+    }, () => receipt(binding));
+    await expect(withModelRequestBoundary(binding, undefined, undefined, () =>
+      withProviderRequestProjection("openai-chat", body, () =>
+        send("http://fixture.invalid", { body: JSON.stringify(body) }),
+      ),
+    )).rejects.toBeInstanceOf(ModelRequestBoundaryError);
+    expect(sent).toBe(false);
+    expect(transcript.getEvents("model_request_attempt")).toHaveLength(0);
+  });
+
   test("wire mutation and wrong Session identity abort before custody or transport", async () => {
     for (const mutation of ["body", "identity"] as const) {
       const { binding, transcript } = fixture();

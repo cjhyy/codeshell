@@ -1,3 +1,5 @@
+import { workRuntimeInput } from "./work-input-fields.js";
+import { DesktopSessionRuntime, type RuntimeBindings } from "./session-runtime.js";
 import type { StreamEvent } from "@cjhyy/code-shell-core";
 import type { OutputPublication } from "./stored-output.js";
 import { dlog } from "../desktop-logger.js";
@@ -203,12 +205,18 @@ export class DesktopHostServer {
     { sessionId: string; shared: boolean; input?: MobileUserEvent }
   >();
 
+  private readonly runtime: DesktopSessionRuntime;
+
   constructor(
     private readonly version: string,
     private readonly methods: ReadonlyMap<string, DesktopHostMethod>,
     private readonly changed?: () => void,
     private readonly sessionV2?: {
       initialize: DesktopHostMethod;
+      hasQuickChatView?(context: HostRequestContext, sessionId: string): boolean;
+      withQuickChatAccess?: ReturnType<
+        typeof import("./session-v2-methods.js").sessionV2Methods
+      >["withQuickChatAccess"];
       liveSource?: SessionLiveSource;
       desktopLiveRead?(
         ctx: HostRequestContext,
@@ -220,17 +228,17 @@ export class DesktopHostServer {
       checkDelivery?(result: unknown): void;
       desktopSnapshot?(ctx: HostRequestContext, projectId?: string): Promise<DirectorySnapshot>;
     },
-  ) {}
+    bindings?: RuntimeBindings,
+  ) {
+    this.runtime = new DesktopSessionRuntime(methods, bindings, sessionV2);
+  }
 
   async dispatchSessionInput(
     channel: "native" | "external",
     params: Record<string, unknown>,
     ctx: HostRequestContext,
   ) {
-    const method = this.methods.get(channel === "native" ? "agent/run" : "external/send");
-    if (!method) throw new InvalidParams("Session input runtime is unavailable");
-    ctx.assertCurrent();
-    return method.run(ctx, params);
+    return this.runtime.send(channel, params, ctx);
   }
 
   observeMobileRun(requestId: string, sessionId: string, input: MobileUserEvent): () => void {
@@ -247,6 +255,7 @@ export class DesktopHostServer {
   }
 
   notifyOutput({ origin, envelope, requestId }: OutputPublication): void {
+    this.runtime.finish(envelope.sessionId, envelope.event);
     this.sessionV2?.liveSource?.publish(envelope.sessionId, envelope.event);
     const run =
       origin === "worker" && typeof requestId === "string"
@@ -570,6 +579,41 @@ export class DesktopHostServer {
     }
   }
 
+  async notifyQuickChatApproval(
+    sessionId: string,
+    method: "agent/approvalRequest" | "agent/approvalResolved",
+    params: Record<string, unknown>,
+    relevant: () => boolean,
+    undelivered?: () => void,
+  ): Promise<void> {
+    const sessions = this.sessionV2;
+    if (!sessions?.withQuickChatAccess) {
+      if (relevant()) undelivered?.();
+      return;
+    }
+    let delivered = false;
+    await Promise.all(
+      [...this.windows].map(async ([id, connection]) => {
+        if (!connection.initialized) return;
+        try {
+          const ctx = connection.authority.capture();
+          if (!sessions.hasQuickChatView?.(ctx, sessionId)) return;
+          await sessions.withQuickChatAccess!(ctx, sessionId, async (_cwd, current) => {
+            current();
+            if (relevant() && this.windows.get(id) === connection) {
+              this.notifyWindow(id, method, params);
+              // A failed post detaches the window synchronously.
+              if (this.windows.get(id) === connection) delivered = true;
+            }
+          });
+        } catch {
+          // A revoked document or mount no longer receives the prompt.
+        }
+      }),
+    );
+    if (!delivered && relevant()) undelivered?.();
+  }
+
   notifyWindow(id: number, method: string, params: Record<string, unknown>): void {
     const connection = this.windows.get(id);
     if (!connection?.initialized) return;
@@ -801,7 +845,7 @@ export class DesktopHostServer {
           handler = { run: () => connection.directory!.handle(method, params) };
       } else if (session.version === 3 && Object.values(directoryMethods).some((m) => m === method))
         handler = this.sessionV2?.directoryReads?.get(method);
-      else handler = this.sessionV2?.reads.get(method);
+      else handler = this.runtime.method(method) ?? this.sessionV2?.reads.get(method);
     }
     if (!handler) {
       sendError(port, id, -32601, "Method not found");
@@ -832,11 +876,28 @@ export class DesktopHostServer {
         (typeof sessionId !== "string" || !sessionId)
       )
         throw new InvalidParams();
-      guard =
-        (handler.historyRead || handler.admission) && sessionId
+      // A reserved start may replace the same window's previous runtime.
+      // Only such submissions can cross its single Main-attributed release.
+      const replacing = method === "session-v2/sessions/submitInput" &&
+        ((params?.channel === "external" && !!(params.input as { startup?: unknown })?.startup) ||
+         (params?.channel === "work" && !!params.input &&
+          workRuntimeInput(params.input as Record<string, unknown>).channel === "external"));
+      // A window watching another producer has read access only. Decide
+      // before admission, never reinterpret a failed dispatch as unsent.
+      const spectator = sessionId && this.runtime.isTurnControl(method, params) &&
+        !this.sessions.allows(sessionId, authority.identity.webContentsId);
+      // A shared view can arrange a draft or offer it to the current turn.
+      // Taking it for a new submission requires that window's admission.
+      const queueAction = method === directoryMethods.queue
+        ? params?.action as { kind?: string; mode?: string } : undefined;
+      const claiming = queueAction?.kind === "claim" && queueAction.mode === "send";
+      guard = spectator
+        ? { ...authority.captureHistoryRead(sessionId, "session-v2"), readOnlyTurn: true }
+        : (handler.historyRead || handler.admission) && sessionId
           ? authority.captureHistoryRead(
               sessionId,
-              handler.admission === true ? "admission" : handler.admission || handler.historyRead,
+              replacing ? "external-lifecycle" :
+                handler.admission === true || claiming ? "admission" : handler.admission || handler.historyRead,
             )
           : authority.capture(sessionId);
       pending.set(id, { guard, method, startedAt: performance.now(), delivery });

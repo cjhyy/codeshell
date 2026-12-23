@@ -1297,3 +1297,346 @@ test("仍在运行的会话（status active）即使日志完整也不自愈", a
     outputRecoveryIncomplete: true,
   });
 });
+test("work queues survive a writer restart, share order and fence an ambiguous handoff", async () => {
+  const f = fixture();
+  const sessionId = "queued-work";
+  f.register(sessionId);
+  const phone = { ...f.auth, principal: "mobile:paired" };
+  const ask = async (action: object, auth = f.auth) =>
+    sessionV3[methods.queue].result.parse(await f.service.read(methods.queue,
+      { hostId: f.hostId, sessionId, action }, auth));
+  const read = { kind: "read" };
+  const base = await ask(read);
+  const push = (id: string) => ({
+    kind: "enqueue", generation: base.generation,
+    item: { id, inputId: id, text: id, payload: { private: "origin" } },
+  });
+  const { sub, notices } = await f.watch("a");
+  await ask(push("desktop"));
+  const peer = await ask(push("phone"), phone);
+  expect(peer.items[0]?.payload).toBeUndefined();
+  expect(peer.items[1]?.payload).toEqual({ private: "origin" });
+  await sub.flush();
+  expect(notices.some(n => n.method === "session-v2/session/upserted")).toBe(true);
+  expect(JSON.stringify(notices)).not.toContain('"private"');
+  const stamp = { generation: base.generation, expected: peer.version };
+  const moved = await ask({ kind: "move", id: "phone", to: 0, ...stamp });
+  await expect(ask({ kind: "cancel", id: "phone", ...stamp })).rejects.toBeDefined();
+  f.reopen();
+  expect(await ask(read)).toEqual(moved);
+  const claim = { kind: "claim", id: "phone", ...stamp, expected: moved.version, mode: "send" };
+  await expect(ask(claim)).rejects.toBeDefined();
+  const replies = await Promise.allSettled([ask(claim, phone), ask(claim, phone)]);
+  expect(replies.filter(r => r.status === "fulfilled")).toHaveLength(1);
+  f.reopen();
+  const held = await ask(read, phone);
+  expect(held.items[0]?.status).toBe("unconfirmed");
+  expect(held.token).toBeUndefined();
+  await expect(ask({ ...claim, expected: held.version }, phone)).rejects.toBeDefined();
+  const after = await ask({ kind: "cancel", id: "desktop", ...stamp, expected: held.version }, phone);
+  expect(after.items.map(i => i.id)).toEqual(["phone"]);
+  f.reopen();
+  expect(await ask(read, phone)).toEqual(after);
+  await expect(ask(push("desktop"))).rejects.toBeDefined();
+  f.state.allowWrite = false;
+  await expect(ask(push("other"))).rejects.toBeDefined();
+  f.hidden.add(sessionId);
+  await expect(ask(read)).rejects.toBeDefined();
+});
+test("a relay claims only the sender's exact prefix and reconciles acceptance after a crash", async () => {
+  const f = fixture();
+  const sessionId = "relay";
+  f.register(sessionId);
+  const ask = async (action: object, auth = f.auth) =>
+    sessionV3[methods.queue].result.parse(await f.service.read(methods.queue,
+      { hostId: f.hostId, sessionId, action }, auth));
+  const read = { kind: "read" };
+  const { generation } = await ask(read);
+  const enqueue = (id: string) => ({ kind: "enqueue", generation, item: { id, inputId: id, text: id } });
+  await ask(enqueue("first"));
+  await ask(enqueue("second"));
+  await ask(enqueue("foreign"), { ...f.auth, principal: "mobile:other" });
+  const snapshot = await ask(read);
+  const claim = { kind: "claim", generation, expected: snapshot.version, id: "first", mode: "send" };
+  await expect(ask({ ...claim, relay: ["second", "foreign"] })).rejects.toBeDefined();
+  await expect(ask({ ...claim, relay: ["missing"] })).rejects.toBeDefined();
+  f.state.pendingQuestions = 1;
+  await expect(ask({ ...claim, relay: ["second"] })).rejects.toBeDefined();
+  f.state.pendingQuestions = 0;
+  expect(await ask(read)).toEqual(snapshot);
+  const group = await ask({ ...claim, relay: ["second"] });
+  expect(group.items.map(i => i.status)).toEqual(["unconfirmed", "unconfirmed", "queued"]);
+  const key = { hostId: f.hostId, projectId: "a", sessionId, operationId: "first", inputId: "first" };
+  const reservation = f.store.inputReservation(key, ["r"], f.auth.principal, "digest");
+  if (reservation?.kind !== "reserved") throw Error("missing input reservation");
+  f.reopen();
+  expect((await ask(read)).items).toHaveLength(3);
+  expect(f.store.rememberInput(key, reservation.token, "turn")).toBe("turn");
+  f.reopen();
+  const recovered = await ask(read);
+  expect(recovered.items.map(i => i.id)).toEqual(["foreign"]);
+  expect(await ask(read)).toEqual(recovered);
+  await expect(ask({ kind: "resolve", id: "first", token: group.token, generation, outcome: "queued" }))
+    .rejects.toBeDefined();
+});
+
+test("an offer stays fenced until withdrawal or explicit recovery", async () => {
+  const f = fixture();
+  const sessionId = "offer";
+  f.register(sessionId);
+  const ask = async (action: object) => sessionV3[methods.queue].result.parse(
+    await f.service.read(methods.queue, { hostId: f.hostId, sessionId, action }, f.auth));
+  const { generation } = await ask({ kind: "read" });
+  const item = { id: "offer-id", inputId: "original", text: "later" };
+  const queued = await ask({ kind: "enqueue", generation, item });
+  const offer = { kind: "claim", generation, id: item.id, expected: queued.version, mode: "offer" };
+  const held = await ask(offer);
+  const retry = { kind: "retry", id: item.id, generation, expected: held.version };
+  await expect(ask(retry)).rejects.toBeDefined();
+  const settle = { kind: "resolve", generation, id: item.id, token: held.token };
+  const uncertain = await ask({ ...settle, outcome: "unconfirmed" });
+  expect(uncertain.items[0]?.status).toBe("unconfirmed");
+  const next = await ask({ ...retry, expected: uncertain.version });
+  expect(next.items[0]).toMatchObject({ ...item, status: "queued" });
+  const active = await ask({ ...offer, expected: next.version });
+  await expect(ask({ ...settle, outcome: "delivered" })).rejects.toBeDefined();
+  const released = await ask({ ...settle, token: active.token, outcome: "queued" });
+  expect(released.items[0]?.status).toBe("queued");
+});
+function queuedSession(sessionId: string) {
+  const f = fixture();
+  f.register(sessionId);
+  const address = { sessionId, hostId: f.hostId };
+  const request = async (action: object, auth: DirectoryAuthority = f.auth) =>
+    sessionV3[methods.queue].result.parse(await f.service.read(methods.queue, { ...address, action }, auth));
+  const read = (auth?: DirectoryAuthority) => request({ kind: "read" }, auth);
+  const edit = async (action: object, auth?: DirectoryAuthority) => {
+    const { generation, version } = await read(auth);
+    return request({ generation, expected: version, ...action }, auth);
+  };
+  const add = async (id: string, auth?: DirectoryAuthority) =>
+    request({ kind: "enqueue", generation: (await read(auth)).generation, item: { id, inputId: id, text: id } }, auth);
+  return { ...f, address, read, edit, add, reopen: f.reopen };
+}
+
+test("only rejected rows remain after a paused queue drains", async () => {
+  const f = queuedSession("paused-failure");
+  await f.add("refused");
+  await f.edit({ kind: "claim", mode: "send", id: "refused" });
+  await f.edit({ kind: "pause" });
+  const key = { ...f.address, projectId: "a", operationId: "refused", inputId: "refused" };
+  const lease = f.store.inputReservation(key, ["r"], f.auth.principal, "digest");
+  if (lease?.kind !== "reserved") throw Error("missing reservation");
+  f.store.rejectInput(key, lease.token, "settings changed");
+  expect(await f.read()).toMatchObject({ paused: false, items: [{ status: "rejected" }] });
+  await f.add("next");
+  await f.edit({ kind: "pause" });
+  expect((await f.edit({ kind: "cancel", id: "next" })).paused).toBe(false);
+  expect((await f.add("later")).paused).toBe(false);
+  await f.edit({ kind: "claim", mode: "offer", id: "later" });
+  await f.edit({ kind: "pause" });
+  const emit = f.start("paused-failure", "first");
+  emit({ type: "steer_injected", sessionId: "paused-failure", id: "offer", clientMessageId: "later", text: "later" });
+  expect(f.project("paused-failure").status).toBe("ok");
+  expect(await f.read()).toMatchObject({ paused: false, items: [{ status: "rejected" }] });
+});
+
+test("a disconnected phone cannot strand the head after unpairing", async () => {
+  const f = queuedSession("unpair");
+  const owner = new AbortController();
+  const phone = { ...f.auth, principal: "mobile:lost", connection: owner.signal };
+  await f.add("a", phone);
+  await f.add("b");
+  const hold = await f.edit({ kind: "claim", mode: "send", id: "a" }, phone);
+  await expect(f.edit({ kind: "cancel", id: "a" })).rejects.toBeDefined();
+  owner.abort();
+  f.reopen();
+  const abandoned = await f.read();
+  expect(abandoned.items[0]).toMatchObject({ status: "unconfirmed", removable: true, mine: false });
+  await expect(f.edit({ kind: "retry", id: "a" })).rejects.toBeDefined();
+  await f.edit({ kind: "cancel", id: "a" });
+  expect((await f.edit({ kind: "claim", mode: "send", id: "b" })).token).toBeDefined();
+  await expect(f.service.read(methods.queue, { ...f.address, action: {
+    kind: "resolve", id: "a", token: hold.token, outcome: "queued", generation: hold.generation,
+  } }, { ...phone, connection: new AbortController().signal })).rejects.toBeDefined();
+});
+
+test("a retired offer remains uncertain until manual retry or a verified injection", async () => {
+  const f = queuedSession("injected");
+  const emit = f.start("injected", "first");
+  const owner = new AbortController();
+  const desktop = { ...f.auth, connection: owner.signal };
+  await f.add("append", desktop);
+  await f.edit({ kind: "claim", mode: "offer", id: "append" }, desktop);
+  owner.abort();
+  f.reopen();
+  expect((await f.read()).items[0]).toMatchObject({ status: "unconfirmed", removable: true });
+  emit({ type: "steer_injected", sessionId: "injected", id: "other", clientMessageId: "other", text: "append" });
+  f.project("injected");
+  expect((await f.read()).items).toHaveLength(1);
+  emit({ type: "steer_injected", sessionId: "injected", id: "append", clientMessageId: "append", text: "append" });
+  expect(f.project("injected").status).toBe("ok");
+  expect((await f.read()).items).toEqual([]);
+});
+
+test("a retired claim can retry with the same identity, late acceptance cannot submit twice", async () => {
+  const f = queuedSession("retry");
+  const port = new AbortController();
+  await f.add("x");
+  await f.edit({ kind: "claim", id: "x", mode: "send" }, { ...f.auth, connection: port.signal });
+  await expect(f.edit({ kind: "retry", id: "x" })).rejects.toBeDefined();
+  port.abort();
+  const next = await f.edit({ kind: "retry", id: "x" });
+  expect(next.items[0]).toMatchObject({ inputId: "x", status: "queued" });
+  const key = { ...f.address, operationId: "x", inputId: "x", projectId: "a" };
+  const lease = f.store.inputReservation(key, ["r"], f.auth.principal, "digest");
+  if (lease?.kind !== "reserved") throw Error("missing reservation");
+  f.store.rememberInput(key, lease.token, "done");
+  await expect(f.edit({ kind: "claim", id: "x", mode: "send" })).rejects.toBeDefined();
+  expect((await f.read()).items).toEqual([]);
+});
+
+for (const principal of ["desktop", "mobile:a", "hub:name"]) {
+  test("rejected inputs do not block the head and retry uses new keys: " + principal, async () => {
+    const f = queuedSession("reject");
+    f.auth.principal = principal;
+    await f.add("a");
+    if (principal === "desktop") await f.add("b");
+    await f.add("next");
+    const relay = principal === "desktop" ? ["b"] : undefined;
+    await f.edit({ kind: "claim", mode: "send", id: "a", relay });
+    const key = { ...f.address, projectId: "a", operationId: "a", inputId: "a" };
+    const lease = f.store.inputReservation(key, ["r"], principal, "digest");
+    if (lease?.kind !== "reserved") throw Error("missing reservation");
+    f.store.rejectInput(key, lease.token, "settings changed");
+    f.reopen();
+    const snapshot = await f.read();
+    expect(snapshot.items[0]?.id).toBe("next");
+    expect(snapshot.items.slice(1).map(i => i.status)).toEqual(relay ? ["rejected", "rejected"] : ["rejected"]);
+    await f.edit({ kind: "claim", mode: "send", id: "next" });
+    await expect(f.edit({ kind: "retry", id: "a" }, { ...f.auth, principal: "other" })).rejects.toBeDefined();
+    const retry = await f.edit({ kind: "retry", id: "a" });
+    expect(retry.items.filter(i => i.status === "queued").map(i => i.text)).toEqual(relay ? ["a", "b"] : ["a"]);
+    for (const item of retry.items.slice(1)) expect(item.inputId).not.toBe(item.text);
+    await expect(f.edit({ kind: "retry", id: "a" })).rejects.toBeDefined();
+  });
+  test("clearing or delivering the last item resets pause: " + principal, async () => {
+    const f = queuedSession("paused");
+    f.auth.principal = principal;
+    await f.edit({ kind: "pause" });
+    expect((await f.add("a")).paused).toBe(true);
+    await f.edit({ kind: "pause" });
+    await f.edit({ kind: "cancel", id: "a" });
+    expect((await f.add("b")).paused).toBe(false);
+    const held = await f.edit({ kind: "claim", id: "b", mode: "send" });
+    const paused = await f.edit({ kind: "pause" });
+    const empty = await f.service.read(methods.queue, { ...f.address, action: {
+      kind: "resolve", id: "b", generation: paused.generation, token: held.token, outcome: "delivered",
+    } }, f.auth);
+    expect(empty).toMatchObject({ paused: false, items: [] });
+  });
+}
+
+test("ordinary deletion fences new writes and clears just the deleted generation across restart", async () => {
+  const f = fixture();
+  const id = "delete-me";
+  f.register(id);
+  f.register("keep");
+  await f.meta(id, { customTitle: "sensitive" });
+  await f.settings(id, { model: "one" });
+  const key = { hostId: f.hostId, projectId: "a", sessionId: id, inputId: "i", operationId: "send" };
+  const receipt = f.store.inputReservation(key, ["r"], "tester", "digest")!;
+  if (!receipt.token) throw Error("Missing reservation");
+  f.store.rejectInput(key, receipt.token, "rejected");
+  const { incarnation } = f.db.get<{ incarnation: string }>(
+    "SELECT incarnation FROM registered_sessions WHERE sessionId=?", [id],
+  )!;
+  f.db.run("INSERT INTO session_turn_queue VALUES (?,?,1,0,'[]')", [id, incarnation]);
+  f.db.run("INSERT INTO session_queue_keys VALUES (?,?,'queued','key')", [id, incarnation]);
+  f.db.run("INSERT INTO draft_creations VALUES (?,?,'desktop',NULL,'{}')", [receipt.token, incarnation]);
+  f.db.run("INSERT INTO desktop_draft_proofs VALUES (?, 'proof', 'native')", [receipt.token]);
+  f.start(id, "secret");
+  f.project(id);
+  f.start("keep", "other");
+  f.project("keep");
+  await f.store.deleteSession(id, async () => {
+    expect(f.store.inputReservation({ ...key, operationId: "other", inputId: "j" }, ["r"], "tester", "new")).toBeNull();
+    await expect(f.store.deleteSession(id, async () => {})).rejects.toThrow("busy");
+    await expect(f.meta(id, { pinned: true })).rejects.toThrow();
+    rmSync(join(f.sessions, id), { recursive: true });
+  });
+  f.reopen();
+  for (const table of f.db.all<{ name: string }>(
+    "SELECT name FROM sqlite_master WHERE type='table' AND sql LIKE '%sessionId %'",
+  )) {
+    expect(f.db.all(`SELECT * FROM ${table.name} WHERE sessionId=?`, [id])).toEqual([]);
+  }
+  for (const table of ["session_input_offsets", "desktop_draft_proofs", "draft_creations"])
+    expect(f.db.all(`SELECT * FROM ${table} WHERE token=?`, [receipt.token])).toEqual([]);
+  const history = sqliteDriver()!(join(f.path, "history-2.sqlite"), true);
+  try {
+    for (const table of ["items", "removed_items", "turns", "projection_state"])
+      expect(history.all(`SELECT * FROM ${table} WHERE sessionId=?`, [id])).toEqual([]);
+    expect(history.all("SELECT * FROM items WHERE sessionId='keep'").length).toBeGreaterThan(0);
+  } finally {
+    history.close();
+  }
+  expect((await f.list()).sessions.map(s => s.sessionId)).toEqual(["keep"]);
+  f.register(id);
+  expect(f.store.inputReservation(key, ["r"], "tester", "new")?.token).not.toBe(receipt.token);
+});
+
+test("cleanup recovers after an interrupted commit, never unlinks files or sweeps unmarked sessions", async () => {
+  const f = fixture();
+  f.register("lost");
+  f.register("other");
+  f.register("survivor");
+  await expect(f.store.deleteSession("survivor", async () => {
+    f.store.directory.run({ kind: "refresh", ids: ["survivor"] });
+    throw Error("disk");
+  })).rejects.toThrow("disk");
+  expect((await f.list()).sessions.map(row => row.sessionId)).toContain("survivor");
+  expect(f.store.registeredProject("survivor")).toBe("a");
+  await expect(f.store.deleteSession("../other", async () => {})).rejects.toThrow();
+  await expect(f.store.deleteSession("qchat-private", async () => {})).rejects.toThrow();
+  f.db.exec("CREATE TRIGGER fail_cleanup BEFORE DELETE ON registered_sessions BEGIN SELECT RAISE(ABORT,'power'); END");
+  await expect(f.store.deleteSession("lost", async () => {
+    rmSync(join(f.sessions, "lost"), { recursive: true });
+  })).rejects.toThrow("power");
+  f.db.exec("DROP TRIGGER fail_cleanup");
+  f.db.run("INSERT INTO session_deletions SELECT sessionId, incarnation FROM registered_sessions WHERE sessionId='survivor'");
+  rmSync(join(f.sessions, "other"), { recursive: true });
+  f.reopen();
+  expect(f.store.registeredProject("lost")).toBeUndefined();
+  expect(f.store.registeredProject("other")).toBe("a");
+  expect(f.manager.readSessionState("survivor")?.sessionId).toBe("survivor");
+  expect(f.db.all("SELECT * FROM session_deletions")).toEqual([]);
+  f.db.run("INSERT INTO session_deletions VALUES ('other','previous-generation')");
+  f.reopen();
+  expect(f.store.registeredProject("other")).toBe("a");
+});
+
+test("failed deletion can finish in process only for the absent, inactive original generation", async () => {
+  const f = fixture();
+  const id = "retry-delete";
+  f.register(id);
+  f.db.exec("CREATE TRIGGER fail_cleanup BEFORE DELETE ON registered_sessions BEGIN SELECT RAISE(ABORT,'storage failed'); END");
+  const unexpected = async () => { throw Error("must not unlink twice"); };
+  await expect(f.store.deleteSession(id, async () => {
+    rmSync(join(f.sessions, id), { recursive: true });
+    await expect(f.store.deleteSession(id, unexpected)).rejects.toThrow("busy");
+  })).rejects.toThrow("storage failed");
+  f.db.exec("DROP TRIGGER fail_cleanup");
+  writeFileSync(join(f.sessions, id + ".jsonl"), "recreated");
+  await expect(f.store.deleteSession(id, unexpected)).rejects.toThrow("busy");
+  expect(readFileSync(join(f.sessions, id + ".jsonl"), "utf8")).toBe("recreated");
+  rmSync(join(f.sessions, id + ".jsonl"));
+  await f.store.deleteSession(id, unexpected);
+  expect(f.store.registeredProject(id)).toBeUndefined();
+  expect(f.db.all("SELECT * FROM session_deletions")).toEqual([]);
+  f.register(id);
+  f.db.run("INSERT INTO session_deletions VALUES (?, 'previous-generation')", [id]);
+  rmSync(join(f.sessions, id), { recursive: true });
+  await expect(f.store.deleteSession(id, unexpected)).rejects.toThrow("busy");
+  expect(f.store.registeredProject(id)).toBe("a");
+});

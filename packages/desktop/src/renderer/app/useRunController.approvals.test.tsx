@@ -52,7 +52,6 @@ function baseParams(toasts: unknown[]): Omit<Params, "approvals"> {
       setGoalOverrides: noop,
       modelOverrides: {},
       setModelOverrides: noop,
-      quickChatDefaultModelKey: null,
       workbenchModelRoute: (bucket) =>
         bucket === sessionBucket ? { key: "fixture-native" } : { reason: "reselect" },
       externalHandoffPending: false,

@@ -246,6 +246,13 @@ export class HubV3Fixture {
           more: false,
         };
       }
+      case "session-v2/sessions/queue": {
+        const { action } = sessionV3[method].params.parse(params);
+        if (action.kind !== "read") return;
+        if (params.hostId !== this.hostId || !this.rows.has(sessionId))
+          return { error: { code: -32010, message: "Session access revoked" } };
+        return { hostId: this.hostId, sessionId, generation: "fixture", version: 0, paused: false, items: [] };
+      }
       case "session-v2/sessions/submitInput": {
         this.submitted.push(params);
         const { channel: _channel, input, ...key } = params as Params & { input: { task: string } };

@@ -1,0 +1,135 @@
+import { expect, test } from "bun:test";
+import {
+  AgentClient,
+  createInProcessTransport,
+  Methods,
+  type RpcMessage,
+} from "@cjhyy/code-shell-core";
+import { localSessionPort } from "./session-local.js";
+
+function fixture() {
+  const [peer, transport] = createInProcessTransport();
+  const port = localSessionPort(new AgentClient({ transport }));
+  const calls: Extract<RpcMessage, { method: string; id: string | number }>[] = [];
+  peer.onMessage((msg) => {
+    if ("method" in msg && "id" in msg) calls.push(msg);
+  });
+  const notify = (method: string, params: Record<string, unknown>) =>
+    peer.send({ jsonrpc: "2.0", method, params });
+  const reply = (index: number, result: unknown) =>
+    peer.send({ jsonrpc: "2.0", id: calls[index]!.id, result });
+  return { port, calls, notify, reply, peer };
+}
+
+test("a local stop discards only input still waiting for handoff", async () => {
+  const { port, calls, reply } = fixture();
+  const dropped = port.submit({ sessionId: "A", task: "first" }, () => {});
+  const stopped = port.control("A", { kind: "stop" });
+  expect(calls.map((item) => item.method)).toEqual([Methods.Cancel]);
+  reply(0, { stopped: false });
+  await stopped;
+  await expect(dropped).rejects.toMatchObject({ code: "SESSION_COMMAND_STOPPED" });
+  const next = port.submit({ sessionId: "A", task: "second" }, () => {});
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(calls.map((item) => item.method)).toEqual([Methods.Cancel, Methods.Run]);
+  reply(1, { text: "done" });
+  expect((await next).text).toBe("done");
+  port.close();
+  await expect(port.control("A", { kind: "stop" })).rejects.toThrow("Client closed");
+  expect(calls).toHaveLength(2);
+});
+
+test("local acceptance matches request and session once, without holding the lane to completion", async () => {
+  const { port, calls, reply, notify } = fixture();
+  const seen: string[] = [];
+  const run = (task: string) =>
+    port.submit(
+      { sessionId: "A", task },
+      () => seen.push(task),
+      () => seen.push(task + " done"),
+    );
+  const first = run("one");
+  const second = run("two");
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(calls.map((c) => c.params?.task)).toEqual(["one", "two"]);
+  const accept = (requestId: number | string, sessionId = "A") =>
+    notify(Methods.RunAccepted, { sessionId, requestId });
+  accept("not-current");
+  accept(calls[0]!.id, "B");
+  expect(seen).toEqual([]);
+  accept(calls[1]!.id);
+  accept(calls[1]!.id);
+  reply(0, {});
+  accept(calls[0]!.id);
+  reply(1, {});
+  await Promise.all([first, second]);
+  expect(seen).toEqual(["two", "one done", "two done"]);
+  port.close();
+});
+
+test("a refused answer retains its exact route, stale resolution cannot close a newer question", async () => {
+  const { port, calls, notify, peer, reply } = fixture();
+  const route = { requestId: "q", sessionId: "A", connectionId: "local", generation: 3 };
+  const ask = () => notify(Methods.ApprovalRequest, { ...route, request: { toolName: "Bash" } });
+  ask();
+  await expect(port.approve("B", "q", { approved: true })).rejects.toThrow("unavailable");
+  const extend = port.keepWaiting("A", "q");
+  await expect(port.approve("q", { approved: true })).rejects.toThrow("unavailable");
+  ask();
+  reply(0, {});
+  await extend;
+  notify(Methods.ApprovalResolved, { ...route, generation: 2 });
+  const first = port.approve("q", { approved: true });
+  expect(calls[1]?.params).toMatchObject(route);
+  peer.send({ jsonrpc: "2.0", id: calls[1]!.id, error: { code: -32602, message: "invalid" } });
+  await expect(first).rejects.toThrow("invalid");
+  const second = port.approve("q", { approved: false });
+  expect(calls[2]?.params).toMatchObject(route);
+  reply(2, {});
+  await second;
+  await expect(port.approve("q", { approved: true })).rejects.toThrow("unavailable");
+  expect(calls).toHaveLength(3);
+  port.close();
+});
+
+test("local Goal controls preserve the caller's revision and cannot broaden a targeted stop", async () => {
+  const { port, calls, reply, peer } = fixture();
+  expect(await port.control("A", { kind: "stop", expectedRunId: "older" })).toEqual({
+    kind: "unsupported",
+  });
+  expect(await port.control("A", { kind: "goalExtend", addTurns: 1 })).toEqual({
+    kind: "unsupported",
+  });
+  expect(calls).toHaveLength(0);
+  const expected = { expectedGoalId: "g", expectedRevision: 2 };
+  const recovery = port.control("A", { kind: "goalUpdate", ...expected, paused: false, interrupted: true });
+  expect(calls).toHaveLength(0);
+  expect(await recovery).toEqual({ kind: "unsupported" });
+  const updated = port.control("A", { kind: "goalUpdate", ...expected, paused: true });
+  expect(calls[0]).toMatchObject({
+    method: Methods.GoalUpdate,
+    params: { sessionId: "A", ...expected, paused: true },
+  });
+  reply(0, { goal: "build", goalId: "g", updated: true, revision: 3, paused: true });
+  expect(await updated).toEqual({
+    kind: "completed",
+    value: {
+      objective: "build",
+      goalId: "g",
+      revision: 3,
+      paused: true,
+    },
+  });
+  const deleted = port.control("A", { kind: "goalDelete", ...expected });
+  expect(calls[1]).toMatchObject({
+    method: Methods.GoalDelete,
+    params: { sessionId: "A", ...expected },
+  });
+  reply(1, { deleted: false });
+  expect(await deleted).toEqual({ kind: "completed", value: false });
+  expect(calls).toHaveLength(2);
+  const idle = port.control("unknown", { kind: "stop" });
+  peer.send({ jsonrpc: "2.0", id: calls[2]!.id, error: { code: -32004, message: "no session" } });
+  await expect(idle).rejects.toThrow("no session");
+  port.close();
+});

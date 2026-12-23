@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+import { openExternalRuntimeSession } from "../external-runtime-session-setup.js";
 import { contextForks } from "./context-fork.js";
 import { ingressMethods } from "./ingress-methods.js";
 
@@ -232,6 +234,47 @@ test("a committed model change can cross executors, but each executor must match
   });
   update("choose", { model: "claude-code/other" });
   await expect(prepare({ model: "native" })).rejects.toThrow("外部运行时模型");
+});
+
+test("external startup binds the Host's reserved token to the recorder's creation proof", async () => {
+  const f = fixture();
+  const service = admissions(f);
+  const sessionId = "s-test-" + randomUUID();
+  const scope = { hostId: f.hostId, sessionId, projectId: f.project.projectId };
+  const root = { rootId: "root", identity: "mount", cwd: f.cwd };
+  const draftId = f.directory.prepareDesktopDraft(scope, root)!;
+  const key = { ...scope, inputId: "i", operationId: "o" };
+  const claim = f.directory.inputReservation(key, ["root"], "desktop", "digest", true,
+    { ...root, draftId }, [root]);
+  if (claim?.kind !== "reserved") throw Error("Expected reservation");
+  const methods = externalRuntimeWorkbench(
+    (request, current) => startExternalRendererSession({
+      async ensure(start: Parameters<ExternalRuntimeControl["ensure"]>[0]) {
+        await start.authorize();
+        const opened = openExternalRuntimeSession(f.sessions, sessionId, f.cwd, "test", "codex",
+          "work", f.project, start.creation);
+        expect(opened.creation?.draftToken).toBe(claim.token);
+        await f.creation.external(opened.creation!);
+        return { kind: "codex", tools: [], submissionTarget: randomUUID() };
+      },
+    } as unknown as ExternalRuntimeControl, request.params, 1, current, (async () => ({})) as never,
+      (async () => ({ cwd: f.cwd, mainRoot: f.cwd, assertStartAuthority() {} })) as never,
+      async (input) => {
+        const { admission } = await service.admit(input);
+        return { admission, assertCurrent: () => service.assertCurrent(input, admission) };
+      }, request.sessionProtocol, request.draftToken),
+    async () => { throw Error("unexpected live command"); },
+  );
+  await methods.get("external/start")!.run({
+    assertCurrent() {}, identity: {}, sessionProtocol: 3, progress: { draftToken: claim.token },
+  } as never, { sessionId, modelKey: "codex/test", draftToken: "forged", sessionBrief: "brief" });
+  expect(f.record(sessionId)).toMatchObject({ settings: { model: "codex/test" } });
+  expect(f.sessions.readSessionState(sessionId)).toMatchObject({
+    sessionBrief: "brief", sessionV2Creation: { ready: true },
+  });
+  expect(f.directory.inputReservation(key, ["root"], "desktop")).toMatchObject({
+    kind: "existing", token: claim.token, turnId: null,
+  });
 });
 
 test("the external start takes its protocol from the port, including on a switch back to native", async () => {
@@ -925,7 +968,13 @@ test.each([
     const read = readPublishedOutputStream(f.root, "source", {}, () => {});
     if (read.status !== "ok") throw Error(read.status);
     const snapshot = { incarnation: read.incarnation, watermark: read.next.sequence };
+    const update = (permission: string) => f.directory.updateSettings(
+      { hostId: f.hostId, sessionId: "source", operationId: "settings-" + permission },
+      { ...settings, permission }, { principal: "desktop", rootIds: ["root"] },
+    );
+    if (settings.permission) expect(update(settings.permission)?.kind).toBe("committed");
     const session = {
+      createdAt: state.startedAt,
       sessionId: "source",
       projectId: "project",
       source: { origin: "desktop" },
@@ -998,6 +1047,9 @@ test.each([
     expect(f.record(sessionId)?.settings).toEqual({ ...settings, ...effective });
     expect(f.sessions.readActiveGoal("source")?.objective).toBe("source goal");
     expect(f.sessions.readActiveGoal(sessionId)).toBeUndefined();
+    expect(update("plan")?.kind).toBe("committed");
+    await expect(method.run(ctx, input)).rejects.toThrow();
+    expect(f.directory.registeredProject(f.writes.at(-1)!.sessionId)).toBeUndefined();
     await expect(
       f.creation.contextFork(sessionId, { ...session, sessionId: "foreign" }, "selection"),
     ).rejects.toThrow();

@@ -2,7 +2,6 @@ import { describe, expect, test } from "bun:test";
 import {
   isQuickChatBucket,
   isQuickChatSessionId,
-  makeQuickChatSessionId,
   makeQuickChatCreationNonce,
   quickChatBucket,
   quickChatSessionIdFromBucket,
@@ -10,15 +9,9 @@ import {
 } from "./quickChatSession";
 
 describe("quickChatSession", () => {
-  test("creates safe temporary engine session ids", () => {
-    const id = makeQuickChatSessionId();
-
-    expect(id).toMatch(/^qchat-[A-Za-z0-9.-]+$/);
-    expect(id.length).toBeLessThanOrEqual(128);
-    expect(isQuickChatSessionId(id)).toBe(true);
-    expect(id.includes("/")).toBe(false);
-    expect(id.includes("\\")).toBe(false);
-    expect(id.includes("..")).toBe(false);
+  test("recognizes Host-issued child ids without issuing one in the panel", () => {
+    expect(isQuickChatSessionId("qchat-host-view")).toBe(true);
+    expect(isQuickChatSessionId("main")).toBe(false);
   });
 
   test("maps quick chat sessions to their own bucket namespace", () => {
@@ -36,6 +29,8 @@ describe("quickChatSession", () => {
   });
 
   test("creation nonces distinguish late async completions", () => {
-    expect(makeQuickChatCreationNonce()).not.toBe(makeQuickChatCreationNonce());
+    const nonce = makeQuickChatCreationNonce();
+    expect(nonce).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    expect(nonce).not.toBe(makeQuickChatCreationNonce());
   });
 });

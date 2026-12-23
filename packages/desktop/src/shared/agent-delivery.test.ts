@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import {
   agentDeliveryMessage,
   readRunDelivery,
+  steerWasNotSent,
   SESSION_INPUT_NOT_POSTED,
   SESSION_INPUT_PORT_CHANGED,
   sessionInputAwaitingConfirmation,
@@ -55,4 +56,12 @@ test("ordinary command errors and look-alike text are not delivery states", () =
     expect(readRunDelivery(new Error(text), "input")).toBe(undefined);
   expect(readRunDelivery(undefined, "input")).toBe(undefined);
   expect(readRunDelivery({ message: 42 }, "input")).toBe(undefined);
+});
+
+test("only an explicit unsent steer may be sent again", () => {
+  const text = (delivery: "not_sent" | "unknown") =>
+    new Error(`${agentDeliveryMessage("agent/steer", delivery, "reconnecting")} (-32011)`);
+  expect(steerWasNotSent(text("not_sent"))).toBe(true);
+  expect(steerWasNotSent(text("unknown"))).toBe(false);
+  expect(steerWasNotSent(new Error("RPC 'agent/steer' timed out after 30000ms"))).toBe(false);
 });

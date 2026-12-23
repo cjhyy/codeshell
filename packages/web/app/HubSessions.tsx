@@ -1,4 +1,5 @@
 import React from "react";
+import { SessionLifecycle } from "../src/session/client.js";
 import { api, ApiError } from "./auth.js";
 import { apiUrl } from "./api-context.js";
 import "./hub-library.css";
@@ -255,6 +256,7 @@ export function HubSessions({
   }, [edit, busy, onDirtyChange]);
   React.useEffect(() => () => onDirtyChange?.(false), [onDirtyChange]);
   const read = React.useRef<AbortController | null>(null);
+  const lifecycle = React.useMemo(() => new SessionLifecycle(), []);
   const write = React.useRef<AbortController | null>(null);
   const callbacks = React.useRef({ onAuthLost, onChanged, onOpen });
   callbacks.current = { onAuthLost, onChanged, onOpen };
@@ -376,12 +378,14 @@ export function HubSessions({
     setActionFeedback(null);
     if ("title" in patch) setEdit((current) => current && { ...current, error: "" });
     try {
-      await api(`/api/v1/sessions/${encodeURIComponent(id)}`, {
+      const send = () => api(`/api/v1/sessions/${encodeURIComponent(id)}`, {
         method: "PATCH",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(patch),
         signal: controller.signal,
       });
+      if ("archived" in patch) await lifecycle.archive(id, patch.archived, send);
+      else await send();
       if (controller.signal.aborted) return;
       if ("title" in patch) {
         finishEdit(request);

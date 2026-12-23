@@ -72,7 +72,7 @@ export function roomPhoneActions(rooms: Owned, effects: RoomPhoneEffects) {
   };
   async function queued(dispatch: QueuedDispatch): Promise<TurnQueueDispatchResult> {
     const { event, deviceId, roomMode, assertRoomTarget } = dispatch;
-    if (event.type !== "room.send") throw Error("Unsupported queued room command");
+    if (event.type !== "session-v2/rooms/send") throw Error("Unsupported queued room command");
     let stopped = false;
     const current = () => {
       lifetime.signal.throwIfAborted();
@@ -141,7 +141,7 @@ export function roomPhoneActions(rooms: Owned, effects: RoomPhoneEffects) {
     roomReceipts: rooms.manager,
     inputEvidence: async (entry, _sentAt, terminalSeen) => {
       const { event, assertRoomTarget } = entry.payload;
-      if (event.type !== "room.send" || !assertRoomTarget) return "unknown";
+      if (event.type !== "session-v2/rooms/send" || !assertRoomTarget) return "unknown";
       await effects.authorize(entry.deviceId);
       assertRoomTarget();
       const result = await roomInputEvidence(
@@ -266,11 +266,11 @@ export function roomPhoneActions(rooms: Owned, effects: RoomPhoneEffects) {
       const { deviceId, viewerId } = event;
       if (!deviceId || !viewerId || !isRoomPhoneEvent(event))
         throw Error("Unauthenticated room command");
-      const stopped = event.type === "room.send" ? queue.roomStopped(event.roomId) : undefined;
+      const stopped = event.type === "session-v2/rooms/send" ? queue.roomStopped(event.roomId) : undefined;
       const assertTarget =
-        event.type === "room.send" ||
-        event.type === "room.check" ||
-        event.type === "ccRoom.takeOver"
+        event.type === "session-v2/rooms/send" ||
+        event.type === "session-v2/rooms/check" ||
+        event.type === "session-v2/rooms/cli/takeOver"
           ? queue.captureRoomTarget(event.roomId)
           : undefined;
       try {
@@ -292,15 +292,15 @@ export function roomPhoneActions(rooms: Owned, effects: RoomPhoneEffects) {
         // A create / CLI open waits on its correlation id; a bare throw reaches
         // the phone only as an uncorrelated "Client event failed".
         const requestId =
-          event.type === "room.create" ||
-          event.type === "room.check" ||
-          event.type === "ccRoom.openSession" ||
-          event.type === "ccRoom.takeOver"
+          event.type === "session-v2/rooms/create" ||
+          event.type === "session-v2/rooms/check" ||
+          event.type === "session-v2/rooms/cli/openSession" ||
+          event.type === "session-v2/rooms/cli/takeOver"
             ? event.requestId
             : undefined;
         if (!requestId || signal.aborted || lifetime.signal.aborted) throw error;
         remote.sendToViewer(viewerId, {
-          type: "room.error",
+          type: "session-v2/rooms/error",
           requestId,
           message: error instanceof Error ? error.message : String(error),
         });
@@ -319,10 +319,10 @@ export function roomPhoneActions(rooms: Owned, effects: RoomPhoneEffects) {
         await effects.authorize(deviceId, viewerId);
         current();
       };
-      if (event.type === "room.check") {
+      if (event.type === "session-v2/rooms/check") {
         const { roomId, sessionId, requestId, input } = event;
-        const reply: Extract<MobileServerEvent, { type: "room.checked" }> = {
-          type: "room.checked",
+        const reply: Extract<MobileServerEvent, { type: "session-v2/rooms/checked" }> = {
+          type: "session-v2/rooms/checked",
           roomId,
           requestId,
           sessionId,
@@ -372,14 +372,14 @@ export function roomPhoneActions(rooms: Owned, effects: RoomPhoneEffects) {
         remote.sendToViewer(viewerId, reply);
         return;
       }
-      if (event.type === "room.send") {
+      if (event.type === "session-v2/rooms/send") {
         const room = rooms.manager.getRoom(event.roomId);
         if (
           room?.linkedSessionMode === "observe-only" ||
           (event.expectedSessionId && event.expectedSessionId !== room?.claudeSessionId)
         ) {
           remote.sendToViewer(viewerId, {
-            type: "room.error",
+            type: "session-v2/rooms/error",
             roomId: event.roomId,
             clientMessageId: event.clientMessageId,
             delivery: "rejected",
@@ -391,13 +391,13 @@ export function roomPhoneActions(rooms: Owned, effects: RoomPhoneEffects) {
       if (event.type === "composer.read" || event.type === "composer.setMode")
         return composer({ ...event, viewerId, deviceId }, authorize, current);
       if (
-        event.type === "room.open" ||
-        event.type === "room.create" ||
-        event.type === "room.close" ||
-        event.type === "ccRoom.openSession"
+        event.type === "session-v2/rooms/open" ||
+        event.type === "session-v2/rooms/create" ||
+        event.type === "session-v2/rooms/close" ||
+        event.type === "session-v2/rooms/cli/openSession"
       )
         proposals.revoke(viewerId);
-      if (event.type === "room.open" || event.type === "room.create")
+      if (event.type === "session-v2/rooms/open" || event.type === "session-v2/rooms/create")
         rooms.modes.cancelRequester(mobileRoomModeRequesterKey(viewerId));
       if (
         queue.control(event) ||
@@ -406,14 +406,14 @@ export function roomPhoneActions(rooms: Owned, effects: RoomPhoneEffects) {
         return;
       current();
       queue.before(event);
-      if (event.type === "room.create") {
+      if (event.type === "session-v2/rooms/create") {
         const { requestId } = event;
         const cwd = await requireRendererProjectPath(event.cwd).catch((error: unknown) => {
           // Say why on the create's correlation id; a bare throw only reaches
           // the phone as an uncorrelated "Client event failed".
           current();
           remote.sendToViewer(viewerId, {
-            type: "room.error",
+            type: "session-v2/rooms/error",
             ...(requestId ? { requestId } : {}),
             message: error instanceof Error ? error.message : String(error),
           });
@@ -423,13 +423,13 @@ export function roomPhoneActions(rooms: Owned, effects: RoomPhoneEffects) {
         current();
         event = { ...event, cwd };
       }
-      if (event.type.startsWith("ccRoom.")) {
+      if (event.type.startsWith("session-v2/rooms/cli/")) {
         await handleCcRoomEvent(
           {
             ...ctx,
             assertCurrent: () => {
               current();
-              if (event.type !== "ccRoom.takeOver") return;
+              if (event.type !== "session-v2/rooms/cli/takeOver") return;
               assertTarget?.();
               const room = rooms.manager.getRoom(event.roomId);
               if (

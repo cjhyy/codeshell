@@ -313,15 +313,40 @@ export class Session {
   resync() {
     this.restart(false, true);
   }
-  refresh(options?: { reopen?: boolean }) {
+  refresh(options?: { reopen?: boolean; retryWhile?: () => boolean }) {
     this.restarts = 0;
-    return this.start(options?.reopen);
+    return this.start(options?.reopen, undefined, options?.retryWhile);
   }
-  async start(reopen = false, expanding?: string) {
+  async start(reopen = false, expanding?: string, retryWhile?: () => boolean) {
     check(!this.closed);
     const c = this.owner.connection();
     this.retire();
     const gen = this.generation;
+    // Publication can invalidate the first page or subscription snapshot.
+    // Share one budget across this watch. A refused offer has already closed
+    // its listener, so only repeat the failed read at the committed watermark.
+    const delays = [50, 100, 200];
+    const read = async <T>(request: () => Promise<T>): Promise<T> => {
+      for (;;) {
+        try {
+          return await request();
+        } catch (error) {
+          if (!this.current(gen) || this.inspectionProject || code(error) !== -32012) throw error;
+          const delay = delays.shift();
+          if (!delay || retryWhile?.() === false) throw error;
+          await new Promise<void>((resolve) => {
+            const cancel = this.owner.options.clock.schedule(delay, resolve);
+            this.cancel = () => {
+              cancel();
+              resolve();
+            };
+          });
+          check(this.current(gen));
+          this.cancel = undefined;
+          if (retryWhile?.() === false) throw error;
+        }
+      }
+    };
     this.busy = true;
     this.error = undefined;
     this.owner.changed();
@@ -332,23 +357,28 @@ export class Session {
         check(this.current(gen));
         try {
           if (!this.history || reopen || !c.has("session-v2/sessions/changes")) {
-            await this.open(c, gen, expanding, !!this.inspectionProject && !reopen);
+            await read(() => this.open(c, gen, expanding, !!this.inspectionProject && !reopen));
             opened = true;
-          } else if (!(await this.recover(c, gen))) {
-            reopen = true;
-            continue;
+          } else {
+            // A transport restore reports its first failed changes read.
+            // An explicitly bound refresh can wait while its selection holds.
+            const recover = () => this.recover(c, gen);
+            if (!(await (retryWhile ? read(recover) : recover()))) {
+              reopen = true;
+              continue;
+            }
           }
           check(this.current(gen));
           if (push && !opened && this.staleRow) {
-            await this.readPending(c, gen);
+            await read(() => this.readPending(c, gen));
             check(this.current(gen));
           }
           if (this.inspectionProject) {
             if (!opened) await this.readPending(c, gen);
-          } else if (push) await this.subscribe(c, gen);
+          } else if (push) await read(() => this.subscribe(c, gen));
           else {
             this.polling = true;
-            if (!opened && this.owner.foreground()) await this.readPending(c, gen);
+            if (!opened && this.owner.foreground()) await read(() => this.readPending(c, gen));
             this.schedule(gen);
           }
           break;
@@ -631,7 +661,10 @@ export class Session {
       () => this.restart(false, true),
     );
     this.stop = offer.close;
-    const reply = await offer.ready;
+    const reply = await offer.ready.catch((error: unknown) => {
+      if (this.stop === offer.close) this.stop = undefined;
+      throw error;
+    });
     check(this.current(gen));
     if (reply.evicted) this.owner.evict(reply.evicted);
     offer.flush();

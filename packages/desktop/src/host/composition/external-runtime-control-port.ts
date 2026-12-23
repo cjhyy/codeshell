@@ -35,6 +35,7 @@ export function serveExternalRuntimeControl(
   background?: HostedRuntimeBackground & {
     observe: typeof import("@cjhyy/code-shell-core/internal").observeBackgroundWorkChange;
   },
+  inputs?: import("../../main/desktop-host/session-v2-methods.js").SessionInputControl,
 ) {
   let commands: ReturnType<typeof createExternalRuntimeCommands> | undefined;
   let unobserve: (() => void) | undefined;
@@ -116,9 +117,13 @@ export function serveExternalRuntimeControl(
         peer.notify("input/accepted", receipt ? { token, receipt } : token),
       stateChanged: (sessionId, active, ownerId) =>
         peer.notify("session/state", { sessionId, active, ownerId }),
-      beforeInterrupt: (sessionId, keepGoal) => peer.call("run/interrupt", { sessionId, keepGoal }),
+      beforeInterrupt: (sessionId, keepGoal) => {
+        // The lifecycle has checked the owner, runtime epoch and exact run.
+        if (!keepGoal) inputs?.commands.stop(sessionId);
+        return peer.call("run/interrupt", { sessionId, keepGoal });
+      },
     });
-    commands = createExternalRuntimeCommands(service, background);
+    commands = createExternalRuntimeCommands(service, background, inputs);
     unobserve = background?.observe((change) => peer.notify("background/changed", change));
     unsubscribe = service.subscribeViews((sessionId, view) =>
       peer.notify("view", { sessionId, view }),
@@ -129,6 +134,8 @@ export function serveExternalRuntimeControl(
   }
   const owner = service;
   const renderer = createExternalRendererCommands({
+    answerReserved: (id, key, text, caller, inputId, reservation) =>
+      owner.answerRunningGoal(id, key, text, caller, inputId, undefined, reservation),
     externalRuntimeControl: () => ({
       send: owner.sendWithHooks.bind(owner),
       interrupt: owner.interrupt.bind(owner),
@@ -143,6 +150,16 @@ export function serveExternalRuntimeControl(
         return view?.live && view.ownerWebContentsId === caller ? view.cwd : undefined;
       },
       hasSession: (id) => owner.view(id)?.live === true,
+      captureActiveRun(id, caller) {
+        const view = owner.view(id);
+        return view?.live &&
+          view.ownerWebContentsId === caller &&
+          view.runActive &&
+          view.runId &&
+          view.runtimeEpoch !== undefined
+          ? { runtimeEpoch: view.runtimeEpoch, runId: view.runId }
+          : undefined;
+      },
     },
   });
   const goalHandler = createExternalGoalRpcHandler({
@@ -180,6 +197,8 @@ export function serveExternalRuntimeControl(
     return reply;
   };
   return {
+    view: (id: string) => owner.view(id),
+    append: (...args: Parameters<ExternalRuntimeLifecycle["append"]>) => owner.append(...args),
     workGeneration: (...args: Parameters<ExternalRuntimeLifecycle["workGeneration"]>) =>
       owner.workGeneration(...args),
     controlDelegatedWork: (...args: Parameters<ExternalRuntimeLifecycle["controlDelegatedWork"]>) =>

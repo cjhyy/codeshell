@@ -47,7 +47,13 @@ function useHarness() {
       bucket: sideBucket,
       cwd: null,
       sourceSessionId: null,
-      contextMode: "blank",
+      binding: {
+        handle: {
+          close: async () => {
+            cleanupCalls.push([side.sessionId!, "nonce"]);
+          },
+        },
+      },
       status: "ready",
       creationNonce: "nonce",
     } as unknown as QuickChatSessionRef,
@@ -83,10 +89,6 @@ function useHarness() {
     controls: {
       gitReviewAvailable: true,
       engineToBucketRef: useRef(new Map([["main-engine", mainBucket]])),
-      setPermissionOverrides: () => {},
-      setModelOverrides: () => {},
-      defaultPermissionMode: "default",
-      quickChatDefaultModelKey: null,
       resolveEngineSessionIdForBucket: () => "main-engine",
       forgetLocal: () => {},
       approvalBucketsRef,
@@ -123,9 +125,6 @@ beforeEach(() => {
       onBrowserAnchorRemoveFromPopout: () => () => {},
       onBrowserAnchorUpdateFromPopout: () => () => {},
       syncBrowserAnchors: () => {},
-      cleanupQuickChatSession: async (sessionId: string, claimId: string) => {
-        cleanupCalls.push([sessionId, claimId]);
-      },
     },
   });
 });
@@ -145,7 +144,6 @@ test("closing a side chat drops its own approval and keeps another session's req
   expect(hook.result.current.queue).toEqual([main]);
   expect(hook.result.current.approval).toBe(main);
   expect([...hook.result.current.routes.keys()]).toEqual([approvalKey(main)]);
-  // Closing the side chat asks Main to delete its session; that request has to
-  // settle inside this test rather than retry on timers into later test files.
+  // Closing the tab releases its view, leaving cleanup decisions to Host.
   expect(cleanupCalls).toEqual([[side.sessionId!, "nonce"]]);
 });

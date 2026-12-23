@@ -273,7 +273,7 @@ async function testRoom(network: ReturnType<typeof installFixtureNetworkGuard>) 
     );
     await once(child.stdout!, "data");
     const event = {
-      type: "room.send" as const,
+      type: "session-v2/rooms/send" as const,
       roomId: room.id,
       expectedSessionId: thread,
       clientMessageId: "phone-id",
@@ -286,21 +286,21 @@ async function testRoom(network: ReturnType<typeof installFixtureNetworkGuard>) 
       if (!parsed) throw Error("fixture failed validation");
       return native.phone({ ...parsed, deviceId, viewerId });
     };
-    const check = { type: "room.check", requestId: "check", roomId: room.id, sessionId: thread };
+    const check = { type: "session-v2/rooms/check", requestId: "check", roomId: room.id, sessionId: thread };
     phone.presence(["phone", "second"]);
     // Observing a logical room must not be mistaken for an acquired CLI writer.
     expect(rooms.manager.open(room.id).status).toBe("running");
     expect(existsSync(join(cwd, "identity"))).toBe(false);
     await submit(check);
-    expect(events.at(-1)).toMatchObject({ type: "room.checked", writer: "occupied" });
+    expect(events.at(-1)).toMatchObject({ type: "session-v2/rooms/checked", writer: "occupied" });
     await submit({ ...event, expectedSessionId: "different" });
-    expect(events.at(-1)).toMatchObject({ type: "room.error", delivery: "rejected" });
+    expect(events.at(-1)).toMatchObject({ type: "session-v2/rooms/error", delivery: "rejected" });
     await submit(event, "second", "other");
-    expect(events.at(-1)).toMatchObject({ type: "room.error" });
+    expect(events.at(-1)).toMatchObject({ type: "session-v2/rooms/error" });
     await submit({ ...event, attachments: refused });
-    await wait(() => events.some((e) => e.type === "room.error" && e.reason === "writer_occupied"));
+    await wait(() => events.some((e) => e.type === "session-v2/rooms/error" && e.reason === "writer_occupied"));
     expect(
-      events.filter((e) => e.type === "room.error" && e.reason === "writer_occupied"),
+      events.filter((e) => e.type === "session-v2/rooms/error" && e.reason === "writer_occupied"),
     ).toHaveLength(1);
     expect(history()).toHaveLength(0);
     owner.assertCurrent(thread);
@@ -311,7 +311,7 @@ async function testRoom(network: ReturnType<typeof installFixtureNetworkGuard>) 
     child.kill();
     await exited;
     await submit(check);
-    expect(events.at(-1)).toMatchObject({ type: "room.checked", writer: "clear" });
+    expect(events.at(-1)).toMatchObject({ type: "session-v2/rooms/checked", writer: "clear" });
     const doc = { id: 1, key: "fixture", assertCurrent() {} };
     expect(await desktop.run({ op: "send", roomId: room.id, text: "desktop" }, doc)).toBe(true);
     await wait(() => history().at(-1)?.type === "turn_complete");
@@ -324,27 +324,27 @@ async function testRoom(network: ReturnType<typeof installFixtureNetworkGuard>) 
 
     await submit(event);
     await wait(() => seen().length === 2);
-    expect(events.filter((e) => e.type === "room.accepted")).toHaveLength(0);
+    expect(events.filter((e) => e.type === "session-v2/rooms/accepted")).toHaveLength(0);
     expect(history()).toHaveLength(3);
     const lookup = {
       ...check,
       input: { clientMessageId: event.clientMessageId, text: event.text, attachments },
     };
     await submit(lookup);
-    expect(events.at(-1)).toMatchObject({ type: "room.checked", delivery: "unknown" });
+    expect(events.at(-1)).toMatchObject({ type: "session-v2/rooms/checked", delivery: "unknown" });
     await submit(event, "phone", "reconnected");
-    expect(events.at(-1)).toMatchObject({ type: "room.error", uncertain: true });
+    expect(events.at(-1)).toMatchObject({ type: "session-v2/rooms/error", uncertain: true });
     phone.left("view");
     writeFileSync(join(cwd, "release"), "");
     await wait(() => history().length === 6 && history().at(-1)?.type === "turn_complete");
     await submit(lookup, "second", "other");
-    expect(events.at(-1)).toMatchObject({ type: "room.checked", delivery: "unknown" });
+    expect(events.at(-1)).toMatchObject({ type: "session-v2/rooms/checked", delivery: "unknown" });
     // The original viewer lost this reply. Only the accepted record counts after reconnect.
-    await wait(() => events.some((e) => e.type === "room.accepted"));
+    await wait(() => events.some((e) => e.type === "session-v2/rooms/accepted"));
     await submit({ ...lookup, input: { ...lookup.input, text: "different" } }, "phone", "renewed");
-    expect(events.at(-1)).toMatchObject({ type: "room.checked", delivery: "unknown" });
+    expect(events.at(-1)).toMatchObject({ type: "session-v2/rooms/checked", delivery: "unknown" });
     await submit(lookup, "phone", "renewed");
-    expect(events.at(-1)).toMatchObject({ type: "room.checked", delivery: "accepted" });
+    expect(events.at(-1)).toMatchObject({ type: "session-v2/rooms/checked", delivery: "accepted" });
     await submit(event, "phone", "renewed");
     const cold = new RoomManager({
       rootDir: join(data, "rooms"),
@@ -371,7 +371,7 @@ async function testRoom(network: ReturnType<typeof installFixtureNetworkGuard>) 
     expect(
       cold.hasAcceptedInput(room.id, roomInputReceipt(event, event.clientMessageId, "phone")),
     ).toBe(true);
-    expect(events.filter((e) => e.type === "room.accepted")).toHaveLength(2);
+    expect(events.filter((e) => e.type === "session-v2/rooms/accepted")).toHaveLength(2);
     expect(
       history()
         .slice(3)
@@ -383,8 +383,8 @@ async function testRoom(network: ReturnType<typeof installFixtureNetworkGuard>) 
     ]);
 
     expect(await desktop.run({ op: "send", roomId: room.id, text: "approval" }, doc)).toBe(true);
-    await wait(() => roomEvents.some((event) => event.type === "ccRoom.approvalRequest"));
-    const requests = roomEvents.filter((event) => event.type === "ccRoom.approvalRequest");
+    await wait(() => roomEvents.some((event) => event.type === "session-v2/rooms/cli/approvalRequest"));
+    const requests = roomEvents.filter((event) => event.type === "session-v2/rooms/cli/approvalRequest");
     expect(requests).toHaveLength(1);
     const requestId = requests[0]!.req.requestId;
     const turnId = decisions.find("room-" + room.id, requestId)?.runId;

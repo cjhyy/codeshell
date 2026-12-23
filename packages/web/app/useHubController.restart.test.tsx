@@ -23,7 +23,7 @@ import { setApiProject, setApiWorkspace } from "./api-context.js";
 import { useHubController } from "./useHubController.js";
 
 type Request = { id: string; method: string; params: Record<string, unknown> };
-type Reply = { result?: unknown; error?: unknown; run?: { finish(): unknown } } | undefined;
+type Reply = { result?: unknown; error?: unknown; run?: { finish(rejection?: string): unknown } } | undefined;
 
 const hubProject = "fixture-hub-project";
 const sessionId = "restart-chat";
@@ -88,6 +88,7 @@ function realHub(root: string, running: (sessionId: string) => boolean) {
     return { sessions, index, input };
   };
   let stack = start();
+  let rejectNext = false;
   const fixtureConnection: HubSessionConnection = {};
   const stop = async () => {
     stack.input.close();
@@ -133,6 +134,7 @@ function realHub(root: string, running: (sessionId: string) => boolean) {
   };
   return {
     cwd,
+    rejectOnce() { rejectNext = true; },
     /** Waits until every read the Hub started has answered (index reads take real time). */
     async settled() {
       for (let quiet = 0, i = 0; quiet < 3 && i < 500; i++) {
@@ -174,7 +176,9 @@ function realHub(root: string, running: (sessionId: string) => boolean) {
       if (!reply) return undefined;
       if (reply.run) {
         onRun?.(reply.run);
-        return { id, result: reply.run.finish() };
+        const reason = rejectNext ? "settings changed" : undefined;
+        rejectNext = false;
+        return { id, result: reply.run.finish(reason) };
       }
       return { id, ...reply };
     },
@@ -468,11 +472,11 @@ async function unverifiedInput(
       socket().readyState = 1;
       socket().onopen?.();
     });
-  const attempt = async (text: string) => {
+  const attempt = async (text: string, queue?: boolean) => {
     await step(() => app().setDraft(text));
     let sent = false;
     await step(() => {
-      sent = app().send();
+      sent = app().send(queue ? { queue } : undefined);
     });
     return sent;
   };
@@ -552,6 +556,8 @@ async function unverifiedInput(
             result: { revision, sessions: [{ sessionId: id, running }] },
           });
       }),
+    rejectOnce: real.rejectOnce,
+    keys: () => writes.map(w => w.params.inputId),
     tasks: () => writes.map((write) => (write.params.input as { task: string }).task),
     rows: () => shownRows(app()),
     releaseReceipts: () =>
@@ -601,6 +607,108 @@ test("an accepted receipt does not unlock a Session the Host still runs", async 
   expect(f.app().chat.run).toBe("running");
   expect(await f.attempt("follow")).toBe(false);
   expect(f.tasks()).toEqual(["A"]);
+});
+
+test.each(["next", "retry"])("a rejected Hub head stays visible without blocking %s", async action => {
+  const f = await unverifiedInput(false, "held");
+  await f.status(true, 5);
+  await f.releaseReceipts();
+  expect(await f.attempt("refused", true)).toBe(true);
+  f.rejectOnce();
+  await f.status(false, 6);
+  const failed = f.app().turnQueue?.state?.entries[0];
+  expect(failed).toMatchObject({ status: "failed", retryable: true, ownDevice: true });
+  // The harness does not execute a subsequent run. Its receipt remains
+  // unknown, so exercise these two independent actions on fresh fixtures.
+  if (action === "next") expect(await f.attempt("next")).toBe(true);
+  else await f.step(() => f.app().turnQueue!.retry(failed!.id));
+  await f.status(false, 7);
+  await f.status(false, 8);
+  expect(f.tasks()).toEqual(["A", "refused", action === "next" ? "next" : "refused"]);
+  expect(new Set(f.keys()).size).toBe(3);
+});
+
+test.each(["claim", "submit-cancel", "submit-retry"])("Hub switches sessions with an outstanding queue %s", async phase => {
+  const f = await unverifiedInput(false, "held");
+  await f.status(true, 5);
+  await f.releaseReceipts();
+  expect(await f.attempt("waiting", true)).toBe(true);
+  const item = f.app().turnQueue!.state!.entries[0]!;
+  const socket = f.socket();
+  const normal = Socket.respond!;
+  const sent: unknown[] = [];
+  let delayed: Promise<unknown> | undefined;
+  const resolutions: unknown[] = [];
+  Socket.respond = (request, target) => {
+    const action = request.method === "session-v2/sessions/queue"
+      ? request.params.action as { kind: string; outcome?: string } : undefined;
+    if (action?.kind === "resolve") resolutions.push(action.outcome);
+    if (request.method === submit) {
+      sent.push(request.params.inputId);
+      if (phase !== "claim" && !delayed) {
+        // Lose the message after it leaves the page, before any Host reservation.
+        delayed = Promise.resolve({ id: request.id, error: { code: -32603, message: "unknown" } });
+        return;
+      }
+    }
+    const reply = normal(request, target);
+    if (action?.kind === "claim" && phase === "claim" && !delayed) {
+      // The real directory writer commits before the page gets its token.
+      delayed = Promise.resolve(reply);
+      return;
+    }
+    return reply;
+  };
+  await f.status(false, 6);
+  expect(delayed).toBeDefined();
+  const response = await delayed!;
+  await f.step(() => f.app().newSession());
+  expect(f.app().activeId).not.toBe(f.id);
+  expect(f.socket()).toBe(socket);
+  await f.step(() => socket.deliver(response));
+  expect(resolutions).toEqual([phase === "claim" ? "queued" : "unconfirmed"]);
+  expect(sent).toEqual(phase === "claim" ? [] : [item.clientMessageId]);
+  // Keep A busy on re-selection so we can inspect the actual stored head.
+  await f.status(true, 7);
+  await f.step(() => f.app().selectSession(f.id));
+  const head = f.app().turnQueue?.state?.entries[0];
+  expect(head).toMatchObject({ id: item.id, status: phase === "claim" ? "queued" : "uncertain" });
+  if (phase !== "claim") {
+    expect(head).toMatchObject({ removable: true, retryable: true });
+    await f.status(false, 8);
+    expect(sent).toEqual([item.clientMessageId]);
+    if (phase === "submit-retry") {
+      await f.step(() => f.app().turnQueue!.retry(item.id));
+      await f.releaseReceipts();
+      await f.status(false, 9);
+      expect(sent).toEqual([item.clientMessageId, item.clientMessageId]);
+      expect(f.tasks()).toEqual(["A", "waiting"]);
+      return;
+    }
+    await f.step(() => f.app().turnQueue!.cancel(item.id));
+    expect(f.app().turnQueue?.state?.entries ?? []).toEqual([]);
+    expect(f.tasks()).toEqual(["A"]);
+  } else {
+    expect(sent).toEqual([]);
+    await f.status(false, 8);
+    expect(f.tasks()).toEqual(["A", "waiting"]);
+  }
+  await f.status(false, 9);
+  expect(sent).toEqual([item.clientMessageId]);
+});
+
+test("explicitly queued Hub work waits for the new run to end and drains only once", async () => {
+  const f = await unverifiedInput(false, "held");
+  await f.status(true, 5);
+  expect(await f.attempt("blocked", true)).toBe(false);
+  await f.releaseReceipts();
+  expect(await f.attempt("follow", true)).toBe(true);
+  expect(f.tasks()).toEqual(["A"]);
+  expect(f.app().turnQueue?.state?.entries.map(e => e.text)).toEqual(["follow"]);
+  await f.status(false, 6);
+  expect(f.tasks()).toEqual(["A", "follow"]);
+  await f.status(false, 7);
+  expect(f.tasks()).toEqual(["A", "follow"]);
 });
 
 test("an accepted receipt does not undo a newer run start", async () => {

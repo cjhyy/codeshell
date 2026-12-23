@@ -8,6 +8,8 @@ import { setApiProject, setApiWorkspace } from "./api-context.js";
 import { hubSessionRows } from "./hub-session/rows.js";
 import type { HubSessionFeed } from "./hub-session/types.js";
 import { useTranscriptWindow } from "./useTranscriptWindow.js";
+import { HubQuickChat } from "./HubQuickChat.js";
+import type { HubSessionLink } from "./hub-session/link.js";
 import { WorkbenchTranscript } from "./WorkbenchTranscript.js";
 import type { WorkbenchController } from "./workbench-types.js";
 
@@ -134,6 +136,49 @@ const realFetch = globalThis.fetch;
 const realCreate = URL.createObjectURL;
 const realRevoke = URL.revokeObjectURL;
 let blobs: Blob[];
+
+test("Hub Quick Chat opens on demand and releases its own view on close", async () => {
+  const submitted: unknown[] = [];
+  let opens = 0;
+  let closes = 0;
+  const chat = {
+    view: { state: { optimistic: [], turns: [] } },
+    handle: {
+      async submit(input: { text: string }) {
+        submitted.push(input);
+        return { receipt: { status: "rejected", message: "permission changed" } };
+      },
+      async close() { closes++; },
+    },
+    kind: "open",
+  };
+  const link = {
+    async openQuickChat(id: string) {
+      expect(id).toBe("parent");
+      opens++;
+      return chat;
+    },
+    quickFeed: () => feed(),
+  } as unknown as HubSessionLink;
+  await act(async () => {
+    root.render(<HubQuickChat parent="parent" link={link} available />);
+  });
+  const action = () => nodes(container).filter((n) => n.tagName === "BUTTON").at(-1);
+  await click(action());
+  expect(opens).toBe(0);
+  expect(text(container)).toMatch(/临时保存|temporary chat/);
+  await click(action());
+  expect(opens).toBe(1);
+  const field = () => nodes(container).find((n) => n.tagName === "TEXTAREA");
+  await act(async () => props(field()).onChange({ target: { value: "side question" } }));
+  await click(action());
+  expect(submitted).toMatchObject([{ text: "side question" }]);
+  expect(text(container)).toContain("permission changed");
+  expect(props(field()).value).toBe("side question");
+  await click(buttons("×")[0]);
+  expect(closes).toBe(1);
+  expect(field()).toBeUndefined();
+});
 
 async function render(value: WorkbenchController) {
   await act(async () => {

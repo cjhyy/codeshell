@@ -124,7 +124,7 @@ test("Host restart does not reopen an external room until another authorized ope
     publish: () => undefined,
   });
   await rooms.phone({
-    type: "ccRoom.openSession",
+    type: "session-v2/rooms/cli/openSession",
     sessionId: "thread-v",
     cwd: "/repo",
     kind: "codex",
@@ -136,7 +136,7 @@ test("Host restart does not reopen an external room until another authorized ope
   rooms.disconnect();
   await rooms.connected();
   expect(calls.filter(([method]) => method === "rooms/phone").map(([, event]) => event)).toEqual([
-    expect.objectContaining({ type: "ccRoom.openSession", view: true }),
+    expect.objectContaining({ type: "session-v2/rooms/cli/openSession", view: true }),
   ]);
 });
 
@@ -607,6 +607,67 @@ class WorkerTestPort extends EventEmitter {
     this.emit("message", { data, ports: [] });
   }
 }
+
+test("only private restricted child runs can be admitted without a workbench", async () => {
+  const client = new DesktopHostWorkerClient({ entryPath: "/internal/worker" });
+  const port = new WorkerTestPort();
+  const accepted: string[] = [];
+  client.setIngress({
+    async prepare(request, current) {
+      current();
+      accepted.push(request.id);
+      return { type: "reply", result: true };
+    },
+    async settled() {},
+  });
+  client.bind(port);
+  for (const [id, sessionId, behaviorMode] of [
+    ["child", "qchat-host-owned", "quickChatRestricted"],
+    ["parent", "s-parent", "quickChatRestricted"],
+    ["unrestricted", "qchat-host-owned", "default"],
+  ]) {
+    port.notice({
+      type: "renderer-prepare",
+      call: 1,
+      request: {
+        id,
+        method: "agent/run",
+        quickChat: true,
+        sessionProtocol: 3,
+        params: { sessionId, behaviorMode },
+      },
+    });
+  }
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(accepted).toEqual(["child"]);
+});
+
+test("Quick Chat cleanup is limited to reserved children on the current Host port", async () => {
+  const client = new DesktopHostWorkerClient({ entryPath: "/internal/worker" });
+  const ready = Promise.withResolvers<void>();
+  const calls: string[] = [];
+  client.quickChatsReady = ready.promise;
+  client.disposeQuickChat = async (id) => { calls.push(id); };
+  const first = new WorkerTestPort();
+  const current = new WorkerTestPort();
+  client.bind(first);
+  client.bind(current);
+  expect(current.commands).toEqual([]);
+  ready.resolve();
+  await ready.promise;
+  expect(first.commands).toEqual([]);
+  expect(current.commands).toEqual([{ type: "quick-chat-ready" }]);
+  first.notice({ type: "quick-chat-dispose", call: 1, sessionId: "qchat-host-stale" });
+  current.notice({ type: "quick-chat-dispose", call: 2, sessionId: "s-parent" });
+  current.notice({ type: "quick-chat-dispose", call: 3, sessionId: "qchat-host-owned" });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(calls).toEqual(["qchat-host-owned"]);
+  expect(current.commands).toContainEqual(expect.objectContaining({
+    call: 2, admission: expect.objectContaining({ error: expect.anything() }),
+  }));
+  expect(current.commands).toContainEqual({ type: "renderer-admitted", call: 3,
+    admission: { type: "reply", result: true } });
+});
 
 test("only trusted mobile and Host submissions request a workbench mirror", () => {
   const client = new DesktopHostWorkerClient({ entryPath: "/owned/worker", buildEnv: () => ({}) });

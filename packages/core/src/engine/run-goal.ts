@@ -180,6 +180,14 @@ export function resolveRunGoal(args: {
       ? goalConfigFromLifecycle(storedLifecycle)
       : undefined;
   assertGoalContinuation(options?.goalContinuation, storedGoal, options?.goal, goalDisabled);
+  const questionKey = options?.goalContinuation?.questionKey;
+  if (questionKey !== undefined && (
+    storedLifecycle?.phase !== "waiting" || storedLifecycle.waitKind !== "user" ||
+    !storedLifecycle.question?.text || storedLifecycle.question.answer ||
+    questionKey !== JSON.stringify([
+      storedLifecycle.goalId, storedLifecycle.revision, storedLifecycle.question.text,
+    ])
+  )) throw Error("Goal question is no longer open. Refresh the session.");
   // A message somebody sent resumes a stopped goal, whatever stopped it. An
   // automatic continuation was refused above.
   if (
@@ -343,9 +351,12 @@ export function armRunGoalHook(args: {
         const runGoal = slots.getActivePersistedRunGoal() ?? persistedRunGoal;
         return runGoal ? persistGoalTerminal(session.state, runGoal, "completed") : true;
       },
-      onWaiting: (kind) => {
+      onWaiting: (kind, question) => {
         const runGoal = slots.getActivePersistedRunGoal() ?? persistedRunGoal;
-        return runGoal ? sessionManager.markGoalWaiting(session.state, runGoal, kind) : true;
+        return !runGoal || sessionManager.markGoalWaiting(
+          session.state, runGoal, kind,
+          question ? { question: { text: question }, runId: session.state.runId } : undefined,
+        );
       },
       // Re-read the persisted goal each turn so a mid-run 清除 (clearGoal
       // wrote state.json but this hook's frozen goal copy + the closure's

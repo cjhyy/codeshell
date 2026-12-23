@@ -3,6 +3,7 @@ import { sessionItemLimits } from "../session/item-fold/limits.js";
 import { utf8Length } from "../session/item-fold/utf8.js";
 import { createResponse, ErrorCodes, type RpcRequest } from "./types.js";
 import {
+  sessionPermissionModes,
   sessionV3CapabilityFields,
   sessionV3Methods,
   sessionV3Notifications,
@@ -10,6 +11,9 @@ import {
   sessionVersion3,
 } from "./session-v3.js";
 
+export type { LocalSessionPort, LocalSessionInput, LocalSessionResult, LocalSessionGoals } from "./session-local.js";
+export type { MobileClientEvent, MobileServerEvent, MobileTurnQueueState } from "./mobile-remote-types.js";
+export { sessionRoomWire } from "./session-rooms.js";
 export * from "./session-v3.js";
 export * from "./session-v3-items.js";
 // The fold is pure and dependency-free, so the Host projector, the live layer
@@ -84,6 +88,10 @@ export const sessionInputMethods = [
 export type SessionInputMethod = (typeof sessionInputMethods)[number];
 export const sessionInputConflict = -32022;
 export const sessionHistoryTooLarge = -32023;
+/** The operation was declined before handoff. The Session grant is still valid. */
+export const sessionOperationUnsupported = -32024;
+/** A draft was promoted, is busy, or its preparation proof no longer matches. */
+export const sessionDraftConflict = -32025;
 export const sessionUpgradeRequired = -32020;
 export const sessionDirectoryChanged = -32021;
 export const sessionAccessRevoked = -32010;
@@ -97,6 +105,11 @@ export type MobileHostReadMethod =
   | "initialize"
   | "session-v2/projects/list"
   | SessionInputMethod
+  | "session-v2/sessions/queue"
+  | "session-v2/sessions/inputCapabilities"
+  | "session-v2/sessions/openQuickChat"
+  | "session-v2/sessions/closeQuickChat"
+  | "session-v2/sessions/stop"
   | SessionHistoryReadMethod
   | SessionDirectoryMethod
   | typeof mobileReadWorkspaceFile;
@@ -223,6 +236,33 @@ export const mobileInputAttachmentBatch = {
     .max(4),
 };
 export type MobileInputAttachmentBatch = z.infer<typeof mobileInputAttachmentBatch.params>;
+const goalVersion = z.strictObject({
+  goalId: id,
+  revision: z.number().int().positive(),
+});
+/** An explicit change always names the version the author saw. A null
+ * expected version means "only if there is no live Goal". */
+export const sessionGoalAction = z.discriminatedUnion("kind", [
+  z.strictObject({
+    kind: z.literal("startGoal"),
+    objective: z.string().max(64 * 1024).refine((text) => !!text.trim()),
+    expected: goalVersion.nullable(),
+  }),
+  goalVersion.extend({ kind: z.literal("continueGoal") }),
+  goalVersion.extend({
+    kind: z.literal("answerGoal"),
+    questionKey: z.string().min(1).max(512 * 1024),
+  }).refine(({ questionKey, goalId, revision }) => {
+    try {
+      const parts: unknown = JSON.parse(questionKey);
+      return Array.isArray(parts) && typeof parts[2] === "string" && !!parts[2].trim() &&
+        parts[2].length <= 64 * 1024 && questionKey === JSON.stringify([goalId, revision, parts[2]]);
+    } catch {
+      return false;
+    }
+  }),
+]);
+export type SessionGoalAction = z.infer<typeof sessionGoalAction>;
 const inputReceipt = z.discriminatedUnion("status", [
   z.strictObject({ ...receiptScope, status: z.literal("accepted"), turnId: id }),
   z.strictObject({ ...receiptScope, status: z.enum(["unknown", "missing"]) }),
@@ -239,12 +279,151 @@ export function encodeSessionInputIntent({
   channel,
   input,
 }: Pick<SessionInput, "channel" | "input">) {
+  // The workbench regenerates the peer directory and loaded history on
+  // every attempt. Keep both on the wire, outside the user's input identity.
+  if (channel === "work") {
+    const { sessionMessageTargets: _targets, initialContext: _history, ...intent } = input;
+    input = intent;
+  }
   return JSON.stringify([channel, input], (_key, value: unknown) =>
     value && typeof value === "object" && !Array.isArray(value)
       ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
       : value,
   );
 }
+
+// Additional commands are probed after initialize. Older v3 peers strictly
+// validate both halves of the handshake, including the read method enum.
+const inputExtensions = [
+  "session-v2/sessions/queue",
+  "session-v2/sessions/runtimeCapabilities",
+  "session-v2/sessions/control",
+  "session-v2/sessions/inputCapabilities",
+  "session-v2/sessions/prepareDraft",
+  "session-v2/sessions/discardDraft",
+  "session-v2/sessions/openQuickChat",
+  "session-v2/sessions/closeQuickChat",
+  "session-v2/sessions/stop",
+] as const;
+const inputCommands = [...sessionInputMethods, ...inputExtensions] as const;
+const draftAddress = z.strictObject({ hostId: id, projectId: id, sessionId: id });
+const quickView = { ref: id, viewId: id };
+const quickChatId = z.string().max(128).regex(/^qchat-[a-zA-Z0-9-]+$/);
+const inputValue = z.json();
+const quickTarget = z.strictObject({ kind: z.literal("quickChat"), ref: id });
+/** Only user content crosses this boundary. Attachment ownership is verified
+ * by the authenticated transport before dispatch. */
+export const sessionQuickChatInput = z.strictObject({
+  target: quickTarget,
+  text: z.string().max(512 * 1024),
+  displayText: z.string().max(512 * 1024).optional(),
+  attachments: z.array(inputValue).optional(),
+}).refine((value) => !!value.text.trim() || !!value.attachments?.length);
+
+const legacyInput = z.strictObject({
+  ...receiptScope,
+  channel: z.enum(["work", "native", "external", "mobile"]),
+  input: z.record(z.string(), inputValue),
+});
+// Keep the shared input envelope for callers, while publishing each channel's
+// restrictions in the JSON schema as well as enforcing them on the wire.
+type LegacyInput = z.infer<typeof legacyInput>;
+const submitParams: z.ZodType<Omit<LegacyInput, "channel"> & {
+  channel: LegacyInput["channel"] | "session";
+}> = z.union([
+  legacyInput,
+  z.strictObject({
+    ...receiptScope,
+    sessionId: quickChatId,
+    channel: z.literal("session"),
+    input: sessionQuickChatInput,
+  }),
+]);
+
+// Session commands are additional v3 methods. Keep them out of the strict
+// read-method enum understood by already shipped clients.
+const runtimeCapabilities = z.strictObject({
+  permissionModes: z.array(z.enum(sessionPermissionModes)).min(1).max(sessionPermissionModes.length),
+  goal: z.boolean(),
+  answerRunningGoal: z.boolean(),
+  append: z.boolean(),
+  quickChat: z.boolean(),
+  effort: z.boolean(),
+  compact: z.boolean(),
+  handoff: z.boolean(),
+});
+// Queue commands share directory authority but do not expand the old hello enum.
+const queueItem = {
+  id: operationKey, inputId: operationKey, text: z.string().max(512 * 1024),
+  payload: z.record(z.string(), inputValue).optional(),
+};
+const queueFence = { generation: id, expected: revision };
+const queueAction = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("read") }),
+  z.strictObject({ kind: z.literal("enqueue"), generation: id,
+    item: z.strictObject(queueItem), priority: z.literal("goal").optional() }),
+  z.strictObject({ kind: z.literal("move"), ...queueFence, id: operationKey, to: revision }),
+  z.strictObject({ kind: z.literal("cancel"), ...queueFence, id: operationKey }),
+  z.strictObject({ kind: z.literal("retry"), ...queueFence, id: operationKey }),
+  z.strictObject({ kind: z.literal("pause"), ...queueFence }),
+  z.strictObject({ kind: z.literal("resume"), ...queueFence }),
+  z.strictObject({ kind: z.literal("claim"), ...queueFence, id: operationKey,
+    mode: z.enum(["offer", "send"]), relay: z.array(operationKey).min(1).max(19).optional() }),
+  z.strictObject({ kind: z.literal("resolve"), generation: id, id: operationKey, token: id,
+    outcome: z.enum(["queued", "delivered", "unconfirmed", "withdrawn"]) }),
+]);
+const queueSnapshot = z.strictObject({
+  hostId: id, sessionId: id, generation: id, version: revision, paused: z.boolean(),
+  token: id.optional(),
+  items: z.array(z.strictObject({
+    ...queueItem, mine: z.boolean(), createdAt: revision,
+    status: z.enum(["queued", "unconfirmed", "rejected"]),
+    removable: z.literal(true).optional(), retryable: z.literal(true).optional(),
+  })).max(20),
+});
+
+const goalExpected = { expectedGoalId: id, expectedRevision: revision };
+const control = z.discriminatedUnion("kind", [
+  z.strictObject({
+    kind: z.literal("append"),
+    expectedRunId: id,
+    inputId: operationKey,
+    id: operationKey,
+    text: z.string().max(512 * 1024),
+    queueOnly: z.literal(true).optional(),
+    attachments: z.array(inputValue).max(64).optional(),
+  }),
+  z.strictObject({ kind: z.literal("withdraw"), id: operationKey }),
+  z.strictObject({ kind: z.literal("stop"), expectedRunId: id.optional(), keepGoal: z.boolean().optional() }),
+  z.strictObject({ kind: z.literal("goalGet") }),
+  z.strictObject({ kind: z.literal("goalClear") }),
+  z.strictObject({ kind: z.literal("goalDelete"), ...goalExpected }),
+  z.strictObject({
+    kind: z.literal("goalUpdate"), ...goalExpected,
+    objective: z.string().min(1).max(512 * 1024).optional(),
+    paused: z.boolean().optional(),
+    interrupted: z.literal(true).optional(),
+  }).refine(action => !action.interrupted || (action.paused === false && action.objective === undefined)),
+  z.strictObject({
+    kind: z.literal("goalExtend"),
+    addTurns: revision.optional(),
+    addTokenBudget: revision.optional(),
+    addTimeBudgetMs: revision.optional(),
+    addStopBlocks: revision.optional(),
+  }),
+]);
+const controlResult = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("completed"), value: inputValue }),
+  z.strictObject({ kind: z.literal("inserted"), turnId: id }),
+  z.strictObject({ kind: z.literal("pending"), turnId: id }),
+  z.strictObject({ kind: z.literal("queued"), turnId: id }),
+  z.strictObject({ kind: z.literal("unsupported") }),
+  z.strictObject({ kind: z.literal("stale") }),
+  z.strictObject({ kind: z.literal("unknown") }),
+]);
+export type SessionRuntimeCapabilities = z.infer<typeof runtimeCapabilities>;
+export type SessionControl = z.infer<typeof control>;
+export type SessionControlResult = z.infer<typeof controlResult>;
 
 export const sessionV3 = {
   initialize: {
@@ -264,13 +443,51 @@ export const sessionV3 = {
       }),
     }),
   },
+  "session-v2/sessions/inputCapabilities": {
+    params: z.strictObject({ hostId: id }),
+    result: z.strictObject({ hostId: id, drafts: z.boolean(), goals: z.boolean(), quickChat: z.boolean() }),
+  },
+  "session-v2/sessions/prepareDraft": {
+    params: z.union([
+      draftAddress,
+      draftAddress.extend({
+        // Only an update can carry a proof. The port supplies it, never the UI.
+        draftId: id.optional(),
+        settings: z.strictObject({
+          model: z.string().min(1).max(512).optional(),
+          permission: z.enum(sessionPermissionModes).optional(),
+          effort: z.string().min(1).max(64).optional(),
+        }),
+      }),
+    ]),
+    result: draftAddress.extend({ draftId: id }),
+  },
+  "session-v2/sessions/discardDraft": {
+    params: draftAddress.extend({ draftId: id }),
+    result: z.strictObject({ discarded: z.literal(true) }),
+  },
+  "session-v2/sessions/openQuickChat": {
+    params: draftAddress.extend({ draftId: id.optional(), ref: id.optional() }),
+    result: z.discriminatedUnion("kind", [
+      draftAddress.extend({
+        kind: z.literal("open"),
+        childSessionId: quickChatId,
+        ...quickView,
+      }),
+      z.strictObject({ kind: z.literal("unsupported"), operation: z.literal("quickChat") }),
+    ]),
+  },
+  "session-v2/sessions/closeQuickChat": {
+    params: draftAddress.extend(quickView),
+    result: z.strictObject({ closed: z.literal(true) }),
+  },
+  "session-v2/sessions/stop": {
+    params: draftAddress.extend({ expectedRunId: id, target: quickTarget.optional() }),
+    result: z.strictObject({ stopped: z.boolean() }),
+  },
   "session-v2/sessions/submitInput": {
-    params: z.strictObject({
-      ...receiptScope,
-      channel: z.enum(["native", "external", "mobile"]),
-      input: z.record(z.string(), z.json()),
-    }),
-    result: z.strictObject({ receipt: inputReceipt, execution: z.json().optional() }),
+    params: submitParams,
+    result: z.strictObject({ receipt: inputReceipt }),
   },
   "session-v2/sessions/getInputReceipt": {
     params: inputKey.extend({
@@ -286,6 +503,26 @@ export const sessionV3 = {
     result: z.strictObject({ hostId: id, projects: z.array(project) }),
   },
   ...sessionV3Methods,
+  "session-v2/sessions/queue": {
+    params: z.strictObject({ hostId: id, sessionId: id, action: queueAction }),
+    result: queueSnapshot,
+  },
+  "session-v2/sessions/runtimeCapabilities": {
+    params: z.strictObject({
+      hostId: id,
+      model: z.string().min(1).max(512).nullable(),
+      target: z.union([
+        z.strictObject({ sessionId: id }),
+        z.strictObject({ projectId: id }),
+        z.strictObject({ noRepo: z.literal(true) }),
+      ]),
+    }),
+    result: z.strictObject({ hostId: id, capabilities: runtimeCapabilities.nullable() }),
+  },
+  "session-v2/sessions/control": {
+    params: z.strictObject({ hostId: id, sessionId: id, action: control }),
+    result: controlResult,
+  },
 } as const;
 export type SessionV3Method = keyof typeof sessionV3;
 export type SessionV3Params<M extends SessionV3Method> = z.infer<(typeof sessionV3)[M]["params"]>;
@@ -326,7 +563,7 @@ const hostV3Reads = [
   ...directoryMethods,
   ...sessionSubscriptionMethods,
 ] as const;
-const hostV3Methods = [...hostV3Reads, ...sessionInputMethods];
+const hostV3Methods = [...hostV3Reads, ...inputCommands];
 type SessionHostMethod = (typeof hostV3Methods)[number];
 
 /** Synchronous Hosts use the same enabled history subset here and in initialize. */
@@ -343,7 +580,7 @@ export function sessionHostMethodAvailable(
       (live === true && isSessionSubscriptionMethod(method)) ||
       (!!directory &&
         directoryMethods.some((name, i) => name === method && (directory.push || i < 3))) ||
-      sessionInputMethods.some((name) => name === method) ||
+      inputCommands.some((name) => name === method) ||
       (isSessionHistoryReadMethod(method) && Array.isArray(history) && history.includes(method)))
   );
 }
@@ -400,17 +637,18 @@ export class SessionNegotiation {
 
   methodAvailable(method: string): method is SessionHostMethod {
     if (!this.selected) return false;
-    return this.reads.has(method) || sessionInputMethods.some((name) => name === method);
+    if (method === "session-v2/sessions/queue") return !!this.readGrant(method);
+    return this.reads.has(method) || inputCommands.some((name) => name === method);
   }
 
   /** Continuous reads keep their grants. Each new hello retires session watches. */
   readGrant(method: string) {
-    return this.reads.get(method);
+    return this.reads.get(method === "session-v2/sessions/queue" ? "session-v2/sessions/updateSettings" : method);
   }
 
   /** A new hello may have completed while this request was awaiting the Host. */
   acceptsResult(method: string, result: unknown, grant?: symbol): boolean {
-    if (grant !== undefined && grant !== this.reads.get(method)) return false;
+    if (grant !== undefined && grant !== this.readGrant(method)) return false;
     if (!this.methodAvailable(method)) return false;
     validateSessionV3HostResult(method, result);
     return true;

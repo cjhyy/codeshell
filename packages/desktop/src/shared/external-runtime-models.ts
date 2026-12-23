@@ -211,8 +211,6 @@ export interface ExternalRuntimeModelEntry {
   supportsVision: boolean;
   /** Present on models from the approved local runtime directory. */
   runtimeId?: string;
-  permissionModes?: readonly ("plan" | "default")[];
-  supportsGoal?: boolean;
   presentationRevision?: string;
   /** When the current workspace's verified version needs to be checked again. */
   workspaceVersionExpiresAt?: number;

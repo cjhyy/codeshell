@@ -89,6 +89,7 @@ export function desktopDirectoryAuthority(
   }
   return {
     principal: ctx.principal,
+    connection: ctx.connection,
     permit: ctx.permit,
     assertCurrent: () => ctx.assertCurrent(),
     async projects(id) {

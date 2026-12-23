@@ -80,16 +80,18 @@ export function historyPorts() {
     );
     bindPort?.(port2);
     let next = 0;
+    const replies = new Map<unknown, (reply: RpcResponse) => void>();
+    port2.onmessage = ({ data }) => {
+      if ("method" in data) notices.push(data);
+      else replies.get(data.id)?.(data);
+    };
     return async (
       method: string,
       params: object,
       id: string | number = ++next,
     ): Promise<MobileSessionReadReply> => {
       const reply = await new Promise<RpcResponse>((resolve) => {
-        port2.onmessage = ({ data }) => {
-          if ("method" in data) notices.push(data);
-          else resolve(data);
-        };
+        replies.set(id, resolve);
         port2.postMessage({ jsonrpc: "2.0", method, params, id });
       });
       expect(reply.jsonrpc).toBe("2.0");
@@ -168,6 +170,7 @@ export function historyPorts() {
       recoverMobileProject: forbidden,
       inputReservation: forbidden,
       inputEvidence: forbidden,
+      rejectInput: forbidden,
     } satisfies SessionV2Storage;
     const grants = async () => [
       {
@@ -184,6 +187,8 @@ export function historyPorts() {
       workspace = true,
       directory = false,
       dispatch?: Parameters<typeof sessionV2Methods>[7],
+      commands?: Parameters<typeof sessionV2Methods>[9],
+      runtime?: import("./session-runtime.js").RuntimeBindings,
     ) {
       const service = new SessionDirectoryService({
         hostId: source.hostId,
@@ -214,15 +219,22 @@ export function historyPorts() {
               external: async () => [],
             }
           : undefined,
+        commands,
       );
       const server = new DesktopHostServer(
         "fixture",
         new Map([
           ["links/listLocalProviders", { run: () => [] }],
           ["agent/subscribe", { run: forbidden }],
+          ["agent/steer", { run: forbidden }],
+          ["agent/unsteer", { run: forbidden }],
+          ["agent/cancel", { run: forbidden }],
+          ["external/interrupt", { run: forbidden }],
+          ["external/yieldGoal", { run: forbidden }],
         ]),
         undefined,
         methods,
+        runtime,
       );
       const phone = (device = "a"): SessionReadAuthority => ({
         key: "mobile:" + device,
@@ -236,16 +248,17 @@ export function historyPorts() {
         methods.mobileRead(method, params, authority);
       return { server, phone, mobile, methods, desktop: connect(server, 1) };
     }
-    function turn(runId: string, text: string) {
+    function turn(runId: string, text: string, finish = true) {
       manager.startSessionRun(state, runId);
       const journal = new SessionOutputJournal(sessions, sessionId, runId);
       const events: StreamEvent[] = [
         { type: "session_started", sessionId, promptTokens: 0 },
         { type: "session_user_message", sessionId, clientMessageId: "ask-" + runId, text: "问题" },
         { type: "text_delta", text },
-        { type: "turn_complete", reason: "completed", text },
       ];
+      if (finish) events.push({ type: "turn_complete", reason: "completed", text });
       for (const event of events) journal.append({ ...event, runId });
+      return journal;
     }
     const switchWorkspace = () =>
       manager.setSessionWorkspace(sessionId, {

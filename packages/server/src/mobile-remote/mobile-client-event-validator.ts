@@ -59,7 +59,8 @@ export function parseMobileClientEvent(value: unknown): MobileClientEvent | unde
       break;
     }
     case "auth.device":
-      valid = boundedString(event.deviceId, MAX_ID_LENGTH) && boundedString(event.secretHash, 4096);
+      valid = (event.sessionRooms === undefined || event.sessionRooms === 1) &&
+        boundedString(event.deviceId, MAX_ID_LENGTH) && boundedString(event.secretHash, 4096);
       break;
     case "pair.complete":
       valid =
@@ -165,7 +166,9 @@ export function parseMobileClientEvent(value: unknown): MobileClientEvent | unde
         optionalBoundedString(event.name, MAX_NAME_LENGTH);
       break;
     case "run.stop":
-      valid = optionalBoundedString(event.sessionId, MAX_ID_LENGTH);
+      valid =
+        optionalBoundedString(event.sessionId, MAX_ID_LENGTH) &&
+        optionalBoundedString(event.expectedRunId, MAX_ID_LENGTH);
       break;
     case "approval.respond":
       valid =
@@ -191,12 +194,12 @@ export function parseMobileClientEvent(value: unknown): MobileClientEvent | unde
     case "ping":
       valid = true;
       break;
-    case "room.list":
+    case "session-v2/rooms/list":
       valid =
         event.includePendingApprovals === undefined ||
         typeof event.includePendingApprovals === "boolean";
       break;
-    case "room.projects":
+    case "session-v2/rooms/projects":
       valid = true;
       break;
     case "permission.setMode":
@@ -247,7 +250,7 @@ export function parseMobileClientEvent(value: unknown): MobileClientEvent | unde
             typeof event.expectedRevision === "number" &&
             optionalPositiveInteger(event.expectedRevision)));
       break;
-    case "room.create":
+    case "session-v2/rooms/create":
       valid =
         boundedPath(event.cwd) &&
         optionalBoundedString(event.name, MAX_NAME_LENGTH) &&
@@ -255,11 +258,11 @@ export function parseMobileClientEvent(value: unknown): MobileClientEvent | unde
         optionalMember(event.permissionMode, PERMISSION_MODES) &&
         optionalBoundedString(event.requestId, MAX_ID_LENGTH);
       break;
-    case "room.open":
-    case "room.close":
+    case "session-v2/rooms/open":
+    case "session-v2/rooms/close":
       valid = boundedString(event.roomId, MAX_ID_LENGTH);
       break;
-    case "room.check": {
+    case "session-v2/rooms/check": {
       const input = event.input;
       valid =
         Object.keys(event).every((k) =>
@@ -278,7 +281,7 @@ export function parseMobileClientEvent(value: unknown): MobileClientEvent | unde
             optionalMobileInputAttachments(input.attachments)));
       break;
     }
-    case "room.send":
+    case "session-v2/rooms/send":
       valid =
         optionalBoundedString(event.expectedSessionId, MAX_ID_LENGTH) &&
         event.turnModel === undefined &&
@@ -308,24 +311,24 @@ export function parseMobileClientEvent(value: unknown): MobileClientEvent | unde
         boundedString(event.entryId, MAX_ID_LENGTH) &&
         Object.keys(event).every((key) => ["type", "target", "entryId"].includes(key));
       break;
-    case "ccRoom.inspectApproval":
+    case "session-v2/rooms/cli/inspectApproval":
       valid =
         boundedString(event.roomId, MAX_ID_LENGTH) &&
         boundedString(event.requestId, MAX_ID_LENGTH) &&
         boundedString(event.readId, MAX_ID_LENGTH);
       break;
-    case "ccRoom.probe":
+    case "session-v2/rooms/cli/probe":
       valid =
         (event.force === undefined || typeof event.force === "boolean") &&
         optionalMember(event.kind, KINDS);
       break;
-    case "ccRoom.listSessions":
+    case "session-v2/rooms/cli/listSessions":
       valid =
         boundedPath(event.cwd) &&
         optionalMember(event.kind, KINDS) &&
         (event.all === undefined || typeof event.all === "boolean");
       break;
-    case "ccRoom.openSession":
+    case "session-v2/rooms/cli/openSession":
       valid =
         boundedString(event.sessionId, MAX_ID_LENGTH) &&
         boundedPath(event.cwd) &&
@@ -366,7 +369,7 @@ export function parseMobileClientEvent(value: unknown): MobileClientEvent | unde
             boundedString(event.prompt, 8000) &&
             (event.prompt as string).trim().length > 0));
       break;
-    case "ccRoom.takeOver":
+    case "session-v2/rooms/cli/takeOver":
       valid =
         boundedString(event.roomId, MAX_ID_LENGTH) &&
         boundedString(event.sessionId, MAX_ID_LENGTH) &&
@@ -375,7 +378,7 @@ export function parseMobileClientEvent(value: unknown): MobileClientEvent | unde
         KINDS.has(event.kind) &&
         boundedString(event.requestId, MAX_ID_LENGTH);
       break;
-    case "ccRoom.respondApproval":
+    case "session-v2/rooms/cli/respondApproval":
       valid =
         boundedString(event.roomId, MAX_ID_LENGTH) &&
         boundedString(event.requestId, MAX_ID_LENGTH) &&

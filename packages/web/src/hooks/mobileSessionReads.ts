@@ -11,6 +11,7 @@ import {
   type SessionInputKey,
   type SessionItem,
 } from "@cjhyy/code-shell-core/session-v2";
+import { watchQuickChat } from "../session/client.js";
 import { t, type WebTranslationKey } from "../i18n/translate.js";
 import type { RemoteKeyValueStore } from "../lib/platform.js";
 import {
@@ -112,6 +113,7 @@ type Selected = {
   error?: string;
   /** The socket this Session was opened and bound on. */
   bound?: MobileSessionPort;
+  quickViews?: Set<symbol>;
   scope?: Scope;
   loading?: { run: Promise<void>; port: MobileSessionPort; token: object };
 };
@@ -123,6 +125,7 @@ type Selected = {
  * Host is refused and nothing is read from it.
  */
 export class MobileSessionReads {
+  get queueClient() { return this.link.client; }
   private readonly link: MobileSessionLink;
   private creation?: { id: string; done: Promise<string | undefined>; finish(id?: string): void };
   private readonly inputs = new Map<string, SessionInputKey>();
@@ -285,7 +288,14 @@ export class MobileSessionReads {
       files: event.workFilePreview === 1,
     };
     this.identity = { hostId, deviceId };
+    const selected = this.selected;
+    // The shared client restores child references during connect(), before
+    // its ready event. Bind this same parent's selection on the new socket
+    // first. Main waits for its authorization before accepting the reattach.
+    const rebind = !changed && selected?.phase === "ready" && selected.quickViews?.size &&
+      !this.link.connection && send({ type: "session.select", sessionId: selected.sessionId });
     this.socket = this.link.connect(event, send);
+    if (selected && rebind) selected.bound = this.socket;
     this.publish();
   }
 
@@ -594,23 +604,15 @@ export class MobileSessionReads {
       return this.load(selected);
     const view = this.link.client.current;
     if (!view) return;
-    // A live producer can advance the journal between changes and subscribe.
-    // Recover from the last watermark, never by submitting the input again.
-    for (const delay of [50, 100, 200, 0]) {
-      try {
-        await view.refresh();
-        return;
-      } catch (error) {
-        if (!delay || errorCode(error) !== -32012) return this.publish();
-        await new Promise((resolve) => setTimeout(resolve, delay));
-        if (
-          !this.current(selected, port) ||
-          selected.bound !== port ||
-          this.link.client.current !== view ||
-          view.state.error !== error
-        )
-          return;
-      }
+    try {
+      await view.refresh({
+        retryWhile: () =>
+          this.current(selected, port) &&
+          selected.bound === port &&
+          this.link.client.current === view,
+      });
+    } catch {
+      if (this.current(selected, port)) this.publish();
     }
   }
 
@@ -716,17 +718,24 @@ export class MobileSessionReads {
 
   async submitInput(scope: Scope, inputId: string, input: SessionInput["input"]) {
     this.assertInputScope(scope);
-    if (this.inputs.has(inputId) || this.inputs.size >= MAX_INPUTS)
+    const prior = this.inputs.get(inputId);
+    if (prior && (prior.hostId !== scope.hostId || prior.sessionId !== scope.sessionId ||
+        prior.projectId !== scope.projectId || prior.operationId !== inputId))
+      throw new Error("Input identity conflict");
+    if (!prior && this.inputs.size >= MAX_INPUTS)
       throw new Error("Too many Session inputs await confirmation");
     const key: SessionInputKey = { ...scope, operationId: inputId, inputId };
     this.inputs.set(inputId, key);
     this.saveInputs();
     try {
-      const { receipt } = await this.link.client.submitInput({ ...key, channel: "mobile", input });
+      const { receipt } = await this.link.client.submitInput(
+        { ...key, channel: "mobile", input }, { previouslyPosted: !!prior },
+      );
       if (receipt.status === "accepted") this.accepted(scope.sessionId);
       return receipt;
     } catch (error) {
       const code = errorCode(error);
+      if (prior) throw error;
       if (notSent(error)) {
         this.forgetInput(inputId);
         throw new MobileInputNotSent("mobile.notice.sendConnectionChanged");
@@ -787,6 +796,40 @@ export class MobileSessionReads {
   }
 
   /** A catalog detail can coexist with the foreground conversation. */
+  openQuickChat = async (sessionId: string, visible: () => boolean) => {
+    const selected = this.selected;
+    const projectId = this.snapshot.selection?.projectId;
+    const bound = () => selected === this.selected && this.isBound(sessionId) &&
+      selected?.registered?.current() !== false && this.snapshot.selection?.projectId === projectId;
+    if (!selected || !projectId || !bound() || !visible())
+      throw new MobileInputNotSent("mobile.notice.chooseSession");
+    const panel = await watchQuickChat(this.link.client, { sessionId, projectId }, () => visible() && bound());
+    if (panel?.kind !== "open") return panel;
+    const { handle, view } = panel;
+    const token = Symbol();
+    const views = (selected.quickViews ??= new Set<symbol>());
+    views.add(token);
+    const current = () => views.has(token) && visible() && bound() &&
+      handle.connected() && !panel.client.isRevoked(panel.sessionId);
+    const check = () => {
+      if (!current()) throw new MobileInputNotSent("mobile.notice.selectionChanged");
+    };
+    return {
+      kind: "open" as const, view, current,
+      async submit(inputId: string, text: string) {
+        check();
+        return handle.submit({ operationId: inputId, inputId, text });
+      },
+      async stop(expectedRunId: string) {
+        check();
+        return handle.stop(expectedRunId);
+      },
+      async close() {
+        if (views.delete(token)) await handle.close();
+      },
+    };
+  };
+
   watchRoom(sessionId: string) {
     const client = this.link.client;
     const port = this.link.connection;

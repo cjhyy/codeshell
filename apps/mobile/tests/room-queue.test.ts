@@ -4,7 +4,7 @@ import { MobileMessageDraft } from "../src/message-draft";
 import { RoomQueueFrame, roomQueueView, sessionQueueView } from "../src/room-queue-view";
 import {
   invokeRoomQueueControl,
-  RoomQueueControlFence,
+  createSessionRooms,
 } from "../../../packages/web/src/hooks/roomQueueControl";
 import { MobileTurnQueue } from "../../../packages/server/src/mobile-remote/turn-queue";
 
@@ -85,7 +85,7 @@ test("stop, failed, uncertain and dispatching inputs use the Host's original res
 });
 
 test("the actual transport command cannot retarget to B, to a Session, or to an unconfirmed generation", () => {
-  const fence = new RoomQueueControlFence();
+  const fence = createSessionRooms();
   const sent: MobileClientEvent[] = [];
   const resume = (next: MobileTurnQueueState["target"]) =>
     fence.send({ type: "queue.resume", target: next }, () => {
@@ -109,7 +109,7 @@ test("the actual transport command cannot retarget to B, to a Session, or to an 
   fence.observe(snapshot({ epoch: "next-host", revision: 1 }));
   expect(fence.observe(snapshot({ revision: 99 }))).toBe(false);
   expect(click(snapshot({ revision: 99 }))).toBe(false);
-  fence.reset();
+  fence.connect(true);
   expect(click(snapshot({ revision: 9 }))).toBe(false);
   fence.observe(snapshot({ epoch: "restarted", revision: 9 }));
   expect(click(snapshot({ revision: 9 }))).toBe(false);
@@ -127,7 +127,7 @@ const backgroundTarget = (index: number) => ({
 
 for (const count of [127, 128, 160]) {
   test(`the selected room supports explicit resume and removal after ${count} other rooms update`, () => {
-    const fence = new RoomQueueControlFence();
+    const fence = createSessionRooms();
     const sent: MobileClientEvent[] = [];
     const send = (event: MobileClientEvent) =>
       fence.send(event, () => {
@@ -172,7 +172,7 @@ for (const count of [127, 128, 160]) {
 }
 
 test("switching rooms or resetting the socket releases the selected room's protection", () => {
-  const fence = new RoomQueueControlFence();
+  const fence = createSessionRooms();
   const other = backgroundTarget(-1);
   const state = snapshot();
   const send = () => true;
@@ -202,7 +202,7 @@ test("switching rooms or resetting the socket releases the selected room's prote
   expect(click(state)).toBe(false);
   expect(click(snapshot({ revision: 6 }))).toBe(true);
 
-  fence.reset();
+  fence.connect(true);
   expect(click(snapshot({ revision: 6 }))).toBe(false);
   fence.observe(snapshot({ epoch: "reconnected", revision: 1 }));
   for (let index = 0; index < 128; index++)

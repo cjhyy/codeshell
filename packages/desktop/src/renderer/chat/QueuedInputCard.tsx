@@ -11,6 +11,15 @@ import { useAttachmentDataUrl, type DisplayAttachment } from "./useAttachmentDat
 export interface QueuedInputPreview {
   text: string;
   attachments?: readonly DisplayAttachment[];
+  /** Sent, but no reply says whether it arrived. */
+  unconfirmed?: boolean;
+  rejected?: boolean;
+  removable?: boolean;
+  retryable?: boolean;
+  hostQueued?: boolean;
+  otherSender?: boolean;
+  paused?: boolean;
+  moveUp?: () => void;
 }
 
 interface Props {
@@ -19,6 +28,7 @@ interface Props {
   onGuide?: () => void;
   onClear?: () => void;
   onRemove?: (index: number) => void;
+  onResend?: (index: number) => void;
   onZoom: (items: LightboxItem[], index: number) => void;
 }
 
@@ -48,9 +58,19 @@ function previewOf(item: string | QueuedInputPreview) {
   return { text, inlineImages: decoded.images, attachments };
 }
 
-export function QueuedInputCard({ items, busy, onGuide, onClear, onRemove, onZoom }: Props) {
+export function QueuedInputCard({
+  items,
+  busy,
+  onGuide,
+  onClear,
+  onRemove,
+  onResend,
+  onZoom,
+}: Props) {
   const { t } = useT();
   if (items.length === 0) return null;
+  const paused = items.some(i => typeof i !== "string" && i.paused);
+  const shared = items.some(i => typeof i !== "string" && i.otherSender);
   return (
     <div
       className="mb-2 rounded-2xl border border-border/80 bg-background/80 px-3 py-2 shadow-sm"
@@ -63,7 +83,10 @@ export function QueuedInputCard({ items, busy, onGuide, onClear, onRemove, onZoo
           <span className="text-xs font-normal tabular-nums">{items.length}</span>
         </div>
         <div className="flex shrink-0 items-center gap-1">
-          {busy && onGuide && (
+          {paused && onGuide && (
+            <Button type="button" size="sm" variant="ghost" onClick={onGuide}>{t("chat.queue.resume")}</Button>
+          )}
+          {!paused && !shared && busy && onGuide && (
             <Button
               type="button"
               variant="ghost"
@@ -95,6 +118,7 @@ export function QueuedInputCard({ items, busy, onGuide, onClear, onRemove, onZoo
       <div className="flex flex-col gap-1">
         {items.map((item, i) => {
           const preview = previewOf(item);
+          const needsReview = typeof item !== "string" && (item.unconfirmed === true || item.rejected === true);
           const hasAttachments = preview.attachments.length > 0 || preview.inlineImages.length > 0;
           return (
             <div
@@ -102,6 +126,7 @@ export function QueuedInputCard({ items, busy, onGuide, onClear, onRemove, onZoo
               className="group/queued flex min-w-0 items-start gap-2 rounded-xl border border-border/70 bg-muted/30 px-3 py-2 text-sm text-foreground"
             >
               <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+                {typeof item !== "string" && item.otherSender && <span className="text-xs text-muted-foreground">{t("chat.queue.remote")}</span>}
                 {preview.text && (
                   <div className="line-clamp-2 min-w-0 whitespace-pre-wrap break-words">
                     {preview.text}
@@ -141,8 +166,34 @@ export function QueuedInputCard({ items, busy, onGuide, onClear, onRemove, onZoo
                     {t("chat.queue.attachmentsDeferredHint")}
                   </span>
                 )}
+                {needsReview && (
+                  <span
+                    className="flex items-center gap-1 text-xs text-status-warn"
+                    data-queued-unconfirmed={item.unconfirmed}
+                    data-queued-rejected={item.rejected}
+                    title={t(item.rejected ? "chat.queue.rejected" : "chat.queue.unconfirmedTitle")}
+                  >
+                    {t(item.rejected ? "chat.queue.rejected" :
+                      item.removable ? "chat.queue.orphaned" : "chat.queue.unconfirmed")}
+                    {onResend && !item.otherSender && (!item.hostQueued || item.retryable) && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className="h-5 px-1.5 text-xs"
+                        onClick={() => onResend(i)}
+                      >
+                        {t("chat.queue.resend")}
+                      </Button>
+                    )}
+                  </span>
+                )}
               </div>
-              {onRemove && (
+              {i > 0 && typeof item !== "string" && item.moveUp && !needsReview && (
+                <Button type="button" size="icon" variant="ghost" className="size-6"
+                  aria-label={t("chat.queue.moveUp", { index: i + 1 })} onClick={item.moveUp}>↑</Button>
+              )}
+              {onRemove && (!needsReview || !item.hostQueued || item.rejected || item.removable) && (
                 <Button
                   type="button"
                   variant="ghost"

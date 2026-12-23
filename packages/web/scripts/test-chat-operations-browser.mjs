@@ -174,6 +174,7 @@ sockets.on("connection", (socket) => {
     if (
       method === "initialize" ||
       (method.startsWith("session-v2/") &&
+        method !== "session-v2/sessions/control" &&
         method !== hubSubmit &&
         method !== "session-v2/sessions/getInputReceipt")
     ) {
@@ -198,7 +199,7 @@ sockets.on("connection", (socket) => {
       method === hubSubmit &&
       params.hostId === hubHost &&
       params.projectId === hubProject &&
-      params.channel === "native" &&
+      params.channel === "work" &&
       owned(params.sessionId)
     ) {
       const key = JSON.stringify(inputKey(params));
@@ -237,9 +238,10 @@ sockets.on("connection", (socket) => {
           running: sessions.find((s) => s.sessionId === sessionId).running,
         })),
       });
-    if (method === "agent/cancel") {
+    if (method === "session-v2/sessions/control" && params.action.kind === "stop" &&
+      params.hostId === hubHost && owned(params.sessionId)) {
       if (holdCancel) return heldCancels.push({ socket, request });
-      return reply(socket, id, {});
+      return reply(socket, id, { kind: "completed", value: { ok: true, stopped: true } });
     }
     if (method === "agent/approve") {
       if (holdDecision) return heldDecisions.push({ socket, request });
@@ -387,7 +389,7 @@ try {
   await stop.click();
   await until(() => heldCancels.length === 1);
   cancellation = heldCancels.shift();
-  reply(cancellation.socket, cancellation.request.id, {});
+  reply(cancellation.socket, cancellation.request.id, { kind: "completed", value: { ok: true, stopped: true } });
   const run = heldRuns.shift();
   admit(run);
   notify("serve/sessionStatus", { sessionId: "second", running: false });

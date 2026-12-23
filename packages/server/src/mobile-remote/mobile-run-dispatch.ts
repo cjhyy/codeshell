@@ -12,7 +12,14 @@ export interface MobileRunRequest {
 
 export type MobileRunAcceptance =
   | { ok: true }
-  | { ok: false; message: string; code?: number; uncertain?: true };
+  | {
+      ok: false;
+      message: string;
+      code?: number;
+      uncertain?: true;
+      /** The worker replied to this run and never accepted its input. */
+      answered?: true;
+    };
 
 /** Inject agent/run and wait for its request-correlated validation/queue acknowledgement. */
 export function injectMobileRunAndAwaitAcceptance(
@@ -36,7 +43,7 @@ export function injectMobileRunAndAwaitAcceptance(
           id?: unknown;
           method?: unknown;
           params?: { requestId?: unknown };
-          result?: unknown;
+          result?: { reason?: unknown; replayed?: unknown; text?: unknown } | null;
           error?: { message?: unknown; code?: unknown };
         };
         if (message.method === "agent/runAccepted" && message.params?.requestId === request.id) {
@@ -52,6 +59,18 @@ export function injectMobileRunAndAwaitAcceptance(
                 ? message.error.message
                 : "worker rejected the run",
             ...(typeof message.error.code === "number" ? { code: message.error.code } : {}),
+            answered: true,
+          });
+        } else if ("result" in message && request.params.sessionInputToken !== undefined) {
+          // Core announces every Session input it records. This one ended without that.
+          const { reason, replayed, text } = message.result ?? {};
+          const detail = typeof text === "string" ? text.replace(/^ERROR:\s*/, "").trim() : "";
+          finish({
+            ok: false,
+            message: detail || "消息没有发送，请重试。",
+            ...(replayed || reason === "replay_incomplete"
+              ? { uncertain: true as const }
+              : { answered: true as const }),
           });
         } else if ("result" in message) {
           // Compatibility fallback if an older/embedded worker completes before

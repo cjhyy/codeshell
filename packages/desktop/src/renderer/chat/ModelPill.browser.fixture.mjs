@@ -224,7 +224,9 @@ try {
   async function boot(width = 320, height = 360, lang = "en", extra = {}) {
     await resize(width, height);
     await page.evaluate((props) => window.renderFixture(props), { lang, ...extra });
-    await trigger().waitFor();
+    if (extra.variant === "quickChat")
+      await page.locator('[data-composer-index="0"]').getByRole("textbox").waitFor();
+    else await trigger().waitFor();
     await frames(page);
   }
   async function opened(index = 0, key = "model-0", keyboard = "Enter") {
@@ -650,14 +652,10 @@ try {
     await closed(1);
     await record("multiple-composer-isolation");
     await boot(390, 360, "en", { variant: "quickChat" });
-    await opened();
-    await page.keyboard.press("End");
-    await page.keyboard.press("Enter");
-    await closed();
-    assert.deepEqual(await page.evaluate(() => window.calls), [
-      { index: 0, key: "model-29", same: true },
-    ]);
-    await record("quick-chat-selection");
+    // Quick Chat inherits the parent settings. Only the main composer may edit them.
+    assert.equal(await trigger().count(), 0);
+    assert.deepEqual(await page.evaluate(() => window.calls), []);
+    await record("quick-chat-inherits-model");
     await boot(1280, 700);
     await opened();
     await page.keyboard.press("End");

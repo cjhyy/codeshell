@@ -65,6 +65,8 @@ import type {
   RegisteredSource,
   SessionMeta,
 } from "./services/session-directory-writes.js";
+import { SessionApprovals, type ApprovalRoute, type ApprovalSubmission } from "./services/session-approvals.js";
+import { SessionWorkerApprovals, type WorkerApprovalRoute } from "./services/session-worker-approvals.js";
 import {
   announcedDecision,
   decisionEventPublisher,
@@ -76,17 +78,53 @@ import {
   type LiveDecision,
   type SessionPending,
 } from "./services/session-live-decisions.js";
+import { quickChatSnapshots } from "./services/quick-chat-snapshots.js";
+import { createNativeQuickChatSnapshot, nativeQuickChatStopResult, type NativeQuickChatSnapshot } from "./services/native-quick-chat.js";
+import { QuickChatService, type QuickChatClient, type QuickChatRuntime, type QuickChatStorage } from "./services/session-quick-chat-service.js";
+import { isHostQuickChatId } from "./services/session-files.js";
+import type { QuickChatAccess, QuickChatGrant, QuickChatParent, QuickChatTarget } from "./services/session-quick-chats.js";
 import {
   SessionV2Directory,
   type SessionDirectoryWriteAccess,
   type SessionV2Registration,
 } from "./services/session-v2-directory.js";
+import { openLocalSession } from "./services/session-local.js";
+import { SessionRuntime, type SessionRuntimeAdapter, nativeSessionCapabilities } from "./services/session-runtime.js";
+import {
+  goalRunFields,
+  awaitInputAcceptance,
+  SessionCommandQueue,
+  SessionCommandStopped,
+  submitSessionInput,
+  type SessionCommandSlot,
+  type SessionInputOutcome,
+  type SessionInputProgress,
+  type SessionInputSubmission,
+} from "./services/session-input-submission.js";
 
 export {
   readSessionAttachment,
   type SessionAttachmentRead,
 } from "./services/session-attachment.js";
 export {
+  SessionApprovals,
+  type ApprovalRoute,
+  type ApprovalSubmission,
+  SessionWorkerApprovals,
+  type WorkerApprovalRoute,
+  openLocalSession,
+  SessionRuntime,
+  type SessionRuntimeAdapter,
+  nativeSessionCapabilities,
+  goalRunFields,
+  awaitInputAcceptance,
+  SessionCommandQueue,
+  SessionCommandStopped,
+  submitSessionInput,
+  type SessionCommandSlot,
+  type SessionInputOutcome,
+  type SessionInputProgress,
+  type SessionInputSubmission,
   SessionDirectoryService,
   DirectoryError,
   directoryMethods,
@@ -137,6 +175,19 @@ export {
   sessionSettingDefaults,
   settingDefaultsLayer,
   SessionV2Directory,
+  QuickChatService,
+  quickChatSnapshots,
+  createNativeQuickChatSnapshot,
+  nativeQuickChatStopResult,
+  type NativeQuickChatSnapshot,
+  type QuickChatClient,
+  type QuickChatRuntime,
+  type QuickChatStorage,
+  isHostQuickChatId,
+  type QuickChatAccess,
+  type QuickChatGrant,
+  type QuickChatParent,
+  type QuickChatTarget,
   type DirectorySource,
   type DirectoryWrite,
   type RegisteredSource,

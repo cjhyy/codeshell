@@ -86,7 +86,6 @@ test("recovery holds pending launch and steer payloads until explicit fresh-ID c
       setGoalOverrides: noop,
       modelOverrides: {},
       setModelOverrides: noop,
-      quickChatDefaultModelKey: null,
       workbenchModelRoute: (target) =>
         target === bucket ? { key: "fixture-native" } : { reason: "reselect" },
       externalHandoffPending: false,

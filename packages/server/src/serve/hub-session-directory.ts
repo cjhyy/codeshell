@@ -6,6 +6,7 @@ import {
   type SessionV3Result,
 } from "@cjhyy/code-shell-core/session-v2";
 import {
+  isHostQuickChatId,
   DirectoryError,
   directoryMethods,
   directoryModels,
@@ -30,6 +31,7 @@ type Options = {
   authorize?(
     address: { hostId: string; sessionId: string },
     login: HubHistoryLogin,
+    connection: HubSessionConnection,
   ):
     | {
         context: {
@@ -50,6 +52,7 @@ type Options = {
   index(): Pick<SessionIndex, "projectDirectory" | "readHistory"> &
     Partial<Pick<SessionIndex, "changed">>;
 };
+export type HubViewConnection = { login: HubHistoryLogin; signal: AbortSignal };
 type Socket = {
   login: HubHistoryLogin;
   send(line: string, drained?: () => void): boolean;
@@ -81,6 +84,8 @@ export function hubDirectory(options: Options) {
     refresh: (ids: string[]) => service.refresh(ids),
   });
   function connect(connection: HubSessionConnection, socket: Socket) {
+    const lifetime = new AbortController();
+    const quickChat: HubViewConnection = { login: socket.login, signal: lifetime.signal };
     const current = () =>
       connection.version === 3 && options.current() && socket.login.isAuthorized();
     const principal = "hub:" + socket.login.username;
@@ -121,6 +126,7 @@ export function hubDirectory(options: Options) {
       };
       return {
         principal,
+        connection: lifetime.signal,
         assertCurrent,
         async projects(id) {
           assertCurrent();
@@ -131,7 +137,8 @@ export function hubDirectory(options: Options) {
             throw new DirectoryError(sessionAccessRevoked, "会话访问已失效");
           return { ids: [projectId], scope: JSON.stringify([principal, projectId, rootId]) };
         },
-        async authorize(row, _write, model) {
+        async authorize(row, write, model) {
+          if (write && isHostQuickChatId(row.sessionId)) return;
           if (row.projectId !== projectId || row.rootId !== rootId) return;
           try {
             const root = realpathSync(workspaceCwd);
@@ -182,7 +189,7 @@ export function hubDirectory(options: Options) {
             send: (notice) => flow.send(notice),
             resync: () => flow.resync(),
             read: async (params, refresh) => {
-              const grant = options.authorize!(params, socket.login);
+              const grant = options.authorize!(params, socket.login, connection);
               const assertCurrent = () => {
                 if (!grant?.valid())
                   throw new DirectoryError(sessionAccessRevoked, "会话访问已失效");
@@ -211,6 +218,7 @@ export function hubDirectory(options: Options) {
       snapshot: (project) => service.snapshot(authority(directoryMethods.subscribe), project),
     });
     return {
+      quickChat,
       open: socket.decisions && {
         service,
         decisions: socket.decisions,
@@ -223,6 +231,7 @@ export function hubDirectory(options: Options) {
         sessions?.close();
       },
       disconnect() {
+        lifetime.abort();
         subscriptions.close();
         sessions?.close();
         flow.close();

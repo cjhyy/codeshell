@@ -1,3 +1,4 @@
+import type { QuickChatService } from "@cjhyy/code-shell-host/session-v2";
 import type { StateStorage } from "@cjhyy/code-shell-core/internal/storage";
 import {
   archiveDiskSession,
@@ -18,6 +19,7 @@ export function sessionFileOperations(
   /** Output runs on its own lane; let in-flight appends land before files move. */
   drainOutput: () => Promise<void> = async () => {},
   release?: (sessionId: string) => Promise<void>,
+  quickChats?: Pick<QuickChatService, "deleteParent">,
 ) {
   const route = (command: Command) => async (input: Change, grant: BusinessGrant) => {
     const db = await storage;
@@ -50,8 +52,7 @@ export function sessionFileOperations(
     } finally {
       if (fence) await db.request("session-v2/directory", { kind: "cancel", token: fence });
     }
-    // A closed Quick Chat leaves nothing behind: its Host rows go with its files.
-    // An ordinary Session keeps its rows for now (TODO B-41).
+    // Private views use the dedicated quick-chat sweep after file removal.
     if (command === "sessions/deleteFiles" && isQuickChatSessionId(input.sessionId)) {
       grant.assertCurrent();
       if (!(await db.request<boolean>(purgeQuickChatsCommand, input.sessionId)))
@@ -59,9 +60,15 @@ export function sessionFileOperations(
     }
     await changed(input.sessionId);
   };
+  const remove = route("sessions/deleteFiles");
   return {
     "sessions/archive": route("sessions/archive"),
-    "sessions/deleteFiles": route("sessions/deleteFiles"),
+    async "sessions/deleteFiles"(input: Change, grant: BusinessGrant) {
+      grant.assertCurrent();
+      assertDesktopSessionId(input.sessionId);
+      if (!quickChats || isQuickChatSessionId(input.sessionId)) return remove(input, grant);
+      return quickChats.deleteParent(input.sessionId, () => remove(input, grant));
+    },
   };
 }
 
@@ -70,9 +77,9 @@ export async function changeSessionFiles(
   root: string,
   command: Command,
   operation: { input: Change; permit: Int32Array; fence?: string },
-  directory?: Pick<
+  directory: Pick<
     import("@cjhyy/code-shell-host/session-v2").SessionV2Directory,
-    "archiveRegistered"
+    "archiveRegistered" | "deleteSession"
   >,
 ) {
   const { sessionId, archivedAt } = operation.input;
@@ -82,6 +89,8 @@ export async function changeSessionFiles(
   claimBusinessCommit(operation.permit);
   if (command === "sessions/archive")
     await archiveDiskSession(sessionId, archivedAt, root, directory, operation.fence);
+  else if (!isQuickChatSessionId(sessionId))
+    await directory.deleteSession(sessionId, () => deleteSessionDir(sessionId, root));
   else await deleteSessionDir(sessionId, root);
   return true;
 }

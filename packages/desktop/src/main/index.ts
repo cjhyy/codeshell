@@ -5,7 +5,7 @@ import { registerPerfDebugIpc } from "./perf-debug/index.js";
 import { createMimiRuntimeShell } from "./shell/mimi-runtime.js";
 import { dispatchGatewayPetChat } from "./shell/mimi-gateway.js";
 import { trustedMimiWindows } from "./shell/mimi-windows.js";
-import { assertQuickChatClaim, registerSessionLifecycle } from "./shell/session-lifecycle.js";
+import { registerSessionLifecycle } from "./shell/session-lifecycle.js";
 import { createDesktopTaskInbox } from "./shell/task-inbox.js";
 import { createMobileMimiSettings } from "./mobile-mimi-settings.js";
 import { createMimiPresenceShell } from "./shell/mimi-presence.js";
@@ -73,6 +73,7 @@ import { sessionRouteHandler } from "./pet/session-bridge-wiring.js";
 import { installedThemeToPack } from "./theme-pack-conversion.js";
 import { themeImportDialogOptions } from "./theme-import-dialog.js";
 import { SafeStorageCipher } from "./credential-cipher.js";
+import { isHostQuickChatId } from "@cjhyy/code-shell-host/session-v2";
 import { createDesktopModelRequestSigner } from "./model-request-signing-service.js";
 import { McpOAuthService, type McpOAuthLoginInput } from "./mcp-oauth-service.js";
 import { LinkDeviceOAuthBroker } from "./link-device-oauth.js";
@@ -97,7 +98,6 @@ import {
   type GatewayControlEventInput,
 } from "./im-gateway-control-server.js";
 import { registerImGatewayIpc } from "./im-gateway-ipc.js";
-import { QuickChatOwnershipRegistry } from "./quick-chat-ownership.js";
 import { revealInFinder, openPath } from "./desktop-services.js";
 import { registerDesktopOutputHistoryHost } from "./session-output-history-host.js";
 import * as backgroundWork from "./cc-room/background-work-ipc.js";
@@ -365,7 +365,6 @@ let mcpOAuthService: McpOAuthService | null = null;
 const linkDeviceOAuthBroker = new LinkDeviceOAuthBroker();
 const managedCliInstallJobs = new Map<string, Promise<ManagedCliInstallResult>>();
 
-const quickChatOwnership = new QuickChatOwnershipRegistry();
 
 function getMcpOAuthService(): McpOAuthService {
   if (!mcpOAuthService) {
@@ -547,23 +546,6 @@ async function createWindow(): Promise<BrowserWindow> {
           serverUrl: req.serverUrl,
           forceRefresh: req.forceRefresh,
         }),
-      {
-        begin: ({ sessionId, ownerId, claimId }) =>
-          quickChatOwnership.beginFork(sessionId, ownerId, claimId),
-        settle: async ({ sessionId, ownerId, claimId, succeeded }) => {
-          await quickChatOwnership.settleFork(sessionId, ownerId, claimId, succeeded, () =>
-            deleteDesktopSession(sessionId),
-          );
-        },
-        isClaimActive: ({ sessionId, ownerId, claimId }) =>
-          quickChatOwnership.isClaimActive(sessionId, ownerId, claimId),
-        created: ({ sessionId }) =>
-          desktopHost
-            .callBusiness("sessions/quickChatCreated", { sessionId })
-            .catch((error) =>
-              dlog("bridge", "quick_chat.fork_register_failed", { error: String(error) }),
-            ),
-      },
       async (input) =>
         (await cron.call("create", input as unknown as CreateAutomationInput)) as unknown as Record<
           string,
@@ -577,7 +559,8 @@ async function createWindow(): Promise<BrowserWindow> {
           (await safeStorage.isAsyncEncryptionAvailable()) &&
           (process.platform !== "linux" ||
             !["basic_text", "unknown"].includes(safeStorage.getSelectedStorageBackend())),
-        hasActiveEphemeralOwner: (sessionId) => quickChatOwnership.hasActiveOwner(sessionId),
+        hasActiveEphemeralOwner: (sessionId) =>
+          isHostQuickChatId(sessionId) && desktopHost.callBusiness("sessions/quickChatRunning", { sessionId }),
         hasActiveHostTaskOwner: (sessionId) => panelAppBridge.hasActiveAgentTaskOwner(sessionId),
       }),
       captureLinkAccount,
@@ -1017,9 +1000,8 @@ const deleteDesktopSession = registerSessionLifecycle({
   bridge: () => bridge,
   external: () => externalRuntime.control,
   deleted: (id) => taskInboxService.sessionIntent({ type: "sessionDeleted", sessionId: id }),
-  quickChatOwnership,
-  quickChatsReady: nativeStartup.quickChatsReady,
 });
+desktopHost.setQuickChatDisposal(deleteDesktopSession, nativeStartup.quickChatsReady);
 
 // Is a usable git binary available (PATH, or the configured git.path)? The
 // marketplace UI uses this to show an "install Git" banner up front instead of
@@ -1080,12 +1062,7 @@ ipcMain.handle("themes:uninstall", async (_e, id: string) => {
   return { ok: true };
 });
 
-registerAttachmentsIpc({
-  host: desktopHost,
-  quickChatOwnership,
-  deleteDesktopSession,
-  assertQuickChatClaim,
-});
+registerAttachmentsIpc({ host: desktopHost });
 registerAgentsMediaIpc({ host: desktopHost, mainWindows, mediaPreviewService });
 registerSkillsMcpIpc({ host: desktopHost, getMcpOAuthService });
 registerModelCatalogIpc(desktopHost);
@@ -1157,6 +1134,7 @@ desktopHost.setExternalAdmission((request, check) =>
     request.identity.webContentsId,
     check,
     request.sessionProtocol,
+    request.draftToken,
   ),
 );
 const { sweepStaleWorktrees } = registerGitReviewIpc({

@@ -196,6 +196,9 @@ export const chat = {
       },
       queue: {
         heading: "后续变更",
+        moveUp: "将第 {index} 条上移",
+        resume: "继续发送",
+        remote: "来自其他设备",
         guideAllAria: "打断当前轮，并把全部后续变更合并发送",
         guideAllTitle: "打断当前轮，并把全部后续变更合并成一条立即发送",
         guideAll: "全部引导",
@@ -206,6 +209,12 @@ export const chat = {
         removeItem: "删除",
         attachmentsDeferred: "这条后续变更包含附件，将在当前轮结束后作为下一条消息发送。",
         attachmentsDeferredHint: "附件将在本轮结束后随这条一起发送",
+        unconfirmed: "未确认是否送达",
+        rejected: "已拒绝，未执行",
+        orphaned: "送达未确认，请核对记录。移除不会撤销已执行的操作。",
+        unconfirmedTitle:
+          "连接中断，没有收到结果。系统不会自动重发，请核对会话后决定重新发送或删除。",
+        resend: "重新发送",
       },
       anchors: {
         diff: "审查",
@@ -621,6 +630,9 @@ export const chat = {
       },
       queue: {
         heading: "Follow-up changes",
+        moveUp: "Move item {index} up",
+        resume: "Resume queue",
+        remote: "From another device",
         guideAllAria: "Interrupt the current turn and merge all follow-up changes to send",
         guideAllTitle:
           "Interrupt the current turn and merge all follow-up changes into one message sent immediately",
@@ -634,6 +646,12 @@ export const chat = {
           "This queued follow-up includes attachments and will be sent after the current turn.",
         attachmentsDeferredHint:
           "Attachments will be sent with this message after the current turn",
+        unconfirmed: "Delivery not confirmed",
+        rejected: "Rejected before execution",
+        orphaned: "Delivery unknown. Check history. Removing this entry cannot undo an action.",
+        unconfirmedTitle:
+          "The connection dropped before a reply arrived. This is never resent automatically; check the conversation, then resend or delete it.",
+        resend: "Resend",
       },
       anchors: {
         diff: "Review",

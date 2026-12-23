@@ -1,3 +1,5 @@
+import { SessionLifecycle } from "@cjhyy/code-shell-session-client";
+import type { ExternalSendResult } from "../shared/session-transport.js";
 import type { WorkspaceVersionRequest } from "../shared/workspace-runtime-version.js";
 
 type ExternalStartReceipt = {
@@ -51,6 +53,7 @@ import type { ExternalWorkbenchMethod } from "../shared/external-runtime-rpc";
 import { normalizeStreamEnvelope } from "../shared/stream-envelope";
 import { contextBridge, ipcRenderer, webFrame, webUtils, type IpcRendererEvent } from "electron";
 import {
+  type StopOptions,
   cancelSessionRun,
   subscribeExternalRuntimeSessionState,
 } from "./external-runtime-session-state";
@@ -80,6 +83,7 @@ import { createPreloadRpcIdFactory, takePreloadRpcResponse } from "./rpc-identit
 import {
   externalDecisionPayload,
   kernelApproveParams,
+  keepWaitingParams,
   readApprovalSubmission,
 } from "./approval-submission";
 import { rpcResult } from "./rpc-result";
@@ -597,10 +601,11 @@ function externalRequest<T>(
   return desktopHost ? desktopHost.externalRuntime<T>(method, params, legacy) : legacy();
 }
 
-function submitExternal<T>(payload: Record<string, unknown>): Promise<T> {
+function submitExternal(payload: Record<string, unknown>): Promise<ExternalSendResult> {
   const { projectId: _project, ...input } = payload;
-  const send = () => externalRequest<T>("external/send", input, input);
-  return desktopHost ? desktopHost.submitWorkInput("external", payload, send) : send();
+  return desktopHost
+    ? desktopHost.submitWorkInput("external", payload)
+    : externalRequest<ExternalSendResult>("external/send", input, input);
 }
 
 function externalModels(
@@ -625,6 +630,7 @@ function externalModels(
 }
 
 const configurationHost = desktopHostRoutes.configuration === "host" ? desktopHost : undefined;
+const lifecycle = new SessionLifecycle();
 const workbenchRooms = createWorkbenchRooms(desktopHost);
 function writeWorkbench<K extends WorkbenchEdit>(
   method: K,
@@ -653,6 +659,10 @@ const agentHost = desktopHostRoutes.agentStream === "host" ? desktopHost : undef
 agentHost?.onStreamEvent((env) => streamListeners.forEach((listener) => listener(env)));
 
 if (desktopHost) {
+  desktopHost.onQuickChatApproval((method, params) => {
+    if (method === "agent/approvalRequest") approvalListeners.forEach((cb) => cb(params));
+    else approvalResolvedListeners.forEach((cb) => cb(params));
+  });
   let documentGeneration = 0;
   let retired = false;
   ipcRenderer.on(DesktopHostIpc.port, (event, frameGeneration: unknown) => {
@@ -741,7 +751,6 @@ contextBridge.exposeInMainWorld("codeshell", {
       browserPartition?: string;
       permissionMode?: string;
       planMode?: boolean;
-      behaviorMode?: "quickChatRestricted";
       workspaceProfile?: string;
       profileChoice?: import("@cjhyy/code-shell-core").SessionState["profileChoice"];
       /** Standing brief injected as system context (see SessionState.sessionBrief). */
@@ -752,35 +761,31 @@ contextBridge.exposeInMainWorld("codeshell", {
         workspaceRoot: string;
         workspaceProfile?: string;
       }>;
-      /** Main-process ownership generation for a process-local Quick Chat. */
-      quickChatClaimId?: string;
       clientMessageId?: string;
       attachments?: InputAttachmentMeta[];
     } & Record<string, unknown>,
   ) =>
-    // No timeout: a run resolves only when the whole turn completes (can be
-    // minutes). The Stop button (agent/cancel) is the abort path, not a clock.
-    // Resolve the RunResult itself (the external runtime's shape) and reject an
-    // error reply, such as Main's configuration gate, so the caller shows it.
-    desktopHost && agentCommandsHost
-      ? desktopHost.submitWorkInput("native", { task, ...(opts ?? {}) }, () =>
-          rpc("agent/run", { task, ...(opts ?? {}) }, 0).then(rpcResult<RunResult>),
-        )
+    // The workbench follows accepted turns on the Session stream.
+    desktopHost
+      ? desktopHost.submitWorkInput("work", { task, ...(opts ?? {}) })
       : rpc("agent/run", { task, ...(opts ?? {}) }, 0).then(rpcResult<RunResult>),
   /**
    * Cancel a session's running turn. sessionId is required for the
    * multi-session worker; legacy callers that omitted it routed through
    * the (now-removed) single-flag path — multi-session always wants the id.
    */
-  cancel: (sessionId?: string, options?: { keepGoal?: boolean }) =>
+  cancel: (sessionId?: string, options?: StopOptions) => {
+    if (sessionId) desktopHost?.cancelWorkPreflight(sessionId, options?.expectedRunId);
     // Main answers for the external runtimes it owns, including after a reload.
-    cancelSessionRun(
+    return cancelSessionRun(
       ipcRenderer,
-      (id) => rpc("agent/cancel", { sessionId: id }),
+      (id, expectedRunId) =>
+        rpc("agent/cancel", { sessionId: id, ...(expectedRunId ? { expectedRunId } : {}) }),
       sessionId,
       options,
       (id, flags) => externalRequest("external/interrupt", { sessionId: id, ...flags }, id, flags),
-    ),
+    );
+  },
   /**
    * Steer an in-flight run: queue a user message that the running turn loop
    * splices into its NEXT step — 不打断 (vs cancel, which aborts). For 引导 (gentle
@@ -852,10 +857,10 @@ contextBridge.exposeInMainWorld("codeshell", {
     return rpc("agent/approve", kernelApproveParams(submission));
   },
   keepWaitingForQuestion: (sessionId: string, requestId: string) =>
-    rpc("agent/approvalKeepWaiting", { sessionId, requestId }),
+    rpc("agent/approvalKeepWaiting", keepWaitingParams(sessionId, requestId)),
   closeSession: (sessionId: string) => rpc("agent/closeSession", { sessionId }),
   forkSession: (params: ForkSessionParams) =>
-    rpc("agent/forkSession", { ...params }).then(rpcResult<ForkSessionResult>),
+    lifecycle.fork(params, () => rpc("agent/forkSession", { ...params }).then(rpcResult<ForkSessionResult>)),
   compactSession: (sessionId: string) =>
     rpc("agent/query", { type: "compact", sessionId }).then(rpcResult) as Promise<{
       type: "compact";
@@ -1010,7 +1015,6 @@ contextBridge.exposeInMainWorld("codeshell", {
     mime?: string;
     dataUrl: string;
     origin: InputAttachmentOrigin;
-    quickChatClaimId?: string;
   }) =>
     ipcRenderer.invoke("attachments:stageImageDataUrl", payload) as Promise<InputAttachmentMeta>,
   cleanupAttachments: (payload: { cwd: string; sessionId?: string; now?: number }) =>
@@ -1024,7 +1028,6 @@ contextBridge.exposeInMainWorld("codeshell", {
     cwd: string;
     sessionId: string;
     attachments: InputAttachmentMeta[];
-    quickChatClaimId?: string;
   }) => ipcRenderer.invoke("attachments:markSent", payload) as Promise<{ ok: true }>,
   /**
    * Save an image (data: URL) to a user-chosen location via a save dialog.
@@ -1062,14 +1065,8 @@ contextBridge.exposeInMainWorld("codeshell", {
     return configurationHost ? configurationHost.patchSettings({ scope: "project", target, patch }, legacy) : legacy();
   },
   setSessionArchived: (id: string, archived: boolean) =>
-    ipcRenderer.invoke("sessions:setArchived", id, archived),
-  deleteSession: (id: string) => ipcRenderer.invoke("sessions:delete", id),
-  claimQuickChatSession: (id: string, claimId: string) =>
-    ipcRenderer.invoke("quickChat:claimSession", id, claimId),
-  isQuickChatClaimActive: (id: string, claimId: string) =>
-    ipcRenderer.invoke("quickChat:isClaimActive", id, claimId),
-  cleanupQuickChatSession: (id: string, claimId: string) =>
-    ipcRenderer.invoke("quickChat:cleanupSession", id, claimId),
+    lifecycle.archive(id, archived, (target, value) => ipcRenderer.invoke("sessions:setArchived", target, value)),
+  deleteSession: (id: string) => lifecycle.delete(id, (target) => ipcRenderer.invoke("sessions:delete", target)),
   ...createSessionOutputRecoveryApi(ipcRenderer),
   modelTraces: createModelTraceApi(ipcRenderer),
   /**
@@ -1702,7 +1699,7 @@ contextBridge.exposeInMainWorld("codeshell", {
         externalRuntimeSessions.add(payload.sessionId);
         return result;
       }),
-    /** Send one user turn. Resolves when the turn completes. */
+    /** The workbench gets a receipt and follows the turn on its Session stream. */
     send: (payload: {
       projectId?: string | null;
       sessionId: string;
@@ -1713,13 +1710,7 @@ contextBridge.exposeInMainWorld("codeshell", {
       goalReplyKey?: string;
       clientMessageId?: string;
       attachments?: InputAttachmentMeta[];
-    }): Promise<{
-      ok: boolean;
-      reason?: string;
-      text?: string;
-      streamed?: boolean;
-      code?: string;
-    }> => submitExternal(payload),
+    }): Promise<ExternalSendResult> => submitExternal(payload),
     interrupt: (sessionId: string): Promise<void> =>
       externalRequest("external/interrupt", { sessionId }, sessionId),
     answerRunningGoal: (

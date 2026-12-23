@@ -7,6 +7,7 @@ import {
   existingSessionModelRoute,
   hasDesktopModelChoice,
   holdsWorkbenchRoute,
+  moveDesktopModelChoice,
   noteDesktopModelChoice,
   panelBindingModelKey,
   pendingDesktopModelChoice,
@@ -91,6 +92,16 @@ describe("existingSessionModelRoute", () => {
     noteDesktopModelChoice(bucket, "picked");
     expect(existingSessionModelRoute(bucket, listed({}), "picked")).toEqual({ key: "picked" });
   });
+});
+
+test("materializing a draft moves only its explicit pick and frees the shared draft slot", () => {
+  const draft = "p::_none_";
+  noteDesktopModelChoice(draft, "picked");
+  moveDesktopModelChoice(draft, bucket);
+  expect(hasDesktopModelChoice(bucket, "picked")).toBe(true);
+  expect(hasDesktopModelChoice(draft, "picked")).toBe(false);
+  moveDesktopModelChoice(draft, "p::next");
+  expect(hasDesktopModelChoice("p::next", "picked")).toBe(false);
 });
 
 describe("holdsWorkbenchRoute", () => {

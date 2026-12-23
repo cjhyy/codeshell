@@ -12,7 +12,9 @@ import { useInvertedChatScroll } from "./inverted-chat-scroll";
 import { alwaysVisible, hasProcess, turnSummary, workTurns, type WorkTurnView } from "./work-turns";
 import { colors, ui } from "./theme";
 
-type Read = NonNullable<RemoteApp["workSessionRead"]>;
+export type TranscriptRead = Pick<RemoteApp["workSessionRead"],
+  "selection" | "draftAuthority" | "readItem" | "readFile" | "retry" | "expand" | "collapse" | "loadEarlier">;
+type Read = TranscriptRead;
 type Selection = NonNullable<Read["selection"]>;
 type State = NonNullable<Selection["session"]>;
 type Optimistic = State["optimistic"][number];

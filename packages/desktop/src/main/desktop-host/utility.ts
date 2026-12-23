@@ -1,3 +1,4 @@
+import { mobileSessionViews } from "./mobile-session-views.js";
 import { bindMobileLive } from "./mobile-session-live.js";
 import { releaseDirectoryWorkspace, directoryStorage } from "./session-directory.js";
 import { setSessionArchiveAuthority, sessionArchiveTime } from "../session-archive-authority.js";
@@ -6,6 +7,7 @@ import { workbenchDirectoryOperation } from "./workbench-directory.js";
 import { unassignedSessionProject } from "@cjhyy/code-shell-core/session-v2";
 import { SessionTitles } from "./session-title.js";
 import { SessionCreation, type RuntimeConfirmation } from "./session-creation.js";
+import { desktopQuickChats } from "./quick-chat-runtime.js";
 import { sessionV2Methods } from "./session-v2-methods.js";
 import { mobileSessionCommandAuthority } from "../mobile-remote/output-recovery-authority.js";
 import { captureSessionWorkspace } from "./session-workspace-capture.js";
@@ -56,7 +58,7 @@ import { electronPrivatePort } from "../../host/native-peer.js";
 import { mimiWorkView, type MimiWorkSnapshot } from "../../shared/mimi-work-memory.js";
 import { ccRoomReads } from "../../host/composition/cc-room-reads.js";
 import { hostedMediaProtocol } from "../../host/composition/media-protocol.js";
-import { attachmentOperations } from "../../host/composition/attachments.js";
+import { workbenchAttachments } from "./quick-chat-attachments.js";
 import { workbenchRoomMethods } from "../../host/rooms/workbench-methods.js";
 import { hostedActivityHistory } from "../../host/composition/activity-history.js";
 import { backfillUsageIndex } from "../../host/composition/usage-index.js";
@@ -97,7 +99,7 @@ import { catalogEdits } from "../../host/composition/catalog-edits.js";
 import { projectRegistryOperations } from "../../host/composition/project-registry.js";
 import { projectTrustOperations } from "../../host/composition/project-trust.js";
 import { businessRead, noBusinessArguments } from "./business-read.js";
-import { externalRuntimeModelRead } from "./external-runtime-model-read.js";
+import { runtimeBindings, externalRuntimeModelRead } from "./external-runtime-model-read.js";
 import { workspaceRuntimeVersionMethod } from "./workspace-runtime-version.js";
 import { workbenchCatalogEdits } from "../../host/composition/workbench-catalog-edits.js";
 import {
@@ -207,12 +209,12 @@ const creation = new SessionCreation(async (input) => {
     ReturnType<import("@cjhyy/code-shell-host/session-v2").SessionV2Directory["commitCreation"]>
   >("session-v2/commitCreation", input);
   // session_started precedes the directory transaction. Only its commit
-  // can wake an authorized workbench waiting to open a native draft.
+  // can wake an authorized workbench waiting to open a draft.
   if (
     result &&
     result !== "conflict" &&
     input.source.origin === "desktop" &&
-    input.source.runtime === "native"
+    (input.source.runtime === "native" || input.draftToken)
   )
     server?.notifySession(input.sessionId, "host/workSessionRegistered", {
       sessionId: input.sessionId,
@@ -408,6 +410,13 @@ const approvals = new HostApprovalState(
   (id, owner) => server?.allows(id, owner) ?? false,
   Date.now,
   liveDecisions,
+  {
+    views: () => sessionReads,
+    publish: (...args) => void server?.notifyQuickChatApproval(...args),
+    decline: (route) => void worker?.declineQuickChatApproval(route).catch(() => {
+      console.warn("[desktop-host] private approval no longer available");
+    }),
+  },
 );
 const decisionLog = kernelDecisionLog(storage, (decision) => approvals.logEntry(decision));
 // Native lifecycle retains the verified roots across Host restarts for its periodic sweep.
@@ -566,8 +575,14 @@ async function outputRecoveryRegistration(params: unknown) {
   }
   return result;
 }
+const quickChat = desktopQuickChats({
+  onDesktopViewsGone: (id) => approvals.declineUnattendedQuickChat(id),
+  storage, root: sessionsRoot(), creation, admissions: runAdmissions, worker: () => worker,
+  snapshotUrl: new URL("./quick-chat-snapshot-worker.mjs", import.meta.url),
+});
 const sessionReads = sessionV2Methods(
   {
+    quickChat,
     hostId: sessionReadHostId,
     readHistory: (command) => index.readHistory(command),
     async registeredProject(id) {
@@ -577,27 +592,19 @@ const sessionReads = sessionV2Methods(
       if (!answer) throw new Error("Session registration is unavailable");
       return answer.projectId;
     },
-    async historyIdentity(scope, rootIds, mainRoot) {
-      return (await storage).request<string>("session-v2/historyIdentity", [
-        scope,
-        rootIds,
-        mainRoot,
-      ]);
+    async historyIdentity(...args) {
+      return (await storage).request<string>("session-v2/historyIdentity", args);
     },
-    async inputReservation(key, roots, principal, digest, reserve, draft, authorizedRoots) {
-      return (await storage).request("session-v2/inputReservation", [
-        key,
-        roots,
-        principal,
-        digest,
-        reserve,
-        draft,
-        authorizedRoots,
-      ]);
+    prepareDesktopDraft: async (...args) => (await storage).request("session-v2/prepareDesktopDraft", args),
+    discardDesktopDraft: async (...args) => (await storage).request("session-v2/discardDesktopDraft", args),
+    stageDraftSettings: async (...args) => (await storage).request("session-v2/stageDraftSettings", args),
+    async inputReservation(...args) {
+      return (await storage).request("session-v2/inputReservation", args);
     },
     async inputEvidence(key, token) {
       return (await storage).request("session-v2/inputEvidence", { ...key, token });
     },
+    rejectInput: async (...input) => (await storage).request("session-v2/rejectInput", input),
   },
   (ctx, projectId) => readSessionProjects(projectId, ctx.sessionProtocol === 3),
   (ctx, id) => server!.allowsSessionV2Read(id, ctx.identity.webContentsId),
@@ -619,14 +626,13 @@ const sessionReads = sessionV2Methods(
         ...(id.startsWith("room-") && remote?.roomService().directoryState(id.slice(5))),
       };
     },
-    async external(workspaceCwd) {
-      return (await runtimeCatalog["external-runtime/models"]({
-        searchPath: process.env.PATH ?? "", workspaceCwd, includeLocal: true, presentationOnly: true,
-      })).map(row => row.key);
-    },
+    external: async workspaceCwd => (await runtimeCatalog["external-runtime/models"]({
+      searchPath: process.env.PATH ?? "", workspaceCwd, includeLocal: true, presentationOnly: true,
+    })).map(row => row.key),
   },
 );
 
+const phoneViews = mobileSessionViews(sessionReads, mobileSessionAuthority);
 const business = new HostBusinessCalls({
   "session/admitRun": async (request) => {
     const { admission } = await runAdmissions.admit(request);
@@ -657,34 +663,23 @@ const business = new HostBusinessCalls({
       },
       projectId,
     ),
-  "mobile/sessionV2Read": (
-    { deviceId, method, params, draft, sessionVersion, viewerId, push, sessionPush },
-    grant,
-  ) =>
-    sessionReads.mobileRead(
-      method,
-      params,
-      {
-        ...mobileSessionAuthority(deviceId, grant.assertCurrent),
-        ...(viewerId && { key: viewerId }),
-        version: sessionVersion,
-        push,
-        sessionPush,
-        permit: grant.permit,
-      },
-      draft,
-    ),
+  ...phoneViews.operations,
   "mobile/sessionV2Reserve": ({ deviceId, params, draft }, grant) =>
     sessionReads.mobileReserve(params, mobileSessionAuthority(deviceId, grant.assertCurrent), draft),
+  "mobile/sessionV2Renew": (token, grant) => {
+    grant.assertCurrent();
+    return sessionReads.renewMobileInput(token);
+  },
   "mobile/sessionV2Reject": async (params, grant) => {
     grant.assertCurrent();
     await (await storage).request("session-v2/rejectInput", params);
+    sessionReads.releaseMobileInput(params[1]);
   },
   ...sessionHistoryAttachmentOperation(sessionReads, mobileSessionAuthority, (command) =>
     index.readHistory(command),
   ),
   ...startupOperations(storage),
-  "sessions/quickChatCreated": async ({ sessionId }) => void (await creation.quickChatFork(sessionId)),
+  "sessions/quickChatRunning": async ({ sessionId }) => worker?.hasQuickChatRun(sessionId) === true,
   ...cookieFileOperations(storage),
   "sources/addLinkedFiles": linkedFileSourceOperation(storage),
   "panels/taskModels": readPanelTaskModels,
@@ -770,7 +765,7 @@ const business = new HostBusinessCalls({
   ),
   ...mediaProtocol.methods,
   ...activities.operations,
-  ...attachmentOperations,
+  ...workbenchAttachments(() => server!, sessionReads),
   ...desktopAttachmentSaves(() => server),
   "automation/command": (cmd, grant) => scheduler.command(cmd, grant.permit, grant.signal),
   ...runtimeCatalog,
@@ -804,6 +799,7 @@ const business = new HostBusinessCalls({
     },
     () => output.drain(),
     id => releaseDirectoryWorkspace(id, releaseLiveWorkspace),
+    quickChat.service,
   ),
   ...projectRegistryOperations(
     storage,
@@ -926,7 +922,9 @@ parent.on("message", ({ data, ports }) => {
       if (closed || stopping) throw new HostRevokedError();
     });
     bindMobileLive(electronPrivatePort(port), hostId, sessionReads.liveSource, (params, refresh) =>
-      sessionReads.liveRead({ ...mobile, version: 3, key: viewerId }, params, refresh),
+      sessionReads.liveRead({
+        ...mobile, ...phoneViews.access(deviceId, viewerId), version: 3, key: viewerId,
+      }, params, refresh),
     );
     return;
   }
@@ -964,7 +962,7 @@ parent.on("message", ({ data, ports }) => {
         list: async () => listBackgroundWorkForUI("task-inbox", {scope: "all"}).filter(entry => entry.canCancel),
         cancel: cancelBackgroundWorkForUI,
         observe: observeBackgroundWorkChange,
-      });
+      }, sessionReads);
       runtimeControl = connection;
       const retire = () => { if (runtimeControl === connection) runtimeControl = undefined; };
       void connection.closed.then(retire, retire);
@@ -1034,6 +1032,7 @@ parent.on("message", ({ data, ports }) => {
     worker = bindHostWorker(ports[0], data, {
       sessionLive: sessionReads.liveSource,
       observeMobileRun: (requestId, id, input) => server!.observeMobileRun(requestId, id, input),
+      inputs: sessionReads,
       historyFence,
       runAdmission: runAdmissions,
       runOperations,
@@ -1051,6 +1050,7 @@ parent.on("message", ({ data, ports }) => {
       ),
       petProjection: projection,
     });
+    void quickChat.service.ready().catch(() => console.warn("[desktop-host] Quick Chat recovery deferred"));
     return;
   }
   if (isDesktopHostControl(data) && data.type === "bind" && server && ports.length === 1) {
@@ -1156,8 +1156,10 @@ parent.on("message", ({ data, ports }) => {
               ctx.identity.webContentsId,
               check,
               ctx.sessionProtocol,
+              ctx.progress,
             );
           },
+          sessionReads.commands,
         ),
         businessRead("external/available", noBusinessArguments, () =>
           runtimeCatalog["external-runtime/available"]({ searchPath: process.env.PATH ?? "" }),
@@ -1210,7 +1212,7 @@ parent.on("message", ({ data, ports }) => {
         ...scopedConfigurationReads((options) => catalog.list(options), historyWorker),
         ...workspaceReads((options) => catalog.list(options), reportGitRoot),
         ...ingressMethods(
-          async (req, current, beforeDispatch, sent) => {
+          async (req, current, beforeDispatch, sent, progress) => {
             const connection = runtimeControl;
             const check = () => {
               beforeDispatch?.();
@@ -1228,7 +1230,7 @@ parent.on("message", ({ data, ports }) => {
               return reply.result;
             }
             if (!worker) throw new Error("Desktop worker is unavailable");
-            return worker.rendererCommand(req, current, beforeDispatch, sent);
+            return worker.rendererCommand(req, current, beforeDispatch, sent, progress);
           },
           async (id) => {
             if (await hostSessionVisible((options) => catalog.list(options), id)) return "visible";
@@ -1242,6 +1244,8 @@ parent.on("message", ({ data, ports }) => {
           },
           historyFence,
           contextForks(sessionReads, creation, sessionReadHostId),
+          sessionReads.commands,
+          sessionReads,
         ),
         ["agent/pendingApprovals", approvals.method] as const,
         ...outputMethods(
@@ -1254,6 +1258,9 @@ parent.on("message", ({ data, ports }) => {
         runOperations.authorityChanged();
       },
       sessionReads,
+      runtimeBindings(sessionReadHostId, (options) => catalog.list(options), runtimeDirectory,
+        externalRuntimeEnabled, id => runtimeControl?.view(id),
+        (id, caller, input) => runtimeControl?.append(id, caller, input) ?? Promise.resolve("stale")),
     );
     // The Host-owned no-repo root is the unassigned project's only grant. Make
     // it before reporting ready, so a first read waits for it instead of

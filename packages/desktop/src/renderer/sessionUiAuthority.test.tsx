@@ -516,3 +516,32 @@ describe("useSessionUiAuthority", () => {
     expect(hook.result.current.workspaceRoot).toBe("/roots/after-refresh");
   });
 });
+
+test("a directory registration supersedes an absent draft lookup even without a stream event", async () => {
+  ensureMiniDom();
+  const summary: SessionSummary = {
+    id: "session", title: "draft", createdAt: 1, updatedAt: 1, pendingFirstRun: true,
+  };
+  let reads = 0;
+  streamHost(async () => {
+    if (++reads === 1) throw Error("unknown session: session");
+    return authority("session");
+  });
+  const hook = await renderHook(() => useActiveSessionUiAuthority({
+    activeProject: null,
+    activeProjectId: null,
+    activeSessionId: "session",
+    sessions: [summary],
+    noRepoCwd: "/draft",
+    locallyCreatedSessionIds: { current: new Set<string>() },
+  }));
+  cleanup = hook.unmount;
+  expect(hook.result.current.sessionUiAuthority.workspaceRoot).toBe("/draft");
+  summary.pendingFirstRun = false;
+  summary.engineSessionId = "session";
+  summary.directory = { hostId: "host", sessionId: "session", createdAt: 1 } as SessionSummary["directory"];
+  await hook.rerender();
+  expect(hook.result.current.sessionUiAuthority.workspaceRoot).toBe("/roots/session");
+  await hook.rerender();
+  expect(reads).toBe(2);
+});

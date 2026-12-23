@@ -1486,7 +1486,24 @@ test("composer is opt-in on real socket auth, with Host-owned identity for work 
       sessionId: "thread",
       input: { clientMessageId: "input", text: "same" },
     };
-    expect(await exchange(check)).toMatchObject({ ...check, deviceId: device.id });
+    const modern = { ...check, type: "session-v2/rooms/check", deviceId: device.id };
+    expect(await exchange(check)).toMatchObject(modern);
+    expect(await exchange({ ...check, type: modern.type })).toMatchObject({ type: "error" });
+    const broadcast = () => {
+      const response = new Promise<unknown>((resolve) =>
+        socket.once("message", (raw) => resolve(JSON.parse(String(raw)))),
+      );
+      host.broadcastRaw(JSON.stringify({ type: "session-v2/rooms/list/ok", rooms: [] }));
+      return response;
+    };
+    expect(await broadcast()).toEqual({ type: "room.list.ok", rooms: [] });
+    expect(await exchange({
+      type: "auth.device", deviceId: device.id, secretHash: "synthetic", sessionRooms: 1,
+    })).toMatchObject({ type: "auth.ok", sessionRooms: 1 });
+    expect(await exchange(check)).toMatchObject({ type: "error" });
+    expect(await exchange({ ...check, type: modern.type })).toMatchObject(modern);
+    expect(await broadcast()).toEqual({ type: "session-v2/rooms/list/ok", rooms: [] });
+    check.type = modern.type;
     expect(await exchange({ ...check, queue: true })).toMatchObject({ type: "error" });
     expect(await exchange({ ...check, deviceId: "other" })).toMatchObject({ type: "error" });
     const upload = {

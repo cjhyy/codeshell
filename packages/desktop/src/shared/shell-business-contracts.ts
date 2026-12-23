@@ -90,6 +90,10 @@ export interface ShellBusinessOperations
     input: { deviceId: string; viewerId: string; projectId?: string };
     result: import("@cjhyy/code-shell-host/session-v2").DirectorySnapshot;
   };
+  "mobile/dropSessionView": {
+    input: { deviceId: string; viewerId: string; key: string };
+    result: void;
+  };
   "mobile/sessionV2Read": {
     input: {
       deviceId: string;
@@ -97,6 +101,7 @@ export interface ShellBusinessOperations
       sessionVersion?: 3;
       push?: boolean;
       sessionPush?: boolean;
+      view?: { parentId: string; key: string };
       method: import("@cjhyy/code-shell-core/session-v2").MobileHostReadMethod;
       params: unknown;
       draft?: import("../main/desktop-host/session-v2-methods.js").MobileDraftRoot;
@@ -111,6 +116,7 @@ export interface ShellBusinessOperations
     };
     result: import("../main/desktop-host/session-v2-methods.js").MobileInputAdmission;
   };
+  "mobile/sessionV2Renew": { input: string; result: boolean };
   "mobile/sessionV2Reject": {
     input: [import("@cjhyy/code-shell-core/session-v2").SessionInputKey, string, string];
     result: void;
@@ -147,7 +153,7 @@ export interface ShellBusinessOperations
   "sessions/archive": { input: { sessionId: string; archivedAt?: number }; result: void };
   "sessions/deleteFiles": { input: { sessionId: string }; result: void };
   /** Main, after a Quick Chat fork it owns succeeded: register it hidden for v3 reads. */
-  "sessions/quickChatCreated": { input: { sessionId: string }; result: void };
+  "sessions/quickChatRunning": { input: { sessionId: string }; result: boolean };
   "startup/workspaces": { input: Record<string, never>; result: string[] };
   "startup/settingsSchema": { input: Record<string, never>; result: void };
   "startup/quickChats": { input: Record<string, never>; result: string[] };

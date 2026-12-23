@@ -1,3 +1,4 @@
+import { isHostQuickChatId } from "@cjhyy/code-shell-host/session-v2";
 import { lstat, readFile, realpath, stat } from "node:fs/promises";
 import { basename, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
@@ -178,6 +179,16 @@ function isBlockedReplyPath(fileReal: string): boolean {
 }
 
 async function isAllowedImagePath(fileReal: string, context: ImageReadContext): Promise<boolean> {
+  // Managed images are delivered through authorized Session history, even
+  // when the caller omits the session id or supplies a different workspace.
+  const parts = fileReal.toLowerCase().split(sep);
+  if (
+    parts.some(
+      (part, i) =>
+        part === "attachments" && parts[i - 1] === ".code-shell" && isHostQuickChatId(parts[i + 1]),
+    )
+  )
+    return false;
   const roots = await imageReadRoots(context);
   if (roots.length === 0) return false;
   return roots.some((root) => isInside(fileReal, root));

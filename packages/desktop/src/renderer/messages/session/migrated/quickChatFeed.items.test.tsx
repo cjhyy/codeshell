@@ -1,7 +1,7 @@
 // Quick chats as ordinary hidden Sessions (Codex /side), read through v3.
 // Replaces the old quick-chat fold assertions of AppQuickChat.test.tsx
 // (text/tool isolation, attachment bubble, close eviction) with production
-// code: the desktop Session connection, useQuickChatFeed, stageWorkbenchInput
+// code: the desktop Session connection, useQuickChatFeed, openPanelQuickChat
 // and SessionMessages. Only the Host transport is a stand-in (v3Host.fixture).
 // Mapping: docs/todo/session-v2-step6-test-migration/quick-chat.test.md
 import { expect, test } from "bun:test";
@@ -19,9 +19,9 @@ import {
   user,
   type Frame,
 } from "../../../../../scripts/session-items-fixture";
-import { captureWorkbenchPort, installDesktopSessions } from "../../../session-connection";
-import { quickChatView, useQuickChatFeed } from "../../../app/useQuickChatFeed";
-import { stageWorkbenchInput } from "../../../app/workbenchInput";
+import { installDesktopSessions } from "../../../session-connection";
+import { useQuickChatFeed } from "../../../app/useQuickChatFeed";
+import { openPanelQuickChat, type QuickChatPanelView } from "../../../app/quickChatPanelView";
 
 const MAIN = "main";
 const ONE = "qchat-one";
@@ -31,6 +31,46 @@ async function mount(sessions: Record<string, Frame[]>) {
   ensureMiniDom();
   const h = await host(sessions);
   h.client.dispose();
+  Object.assign(h.handlers, {
+    "session-v2/sessions/inputCapabilities": () => ({
+      hostId: "host",
+      goals: true,
+      drafts: true,
+      quickChat: true,
+    }),
+    "session-v2/sessions/openQuickChat": ({
+      hostId,
+      projectId,
+      sessionId,
+    }: Record<string, string>) => ({
+      hostId,
+      projectId,
+      sessionId,
+      kind: "open",
+      childSessionId: sessionId === MAIN ? ONE : TWO,
+      ref: "ref-" + sessionId,
+      viewId: "view-" + sessionId,
+    }),
+    "session-v2/sessions/closeQuickChat": () => ({ closed: true }),
+    "session-v2/sessions/submitInput": ({
+      hostId,
+      projectId,
+      sessionId,
+      operationId,
+      inputId,
+    }: Record<string, string>) => ({
+      receipt: {
+        hostId,
+        projectId,
+        sessionId,
+        operationId,
+        inputId,
+        status: "accepted",
+        turnId: "reply",
+      },
+    }),
+  });
+  const panels = new Map<string, QuickChatPanelView>();
   let emit!: (event: any) => void;
   const numbers = new Map<string, number>();
   const bridge = {
@@ -102,10 +142,8 @@ async function mount(sessions: Record<string, Frame[]>) {
   const nodes = new Map<string, HTMLElement>();
   function Side({ sessionId }: { sessionId: string }) {
     const feed = useQuickChatFeed({
-      sessionId,
-      projectId: "p",
+      binding: panels.get(sessionId),
       bucket: "p::" + sessionId,
-      ready: true,
       setBusyForKey: (bucket, value) => busy.push([bucket, value]),
     });
     return (
@@ -138,6 +176,15 @@ async function mount(sessions: Record<string, Frame[]>) {
   });
   await act(async () => {
     await shell.client.open(MAIN);
+    for (const sessionId of [MAIN, "other"]) {
+      const panel = await openPanelQuickChat(
+        shell.client,
+        { sessionId, projectId: "p" },
+        () => true,
+      );
+      if (panel?.kind !== "open") throw Error("missing panel");
+      panels.set(panel.sessionId, panel);
+    }
     render();
     await tick();
   });
@@ -146,12 +193,15 @@ async function mount(sessions: Record<string, Frame[]>) {
   return {
     h,
     client: shell.client,
+    panels,
     busy,
     append,
     text: (id: string) => (nodes.has(id) ? content(nodes.get(id)!) : undefined),
     close: async (id: string) => {
       shown.delete(id);
       await act(async () => {
+        await panels.get(id)!.handle.close();
+        panels.delete(id);
         render();
         await tick();
       });
@@ -173,8 +223,9 @@ test("two side chats and the main chat each show only their own text and tools",
     expect(m.text(TWO)).not.toContain(other);
   // Each side chat's tool is an item of its own Session only.
   const tools = (id: string) =>
-    quickChatView(id)!
-      .state.visibleItems.filter((item) => item.type === "toolCall")
+    m.panels
+      .get(id)
+      ?.view!.state.visibleItems.filter((item) => item.type === "toolCall")
       .map((item) => item.itemId);
   expect(tools(ONE)).toEqual(["tool-one"]);
   expect(tools(TWO)).toEqual(["tool-two"]);
@@ -219,16 +270,19 @@ test("a staged side-chat input shows its attachment bubble in its own Session on
     vision: { include: true },
   };
   await act(async () => {
-    stageWorkbenchInput(captureWorkbenchPort()!, "p", ONE, "input-one", false, {
-      text: "describe this",
-      displayText: "describe this",
-      attachments: [attachment as any],
-      goalEnabled: false,
-    });
+    await m.panels
+      .get(ONE)!
+      .handle.submit({
+        operationId: "op",
+        inputId: "input-one",
+        text: "describe this",
+        displayText: "describe this",
+        attachments: [attachment],
+      });
     await tick();
   });
-  expect(quickChatView(ONE)?.state.optimistic).toHaveLength(1);
-  expect(quickChatView(TWO)?.state.optimistic).toHaveLength(0);
+  expect(m.panels.get(ONE)?.view?.state.optimistic).toHaveLength(1);
+  expect(m.panels.get(TWO)?.view?.state.optimistic).toHaveLength(0);
   expect(m.client.current?.state.optimistic).toHaveLength(0);
   expect(m.text(ONE)).toContain("describe this");
   expect(m.text(ONE)).toContain("quick-image.png");
@@ -241,10 +295,10 @@ test("closing a side chat releases its Session at once and leaves the others liv
     [ONE]: exchange("r1", "one ask", "one-kept-until-close"),
     [TWO]: exchange("r2", "two ask", "two-must-survive"),
   });
-  expect(quickChatView(ONE)).toBeDefined();
+  expect(m.panels.get(ONE)?.view).toBeDefined();
   await m.close(ONE);
   expect(m.text(ONE)).toBeUndefined();
-  expect(quickChatView(ONE)).toBeUndefined();
+  expect(m.panels.get(ONE)?.view).toBeUndefined();
   const released = (id: string) =>
     m.h.calls.filter(
       (c) =>

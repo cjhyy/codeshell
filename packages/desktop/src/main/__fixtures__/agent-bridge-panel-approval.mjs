@@ -55,7 +55,7 @@ electron.BrowserWindow.fromWebContents = (sender) =>
   sender === window.webContents ? window : undefined;
 const bridge = new AgentBridge(
   window,
-  ...Array(9).fill(undefined),
+  ...Array(8).fill(undefined),
   (options) =>
     new DesktopHostWorkerClient({ ...options, buildEnv: () => ({}), dispatchInput: undefined }),
 );

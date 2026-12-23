@@ -168,3 +168,21 @@ describe("ApprovalBridge onResolve", () => {
     expect(bridge.respond("room", "req", { behavior: "allow" })).toBe(false);
   });
 });
+
+test("room approvals have independent session and request IDs, even on cancellation", async () => {
+  const resolved: string[] = [];
+  const bridge = new ApprovalBridge({
+    onPush() {},
+    onResolve(room, request) {
+      resolved.push(room);
+      expect(bridge.respond(room, request, { behavior: "allow" })).toBe(false);
+    },
+  });
+  const first = bridge.request("a", "b:c", { toolName: "Write", input: {} });
+  const other = bridge.request("a:b", "c", { toolName: "Write", input: {} });
+  expect(bridge.cancelRoom("a")).toBe(1);
+  expect(await first).toMatchObject({ behavior: "deny" });
+  expect(bridge.respond("a:b", "c", { behavior: "allow" })).toBe(true);
+  expect(await other).toEqual({ behavior: "allow" });
+  expect(resolved).toEqual(["a", "a:b"]);
+});

@@ -223,6 +223,23 @@ describe("SessionManager side snapshot", () => {
     expect(transcript.getEvents()).toEqual(before);
   });
 
+  test("a degraded completed cursor cannot mint a blank Host Quick Chat", () => {
+    const manager = new SessionManager(dir);
+    const { state, transcript } = manager.create(dir, "model", "provider", "degraded");
+    transcript.appendMessage("user", "request before a flush failure");
+    Object.assign(state, { status: "completed", completedSnapshotVersion: 1 });
+    expect(manager.saveState(state)).toBe(true);
+    // The completed marker without its cursor means Core could not persist
+    // a trustworthy boundary. Do not use the tail or pretend it is empty.
+    expect(() => manager.fork("degraded", {
+      targetSessionId: "qchat-host-uncertain",
+      creationProofId: "proof",
+      ephemeral: true,
+      snapshotMode: "completed",
+    })).toThrow(/completed snapshot/i);
+    expect(existsSync(join(dir, "qchat-host-uncertain"))).toBe(false);
+  });
+
   test("copies no parent events when no completed conversation turn exists", () => {
     const manager = new SessionManager(dir);
     const source = manager.create("/project", "model", "provider", "parent-empty");

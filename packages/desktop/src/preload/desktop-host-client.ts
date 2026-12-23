@@ -1,6 +1,9 @@
+import { withCurrentProjection } from "../shared/current-projection.js";
+import { targetsQuickChat } from "../shared/desktop-agent-methods.js";
 import {
   desktopSessionAttachmentMethod,
   type DesktopSessionBridge,
+  type WorkInputResult,
   type DesktopSessionEvent,
 } from "../shared/session-transport.js";
 import type { Notice } from "@cjhyy/code-shell-session-client";
@@ -32,6 +35,7 @@ import type { DesktopAgentMethod } from "../shared/desktop-agent-methods";
 import {
   agentDeliveryMessage,
   SESSION_INPUT_PORT_CHANGED,
+  sessionInputAwaitingConfirmation,
 } from "../shared/agent-delivery.js";
 import {
   DesktopHostErrors,
@@ -44,12 +48,19 @@ import type { DesktopBusinessReads } from "../shared/desktop-business-contracts"
 import type { TaskInboxApi, TaskInboxQuery } from "./task-inbox-api";
 import { normalizeStreamEnvelope } from "../shared/stream-envelope";
 import type { SessionSnapshot, StreamEventEnvelope } from "./session-stream-types";
-import type { ApprovalRequestEnvelope } from "./types";
+import type { ApprovalRequestEnvelope, ApprovalResolvedEnvelope } from "./types";
+
 import type {
   DesktopHostStatus,
   LocalLinkProviderView,
   RpcResponse as AgentResponse,
 } from "./types";
+
+type QuickChatApprovalListener = (
+  ...args:
+    | ["agent/approvalRequest", ApprovalRequestEnvelope]
+    | ["agent/approvalResolved", ApprovalResolvedEnvelope]
+) => void;
 
 type OfflineStatus = Extract<DesktopHostStatus, "reconnecting" | "unavailable">;
 type Listener = (status: DesktopHostStatus) => void;
@@ -158,11 +169,21 @@ export class DesktopHostClient {
         throw new Error("Native Session creation unavailable");
       return this.sessionPort.createDraftId(projectId);
     },
+    discardDraft: async (sessionId) => {
+      if (!this.sessionPort || !this.sessionReceiver) throw new Error("Session draft unavailable");
+      await this.sessionPort.discardDraft(sessionId);
+    },
     listProject: async (projectId, limit) => this.sessionPort?.listProject(projectId, limit),
     listen: (receive) => this.listenSessions(receive),
   };
   private readonly methods = new Set<string>();
   private readonly negotiatedMethods = new Set<string>();
+  private quickChatApproval?: QuickChatApprovalListener;
+
+  onQuickChatApproval(listener: QuickChatApprovalListener) {
+    this.quickChatApproval = listener;
+  }
+
   private approvalRead = 0;
   private approvals?: { epoch: string; stateVersion: number; pending: ApprovalRequestEnvelope[] };
   private readonly terminalData = new Set<(message: TerminalEvents["pty/data"]) => void>();
@@ -320,6 +341,34 @@ export class DesktopHostClient {
             });
           return;
         }
+      }
+      if (
+        this.status === "ready" &&
+        this.methods.has("agent/pendingApprovals") &&
+        data &&
+        typeof data === "object" &&
+        "jsonrpc" in data &&
+        data.jsonrpc === "2.0" &&
+        !("id" in data) &&
+        "method" in data &&
+        (data.method === "agent/approvalRequest" || data.method === "agent/approvalResolved") &&
+        "params" in data &&
+        data.params &&
+        typeof data.params === "object"
+      ) {
+        const params = data.params as Partial<ApprovalRequestEnvelope>;
+        if (
+          !isDesktopSessionId(params.sessionId) ||
+          !params.sessionId.startsWith("qchat-host-") ||
+          typeof params.requestId !== "string" ||
+          !params.requestId
+        )
+          return;
+        if (data.method === "agent/approvalResolved")
+          this.quickChatApproval?.(data.method, params as ApprovalResolvedEnvelope);
+        else if (params.request)
+          this.quickChatApproval?.(data.method, params as ApprovalRequestEnvelope);
+        return;
       }
       if (
         this.status === "ready" &&
@@ -535,6 +584,13 @@ export class DesktopHostClient {
       async (method, params, check) => {
         if (this.port !== port) throw rpcError(DesktopHostErrors.revoked, "Session port retired");
         check();
+        if (method === "session-v2/sessions/queue") return this.request(port, method, params);
+        if (method === "session-v2/sessions/control") {
+          const action = params.action as { kind: string; expectedRunId?: string };
+          if (action.kind === "stop") this.cancelWorkPreflight(params.sessionId as string, action.expectedRunId);
+          // A control may already have acted. Never retry it as a read.
+          return this.request(port, method, params);
+        }
         return method === "session-v2/sessions/submitInput"
           ? this.request(port, method, params, 0)
           : this.readOnPort(port, method, params, this.timeoutMs, check);
@@ -819,41 +875,72 @@ export class DesktopHostClient {
     return response.result as WorkbenchEdits[K]["result"];
   }
 
-  /** The registered-session route is decided before the input can leave this preload. */
-  async submitWorkInput<T>(
-    channel: "native" | "external",
+  // Only local, unposted preparations. A scoped Stop belongs to the
+  // named turn and must not invalidate a newer submission.
+  private readonly preparingWork = new Set<{ sessionId: string }>();
+  cancelWorkPreflight(sessionId: string, expectedRunId?: string) {
+    if (expectedRunId) return;
+    for (const preparation of this.preparingWork)
+      if (preparation.sessionId === sessionId) this.preparingWork.delete(preparation);
+  }
+
+  /** Work input has one route. Internal injections and ephemeral tasks have their own APIs. */
+  async submitWorkInput(
+    channel: "native" | "external" | "work",
     params: Record<string, unknown>,
-    legacy: () => Promise<T>,
-  ): Promise<T> {
+  ): Promise<WorkInputResult> {
     const { sessionId, clientMessageId, ...payload } = params;
-    const transient =
+    if (!isDesktopSessionId(sessionId) || typeof clientMessageId !== "string" || !clientMessageId)
+      throw new SessionInputNotSent(rpcError(-32602, "Missing Session input identity"));
+    if (
+      targetsQuickChat(params) ||
       params.injected !== undefined ||
-      params.quickChatClaimId !== undefined ||
       params.behaviorMode !== undefined ||
-      params.ephemeral !== undefined;
-    const specialInput =
-      transient ||
-      params.goal !== undefined ||
-      params.goalReplyKey !== undefined ||
-      params.goalContinuation !== undefined;
-    if (!isDesktopSessionId(sessionId) || typeof clientMessageId !== "string") {
-      if (!transient && sessionId !== undefined && (this.readerBound || this.sessionReceiver))
-        throw rpcError(-32602, "Missing Session input identity");
-      return legacy();
+      params.ephemeral !== undefined
+    )
+      throw new SessionInputNotSent(rpcError(-32602, "Invalid work Session input"));
+    const preparation = { sessionId };
+    this.preparingWork.add(preparation);
+    const verify = () => {
+      if (!this.preparingWork.has(preparation))
+        throw new SessionInputNotSent(new Error("Stopped before Session input handoff"));
+    };
+    try {
+      return await this.prepareWorkInput(channel, sessionId, clientMessageId, payload, verify);
+    } finally {
+      this.preparingWork.delete(preparation);
     }
+  }
+
+  private async prepareWorkInput(
+    channel: "native" | "external" | "work",
+    sessionId: string,
+    clientMessageId: string,
+    payload: Record<string, unknown>,
+    verify: () => void,
+  ): Promise<WorkInputResult> {
     const original = this.port;
     const binding = this.sessionPort;
     const slot = JSON.stringify([sessionId, clientMessageId]);
     const prior = await this.sessionInputs.get(slot);
     if ((original && this.port !== original) || binding !== this.sessionPort)
       throw rpcError(DesktopHostErrors.revoked, SESSION_INPUT_PORT_CHANGED);
-    const fresh = channel === "native" && binding?.takeDraft(sessionId, params.projectId);
-    if (!prior && (fresh || transient || (!binding && !this.sessionReceiver && specialInput)))
-      return legacy();
     if (!binding) {
       const cause = rpcError(DesktopHostErrors.revoked, SESSION_INPUT_PORT_CHANGED);
       if (!prior) throw new SessionInputNotSent(cause);
       throw cause;
+    }
+    if (!prior) verify();
+    const draft = !prior && (channel !== "external" || payload.startup !== undefined)
+      ? await binding.workDraft(sessionId, payload.projectId).catch((error) => {
+          throw new SessionInputNotSent(error);
+        })
+      : undefined;
+    const draftId = draft?.draftId ?? prior?.draftId;
+    if (draftId) {
+      // Only Host-selected mounts may be used for creation.
+      delete payload.cwd;
+      payload.target = { kind: "draft", draftId };
     }
     // A saved input keeps its Host and project. The receipt endpoint checks
     // that scope even when another window owns the live session.
@@ -863,23 +950,45 @@ export class DesktopHostClient {
           sessionId,
           inputId: clientMessageId,
         }
-      : await binding.workKey(sessionId, clientMessageId).catch((error) => {
+      : draft ? {
+          hostId: draft.hostId, projectId: draft.projectId, sessionId,
+          inputId: clientMessageId, operationId: clientMessageId,
+        } : await withCurrentProjection(
+          verify,
+          () => binding.workKey(sessionId, clientMessageId),
+        ).catch((error) => {
           // Only Error.message crosses the context bridge. No command
           // has left this preflight and there was no prior reservation.
-          throw new SessionInputNotSent(error);
+          throw error instanceof SessionInputNotSent ? error : new SessionInputNotSent(error);
         });
+    if (!prior) verify();
     if (original && this.port !== original)
       throw rpcError(DesktopHostErrors.revoked, SESSION_INPUT_PORT_CHANGED);
     const expectedProject =
-      params.projectId ??
-      (params.bucket !== undefined || params.projectId === null
+      payload.projectId ??
+      (payload.bucket !== undefined || payload.projectId === null
         ? unassignedSessionProject
         : undefined);
     if (expectedProject !== undefined && expectedProject !== key.projectId)
       throw rpcError(DesktopHostErrors.revoked, "Session input project changed");
-    // Goal control still uses its own command, after the same open and
-    // project checks as an ordinary turn in a registered chat.
-    if (!prior && specialInput) return legacy();
+    if (payload.goalReplyKey !== undefined)
+      throw new SessionInputNotSent(rpcError(-32602, "Goal replies require a versioned action"));
+    const { goal, goalExpected, goalContinuation } = payload;
+    if (goal !== undefined || goalContinuation !== undefined || goalExpected !== undefined) {
+      if (payload.action !== undefined || (goal !== undefined && goalContinuation !== undefined) ||
+          (goal === undefined && (goalExpected !== undefined || !goalContinuation ||
+           typeof goalContinuation !== "object" || Array.isArray(goalContinuation))))
+        throw new SessionInputNotSent(rpcError(-32602, "Conflicting Goal actions"));
+      payload.action = goal !== undefined
+        ? { kind: "startGoal", objective: goal, expected: goalExpected ?? null }
+        : {
+            ...goalContinuation as object,
+            kind: "questionKey" in (goalContinuation as object) ? "answerGoal" : "continueGoal",
+          };
+      delete payload.goal;
+      delete payload.goalExpected;
+      delete payload.goalContinuation;
+    }
     if (channel === "external") delete payload.projectId;
     const input = sessionV3["session-v2/sessions/submitInput"].params.parse({
       ...key,
@@ -887,19 +996,18 @@ export class DesktopHostClient {
       input: JSON.parse(JSON.stringify(payload)),
     });
     const result = await binding
-      .run("session-v2/sessions/submitInput", input, prior)
+      .run("session-v2/sessions/submitInput", input, prior, { beforeSubmit: verify })
       .catch((error) => {
         if (error?.delivery === "not_sent" && !prior) throw new SessionInputNotSent(error);
         throw error;
       });
-    const { receipt, execution } = result;
-    if (execution !== undefined) return execution as T;
-    if (receipt.status === "rejected") {
-      if (prior && prior.claimId === undefined)
-        return { ok: false, reason: "input_rejected", text: receipt.message, receipt } as T;
-      throw new Error(receipt.message);
-    }
-    return { ok: false, reason: "replay_incomplete", streamed: true, receipt } as T;
+    // The turn itself is followed on the Session's stream, whoever sent this input.
+    const { receipt } = result;
+    if (receipt.status === "accepted")
+      return { ok: true, accepted: true, turnId: receipt.turnId, receipt };
+    if (receipt.status === "rejected")
+      return { ok: false, reason: "input_rejected", text: receipt.message, receipt };
+    throw new Error(sessionInputAwaitingConfirmation(clientMessageId));
   }
 
   async externalRuntime<T>(

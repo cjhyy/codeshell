@@ -7,7 +7,7 @@ Guidance for AI assistants (Code Shell, Claude Code, Codex) working in this repo
 
 **CodeShell** — a general-purpose AI Agent orchestration framework. The engine is domain-agnostic; "coding" is expressed as a preset, not hardcoded. Design principles: (1) Core First (engine decoupled from domain), (2) Presets over Hardcoding, (3) Secure by Default (permission-gated tools), (4) Long-running Ready (Task/Cron/Sleep/Sub-Agent are first-class).
 
-## Monorepo layout (12 packages)
+## Monorepo layout (13 packages)
 
 ```
 packages/
@@ -19,6 +19,8 @@ packages/
   optimization-lab/ @cjhyy/code-shell-capability-optimization-lab — private experimental capability;
                   Desktop-only, feature flag optimization_lab defaults off.
   host/     @cjhyy/code-shell-host     — Core-only host capability registry, adapter lifecycle and worker request dispatch.
+  session-client/ @cjhyy/code-shell-session-client — private shared Session client state (list, history,
+                  sync, inputs, receipts) for desktop, browser and React Native.
   server/   @cjhyy/code-shell-server   — pure-Node remote transport layer (HTTP+WS host, pairing,
                                           passcode, tunnel, rooms, uploads). Extracted from desktop
                                           main; the seed of the future auth-gateway server.
@@ -34,6 +36,46 @@ packages/
 Core entry contract: `.` = stable public SDK; `/extension` = capability-package
 contract (coding/pet import ONLY this); `/internal` = in-repo host surface
 (tui/desktop import host-only helpers from here, never from `.`).
+
+## Session system: one service, many clients
+
+The current goal is a single Session system modelled on Codex App Server. Every
+client (Desktop, mobile, Web, TUI) is only a different interface onto it. This is
+the target, not the present state: `docs/session-architecture.md` has the full
+goal, the verified gaps and the migration order. Apply these rules to any change
+that touches Sessions:
+
+- **The Host owns business state.** Lifecycle, execution, queueing, approvals,
+  settings, receipts and recovery are decided in the Session service
+  (`packages/host`). It arbitrates concurrent operations on one Session.
+- **Clients hold a projection plus UI state only**: drafts, scroll position,
+  selection. A client never infers a final business state from a timeout, a
+  dropped connection or a missing event; it asks the Host.
+- **Clients go through `packages/session-client`.** Platform differences stay in
+  UI, transport, authentication, device permissions and local storage adapters.
+- **Accepted, persisted, running and finished are separate facts.** A send is
+  answered at acceptance; its end arrives as a Session event. An unknown outcome
+  is looked up by receipt, never resent automatically.
+- **Runtimes sit behind an adapter** with the same lifecycle and event semantics.
+  Express differences as declared capabilities, not provider checks in clients.
+- **Quick Chat happens inside a Session**, like `/btw`. It always belongs to one
+  main Session, reads its context, never writes to it or interrupts it, and is
+  removed with it. The Host owns that relation; do not treat it as a standalone
+  Session in clients.
+- **Do not add another copy.** Before writing Session orchestration, state,
+  retry or recovery logic in Desktop, Mobile or Server, look for the shared one;
+  extend it or move the logic into it. When a change replaces a legacy path,
+  migrate its callers and delete it. Keep each entry point's own security checks.
+- **Verify across clients**: send, stop, approve, queue, simultaneous operations,
+  reconnect, process restart, history recovery and Runtime switching must leave
+  every authorized client with the same final state.
+
+The acceptance test: a new client should need only its UI, its transport and
+authentication, and calls to the Session client. If it would have to reimplement
+Session business logic, that logic is in the wrong place.
+
+Migrate step by step and reuse the existing Session client, Host services and
+storage. Do not start an unrequested rewrite as a side effect of another task.
 
 ## Panel feature ownership
 
@@ -184,7 +226,7 @@ acceptance run. Use the guarded runner before reporting a passing check.
 - **Core is `packages/core/`** (package name `@cjhyy/code-shell-core`). Coding policy lives in
   `packages/coding/`; hosts compose that package explicitly. There is no `src/core` directory.
 - **Root typecheck is a clean-checkout gate**: `bun run typecheck` first builds package declaration
-  boundaries, then checks all 12 workspace packages, including Desktop's main/preload/renderer/mobile
+  boundaries, then checks all 13 workspace packages, including Desktop's main/preload/renderer/mobile
   configs and the standalone Web SPA. `bun run typecheck:workspaces` is the faster no-emit-only pass
   when dependency packages are already built.
 - **Two hard ESLint guardrails** (in `eslint.config.js`):

@@ -27,6 +27,11 @@ The renderer is a thin client: host functionality crosses `window.codeshell.*`
 `@cjhyy/code-shell-core/browser/panel-app-runtime` runtime entry are allowed;
 other core runtime imports are prohibited by ESLint.
 
+Session business logic does not belong in the renderer or in Main. The renderer
+shows the Host's state through the shared Session client and keeps only UI state
+(drafts, scroll, selection). Do not add local queues, retries or guesses about
+whether a turn ended. See "Session system" in the root `CODESHELL.md`.
+
 The root typecheck includes Desktop's main/preload/renderer/mobile configs.
 Desktop's build remains separate: run `bun run typecheck` and `bun run build`
 in `packages/desktop` after UI changes.

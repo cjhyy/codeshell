@@ -231,6 +231,7 @@
         "@alcalzone/ansi-tokenize": "^0.3.0",
         "@cjhyy/code-shell-capability-coding": "workspace:*",
         "@cjhyy/code-shell-core": "workspace:*",
+        "@cjhyy/code-shell-host": "workspace:*",
         "@cjhyy/code-shell-server": "workspace:*",
         "auto-bind": "^5.0.1",
         "bidi-js": "^1.0.3",
@@ -255,6 +256,9 @@
         "type-fest": "^5.5.0",
         "usehooks-ts": "^3.1.1",
         "wrap-ansi": "^10.0.0",
+      },
+      "devDependencies": {
+        "@cjhyy/code-shell-session-client": "workspace:*",
       },
     },
     "packages/web": {

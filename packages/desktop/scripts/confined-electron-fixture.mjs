@@ -174,7 +174,7 @@ await import(${JSON.stringify(pathToFileURL(join(appDir, "out/main/index.mjs")).
       XDG_DATA_HOME: join(isolated.home, ".local", "share"),
       CODESHELL_COST_SMOKE_GUARD_LOG: receiptFile,
     },
-    async assertWorker(app, { requireWorker = true } = {}) {
+    async assertWorker(app, { requireWorker = true, minimumWorkers = 1 } = {}) {
       const mainIdentity = await verifyElectronMainIdentity(app, {
         executable: createRequire(import.meta.url)("electron"),
         home: isolated.home,
@@ -201,7 +201,7 @@ await import(${JSON.stringify(pathToFileURL(join(appDir, "out/main/index.mjs")).
           throw new Error("Electron fixture received a mismatched network/home receipt");
         if (
           receipts.some((receipt) => receipt.pid === pid && guardReceiptReady(receipt)) &&
-          (!requireWorker || spawned.length > 0) &&
+          (!requireWorker || spawned.length >= minimumWorkers) &&
           spawned.every(tree.hasWorker)
         ) {
           for (const worker of spawned)

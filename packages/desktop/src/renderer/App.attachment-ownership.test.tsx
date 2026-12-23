@@ -1021,6 +1021,8 @@ test("an image stage error after its own draft materialization stays with that n
 test("a restored pending UI row without this App's creation pin cannot stage an image", async () => {
   const index = structuredClone(directoryProject("repoA"));
   const restored = index.sessions.find((session: any) => session.id === "session-b");
+  // A restored draft has neither an engine binding nor a registered Host row.
+  delete restored.directory;
   delete restored.engineSessionId;
   restored.pendingFirstRun = true;
   seedDirectory("repoA", index);
@@ -1044,6 +1046,8 @@ test("a restored pending UI row without this App's creation pin cannot stage an 
 
 test("an App-created row that is no longer pending cannot reuse its draft staging pin", async () => {
   const owner = await preparePdfDraft("/fixture/repo-a/invalidated-pending.pdf");
+  // Exercise loss of the pending flag alone, before the Host publishes a row.
+  restoreModel();
   const index = structuredClone(directoryProject("repoA"));
   index.sessions.find((session: any) => session.id === owner.id).pendingFirstRun = false;
   seedDirectory("repoA", index);
@@ -1055,6 +1059,27 @@ test("an App-created row that is no longer pending cannot reuse its draft stagin
   });
   expect(chatProps?.configurationTarget).toEqual({ projectId: "repoA" });
   await pick("no-longer-pending.png");
+  await act(async () => {
+    ControlledFileReader.reads[0].finish();
+    await settle();
+  });
+  expect(staged).toHaveLength(0);
+});
+
+test("Host registration without a workspace cannot reuse the draft staging pin", async () => {
+  const owner = await preparePdfDraft("/fixture/repo-a/registered-draft.pdf");
+  await act(async () => {
+    // The Host row can arrive while the draft still has its pending flag.
+    view.edit("repoA", owner.id, (row) => ({
+      ...row,
+      directory: directoryRow(owner.id, "repoA"),
+    }));
+    await settle();
+  });
+  expect(chatProps?.configurationTarget).toEqual({ sessionId: owner.id });
+  expect(chatProps?.configurationAvailable).toBe(false);
+  expect(chatProps?.conversationRootStatus).toBe("unavailable");
+  await pick("registered-draft.png");
   await act(async () => {
     ControlledFileReader.reads[0].finish();
     await settle();

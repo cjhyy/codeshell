@@ -1,9 +1,14 @@
+import { isWorkerDecision, type workerApprovalDispatch } from "./worker-approvals.js";
+import { targetsQuickChat } from "../../shared/desktop-agent-methods.js";
+import { isHostQuickChatId, nativeQuickChatStopResult } from "@cjhyy/code-shell-host/session-v2";
 import { randomUUID } from "node:crypto";
 import { creationMount } from "@cjhyy/code-shell-core/internal";
 import type { NativeRetryScope } from "./native-creation-retry.js";
 import { unassignedSessionProject } from "@cjhyy/code-shell-core/session-v2";
 import type { NativeCreation, RuntimeConfirmation } from "./session-creation.js";
-import type { SessionV2Registration } from "@cjhyy/code-shell-host/session-v2";
+import type {
+  SessionV2Registration,
+} from "@cjhyy/code-shell-host/session-v2";
 import { basename } from "node:path";
 import type { InputAttachmentMeta } from "@cjhyy/code-shell-server/storage";
 import { isRootMigrationReply } from "../../shared/project-migration.js";
@@ -19,7 +24,7 @@ import { rendererRunFactReader } from "./renderer-run-facts.js";
 import { WorkerCommandError, type DesktopHostServer } from "./server.js";
 import { routeAudienceOutput } from "../../host/composition/output-audiences.js";
 import type { OutputAudiences } from "../../shared/output-audiences.js";
-import type { WorkbenchAdmission, WorkbenchRequest } from "./ingress-wire.js";
+import type { WorkbenchAdmission, HostWorkerRequest } from "./ingress-wire.js";
 import { WorkerRunOperations } from "./worker-run-operations.js";
 import type { HostRunOperations } from "../../host/composition/run-operations.js";
 import type { OutputHistoryFence } from "../../shared/output-history-fence.js";
@@ -31,7 +36,7 @@ import { parseWorkerLine, type ParsedWorkerLine } from "../worker-line.js";
 import type { WorkerCommand, WorkerNotice, WorkerPort } from "./worker-wire.js";
 
 /** A person's own decision is marked `manual` by the window; the marker stops at the Host. */
-function withoutManualMarker(request: WorkbenchRequest) {
+function withoutManualMarker(request: HostWorkerRequest) {
   const params: unknown = request.params;
   if (request.method !== "agent/approve" || !params || typeof params !== "object")
     return { request, manual: false };
@@ -61,12 +66,14 @@ export function bindHostWorker(
     /** Decides the permission and model of each workbench run. */
     runAdmission?: SessionRunAdmissions;
     observeMobileRun?: DesktopHostServer["observeMobileRun"];
+    inputs?: import("./session-v2-methods.js").SessionInputControl;
     runOperations?: HostRunOperations;
     sessionLive?: Pick<
       import("@cjhyy/code-shell-host/session-v2").SessionLiveSource,
       "background" | "workerExited" | "updateSubagents"
     >;
-    observeWorkerLine?(line: ParsedWorkerLine): void;
+    dispatchApproval: ReturnType<typeof workerApprovalDispatch>;
+    observeWorkerLine?(line: ParsedWorkerLine): void | "stale";
     workerExited?(generation: number): void;
     /** Core accepted a decision a person made in the window (marked `manual`). */
     approvalAccepted(params: Record<string, unknown>): void;
@@ -92,6 +99,11 @@ export function bindHostWorker(
       registration?: Promise<boolean | null>;
     }
   >();
+  /** Runs waiting for Core's `agent/runAccepted`, by request id. */
+  const acceptances = new Map<unknown, () => void>();
+  // A view alone cannot authorize model requests. Keep each admitted child
+  // bound only while that physical request is owned by this worker generation.
+  const privateRuns = new Set<{ sessionId: string; generation: number }>();
   let audiences: OutputAudiences = { windows: [] };
   let allDeltas = false;
   let deltaSessions = new Set<string>();
@@ -156,6 +168,7 @@ export function bindHostWorker(
       observers.petProjection?.workerState(generation, "disconnected");
     },
     onExit: (info) => {
+      privateRuns.clear();
       runs?.close();
       try {
         observers.workerExited?.(generation);
@@ -177,7 +190,7 @@ export function bindHostWorker(
     if (observers.output) void observers.output.drain().then(() => post(message));
     else post(message);
   };
-  core.subscribeLines((line) => {
+  const forwardLine = (line: string) => {
     const parsed = parseWorkerLine(line);
     if (isRootMigrationReply(parsed.message)) return;
     const notification = parsed.message as {
@@ -196,21 +209,34 @@ export function bindHostWorker(
     if (observers.petProjection?.observe(parsed)) return;
     runs?.observe(parsed.message);
     const method = (parsed.message as { method?: string } | null)?.method;
+    if (method === "agent/runAccepted")
+      acceptances.get((notification?.params as { requestId?: unknown } | null)?.requestId)?.();
+    let stale = false;
     try {
-      observers.observeWorkerLine?.(parsed);
+      stale = observers.observeWorkerLine?.(parsed) === "stale";
     } finally {
       if (method === "agent/streamEvent" && observers.output) observers.output.push(line);
       else if (typeof method === "string" && method.startsWith("desktop/"))
         post({ type: "line", generation, line });
-      else later({ type: "line", generation, line });
+      else if (!stale) later({ type: "line", generation, line });
     }
-  });
+  };
+  core.subscribeLines(forwardLine);
+  const requestWorker: WorkerBridgeCore["request"] = (method, params, options) => {
+    if (!isWorkerDecision(method))
+      return core.request(method, params, options);
+    return observers.dispatchApproval(method, params, (answer) =>
+      core.request(method, answer, {
+        ...options, ensureWorker: false, settleOnExit: true, failFast: true, timeoutMs: 0,
+      }), forwardLine, options.timeoutMs);
+  };
   function nativeAdmission(
-    request: WorkbenchRequest | import("./ingress-wire.js").ExternalWorkbenchRequest,
+    request: HostWorkerRequest | import("./ingress-wire.js").ExternalWorkbenchRequest
+      | { method: "quick-chat-dispose"; sessionId: string },
   ) {
     const call = ++nextAdmission;
     return new Promise<WorkbenchAdmission>((resolve, reject) => {
-      const timer = request.method.startsWith("external/")
+      const timer = request.method === "quick-chat-dispose" || request.method.startsWith("external/")
         ? undefined
         : setTimeout(() => {
             admissions.delete(call);
@@ -228,13 +254,17 @@ export function bindHostWorker(
           reject(error);
         },
       });
-      post({ type: "renderer-prepare", call, request });
+      if (request.method === "quick-chat-dispose")
+        post({ type: "quick-chat-dispose", call, sessionId: request.sessionId });
+      else post({ type: "renderer-prepare", call, request });
     });
   }
+  const startup = Promise.withResolvers<boolean>();
   let closing: Promise<void> | undefined;
   function close() {
     if (closing) return closing;
     active = false;
+    startup.resolve(false);
     for (const pending of admissions.values()) pending.fail(new Error("Desktop Host was closed"));
     admissions.clear();
     runs?.close();
@@ -245,10 +275,15 @@ export function bindHostWorker(
   port.on("close", () => {
     void close();
   });
-  port.on("message", ({ data, ports }) => {
+  port.on("message", function receive(event) {
+    const { data, ports } = event;
     for (const foreign of ports) foreign.close();
     if (ports.length || !active || !data || typeof data !== "object") return;
     const message = data as WorkerCommand;
+    if (message.type === "quick-chat-ready") {
+      startup.resolve(true);
+      return;
+    }
     if (message.type === "renderer-admitted") {
       admissions.get(message.call)?.finish(message.admission);
       return;
@@ -325,8 +360,7 @@ export function bindHostWorker(
         });
         return;
       }
-      void core
-        .request(message.method, message.params, { ...message.options, ensureWorker: false })
+      void requestWorker(message.method, message.params, { ...message.options, ensureWorker: false })
         .then((outcome) => later({ type: "result", call: message.call, outcome }));
     } else if (message.generation === generation) {
       if (message.type === "stop") {
@@ -339,6 +373,46 @@ export function bindHostWorker(
           | undefined;
         try {
           checkNativeWrite(frame?.method, frame?.params);
+          // Main sends its private tool callbacks as raw writes. Only
+          // user-originated frames enter the human approval service.
+          if (message.userInput && isWorkerDecision(frame?.method)) {
+            const id = frame.id;
+            if (typeof id !== "number" && typeof id !== "string") return;
+            void requestWorker(frame.method, frame.params, {
+              id, timeoutMs: 30_000, failFast: true, settleOnExit: true, consume: true,
+              meta: { origin: "mobile", producer: "mobile-approval" },
+            }).then((reply) => {
+              if (!active || message.generation !== generation) return;
+              if (reply.status === "result" || reply.status === "error")
+                forwardLine(JSON.stringify({
+                  jsonrpc: "2.0", id,
+                  ...(reply.status === "result" ? { result: reply.result } : { error: reply.error }),
+                }));
+            });
+            return;
+          }
+          const token = (frame?.params as { sessionInputToken?: unknown } | undefined)
+            ?.sessionInputToken;
+          if (message.mobileChat && frame?.method === "agent/run" && typeof token === "string") {
+            const pending = observers.inputs?.pendingMobileStop(token);
+            // Re-enter through the generation and history checks after Core answers.
+            if (pending) return void pending.then(() => receive(event));
+            observers.inputs?.takeMobileInput(token);
+          }
+          if (frame?.method === "agent/cancel" && frame.params && typeof frame.params === "object") {
+            const settle = observers.inputs?.commands.beginStop(frame.params);
+            if (settle) {
+              if (typeof frame.id !== "string" && typeof frame.id !== "number") {
+                settle(undefined);
+                throw new Error("A targeted Stop requires a request ID");
+              }
+              void core.request("agent/cancel", frame.params, {
+                id: frame.id, timeoutMs: 30_000, failFast: true, settleOnExit: true, consume: false,
+                meta: { origin: "host", producer: "scoped-stop" },
+              }).then((reply) => settle(reply.status === "result" ? reply.result : undefined));
+              return;
+            }
+          }
         } catch (error) {
           if (typeof frame?.id === "string" || typeof frame?.id === "number")
             post({
@@ -408,6 +482,55 @@ export function bindHostWorker(
   return {
     close,
     hasLiveWorker: () => active && core.hasLiveWorker(),
+    hasQuickChatRun(sessionId: string) {
+      if (!active || !isHostQuickChatId(sessionId) || !core.hasLiveWorker()) return false;
+      for (const run of privateRuns)
+        if (run.generation === generation && run.sessionId === sessionId) return true;
+      return false;
+    },
+    async quickChatsReady() {
+      if (!(await startup.promise) || !active) throw Error("Quick Chat Host closed");
+    },
+    async disposeQuickChat(sessionId: string) {
+      if (!isHostQuickChatId(sessionId) || !active) throw Error("Quick Chat cleanup unavailable");
+      const reply = await nativeAdmission({ method: "quick-chat-dispose", sessionId });
+      if (reply.type !== "reply" || reply.error || reply.result !== true)
+        throw Error("Quick Chat cleanup not confirmed");
+    },
+    async declineQuickChatApproval(route: {
+      sessionId: string; requestId: string; connectionId?: string; generation?: number;
+    }) {
+      const { sessionId, requestId, connectionId, generation } = route;
+      if (!isHostQuickChatId(sessionId) || !active || !core.canSend())
+        throw Error("Quick Chat approval unavailable");
+      const reply = await requestWorker("agent/approve", {
+        sessionId, requestId, connectionId, generation,
+        decision: { approved: false, reason: "手机快聊暂不支持交互审批，请在桌面打开快聊后重试。" },
+      }, {
+        id: "quick-decline:" + randomUUID(), timeoutMs: 5000, consume: true,
+        ensureWorker: false, failFast: true, settleOnExit: true,
+        meta: { origin: "host", producer: "quick-chat" },
+      });
+      if (reply.status !== "result") throw Error("Quick Chat refusal not confirmed");
+      return reply.result;
+    },
+    async cancelQuickChat(sessionId: string, expectedRunId?: string) {
+      if (!isHostQuickChatId(sessionId)) throw new Error("Invalid Quick Chat target");
+      if (!active || !core.hasLiveWorker()) return { stopped: false };
+      const params = { sessionId, expectedRunId };
+      checkNativeWrite("agent/cancel", params);
+      const reply = await core.request("agent/cancel", params, {
+        id: "quick-stop:" + randomUUID(), timeoutMs: 30_000, consume: true,
+        ensureWorker: false, failFast: true, settleOnExit: true,
+        meta: { origin: "host", producer: "quick-chat" },
+      });
+      const result = nativeQuickChatStopResult(reply, expectedRunId);
+      if (result) return { stopped: result.stopped };
+      if (reply.status === "error") throw new WorkerCommandError({
+        code: reply.error.code ?? -32603, message: reply.error.message ?? "Quick Chat stop failed",
+      });
+      throw Error("Quick Chat cancellation not confirmed");
+    },
     async releaseWorkspace(sessionId: string) {
       if (!active || !core.hasLiveWorker()) return;
       const result = await core.request(
@@ -451,13 +574,29 @@ export function bindHostWorker(
       return admission.result;
     },
     async rendererCommand(
-      input: WorkbenchRequest,
+      input: HostWorkerRequest,
       current: () => void,
       beforeDispatch = current,
       /** Marks the command as possibly in effect; called once, right before that. */
       sent: () => void = () => {},
+      /** Told when the worker takes the command and when Core accepts its input. */
+      progress?: import("./authority.js").HostRequestContext["progress"],
     ): Promise<unknown> {
-      const { request, manual } = withoutManualMarker(input);
+      const quick = progress?.quickChat;
+      if (quick) {
+        if (input.method !== "agent/run" || !isHostQuickChatId(quick.sessionId) ||
+            input.params.sessionId !== quick.sessionId || input.params.behaviorMode !== "quickChatRestricted")
+          throw new Error("Invalid Quick Chat dispatch");
+      } else if (input.quickChat) {
+        if (
+          !isHostQuickChatId(input.params.sessionId) ||
+          (input.method !== "agent/approve" && input.method !== "agent/approvalKeepWaiting")
+        )
+          throw new Error("Invalid Quick Chat decision");
+      } else if (targetsQuickChat(input.params)) {
+        throw new Error("Quick Chat requires a Session view");
+      }
+      const { request, manual } = withoutManualMarker(quick ? { ...input, quickChat: true } : input);
       await hostRuntimePath.ready;
       beforeDispatch();
       if (!active || admissions.size >= 128) throw new Error("Agent admission is unavailable");
@@ -475,6 +614,7 @@ export function bindHostWorker(
           "agent/query",
         ].includes(request.method);
       // Main's admission already acts (stop signals, Goal control, run claims).
+      if (!quick && input.quickChat && !local) throw new Error("Quick Chat worker unavailable");
       if (!local) sent();
       const admission: WorkbenchAdmission = local
         ? { type: "dispatch", id: request.id, generation }
@@ -498,7 +638,7 @@ export function bindHostWorker(
       // The Host fills permission and model; what the window sent is only a request.
       const admit = () => refusal(admitWorkbenchRun(observers.runAdmission, normalized, 3));
       let settings =
-        request.method === "agent/run" && normalized.sessionId ? await admit() : undefined;
+        request.method === "agent/run" && normalized.sessionId ? (quick ?? await admit()) : undefined;
       const check = () => {
         beforeDispatch();
         if (!active || generation !== admission.generation || !core.canSend())
@@ -506,7 +646,7 @@ export function bindHostWorker(
       };
       check();
       const retry = observers.sessionRegistration?.retry;
-      if (retry && normalized.sessionId && settings && !settings.admission.creating) {
+      if (retry && !quick && normalized.sessionId && settings && !settings.admission.creating) {
         const restored = await retry(
           {
             sessionId: normalized.sessionId,
@@ -532,7 +672,7 @@ export function bindHostWorker(
         tentative?.mainRootId ??
         (projectId === unassignedSessionProject ? unassignedSessionProject : undefined);
       const registration =
-        settings?.admission.creating && sessionId && tentative && projectId && rootId
+        !quick && settings?.admission.creating && sessionId && tentative && projectId && rootId
           ? {
               sessionId,
               projectId,
@@ -547,15 +687,29 @@ export function bindHostWorker(
               },
             }
           : undefined;
+      if (progress?.stageCreation) {
+        if (!registration) throw new RunAdmissionError("Session creation authority changed");
+        await progress.stageCreation(registration.creation);
+        check();
+      }
       if (registration) workbenchRuns.set(admission.id, registration);
+      const privateRun = quick && { sessionId: quick.sessionId, generation: admission.generation };
       let outcome: WorkerRpcOutcome;
       try {
         const params = JSON.parse(normalized.outLine).params;
         if (registration) params.captureSessionV2Creation = registration.creation.proofId;
         if (settings) await refusal(settings.assertCurrent());
+        let pending: Promise<void> | undefined;
+        while ((pending = progress?.pendingStop?.())) {
+          await pending;
+          if (settings) await refusal(settings.assertCurrent());
+        }
         check();
         sent();
-        outcome = await core.request(request.method, params, {
+        if (privateRun) privateRuns.add(privateRun);
+        progress?.handedOff();
+        if (progress) acceptances.set(admission.id, () => progress.accepted());
+        outcome = await requestWorker(request.method, params, {
           id: admission.id,
           timeoutMs: request.method === "agent/run" ? 0 : 30_000,
           failFast: true,
@@ -579,6 +733,8 @@ export function bindHostWorker(
           }
         }
       } finally {
+        if (privateRun) privateRuns.delete(privateRun);
+        acceptances.delete(admission.id);
         if (registration && workbenchRuns.get(admission.id) === registration)
           workbenchRuns.delete(admission.id);
       }

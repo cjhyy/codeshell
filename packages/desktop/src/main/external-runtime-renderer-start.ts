@@ -32,6 +32,7 @@ export async function startExternalRendererSession(
   /** The Host's decision of this Session's permission and model. */
   admitRun?: AdmitRun,
   version: 3 = 3,
+  draftToken?: string,
 ) {
   if (!control) throw Error("External runtime service unavailable");
   const sessionId = typeof payload?.sessionId === "string" ? payload.sessionId : "";
@@ -72,6 +73,8 @@ export async function startExternalRendererSession(
     created: { mainRoot: workspace.mainRoot },
   });
   assertCurrent();
+  if (draftToken && !settings?.admission.creating)
+    throw new Error("External runtime draft is no longer current");
   const directoryOnly = settings?.admission.registration !== undefined;
   const modelKey =
     settings?.admission.model ??
@@ -101,6 +104,7 @@ export async function startExternalRendererSession(
   const started = await control.ensure({
     creation: {
       origin: "desktop",
+      ...(draftToken && { draftToken }),
       ...(sessionBrief && { sessionBrief }),
       settings: settings?.admission.initial ?? {},
     },

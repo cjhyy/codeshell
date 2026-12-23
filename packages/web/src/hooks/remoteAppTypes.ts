@@ -41,6 +41,7 @@ export type MobileRuntimeModel = Extract<
 import type { PendingApproval } from "./pendingApproval.js";
 
 export interface RemoteApp {
+  openQuickChat: MobileSessionReads["openQuickChat"];
   workSessionRead: WorkSessionSnapshot & {
     hostId?: string;
     readItem: MobileSessionReads["readItem"];
@@ -234,6 +235,7 @@ export interface RemoteApp {
   turnQueueSupported?: boolean;
   /** Host-authoritative pending turns of the active session or CLI room. */
   turnQueue?: MobileTurnQueueState;
+  moveQueuedTurn?: (entryId: string, to: number) => void;
   cancelQueuedTurn?: (entryId: string) => void;
   retryQueuedTurn?: (entryId: string) => void;
   resumeTurnQueue?: () => void;

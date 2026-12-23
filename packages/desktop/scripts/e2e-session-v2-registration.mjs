@@ -1,5 +1,8 @@
 /* global window */
-import { createWorkbenchDraft, startSessionReader } from "./workbench-session-fixture.mjs";
+import {
+  completedWorkbenchTurn, createWorkbenchDraft, readFixtureSnapshot, runWorkbenchTurn,
+  startSessionReader, waitForWorkbenchTitle,
+} from "./workbench-session-fixture.mjs";
 import assert from "node:assert/strict";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
@@ -38,6 +41,11 @@ let app, provider, cli;
 const raceText = "desktop v3 racing receipt sample";
 const externalText = "desktop v3 external runtime sample";
 const deliveries = [];
+const sideQuestions = ["isolated side prompt", "follow-up in private"];
+const sideAnswers = ["private answer one", "private answer two"];
+const sideInputs = [];
+const afterSide = "resume the main conversation";
+const afterSideInputs = [];
 let releaseProvider;
 const holdProvider = new Promise((resolve) => {
   releaseProvider = resolve;
@@ -122,8 +130,7 @@ function observeDirectory() {
 }
 
 function persistedDirectory() {
-  const db = new DatabaseSync(dbPath, { readOnly: true, timeout: 100 });
-  try {
+  return readFixtureSnapshot(dbPath, (db) => {
     db.exec("BEGIN");
     const events = db.prepare("SELECT * FROM observed_changes ORDER BY rowid");
     events.setReturnArrays(true);
@@ -140,16 +147,13 @@ function persistedDirectory() {
       rows: rows.all().map((row) => ({ ...row })),
       events: events.all(),
     };
-  } finally {
-    db.close();
-  }
+  });
 }
 
 // A completed Run can reach the renderer before its terminal frame is indexed.
 // Verify each completed turn and the directory watermark.
 async function waitForProjection(sessionId, turnCount) {
-  const db = new DatabaseSync(dbPath, { readOnly: true, timeout: 100 });
-  try {
+  const projected = () => readFixtureSnapshot(dbPath, (db) => {
     db.prepare("ATTACH DATABASE ? AS history").run(
       join(codeShellHome, "session-v2", "history-2.sqlite"),
     );
@@ -161,25 +165,23 @@ async function waitForProjection(sessionId, turnCount) {
       ) = ? AND a.incarnation = p.incarnation AND a.watermark = p.nextSequence - 1
           AND a.head = p.hash AND a.activity IS NOT NULL
     `);
-    const deadline = performance.now() + 10_000;
-    while (!query.get(sessionId, turnCount)) {
-      assert.ok(
-        performance.now() < deadline,
-        `Projection did not reach turn ${turnCount} for ${sessionId}`,
-      );
-      await delay(25);
-    }
-  } finally {
-    db.close();
+    return query.get(sessionId, turnCount);
+  });
+  const deadline = performance.now() + 10_000;
+  while (!(await projected())) {
+    assert.ok(
+      performance.now() < deadline,
+      `Projection did not reach turn ${turnCount} for ${sessionId}`,
+    );
+    await delay(25);
   }
 }
 
-function run(page, sessionId, clientMessageId, includeProject = true) {
-  return page.evaluate(
-    async (options) =>
-      (await window.codeshell.run("Reply briefly to this fixture", options)).reason,
-    { cwd, sessionId, clientMessageId, ...(includeProject && { projectId }) },
-  );
+async function run(page, sessionId, clientMessageId, includeProject = true) {
+  const turn = await runWorkbenchTurn(page, codeShellHome, "Reply briefly to this fixture", {
+    cwd, sessionId, clientMessageId, ...(includeProject && { projectId }),
+  });
+  return turn.status;
 }
 
 function trust(page, level) {
@@ -187,12 +189,12 @@ function trust(page, level) {
 }
 
 async function directorySnapshot(page, hostId) {
-  const before = persistedDirectory();
+  const before = await persistedDirectory();
   const { directoryVersion, sessions } = await page.evaluate(
     (query) => window.readSession("session-v2/sessions/list", query),
     { hostId, projectId },
   );
-  const snapshot = persistedDirectory();
+  const snapshot = await persistedDirectory();
   assert.deepEqual(snapshot, before, "Listing the committed projection must not publish changes");
   assert.equal(directoryVersion, snapshot.directoryVersion);
   assert.deepEqual(
@@ -278,6 +280,13 @@ try {
   provider = await startMockProviderServer({
     async scriptResponse(body) {
       const user = body.messages?.filter((message) => message.role === "user").at(-1);
+      const prompt = JSON.stringify(user ?? null);
+      const question = sideQuestions.findIndex((text) => prompt.includes(text));
+      if (question >= 0) {
+        sideInputs.push(JSON.stringify(body.messages));
+        return { text: sideAnswers[question] };
+      }
+      if (prompt.includes(afterSide)) afterSideInputs.push(JSON.stringify(body.messages));
       if (JSON.stringify(user ?? null).includes(raceText)) {
         deliveries.push(raceText);
         await holdProvider;
@@ -333,12 +342,13 @@ try {
   await trust(first.page, "trusted");
   observeDirectory();
   const empty = { directoryVersion: 0, rows: [], events: [] };
-  assert.deepEqual(persistedDirectory(), empty);
+  assert.deepEqual(await persistedDirectory(), empty);
   const [, firstRun] = await Promise.all([
     first.fixture.assertWorker(app),
     run(first.page, controlId, "control-first"),
   ]);
   assert.equal(firstRun, "completed");
+  await waitForWorkbenchTitle(codeShellHome, controlId, "Controlled v2 result");
   const { hostId } = await startSessionReader(first.page);
   const controlOutput = await output(first.page, hostId, controlId);
   assert.equal(controlOutput.turns.length, 1);
@@ -409,12 +419,8 @@ try {
     releaseProvider();
   }
   const race = await first.page.evaluate(() => window.inputRace);
-  assert.ok(
-    race.some(
-      ({ receipt, execution }) =>
-        receipt?.turnId === raceReceipt.turnId && execution?.reason === "completed",
-    ),
-  );
+  assert.ok(race.some(({ receipt }) => receipt?.turnId === raceReceipt.turnId));
+  await completedWorkbenchTurn(codeShellHome, raceReceipt, controlId, operation.inputId);
   for (const reply of race) {
     if (reply.delivery) assert.equal(reply.delivery, "unknown");
     else assert.deepEqual(reply.receipt, raceReceipt);
@@ -432,6 +438,7 @@ try {
   await first.page.reload();
   const secondId = await createWorkbenchDraft(first.page, projectId);
   assert.equal(await run(first.page, secondId, "second-first"), "completed");
+  await waitForWorkbenchTitle(codeShellHome, secondId, "Controlled v2 result");
   const created = await state(secondId);
   assert.equal(created.turnSeq, 1);
   assert.deepEqual(created.project, { projectId, mainRootId });
@@ -445,14 +452,16 @@ try {
   assertRun(before, registered, secondId, created);
   before = registered;
   await app.close();
-  assert.deepEqual(persistedDirectory(), before);
+  assert.deepEqual(await persistedDirectory(), before);
   app = undefined;
   const restartReceipts = join(home, "restart-receipts");
   await mkdir(restartReceipts);
   const reopened = await launch(restartReceipts);
   const { page } = reopened;
-  // Wait for the new workbench to negotiate and regain project access
-  // before replacing its document with the standalone reader.
+  // The preload exists before the replacement workbench has its first
+  // authorized listing. Wait for the directory gate, then check the exact
+  // project and session. A denied read must still fail this test.
+  await page.locator('[data-chat-variant="main"]:visible').first().waitFor();
   await waitForAsyncFunction(
     page,
     async ({ projectId, sessionId }) => {
@@ -484,7 +493,7 @@ try {
   );
   assert.equal(resumed.reset, false);
   assert.ok(resumed.items.length);
-  assert.deepEqual(persistedDirectory(), before);
+  assert.deepEqual(await persistedDirectory(), before);
   console.log("Restart, receipt replay and cursor read preserved registrations and version");
 
   const [, secondRun] = await Promise.all([
@@ -514,7 +523,7 @@ try {
   );
   assert.deepEqual(detail.data, [item]);
   console.log("Restart preserved the Host, change watermark and item details");
-  assert.deepEqual(persistedDirectory(), continued);
+  assert.deepEqual(await persistedDirectory(), continued);
   assert.equal(await run(page, secondId, "deferred-repeat", false), "completed");
   assert.equal((await state(secondId)).turnSeq, 3);
   await waitForProjection(secondId, 3);
@@ -529,7 +538,75 @@ try {
   const otherScope = { ...operation, sessionId: secondId };
   assert.equal((await getReceipt(page, otherScope)).status, "missing");
   await assertDenied(page, "sessions/getInputReceipt", { ...operation, sessionId: legacyId });
-  assert.deepEqual(persistedDirectory(), repeated);
+  assert.deepEqual(await persistedDirectory(), repeated);
+
+  // Run against a live Host, Worker and isolated provider. A hidden child
+  // must inherit completed parent turns without changing the parent journal.
+  const parent = { hostId, projectId, sessionId: secondId };
+  const parentPath = join(sessions, secondId, "transcript.jsonl");
+  const beforeSide = await readFile(parentPath, "utf8");
+  const side = await page.evaluate(
+    (address) => window.readSession("session-v2/sessions/openQuickChat", address),
+    parent,
+  );
+  assert.equal(side.kind, "open");
+  const child = side.childSessionId;
+  for (const [index, text] of sideQuestions.entries()) {
+    const inputId = "fixture-private-input-" + index;
+    const sideReply = await page.evaluate(
+      (command) => window.readSession("session-v2/sessions/submitInput", command),
+      {
+        hostId, projectId, sessionId: child, inputId, operationId: inputId, channel: "session",
+        input: { target: { kind: "quickChat", ref: side.ref }, text },
+      },
+    );
+    await completedWorkbenchTurn(codeShellHome, sideReply.receipt, child, inputId);
+    assert.equal(sideInputs.length, index + 1);
+    assert.equal((await transcriptRows({ sessionId: child, inputId })).length, 1);
+    // The v3 opening page lists the newest turn first. Check the visible answer for each receipt.
+    const visible = await output(page, hostId, child);
+    assert.equal(visible.turns.length, index + 1);
+    assert.equal(visible.turns[0].turnId, sideReply.receipt.turnId);
+    const messages = visible.turns.flatMap((turn) => turn.items);
+    assert.deepEqual(
+      messages.filter((item) => item.type === "agentMessage").map((item) => item.text.text),
+      sideAnswers.slice(0, index + 1).reverse(),
+    );
+    assert.ok(JSON.stringify(messages).includes(text));
+    assert.ok(!JSON.stringify(messages).includes("Controlled v2 result"));
+  }
+  assert.ok(sideInputs[1].includes(sideAnswers[0]), "child forgot its own first reply");
+  assert.ok(sideInputs[0].includes("Reply briefly to this fixture"), "child did not inherit the parent input");
+  assert.ok(sideInputs[0].includes("Controlled v2 result"), "child did not inherit the parent answer");
+  assert.equal(await readFile(parentPath, "utf8"), beforeSide);
+  assert.equal((await output(page, hostId, secondId)).turns.length, 3);
+  assert.deepEqual(await page.evaluate(
+    (view) => window.readSession("session-v2/sessions/closeQuickChat", view),
+    { ...parent, ref: side.ref, viewId: side.viewId },
+  ), { closed: true });
+  await assert.rejects(readFile(join(sessions, child, "transcript.jsonl")), { code: "ENOENT" });
+  assert.ok(!(await persistedDirectory()).rows.some((row) => row.sessionId === child));
+  const resumedParent = await runWorkbenchTurn(page, codeShellHome, afterSide, {
+    cwd, sessionId: secondId, clientMessageId: "after-private", projectId,
+  });
+  assert.equal(resumedParent.status, "completed");
+  assert.equal(afterSideInputs.length, 1);
+  for (const text of [...sideQuestions, ...sideAnswers])
+    assert.ok(!afterSideInputs[0].includes(text), "private history leaked into the next parent turn");
+  console.log("Verified both private replies, inherited context, isolated parent continuation and cleanup");
+
+  const draft = await createWorkbenchDraft(page, projectId);
+  const blank = await page.evaluate(
+    (address) => window.readSession("session-v2/sessions/openQuickChat", address),
+    { hostId, projectId, sessionId: draft },
+  );
+  assert.equal(blank.kind, "open");
+  const childState = join(sessions, blank.childSessionId, "state.json");
+  assert.equal(JSON.parse(await readFile(childState, "utf8")).ephemeral, true);
+  await page.evaluate((id) => window.codeshell.sessionV3.discardDraft(id), draft);
+  await assert.rejects(readFile(childState), { code: "ENOENT" });
+  assert.ok(!(await persistedDirectory()).rows.some((row) => [draft, blank.childSessionId].includes(row.sessionId)));
+  console.log("Verified explicit draft discard through the workbench preload and Host");
 
   const externalKey = {
     ...operation,
@@ -565,6 +642,7 @@ try {
     operationId: externalKey.inputId,
   });
   assert.equal(externalReceipt.status, "accepted", JSON.stringify(external));
+  await completedWorkbenchTurn(codeShellHome, externalReceipt, controlId, externalKey.inputId);
   assert.deepEqual(
     (await transcriptRows(externalKey)).map((row) => row.id),
     [externalReceipt.turnId],
@@ -604,29 +682,12 @@ try {
   await assertDenied(page, "items/read", detailKey);
   console.log("After trust revocation, the workbench rejected directory, output and item reads");
 
-  // Return from the isolated v3 conformance document to a production
-  // workbench. start must publish a new external session before either send.
+  // Use the production workbench path. The first input reserves the draft
+  // before Host startup, and the follow-up must use its registered binding.
   await trust(page, "trusted");
   await page.reload();
   const newId = await createWorkbenchDraft(page, projectId);
-  const target = await page.evaluate(
-    async ({ sessionId, cwd }) => {
-      const start = await window.codeshell.externalRuntime.start({
-        sessionId,
-        cwd,
-        modelKey: "claude-code/sonnet",
-      });
-      return start.submissionTarget;
-    },
-    { sessionId: newId, cwd },
-  );
-  assert.ok(target);
-  assert.equal(
-    persistedDirectory().rows.filter(
-      (row) => row.sessionId === newId && row.projectId === projectId,
-    ).length,
-    1,
-  );
+  assert.ok(!(await persistedDirectory()).rows.some((row) => row.sessionId === newId));
   const baseline = (await cli.invocations()).length;
   for (const inputId of ["first-external", "next-external"]) {
     const result = await page.evaluate(
@@ -634,16 +695,20 @@ try {
       {
         sessionId: newId,
         projectId,
-        submissionTarget: target,
+        startup: { modelKey: "claude-code/sonnet", hasGoal: false },
         text: inputId,
         clientMessageId: inputId,
       },
     );
-    assert.ok(result.ok);
+    assert.ok(result.accepted, JSON.stringify(result));
+    await completedWorkbenchTurn(codeShellHome, result.receipt, newId, inputId);
+    assert.equal((await persistedDirectory()).rows.filter(
+      (row) => row.sessionId === newId && row.projectId === projectId,
+    ).length, 1);
     assert.equal((await transcriptRows({ sessionId: newId, inputId })).length, 1);
   }
   assert.equal((await cli.invocations()).length, baseline + 2);
-  console.log("PASS: v3 external start registered before two distinct workbench inputs");
+  console.log("PASS: v3 external first send and follow-up used one registration and two CLI calls");
   console.log(
     JSON.stringify({
       mainPids: [first.pid, reopened.pid],

@@ -197,7 +197,7 @@ export type MobileClientEvent =
       refresh?: true;
       registration: { platform: "ios" | "android"; token: string } | null;
     }
-  | { type: "auth.device"; deviceId: string; secretHash: string }
+  | { type: "auth.device"; sessionRooms?: 1; deviceId: string; secretHash: string }
   | { type: "pair.complete"; token: string; name: string; secretHash: string }
   | {
       type: "chat.send";
@@ -253,7 +253,8 @@ export type MobileClientEvent =
       cwd?: string | null;
       name?: string;
     }
-  | { type: "run.stop"; sessionId?: string }
+  // `expectedRunId` is the turn on the phone's screen; a newer one is left alone.
+  | { type: "run.stop"; sessionId?: string; expectedRunId?: string }
   // Approval — full desktop parity: deny reason, AskUser answer, remembered
   // scope (once/session/project) + path scope (file/dir/tool).
   | {
@@ -323,11 +324,11 @@ export type MobileClientEvent =
       expectedRevision?: number;
     }
   // ── Rooms (resident external-agent sessions) ──────────────────────────
-  | { type: "room.list"; includePendingApprovals?: boolean }
-  | { type: "ccRoom.inspectApproval"; roomId: string; requestId: string; readId: string }
-  | { type: "room.projects" }
+  | { type: "session-v2/rooms/list"; includePendingApprovals?: boolean }
+  | { type: "session-v2/rooms/cli/inspectApproval"; roomId: string; requestId: string; readId: string }
+  | { type: "session-v2/rooms/projects" }
   | {
-      type: "room.create";
+      type: "session-v2/rooms/create";
       name?: string;
       cwd: string;
       kind?: "claude-code" | "codex";
@@ -336,18 +337,18 @@ export type MobileClientEvent =
        * create's room.opened / room.error. Never an authorization input. */
       requestId?: string;
     }
-  | { type: "room.open"; roomId: string }
-  | { type: "room.close"; roomId: string }
+  | { type: "session-v2/rooms/open"; roomId: string }
+  | { type: "session-v2/rooms/close"; roomId: string }
   | {
       /** Read-only ownership probe. A receipt lookup never submits the supplied intent. */
-      type: "room.check";
+      type: "session-v2/rooms/check";
       requestId: string;
       roomId: string;
       sessionId?: string;
       input?: { clientMessageId: string; text: string; attachments?: MobileAttachment[] };
     }
   | {
-      type: "room.send";
+      type: "session-v2/rooms/send";
       expectedSessionId?: string;
       roomId: string;
       text: string;
@@ -359,10 +360,10 @@ export type MobileClientEvent =
   // ── CC Room (external claude CLI / codex sessions, per-project) ───────
   //   `kind` selects which CLI to probe/list/open/read (defaults to
   //   "claude-code" when absent, so older phone clients keep working).
-  | { type: "ccRoom.probe"; force?: boolean; kind?: "claude-code" | "codex" }
-  | { type: "ccRoom.listSessions"; cwd: string; kind?: "claude-code" | "codex"; all?: boolean }
+  | { type: "session-v2/rooms/cli/probe"; force?: boolean; kind?: "claude-code" | "codex" }
+  | { type: "session-v2/rooms/cli/listSessions"; cwd: string; kind?: "claude-code" | "codex"; all?: boolean }
   | {
-      type: "ccRoom.openSession";
+      type: "session-v2/rooms/cli/openSession";
       /** Required for model changes: bind the exact already-open room. */
       roomId?: string;
       /** Omitted preserves the selection; null restores the CLI default.
@@ -385,7 +386,7 @@ export type MobileClientEvent =
       /** Take over an observe-only CLI session (the Desktop "继续对话 / 接管"
        * action): the Host starts its own process in the default mode. Replied
        * with ccRoom.opened or room.error, both echoing requestId. */
-      type: "ccRoom.takeOver";
+      type: "session-v2/rooms/cli/takeOver";
       roomId: string;
       sessionId: string;
       cwd: string;
@@ -393,7 +394,7 @@ export type MobileClientEvent =
       requestId: string;
     }
   | {
-      type: "ccRoom.respondApproval";
+      type: "session-v2/rooms/cli/respondApproval";
       roomId: string;
       requestId: string;
       decision: CcApprovalDecision;
@@ -453,6 +454,9 @@ export interface MobileTurnQueueEntry {
   text: string;
   attachments: MobileAttachmentSummary[];
   status: MobileTurnQueueEntryStatus;
+  /** Session queue actions available after a handoff ended. */
+  removable?: true;
+  retryable?: true;
   message?: string;
   createdAt: number;
   /** True only for recipients on the submitting device. */
@@ -487,6 +491,7 @@ export type MobileServerEvent =
   | { type: "push.state"; requestId: string; state: "enabled" | "disabled" | "failed" }
   | {
       type: "auth.ok";
+      sessionRooms?: 1;
       host?: { environmentId: string; name: string };
       /** Durable session service identity, offered only by the authenticated Host. */
       sessionReadHostId?: string;
@@ -555,7 +560,7 @@ export type MobileServerEvent =
       attachments?: MobileAttachmentSummary[];
     }
   | {
-      type: "room.checked";
+      type: "session-v2/rooms/checked";
       requestId: string;
       roomId: string;
       sessionId?: string;
@@ -564,7 +569,7 @@ export type MobileServerEvent =
       clientMessageId?: string;
       delivery?: "accepted" | "unknown";
     }
-  | { type: "room.accepted"; roomId: string; clientMessageId: string }
+  | { type: "session-v2/rooms/accepted"; roomId: string; clientMessageId: string }
   | {
       /** Admission was not confirmed; retry the same intent with this ID. */
       type: "chat.uncertain";
@@ -676,19 +681,19 @@ export type MobileServerEvent =
       message?: string;
     }
   // ── Rooms ─────────────────────────────────────────────────────────────
-  | { type: "room.list.ok"; rooms: RoomPublic[] }
-  | { type: "room.projects.ok"; projects: MobileProjectMeta[] }
+  | { type: "session-v2/rooms/list/ok"; rooms: RoomPublic[] }
+  | { type: "session-v2/rooms/projects/ok"; projects: MobileProjectMeta[] }
   | {
-      type: "room.opened";
+      type: "session-v2/rooms/opened";
       roomId: string;
       status: "running" | "missing" | "observing";
       permissionMode?: "default" | "acceptEdits" | "bypassPermissions";
       /** The room.create requestId this room answers (roomCreate capability). */
       requestId?: string;
     }
-  | { type: "room.closed"; roomId: string }
+  | { type: "session-v2/rooms/closed"; roomId: string }
   | {
-      type: "room.error";
+      type: "session-v2/rooms/error";
       reason?: "writer_occupied";
       diagnostic?: string;
       sessionId?: string;
@@ -702,16 +707,16 @@ export type MobileServerEvent =
       /** The CLI already accepted this input; it must not be retried as rejected. */
       uncertain?: true;
     }
-  | { type: "ccRoom.approvalRequest"; roomId: string; req: MobileRoomApprovalRequest }
+  | { type: "session-v2/rooms/cli/approvalRequest"; roomId: string; req: MobileRoomApprovalRequest }
   | {
-      type: "ccRoom.inspectedApproval";
+      type: "session-v2/rooms/cli/inspectedApproval";
       roomId: string;
       requestId: string;
       readId: string;
       req?: MobileRoomApprovalRequest;
     }
   | {
-      type: "ccRoom.probe.ok";
+      type: "session-v2/rooms/cli/probe/ok";
       available: boolean;
       command?: string;
       version?: string;
@@ -719,7 +724,7 @@ export type MobileServerEvent =
       kind: "claude-code" | "codex";
     }
   | {
-      type: "ccRoom.listSessions.ok";
+      type: "session-v2/rooms/cli/listSessions/ok";
       cwd: string;
       sessions: CcDiscoveredSession[];
       kind: "claude-code" | "codex";
@@ -727,7 +732,7 @@ export type MobileServerEvent =
       all?: boolean;
     }
   | {
-      type: "ccRoom.opened";
+      type: "session-v2/rooms/cli/opened";
       roomId: string;
       sessionId: string;
       /** "idle": a view-only open of a room with no CLI process (yet). */
@@ -742,7 +747,7 @@ export type MobileServerEvent =
       changed?: boolean;
     }
   | {
-      type: "ccRoom.approvalResolved";
+      type: "session-v2/rooms/cli/approvalResolved";
       roomId: string;
       requestId: string;
       decision: CcApprovalDecision;
