@@ -141,6 +141,47 @@ test("only a dispatch rejection reaches Host rejection; ambiguous handoff stays 
   expect(lost.calls).toEqual(["lookup", "capture", "reserve", "lookup", "release", "lookup"]);
 });
 
+test("a phone that disconnects during the handoff still finds the definite refusal", async () => {
+  const connection = new AbortController();
+  let next: SessionInputReceipt = { ...key, status: "missing" };
+  const alive = (lifetime: AbortSignal) => {
+    if (lifetime.aborted) throw Error("Connection closed");
+  };
+  const deps: Parameters<typeof submitPhoneSessionInput>[0] = {
+    async lookup(_device, _params, lifetime) {
+      alive(lifetime);
+      return { result: next };
+    },
+    capture: async () => ({
+      cwd: "/fixture",
+      projectId: key.projectId,
+      assertCurrent() {},
+      release() {},
+    }),
+    async reserve() {
+      next = { ...key, status: "unknown" };
+      return { token: "durable-reservation" };
+    },
+    async dispatch() {
+      connection.abort();
+      return { status: "rejected", message: "Not sent" };
+    },
+    async reject(_key, _token, message, lifetime) {
+      alive(lifetime);
+      next = { ...key, status: "rejected", message };
+    },
+  };
+  await submitPhoneSessionInput(deps, { ...viewer, params: intent }, connection.signal);
+  expect(next).toEqual({ ...key, status: "rejected", message: "Not sent" });
+  // The reconnected phone asks by the original key and nothing runs again.
+  deps.dispatch = async () => {
+    throw Error("Sent twice");
+  };
+  expect(
+    await submitPhoneSessionInput(deps, { ...viewer, params: intent }, signal),
+  ).toEqual({ result: { receipt: next } });
+});
+
 test.each([
   { queue: true },
   { deviceId: "forged" },

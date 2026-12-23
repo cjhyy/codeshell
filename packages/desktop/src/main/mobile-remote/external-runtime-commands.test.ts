@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, test, jest } from "bun:test";
 import {
   mkdirSync,
   mkdtempSync,
@@ -381,6 +381,80 @@ test("a stopped reservation is a definite refusal but a broken control port rema
     expect(!reply.ok && reply.answered === true).toBe(code === "SESSION_COMMAND_STOPPED");
   }
   expect(f.physical()).toBe(0);
+});
+
+test("an input still queued at the deadline is refused for good, and the late turn cannot send it", async () => {
+  const f = harness();
+  await f.select();
+  const target = await f.commands.prepare("tab", "phone", "external");
+  const send = f.service.send;
+  let turnFree!: () => void;
+  const previousTurn = new Promise<void>((resolve) => (turnFree = resolve));
+  let late: Promise<unknown> | undefined;
+  f.service.send = (...args: unknown[]) =>
+    (late = previousTurn.then(() => send(...args)));
+  jest.useFakeTimers();
+  try {
+    const reply = target.submit(f.request);
+    await Promise.resolve();
+    await Promise.resolve();
+    jest.advanceTimersByTime(5_000);
+    expect(await reply).toMatchObject({ ok: false, answered: true });
+  } finally {
+    jest.useRealTimers();
+  }
+  turnFree();
+  await expect(late).rejects.toThrow("revoked");
+  expect([f.physical(), f.accepts()]).toEqual([0, 0]);
+});
+
+test("an input past its last check is answered by the runtime, not by the queue deadline", async () => {
+  const f = harness();
+  await f.select();
+  const target = await f.commands.prepare("tab", "phone", "external");
+  let checked!: () => void;
+  const passed = new Promise<void>((resolve) => (checked = resolve));
+  let record!: () => void;
+  const recorded = new Promise<void>((resolve) => (record = resolve));
+  f.service.send = async (_id: string, _input: unknown, _owner: number, _goal: unknown, hooks: any) => {
+    await hooks.beforeInput();
+    hooks.assertInputOwner();
+    checked();
+    await recorded;
+    hooks.accepted();
+    return { ok: true };
+  };
+  jest.useFakeTimers();
+  try {
+    let settled = false;
+    const reply = target.submit(f.request).finally(() => (settled = true));
+    await passed;
+    jest.advanceTimersByTime(60_000);
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    record();
+    expect(await reply).toEqual({ ok: true });
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+test("a refusal by the input checks is definite; a failure after they passed is not", async () => {
+  const f = harness();
+  await f.select();
+  const target = await f.commands.prepare("tab", "phone", "external");
+  f.service.send = async (_id: string, _input: unknown, _owner: number, _goal: unknown, hooks: any) => {
+    await hooks.beforeInput();
+    hooks.assertInputOwner();
+    throw Error("journal failed");
+  };
+  const afterChecks = await target.submit(f.request);
+  expect(!afterChecks.ok && afterChecks.answered).toBeFalsy();
+  f.service.send = async (_id: string, _input: unknown, _owner: number, _goal: unknown, hooks: any) => {
+    f.revoke();
+    await hooks.beforeInput();
+  };
+  expect(await target.submit(f.request)).toMatchObject({ ok: false, answered: true });
 });
 
 test("external Mobile commands use independent authenticated selected socket, existing owner and producer", async () => {
