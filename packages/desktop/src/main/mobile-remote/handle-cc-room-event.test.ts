@@ -51,7 +51,7 @@ test("phone open goes through the Host authority, echoes requestId and reports t
     changed: true,
   }));
   await handleCcRoomEvent(f.ctx, {
-    type: "ccRoom.openSession",
+    type: "session-v2/rooms/cli/openSession",
     sessionId: "thread-a",
     cwd: "/repo",
     mode: "bypassPermissions",
@@ -75,7 +75,7 @@ test("phone open goes through the Host authority, echoes requestId and reports t
   expect(f.viewers[0]).toEqual([
     "tab-1",
     {
-      type: "ccRoom.opened",
+      type: "session-v2/rooms/cli/opened",
       roomId: "room-a",
       sessionId: "thread-a",
       status: "running",
@@ -95,7 +95,7 @@ test("a refused open (denied approval, busy room) is a visible error tied to its
     throw new Error("全放行未获批准，权限模式未更改（已拒绝）。");
   });
   await handleCcRoomEvent(f.ctx, {
-    type: "ccRoom.openSession",
+    type: "session-v2/rooms/cli/openSession",
     sessionId: "thread-a",
     cwd: "/repo",
     mode: "bypassPermissions",
@@ -107,7 +107,7 @@ test("a refused open (denied approval, busy room) is a visible error tied to its
     [
       "tab-1",
       {
-        type: "room.error",
+        type: "session-v2/rooms/error",
         message: "全放行未获批准，权限模式未更改（已拒绝）。",
         requestId: "open-2",
       },
@@ -126,7 +126,7 @@ test("returning to a CLI room replays its still-pending approvals to that viewer
   void bridge.request("room-b", "other-room", { toolName: "Bash", input: {} });
 
   await handleCcRoomEvent(ctx, {
-    type: "ccRoom.openSession",
+    type: "session-v2/rooms/cli/openSession",
     sessionId: "thread-a",
     cwd: "/repo",
     mode: "default",
@@ -134,12 +134,12 @@ test("returning to a CLI room replays its still-pending approvals to that viewer
     viewerId: "tab-1",
   });
   expect(viewers.map(([viewer, event]) => [viewer, event.type])).toEqual([
-    ["tab-1", "ccRoom.opened"],
-    ["tab-1", "ccRoom.approvalRequest"],
+    ["tab-1", "session-v2/rooms/cli/opened"],
+    ["tab-1", "session-v2/rooms/cli/approvalRequest"],
   ]);
   expect(viewers[0]![1]).toMatchObject({ roomId: "room-a", permissionMode: "default" });
   expect(viewers[1]![1]).toEqual({
-    type: "ccRoom.approvalRequest",
+    type: "session-v2/rooms/cli/approvalRequest",
     roomId: "room-a",
     req: {
       requestId: "read-1",
@@ -152,7 +152,7 @@ test("returning to a CLI room replays its still-pending approvals to that viewer
   // A reconnect opens the same view; the card is replayed again.
   viewers.length = 0;
   await handleCcRoomEvent(ctx, {
-    type: "ccRoom.openSession",
+    type: "session-v2/rooms/cli/openSession",
     roomId: "room-a",
     sessionId: "thread-a",
     cwd: "/repo",
@@ -161,8 +161,8 @@ test("returning to a CLI room replays its still-pending approvals to that viewer
     viewerId: "tab-2",
   });
   expect(viewers.map(([viewer, event]) => [viewer, event.type])).toEqual([
-    ["tab-2", "ccRoom.opened"],
-    ["tab-2", "ccRoom.approvalRequest"],
+    ["tab-2", "session-v2/rooms/cli/opened"],
+    ["tab-2", "session-v2/rooms/cli/approvalRequest"],
   ]);
 
   // Answered requests are no longer replayed.
@@ -170,7 +170,7 @@ test("returning to a CLI room replays its still-pending approvals to that viewer
   await pending;
   viewers.length = 0;
   await handleCcRoomEvent(ctx, {
-    type: "ccRoom.openSession",
+    type: "session-v2/rooms/cli/openSession",
     roomId: "room-a",
     sessionId: "thread-a",
     cwd: "/repo",
@@ -178,7 +178,7 @@ test("returning to a CLI room replays its still-pending approvals to that viewer
     deviceId: "device",
     viewerId: "tab-2",
   });
-  expect(viewers.map(([, event]) => event.type)).toEqual(["ccRoom.opened"]);
+  expect(viewers.map(([, event]) => event.type)).toEqual(["session-v2/rooms/cli/opened"]);
   bridge.cancelRoom("room-b");
 });
 
@@ -192,7 +192,7 @@ test("model changes forward the exact room binding and echo the actual Host mode
     changed: true,
   }));
   await handleCcRoomEvent(f.ctx, {
-    type: "ccRoom.openSession",
+    type: "session-v2/rooms/cli/openSession",
     roomId: "room-a",
     sessionId: "thread-a",
     cwd: "/repo",
@@ -210,7 +210,7 @@ test("model changes forward the exact room binding and echo the actual Host mode
     modelKey: "codex/fixture",
   });
   expect(f.viewers[0]?.[1]).toMatchObject({
-    type: "ccRoom.opened",
+    type: "session-v2/rooms/cli/opened",
     roomId: "room-a",
     requestId: "model-1",
     permissionMode: "acceptEdits",
@@ -229,7 +229,7 @@ test("a failed approval response reports its room and approval so the card can r
     pendingToolIdsByRoom: () => new Map(),
   };
   await handleCcRoomEvent(f.ctx, {
-    type: "ccRoom.respondApproval",
+    type: "session-v2/rooms/cli/respondApproval",
     roomId: "room-a",
     requestId: "approval-7",
     decision: { behavior: "deny", message: "no" },
@@ -240,7 +240,7 @@ test("a failed approval response reports its room and approval so the card can r
     [
       "tab-1",
       {
-        type: "room.error",
+        type: "session-v2/rooms/error",
         message: "bridge unavailable",
         roomId: "room-a",
         approvalRequestId: "approval-7",
@@ -294,8 +294,8 @@ test("every way a room's process ends reaches phones as room.closed, not only a 
     manager.open(exited.id);
     emits[1]!({ type: "exit", code: 1 });
     expect(broadcasts).toEqual([
-      { type: "room.closed", roomId: desktopClosed.id },
-      { type: "room.closed", roomId: exited.id },
+      { type: "session-v2/rooms/closed", roomId: desktopClosed.id },
+      { type: "session-v2/rooms/closed", roomId: exited.id },
     ]);
     expect(cancelled).toEqual([desktopClosed.id, exited.id]);
   } finally {
@@ -337,7 +337,7 @@ async function takeOverHarness(options: {
   f.ctx.requireLinkedSessionPath = options.requirePath ?? (async (path: unknown) => String(path));
   const takeOver = () =>
     handleCcRoomEvent(f.ctx, {
-      type: "ccRoom.takeOver",
+      type: "session-v2/rooms/cli/takeOver",
       roomId: observed.roomId,
       sessionId: "thread-1",
       cwd,
@@ -354,7 +354,7 @@ test("remote take-over uses the Host handoff: default mode, writable, republishe
   expect(observed.status).toBe("observing");
   await takeOver();
   expect(f.viewers[0]?.[1]).toMatchObject({
-    type: "ccRoom.opened",
+    type: "session-v2/rooms/cli/opened",
     roomId: observed.roomId,
     sessionId: "thread-1",
     status: "running",
@@ -374,7 +374,7 @@ test("remote take-over keeps Desktop's project gate and reports the refusal on i
   });
   await takeOver();
   expect(f.viewers[0]?.[1]).toMatchObject({
-    type: "room.error",
+    type: "session-v2/rooms/error",
     roomId: observed.roomId,
     requestId: "take-1",
   });
@@ -387,7 +387,7 @@ test("remote take-over keeps Desktop's project gate and reports the refusal on i
 test("remote take-over is refused while another owner (a background task) holds the session", async () => {
   const { f, manager, observed, takeOver, started } = await takeOverHarness({ owned: true });
   await takeOver();
-  expect(f.viewers[0]?.[1]).toMatchObject({ type: "room.error", requestId: "take-1" });
+  expect(f.viewers[0]?.[1]).toMatchObject({ type: "session-v2/rooms/error", requestId: "take-1" });
   expect(String(f.viewers[0]?.[1].message)).toContain("后台任务");
   expect(manager.getRoom(observed.roomId)?.linkedSessionMode).toBe("observe-only");
   expect(started()).toBe(0);
@@ -407,14 +407,14 @@ test("unopened CLI approval reads and decisions stay in their room after reconne
   const inspect = (roomId: string) =>
     handleCcRoomEvent(f.ctx, {
       ...scope,
-      type: "ccRoom.inspectApproval",
+      type: "session-v2/rooms/cli/inspectApproval",
       roomId,
       readId: "check",
     });
   const respond = (roomId: string) =>
     handleCcRoomEvent(f.ctx, {
       ...scope,
-      type: "ccRoom.respondApproval",
+      type: "session-v2/rooms/cli/respondApproval",
       roomId,
       decision: { behavior: "deny", message: "no" },
     });
@@ -430,7 +430,7 @@ test("unopened CLI approval reads and decisions stay in their room after reconne
   expect(f.viewers.pop()).toEqual([
     "reconnected",
     expect.objectContaining({
-      type: "ccRoom.inspectedApproval",
+      type: "session-v2/rooms/cli/inspectedApproval",
       roomId: "b",
       readId: "check",
       req: { requestId: "same", toolName: "Read", input: { roomId: "b" } },
@@ -448,7 +448,7 @@ test("unopened CLI approval reads and decisions stay in their room after reconne
     expect(f.viewers.pop()).toEqual([
       "reconnected",
       expect.objectContaining({
-        type: "room.error",
+        type: "session-v2/rooms/error",
         roomId,
         approvalRequestId: "same",
         message: expect.stringContaining("已处理"),

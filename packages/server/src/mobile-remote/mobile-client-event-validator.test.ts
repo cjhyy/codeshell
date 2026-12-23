@@ -46,13 +46,13 @@ describe("parseMobileClientEvent", () => {
 
   test("room approval catalog and scoped detail requests", () => {
     expect(
-      parseMobileClientEvent({ type: "room.list", includePendingApprovals: true }),
+      parseMobileClientEvent({ type: "session-v2/rooms/list", includePendingApprovals: true }),
     ).toBeDefined();
     expect(
-      parseMobileClientEvent({ type: "room.list", includePendingApprovals: 1 }),
+      parseMobileClientEvent({ type: "session-v2/rooms/list", includePendingApprovals: 1 }),
     ).toBeUndefined();
     const inspect = {
-      type: "ccRoom.inspectApproval",
+      type: "session-v2/rooms/cli/inspectApproval",
       roomId: "room",
       requestId: "request",
       readId: "view-1",
@@ -104,7 +104,7 @@ describe("parseMobileClientEvent", () => {
 
   test("take-over remains available after retiring direct CLI reads", () => {
     const takeOver = {
-      type: "ccRoom.takeOver",
+      type: "session-v2/rooms/cli/takeOver",
       roomId: "r1",
       sessionId: "s1",
       cwd: "/repo",
@@ -164,10 +164,10 @@ describe("parseMobileClientEvent", () => {
   });
   test("accepts bounded correlated session pages and rejects malformed filters", () => {
     expect(
-      parseMobileClientEvent({ type: "ccRoom.listSessions", cwd: "/repo", all: true }),
+      parseMobileClientEvent({ type: "session-v2/rooms/cli/listSessions", cwd: "/repo", all: true }),
     ).toBeDefined();
     expect(
-      parseMobileClientEvent({ type: "ccRoom.listSessions", cwd: "/repo", all: "yes" }),
+      parseMobileClientEvent({ type: "session-v2/rooms/cli/listSessions", cwd: "/repo", all: "yes" }),
     ).toBeUndefined();
     const request = {
       type: "session.list",
@@ -205,20 +205,20 @@ describe("parseMobileClientEvent", () => {
     ).toBe("chat.send");
     expect(
       parseMobileClientEvent({
-        type: "ccRoom.respondApproval",
+        type: "session-v2/rooms/cli/respondApproval",
         roomId: "r1",
         requestId: "q1",
         decision: { behavior: "deny", message: "no" },
       })?.type,
-    ).toBe("ccRoom.respondApproval");
+    ).toBe("session-v2/rooms/cli/respondApproval");
     expect(
       parseMobileClientEvent({
-        type: "ccRoom.respondApproval",
+        type: "session-v2/rooms/cli/respondApproval",
         roomId: "r1",
         requestId: "q2",
         decision: { behavior: "allow", answers: { "Lang?": "Go", "Tests?": "unit, e2e" } },
       })?.type,
-    ).toBe("ccRoom.respondApproval");
+    ).toBe("session-v2/rooms/cli/respondApproval");
     expect(
       parseMobileClientEvent({
         type: "session.create",
@@ -251,7 +251,7 @@ describe("parseMobileClientEvent", () => {
     ).toBeUndefined();
     expect(
       parseMobileClientEvent({
-        type: "room.create",
+        type: "session-v2/rooms/create",
         cwd: { path: "/repo" },
       }),
     ).toBeUndefined();
@@ -265,23 +265,23 @@ describe("parseMobileClientEvent", () => {
     expect(
       parseMobileClientEvent({ type: "session.create", rootId: "root-without-project" }),
     ).toBeUndefined();
-    expect(parseMobileClientEvent({ type: "room.create", cwd: "/repo\0escape" })).toBeUndefined();
+    expect(parseMobileClientEvent({ type: "session-v2/rooms/create", cwd: "/repo\0escape" })).toBeUndefined();
     expect(
-      parseMobileClientEvent({ type: "room.create", cwd: "/repo", requestId: { id: "r1" } }),
+      parseMobileClientEvent({ type: "session-v2/rooms/create", cwd: "/repo", requestId: { id: "r1" } }),
     ).toBeUndefined();
     expect(
-      parseMobileClientEvent({ type: "room.create", cwd: "/repo", requestId: "x".repeat(10_000) }),
+      parseMobileClientEvent({ type: "session-v2/rooms/create", cwd: "/repo", requestId: "x".repeat(10_000) }),
     ).toBeUndefined();
     expect(
       parseMobileClientEvent({
-        type: "room.create",
+        type: "session-v2/rooms/create",
         cwd: "/repo",
         kind: "codex",
         permissionMode: "acceptEdits",
         requestId: "cc-create-1",
       }),
     ).toEqual({
-      type: "room.create",
+      type: "session-v2/rooms/create",
       cwd: "/repo",
       kind: "codex",
       permissionMode: "acceptEdits",
@@ -298,7 +298,7 @@ describe("parseMobileClientEvent", () => {
     expect(parseMobileClientEvent({ type: "goal.extend", sessionId: "s1" })).toBeUndefined();
     expect(
       parseMobileClientEvent({
-        type: "ccRoom.respondApproval",
+        type: "session-v2/rooms/cli/respondApproval",
         roomId: "r1",
         requestId: "q1",
         decision: { behavior: "allow", updatedInput: "not-an-object" },
@@ -306,7 +306,7 @@ describe("parseMobileClientEvent", () => {
     ).toBeUndefined();
     expect(
       parseMobileClientEvent({
-        type: "ccRoom.respondApproval",
+        type: "session-v2/rooms/cli/respondApproval",
         roomId: "r1",
         requestId: "q1",
         decision: { behavior: "allow", answers: { "Which?": 1 } },
@@ -391,7 +391,7 @@ describe("parseMobileClientEvent", () => {
     expect(parseMobileClientEvent({ type: "attachment.upload.begin", ...base })).toBeDefined();
     for (const target of [
       { type: "chat.send", sessionId: "s" },
-      { type: "room.send", roomId: "r" },
+      { type: "session-v2/rooms/send", roomId: "r" },
     ]) {
       const uploadedFile = { ...base, transport: "upload", uploadId: "t" };
       expect(parseMobileClientEvent({ ...target, attachments: [uploadedFile] })).toBeUndefined();
@@ -540,7 +540,7 @@ test("phone native choice cannot supply the private Worker proof or a pool model
 
 test("queue intent on sends is an optional literal flag", () => {
   const chat = { type: "chat.send", text: "later", sessionId: "s", clientMessageId: "c" };
-  const room = { type: "room.send", roomId: "r", text: "later", clientMessageId: "c" };
+  const room = { type: "session-v2/rooms/send", roomId: "r", text: "later", clientMessageId: "c" };
   for (const event of [chat, room]) {
     expect(parseMobileClientEvent(event)).toEqual(event);
     expect(parseMobileClientEvent({ ...event, queue: true })).toEqual({ ...event, queue: true });
@@ -632,7 +632,7 @@ test("Goal controls validate request correlation and require both CAS fields", (
 
 test("CLI model changes require an exact room and correlation id with a bounded model key", () => {
   const event = {
-    type: "ccRoom.openSession",
+    type: "session-v2/rooms/cli/openSession",
     roomId: "room_fixture_1",
     sessionId: "thread",
     cwd: "/fixture",
@@ -657,7 +657,7 @@ test("CLI model changes require an exact room and correlation id with a bounded 
 
 test("a CLI view open cannot subscribe to legacy reads or change the model", () => {
   const event = {
-    type: "ccRoom.openSession",
+    type: "session-v2/rooms/cli/openSession",
     sessionId: "thread",
     cwd: "/fixture",
     mode: "default",
@@ -720,7 +720,7 @@ test("composer requests are scoped, structured commands cannot use legacy or roo
   expect(parseMobileClientEvent(read)).toEqual(read);
   for (const target of [{ kind: "work" }, { kind: "other", id: "s" }, { ...read.target, cwd: "/" }])
     expect(parseMobileClientEvent({ ...read, target })).toBeUndefined();
-  for (const type of ["room.send", "chat.send"])
+  for (const type of ["session-v2/rooms/send", "chat.send"])
     expect(
       parseMobileClientEvent({ type, roomId: "r", text: "/test", command: {} }),
     ).toBeUndefined();
@@ -750,7 +750,7 @@ test("mode proposals require the declared target and explicit high-risk confirma
 test("legacy and room senders refuse per-turn fields instead of silently dropping them", () => {
   for (const frame of [
     { type: "chat.send", text: "task" },
-    { type: "room.send", text: "task", roomId: "r" },
+    { type: "session-v2/rooms/send", text: "task", roomId: "r" },
   ]) {
     for (const field of [
       { turnModel: { id: "text", effort: "high", revision: "a".repeat(64) } },
@@ -763,7 +763,7 @@ test("legacy and room senders refuse per-turn fields instead of silently droppin
 
 test("a Goal cannot ride the legacy chat or room path", () => {
   for (const target of [
-    { type: "room.send", roomId: "room" },
+    { type: "session-v2/rooms/send", roomId: "room" },
     { type: "chat.send", sessionId: "work" },
   ]) {
     const frame = { ...target, text: "valid" };

@@ -123,7 +123,7 @@ async function mount(initial: RemoteAppOptions) {
     act(async () => {
       ws.open();
       ws.message({
-        type: "auth.ok",
+        type: "auth.ok", sessionRooms: 1,
         device: { id: "device-1", name: "Phone" },
         ...(environmentId ? { host: { environmentId, name: environmentId } } : {}),
       });
@@ -170,14 +170,14 @@ describe("useRemoteApp read-only room browser", () => {
     const f = await mount({ externalCliSessions: false });
     await f.authenticate("host-a");
     expect(f.hook.result.current.roomBrowser).toBeUndefined();
-    expect(f.frames().map((frame) => frame.type)).not.toContain("room.list");
+    expect(f.frames().map((frame) => frame.type)).not.toContain("session-v2/rooms/list");
     await f.hook.unmount();
 
     const g = await mount({});
     await g.authenticate("host-a");
     expect(g.hook.result.current.roomBrowser).toBeUndefined();
-    expect(g.frames().filter((frame) => frame.type === "room.list")).toEqual([
-      { type: "room.list", includePendingApprovals: true },
+    expect(g.frames().filter((frame) => frame.type === "session-v2/rooms/list")).toEqual([
+      { type: "session-v2/rooms/list", includePendingApprovals: true },
     ]);
     await g.hook.unmount();
   });
@@ -186,19 +186,19 @@ describe("useRemoteApp read-only room browser", () => {
     const f = await mount({ externalCliSessions: false, roomBrowser: true });
     expect(f.browser().list.status).toBe("idle");
     await f.authenticate("host-a");
-    expect(f.frames().filter((frame) => frame.type === "room.list")).toEqual([
-      { type: "room.list", includePendingApprovals: true },
+    expect(f.frames().filter((frame) => frame.type === "session-v2/rooms/list")).toEqual([
+      { type: "session-v2/rooms/list", includePendingApprovals: true },
     ]);
-    expect(f.frames().some((frame) => String(frame.type).startsWith("ccRoom."))).toBe(false);
+    expect(f.frames().some((frame) => String(frame.type).startsWith("session-v2/rooms/cli/"))).toBe(false);
     expect(f.browser().list.status).toBe("loading");
 
     await f.send(
       {
-        type: "room.projects.ok",
+        type: "session-v2/rooms/projects/ok",
         projects: [{ id: "project-repo", path: "/repo", name: "Repo" }],
       },
       {
-        type: "room.list.ok",
+        type: "session-v2/rooms/list/ok",
         rooms: [
           room("cc-old", { lastActiveAt: 5, sessionId: "shared-session" }),
           room("codex-closed", {
@@ -255,7 +255,7 @@ describe("useRemoteApp read-only room browser", () => {
     // An unsolicited broadcast list has no approval facts: a room first seen
     // there is unknown, never "no approvals".
     await f.send({
-      type: "room.list.ok",
+      type: "session-v2/rooms/list/ok",
       rooms: [
         ...["cc-old", "codex-closed", "cc-waiting", "codex-observe"].map((id) => {
           const current = list.rooms.find((item) => item.roomId === id)!;
@@ -283,10 +283,10 @@ describe("useRemoteApp read-only room browser", () => {
     });
 
     await f.send(
-      { type: "ccRoom.approvalRequest", roomId: "cc-old", req: { requestId: "ask-3" } },
-      { type: "ccRoom.approvalRequest", roomId: "cc-new", req: { requestId: "ask-4" } },
-      { type: "ccRoom.approvalResolved", roomId: "cc-waiting", requestId: "ask-1" },
-      { type: "room.closed", roomId: "codex-observe" },
+      { type: "session-v2/rooms/cli/approvalRequest", roomId: "cc-old", req: { requestId: "ask-3" } },
+      { type: "session-v2/rooms/cli/approvalRequest", roomId: "cc-new", req: { requestId: "ask-4" } },
+      { type: "session-v2/rooms/cli/approvalResolved", roomId: "cc-waiting", requestId: "ask-1" },
+      { type: "session-v2/rooms/closed", roomId: "codex-observe" },
     );
     const live = f.browser().list.rooms;
     expect(live.find((item) => item.roomId === "cc-old")).toMatchObject({
@@ -317,7 +317,7 @@ describe("useRemoteApp read-only room browser", () => {
     const f = await mount({ externalCliSessions: false, roomBrowser: true });
     await f.authenticate("host-a");
     await f.send({
-      type: "room.list.ok",
+      type: "session-v2/rooms/list/ok",
       rooms: [room("a", { pendingApprovalIds: undefined }), room("b", { open: false })].map(
         ({ pendingApprovalIds: _omit, ...rest }) => rest,
       ),
@@ -336,16 +336,16 @@ describe("useRemoteApp read-only room browser", () => {
     host.rows = [v3Row("room-cc", {origin:"cli-room", runtime:"claude-code"})];
     try {
       await f.authenticate("host-a");
-      await f.send({type:"auth.ok", device:{id:"device-1"}, sessionReadHostId:v3HostId,host:{environmentId:"host-a"}});
+      await f.send({type:"auth.ok",sessionRooms:1, device:{id:"device-1"}, sessionReadHostId:v3HostId,host:{environmentId:"host-a"}});
       await act(async () => { await host.drain(flushMicrotasks); });
-      await f.send({type:"room.list.ok",rooms:[room("cc")]});
+      await f.send({type:"session-v2/rooms/list/ok",rooms:[room("cc")]});
       await f.run(() => f.browser().open("cc"));
       await act(async () => { await host.drain(flushMicrotasks); });
       expect(host.reads("session-v2/sessions/open")[0]?.params.sessionId).toBe("room-cc");
       expect(f.browser().read?.selection).toMatchObject({sessionId:"room-cc", phase:"ready"});
       expect(f.hook.result.current.activeRoomId).toBeUndefined();
-      expect(f.frames().some(e=> e.type === "session.select" || e.type === "ccRoom.openSession")).toBe(false);
-      await f.send({type:"room.list.ok",rooms:[]});
+      expect(f.frames().some(e=> e.type === "session.select" || e.type === "session-v2/rooms/cli/openSession")).toBe(false);
+      await f.send({type:"session-v2/rooms/list/ok",rooms:[]});
       expect(f.browser().detail?.phase).toBe("removed");
       expect(f.browser().read).toBeUndefined();
     } finally {await f.hook.unmount();}

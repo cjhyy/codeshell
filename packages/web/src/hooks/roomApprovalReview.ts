@@ -3,8 +3,8 @@ import type { MobileClientEvent, MobileServerEvent } from "@cjhyy/code-shell-cor
 import { summarizeApproval } from "../lib/riskClassify.js";
 import type { PendingApproval } from "./useRemoteApp.js";
 
-type Request = Extract<MobileServerEvent, { type: "ccRoom.approvalRequest" }>["req"];
-type Decision = Extract<MobileClientEvent, { type: "ccRoom.respondApproval" }>["decision"];
+type Request = Extract<MobileServerEvent, { type: "session-v2/rooms/cli/approvalRequest" }>["req"];
+type Decision = Extract<MobileClientEvent, { type: "session-v2/rooms/cli/respondApproval" }>["decision"];
 export const PATH_SCOPED = new Set([
   "Read",
   "Edit",
@@ -67,7 +67,7 @@ export function useRoomApprovalReview(sendRef: {
     (roomId: string, requestId: string) => {
       const readId = "review-" + ++sequence.current;
       update({ roomId, requestId, readId, status: "loading" });
-      if (!sendRef.current?.({ type: "ccRoom.inspectApproval", roomId, requestId, readId }))
+      if (!sendRef.current?.({ type: "session-v2/rooms/cli/inspectApproval", roomId, requestId, readId }))
         close();
     },
     [sendRef, update, close],
@@ -78,7 +78,7 @@ export function useRoomApprovalReview(sendRef: {
       if (!r || r.roomId !== roomId || r.requestId !== requestId || r.status !== "ready" || !r.card)
         return;
       update({ ...r, status: "sending", error: undefined });
-      if (!sendRef.current?.({ type: "ccRoom.respondApproval", roomId, requestId, decision })) {
+      if (!sendRef.current?.({ type: "session-v2/rooms/cli/respondApproval", roomId, requestId, decision })) {
         update({ ...r, error: "未能发送，请重新连接后查看审批。" });
       }
     },
@@ -88,7 +88,7 @@ export function useRoomApprovalReview(sendRef: {
     (event: MobileServerEvent) => {
       const r = active.current;
       if (!r) return;
-      if (event.type === "room.list.ok") {
+      if (event.type === "session-v2/rooms/list/ok") {
         const room = event.rooms.find((room) => room.id === r.roomId);
         if (
           !room?.open ||
@@ -99,12 +99,12 @@ export function useRoomApprovalReview(sendRef: {
       }
       if (!("roomId" in event) || event.roomId !== r.roomId) return;
       if (
-        event.type === "room.closed" ||
-        (event.type === "ccRoom.approvalResolved" && event.requestId === r.requestId)
+        event.type === "session-v2/rooms/closed" ||
+        (event.type === "session-v2/rooms/cli/approvalResolved" && event.requestId === r.requestId)
       )
         close();
       else if (
-        event.type === "ccRoom.inspectedApproval" &&
+        event.type === "session-v2/rooms/cli/inspectedApproval" &&
         r.status === "loading" &&
         event.readId === r.readId &&
         event.requestId === r.requestId
@@ -113,7 +113,7 @@ export function useRoomApprovalReview(sendRef: {
           update({ ...r, status: "unavailable" });
         else update({ ...r, status: "ready", card: roomApprovalCard(r.roomId, event.req) });
       } else if (
-        event.type === "room.error" &&
+        event.type === "session-v2/rooms/error" &&
         r.status === "sending" &&
         event.approvalRequestId === r.requestId
       ) {

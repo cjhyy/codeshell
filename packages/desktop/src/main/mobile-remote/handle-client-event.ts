@@ -343,8 +343,8 @@ export async function handleClientEvent(
     event.viewerId &&
     (event.type === "session.select" ||
       event.type === "session.create" ||
-      event.type === "room.open" ||
-      event.type === "room.create")
+      event.type === "session-v2/rooms/open" ||
+      event.type === "session-v2/rooms/create")
   )
     ctx.roomModes?.cancelRequester(mobileRoomModeRequesterKey(event.viewerId));
   const commandSelection = ctx.externalCommands?.observe(event);
@@ -411,16 +411,15 @@ export async function handleClientEvent(
     );
     return;
   }
-  // ── CC Room (external claude CLI sessions) — checked first so "ccRoom.*"
-  // never gets misrouted by the "room." prefix check below ───────────────
-  if (event.type.startsWith("ccRoom.")) {
+  // CLI operations use a more specific route within the room protocol.
+  if (event.type.startsWith("session-v2/rooms/cli/")) {
     const { roomManager, approvalBridge } = ctx;
     if (!roomManager || !approvalBridge) throw Error("Room services unavailable");
     await handleCcRoomEvent({ ...ctx, roomManager, approvalBridge }, event);
     return;
   }
   // ── Rooms (independent of the chat worker bridge) ─────────────────────
-  if (event.type.startsWith("room.")) {
+  if (event.type.startsWith("session-v2/rooms/")) {
     if (!ctx.roomManager) throw Error("Room services unavailable");
     await handleRoomEvent({ ...ctx, roomManager: ctx.roomManager }, event);
     return;

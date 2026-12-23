@@ -86,19 +86,19 @@ flowchart TB
 
 ## 现状与差距
 
-下表记录任务分支 `codex/session-v2/write-side` 到第 5 步的范围。各项实现和验收证据见[交接记录](todo/session-unification-handoff-20261222.md)。
+下表记录任务分支 `codex/session-v2/write-side` 到第 6 步的范围。各项实现和验收证据见[交接记录](todo/session-unification-handoff-20261222.md)。
 
 | 方面 | 已经统一 | 还没统一 |
 |---|---|---|
-| 客户端 SDK | 桌面、Web Hub、手机和桌面云端页面都用 `packages/session-client`，手机经 `packages/web` 接入 | TUI 没有接入，在 `packages/tui/src/cli/commands/repl.ts` 里自建 Engine 和进程内 `AgentClient` |
-| 历史与同步 | `session-v2/*` 的列表、打开、订阅、增量和按需详情，实现在 `packages/host/src/services/session-*` | 手机上的 CLI 房间仍走 `room.*`、`ccRoom.*` 旧消息 |
+| 客户端 SDK | 桌面、Web Hub、手机、桌面云端页面和 TUI 使用 `packages/session-client`。TUI 通过 `openLocalSession` 在进程内连接本地 Host | TUI 使用自己的工作目录和用户配置，不共享桌面窗口权限或配对设备身份 |
+| 历史与同步 | 工作会话使用 `session-v2/*` 列表、打开、订阅、增量和按需详情。CLI 房间使用 `session-v2/rooms/*`，由 SDK 校验当前连接、队列快照和恢复回包 | 房间保留原有的写入者校验和 CLI 历史来源。只在旧设备的传输边界转换旧消息名 |
 | 发送 | 三端共用 `submitInput` 和持久回执，覆盖桌面原生及外部首发、Goal 设置、继续和答题。见[写入侧说明](todo/session-v2-write-side-20261222.md) | 兼容旧回执仍能读取原请求编码。配对手机保留设备授权和占位交接 |
 | 快聊 | 桌面、配对手机、Web Hub 通过 Session Client 访问原生快聊。各 Host 按父会话代次共享快照，校验视图、继承设置并回收子数据 | 手机和 Web 只发文字，手机须选中已登记的父会话。手机单独查看时和 Hub 暂不支持私有交互审批。外部引擎快聊后接 |
 | 追加、停止 | 桌面 v3 的 `sessions/control` 绑定运行中轮次。Host 按声明和投递结果决定插入、等待确认或留到下一轮。配对手机将停止翻译成同一控制动作，Hub 只开放授权范围内的停止 | Codex 的 `turn/steer` 仅用于回答运行中的 Goal 提问。普通追加在 Codex、Claude 上仍排到下一轮 |
 | 排队 | 已登记的工作会话用 `sessions/queue`。同一 Host 上，授权端共享待发文字、顺序与暂停状态，排队、取消和调整都先写目录库 | 首发登记前的草稿仍由界面暂存。旧版连接、CLI 房间和快聊不使用此队列。不同 Host 不互相复制数据 |
 | 审批 | Host 在派发前按会话、请求和生产者路由裁决。原生、外部运行时、Hub 和 CLI 房间复用同一服务，已提交的请求不再作为可答问题重放 | Hub 保留认领租约，配对端保留设备校验，CLI 房间的卡片仍经房间协议投递 |
 | 生命周期 | Host 目录服务处理创建、归档、分叉登记与删除。删除清除对应目录、待发项和历史投影。SDK 核对草稿、分叉回包并保护生命周期调用 | 平台仍负责关闭进程、设备授权、附件和浏览器分区。未登记的旧会话保留文件兼容 |
-| 模型与权限 | `updateSettings` 持久保存，Host 解析生效值 | 手机仍有 `model.set`、`permission.setMode` |
+| 模型与权限 | `updateSettings` 持久保存，Host 解析生效值 | 手机按轮传模型。旧 `model.set` 请求会被拒绝。兼容端仍可发 `permission.setMode`，要求权限回执的 Host 只回显已确认值 |
 | 能力与模型 | `sessions/runtimeCapabilities` 从运行时描述和绑定读取能力。桌面输入框和候选模型切换不再从模型行读取 Goal 或权限 | 模型发现、描述符授权和模型选择仍有各自的刷新周期 |
 | Runtime | `packages/host/src/services/session-runtime.ts` 提供操作契约。桌面通过同一接口接入原生、Codex 和 Claude，保留各自的底层协议 | 手机的只读 RPC 不开放控制，沿用已配对的命令通道。旧版桌面桥只在无 v3 时使用，禁止失败后换协议重发 |
 
@@ -119,7 +119,7 @@ flowchart TB
 3. **队列归 Host**。桌面、配对手机和 Web Hub 的新版工作会话都使用 Host 队列，客户端仅保留视图与正在交接的操作。见[第 3 步设计和验收](todo/session-unification-step3-20261223.md)。
 4. **审批归 Host**。各端先核对权限，适配器按请求来源登记。第一个有效回答占用请求，结果只广播给授权视图。未确认交接结果时不重新开放。见[第 4 步设计和验收](todo/session-unification-step4-20261223.md)。
 5. **生命周期归 Host**。创建、归档、删除、分叉登记走同一个目录服务。见[第 5 步设计和验收](todo/session-unification-step5-20261223.md)。
-6. **TUI 和 CLI 房间接入 Session Client**，删除剩余旧协议。
+6. **TUI 和 CLI 房间接入 Session Client**。终端使用进程内端口，房间只在认证时选择协议。见[第 6 步设计和验收](todo/session-unification-step6-20261223.md)。
 
 第 2 步依赖第 1 步的提交流程，第 3、4 步依赖第 2 步的接口。每一步开工前先写设计说明，放在 `docs/todo/`。
 

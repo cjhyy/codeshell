@@ -33,26 +33,26 @@ test("room.create echoes its requestId on room.opened and on a refusal", async (
     },
   } as any;
   const base = { cwd: "/fixture", kind: "codex", deviceId: "phone", viewerId: "tab" } as const;
-  await handleRoomEvent(ctx, { ...base, type: "room.create", requestId: "create-1" });
+  await handleRoomEvent(ctx, { ...base, type: "session-v2/rooms/create", requestId: "create-1" });
   const [created] = manager.listRooms();
   expect(created).toMatchObject({ cwd: "/fixture", kind: "codex", permissionMode: "default" });
   expect(broadcast.at(-1)).toEqual({
-    type: "room.opened",
+    type: "session-v2/rooms/opened",
     roomId: created!.id,
     status: "running",
     permissionMode: created!.permissionMode,
     requestId: "create-1",
   });
   // A legacy request without a correlation id still gets an uncorrelated reply.
-  await handleRoomEvent(ctx, { ...base, type: "room.create" });
+  await handleRoomEvent(ctx, { ...base, type: "session-v2/rooms/create" });
   expect(broadcast.at(-1)).not.toHaveProperty("requestId");
   // Without the Host mode authority a bypass create is refused on the same id.
   await handleRoomEvent(ctx, {
     ...base,
-    type: "room.create",
+    type: "session-v2/rooms/create",
     permissionMode: "bypassPermissions",
     requestId: "create-2",
   });
-  expect(viewers.at(-1)).toMatchObject(["tab", { type: "room.error", requestId: "create-2" }]);
+  expect(viewers.at(-1)).toMatchObject(["tab", { type: "session-v2/rooms/error", requestId: "create-2" }]);
   expect(manager.listRooms()).toHaveLength(2);
 });

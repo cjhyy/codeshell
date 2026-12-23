@@ -193,7 +193,7 @@ describe("useRemoteSocket resync", () => {
       await flushMicrotasks();
     });
     expect(ws.sent.map((line) => JSON.parse(line))).toEqual([
-      { type: "auth.device", ...credential },
+      { type: "auth.device", sessionRooms: 1, ...credential },
     ]);
     expect(remoteDeviceCredential()).toEqual(credential);
     expect(localStorage.getItem("cs.deviceId")).toBe("device-1");
@@ -311,7 +311,7 @@ describe("useRemoteSocket resync", () => {
         await flushMicrotasks();
       });
       expect(ws.sent.map((line) => JSON.parse(line))).toEqual([
-        { type: "auth.device", deviceId: "device-1", secretHash: "secret-1" },
+        { type: "auth.device", sessionRooms: 1, deviceId: "device-1", secretHash: "secret-1" },
       ]);
     } finally {
       await hook.unmount();
@@ -640,7 +640,7 @@ describe("useRemoteSocket resync", () => {
             await flushMicrotasks();
           });
           expect(JSON.parse(replacement.sent[0]!)).toMatchObject({
-            type: "auth.device",
+            type: "auth.device", sessionRooms: 1,
             deviceId: "reclaimed",
           });
         } else {
@@ -1187,7 +1187,7 @@ describe("useRemoteSocket resync", () => {
       ws.open();
       await flushMicrotasks();
     });
-    expect(JSON.parse(ws.sent[0]!)).toMatchObject({ type: "auth.device", deviceId: "device-1" });
+    expect(JSON.parse(ws.sent[0]!)).toMatchObject({ type: "auth.device", sessionRooms: 1, deviceId: "device-1" });
 
     await act(async () => {
       ws.message({ type: "auth.ok", device: { id: "device-1", name: "Phone" } });

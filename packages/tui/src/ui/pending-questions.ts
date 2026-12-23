@@ -1,4 +1,5 @@
-import type { AgentClient } from "@cjhyy/code-shell-core";
+import type { LocalSession } from "@cjhyy/code-shell-session-client";
+
 import type { ApprovalResult } from "@cjhyy/code-shell-core/internal";
 
 export interface PendingQuestion {
@@ -125,7 +126,7 @@ export function reducePendingQuestions(
 
 /** Answer the originating task even if the user switched sessions meanwhile. */
 export function answerPendingQuestion(
-  client: Pick<AgentClient, "approve">,
+  client: Pick<LocalSession, "approve">,
   question: PendingQuestion,
   decision: ApprovalResult,
 ): Promise<void> {

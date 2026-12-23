@@ -33,6 +33,7 @@ import type { TrustedDeviceStore } from "./trusted-device-store.js";
 import type { MobileServerEvent } from "./types.js";
 import type { MobileViewerIdentity } from "./viewer-identity.js";
 import type { MobileUploadService } from "./mobile-upload-service.js";
+import { parseSocketCommand, workerFrameForSocket } from "./session-socket-frames.js";
 import { parseMobileClientEvent } from "./mobile-client-event-validator.js";
 import type { DesktopWebHttpApi } from "../desktop-web/http-api.js";
 import type { RelayLocalTarget } from "../remote-relay/connector.js";
@@ -177,6 +178,7 @@ export class RemoteHostManager extends EventEmitter {
       pending: Set<string>;
       stream?: MobileSessionStream;
       session: SessionNegotiation;
+      modernRooms: boolean;
       directory?: SessionDirectorySubscriptions;
       writes?: AbortController;
     }
@@ -688,7 +690,7 @@ export class RemoteHostManager extends EventEmitter {
           this.sendBounded(ws, JSON.stringify({ type: "error", message: "Invalid JSON" }));
           return;
         }
-        const event = parseMobileClientEvent(parsed);
+        const event = parseSocketCommand(parsed, this.sessionReaders.get(ws)?.modernRooms);
         if (!event) {
           this.sendBounded(ws, JSON.stringify({ type: "error", message: "Invalid client event" }));
           return;
@@ -722,7 +724,9 @@ export class RemoteHostManager extends EventEmitter {
           this.sessionReaders.get(ws)?.stream?.close();
           this.sessionReaders.get(ws)?.directory?.close();
           this.sessionReaders.get(ws)?.lifetime.abort();
+          if (event.sessionRooms === 1) reply.sessionRooms = 1;
           this.sessionReaders.set(ws, {
+            modernRooms: event.sessionRooms === 1,
             lifetime: new AbortController(),
             pending: new Set(),
             session: new SessionNegotiation(),
@@ -1046,18 +1050,9 @@ export class RemoteHostManager extends EventEmitter {
   }
 
   private sendWorkerLine(client: WebSocket, payload: string) {
-    if (
-      this.sessionReaders.get(client)?.session.version === 3 &&
-      payload.includes("agent/streamEvent")
-    ) {
-      try {
-        const frame = JSON.parse(payload);
-        if (frame?.method === "agent/streamEvent" && frame.id === undefined) return;
-      } catch {
-        // Other raw lines are not session notifications.
-      }
-    }
-    this.sendBounded(client, payload);
+    const reader = this.sessionReaders.get(client);
+    const frame = workerFrameForSocket(payload, reader?.session.version === 3, reader?.modernRooms);
+    if (frame !== undefined) this.sendBounded(client, frame);
   }
 
   /** Reply only to the currently authenticated tab; retired/revoked viewers receive nothing. */

@@ -1,3 +1,4 @@
+import type { LocalSession } from "@cjhyy/code-shell-session-client";
 /**
  * Slash command registry — replaces the monolithic switch-case in App.tsx.
  *
@@ -5,7 +6,7 @@
  * The registry handles parsing, dispatch, and help generation.
  */
 
-import type { AgentClient, RunResult } from "@cjhyy/code-shell-core";
+import type { RunResult } from "@cjhyy/code-shell-core";
 import type { TaskInfo } from "@cjhyy/code-shell-core/internal";
 
 /** A reconstructed chat entry for loading into the UI. */
@@ -26,7 +27,7 @@ export interface PreparedCommand {
 
 /** Context passed to every slash command handler. */
 export interface CommandContext {
-  client: AgentClient;
+  client: LocalSession;
   cwd: string;
   model: string;
   setModel: (model: string) => void;

@@ -75,7 +75,7 @@ test.each([false, true])(
       },
     } as unknown as Parameters<typeof handleRoomEvent>[0];
     const event = {
-      type: "room.send" as const,
+      type: "session-v2/rooms/send" as const,
       roomId: room.id,
       text: "perform once",
       clientMessageId: "intent",
@@ -89,16 +89,16 @@ test.each([false, true])(
         handleRoomEvent(ctx, event),
         handleRoomEvent(ctx, { ...event, viewerId: "second" }),
       ]);
-      expect(replies).toMatchObject([{ type: "room.accepted" }, { type: "room.accepted" }]);
+      expect(replies).toMatchObject([{ type: "session-v2/rooms/accepted" }, { type: "session-v2/rooms/accepted" }]);
       expect(inputs).toHaveLength(1);
       expect(settles).toBe(1);
       expect(claimed).toBe(uploaded ? 1 : 0);
-      expect(replies.map((reply) => reply.type)).toEqual(["room.accepted", "room.accepted"]);
+      expect(replies.map((reply) => reply.type)).toEqual(["session-v2/rooms/accepted", "session-v2/rooms/accepted"]);
       await handleRoomEvent(ctx, { ...event, viewerId: "reconnected" });
       expect(inputs).toHaveLength(1);
-      expect(replies.at(-1).type).toBe("room.accepted");
+      expect(replies.at(-1).type).toBe("session-v2/rooms/accepted");
       await handleRoomEvent(ctx, { ...event, text: "changed intent" });
-      expect(replies.at(-1).type).toBe("room.error");
+      expect(replies.at(-1).type).toBe("session-v2/rooms/error");
       expect(inputs).toHaveLength(1);
       manager.close(room.id);
       restarted = open();
@@ -123,7 +123,7 @@ test.each([false, true])(
       await reservation;
       expect(await roomInputEvidence(restarted, room.id, absent, true)).toBe("absent");
       await handleRoomEvent(ctx, event);
-      expect(replies.at(-1).type).toBe("room.accepted");
+      expect(replies.at(-1).type).toBe("session-v2/rooms/accepted");
       expect(inputs).toHaveLength(1);
       expect(starts).toBe(1);
       expect(restarted.hasAcceptedInput(room.id, matching)).toBe(true);
@@ -132,7 +132,7 @@ test.each([false, true])(
         clientMessageId: "new-intent",
         attachments: undefined,
       });
-      expect(replies.at(-1).type).toBe("room.accepted");
+      expect(replies.at(-1).type).toBe("session-v2/rooms/accepted");
       expect(inputs).toHaveLength(2);
     } finally {
       manager.close(room.id);

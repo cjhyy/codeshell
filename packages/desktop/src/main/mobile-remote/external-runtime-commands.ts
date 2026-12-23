@@ -462,7 +462,7 @@ export class MobileExternalRuntimeCommands {
     if (event.type !== "session.select") {
       if (
         event.type === "session.create" ||
-        ["room.open", "room.create", "room.send", "ccRoom.openSession"].includes(event.type)
+        ["session-v2/rooms/open", "session-v2/rooms/create", "session-v2/rooms/send", "session-v2/rooms/cli/openSession"].includes(event.type)
       )
         this.revoke(viewer, event.type === "session.create");
       return;

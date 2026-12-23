@@ -37,7 +37,7 @@ export function roomApprovalBridge(options: {
         )
           throw Error("No current room turn for approval");
       }
-      emit({ type: "ccRoom.approvalRequest", roomId, req });
+      emit({ type: "session-v2/rooms/cli/approvalRequest", roomId, req });
     },
     onResolve(roomId, requestId, decision, source) {
       const sessionId = "room-" + roomId;
@@ -69,7 +69,7 @@ export function roomApprovalBridge(options: {
         if (saved) decisions.settle(sessionId, requestId);
         else decisions.abandon(sessionId, requestId);
       }
-      emit({ type: "ccRoom.approvalResolved", roomId, requestId, decision });
+      emit({ type: "session-v2/rooms/cli/approvalResolved", roomId, requestId, decision });
     },
   });
   return { approvals, pendingApproval };

@@ -239,11 +239,13 @@ export class SessionCommandQueue {
   }
 
   /** Stop never waits: commands not handed off yet will not be sent, nor hold up later ones. */
-  stop(sessionId: string): void {
-    for (const waiting of [...(this.lanes.get(sessionId) ?? [])]) {
+  stop(sessionId: string): boolean {
+    const pending = [...(this.lanes.get(sessionId) ?? [])];
+    for (const waiting of pending) {
       waiting.stopped = true;
       waiting.leave();
     }
+    return pending.length > 0;
   }
 
   private async enter(sessionId: string): Promise<SessionCommandSlot> {

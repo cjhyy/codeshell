@@ -30,7 +30,7 @@
     "THIRD_PARTY_NOTICES.md"
   ],
   "scripts": {
-    "build": "bun run clean && tsc -p tsconfig.json && node ../../scripts/copy-assets.mjs dist/cli/commands/builtin/init src/cli/commands/builtin/init/templates",
+    "build": "bun run clean && tsc -p tsconfig.json && node ../web/scripts/bundle-session-client.mjs tui && node ../../scripts/copy-assets.mjs dist/cli/commands/builtin/init src/cli/commands/builtin/init/templates",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "clean": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\""
   },
@@ -40,6 +40,7 @@
   "dependencies": {
     "@cjhyy/code-shell-capability-coding": "workspace:*",
     "@cjhyy/code-shell-core": "workspace:*",
+    "@cjhyy/code-shell-host": "workspace:*",
     "@cjhyy/code-shell-server": "workspace:*",
     "@alcalzone/ansi-tokenize": "^0.3.0",
     "auto-bind": "^5.0.1",
@@ -66,6 +67,9 @@
     "type-fest": "^5.5.0",
     "usehooks-ts": "^3.1.1",
     "wrap-ansi": "^10.0.0"
+  },
+  "devDependencies": {
+    "@cjhyy/code-shell-session-client": "workspace:*"
   },
   "publishConfig": {
     "access": "public"

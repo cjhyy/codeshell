@@ -11,7 +11,7 @@ import {
   type DirectoryView,
   type SessionState,
   type SessionView,
-} from "@cjhyy/code-shell-session-client";
+} from "./client.js";
 import {
   MobileSessionPort,
   MobileSessionRefusal,

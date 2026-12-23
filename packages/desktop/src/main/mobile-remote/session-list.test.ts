@@ -38,21 +38,21 @@ test("mobile CLI discovery exposes its total and can load sessions beyond both d
       remote: { sendToViewer: (_viewer: string, event: unknown) => replies.push(event) },
     } as unknown as OrchestratorCtx;
     await handleCcRoomEvent(ctx, {
-      type: "ccRoom.listSessions",
+      type: "session-v2/rooms/cli/listSessions",
       cwd: workspace,
       kind: "claude-code",
       viewerId: "viewer",
     });
-    expect(replies[0]).toMatchObject({ type: "ccRoom.listSessions.ok", total: 22, all: false });
+    expect(replies[0]).toMatchObject({ type: "session-v2/rooms/cli/listSessions/ok", total: 22, all: false });
     expect(replies[0].sessions).toHaveLength(20);
     await handleCcRoomEvent(ctx, {
-      type: "ccRoom.listSessions",
+      type: "session-v2/rooms/cli/listSessions",
       cwd: workspace,
       kind: "claude-code",
       all: true,
       viewerId: "viewer",
     });
-    expect(replies[1]).toMatchObject({ type: "ccRoom.listSessions.ok", total: 22, all: true });
+    expect(replies[1]).toMatchObject({ type: "session-v2/rooms/cli/listSessions/ok", total: 22, all: true });
     expect(replies[1].sessions).toHaveLength(22);
     expect(replies[1].sessions.some((session) => session.sessionId === "mobile-cli-0")).toBe(true);
   } finally {

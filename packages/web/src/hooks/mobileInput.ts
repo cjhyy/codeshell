@@ -417,7 +417,7 @@ export async function sendMobileInput(
   );
   const queued = socket.send(
     {
-      type: "room.send",
+      type: "session-v2/rooms/send",
       ...(roomInput?.sessionId && { expectedSessionId: roomInput.sessionId }),
       roomId,
       text,

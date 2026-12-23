@@ -139,6 +139,7 @@ export async function openV3Host(workers: ReturnType<typeof v3Workers>) {
     registeredProject,
     historyIdentity: (scope, rootIds, mainRoot) =>
       db.request<string>("session-v2/historyIdentity", [scope, rootIds, mainRoot]),
+    rejectInput: (...args) => db.request("session-v2/rejectInput", args),
     inputReservation: (...args) => db.request("session-v2/inputReservation", args) as never,
     inputEvidence: (key, token) =>
       db.request("session-v2/inputEvidence", { ...key, token }) as never,

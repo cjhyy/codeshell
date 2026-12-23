@@ -735,3 +735,6 @@ export class SessionClient {
     return this.inputs.lookup(p);
   }
 }
+export { connectLocalSession, type LocalSession } from "./local.js";
+export { RoomRecovery, type WriterCheck } from "./room-recovery.js";
+export { SessionRooms, invokeRoomQueueControl } from "./room-queue.js";

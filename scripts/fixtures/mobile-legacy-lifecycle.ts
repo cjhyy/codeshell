@@ -66,9 +66,9 @@ export async function runLegacyLifecycle(root: string) {
     },
   });
   const approvalBridge = new ApprovalBridge({
-    onPush: (roomId, req) => remote.broadcast({ type: "ccRoom.approvalRequest", roomId, req }),
+    onPush: (roomId, req) => remote.broadcast({ type: "session-v2/rooms/cli/approvalRequest", roomId, req }),
     onResolve: (roomId, requestId, decision) =>
-      remote.broadcast({ type: "ccRoom.approvalResolved", roomId, requestId, decision }),
+      remote.broadcast({ type: "session-v2/rooms/cli/approvalResolved", roomId, requestId, decision }),
   });
   const roomManager = new RoomManager({
     rootDir: join(root, "legacy-rooms"),
@@ -143,7 +143,7 @@ export async function runLegacyLifecycle(root: string) {
     roomModes,
     broadcastRoomState: () =>
       remote.broadcast({
-        type: "room.list.ok",
+        type: "session-v2/rooms/list/ok",
         rooms: roomManager.listRooms().map((room: any) => context.roomToPublic(room)),
       }),
     opened: async (roomId: string, status: string) => {

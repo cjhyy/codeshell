@@ -13,11 +13,11 @@ export function publishRoomEnded(
   deps: {
     approvals: Pick<ApprovalBridge, "cancelRoom">;
     transcripts: Pick<RoomTranscriptTracker, "endRoom">;
-    remote: { broadcast(event: { type: "room.closed"; roomId: string }): void };
+    remote: { broadcast(event: { type: "session-v2/rooms/closed"; roomId: string }): void };
   },
   roomId: string,
 ): void {
   deps.approvals.cancelRoom(roomId);
   deps.transcripts.endRoom(roomId);
-  deps.remote.broadcast({ type: "room.closed", roomId });
+  deps.remote.broadcast({ type: "session-v2/rooms/closed", roomId });
 }

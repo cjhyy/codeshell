@@ -29,7 +29,7 @@ export type RoomRuntimeEvent =
   | Extract<
       MobileServerEvent,
       {
-        type: "room.list.ok" | "room.closed" | "ccRoom.approvalRequest" | "ccRoom.approvalResolved";
+        type: "session-v2/rooms/list/ok" | "session-v2/rooms/closed" | "session-v2/rooms/cli/approvalRequest" | "session-v2/rooms/cli/approvalResolved";
       }
     >
   | { type: "room.changed"; room: RoomPublic };
@@ -200,7 +200,7 @@ export function createOwnedRooms(
     };
   }
   function changed(id: string) {
-    emit({ type: "room.list.ok", rooms: manager.listRooms().map(publicRoom) });
+    emit({ type: "session-v2/rooms/list/ok", rooms: manager.listRooms().map(publicRoom) });
     const room = manager.getRoom(id);
     if (room) emit({ type: "room.changed", room: publicRoom(room) });
   }

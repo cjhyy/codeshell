@@ -42,11 +42,11 @@ export async function handleCcRoomEvent(
   // whenever it (re)opens the room; the CLI is still waiting for them.
   const replayPendingApprovals = (roomId: string): void => {
     for (const req of ctx.approvalBridge.pendingRequests(roomId)) {
-      reply({ type: "ccRoom.approvalRequest", roomId, req });
+      reply({ type: "session-v2/rooms/cli/approvalRequest", roomId, req });
     }
   };
   try {
-    if (event.type === "ccRoom.inspectApproval") {
+    if (event.type === "session-v2/rooms/cli/inspectApproval") {
       if (
         !event.viewerId ||
         !deviceId ||
@@ -59,7 +59,7 @@ export async function handleCcRoomEvent(
             .find((r) => r.requestId === event.requestId && r.purpose !== "room-permission-mode")
         : undefined;
       reply({
-        type: "ccRoom.inspectedApproval",
+        type: "session-v2/rooms/cli/inspectedApproval",
         roomId: event.roomId,
         requestId: event.requestId,
         readId: event.readId,
@@ -67,11 +67,11 @@ export async function handleCcRoomEvent(
       });
       return;
     }
-    if (event.type === "ccRoom.probe") {
+    if (event.type === "session-v2/rooms/cli/probe") {
       const kind = event.kind ?? "claude-code";
       const a = await ctx.readCcRoom("ccRoom/probe", { kind, force: event.force });
       reply({
-        type: "ccRoom.probe.ok",
+        type: "session-v2/rooms/cli/probe/ok",
         available: a.available,
         command: a.command,
         version: a.version,
@@ -80,7 +80,7 @@ export async function handleCcRoomEvent(
       });
       return;
     }
-    if (event.type === "ccRoom.listSessions") {
+    if (event.type === "session-v2/rooms/cli/listSessions") {
       const kind = event.kind ?? "claude-code";
       const result = await ctx.readCcRoom("ccRoom/sessions", {
         kind,
@@ -88,7 +88,7 @@ export async function handleCcRoomEvent(
         all: event.all,
       });
       reply({
-        type: "ccRoom.listSessions.ok",
+        type: "session-v2/rooms/cli/listSessions/ok",
         cwd: event.cwd,
         ...result,
         kind,
@@ -96,7 +96,7 @@ export async function handleCcRoomEvent(
       });
       return;
     }
-    if (event.type === "ccRoom.openSession") {
+    if (event.type === "session-v2/rooms/cli/openSession") {
       const requestId = event.requestId;
       try {
         if (!ctx.roomModes) throw new Error("Host 权限模式授权不可用，无法打开 CLI 会话。");
@@ -121,7 +121,7 @@ export async function handleCcRoomEvent(
         });
         await ctx.opened?.(result.roomId, result.status);
         reply({
-          type: "ccRoom.opened",
+          type: "session-v2/rooms/cli/opened",
           roomId: result.roomId,
           sessionId: event.sessionId,
           status: result.status,
@@ -136,14 +136,14 @@ export async function handleCcRoomEvent(
         replayPendingApprovals(result.roomId);
       } catch (error) {
         reply({
-          type: "room.error",
+          type: "session-v2/rooms/error",
           message: error instanceof Error ? error.message : String(error),
           ...(requestId ? { requestId } : {}),
         });
       }
       return;
     }
-    if (event.type === "ccRoom.takeOver") {
+    if (event.type === "session-v2/rooms/cli/takeOver") {
       // Desktop's take-over, through the same Host function and refusals.
       try {
         const requirePath = ctx.requireLinkedSessionPath;
@@ -161,7 +161,7 @@ export async function handleCcRoomEvent(
           event.kind,
         );
         reply({
-          type: "ccRoom.opened",
+          type: "session-v2/rooms/cli/opened",
           roomId: result.roomId,
           sessionId: event.sessionId,
           status: result.status,
@@ -173,7 +173,7 @@ export async function handleCcRoomEvent(
         replayPendingApprovals(result.roomId);
       } catch (error) {
         reply({
-          type: "room.error",
+          type: "session-v2/rooms/error",
           roomId: event.roomId,
           requestId: event.requestId,
           message: `无法接管：${error instanceof Error ? error.message : String(error)}`,
@@ -181,7 +181,7 @@ export async function handleCcRoomEvent(
       }
       return;
     }
-    if (event.type === "ccRoom.respondApproval") {
+    if (event.type === "session-v2/rooms/cli/respondApproval") {
       ctx.assertCurrent?.();
       if (!ctx.approvalBridge.respond(event.roomId, event.requestId, event.decision, "mobile")) {
         throw new Error("审批已过期或已处理。");
@@ -192,10 +192,10 @@ export async function handleCcRoomEvent(
     // Carry what identifies the failed operation so the viewer can attach the
     // failure to its card (e.g. re-enable an approval it already hid).
     reply({
-      type: "room.error",
+      type: "session-v2/rooms/error",
       message: err instanceof Error ? err.message : String(err),
       ...("roomId" in event && event.roomId ? { roomId: event.roomId } : {}),
-      ...(event.type === "ccRoom.respondApproval" ? { approvalRequestId: event.requestId } : {}),
+      ...(event.type === "session-v2/rooms/cli/respondApproval" ? { approvalRequestId: event.requestId } : {}),
     });
   }
 }

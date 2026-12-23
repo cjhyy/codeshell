@@ -124,7 +124,7 @@ test("Host restart does not reopen an external room until another authorized ope
     publish: () => undefined,
   });
   await rooms.phone({
-    type: "ccRoom.openSession",
+    type: "session-v2/rooms/cli/openSession",
     sessionId: "thread-v",
     cwd: "/repo",
     kind: "codex",
@@ -136,7 +136,7 @@ test("Host restart does not reopen an external room until another authorized ope
   rooms.disconnect();
   await rooms.connected();
   expect(calls.filter(([method]) => method === "rooms/phone").map(([, event]) => event)).toEqual([
-    expect.objectContaining({ type: "ccRoom.openSession", view: true }),
+    expect.objectContaining({ type: "session-v2/rooms/cli/openSession", view: true }),
   ]);
 });
 

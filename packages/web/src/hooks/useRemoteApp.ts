@@ -203,7 +203,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   ccCliKindRef.current = ccCliKind;
   // External-CLI sessions discovered for activeProjectCwd (under ccCliKind).
   const [ccCatalog, setCcCatalog] =
-    useState<Extract<MobileServerEvent, { type: "ccRoom.listSessions.ok" }>>();
+    useState<Extract<MobileServerEvent, { type: "session-v2/rooms/cli/listSessions/ok" }>>();
   const ccShowAllRef = useRef(false);
   const [ccProbe, setCcProbe] = useState<{ available: boolean; reason?: string } | null>(null);
   /** socket.send via ref — onServerEvent is created BEFORE the socket (it's the
@@ -746,8 +746,8 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   const terminal = useMemo(() => new RemoteTerminalChannel(), []);
   const onServerEvent = useCallback(
     (event: MobileServerEvent, generation: number) => {
-      if (event.type === "room.checked" || event.type === "room.error") {
-        if (roomRecovery.receive(event, generation) || event.type === "room.checked") return;
+      if (event.type === "session-v2/rooms/checked" || event.type === "session-v2/rooms/error") {
+        if (roomRecovery.receive(event, generation) || event.type === "session-v2/rooms/checked") return;
       }
       if (event.type === "composer.result") {
         receiveComposer.current?.(event, generation);
@@ -788,7 +788,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
         patchOpenedRoom(roomId, opened);
         // Refresh metadata even when this room was created after the last
         // room.list snapshot, so the mobile view can display read-only state.
-        sendRef.current?.({ type: "room.list" });
+        sendRef.current?.({ type: "session-v2/rooms/list" });
         ccHistorySessionRef.current = cc?.sessionId;
         ccHistoryCwdRef.current = cc?.cwd;
         boundSessionRef.current = undefined;
@@ -830,7 +830,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
         ccHistoryKindRef.current = created.kind;
         enterRoom(created.roomId, created);
       }
-      if (created && event.type !== "room.list.ok") return;
+      if (created && event.type !== "session-v2/rooms/list/ok") return;
       if (event.type === "auth.ok") {
         approvalBadges.connect(() => sessionReads.refreshCatalog());
         unsentCreatedSessionRef.current = null;
@@ -990,7 +990,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
           waiter.reject(new Error(event.message));
           break;
         }
-        case "room.accepted": {
+        case "session-v2/rooms/accepted": {
           const waiter = messageAckWaitersRef.current.get(event.clientMessageId);
           const prepared = preparedMessagesRef.current.get(event.clientMessageId);
           if (
@@ -1108,11 +1108,11 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
         case "approval.resolved":
           clearApproval(event.approvalId, { ...event, requestId: event.approvalId });
           break;
-        case "room.list.ok":
+        case "session-v2/rooms/list/ok":
           setRooms(event.rooms);
           setLoadingKey("rooms", false);
           break;
-        case "room.projects.ok":
+        case "session-v2/rooms/projects/ok":
           projectsRef.current = event.projects;
           setProjects(event.projects);
           if (activeProjectIdRef.current) {
@@ -1123,7 +1123,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
           }
           setLoadingKey("projects", false);
           break;
-        case "room.opened":
+        case "session-v2/rooms/opened":
           // The room is internal CC-session transport; surface it as a 会话 to the
           // user (no room concept in the UI).
           if (event.status === "missing") {
@@ -1132,11 +1132,11 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
             setLoadingKey("roomOpening", false);
           }
           break;
-        case "room.closed":
+        case "session-v2/rooms/closed":
           // Keep the internal room snapshot in sync (resolves activeRoom metadata).
           setRooms((prev) => prev.map((r) => (r.id === event.roomId ? { ...r, open: false } : r)));
           break;
-        case "room.error": {
+        case "session-v2/rooms/error": {
           const card =
             event.approvalRequestId &&
             sentCcApprovalsRef.current.take(event.approvalRequestId, event.roomId);
@@ -1262,14 +1262,14 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
           });
           break;
         }
-        case "ccRoom.probe.ok":
+        case "session-v2/rooms/cli/probe/ok":
           // kind guard: ignore a probe reply for a CLI we've since switched away
           // from (else a slow claude probe could overwrite a codex result).
           if (event.kind === ccCliKindRef.current) {
             setCcProbe({ available: event.available, reason: event.reason });
           }
           break;
-        case "ccRoom.listSessions.ok":
+        case "session-v2/rooms/cli/listSessions/ok":
           // cwd + kind echo guard: ignore a reply for a project/CLI we've left.
           if (
             event.cwd === activeProjectCwdRef.current &&
@@ -1280,7 +1280,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
             setLoadingKey("ccSessions", false);
           }
           break;
-        case "ccRoom.opened": {
+        case "session-v2/rooms/cli/opened": {
           const request = pendingCcOpenRef.current;
           // Hosts that echo requestId are matched exactly; older hosts by session.
           const matches =
@@ -1297,7 +1297,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
           if (request.revision !== conversationRevisionRef.current) break;
           if (request.modelKey !== undefined && event.modelKey === undefined) {
             notifyLocal(setNotice, "mobile.notice.ccModelUnconfirmed");
-            sendRef.current?.({ type: "room.list" });
+            sendRef.current?.({ type: "session-v2/rooms/list" });
             break;
           }
           if (event.status === "missing") {
@@ -1308,14 +1308,14 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
             // Same conversation, restarted under a new mode: keep the feed and
             // subscription, only adopt the mode the Host actually applied.
             patchOpenedRoom(event.roomId, event);
-            sendRef.current?.({ type: "room.list" });
+            sendRef.current?.({ type: "session-v2/rooms/list" });
             break;
           }
           const cc = { sessionId: event.sessionId, cwd: request.cwd };
           enterRoom(event.roomId, event, cc);
           break;
         }
-        case "ccRoom.approvalRequest": {
+        case "session-v2/rooms/cli/approvalRequest": {
           // Only surface for the room this phone is viewing (rooms are shared, but
           // an approval card for some other room would be confusing here) — or
           // the Host mode card of this tab's own pending open, whose room may
@@ -1332,7 +1332,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
           );
           break;
         }
-        case "ccRoom.approvalResolved":
+        case "session-v2/rooms/cli/approvalResolved":
           sentCcApprovalsRef.current.take(event.requestId, event.roomId);
           clearApproval(event.requestId, { requestId: event.requestId, roomId: event.roomId });
           break;
@@ -1827,7 +1827,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       // A CLI room runs in its own resident process, not a native session.
       // Closing it stops the process; the next message resumes the same CLI
       // conversation.
-      socket.send({ type: "room.close", roomId });
+      socket.send({ type: "session-v2/rooms/close", roomId });
       return;
     }
     // Name the turn on screen, so a late Stop cannot end the one after it.
@@ -1907,7 +1907,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       const cwd = project?.path ?? projectIdOrCwd;
       setActiveProjectId(project?.id ?? null);
       setActiveProjectCwd(cwd);
-      socket.send({ type: "room.projects" });
+      socket.send({ type: "session-v2/rooms/projects" });
       // CC discovery (probe + listSessions) is driven by the auto-discover effect
       // keyed on the effective cwd — setting activeProjectCwd above triggers it.
       // Doing it here too would double-fetch.
@@ -1935,7 +1935,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       };
       setCcModeRequest({ ...(mode ? { mode } : {}), switching: false });
       const sent = socket.send({
-        type: "ccRoom.openSession",
+        type: "session-v2/rooms/cli/openSession",
         sessionId,
         cwd,
         ...(mode ? { mode } : {}),
@@ -2011,7 +2011,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       if (!a) return; // approve-once: already resolved
       // An unsent response never reaches the CLI, which is still waiting.
       // Keep the card so the user can retry once the connection recovers.
-      if (!socket.send({ type: "ccRoom.respondApproval", roomId, requestId, decision })) {
+      if (!socket.send({ type: "session-v2/rooms/cli/respondApproval", roomId, requestId, decision })) {
         notifyLocal(setNotice, "mobile.notice.approvalSendFailed");
         return;
       }
@@ -2262,7 +2262,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     ccShowAllRef.current = true;
     setLoadingKey("ccSessions", true);
     if (
-      !socket.send({ type: "ccRoom.listSessions", cwd: ccDiscoverCwd, kind: ccCliKind, all: true })
+      !socket.send({ type: "session-v2/rooms/cli/listSessions", cwd: ccDiscoverCwd, kind: ccCliKind, all: true })
     )
       setLoadingKey("ccSessions", false);
   }, [socket, ccDiscoverCwd, ccCliKind, discoverCliSessions, setLoadingKey]);
@@ -2278,8 +2278,8 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     ccShowAllRef.current = false;
     setCcCatalog(undefined);
     setLoadingKey("ccSessions", true);
-    socket.send({ type: "ccRoom.probe", kind: ccCliKind });
-    socket.send({ type: "ccRoom.listSessions", cwd: ccDiscoverCwd, kind: ccCliKind });
+    socket.send({ type: "session-v2/rooms/cli/probe", kind: ccCliKind });
+    socket.send({ type: "session-v2/rooms/cli/listSessions", cwd: ccDiscoverCwd, kind: ccCliKind });
   }, [socket.status, socket.send, ccDiscoverCwd, ccCliKind, discoverCliSessions, setLoadingKey]);
 
   const selectedWork = workRead.selection;

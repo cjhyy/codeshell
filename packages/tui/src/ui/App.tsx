@@ -1,7 +1,8 @@
+import type { LocalSession } from "@cjhyy/code-shell-session-client";
 /**
  * Main Ink App — the root component for Code Shell's terminal UI.
  *
- * Uses AgentClient (protocol layer) instead of Engine directly.
+ * Uses LocalSession (protocol layer) instead of Engine directly.
  * All engine interaction goes through the client-server protocol.
  */
 import {
@@ -28,7 +29,7 @@ import {
   useVisibleEntryCount,
 } from "./components/ChatMessageList.js";
 import { FullscreenModeContext, INITIAL_FULLSCREEN_MODE } from "./fullscreen-mode.js";
-import { AgentClient, type RunResult } from "@cjhyy/code-shell-core";
+import type { RunResult } from "@cjhyy/code-shell-core";
 import { formatUsageCost } from "@cjhyy/code-shell-core";
 import { useVoiceInput } from "./hooks/useVoiceInput.js";
 import { useSessionUsage } from "./hooks/useSessionUsage.js";
@@ -149,7 +150,7 @@ const entry = createEntry;
 // ─── Props ───────────────────────────────────────────────────────
 
 interface AppProps {
-  client: AgentClient;
+  client: LocalSession;
   model: string;
   effort: string;
   maxTurns: number;
@@ -492,7 +493,7 @@ export function App({
 
   useEffect(() => {
     // Handle approval requests from the server
-    const handleApproval: Parameters<AgentClient["onApprovalRequest"]>[0] = (
+    const handleApproval: Parameters<LocalSession["onApprovalRequest"]>[0] = (
       requestId,
       request,
       meta,
@@ -544,7 +545,7 @@ export function App({
       });
     };
 
-    const handleResolved: Parameters<AgentClient["onApprovalResolved"]>[0] = (event) => {
+    const handleResolved: Parameters<LocalSession["onApprovalResolved"]>[0] = (event) => {
       dispatchQuestion({ type: "resolve", requestId: event.requestId, sessionId: event.sessionId });
     };
     client.onApprovalRequest(handleApproval);
