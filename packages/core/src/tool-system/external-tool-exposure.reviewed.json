@@ -224,6 +224,13 @@
     "contractFingerprint": "b67e00ded337bc85590b0d486a1dac2caf73690a8f195039dd130caf8690cfe3"
   },
   {
+    "tool": "MemoryFlag",
+    "kind": "self-contained",
+    "status": "exposed",
+    "reason": "Attaches a short review note to an automatic memory. It cannot change or remove any memory, and refuses the ones the user saved.",
+    "contractFingerprint": "fb9915d3c43e3f62fca4b19768db2f140ed96cdf8b801414abe182387c316854"
+  },
+  {
     "tool": "MemoryList",
     "kind": "self-contained",
     "status": "exposed",

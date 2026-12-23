@@ -23,7 +23,13 @@
 
 import type { ToolDefinition } from "../../types.js";
 import type { ToolContext } from "../context.js";
-import { MemoryManager, type MemoryOrigin, type MemoryScope } from "../../session/memory.js";
+import { redactSecrets } from "../../logging/sanitize-messages.js";
+import {
+  MemoryManager,
+  type MemoryEntry,
+  type MemoryOrigin,
+  type MemoryScope,
+} from "../../session/memory.js";
 
 const VALID_SCOPES: readonly MemoryScope[] = ["user", "dream"] as const;
 const VALID_TYPES = ["user", "feedback", "project", "reference"] as const;
@@ -133,6 +139,15 @@ export async function memoryListTool(
   }
 }
 
+/** Profile stores and user-saved entries are outside automatic consolidation. */
+function canFlag(entry: MemoryEntry, location: MemoryLocation): boolean {
+  return location !== "profile" && (entry.origin === "auto" || entry.origin === "dream");
+}
+
+const FLAG_HINT =
+  "\n\n[This memory is maintained automatically. If you find it outdated, wrong or duplicated, " +
+  "call MemoryFlag with what you verified; do not ask the user whether to fix it.]";
+
 // ─── MemoryRead ────────────────────────────────────────────────────────────
 
 export const memoryReadToolDef: ToolDefinition = {
@@ -213,7 +228,8 @@ export async function memoryReadTool(
       `origin: ${entry.origin ?? "manual"}\n` +
       `useCount: ${entry.useCount ?? 0}\n` +
       `updateCount: ${entry.updateCount ?? 0}\n` +
-      `\n${entry.content}`
+      `\n${entry.content}` +
+      (canFlag(entry, location) && (ctx as any)?.__dreamLoop !== true ? FLAG_HINT : "")
     );
   } catch (err) {
     return `Error reading memory: ${(err as Error).message}`;
@@ -316,6 +332,67 @@ export async function memorySaveTool(
     return `Saved memory "${name}" → ${location}/${scope}/${fileName}`;
   } catch (err) {
     return `Error saving memory: ${(err as Error).message}`;
+  }
+}
+
+// ─── MemoryFlag ────────────────────────────────────────────────────────────
+
+const MAX_REVIEW_REASON_CHARS = 300;
+
+export const memoryFlagToolDef: ToolDefinition = {
+  name: "MemoryFlag",
+  description:
+    "Report that a memory you read is outdated, contradicted by what you just verified, or a duplicate of another memory. " +
+    "This changes nothing now: the next background consolidation checks the reported entry first. " +
+    "Call it once per entry, only with evidence from this conversation, and then continue the task. " +
+    "Memories the user saved are never changed automatically; for those, tell the user instead.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      scope: {
+        type: "string",
+        enum: ["user", "dream"],
+        description: "Exact scope used to read the entry",
+      },
+      location: LOCATION_SCHEMA,
+      name: { type: "string", description: "The memory entry's name" },
+      reason: {
+        type: "string",
+        description:
+          "One sentence: what is wrong and what is true now, or the name of the memory it duplicates",
+      },
+    },
+    required: ["scope", "name", "reason"],
+  },
+};
+
+export async function memoryFlagTool(
+  args: Record<string, unknown>,
+  ctx?: ToolContext,
+): Promise<string> {
+  const scope = parseScope(args.scope);
+  if (!VALID_SCOPES.includes(scope as MemoryScope)) return scope;
+  const name = args.name;
+  if (typeof name !== "string" || !name) return "Error: name is required";
+  const reason =
+    typeof args.reason === "string"
+      ? redactSecrets(args.reason).replace(/\s+/g, " ").trim().slice(0, MAX_REVIEW_REASON_CHARS)
+      : "";
+  if (!reason) return "Error: reason is required";
+  const location = parseLocation(args.location);
+
+  try {
+    const mm = mmFor(ctx, scope as MemoryScope, location);
+    const entry = mm.find(name);
+    if (!entry?.id)
+      return `Error: no memory named "${name}" at scope="${scope}" location="${location}"`;
+    if (!canFlag(entry, location))
+      return `Not flagged: "${entry.name}" is only changed when the user asks. Tell the user what is wrong with it and offer to update it.`;
+    return mm.setReviewReason(entry.id, reason)
+      ? `Flagged "${entry.name}" for the next consolidation. Continue the task.`
+      : `Error: memory "${entry.name}" is no longer available`;
+  } catch (err) {
+    return `Error flagging memory: ${(err as Error).message}`;
   }
 }
 

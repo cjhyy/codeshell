@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -208,26 +208,29 @@ test("without explicit cache markers the API call keeps one complete user messag
   );
 });
 
-test.each(["length", "max_tokens"])("incomplete API output (%s) leaves the cursor and store unchanged", async (stopReason) => {
-  const config = settings();
-  config.defaults!.auxText = "aux";
-  const memory = new ExternalRuntimeMemory({
-    closureIdleMs: 0,
-    storageDir: storage,
-    readSettings: () => config,
-    createClient: (async () => ({
-      createMessage: async () => ({ text: answer, toolCalls: [], stopReason }),
-    })) as any,
-    onError() {},
-  });
-  jobs.push(memory);
-  memory.schedule(snapshot());
-  await memory.idle("memory-session");
-  expect(savedMemories()).toEqual([]);
-  expect(
-    new SessionManager(storage).readSessionState("memory-session")?.memoryCursor,
-  ).toBeUndefined();
-});
+test.each(["length", "max_tokens"])(
+  "incomplete API output (%s) leaves the cursor and store unchanged",
+  async (stopReason) => {
+    const config = settings();
+    config.defaults!.auxText = "aux";
+    const memory = new ExternalRuntimeMemory({
+      closureIdleMs: 0,
+      storageDir: storage,
+      readSettings: () => config,
+      createClient: (async () => ({
+        createMessage: async () => ({ text: answer, toolCalls: [], stopReason }),
+      })) as any,
+      onError() {},
+    });
+    jobs.push(memory);
+    memory.schedule(snapshot());
+    await memory.idle("memory-session");
+    expect(savedMemories()).toEqual([]);
+    expect(
+      new SessionManager(storage).readSessionState("memory-session")?.memoryCursor,
+    ).toBeUndefined();
+  },
+);
 
 test("a model-setting change during inference prevents a late memory write", async () => {
   const config = settings();
@@ -492,4 +495,60 @@ test("segment closure waits for the session to go quiet, whatever the transcript
   await wait(60);
   await memory.idle("memory-session");
   expect(runs).toEqual(["second"]);
+});
+
+test("an external session consolidates when due, after its transcript is settled", async () => {
+  const config = settings();
+  config.defaults!.auxText = "aux";
+  writeFileSync(
+    join(directory, "auto-dream-state.json"),
+    JSON.stringify({ lastDreamAt: null, sessionsSinceLastDream: 5 }),
+  );
+  const store = new MemoryManager({ baseDir: directory, projectDir: directory, scope: "dream" });
+  store.save({
+    type: "project",
+    name: "old",
+    description: "old",
+    content: "old",
+    origin: "auto",
+    createdAt: "2020-01-01T00:00:00Z",
+    useCount: 1,
+  });
+  const cursors: unknown[] = [];
+  const errors: unknown[] = [];
+  const memory = new ExternalRuntimeMemory({
+    closureIdleMs: 0,
+    storageDir: storage,
+    readSettings: () => config,
+    createClient: (async () => ({
+      createMessage: async (request: { tools: unknown[] }) => {
+        if (!request.tools.length) return { text: "[]", toolCalls: [] };
+        cursors.push(new SessionManager(storage).readSessionState("memory-session")?.memoryCursor);
+        return cursors.length === 1
+          ? {
+              text: "",
+              toolCalls: [
+                {
+                  id: "1",
+                  toolName: "MemoryDelete",
+                  args: { scope: "dream", location: "project", name: "old" },
+                },
+              ],
+            }
+          : { text: "Removed one stale entry.", toolCalls: [] };
+      },
+    })) as any,
+    onError: (_snapshot, error) => errors.push(error),
+  });
+  jobs.push(memory);
+  memory.schedule(snapshot({ kind: "codex" }));
+  await memory.idle("memory-session");
+  expect(errors).toEqual([]);
+  expect(cursors).toHaveLength(2);
+  expect(cursors[0]).toMatchObject({ eventId: "turn-7" });
+  expect(savedMemories()).toEqual([]);
+  expect(JSON.parse(readFileSync(join(directory, "auto-dream-state.json"), "utf8"))).toMatchObject({
+    sessionsSinceLastDream: 0,
+    lastDreamAt: expect.any(String),
+  });
 });

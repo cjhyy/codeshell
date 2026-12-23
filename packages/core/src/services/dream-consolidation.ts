@@ -23,14 +23,14 @@ import type { LLMClientBase } from "../llm/client-base.js";
 import type { ToolRegistry } from "../tool-system/registry.js";
 import type { ToolContext } from "../tool-system/context.js";
 import type { Message, ContentBlock, ToolCall, TokenUsage } from "../types.js";
-import { MemoryManager } from "../session/memory.js";
+import { MemoryManager, type MemoryEntry } from "../session/memory.js";
 import { buildDreamSystemPrompt, buildDreamUserPrompt } from "./auto-dream.js";
 import { logger } from "../logging/logger.js";
 
 const MAX_TURNS = 8;
 const MAX_WRITES = 10;
 const FRESH_ENTRY_GRACE_MS = 10 * 60 * 1000;
-const MEMORY_TOOL_NAMES = ["MemoryList", "MemoryRead", "MemorySave", "MemoryDelete"];
+export const MEMORY_TOOL_NAMES = ["MemoryList", "MemoryRead", "MemorySave", "MemoryDelete"];
 
 export interface DreamConsolidationInput {
   signal?: AbortSignal;
@@ -97,8 +97,9 @@ export async function runDreamConsolidation(
     ? new MemoryManager({ scope: "dream", baseDir }).loadAll()
     : [];
 
+  const flagged = flaggedMemories(projectDir, baseDir);
   const systemPrompt = buildDreamSystemPrompt();
-  const userPrompt = buildDreamUserPrompt(userMems, dreamMems, globalDreamMems);
+  const userPrompt = buildDreamUserPrompt(userMems, dreamMems, globalDreamMems, flagged);
 
   // Strip RegisteredTool down to the shape createMessage expects.
   const toolDefs = memoryTools.map((t) => ({
@@ -138,6 +139,13 @@ export async function runDreamConsolidation(
         turn,
         finalText: resp.text.slice(0, 500),
       });
+      // Every report was looked at. What still carries it was left as it is on
+      // purpose, so it must not come up again until somebody reports it again.
+      // Unless a guard was in the way: then the next pass has to finish it.
+      if (writeBudget > 0)
+        for (const { manager, entry } of flagged)
+          if (!isFreshEntry(entry.createdAt))
+            manager.setReviewReason(entry.id!, "", entry.reviewReason);
       return { ran: true, summary: resp.text };
     }
 
@@ -174,6 +182,28 @@ export async function runDreamConsolidation(
 
   logger.warn("memory.dream_hit_turn_cap", { sessionId, maxTurns: MAX_TURNS });
   return { ran: true, summary: "" };
+}
+
+/** Reported entries this loop may change, in every store it can reach. */
+function flaggedMemories(projectDir: string | undefined, baseDir: string | undefined) {
+  const found: {
+    manager: MemoryManager;
+    entry: MemoryEntry;
+    location: "project" | "global";
+    scope: "user" | "dream";
+  }[] = [];
+  for (const location of projectDir ? (["project", "global"] as const) : (["global"] as const))
+    for (const scope of ["user", "dream"] as const) {
+      const manager = new MemoryManager({
+        baseDir,
+        scope,
+        projectDir: location === "project" ? projectDir : undefined,
+      });
+      for (const entry of manager.loadAll())
+        if (entry.id && entry.reviewReason && manager.isOwnedBy(entry, ["auto", "dream"]))
+          found.push({ manager, entry, location, scope });
+    }
+  return found;
 }
 
 /**

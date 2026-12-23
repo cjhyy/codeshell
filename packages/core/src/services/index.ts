@@ -42,6 +42,7 @@ export {
 } from "./session-memory.js";
 export {
   MemoryOrchestrator,
+  runDueDream,
   type MemoryOrchestratorOptions,
   type MemoryOrchestratorResult,
 } from "./memory-orchestrator.js";

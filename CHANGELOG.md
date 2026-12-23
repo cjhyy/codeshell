@@ -8,6 +8,11 @@ breaking.
 
 ## [Unreleased]
 
+### Added
+
+- Codex and Claude Code sessions now also trigger the periodic memory consolidation, using the auxiliary model you selected. Without one, their memories are still not processed.
+- The model can report an automatic memory as outdated or duplicated (`MemoryFlag`). Nothing changes at once; the next consolidation checks reported entries first. Memories you saved yourself are never changed.
+
 ### Fixed
 
 - A session whose output record failed stays in the sidebar and shows the read failure in place. Sessions that only a failure notice had marked incomplete open again on their own once the record verifies.

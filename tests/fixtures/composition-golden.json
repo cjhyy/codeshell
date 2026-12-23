@@ -1,5 +1,5 @@
 {
-  "baselineCommit": "65e03782b50d5e0ae7d83f0e096479fae72a6214",
+  "baselineCommit": "edaaab2d2127f9561d3e31fb84e2ec109a6e1aab",
   "snapshot": {
     "version": 1,
     "modules": [
@@ -413,6 +413,15 @@
       },
       {
         "name": "MemorySave",
+        "moduleId": "core",
+        "exposure": "preset-tags",
+        "presetTags": [
+          "harness-min",
+          "general"
+        ]
+      },
+      {
+        "name": "MemoryFlag",
         "moduleId": "core",
         "exposure": "preset-tags",
         "presetTags": [
