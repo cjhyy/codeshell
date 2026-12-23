@@ -68,6 +68,7 @@ import {
   MAX_EVENT_BYTES,
   digest,
   invalid,
+  isRetriableOutputFailure,
   lines,
   parseRecord,
   validProducer,
@@ -1141,6 +1142,8 @@ export class SessionOutputJournal {
   private position: Position;
   private readonly fileIdentity: { dev: bigint; ino: bigint };
   private verifiedStamp: string;
+  /** This writer's last append may have left bytes past the published head. */
+  private failedAppend = false;
   /** The last watermark read under the state lock can be ahead of our own position. */
   private observedHead?: Position;
   private readonly burst = new OutputAppendFiles();
@@ -1596,6 +1599,48 @@ export class SessionOutputJournal {
           });
       }
     }
+    // As Codex's rollout writer: keep the records, reopen and write them once
+    // more. Each attempt proves the owner and the committed prefix again.
+    for (let retried = false; ; retried = true)
+      try {
+        return this.publishBatch(events, values);
+      } catch (error) {
+        const retriable = isRetriableOutputFailure(error);
+        // Any other failure leaves the file as it is, for repair to judge.
+        if (!retriable) this.failedAppend = false;
+        if (!retriable || retried) throw error;
+      }
+  }
+  /** Under the state lock: discard only what this writer left past its own head. */
+  private discardFailedAppend(storage: SegmentedOutputFile | undefined, fd: number): void {
+    if (this.observedHead?.sequence !== this.position.sequence)
+      throw new JournalError("incomplete", "A failed append may already be published");
+    const published = { identity: this.identity, ...this.position };
+    if (outputSize(storage ?? fd) > this.position.offset) {
+      if (storage) {
+        const active = storage.active();
+        try {
+          repairUncommittedOutputTail(
+            active.fd,
+            join(this.location.directory, storage.manifest.segments.at(-1)!.name),
+            this.location.directory,
+            {
+              ...published,
+              offset: this.position.offset - active.start.offset,
+              logicalOffset: this.position.offset,
+            },
+          );
+        } finally {
+          closeSync(active.fd);
+        }
+      } else
+        repairUncommittedOutputTail(fd, this.location.file, this.location.directory, published);
+    }
+  }
+  private publishBatch(
+    events: readonly StreamEvent[],
+    values: ReadonlyArray<Pick<RecordValue, "event" | "fragment"> & { eventEnd: boolean }>,
+  ): string[] {
     const release = lockSyncWithBoundedRetry(this.location.statePath, {
       realpath: false,
       retries: 0,
@@ -1605,7 +1650,12 @@ export class SessionOutputJournal {
     let activeFd: number | undefined;
     let targetPath = this.location.file;
     let committed = false;
+    let writing = false;
     try {
+      if (this.failedAppend) {
+        this.ownerMemo = undefined;
+        this.headerMemo = undefined;
+      }
       const current = this.assertOwner();
       fd = this.burst.borrow(targetPath, true) ?? openRegular(targetPath, constants.O_RDWR);
       const stat = fstatSync(fd, { bigint: true });
@@ -1633,6 +1683,12 @@ export class SessionOutputJournal {
           loaded.identity,
           this.burst,
         );
+      if (this.failedAppend) {
+        this.discardFailedAppend(storage, fd);
+        this.failedAppend = false;
+        // The stamp is ours to explain only after a full scan of the prefix.
+        this.verifiedStamp = "";
+      }
       const output = storage ?? fd;
       const size = cached && !storage ? Number(stat.size) : outputSize(output);
       // Record the exact stamps used to verify the prefix, before rotation
@@ -1749,6 +1805,7 @@ export class SessionOutputJournal {
         activeFd = target = active.fd;
         offset -= active.start.offset;
       }
+      writing = true;
       this.write(target, linesToWrite.join(""), offset);
       // Only the bytes and names we wrote can extend the verified prefix. A
       // later stamp might instead belong to a replacement or a damaged prefix.
@@ -1814,6 +1871,7 @@ export class SessionOutputJournal {
         },
         () => {
           if (!committed) this.burst.clear();
+          if (!committed && writing) this.failedAppend = true;
         },
         release,
       );

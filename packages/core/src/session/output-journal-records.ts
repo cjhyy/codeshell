@@ -47,6 +47,28 @@ export class JournalError extends Error {
     super(message);
   }
 }
+/** Storage said no this time. Every other failure is a proof that did not hold. */
+const RETRIABLE_WRITE_CODES = new Set([
+  "EACCES",
+  "EAGAIN",
+  "EBUSY",
+  "EDQUOT",
+  "EINTR",
+  "EIO",
+  "ELOCKED",
+  "EMFILE",
+  "ENFILE",
+  "ENOSPC",
+  "EPERM",
+  "ETIMEDOUT",
+]);
+export function isRetriableOutputFailure(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    !(error instanceof JournalError) &&
+    RETRIABLE_WRITE_CODES.has(String((error as NodeJS.ErrnoException).code))
+  );
+}
 export function invalid(message: string): never {
   throw new JournalError("cursor_invalid", message);
 }

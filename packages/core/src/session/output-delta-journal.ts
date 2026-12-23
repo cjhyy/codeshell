@@ -10,6 +10,8 @@
  */
 import type { StreamEvent } from "../types.js";
 
+import { isRetriableOutputFailure } from "./output-journal-records.js";
+
 type Delta = Extract<
   StreamEvent,
   { type: "text_delta" | "thinking_delta" | "tool_use_args_delta" }
@@ -29,6 +31,8 @@ const MAX_RUN_BYTES = 64 * 1024;
 const MAX_BATCH_BYTES = 192 * 1024;
 const MAX_BATCH_EVENTS = 64;
 export const OUTPUT_DELTA_FLUSH_MS = 1000;
+/** Timed flushes that may fail in a row before the run is told. */
+const MAX_DEFERRED_FLUSHES = 5;
 
 function sameRun(a: Delta, b: Delta): boolean {
   if (a.type !== b.type || a.agentId !== b.agentId) return false;
@@ -54,14 +58,18 @@ export class OutputDeltaJournal {
   private pending: { event: Delta; bytes: number }[] = [];
   private pendingBytes = 0;
   private timer?: ReturnType<typeof setTimeout>;
+  private deferred = 0;
 
   constructor(
     private readonly options: {
-      /** Durable append; returns one cursor per event, in order. */
-      commit(events: StreamEvent[]): string[];
+      /**
+       * Durable append; returns one cursor per event, in order. With `retried`
+       * a retriable failure is not final: the text is kept and sent again.
+       */
+      commit(events: StreamEvent[], retried?: boolean): string[];
       /** Live delivery to subscribers. */
       publish(event: StreamEvent): void;
-      /** A timer flush failed; the commit wrapper has already fenced storage. */
+      /** A timer flush failed for good; the commit wrapper has already fenced storage. */
       failed?(error: unknown): void;
       flushMs?: number;
     },
@@ -151,9 +159,20 @@ export class OutputDeltaJournal {
     this.timer = setTimeout(() => {
       this.timer = undefined;
       let checkpoint: StreamEvent | undefined;
+      const kept = { pending: this.pending, bytes: this.pendingBytes };
+      const retried = this.deferred < MAX_DEFERRED_FLUSHES;
       try {
-        checkpoint = this.commitPending(true);
+        checkpoint = this.commitPending(true, retried);
+        this.deferred = 0;
       } catch (error) {
+        // Nothing durable waits on this text yet. Keep it for the next flush.
+        if (retried && isRetriableOutputFailure(error)) {
+          this.deferred++;
+          this.pending = kept.pending;
+          this.pendingBytes = kept.bytes;
+          this.schedule();
+          return;
+        }
         this.options.failed?.(error);
         return;
       }
@@ -176,10 +195,10 @@ export class OutputDeltaJournal {
     return events;
   }
 
-  private commitPending(checkpoint: boolean): StreamEvent | undefined {
+  private commitPending(checkpoint: boolean, retried = false): StreamEvent | undefined {
     const events = this.take();
     if (!events.length) return undefined;
-    const cursors = this.options.commit(events);
+    const cursors = this.options.commit(events, retried);
     if (!checkpoint) return undefined;
     const last = events[events.length - 1] as Delta;
     return {

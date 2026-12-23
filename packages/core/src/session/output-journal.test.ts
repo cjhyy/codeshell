@@ -274,7 +274,8 @@ describe("Session output journal", () => {
     });
     wrapped({ type: "text_delta", text: "not yet durable" });
     chmodSync(f.file, 0o400);
-    await new Promise((done) => setTimeout(done, 40));
+    // A storage refusal is tried again a bounded number of times first.
+    for (let i = 0; !failed && i < 400; i++) await new Promise((done) => setTimeout(done, 5));
     expect(failed).toBeGreaterThan(0);
     // The live delta was shown; nothing claims it became durable.
     expect(events.map((event) => [event.type, event.outputCursor])).toEqual([
