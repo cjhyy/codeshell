@@ -15,6 +15,7 @@ on:
     paths:
       - "apps/mobile/**"
       - "packages/web/src/**"
+      - "packages/session-client/**"
       - "scripts/retry-mobile-download.sh"
       - "scripts/sign-ios-testflight.sh"
       - ".github/workflows/mobile-native.yml"
@@ -81,12 +82,13 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: "1.4.5"
-      - name: Build workspace declarations for the mobile typecheck
+      - name: Build workspace dependencies for mobile typecheck and tests
         working-directory: .
         run: |
           NODE_ENV=development bun install --frozen-lockfile --ignore-scripts
           bun run --filter '@cjhyy/code-shell-link' build
           bun run --filter '@cjhyy/code-shell-core' build
+          bun run --filter '@cjhyy/code-shell-session-client' build
       - run: npm ci --include=dev --no-fund
       - name: Typecheck the native app
         run: npm run typecheck

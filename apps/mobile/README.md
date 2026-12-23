@@ -71,13 +71,19 @@ once custom native modules are required.
 
 ## Checks
 
+Build the workspace dependencies from the repository root before running the mobile checks.
+The typecheck covers the shared web sources and reads Core protocol declarations.
+The room queue tests use the built Session Client.
+
 ```bash
-npm run typecheck                               # also typechecks the shared packages/web sources
+bun run --filter '@cjhyy/code-shell-link' build
+bun run --filter '@cjhyy/code-shell-core' build
+bun run --filter '@cjhyy/code-shell-session-client' build
+npm --prefix apps/mobile run typecheck
+npm --prefix apps/mobile test
+cd apps/mobile
 npx expo export --platform ios --output-dir /tmp/cs-mobile-ios   # bundles with Metro/Hermes
 ```
-
-`packages/core` must be built once (`bun run --filter '@cjhyy/code-shell-core' build`)
-for the protocol types used by the typecheck.
 
 To exercise the offline demo, export the web platform and serve the exported directory on localhost. From the repository root, run `node apps/mobile/scripts/demo-smoke.mjs http://127.0.0.1:8000` with the matching port and the Desktop workspace's Playwright Chromium installed. The test goes offline after loading the bundle.
 
