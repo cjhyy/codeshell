@@ -9,7 +9,6 @@ export type MimiGatewayInput = Pick<PetChatControlRequest, "message" | "origin">
   sessionId: string;
   attachments: InputAttachmentMeta[];
   handoff?: string;
-  referencedTaskId?: string;
   typingRequestId?: string;
   /**
    * Set only by Main for the paired phone app, never from an IM request: the
@@ -22,7 +21,6 @@ export type MimiGatewayInput = Pick<PetChatControlRequest, "message" | "origin">
 export interface MimiGatewayNative {
   /** The owner's message is in Mimi's chat and on its way to her. */
   submitted(): void;
-  dispatched(): void;
   attachmentsSent(): Promise<void>;
 }
 export type MimiGatewayResult = PetChatControlResult;

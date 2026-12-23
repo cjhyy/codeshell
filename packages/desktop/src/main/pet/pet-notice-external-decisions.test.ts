@@ -615,7 +615,7 @@ describe("external runtime decision prompts", () => {
     // Never skippable, never kept waiting: the runtime denies it at its deadline.
     expect(texts).not.toContain("等待");
     // No skip and no "wait longer" is offered to the reply model for them.
-    expect(await t.reply(`回答 ${single.code} 等待`)).toContain("选项无效");
+    expect(await t.reply(`回答 ${single.code} 等待`)).toBeUndefined();
     expect(t.router.pendingAll()).toHaveLength(3);
 
     expect(await t.reply(`回答 ${single.code} 2`)).toContain("已处理");

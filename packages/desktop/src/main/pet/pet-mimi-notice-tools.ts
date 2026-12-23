@@ -2,7 +2,9 @@ import {
   PET_DELEGATED_TASKS_QUERY_ACTION,
   PET_FOCUS_QUERY_ACTION,
   parsePetDelegatedTasksQuery,
+  parsePetNoticeAct,
   type PetDelegatedTasksQuery,
+  PET_NOTICE_ACT_ACTION,
   PET_NOTICES_QUERY_ACTION,
   PET_NOTIFICATION_SETTINGS_QUERY_ACTION,
   PET_TRIGGERS_QUERY_ACTION,
@@ -16,6 +18,8 @@ import {
   type MimiNoticeChangesDeps,
   type MimiNoticeRuleControls,
 } from "./pet-mimi-notice-changes.js";
+import type { NoticeActionRequest } from "./pet-notice-actions.js";
+import type { PetNoticeStateSource } from "./pet-notice-world.js";
 import { createMimiFocusReads, type FocusLogRead } from "./pet-mimi-focus-reads.js";
 import { createMimiNoticeReads, type MimiNoticeReadsDeps } from "./pet-mimi-notice-reads.js";
 
@@ -35,6 +39,13 @@ export interface MimiNoticeToolsDeps
   /** Mimi's own Session: the only caller the read loopbacks answer. */
   isMimiSession(sessionId: string): boolean;
   queryTasks(input: PetDelegatedTasksQuery): Promise<unknown>;
+  /** The notices the owner can act on, late-bound like the rule controls. */
+  noticeActions():
+    | {
+        noticeState: PetNoticeStateSource;
+        actOnNotice(request: NoticeActionRequest): Promise<string>;
+      }
+    | undefined;
   /** The Focus log on the Host's storage thread, for the Focus tool's reads. */
   focusRead: FocusLogRead;
   /**
@@ -110,6 +121,30 @@ export function wireMimiNoticeTools(deps: MimiNoticeToolsDeps) {
       await assertOwner();
       return value;
     };
+  /** The turn a link was asked about in: the owner agrees in a later message, never in that one. */
+  const askedIn = new Map<string, unknown>();
+  const act: HostActionHandler = async (sessionId, args) => {
+    if (!deps.isMimiSession(sessionId)) throw new Error("only Mimi's Session may act on notices");
+    const turn = ownerTurns.get(sessionId);
+    if (!turn || !(await turn()) || ownerTurns.get(sessionId) !== turn)
+      throw new Error("notices can be acted on only in the owner's turn");
+    const call = parsePetNoticeAct(args);
+    if (!call) throw new Error("invalid notice action");
+    const actions = deps.noticeActions();
+    if (!actions) throw new Error("notice actions are not ready yet");
+    const { ref, action, text, index } = call;
+    if (action === "confirm" && askedIn.get(ref) === turn)
+      return { result: "要等主人在下一条消息里同意，才能打开这个链接。" };
+    if (action === "open") askedIn.set(ref, turn);
+    const result = await actions.actOnNotice({
+      code: ref,
+      action,
+      ...(text !== undefined ? { text } : {}),
+      ...(index !== undefined ? { index } : {}),
+    });
+    if (action === "confirm") askedIn.delete(ref);
+    return { result };
+  };
   const readers = new Map<string, HostActionHandler>([
     [
       PET_DELEGATED_TASKS_QUERY_ACTION,
@@ -120,6 +155,7 @@ export function wireMimiNoticeTools(deps: MimiNoticeToolsDeps) {
       }),
     ],
     [PET_NOTICES_QUERY_ACTION, onlyMimi(reads.noticesQuery)],
+    [PET_NOTICE_ACT_ACTION, act],
     [PET_TRIGGERS_QUERY_ACTION, onlyMimi(reads.triggersQuery)],
     [PET_NOTIFICATION_SETTINGS_QUERY_ACTION, onlyMimi(reads.settingsQuery)],
     [PET_FOCUS_QUERY_ACTION, onlyMimi(focus.focusQuery, FOCUS_REFUSALS)],
@@ -134,6 +170,11 @@ export function wireMimiNoticeTools(deps: MimiNoticeToolsDeps) {
   return {
     hostActions,
     recentProactive: reads.recentProactive,
+    noticeState: (async (origin) =>
+      (origin.kind === "im" && (await deps.noticeActions()?.noticeState(origin))) || {
+        open: [],
+        answered: [],
+      }) satisfies PetNoticeStateSource,
     async readNotice(sessionId: string, action: string, args: Record<string, unknown>) {
       const read = readers.get(action);
       if (!read) throw new Error("Unknown Mimi notice read");

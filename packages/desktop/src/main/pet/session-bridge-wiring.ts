@@ -221,7 +221,7 @@ export function createSessionBridgeWiring(deps: SessionBridgeWiringDeps): Sessio
 
 /**
  * The gateway's bound-Session probe: only a conversation that is bound to a
- * Session reads replies to open items here (no handoff to Mimi from there).
+ * Session reads answers to waiting approvals and questions here (no handoff to Mimi from there).
  * Any other conversation goes on to the pet chat, where its reply is read
  * once, with a handoff allowed.
  */

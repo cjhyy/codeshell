@@ -221,9 +221,9 @@ test("unrelated, ambiguous, wrong route, legacy origin and injected references r
   }
 });
 
-test("user can reply to a host-verified notice or name the task id; a changed topic stays independent", async () => {
+test("user can name the task id; a changed topic stays independent", async () => {
   for (const command of [
-    { ...message, message: "下载好了吗？", source: { ...source, referencedTaskId: id } },
+    { ...message, message: `${id} 下载好了吗？` },
     { ...message, message: `先放一放 ${id}，我想问天气` },
   ]) {
     const f = await fixture();

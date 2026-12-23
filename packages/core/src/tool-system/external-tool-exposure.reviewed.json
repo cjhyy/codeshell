@@ -253,6 +253,14 @@
     "contractFingerprint": "8012aef23bb61b18717ea231ebf20be223e5c2991a02bb1e21b4510bb2b3a933"
   },
   {
+    "tool": "NoticeAction",
+    "kind": "host-loopback",
+    "status": "exposed",
+    "requires": "mimi-host",
+    "reason": "Acts on one open notice item through the current Mimi turn's Host loopback. Main checks the Mimi Session and live owner authorization, then rechecks the item, its Session and its Goal before it does one bounded action.",
+    "contractFingerprint": "392898b4da4be6e6b4b79b28da16f32f40b2591e6e89ed576eccfcb529af7cd8"
+  },
+  {
     "tool": "Notices",
     "kind": "host-loopback",
     "status": "exposed",

@@ -42,9 +42,6 @@ function fixture(result: PetDispatchResult) {
       attachmentsSent: async () => {
         effects.push("sent");
       },
-      dispatched: async () => {
-        effects.push("dispatched");
-      },
     },
     render: async ({ baseText }) => ({ text: baseText + " (enriched)", attachments: [] }),
     chat: {
@@ -92,13 +89,7 @@ test("an IM message is in the chat before Mimi starts, and her reply is what the
   // A redelivered platform message keeps its id: the chat adds it once.
   expect(owners[1]!.id).toBe(id);
   expect(turns[0]).toEqual({ answers: id, progress: false, text: first.text });
-  expect(effects.slice(0, 5)).toEqual([
-    "owner:" + id,
-    "submitted",
-    "dispatched",
-    "sent",
-    "turn:" + id,
-  ]);
+  expect(effects.slice(0, 4)).toEqual(["owner:" + id, "submitted", "sent", "turn:" + id]);
   await runMimiGatewayTurn({ ...input, origin: { ...input.origin!, target: "second" } }, deps);
   expect(owners[2]!.id).not.toBe(id);
 });
