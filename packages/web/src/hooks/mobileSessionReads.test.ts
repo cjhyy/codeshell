@@ -506,6 +506,16 @@ for (const push of [true, false]) {
             },
           }),
         );
+        // Ended access asks for another action than a file that cannot be read now.
+        for (const [code, status] of [
+          [-32010, "denied"],
+          [-32603, "unavailable"],
+        ] as const) {
+          host.answers[dir + "readWorkspaceFile"] = () => fail(code);
+          expect(
+            await reads.readFile({ sessionId, turnId: "turn", itemId: "a" }, "/fixture/root", "a.md"),
+          ).toEqual({ status });
+        }
       } finally {
         reads.disconnect(true);
       }

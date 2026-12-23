@@ -30,6 +30,7 @@ export type FileRequest = {
 const errors = {
   disconnected: "fileOffline",
   denied: "fileAccessDenied",
+  unsupported: "fileOutsidePreview",
   missing: "fileDeletedOrMoved",
   binary: "thisFileIsNotUtf8Text",
   "too-large": "fileTooLarge",

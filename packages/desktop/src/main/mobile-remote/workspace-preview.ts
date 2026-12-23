@@ -9,7 +9,14 @@ import {
   WorkspaceFileError,
 } from "@cjhyy/code-shell-host/workspace-files";
 
-/** Read the current working copy only after resolving the original public message. */
+/**
+ * Read the current working copy only after resolving the original public message.
+ *
+ * Only ordinary files of the Session's own workspace are read. A link into a
+ * hidden or vendored directory (another worktree under `.worktrees`, say) or out
+ * of the workspace is refused as it stands: no other root is guessed, no prefix
+ * is dropped to find a file of the same name, no symbolic link is followed.
+ */
 export async function readLinkedText(
   cwd: string,
   text: string,
@@ -30,7 +37,7 @@ export async function readLinkedText(
           part.startsWith(".") || /^(node_modules|vendor)$/i.test(part) || part.includes(":"),
       )
   )
-    return { status: "denied" };
+    return { status: "unsupported" };
   try {
     assertCurrent();
     const location = await createWorkspaceFileScope(cwd, { searchOnlyAncestors: true }).locate(
@@ -66,6 +73,12 @@ export async function readLinkedText(
     assertCurrent();
     const code = (error as NodeJS.ErrnoException).code;
     if (code === "ENOENT" || code === "ENOTDIR") return { status: "missing" };
+    if (error instanceof WorkspaceFileError) {
+      if (error.reason === "entry-changed" || error.reason === "closed")
+        return { status: "unavailable" };
+      if (error.reason !== "invalid-root" && error.reason !== "root-changed")
+        return { status: "unsupported" };
+    }
     if (error instanceof WorkspaceFileError || code === "EACCES" || code === "EPERM")
       return { status: "denied" };
     return { status: "unavailable" };

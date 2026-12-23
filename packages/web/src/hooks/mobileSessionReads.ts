@@ -917,8 +917,9 @@ export class MobileSessionReads {
       return this.selected === selected && this.auth === auth && this.isBound(item.sessionId)
         ? result
         : unavailable;
-    } catch {
-      return unavailable;
+    } catch (error) {
+      // The Host no longer lets this phone read the Session's workspace.
+      return errorCode(error) === -32010 ? { status: "denied" } : unavailable;
     }
   };
 }
