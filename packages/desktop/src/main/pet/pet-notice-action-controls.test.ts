@@ -9,9 +9,7 @@ import {
   type NoticeActionControlsDeps,
 } from "./pet-notice-action-controls.js";
 import { lastUserMessageIn } from "../../host/composition/transcript-context.js";
-import { hostTimezoneOffsetMin } from "./pet-notice-policy.js";
-import { localIsoTime, type ReplyItem } from "./pet-notice-reply-interpreter.js";
-import type { NoticeActionRecord } from "./pet-notice-types.js";
+import type { ReplyItem } from "./pet-notice-reply-interpreter.js";
 
 function controls(
   options: { sessions?: Array<{ agentSessionId: string; runState?: string }> } = {},
@@ -94,7 +92,7 @@ describe("notice item controls", () => {
 });
 
 describe("owner notice reply controls", () => {
-  test("a fresh external selection interprets defer with the owner's clock and executes it", async () => {
+  test("the current model selection reads each reply; a runtime that is down reads nothing", async () => {
     const cwd = await mkdtemp(join(tmpdir(), "notice-reply-controls-"));
     try {
       const settingsDir = join(cwd, ".code-shell");
@@ -105,82 +103,43 @@ describe("owner notice reply controls", () => {
           JSON.stringify({ sessionDefaults: { model } }),
         );
       await select("codex/gpt-6.1-sol");
-      const now = Date.UTC(2023, 10, 14, 4);
-      const nextMorning = new Date(now);
-      nextMorning.setDate(nextMorning.getDate() + 1);
-      nextMorning.setHours(9, 0, 0, 0);
-      const until = nextMorning.getTime();
-      const record: NoticeActionRecord = {
-        recordId: "brief-one",
-        kind: "brief.evening",
-        createdAt: now,
-        target: { kind: "owner" },
-        facts: { summary: "今天的工作已完成" },
-        actions: { code: "AAAAAAAAAAAA", family: "notice", expiresAt: now + 2 * 86_400_000 },
-      };
       const items: ReplyItem[] = [
-        {
-          ordinal: 1,
-          ref: record.recordId,
-          kind: "notice",
-          text: record.facts.summary!,
-          actions: ["defer"],
-        },
+        { ordinal: 1, ref: "A", kind: "approval", text: "Bash `ls`", actions: ["approve", "deny"] },
       ];
+      const recent = [{ who: "mimi" as const, text: "有个命令等你同意" }];
       const selected: string[] = [];
       let unavailable = false;
-      const deferred: Array<{ code: string; until?: number }> = [];
       const errors: unknown[] = [];
-      const { deps, requests, external } = controls();
+      const { deps } = controls();
       const handling = createOwnerReplyHandling({
         ...deps,
         cwd,
-        now: () => now,
         router: {
-          actionRecord: () => record,
-          openActionItems: () => [record],
+          actionRecord: () => undefined,
+          openActionItems: () => [],
           useAction: async () => undefined,
-          deferNotice: async (code, requestedUntil) => {
-            deferred.push({ code, until: requestedUntil });
-            return { ok: true, until: requestedUntil! };
-          },
         },
         externalReplyModel: async (model, { user }) => {
           selected.push(model);
           if (unavailable) throw new Error("External runtime unavailable");
-          expect(JSON.parse(user)).toMatchObject({
-            message: "明早再说",
-            now: localIsoTime(now, hostTimezoneOffsetMin(now)),
-            items: [{ actions: ["defer"] }],
-          });
+          expect(JSON.parse(user)).toEqual({ message: "可以", items, recent });
           await select("claude-code/sonnet");
-          return JSON.stringify({
-            kind: "resolve",
-            item: 1,
-            action: "defer",
-            until: new Date(until).toISOString(),
-            explicit: true,
-          });
+          return JSON.stringify({ kind: "resolve", item: 1, action: "approve", explicit: true });
         },
         onError: (error) => errors.push(error),
       });
-      const result = await handling.interpret("明早再说", items, { bound: true });
-      expect(result).toEqual({ kind: "resolve", item: 1, action: "defer", until, explicit: true });
-      expect(selected).toEqual(["codex/gpt-6.1-sol"]);
-      expect(
-        await handling.actions.execute({ code: record.actions.code, action: "defer", until }),
-      ).toBe("好，明天 09:00 再说。");
-      expect(deferred).toEqual([{ code: record.actions.code, until }]);
-      await handling.interpret("明早再说", items, { bound: false });
+      expect(await handling.interpret("可以", items, { bound: true, recent })).toEqual({
+        kind: "resolve",
+        item: 1,
+        action: "approve",
+        explicit: true,
+      });
+      await handling.interpret("可以", items, { bound: false, recent });
       expect(selected).toEqual(["codex/gpt-6.1-sol", "claude-code/sonnet"]);
       expect(errors).toEqual([]);
       unavailable = true;
-      expect(await handling.interpret("明早再说", items, { bound: false })).toBeUndefined();
-      expect(selected).toEqual(["codex/gpt-6.1-sol", "claude-code/sonnet", "claude-code/sonnet"]);
-      expect(errors).toHaveLength(1);
-      expect(errors[0]).toEqual(new Error("External runtime unavailable"));
-      expect(requests).toEqual([]);
-      expect(external).toEqual([]);
+      expect(await handling.interpret("可以", items, { bound: false, recent })).toBeUndefined();
+      expect(errors).toEqual([new Error("External runtime unavailable")]);
     } finally {
       await rm(cwd, { recursive: true, force: true });
     }

@@ -27,7 +27,11 @@ import { PetDispatchService } from "./pet-dispatch-service.js";
 import { workspaceIdForPath } from "./pet-dispatch-helpers.js";
 import { storedMimiTurns } from "../../host/composition/mimi-turn-storage.js";
 import { mimiTurnStores } from "../../shared/mimi-turn-storage.js";
-import { petDelegationClientMessageId, petDelegationSessionId, petDelegationTaskId } from "./pet-work-delegation-host.js";
+import {
+  petDelegationClientMessageId,
+  petDelegationSessionId,
+  petDelegationTaskId,
+} from "./pet-work-delegation-host.js";
 import { createPetExternalRuntime } from "./pet-external-runtime.js";
 import { readExternalRuntimeBinding } from "../external-runtime-state.js";
 
@@ -322,6 +326,7 @@ describe("actual external Mimi runtime composition", () => {
         expect(names).toEqual(
           expect.arrayContaining([
             "Notices",
+            "NoticeAction",
             "Triggers",
             "ManageTrigger",
             "DelegatedTasks",
@@ -400,37 +405,58 @@ describe("actual external Mimi runtime composition", () => {
         turns({ cmd, permit: new Int32Array(new SharedArrayBuffer(4)) }),
       );
       return new PetDispatchService({
-      metadata: { ensure: async () => ({ petSessionId: "pet-external" }) },
-      aggregator: {
-        getSnapshot: () => ({
-          version: 1, generation: 1, workerState: "active", observedAt: 1, sessions: [], pending: [],
-        }),
-        resolveNavigation: async () => ({ status: "not-found" }),
-      },
-      worker: { requestWorker: async () => { throw Error("Unexpected native request"); } },
-      hostCwd: cwd,
-      managerModel: async () => "claude-code/sonnet",
-      externalRuntime,
-      listWorkspaces: async () => [{ path: cwd, name: "Fixture" }],
-      longTasks: { context: () => ({}), get: async (taskId) => tasks.get(taskId) },
-      hostActionReceipts: receipts,
-      hostActions: { gatewayReply: async (payload) => {
-        confirmed.push(payload.text);
-        return { text: payload.text };
-      } },
-      startWorkSession: async (request) => {
-        startsAtBoundary.push(request.clientMessageId);
-        const { id: taskId, sessionId } = recordTask(request.clientMessageId, request.task, request.requestClientMessageId);
-        if (request.task === "First synthetic task") throw Error("Simulated lost acceptance response");
-        return { taskId, sessionId, cwd };
-      },
+        metadata: { ensure: async () => ({ petSessionId: "pet-external" }) },
+        aggregator: {
+          getSnapshot: () => ({
+            version: 1,
+            generation: 1,
+            workerState: "active",
+            observedAt: 1,
+            sessions: [],
+            pending: [],
+          }),
+          resolveNavigation: async () => ({ status: "not-found" }),
+        },
+        worker: {
+          requestWorker: async () => {
+            throw Error("Unexpected native request");
+          },
+        },
+        hostCwd: cwd,
+        managerModel: async () => "claude-code/sonnet",
+        externalRuntime,
+        listWorkspaces: async () => [{ path: cwd, name: "Fixture" }],
+        longTasks: { context: () => ({}), get: async (taskId) => tasks.get(taskId) },
+        hostActionReceipts: receipts,
+        hostActions: {
+          gatewayReply: async (payload) => {
+            confirmed.push(payload.text);
+            return { text: payload.text };
+          },
+        },
+        startWorkSession: async (request) => {
+          startsAtBoundary.push(request.clientMessageId);
+          const { id: taskId, sessionId } = recordTask(
+            request.clientMessageId,
+            request.task,
+            request.requestClientMessageId,
+          );
+          if (request.task === "First synthetic task")
+            throw Error("Simulated lost acceptance response");
+          return { taskId, sessionId, cwd };
+        },
       });
     };
     const initial = setup(adapter);
     immediate = (sessionId, args) => initial.requestImmediateDelegation(sessionId, args);
     body = async (host) => {
-      const tickets = JSON.parse(inputs.at(-1)!.split("<pet-world>\n")[1]!.split("\n</pet-world>")[0]!).delegationTickets;
-      for (const [index, objective] of ["First synthetic task", "Second synthetic task"].entries()) {
+      const tickets = JSON.parse(
+        inputs.at(-1)!.split("<pet-world>\n")[1]!.split("\n</pet-world>")[0]!,
+      ).delegationTickets;
+      for (const [index, objective] of [
+        "First synthetic task",
+        "Second synthetic task",
+      ].entries()) {
         const result = await host.execute({
           id: "call-" + index,
           name: "DelegateWork",
@@ -445,15 +471,23 @@ describe("actual external Mimi runtime composition", () => {
         { workspace_id: workspaceId, objective: "Cancel", cancel_pending_index: 1 },
         { workspace_id: "unknown", objective: "Invalid", operation_ticket: tickets[2] },
       ]) {
-        const denied = await host.execute({ id: "deny-" + rejected.length, name: "DelegateWork", input: args });
+        const denied = await host.execute({
+          id: "deny-" + rejected.length,
+          name: "DelegateWork",
+          input: args,
+        });
         expect(denied.isError).toBe(true);
         rejected.push(denied.result ?? "");
       }
-      expect((await host.execute({
-        id: "confirm",
-        name: "GatewayReply",
-        input: { text: "Both tasks accepted" },
-      })).isError).not.toBe(true);
+      expect(
+        (
+          await host.execute({
+            id: "confirm",
+            name: "GatewayReply",
+            input: { text: "Both tasks accepted" },
+          })
+        ).isError,
+      ).not.toBe(true);
     };
     const outcome = await initial.dispatch(command);
     expect(outcome).toMatchObject({ ok: true, type: "chat", hostActions: [{ ok: true }] });
@@ -484,7 +518,10 @@ describe("actual external Mimi runtime composition", () => {
       ok: true,
       result: { replayed: true },
       delegations: [
-        ...startsAtBoundary.map((clientMessageId) => ({ clientMessageId, taskId: petDelegationTaskId(clientMessageId) })),
+        ...startsAtBoundary.map((clientMessageId) => ({
+          clientMessageId,
+          taskId: petDelegationTaskId(clientMessageId),
+        })),
         { clientMessageId: id, taskId: legacy.id, task: legacy.objective },
       ],
       hostActions: [{ ok: true, result: { text: "Both tasks accepted" } }],
@@ -513,7 +550,9 @@ describe("actual external Mimi runtime composition", () => {
     const restarted = createPetExternalRuntime({ service: () => control, cwd });
     const replay = await restarted.run(params("im:wechat:second"));
     expect(next.ok && next.result.replayed).toBeUndefined();
-    expect(replay).toEqual(next.ok ? { ok: true, result: { ...next.result, replayed: true } } : next);
+    expect(replay).toEqual(
+      next.ok ? { ok: true, result: { ...next.result, replayed: true } } : next,
+    );
     expect(inputs.length).toBe(2);
   });
 

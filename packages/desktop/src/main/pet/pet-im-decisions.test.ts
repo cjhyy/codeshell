@@ -282,9 +282,12 @@ describe("IM task confirmations", () => {
       code = f.read()[0]!.code;
     expect(await h.relay.reply({ message: "继续啊" })).toBeUndefined();
     await h.relay.scan();
-    expect(await h.reply(code, "好的")).toContain("只能从选项里选");
-    expect(await h.reply(code, "3")).toContain("选项无效");
-    expect(await h.reply(code, "1,2")).toContain("选项无效");
+    const strict = (await h.reply(code, "好的")) as { handoff: string };
+    // Not carried out: Mimi gets the words and the reason, the host says nothing itself.
+    expect(strict.handoff).toContain("只能从选项里选");
+    expect(strict.handoff).toContain("好的");
+    expect(await h.reply(code, "3")).toBeUndefined();
+    expect(await h.reply(code, "1,2")).toBeUndefined();
     expect(h.approvals).toHaveLength(0);
   });
   test("a bare reply answers the one delivered prompt, never one that was not delivered", async () => {
@@ -325,8 +328,8 @@ describe("IM task confirmations", () => {
         isDirectMessage: true,
       },
     });
-    // Two open items and no clue which: the model asks back.
-    expect(answer).toBe("是哪一件？");
+    // Two open items and no clue which: nothing is answered, Mimi takes the message.
+    expect(answer).toBeUndefined();
     expect(h.approvals).toHaveLength(0);
     await h.reply(b.read()[0]!.code, "1");
     expect(h.approvals).toHaveLength(1);
@@ -395,8 +398,8 @@ describe("IM task confirmations", () => {
         isDirectMessage: true,
       },
     });
-    // The answered prompt is shown as ended beside the open one: the model asks back.
-    expect(guidance).toBe("是哪一件？");
+    // The answered prompt is shown as ended beside the open one: Mimi takes the message.
+    expect(guidance).toBeUndefined();
     expect(h.approvals).toHaveLength(0);
   });
   test("the worker deadline controls both the displayed time and expiration", async () => {
@@ -419,6 +422,20 @@ describe("IM task confirmations", () => {
     await h.relay.scan();
     expect(await h.reply(f.read()[0]!.code, "1", { channel: "wechat" })).toContain("已处理");
     expect(h.answeredVia).toEqual([{ kind: "im", channel: "wechat" }]);
+  });
+  test("Mimi hears of an answer in the private chat it was given in, and nowhere else", async () => {
+    const f = fixture(),
+      h = harness(f);
+    await h.relay.scan();
+    expect(await h.reply(f.read()[0]!.code, "1")).toContain("已处理");
+    // No owner check is wired here: a chat that may answer may also be told of it.
+    const chat = { channel: "wechat", target: "conversation", isDirectMessage: true };
+    const { open, answered } = await h.relay.noticeState(chat);
+    expect(open).toEqual([]);
+    expect(answered).toHaveLength(1);
+    const nothing = { open: [], answered: [] };
+    expect(await h.relay.noticeState({ ...chat, target: "other" })).toEqual(nothing);
+    expect(await h.relay.noticeState({ ...chat, isDirectMessage: false })).toEqual(nothing);
   });
   test("a question resolved on desktop or mobile cannot be answered again through WeChat", async () => {
     const f = fixture(),
@@ -536,7 +553,7 @@ describe("IM task confirmations", () => {
     expect(h.published[0]!.text).toContain("内容较长，请打开桌面 Session 查看");
     const code = f.read()[0]!.code;
     // Too long to review in IM: it can only be declined there.
-    expect(await h.reply(code, "1")).not.toContain("已处理");
+    expect(await h.reply(code, "1")).toBeUndefined();
     expect(h.approvals).toHaveLength(0);
     await h.reply(code, "拒绝");
     // The host's wording tells the model why; it is not something the person said.
@@ -968,7 +985,7 @@ describe("IM model questions (skippable)", () => {
     expect(h.kept).toEqual(["request-model"]);
     now.value += 60 * 60_000;
     // Waiting for good: "wait" is no longer offered for it.
-    expect(await h.reply(code, "等待")).not.toContain("已处理");
+    expect(await h.reply(code, "等待")).toBeUndefined();
     expect(h.kept).toEqual(["request-model"]);
     expect(await h.reply(code, "2")).toContain("回答已交给原任务");
     expect(h.approvals).toEqual([{ approved: true, answer: "对照审阅页" }]);

@@ -103,7 +103,7 @@ function noticeText(record: NoticeRecord): string {
     const slot = record.actions.slot;
     const label = slot ? `${ordinalLabel(slot.ordinal)} ` : undefined;
     if (label && body.startsWith(label)) body = body.slice(label.length);
-    const hints = actionHints(record.actions);
+    const hints = record.actions.family === "notice" ? "" : actionHints(record.actions);
     if (hints && body.endsWith(`\n${hints}`)) body = body.slice(0, -hints.length - 1);
   }
   return cut(composeNoticeBody(record.kind, facts, body));

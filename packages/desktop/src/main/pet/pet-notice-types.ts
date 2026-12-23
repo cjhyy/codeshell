@@ -207,7 +207,7 @@ export interface NoticeSubmission {
    * saying what the owner can answer.
    */
   actions?: NoticeActionsInput;
-  /** A notice the owner put off before (a deferred one going out again): kept on its record. */
+  /** An older build put it off before (that copy going out again): kept on its record. */
   deferCount?: number;
 }
 
@@ -500,9 +500,11 @@ export function imTarget(target: NoticeTarget, channel: string): NoticeTarget {
 export function targetKey(target: NoticeTarget): string {
   if (target.kind === "owner") return "owner";
   const { channel, target: address, senderId, accountId, threadId } = target.route;
-  return JSON.stringify(accountId || threadId
-    ? [channel, address, senderId ?? "", accountId, threadId]
-    : [channel, address, senderId ?? ""]);
+  return JSON.stringify(
+    accountId || threadId
+      ? [channel, address, senderId ?? "", accountId, threadId]
+      : [channel, address, senderId ?? ""],
+  );
 }
 
 /**
@@ -517,8 +519,13 @@ export function matchesConversation(
 ): boolean {
   if (target.kind === "owner") return conversation.isDirectMessage === true;
   const route = target.route;
-  if (route.channel !== channel || route.target !== conversation.target ||
-    route.accountId !== conversation.accountId || route.threadId !== conversation.threadId) return false;
+  if (
+    route.channel !== channel ||
+    route.target !== conversation.target ||
+    route.accountId !== conversation.accountId ||
+    route.threadId !== conversation.threadId
+  )
+    return false;
   return route.senderId === undefined || route.senderId === conversation.senderId;
 }
 

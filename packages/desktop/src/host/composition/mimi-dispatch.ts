@@ -29,9 +29,7 @@ import { parseExternalRuntimeModelKey } from "../../shared/external-runtime-mode
 import type { MimiRecordCall, MimiRecords } from "../../shared/mimi-records.js";
 import { immediateWorkPrefix } from "../../main/pet/pet-long-task-stop.js";
 import type { PetLongTask, PetLongTaskControlResult } from "@cjhyy/code-shell-pet";
-import {
-  defaultSessionModelKeyFromSettings,
-} from "../../shared/session-model-default.js";
+import { defaultSessionModelKeyFromSettings } from "../../shared/session-model-default.js";
 import type { ListSessions } from "../../shared/disk-session-query.js";
 import { mimiTurnStores, type MimiTurnStorageCommand } from "../../shared/mimi-turn-storage.js";
 import type { MimiTaskCommand } from "../../shared/mimi-tasks.js";
@@ -249,6 +247,7 @@ export class HostedMimiDispatch {
         validateFollowUpContinuation: native("validateContinuation"),
         taskInbox: native("taskInbox"),
         recentProactive: native("recentProactive"),
+        noticeState: native("noticeState"),
         noticeTurns: {
           isOwnerConversation: native("owner"),
           begin: async (id, allowed, current) => {
@@ -391,7 +390,6 @@ export class HostedMimiDispatch {
                 manager,
                 native: {
                   submitted: () => native("gatewaySubmitted")(token),
-                  dispatched: () => native("gatewayDispatched")(token),
                   attachmentsSent: async () => {
                     await native("gatewayAttachmentsSent")(token);
                   },

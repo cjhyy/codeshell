@@ -55,7 +55,7 @@ describe("resending what a conversation missed", () => {
     expect(current.ownerSends).toEqual([
       expect.objectContaining({
         targetId: "lark:owner",
-        text: "补发 · 22:13\n「修登录」没做完：编译失败\n要重试，还是交给 Mimi？直接回我就行。",
+        text: "补发 · 22:13\n「修登录」没做完：编译失败\n要重试，或让我看看怎么回事，直接回我就行。",
       }),
     ]);
     // Sent once: the next message finds nothing left.

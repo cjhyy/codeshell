@@ -186,7 +186,9 @@ describe("decision prompts through the router", () => {
     // The record says the owner's chat got the prompt: it is open there (the model reads it).
     expect(
       await d.relay.reply({ message: `回答 ${await d.code()} 9`, origin: OWNER_DM }),
-    ).toContain("请回复选项");
+    ).toMatchObject({
+      handoff: expect.stringContaining("没能判断"),
+    });
     env.clock = raisedAt + 10 * 60_000;
     await d.relay.scan();
     await settle(() => current!.ownerSends.length > 0);
@@ -322,9 +324,9 @@ describe("decision prompts through the router", () => {
     current.pending.push(held!);
     current.setWorkerState("active");
     current.emitProjection({ kind: "reset", version: 4, generation: 1, observedAt: env.clock });
-    expect(await d.relay.reply({ message: `回答 ${code} 9`, origin: OWNER_DM })).toContain(
-      "请回复选项",
-    );
+    expect(await d.relay.reply({ message: `回答 ${code} 9`, origin: OWNER_DM })).toMatchObject({
+      handoff: expect.stringContaining("没能判断"),
+    });
     env.clock = raisedAt + 10 * 60_000;
     await d.relay.scan();
     await settle(() => current!.ownerSends.length > 1);

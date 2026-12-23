@@ -19,6 +19,9 @@ import {
   PET_NOTICE_KINDS,
   PET_NOTICES_DEFAULT_LIMIT,
   PET_NOTICES_MAX_LIMIT,
+  PET_NOTICE_ACT_ACTION,
+  PET_NOTICE_ACT_TEXT_MAX,
+  PET_NOTICE_ACT_VERBS,
   PET_NOTICES_QUERY_ACTION,
   PET_DELEGATED_TASKS_QUERY_ACTION,
   parsePetDelegatedTasksQuery,
@@ -28,6 +31,7 @@ import {
   PET_TRIGGER_ACTIONS,
   PET_TRIGGER_CHANGES_MAX,
   PET_TRIGGERS_QUERY_ACTION,
+  parsePetNoticeAct,
   parsePetNoticesQuery,
   type PetNotificationSettingsMutation,
   type PetSnoozeRequest,
@@ -37,6 +41,7 @@ import { hasOnlyDeclaredToolArguments } from "./tool-arguments.js";
 
 export const DELEGATED_TASKS_TOOL_NAME = "DelegatedTasks";
 export const NOTICES_TOOL_NAME = "Notices";
+export const NOTICE_ACTION_TOOL_NAME = "NoticeAction";
 export const TRIGGERS_TOOL_NAME = "Triggers";
 export const MANAGE_TRIGGER_TOOL_NAME = "ManageTrigger";
 export const NOTIFICATION_SETTINGS_TOOL_NAME = "NotificationSettings";
@@ -81,6 +86,34 @@ export const noticesToolDef: ToolDefinition = {
       until: ISO,
       limit: { type: "integer", minimum: 1, maximum: PET_NOTICES_MAX_LIMIT },
     },
+  },
+};
+
+export const noticeActionToolDef: ToolDefinition = {
+  name: NOTICE_ACTION_TOOL_NAME,
+  description:
+    "Act on one notice the owner can still answer, listed in the runtime context as openNotices: a Session that " +
+    "paused its Goal, stopped at a limit or failed, or a result that can be opened on the owner's computer. Call it only " +
+    "when the owner's message asks for that; ref and action come from that item. continue: let the Session carry on. " +
+    "reply: pass text to the Session. retry: run the failed step again. stop: end its Goal or task. open: open the result " +
+    "on the computer (index picks one of several artifacts). confirm: open a link the host asked about, only after the " +
+    "owner agreed in a later message. It acts at once and returns what really happened, including why it did not act: " +
+    "tell the owner that result, or solve it another way.",
+  inputSchema: {
+    type: "object",
+    additionalProperties: false,
+    properties: {
+      ref: { type: "string", pattern: "^[0-9A-F]{12}$" },
+      action: { type: "string", enum: [...PET_NOTICE_ACT_VERBS] },
+      text: {
+        type: "string",
+        minLength: 1,
+        maxLength: PET_NOTICE_ACT_TEXT_MAX,
+        description: "reply only: what to tell the Session.",
+      },
+      index: { type: "integer", minimum: 1, maximum: 99, description: "open only: 1-based." },
+    },
+    required: ["ref", "action"],
   },
 };
 
@@ -313,6 +346,32 @@ export async function noticesTool(
     ...(reply.more === true ? { more: true } : {}),
     ...(typeof reply.now === "string" ? { now: reply.now } : {}),
   })}`;
+}
+
+export async function noticeActionTool(
+  args: Record<string, unknown>,
+  ctx?: ToolContext,
+  request?: NoticeRuleHostRequester,
+): Promise<string> {
+  if (!hasOnlyDeclaredToolArguments(args, ["ref", "action", "text", "index"]))
+    return "Error: NoticeAction accepts only ref, action, text and index.";
+  const call = parsePetNoticeAct({
+    ref: args.ref,
+    action: args.action,
+    ...(args.text !== undefined ? { text: args.text } : {}),
+    ...(args.index !== undefined ? { index: args.index } : {}),
+  });
+  if (!call)
+    return (
+      `Error: NoticeAction needs a ref from openNotices and an action from ${PET_NOTICE_ACT_VERBS.join(", ")}; ` +
+      "text only (and always) with reply, index only with open."
+    );
+  const reply = await ask(NOTICE_ACTION_TOOL_NAME, ctx, request, PET_NOTICE_ACT_ACTION, {
+    ...call,
+  });
+  if (typeof reply === "string") return reply;
+  if (typeof reply.result !== "string") return "Error: NoticeAction got a malformed host reply.";
+  return JSON.stringify({ result: reply.result });
 }
 
 export async function delegatedTasksTool(

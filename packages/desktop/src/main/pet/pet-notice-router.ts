@@ -8,13 +8,10 @@ import {
   waitsForOwnerAfter,
 } from "./pet-notice-chat.js";
 import { composeNoticeBody } from "./pet-notice-compose.js";
-import type { NoticeDeferResult } from "./pet-notice-actions.js";
-import { deferNotice, isDeferrableKind } from "./pet-notice-defer.js";
 import { NoticeDigest } from "./pet-notice-digest.js";
 import { NoticeItems } from "./pet-notice-items.js";
 import {
   isPromptEnded,
-  MAX_DEFERS,
   newNoticeRecordId,
   type NoticeDecisionPrompt,
   type NoticeActionsPatch,
@@ -344,24 +341,6 @@ export class PetNoticeRouter implements NoticeDecisionPrompts {
     return this.items.useAction(code, patch);
   }
 
-  /** "Not now": keep a copy of the notice with this item for (about) `until` (clamped). */
-  async deferNotice(code: string, until: number | undefined): Promise<NoticeDeferResult> {
-    const ledger = this.options.ledger;
-    if (!ledger || this.disposed) return { ok: false, reason: "failed" };
-    return deferNotice(
-      {
-        ledger,
-        useAction: (actionCode, patch) => this.items.useAction(actionCode, patch),
-        now: this.now,
-        offset: (ms) => this.offset(ms),
-        schedule: () => this.digest?.schedule(),
-        log: this.log,
-      },
-      code,
-      until,
-    );
-  }
-
   /** The Session started another run: its goal / limit / failure items close. */
   async sessionRunStarted(sessionId: string): Promise<void> {
     if (this.disposed) return;
@@ -653,8 +632,8 @@ export class PetNoticeRouter implements NoticeDecisionPrompts {
   }
 
   /**
-   * A held standalone notice (a brief or heartbeat after quiet hours, a
-   * deferred one at its time) goes out again as a new notice with the same
+   * A held standalone notice (a brief or heartbeat after quiet hours, or one
+   * an older build put off, at its time) goes out again as a new notice with the same
    * text, routed afresh; its dedupe key is the held record's own.
    */
   private resendHeld(record: NoticeRecord): Promise<RouteDecision> {
@@ -673,12 +652,6 @@ export class PetNoticeRouter implements NoticeDecisionPrompts {
       target,
       ...(body ? { body } : {}),
       ...(record.deferCount !== undefined ? { deferCount: record.deferCount } : {}),
-      // Still put-off-able while under the limit.
-      ...(target.kind === "owner" &&
-      isDeferrableKind(record.kind) &&
-      (record.deferCount ?? 0) < MAX_DEFERS
-        ? { actions: { family: "notice" as const } }
-        : {}),
     });
   }
 
