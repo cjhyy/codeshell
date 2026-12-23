@@ -716,7 +716,12 @@ export class MobileSessionReads {
     return receipt;
   }
 
-  async submitInput(scope: Scope, inputId: string, input: SessionInput["input"]) {
+  async submitInput(
+    scope: Scope,
+    inputId: string,
+    input: SessionInput["input"],
+    resend = false,
+  ) {
     this.assertInputScope(scope);
     const prior = this.inputs.get(inputId);
     if (prior && (prior.hostId !== scope.hostId || prior.sessionId !== scope.sessionId ||
@@ -729,7 +734,7 @@ export class MobileSessionReads {
     this.saveInputs();
     try {
       const { receipt } = await this.link.client.submitInput(
-        { ...key, channel: "mobile", input }, { previouslyPosted: !!prior },
+        { ...key, channel: "mobile", input }, { previouslyPosted: !!prior, resend },
       );
       if (receipt.status === "accepted") this.accepted(scope.sessionId);
       return receipt;

@@ -698,7 +698,7 @@ export class SessionClient {
     ];
     return known.some(i => i.type === "userMessage" && i.clientMessageId === p.inputId);
   }
-  async submitInput(p: SessionInput, options?: { previouslyPosted: boolean }):
+  async submitInput(p: SessionInput, options?: { previouslyPosted: boolean; resend?: boolean }):
     Promise<SessionV3Result<"session-v2/sessions/submitInput">> {
     this.inScope(p.projectId);
     this.projectsSeen.add(p.projectId);
@@ -707,7 +707,7 @@ export class SessionClient {
         !this.deniedProjects.has(p.projectId) &&
         !this.hidden.has(p.sessionId),
     );
-    return this.inputs.submit(p, () => this.delivered(p), !!options?.previouslyPosted);
+    return this.inputs.submit(p, () => this.delivered(p), !!options?.previouslyPosted, options?.resend);
   }
   /** Consult the verified receipt already reconciled on this binding, without another RPC. */
   knownInputReceipt(p: SessionV3Params<"session-v2/sessions/getInputReceipt">) {

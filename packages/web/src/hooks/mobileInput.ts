@@ -160,7 +160,9 @@ export async function sendMobileInput(
   if (refusePendingRoomSwitch(current().roomId)) return false;
   if (input.nativeConnectionId && (!current().nativeModels || current().roomId || input.modelKey)) {
     rejectLocal("mobile.notice.nativeModelUnsupported");
-    if (input.clientMessageId) input.onUncertain?.(input.clientMessageId);
+    // Refused before anything left the phone, unless this key was sent earlier.
+    const id = input.clientMessageId;
+    if (id && (sessionPins.has(id) || messages.has(id))) input.onUncertain?.(id);
     return false;
   }
   const creation = current().creation;
@@ -388,7 +390,7 @@ export async function sendMobileInput(
         sessionReads.assertInputScope(workScope);
         if (await queueWork(workScope.sessionId, clientMessageId, text, payload)) return true;
       }
-      const receipt = await sessionReads.submitInput(workScope, clientMessageId, payload);
+      const receipt = await sessionReads.submitInput(workScope, clientMessageId, payload, input.resend);
       return finishWorkInput(receipt);
     } catch (error) {
       const code = error && typeof error === "object" && "code" in error ? error.code : undefined;

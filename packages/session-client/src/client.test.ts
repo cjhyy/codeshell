@@ -2058,6 +2058,30 @@ test("a missing mobile receipt alone cannot replay a posted input", async () => 
   expect(w.requests("sessions/submitInput")).toHaveLength(1);
   client.dispose();
 });
+test("a person can resend a message the Host has no record of, once per press and under its key", async () => {
+  const w = new Wire();
+  const client = await setup(w);
+  const submit = "sessions/submitInput";
+  const request = { ...input, channel: "mobile" as const };
+  w.handlers[submit] = () => ({ receipt: { ...key, status: "unknown" } });
+  const receipt = { status: "unknown" };
+  w.handlers["sessions/getInputReceipt"] = () => ({ ...key, ...receipt });
+  await client.submitInput(request);
+  // Anything but "missing" only answers; the permission shown now may differ.
+  const again = { ...request, input: { ...request.input, permissionMode: "plan" } };
+  const resend = () => client.submitInput(again, { previouslyPosted: false, resend: true });
+  expect((await resend()).receipt.status).toBe("unknown");
+  expect(w.requests(submit)).toHaveLength(1);
+  receipt.status = "missing";
+  w.handlers[submit] = () => ({ receipt: { ...key, status: "accepted", turnId: "t" } });
+  const results = await Promise.all([resend(), resend()]);
+  expect(results.map((result) => result.receipt.status)).toEqual(["accepted", "accepted"]);
+  expect(w.requests(submit)).toHaveLength(2);
+  expect(w.requests(submit)[1]).toMatchObject(again);
+  await resend();
+  expect(w.requests(submit)).toHaveLength(2);
+  client.dispose();
+});
 test.each(["history", "resolve", "disconnect", "concurrent"])(
   "a manual mobile retry rechecks its claim after receipt lookup (%s)", async scenario => {
     const wire = new Wire();

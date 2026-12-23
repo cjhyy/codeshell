@@ -3689,6 +3689,19 @@ describe("ordinary work selection during session creation", () => {
         expect(requests(submitMethod)).toHaveLength(1);
         expect(ws.sent).toEqual(frames);
         expect(FakeWebSocket.instances).toEqual([ws]);
+        // Sending again is the person's decision. After "missing" it keeps the
+        // key, so the Host can still admit only one of the two.
+        const original = requests(submitMethod)[0].params.inputId;
+        await act(async () => {
+          void draft.send(hook.result.current.sendChat, "assigned", () => {});
+          await settle();
+          const check = requests(method)[1];
+          if (check) reply(check, { ...check.params, status });
+          await settle();
+        });
+        const resent = requests(submitMethod);
+        expect(resent).toHaveLength(2);
+        expect(resent[1].params.inputId === original).toBe(status === "missing");
       } finally {
         await hook.unmount();
         setRuntimeUILanguage(undefined);

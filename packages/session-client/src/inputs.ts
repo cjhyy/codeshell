@@ -248,7 +248,14 @@ export class Inputs {
     }
   }
 
-  async submit(request: SessionInput, delivered: () => boolean, previouslyPosted: boolean): Promise<Submit> {
+  /** `resend` is a person sending again after a missing receipt. The Host still
+   * admits one input per key, so a late original and this one cannot both run. */
+  async submit(
+    request: SessionInput,
+    delivered: () => boolean,
+    previouslyPosted: boolean,
+    resend = false,
+  ): Promise<Submit> {
     const c = this.transport(),
       gen = this.generation;
     check(
@@ -259,7 +266,10 @@ export class Inputs {
     let entry = this.entries.get(k);
     if (entry) {
       check(!entry.local, "Input belongs to another sender");
-      check(canonical(request) === canonical(entry.request), "Input identity conflict");
+      check(
+        (resend && !entry.flight) || canonical(request) === canonical(entry.request),
+        "Input identity conflict",
+      );
       if (entry.flight) return entry.flight;
       if (entry.result && (entry.status === "accepted" || entry.status === "rejected"))
         return entry.result;
@@ -270,7 +280,7 @@ export class Inputs {
     // A restored mobile key carries no outcome. Reconstruct the uncertain
     // entry before lookup so that history arriving during the read wins.
     if (!entry && (previouslyPosted || retry)) {
-      check(retry, "Input awaits confirmation");
+      check(retry || resend, "Input awaits confirmation");
       this.reserve(request);
       entry = { request: JSON.parse(JSON.stringify(request)), status: "unknown" };
       this.entries.set(k, entry);
@@ -282,9 +292,14 @@ export class Inputs {
       if (receipt.status !== "missing" || entry.seen) return { receipt };
       // Missing alone never authorizes a replay. A manual queue retry
       // consumes its claim once, after checking both history and receipt.
-      if (requiresClaim(request) && (delivered() || !retry?.()))
+      if (requiresClaim(request) && (delivered() || !(retry?.() || resend)))
         return { receipt: { ...key(request), status: "unknown" } };
       if (entry.flight) return entry.flight;
+      if (resend) {
+        // The Host never saw the original, so the current choices are the input.
+        entry.request = JSON.parse(JSON.stringify(request));
+        entry.result = undefined;
+      }
     } else {
       if (delivered()) return { receipt: await this.lookup(key(request)) };
       this.reserve(request);
