@@ -1,5 +1,5 @@
 import { WorkspaceFilePreview, type FileRequest, type OpenFile } from "./WorkspaceFilePreview";
-import { memo, useCallback, useRef, useState } from "react";
+import { memo, useCallback, useMemo, useRef, useState, type ComponentRef } from "react";
 import Feather from "@expo/vector-icons/Feather";
 import { ActivityIndicator, StyleSheet, FlatList, Pressable, Text, View } from "react-native";
 import type { RemoteApp } from "@codeshell/web/hooks/useRemoteApp";
@@ -9,6 +9,7 @@ import { workScreen } from "./work-session-state";
 import { MarkdownBody } from "./MarkdownBody";
 import { LatestMessageButton } from "./HistoryPaging";
 import { useInvertedChatScroll } from "./inverted-chat-scroll";
+import { RowAnchorContext, useHeldSection, useTranscriptAnchor } from "./transcript-anchor";
 import { alwaysVisible, hasProcess, turnSummary, workTurns, type WorkTurnView } from "./work-turns";
 import { colors, ui } from "./theme";
 
@@ -142,6 +143,7 @@ function Turns({
   const { t } = usePhoneLanguage();
   const list = useRef<FlatList<Row>>(null);
   const scroll = useInvertedChatScroll();
+  const { anchor, holding, onLayout } = useTranscriptAnchor(list, selection.sessionId);
   const [older, setOlder] = useState<"loading" | "failed">();
   const rows: Row[] = [
     ...state.optimistic
@@ -178,9 +180,16 @@ function Turns({
         contentContainerStyle={{ paddingVertical: 8 }}
         data={rows}
         keyExtractor={(row) => row.key}
-        maintainVisibleContentPosition={scroll.maintainVisibleContentPosition}
-        onScroll={scroll.onScroll}
-        scrollEventThrottle={64}
+        // Both would correct the same change.
+        maintainVisibleContentPosition={holding ? undefined : scroll.maintainVisibleContentPosition}
+        onLayout={onLayout}
+        onContentSizeChange={() => anchor.adjust()}
+        onScroll={(event) => {
+          anchor.scrolled(event.nativeEvent.contentOffset.y);
+          scroll.onScroll(event);
+        }}
+        onScrollBeginDrag={() => anchor.release()}
+        scrollEventThrottle={16}
         keyboardShouldPersistTaps="handled"
         ListEmptyComponent={
           empty && !failed ? (
@@ -214,6 +223,7 @@ function Turns({
             <PendingInput input={row.input} verify={inputs?.verify} />
           ) : (
             <Turn
+              anchor={anchor}
               view={row.turn!}
               read={read}
               sessionId={selection.sessionId}
@@ -226,7 +236,10 @@ function Turns({
       />
       {scroll.scrolledUp && (
         <LatestMessageButton
-          onPress={() => list.current?.scrollToOffset({ offset: 0, animated: true })}
+          onPress={() => {
+            anchor.release();
+            list.current?.scrollToOffset({ offset: 0, animated: true });
+          }}
         />
       )}
     </View>
@@ -257,6 +270,7 @@ function PendingInput({ input, verify }: { input: Optimistic; verify?: () => voi
 }
 
 const Turn = memo(function Turn({
+  anchor,
   view,
   read,
   sessionId,
@@ -264,6 +278,7 @@ const Turn = memo(function Turn({
   openFile,
   openSubagent,
 }: {
+  anchor: ReturnType<typeof useTranscriptAnchor>["anchor"];
   view: WorkTurnView;
   read: Read;
   sessionId: string;
@@ -275,10 +290,14 @@ const Turn = memo(function Turn({
   const { turn, items, expanded } = view;
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
+  const row = useRef<ComponentRef<typeof View>>(null);
+  const place = useMemo(() => ({ anchor, row }), [anchor]);
+  const title = useHeldSection(place);
+  const changes = useRef<ComponentRef<typeof View>>(null);
   const toggle = () => {
     setBusy(true);
     setFailed(false);
-    (expanded ? read.collapse(turn.turnId) : read.expand(turn.turnId)).then(
+    return (expanded ? read.collapse(turn.turnId) : read.expand(turn.turnId)).then(
       () => setBusy(false),
       () => {
         setBusy(false);
@@ -292,76 +311,84 @@ const Turn = memo(function Turn({
   const changed = turn.stats.changedFiles;
   const shared = { read, sessionId, hostId, openFile, openSubagent };
   return (
-    <View>
-      {first && <WorkItem item={first} {...shared} />}
-      {process && (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityState={{ expanded, busy }}
-          accessibilityLabel={
-            (expanded ? t("workTurnHide") : t("workTurnShow")) + " · " + turnSummary(turn, t)
-          }
-          disabled={busy}
-          onPress={toggle}
-          style={[styles.row, styles.label]}
-        >
-          <Feather
-            name={expanded ? "chevron-down" : "chevron-right"}
-            size={15}
-            color={colors.muted}
-          />
-          <Text style={[ui.muted, styles.name]}>{turnSummary(turn, t)}</Text>
-          {busy && <ActivityIndicator size="small" color={colors.muted} />}
-        </Pressable>
-      )}
-      {failed && (
-        <Pressable accessibilityRole="button" onPress={toggle} style={styles.row}>
-          <Text accessibilityRole="alert" style={ui.muted}>
-            {t("workTurnExpandFailed")}
-          </Text>
-        </Pressable>
-      )}
-      {rest.map((item) => (
-        <WorkItem
-          key={item.itemId}
-          item={item}
-          {...shared}
-          compact={expanded && item.type !== "agentMessage" && !alwaysVisible(item)}
-        />
-      ))}
-      {turn.error && (
-        <Text accessibilityRole="alert" style={[styles.row, { color: colors.err }]}>
-          {turn.error.text}
-        </Text>
-      )}
-      {!turn.error && (turn.status === "failed" || turn.status === "interrupted") && (
-        <Text style={[styles.row, ui.muted]}>
-          {t(turn.status === "failed" ? "workTurnFailed" : "workTurnInterrupted")}
-        </Text>
-      )}
-      {!!changed?.count && (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityState={{ expanded, busy }}
-          // The file diffs live in the turn's change item: open the turn to reach them.
-          disabled={busy || expanded}
-          onPress={toggle}
-          style={[styles.row, styles.changes]}
-        >
-          <Text style={ui.muted}>
-            {t("workTurnChanges", { count: changed.count })}
-            {changed.added !== undefined || changed.removed !== undefined
-              ? `  +${changed.added ?? 0} -${changed.removed ?? 0}`
-              : ""}
-          </Text>
-          {changed.names.slice(0, 3).map((name) => (
-            <Text key={name} numberOfLines={1} style={ui.muted}>
-              {"› " + name}
+    <RowAnchorContext.Provider value={place}>
+      <View ref={row} collapsable={false}>
+        {first && <WorkItem item={first} {...shared} />}
+        {process && (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{ expanded, busy }}
+            accessibilityLabel={
+              (expanded ? t("workTurnHide") : t("workTurnShow")) + " · " + turnSummary(turn, t)
+            }
+            disabled={busy}
+            ref={title.ref}
+            onPress={() => title.hold(toggle)}
+            style={[styles.row, styles.label]}
+          >
+            <Feather
+              name={expanded ? "chevron-down" : "chevron-right"}
+              size={15}
+              color={colors.muted}
+            />
+            <Text style={[ui.muted, styles.name]}>{turnSummary(turn, t)}</Text>
+            {busy && <ActivityIndicator size="small" color={colors.muted} />}
+          </Pressable>
+        )}
+        {failed && (
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => title.hold(toggle)}
+            style={styles.row}
+          >
+            <Text accessibilityRole="alert" style={ui.muted}>
+              {t("workTurnExpandFailed")}
             </Text>
-          ))}
-        </Pressable>
-      )}
-    </View>
+          </Pressable>
+        )}
+        {rest.map((item) => (
+          <WorkItem
+            key={item.itemId}
+            item={item}
+            {...shared}
+            compact={expanded && item.type !== "agentMessage" && !alwaysVisible(item)}
+          />
+        ))}
+        {turn.error && (
+          <Text accessibilityRole="alert" style={[styles.row, { color: colors.err }]}>
+            {turn.error.text}
+          </Text>
+        )}
+        {!turn.error && (turn.status === "failed" || turn.status === "interrupted") && (
+          <Text style={[styles.row, ui.muted]}>
+            {t(turn.status === "failed" ? "workTurnFailed" : "workTurnInterrupted")}
+          </Text>
+        )}
+        {!!changed?.count && (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{ expanded, busy }}
+            // The file diffs live in the turn's change item: open the turn to reach them.
+            disabled={busy || expanded}
+            ref={changes}
+            onPress={() => title.hold(toggle, changes.current)}
+            style={[styles.row, styles.changes]}
+          >
+            <Text style={ui.muted}>
+              {t("workTurnChanges", { count: changed.count })}
+              {changed.added !== undefined || changed.removed !== undefined
+                ? `  +${changed.added ?? 0} -${changed.removed ?? 0}`
+                : ""}
+            </Text>
+            {changed.names.slice(0, 3).map((name) => (
+              <Text key={name} numberOfLines={1} style={ui.muted}>
+                {"› " + name}
+              </Text>
+            ))}
+          </Pressable>
+        )}
+      </View>
+    </RowAnchorContext.Provider>
   );
 });
 

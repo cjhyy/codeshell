@@ -6,10 +6,11 @@ import React from "react";
 type Props = Record<string, any>;
 const host =
   (tag: string) =>
-  ({ children, onPress, disabled, accessibilityLabel, accessibilityRole, style }: Props) =>
+  ({ children, onPress, disabled, accessibilityLabel, accessibilityRole, style, ref }: Props) =>
     React.createElement(
       tag,
       {
+        ref,
         onClick: disabled ? undefined : onPress,
         disabled,
         "aria-label": accessibilityLabel,
@@ -19,6 +20,34 @@ const host =
       children,
     );
 export const alerts: Array<{ title: string; body: string; buttons: Props[] }> = [];
+/** The mounted work transcript. A test lays its rows out and moves it. */
+export const transcriptList: { props?: Props; content?: any; scrollTo(offset: number): void } = {
+  scrollTo() {},
+};
+function FlatList(props: Props) {
+  const { data, renderItem, keyExtractor, ListEmptyComponent, ListFooterComponent, testID } = props;
+  const content = React.useRef<unknown>(null);
+  React.useImperativeHandle(props.ref, () => ({
+    scrollToOffset: ({ offset }: { offset: number }) => transcriptList.scrollTo(offset),
+    getScrollResponder: () => ({ getInnerViewRef: () => content.current }),
+  }));
+  React.useLayoutEffect(() => {
+    if (testID !== "work-session-transcript") return;
+    transcriptList.props = props;
+    transcriptList.content = content.current;
+    props.onContentSizeChange?.();
+  });
+  return React.createElement(
+    "div",
+    { ref: content },
+    testID === "work-session-transcript" &&
+      data?.map((item: unknown, index: number) =>
+        React.createElement("div", { key: keyExtractor(item, index) }, renderItem({ item, index })),
+      ),
+    !data?.length && ListEmptyComponent,
+    ListFooterComponent,
+  );
+}
 const listeners = new Set<(state: string) => void>();
 export const appState = {
   currentState: "active",
@@ -34,8 +63,7 @@ export const appState = {
 mock.module("react-native", () => ({
   AppState: appState,
   ActivityIndicator: host("div"),
-  FlatList: ({ data, ListEmptyComponent, ListFooterComponent }: Props) =>
-    React.createElement("div", null, !data?.length && ListEmptyComponent, ListFooterComponent),
+  FlatList,
   TextInput: host("input"),
   Keyboard: { dismiss: () => {} },
   Platform: { OS: "ios" },
