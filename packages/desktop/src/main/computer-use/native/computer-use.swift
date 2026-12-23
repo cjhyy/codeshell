@@ -444,12 +444,11 @@ private final class HelperApplication: NSObject, NSApplicationDelegate {
 /// Resolve the live process or LaunchServices target before any grant is consulted.
 private func describeApplication(_ kind: String, _ argument: String) throws {
     let url: URL
-    var launch: TimeInterval = 0
     var requirement: SecRequirement?
     if kind == "pid" {
         guard let pid = Int32(argument), pid > 0,
-              let app = NSRunningApplication(processIdentifier: pid), let location = app.bundleURL,
-              let date = app.launchDate else { throw HelperError.invalidArguments }
+              let app = NSRunningApplication(processIdentifier: pid), let location = app.bundleURL
+        else { throw HelperError.invalidArguments }
         var code: SecCode?
         var staticCode: SecStaticCode?
         let attributes = [kSecGuestAttributePid as String: NSNumber(value: pid)] as CFDictionary
@@ -462,7 +461,6 @@ private func describeApplication(_ kind: String, _ argument: String) throws {
               SecCodeCopyDesignatedRequirement(staticCode, [], &requirement) == errSecSuccess
         else { throw HelperError.invalidArguments }
         url = location
-        launch = date.timeIntervalSince1970
     } else {
         let location: URL?
         if kind == "bundle" {
@@ -484,7 +482,7 @@ private func describeApplication(_ kind: String, _ argument: String) throws {
           SecRequirementCopyString(requirement, [], &rule) == errSecSuccess, let rule = rule
     else { throw HelperError.invalidArguments }
     let identity: [String: Any] = ["bundle": identifier, "path": url.resolvingSymlinksInPath().path,
-        "requirement": rule as String, "launch": launch]
+        "requirement": rule as String]
     FileHandle.standardOutput.write(try JSONSerialization.data(withJSONObject: identity))
 }
 #if !COMPUTER_USE_NATIVE_TESTS

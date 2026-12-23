@@ -36,24 +36,10 @@
 
 - **B-42**　外部运行时一轮正常完成后约 0.8 秒，会话被标成 `outputRecoveryIncomplete` 并从列表消失（2026-12-22，0.14.0-rc.4，会话 `s-mxxhkke2-90080bf6-…`：输出日志停在 seq 262 `turn_complete`，哈希链完整，`state.json` 却是 `model_error`）。当次哪一次追加失败无法证明，原有 `catch { outputFailure() }` 全部吞掉了异常。12-22 已改：每处失败记 `output.failed`（含 `site`、`error`、`stack`）；终态已提交且日志完整时，迟到失败只记 `output.late_failure_dropped`；恢复未完成的会话留在列表、标失败。剩余：复现后按日志定位实际失败的写入，最可能是轮次结束后经 `emitSafely` 写入的首轮标题、后台任务或 Goal 事件。 12-23 又改：失败通知本身不再算缺失输出；写入被拒时保留内容重试一次，定时落盘最多顺延 5 次；打不开的会话留在侧栏并就地报错。
 
-- **B-33**　电脑操控只带 `element_token` 不带 `pid` 的点击，被报成 `computer_input_refused (app-permission)`。12-18 复查会话 `s-mxr66oi8-f6dba592`：14 次被拒全部没带 pid，其中 `click`/`set_value` 只带 token 10 次，`clipboard_read` 2 次，无参 `get_desktop_state` 2 次；同会话带 `pid` 的操作全部成功。另有 4 个会话也出现，各 2–5 次。`input-gate-policy.ts` 的 `applicationTarget()` 没有 pid 就返回 `undefined`，`cua-activity-proxy.ts:785-806` 里 `undefined !== null` 照样进授权分支，`stillAllowed` 为空，就按 app-permission 拒绝。
-  - **为什么频繁**：驱动给 `click` 的 schema 写着 `pid: "Optional with element_token (it carries the pid)"`，还推荐先用 element_token。模型照说明省掉 pid，正好撞上代理的要求，两边规则互相矛盾。带不带 pid 全看模型当次怎么写，所以看起来时好时坏。拒绝文案又写着 "could not authorize ... Stop and report this result"，模型以为权限被关，停下来让用户去查设置，每次都要人介入。剪贴板和桌面截图不属于任何应用，开了应用授权后必拒。
-  - **根因来历**：`9f272cc1d`（12-02）上线"逐个应用授权"，当时判断不出应用的操作（含剪贴板、桌面截图，见 `input-gate-policy.ts:317`）一律拒绝，在逐个批准的设计下合理。同天 `e2eb7cf1a` 改成"打开电脑操控即全部同意"（`app-grants.ts` 类注释），删了逐个批准，却没删"判断不出应用就拒绝"。现在 `authorize()` 实际只做 4 项检查：① 本轮还在跑；② 黑名单（终端、钥匙串、密码管理器、系统登录框）；③ 不操控 CodeShell 自己；④ 同一应用一次只一个操作。只有 ②③④ 需要知道目标应用，代理却把 4 项绑在一起，拿不到应用就连 ① 都不查直接拒。`e2eb7cf1a` 也修过一次同类 app-permission 误报，这是第二次。
-  - **修法（和 B-38 一起做，同一分支）**：
-    1. **拆开检查**：所有调用都查 ①；能确定目标应用时再加查 ②③④。`ApplicationGrants.authorize()` 允许不传目标应用（只查活跃轮次和 pending）；代理里 `target === undefined` 不再直接拒。
-    2. **token 反查 pid，和驱动说明对齐**：不能用现成的 `tracker.elementWindowId()`，它的元素位置 15 秒过期（`cua-activity.ts` 的 `GEOMETRY_TTL_MS = 15_000`），模型读完界面常常要想十几秒才点，会经常查不到。改为代理自己维护"快照 id → pid/window_id"表（有容量上限，按快照计不按时间计；observer 关闭也保留），数据来自每次 `get_window_state` 返回里的 `snapshot_id=… pid=…`，token 前缀就是快照 id。查到的 pid **写进真正转发给驱动的参数**，不只用于授权判断：万一代理查错，驱动会因 token 和 pid 对不上而报错，不会出现"按 A 应用授权、实际操作 B 应用"。前提：实测固定版本驱动遇到 pid 与 token 不匹配时确实报错（本地没有驱动源码）。查不到时拒绝原因改成新的 `target-unresolved`："无法从 token 确定目标应用，请带 pid 重试"。
-    3. **改提示文案**：除 `user-stop`、`session-cancelled` 外，其他拒绝原因的说明去掉 "Stop and report"，改成告诉模型下一步怎么做。
-    4. **不改**：`run_steps` 里仍不允许混入剪贴板、桌面截图步骤，批处理必须绑定同一个应用。
-  - **验收**：`cua-activity-proxy.test.ts` 补用例：只带 token 的 click/set_value 放行，且转发参数里带上了 pid；token 查不到时报 `target-unresolved`；token 指向黑名单应用时仍拒绝；轮次结束后任何调用都拒绝。再用真实驱动重放本会话里被拒的几类调用。按 CODESHELL.md，从最新 `origin/main` 开 worktree 和任务分支来做。
-- **B-38**　开了应用授权后，桌面级电脑操控调用（`clipboard_read`、`scope: "desktop"`、无目标的 `get_desktop_state`）必定被报成 `computer_input_refused (app-permission)`（会话 `s-mxr66oi8-f6dba592`：12-17 共 4 次；12-18 16:47 用户明确要求"读下剪贴板"，又被拒 2 次）。这些调用不属于任何应用，`applicationTarget()` 返回 `undefined`，按应用授权永远过不了。`clipboard_read` 的 schema 只有 `include_text`、`session`（`additionalProperties: false`），连 pid 都传不了，所以 B-33 的对齐修法救不了它。现在开了应用授权，剪贴板就等于完全不能用：点"复制"拿 Secret 这类流程只能让用户手动粘贴回来。根因同 B-33 的"根因来历"。
-  - **修法（随 B-33 第 1 步"拆开检查"一起做）**：
-    1. **剪贴板**：`clipboard_read`/`clipboard_write` 只查"本轮还在跑"，不再要求目标应用，也不加单独的设置开关。防读到密码：`clipboard_read` 的返回本来就列出剪贴板上的类型，代理检查到 `org.nspasteboard.ConcealedType` 或 `org.nspasteboard.TransientType`（1Password 等密码管理器写入时带的业界约定标记）时，把文本去掉，换成"剪贴板内容被密码管理器标记为隐藏"。不需要改驱动。
-    2. **桌面截图 `get_desktop_state` / `scope: "desktop"` 的读取**：只查"本轮还在跑"后放开。单窗口截图本来就允许，多出来的风险只是可能拍到黑名单应用的窗口；以后可以用 `list_windows` 拿到黑名单应用的窗口位置，在截图上涂黑。
-  - **验收**：剪贴板读写在轮次内放行、轮次外拒绝；带隐藏标记的剪贴板内容不返回文本；桌面截图在轮次内放行。
-- **B-40**　电脑操控的受保护内容现在没有任何放开的办法，用户想用时只能手动拷贝（12-18 用户定）。受保护内容包括：带隐藏标记的剪贴板内容（B-38）、`app-grants.ts` 的 `forbidden` 黑名单应用（终端、钥匙串、1Password/Bitwarden/KeePassXC、系统登录框 SecurityAgent/LocalAuthentication 等）、CodeShell 自身（`isControlHostApplication`/`selfBlocked`）。12-18 用户定：**全部都能由用户放开，没有"始终不开放"的内容**；默认仍然拦，放不放由用户决定。分三档，依赖 B-33/B-38 先做完：
-  1. **默认**：B-33/B-38 修完后，普通剪贴板和普通应用在本轮内直接放行，网页"复制"按钮拿 Secret 这类流程不再需要人工。受保护内容默认仍拦。
-  2. **当场确认**：碰到受保护内容不再直接拒绝，在 CodeShell 里弹确认卡片，模型的调用挂起等待：〔允许这一次〕〔本会话内都允许〕〔拒绝〕。"本会话内都允许"在会话结束时失效。卡片写清是什么内容或哪个应用（如"读取 1Password 标记为隐藏的剪贴板内容""操控 Terminal"）。代理要支持"等审批"而不是立即返回拒绝，等待期间受用户叫停、任务取消、超时约束；超时或拒绝时返回明确原因，文案不写 Stop。
-  3. **设置里长期放开**：电脑操控设置加"允许读取密码管理器隐藏的剪贴板内容"，以及"允许操控的受保护应用"，按应用逐个勾选，覆盖黑名单里的每一项和 CodeShell 自身。默认全关。
+- **B-40**　电脑操控的受保护内容现在没有任何放开的办法，用户想用时只能手动拷贝（12-18 用户定）。受保护内容包括：`app-grants.ts` 的 `forbidden` 黑名单应用（终端、系统登录框 SecurityAgent/LocalAuthentication 等）、CodeShell 自身（`isControlHostApplication`/`selfBlocked`）。12-18 用户定：**全部都能由用户放开，没有"始终不开放"的内容**；默认仍然拦，放不放由用户决定。12-23 用户定：密码管理器及其复制的内容直接放行，已完成。其余分三档，B-33/B-38 已完成：
+  1. **默认**：普通剪贴板和普通应用在本轮内直接放行，网页"复制"按钮拿 Secret 这类流程不再需要人工。受保护内容默认仍拦。
+  2. **当场确认**：碰到受保护内容不再直接拒绝，在 CodeShell 里弹确认卡片，模型的调用挂起等待：〔允许这一次〕〔本会话内都允许〕〔拒绝〕。"本会话内都允许"在会话结束时失效。卡片写清是什么内容或哪个应用（如"操控 Terminal"）。代理要支持"等审批"而不是立即返回拒绝，等待期间受用户叫停、任务取消、超时约束；超时或拒绝时返回明确原因，文案不写 Stop。
+  3. **设置里长期放开**：电脑操控设置加"允许操控的受保护应用"，按应用逐个勾选，覆盖黑名单里的每一项和 CodeShell 自身。默认全关。
   - **用户需知道的风险**（在设置项和确认卡片上写明，不作为禁止的理由）：放开 CodeShell 自身后，AI 能点 CodeShell 自己的审批按钮，等于可以自己批准自己，第 2 档的确认卡片也会失去作用；放开系统登录框后，AI 能输入或点击系统密码框、指纹框。这两项的设置说明要比其他项更醒目。
   - **验收**：三档各自生效；"允许这一次"只放行一次调用；"本会话内都允许"在会话结束后失效；设置开关关掉后立即恢复拦截；放开 CodeShell 自身的开关在设置里有醒目的风险说明。
 
