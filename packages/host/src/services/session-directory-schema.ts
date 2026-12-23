@@ -64,6 +64,14 @@ const TABLES = `
   CREATE TABLE IF NOT EXISTS session_meta_context (
     sessionId TEXT PRIMARY KEY, teamId TEXT, teamRole TEXT, modelSource TEXT
   );
+  -- What a prepared turn of this one Session depends on. A new random value at
+  -- registration and at every change of its choices or archive mark, so neither
+  -- a value put back nor a recreated id matches an earlier one. The project's
+  -- version cannot serve: any activity in the project moves it. No row means
+  -- nothing has changed since the table exists.
+  CREATE TABLE IF NOT EXISTS session_revisions (
+    sessionId TEXT PRIMARY KEY, revision TEXT NOT NULL
+  );
   -- Origin is fixed at creation. Runtime follows confirmed provider switches.
   -- A registered Session without a row has an origin that cannot be proven.
   CREATE TABLE IF NOT EXISTS session_sources (
@@ -158,6 +166,22 @@ export function projectVersion(db: StorageDatabase, projectId: string): number {
       projectId,
     ])?.version ?? 0
   );
+}
+
+export function advanceSessionRevision(db: StorageDatabase, sessionId: string): void {
+  db.run("INSERT OR REPLACE INTO session_revisions VALUES (?, ?)", [sessionId, randomUUID()]);
+}
+
+/** Opaque. Equal only while the registration, its choices and its archive mark are untouched. */
+export function sessionRevision(
+  db: StorageDatabase,
+  { sessionId, incarnation }: { sessionId: string; incarnation: string },
+): string {
+  const row = db.get<{ revision: string }>(
+    "SELECT revision FROM session_revisions WHERE sessionId = ?",
+    [sessionId],
+  );
+  return JSON.stringify([incarnation, row?.revision ?? null]);
 }
 
 /** One logical directory change moves its project's version exactly once. */

@@ -36,8 +36,10 @@ import {
 } from "./session-files.js";
 import {
   advanceProjectVersion,
+  advanceSessionRevision,
   prepareDirectorySchema,
   projectVersion,
+  sessionRevision,
 } from "./session-directory-schema.js";
 import {
   recordInitialSettings,
@@ -391,6 +393,7 @@ export class SessionV2Directory {
       createdAt,
       incarnation,
     ]);
+    advanceSessionRevision(this.db, sessionId);
     if (source) recordSessionSource(this.db, sessionId, incarnation, source);
     if (settings) recordInitialSettings(this.db, sessionId, settings, this.now());
     this.directory.refreshState(sessionId, false);
@@ -415,6 +418,8 @@ export class SessionV2Directory {
         projectId: row.projectId,
         createdAt: row.createdAt,
         directoryVersion: projectVersion(this.db, row.projectId),
+        /** For a prepared turn: unlike the version, other Sessions never move it. */
+        revision: sessionRevision(this.db, row),
         ...storedSessionSettings(this.db, sessionId),
         meta: storedSessionMeta(this.db, sessionId),
         source: storedSessionSource(this.db, sessionId, row.incarnation),

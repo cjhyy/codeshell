@@ -166,7 +166,13 @@ test("Core 显式检查点之后，已登记会话仅凭同一份回执重开，
   expect(f.version()).toBe(versionBefore + 1);
   expect(f.directory.recoveryRebindPending(sessionId)).toBe(false);
   const recordAfter = f.directory.sessionRecord(f.scope(sessionId), [rootId], f.cwd)!;
-  expect(recordAfter).toEqual({ ...recordBefore, directoryVersion: recordAfter.directoryVersion });
+  expect(recordAfter).toEqual({
+    ...recordBefore,
+    directoryVersion: recordAfter.directoryVersion,
+    revision: recordAfter.revision,
+  });
+  // A turn prepared before the recovery does not carry over it.
+  expect(recordAfter.revision).not.toBe(recordBefore.revision);
   expect(recordAfter.meta.customTitle).toBe("kept title");
   expect(recordAfter.source).toEqual({ origin: "desktop", runtime: "codex" });
   // The same input operation still settles against its original receipt.

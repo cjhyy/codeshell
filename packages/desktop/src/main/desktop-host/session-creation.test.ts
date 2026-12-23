@@ -211,6 +211,79 @@ test("a same-value Host choice invalidates a queued admission even when the visi
   }
 });
 
+test("other Sessions and labels in the same project leave a prepared turn valid", async () => {
+  const f = fixture();
+  const { sessionId, create, prepare } = workbench(f);
+  await create({ model: "first", permissionMode: "default" });
+  const queued = await prepare({});
+  const before = f.record(sessionId)!.directoryVersion;
+  const meta = (id: string, operationId: string, patch: object) =>
+    f.directory.updateMeta({ hostId: f.hostId, sessionId: id, operationId }, patch, {
+      principal: "second-window",
+      rootIds: ["root"],
+    });
+
+  expect(await f.creation.native(f.native("neighbour"))).toBe(true);
+  await queued.assertCurrent();
+  f.directory.updateSettings(
+    { hostId: f.hostId, sessionId: "neighbour", operationId: "s" },
+    { model: "other", permission: "plan" },
+    { principal: "second-window", rootIds: ["root"] },
+  );
+  meta("neighbour", "archive", { archived: true });
+  await queued.assertCurrent();
+  // A name or a pin on the Session itself does not change what its turn runs with.
+  meta(sessionId, "rename", { customTitle: "renamed", pinned: true });
+  await queued.assertCurrent();
+  expect(f.record(sessionId)!.directoryVersion).toBeGreaterThan(before);
+});
+
+test("a prepared turn is refused after its own Session was changed, archived or restored", async () => {
+  const f = fixture();
+  const { sessionId, create, prepare, update } = workbench(f);
+  await create({ model: "first", permissionMode: "default" });
+  const meta = (operationId: string, patch: object) =>
+    f.directory.updateMeta({ hostId: f.hostId, sessionId, operationId }, patch, {
+      principal: "second-window",
+      rootIds: ["root"],
+    });
+  // Changed and put back: equal values are still another decision.
+  const settings = await prepare({});
+  update("there", { model: "second" });
+  update("back", { model: "first" });
+  await expect(settings.assertCurrent()).rejects.toThrow("会话设置已改变");
+
+  const archived = await prepare({});
+  meta("archive", { archived: true });
+  await expect(archived.assertCurrent()).rejects.toThrow("已归档");
+  meta("restore", { archived: false });
+  await expect(archived.assertCurrent()).rejects.toThrow("会话设置已改变");
+  await (await prepare({})).assertCurrent();
+});
+
+test("a Session recreated under the same id at the same instant does not inherit a prepared turn", async () => {
+  const f = fixture();
+  const { sessionId, create, prepare } = workbench(f);
+  const clock = Date.now;
+  const at = clock();
+  Date.now = () => at;
+  try {
+    await create({ model: "first", permissionMode: "default" });
+    const queued = await prepare({});
+    const { createdAt } = f.record(sessionId)!;
+    await f.directory.deleteSession(sessionId, async () =>
+      rmSync(join(f.root, sessionId), { recursive: true }),
+    );
+    const again = f.native(sessionId);
+    expect(again.createdAt).toBe(createdAt);
+    const settings = queued.admission.initial ?? { model: "first", permission: "default" };
+    expect(await f.creation.native({ ...again, settings })).toBe(true);
+    await expect(queued.assertCurrent()).rejects.toThrow("会话设置已改变");
+  } finally {
+    Date.now = clock;
+  }
+});
+
 test("a committed model change can cross executors, but each executor must match the admitted target", async () => {
   const f = fixture();
   const { sessionId, service, create, prepare, update } = workbench(f);
