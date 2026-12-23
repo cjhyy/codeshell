@@ -285,7 +285,7 @@ describe("CUA activity proxy", () => {
       jsonrpc: "2.0",
       id: 17,
       method: "tools/call",
-      params: { name: "type_text", arguments: { text: "private user text" } },
+      params: { name: "type_text", arguments: { text: "private user text", delay_ms: 20 } },
     };
     child.stdin.end(`${JSON.stringify(input)}\n`);
     expect(await exited).toBe(0);
@@ -348,6 +348,36 @@ describe("CUA activity proxy", () => {
     params: { name, arguments: args, ...(meta ? { _meta: meta } : {}) },
   });
   const echoed = (response: any) => JSON.parse(response.result.content[0].text).request;
+
+  test("typing is sent one character at a time unless the caller chose a pace", async () => {
+    const server = await activityServer();
+    const long = "a".repeat(4_001);
+    const responses = await runProxy(server, [
+      call(1, "type_text", { pid: 7, text: "fox" }),
+      call(2, "type_text", { pid: 7, text: "fox", delay_ms: 60 }),
+      call(3, "type_text", { pid: 7, text: "fox", delay_ms: 0 }),
+      call(4, "type_text", { pid: 7, text: long }),
+      call(5, "run_steps", {
+        pid: 7,
+        steps: [
+          { click: { element_token: "s00000001:1" } },
+          { type_text: { text: "fox" }, wait_for: { text: "ok" } },
+          { tool: "type_text", args: { text: "fox" } },
+          { tool: "type_text", text: "fox" },
+        ],
+      }),
+      call(6, "press_key", { pid: 7, key: "a" }),
+    ]);
+    const args = responses.map((response) => echoed(response).params.arguments);
+    expect(args.slice(0, 4).map((value) => value.delay_ms)).toEqual([5, 60, 5, undefined]);
+    expect(args[4].steps).toEqual([
+      { click: { element_token: "s00000001:1" } },
+      { type_text: { text: "fox", delay_ms: 5 }, wait_for: { text: "ok" } },
+      { tool: "type_text", args: { text: "fox", delay_ms: 5 } },
+      { tool: "type_text", text: "fox", delay_ms: 5 },
+    ]);
+    expect(args[5]).toEqual({ pid: 7, key: "a" });
+  }, 10_000);
 
   test("native worker lineage is checked by the main process and ends on turn completion", async () => {
     const folder = mkdtempSync(join(tmpdir(), "cs-native-grant-"));

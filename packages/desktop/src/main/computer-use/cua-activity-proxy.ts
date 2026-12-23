@@ -46,6 +46,7 @@ import {
 } from "./companion-window-tracker.js";
 import type { CompanionNotice } from "./cua-activity-server.js";
 import { CuaNativeCursorBridge } from "./cua-native-cursor.js";
+import { pacedTyping } from "./paced-typing.js";
 import { SnapshotTargets } from "./snapshot-targets.js";
 import {
   applicationTarget,
@@ -719,9 +720,10 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
       // Before anything looks at the target: authorization, the wait for the
       // user and the driver must all be about the same window.
       const bound = snapshots.bind(message);
-      if (bound) {
-        message = bound;
-        bytes = line(bound);
+      const rewritten = pacedTyping(bound ?? message) ?? bound;
+      if (rewritten) {
+        message = rewritten;
+        bytes = line(rewritten);
       }
       const call = toolCall(message);
       const inputStartedAt = performance.now();
