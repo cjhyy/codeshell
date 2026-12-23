@@ -317,9 +317,10 @@ export function useSessionNavigation({
         }),
       );
     }
-    // Keep the row on a refused delete. A draft has no Host files.
+    // A draft can already own a private child. Keep the row on a refused discard.
     try {
-      if (!summary?.pendingFirstRun) await window.codeshell.deleteSession(plan.deleteEngineId);
+      if (summary?.pendingFirstRun) await window.codeshell.sessionV3?.discardDraft(sessionId);
+      else await window.codeshell.deleteSession(plan.deleteEngineId);
     } catch (error) {
       window.codeshell.log("session.delete.session.failed", {
         engineId: plan.deleteEngineId,

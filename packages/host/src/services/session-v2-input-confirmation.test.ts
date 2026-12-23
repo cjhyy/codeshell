@@ -113,6 +113,25 @@ function fixture() {
   };
 }
 
+test("a reserved Goal row needs a later admission marker for the same event", () => {
+  const f = fixture();
+  try {
+    const token = f.reserve("goal");
+    const row = JSON.parse(f.userRow("goal", token));
+    row.data.pendingRunInput = true;
+    const admit = (inputEventId: string) => JSON.stringify({
+      type: "run_input_admitted", id: "admit", data: { inputEventId },
+    }) + "\n";
+    appendFileSync(f.transcript, admit(row.id) + JSON.stringify(row) + "\n" + admit("other"));
+    expect(f.confirm("goal", token)).toBeNull();
+    f.reopen();
+    appendFileSync(f.transcript, admit(row.id));
+    expect(f.confirm("goal", token)).toBe(row.id);
+  } finally {
+    f.close();
+  }
+});
+
 test("a later input is confirmed after its reservation offset in a 17 MiB transcript", () => {
   const f = fixture();
   try {

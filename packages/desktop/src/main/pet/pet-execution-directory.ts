@@ -51,7 +51,12 @@ type TargetState = Pick<
 type Catalog = {
   profiles: readonly Profile[];
   inherited?: string;
-  external: readonly ExternalRuntimeModelEntry[];
+  // Older delegated-work sources may supply extra restrictions. They can
+  // only narrow the binding and are never exposed as composer capabilities.
+  external: readonly (ExternalRuntimeModelEntry & {
+    permissionModes?: readonly ("plan" | "default")[];
+    supportsGoal?: boolean;
+  })[];
   native: readonly string[];
   fallback: string | null;
   mode: PetDelegatedEnginePermissionMode;

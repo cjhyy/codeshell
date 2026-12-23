@@ -178,7 +178,7 @@ sockets.on("connection", (socket) => {
       params.hostId === hubHost &&
       params.projectId === hubProject &&
       params.sessionId === session.sessionId &&
-      params.channel === "native"
+      params.channel === "work"
     ) {
       // Held: the test only checks admission. The Hub reports the run started.
       running.add(params.sessionId);

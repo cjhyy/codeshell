@@ -1,0 +1,229 @@
+import { createHash, randomUUID } from "node:crypto";
+import type { StorageDatabase } from "@cjhyy/code-shell-core/internal/storage";
+import type { SessionV3Params, SessionV3Result } from "@cjhyy/code-shell-core/session-v2";
+import type { DirectoryAnswer } from "./session-directory-query.js";
+
+type Request = SessionV3Params<"session-v2/sessions/queue">;
+type Snapshot = SessionV3Result<"session-v2/sessions/queue">;
+type Entry = Omit<Snapshot["items"][number], "mine"> & {
+  principal: string;
+  token?: string;
+  holder?: string;
+  offered?: boolean;
+  goal?: boolean;
+  relayInput?: string;
+};
+type Row = { version: number; paused: number; entries: string };
+const hasPending = (entries: Entry[]) => entries.some(e => e.status !== "rejected");
+
+// The directory writer owns the transaction. Only the original authenticated
+// principal can get execution parameters. Never broadcast a claim token.
+export function sessionQueue(
+  db: StorageDatabase, request: Request, incarnation: string, principal: string,
+  now: number, busy: boolean, ownership?: { owner: string; active: string[] }, permit?: Int32Array,
+): DirectoryAnswer {
+  const { sessionId, hostId, action } = request;
+  const generation = createHash("sha256").update(JSON.stringify([hostId, sessionId, incarnation])).digest("hex");
+  const key = [sessionId, incarnation];
+  const row = db.get<Row>("SELECT version, paused, entries FROM session_turn_queue WHERE sessionId=? AND incarnation=?", key);
+  let version = row?.version ?? 0;
+  let paused = !!row?.paused;
+  const entries: Entry[] = row ? JSON.parse(row.entries) : [];
+  const result = (token?: string): DirectoryAnswer => {
+    const snapshot: Snapshot = {
+      hostId, sessionId, generation, version, paused,
+      ...(token && { token }),
+      items: entries.map(({ id, inputId, text, payload, createdAt, status, principal: owner, token: held, relayInput }) => ({
+        id, inputId, text, createdAt, status, mine: owner === principal,
+        ...(status === "unconfirmed" && !held && { removable: true as const }),
+        ...(owner === principal && (status === "rejected" || (status === "unconfirmed" && !held &&
+          !relayInput && !receipt(inputId))) && { retryable: true as const }),
+        ...(owner === principal && payload && { payload }),
+      })),
+    };
+    return { kind: "result", result: snapshot };
+  };
+  const receipt = (inputId: string) => db.get<{ turnId: string | null; principal: string; rejection: string | null }>(
+    "SELECT turnId, principal, rejection FROM session_inputs WHERE sessionId=? AND incarnation=? AND inputId=?",
+    [...key, inputId],
+  );
+  // A process can die after acceptance but before acknowledging the queue.
+  // Reconcile from the same database. Absence is never evidence of non-delivery.
+  const save = () => {
+    // An explicit pause can precede an enqueue. Only draining a queue
+    // clears the pause that belonged to its previous contents.
+    if (action.kind !== "pause" && !hasPending(entries)) paused = false;
+    // Failures remain visible, behind the dispatchable prefix.
+    entries.sort((a, b) => Number(a.status === "rejected") - Number(b.status === "rejected"));
+    db.run("INSERT OR REPLACE INTO session_turn_queue VALUES (?, ?, ?, ?, ?)",
+      [...key, ++version, Number(paused), JSON.stringify(entries)]);
+  };
+  const reconcile = () => {
+    let changed = false;
+    for (let i = entries.length - 1; i >= 0; --i) {
+      const e = entries[i]!;
+      if (e.status === "rejected") continue;
+      const proof = receipt(e.relayInput ?? e.inputId);
+      if (proof?.principal === e.principal && (proof.turnId || proof.rejection !== null)) {
+        if (proof.turnId) entries.splice(i, 1);
+        else {
+          e.status = "rejected";
+          delete e.token;
+          delete e.holder;
+        }
+        changed = true;
+      } else if (e.token && (!e.holder || !ownership?.active.includes(e.holder))) {
+        // The original transport cannot resolve this claim any more. This is
+        // NOT proof of non-delivery. Only an explicit action can release it.
+        delete e.token;
+        delete e.holder;
+        changed = true;
+      }
+    }
+    return changed;
+  };
+  if (action.kind === "read") {
+    if (reconcile()) save();
+    return result();
+  }
+  if (action.generation !== generation) return { kind: "conflict" };
+  if ("expected" in action && action.expected !== version) return { kind: "conflict" };
+  const index = "id" in action ? entries.findIndex(e => e.id === action.id) : -1;
+  const current = entries[index];
+  let issued: string | undefined;
+  const newKeys: Entry[] = [];
+  switch (action.kind) {
+    case "enqueue": {
+      const { item } = action;
+      if (entries.length >= 20 || (!item.text.trim() && !item.payload)) return { kind: "invalid" };
+      if (receipt(item.inputId) || db.get("SELECT 1 FROM session_queue_keys WHERE sessionId=? AND incarnation=? AND (id=? OR inputId=?)",
+        [...key, item.id, item.inputId])) return { kind: "conflict" };
+      const goal = action.priority === "goal";
+      if (goal && entries.some(e => e.goal && e.status !== "rejected")) return { kind: "conflict" };
+      const entry: Entry = { ...item, createdAt: now, status: "queued", principal, goal };
+      newKeys.push(entry);
+      if (goal) entries.unshift(entry);
+      else entries.push(entry);
+      // Keep the complete projection within a single bounded transport frame.
+      if (Buffer.byteLength(JSON.stringify(entries)) > 768 * 1024) return { kind: "invalid" };
+      break;
+    }
+    case "pause":
+    case "resume":
+      paused = action.kind === "pause";
+      break;
+    case "cancel":
+      if (!current || current.token) return { kind: "conflict" };
+      entries.splice(index, 1);
+      break;
+    case "retry": {
+      if (!current || current.principal !== principal || current.token) return { kind: "conflict" };
+      if (current.status === "rejected") {
+        // A rejected key is terminal. Keep it in the deduplication ledger and
+        // mint fresh identities for the whole rejected relay in one write.
+        const group = current.relayInput ? entries.filter(e =>
+          e.principal === principal && e.relayInput === current.relayInput) : [current];
+        if (group.some(e => e.status !== "rejected" ||
+            (e.goal && entries.some(other => other.goal && other.status !== "rejected"))))
+          return { kind: "conflict" };
+        for (const e of group) {
+          e.id = e.inputId = randomUUID();
+          e.status = "queued";
+          delete e.relayInput;
+          delete e.offered;
+          newKeys.push(e);
+        }
+      } else {
+        if (current.status !== "unconfirmed" || current.relayInput || receipt(current.inputId))
+          return { kind: "conflict" };
+        current.status = "queued";
+      }
+      break;
+    }
+    case "move":
+      if (!current || action.to >= entries.length ||
+          entries.slice(Math.min(index, action.to), Math.max(index, action.to) + 1)
+            .some(e => e.status !== "queued" || e.goal)) return { kind: "conflict" };
+      entries.splice(index, 1);
+      entries.splice(action.to, 0, current);
+      break;
+    case "claim":
+      if (!current || current.principal !== principal || current.status !== "queued" ||
+          paused || receipt(current.inputId)) return { kind: "conflict" };
+      if (action.mode === "send" && (busy || index !== 0)) return { kind: "busy" };
+      // Commit the fence BEFORE an adapter or a submit transport can run.
+      if (!ownership) return { kind: "denied" };
+      issued = randomUUID();
+      if (action.mode === "offer") current.offered = true;
+      if (action.relay) {
+        if (action.mode !== "send" || current.goal || action.relay.some((id, i) => {
+          const e = entries[i + 1];
+          return !e || e.id !== id || e.goal || e.status !== "queued" ||
+            e.principal !== principal || receipt(e.inputId);
+        })) return { kind: "conflict" };
+        for (const e of entries.slice(0, action.relay.length + 1)) {
+          e.token = issued;
+          e.holder = ownership.owner;
+          e.relayInput = current.inputId;
+          e.status = "unconfirmed";
+        }
+      } else {
+        current.token = issued;
+        current.holder = ownership.owner;
+        current.status = "unconfirmed";
+      }
+      break;
+    case "resolve":
+      if (!current || current.principal !== principal || current.token !== action.token)
+        return { kind: "conflict" };
+      if (current.holder !== ownership?.owner) return { kind: "conflict" };
+      const reserved = receipt(current.inputId);
+      if (reserved?.principal === principal && (reserved.turnId || reserved.rejection !== null)) {
+        reconcile();
+        break;
+      }
+      if (action.outcome === "queued" && reserved) return { kind: "conflict" };
+      if (action.outcome === "withdrawn" && (!current.offered || reserved)) return { kind: "conflict" };
+      for (let i = entries.length - 1; i >= 0; --i) {
+        const e = entries[i]!;
+        if (e.token !== action.token) continue;
+        if (action.outcome === "delivered" || action.outcome === "withdrawn") entries.splice(i, 1);
+        else {
+          e.status = action.outcome;
+          delete e.token;
+          delete e.holder;
+          if (action.outcome === "queued") delete e.relayInput;
+        }
+      }
+      break;
+  }
+  if (permit && Atomics.compareExchange(permit, 0, 0, 1) !== 0) return { kind: "denied" };
+  for (const entry of newKeys)
+    db.run("INSERT INTO session_queue_keys VALUES (?, ?, ?, ?)", [...key, entry.id, entry.inputId]);
+  save();
+  return result(issued);
+}
+// Called only inside the directory transaction after verifying the published
+// head and registration. The bounded history projection survives port loss.
+export function reconcileQueueInjections(
+  db: StorageDatabase, history: StorageDatabase, sessionId: string, incarnation: string,
+) {
+  const row = db.get<Row>("SELECT entries FROM session_turn_queue WHERE sessionId=? AND incarnation=?",
+    [sessionId, incarnation]);
+  if (!row) return;
+  const entries: Entry[] = JSON.parse(row.entries);
+  const remaining = entries.filter(entry => {
+    if (!entry.offered || entry.status === "rejected") return true;
+    const found = history.get(
+      `SELECT 1 FROM items WHERE sessionId=? AND itemId=? AND type='userMessage'
+       AND parentItemId IS NULL AND json_extract(json, '$.steer')=1
+       AND json_extract(json, '$.clientMessageId')=? LIMIT 1`,
+      [sessionId, entry.inputId, entry.inputId],
+    );
+    return !found;
+  });
+  if (remaining.length !== entries.length)
+    db.run(`UPDATE session_turn_queue SET entries=?,version=version+1,
+      paused=CASE WHEN ?=0 THEN 0 ELSE paused END WHERE sessionId=? AND incarnation=?`,
+      [JSON.stringify(remaining), Number(hasPending(remaining)), sessionId, incarnation]);
+}

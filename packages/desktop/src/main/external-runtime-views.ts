@@ -2,6 +2,7 @@ import { dlog } from "./desktop-logger.js";
 import { sameView, type ExternalRuntimeSessionView } from "./external-runtime-control.js";
 
 interface LiveEntry {
+  modelKey?: string;
   ownerWebContentsId?: number;
   cwd: string;
   runtimeEpoch: number;
@@ -57,6 +58,7 @@ export function sessionView(
   const runId = runActive ? recorder.outputRunId : undefined;
   return {
     live: true,
+    ...(entry.modelKey && { modelKey: entry.modelKey }),
     retained: false,
     ...(entry.ownerWebContentsId !== undefined
       ? { ownerWebContentsId: entry.ownerWebContentsId }

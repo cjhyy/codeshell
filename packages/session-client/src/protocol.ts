@@ -1,4 +1,5 @@
 import type {
+  sessionOperationUnsupported,
   SessionV3Method,
   SessionV3Params,
   SessionV3Result,
@@ -47,6 +48,11 @@ export type Options<M extends Method> = Omit<SessionV3Params<M>, "hostId" | "ses
 export function code(error: unknown) {
   return error && typeof error === "object" && "code" in error ? error.code : undefined;
 }
+// The SDK has no runtime dependency on Core's schema bundle.
+const unsupported: typeof sessionOperationUnsupported = -32024;
+export function isSessionOperationUnsupported(error: unknown) {
+  return code(error) === unsupported;
+}
 export function check(valid: unknown, message = "Session request retired"): asserts valid {
   if (!valid) throw new Error(message);
 }
@@ -92,7 +98,7 @@ export class Connection {
     if (method === "session-v2/sessions/getInputReceipt") return !!caps.inputReceipts;
     if (method === "session-v2/sessions/submitInput")
       return !!caps.inputReceipts && !!caps.ordinaryInput;
-    return caps.methods.includes(method);
+    return caps.methods.some((name) => name === method);
   }
   push(directory = false) {
     return (

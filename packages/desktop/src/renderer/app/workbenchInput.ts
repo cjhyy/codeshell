@@ -1,10 +1,12 @@
+import { readRunDelivery } from "./runDeliveryReconcile";
 import { workbenchDirectory } from "../workbenchDirectory";
 import { type SessionIndex } from "../transcripts";
 import { sessionProfileRunFields } from "../sessionProfileChoice";
 import { browserPartitionForBucket } from "./appUtils";
-import { toCorePermissionMode, type PermissionMode } from "../chat/PermissionPill";
+import { toCorePermissionMode, toExternalRuntimePermission, type PermissionMode } from "../chat/PermissionPill";
 import type { TrackedProject } from "../projects";
-import { buildItemHandoff } from "../externalRuntimeRun";
+import { externalRuntimeSessionInstructions } from "../../shared/external-runtime-session-instructions";
+import { buildItemHandoff, runExternalRuntimeTurn } from "../externalRuntimeRun";
 import type { SessionInput, SessionInputKey } from "@cjhyy/code-shell-core/session-v2";
 import type { InputAttachmentMeta } from "../../preload/types";
 import { captureWorkbenchPort } from "../session-connection";
@@ -43,7 +45,6 @@ export function stageWorkbenchInput(
   projectId: string | null,
   sessionId: string,
   inputId: string,
-  external: boolean,
   payload: WorkbenchPayload,
 ) {
   const input: SessionInput["input"] = JSON.parse(
@@ -54,9 +55,22 @@ export function stageWorkbenchInput(
   );
   return port.client.stageInput({
     ...address(port, projectId, sessionId, inputId),
-    channel: external ? "external" : "native",
+    channel: "work",
     input,
   });
+}
+
+/** Records what a run's reply says about its staged input. Throws if it was never sent. */
+export function settleInput(
+  staged: { unknown(): void; accepted(): void },
+  reply: unknown,
+  inputId: string,
+) {
+  const { reason, text } = (reply ?? {}) as { reason?: string; text?: string };
+  if (reason === "external_runtime_error" && readRunDelivery(text, inputId) === "not_sent")
+    throw Error(text);
+  if (reason === "external_runtime_error" || reason === "replay_incomplete") staged.unknown();
+  else staged.accepted();
 }
 
 export function readRetry(
@@ -192,6 +206,75 @@ export async function readSummary(
   }
 }
 
+/** Compatibility only for a window without a Session protocol. */
+export async function submitWorkbenchExternal({
+  sessionId, clientMessageId, modelKey, text, opts, first, hasGoal,
+  replyKey, verify, publish,
+}: {
+  sessionId: string;
+  clientMessageId: string;
+  modelKey: string;
+  text: string;
+  opts: ReturnType<typeof workbenchOptions>;
+  first: boolean;
+  hasGoal: boolean;
+  replyKey?: string;
+  verify(): void;
+  publish(): void;
+}) {
+  const turn = {
+    sessionId, clientMessageId, text,
+    ...(opts.attachments && { attachments: opts.attachments }),
+    ...(opts.goal !== undefined && { goal: opts.goal }),
+    ...(opts.disableGoal !== undefined && { disableGoal: opts.disableGoal }),
+    ...(replyKey && { goalReplyKey: replyKey }),
+  };
+  const startup = {
+    modelKey, hasGoal,
+    ...toExternalRuntimePermission(opts.permissionMode),
+    ...(opts.workspaceProfile && { workspaceProfile: opts.workspaceProfile }),
+    ...(opts.profileChoice && { profileChoice: opts.profileChoice }),
+    ...(first && opts.sessionBrief && { sessionBrief: opts.sessionBrief }),
+
+  };
+
+  return runExternalRuntimeTurn({
+    ...turn, ...startup, cwd: opts.cwd ?? "",
+    sessionContextKey: externalRuntimeSessionInstructions(sessionId, opts.sessionBrief, opts.sessionMessageTargets),
+    runtime: {
+      start(payload) {
+        verify();
+        return window.codeshell.externalRuntime.start({
+          ...payload, ...(startup.sessionBrief && { sessionBrief: startup.sessionBrief }),
+        });
+      },
+      send(payload) {
+        verify();
+        publish();
+        return window.codeshell.externalRuntime.send(payload);
+      },
+    },
+  });
+}
+
+/** Bind an explicit operation to the version the user actually saw.
+ * An ordinary follow-up must remain free to inherit the live Goal. */
+export function workbenchGoalVersion(
+  visible: ActiveGoal | null, start: boolean, resume: boolean, questionKey?: string,
+) {
+  const expected = visible?.goalId && visible.revision
+    ? { goalId: visible.goalId, revision: visible.revision }
+    : null;
+  if (start) return { goalExpected: expected };
+  if (resume) {
+    if (!expected || visible?.paused) throw Error("请先刷新目标，再继续。");
+    if (questionKey && questionKey !== goalReplyKey(visible, goalQuestionOf(visible)?.text))
+      throw Error("目标问题已变化，请刷新后再回答。");
+    return { goalContinuation: { ...expected, ...(questionKey && { questionKey }) } };
+  }
+  return {};
+}
+
 export function workbenchOptions({
   engineSessionId,
   bucket,
@@ -298,60 +381,4 @@ export function markSent(
         });
       });
   }
-}
-
-// A live Goal may consume a reply before the parked-turn path runs.
-// The same staged entry follows the explicit decline into the ordinary launch.
-export async function answerGoal({
-  sessionId,
-  projectId,
-  clientMessageId,
-  external,
-  answerRunningGoal,
-  stillConfirmed,
-  invalid,
-  payload,
-}: {
-  sessionId: string;
-  projectId: string | null;
-  clientMessageId: string;
-  external: boolean;
-  answerRunningGoal: (id: string, key: string, text: string, inputId: string) => Promise<boolean>;
-  stillConfirmed: () => boolean;
-  invalid: () => unknown;
-  payload: WorkbenchPayload & { goalReplyKey: string };
-}) {
-  const port = captureWorkbenchPort();
-  const pending =
-    port && stageWorkbenchInput(port, projectId, sessionId, clientMessageId, external, payload);
-  pending?.posted(false);
-  let accepted: boolean;
-  try {
-    accepted = await answerRunningGoal(
-      sessionId,
-      payload.goalReplyKey,
-      payload.text,
-      clientMessageId,
-    );
-  } catch (error) {
-    pending?.unknown();
-    throw error;
-  }
-  if (accepted) {
-    pending?.accepted();
-    return true as const;
-  }
-  try {
-    port?.verify();
-  } catch (error) {
-    pending?.unsent();
-    throw error;
-  }
-  if (!stillConfirmed()) {
-    if (pending) pending.unsent();
-    else invalid();
-    return false as const;
-  }
-  pending?.declined();
-  return { pending };
 }

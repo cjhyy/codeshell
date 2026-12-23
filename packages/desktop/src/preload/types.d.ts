@@ -231,9 +231,7 @@ export interface FullForkSessionParams {
   sourceSessionId: string;
   targetSessionId?: string;
   mode: "full";
-  forkKind?: "side";
   throughEventId?: string;
-  quickChatClaimId?: string;
 }
 
 /** A summary of the whole source that its own main model already wrote; no model runs. */
@@ -1122,11 +1120,8 @@ export interface CodeshellApi
       model?: string;
       /** Stable submit-intent id used for transcript/UI idempotency. */
       clientMessageId?: string;
-      /** Main-process ownership generation for a process-local Quick Chat. */
-      quickChatClaimId?: string;
       attachments?: InputAttachmentMeta[];
       planMode?: boolean;
-      behaviorMode?: "quickChatRestricted";
       /** Bind this Session to a workspace profile/digital human. */
       workspaceProfile?: string;
       /** Three-state choice; wins over workspaceProfile when present. */
@@ -1147,12 +1142,19 @@ export interface CodeshellApi
        * consecutive-block cap + maxTurns). Orthogonal to permissionMode.
        */
       goal?: string;
+      /** Explicit Goal operations carry the revision displayed by the workbench. */
+      goalExpected?: { goalId: string; revision: number } | null;
+      goalContinuation?: { goalId: string; revision: number; questionKey?: string };
     },
-  ): Promise<RunResult>;
+  ): Promise<RunResult | import("../shared/session-transport.js").WorkInputResult>;
   /** Cancel a session's running turn. sessionId optional for legacy callers.
    *  `keepGoal` interrupts an external runtime without pausing its Goal (the
-   *  interrupt-and-send path); a plain Stop pauses it. */
-  cancel(sessionId?: string, options?: { keepGoal?: boolean }): Promise<RpcResponse | undefined>;
+   *  interrupt-and-send path); a plain Stop pauses it. `expectedRunId` is the
+   *  run on screen: a newer run is left alone and the reply says `stopped: false`. */
+  cancel(
+    sessionId?: string,
+    options?: { keepGoal?: boolean; expectedRunId?: string },
+  ): Promise<RpcResponse | undefined>;
   /** Steer an in-flight run: queue a user message spliced at the next turn-loop
    *  step (不打断, for 引导). `id` is a stable handle echoed back on the
    *  steer_injected event and used to revoke via unsteer. Waits for the next
@@ -1538,6 +1540,18 @@ export interface CodeshellApi
     }>;
     send(payload: {
       projectId?: string | null;
+      goalExpected?: { goalId: string; revision: number } | null;
+      goalContinuation?: { goalId: string; revision: number; questionKey?: string };
+      startup?: {
+        modelKey: string;
+        permissionMode?: string;
+        planMode?: boolean;
+        hasGoal?: boolean;
+        initialContext?: string;
+        sessionBrief?: string;
+        workspaceProfile?: string;
+        profileChoice?: import("@cjhyy/code-shell-core").SessionState["profileChoice"];
+      };
       sessionId: string;
       text: string;
       submissionTarget?: string;
@@ -1546,7 +1560,7 @@ export interface CodeshellApi
       goalReplyKey?: string;
       clientMessageId?: string;
       attachments?: InputAttachmentMeta[];
-    }): Promise<{ ok: boolean; reason?: string; text?: string; streamed?: boolean; code?: string }>;
+    }): Promise<import("../shared/session-transport.js").ExternalSendResult>;
     interrupt(sessionId: string): Promise<void>;
     /** End the running Goal run after its current provider turn, without
      *  pausing it, so queued chat input is sent next. False when none runs. */
@@ -1664,7 +1678,6 @@ export interface CodeshellApi
     mime?: string;
     dataUrl: string;
     origin: InputAttachmentOrigin;
-    quickChatClaimId?: string;
   }): Promise<InputAttachmentMeta>;
   cleanupAttachments(payload: {
     cwd: string;
@@ -1676,7 +1689,6 @@ export interface CodeshellApi
     cwd: string;
     sessionId: string;
     attachments: InputAttachmentMeta[];
-    quickChatClaimId?: string;
   }): Promise<{ ok: true }>;
   /**
    * Save an image (`data:` URL) to a user-chosen location via a native save
@@ -1774,12 +1786,6 @@ export interface CodeshellApi
   modelTraces: ModelTraceApi;
   setSessionArchived(id: string, archived: boolean): Promise<void>;
   deleteSession(id: string): Promise<void>;
-  claimQuickChatSession(id: string, claimId: string): Promise<void>;
-  isQuickChatClaimActive(id: string, claimId: string): Promise<boolean>;
-  cleanupQuickChatSession(
-    id: string,
-    claimId: string,
-  ): Promise<{ deleted: boolean; deferred?: boolean }>;
   forkSession(params: ForkSessionParams): Promise<ForkSessionResult>;
   tailLog(bucket: "ui-ink" | "engine" | "desktop", lines?: number): Promise<string[]>;
   /** Session receipts are opt-in; automation migration consumes legacy managed runs only. */

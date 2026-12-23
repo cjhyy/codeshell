@@ -17,6 +17,31 @@ import { getPersistedTrustSync } from "../trust-store.js";
 import { businessArguments, readCurrentWorkspace, scopedBusinessRead } from "./business-read.js";
 import { parseConfigurationTarget } from "./scoped-configuration-reads.js";
 import { InvalidParams } from "./server.js";
+import { hostSessionVisible } from "../../shared/disk-session-query.js";
+import { HostRevokedError } from "./authority.js";
+import type { RuntimeBindings } from "./session-runtime.js";
+import type { ExternalRuntimeDirectory } from "../../host/composition/external-runtime-directory.js";
+
+export function runtimeBindings(
+  hostId: RuntimeBindings["hostId"],
+  list: ListSessions,
+  directory: Pick<ExternalRuntimeDirectory, "sessionDescriptor">,
+  enabled: () => boolean,
+  view: RuntimeBindings["view"],
+  append: RuntimeBindings["append"],
+): RuntimeBindings {
+  return {
+    hostId, view, append,
+    descriptor: (key, cwd) => enabled() ? directory.sessionDescriptor(key, cwd) : undefined,
+    workspace(target, ctx, read) {
+      return readCurrentWorkspace(async () => {
+        if (ctx.historical && "sessionId" in target && !(await hostSessionVisible(list, target.sessionId)))
+          throw new HostRevokedError();
+        return resolveWorkspace(target);
+      }, ctx, workspace => read(workspace.cwd));
+    },
+  };
+}
 
 function parse(input: unknown): DesktopBusinessReads["external/models"]["params"] {
   if (input === undefined) return {};

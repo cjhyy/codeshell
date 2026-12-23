@@ -1,3 +1,5 @@
+import { mobileSessionControls } from "./session-runtime.js";
+import type { SessionControl } from "@cjhyy/code-shell-core/session-v2";
 import { answerComposer } from "./composer.js";
 import type { AuthenticatedRoomPhoneEvent as AuthenticatedMobileClientEvent } from "../../host/rooms/phone-contracts.js";
 import { getTrustCachedSync } from "../trust-store.js";
@@ -341,8 +343,8 @@ export async function handleClientEvent(
     event.viewerId &&
     (event.type === "session.select" ||
       event.type === "session.create" ||
-      event.type === "room.open" ||
-      event.type === "room.create")
+      event.type === "session-v2/rooms/open" ||
+      event.type === "session-v2/rooms/create")
   )
     ctx.roomModes?.cancelRequester(mobileRoomModeRequesterKey(event.viewerId));
   const commandSelection = ctx.externalCommands?.observe(event);
@@ -409,16 +411,15 @@ export async function handleClientEvent(
     );
     return;
   }
-  // ── CC Room (external claude CLI sessions) — checked first so "ccRoom.*"
-  // never gets misrouted by the "room." prefix check below ───────────────
-  if (event.type.startsWith("ccRoom.")) {
+  // CLI operations use a more specific route within the room protocol.
+  if (event.type.startsWith("session-v2/rooms/cli/")) {
     const { roomManager, approvalBridge } = ctx;
     if (!roomManager || !approvalBridge) throw Error("Room services unavailable");
     await handleCcRoomEvent({ ...ctx, roomManager, approvalBridge }, event);
     return;
   }
   // ── Rooms (independent of the chat worker bridge) ─────────────────────
-  if (event.type.startsWith("room.")) {
+  if (event.type.startsWith("session-v2/rooms/")) {
     if (!ctx.roomManager) throw Error("Room services unavailable");
     await handleRoomEvent({ ...ctx, roomManager: ctx.roomManager }, event);
     return;
@@ -806,28 +807,17 @@ export async function handleClientEvent(
   }
   if (event.type === "run.stop") {
     const sessionId = resolveSessionId(event.sessionId);
-    cancelMobileRunAdmissions(ctx.remote, sessionId);
-    if (ctx.externalCommands?.isExternal(sessionId, event.viewerId)) {
-      try {
-        await ctx.externalCommands.stop(event.viewerId, deviceId, sessionId);
-      } catch {
-        if (event.viewerId)
-          ctx.remote.sendToViewer(event.viewerId, {
-            type: "error",
-            message: "External cancel authority unavailable",
-          });
-      }
-      return;
+    // Scoped stops are fenced by the confirmed worker or runtime stop signal.
+    if (event.expectedRunId === undefined) cancelMobileRunAdmissions(ctx.remote, sessionId);
+    try {
+      await mobileSessionControls(ctx, bridge, injectAndAwaitResult, sessionId, event.viewerId, deviceId)
+        .run({ kind: "stop", expectedRunId: event.expectedRunId });
+    } catch {
+      if (event.viewerId)
+        ctx.remote.sendToViewer(event.viewerId, {
+          type: "error", message: "External cancel authority unavailable",
+        });
     }
-    bridge.injectWorkerMessage(
-      JSON.stringify({
-        jsonrpc: "2.0",
-        id: `mobile-cancel-${Date.now()}`,
-        method: "agent/cancel",
-        params: { sessionId },
-      }),
-      { origin: "mobile", producer: "mobile-run-stop" },
-    );
     return;
   }
   if (event.type === "permission.setMode") {
@@ -879,59 +869,18 @@ export async function handleClientEvent(
             : "goal.updated";
     let externalRead = false;
     try {
-      if (!ctx.externalCommands) throw new Error("Native Session authority unavailable");
-      const external = ctx.externalCommands.isExternal(event.sessionId, event.viewerId);
-      externalRead = event.type === "goal.get" && external;
-      if (externalRead && !ctx.externalCommands.goalControl)
-        throw Error("External Goal controls require the Desktop owner");
-      const authority = external
-        ? ctx.externalCommands.captureSelectedAuthority(event.viewerId!, deviceId!, event.sessionId)
-        : await ctx.externalCommands.authorizeNative(event.viewerId, deviceId, event.sessionId);
-      const method =
-        event.type === "goal.extend"
-          ? "agent/goalExtend"
-          : event.type === "goal.get"
-            ? "agent/goalGet"
-            : event.type === "goal.update"
-              ? "agent/goalUpdate"
-              : event.expectedGoalId
-                ? "agent/goalDelete"
-                : "agent/goalClear";
+      const controls = mobileSessionControls(ctx, bridge, injectAndAwaitResult,
+        event.sessionId, event.viewerId, deviceId);
+      externalRead = event.type === "goal.get" && controls.readUnavailable;
+      const kind = event.type === "goal.extend" ? "goalExtend"
+        : event.type === "goal.get" ? "goalGet"
+        : event.type === "goal.update" ? "goalUpdate"
+        : event.expectedGoalId ? "goalDelete" : "goalClear";
       const {
-        type: _type,
-        deviceId: _device,
-        viewerId: _viewer,
-        requestId: _request,
-        ...params
+        type: _type, deviceId: _device, viewerId: _viewer, requestId: _request,
+        sessionId: _id, ...fields
       } = event;
-      authority.assertCurrent();
-      const cold =
-        !external && event.type === "goal.get" && ctx.readColdGoal && !bridge.hasLiveWorker()
-          ? await ctx.readColdGoal(event.sessionId)
-          : undefined;
-      authority.assertCurrent();
-      if (cold?.external) throw Error("External Goal controls require the Desktop owner");
-      const res = external
-        ? await ctx.externalCommands.goalControl(
-            event.viewerId,
-            deviceId,
-            event.sessionId,
-            method,
-            params,
-          )
-        : cold
-          ? { ok: true as const, result: cold.goal }
-          : await injectAndAwaitResult(
-              bridge,
-              method,
-              params,
-              { origin: "mobile", producer: "mobile-goal-control" },
-              undefined,
-              event.type === "goal.get" ? undefined : authority.assertCurrent,
-            );
-      authority.assertCurrent();
-      if (!res.ok) throw new Error(res.message);
-      const value = res.result as {
+      const value = await controls.run({ ...fields, kind } as SessionControl) as {
         updated?: boolean;
         cleared?: boolean;
         deleted?: boolean;

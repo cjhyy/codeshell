@@ -4,6 +4,7 @@ import { AgentServer } from "./server.js";
 import { ChatSessionManager } from "./chat-session-manager.js";
 import { ApprovalRouter } from "../tool-system/permission.js";
 import type { EngineResult } from "../engine/engine.js";
+import type { StreamEvent } from "../types.js";
 import type { Transport } from "./transport.js";
 import { ErrorCodes } from "./types.js";
 
@@ -26,9 +27,19 @@ function managerFixture() {
         isHeadless: () => false,
         async run(
           task: string,
-          options: { sessionId: string; signal: AbortSignal },
+          options: {
+            sessionId: string;
+            signal: AbortSignal;
+            onStream?: (event: StreamEvent) => void;
+          },
         ): Promise<EngineResult> {
           runs.push({ task, ...options });
+          options.onStream?.({
+            type: "session_started",
+            sessionId: options.sessionId,
+            runId: `run-${runs.length}`,
+            promptTokens: 0,
+          });
           if (task === "hold") {
             await new Promise<void>((_resolve, reject) => {
               const cancel = () => reject(new DOMException("Stopped", "AbortError"));
@@ -130,6 +141,46 @@ test("a turn-scoped Stop preserves queued work and cannot cancel its successor",
   expect(fixture.runs[1]!.signal.aborted).toBe(false);
   client.cancel(6);
   aborted(await client.reply(2));
+});
+
+test("a Stop bound to a run ends the whole Session only while that run is current", async () => {
+  const fixture = managerFixture();
+  const client = connect(fixture);
+  const receipts = () =>
+    client.sent.filter((message) => message.method === "host/scopedRunStopped");
+  client.run(1, "session", "first");
+  await client.reply(1);
+  client.run(2, "session", "hold");
+  await until(() => fixture.runs.length === 2);
+
+  // Pressed for run-1, delivered after run-2 began.
+  client.send(3, "agent/cancel", { sessionId: "session", expectedRunId: "run-1" });
+  expect((await client.reply(3)).result).toEqual({ ok: true, stopped: false });
+  expect(fixture.runs[1]!.signal.aborted).toBe(false);
+  expect(receipts()).toHaveLength(0);
+
+  // Pressed for the current run: like the Stop button, queued turns go too.
+  client.run(4, "session", "queued");
+  await until(() => fixture.manager.get("session")!.queueDepth() === 1);
+  client.send(5, "agent/cancel", { sessionId: "session", expectedRunId: "run-2" });
+  expect((await client.reply(5)).result).toEqual({ ok: true, stopped: true });
+  expect(receipts()).toMatchObject([
+    { params: { sessionId: "session", runId: "run-2", sessionWide: true } },
+  ]);
+  aborted(await client.reply(2));
+  expect((await client.reply(4)).error.message).toContain("cancelled");
+  expect(fixture.runs).toHaveLength(2);
+});
+
+test("a Stop bound to an ended run cannot cancel a run still being prepared", async () => {
+  const fixture = managerFixture();
+  const client = connect(fixture);
+  client.run(1, "session", "first");
+  await client.reply(1);
+  client.run(2, "session", "second");
+  client.send(3, "agent/cancel", { sessionId: "session", expectedRunId: "run-1" });
+  expect((await client.reply(3)).result).toEqual({ ok: true, stopped: false });
+  expect((await client.reply(2)).result.text).toBe("second");
 });
 
 test("run followed synchronously by Stop never enters the newly created idle engine", async () => {

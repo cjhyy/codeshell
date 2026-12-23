@@ -1,7 +1,8 @@
 import type { OutputAudiences, AudienceOutput } from "../../shared/output-audiences.js";
 import type { IpcMainEvent } from "electron";
 import type { DesktopHostIdentity } from "../../shared/desktop-host-protocol.js";
-import type { WorkbenchIngressAdapter } from "./ingress-wire.js";
+import { isHostQuickChatId } from "@cjhyy/code-shell-host/session-v2";
+import type { WorkbenchAdmission, WorkbenchIngressAdapter } from "./ingress-wire.js";
 import type { Snapshot } from "../SessionSnapshotStore.js";
 import type { OutputMutation, OutputPublication } from "./stored-output.js";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -44,6 +45,17 @@ export class DesktopHostWorkerClient implements DesktopWorkerDriver {
   private readonly calls = new Map<number, (outcome: WorkerRpcOutcome) => void>();
 
   private ingress?: WorkbenchIngressAdapter;
+  private startup?: Promise<unknown>;
+  set quickChatsReady(ready: Promise<unknown> | undefined) {
+    this.startup = ready;
+    if (this.port) this.notifyReady(this.port);
+  }
+  private notifyReady(port: WorkerPort) {
+    void this.startup?.then(() => {
+      if (this.port === port) this.post({ type: "quick-chat-ready" });
+    });
+  }
+  disposeQuickChat?: (sessionId: string) => Promise<void>;
   externalAdmission?: (
     request: import("./ingress-wire.js").ExternalWorkbenchRequest,
     check: () => void,
@@ -92,6 +104,7 @@ export class DesktopHostWorkerClient implements DesktopWorkerDriver {
     });
     port.start();
     this.boundOnce = true;
+    this.notifyReady(port);
     for (const ready of this.startupWaiters) ready();
     if (this.audiences.viewers?.length || this.audiences.windows.length)
       this.post({ type: "output-audiences", bindings: this.audiences });
@@ -127,6 +140,20 @@ export class DesktopHostWorkerClient implements DesktopWorkerDriver {
   }
 
   private receive(message: WorkerNotice): void {
+    if (message.type === "quick-chat-dispose") {
+      const port = this.port;
+      const reply = (admission: WorkbenchAdmission) => {
+        if (port && this.port === port)
+          this.post({ type: "renderer-admitted", call: message.call, admission });
+      };
+      void Promise.resolve().then(() => {
+        if (!port || this.port !== port || !this.disposeQuickChat || !isHostQuickChatId(message.sessionId))
+          throw Error("Quick Chat cleanup unavailable");
+        return this.disposeQuickChat(message.sessionId);
+      }).then(() => reply({ type: "reply", result: true }), () =>
+        reply({ type: "reply", error: { code: -32603, message: "Quick Chat cleanup failed" } }));
+      return;
+    }
     if (message.type === "renderer-settled") {
       void this.ingress
         ?.settled(message.line)
@@ -138,9 +165,17 @@ export class DesktopHostWorkerClient implements DesktopWorkerDriver {
     if (message.type === "renderer-prepare") {
       const port = this.port;
       const assertCurrent = () => {
-        if (!this.assertWorkbench || !port || this.port !== port)
-          throw new Error("Workbench document was revoked");
-        this.assertWorkbench(message.request.identity);
+        if (!port || this.port !== port) throw new Error("Host connection was revoked");
+        const request = message.request;
+        if (!request.identity) {
+          if (request.method !== "agent/run" || request.quickChat !== true ||
+              request.sessionProtocol !== 3 || !isHostQuickChatId(request.params.sessionId) ||
+              request.params.behaviorMode !== "quickChatRestricted")
+            throw Error("Invalid private Quick Chat command");
+          return;
+        }
+        if (!this.assertWorkbench) throw new Error("Workbench document was revoked");
+        this.assertWorkbench(request.identity);
       };
       const fail = (error: unknown) => {
         if (port && port === this.port)
@@ -357,7 +392,7 @@ export class DesktopHostWorkerClient implements DesktopWorkerDriver {
     return this.writeLine(line, false);
   }
 
-  private writeLine(line: string, mobileChat: boolean): boolean {
+  private writeLine(line: string, mobileChat: boolean, userInput = false): boolean {
     return (
       !!this.active &&
       this.dispatchInput(line, () =>
@@ -366,6 +401,7 @@ export class DesktopHostWorkerClient implements DesktopWorkerDriver {
           generation: this.generation,
           line,
           ...(mobileChat && { mobileChat: true }),
+          ...(userInput && { userInput: true }),
         }),
       )
     );
@@ -376,6 +412,7 @@ export class DesktopHostWorkerClient implements DesktopWorkerDriver {
     this.writeLine(
       prepared?.line ?? line,
       (meta.origin === "mobile" || meta.origin === "host") && meta.mirrorMobileChat === true,
+      true,
     );
   }
 

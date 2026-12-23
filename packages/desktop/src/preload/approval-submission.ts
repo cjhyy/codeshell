@@ -6,6 +6,8 @@
  * caller is never logged as a person by mistake.
  */
 
+import { sessionApproval } from "@cjhyy/code-shell-session-client";
+
 /** One decision, as `window.codeshell.approve` receives it in object form. */
 export interface ApprovalSubmission {
   /** Absent for the legacy single-session form. */
@@ -92,36 +94,20 @@ export function readApprovalSubmission(args: readonly unknown[]): ApprovalSubmis
  * one-off approval carries no range; a session or project one is remembered.
  */
 export function kernelApproveParams(s: ApprovalSubmission): Record<string, unknown> {
-  let decision: Record<string, unknown>;
-  if (s.decision === "approve") {
-    decision = { approved: true };
-    if (s.answer !== undefined) decision.answer = s.answer;
-    if (s.scope && s.scope !== "once") {
-      decision.always = true;
-      decision.scope = s.scope;
-      if (s.pathScope && s.pathScope !== "tool") decision.pathScope = s.pathScope;
-    }
-  } else {
-    decision = { approved: false, ...(s.reason !== undefined ? { reason: s.reason } : {}) };
-  }
   return {
-    ...(s.sessionId !== undefined ? { sessionId: s.sessionId } : {}),
-    requestId: s.requestId,
-    decision,
-    // The Host logs a marked decision and removes the marker before Core.
-    ...(s.manual ? { manual: true } : {}),
+    ...sessionApproval(s, { ...s, approved: s.decision === "approve" }).worker(),
+    ...(s.manual && { manual: true }),
   };
+}
+
+export function keepWaitingParams(sessionId: string, requestId: string) {
+  return sessionApproval({ sessionId, requestId }, "keepWaiting").worker();
 }
 
 /** The `externalRuntime:approvalDecision` payload; Main logs it only when marked. */
 export function externalDecisionPayload(s: ApprovalSubmission): Record<string, unknown> {
   return {
-    requestId: s.requestId,
-    approved: s.decision === "approve",
-    ...(s.reason !== undefined ? { reason: s.reason } : {}),
-    ...(s.answer !== undefined ? { answer: s.answer } : {}),
-    ...(s.scope ? { scope: s.scope } : {}),
-    ...(s.pathScope ? { pathScope: s.pathScope } : {}),
+    ...sessionApproval(s, { ...s, approved: s.decision === "approve" }).local(),
     ...(s.manual ? { manual: true } : {}),
   };
 }

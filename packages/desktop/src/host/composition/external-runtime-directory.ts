@@ -644,6 +644,17 @@ export class ExternalRuntimeDirectory {
     };
   }
 
+  /** Capability reads never probe or warm the model discovery cache. */
+  sessionDescriptor(key: string, cwd?: string) {
+    const parsed = parseExternalRuntimeModelKey(key);
+    if (!parsed) return;
+    if (!parsed.runtimeId) return builtinExternalRuntimes.get(parsed.kind);
+    const candidate = this.approvedCandidate(parsed.runtimeId);
+    if (RUNTIME_PROTOCOL_KIND[candidate.descriptor.protocol] !== parsed.kind ||
+        !this.isSelectable(candidate, cwd ? runtimeWorkspaceIdentity(cwd) : undefined)) return;
+    return candidate.descriptor;
+  }
+
   private isSelectable(candidate: Candidate, workspace?: RuntimeWorkspaceIdentity) {
     return this.localModelPresentation(candidate, workspace) !== undefined;
   }

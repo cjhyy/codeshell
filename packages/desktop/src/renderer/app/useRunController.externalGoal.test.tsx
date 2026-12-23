@@ -6,6 +6,9 @@ import type { ActiveGoal } from "../types";
 import { NO_REPO_KEY } from "../transcripts";
 import { goalReplyKey } from "../../shared/goal-questions";
 import { useRunController } from "./useRunController";
+import { installDesktopSessions } from "../session-connection";
+import { host, turnOf } from "../test-utils/v3Host.fixture";
+import { delta, done, user, type Frame } from "../../../scripts/session-items-fixture";
 import { mainChatReducer } from "./mainChatLocal";
 
 let cleanup: (() => Promise<void>) | undefined;
@@ -115,7 +118,6 @@ async function mountBusyExternal(goal: ActiveGoal | null, queued: boolean) {
       setGoalOverrides: noop,
       modelOverrides: { [A]: "codex/gpt-test" },
       setModelOverrides: noop,
-      quickChatDefaultModelKey: null,
       workbenchModelRoute: (bucket) =>
         bucket === A || bucket === B
           ? { key: params.preferences.modelOverrides[bucket] ?? "fixture-native" }
@@ -548,3 +550,136 @@ test.each(["native", "external", "native-complete"] as const)(
     if (native) expect(hook.result.current.resolveEngineSessionIdForBucket(A)).toBe("A");
   },
 );
+
+test.each([
+  ["running", [user("ask"), delta("partial")], { expectedRunId: "run-shown" }],
+  ["finished", [user("ask"), delta("text"), done("text")], undefined],
+] as Array<[string, Frame[], object | undefined]>)(
+  "Stop names the run on screen (%s)",
+  async (_state, frames, expected) => {
+    const { hook, cancels } = await mountBusyExternal(null, false);
+    const h = await host({ A: turnOf(frames, "run-shown") });
+    const controls: unknown[] = [];
+    Object.assign(h.handlers, {
+      "session-v2/sessions/control": ({ sessionId, action }: any) => {
+        controls.push({ sessionId, action });
+        return { kind: "completed", value: { ok: true } };
+      },
+    });
+    h.client.dispose();
+    let emit!: (event: any) => void;
+    const bridge = {
+      listen(fn: (event: any) => void) {
+        emit = fn;
+        return () => {};
+      },
+    };
+    Object.assign(window.codeshell, { sessionV3: bridge });
+    const shell = installDesktopSessions(bridge as any, new EventTarget() as any);
+    try {
+      await act(async () => {
+        emit({
+          type: "ready",
+          frameGeneration: 1,
+          retireSession() {},
+          request: async (method: string, params: unknown) => ({
+            ok: true,
+            result: await (h.handlers as any)[method](params),
+          }),
+        });
+        await shell.ready();
+        await shell.client.open("A");
+      });
+      expect(shell.client.current?.state.turns.at(-1)?.turnId).toBe("run-shown");
+      await act(async () => {
+        hook.result.current.stop();
+        await flushMicrotasks();
+      });
+      expect(cancels).toEqual([]);
+      expect(controls).toEqual([{ sessionId: "A", action: { kind: "stop", ...expected } }]);
+    } finally {
+      shell.dispose();
+    }
+  },
+);
+
+/** A busy native conversation whose steer reply is lost, then its turn ends. */
+async function loseSteerReply(error: string, removed: boolean) {
+  const view = await mountBusyExternal(null, false);
+  const { hook, params } = view;
+  params.preferences.modelOverrides = {};
+  const steers: string[] = [];
+  const revoked: string[] = [];
+  const runs: Array<{ text: string; clientMessageId?: string }> = [];
+  window.codeshell.steer = async (_session, _text, id) => {
+    steers.push(id!);
+    throw new Error(error);
+  };
+  window.codeshell.unsteer = async (_session, id) => {
+    revoked.push(id);
+    return { jsonrpc: "2.0", id: "unsteer", result: { ok: true, removed } };
+  };
+  window.codeshell.run = ((text: string, options: { clientMessageId?: string }) => {
+    runs.push({ text, clientMessageId: options.clientMessageId });
+    return new Promise(() => undefined);
+  }) as typeof window.codeshell.run;
+  const render = () =>
+    act(async () => {
+      await hook.rerender();
+      await flushMicrotasks();
+    });
+  params.runtime.queuedInputs = {
+    [A]: [{ id: "q1", clientMessageId: "m1", text: "also check the title" }],
+  };
+  await render();
+  await render();
+  const endTurn = async () => {
+    params.runtime.busy = false;
+    params.runtime.busyKeys = new Set();
+    await render();
+    await render();
+  };
+  return { ...view, steers, revoked, runs, render, endTurn };
+}
+
+const LOST = "agent/steer delivery is unknown; check the session before trying again: timed out";
+
+test("a steer whose outcome is unknown is kept as unconfirmed and never sent again by itself", async () => {
+  const view = await loseSteerReply(LOST, false);
+  expect(view.steers).toEqual(["q1"]);
+  expect(view.params.runtime.queuedInputs[A]).toMatchObject([{ id: "q1", unconfirmed: true }]);
+  await view.endTurn();
+  expect(view.revoked).toEqual(["q1"]);
+  expect(view.steers).toEqual(["q1"]);
+  expect(view.runs).toEqual([]);
+  expect(view.params.runtime.queuedInputs[A]).toMatchObject([{ id: "q1", unconfirmed: true }]);
+
+  // The user decides, and the message keeps its identity so Core can drop a repeat.
+  await act(async () => view.hook.result.current.resendUnconfirmedInput("q1"));
+  await view.render();
+  expect(view.runs).toEqual([{ text: "also check the title", clientMessageId: "m1" }]);
+});
+
+test("an unconfirmed steer the engine gives back was never delivered, so it is sent normally", async () => {
+  const view = await loseSteerReply(LOST, true);
+  await view.endTurn();
+  await view.render();
+  expect(view.revoked).toEqual(["q1"]);
+  expect(view.runs).toEqual([{ text: "also check the title", clientMessageId: "m1" }]);
+  expect(view.params.runtime.queuedInputs[A] ?? []).toEqual([]);
+});
+
+test("an unconfirmed message neither blocks later ones nor joins an interrupt-and-send", async () => {
+  const view = await loseSteerReply(LOST, false);
+  await act(async () => {
+    view.hook.result.current.forceSend("new direction");
+    await flushMicrotasks();
+  });
+  await view.endTurn();
+  await view.render();
+  expect(view.runs.map((run) => run.text)).toEqual(["new direction"]);
+  expect(view.params.runtime.queuedInputs[A]?.map((item) => item.id)).toEqual(["q1"]);
+  // Nothing is left in the engine to revoke, so the entry can simply be dismissed.
+  await act(async () => view.hook.result.current.removeActiveQueuedInput("q1"));
+  expect(view.params.runtime.queuedInputs[A] ?? []).toEqual([]);
+});

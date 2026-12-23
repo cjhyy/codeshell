@@ -4,13 +4,15 @@ import {
   parseExternalRuntimeModelKey,
 } from "../../shared/external-runtime-models";
 import type { RendererConfigurationTarget } from "../../shared/renderer-configuration";
+import type { SessionRuntimeCapabilities } from "@cjhyy/code-shell-core/session-v2";
+import { workbenchClient } from "../session-connection";
 import type { ModelOption } from "../chat/ModelPill";
 
 interface WorkbenchModelSelection {
   bucket: string;
   target: RendererConfigurationTarget;
   available: boolean;
-  commit: (option: ModelOption) => boolean;
+  commit: (option: ModelOption, caps?: SessionRuntimeCapabilities) => boolean;
   unavailable: (key: string) => void;
 }
 
@@ -53,13 +55,27 @@ export function useWorkbenchModelSelection({
         ? current.current
         : undefined;
     if (!active()) return false;
-    if (!parseExternalRuntimeModelKey(option.key)?.runtimeId) return commit(option);
+    const epoch = catalogEpoch.current;
+    const confirm = (row: ModelOption) => {
+      if (!window.codeshell.sessionV3) return commit(row);
+      const client = workbenchClient();
+      if (!available || !client) return false;
+      return client.runtimeCapabilities({ target, model: row.key }).catch(() => null).then(caps => {
+        const live = active();
+        if (!live || epoch !== catalogEpoch.current) return false;
+        if (!caps) {
+          live.unavailable(row.key);
+          return false;
+        }
+        return live.commit(row, caps);
+      });
+    };
+    if (!parseExternalRuntimeModelKey(option.key)?.runtimeId) return confirm(option);
     if (!available) return false;
     if (!isRuntimeModelPresentationCurrent(option)) {
       unavailable(option.key);
       return false;
     }
-    const epoch = catalogEpoch.current;
     return (async () => {
       const row = await Promise.resolve()
         .then(() => active() && window.codeshell.externalRuntime?.modelInfo?.(option.key, target))
@@ -76,7 +92,7 @@ export function useWorkbenchModelSelection({
         live.unavailable(option.key);
         return false;
       }
-      return live.commit(row);
+      return confirm(row);
     })();
   };
 }

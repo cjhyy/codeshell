@@ -80,6 +80,7 @@ export async function run(root: string, port: number) {
   const selected = new Map<string, string>();
   let bindings = 0;
   const submissions: any[] = [];
+  const reservedTokens: string[] = [];
   const submit = "session-v2/sessions/submitInput";
   const read = host.sessionRead.read.bind(host.sessionRead);
   host.sessionRead.read = async (input, lifetime) => {
@@ -92,13 +93,22 @@ export async function run(root: string, port: number) {
             ...host.mobile(id, () => signal.throwIfAborted()),
             version: 3,
           }),
-        reserve: (id, params, signal) =>
-          host.methods.mobileReserve(
+        reserve: async (id, params, signal) => {
+          const admission = await host.methods.mobileReserve(
             params,
             host.mobile(id, () => signal.throwIfAborted()),
-          ),
-        reject: async (key, token, message) => {
+          );
+          if ("token" in admission) reservedTokens.push(admission.token);
+          return admission;
+        },
+        renew: async (token, signal) => {
+          signal.throwIfAborted();
+          return host.methods.renewMobileInput(token);
+        },
+        reject: async (key, token, message, signal) => {
+          signal.throwIfAborted();
           await host.db.request("session-v2/rejectInput", [key, token, message]);
+          host.methods.releaseMobileInput(token);
         },
         capture: async (viewer, device, key, signal) => {
           const choice = commands.captureSelectedAuthority(viewer, device, key.sessionId);
@@ -174,7 +184,7 @@ export async function run(root: string, port: number) {
     },
   });
   service.subscribeViews((id, view) => mirror.apply(id, view));
-  const control = inProcessControl(service, 1, authorities);
+  const control = inProcessControl(service, 1, authorities, host.methods);
   const commands = new MobileExternalRuntimeCommands({
     authenticated: (viewer, id) => remote.hasAuthenticatedViewer(viewer, id),
     authority: mobileSessionCommandAuthority,
@@ -406,6 +416,8 @@ export async function run(root: string, port: number) {
     await waitComplete(3);
     assert.equal(turns(), 3);
     assert.equal(nativeStarts, 0);
+    assert.equal(reservedTokens.length, 1);
+    assert.equal(host.methods.renewMobileInput(reservedTokens[0]!), false, "handoff consumed the lease");
     cases.push("actual phone submits to the selected external producer exactly once");
     const input = submissions.at(-1);
     const signal = new AbortController().signal;

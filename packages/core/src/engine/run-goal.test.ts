@@ -141,6 +141,35 @@ describe("resolveRunGoal", () => {
     },
   );
 
+  test("an answer rechecks the exact parked question before rearming a Goal", () => {
+    const goal = { objective: "finish", goalId: "original", revision: 4 };
+    const lifecycle = createGoalLifecycle(goal);
+    const waiting = waitGoalLifecycle(lifecycle, 1_000, "user", { question: { text: "which?" } });
+    const session = { state: { goalLifecycle: waiting } } as SessionBundle;
+    let writes = 0;
+    const answer = (text: string) => resolveRunGoal({
+      options: { goalContinuation: {
+        goalId: "original", revision: 4, questionKey: JSON.stringify(["original", 4, text]),
+      } },
+      session,
+      sessionManager: {
+        readSessionState: () => session.state,
+        updateActiveGoal: () => { writes++; return undefined; },
+        saveActiveGoal: () => { writes++; session.state.goalLifecycle = lifecycle; return true; },
+      },
+      configGoal: undefined, isSubAgent: false, sid: "s", onStream: undefined,
+    });
+    expect(() => answer("stale")).toThrow("question");
+    expect(writes).toBe(0);
+    expect(answer("which?").normalizedGoal?.goalId).toBe("original");
+    expect(() => answer("which?")).toThrow("question");
+    expect(writes).toBe(1);
+    session.state.goalLifecycle = { ...lifecycle, phase: "paused", pauseReason: "user_stop" };
+    expect(() => answer("which?")).toThrow();
+    expect(session.state.goalLifecycle.phase).toBe("paused");
+    expect(writes).toBe(1);
+  });
+
   test.each(["paused", "terminal", "changed", "missing", "override"])(
     "continuation refuses a %s Goal",
     (kind) => {
@@ -200,6 +229,7 @@ describe("resolveRunGoal", () => {
       session,
       sessionManager: {
         readSessionState: () => session.state,
+        updateActiveGoal: () => { throw Error("Goal disabled"); },
         saveActiveGoal: () => {
           saves += 1;
           return true;

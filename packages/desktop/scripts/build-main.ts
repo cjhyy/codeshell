@@ -10,6 +10,7 @@ export function desktopMainBuildOptions(root = desktopRoot): BuildOptions {
   return {
     entryPoints: {
       index: resolve(root, "src/main/index.ts"),
+      "quick-chat-snapshot-worker": resolve(root, "src/main/desktop-host/quick-chat-snapshot-worker.ts"),
       "session-index-worker": resolve(root, "src/main/task-inbox/task-storage-worker.ts"),
       "session-index-maintenance": resolve(
         root,

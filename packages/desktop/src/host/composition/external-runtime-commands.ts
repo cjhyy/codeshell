@@ -14,6 +14,7 @@ import { takeExternalProfileSwitch } from "../../main/external-runtime-binding-i
 export function createExternalRuntimeCommands(
   service: ExternalRuntimeLifecycle,
   background?: HostedRuntimeBackground,
+  inputs?: import("../../main/desktop-host/session-v2-methods.js").SessionInputControl,
 ) {
   const leases = new ExternalRuntimeWorkspaceLeases(service.withWorkspaceMutation.bind(service));
   const started = (sessionId: string, session: ExternalRuntimeSession): ExternalRuntimeStarted => {
@@ -45,7 +46,18 @@ export function createExternalRuntimeCommands(
           : { started: started(args[0].sessionId, result.session) };
       },
       lookupSubmission: service.lookupSubmission.bind(service),
-      send: service.send.bind(service),
+      // Main's token-bearing sends are reserved phone inputs. Renderer
+      // submissions go through sendWithHooks and own a separate queue slot.
+      send: async (...args: Parameters<ExternalRuntimeLifecycle["send"]>) => {
+        const input = args[1];
+        const token = typeof input === "string" ? undefined : input.sessionInputToken;
+        if (token && inputs) {
+          let pending: Promise<void> | undefined;
+          while ((pending = inputs.pendingMobileStop(token))) await pending;
+          inputs.takeMobileInput(token);
+        }
+        return service.send(...args);
+      },
       stop: service.stop.bind(service),
       interrupt: service.interrupt.bind(service),
       releaseIdle: service.releaseIdle.bind(service),

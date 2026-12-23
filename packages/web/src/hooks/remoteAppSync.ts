@@ -117,8 +117,7 @@ export interface RemoteAppOptions {
 
 export function isStandaloneRoomEvent(event: MobileServerEvent): boolean {
   return (
-    event.type.startsWith("ccRoom.") ||
-    (event.type.startsWith("room.") && event.type !== "room.projects.ok") ||
+    (event.type.startsWith("session-v2/rooms/") && event.type !== "session-v2/rooms/projects/ok") ||
     ("target" in event && event.target?.kind === "room")
   );
 }

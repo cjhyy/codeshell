@@ -2,6 +2,7 @@
 export {
   SessionFileError,
   assertSessionFileId,
+  isHostQuickChatId,
   readSessionFile,
   readSessionFileSync,
   readSessionListState,

@@ -312,27 +312,27 @@ if (process.argv[3] === "utility" || process.argv[3] === "cli-utility") {
       op: "create",
       input: { cwd, name: "fixture" },
     })) as { id: string };
-    await phone({ type: "room.list" });
+    await phone({ type: "session-v2/rooms/list" });
     assert.ok(
-      output.some((e) => e.type === "room.list.ok" && e.rooms.some((r) => r.id === room.id)),
+      output.some((e) => e.type === "session-v2/rooms/list/ok" && e.rooms.some((r) => r.id === room.id)),
     );
     // Desktop is already waiting in a room that this phone has never opened.
     rooms.left("view");
     valid = false;
     await desktop({ op: "send", roomId: room.id, text: "needs-review" });
     await until(() =>
-      output.some((e) => e.type === "ccRoom.approvalRequest" && e.req.requestId === "offline-card"),
+      output.some((e) => e.type === "session-v2/rooms/cli/approvalRequest" && e.req.requestId === "offline-card"),
     );
     const catalog = async () => {
       const start = output.length;
-      await phone({ type: "room.list", includePendingApprovals: true });
+      await phone({ type: "session-v2/rooms/list", includePendingApprovals: true });
       const event = output
         .slice(start)
         .find(
           (e) =>
-            e.type === "room.list.ok" && e.rooms.some((r) => r.pendingApprovalIds !== undefined),
+            e.type === "session-v2/rooms/list/ok" && e.rooms.some((r) => r.pendingApprovalIds !== undefined),
         );
-      assert.ok(event?.type === "room.list.ok");
+      assert.ok(event?.type === "session-v2/rooms/list/ok");
       assert.ok(!JSON.stringify(event).includes("private-test-path"));
       return event.rooms.find((r) => r.id === room.id)?.pendingApprovalIds;
     };
@@ -341,13 +341,13 @@ if (process.argv[3] === "utility" || process.argv[3] === "cli-utility") {
     const inspect = async (roomId: string) => {
       const start = output.length;
       await phone({
-        type: "ccRoom.inspectApproval",
+        type: "session-v2/rooms/cli/inspectApproval",
         roomId,
         requestId: "offline-card",
         readId: "review-1",
       });
-      const event = output.slice(start).find((e) => e.type === "ccRoom.inspectedApproval");
-      assert.ok(event?.type === "ccRoom.inspectedApproval");
+      const event = output.slice(start).find((e) => e.type === "session-v2/rooms/cli/inspectedApproval");
+      assert.ok(event?.type === "session-v2/rooms/cli/inspectedApproval");
       assert.equal(event.roomId, roomId);
       assert.equal(event.readId, "review-1");
       return event.req;
@@ -364,7 +364,7 @@ if (process.argv[3] === "utility" || process.argv[3] === "cli-utility") {
     assert.equal(await desktop({ op: "approval", ...address }), null);
     assert.deepEqual(await catalog(), []);
     assert.equal(await inspect(room.id), undefined);
-    const packet = { type: "room.send", roomId: room.id, clientMessageId: "once", text: "first" };
+    const packet = { type: "session-v2/rooms/send", roomId: room.id, clientMessageId: "once", text: "first" };
     await phone(packet);
     await phone(packet);
     assert.equal(observed().filter((l) => l === "send first").length, 1);
@@ -390,7 +390,7 @@ if (process.argv[3] === "utility" || process.argv[3] === "cli-utility") {
     doc = new AbortController();
     generation++;
     const request = phone({
-      type: "ccRoom.openSession",
+      type: "session-v2/rooms/cli/openSession",
       kind: "claude-code",
       mode: "bypassPermissions",
       sessionId,
@@ -398,15 +398,15 @@ if (process.argv[3] === "utility" || process.argv[3] === "cli-utility") {
       requestId: "open-1",
     });
     const settled = request.catch(() => {});
-    await until(() => output.some((e) => e.type === "ccRoom.approvalRequest"));
-    const card = [...output].reverse().find((e) => e.type === "ccRoom.approvalRequest");
-    assert.ok(card?.type === "ccRoom.approvalRequest");
+    await until(() => output.some((e) => e.type === "session-v2/rooms/cli/approvalRequest"));
+    const card = [...output].reverse().find((e) => e.type === "session-v2/rooms/cli/approvalRequest");
+    assert.ok(card?.type === "session-v2/rooms/cli/approvalRequest");
     valid = false;
     rooms.left("view");
     await settled;
     await assert.rejects(
       phone({
-        type: "ccRoom.respondApproval",
+        type: "session-v2/rooms/cli/respondApproval",
         roomId: card.roomId,
         requestId: card.req.requestId,
         decision: { behavior: "allow" },
@@ -430,7 +430,7 @@ if (process.argv[3] === "utility" || process.argv[3] === "cli-utility") {
     assert.equal(observed().filter((l) => l === "send crash-during-write").length, 1);
     assert.ok(
       output.some(
-        (e) => e.type === "room.error" && e.clientMessageId === "uncertain-once" && e.uncertain,
+        (e) => e.type === "session-v2/rooms/error" && e.clientMessageId === "uncertain-once" && e.uncertain,
       ),
     );
     const linked = (await desktop({
@@ -576,7 +576,7 @@ if (process.argv[3] === "utility" || process.argv[3] === "cli-utility") {
       assert.equal(await desktop({ op: "send", roomId: room.id, text: "from-workbench" }), true);
       await settled(room.id, 1);
       const packet = {
-        type: "room.send",
+        type: "session-v2/rooms/send",
         roomId: room.id,
         text: "from-phone",
         clientMessageId: "dk10-once",
@@ -585,7 +585,7 @@ if (process.argv[3] === "utility" || process.argv[3] === "cli-utility") {
       await settled(room.id, 2);
       const accepted = () =>
         output.filter(
-          (event) => event.type === "room.accepted" && event.clientMessageId === "dk10-once",
+          (event) => event.type === "session-v2/rooms/accepted" && event.clientMessageId === "dk10-once",
         ).length;
       assert.equal(accepted(), 1);
       await desktop({ op: "close", roomId: room.id });

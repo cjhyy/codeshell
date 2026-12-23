@@ -91,7 +91,7 @@ function feedItems(
 }
 
 /** A Hub whose durable record and run state are configured per connection. */
-async function hubFixture() {
+async function hubFixture(holdProjects = false) {
   environment();
   const state = {
     completed: new Set<string>(),
@@ -126,6 +126,7 @@ async function hubFixture() {
   };
   Socket.respond = (request) => {
     const { id, method, params } = request;
+    if (method === "session-v2/projects/list" && holdProjects) return;
     if (method === "initialize" && state.oldHub)
       return { id, error: { code: -32601, message: "Method not found" } };
     if (method === "session-v2/sessions/submitInput" || method === "agent/run")
@@ -229,6 +230,60 @@ async function hubFixture() {
     first: Socket.instances[0]!,
   };
 }
+
+test("a Hub draft waits for this connection's projects before taking input", async () => {
+  const f = await hubFixture(true);
+  const projects = f.first.requests.find((r) => r.method === "session-v2/projects/list")!;
+  expect(projects).toBeDefined();
+  expect(f.app().connection).toBe("connecting");
+  expect(await f.canSend()).toBe(false);
+  expect(f.app().draft).toBe("follow-up");
+  expect(f.state.writes).toEqual([]);
+  await act(async () => {
+    f.first.deliver(f.hub.answer(projects));
+    await f.settle();
+  });
+  expect(f.app().connection).toBe("open");
+  expect(await f.canSend()).toBe(true);
+  expect(f.state.writes).toEqual(["session-v2/sessions/submitInput"]);
+});
+
+test.each([true, false])(
+  "a run ending prompts an exact receipt check even when idle arrives first (%s)",
+  async (idleFirst) => {
+    const f = await hubFixture();
+    const lookup = "session-v2/sessions/getInputReceipt";
+    const respond = Socket.respond!;
+    Socket.respond = (request, socket) =>
+      request.method === lookup ? undefined : respond(request, socket);
+    const sessionId = f.app().activeId;
+    expect(await f.canSend()).toBe(true);
+    const submit = f.first.requests.find((r) => r.method === "session-v2/sessions/submitInput")!;
+    const { input: _input, channel: _channel, ...key } = submit.params;
+    const checks = () => f.first.requests.filter((r) => r.method === lookup);
+    await f.status(f.first, sessionId, true, 2);
+    const unknown = () =>
+      act(async () => {
+        f.first.deliver({ id: submit.id, result: { receipt: { ...key, status: "unknown" } } });
+        await f.settle();
+      });
+    if (!idleFirst) await unknown();
+    await f.status(f.first, "other", false, 3);
+    await f.status(f.first, sessionId, false, 1);
+    expect(checks()).toHaveLength(0);
+    await f.status(f.first, sessionId, false, 4);
+    if (idleFirst) await unknown();
+    await f.status(f.first, sessionId, false, 5);
+    expect(checks().map((r) => r.params)).toEqual([key]);
+    expect(f.app().uncertain).toBe(true);
+    await act(async () => {
+      f.first.deliver({ id: checks()[0]!.id, result: { ...key, status: "accepted", turnId: "t" } });
+      await f.settle();
+    });
+    expect(f.app().uncertain).toBe(false);
+    expect(f.state.writes).toEqual(["session-v2/sessions/submitInput"]);
+  },
+);
 
 test("a run that ended while disconnected is idle after reconnect without another status", async () => {
   const f = await hubFixture();

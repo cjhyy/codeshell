@@ -48,8 +48,8 @@ const source = `
     const sessionIndicesRef=React.useRef(sessionIndices);sessionIndicesRef.current=sessionIndices;
     const [quickChatSessions,setQuickChatSessions]=React.useState({});
     const quickChatSessionsRef=React.useRef(quickChatSessions);quickChatSessionsRef.current=quickChatSessions;
-    const controls={gitReviewAvailable:false,engineToBucketRef:React.useRef(new Map()),setPermissionOverrides:noop,setModelOverrides:noop,
-      defaultPermissionMode:'default',quickChatDefaultModelKey:null,resolveEngineSessionIdForBucket:bucket=>bucket.endsWith('parent-b')?'parent-b':'parent-a',
+    const controls={gitReviewAvailable:false,engineToBucketRef:React.useRef(new Map()),
+      resolveEngineSessionIdForBucket:bucket=>bucket.endsWith('parent-b')?'parent-b':'parent-a',
       dispatch:noop,approvalBucketsRef:React.useRef(new Map()),setApprovalQueue:noop,setApproval:noop,setBusyForKey:noop};
     const stream={runningBucketRef:React.useRef(null),coalescersRef:React.useRef(new Map()),coalescerSeqRef:React.useRef(new Map()),appliedSeqRef:React.useRef(new Map())};
     const panels=usePanelBuckets({sessions:{activeBucket,activeProjectId:'project',activeBucketRef,sessionIndices,sessionIndicesRef,setSessionIndices,
@@ -78,9 +78,9 @@ const source = `
         panelWidth={paneWidth} beginPanelResize={noop} onAttachImage={noop} anchorsByBucket={panels.anchorsByBucket} removeAnchor={panels.removeAnchor}
         updateAnchorComment={panels.updateAnchorComment} resolveEngineSessionIdForBucket={controls.resolveEngineSessionIdForBucket}
         quickChatSessions={quickChatSessions} mainChat={{}} setBusyForKey={noop} busyKeys={new Set()} approvalForBucket={()=>null} noRepoCwd={null}
-        permissionOverrides={{}} defaultPermissionMode="default" modelOverrides={{}} defaultSessionModelKey={null} defaultActiveModelKey={null}
-        quickChatDrafts={{}} quickChatAttachments={{}} modelOptions={[]} imageDetail={undefined} setQuickChatPermission={noop} setQuickChatModel={noop}
-        ensureQuickChatSession={noop} cleanupQuickChatPanelSession={noop} restartQuickChatSession={noop} setQuickChatDraft={noop} setQuickChatAttachmentState={noop}
+        permissionOverrides={{}} defaultPermissionMode="default" modelOverrides={{}} defaultSessionModelKey={null}
+        quickChatDrafts={{}} quickChatAttachments={{}} imageDetail={undefined}
+        ensureQuickChatSession={noop} restartQuickChatSession={noop} setQuickChatDraft={noop} setQuickChatAttachmentState={noop}
         sendQuickChat={noop} stop={noop} handleAskUserAnswer={noop} decideEnvelope={noop}/>
     </main>;
   }

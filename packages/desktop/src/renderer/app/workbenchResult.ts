@@ -2,6 +2,12 @@ import type { useToast } from "../ui/ToastProvider";
 import type { useT } from "../i18n/I18nProvider";
 import { playThemeSound } from "../theme-audio";
 
+/** The turn a send was accepted as. Undefined for a reply that ends its run. */
+export function acceptedTurnId(result: unknown): string | undefined {
+  const { accepted, turnId } = (result ?? {}) as { accepted?: unknown; turnId?: unknown };
+  return accepted === true && typeof turnId === "string" ? turnId : undefined;
+}
+
 export function reportRunResult(
   r: unknown,
   continueGoal: boolean | undefined,

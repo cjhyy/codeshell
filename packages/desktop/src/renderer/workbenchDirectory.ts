@@ -1,6 +1,8 @@
+import { withCurrentProjection } from "../shared/current-projection.js";
+import type { Hello } from "@cjhyy/code-shell-session-client";
 import type { SessionDirectoryEntry, SessionMetaPatch } from "@cjhyy/code-shell-core/session-v2";
 import { NO_REPO_KEY, type SessionIndex, type SessionSummary } from "../shared/workbench-session";
-import { withCurrentProjection, workbenchClient } from "./session-connection";
+import { workbenchClient } from "./session-connection";
 
 type Selection = { read(): string | null; write(id: string | null): void };
 type Index = Record<string, SessionIndex>;
@@ -38,6 +40,9 @@ export class WorkbenchDirectory {
   private scope = "";
   private drafts = new Map<string, { key: string; row: SessionSummary }>();
   private pendingArchive = new Set<string>();
+  private publishedOn?: Hello;
+  /** Only a successful listing can make a replacement port ready for queued work. */
+  connection = () => this.publishedOn;
   private reader?: { read: () => Promise<boolean>; pending?: Promise<boolean> };
   constructor(private readonly selection?: Selection) {}
   snapshot = () => this.indices;
@@ -94,15 +99,28 @@ export class WorkbenchDirectory {
     }
     return this.refresh();
   }
-  disconnect() {
+  /** Invalidate pending reads and force a fresh project reconciliation
+   * even if both ports report zero registered sessions. */
+  rebind() {
     this.attach(this.reader?.read);
+    this.scope = "";
+    this.publishedOn = undefined;
+  }
+  disconnect() {
+    this.rebind();
     this.previous = [];
     this.restore = true;
     this.drafts.clear();
     this.pendingArchive.clear();
     this.emit({});
   }
-  publish(rows: SessionDirectoryEntry[], unassigned?: string, projects?: readonly string[]) {
+  publish(
+    rows: SessionDirectoryEntry[],
+    unassigned?: string,
+    projects?: readonly string[],
+    revoked?: (id: string) => boolean,
+    connection?: Hello,
+  ) {
     const next: Index = Object.create(null);
     const keyFor = (id: string) => (id === unassigned ? NO_REPO_KEY : id);
     const available = projects && new Set(projects.map(keyFor));
@@ -112,11 +130,14 @@ export class WorkbenchDirectory {
     // scope still reconciles every row, including drafts, below.
     if (
       !this.restore &&
+      this.publishedOn === connection &&
       this.scope === scope &&
+      !(revoked && [...this.drafts.keys()].some(revoked)) &&
       this.previous.length === rows.length &&
       this.previous.every((r, i) => r === rows[i])
     )
       return;
+    this.publishedOn = connection;
     this.scope = scope;
     this.previous = rows;
     if (this.restore) {
@@ -151,7 +172,7 @@ export class WorkbenchDirectory {
       group(key).sessions.push(view);
     }
     for (const [id, draft] of this.drafts) {
-      if (available && !available.has(draft.key)) {
+      if (revoked?.(id) || (available && !available.has(draft.key))) {
         this.drafts.delete(id);
         continue;
       }

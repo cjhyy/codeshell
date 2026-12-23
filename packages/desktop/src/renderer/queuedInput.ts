@@ -21,6 +21,16 @@ export interface QueuedItem {
   clientMessageId: string;
   /** A reply may be delivered only to this open Goal question. */
   goalReplyKey?: string;
+  /** Sent into the running turn, but no reply says whether it arrived. Never resent by itself. */
+  unconfirmed?: true;
+  hostQueued?: true;
+  rejected?: true;
+  removable?: true;
+  retryable?: true;
+  /** Exists only until the first accepted input creates a directory row. */
+  awaitingRegistration?: true;
+  otherSender?: true;
+  paused?: true;
 }
 
 export type QueuedInputState = Record<string, QueuedItem[]>;
@@ -106,6 +116,25 @@ export function removeQueuedInputAt(
   if (rest.length === 0) delete next[bucket];
   else next[bucket] = rest;
   return { state: next, removed };
+}
+
+/** Mark one entry's delivery as unknown, or return it to the normal queue. */
+export function setQueuedInputUnconfirmed(
+  state: QueuedInputState,
+  bucket: string,
+  id: string,
+  unconfirmed: boolean,
+): QueuedInputState {
+  const list = state[bucket];
+  if (!list?.some((item) => item.id === id)) return state;
+  return {
+    ...state,
+    [bucket]: list.map((item) => {
+      if (item.id !== id) return item;
+      const { unconfirmed: _previous, ...rest } = item;
+      return unconfirmed ? { ...rest, unconfirmed: true as const } : rest;
+    }),
+  };
 }
 
 /**

@@ -1,3 +1,4 @@
+import { sessionQueue } from "./session-turn-queue.js";
 import { activeGoalStatus } from "./session-goal-status.js";
 import { randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
@@ -55,6 +56,7 @@ export type DirectoryView = DirectoryCandidate & {
 };
 /** One committed row. Listing trusts it; no Session file is opened. */
 export type DirectoryRow = {
+  queueVersion?: number;
   candidate: DirectoryCandidate;
   facts: DirectoryFacts;
   meta: ReturnType<typeof storedSessionMeta>;
@@ -63,6 +65,7 @@ export type DirectoryRow = {
   activity: { activity: number | null; firstMessage: string | null };
 };
 export type DirectorySnapshot = {
+  queueVersions?: Record<string, number>;
   epoch: string;
   hostId: string;
   sequence: number;
@@ -73,6 +76,7 @@ export type DirectorySnapshot = {
 type Settings = SessionV3Params<"session-v2/sessions/updateSettings">;
 type Meta = SessionV3Params<"session-v2/sessions/updateMeta">;
 export type DirectoryChange =
+  | { method: "queue"; input: SessionV3Params<"session-v2/sessions/queue"> }
   | { method: "updateSettings"; input: Settings }
   | { method: "updateMeta"; input: Meta };
 /** A Session whose committed directory facts just changed. */
@@ -92,6 +96,7 @@ export type DirectoryCommand =
       view: DirectoryView;
       change: DirectoryChange;
       principal: string;
+      ownership?: { owner: string; active: string[] };
       token?: string;
       permit?: Int32Array;
     };
@@ -146,6 +151,7 @@ export class SessionDirectoryQuery {
     private readonly now: () => number,
     /** Writer only: lift a verifiable output failure barrier before proving facts. */
     private readonly healOutput?: (sessionId: string, incarnation: string) => void,
+    private readonly deleting?: (id: string) => boolean,
   ) {}
 
   private registration(sessionId: string) {
@@ -156,6 +162,7 @@ export class SessionDirectoryQuery {
 
   /** Inside a writer transaction. Returns the project whose version moved. */
   refreshState(sessionId: string, advance = true) {
+    if (this.deleting?.(sessionId)) return;
     const row = this.healOutput && this.registration(sessionId);
     if (row) this.healOutput!(sessionId, row.incarnation);
     return recordDirectoryState(this.db, sessionId, this.current, advance);
@@ -207,8 +214,9 @@ export class SessionDirectoryQuery {
   private rows(projects: string[]): DirectoryAnswer {
     const rows: DirectoryRow[] = [];
     for (const project of projects) {
-      for (const row of this.db.all<Registration>(
-        "SELECT * FROM registered_sessions WHERE projectId=? ORDER BY sessionId",
+      for (const { queueVersion, ...row } of this.db.all<Registration & { queueVersion: number | null }>(
+        "SELECT r.*, q.version AS queueVersion FROM registered_sessions r LEFT JOIN session_turn_queue q " +
+          "USING(sessionId, incarnation) WHERE r.projectId=? ORDER BY r.sessionId",
         [project],
       )) {
         const state = directoryState(this.db, row);
@@ -218,6 +226,7 @@ export class SessionDirectoryQuery {
         // A rejected history stays hidden until a proof replaces it.
         if (known?.head.startsWith("damaged:")) continue;
         rows.push({
+          ...(queueVersion != null && { queueVersion }),
           candidate: {
             ...row,
             rootId: state.rootId,
@@ -297,11 +306,13 @@ export class SessionDirectoryQuery {
     view,
     change,
     principal,
+    ownership,
     token,
     permit,
   }: Extract<DirectoryCommand, { kind: "write" }>): DirectoryAnswer {
     const { projectId, sessionId, incarnation } = view;
-    const { hostId, operationId } = change.input;
+    const { hostId } = change.input;
+    if (this.deleting?.(sessionId)) return { kind: "busy" };
     // A write proves the Session's files first, like an open.
     this.refreshState(sessionId);
     const found = this.facts(view);
@@ -318,6 +329,15 @@ export class SessionDirectoryQuery {
     if (activity === "busy") return { kind: "busy" };
     const pending = this.archives.pending(sessionId);
     if (pending?.token !== token) return { kind: "busy" };
+    if (change.method === "queue") {
+      const { meta, source } = this.parts(found.row, found.facts);
+      if (meta.archivedAt !== undefined || source.origin === "cli-room" || sessionId.startsWith("qchat-"))
+        return { kind: "denied" };
+      const busy = view.pendingQuestions || view.pendingApprovals || (view.running ?? found.facts.running);
+      return sessionQueue(this.db, change.input, incarnation, principal, this.now(),
+        !!busy || !!found.facts.outputRecoveryIncomplete, ownership, permit);
+    }
+    const { operationId } = change.input;
     const target = { sessionId, projectId, incarnation, principal, operationId };
     const key = [sessionId, incarnation, principal, change.method, operationId];
     const where = "sessionId=? AND incarnation=? AND principal=? AND method=? AND operationId=?";

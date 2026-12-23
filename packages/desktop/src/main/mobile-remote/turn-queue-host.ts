@@ -22,7 +22,7 @@ import type {
 
 export type QueueableMobileSend = Extract<
   AuthenticatedMobileClientEvent,
-  { type: "chat.send" } | { type: "room.send" }
+  { type: "chat.send" } | { type: "session-v2/rooms/send" }
 >;
 type ChatSend = Extract<QueueableMobileSend, { type: "chat.send" }>;
 type QueueControl = Extract<
@@ -135,12 +135,12 @@ export async function submitThroughOriginalPath<R extends ReplyTransport>(
   let outcome: TurnQueueDispatchResult | undefined;
   const observe = (reply: MobileServerEvent): void => {
     if (outcome || !("clientMessageId" in reply) || reply.clientMessageId !== id) return;
-    if (reply.type === "chat.accepted" || reply.type === "room.accepted") outcome = { ok: true };
+    if (reply.type === "chat.accepted" || reply.type === "session-v2/rooms/accepted") outcome = { ok: true };
     else if (reply.type === "chat.uncertain")
       outcome = { ok: false, uncertain: true, message: reply.message };
-    else if (reply.type === "room.error" && reply.uncertain)
+    else if (reply.type === "session-v2/rooms/error" && reply.uncertain)
       outcome = { ok: false, uncertain: true, message: reply.message };
-    else if (reply.type === "error" || reply.type === "room.error")
+    else if (reply.type === "error" || reply.type === "session-v2/rooms/error")
       outcome = { ok: false, message: reply.message };
   };
   const intercepted = new Proxy(remote, {
@@ -233,7 +233,7 @@ export async function runQueuedDispatch(
 ): Promise<TurnQueueDispatchResult> {
   const { event } = dispatch;
   let ctx = deps.ctx;
-  if (!dispatch.detached && event.type !== "room.send")
+  if (!dispatch.detached && event.type !== "session-v2/rooms/send")
     return submitThroughOriginalPath(ctx.remote, event, (remote) =>
       deps.handle({ ...ctx, remote }, event),
     );
@@ -253,7 +253,7 @@ export async function runQueuedDispatch(
     if (dispatch.stopped()) failure = new QueuedAdmissionError(STOPPED_BEFORE_INPUT, true);
     else if (!deps.isTrustedDevice(dispatch.deviceId))
       failure = new QueuedAdmissionError(DEVICE_REVOKED, false);
-    else if (event.type === "room.send" && deps.roomMode(event.roomId) !== dispatch.roomMode)
+    else if (event.type === "session-v2/rooms/send" && deps.roomMode(event.roomId) !== dispatch.roomMode)
       failure = new QueuedAdmissionError(ROOM_MODE_CHANGED, false);
     else {
       try {
@@ -261,7 +261,7 @@ export async function runQueuedDispatch(
         sessionAuthority?.assertCurrent();
       } catch {
         failure = new QueuedAdmissionError(
-          event.type === "room.send" ? ROOM_TARGET_CHANGED : AUTHORITY_CHANGED,
+          event.type === "session-v2/rooms/send" ? ROOM_TARGET_CHANGED : AUTHORITY_CHANGED,
           false,
         );
       }
@@ -354,7 +354,7 @@ export class MobileTurnQueueHost {
                 clientMessageId: entry.clientMessageId,
               }
             : {
-                type: "room.accepted",
+                type: "session-v2/rooms/accepted",
                 roomId: target.roomId,
                 clientMessageId: entry.clientMessageId,
               },
@@ -469,7 +469,7 @@ export class MobileTurnQueueHost {
       assertTarget?: () => void;
     },
   ): Promise<boolean> {
-    if ((event.type !== "chat.send" && event.type !== "room.send") || event.queue !== true)
+    if ((event.type !== "chat.send" && event.type !== "session-v2/rooms/send") || event.queue !== true)
       return false;
     const viewerId = event.viewerId;
     const deviceId = event.deviceId;
@@ -488,22 +488,22 @@ export class MobileTurnQueueHost {
       roomMode = room.mode;
     }
     const stopped =
-      event.type === "room.send"
+      event.type === "session-v2/rooms/send"
         ? (roomRequest?.stopped ?? this.roomStopped(event.roomId))
         : undefined;
     const assertRoomTarget =
-      event.type === "room.send"
+      event.type === "session-v2/rooms/send"
         ? (roomRequest?.assertTarget ?? this.captureRoomTarget(event.roomId))
         : undefined;
     const receipt =
-      event.type === "room.send" ? roomInputReceipt(event, clientMessageId, deviceId) : undefined;
+      event.type === "session-v2/rooms/send" ? roomInputReceipt(event, clientMessageId, deviceId) : undefined;
     const identity = receipt?.clientIntentHash ?? fingerprint(event);
     const reject = (message: string, uncertain = false): void => {
       this.deps.remote.sendToViewer(
         viewerId,
-        event.type === "room.send"
+        event.type === "session-v2/rooms/send"
           ? {
-              type: "room.error",
+              type: "session-v2/rooms/error",
               roomId: event.roomId,
               clientMessageId,
               message,
@@ -517,8 +517,8 @@ export class MobileTurnQueueHost {
     const accept = () =>
       this.deps.remote.sendToViewer(
         viewerId,
-        event.type === "room.send"
-          ? { type: "room.accepted", roomId: event.roomId, clientMessageId }
+        event.type === "session-v2/rooms/send"
+          ? { type: "session-v2/rooms/accepted", roomId: event.roomId, clientMessageId }
           : { type: "chat.accepted", sessionId: event.sessionId, clientMessageId },
       );
     const answer = (found: TurnQueueLookup<QueuedTurn>): true => {
@@ -529,7 +529,7 @@ export class MobileTurnQueueHost {
         else accept();
       } else if (
         found.entry.status === "uncertain" ||
-        (event.type === "room.send" &&
+        (event.type === "session-v2/rooms/send" &&
           found.entry.transient &&
           found.entry.status === "dispatching")
       ) {
@@ -607,7 +607,7 @@ export class MobileTurnQueueHost {
       reject(`附件已失效，无法加入队列：${error instanceof Error ? error.message : String(error)}`);
       return true;
     }
-    if (event.type === "room.send") {
+    if (event.type === "session-v2/rooms/send") {
       try {
         await roomRequest?.authorize();
       } catch (error) {
@@ -740,7 +740,7 @@ export class MobileTurnQueueHost {
   before(event: AuthenticatedMobileClientEvent): void {
     if (event.type === "run.stop" && event.sessionId)
       this.pauseForStop({ kind: "session", sessionId: event.sessionId });
-    else if (event.type === "room.close") this.pauseForStop({ kind: "room", roomId: event.roomId });
+    else if (event.type === "session-v2/rooms/close") this.pauseForStop({ kind: "room", roomId: event.roomId });
   }
 
   /** Lifecycle signals observed after the original handler ran. */

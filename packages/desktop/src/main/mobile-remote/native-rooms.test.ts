@@ -6,7 +6,7 @@ test("only paired clients receive room lifecycle events, desktop still receives 
   const broadcasts: unknown[] = [];
   const sent: unknown[] = [];
   const room = { id: "r" };
-  const message = { type: "room.closed", roomId: room.id };
+  const message = { type: "session-v2/rooms/closed", roomId: room.id };
   const host = {
     remote: {
       createRooms({ publish }: { publish(event: unknown): void }) {

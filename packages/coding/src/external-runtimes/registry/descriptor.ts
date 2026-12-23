@@ -54,6 +54,8 @@ export interface ExternalRuntimeDescriptor {
   readonly nativeTools: "disabled" | "host-mapped";
   readonly instructions: "developer-per-thread" | "system-per-turn" | "unsupported";
   readonly capabilities: RuntimeCapabilities;
+  /** Host implementation flags. Never copied from a user description. */
+  readonly sessionOperations?: { readonly append: boolean };
   /**
    * ACP only. The description asks the Host to offer interactive form
    * questions. It is a request for review, never a grant: the Host issues

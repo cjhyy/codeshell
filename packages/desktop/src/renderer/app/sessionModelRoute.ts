@@ -44,6 +44,14 @@ export function noteDesktopModelChoice(
   desktopModelChoices.set(bucket, { key: modelKey, base });
 }
 
+/** Move the explicit-selection marker with its override when a panel gives a draft an id. */
+export function moveDesktopModelChoice(from: string, to: string): void {
+  const choice = desktopModelChoices.get(from);
+  if (!choice || from === to) return;
+  desktopModelChoices.set(to, choice);
+  desktopModelChoices.delete(from);
+}
+
 export function forgetDesktopModelChoice(bucket: string, modelKey?: string): void {
   if (modelKey === undefined || desktopModelChoices.get(bucket)?.key === modelKey)
     desktopModelChoices.delete(bucket);

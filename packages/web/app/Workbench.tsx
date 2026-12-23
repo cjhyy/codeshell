@@ -634,7 +634,7 @@ export function Workbench({
       composerHistory.reset();
       return;
     }
-    if (controller.send()) {
+    if (queueing ? controller.send({ queue: true }) : controller.send()) {
       composerHistory.reset();
       latest.resume();
     }
@@ -644,7 +644,8 @@ export function Workbench({
   const blockingApprovals = approvals.filter((approval) => !approval.asynchronous);
   // A busy conversation, or one with pending turns, accepts new turns only
   // through the Host FIFO; they never jump ahead of earlier queued turns.
-  const queuedCount = controller.turnQueue?.state?.entries.length ?? 0;
+  const queuedCount = controller.turnQueue?.state?.entries.filter(e =>
+    !controller.turnQueue?.move || e.status !== "failed").length ?? 0;
   const queueing = Boolean(controller.turnQueue?.canQueue) && (running || queuedCount > 0);
   const sendBlocked =
     connection !== "open" ||

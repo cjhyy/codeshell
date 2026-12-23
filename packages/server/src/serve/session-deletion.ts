@@ -9,6 +9,8 @@ export function createHubSessionDeletion(
   sessionRoot: string,
   workspace: string,
   busy: (sessionId: string) => boolean,
+  deleteParent?: (id: string, remove: () => Promise<void>) => Promise<void>,
+  deleteSession?: (id: string, remove: () => Promise<void>) => Promise<void>,
 ) {
   const deleting = new Set<string>();
   const preparations = new Map<string, number>();
@@ -51,11 +53,23 @@ export function createHubSessionDeletion(
         if (outcome.status !== "result" || (outcome.result as { ok?: unknown } | null)?.ok !== true)
           throw new SessionRequestError(503, "暂时无法关闭会话，请重试。");
       });
-      await withCurrentSession(async () => {
+      const removeFiles = () => withCurrentSession(async () => {
         requireIdle(sessionId);
-        await deleteSessionDir(sessionId, sessionRoot);
-        await cleanupSessionAttachments(workspace, sessionId);
+        // Keep the deletion fence until attachment cleanup has run. A later
+        // database failure may be recovered without the original state file.
+        const unlink = async () => {
+          await deleteSessionDir(sessionId, sessionRoot);
+          await cleanupSessionAttachments(workspace, sessionId);
+        };
+        if (deleteSession) await deleteSession(sessionId, unlink);
+        else await unlink();
       });
+      if (deleteParent) {
+        await withCurrentSession(async () => {
+          requireIdle(sessionId);
+          await deleteParent(sessionId, removeFiles);
+        });
+      } else await removeFiles();
     } finally {
       deleting.delete(sessionId);
     }

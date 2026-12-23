@@ -1,6 +1,6 @@
 import type { SessionInputKey } from "@cjhyy/code-shell-core/session-v2";
 
-type Intent = { key: SessionInputKey; digest: string };
+type Intent = { key: SessionInputKey; digest: string; draftId?: string };
 // Older profiles have the key and digest without a claim ID.
 type Attempt = Intent & { claimId?: string };
 type Claim = { status: "claimed" | "existing"; attempt: Attempt } | { status: "full" };

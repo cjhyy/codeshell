@@ -59,7 +59,7 @@ export async function handleRoomEvent(
     else ctx.remote.broadcast(serverEvent);
   };
   try {
-    if (event.type === "room.list") {
+    if (event.type === "session-v2/rooms/list") {
       const rooms = ctx.roomManager.listRooms().map((room) => ctx.roomToPublic(room));
       if (
         event.includePendingApprovals &&
@@ -68,22 +68,22 @@ export async function handleRoomEvent(
       ) {
         const pending = ctx.approvalBridge.pendingToolIdsByRoom();
         reply({
-          type: "room.list.ok",
+          type: "session-v2/rooms/list/ok",
           rooms: rooms.map((room) => ({
             ...room,
             pendingApprovalIds: room.open ? (pending.get(room.id) ?? []) : [],
           })),
         });
       } else {
-        ctx.remote.broadcast({ type: "room.list.ok", rooms });
+        ctx.remote.broadcast({ type: "session-v2/rooms/list/ok", rooms });
       }
       return;
     }
-    if (event.type === "room.projects") {
+    if (event.type === "session-v2/rooms/projects") {
       await ctx.sendProjectList(event.deviceId);
       return;
     }
-    if (event.type === "room.create") {
+    if (event.type === "session-v2/rooms/create") {
       const kind = event.kind ?? "claude-code";
       if (!ctx.roomModes) {
         if (event.permissionMode === "bypassPermissions")
@@ -109,11 +109,11 @@ export async function handleRoomEvent(
       const opened = ctx.roomManager.open(room.id);
       await ctx.opened?.(room.id, opened.status);
       ctx.remote.broadcast({
-        type: "room.list.ok",
+        type: "session-v2/rooms/list/ok",
         rooms: ctx.roomManager.listRooms().map((r) => ctx.roomToPublic(r)),
       });
       ctx.remote.broadcast({
-        type: "room.opened",
+        type: "session-v2/rooms/opened",
         roomId: room.id,
         status: opened.status,
         permissionMode: decided.mode,
@@ -121,29 +121,29 @@ export async function handleRoomEvent(
       });
       return;
     }
-    if (event.type === "room.open") {
+    if (event.type === "session-v2/rooms/open") {
       const res = ctx.roomManager.open(event.roomId);
       await ctx.opened?.(event.roomId, res.status);
       ctx.remote.broadcast({
-        type: "room.opened",
+        type: "session-v2/rooms/opened",
         roomId: event.roomId,
         status: res.status,
       });
       return;
     }
-    if (event.type === "room.close") {
+    if (event.type === "session-v2/rooms/close") {
       // RoomManager reports the end through onRoomEnded, which broadcasts
       // room.closed for this and every other close/exit path.
       ctx.roomManager.close(event.roomId);
       return;
     }
-    if (event.type === "room.send") {
+    if (event.type === "session-v2/rooms/send") {
       const clientMessageId =
         event.clientMessageId?.trim() ||
         `room:${event.roomId}:${Date.now().toString(36)}:${randomUUID().slice(0, 8)}`;
       if (clientMessageId.length > 200) {
         reply({
-          type: "room.error",
+          type: "session-v2/rooms/error",
           roomId: event.roomId,
           clientMessageId,
           message: "clientMessageId is too long",
@@ -153,7 +153,7 @@ export async function handleRoomEvent(
       const room = ctx.roomManager.getRoom(event.roomId);
       if (!room) {
         reply({
-          type: "room.error",
+          type: "session-v2/rooms/error",
           roomId: event.roomId,
           clientMessageId,
           message: "房间不存在",
@@ -246,7 +246,7 @@ export async function handleRoomEvent(
       } catch (error) {
         if ((error as { code?: unknown } | null)?.code !== ROOM_INPUT_ACCEPTED) throw error;
         reply({
-          type: "room.error",
+          type: "session-v2/rooms/error",
           roomId: event.roomId,
           clientMessageId,
           message: error instanceof Error ? error.message : String(error),
@@ -256,21 +256,21 @@ export async function handleRoomEvent(
       }
       if (!accepted) {
         reply({
-          type: "room.error",
+          type: "session-v2/rooms/error",
           roomId: event.roomId,
           clientMessageId,
           message: "房间未接收这条消息。请检查房间状态后手动重试。",
         });
         return;
       }
-      reply({ type: "room.accepted", roomId: event.roomId, clientMessageId });
+      reply({ type: "session-v2/rooms/accepted", roomId: event.roomId, clientMessageId });
       return;
     }
   } catch (err) {
     // The queue owns the draft and displays its failure. A transient/legacy
     // send still needs its correlated rejection to keep the caller's draft.
     if (ctx.detachedQueueSubmission && err instanceof RoomWriterOccupiedError) throw err;
-    if (event.type === "room.send" && err instanceof Error) {
+    if (event.type === "session-v2/rooms/send" && err instanceof Error) {
       // The app-server wraps a thread/resume RPC refusal. Only expose its bounded diagnostic.
       const conflict =
         /thread-store conflict: thread [a-zA-Z0-9_-]{1,128} already has an active writer/i.exec(
@@ -278,7 +278,7 @@ export async function handleRoomEvent(
         );
       if (err instanceof RoomWriterOccupiedError || conflict) {
         reply({
-          type: "room.error",
+          type: "session-v2/rooms/error",
           roomId: event.roomId,
           sessionId: event.expectedSessionId,
           clientMessageId: event.clientMessageId,
@@ -291,9 +291,9 @@ export async function handleRoomEvent(
       }
     }
     reply({
-      type: "room.error",
+      type: "session-v2/rooms/error",
       ...("roomId" in event ? { roomId: event.roomId } : {}),
-      ...(event.type === "room.create" && event.requestId ? { requestId: event.requestId } : {}),
+      ...(event.type === "session-v2/rooms/create" && event.requestId ? { requestId: event.requestId } : {}),
       message: err instanceof Error ? err.message : String(err),
       ...("clientMessageId" in event && typeof event.clientMessageId === "string"
         ? { clientMessageId: event.clientMessageId }

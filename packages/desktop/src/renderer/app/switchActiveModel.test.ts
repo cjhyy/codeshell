@@ -82,6 +82,50 @@ test("a composer pick is shown at once and written to the Host through sessions/
   expect(state.get()["p::bound"]).toBe("codex/gpt-6.4");
 });
 
+test("an immediate send after a settled pick checks stored settings before writing again", async () => {
+  const model = "codex/gpt-6.4";
+  let settings: { model?: string; effort?: string } = {};
+  let modelSource: "profile" | undefined;
+  const writes: string[] = [];
+  const host = historyBridge({
+    // An effective default alone is not an explicit choice.
+    rows: () => [{ id: "bound", updatedAt: 1, model, settings, modelSource }],
+    updateSettings(request) {
+      writes.push(request.operationId);
+      modelSource = undefined;
+      settings = { model: request.model ?? undefined, effort: request.effort ?? undefined };
+      return settings;
+    },
+  });
+  Object.assign(window.codeshell, { sessionV3: host.bridge });
+  const root = installDesktopSessions(host.bridge, Object.assign(new EventTarget(), { hidden: false }));
+  dispose = () => root.dispose();
+  await root.ready();
+  const save = (intent: "edit" | "confirm" = "confirm") =>
+    captureWorkbenchPort()!.configure("bound", "p", { model, effort: null }, intent);
+  // Picker committed, but the directory notification that retires the local
+  // edit has not arrived by the time the launch's capability read resolves.
+  await save("edit");
+  expect(writes).toHaveLength(1);
+  await save();
+  expect(writes).toHaveLength(1);
+  // A changed field must be cleared even though the model still matches.
+  settings = { model, effort: "high" };
+  await save();
+  expect(writes).toHaveLength(2);
+  expect(settings.effort).toBeUndefined();
+  // Confirm against explicit settings only. A profile source still needs
+  // clearing, and a later explicit edit still goes to the Host.
+  settings = {};
+  await save();
+  expect(writes).toHaveLength(3);
+  modelSource = "profile";
+  await save();
+  expect(writes).toHaveLength(4);
+  await save("edit");
+  expect(writes).toHaveLength(5);
+});
+
 test("a pick the Host does not store returns the composer to the Host's model", async () => {
   const { writes, save } = await connect(() => ({ model: "codex/gpt-6.3-astra" }));
   const state = overrides({ "p::bound": "codex/gpt-6.3-astra" });

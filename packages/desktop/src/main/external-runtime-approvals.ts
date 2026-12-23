@@ -15,6 +15,7 @@
  * transport underneath differs, so there is exactly one approval UI to keep
  * correct — a second one would drift, and the drift would be silent.
  */
+import { SessionApprovals } from "@cjhyy/code-shell-host/session-v2";
 import type { ExternalPromptOrigin } from "./external-runtime-approval-turn.js";
 import type { BrowserWindow } from "electron";
 import { randomUUID } from "node:crypto";
@@ -165,6 +166,7 @@ const LOG_RUNTIMES: Readonly<Record<string, ApprovalLogRuntime>> = Object.freeze
 });
 
 interface Pending {
+  requestId: string;
   origin?: ExternalPromptOrigin;
   sessionId: string;
   request: ExternalApprovalRequest;
@@ -216,11 +218,11 @@ export function settleWindowDecision(
 }
 
 export class ExternalRuntimeApprovals {
-  private readonly pending = new Map<string, Pending>();
+  private readonly pending = new SessionApprovals<Pending>("producer");
   private readonly observers = new Set<(event: ExternalApprovalEvent) => void>();
 
   hasPendingSession(sessionId: string): boolean {
-    return [...this.pending.values()].some((entry) => entry.sessionId === sessionId);
+    return this.pending.snapshot().some((entry) => entry.sessionId === sessionId);
   }
 
   constructor(
@@ -314,7 +316,8 @@ export class ExternalRuntimeApprovals {
         if (this.finish(requestId, withdrawn, "cancelled"))
           dlog("external-runtime", "approval.withdrawn", { sessionId, requestId });
       };
-      this.pending.set(requestId, {
+      this.pending.open({ sessionId, requestId }, {
+        requestId,
         sessionId,
         request,
         reportFailure,
@@ -353,7 +356,7 @@ export class ExternalRuntimeApprovals {
         });
         return;
       }
-      if (!this.pending.has(requestId)) return;
+      if (!this.pending.byRequest(requestId)) return;
       dlog("external-runtime", "approval.requested", {
         sessionId,
         requestId,
@@ -387,7 +390,7 @@ export class ExternalRuntimeApprovals {
     via?: ApprovalLogViaSource,
     unparsedAnswer?: string,
   ): boolean {
-    const entry = this.pending.get(requestId);
+    const entry = this.pending.byRequest(requestId);
     if (!entry) return false;
     if (callerWebContentsId !== undefined && entry.targetWebContentsId !== callerWebContentsId) {
       dlog("external-runtime", "approval.wrong_window", { requestId });
@@ -425,7 +428,7 @@ export class ExternalRuntimeApprovals {
     ownerWebContentsId: number,
     via?: ApprovalLogViaSource,
   ): boolean {
-    const entry = this.pending.get(requestId);
+    const entry = this.pending.byRequest(requestId);
     if (!entry || entry.sessionId !== sessionId || entry.targetWebContentsId !== ownerWebContentsId)
       return false;
     return this.settle(requestId, decision, ownerWebContentsId, via);
@@ -437,7 +440,8 @@ export class ExternalRuntimeApprovals {
    * promises pending would hold the tool calls open indefinitely.
    */
   cancelSession(sessionId: string): void {
-    for (const [requestId, entry] of [...this.pending]) {
+    for (const entry of this.pending.snapshot()) {
+      const { requestId } = entry;
       if (entry.sessionId !== sessionId) continue;
       this.finish(
         requestId,
@@ -449,7 +453,8 @@ export class ExternalRuntimeApprovals {
 
   /** Window teardown also retires prompts delivered through the fallback route. */
   cancelWindow(webContentsId: number): void {
-    for (const [requestId, entry] of [...this.pending]) {
+    for (const entry of this.pending.snapshot()) {
+      const { requestId } = entry;
       if (entry.targetWebContentsId !== webContentsId) continue;
       this.finish(
         requestId,
@@ -461,12 +466,12 @@ export class ExternalRuntimeApprovals {
 
   /** Reload recovery exposes only unresolved requests delivered to this window. */
   pendingForWindow(webContentsId: number) {
-    return [...this.pending].flatMap(([requestId, entry]) =>
+    return this.pending.snapshot().flatMap((entry) =>
       entry.targetWebContentsId === webContentsId
         ? [
             {
               sessionId: entry.sessionId,
-              requestId,
+              requestId: entry.requestId,
               request: entry.request,
               source: "external-runtime" as const,
             },
@@ -481,9 +486,9 @@ export class ExternalRuntimeApprovals {
    * renderer or a paired client: those see only their own window's prompts.
    */
   pendingAll(): ExternalPendingApproval[] {
-    return [...this.pending].map(([requestId, entry]) => ({
+    return this.pending.snapshot().map((entry) => ({
       sessionId: entry.sessionId,
-      requestId,
+      requestId: entry.requestId,
       request: entry.request,
       createdAt: entry.createdAt,
       expiresAt: entry.expiresAt,
@@ -507,9 +512,8 @@ export class ExternalRuntimeApprovals {
   }
 
   private takePending(requestId: string): Pending | undefined {
-    const entry = this.pending.get(requestId);
-    if (!entry) return undefined;
-    this.pending.delete(requestId);
+    const entry = this.pending.byRequest(requestId);
+    if (!entry || !this.pending.take(entry)) return undefined;
     clearTimeout(entry.timer);
     entry.signal?.removeEventListener("abort", entry.withdraw);
     return entry;
@@ -522,14 +526,14 @@ export class ExternalRuntimeApprovals {
     via?: ApprovalLogViaSource,
   ): boolean {
     const timedOut = cause === "timed_out";
-    const entry = this.pending.get(requestId);
+    const entry = this.pending.byRequest(requestId);
     if (!entry) return false;
     if (cause !== "cancelled" && entry.signal?.aborted) {
       // An earlier abort listener can reenter before this prompt's listener runs.
       entry.withdraw();
       return false;
     }
-    this.takePending(requestId);
+    if (!this.takePending(requestId)) return false;
     entry.resolve(
       deliveredDecision(
         entry.reportFailure && cause !== "answered" ? { ...decision, failure: cause } : decision,
@@ -591,7 +595,7 @@ export class ExternalRuntimeApprovals {
   private notify(event: ExternalApprovalEvent): void {
     const first = this.deps.onPendingChange;
     for (const observer of first ? [first, ...this.observers] : [...this.observers]) {
-      if (event.type === "requested" && !this.pending.has(event.requestId)) break;
+      if (event.type === "requested" && !this.pending.byRequest(event.requestId)) break;
       try {
         observer(event);
       } catch (error) {

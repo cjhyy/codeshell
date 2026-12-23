@@ -33,6 +33,8 @@ const invalid = () => new DirectoryError(-32602, "会话目录参数无效");
 
 export interface DirectoryAuthority {
   principal: string;
+  /** Physical port, socket or selected phone view, never an individual RPC. */
+  connection?: AbortSignal;
   permit?: Int32Array;
   assertCurrent(): void;
   projects(id?: string): Promise<{ ids: string[]; scope: string }>;
@@ -68,6 +70,7 @@ export function directoryModels(
 
 export const directoryMethods = {
   list: "session-v2/sessions/list",
+  queue: "session-v2/sessions/queue",
   settings: "session-v2/sessions/updateSettings",
   meta: "session-v2/sessions/updateMeta",
   subscribe: "session-v2/sessions/subscribeDirectory",
@@ -76,6 +79,7 @@ export const directoryMethods = {
 
 export type DirectoryRead =
   | typeof directoryMethods.list
+  | typeof directoryMethods.queue
   | typeof directoryMethods.settings
   | typeof directoryMethods.meta;
 type List = SessionV3Params<typeof directoryMethods.list>;
@@ -110,6 +114,23 @@ export class SessionDirectoryService {
   // to whichever storage thread served the rows.
   private readonly secret = randomBytes(32);
   private readonly epoch = randomUUID();
+  private readonly holders = new WeakMap<AbortSignal, string>();
+  private readonly active = new Set<string>([this.epoch]);
+
+  private queueOwnership(connection?: AbortSignal) {
+    let owner: string = this.epoch;
+    if (connection) {
+      if (connection.aborted) throw denied();
+      owner = this.holders.get(connection) ?? randomUUID();
+      if (!this.active.has(owner)) {
+        this.active.add(owner);
+        this.holders.set(connection, owner);
+        connection.addEventListener("abort", () => this.active.delete(owner), { once: true });
+      }
+    }
+    // Old processes cannot reconstitute a live owner from a stored token.
+    return { owner, active: [...this.active] };
+  }
 
   constructor(
     private readonly deps: {
@@ -195,6 +216,8 @@ export class SessionDirectoryService {
     if ("projectId" in input) return this.listing(authority, input.projectId, input);
     const projectId = await this.deps.project(input.sessionId);
     if (!projectId) throw denied();
+    if ("action" in input)
+      return this.run(authority, projectId, { method: "queue", input });
     const change: DirectoryChange =
       method === directoryMethods.settings
         ? {
@@ -213,17 +236,19 @@ export class SessionDirectoryService {
     const answer = await this.deps.request({ kind: "rows", projects });
     if (answer?.kind !== "rows") throw busy();
     const { hostId, versions, sequence } = answer;
+    const queueVersions: Record<string, number> = Object.create(null);
     const byProject = new Map<string, SessionDirectoryEntry[]>(projects.map((id) => [id, []]));
     for (const row of answer.rows) {
       authority.assertCurrent();
       const view = await authority.present(row.candidate);
+      if (view && row.queueVersion) queueVersions[row.candidate.sessionId] = row.queueVersion;
       if (view) byProject.get(row.candidate.projectId)?.push(directoryRowEntry(hostId, view, row));
     }
     // Grants are rechecked after the rows: a revocation in between denies.
     if ((await authority.projects(projectId)).scope !== scope) throw denied();
     authority.assertCurrent();
     const sessions = [...byProject.values()].flatMap((rows) => rows.sort(pinnedFirst));
-    if (!list) return { hostId, epoch: this.epoch, scope, sequence, versions, sessions };
+    if (!list) return { hostId, epoch: this.epoch, scope, sequence, versions, sessions, queueVersions };
     const { projectId: id, limit = 64, includeArchived = false, cursor } = list;
     if (list.hostId !== hostId || projects.length !== 1 || projects[0] !== id) throw denied();
     const directoryVersion = versions[id]!;
@@ -300,7 +325,8 @@ export class SessionDirectoryService {
         authority.assertCurrent();
         const model =
           change?.method === "updateSettings" ? (change.input.model ?? undefined) : undefined;
-        const grant = await authority.authorize(row, !!change, model);
+        const inspecting = change?.method === "queue" && change.input.action.kind === "read";
+        const grant = await authority.authorize(row, !!change && !inspecting, model);
         if (!grant) throw denied();
         if (change) {
           registration ??= row.incarnation;
@@ -320,6 +346,7 @@ export class SessionDirectoryService {
                 view,
                 change,
                 principal: authority.principal,
+                ...(change.method === "queue" && { ownership: this.queueOwnership(authority.connection) }),
                 token,
                 permit: authority.permit,
               }
@@ -358,9 +385,9 @@ export class SessionDirectoryService {
             return result;
           case "result":
             token = undefined;
-            if (change) {
+            if (change && !inspecting) {
               for (const notify of listeners.get(change.input.hostId) ?? []) notify(projectId);
-              this.deps.changed?.(change.input.sessionId);
+              if (change.method !== "queue") this.deps.changed?.(change.input.sessionId);
             }
             return result.result;
           default:

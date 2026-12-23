@@ -96,7 +96,6 @@ async function mount(read: Read) {
       setGoalOverrides: noop,
       modelOverrides: {},
       setModelOverrides: noop,
-      quickChatDefaultModelKey: null,
       workbenchModelRoute: (target) =>
         target === bucket ? { key: "fixture-native" } : { reason: "reselect" },
       externalHandoffPending: false,

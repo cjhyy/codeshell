@@ -34,6 +34,8 @@ function builtin(
     nativeTools: "host-mapped",
     instructions: id === "codex" ? "developer-per-thread" : "system-per-turn",
     capabilities: Object.freeze(capabilities),
+    // Protocol steer currently serves running Goal answers only.
+    sessionOperations: Object.freeze({ append: false }),
   });
 }
 

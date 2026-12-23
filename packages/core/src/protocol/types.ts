@@ -418,7 +418,11 @@ export interface CancelParams {
   reason?: string;
   /** Cancel only the matching active input; preserve other queued turns. */
   expectedClientMessageId?: string;
-  /** If supplied, also require this exact physical run. */
+  /**
+   * With `expectedClientMessageId`, also require this exact physical run.
+   * Alone: stop the whole session, unless a newer run already replaced this one
+   * (then nothing changes and the reply is `stopped: false`).
+   */
   expectedRunId?: string;
 }
 

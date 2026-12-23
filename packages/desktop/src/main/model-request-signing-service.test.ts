@@ -106,6 +106,30 @@ test("Desktop never silently accepts plaintext as encrypted request custody", as
   await expect(service.sign(input)).rejects.toThrow("requires encryption");
 });
 
+test("Host Quick Chat signing awaits the active run before and after signing", async () => {
+  const { root, sessions, input } = fixture();
+  const request = {
+    ...input,
+    subject: { ...input.subject, ephemeral: true, sessionId: "qchat-host-child" },
+  };
+  const checks: boolean[] = [];
+  const service = createDesktopModelRequestSigner({
+    hostDirectory: join(root, "host"), sessionStorageDir: sessions,
+    cipher: cipher(), encryptionAvailable: () => false,
+    hasActiveEphemeralOwner: async (sessionId) => {
+      expect(sessionId).toBe(request.subject.sessionId);
+      return checks.shift() ?? false;
+    },
+  });
+  await expect(service.sign(request)).rejects.toThrow("no longer active");
+  checks.push(true, false);
+  await expect(service.sign(request)).rejects.toThrow("owner changed");
+  checks.push(true, true);
+  expect((await service.sign(request)).custodyMode).toBe("ephemeral-memory");
+  expect(checks).toEqual([]);
+  expect(existsSync(join(root, "host"))).toBe(false);
+});
+
 test("ephemeral signing is pinned to native ownership and the worker generation", async () => {
   const { root, sessions, input } = fixture();
   let active = false;

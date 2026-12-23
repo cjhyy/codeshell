@@ -1,3 +1,4 @@
+import { noteExternalRuntimeStopped } from "../externalRuntimeRun";
 import { advanceAutoCompaction, type AutoCompaction } from "./autoCompaction";
 import { useEffect, useRef, useState } from "react";
 import { playThemeSound } from "../theme-audio";
@@ -67,14 +68,12 @@ interface Params {
   sessions: {
     setQueuedInputs: Dispatch<SetStateAction<QueuedInputState>>;
     setUnreadBuckets: Dispatch<SetStateAction<Set<string>>>;
-    setQuickChatSessions: Dispatch<SetStateAction<Record<string, QuickChatSessionRef>>>;
     setCollapsedProjects: Dispatch<SetStateAction<Set<string>>>;
     setRevealedSessionIds: Dispatch<SetStateAction<Record<string, string>>>;
   };
   activity: {
     setBusyForKey: (key: string, value: boolean) => void;
     setLifecycle: Dispatch<SetStateAction<string | null>>;
-    setBusyKeys: Dispatch<SetStateAction<Set<string>>>;
   };
 }
 
@@ -117,11 +116,10 @@ export function useHostSubscriptions({
   const {
     setQueuedInputs,
     setUnreadBuckets,
-    setQuickChatSessions,
     setCollapsedProjects,
     setRevealedSessionIds,
   } = sessions;
-  const { setBusyForKey, setLifecycle, setBusyKeys } = activity;
+  const { setBusyForKey, setLifecycle } = activity;
   const pendingApprovalIdsRef = useRef(new Set<string>());
   const coreApprovalIdsRef = useRef(new Set<string>());
   const externalRuntimeSessionIdsRef = useRef(new Set<string>());
@@ -332,6 +330,10 @@ export function useHostSubscriptions({
         ownsCurrentTurn
       ) {
         setBusyForKey(target, false);
+        // An external turn that did not complete may have lost its backend. The
+        // next send starts it again instead of writing into a stopped runtime.
+        if (env.sessionId && (event.type === "error" || event.reason !== "completed"))
+          noteExternalRuntimeStopped(env.sessionId);
         const sound =
           event.type === "error" ||
           event.reason?.endsWith("error") ||
@@ -835,30 +837,6 @@ export function useHostSubscriptions({
     const offStatus = window.codeshell.onStatus((evt) => {
       window.codeshell.log("status", evt as Record<string, unknown>);
     });
-    const expireQuickChatSessions = (): void => {
-      const live = Object.values(quickChatSessionsRef.current);
-      if (live.length === 0) return;
-      const detail = t("panels.quickChat.contextExpired");
-      const next = { ...quickChatSessionsRef.current };
-      for (const session of live) {
-        next[session.key] = {
-          ...session,
-          status: "error",
-          error: { message: detail },
-        };
-        engineToBucketRef.current.delete(session.sessionId);
-      }
-      if (live.some((session) => session.bucket === runningBucketRef.current)) {
-        runningBucketRef.current = null;
-      }
-      quickChatSessionsRef.current = next;
-      setQuickChatSessions(next);
-      setBusyKeys((previous) => {
-        const updated = new Set(previous);
-        for (const session of live) updated.delete(session.bucket);
-        return updated;
-      });
-    };
     const offExternalSessionState = window.codeshell.externalRuntime?.onSessionState?.(
       ({ sessionId, active }) => {
         if (active) externalRuntimeSessionIdsRef.current.add(sessionId);
@@ -907,13 +885,9 @@ export function useHostSubscriptions({
       }
       if (evt.type === "restarted") setLifecycle("Agent restarted.");
       else if (evt.type === "gave_up") {
-        expireQuickChatSessions();
         setLifecycle("Agent crashed too many times. Quit and reopen.");
       } else if (evt.type === "exited") {
-        // Quick Chat transcripts intentionally never touch disk, so a worker
-        // exit invalidates their context even when the process exited cleanly.
-        // Keep the panel visible, but require an explicit fresh fork/blank chat.
-        expireQuickChatSessions();
+        // The Host owns Quick Chat history across executor restarts.
         if (evt.code === 0) setLifecycle(null);
         else setLifecycle(`Agent exited (code ${evt.code}).`);
         // Do NOT clear engineToBucketRef here. The worker exits cleanly after

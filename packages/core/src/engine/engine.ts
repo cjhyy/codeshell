@@ -55,6 +55,7 @@ import {
 } from "../session/usage.js";
 import {
   enqueueSteerItem,
+  hasSteerItem,
   consumeSteerItems,
   removeSteerItem,
   type SteerItem,
@@ -1148,6 +1149,14 @@ export class Engine {
       });
       return { accepted: false, id: entryId };
     }
+    // A host that lost the reply may deliver the same message again.
+    if (
+      hasSteerItem(q, entryId, clientMessageId) ||
+      (clientMessageId && this.activeRunSession?.transcript.hasClientMessageId(clientMessageId))
+    ) {
+      logger.info("steer.enqueue.duplicate_ignored", { sessionId, id: entryId, clientMessageId });
+      return { accepted: true, id: entryId };
+    }
     const next = enqueueSteerItem(q, entryId, text, clientMessageId, attachments);
     if (next === q) return { accepted: false, id: entryId }; // blank text dropped
     this.steerQueueBySid.set(sessionId, next);
@@ -1596,6 +1605,7 @@ export class Engine {
       this.config.browserVisibility ?? "full",
       this.config.origin === "automation" && !!options?.pendingHostInput,
     );
+    let startAnnounced = false;
     const wrappedOnStream = buildWrappedOnStream({
       outputJournal: createRunOutputJournalPolicy(
         this.sessionManager,
@@ -1607,6 +1617,7 @@ export class Engine {
         event = runTiming.prepareEvent(display(event));
         event = this.goalControl.meter?.decorate(event) ?? event;
         event = turnOutcome?.prepareEvent(event, modelStop) ?? event;
+        if (event.type === "session_started") startAnnounced = true;
         return event.type === "session_started"
           ? { ...event, runId, previousRunId, clientMessageId }
           : event;
@@ -1744,6 +1755,15 @@ export class Engine {
       sealForFinalization: () =>
         toolCtx.operations?.controller.sealForFinalization(session.state.sessionId),
       persistFinalRunState: (state) => this.persistFinalRunState(state),
+      announceStart: () => {
+        if (startAnnounced || pendingRunInput) return;
+        const seed = {
+          tokens: session.state.contextUsageAnchor?.promptTokens ?? 0,
+          source: "heuristic_estimate",
+          confidence: "low",
+        } as const;
+        wrappedOnStream(sessionStartedEvent(session.state, seed, !resumedFromDisk));
+      },
     });
     this.failClaimedRun = failClaimedRun;
     const sessionLifetime = await this.openSessionLifetime(
@@ -2899,7 +2919,7 @@ export class Engine {
         configVersion: this.lastAppliedConfigVersion,
         provider: llmClient.provider,
         model: llmClient.model,
-        ...(session.transcript.isPersistent()
+        ...(!requestSubject.ephemeral && session.transcript.isPersistent()
           ? {
               ensureDurableOwner: () =>
                 assertDurableRequestOwner(requestSubject, this.sessionManager.getStorageDir()),

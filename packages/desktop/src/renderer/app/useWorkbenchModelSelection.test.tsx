@@ -3,6 +3,9 @@ import { act } from "react";
 import type { ExternalRuntimeModelEntry } from "../../shared/external-runtime-models";
 import type { RendererConfigurationTarget } from "../../shared/renderer-configuration";
 import { ensureMiniDom, renderHook } from "../test-utils/renderHook";
+import { useSessionCapabilities } from "./useSessionCapabilities";
+import { installDesktopSessions } from "../session-connection";
+import { historyBridge } from "../../../scripts/history-page-fixture";
 import { useWorkbenchModelSelection } from "./useWorkbenchModelSelection";
 
 const row: ExternalRuntimeModelEntry = {
@@ -136,5 +139,48 @@ test("a round trip, canceled menu, revoked observation and superseding intent di
     expect(f.commit.mock.calls).toEqual([[native]]);
   } finally {
     await f.hook.unmount();
+  }
+});
+
+test("an empty or failed inventory cannot grant capabilities, nor can a late prior binding", async () => {
+  const late = Promise.withResolvers<void>();
+  let calls = 0;
+  const h = historyBridge({
+    rows: () => [],
+    async read(method) {
+      if (method === "session-v2/sessions/runtimeCapabilities" && ++calls === 1) await late.promise;
+    },
+  });
+  const modelInfo = mock(async () => { throw Error("catalog offline"); });
+  let invalidate = () => {};
+  Object.defineProperty(window, "codeshell", {
+    configurable: true,
+    value: {
+      sessionV3: h.bridge,
+      externalRuntime: { modelInfo, onCatalogChanged(cb: () => void) { invalidate = cb; } },
+    },
+  });
+  const shell = installDesktopSessions(h.bridge, new EventTarget() as Document);
+  await shell.ready();
+  let model = "codex/test";
+  const hook = await renderHook(() => useSessionCapabilities(a, model, true, 1));
+  try {
+    expect(hook.result.current).toBeUndefined();
+    model = "fixture-native";
+    await hook.rerender();
+    expect(hook.result.current).toMatchObject({ handoff: false, goal: true, append: true });
+    await act(async () => { late.resolve(); await late.promise; });
+    expect(hook.result.current?.handoff).toBe(false);
+    model = "codex/test";
+    await hook.rerender();
+    await act(async () => invalidate());
+    expect(hook.result.current).toMatchObject({
+      handoff: true, goal: true, append: false, permissionModes: ["default", "plan"],
+    });
+    expect(calls).toBe(4);
+    expect(modelInfo).not.toHaveBeenCalled();
+  } finally {
+    await hook.unmount();
+    shell.dispose();
   }
 });

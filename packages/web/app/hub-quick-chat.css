@@ -1,0 +1,63 @@
+.hub-quick-chat {
+  inline-size: min(38rem, calc(100vw - 2rem));
+  max-block-size: min(48rem, 90dvh);
+  overscroll-behavior: contain;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  padding: 18px;
+  box-shadow: var(--shadow);
+}
+.hub-quick-chat[open] {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.hub-quick-chat::backdrop {
+  background: rgb(10 16 28 / 35%);
+}
+.hub-quick-chat > header,
+.hub-quick-chat > footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.hub-quick-chat > header button {
+  font-size: 20px;
+  line-height: 1;
+  min-width: 32px;
+  min-height: 32px;
+}
+.hub-quick-chat > footer {
+  justify-content: flex-end;
+}
+.hub-quick-chat > p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.55;
+}
+.hub-quick-chat > p[role="status"] {
+  color: var(--text);
+}
+.hub-quick-chat > .transcript {
+  min-block-size: 4rem;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 4px;
+  text-align: start;
+}
+.composer .hub-quick-chat > textarea {
+  flex-shrink: 0;
+  width: 100%;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  padding: 12px;
+  border-radius: 10px;
+  resize: vertical;
+}
+.composer .hub-quick-chat > textarea:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}

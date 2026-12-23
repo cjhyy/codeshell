@@ -830,9 +830,9 @@ function roomHarness(kind: "claude-code" | "codex", assertAvailable?: () => void
     }
     await dispatches.settle();
   };
-  type RoomSend = Extract<AuthenticatedMobileClientEvent, { type: "room.send" }>;
+  type RoomSend = Extract<AuthenticatedMobileClientEvent, { type: "session-v2/rooms/send" }>;
   const send = (text: string, extra: Partial<RoomSend> = {}): RoomSend => ({
-    type: "room.send",
+    type: "session-v2/rooms/send",
     roomId: room.id,
     text,
     clientMessageId: `cm-${text}`,
@@ -876,7 +876,7 @@ test("background wait preserves the queued room input until the real turn bounda
   await h.host.queue.pumpAll();
   await h.settle();
   expect(h.host.queue.snapshot(h.target)).toEqual(before);
-  expect(h.sockets.of("room.error")).toHaveLength(0);
+  expect(h.sockets.of("session-v2/rooms/error")).toHaveLength(0);
   expect(h.agents[0]!.sent).toEqual(["first"]);
   h.agents[0]!.finish();
   await h.host.queue.pumpAll();
@@ -907,7 +907,7 @@ for (const kind of ["claude-code", "codex"] as const) {
       expect(h.agents[0]?.violations).toBe(0);
       expect(h.userLines()).toEqual(["one", "two", "three"]);
       // Deferred turns never act through the tab's current selection.
-      expect(h.sockets.of("room.accepted").map((item) => item.to)).toEqual([
+      expect(h.sockets.of("session-v2/rooms/accepted").map((item) => item.to)).toEqual([
         "viewer:phone-tab",
         "device:phone",
         "device:phone",
@@ -931,15 +931,15 @@ for (const kind of ["claude-code", "codex"] as const) {
       expect(
         h.sockets.sent
           .slice(before)
-          .filter((item) => item.event.type === "room.accepted" || item.event.type === "room.error")
+          .filter((item) => item.event.type === "session-v2/rooms/accepted" || item.event.type === "session-v2/rooms/error")
           .map((item) => item.event.type),
-      ).toEqual(["room.accepted"]);
+      ).toEqual(["session-v2/rooms/accepted"]);
       // The same intent id with other content is refused, not mistaken for it.
       await h.deliver(h.send("changed", { clientMessageId: "cm-once" }));
       await h.host.queue.pumpAll();
       await h.settle();
       expect(h.agents[0]?.sent).toEqual(["once"]);
-      expect(h.sockets.of("room.error").at(-1)?.event).toMatchObject({
+      expect(h.sockets.of("session-v2/rooms/error").at(-1)?.event).toMatchObject({
         clientMessageId: "cm-once",
       });
     });
@@ -1041,7 +1041,7 @@ for (const kind of ["claude-code", "codex"] as const) {
 
       h.restartQueue();
       await h.deliver(h.send("once"));
-      expect(h.sockets.of("room.error").at(-1)?.event).toMatchObject({
+      expect(h.sockets.of("session-v2/rooms/error").at(-1)?.event).toMatchObject({
         clientMessageId: "cm-once",
         uncertain: true,
       });
@@ -1072,7 +1072,7 @@ for (const kind of ["claude-code", "codex"] as const) {
         // completion signals instead of a fixed number of ticks.
         const accepted = h.sockets.until(
           (item) =>
-            item.event.type === "room.accepted" && item.event.clientMessageId === "cm-picture",
+            item.event.type === "session-v2/rooms/accepted" && item.event.clientMessageId === "cm-picture",
           start,
         );
         await h.host.submit(picture());
@@ -1094,14 +1094,14 @@ for (const kind of ["claude-code", "codex"] as const) {
         await h.deliver(picture());
         expect(h.agents.flatMap((agent) => agent.sent)).toEqual(sentBefore);
         expect(sentBefore.filter((text) => text.startsWith("picture"))).toHaveLength(1);
-        expect(h.sockets.of("room.accepted").at(-1)).toMatchObject({
+        expect(h.sockets.of("session-v2/rooms/accepted").at(-1)).toMatchObject({
           to: "viewer:phone-tab",
           event: { clientMessageId: "cm-picture" },
         });
-        expect(h.sockets.of("room.error")).toEqual([]);
+        expect(h.sockets.of("session-v2/rooms/error")).toEqual([]);
         expect(
           h.sockets
-            .of("room.accepted")
+            .of("session-v2/rooms/accepted")
             .filter(
               ({ event }) => "clientMessageId" in event && event.clientMessageId === "cm-picture",
             ),
@@ -1117,7 +1117,7 @@ for (const kind of ["claude-code", "codex"] as const) {
         expect(h.sockets.sent.slice(beforeCold)).toEqual([
           {
             to: "viewer:reconnected",
-            event: { type: "room.accepted", roomId: h.room.id, clientMessageId: "cm-picture" },
+            event: { type: "session-v2/rooms/accepted", roomId: h.room.id, clientMessageId: "cm-picture" },
           },
         ]);
         expect(h.host.queue.snapshot(h.target)).toMatchObject({ paused: "stopped", entries: [] });
@@ -1126,7 +1126,7 @@ for (const kind of ["claude-code", "codex"] as const) {
         h.uploads.add("up-changed");
         for (const event of [changed, { ...replay, text: "changed" }]) {
           await h.deliver(event);
-          expect(h.sockets.of("room.error").at(-1)?.event).toMatchObject({
+          expect(h.sockets.of("session-v2/rooms/error").at(-1)?.event).toMatchObject({
             clientMessageId: "cm-picture",
             message: expect.stringContaining("内容已改变"),
           });
@@ -1162,7 +1162,7 @@ for (const kind of ["claude-code", "codex"] as const) {
           if (change === "desktop-close") h.manager.close(h.room.id);
           else if (change === "phone-close")
             void h.deliver({
-              type: "room.close",
+              type: "session-v2/rooms/close",
               roomId: h.room.id,
               viewerId: "phone-tab",
               deviceId: "phone",
@@ -1172,7 +1172,7 @@ for (const kind of ["claude-code", "codex"] as const) {
         h.agents[0]!.finish();
         void h.host.queue.pumpAll();
         await h.sockets.until(
-          (item) => item.event.type === "room.error" && item.event.clientMessageId === "cm-photo",
+          (item) => item.event.type === "session-v2/rooms/error" && item.event.clientMessageId === "cm-photo",
           start,
         );
         await h.host.queue.pumpAll();
@@ -1199,7 +1199,7 @@ for (const kind of ["claude-code", "codex"] as const) {
         });
         await h.sockets.until(
           (item) =>
-            item.event.type === "room.accepted" && item.event.clientMessageId === "cm-photo",
+            item.event.type === "session-v2/rooms/accepted" && item.event.clientMessageId === "cm-photo",
           start,
         );
         const photos = h.agents.flatMap((agent) => agent.sent).filter((t) => t.startsWith("photo"));
@@ -1225,7 +1225,7 @@ for (const kind of ["claude-code", "codex"] as const) {
         await h.deliver(h.send("held"));
         if (source === "phone")
           await h.deliver({
-            type: "room.close",
+            type: "session-v2/rooms/close",
             roomId: h.room.id,
             viewerId: "phone-tab",
             deviceId: "phone",
@@ -1321,7 +1321,7 @@ test("a known writer refuses a direct continuation before touching its staged up
   expect(h.uploads.state("later")).toBe("ready");
   expect(h.agents[0]!.sent).toEqual(["first"]);
   expect(h.userLines()).toEqual(["first"]);
-  expect(h.sockets.of("room.error").at(-1)?.event).toMatchObject({
+  expect(h.sockets.of("session-v2/rooms/error").at(-1)?.event).toMatchObject({
     clientMessageId: packet.clientMessageId,
     message: "Original thread held by another writer",
   });
@@ -1350,7 +1350,7 @@ test("a refusal after handoff keeps the original receipt and stops automatic que
   expect(h.agents[0]!.sent).toEqual(["handed-off"]);
   expect(
     h.sockets
-      .of("room.accepted")
+      .of("session-v2/rooms/accepted")
       .filter(
         ({ event }) =>
           "clientMessageId" in event && event.clientMessageId === submitted.clientMessageId,
@@ -1358,7 +1358,7 @@ test("a refusal after handoff keeps the original receipt and stops automatic que
   ).toHaveLength(2);
 });
 
-for (const stop of ["thread_occupied", "room.close"] as const) {
+for (const stop of ["thread_occupied", "session-v2/rooms/close"] as const) {
   test(`a room ${stop} pauses a submission whose upload retention has not returned`, async () => {
     const h = roomHarness("codex");
     await h.deliver(h.send("first"));
@@ -1382,9 +1382,9 @@ for (const stop of ["thread_occupied", "room.close"] as const) {
     });
     const pending = h.deliver(packet);
     expect(h.host.queue.entries(h.target)).toHaveLength(0);
-    if (stop === "room.close") {
+    if (stop === "session-v2/rooms/close") {
       await h.deliver({
-        type: "room.close",
+        type: "session-v2/rooms/close",
         roomId: h.room.id,
         deviceId: "phone",
         viewerId: "phone-tab",
@@ -1409,7 +1409,7 @@ for (const stop of ["thread_occupied", "room.close"] as const) {
     });
     await h.sockets.until(
       ({ event }) =>
-        event.type === "room.accepted" && event.clientMessageId === packet.clientMessageId,
+        event.type === "session-v2/rooms/accepted" && event.clientMessageId === packet.clientMessageId,
     );
     expect(h.userLines()).toEqual(["first", "picture"]);
     expect(h.uploads.state("later")).toBe("gone");
@@ -1448,8 +1448,8 @@ test("a model switch during retain does not adopt the old phone draft", async ()
   expect((await h.manager.applySessionOpen(plan)).modelKey).toBe("codex/new-model");
   release();
   await pending;
-  expect(h.sockets.of("room.error").at(-1)?.event).toMatchObject({ clientMessageId: "cm-draft" });
-  expect(h.sockets.of("room.accepted")).toHaveLength(0);
+  expect(h.sockets.of("session-v2/rooms/error").at(-1)?.event).toMatchObject({ clientMessageId: "cm-draft" });
+  expect(h.sockets.of("session-v2/rooms/accepted")).toHaveLength(0);
   expect(h.userLines()).toEqual([]);
   expect(h.uploads.state("draft")).toBe("ready");
 });
@@ -1491,7 +1491,7 @@ test("an accepted room turn with an unknown terminal pauses successors without c
     entries: [{ text: "next" }],
   });
   await h.deliver(occupied);
-  expect(h.sockets.of("room.accepted")).toHaveLength(2);
+  expect(h.sockets.of("session-v2/rooms/accepted")).toHaveLength(2);
   expect(h.userLines()).toEqual(["accepted"]);
   await h.deliver({
     type: "queue.resume",
@@ -1508,5 +1508,5 @@ test("room delivery includes completion of a slow initial dispatch", async () =>
   await h.deliver(h.send("slow"));
   expect(h.host.queue.entries(h.target)).toHaveLength(0);
   expect(h.agents[0]?.sent).toEqual(["slow"]);
-  expect(h.sockets.of("room.accepted")).toHaveLength(1);
+  expect(h.sockets.of("session-v2/rooms/accepted")).toHaveLength(1);
 });

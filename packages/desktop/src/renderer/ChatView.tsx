@@ -1,4 +1,4 @@
-import { isExternalRuntimeModelKey } from "../shared/external-runtime-models";
+import type { SessionRuntimeCapabilities } from "@cjhyy/code-shell-core/session-v2";
 import { composerModelPolicy } from "./chat/composerModelPolicy";
 import React, {
   useCallback,
@@ -116,7 +116,7 @@ import { isDraftBucket } from "./transcripts";
 
 export interface AttachmentSelection {
   isCurrent: () => boolean;
-  prepare: () => { cwd: string; sessionId: string; quickChatClaimId?: string } | null;
+  prepare: () => { cwd: string; sessionId: string } | null;
   /**
    * Like prepare, but an existing Session whose workspace lookup is still
    * settling is awaited (bounded) instead of failing immediately.
@@ -124,7 +124,6 @@ export interface AttachmentSelection {
   prepareWhenReady?: () => Promise<{
     cwd: string;
     sessionId: string;
-    quickChatClaimId?: string;
   } | null>;
   updateAttachments: React.Dispatch<React.SetStateAction<ImageAttachment[]>>;
   appendImages: (
@@ -215,6 +214,7 @@ interface Props {
   queuedInputItems?: readonly (string | QueuedInputPreview)[];
   onClearQueuedInput?: () => void;
   onRemoveQueuedInput?: (index: number) => void;
+  onResendQueuedInput?: (index: number) => void;
   /** Interrupt the current turn and send the ENTIRE queue at once (merged).
    *  Replaces the old per-item promote — the user wants everything they queued
    *  to land in the next turn, not one message per turn. */
@@ -237,7 +237,6 @@ interface Props {
     cwd: string;
     sessionId: string;
     /** Ephemeral side-chat generation; main validates it before/after disk IO. */
-    quickChatClaimId?: string;
   } | null;
   /** Captures the main composer's live owner before any file read or compression. */
   onBeginAttachmentSelection?: () => AttachmentSelection | null;
@@ -270,6 +269,7 @@ interface Props {
   onModelPickerOpenChange?: (open: boolean) => void;
   sessionModelError?: string;
   selectedExternalModel?: ModelOption;
+  runtimeCapabilities?: SessionRuntimeCapabilities | null;
   activeModelKey: string | null;
   onModelChange: (
     opt: ModelOption,
@@ -370,6 +370,7 @@ export function ChatView({
   queuedInputItems = [],
   onClearQueuedInput,
   onRemoveQueuedInput,
+  onResendQueuedInput,
   onGuideQueuedInput,
   activeProjectId,
   onAskUserAnswer,
@@ -397,6 +398,7 @@ export function ChatView({
   activeModelKey,
   sessionModelError,
   selectedExternalModel,
+  runtimeCapabilities,
   onModelChange,
   contextTokens,
   contextMax,
@@ -870,18 +872,18 @@ export function ChatView({
   const pluginCommands =
     commandResult?.request === commandRequest ? commandResult.commands : EMPTY_PLUGIN_COMMANDS;
 
-  const externalSelection = isExternalRuntimeModelKey(activeModelKey);
-  const activeModel = externalSelection
-    ? (selectedExternalModel ?? modelOptions.find((o) => o.key === activeModelKey && o.provider))
-    : modelOptions.find((o) => o.key === activeModelKey);
+  const activeModel = selectedExternalModel ?? modelOptions.find(o => o.key === activeModelKey);
+  const scoped = localRuntime && variant === "main" && !!globalThis.window?.codeshell?.sessionV3;
   const modelPolicy = composerModelPolicy({
-    activeModelKey,
-    activeModel,
+    capabilities: runtimeCapabilities,
     goalActive: !!(goalEnabled || (activeGoal && !activeGoal.paused)),
     permissionMode,
   });
-  const externalPolicyError = modelPolicy.error && t(`chat.model.${modelPolicy.error}`);
-  const activeSupportsVision = activeModel?.supportsVision === true;
+  const externalPolicyError = scoped && modelPolicy.error && (modelPolicy.error === "pending"
+    ? t(runtimeCapabilities === null ? "misc.app.reselectSessionModel" : "misc.app.readingSessionModel")
+    : t(`chat.model.${modelPolicy.error}`));
+  // Quick Chat inherits a model at dispatch. The Host validates its images.
+  const activeSupportsVision = variant === "quickChat" || activeModel?.supportsVision === true;
   const slashCommands = useMemo<SlashCommandItem[]>(() => {
     const commands: SlashCommandItem[] = [];
     if (onCompactCommand) {
@@ -1420,7 +1422,6 @@ export function ChatView({
                 mime: att.mime,
                 dataUrl: att.dataUrl,
                 origin,
-                quickChatClaimId: context.quickChatClaimId,
               });
               return {
                 ...att,
@@ -2151,6 +2152,7 @@ export function ChatView({
             onGuide={onGuideQueuedInput}
             onClear={onClearQueuedInput}
             onRemove={onRemoveQueuedInput}
+            onResend={onResendQueuedInput}
             onZoom={(items, index) => setZoomed({ items, index })}
           />
           {variant === "main" && activeGoal && (
@@ -2630,16 +2632,15 @@ export function ChatView({
                       <Paperclip size={14} />
                     </Button>
                   )}
-                  {localRuntime && variant !== "pet" && (
+                  {localRuntime && variant === "main" && (
                     <PermissionPill
                       value={permissionMode}
-                      availableModes={modelPolicy.permissionModes}
+                      availableModes={scoped ? modelPolicy.permissionModes : undefined}
                       onChange={onPermissionChange}
-                      disabled={controlsDisabled}
-                      compact={variant === "quickChat"}
+                      disabled={controlsDisabled || (scoped && !runtimeCapabilities)}
                     />
                   )}
-                  {localRuntime && variant === "main" && modelPolicy.supportsGoal && (
+                  {localRuntime && variant === "main" && (!scoped || modelPolicy.supportsGoal) && (
                     <GoalToggle
                       enabled={goalEnabled}
                       onToggle={onGoalToggle}
@@ -2676,33 +2677,34 @@ export function ChatView({
                       />
                     </div>
                   )}
-                  <ModelPill
-                    activeKey={activeModelKey}
-                    activeLabel={
-                      externalSelection
-                        ? (activeModel?.label ??
-                          modelOptions.find((o) => o.key === activeModelKey)?.label ??
-                          activeModelKey ??
-                          undefined)
-                        : undefined
-                    }
-                    options={modelOptions}
-                    onOpenChange={onModelPickerOpenChange}
-                    onSelect={onModelChange}
-                    menuActions={
-                      variant === "main" &&
-                      localRuntime &&
-                      configurationAvailable &&
-                      !("noRepo" in pluginCommandTarget) && (
-                        <WorkspaceRuntimeVersionControls
-                          key={draftOwner}
-                          target={pluginCommandTarget}
-                        />
-                      )
-                    }
-                    disabled={controlsDisabled}
-                    compact={variant === "quickChat"}
-                  />
+                  {variant !== "quickChat" && (
+                    <ModelPill
+                      activeKey={activeModelKey}
+                      activeLabel={
+                        runtimeCapabilities?.handoff
+                          ? (activeModel?.label ??
+                            modelOptions.find((o) => o.key === activeModelKey)?.label ??
+                            activeModelKey ??
+                            undefined)
+                          : undefined
+                      }
+                      options={modelOptions}
+                      onOpenChange={onModelPickerOpenChange}
+                      onSelect={onModelChange}
+                      menuActions={
+                        variant === "main" &&
+                        localRuntime &&
+                        configurationAvailable &&
+                        !("noRepo" in pluginCommandTarget) && (
+                          <WorkspaceRuntimeVersionControls
+                            key={draftOwner}
+                            target={pluginCommandTarget}
+                          />
+                        )
+                      }
+                      disabled={controlsDisabled}
+                    />
+                  )}
                   {/* 语音输入(听写):点击录音 → 再点停止 → 转写填进输入框(不自动发)。
                     idle=Mic / recording=红色 Square 脉冲 / transcribing=spinner。 */}
                   {localRuntime && (
@@ -2761,7 +2763,7 @@ export function ChatView({
                         size="sm"
                         className="h-8 shrink-0 gap-1 rounded-full px-2.5 text-xs text-muted-foreground"
                         onClick={() => {
-                          if (sessionModelError) return;
+                          if (sessionModelError || externalPolicyError) return;
                           if (attachments.some((img) => !img.path)) {
                             setAttachmentError(t("chat.attachment.missingPath"));
                             return;
@@ -2837,7 +2839,7 @@ export function ChatView({
                           anchors.length === 0 &&
                           remoteFiles.length === 0) ||
                         composerDisabled ||
-                        Boolean(sessionModelError) ||
+                        Boolean(sessionModelError || externalPolicyError) ||
                         (attachments.length > 0 && !activeSupportsVision)
                       }
                       aria-label={t(

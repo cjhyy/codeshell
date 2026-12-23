@@ -393,6 +393,10 @@ export class MobileExternalRuntimeCommands {
       assertCurrent,
     };
   }
+  boundModel(sessionId: string) {
+    return this.deps.modelKey?.(sessionId);
+  }
+
   isExternal(sessionId: string, viewer?: string, newlyMintedNative = false): boolean {
     const selection = viewer ? this.selections.get(viewer) : undefined;
     const exists = this.deps.exists(sessionId);
@@ -458,7 +462,7 @@ export class MobileExternalRuntimeCommands {
     if (event.type !== "session.select") {
       if (
         event.type === "session.create" ||
-        ["room.open", "room.create", "room.send", "ccRoom.openSession"].includes(event.type)
+        ["session-v2/rooms/open", "session-v2/rooms/create", "session-v2/rooms/send", "session-v2/rooms/cli/openSession"].includes(event.type)
       )
         this.revoke(viewer, event.type === "session.create");
       return;
@@ -678,7 +682,7 @@ export class MobileExternalRuntimeCommands {
       let expired = false;
       return new Promise((resolve) => {
         let settled = false;
-        const finish = (result: { ok: true } | { ok: false; message: string }) => {
+        const finish = (result: { ok: true } | { ok: false; message: string; answered?: true }) => {
           if (settled) return;
           settled = true;
           clearTimeout(timer);
@@ -771,12 +775,20 @@ export class MobileExternalRuntimeCommands {
           },
         );
         void task.then(
-          () => finish({ ok: false, message: "External input was not accepted" }),
-          () =>
+          // The runtime records an input before it reports acceptance.
+          (outcome) =>
             finish({
               ok: false,
-              message: "External submission rejected; recover history before retrying",
+              message: (!outcome.ok && outcome.text?.trim()) || "External input was not accepted",
+              ...(outcome.reason !== "replay_incomplete" && { answered: true as const }),
             }),
+          (error: unknown) =>
+            finish(
+              sessionInputToken && error instanceof Error &&
+              "code" in error && error.code === "SESSION_COMMAND_STOPPED"
+                ? { ok: false, answered: true, message: error.message }
+                : { ok: false, message: "External submission rejected; recover history before retrying" },
+            ),
         );
       });
     };
@@ -1153,10 +1165,11 @@ export class MobileExternalRuntimeCommands {
     viewer: string | undefined,
     device: string | undefined,
     sessionId: string,
+    expectedRunId?: string,
   ): Promise<void> {
     const captured = await this.authorize(viewer, device, sessionId);
     const run = this.deps.mirror.captureActiveRun(sessionId, captured.owner);
-    if (!run) return;
+    if (!run || (expectedRunId !== undefined && run.runId !== expectedRunId)) return;
     const final = await this.authorize(viewer, device, sessionId);
     if (final.selection !== captured.selection || final.runtime !== captured.runtime)
       throw new Error("External cancel authority changed");

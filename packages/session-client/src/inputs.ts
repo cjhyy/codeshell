@@ -7,13 +7,14 @@ import type {
   SessionV3Result,
 } from "@cjhyy/code-shell-core/session-v2";
 import { check, code, type Connection } from "./protocol.js";
+import { canonical, QueueRetries } from "./queue-retries.js";
 
 type Submit = SessionV3Result<"session-v2/sessions/submitInput">;
 type Lookup = SessionV3Params<"session-v2/sessions/getInputReceipt">;
 type Entry = {
   request: SessionInput;
   status: SessionInputReceipt["status"] | "sending" | "unsent";
-  local?: "staged" | "posted" | "withoutReceipt";
+  local?: "staged" | "retrying" | "posted" | "withoutReceipt";
   result?: Submit;
   flight?: Promise<Submit>;
   seen?: string;
@@ -27,17 +28,8 @@ const key = ({ hostId, projectId, sessionId, inputId, operationId }: SessionInpu
   operationId,
 });
 const identity = (input: SessionInputKey) => JSON.stringify(key(input));
-function canonical(value: unknown): string {
-  return JSON.stringify(value, (_, v) =>
-    v && typeof v === "object" && !Array.isArray(v)
-      ? Object.fromEntries(
-          Object.keys(v)
-            .sort()
-            .map((k) => [k, v[k]]),
-        )
-      : v,
-  );
-}
+const requiresClaim = ({ channel }: SessionInput) =>
+  channel === "session" || channel === "work" || channel === "mobile";
 export type OptimisticInput = {
   clientMessageId: string;
   input: SessionInput["input"];
@@ -47,6 +39,7 @@ export type OptimisticInput = {
 
 /** Keep uncertain sends distinct from unsent input. No timer ever submits a command. */
 export class Inputs {
+  readonly retries = new QueueRetries();
   private entries = new Map<string, Entry>();
   private generation = 0;
   private confirmed = new Map<string, SessionInputReceipt>();
@@ -62,13 +55,16 @@ export class Inputs {
   ) {}
   disconnect() {
     this.generation++;
+    this.retries.clear();
     this.lookups.clear();
     for (const e of this.entries.values()) {
       if (e.status === "sending") e.status = e.local === "staged" ? "unsent" : "unknown";
+      if (e.local === "retrying") e.local = "posted";
       e.flight = undefined;
     }
   }
   clear(id?: string) {
+    this.retries.clear(id);
     for (const [k, e] of this.entries)
       if (id === undefined || e.request.sessionId === id) this.entries.delete(k);
     for (const [k, r] of this.confirmed)
@@ -152,19 +148,22 @@ export class Inputs {
   // Some transports own admission and the actual send (e.g. a native
   // creation command). Keep their display and receipt state here too,
   // without ever issuing a submit RPC on their behalf.
-  stage(request: SessionInput) {
+  stage(request: SessionInput, delivered: () => boolean) {
     const k = identity(request);
     const prior = this.entries.get(k);
     check(!this.confirmed.has(k), "Input already accepted");
+    const retry = request.channel === "work" && this.retries.take(request);
+    if (retry) check(!delivered(), "Input already delivered");
     if (prior) {
+      const retryPosted = retry && prior.local === "posted" && prior.status === "unknown" && !prior.seen;
       check(
-        this.retry(request) && canonical(prior.request.input) === canonical(request.input),
+        (this.retry(request) || retryPosted) && canonical(prior.request) === canonical(request),
         "Input identity conflict",
       );
     } else this.reserve(request);
     const entry: Entry = {
       request: JSON.parse(JSON.stringify(request)),
-      local: "staged",
+      local: retry ? "retrying" : "staged",
       status: "sending",
     };
     this.entries.set(k, entry);
@@ -174,7 +173,8 @@ export class Inputs {
       entry.status = status;
       this.changed();
     };
-    const verify = () => check(current() && entry.status === "sending" && entry.local === "staged");
+    const verify = () => check(current() && entry.status === "sending" &&
+      (retry ? entry.local === "retrying" && retry() && !delivered() : entry.local === "staged"));
     this.changed();
     return {
       verify,
@@ -186,7 +186,11 @@ export class Inputs {
         check(current() && entry.status === "sending" && entry.local === "withoutReceipt");
         entry.local = "staged";
       },
-      unsent: () => finish("unsent"),
+      unsent: () => {
+        // A failed retry preflight says nothing about the original post.
+        if (entry.local === "retrying") entry.local = "posted";
+        finish(retry ? "unknown" : "unsent");
+      },
       accepted: () => finish("accepted"),
       unknown: () => {
         finish("unknown");
@@ -207,7 +211,8 @@ export class Inputs {
     check(identity(receipt) === identity(e.request), "Input receipt mismatch");
     if (e.status !== "accepted" && e.status !== "rejected") {
       this.confirm(receipt);
-      e.status = e.local && receipt.status === "missing" ? "unknown" : receipt.status;
+      e.status = (e.local || requiresClaim(e.request)) && receipt.status === "missing"
+        ? "unknown" : receipt.status;
       e.result = reply;
       this.changed();
     }
@@ -242,7 +247,8 @@ export class Inputs {
       this.lookups.delete(token);
     }
   }
-  async submit(request: SessionInput, delivered: boolean): Promise<Submit> {
+
+  async submit(request: SessionInput, delivered: () => boolean, previouslyPosted: boolean): Promise<Submit> {
     const c = this.transport(),
       gen = this.generation;
     check(
@@ -251,21 +257,36 @@ export class Inputs {
     );
     const k = identity(request);
     let entry = this.entries.get(k);
-    const fresh = !entry;
     if (entry) {
       check(!entry.local, "Input belongs to another sender");
       check(canonical(request) === canonical(entry.request), "Input identity conflict");
       if (entry.flight) return entry.flight;
       if (entry.result && (entry.status === "accepted" || entry.status === "rejected"))
         return entry.result;
+    }
+    const confirmed = this.confirmed.get(k);
+    if (confirmed) return { receipt: confirmed };
+    const retry = this.retries.take(request);
+    // A restored mobile key carries no outcome. Reconstruct the uncertain
+    // entry before lookup so that history arriving during the read wins.
+    if (!entry && (previouslyPosted || retry)) {
+      check(retry, "Input awaits confirmation");
+      this.reserve(request);
+      entry = { request: JSON.parse(JSON.stringify(request)), status: "unknown" };
+      this.entries.set(k, entry);
+    }
+    const fresh = !entry;
+    if (entry) {
       const receipt = await this.lookup(key(request));
       check(gen === this.generation && entry === this.entries.get(k));
       if (receipt.status !== "missing" || entry.seen) return { receipt };
+      // Missing alone never authorizes a replay. A manual queue retry
+      // consumes its claim once, after checking both history and receipt.
+      if (requiresClaim(request) && (delivered() || !retry?.()))
+        return { receipt: { ...key(request), status: "unknown" } };
       if (entry.flight) return entry.flight;
     } else {
-      const confirmed = this.confirmed.get(k);
-      if (confirmed) return { receipt: confirmed };
-      if (delivered) return { receipt: await this.lookup(key(request)) };
+      if (delivered()) return { receipt: await this.lookup(key(request)) };
       this.reserve(request);
       entry = { request: JSON.parse(JSON.stringify(request)), status: "sending" };
       this.entries.set(k, entry);
@@ -308,10 +329,11 @@ export class Inputs {
     this.changed();
     return e.flight;
   }
-  async reconcile() {
+  async reconcile(suspended?: ReadonlySet<string>) {
     const jobs: Promise<unknown>[] = [];
     for (const e of this.entries.values())
-      if (e.status === "unknown" && !e.flight && !e.seen && e.local !== "withoutReceipt")
+      if (!suspended?.has(e.request.sessionId) && e.status === "unknown" &&
+          !e.flight && !e.seen && e.local !== "withoutReceipt")
         jobs.push(this.lookup(key(e.request)));
     await Promise.allSettled(jobs);
   }

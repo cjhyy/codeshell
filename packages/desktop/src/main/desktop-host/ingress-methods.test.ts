@@ -9,6 +9,7 @@ import {
   type RendererRunFacts,
 } from "./renderer-run-facts.js";
 import { ingressMethods } from "./ingress-methods.js";
+import { SessionCommandQueue } from "@cjhyy/code-shell-host/session-v2";
 import { DesktopHostErrors, type DesktopHostIdentity } from "../../shared/desktop-host-protocol.js";
 import { DesktopHostServer, WorkerCommandError, type DesktopHostMethod } from "./server.js";
 
@@ -148,6 +149,29 @@ test("unowned live controls require an owner while new runs pass only after chec
     type: "permission_profile", sessionId: id, cwd: "/another-project",
   })).toThrow();
   expect(() => methods.get("agent/configure")!.sessionId!({ credentials: [] })).toThrow();
+});
+
+test("retired Quick Chat claims cannot dispatch or fork through ordinary workbench commands", async () => {
+  const sent: unknown[] = [];
+  const methods = ingressMethods(async (request) => sent.push(request), async () => "hidden");
+  const identity: DesktopHostIdentity = {
+    webContentsId: 1, frameToken: "trusted", frameGeneration: 1, windowKind: "workbench",
+  };
+  for (const historical of [true, false]) {
+    const ctx = { identity, historical, assertCurrent() {} };
+    for (const [method, params] of [
+      ["agent/run", { sessionId: "qchat-old", quickChatClaimId: "stale" }],
+      ["agent/run", { sessionId: "ordinary", behaviorMode: "quickChatRestricted" }],
+      ["agent/run", { sessionId: "ordinary", quickChatClaimId: "stale" }],
+      ["agent/steer", { sessionId: "QCHAT-host-private" }],
+      ["agent/forkSession", { sourceSessionId: "ordinary", targetSessionId: "qchat-old" }],
+      ["agent/forkSession", { sourceSessionId: "qchat-old", targetSessionId: "ordinary" }],
+      ["agent/forkSession", { sourceSessionId: "ordinary", forkKind: "side" }],
+    ] as const) {
+      await expect(methods.get(method)!.run(ctx, params)).rejects.toThrow();
+    }
+  }
+  expect(sent).toEqual([]);
 });
 
 test("a fork cannot cross recovery of its target while native admission is awaiting a response", async () => {
@@ -292,6 +316,7 @@ test("a replaced document and a failed dispatch keep the same distinction", asyn
   calls.get("agent/cancel:a")!.reject(new Error("Agent admission is unavailable"));
   calls.get("agent/steer:a")!.sent();
   calls.get("agent/steer:a")!.reject(new Error("Agent admission timed out"));
+  await settle(); // The next command of the Session follows once this one is out of the way.
   // A definitive worker answer is a result, not a delivery question.
   calls.get("agent/unsteer:a")!.sent();
   calls
@@ -328,4 +353,60 @@ test("non-command reads and session v2 input keep their existing revocation repl
       code: DesktopHostErrors.revoked,
       message: "Desktop Host authority was revoked",
     });
+});
+
+test.each([
+  { stopped: false, single: false },
+  { stopped: true, single: true },
+  { stopped: true, single: false },
+])("Stop applies only to commands in scope at request time %o", async ({ stopped, single }) => {
+  const queue = new SessionCommandQueue();
+  const reply = Promise.withResolvers<{ ok: true; stopped: boolean }>();
+  const methods = ingressMethods(() => reply.promise, async () => "visible", undefined, undefined, queue);
+  const first = await queue.lease("a", 10_000);
+  const ctx = { assertCurrent() {} } as Parameters<DesktopHostMethod["run"]>[0];
+  const stop = methods.get("agent/cancel")!.run(ctx, {
+    sessionId: "a", expectedRunId: "old", ...(single && { expectedClientMessageId: "one" }),
+  });
+  const later = queue.lease("a", 10_000);
+  reply.resolve({ ok: true, stopped });
+  await stop;
+  if (stopped && !single) expect(() => first.assertCurrent()).toThrow("已停止");
+  else expect(() => first.assertCurrent()).not.toThrow();
+  first.release();
+  const next = await later;
+  expect(() => next.assertCurrent()).not.toThrow();
+  next.release();
+});
+
+test("a Session's run and steer reach the worker in order, and Stop overtakes a pending run", async () => {
+  const sent: string[] = [];
+  const admission = Promise.withResolvers<void>();
+  const methods = ingressMethods(
+    async (request, _current, beforeDispatch, _sent, progress) => {
+      const label = `${request.method}:${request.params.sessionId}`;
+      if (request.method === "agent/run") await admission.promise;
+      beforeDispatch();
+      progress?.handedOff();
+      sent.push(label);
+      return request.method === "agent/cancel" ? { ok: true, stopped: true } : { ok: true };
+    },
+    async () => "visible",
+  );
+  const ctx = {
+    identity: {},
+    documentSignal: new AbortController().signal,
+    assertCurrent() {},
+  } as unknown as Parameters<DesktopHostMethod["run"]>[0];
+  const call = (method: string, params: Record<string, unknown>) =>
+    methods.get(method)!.run(ctx, params);
+  const run = call("agent/run", { sessionId: "a", task: "x" });
+  const steer = call("agent/steer", { sessionId: "a", text: "y" });
+  await call("agent/steer", { sessionId: "b", text: "z" });
+  expect(sent).toEqual(["agent/steer:b"]);
+  await call("agent/cancel", { sessionId: "a", expectedRunId: "on-screen" });
+  admission.resolve();
+  expect(await run).toMatchObject({ reason: "aborted_streaming", sessionId: "a" });
+  await steer;
+  expect(sent).toEqual(["agent/steer:b", "agent/cancel:a", "agent/steer:a"]);
 });

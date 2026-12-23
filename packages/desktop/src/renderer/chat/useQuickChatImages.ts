@@ -34,6 +34,13 @@ const sameOwner = (left: ImageOwner, right: ImageOwner) =>
   left.bucket === right.bucket &&
   left.sessionId === right.sessionId &&
   left.creationNonce === right.creationNonce;
+// A Host child has a unique id for its whole lifetime. Its draft survives
+// one tab closing, while each outstanding picker still belongs to that tab.
+const draftOwner = (session: ImageOwner & Pick<QuickChatSessionRef, "binding">): ImageOwner => ({
+  bucket: session.bucket,
+  sessionId: session.sessionId,
+  creationNonce: session.binding?.sessionId ?? session.creationNonce,
+});
 const emptyState = (owner: ImageOwner): ImageState => ({
   bucket: owner.bucket,
   sessionId: owner.sessionId,
@@ -77,7 +84,8 @@ export function useQuickChatImages(
             changed = true;
             continue;
           }
-          const state = before && sameOwner(before, owner) ? before : emptyState(owner);
+          const draft = draftOwner(owner);
+          const state = before && sameOwner(before, draft) ? before : emptyState(draft);
           result[bucket] = {
             ...state,
             attachments: images,
@@ -91,21 +99,24 @@ export function useQuickChatImages(
     });
   };
 
-  function forSession(session: ImageOwner): QuickChatImageComposer {
+  function forSession(
+    session: ImageOwner & Pick<QuickChatSessionRef, "binding">,
+  ): QuickChatImageComposer {
+    const draft = draftOwner(session);
     const owner: ImageOwner = {
       bucket: session.bucket,
       sessionId: session.sessionId,
       creationNonce: session.creationNonce,
     };
     const observed = states[owner.bucket];
-    const state = observed && sameOwner(observed, owner) ? observed : emptyState(owner);
+    const state = observed && sameOwner(observed, draft) ? observed : emptyState(draft);
     const generation = state.generation;
     const update = (change: (current: ImageState) => ImageState) => {
       if (!isLive(owner)) return;
       setStates((previous) => {
         if (!isLive(owner)) return previous;
         const entry = previous[owner.bucket];
-        const current = entry && sameOwner(entry, owner) ? entry : emptyState(owner);
+        const current = entry && sameOwner(entry, draft) ? entry : emptyState(draft);
         if (current.generation !== generation) return previous;
         const result = change(current);
         return result === current ? previous : { ...previous, [owner.bucket]: result };

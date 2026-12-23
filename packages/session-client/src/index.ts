@@ -17,10 +17,20 @@ import {
 import { Directory, type DirectoryOptions, type DirectoryView } from "./directory.js";
 import { Session, readSessionRow, type SessionView } from "./session.js";
 import { Inputs } from "./inputs.js";
+import { QuickChatViews, type QuickChatParent } from "./quick-chat.js";
 import type { History } from "./history.js";
+import type { QueueAction, QueueSnapshot } from "./queue.js";
+export { sessionApproval, type SessionApprovalAnswer } from "./approvals.js";
+export { QueueRetries } from "./queue-retries.js";
+export { SessionQueue, type QueueAction, type QueueItem, type QueueSnapshot } from "./queue.js";
 
 export type { SessionView, SessionState } from "./session.js";
+export type { QuickChatDraftSettings } from "./quick-chat.js";
 export type { DirectoryView, DirectoryOptions } from "./directory.js";
+export { watchQuickChat, quickChatBusy, quickChatRunId, type QuickChatView } from "./quick-chat-view.js";
+export { isSessionOperationUnsupported } from "./protocol.js";
+export { SessionLifecycle } from "./lifecycle.js";
+export { SessionInputFeatures } from "./input-features.js";
 export type { OptimisticInput } from "./inputs.js";
 export type { ClientOptions, Receiver, SessionTransport, Notice, Hello } from "./protocol.js";
 
@@ -34,8 +44,10 @@ export class SessionClient {
   private access?: string;
   private host?: string;
   private bound?: symbol;
+  private authority = Symbol();
   private disposed = false;
   private listeners = new Set<() => void>();
+  private queueListeners = new Map<string, Set<() => void>>();
   private sessions = new Map<string, Session>();
   private cache = new Map<string, History>();
   private directories = new Set<Directory>();
@@ -45,6 +57,21 @@ export class SessionClient {
     () => this.connection(),
     () => this.changed(),
     (id) => this.revoke(id),
+  );
+  private readonly quickChats = new QuickChatViews(
+    this,
+    () => this.link,
+    ({ projectId, sessionId }) => {
+      this.inScope(projectId);
+      check(!this.deniedProjects.has(projectId) && !this.blocked.has(sessionId) &&
+        !this.hidden.has(sessionId) && !sessionId.startsWith("qchat-"), "Invalid Quick Chat parent");
+      const row = this.snapshot(sessionId)?.session;
+      check(!row || row.projectId === projectId, "Quick Chat project changed");
+    },
+    (id) => {
+      this.forget(id);
+      this.changed();
+    },
   );
   private confirmations = new WeakMap<
     History,
@@ -64,6 +91,11 @@ export class SessionClient {
   }
   get current(): SessionView | undefined {
     return this.selected ? this.sessions.get(this.selected) : undefined;
+  }
+  /** Opaque identity for local UI state. Survives transport loss, never
+   * a new Host, access binding or explicit unbind. It grants no access. */
+  get authorityEpoch(): symbol {
+    return this.authority;
   }
   get hello(): Hello | undefined {
     return this.link?.hello;
@@ -100,7 +132,14 @@ export class SessionClient {
             if (!this.link) return;
             for (const s of this.sessions.values()) s.resync();
             for (const d of this.directories) d.restart();
-          } else this.link?.deliver(event);
+          } else {
+            this.link?.deliver(event);
+            if (event.method === "session-v2/session/upserted") {
+              const row = event.params.session;
+              if (row.hostId === this.link?.hostId)
+                for (const notify of this.queueListeners.get(row.sessionId) ?? []) notify();
+            }
+          }
         },
         disconnected: () => {
           if (current()) this.disconnect();
@@ -138,18 +177,20 @@ export class SessionClient {
       this.cache.clear();
     }
     if (!this.link.has("session-v2/sessions/list")) for (const d of this.directories) d.close();
-    const failure = await this.resume();
+    const suspended = await this.quickChats.restore(this.link);
+    check(this.attempt === attempt);
+    const failure = await this.resume(suspended);
     check(this.attempt === attempt);
     if (failure) throw failure.reason;
     return reply;
   }
   // Every restore settles before the connection reports back, even when one
   // fails early. The first failure is returned; each view keeps its own error.
-  private async resume() {
+  private async resume(suspended: ReadonlySet<string>) {
     const jobs = [
-      ...[...this.sessions.values()].map((s) => s.refresh()),
+      ...[...this.sessions.values()].filter((s) => !suspended.has(s.id)).map((s) => s.refresh()),
       ...[...this.directories].map((d) => d.refresh()),
-      this.inputs.reconcile(),
+      this.inputs.reconcile(suspended),
     ];
     const results = await Promise.allSettled(jobs);
     this.changed();
@@ -180,6 +221,8 @@ export class SessionClient {
     this.changed();
   }
   private clear() {
+    this.authority = Symbol();
+    this.quickChats.clear();
     for (const s of this.sessions.values()) s.release();
     this.sessions.clear();
     this.selected = undefined;
@@ -210,6 +253,7 @@ export class SessionClient {
     for (const [token, sessionId] of this.writes) if (sessionId === id) this.writes.delete(token);
   }
   private forget(id: string) {
+    this.quickChats.forget(id);
     for (const reader of this.readers)
       if (reader.id === id) {
         this.readers.delete(reader);
@@ -266,6 +310,7 @@ export class SessionClient {
   retainProjects(projects: Iterable<string>) {
     const scope = new Set(projects);
     this.scope = scope;
+    this.quickChats.retainProjects(scope);
     const ids = new Set<string>();
     const outside = new Set([...this.projectsSeen].filter((p) => !scope.has(p)));
     for (const r of this.readers)
@@ -298,6 +343,9 @@ export class SessionClient {
       this.cache.delete(id);
       this.inputs.forgetHistory(id);
     }
+  }
+  openQuickChat(parent: QuickChatParent) {
+    return this.quickChats.open(parent);
   }
   open(id: string): Promise<SessionView> {
     this.connection();
@@ -391,6 +439,59 @@ export class SessionClient {
       },
     };
   }
+  observeQueue(sessionId: string, notify: () => void) {
+    const group = this.queueListeners.get(sessionId) ?? new Set();
+    this.queueListeners.set(sessionId, group);
+    group.add(notify);
+    // Read-only reconciliation also covers links without directory push.
+    let cancel: () => void;
+    const tick = () => {
+      cancel = this.options.clock.schedule(5000, tick);
+      if (this.active && this.link) notify();
+    };
+    cancel = this.options.clock.schedule(5000, tick);
+    return () => {
+      cancel();
+      group.delete(notify);
+      if (!group.size) this.queueListeners.delete(sessionId);
+    };
+  }
+  async queue(sessionId: string, action: QueueAction): Promise<QueueSnapshot> {
+    const c = this.connection();
+    check(!this.isRevoked(sessionId) && c.has("session-v2/sessions/updateSettings"));
+    const result = await c.wire.request("session-v2/sessions/queue", { hostId: c.hostId, sessionId, action });
+    check(c === this.link && !this.isRevoked(sessionId) &&
+      result.hostId === c.hostId && result.sessionId === sessionId, "Queue binding changed");
+    this.inputs.retries.observe(action, result);
+    return result;
+  }
+  /** Binding-dependent reads are intentionally independent of model discovery. */
+  async runtimeCapabilities(request: Omit<SessionV3Params<"session-v2/sessions/runtimeCapabilities">, "hostId">): Promise<SessionV3Result<"session-v2/sessions/runtimeCapabilities">["capabilities"]> {
+    const c = this.connection();
+    const current = () => {
+      check(c === this.link, "Session binding changed");
+      if ("sessionId" in request.target) check(!this.blocked.has(request.target.sessionId));
+      if ("projectId" in request.target) check(!this.deniedProjects.has(request.target.projectId));
+    };
+    current();
+    const result = await c.wire.request("session-v2/sessions/runtimeCapabilities", {
+      ...request, hostId: c.hostId,
+    });
+    current();
+    check(result.hostId === c.hostId, "Wrong capability owner");
+    return result.capabilities;
+  }
+
+  async control(sessionId: string, action: SessionV3Params<"session-v2/sessions/control">["action"]): Promise<SessionV3Result<"session-v2/sessions/control">> {
+    const c = this.connection();
+    check(!this.blocked.has(sessionId));
+    const reply = await c.wire.request("session-v2/sessions/control", { hostId: c.hostId, sessionId, action });
+    check(c === this.link && !this.blocked.has(sessionId), "Session binding changed");
+    if ("turnId" in reply)
+      check(action.kind === "append" && reply.turnId === action.expectedRunId, "Unexpected append turn");
+    return reply;
+  }
+
   /** Whether this Session was revoked on the current binding. */
   isRevoked(id: string) {
     return this.blocked.has(id);
@@ -589,9 +690,16 @@ export class SessionClient {
     );
     const h = this.snapshot(p.sessionId);
     check(!h || h.session.projectId === p.projectId);
-    return this.inputs.stage(p);
+    return this.inputs.stage(p, () => this.delivered(p));
   }
-  async submitInput(p: SessionInput): Promise<SessionV3Result<"session-v2/sessions/submitInput">> {
+  private delivered(p: SessionInput) {
+    const known = this.sessions.get(p.sessionId)?.state.items ?? [
+      ...(this.cache.get(p.sessionId)?.items.values() ?? []),
+    ];
+    return known.some(i => i.type === "userMessage" && i.clientMessageId === p.inputId);
+  }
+  async submitInput(p: SessionInput, options?: { previouslyPosted: boolean }):
+    Promise<SessionV3Result<"session-v2/sessions/submitInput">> {
     this.inScope(p.projectId);
     this.projectsSeen.add(p.projectId);
     check(
@@ -599,13 +707,7 @@ export class SessionClient {
         !this.deniedProjects.has(p.projectId) &&
         !this.hidden.has(p.sessionId),
     );
-    const known = this.sessions.get(p.sessionId)?.state.items ?? [
-      ...(this.cache.get(p.sessionId)?.items.values() ?? []),
-    ];
-    const delivered = known.some(
-      (i) => i.type === "userMessage" && i.clientMessageId === p.inputId,
-    );
-    return this.inputs.submit(p, delivered);
+    return this.inputs.submit(p, () => this.delivered(p), !!options?.previouslyPosted);
   }
   /** Consult the verified receipt already reconciled on this binding, without another RPC. */
   knownInputReceipt(p: SessionV3Params<"session-v2/sessions/getInputReceipt">) {
@@ -633,3 +735,6 @@ export class SessionClient {
     return this.inputs.lookup(p);
   }
 }
+export { connectLocalSession, type LocalSession } from "./local.js";
+export { RoomRecovery, type WriterCheck } from "./room-recovery.js";
+export { SessionRooms, invokeRoomQueueControl } from "./room-queue.js";

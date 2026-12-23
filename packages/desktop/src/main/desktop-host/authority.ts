@@ -229,6 +229,8 @@ export interface HostRequestContext {
   readonly documentSignal: AbortSignal;
   readonly identity: Readonly<DesktopHostIdentity>;
   readonly historical?: boolean;
+  /** Only a v3 read lease. Never pass this context to an executor. */
+  readonly readOnlyTurn?: true;
   /** The session protocol this port negotiated, on session requests only. */
   readonly sessionProtocol?: 3;
   /** 桌面端口按请求标识计算的成功信封字节数，未套用分页预留值。 */
@@ -241,6 +243,22 @@ export interface HostRequestContext {
    * effect. A failure after this is reported as delivery unknown.
    */
   markSent?(): void;
+  /**
+   * A command that already holds its Session's place in the command queue.
+   * It reports when the producer takes it and when its input is accepted.
+   */
+  readonly progress?: import("@cjhyy/code-shell-host/session-v2").SessionInputProgress & {
+    /** A reserved desktop creation. Never read from renderer parameters. */
+    readonly draftToken?: string;
+    /** Only the Session service can supply a live parent's settings and recheck. */
+    readonly quickChat?: {
+      sessionId: string;
+      admission: import("@cjhyy/code-shell-host/session-v2").RunAdmission;
+      assertCurrent(): Promise<void>;
+    };
+    /** Private binding only. Called after admission and before Worker dispatch. */
+    stageCreation?(event: import("./session-creation.js").NativeCreation): Promise<void>;
+  };
 }
 
 /** This object belongs to one transferred port, never to a renderer request. */

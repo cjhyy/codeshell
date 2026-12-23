@@ -192,7 +192,7 @@ export class RoomBrowserModel {
 
   refreshList = (): boolean => {
     if (!this.enabled || this.generation === undefined || !this.online) return false;
-    if (!this.send({ type: "room.list", includePendingApprovals: true }, this.generation))
+    if (!this.send({ type: "session-v2/rooms/list", includePendingApprovals: true }, this.generation))
       return false;
     this.listSentGeneration = this.generation;
     this.markListLoading(this.state.list.stale);
@@ -224,13 +224,13 @@ export class RoomBrowserModel {
     // Events of a dropped connection (or another generation) change nothing.
     if (!this.enabled || !this.online || generation !== this.generation) return false;
     switch (event.type) {
-      case "room.list.ok":
+      case "session-v2/rooms/list/ok":
         this.acceptList(event.rooms);
         break;
-      case "room.closed":
+      case "session-v2/rooms/closed":
         this.patchRoom(event.roomId, (room) => ({ ...room, open: false }), []);
         break;
-      case "room.opened":
+      case "session-v2/rooms/opened":
         if (event.status !== "missing")
           this.patchRoom(event.roomId, (room) => ({
             ...room,
@@ -238,11 +238,11 @@ export class RoomBrowserModel {
             observing: event.status === "observing",
           }));
         break;
-      case "ccRoom.approvalRequest":
+      case "session-v2/rooms/cli/approvalRequest":
         if (event.req.purpose !== "room-permission-mode")
           this.noteApproval(event.roomId, event.req.requestId, true);
         break;
-      case "ccRoom.approvalResolved":
+      case "session-v2/rooms/cli/approvalResolved":
         this.noteApproval(event.roomId, event.requestId, false);
         break;
       default:
@@ -482,12 +482,12 @@ export function useRoomListRequest(
     if (socket.status !== "online") return;
     if (requestRoomList) {
       if (externalCliSessions) setLoadingKey("rooms", true);
-      if (socket.send({ type: "room.list", includePendingApprovals: true }) && browserEnabled)
+      if (socket.send({ type: "session-v2/rooms/list", includePendingApprovals: true }) && browserEnabled)
         browser.listRequested();
     }
     // Pull the disk project list on connect; main re-broadcasts room.projects.ok
     // on every disk change, so a desktop add/remove/pin reaches us live too.
-    socket.send({ type: "room.projects" });
+    socket.send({ type: "session-v2/rooms/projects" });
   }, [
     socket.status,
     socket.send,
@@ -503,7 +503,7 @@ export function useRoomListRequest(
   // needs that connection's own catalog before it may read any room: ask once.
   useEffect(() => {
     if (socket.status !== "online" || !browserEnabled || !browser.catalogMissing()) return;
-    if (socket.send({ type: "room.list", includePendingApprovals: true })) browser.listRequested();
+    if (socket.send({ type: "session-v2/rooms/list", includePendingApprovals: true })) browser.listRequested();
   }, [socket.status, socket.connectionGeneration, socket.send, browser, browserEnabled]);
 }
 

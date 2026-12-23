@@ -36,7 +36,7 @@ function inputClient(
     },
   };
   const port = {
-    takeDraft: () => false,
+    workDraft: async () => undefined,
     workKey: async (sessionId: string, inputId: string) => ({
       hostId,
       projectId,
@@ -74,7 +74,6 @@ function upgradeInputClient(attempts: ReturnType<typeof memorySessionInputAttemp
       client.submitWorkInput(
         "native",
         { sessionId: scope.sessionId, clientMessageId: id, projectId, task: "Original body" },
-        () => Promise.reject(new Error("Unexpected legacy submission")),
       ),
   };
 }
@@ -227,9 +226,7 @@ test("Desktop input recovery uses the original receipt after a lost reply and pr
   };
   const opts = { sessionId: "session", clientMessageId: "input", task: "sample" };
   const send = (client: DesktopHostClient, params = opts) =>
-    client.submitWorkInput("native", params, async () => {
-      throw new Error("legacy submission");
-    });
+    client.submitWorkInput("native", params);
   const first = setup();
   await expect(send(first)).rejects.toThrow("reply lost");
   lookup = "unknown";
@@ -246,7 +243,8 @@ test("Desktop input recovery uses the original receipt after a lost reply and pr
   });
   lookup = "accepted";
   await expect(send(reopened)).resolves.toMatchObject({
-    reason: "replay_incomplete",
+    accepted: true,
+    turnId: "turn",
     receipt: { inputId: "input", operationId: "input", turnId: "turn" },
   });
   expect(frames).toEqual([
@@ -270,7 +268,6 @@ test("Desktop input recovery retires only settled or provably unsent attempts", 
     client.submitWorkInput(
       "native",
       { sessionId: scope.sessionId, clientMessageId: id, task },
-      () => Promise.reject(new Error("Unexpected legacy submission")),
     );
   const frames: string[] = [];
   const conflict = Object.assign(new Error("Conflict"), { code: -32022 });
@@ -306,7 +303,11 @@ test("Desktop input recovery retires only settled or provably unsent attempts", 
   await expect(send("preflight")).rejects.toThrow("Read connection lost");
   expect(await attempts.get(slot("preflight"))).toBeUndefined();
   preflightLost = false;
-  await expect(send("preflight")).rejects.toThrow("Rejected by Host");
+  await expect(send("preflight")).resolves.toMatchObject({
+    ok: false,
+    reason: "input_rejected",
+    text: "Rejected by Host",
+  });
   expect(await attempts.get(slot("preflight"))).toBeUndefined();
   await expect(send("invalid")).rejects.toMatchObject({ code: -32602 });
   expect(await attempts.get(slot("invalid"))).toBeUndefined();
@@ -362,7 +363,6 @@ test("offline native and external input are unsent", async () => {
     client.submitWorkInput(
       channel,
       { sessionId: "session", clientMessageId: "input", task: "sample" },
-      () => Promise.reject(new Error("Unexpected legacy submission")),
     );
   await expect(send("native")).rejects.toBeInstanceOf(SessionInputNotSent);
   await expect(send("external")).rejects.toBeInstanceOf(SessionInputNotSent);
@@ -586,6 +586,27 @@ test("task reads negotiate each capability and preserve the Host's authoritative
   client.disconnect("reconnecting");
   expect(await pending).toBeNull();
   expect(fromIpc).toEqual(["list", "get", "get"]);
+});
+
+test("a private approval arrives only on the current workbench port", async () => {
+  const { client } = clientWithStatus();
+  const host = await attach(client, {
+    ...capabilities,
+    methods: [...capabilities.methods, "agent/pendingApprovals"],
+  });
+  const events: unknown[] = [];
+  client.onQuickChatApproval((method, params) => events.push({ method, params }));
+  const request = nextRequest(host);
+  const snapshot = client.pendingApprovals(async () => []);
+  const { id } = await request;
+  const params = { sessionId: "qchat-host-chat", requestId: "r", request: { toolName: "Read" } };
+  const method = "agent/approvalRequest";
+  host.postMessage({ jsonrpc: "2.0", method, params: { ...params, sessionId: "ordinary" } });
+  host.postMessage({ jsonrpc: "2.0", method, params });
+  host.postMessage({ jsonrpc: "2.0", method: "agent/approvalResolved", params });
+  host.postMessage({ jsonrpc: "2.0", id, result: { epoch: "e", stateVersion: 1, pending: [] } });
+  await snapshot;
+  expect(events).toEqual([{ method, params }, { method: "agent/approvalResolved", params }]);
 });
 
 test("a negotiated stream arrives on the port while its subscription snapshot is outstanding", async () => {

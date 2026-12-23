@@ -112,14 +112,9 @@ describe("App Pet lifecycle boundaries", () => {
       /inheritedMimiModelKey\(\s*configuredDefault,[\s\S]*?setMimiDefaultModelKey/,
     );
     expect(petSettings).toContain("modelOptions={petModelOptions}");
-    // Mimi supports external runtimes; the independent Quick Chat fork still
-    // uses the native executor and its own filtered model choices.
-    const panelDock = appSource.match(/<SessionPanelDock\b[\s\S]*?\/>/)?.[0];
-    expect(panelDock).toContain("defaultActiveModelKey={quickChatDefaultModelKey}");
-    expect(panelDock).toContain("modelOptions={quickChatModelOptions}");
-    expect(appSource).toContain(
-      "() => modelOptions.filter((option) => !isExternalRuntimeModelKey(option.key))",
-    );
+    // The side chat has no independent model catalog.
+    expect(appSource).not.toContain("quickChatDefaultModelKey");
+    expect(appSource).not.toContain("quickChatModelOptions");
     expect(appSource).not.toContain("model: petChatModelKey");
   });
 

@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import type { StreamEvent, GoalConfig } from "@cjhyy/code-shell-core";
 import type { BackgroundResultDelivery, HistoryAttachmentInput } from "@cjhyy/code-shell-core/internal";
 import {
+  ExternalRuntimeSteerRejected,
   UnknownExternalRuntimeDelivery,
   type ExternalRuntimeTurnInput,
 } from "@cjhyy/code-shell-capability-coding/external-runtimes";
@@ -43,6 +44,50 @@ import type { GoalReplyIntent, RecordedRunningGoalReply } from "./external-runti
 import type { ExternalRuntimeToolPresets } from "./external-runtime-tool-presets.js";
 import { startExternalRuntimeTrace } from "./external-runtime-tracing.js";
 import { persistedExternalRuntimeProfile } from "./external-runtime-profile.js";
+
+/** A running Goal may take its reply now or on the next provider turn.
+ * Only a definite refusal can restore the reply for that same Goal. */
+export function deliverRunningGoalReply(
+  goals: ExternalRuntimeGoals,
+  entry: ExternalRuntimeLiveSession,
+  run: ExternalGoalRun,
+  sessionId: string,
+  replyTurnId: string,
+  operationId: string,
+) {
+  const confirm = () => {
+    try {
+      entry.recorder.markGoalReplyDelivered(replyTurnId);
+    } catch (error) {
+      dlog("external-runtime", "goal.delivery_receipt_failed", {
+        sessionId,
+        error: String(error),
+      });
+    }
+  };
+  run.confirmUserReplyDelivery = confirm;
+  const reply = run.unreadUserReply;
+  const steer = entry.session.steer;
+  if (steer && reply) {
+    // Dispatch or its result may outlive the provider round. Remove this
+    // operation from the continuation input before invoking the provider.
+    run.unreadUserReply = undefined;
+    void steer
+      .call(
+        entry.session,
+        "The user answered your Goal question: " + JSON.stringify(reply),
+        operationId,
+      )
+      .then(confirm, (error) => {
+        if (
+          error instanceof ExternalRuntimeSteerRejected &&
+          goals.running(sessionId) === run &&
+          run.confirmUserReplyDelivery === confirm
+        )
+          run.unreadUserReply = reply;
+      });
+  }
+}
 
 export type DesktopExternalRuntimeTurnInput = ExternalRuntimeTurnInput & {
   /** Logical target returned by ensure; unchanged by compatible process replacements. */
@@ -299,6 +344,8 @@ export async function runTurnExclusive({
     }
     const openReplyKey = goalReplyKey(inheritedGoal, goals.pendingQuestion(sessionId));
     const replyKey = !turnInput.injected ? openReplyKey : undefined;
+    if (turnInput.sessionInputToken && replyKey && !turnInput.goalReplyKey)
+      throw new Error("Answer the current Goal question explicitly.");
     if (turnInput.goalReplyKey !== undefined && turnInput.goalReplyKey !== replyKey)
       throw new Error("This Goal question is no longer open.");
     return { inheritedGoal, openReplyKey, replyKey };
@@ -579,6 +626,7 @@ export async function runTurnExclusive({
             // verified staged run is proof no send has been attempted.
             if (!runId || !goals.userReplied(sessionId, replyKey, runId))
               throw new Error("Could not close this Goal question.");
+            if (turnInput.sessionInputToken) entry.recorder.admitGoalInput(runId);
             entry.recorder.markGoalReplyAccepted();
           }
           if (acceptingReply) refreshGoal();

@@ -18,7 +18,10 @@ export interface ExternalRuntimeIpcDeps {
   callBusiness: CallShellBusiness;
   readSessionContext: ReadExternalRuntimeSessionContext;
   externalRuntimeControl: () => ExternalRuntimeControl | null;
-  externalRuntimeMirror: Pick<ExternalRuntimeMirror, "getCwd" | "hasSession">;
+  externalRuntimeMirror: Pick<
+    ExternalRuntimeMirror,
+    "getCwd" | "hasSession" | "captureActiveRun"
+  >;
   externalRuntimeApprovals: () => ExternalRuntimeApprovals | null;
 }
 
@@ -48,6 +51,7 @@ export function registerExternalRuntimeIpc(deps: ExternalRuntimeIpcDeps) {
     ownerId: number,
     check: () => void,
     version: 3 = 3,
+    draftToken?: string,
   ) =>
     method === "external/start"
       ? startExternalRendererSession(
@@ -59,6 +63,7 @@ export function registerExternalRuntimeIpc(deps: ExternalRuntimeIpcDeps) {
           undefined,
           admitRun,
           version,
+          draftToken,
         )
       : run(method, payload, ownerId, check, version);
   const invoke = (
@@ -81,6 +86,7 @@ export function registerExternalRuntimeIpc(deps: ExternalRuntimeIpcDeps) {
     invoke(e, "external/interrupt", {
       keepGoal: options?.keepGoal,
       ifOwned: options?.ifOwned,
+      expectedRunId: options?.expectedRunId,
       sessionId,
     }),
   );

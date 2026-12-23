@@ -1,3 +1,5 @@
+import { SessionCleanup } from "./session-cleanup.js";
+import { QuickChatDirectory, type QuickChatAccess, type QuickChatGrant, type QuickChatParent } from "./session-quick-chats.js";
 import { importSessionHistory } from "./session-history-import.js";
 import { DirectoryArchives } from "./session-directory-archive.js";
 import {
@@ -49,25 +51,10 @@ import {
   type DirectoryWriteTarget,
   type RegisteredSource,
 } from "./session-directory-writes.js";
+// A sealed draft can only finish cleanup. No device can reserve a first turn
+// against it, even after a crash between child disposal and the final commit.
+const discardedDesktopDraft = "discarded:desktop";
 const SESSION_ID = /^(?!.*\.\.)[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}$/;
-/** Every directory table keyed by one Session id (`session_input_offsets` follows its inputs). */
-const purgedTables = [
-  "registered_sessions",
-  "mobile_session_drafts",
-  "session_inputs",
-  "session_settings",
-  "session_meta",
-  "session_meta_context",
-  "session_sources",
-  "session_creation_receipts",
-  "session_title_attempts",
-  "directory_activity",
-  "directory_state",
-  "directory_archives",
-  "directory_writes",
-  "directory_recovery_rebinds",
-  "session_child_links",
-] as const;
 /** Whole-record confirmation bound, kept for reservations without an offset. */
 const LEGACY_CONFIRM_BYTES = 16 * 1024 * 1024;
 /** Bytes scanned after a reservation's recorded transcript offset. */
@@ -83,6 +70,7 @@ type DraftScope = {
   rootId: string;
   identity: string;
   cwd?: string;
+  draftId?: string;
   settings?: SessionSettingChoices;
 };
 type Draft = DraftScope & { projectId: string; principal: string; incarnation: string };
@@ -122,6 +110,11 @@ export class SessionV2Directory {
   private readonly db: StorageDatabase;
   readonly hostId: string;
   readonly directory: SessionDirectoryQuery;
+  readonly quickChats: QuickChatDirectory;
+  // Unsent choices belong to the live draft. The client supplies them again
+  // on reattachment. The creating input alone seeds the registered row.
+  private readonly draftChoices = new Map<string, SessionSettingChoices>();
+  private readonly cleanup: SessionCleanup;
   private readonly archives: DirectoryArchives;
 
   constructor(
@@ -150,10 +143,23 @@ export class SessionV2Directory {
       throw error;
     }
     this.db = db;
+    this.cleanup = new SessionCleanup(db, directory, root, (id) => this.draftChoices.delete(id));
+    if (!offline) {
+      try {
+        this.cleanup.resume();
+      } catch (error) {
+        db.close();
+        throw error;
+      }
+    }
     this.archives = new DirectoryArchives(db, offline ? undefined : root, (sessionId, coverage) => {
       const row = db.get<Registration>("SELECT * FROM registered_sessions WHERE sessionId=?", [sessionId]);
       return row?.incarnation === coverage ? this.current(row) : undefined;
     });
+    this.quickChats = new QuickChatDirectory(
+      db, (access) => this.quickChatParent(access),
+      (access, sessionId) => this.quickChatSession(access, sessionId),
+    );
     if (!offline) this.archives.resume();
     const selfHeal = offline ? undefined : new SessionOutputSelfHeal(root);
     this.directory = new SessionDirectoryQuery(
@@ -164,6 +170,7 @@ export class SessionV2Directory {
       this.archives,
       now,
       selfHeal && ((sessionId, incarnation) => selfHeal.heal(sessionId, incarnation)),
+      offline ? undefined : (id) => this.cleanup.pending(id),
     );
   }
 
@@ -252,6 +259,16 @@ export class SessionV2Directory {
       cwd: string;
       rootId: string;
       source: RegisteredSource;
+      /** Snapshot opened under the source grant, never supplied by the UI. */
+      fork?: {
+        mode: "summary" | "selection";
+        sessionId: string;
+        createdAt: number;
+        settings: SessionSettingChoices;
+        effective: SessionSettingChoices;
+      };
+      /** Supplied by the external recorder, never by a session client. */
+      draftToken?: string;
     },
   ) {
     return this.commit(input, input);
@@ -263,7 +280,9 @@ export class SessionV2Directory {
     finish?: (row: Registration) => void,
   ): "created" | "duplicate" | "conflict" {
     return this.db.transaction(() => {
-      if (this.draft(sessionId)) return "conflict";
+      if (this.cleanup.pending(sessionId)) return "conflict";
+      const draft = this.draft(sessionId);
+      if (draft && (!expected || draft.principal !== "desktop")) return "conflict";
       const current = this.readSession(sessionId);
       if (
         !current ||
@@ -304,25 +323,60 @@ export class SessionV2Directory {
           ? "duplicate"
           : "conflict";
       }
+      if (expected?.fork) {
+        const fork = expected.fork;
+        const parent = this.admitted(this.hostId, fork.sessionId, [expected.rootId]);
+        const choices = storedSessionSettings(this.db, fork.sessionId).settings;
+        if (draft || state.ephemeral || state.forkedFrom?.sessionId !== fork.sessionId ||
+            state.forkedFrom.mode !== fork.mode || !parent || parent.projectId !== projectId ||
+            parent.createdAt !== fork.createdAt || this.archives.pending(fork.sessionId) ||
+            storedSessionMeta(this.db, fork.sessionId).archivedAt !== undefined ||
+            choices.model !== fork.settings.model || choices.permission !== fork.settings.permission ||
+            choices.effort !== fork.settings.effort) return "conflict";
+        // Pin only the resolved model and permission. Effort inherits only an
+        // explicit choice. A Goal and live runtime state stay with the source.
+        const { model, permission } = fork.effective;
+        settings = { ...(model && { model }), ...(permission && { permission }), ...choices };
+      }
       const row = { sessionId, projectId, createdAt, incarnation };
+      if (draft && expected) {
+        if (expected.draftToken && expected.source.origin === "desktop" && expected.source.runtime !== "native") {
+          // The external recorder registers before it can take the first turn.
+          // Consume exactly its pending reservation, without marking it accepted.
+          if (!this.db.get(
+            `SELECT 1 FROM draft_creations JOIN session_inputs USING (incarnation, token)
+             WHERE sessionId=? AND incarnation=? AND token=? AND origin='desktop'
+             AND mount=? AND rejection IS NULL AND turnId IS NULL`,
+            [sessionId, draft.incarnation, expected.draftToken, creationMount(state.cwd)],
+          )) return "conflict";
+        } else {
+          const staged = this.desktopCreation(draft, state, incarnation);
+          if (!staged) return "conflict";
+          settings = staged.settings;
+        }
+        this.promoteDraft(sessionId, draft, incarnation);
+      }
       this.insert(row, source, settings);
       finish?.(row);
       if (expected) {
-        // A Quick Chat is readable through v3 but never listed.
-        const visible =
-          expected.source.origin === "desktop" &&
-          expected.source.runtime === "native" &&
-          projectId !== unassignedSessionProject &&
-          !state.ephemeral;
-        this.db.run("INSERT INTO session_creation_receipts VALUES (?, ?, ?, ?)", [
-          sessionId,
-          incarnation,
-          expected.proofId,
-          visible ? 0 : 1,
-        ]);
+        this.recordCreation(row, expected.proofId, expected.source, state);
       }
       return "created";
     });
+  }
+
+  private recordCreation(
+    { sessionId, incarnation, projectId }: Registration,
+    proofId: string,
+    source: RegisteredSource,
+    state: SessionState,
+  ) {
+    const visible =
+      source.origin === "desktop" && source.runtime === "native" &&
+      projectId !== unassignedSessionProject && !state.ephemeral;
+    this.db.run("INSERT INTO session_creation_receipts VALUES (?, ?, ?, ?)", [
+      sessionId, incarnation, proofId, visible ? 0 : 1,
+    ]);
   }
 
   /** Registration, source and version are one change inside the caller's transaction. */
@@ -537,6 +591,7 @@ export class SessionV2Directory {
     { principal, rootIds, cwd }: SessionDirectoryWriteAccess,
     apply: (target: DirectoryWriteTarget) => DirectoryWrite<T>,
   ): DirectoryWrite<T> | null {
+    if (isQuickChatSessionId(sessionId) && this.quickChats.managed(sessionId)) return null;
     if (typeof principal !== "string" || !principal || typeof operationId !== "string" || !operationId)
       return null;
     // The identity check and the write share one transaction, so the
@@ -557,6 +612,47 @@ export class SessionV2Directory {
       [sessionId],
     );
     return row && this.current(row, rootIds, cwd) ? row : undefined;
+  }
+
+  private quickChatSession(access: QuickChatAccess, sessionId: string) {
+    if (!SESSION_ID.test(sessionId) || this.archives.blocked(sessionId)) return null;
+    const row = this.lookup({ ...access, sessionId });
+    const state = row && this.current(row, [access.rootId], access.cwd);
+    if (!state || state.archivedAt !== undefined || state.outputRecoveryIncomplete) return null;
+    return { state, incarnation: row.incarnation };
+  }
+
+  private quickChatParent(access: QuickChatAccess): QuickChatParent | null {
+    const { sessionId, hostId, projectId, rootId, identity, principal, cwd } = access;
+    if (this.offline || hostId !== this.hostId || !SESSION_ID.test(sessionId) ||
+        isQuickChatSessionId(sessionId) || !principal || !identity || !rootId || !cwd)
+      return null;
+    const draft = this.draft(sessionId);
+    if (draft) {
+      if (draft.projectId !== projectId || draft.principal !== principal ||
+          draft.rootId !== rootId || draft.identity !== identity || draft.incarnation !== access.draftId)
+        return null;
+      return {
+        incarnation: draft.incarnation, draft: true, source: { origin: "unknown" },
+        settings: { ...this.draftChoices.get(draft.incarnation) },
+      };
+    }
+    const current = this.quickChatSession(access, sessionId);
+    if (!current || current.state.ephemeral) return null;
+    const { incarnation, state } = current;
+    if (state.sessionV2Creation) {
+      try {
+        if (state.sessionV2Creation.mount !== creationMount(cwd)) return null;
+      } catch {
+        return null;
+      }
+    }
+    const source = storedSessionSource(this.db, sessionId, incarnation);
+    if (source.origin === "cli-room") return null;
+    return {
+      incarnation, draft: false, source, workspace: state.workspace,
+      ...storedSessionSettings(this.db, sessionId),
+    };
   }
 
   private draft(sessionId: string) {
@@ -674,6 +770,8 @@ export class SessionV2Directory {
         "session_creation_receipts",
         "session_title_attempts",
         "session_inputs",
+        "session_turn_queue",
+        "session_queue_keys",
         "directory_writes",
       ])
         this.db.run(`UPDATE ${table} SET incarnation=? WHERE sessionId=? AND incarnation=?`, [
@@ -691,38 +789,23 @@ export class SessionV2Directory {
     });
   }
 
-  /**
-   * Remove every directory row of one Quick Chat, or of every Quick Chat when
-   * no id is given (startup sweep). Only Quick Chats are purged here: an
-   * ordinary deleted Session keeps its rows (TODO B-41).
-   */
+  /** Called only after the platform has stopped execution and retired child views. */
+  deleteSession(sessionId: string, removeFiles: () => Promise<void>) {
+    if (this.offline) throw Error("Offline deletion is unavailable");
+    return this.cleanup.remove(sessionId, removeFiles);
+  }
+
+  resumeDeletion(sessionId: string): boolean {
+    return !this.offline && this.cleanup.retry(sessionId);
+  }
+
   purgeQuickChats(sessionId?: string): string[] {
-    if (
-      sessionId !== undefined &&
-      (!SESSION_ID.test(sessionId) || !isQuickChatSessionId(sessionId))
-    )
-      throw new Error("Only a Quick Chat can be purged");
     return this.db.transaction(() => {
-      const ids =
-        sessionId !== undefined
-          ? [sessionId]
-          : this.db
-              .all<{ sessionId: string }>(
-                purgedTables
-                  .map((table) => `SELECT sessionId FROM ${table} WHERE sessionId LIKE 'qchat-%'`)
-                  .join(" UNION "),
-              )
-              .map((row) => row.sessionId)
-              .filter(isQuickChatSessionId);
-      for (const id of ids) {
-        const projectId = this.registeredProject(id);
-        this.db.run(
-          "DELETE FROM session_input_offsets WHERE token IN (SELECT token FROM session_inputs WHERE sessionId=?)",
-          [id],
-        );
-        for (const table of purgedTables)
-          this.db.run(`DELETE FROM ${table} WHERE sessionId=?`, [id]);
-        if (projectId) advanceProjectVersion(this.db, projectId);
+      const ids = this.cleanup.purgeQuickChats(sessionId);
+      if (sessionId === undefined) {
+        for (const draft of this.db.all<Draft & { sessionId: string }>(
+          "SELECT * FROM mobile_session_drafts WHERE principal=?", [discardedDesktopDraft],
+        )) this.finishDiscard(draft.sessionId, draft.incarnation);
       }
       return ids;
     });
@@ -741,6 +824,73 @@ export class SessionV2Directory {
     return !!(this.registeredProject(sessionId) || this.draft(sessionId));
   }
 
+  /** The preload picks an optimistic display id. Only the Host can bind that
+   * id to an authorized creation, and a later open failure never issues one. */
+  prepareDesktopDraft(
+    { hostId, projectId, sessionId }: Pick<SessionInputKey, "hostId" | "projectId" | "sessionId">,
+    { rootId, identity, draftId, settings }: DraftScope,
+  ): string | null {
+    return this.db.transaction(() => {
+      if (hostId !== this.hostId || !/^s-[a-z0-9]{1,12}-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(sessionId) ||
+          !identity || !rootId || this.cleanup.pending(sessionId) || this.registeredProject(sessionId)) return null;
+      const prior = this.draft(sessionId);
+      if (prior) {
+        if (prior.principal !== "desktop" || prior.projectId !== projectId ||
+            prior.rootId !== rootId || prior.identity !== identity) return null;
+        if (settings || draftId) {
+          if (!settings || draftId !== prior.incarnation) return null;
+          this.draftChoices.set(draftId, { ...settings });
+        }
+        return prior.incarnation;
+      }
+      if (settings || draftId) return null;
+      if (existsSync(join(this.root, sessionId, "state.json"))) return null;
+      const id = randomUUID();
+      this.db.run("INSERT INTO mobile_session_drafts VALUES (?, ?, ?, ?, ?, ?)", [
+        sessionId, projectId, "desktop", rootId, identity, id,
+      ]);
+      return id;
+    });
+  }
+
+  /** Seal before stopping any child. Never translate a stale draft deletion
+   * into deletion of a registered Session or an uncertain first submission. */
+  discardDesktopDraft(
+    { hostId, projectId, sessionId, draftId }: Pick<SessionInputKey, "hostId" | "projectId" | "sessionId"> & { draftId: string },
+    { rootId, identity }: DraftScope,
+    phase: "begin" | "finish",
+  ): boolean {
+    return this.db.transaction(() => {
+      if (hostId !== this.hostId || !SESSION_ID.test(sessionId) || this.registeredProject(sessionId))
+        return false;
+      const draft = this.draft(sessionId);
+      if (!draft || draft.projectId !== projectId || draft.rootId !== rootId ||
+          draft.identity !== identity || draft.incarnation !== draftId) return false;
+      if (phase === "finish")
+        return draft.principal === discardedDesktopDraft && this.finishDiscard(sessionId, draftId);
+      if (phase !== "begin" || (draft.principal !== "desktop" && draft.principal !== discardedDesktopDraft))
+        return false;
+      if (existsSync(join(this.root, sessionId, "state.json")) ||
+          this.db.get("SELECT 1 FROM session_inputs WHERE sessionId=? AND rejection IS NULL", [sessionId]) ||
+          this.db.get("SELECT 1 FROM quick_chat_links WHERE parentId=? AND parentIncarnation<>?", [sessionId, draftId]))
+        return false;
+      this.db.run("UPDATE mobile_session_drafts SET principal=? WHERE sessionId=?", [discardedDesktopDraft, sessionId]);
+      this.db.run("UPDATE quick_chat_links SET state='closing' WHERE parentId=?", [sessionId]);
+      return true;
+    });
+  }
+
+  private finishDiscard(sessionId: string, incarnation: string): boolean {
+    if (this.db.get("SELECT 1 FROM quick_chat_links WHERE parentId=?", [sessionId])) return false;
+    const tokens = "SELECT token FROM session_inputs WHERE sessionId=? AND incarnation=?";
+    for (const table of ["session_input_offsets", "desktop_draft_proofs", "draft_creations"])
+      this.db.run('DELETE FROM ' + table + ' WHERE token IN (' + tokens + ')', [sessionId, incarnation]);
+    this.db.run("DELETE FROM session_inputs WHERE sessionId=? AND incarnation=?", [sessionId, incarnation]);
+    this.db.run("DELETE FROM mobile_session_drafts WHERE sessionId=? AND incarnation=?", [sessionId, incarnation]);
+    this.draftChoices.delete(incarnation);
+    return true;
+  }
+
   inputReservation(
     key: SessionInputKey,
     rootIds: readonly string[],
@@ -750,9 +900,14 @@ export class SessionV2Directory {
     draftScope?: DraftScope,
     authorizedRoots?: readonly DraftScope[],
     hub?: { allowFresh: boolean },
+    quickChat?: QuickChatGrant,
   ) {
     return this.db.transaction(() => {
+      if (this.cleanup.pending(key.sessionId)) return null;
       if (key.hostId !== this.hostId || !SESSION_ID.test(key.sessionId)) return null;
+      if (isQuickChatSessionId(key.sessionId)) {
+        if (draftScope || !this.quickChats.permits(key, quickChat, principal)) return null;
+      } else if (quickChat) return null;
       const registration = this.lookup(key);
       if (!registration && this.registeredProject(key.sessionId)) return null;
       const state = registration && this.current(registration, rootIds);
@@ -763,8 +918,11 @@ export class SessionV2Directory {
           return null; // Only room.* owns this CLI and its input receipts.
         incarnation = registration.incarnation;
       } else {
-        if (!principal.startsWith(hub ? "hub:" : "mobile:")) return null;
         const draft = this.draft(key.sessionId);
+        if (principal === "desktop") {
+          if (!draft || hub || (reserve && (!draftScope?.cwd || draftScope.draftId !== draft.incarnation)))
+            return null;
+        } else if (!principal.startsWith(hub ? "hub:" : "mobile:")) return null;
         const root = draft ?? draftScope;
         if (!root || !authorizedRoots?.some(
           ({ rootId, identity }) => rootId === root.rootId && identity === root.identity,
@@ -808,6 +966,9 @@ export class SessionV2Directory {
         };
       }
       if (!reserve || digest === undefined) return { kind: "missing" as const };
+      // Replays can read their old receipt after promotion. A stale first
+      // send cannot start a different turn on the registered Session.
+      if (registration && draftScope?.draftId) return null;
       if (!registration) {
         if (!draftScope) return null;
         if (this.db.get(
@@ -829,7 +990,7 @@ export class SessionV2Directory {
         this.db.run("INSERT INTO draft_creations VALUES (?, ?, ?, ?, ?)", [
           token,
           incarnation,
-          hub ? "hub" : "mobile",
+          principal === "desktop" ? "desktop" : hub ? "hub" : "mobile",
           draftScope.cwd ? creationMount(draftScope.cwd) : null,
           JSON.stringify(draftScope.settings ?? {}),
         ]);
@@ -844,17 +1005,27 @@ export class SessionV2Directory {
 
   /** Bind the Host's admission to precisely the first input that can publish it.
    * The directory row and settings stay invisible until saveInputReceipt commits. */
-  stageDraftSettings(sessionId: string, token: string, initial: SessionSettingChoices): boolean {
+  stageDraftSettings(
+    sessionId: string, token: string, initial: SessionSettingChoices,
+    binding?: { proofId: string; runtime: RegisteredSource["runtime"]; rootId: string; projectId: string; cwd: string },
+  ): boolean {
     return this.db.transaction(() => {
       const draft = this.draft(sessionId);
       if (!draft) return false;
-      const pending = this.db.get(
-        `SELECT 1 FROM session_inputs JOIN draft_creations USING (incarnation, token)
+      const pending = this.db.get<{ origin: string; mount: string | null }>(
+        `SELECT origin, mount FROM session_inputs JOIN draft_creations USING (incarnation, token)
          WHERE session_inputs.sessionId=? AND incarnation=? AND token=?
          AND rejection IS NULL AND turnId IS NULL`,
         [sessionId, draft.incarnation, token],
       );
-      if (!pending) return false;
+      if (!pending || (pending.origin === "desktop") !== !!binding) return false;
+      if (binding) {
+        if (!binding.proofId || binding.projectId !== draft.projectId || binding.rootId !== draft.rootId ||
+            pending.mount !== creationMount(binding.cwd) ||
+            this.db.get("SELECT 1 FROM desktop_draft_proofs WHERE token=? OR proofId=?", [token, binding.proofId]))
+          return false;
+        this.db.run("INSERT INTO desktop_draft_proofs VALUES (?, ?, ?)", [token, binding.proofId, binding.runtime]);
+      }
       this.db.run("UPDATE draft_creations SET settings=? WHERE token=? AND incarnation=?", [
         JSON.stringify(initial),
         token,
@@ -1005,10 +1176,13 @@ export class SessionV2Directory {
       const transcript = this.transcriptAfterReservation(key.sessionId, token);
       if (transcript === null) return null;
       let turnId: string | undefined;
+      let pending = false;
       for (const line of transcript.slice(0, transcript.lastIndexOf("\n") + 1).split("\n")) {
         if (!line) continue;
         const record = JSON.parse(line);
         const data = record?.data;
+        if (pending && record?.type === "run_input_admitted" && data?.inputEventId === turnId)
+          pending = false;
         if (record?.type !== "message" || data?.role !== "user" ||
             data.clientMessageId !== key.inputId || data.sessionInputToken !== token) continue;
         if (data.injected || ["system", "agent", "policy"].includes(data.authority) ||
@@ -1016,8 +1190,9 @@ export class SessionV2Directory {
         if (turnId || typeof record.id !== "string" || record.id.length === 0 || record.id.length > 256)
           return null;
         turnId = record.id;
+        pending = data.pendingRunInput === true;
       }
-      if (turnId) return this.saveInputReceipt(key, token, turnId, () => {
+      if (turnId && !pending) return this.saveInputReceipt(key, token, turnId, () => {
         const checked = readProof();
         if (checked?.incarnation === current.incarnation) return checked;
       });
@@ -1045,6 +1220,15 @@ export class SessionV2Directory {
     )
       return false;
     const { incarnation, state } = current;
+    if (draft.principal === "desktop") {
+      const staged = this.desktopCreation(draft, state, incarnation);
+      if (!staged || staged.token !== token) return false;
+      const row = { sessionId, projectId, createdAt: state.startedAt, incarnation };
+      this.insert(row, staged.source, staged.settings);
+      this.recordCreation(row, staged.proofId, staged.source, state);
+      this.promoteDraft(sessionId, draft, incarnation);
+      return true;
+    }
     const creation = this.db.get<{
       origin: "hub" | "mobile";
       mount: string | null;
@@ -1070,13 +1254,45 @@ export class SessionV2Directory {
       { origin: creation.origin, runtime },
       JSON.parse(creation.settings),
     );
+    this.promoteDraft(sessionId, draft, incarnation);
+    return true;
+  }
+
+  /** Either the private creation callback or durable input evidence can win
+   * the race. Both must prove the very same staged worker and mount. */
+  private desktopCreation(draft: Draft, state: SessionState, incarnation: string) {
+    const proof = state.sessionV2Creation;
+    if (proof?.origin !== "desktop" || proof.coverage !== incarnation ||
+        this.project(state) !== draft.projectId || this.rootId(state) !== draft.rootId ||
+        proof.mount !== creationMount(state.cwd) ||
+        (proof.runtime === "native" && state.sessionV2CreatedAt !== state.startedAt)) return;
+    const staged = this.db.get<{ token: string; settings: string }>(
+      `SELECT token, settings FROM draft_creations
+       JOIN desktop_draft_proofs USING (token) JOIN session_inputs USING (token, incarnation)
+       WHERE sessionId=? AND incarnation=? AND origin='desktop' AND mount=?
+       AND proofId=? AND runtime=? AND rejection IS NULL`,
+      [state.sessionId, draft.incarnation, proof.mount, proof.id, proof.runtime],
+    );
+    if (staged) return {
+      token: staged.token, proofId: proof.id,
+      settings: JSON.parse(staged.settings) as SessionSettingChoices,
+      source: { origin: "desktop", runtime: proof.runtime } as const,
+    };
+  }
+
+  private promoteDraft(sessionId: string, draft: Draft, incarnation: string) {
+    this.db.run(
+      "UPDATE quick_chat_links SET parentIncarnation=? WHERE parentId=? AND parentIncarnation=?",
+      [incarnation, sessionId, draft.incarnation],
+    );
+    this.db.run("DELETE FROM desktop_draft_proofs WHERE token IN (SELECT token FROM draft_creations WHERE incarnation=?)", [draft.incarnation]);
     this.db.run("DELETE FROM draft_creations WHERE incarnation=?", [draft.incarnation]);
     this.db.run(
       "UPDATE session_inputs SET incarnation = ? WHERE sessionId = ? AND incarnation = ?",
       [incarnation, sessionId, draft.incarnation],
     );
     this.db.run("DELETE FROM mobile_session_drafts WHERE sessionId = ?", [sessionId]);
-    return true;
+    this.draftChoices.delete(draft.incarnation);
   }
 
   rejectInput(key: SessionInputKey, token: string, message: string) {
@@ -1103,8 +1319,14 @@ export class SessionV2Directory {
     scope: Pick<SessionInputKey, "hostId" | "projectId" | "sessionId">,
     rootIds: readonly string[],
     cwd?: string,
+    quickChat?: QuickChatGrant,
   ): string | null {
     if (!Array.isArray(rootIds) || !rootIds.length) return null;
+    // Legacy side forks still use the window's claim until their callers migrate.
+    if (isQuickChatSessionId(scope.sessionId)) {
+      if (this.offline || ((quickChat || this.quickChats.managed(scope.sessionId)) &&
+          !this.quickChats.permits(scope, quickChat))) return null;
+    } else if (quickChat) return null;
     const row = this.lookup(scope);
     return row && this.current(row, rootIds, cwd) ? row.incarnation : null;
   }
@@ -1170,6 +1392,7 @@ export class SessionV2Directory {
   }
 
   private current(row: Registration, rootIds?: readonly string[], cwd?: string): SessionState | undefined {
+    if (!this.offline && this.cleanup.pending(row.sessionId)) return undefined;
     const current = this.readSession(row.sessionId);
     return current?.incarnation === row.incarnation &&
       this.project(current.state) === row.projectId &&

@@ -565,10 +565,10 @@ function handle(event: Event, ws: Ws) {
       session?.running?.stop();
       return;
     }
-    case "room.list":
-      return reply(ws, { type: "room.list.ok", rooms: [] });
-    case "room.projects":
-      return reply(ws, { type: "room.projects.ok", projects });
+    case "session-v2/rooms/list":
+      return manager.sendToViewer(viewer, { type: "session-v2/rooms/list/ok", rooms: [] });
+    case "session-v2/rooms/projects":
+      return manager.sendToViewer(viewer, { type: "session-v2/rooms/projects/ok", projects });
     case "terminal.list":
       return reply(ws, { type: "terminal.list.ok", enabled: true, terminals: [] });
     case "runtime.models":

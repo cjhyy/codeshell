@@ -25,7 +25,7 @@ export type CcRoomSettingSelection =
   | { modelKey: string | null; mode?: never; takeOver?: never }
   | { takeOver: true; mode?: never; modelKey?: never };
 
-type OpenEvent = Extract<MobileClientEvent, { type: "ccRoom.openSession" | "ccRoom.takeOver" }>;
+type OpenEvent = Extract<MobileClientEvent, { type: "session-v2/rooms/cli/openSession" | "session-v2/rooms/cli/takeOver" }>;
 type Preparation =
   | { request: CcRoomOpenRequest; event: OpenEvent; notice?: never }
   | { request?: never; event?: never; notice?: WebTranslationKey };
@@ -75,7 +75,7 @@ export function prepareCcRoomSettingChange(
         switching: true,
         takeOver: true,
       },
-      event: { type: "ccRoom.takeOver", roomId, sessionId, cwd, kind: room.kind, requestId },
+      event: { type: "session-v2/rooms/cli/takeOver", roomId, sessionId, cwd, kind: room.kind, requestId },
     };
   }
   if (changingModel) {
@@ -105,7 +105,7 @@ export function prepareCcRoomSettingChange(
   return {
     request: { ...fields, revision: current.revision, switching: true },
     event: {
-      type: "ccRoom.openSession",
+      type: "session-v2/rooms/cli/openSession",
       ...fields,
       kind: changingModel ? room!.kind : current.kind,
     },

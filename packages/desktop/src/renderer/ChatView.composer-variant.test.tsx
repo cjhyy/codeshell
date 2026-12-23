@@ -68,25 +68,18 @@ describe("ChatView composer variants", () => {
     expect(html).toContain('data-theme-surface="composer"');
   });
 
-  test("keeps model, voice, attachment, and permission controls in quick chat", () => {
-    const html = renderComposer("quickChat");
-
-    expect(html).toContain("当前模型：Side Model");
-    expect(html).toContain('aria-label="语音输入"');
-    expect(html).toContain('aria-label="添加本地文件"');
-    expect(html).toContain("当前对话权限：计划模式");
-    expect(html).not.toContain(">Goal<");
-    expect(html).not.toContain('data-composer-control="context-usage"');
-    expect(html).not.toContain("data-theme-surface");
-  });
-
-  test("reflects an elevated quick-chat permission without adding durable controls", () => {
-    const html = renderComposer("quickChat", "bypass");
-
-    expect(html).toContain("当前对话权限：完全访问权限");
-    expect(html).not.toContain(">Goal<");
-    expect(html).not.toContain('data-composer-control="context-usage"');
-  });
+  for (const permission of ["plan", "bypass"]) {
+    test("quick chat inherits settings and keeps voice and attachments with " + permission, () => {
+      const html = renderComposer("quickChat", permission);
+      expect(html).not.toContain("当前模型：");
+      expect(html).not.toContain("当前对话权限：");
+      expect(html).toContain('aria-label="语音输入"');
+      expect(html).toContain('aria-label="添加本地文件"');
+      expect(html).not.toContain(">Goal<");
+      expect(html).not.toContain('data-composer-control="context-usage"');
+      expect(html).not.toContain("data-theme-surface");
+    });
+  }
 
   test("keeps the shared chat language while hiding pet-unsafe affordances", () => {
     const html = renderComposer("pet", "bypass");
@@ -200,6 +193,7 @@ describe("ChatView queued follow-ups", () => {
       queuedInputItems: items,
       onRemoveQueuedInput: () => undefined,
       onGuideQueuedInput: () => undefined,
+      onResendQueuedInput: () => undefined,
     });
 
   test("shows saved attachments of a queued item next to its text", () => {
@@ -251,6 +245,13 @@ describe("ChatView queued follow-ups", () => {
     expect(html).toContain("plain follow-up");
     expect(html).not.toContain("data-queued-attachments");
     expect(html).toContain("全部引导");
+  });
+
+  test("marks an unconfirmed item and leaves resending to the user", () => {
+    const html = queued([{ text: "lost reply", unconfirmed: true }, { text: "normal" }]);
+    expect(html.split("data-queued-unconfirmed").length - 1).toBe(1);
+    expect(html).toContain("未确认是否送达");
+    expect(html.split(">重新发送<").length - 1).toBe(1);
   });
 
   test("drops the deferred hint once the turn is idle", () => {

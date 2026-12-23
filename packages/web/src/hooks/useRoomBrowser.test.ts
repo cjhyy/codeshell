@@ -59,7 +59,7 @@ function setup(options: { online?: boolean } = {}) {
     device: { id: "d", name: "d" },
     host: { environmentId: "h", name: "h" },
   });
-  emit({ type: "room.list.ok", rooms: [room("a"), room("b")] });
+  emit({ type: "session-v2/rooms/list/ok", rooms: [room("a"), room("b")] });
 
   return {model, timers, sent, emit, list: () => model.getSnapshot().list};
 }
@@ -69,7 +69,7 @@ test("catalog timeout, recovery, v3 unread activity and removal are scoped to th
   model.refreshList();
   timers.advance(ROOM_BROWSER_LIST_TIMEOUT_MS);
   expect(list().status).toBe("error");
-  emit({type:"room.list.ok", rooms:[room("a"),room("b")]});
+  emit({type:"session-v2/rooms/list/ok", rooms:[room("a"),room("b")]});
   model.activity("a",42,true);
   expect(list().rooms[0]).toMatchObject({roomId:"a",unreadCount:1,lastActivityAt:42});
   expect(model.open("a")).toBe(true);
@@ -77,9 +77,9 @@ test("catalog timeout, recovery, v3 unread activity and removal are scoped to th
   model.disconnected(1);
   expect(model.open("b")).toBe(false);
   model.connected(2, JSON.stringify(["host","d"]));
-  emit({type:"room.list.ok", rooms:[]},1);
+  emit({type:"session-v2/rooms/list/ok", rooms:[]},1);
   expect(model.open("a")).toBe(false);
-  emit({type:"room.list.ok", rooms:[room("b")]},2);
+  emit({type:"session-v2/rooms/list/ok", rooms:[room("b")]},2);
   expect(model.open("b")).toBe(true);
   model.connected(3, "other");
   expect(model.getSnapshot().detail).toBeUndefined();

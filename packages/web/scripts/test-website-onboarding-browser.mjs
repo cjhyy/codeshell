@@ -52,7 +52,7 @@ const bundle = await build({
         send(raw){const m=JSON.parse(raw),p=m.params||{};let result,events=[];
           const key=({hostId,projectId,sessionId,operationId,inputId})=>({hostId,projectId,sessionId,operationId,inputId});
           if(m.method==='serve/approval.snapshot')result={approvals:[],leases:[]};
-          else if(m.method==='session-v2/sessions/submitInput'&&p.hostId===hostId&&p.projectId===projectId&&p.channel==='native'&&typeof p.input?.task==='string'){
+          else if(m.method==='session-v2/sessions/submitInput'&&p.hostId===hostId&&p.projectId===projectId&&p.channel==='work'&&typeof p.input?.task==='string'){
             window.fixtureRuns.push(p);accepted.set(p.sessionId,key(p));result={receipt:{...key(p),status:'unknown'}};
             hub.session(p.sessionId,[{clientMessageId:p.inputId,user:p.input.task,answer:"这是隔离测试的回复。"}]);
             events=[status(p.sessionId,true),status(p.sessionId,false)];}

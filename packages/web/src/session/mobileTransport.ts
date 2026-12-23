@@ -12,7 +12,7 @@ import {
   type SessionV3Params,
   type SessionV3Result,
 } from "@cjhyy/code-shell-core/session-v2";
-import type { Hello, Notice, Receiver, SessionTransport } from "@cjhyy/code-shell-session-client";
+import type { Hello, Notice, Receiver, SessionTransport } from "./client.js";
 
 /** The Host refuses a ninth pending `session.v2.read` on one socket (-32012). */
 export const MOBILE_SESSION_INFLIGHT = 8;

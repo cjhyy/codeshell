@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionManager } from "@cjhyy/code-shell-core";
 import { sessionV3 } from "@cjhyy/code-shell-core/session-v2";
+import { HubInputDispatcher } from "./hub-input-dispatch.js";
 import { answerHubBackground } from "./hub-run-settings.js";
 import { createHubSessionInput, isHubSessionMethod } from "./hub-session-input.js";
 
@@ -54,6 +55,70 @@ function hub() {
     call("session-v2/sessions/getInputReceipt", key(sessionId, name)).result;
   return { root, workspace, sessions, handler, submit, receipt, call, hostId };
 }
+
+test("Hub translates a fresh Goal only after reservation and refuses stale continuation", () => {
+  const h = hub();
+  try {
+    const submit = (action: object) => h.call("session-v2/sessions/submitInput", {
+      hostId: h.hostId, projectId: "hub-project", sessionId: "first-goal",
+      inputId: "goal", operationId: "op", channel: "native", input: { task: "go", action },
+    });
+    const start = { kind: "startGoal", objective: "goal", expected: null };
+    expect(submit({ ...start, revision: 2 }).error.code).toBe(-32602);
+    const stale = h.call("session-v2/sessions/submitInput", {
+      hostId: h.hostId, projectId: "hub-project", sessionId: "stale-goal",
+      inputId: "stale", operationId: "stale", channel: "native",
+      input: { task: "go", action: { kind: "continueGoal", goalId: "g", revision: 2 } },
+    });
+    expect(stale.result.receipt.status).toBe("rejected");
+    const first = submit(start).run;
+    expect(first.workerParams).toMatchObject({ goal: "goal", mobileGoalBase: null });
+    expect(first.params).not.toHaveProperty("action");
+    expect(first.workerParams.sessionInputToken).toBeString();
+    expect(submit(start).result.receipt.status).toBe("unknown");
+    expect(submit({ ...start, objective: "another" }).error.code).toBe(-32022);
+    expect(first.finish("failed").receipt.status).toBe("rejected");
+    expect(submit(start).result.receipt.status).toBe("rejected");
+  } finally {
+    h.handler.close();
+    rmSync(h.root, { recursive: true, force: true });
+  }
+});
+
+test.each([false, true])("Hub only drops a prepared input when Core confirms the Stop (%s)", async (stopped) => {
+  const h = hub();
+  try {
+    const dispatcher = new HubInputDispatcher();
+    const { run } = h.submit("session-a", "work");
+    const ready = Promise.withResolvers<void>();
+    const proceed = Promise.withResolvers<void>();
+    let sent = false;
+    const pending = dispatcher.submit(run, async (input) => {
+      ready.resolve();
+      await proceed.promise;
+      const decision = input.pendingStop();
+      expect(decision).toBeDefined();
+      await decision;
+      input.rejection = input.checkDispatch();
+      if (input.rejection) return;
+      sent = true;
+      input.dispatched("worker");
+      dispatcher.accepted("worker");
+    });
+    await ready.promise;
+    const settle = dispatcher.beginStop({ sessionId: "session-a", expectedRunId: "turn" })!;
+    proceed.resolve();
+    await Promise.resolve();
+    expect(sent).toBe(false);
+    settle({ stopped });
+    const answer = await pending.receipt;
+    expect(sent).toBe(!stopped);
+    expect(answer.status).toBe(stopped ? "rejected" : "unknown");
+  } finally {
+    h.handler.close();
+    rmSync(h.root, { recursive: true, force: true });
+  }
+});
 
 test("Hub accepts exact protocol names and only offers ordinary input with receipts", () => {
   for (const method of ["initialize", ...Object.keys(sessionV3)])

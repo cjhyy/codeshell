@@ -89,6 +89,9 @@ export interface ExternalRuntimeRunResult {
   reason?: string;
   text?: string;
   streamed?: boolean;
+  /** The Session took the input as this turn; its end arrives on the stream. */
+  accepted?: true;
+  turnId?: string;
 }
 
 type ExternalRuntimeTurnResult = ExternalRuntimeRunResult & {

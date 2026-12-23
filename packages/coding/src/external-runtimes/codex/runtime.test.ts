@@ -556,7 +556,8 @@ setOnLine((m) => {
         if (m.method === "turn/start") return send({ id: m.id, result: { turn: { id: "turn-live" } } });
         if (m.method === "turn/steer") {
           const p = m.params;
-          if (p.threadId !== "t" || p.expectedTurnId !== "turn-live" || p.input[0].text !== "choice B")
+          if (p.threadId !== "t" || p.expectedTurnId !== "turn-live" || p.input[0].text !== "choice B" ||
+              p.clientUserMessageId !== "message-b")
             return send({ id: m.id, error: { code: -1, message: "wrong recipient or payload" } });
           send({ id: m.id, result: { turnId: "turn-live" } });
           send({ method: "turn/completed", params: { threadId: "t", turn: { id: "turn-live", status: "completed" } } });
@@ -566,7 +567,7 @@ setOnLine((m) => {
     await runtime.start();
     await expect(runtime.steer("too early")).rejects.toThrow("No active");
     const turn = await runtime.send({ text: "work" });
-    await runtime.steer("choice B");
+    await runtime.steer("choice B", "message-b");
     await turn.done;
     await expect(runtime.steer("too late")).rejects.toThrow("No active");
   });

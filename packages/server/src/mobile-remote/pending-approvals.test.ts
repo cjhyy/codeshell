@@ -261,3 +261,16 @@ describe("PendingMobileApprovals", () => {
     expect(pending.pendingSessions()).toEqual(["waiting"]);
   });
 });
+
+test("an unnamed legacy ending never clears two sessions sharing a request id", () => {
+  const pending = new PendingMobileApprovals();
+  const first = approvalRequestLine("s1", "same");
+  const second = approvalRequestLine("s2", "same");
+  pending.observeOutboundLine(first);
+  pending.observeOutboundLine(second);
+  pending.resolve("same");
+  expect(pending.replayAllLines()).toEqual([first, second]);
+  pending.resolve("same", { sessionId: "s1" });
+  pending.resolve("same");
+  expect(pending.replayAllLines()).toEqual([]);
+});

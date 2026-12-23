@@ -13,7 +13,7 @@ test("room delivery checks never send or settle through a changed device, socket
       scope,
       1,
       (event) => {
-        expect(event.type).toBe("room.check");
+        expect(event.type).toBe("session-v2/rooms/check");
         requestId = event.requestId;
         sent++;
         return true;
@@ -23,7 +23,7 @@ test("room delivery checks never send or settle through a changed device, socket
   const reply = (fields = {}, generation = 1) =>
     recovery.receive(
       {
-        type: "room.checked",
+        type: "session-v2/rooms/checked",
         requestId,
         roomId: "r",
         sessionId: "s",

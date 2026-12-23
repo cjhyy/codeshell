@@ -3,7 +3,7 @@ import { sessionsRoot } from "@cjhyy/code-shell-core";
 /**
  * Interactive REPL mode — uses Ink (React for CLI) for the terminal UI.
  *
- * Wiring: Engine → AgentServer → [in-process transport] → AgentClient → UI
+ * Wiring: Engine → local Host → Session Client → UI
  */
 
 import chalk from "chalk";
@@ -12,9 +12,8 @@ import { mergePluginMcpServers } from "@cjhyy/code-shell-core";
 import { EngineRuntime } from "@cjhyy/code-shell-core";
 import { ChatSessionManager } from "@cjhyy/code-shell-core";
 import { SessionManager } from "@cjhyy/code-shell-core";
-import { AgentServer } from "@cjhyy/code-shell-core";
-import { AgentClient } from "@cjhyy/code-shell-core";
-import { createInProcessTransport } from "@cjhyy/code-shell-core";
+import { connectLocalSession } from "@cjhyy/code-shell-session-client";
+import { openLocalSession } from "@cjhyy/code-shell-host/session-v2";
 import { SettingsManager } from "@cjhyy/code-shell-core";
 import { personalizationFrom } from "@cjhyy/code-shell-core";
 import { MCPManager } from "@cjhyy/code-shell-core";
@@ -250,8 +249,6 @@ export async function replCommand(options: ReplOptions): Promise<void> {
   });
   chatManager.startIdleSweeper();
 
-  // 5. Create in-process transport pair
-  const [serverTransport, clientTransport] = createInProcessTransport();
   // Must use the same configured root as every Engine created above; otherwise
   // /resume can display/control a different state.json tree when users override
   // session.storageDir.
@@ -260,11 +257,10 @@ export async function replCommand(options: ReplOptions): Promise<void> {
     composition.engine.sessionWorkspaces[0]?.value,
   );
 
-  // 6. Wire up AgentServer (wraps chatManager, handles protocol)
-  const server = new AgentServer({
+  // 6. Wire up the local Host (wraps chatManager, handles protocol)
+  const { shutdown, port } = openLocalSession({
     chatManager,
     composition,
-    transport: serverTransport,
     settingsReader: () => settingsManager.load(),
     readActiveGoalFromDisk: (sessionId) => goalDiskManager.readActiveGoal(sessionId),
     updateActiveGoalOnDisk: (sessionId, patch) =>
@@ -273,8 +269,8 @@ export async function replCommand(options: ReplOptions): Promise<void> {
       goalDiskManager.clearActiveGoal(sessionId, expected),
   });
 
-  // 7. Create AgentClient (UI-side)
-  const client = new AgentClient({ transport: clientTransport });
+  // 7. Connect the Session Client (UI-side)
+  const client = connectLocalSession(port);
 
   // ── Cron (B1 + B2) ──────────────────────────────────────────────
   // Give the shared cron singleton a persistence store, restore any jobs
@@ -334,7 +330,7 @@ export async function replCommand(options: ReplOptions): Promise<void> {
     onExit: async () => {
       cronScheduler.stopAll();
       try {
-        await server.close();
+        await shutdown();
       } finally {
         try {
           await runtime.close();

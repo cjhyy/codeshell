@@ -3,7 +3,7 @@ import { sessionsRoot } from "@cjhyy/code-shell-core";
 /**
  * `run` command — headless single-prompt execution.
  *
- * Uses the same Engine → AgentServer → AgentClient pipeline,
+ * Uses the same Engine → local Host → Session Client pipeline,
  * but with a headless renderer instead of Ink UI.
  */
 
@@ -13,9 +13,8 @@ import { Engine } from "@cjhyy/code-shell-core";
 import { mergePluginMcpServers } from "@cjhyy/code-shell-core";
 import { EngineRuntime } from "@cjhyy/code-shell-core";
 import { ChatSessionManager } from "@cjhyy/code-shell-core";
-import { AgentServer } from "@cjhyy/code-shell-core";
-import { AgentClient } from "@cjhyy/code-shell-core";
-import { createInProcessTransport } from "@cjhyy/code-shell-core";
+import { connectLocalSession } from "@cjhyy/code-shell-session-client";
+import { openLocalSession } from "@cjhyy/code-shell-host/session-v2";
 import { MCPManager } from "@cjhyy/code-shell-core";
 import { SettingsManager } from "@cjhyy/code-shell-core";
 import { personalizationFrom } from "@cjhyy/code-shell-core";
@@ -237,10 +236,9 @@ export async function runCommand(options: RunOptions): Promise<void> {
   });
   chatManager.startIdleSweeper();
 
-  // 5. Wire up in-process transport + server + client
-  const [serverTransport, clientTransport] = createInProcessTransport();
-  const server = new AgentServer({ chatManager, transport: serverTransport });
-  const client = new AgentClient({ transport: clientTransport });
+  // 5. Bind the terminal to its own Host and Session Client
+  const { shutdown, port } = openLocalSession({ chatManager });
+  const client = connectLocalSession(port);
 
   // Unique sessionId per run invocation; use --resume if provided.
   const runSessionId = options.resume ?? `run-${randomUUID()}`;
@@ -254,7 +252,8 @@ export async function runCommand(options: RunOptions): Promise<void> {
   let exitCode: number;
   try {
     const startedAfter = Date.now();
-    const result = await client.run(options.task, runSessionId);
+    const turn = client.submitInput({ task: options.task, sessionId: runSessionId });
+    const result = await turn.completion;
 
     renderer.onComplete(result.text, result.reason, {
       sessionId: result.sessionId,
@@ -332,7 +331,7 @@ export async function runCommand(options: RunOptions): Promise<void> {
     // Tear down in correct order: server first (aborts in-flight run, emits
     // shutdown notification through still-open transport), then client.
     try {
-      await server.close();
+      await shutdown();
     } finally {
       try {
         client.close();

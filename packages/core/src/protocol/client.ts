@@ -116,12 +116,14 @@ export class AgentClient {
     string | number,
     {
       onResponse?: () => void;
+      acceptance?: { sessionId: string; notify: () => void };
       clientTools?: ClientToolRunBinding;
       resolve: (result: unknown) => void;
       reject: (error: Error) => void;
     }
   >();
   /** Routing tuple captured from approval notifications and echoed on approve. */
+  private closed = false;
   private approvalRoutes = new Map<string, ApprovalRequestMeta>();
 
   /**
@@ -172,6 +174,7 @@ export class AgentClient {
     taskOrParams: string | RunParams,
     sessionIdOrOptions?: string | AgentRunOptions,
     onTransportResponse?: () => void,
+    onAccepted?: () => void,
   ): Promise<RunResult> {
     let params: RunParams;
     if (typeof taskOrParams === "string") {
@@ -201,6 +204,7 @@ export class AgentClient {
       Methods.Run,
       params as unknown as Record<string, unknown>,
       onTransportResponse,
+      onAccepted && { sessionId: params.sessionId ?? "", notify: onAccepted },
     )) as RunResult;
     if (result.sessionId) logger.setSid(result.sessionId);
     return result;
@@ -215,30 +219,17 @@ export class AgentClient {
   approve(sessionId: string, requestId: string, decision: ApprovalResult): Promise<void>;
   approve(requestId: string, decision: ApprovalResult): Promise<void>;
   approve(...args: unknown[]): Promise<void> {
-    if (args.length === 3) {
-      const [sessionId, requestId, decision] = args as [string, string, ApprovalResult];
-      const route = this.approvalRoutes.get(requestId);
-      return (
-        this.request(Methods.Approve, {
-          ...route,
-          sessionId,
-          requestId,
-          decision,
-        } as unknown as Record<string, unknown>) as Promise<void>
-      ).finally(() => {
-        this.approvalRoutes.delete(requestId);
-      });
-    }
-    const [requestId, decision] = args as [string, ApprovalResult];
+    const [sessionId, requestId, decision] = (args.length === 3 ? args : [undefined, ...args]) as
+      [string | undefined, string, ApprovalResult];
     const route = this.approvalRoutes.get(requestId);
-    return (
-      this.request(Methods.Approve, {
-        ...route,
-        requestId,
-        decision,
-      } as unknown as Record<string, unknown>) as Promise<void>
-    ).finally(() => {
-      this.approvalRoutes.delete(requestId);
+    return this.request(Methods.Approve, {
+      ...route,
+      ...(sessionId !== undefined ? { sessionId } : {}),
+      requestId,
+      decision,
+    } as unknown as Record<string, unknown>).then(() => {
+      // A failed answer can be corrected. A late success must not erase a new route.
+      if (route && this.approvalRoutes.get(requestId) === route) this.approvalRoutes.delete(requestId);
     });
   }
 
@@ -549,7 +540,9 @@ export class AgentClient {
     method: string,
     params?: Record<string, unknown>,
     onResponse?: () => void,
+    acceptance?: { sessionId: string; notify: () => void },
   ): Promise<unknown> {
+    if (this.closed) return Promise.reject(new Error("Client closed"));
     return new Promise((resolve, reject) => {
       const req = createRequest(method, params);
       let clientTools: ClientToolRunBinding | undefined;
@@ -560,7 +553,7 @@ export class AgentClient {
         clientTools = { sessionId: params.sessionId, declarations };
         req.params = { ...params, clientTools: structuredClone(declarations) };
       }
-      this.pendingRequests.set(req.id, { onResponse, resolve, reject, clientTools });
+      this.pendingRequests.set(req.id, { onResponse, acceptance, resolve, reject, clientTools });
       try {
         this.transport.send(req);
       } catch (error) {
@@ -606,6 +599,17 @@ export class AgentClient {
     const params = (notif.params ?? {}) as Record<string, unknown>;
 
     switch (notif.method) {
+      case Methods.RunAccepted: {
+        this.emitter.emit(`notification:${notif.method}`, params);
+        if (typeof params.requestId !== "string" && typeof params.requestId !== "number") break;
+        const pending = this.pendingRequests.get(params.requestId);
+        if (pending?.acceptance && pending.acceptance.sessionId === params.sessionId) {
+          const { notify } = pending.acceptance;
+          delete pending.acceptance;
+          notify();
+        }
+        break;
+      }
       case Methods.StreamEvent: {
         const event = params.event as StreamEvent | undefined;
         const sessionId = (params.sessionId as string | undefined) ?? "";
@@ -643,6 +647,10 @@ export class AgentClient {
       case Methods.ApprovalResolved: {
         const requestId = params.requestId as string | undefined;
         if (requestId) {
+          const route = this.approvalRoutes.get(requestId);
+          if (route && (["sessionId", "generation", "connectionId"] as const).some(
+            key => params[key] !== undefined && route[key] !== undefined && params[key] !== route[key],
+          )) break;
           this.approvalRoutes.delete(requestId);
           const sessionId =
             typeof params.sessionId === "string" ? (params.sessionId as string) : undefined;
@@ -689,12 +697,15 @@ export class AgentClient {
   }
 
   close(): void {
+    if (this.closed) return;
+    this.closed = true;
     this.clientToolPeer?.close();
     // Reject all pending requests
     for (const [, pending] of this.pendingRequests) {
       pending.reject(new Error("Client closed"));
     }
     this.pendingRequests.clear();
+    this.approvalRoutes.clear();
     this.bgAgentHandlers.clear();
     this.emitter.removeAllListeners();
     this.transport.close();

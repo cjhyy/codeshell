@@ -13,6 +13,7 @@ import { phoneText } from "./phone-messages";
  */
 import { NativeAccountRelay } from "./account-relay";
 import { rememberedComputerRecovery } from "./relay-reclaim";
+import { HOST_KEYS, hostStoredKeys } from "./host-store";
 import { hostStorageKey, parseHostInput, type HostTarget } from "./host-target";
 import { fetch as nativeFetch } from "expo/fetch";
 import { AppState, Platform } from "react-native";
@@ -30,16 +31,6 @@ import {
 
 /** Keys holding secrets: Keychain / Keystore on device. */
 const SECRET_KEYS = new Set(["cs.deviceSecret"]);
-/** Keys the shared client stores per Host. */
-const HOST_KEYS = [
-  "cs.deviceId",
-  "cs.deviceSecret",
-  "cs.deviceName",
-  "cs.lastSession",
-  "cs.sessionReadHost",
-  "cs.sessionReadCheckpoints",
-  "cs.defaultPermissionMode",
-] as const;
 const LAST_HOST_KEY = "app.lastHost";
 
 // React Native supports a third WebSocket argument, absent from the DOM declarations.
@@ -75,8 +66,9 @@ class HydratedStore implements RemoteKeyValueStore {
   constructor(private readonly origin: string) {}
 
   async hydrate(): Promise<void> {
+    const stored = await AsyncStorage.getAllKeys().catch((): readonly string[] => []);
     await Promise.all(
-      HOST_KEYS.map(async (key) => {
+      [...HOST_KEYS, ...hostStoredKeys(this.origin, stored)].map(async (key) => {
         const value = await readPersisted(hostStorageKey(this.origin, key));
         if (value !== null) this.values.set(key, value);
       }),

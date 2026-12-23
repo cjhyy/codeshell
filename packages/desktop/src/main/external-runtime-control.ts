@@ -12,6 +12,7 @@
 export interface ExternalRuntimeSessionView {
   /** A live entry exists (`hasSession`). */
   live: boolean;
+  modelKey?: string;
   /** Not live, but its background work still belongs to a window. */
   retained: boolean;
   ownerWebContentsId?: number;
@@ -40,6 +41,7 @@ export function sameView(
   if (!a || !b) return false;
   return (
     a.live === b.live &&
+    a.modelKey === b.modelKey &&
     a.retained === b.retained &&
     a.ownerWebContentsId === b.ownerWebContentsId &&
     a.cwd === b.cwd &&

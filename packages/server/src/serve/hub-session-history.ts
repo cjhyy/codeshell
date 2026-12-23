@@ -12,6 +12,7 @@ import {
   type SessionAttachmentParamsV3,
 } from "@cjhyy/code-shell-core/session-v2";
 import {
+  isHostQuickChatId,
   readSessionAttachment,
   sessionHistoryReply,
   fitsSessionOpen,
@@ -76,6 +77,7 @@ interface Options {
   sessionsRoot: string;
   current(): boolean;
   getSessionIndex(): Pick<SessionIndex, "readHistory">;
+  quickGrant?: ReturnType<typeof import("./hub-quick-chat.js").hubQuickChats>["grant"];
 }
 
 export interface HubHistoryRequest {
@@ -138,6 +140,7 @@ export function createHubSessionHistory(options: Options) {
     address: { hostId: string; sessionId: string },
     login: HubHistoryLogin,
     live = false,
+    connection?: HubSessionConnection,
   ) {
     const { sessionId } = address;
     const scope = { hostId, projectId, sessionId };
@@ -149,7 +152,10 @@ export function createHubSessionHistory(options: Options) {
         directory.registeredProject(sessionId) !== projectId
       )
         return;
-      return directory.historyIdentity(scope, [rootId], workspaceCwd) ?? undefined;
+      // HTTP attachment requests have no live view. Never authorize by child id alone.
+      const grant = connection && options.quickGrant?.(connection, login.username, sessionId);
+      if (isHostQuickChatId(sessionId) && !grant) return;
+      return directory.historyIdentity(scope, [rootId], workspaceCwd, grant) ?? undefined;
     };
     const registration = () =>
       verifiedHubWorkspace(options.sessionsRoot, sessionId, workspaceCwd, registered, live);
@@ -187,7 +193,7 @@ export function createHubSessionHistory(options: Options) {
       if (connection.version !== sessionVersion3 || !grant) return unavailable();
       const parsed = sessionV3[method].params.safeParse(params);
       if (!parsed.success) return hostQueryError(id, -32602, "会话历史读取参数无效");
-      access = authorize(parsed.data, login);
+      access = authorize(parsed.data, login, false, connection);
       if (!access) return denied();
       const context = { ...access.context, historyEnvelopeBytes: budget.envelopeBytes };
       const operation = reads[method];
@@ -298,7 +304,10 @@ export function createHubSessionHistory(options: Options) {
       hubJson(res, error.status, { error: error.message });
     }
   }
-  const authorizeLive = (address: { hostId: string; sessionId: string }, login: HubHistoryLogin) =>
-    authorize(address, login, true);
+  const authorizeLive = (
+    address: { hostId: string; sessionId: string },
+    login: HubHistoryLogin,
+    connection?: HubSessionConnection,
+  ) => authorize(address, login, true, connection);
   return { methods, allMethods, authorize: authorizeLive, read, attachment, handleAttachment };
 }

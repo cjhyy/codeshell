@@ -44,6 +44,8 @@ import { HubSessionContext, unreadHistoryNote } from "./hub-session-context.js";
 import { SessionDrafts } from "./drafts.js";
 import { HubApprovalCard } from "./HubApprovalCard.js";
 import { captureApiScope, type ApiScope } from "./api-context.js";
+import { HubQuickChat } from "./HubQuickChat.js";
+import { hubInput, useHubQueue } from "./hub-session/queue.js";
 import { HubSessionLink } from "./hub-session/link.js";
 import { HubSessionError, hubAccessRefused, hubNotSent } from "./hub-session/transport.js";
 import type { HubOptimisticInput } from "./hub-session/types.js";
@@ -381,11 +383,12 @@ export function useHubController({
   );
 
   const recoverUncertainSubmissions = React.useCallback(
-    async (resumed = false) => {
+    async (resumed = false, onlySession?: string) => {
       const client = clientRef.current;
       if (!client) return;
       const generation = client.connectionGeneration;
       for (const [sessionId, submission] of uncertainSubmissions.current) {
+        if (onlySession !== undefined && sessionId !== onlySession) continue;
         const current = () =>
           mounted.current &&
           client === clientRef.current &&
@@ -400,8 +403,8 @@ export function useHubController({
         try {
           if (link) {
             if (!submission.key || link.readyOn !== generation) continue;
-            // connect already waited for every uncertain input. Only a later
-            // explicit retry or timer may issue a second lookup on this socket.
+            // Reuse the reconnect lookup. A later run ending or retry can
+            // prompt a fresh read, but never proves delivery by itself.
             const receipt = resumed
               ? link.client.knownInputReceipt(submission.key)
               : await link.receipt(submission.key);
@@ -674,7 +677,7 @@ export function useHubController({
       if (running) liveRuns.current.add(sessionId);
       else liveRuns.current.delete(sessionId);
       if (!link && !running && uncertainSubmissions.current.has(sessionId))
-        void recoverUncertainSubmissions();
+        void recoverUncertainSubmissions(false, sessionId);
       if (sessionId === activeIdRef.current) {
         setChat((prev) =>
           running
@@ -752,7 +755,8 @@ export function useHubController({
       setWorkerNote(null);
       setError("");
       reconcileRuns.current([activeIdRef.current, ...liveRuns.current]);
-      void refreshSessions().then(() => {
+      const catalog = refreshSessions();
+      void catalog.then(() => {
         const id = activeIdRef.current;
         if (
           mounted.current &&
@@ -771,13 +775,16 @@ export function useHubController({
       });
       void refreshConfiguration();
       void recoverUncertainSubmissions(resumed);
+      return catalog;
     };
     const offResync = client.onResync(() => {
       recoverConnection();
       refreshApprovals();
     });
     const offState = client.onStateChange((state) => {
-      setConnection(state);
+      // The socket opens before Session negotiation and the project lookup.
+      // A fresh draft cannot be submitted until this connection has both.
+      setConnection(state === "open" && link ? "connecting" : state);
       if (state === "open") {
         // Revisions restart with each Hub process; this connection starts fresh.
         // The close showed idle: a shown run without an end waits for this one.
@@ -786,15 +793,16 @@ export function useHubController({
         else {
           // Negotiate again on this connection; open views reconcile from their watermark.
           const generation = client.connectionGeneration;
+          const current = () =>
+            mounted.current &&
+            clientRef.current === client &&
+            client.connectionGeneration === generation;
           void link
             .connect(client, JSON.stringify([projectId, session?.username ?? null]))
-            .then(() => {
-              if (
-                mounted.current &&
-                clientRef.current === client &&
-                client.connectionGeneration === generation
-              )
-                recoverConnection(true);
+            .then(async () => {
+              if (!current()) return;
+              await recoverConnection(true);
+              if (current()) setConnection("open");
             });
         }
       } else if (state === "closed") {
@@ -893,6 +901,7 @@ export function useHubController({
         const { sessionId, running, revision } = params;
         if (typeof sessionId !== "string" || typeof running !== "boolean") return;
         const numbered = typeof revision === "number" && Number.isSafeInteger(revision);
+        const ended = !running && runAuthority.running(sessionId, client.connectionGeneration);
         // An older numbered broadcast must not undo a newer state.
         if (
           !runAuthority.notice(
@@ -904,6 +913,10 @@ export function useHubController({
         )
           return;
         applyRunStatus(sessionId, running);
+        // Only a live transition on this connection prompts another lookup.
+        // Neither an idle snapshot on reconnect nor a notice proves acceptance.
+        if (link && ended && uncertainSubmissions.current.has(sessionId))
+          void recoverUncertainSubmissions(false, sessionId);
         void refreshSessions();
         return;
       }
@@ -1061,7 +1074,17 @@ export function useHubController({
     setReplayNote(null);
   };
 
-  const send = (options?: { modelTraceSource?: string }): boolean => {
+  const blocked = (id: string) => runPending.current.has(id) || liveRuns.current.has(id) ||
+    chat.run === "running" || chat.run === "waiting" || uncertainSubmissions.current.has(id) ||
+    Object.values(approvalState).some(({ payload }) =>
+      (!payload.sessionId || payload.sessionId === id) && !isDeferredQuestion(payload));
+  const workQueue = useHubQueue({
+    link, sessionId: activeId, online: connection === "open", drafts: draftStore.current,
+    mounted: () => mounted.current, active: () => mounted.current && activeIdRef.current === activeId,
+    sync: syncDraft, confirm: confirmSession, error: setError,
+    busy: blocked(activeId) || compaction.pending.has(activeId),
+  });
+  const send = (options?: { modelTraceSource?: string; queue?: boolean }): boolean => {
     const currentDraft = draftStore.current.get(activeIdRef.current);
     const text = currentDraft.text.trim();
     const client = clientRef.current;
@@ -1087,19 +1110,9 @@ export function useHubController({
       if (loadingTarget?.sessionId !== sessionId) void loadTranscript(sessionId);
       return false;
     }
-    if (
-      runPending.current.has(sessionId) ||
-      liveRuns.current.has(sessionId) ||
-      chat.run === "running" ||
-      chat.run === "waiting" ||
-      Object.values(approvalState).some(
-        (a) =>
-          (!a.payload.sessionId || a.payload.sessionId === sessionId) &&
-          !isDeferredQuestion(a.payload),
-      ) ||
-      uncertainSubmissions.current.has(sessionId)
-    )
-      return false;
+    if (options?.queue) return !uncertainSubmissions.current.has(sessionId) &&
+      workQueue.enqueue(browserId(), text, options.modelTraceSource);
+    if (workQueue.pending || blocked(sessionId)) return false;
     // Input sent from this selection is on screen: the next turn continues it.
     context.show(sessionId);
     activeIdRef.current = sessionId;
@@ -1118,12 +1131,7 @@ export function useHubController({
     syncDraft(sessionId);
     setError("");
     setChat((prev) => ({ ...showSubmission(prev, submission), run: "running" }));
-    const intent = {
-      task: text,
-      displayText: text,
-      ...(options?.modelTraceSource ? { modelTraceSource: options.modelTraceSource } : {}),
-      ...(attachments.length ? { uploadIds: attachments.map((file) => file.id) } : {}),
-    };
+    const intent = hubInput(text, attachments, options?.modelTraceSource);
     const isCurrent = () =>
       mounted.current && clientRef.current === client && currentInputScope(submission.scope);
     const sendInput = async () => {
@@ -1151,7 +1159,11 @@ export function useHubController({
         operationId: browserId(),
       };
       const { receipt } = await link.submit(submission.key, intent);
-      if (isCurrent()) settleReceipt(submission, receipt);
+      if (!isCurrent()) return;
+      settleReceipt(submission, receipt);
+      // A short run can also finish before the unknown reply is delivered.
+      if (receipt.status === "unknown" && runAuthority.idle(sessionId, generation))
+        void recoverUncertainSubmissions(false, sessionId);
     };
     let preserveRun = false;
     void sendInput()
@@ -1243,10 +1255,10 @@ export function useHubController({
     const sessionId = activeIdRef.current;
     const client = clientRef.current;
     if (!client || connection !== "open" || cancelPending.current.has(sessionId)) return;
+    workQueue.pause();
     cancelPending.current.add(sessionId);
     setError("", sessionId);
-    void client
-      .cancel(sessionId)
+    void (link ? link.cancel(sessionId) : client.cancel(sessionId))
       .catch((cause) => reportError(cause, sessionId))
       .finally(() => cancelPending.current.delete(sessionId));
   };
@@ -1380,6 +1392,14 @@ export function useHubController({
     // A paged catalog can omit older sessions. Successful history recovery or
     // Host run acceptance also proves the ID; a local unsent draft never does.
     panelSessionId: established ? activeId : undefined,
+    composerControls: link && established ? (
+      <HubQuickChat
+        key={activeId}
+        link={link}
+        parent={activeId}
+        available={ownership(activeId) === "writable" && link.selection(activeId) === "open"}
+      />
+    ) : undefined,
     loading,
     ...(sessionFeed && { sessionFeed }),
     chat,
@@ -1401,6 +1421,7 @@ export function useHubController({
       draftStore.current.unsent().length > 0 || submissions.current.size > 0 || hasUncertain,
     localDrafts: localDrafts.map((item) => ({ ...item, cwd: workspaceCwd })),
     uncertain: uncertainSubmissions.current.has(activeId),
+    turnQueue: workQueue.panel,
     running,
     approvals: Object.values(approvalState).map((a) => ({
       id: a.payload.requestId,

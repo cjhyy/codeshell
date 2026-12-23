@@ -1290,7 +1290,7 @@ test("the Hub workbench reconnects by exact input receipt and never resends an u
     hostId: hubHost,
     projectId: hubProject,
     sessionId,
-    channel: "native",
+    channel: "work",
     input: { task: "original input", uploadIds: ["owned-file"] },
   });
   expect(key.inputId).toBeString();

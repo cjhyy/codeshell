@@ -1,3 +1,4 @@
+import { acceptedTurn } from "./acceptedTurns";
 import { useT } from "../i18n/I18nProvider";
 import { goalActivity, type GoalActivity } from "../messages/session/background";
 import { reviewSessionChange } from "../messages/session/review";
@@ -255,6 +256,8 @@ export function useWorkbenchFeed(controls: Controls) {
         turn?.turnId,
         turn?.status,
         state.status?.runState,
+        // A turn can close here before its send learns that it was accepted.
+        acceptedTurn(bucket),
       ]);
       if (previous === key) return;
       previous = key;
@@ -265,7 +268,12 @@ export function useWorkbenchFeed(controls: Controls) {
       ) {
         running = turn?.turnId ?? "";
         c.setBusyForKey(bucket, true);
-      } else if (turn && (running === turn.turnId || running === "")) {
+      } else if (
+        turn &&
+        (running === turn.turnId ||
+          running === "" ||
+          state.turns.some((row) => row.turnId === acceptedTurn(bucket)))
+      ) {
         running = undefined;
         c.setBusyForKey(bucket, false);
         if (turn.status !== "interrupted")
@@ -307,16 +315,7 @@ export function useWorkbenchFeed(controls: Controls) {
       latest.current.sessionId === sessionId &&
       client.selectedSessionId !== sessionId;
     const open = () => {
-      const opening = client.open(sessionId);
-      const view = client.current;
-      // A commit makes the id addressable. A simultaneous append can still
-      // invalidate the Host's two snapshots of the first page (-32012).
-      void opening
-        .catch(async (error) => {
-          if (error?.code === -32012 && view && client.hello === hello && client.current === view)
-            await view.refresh();
-        })
-        .catch(() => {});
+      void client.open(sessionId).catch(() => {});
     };
     // Main may first finish a recovery the user already confirmed; the
     // previous registration identity must never be opened (and revoked).

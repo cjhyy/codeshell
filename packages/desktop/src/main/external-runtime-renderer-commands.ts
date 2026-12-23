@@ -1,6 +1,7 @@
-import type { ExternalRuntimeControl, ExternalRuntimeMirror } from "./external-runtime-control.js";
+import type { CapturedExternalRun, ExternalRuntimeControl, ExternalRuntimeMirror } from "./external-runtime-control.js";
 import { parseExternalGoalInput } from "./external-runtime-goal-rpc.js";
 import type { ExternalRuntimeAttachment } from "@cjhyy/code-shell-capability-coding/external-runtimes";
+import type { SessionInputProgress } from "@cjhyy/code-shell-host/session-v2";
 import { requireRendererProjectEntryPath } from "./renderer-project-path.js";
 import { assertDesktopSessionId } from "./session-validation.js";
 import type { ExternalRendererMethod } from "../shared/external-runtime-rpc.js";
@@ -20,7 +21,12 @@ export function createExternalRendererCommands(deps: {
         ) => ReturnType<ExternalRuntimeControl[K]> | Awaited<ReturnType<ExternalRuntimeControl[K]>>;
       }
     | null;
-  externalRuntimeMirror: Pick<ExternalRuntimeMirror, "getCwd" | "hasSession">;
+  /** Only the owning Host can atomically record a live reply and its receipt. */
+  answerReserved?(
+    id: string, key: string, answer: string, owner: number, inputId: string,
+    reservation: { token: string; handedOff(): void },
+  ): boolean;
+  externalRuntimeMirror: Pick<ExternalRuntimeMirror, "getCwd" | "hasSession" | "captureActiveRun">;
   /** The Host's check that this Session may still take a turn. */
   admitRun?: import("./run-admission-client.js").AdmitRun;
 }) {
@@ -30,6 +36,8 @@ export function createExternalRendererCommands(deps: {
     ownerId: number,
     assertCurrent: () => void,
     version: 3 = 3,
+    /** Told when the runtime takes an input and when it has recorded it. */
+    progress?: SessionInputProgress,
   ): Promise<unknown> => {
     assertCurrent();
     const { sessionId } = payload;
@@ -50,7 +58,8 @@ export function createExternalRendererCommands(deps: {
         if (payload?.disableGoal !== undefined && typeof payload.disableGoal !== "boolean") {
           throw new Error("disableGoal must be a boolean");
         }
-        const goalReplyKey = payload?.goalReplyKey;
+        const goalReplyKey = progress?.goal?.kind === "answerGoal"
+          ? progress.goal.questionKey : payload?.goalReplyKey;
         if (
           goalReplyKey !== undefined &&
           (typeof goalReplyKey !== "string" ||
@@ -131,7 +140,10 @@ export function createExternalRendererCommands(deps: {
           requested: {},
           identityOnly: true,
         });
+        let pending: Promise<void> | undefined;
+        while ((pending = progress?.pendingStop?.())) await pending;
         assertCurrent();
+        progress?.handedOff();
         try {
           return await control.send(
             sessionId,
@@ -139,6 +151,7 @@ export function createExternalRendererCommands(deps: {
               text,
               ...(submissionTarget ? { submissionTarget } : {}),
               ...(goal ? { goal } : {}),
+              ...(progress?.goal?.kind === "startGoal" && { mobileGoalBase: progress.goal.expected }),
               ...(payload.disableGoal === true ? { disableGoal: true } : {}),
               ...(goalReplyKey ? { goalReplyKey } : {}),
               ...(clientMessageId ? { clientMessageId } : {}),
@@ -148,14 +161,16 @@ export function createExternalRendererCommands(deps: {
               ...(attachments.length > 0 ? { attachments } : {}),
             },
             ownerId,
-            undefined,
+            progress?.goal?.kind === "continueGoal" || progress?.goal?.kind === "answerGoal"
+              ? { goalId: progress.goal.goalId, revision: progress.goal.revision }
+              : undefined,
             {
               beforeInput: async () => {
                 await settings?.assertCurrent();
                 assertCurrent();
               },
               assertInputOwner: assertCurrent,
-              accepted: () => {},
+              accepted: () => progress?.accepted(),
             },
           );
         } catch (error) {
@@ -190,6 +205,13 @@ export function createExternalRendererCommands(deps: {
           throw new Error("Invalid external runtime clientMessageId");
         const control = deps.externalRuntimeControl();
         if (!control) throw new Error("External runtime control unavailable.");
+        if (progress?.goal?.kind === "answerGoal") {
+          const token = payload.sessionInputToken;
+          if (!deps.answerReserved || !clientMessageId || typeof token !== "string" || !token ||
+              key !== progress.goal.questionKey) throw Error("Invalid Goal reservation");
+          return deps.answerReserved(sessionId, key, answer, ownerId, clientMessageId,
+            { token, handedOff: () => progress.handedOff() });
+        }
         return control.answerRunningGoal(sessionId, key, answer, ownerId, clientMessageId);
       }
       case "external/interrupt": {
@@ -202,7 +224,16 @@ export function createExternalRendererCommands(deps: {
           (payload.ifOwned === true && !deps.externalRuntimeMirror.hasSession(sessionId))
         )
           return { handled: false };
-        await control.interrupt(sessionId, ownerId, undefined, {
+        const { expectedRunId } = payload;
+        let expected: CapturedExternalRun | undefined;
+        if (expectedRunId !== undefined) {
+          if (typeof expectedRunId !== "string" || !expectedRunId)
+            throw new Error("Invalid external runtime expectedRunId");
+          // Pressed for a run that a newer one has already replaced.
+          expected = deps.externalRuntimeMirror.captureActiveRun(sessionId, ownerId);
+          if (!expected || expected.runId !== expectedRunId) return { handled: true, stopped: false };
+        }
+        await control.interrupt(sessionId, ownerId, expected, {
           keepGoal: payload.keepGoal === true,
         });
         return { handled: true };

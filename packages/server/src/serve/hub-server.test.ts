@@ -5,7 +5,7 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import { pathToFileURL } from "node:url";
 import { nativeNodeWorkerFixture } from "../../test-utils/native-node-worker.js";
-import { CONTRACTS, SessionManager } from "@cjhyy/code-shell-core";
+import { CONTRACTS, ErrorCodes, SessionManager } from "@cjhyy/code-shell-core";
 import { sessionV3, sessionV3ReadMethods } from "@cjhyy/code-shell-core/session-v2";
 import { SessionOutputJournal } from "@cjhyy/code-shell-core/internal";
 import {
@@ -83,6 +83,7 @@ async function fixture(
     workerCapabilityModules?: string;
     configure?: (cwd: string) => void;
     mode?: "hub" | "passcode";
+    shortResponseTtl?: boolean;
     log?: (event: string, data?: Record<string, unknown>) => void;
   } = {},
 ) {
@@ -110,8 +111,11 @@ async function fixture(
       execPath: options.execPath ?? process.execPath,
       log: options.log,
       authRecheckMs: 20,
-      pendingWorkerResponseTtlMs: 60,
-      pendingWorkerResponseReaperMs: 10,
+      // Only the TTL test should race the reaper against a delayed reply.
+      ...(options.shortResponseTtl && {
+        pendingWorkerResponseTtlMs: 60,
+        pendingWorkerResponseReaperMs: 10,
+      }),
     });
     item.servers.push(server);
     return server;
@@ -159,20 +163,29 @@ async function connect(server: HeadlessServer, cookie: string, origin = server.u
     ws.once("error", reject);
     ws.once("unexpected-response", (_req, res) => reject(new Error(`upgrade ${res.statusCode}`)));
   });
-  const wait = (predicate: (message: any) => boolean, timeout = 4_000): Promise<any> =>
-    new Promise((resolve, reject) => {
-      const start = Date.now();
-      const timer = setInterval(() => {
-        const match = received.find(predicate);
-        if (match) {
-          clearInterval(timer);
-          resolve(match);
-        } else if (Date.now() - start > timeout) {
-          clearInterval(timer);
-          reject(new Error("missing WS message"));
-        }
-      }, 5);
-    });
+  // Consume a buffered reply or observe the next matching frame. A cold
+  // worker may take most of a test's budget before it can send its first reply.
+  const wait = async (predicate: (message: any) => boolean, timeout?: number) => {
+    const buffered = received.find(predicate);
+    if (buffered) return buffered;
+    if (ws.readyState === WebSocket.CLOSED) throw new Error("WS already closed");
+    const pending = Promise.withResolvers<any>();
+    const check = () => {
+      const message = received.at(-1);
+      if (predicate(message)) pending.resolve(message);
+    };
+    const closed = () => pending.reject(new Error("WS closed before expected message"));
+    ws.on("message", check);
+    ws.on("close", closed);
+    const timer = timeout && setTimeout(() => pending.reject(new Error("missing WS message")), timeout);
+    try {
+      return await pending.promise;
+    } finally {
+      if (timer) clearTimeout(timer);
+      ws.off("message", check);
+      ws.off("close", closed);
+    }
+  };
   return {
     ws,
     received,
@@ -182,6 +195,222 @@ async function connect(server: HeadlessServer, cookie: string, origin = server.u
   };
 }
 
+test("Hub keeps private Quick Chat events and controls off legacy sockets", async () => {
+  const child = "qchat-host-hidden";
+  const script = WORKER.replace("if (m.method === 'agent/run') {", `
+    if (m.method === 'agent/run') {
+    {
+    const sessionId = '${child}';
+    notify('agent/streamEvent', {sessionId,event:{type:'session_started'}});
+    notify('agent/streamEvent', {sessionId,event:{type:'session_user_message',text:'private'}});
+    notify('agent/approvalRequest',{sessionId,requestId:'hidden-approval',connectionId:'worker-connection',generation:7,request:{toolName:'Read',args:{},description:'private',riskLevel:'medium'}});
+    notify('agent/other', {sessionId,text:'private'});
+    notify('test/public', {sessionId:'public'});
+    }
+  `);
+  const { server } = await fixture({ script });
+  const { cookie } = await login(server, true);
+  const first = await connect(server, cookie);
+  const passive = await connect(server, cookie);
+  first.send("start", "agent/run", { sessionId: "public", task: "hello" });
+  expect((await first.wait((m) => m.id === "start")).error).toBeUndefined();
+  for (const tab of [first, passive]) {
+    await tab.wait((m) => m.method === "test/public");
+    tab.send("snapshot", "serve/approval.snapshot", {});
+    await tab.wait((m) => m.id === "snapshot");
+    expect(JSON.stringify(tab.received)).not.toContain(child);
+    expect(JSON.stringify(tab.received)).not.toContain("hidden-approval");
+  }
+  for (const [id, method, params] of [
+    ["status", "serve/sessionRunStatus", { sessionIds: [child] }],
+    ["cancel", "agent/cancel", { sessionId: child }],
+    ["run", "agent/run", { sessionId: child, task: "no" }],
+  ] as const) {
+    passive.send(id, method, params);
+    expect((await passive.wait((m) => m.id === id)).error).toBeDefined();
+  }
+});
+
+async function quickChatFixture() {
+  const script = receiptWorkerScript()
+    .replace("const {sessionId = 'test-session', cwd, task} = m.params;", `
+      const {sessionId, cwd, task} = m.params;
+      if (sessionId.startsWith('qchat-host-')) {
+        fs.writeFileSync(path.join(process.env.CODE_SHELL_DATA_ROOT, 'private.json'), JSON.stringify(m.params));
+      }
+    `)
+    .replace("...prior,", "...prior, runId:'row-' + m.params.clientMessageId,")
+    .replace("kind: 'work', parentSessionId:", "completedThroughEventId:'row-parent',kind: 'work', parentSessionId:")
+    .replace("} else if (m.method === 'agent/approve')", `
+      } else if (m.method === 'agent/cancel') {
+        if (!fs.existsSync(path.join(process.env.CODE_SHELL_DATA_ROOT, 'private.json'))) {
+          return process.stdout.write(JSON.stringify({
+            jsonrpc: '2.0', id: m.id, error: {code: ${ErrorCodes.SessionClosed}, message: 'No such session'},
+          }) + '\\n');
+        }
+        reply(m.id,{ok:true,stopped:m.params.expectedRunId==='active'});
+      } else if (m.method === 'agent/closeSession') {
+        reply(m.id,{ok:true});
+      } else if (m.method === 'agent/approve')`);
+  const { server, dir, boot } = await fixture({ script });
+  const { cookie } = await login(server, true);
+  const first = await connect(server, cookie);
+  const other = await connect(server, cookie);
+  let next = 0;
+  const ask = (client: typeof first, method: string, params: unknown) => {
+    const id = "quick-" + ++next;
+    client.send(id, method, params);
+    return client.wait((m) => m.id === id);
+  };
+  const hello = { sessionVersions: [3], inputReceipts: true, ordinaryInput: true };
+  const { hostId } = (await ask(first, "initialize", hello)).result;
+  await ask(other, "initialize", hello);
+  const { projectId } = (await ask(first, "session-v2/projects/list", { hostId })).result.projects[0];
+  const parent = { hostId, projectId, sessionId: "work" };
+  const root = join(dir, "data", "worker");
+  const submit = "session-v2/sessions/submitInput";
+  const open = "session-v2/sessions/openQuickChat";
+  const close = "session-v2/sessions/closeQuickChat";
+  const read = "session-v2/sessions/open";
+  const stop = "session-v2/sessions/stop";
+  const receipt = "session-v2/sessions/getInputReceipt";
+  const capabilities = await ask(first, "session-v2/sessions/inputCapabilities", { hostId });
+  expect(capabilities.result.quickChat).toBe(true);
+  for (const id of ["parent", "question"]) {
+    writeFileSync(join(root, "persist-" + id), "");
+    writeFileSync(join(root, "finish-" + id), "");
+  }
+  await ask(first, submit, {
+    ...parent, inputId: "parent", operationId: "parent", channel: "native",
+    input: { task: "main context" },
+  });
+  await first.wait((m) => m.method === "serve/sessionStatus" && !m.params.running);
+  return {
+    server, root, boot, cookie, first, other, ask, hello, hostId, projectId, parent, submit, open, close, read, stop, receipt,
+  };
+}
+
+test("Hub Quick Chat shares only authorized views, inherits settings and purges after last close", async () => {
+  const { first, other, ask, root, hostId, projectId, parent, submit, open, close, read, stop, receipt } = await quickChatFixture();
+  const main = join(root, "sessions", "work", "transcript.jsonl");
+  const before = readFileSync(main, "utf8");
+  expect((await ask(first, open, { ...parent, projectId: "forged" })).error).toBeDefined();
+  const opened = await ask(first, open, parent);
+  expect(opened).toMatchObject({ result: { kind: "open" } });
+  const { childSessionId: sessionId, viewId, ref } = opened.result;
+  const child = { hostId, sessionId };
+  const key = { ...child, projectId, inputId: "question", operationId: "once" };
+  const target = { kind: "quickChat", ref };
+  const input = { target, text: "private question" };
+  const request = { ...key, channel: "session", input };
+  const halt = { ...child, projectId, target, expectedRunId: "active" };
+  for (const [method, params] of [[read, child], [submit, request], [receipt, key], [stop, halt]] as const)
+    expect((await ask(other, method, params)).error?.code).toBe(-32010);
+  expect((await ask(first, submit, { ...request, input: { ...input, attachments: [{}] } })).error).toBeDefined();
+  const change = await ask(other, "session-v2/sessions/updateSettings", {
+    hostId, sessionId: parent.sessionId, operationId: "settings", permission: "acceptEdits",
+  });
+  expect(change.error).toBeUndefined();
+  expect((await ask(first, submit, request)).result.receipt.status).toBe("accepted");
+  const args = JSON.parse(readFileSync(join(root, "private.json"), "utf8"));
+  expect(args).toMatchObject({ sessionId, behaviorMode: "quickChatRestricted", requireExisting: true });
+  expect(args.permissionMode).toBe("acceptEdits");
+  expect(args).not.toHaveProperty("target");
+  expect((await ask(first, receipt, key)).result.status).toBe("accepted");
+  const control = "session-v2/sessions/control";
+  const action = { kind: "stop", expectedRunId: "active" };
+  expect((await ask(first, control, { ...child, action })).error?.code).toBe(-32010);
+  const work = { hostId, sessionId: parent.sessionId };
+  expect((await ask(first, control, { ...work, action: { kind: "goalClear" } })).result)
+    .toEqual({ kind: "unsupported" });
+  expect((await ask(first, control, { ...work, action })).result)
+    .toEqual({ kind: "completed", value: { ok: true, stopped: true } });
+  expect((await ask(first, stop, { ...halt, expectedRunId: "old" })).result.stopped).toBe(false);
+  expect((await ask(first, stop, halt)).result.stopped).toBe(true);
+  expect(JSON.stringify(other.received)).not.toContain("private question");
+  const second = (await ask(other, open, parent)).result;
+  expect(second.childSessionId).toBe(sessionId);
+  expect(second.viewId).not.toBe(viewId);
+  expect((await ask(first, close, { ...parent, ref, viewId })).result.closed).toBe(true);
+  expect((await ask(first, read, child)).error?.code).toBe(-32010);
+  const runId = "row-question";
+  new SessionOutputJournal(join(root, "sessions"), sessionId, runId).appendBatch([
+    { type: "session_started", sessionId, runId, promptTokens: 0 },
+    { type: "session_user_message", sessionId, runId, clientMessageId: key.inputId, text: input.text },
+    { type: "text_delta", text: "private answer", runId },
+    { type: "turn_complete", reason: "completed", runId },
+  ]);
+  const visible = await ask(other, read, child);
+  expect(visible.error).toBeUndefined();
+  expect(visible.result.turns.map((turn) => turn.turnId)).toEqual([runId]);
+  const items = await ask(other, "session-v2/items/list", { ...child, turnId: runId });
+  expect(items.result.data.map((item) => item.type)).toEqual(["userMessage", "agentMessage"]);
+  expect(JSON.stringify(items.result)).not.toContain("main context");
+  const list = await ask(other, "session-v2/sessions/list", { hostId, projectId });
+  expect(JSON.stringify(list.result)).not.toContain(sessionId);
+  expect((await ask(other, close, { ...parent, ref, viewId: second.viewId })).result.closed).toBe(true);
+  expect(existsSync(join(root, "sessions", sessionId))).toBe(false);
+  expect((await ask(other, open, { ...parent, ref })).error?.code).toBe(-32010);
+  expect(readFileSync(main, "utf8")).toBe(before);
+});
+
+test("Hub Quick Chat closes an unsent snapshot with no active engine session", async () => {
+  const { first, ask, root, parent, open, close } = await quickChatFixture();
+  const { childSessionId, ref, viewId } = (await ask(first, open, parent)).result;
+  const folder = join(root, "sessions", childSessionId);
+  expect(existsSync(folder)).toBe(true);
+  expect(await ask(first, close, { ...parent, ref, viewId })).toMatchObject({ result: { closed: true } });
+  expect(existsSync(folder)).toBe(false);
+  expect(existsSync(join(root, "sessions", parent.sessionId))).toBe(true);
+});
+
+test("Hub Quick Chat restores the exact view on reconnect and retires it on parent deletion", async () => {
+  const { first, other, ask, server, root, hostId, parent, open, close, read } = await quickChatFixture();
+  const initial = (await ask(first, open, parent)).result;
+  const closed = once(first.ws, "close");
+  first.ws.terminate();
+  await closed;
+  const child = { hostId, sessionId: initial.childSessionId };
+  expect((await ask(other, read, child)).error.code).toBe(-32010);
+  const next = (await ask(other, open, { ...parent, ref: initial.ref })).result;
+  expect(next.childSessionId).toBe(initial.childSessionId);
+  expect(next.viewId).not.toBe(initial.viewId);
+  await ask(other, close, { ...parent, ref: initial.ref, viewId: initial.viewId });
+  expect((await ask(other, read, child)).result.session.sessionId).toBe(child.sessionId);
+  const catalog = new Database(join(root, "..", "session-v2", "directory.sqlite"), { readonly: true });
+  const rows = () => catalog.query("SELECT sessionId FROM registered_sessions WHERE sessionId = ?").all(parent.sessionId);
+  expect(rows()).toHaveLength(1);
+  const response = await fetch(server.url + "/api/v1/sessions/work", {
+    method: "DELETE", headers: { cookie: (await login(server)).cookie, origin: server.url },
+  });
+  try {
+    expect(response.ok).toBe(true);
+    expect(rows()).toHaveLength(0);
+    for (const table of ["session_inputs", "session_sources", "directory_activity", "session_settings"])
+      expect(catalog.query(`SELECT sessionId FROM ${table} WHERE sessionId = ?`).all(parent.sessionId)).toEqual([]);
+  } finally {
+    catalog.close();
+  }
+  expect((await ask(other, read, child)).error.code).toBe(-32010);
+  expect(existsSync(join(root, "sessions", initial.childSessionId))).toBe(false);
+  expect(existsSync(join(root, "sessions", parent.sessionId))).toBe(false);
+});
+
+test("Hub Quick Chat restart sweeps its own child and preserves the parent", async () => {
+  const { server, first, ask, open, parent, root, boot, cookie, hello } = await quickChatFixture();
+  const initial = (await ask(first, open, parent)).result;
+  const folder = join(root, "sessions", initial.childSessionId);
+  expect(existsSync(folder)).toBe(true);
+  await server.close();
+  const restarted = await boot();
+  expect(existsSync(folder)).toBe(false);
+  expect(existsSync(join(root, "sessions", parent.sessionId))).toBe(true);
+  const tab = await connect(restarted, cookie);
+  await ask(tab, "initialize", hello);
+  expect((await ask(tab, open, { ...parent, ref: initial.ref })).error.code).toBe(-32010);
+  expect((await ask(tab, open, parent)).result.childSessionId).not.toBe(initial.childSessionId);
+});
+
 function receiptWorkerScript() {
   return WORKER.replace(
     / {4}fs\.mkdirSync[\s\S]*?(?= {2}\} else if \(m\.method === 'agent\/approve'\))/,
@@ -189,6 +418,10 @@ function receiptWorkerScript() {
     fs.appendFileSync(path.join(process.env.CODE_SHELL_DATA_ROOT, 'dispatch.jsonl'), JSON.stringify({
       inputId: m.params.clientMessageId, transportId: m.id,
     }) + '\\n');
+    if (task === 'refused') return process.stdout.write(JSON.stringify({
+      jsonrpc: '2.0', id: m.id, error: {code: -32602, message: 'No such model'},
+    }) + '\\n');
+    if (task === 'ended early') return reply(m.id, {reason: 'image_error', text: 'ERROR: no vision'});
     notify('agent/runAccepted', {sessionId, requestId: m.id});
     if (task === 'leave unresolved') return;
     const persist = () => {
@@ -327,6 +560,24 @@ test.each(["before output", "after completion", "cold after user row"])(
           (await request(second, id, "session-v2/sessions/getInputReceipt", key)).result,
         ).toEqual(receipt);
       expect(dispatch.map((row) => row.inputId)).toEqual([key.inputId]);
+      if (window === "after completion") {
+        // The browser and another tab share one queue, independent of the run receipt.
+        const queue = "session-v2/sessions/queue";
+        const target = { hostId, sessionId: key.sessionId };
+        const read = await request(second, "queue-list", queue, { ...target, action: { kind: "read" } });
+        expect(read.result).toMatchObject({ ...target, items: [] });
+        const generation = read.result.generation;
+        const queued = await request(second, "queue-add", queue, { ...target, action: {
+          kind: "enqueue", generation, item: { id: "next", inputId: "next", text: "later" },
+        } });
+        expect(queued.result).toMatchObject({ items: [{ text: "later", mine: true }] });
+        const other = await request(observer, "queue-watch", queue, { ...target, action: { kind: "read" } });
+        expect(other.result).toEqual(queued.result);
+        const removed = await request(observer, "queue-drop", queue, { ...target, action: {
+          kind: "cancel", generation, id: "next", expected: other.result.version,
+        } });
+        expect(removed.result).toMatchObject({ items: [] });
+      }
     } finally {
       db.close();
     }
@@ -425,6 +676,54 @@ test("Hub session versions are isolated across tabs sharing a login and across r
   expect((await ask(replacement, list, project)).result.sessions).toEqual([]);
   await ask(replacement, "initialize", { sessionVersions: [2] });
   expect((await ask(replacement, list, project)).result.sessions).toEqual([]);
+});
+
+test("Hub records a worker's refusal, and answers an accepted input while its turn runs", async () => {
+  const { server, dir } = await fixture({ script: receiptWorkerScript() });
+  const { cookie } = await login(server, true);
+  const tab = await connect(server, cookie);
+  const observer = await connect(server, cookie);
+  let next = 0;
+  const ask = (client: typeof tab, method: string, params: unknown) => {
+    const id = "ask-" + ++next;
+    client.send(id, method, params);
+    return client.wait((message) => message.id === id);
+  };
+  const hello = { sessionVersions: [3], inputReceipts: true, ordinaryInput: true };
+  const { hostId } = (await ask(tab, "initialize", hello)).result;
+  await ask(observer, "initialize", hello);
+  const { projectId } = (await ask(tab, "session-v2/projects/list", { hostId })).result.projects[0];
+  const submit = (inputId: string, task: string) =>
+    ask(tab, "session-v2/sessions/submitInput", {
+      ...key(inputId),
+      channel: "native",
+      input: { task },
+    });
+  const key = (inputId: string) => ({
+    hostId,
+    projectId,
+    sessionId: "work-" + inputId,
+    operationId: inputId,
+    inputId,
+  });
+  for (const [id, task, message] of [
+    ["a", "refused", "No such model"],
+    ["b", "ended early", "no vision"],
+  ] as const) {
+    const rejected = { ...key(id), status: "rejected", message };
+    expect((await submit(id, task)).result).toEqual({ receipt: rejected });
+    expect((await ask(observer, "session-v2/sessions/getInputReceipt", key(id))).result).toEqual(
+      rejected,
+    );
+  }
+  writeFileSync(join(dir, "data", "worker", "persist-c"), "");
+  // Nothing in the turn finishes it here: the answer comes from the acceptance.
+  expect((await submit("c", "keeps running")).result).toEqual({
+    receipt: { ...key("c"), status: "accepted", turnId: "row-c" },
+  });
+  expect(
+    (await ask(observer, "serve/sessionRunStatus", { sessionIds: ["work-c"] })).result.sessions,
+  ).toEqual([{ sessionId: "work-c", running: true }]);
 });
 
 test("Hub ordinary input receipts survive missing output, competing tabs and restart", async () => {
@@ -865,6 +1164,7 @@ test.each([false, true])(
     const firstReply = new Promise<void>((resolve) => {
       release = resolve;
     });
+    const firstRequest = Promise.withResolvers<void>();
     const mainRequests: string[] = [];
     const longReply = "完整的𠮷输出".repeat(24000);
     const model = createServer(async (req, res) => {
@@ -878,7 +1178,10 @@ test.each([false, true])(
       const firstMain = request.tools?.length && mainRequests.length === 0;
       if (request.tools?.length) {
         mainRequests.push(JSON.stringify(request.messages));
-        if (mainRequests.length === 1) await firstReply;
+        if (firstMain) {
+          firstRequest.resolve();
+          await firstReply;
+        }
       }
       res.writeHead(200, { "content-type": "text/event-stream" });
       const send = (delta: object, finish_reason: string | null) =>
@@ -984,7 +1287,9 @@ import(${JSON.stringify(pathToFileURL(coreEntry).href)}).then(() => {
       await act(async () => {
         expect(app().send()).toBe(true);
       });
-      await waitForRender("first Core model dispatch", () => mainRequests.length === 1);
+      // Worker startup and the first HTTP request are not React renders.
+      await act(async () => firstRequest.promise);
+      expect(mainRequests).toHaveLength(1);
       expect(browser.frames.filter((frame) => frame.method === lookup)).toEqual([]);
       const first = browser.frames.find((frame) => frame.method === submit)!;
       const { hostId, projectId, sessionId, inputId, operationId } = first.params;
@@ -1790,12 +2095,21 @@ test("after a network drop the Hub shared client shows the same items as a direc
       finishedRevision = params.revision;
     };
     await finishInput(inputId!);
-    // The receipt may settle on the next 2.5 s recovery tick, past one render wait.
-    for (let tries = 0; tries < 4 && (app().uncertain || app().running); tries++)
-      await waitForRender("first input accepted", () => !app().uncertain && !app().running).catch(
-        () => {},
-      );
-    expect(app().uncertain || app().running).toBe(false);
+    // Idle may precede the receipt. Wait for this exact input, not merely
+    // the absence of a pending flag while the submit RPC is still in flight.
+    await waitForRender(
+      "first input accepted",
+      () =>
+        !app().running &&
+        !!app().sessionFeed?.optimistic?.some(
+          (item) => item.clientMessageId === inputId && item.status === "accepted",
+        ),
+    );
+    // Finish the read triggered by acceptance before publishing synthetic
+    // journal rows. A concurrent selection would reuse the pre-publication read.
+    await act(async () => {
+      await app().selectSession(sessionId!);
+    });
     const sessions = join(root, "sessions");
     const rowIds = () =>
       readFileSync(join(sessions, sessionId!, "transcript.jsonl"), "utf8")
@@ -2307,7 +2621,7 @@ test("an asynchronous answer rejected while configuration saves stays retryable"
 });
 
 test("long-running turns outlive response TTL and persistent sessions survive host restart", async () => {
-  const item = await fixture();
+  const item = await fixture({ shortResponseTtl: true });
   const { cookie } = await login(item.server, true);
   const client = await connect(item.server, cookie);
   client.send("slow", "agent/run", { sessionId: "persisted", task: "slow" });
@@ -2666,4 +2980,31 @@ test("environment discovery is authenticated, origin-bound, and stable across re
     headers: { cookie: again.cookie },
   });
   expect(((await result.json()) as any).id).toBe(environment.id);
+});
+
+test("Hub can finish a failed directory commit after unlink without reopening the session", async () => {
+  const { server, root, cookie, parent } = await quickChatFixture();
+  const catalog = new Database(join(root, "..", "session-v2", "directory.sqlite"));
+  const attachments = join(root, "..", "..", "workspace", ".code-shell", "attachments", parent.sessionId);
+  mkdirSync(attachments, { recursive: true });
+  writeFileSync(join(attachments, "sample.txt"), "private");
+  const remove = (auth: string) => fetch(server.url + "/api/v1/sessions/" + parent.sessionId, {
+    method: "DELETE", headers: { cookie: auth, origin: server.url },
+  });
+  const pending = () => catalog.query("SELECT sessionId FROM session_deletions").all();
+  try {
+    catalog.exec("CREATE TRIGGER fail_cleanup BEFORE DELETE ON registered_sessions BEGIN SELECT RAISE(ABORT,'storage failed'); END");
+    expect((await remove(cookie)).status).toBe(500);
+    expect(existsSync(join(root, "sessions", parent.sessionId))).toBe(false);
+    expect(pending()).toHaveLength(1);
+    catalog.exec("DROP TRIGGER fail_cleanup");
+    expect((await remove("")).ok).toBe(false);
+    expect(pending()).toHaveLength(1);
+    expect((await remove(cookie)).status).toBe(200);
+    expect(existsSync(attachments)).toBe(false);
+    expect(pending()).toHaveLength(0);
+    expect((await remove(cookie)).status).toBe(404);
+  } finally {
+    catalog.close();
+  }
 });

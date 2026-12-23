@@ -55,6 +55,8 @@ export function createDesktopHost(
   let terminals: NativeRemoteTerminals | undefined;
   let worker: DesktopHostWorkerClient | undefined;
   let externalAdmission: DesktopHostWorkerClient["externalAdmission"];
+  let quickChatsReady: Promise<unknown> | undefined;
+  let disposeQuickChat: DesktopHostWorkerClient["disposeQuickChat"];
   const supervisor: DesktopHostSupervisor = new DesktopHostSupervisor(
     () => {
       const args = [join(app.getPath("userData"), "task-inbox")];
@@ -255,6 +257,14 @@ export function createDesktopHost(
   const connect = (event: IpcMainEvent) => workbenches.connect(event);
   return {
     callBusiness: supervisor.callBusiness.bind(supervisor),
+    setQuickChatDisposal(handler: NonNullable<DesktopHostWorkerClient["disposeQuickChat"]>, ready: Promise<unknown>) {
+      disposeQuickChat = handler;
+      quickChatsReady = ready;
+      if (worker) {
+        worker.disposeQuickChat = handler;
+        worker.quickChatsReady = ready;
+      }
+    },
     setExternalAdmission(handler: NonNullable<DesktopHostWorkerClient["externalAdmission"]>) {
       externalAdmission = handler;
       if (worker) worker.externalAdmission = handler;
@@ -431,6 +441,8 @@ export function createDesktopHost(
         },
       );
       worker.externalAdmission = externalAdmission;
+      worker.disposeQuickChat = disposeQuickChat;
+      worker.quickChatsReady = quickChatsReady;
       bindWorker();
       return worker;
     },

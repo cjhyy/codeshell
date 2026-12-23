@@ -236,7 +236,7 @@ export class MobileRemoteOrchestrator {
       releaseReconciled: (session, id) => this.nativeSubmissions.releaseReconciled(session, id),
       inputEvidence: async (entry, sentAt, terminalSeen) => {
         const { event, session } = entry.payload;
-        if (event.type === "room.send") {
+        if (event.type === "session-v2/rooms/send") {
           if (!deps.roomManager?.getRoom(event.roomId)) return "unknown";
           return roomInputEvidence(
             deps.roomManager,
@@ -492,7 +492,7 @@ export class MobileRemoteOrchestrator {
 
   async sendProjectList(deviceId?: string): Promise<void> {
     const event: MobileServerEvent = {
-      type: "room.projects.ok",
+      type: "session-v2/rooms/projects/ok",
       projects: await this.projectList(),
     };
     if (deviceId) this.deps.remote.sendToDevice(deviceId, event);
@@ -502,7 +502,7 @@ export class MobileRemoteOrchestrator {
   /** Push the Main-owned V2 snapshot to phones after a registry mutation. */
   async broadcastProjects(): Promise<void> {
     const projects = await this.projectList();
-    this.deps.remote.broadcast({ type: "room.projects.ok", projects });
+    this.deps.remote.broadcast({ type: "session-v2/rooms/projects/ok", projects });
   }
 
   // ── Permission modes ───────────────────────────────────────────────────────
@@ -963,7 +963,7 @@ export class MobileRemoteOrchestrator {
     const room = this.deps.roomManager?.getRoom(roomId);
     if (!this.deps.roomManager) return;
     this.deps.remote.broadcast({
-      type: "room.list.ok",
+      type: "session-v2/rooms/list/ok",
       rooms: this.deps.roomManager.listRooms().map((r) => this.roomToPublic(r)),
     });
     if (room) this.deps.broadcastToWindows("ccRoom:roomState", this.roomToPublic(room));

@@ -55,6 +55,7 @@ async function temporaryHost(beforeHostId?: () => Promise<void>) {
       },
       registeredProject: async (id) => directory.registeredProject(id) ?? null,
       inputReservation: async (...args) => directory.inputReservation(...args),
+      rejectInput: async (...args) => directory.rejectInput(...args),
       inputEvidence: async () => null,
     },
     async ({ identity }) =>
@@ -368,6 +369,8 @@ test("authenticated phone Goal intent survives socket and directory restart exac
               throw Error("unexpected rejection");
             },
             async dispatch(command, token) {
+              h.methods.takeMobileInput(token);
+              expect(h.methods.renewMobileInput(token)).toBe(false);
               dispatches.push([command.deviceId, command.input]);
               // Only the physical producer is substituted. Store its turn through the real registry.
               h.directory.rememberInput(command.key, token, "turn-1");

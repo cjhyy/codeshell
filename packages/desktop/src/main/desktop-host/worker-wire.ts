@@ -1,7 +1,7 @@
 import type { AudienceOutput, OutputAudiences } from "../../shared/output-audiences.js";
 import type { IpcMainEvent } from "electron";
 import type {
-  WorkbenchRequest,
+  HostWorkerRequest,
   ExternalWorkbenchRequest,
   WorkbenchAdmission,
   WorkbenchIngressAdapter,
@@ -45,13 +45,14 @@ export type DesktopWorkerDriver = { readonly hostedOutput?: HostedDesktopOutput 
 >;
 
 export type WorkerCommand =
+  | { type: "quick-chat-ready" }
   | { type: "renderer-admitted"; call: number; admission: WorkbenchAdmission }
   | { type: "output-audiences"; bindings: OutputAudiences }
   | { type: "delta-interest"; all: boolean; sessions: string[] }
   | { type: "output"; call: number; command: OutputMutation }
   | { type: "snapshot"; call: number; sessionId: string; sinceSeq: number }
   | { type: "start"; generation: number; cwd: string; env: NodeJS.ProcessEnv }
-  | { type: "write"; generation: number; line: string; mobileChat?: true }
+  | { type: "write"; generation: number; line: string; mobileChat?: true; userInput?: true }
   | {
       type: "request";
       generation: number;
@@ -63,7 +64,8 @@ export type WorkerCommand =
   | { type: "stop"; generation: number };
 
 export type WorkerNotice =
-  | { type: "renderer-prepare"; call: number; request: WorkbenchRequest | ExternalWorkbenchRequest }
+  | { type: "quick-chat-dispose"; call: number; sessionId: string }
+  | { type: "renderer-prepare"; call: number; request: HostWorkerRequest | ExternalWorkbenchRequest }
   | { type: "renderer-settled"; line: string }
   | { type: "audience-output"; outputs: AudienceOutput[] }
   | { type: "frames"; frames: OutputPublication[] }

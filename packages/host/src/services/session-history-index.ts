@@ -50,7 +50,7 @@ import {
 
 export interface SessionHistoryOptions {
   driver?: HistoryDriver;
-  publish?: (value: DirectoryActivity) => void;
+  publish?: (value: DirectoryActivity, history: StorageDatabase) => void;
   /** A batch is committed once it holds this many events, */
   batchEvents?: number;
   /** or this many bytes of journal records or archived operations. One event always fits. */
@@ -288,7 +288,7 @@ export class SessionHistoryIndex {
               watermark: read.next.sequence,
               head: read.next.hash,
               ...projectedActivity(this.db, sessionId),
-            });
+            }, this.db);
           } catch {
             // Directory availability is independent. Its head probe schedules a bounded retry.
           }

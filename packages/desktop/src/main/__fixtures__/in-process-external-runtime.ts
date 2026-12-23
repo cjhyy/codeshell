@@ -11,8 +11,9 @@ export function inProcessControl(
   service: Service,
   epoch: number,
   callbacks: ExternalRuntimeMainCallbacks,
+  inputs?: Parameters<typeof createExternalRuntimeCommands>[2],
 ): ExternalRuntimeControl {
-  const { methods } = createExternalRuntimeCommands(service);
+  const { methods } = createExternalRuntimeCommands(service, undefined, inputs);
   return createExternalRuntimeControl(
     epoch,
     () => service.isEnabled(),

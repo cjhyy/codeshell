@@ -165,7 +165,7 @@ export function useRoomAttention() {
 
   const observe = useCallback((event: MobileServerEvent, _viewedRoomId: string | undefined) => {
     switch (event.type) {
-      case "room.list.ok":
+      case "session-v2/rooms/list/ok":
         setRooms(event.rooms);
         setApprovals((prev) => {
           if (
@@ -192,11 +192,11 @@ export function useRoomAttention() {
           ),
         );
         break;
-      case "room.closed":
-      case "ccRoom.opened":
+      case "session-v2/rooms/closed":
+      case "session-v2/rooms/cli/opened":
         setApprovals((prev) => ({ ...prev, index: forgetRoomApprovals(prev.index, event.roomId) }));
         break;
-      case "ccRoom.approvalRequest":
+      case "session-v2/rooms/cli/approvalRequest":
         // A Host mode card belongs to one tab's open request, not to the room list.
         if (event.req.purpose !== "room-permission-mode")
           setApprovals((prev) => ({
@@ -209,7 +209,7 @@ export function useRoomAttention() {
             ),
           }));
         break;
-      case "ccRoom.approvalResolved":
+      case "session-v2/rooms/cli/approvalResolved":
         setApprovals((prev) => ({
           ...prev,
           index: resolveRoomApproval(prev.index, event.roomId, event.requestId),

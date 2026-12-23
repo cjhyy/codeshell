@@ -1,8 +1,11 @@
+import { createHash } from "node:crypto";
 import { readRunDelivery } from "../shared/agent-delivery.js";
 import { afterEach, expect, test } from "bun:test";
 import {
   sessionHostInitialize,
   sessionHistoryReadMethods,
+  type SessionV3Params,
+  type SessionV3Result,
 } from "@cjhyy/code-shell-core/session-v2";
 import type { DesktopSessionEvent, SessionRequest } from "../shared/session-transport.js";
 import { DesktopHostClient } from "./desktop-host-client.js";
@@ -14,12 +17,14 @@ afterEach(() => {
   for (const stop of cleanup.splice(0).reverse()) stop();
 });
 const hostId = "host";
-const hello = { sessionVersions: [3], inputReceipts: true, ordinaryInput: true } as const;
+const hello = {
+  sessionVersions: [3], inputReceipts: true, ordinaryInput: true,
+} satisfies SessionV3Params<"initialize">;
 const address = { hostId, sessionId: "session" };
 const scope = { ...address, projectId: "project" };
 const key = { ...scope, inputId: "entry", operationId: "entry" };
 const input = { ...key, channel: "native" as const, input: { task: "sample" } };
-const opened = {
+const opened: SessionV3Result<"session-v2/sessions/open"> = {
   session: {
     ...scope,
     kind: "work",
@@ -77,6 +82,8 @@ function setup(attempts = memorySessionInputAttempts()) {
     let next = 0;
     const defaults: Record<string, Handler> = {
       initialize: full,
+      "session-v2/sessions/inputCapabilities": () => ({ hostId, drafts: true, goals: true, quickChat: false }),
+      "session-v2/sessions/prepareDraft": (params) => ({ ...params, draftId: "host-draft" }),
       [open]: () => opened,
       [sub]: () => ({ subscriptionId: "watch" + ++next, epoch: "epoch", watermark: 5 }),
       [directory]: () => ({ subscriptionId: "dir" + ++next, epoch: "epoch", directoryVersion: 1 }),
@@ -360,15 +367,136 @@ test("input preflight cannot follow a replacement port or release a foreign clai
   expect(await attempts.get(JSON.stringify([key.sessionId, key.inputId]))).toBeUndefined();
   expect(q.requests(submit)).toHaveLength(0);
   expect(p.requests(submit)).toHaveLength(0);
-  let legacy = 0;
-  const special = async () => ++legacy;
-  await host.submitWorkInput(
+  expect(await host.submitWorkInput(
     "native",
     { sessionId: key.sessionId, clientMessageId: "special", goal: "goal" },
-    special,
-  );
-  await host.submitWorkInput("native", { task: "first" }, special);
-  expect(legacy).toBe(2);
+  ).catch((error) => error)).toBeInstanceOf(Error);
+  for (const invalid of [
+    { task: "first" },
+    { task: "goal", goal: "plan", injected: false },
+    { task: "hi", ephemeral: true, sessionId: key.sessionId, clientMessageId: "child" },
+    { task: "hi", quickChatClaimId: "stale", sessionId: key.sessionId, clientMessageId: "old" },
+    { task: "hi", behaviorMode: "quickChatRestricted", sessionId: key.sessionId, clientMessageId: "side" },
+  ]) {
+    const error = await host.submitWorkInput("native", invalid).catch((e) => e);
+    expect(error).toMatchObject({ cause: { code: -32602 } });
+    expect(readRunDelivery(new Error(error.message), key.inputId)).toBe("not_sent");
+  }
+});
+
+test("a draft Goal and a continuation use one capability probe and distinct receipt keys", async () => {
+  const { host, install, attach } = setup();
+  const owner = install();
+  const p = await attach({
+    [open]: ({ sessionId }) => ({ ...opened, session: { ...opened.session, sessionId } }),
+    [receipt]: ({ inputDigest: _, ...params }) => ({ ...params, status: "missing" }),
+    [submit]: ({ channel: _, input: _body, ...params }) => ({
+      receipt: { ...params, status: "accepted", turnId: "turn" },
+    }),
+  });
+  await owner.ready();
+  const sessionId = host.sessionV3.createDraftId("project");
+  const run = (clientMessageId: string, intent: object) => host.submitWorkInput("native", {
+    projectId: "project", sessionId, clientMessageId, task: "hi", ...intent,
+  });
+  expect(await run("one", { goal: "finish" })).toMatchObject({ accepted: true });
+  const version = { goalId: "g", revision: 7 };
+  expect(await run("two", { goalContinuation: version })).toMatchObject({ accepted: true });
+  const questionKey = JSON.stringify(["g", 7, "which?"]);
+  expect(await run("answer", { goalContinuation: { ...version, questionKey } })).toMatchObject({ accepted: true });
+  expect(p.requests(submit).map((req) => req.params.input)).toEqual([
+    { projectId: "project", task: "hi", target: { kind: "draft", draftId: "host-draft" },
+      action: { kind: "startGoal", objective: "finish", expected: null } },
+    { projectId: "project", task: "hi", action: { kind: "continueGoal", ...version } },
+    { projectId: "project", task: "hi", action: { kind: "answerGoal", ...version, questionKey } },
+  ]);
+  expect(p.requests(receipt).map((req) => req.params.inputId)).toEqual(["one", "two", "answer"]);
+  expect(p.requests("session-v2/sessions/inputCapabilities")).toHaveLength(1);
+});
+
+test.each(["settled", "busy", "denied", "replaced", "stopped", "older stop"])(
+  "an immediate follow-up only retries the preflight read on its original port (%s)",
+  async (outcome) => {
+    const { host, install, attach } = setup();
+    const owner = install();
+    const p = await attach({ [open]: () => pause });
+    await owner.ready();
+    const pending = host.submitWorkInput("native", {
+      task: "follow up",
+      sessionId: key.sessionId,
+      projectId: key.projectId,
+      clientMessageId: key.inputId,
+    }).catch((error) => error);
+    await until(() => p.requests(open).length === 1);
+    const initial = p.requests(open)[0]!;
+    p.fail(initial, outcome === "denied" ? -32010 : -32012);
+    if (outcome === "denied") {
+      expect(await pending).toMatchObject({ cause: { code: -32010 } });
+      expect(p.requests(open)).toHaveLength(1);
+    } else {
+      await until(() => p.requests(open).length === 2);
+      expect(p.requests(receipt)).toHaveLength(0);
+      expect(p.requests(submit)).toHaveLength(0);
+      if (outcome === "replaced") {
+        const next = await attach();
+        await owner.ready();
+        expect(await pending).toBeInstanceOf(Error);
+        expect(next.requests(open)).toHaveLength(0);
+        expect(next.requests(submit)).toHaveLength(0);
+      } else if (outcome === "busy") {
+        for (let n = 2; n <= 4; n++) {
+          await until(() => p.requests(open).length === n);
+          p.fail(p.requests(open)[n - 1]!, -32012);
+        }
+        expect(await pending).toMatchObject({ cause: { code: -32012 } });
+        expect(p.requests(open)).toHaveLength(4);
+      } else {
+        if (outcome === "stopped" || outcome === "older stop")
+          host.cancelWorkPreflight(key.sessionId, outcome === "older stop" ? "previous" : undefined);
+        p.reply(p.requests(open)[1]!, opened);
+        const result = await pending;
+        if (outcome !== "stopped") {
+          expect(result).toMatchObject({ accepted: true, turnId: "t" });
+          expect(p.requests(receipt)).toHaveLength(1);
+          expect(p.requests(submit)).toHaveLength(1);
+          expect(p.requests(submit)[0]?.params).toMatchObject(key);
+          return;
+        }
+        expect(readRunDelivery(new Error(result.message), key.inputId)).toBe("not_sent");
+      }
+    }
+    expect(p.requests(submit)).toHaveLength(0);
+    expect(p.requests(receipt)).toHaveLength(0);
+  },
+);
+
+test.each(["before", "after"])("Session Stop %s posting preserves the actual handoff result", async (when) => {
+  const { host, install, attach, attempts } = setup();
+  const owner = install();
+  const p = await attach({
+    [receipt]: () => pause,
+    [submit]: () => pause,
+  });
+  await owner.ready();
+  const send = () => host.submitWorkInput("native", {
+    task: "follow up", sessionId: key.sessionId, clientMessageId: key.inputId,
+  }).catch((error) => error);
+  const pending = send();
+  await until(() => p.requests(receipt).length === 1);
+  if (when === "before") host.cancelWorkPreflight(key.sessionId);
+  p.reply(p.requests(receipt)[0]!, { ...key, status: "missing" });
+  if (when === "before") {
+    const error = await pending;
+    expect(readRunDelivery(new Error(error.message), key.inputId)).toBe("not_sent");
+    expect(p.requests(submit)).toHaveLength(0);
+    expect(await attempts.get(JSON.stringify([key.sessionId, key.inputId]))).toBeUndefined();
+  } else {
+    await until(() => p.requests(submit).length === 1);
+    host.cancelWorkPreflight(key.sessionId);
+    p.reply(p.requests(submit)[0]!, { receipt: { ...key, status: "accepted", turnId: "t" } });
+    expect(await pending).toMatchObject({ accepted: true, turnId: "t" });
+    expect(p.requests(submit)).toHaveLength(1);
+  }
 });
 
 test("native first turns require a fresh draft, never a failed read or a caller-supplied flag", async () => {
@@ -379,24 +507,26 @@ test("native first turns require a fresh draft, never a failed read or a caller-
       p.fail(req, -32012);
       return pause;
     },
+    [receipt]: ({ inputDigest: _, ...params }) => ({ ...params, status: "missing" }),
+    [submit]: ({ channel: _, input: _body, ...params }) => ({
+      receipt: { ...params, status: "accepted", turnId: "first-turn" },
+    }),
   });
   await owner.ready();
-  const invoked: string[] = [];
   const run = (sessionId: string) =>
     host.submitWorkInput(
       "native",
       { sessionId, clientMessageId: "first", task: "sample" },
-      async () => {
-        invoked.push(sessionId);
-      },
     );
   await owner.client.open(address.sessionId).catch(() => {});
-  await expect(run(address.sessionId)).rejects.toThrow();
+  expect(await run(address.sessionId).catch((e) => e)).toMatchObject({ cause: { code: -32012 } });
   const id = host.sessionV3.createDraftId();
   await run(id);
-  await expect(run(id)).rejects.toThrow();
-  expect(invoked).toEqual([id]);
-  expect(p.requests(submit)).toHaveLength(0);
+  expect(await run(id).catch((e) => e)).toMatchObject({ cause: { code: -32012 } });
+  expect(p.requests(submit)).toHaveLength(1);
+  expect(p.requests(submit)[0]?.params.input).toEqual({
+    task: "sample", target: { kind: "draft", draftId: "host-draft" },
+  });
 });
 
 test("a denied project, wrong channel, changed operation or special payload cannot submit through v3", async () => {
@@ -515,9 +645,6 @@ test("the workbench submit path uses the open row and can confirm a prior claim 
     host.submitWorkInput(
       "native",
       { sessionId: key.sessionId, clientMessageId: key.inputId, ...input.input },
-      async () => {
-        throw new Error("unexpected legacy send");
-      },
     );
   const pending = send().catch((e) => e);
   await until(() => p.requests(submit).length === 1);
@@ -588,6 +715,66 @@ test("a closed port during the v3 hello cannot finish a replacement connection",
   const q = await attach();
   expect((await owner.ready()).hostId).toBe(hostId);
   expect(q.calls).toHaveLength(2);
+});
+
+test.each(["recover", "busy", "denied", "revoke", "control"] as const)(
+  "only a transient capability read on the same grant may retry (%s)",
+  async (mode) => {
+    const { host, attach } = setup();
+    const method = "session-v2/sessions/runtimeCapabilities";
+    const control = "session-v2/sessions/control";
+    const p = await attach({ [method]: () => pause, [control]: () => pause });
+    const { send } = capture(host);
+    await send("initialize", { ...hello, sessionVersions: [3] });
+    const ask = mode === "control" ? control : method;
+    const result = mode === "control"
+      ? send(control, { ...address, action: { kind: "stop" } })
+      : send(method, { hostId, target: { sessionId: address.sessionId }, model: null });
+    await until(() => p.requests(ask).length === 1);
+    p.fail(p.requests(ask)[0]!, mode === "denied" ? -32010 : -32012);
+    if (mode === "denied" || mode === "control") {
+      expect(await result).toMatchObject({ ok: false, code: mode === "denied" ? -32010 : -32012 });
+      expect(p.requests(ask)).toHaveLength(1);
+      return;
+    }
+    await until(() => p.requests(method).length === 2);
+    if (mode === "recover") {
+      p.reply(p.requests(method)[1]!, { hostId, capabilities: null });
+      expect(await result).toEqual({ ok: true, result: { hostId, capabilities: null } });
+      expect(p.requests(method)).toHaveLength(2);
+      return;
+    }
+    p.fail(p.requests(method)[1]!, -32001);
+    if (mode === "revoke") {
+      p.push("session-v2/accessRevoked", { sessionId: address.sessionId });
+      expect(await result).toMatchObject({ ok: false, code: -32010 });
+      expect(p.requests(method)).toHaveLength(2);
+      return;
+    }
+    for (const n of [3, 4]) {
+      await until(() => p.requests(method).length === n);
+      p.fail(p.requests(method)[n - 1]!, -32012);
+    }
+    expect(await result).toMatchObject({ ok: false, code: -32012 });
+    expect(p.requests(method)).toHaveLength(4);
+  },
+);
+
+test("a legacy control denial is not a session revocation, but accessRevoked still is", async () => {
+  const { host, attach } = setup();
+  const method = "session-v2/sessions/control";
+  const p = await attach({ [method]: () => pause });
+  const { send, events } = capture(host);
+  await send("initialize", { ...hello, sessionVersions: [3] });
+  expect(await send(open, address)).toMatchObject({ ok: true });
+  const stop = send(method, { ...address, action: { kind: "stop" } });
+  await until(() => p.requests(method).length === 1);
+  p.fail(p.requests(method)[0]!, -32010);
+  expect(await stop).toMatchObject({ ok: false, code: -32010 });
+  expect(await send(open, address)).toMatchObject({ ok: true });
+  p.push("session-v2/accessRevoked", { sessionId: address.sessionId });
+  await until(() => events.some(e => e.type === "notice" && e.notice.method === "session-v2/accessRevoked"));
+  expect(await send(open, address)).toMatchObject({ ok: false, code: -32010 });
 });
 
 test("an authoritative write denial invalidates open input proof even without a push", async () => {
@@ -736,9 +923,6 @@ test("a restarted workbench verifies the two original ids and refuses a substitu
   const result = await second.host.submitWorkInput(
     "native",
     { ...input.input, sessionId: key.sessionId, clientMessageId: key.inputId },
-    async () => {
-      throw Error("unexpected fallback");
-    },
   );
   expect(result).toMatchObject({ receipt: { ...original, status: "accepted" } });
   expect(q.requests(receipt)[0]?.params).toMatchObject(original);
@@ -831,7 +1015,6 @@ test.each(["denial", "notice"])(
       host.submitWorkInput(
         "native",
         { ...input.input, sessionId: key.sessionId, clientMessageId: key.inputId },
-        async () => true,
       ),
     ).rejects.toThrow();
     expect(client.current).toBeUndefined();
@@ -1072,12 +1255,11 @@ test.each(["occupied", "observing"])(
 test("workbench creates once, then opens before the next input and after a port change", async () => {
   const { host, install, attach } = setup();
   const root = install();
-  const handlers = {
+  const handlers: Record<string, Handler> = {
     [open]: ({ sessionId }) => ({ ...opened, session: { ...opened.session, sessionId } }),
     [receipt]: ({ inputDigest: _, ...params }) => ({ ...params, status: "missing" }),
     [submit]: ({ channel: _, input: _body, ...params }) => ({
       receipt: { ...params, status: "accepted", turnId: "t" },
-      execution: { ok: true },
     }),
   };
   const p = await attach(handlers);
@@ -1085,22 +1267,17 @@ test("workbench creates once, then opens before the next input and after a port 
   const history = install();
   history.dispose();
   const id = host.sessionV3.createDraftId("project");
-  const create = [] as string[];
   const run = (clientMessageId: string, projectId = "project") =>
     host.submitWorkInput(
       "native",
       { sessionId: id, clientMessageId, task: "text", projectId },
-      async () => {
-        create.push(id);
-        return { ok: true };
-      },
     );
   await run("first");
   expect(p.requests(open)).toHaveLength(0);
-  expect(await run("next")).toEqual({ ok: true });
+  expect(await run("next")).toMatchObject({ ok: true, accepted: true, turnId: "t" });
   expect(await run("foreign", "other").catch((e) => e)).toBeInstanceOf(Error);
-  expect(p.requests(submit)).toHaveLength(1);
-  expect(p.requests(receipt)[0]?.params).toMatchObject({
+  expect(p.requests(submit)).toHaveLength(2);
+  expect(p.requests(receipt)[1]?.params).toMatchObject({
     inputId: "next",
     operationId: "next",
     sessionId: id,
@@ -1119,10 +1296,250 @@ test("workbench creates once, then opens before the next input and after a port 
   await run("again");
   expect(q.requests(open).length).toBeGreaterThan(0);
   expect(q.requests(submit)).toHaveLength(1);
-  expect(create).toEqual([id]);
+  expect(p.requests("session-v2/sessions/prepareDraft")).toHaveLength(1);
   for (const wire of [p, q]) {
     expect(wire.requests("initialize").filter((r) => r.params.sessionVersions)).toHaveLength(1);
   }
+});
+
+const prepareDraft = "session-v2/sessions/prepareDraft";
+const openQuick = "session-v2/sessions/openQuickChat";
+const discardDraft = "session-v2/sessions/discardDraft";
+function draftHandlers(proof: string): Record<string, Handler> {
+  return {
+    "session-v2/sessions/inputCapabilities": () => ({ hostId, drafts: true, goals: true, quickChat: true }),
+    [prepareDraft]: ({ hostId, projectId, sessionId }) => ({ hostId, projectId, sessionId, draftId: proof }),
+    [openQuick]: ({ hostId, projectId, sessionId }) => ({
+      kind: "open", hostId, projectId, sessionId, childSessionId: "qchat-private",
+      ref: "original", viewId: "view-" + proof,
+    }),
+    [discardDraft]: () => ({ discarded: true }),
+    "session-v2/sessions/closeQuickChat": () => ({ closed: true }),
+    [open]: ({ sessionId }) => ({ ...opened, session: { ...opened.session, sessionId } }),
+    [receipt]: ({ inputDigest: _, ...lookup }) => ({ ...lookup, status: "missing" }),
+    [submit]: ({ input: _, channel: _channel, ...lookup }) => ({
+      receipt: { ...lookup, status: "accepted", turnId: "accepted" },
+    }),
+  };
+}
+
+test("same document reconnect renews the draft grant and reattaches the original Quick Chat", async () => {
+  const { host, attach, install } = setup();
+  const owner = install();
+  const first = await attach(draftHandlers("original-proof"));
+  await owner.ready();
+  const projectId = scope.projectId;
+  const sessionId = host.sessionV3.createDraftId(projectId);
+  const draft = { hostId, projectId, sessionId };
+  let model = "one";
+  const view = await owner.client.openQuickChat({
+    projectId, sessionId, draftSettings: () => ({ model, permission: "plan" }),
+  });
+  if (view.kind !== "open") throw Error("expected a view");
+  await view.watch();
+  host.disconnect("reconnecting");
+  model = "two";
+  const next = await attach(draftHandlers("reissued"));
+  await owner.ready();
+  expect(view.connected()).toBe(true);
+  expect(next.requests(prepareDraft).map((r) => r.params)).toEqual([
+    draft, { ...draft, draftId: "reissued", settings: { model, permission: "plan" } },
+  ]);
+  expect(next.requests(openQuick).map((r) => r.params)).toEqual([
+    { ...draft, draftId: "reissued", ref: "original" },
+  ]);
+  expect((await view.submit({ inputId: "q", operationId: "q", text: "private" })).receipt.status)
+    .toBe("accepted");
+  expect(await host.submitWorkInput("native", {
+    sessionId, projectId, clientMessageId: "first", task: "main",
+  })).toMatchObject({ accepted: true });
+  expect(next.requests(submit).map((r) => r.params.sessionId)).toEqual(["qchat-private", sessionId]);
+  expect(next.requests(submit)[1]?.params.input).toMatchObject({ target: { draftId: "reissued" } });
+  expect(first.requests(submit)).toEqual([]);
+  await view.close();
+  expect(next.requests("session-v2/sessions/closeQuickChat")[0]?.params.viewId).toBe("view-reissued");
+});
+
+test("reconnecting before preparation retains only a local draft on the same Host", async () => {
+  for (const changed of [false, true]) {
+    const { host, attach, install } = setup();
+    const owner = install();
+    await attach();
+    await owner.ready();
+    const sessionId = host.sessionV3.createDraftId(scope.projectId);
+    host.disconnect("reconnecting");
+    const next = await attach({
+      ...draftHandlers("next"),
+      initialize: () => ({ ...full(), hostId: changed ? "elsewhere" : hostId }),
+    });
+    await owner.ready();
+    const attempt = host.submitWorkInput("native", {
+      sessionId, projectId: scope.projectId, task: "first", clientMessageId: "first",
+    });
+    if (changed) await expect(attempt).rejects.toThrow();
+    else expect(await attempt).toMatchObject({ accepted: true });
+    expect(next.requests(prepareDraft)).toHaveLength(changed ? 0 : 1);
+    expect(next.requests(submit)).toHaveLength(changed ? 0 : 1);
+  }
+});
+
+test("explicit revocation removes the draft address before a later reconnect", async () => {
+  const { host, attach, install } = setup();
+  const owner = install();
+  const old = await attach(draftHandlers("old"));
+  await owner.ready();
+  const sessionId = host.sessionV3.createDraftId(scope.projectId);
+  const view = await owner.client.openQuickChat({ sessionId, projectId: scope.projectId });
+  if (view.kind !== "open") throw Error("missing view");
+  old.push("session-v2/accessRevoked", { sessionId });
+  await until(() => !view.connected());
+  const next = await attach(draftHandlers("new"));
+  await owner.ready();
+  await expect(host.sessionV3.discardDraft(sessionId)).rejects.toThrow();
+  expect(next.requests(prepareDraft)).toHaveLength(0);
+  expect(next.requests(openQuick)).toHaveLength(0);
+});
+
+test("discard after reconnect obtains a fresh proof even before the next send", async () => {
+  const { host, attach, install } = setup();
+  const owner = install();
+  await attach(draftHandlers("old"));
+  await owner.ready();
+  const sessionId = host.sessionV3.createDraftId(scope.projectId);
+  await owner.client.openQuickChat({ projectId: scope.projectId, sessionId });
+  host.disconnect("reconnecting");
+  const next = await attach({
+    ...draftHandlers("fresh"),
+    "session-v2/sessions/inputCapabilities": () => ({ hostId, drafts: true, goals: true, quickChat: false }),
+  });
+  await owner.ready();
+  await host.sessionV3.discardDraft(sessionId);
+  expect(next.requests(discardDraft)[0]?.params).toEqual({ ...scope, sessionId, draftId: "fresh" });
+});
+
+test("an in-flight first send keeps its receipt when discard is refused", async () => {
+  const { host, attach, install } = setup();
+  const owner = install();
+  const wire = await attach({ ...draftHandlers("first"), [submit]: () => pause, [discardDraft]: () => pause });
+  await owner.ready();
+  const sessionId = host.sessionV3.createDraftId(scope.projectId);
+  const sent = host.submitWorkInput("native", {
+    sessionId, projectId: scope.projectId, task: "first", clientMessageId: "first",
+  });
+  await until(() => wire.requests(submit).length === 1);
+  const discarded = host.sessionV3.discardDraft(sessionId).catch((e) => e);
+  await until(() => wire.requests(discardDraft).length === 1);
+  wire.fail(wire.requests(discardDraft)[0]!, -32010);
+  expect(await discarded).toBeInstanceOf(Error);
+  wire.reply(wire.requests(submit)[0]!, {
+    receipt: { ...scope, sessionId, inputId: "first", operationId: "first", status: "accepted", turnId: "t" },
+  });
+  expect(await sent).toMatchObject({ accepted: true, turnId: "t" });
+  expect(wire.requests(submit)).toHaveLength(1);
+  await owner.client.open(sessionId);
+});
+
+test("a settings refusal overtaken by registration does not revoke the main Session", async () => {
+  const { host, attach, install } = setup();
+  const owner = install();
+  const handlers = draftHandlers("proof");
+  let registering = false;
+  const wire = await attach({
+    ...handlers,
+    [prepareDraft]: (p, r) => registering && p.settings ? pause : handlers[prepareDraft]!(p, r),
+  });
+  await owner.ready();
+  const projectId = scope.projectId;
+  const sessionId = host.sessionV3.createDraftId(projectId);
+  const view = await owner.client.openQuickChat({
+    sessionId, projectId, draftSettings: () => ({ model: "chosen" }),
+  });
+  if (view.kind !== "open") throw Error("missing Quick Chat");
+  registering = true;
+  const question = view.submit({ text: "question", inputId: "q", operationId: "q" }).catch((e) => e);
+  await until(() => wire.requests(prepareDraft).length === 3);
+  await owner.client.open(sessionId);
+  wire.fail(wire.requests(prepareDraft)[2]!, -32010);
+  expect(await question).toMatchObject({ delivery: "not_sent" });
+  expect(wire.requests(submit)).toHaveLength(0);
+  expect(await host.submitWorkInput("native", {
+    sessionId, projectId, task: "continue", clientMessageId: "next",
+  })).toMatchObject({ accepted: true });
+  expect(wire.requests(submit)).toHaveLength(1);
+  await view.close();
+});
+
+test("lost first reply survives reconnect with its original draft digest and no second creation", async () => {
+  const { host, install, attach, attempts } = setup();
+  const root = install();
+  const p = await attach({
+    [receipt]: ({ inputDigest: _, ...lookup }) => ({ ...lookup, status: "missing" }),
+    [submit]: () => pause,
+  });
+  await root.ready();
+  const sessionId = host.sessionV3.createDraftId("project");
+  const run = () => host.submitWorkInput("native", {
+    sessionId, projectId: "project", task: "first", clientMessageId: "input", cwd: "/not-authority",
+    model: "model", permissionMode: "default", profileChoice: { kind: "none" },
+  }).catch((e) => e);
+  const pending = run();
+  await until(() => p.requests(submit).length === 1);
+  host.disconnect("reconnecting");
+  expect(await pending).toMatchObject({ delivery: "unknown" });
+  const slot = JSON.stringify([sessionId, "input"]);
+  const original = await attempts.get(slot);
+  expect(original?.draftId).toBe("host-draft");
+  expect(p.requests(submit)[0]?.params.input).not.toHaveProperty("cwd");
+  const q = await attach({
+    [receipt]: ({ inputDigest: _, ...lookup }) => ({ ...lookup, status: "accepted", turnId: "turn" }),
+  });
+  await root.ready();
+  expect(await run()).toMatchObject({ accepted: true, turnId: "turn" });
+  expect(q.requests(receipt).map((r) => r.params)).toEqual([
+    { ...original!.key, inputDigest: original!.digest },
+  ]);
+  for (const method of [open, submit, "session-v2/sessions/prepareDraft"])
+    expect(q.requests(method)).toHaveLength(0);
+  expect(await attempts.get(slot)).toBeUndefined();
+});
+
+test("old Hosts never receive a draft through a fallback command", async () => {
+  const { host, install, attach } = setup();
+  const root = install();
+  const method = "session-v2/sessions/inputCapabilities";
+  const p = await attach({ [method]: (_params, req) => { p.fail(req, -32601); return pause; } });
+  await root.ready();
+  const sessionId = host.sessionV3.createDraftId("project");
+  for (const clientMessageId of ["one", "two"])
+    expect(await host.submitWorkInput("native", { sessionId, projectId: "project", clientMessageId,
+      task: "first" }).catch((e) => e)).toMatchObject({
+        cause: { message: "Host upgrade required for Session drafts" },
+      });
+  expect(p.requests(method)).toHaveLength(1);
+  expect(p.requests(submit)).toHaveLength(0);
+  // Capability negotiation failed before the Host ever saw the local draft.
+  await host.sessionV3.discardDraft(sessionId);
+  expect(p.requests(discardDraft)).toHaveLength(0);
+});
+
+test("external first input pins startup to a draft without a separate start or open", async () => {
+  const { host, install, attach } = setup();
+  const root = install();
+  const p = await attach({
+    [receipt]: ({ inputDigest: _, ...key }) => ({ ...key, status: "missing" }),
+    [submit]: ({ input: _, channel: __, ...key }) => ({ receipt: { ...key, status: "accepted", turnId: "t" } }),
+  });
+  await root.ready();
+  const sessionId = host.sessionV3.createDraftId("project");
+  const startup = { modelKey: "codex/test", sessionBrief: "brief", profileChoice: { kind: "none" } };
+  expect(await host.submitWorkInput("external", {
+    sessionId, projectId: "project", clientMessageId: "first", text: "first", startup,
+  })).toMatchObject({ accepted: true });
+  expect(p.requests(open)).toHaveLength(0);
+  expect(p.requests("external/start")).toHaveLength(0);
+  expect(p.requests(submit)[0].params.input).toEqual({
+    text: "first", target: { kind: "draft", draftId: "host-draft" }, startup,
+  });
 });
 
 test("workbench external start must register before send, including follow-ups", async () => {
@@ -1150,7 +1567,6 @@ test("workbench external start must register before send, including follow-ups",
     [receipt]: ({ inputDigest: _, ...params }) => ({ ...params, status: "missing" }),
     [submit]: ({ channel: _, input: _body, ...params }) => ({
       receipt: { ...params, status: "accepted", turnId: "turn" },
-      execution: { ok: true },
     }),
   });
   await root.ready();
@@ -1164,9 +1580,6 @@ test("workbench external start must register before send, including follow-ups",
         projectId: "project",
         text: "sample",
         submissionTarget: "target",
-      },
-      async () => {
-        throw Error("legacy");
       },
     );
   expect(await send("absent").catch((e) => e)).toBeInstanceOf(Error);
@@ -1186,12 +1599,10 @@ test("workbench does not reuse a stale writable open, changed project draft, or 
   let row: object = {};
   const p = await attach({ [open]: () => ({ ...opened, session: { ...opened.session, ...row } }) });
   await owner.ready();
-  let creates = 0;
   const run = (sessionId: string) =>
     host.submitWorkInput(
       "native",
       { sessionId, projectId: "project", clientMessageId: key.inputId, task: "test" },
-      async () => ++creates,
     );
   for (const target of [
     { archivedAt: 2 },
@@ -1209,10 +1620,10 @@ test("workbench does not reuse a stale writable open, changed project draft, or 
   const retired = host.sessionV3.createDraftId("project");
   host.disconnect("reconnecting");
   expect(await run(retired).catch((e) => e)).toBeInstanceOf(Error);
-  const q = await attach();
+  const q = await attach({}, 2);
   await owner.ready();
   expect(await run(retired).catch((e) => e)).toBeInstanceOf(Error);
-  expect(creates).toBe(0);
+  expect(q.requests(prepareDraft)).toHaveLength(0);
   for (const wire of [p, q]) expect(wire.requests(submit)).toHaveLength(0);
 });
 
@@ -1221,7 +1632,6 @@ test("late workbench opens cannot route a turn across a new port or Host", async
   const root = install();
   const p = await attach({ [open]: () => pause });
   await root.ready();
-  let creates = 0;
   const run = () =>
     host
       .submitWorkInput(
@@ -1232,7 +1642,6 @@ test("late workbench opens cannot route a turn across a new port or Host", async
           clientMessageId: key.inputId,
           task: "test",
         },
-        async () => ++creates,
       )
       .catch((e) => e);
   const waiting = run();
@@ -1251,7 +1660,6 @@ test("late workbench opens cannot route a turn across a new port or Host", async
     expect(wire.requests(receipt)).toHaveLength(0);
     expect(wire.requests(submit)).toHaveLength(0);
   }
-  expect(creates).toBe(0);
 });
 
 test("workbench preserves an unknown delivery until an explicit retry confirms the original input", async () => {
@@ -1268,9 +1676,6 @@ test("workbench preserves an unknown delivery until an explicit retry confirms t
           projectId: key.projectId,
           clientMessageId: key.inputId,
           task: "sample",
-        },
-        async () => {
-          throw Error("unexpected creation");
         },
       )
       .catch((e) => e);
@@ -1302,18 +1707,13 @@ test("revocation invalidates drafts, and releasing the last owner never renegoti
   const id = host.sessionV3.createDraftId();
   p.push("session-v2/accessRevoked", {});
   await until(() => !owner.client.hello);
-  let created = false;
   const failed = await host
     .submitWorkInput(
       "native",
       { sessionId: id, task: "sample", clientMessageId: "a" },
-      async () => {
-        created = true;
-      },
     )
     .catch((e) => e);
   expect(failed).toBeInstanceOf(Error);
-  expect(created).toBe(false);
   expect(() => host.sessionV3.createDraftId()).toThrow();
   owner.dispose();
   const q = await attach();
@@ -1337,13 +1737,11 @@ test("a replacement advertising v2 cannot inherit a workbench draft or accept it
   const p = await attach({ initialize: () => ({ ...full(), sessionVersion: 2 }) });
   expect(await owner.ready().catch((e) => e)).toBeInstanceOf(Error);
   expect(() => host.sessionV3.createDraftId()).toThrow();
-  let creations = 0;
   const send = () =>
     host
       .submitWorkInput(
         "native",
         { sessionId, task: "sample", clientMessageId: key.inputId },
-        async () => ++creations,
       )
       .catch((e) => e);
   expect(await send()).toBeInstanceOf(Error);
@@ -1352,7 +1750,6 @@ test("a replacement advertising v2 cannot inherit a workbench draft or accept it
   await owner.ready();
   expect(await send()).toBeInstanceOf(Error);
   expect(q.requests(submit)).toHaveLength(0);
-  expect(creations).toBe(0);
 });
 
 test.each(["native", "external"] as const)(
@@ -1372,9 +1769,6 @@ test.each(["native", "external"] as const)(
           projectId: key.projectId,
           clientMessageId: key.inputId,
         },
-        async () => {
-          throw Error("Unexpected creation");
-        },
       )
       .catch((e) => e);
     await until(() => p.requests(receipt).length === 1);
@@ -1383,5 +1777,115 @@ test.each(["native", "external"] as const)(
     expect(p.requests(submit)).toHaveLength(0);
     expect(await attempts.get(JSON.stringify([key.sessionId, key.inputId]))).toBeUndefined();
     expect(readRunDelivery(new Error(error.message), key.inputId)).toBe("not_sent");
+  },
+);
+const changedWorkInputs: Record<string, object> = {
+  task: { task: "different" },
+  attachments: { attachments: [{ name: "other" }] },
+  model: { model: "other" },
+  permission: { permissionMode: "acceptEdits" },
+  effort: { effort: "high" },
+  goal: { action: { kind: "startGoal", objective: "do more", expected: null } },
+};
+test.each([
+  "same window", "reload", "Host restart", "accepted", "unknown", "retired port",
+  "old digest", "old handoff digest", "paged history", "accepted after paging", ...Object.keys(changedWorkInputs),
+])(
+  "workbench claimed queue retry only posts an unchanged missing input once (%s)", async scenario => {
+    let page = setup();
+    let owner = page.install();
+    const attempts = page.attempts;
+    const slot = JSON.stringify([key.sessionId, key.inputId]);
+    const draft = { id: "draft", inputId: key.inputId, text: "sample", mine: true, createdAt: 1 };
+    const queue = "session-v2/sessions/queue";
+    let version = 0;
+    let proof = "missing";
+    let posts = 0;
+    const routes: Record<string, Handler> = {
+      [queue]: ({ action }) => {
+        const claim = (action as { kind: string }).kind === "claim";
+        return { ...address, generation: "g", version: ++version, paused: false,
+          ...(claim && { token: "held" }), items: [{ ...draft, status: claim ? "unconfirmed" : "queued" }] };
+      },
+      [receipt]: () => ({ ...key, status: proof, ...(proof === "accepted" && { turnId: "late" }) }),
+      [submit]: () => ({ receipt: ++posts === 1 ? { ...key, status: "unknown" } :
+        { ...key, status: "accepted", turnId: "retry" } }),
+    };
+    await page.attach(routes);
+    await owner.ready();
+    const self = { sessionId: key.sessionId, title: "Current", workspaceRoot: "/workspace" };
+    const peer = { ...self, sessionId: "peer", title: "Peer" };
+    let sessionMessageTargets = [self, peer];
+    const external = ["paged history", "accepted after paging", "old handoff digest"].includes(scenario);
+    const handoff = { model: "claude-code/sonnet", initialContext: "recent" };
+    const run = (extra = {}) => page.host.submitWorkInput("work", {
+      ...(external ? handoff : { sessionMessageTargets }),
+      sessionId: key.sessionId, clientMessageId: key.inputId, task: draft.text, projectId: scope.projectId, ...extra,
+    });
+    const stage = () => owner.client.stageInput({ ...key, channel: "work", input: { text: draft.text } });
+    const first = stage();
+    first.posted();
+    expect(await run().catch(e => e)).toBeInstanceOf(Error);
+    expect(posts).toBe(1);
+    first.unknown();
+    expect((await owner.client.getInputReceipt(key)).status).toBe("missing");
+    const original = await attempts.get(slot);
+    expect(original?.key).toEqual(key);
+    if (scenario === "old digest" || scenario === "old handoff digest") {
+      // The old writer included the generated field. Preserve that exact
+      // fingerprint on upgrade, even after the current view has changed.
+      const fields = external
+        ? { initialContext: handoff.initialContext, model: handoff.model, projectId: scope.projectId, task: draft.text }
+        : { projectId: scope.projectId, sessionMessageTargets, task: draft.text };
+      const old = JSON.stringify(["work", fields]);
+      await attempts.forget(slot, original!);
+      await attempts.claim(slot, { key, digest: createHash("sha256").update(old).digest("hex") });
+    }
+    handoff.initialContext = "earlier and recent";
+    sessionMessageTargets = scenario === "same window" ? [peer, self]
+      : scenario === "reload" ? [self, { ...peer, title: "Renamed" }]
+      : [{ ...peer, sessionId: "added" }, self, peer];
+    if (scenario === "reload" || scenario === "Host restart") {
+      page.host.disconnect("reconnecting");
+      if (scenario === "reload") {
+        owner.dispose();
+        page = setup(attempts);
+        owner = page.install();
+      }
+      await page.attach(routes);
+      await owner.ready();
+    }
+    const fence = { generation: "g", id: draft.id, expected: version };
+    await owner.client.queue(address.sessionId, { kind: "retry", ...fence });
+    expect(await run().catch(e => e)).toBeInstanceOf(Error);
+    expect(posts).toBe(1);
+    if (scenario === "same window") expect(stage).toThrow();
+    await owner.client.queue(address.sessionId, { kind: "claim", mode: "send", ...fence, expected: version });
+    if (scenario === "retired port") {
+      page.host.disconnect("reconnecting");
+      await page.attach(routes);
+      await owner.ready();
+      expect(await run().catch(e => e)).toBeInstanceOf(Error);
+    } else {
+      const next = stage();
+      next.posted();
+      if (scenario === "accepted" || scenario === "accepted after paging") proof = "accepted";
+      if (scenario === "unknown") proof = "unknown";
+      if (scenario.endsWith("digest") || Object.hasOwn(changedWorkInputs, scenario)) {
+        const changes = changedWorkInputs[scenario];
+        expect(await run(changes).catch(e => e)).toMatchObject({
+          message: scenario === "task" ? "Input identity conflict" : "Input operation conflicts with a previous submission",
+        });
+        expect(await attempts.get(slot)).toBeDefined();
+      } else if (proof === "unknown") {
+        expect(await run().catch(e => e)).toBeInstanceOf(Error);
+        proof = "missing";
+        expect(await run().catch(e => e)).toBeInstanceOf(Error);
+      } else {
+        expect(await run()).toMatchObject({ accepted: true, turnId: proof === "accepted" ? "late" : "retry" });
+        expect(await attempts.get(slot)).toBeUndefined();
+      }
+    }
+    expect(posts).toBe(["same window", "reload", "Host restart", "paged history"].includes(scenario) ? 2 : 1);
   },
 );

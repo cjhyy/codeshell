@@ -186,7 +186,6 @@ async function mountChatView(options: {
         onPrepareAttachmentSession={() => ({
           cwd: "/tmp/project",
           sessionId: "qchat-lifecycle",
-          quickChatClaimId: "generation-lifecycle",
         })}
       />
     );
@@ -649,10 +648,7 @@ describe("ChatView ephemeral async lifecycle", () => {
       await flushMicrotasks();
     });
     expect(stageAttachmentImageDataUrl).toHaveBeenCalledWith(
-      expect.objectContaining({
-        sessionId: "qchat-lifecycle",
-        quickChatClaimId: "generation-lifecycle",
-      }),
+      expect.objectContaining({ sessionId: "qchat-lifecycle" }),
     );
     await act(async () => {
       root?.unmount();

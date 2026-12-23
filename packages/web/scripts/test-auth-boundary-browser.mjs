@@ -401,6 +401,7 @@ function prepareSockets() {
       if (
         method === "initialize" ||
         (method.startsWith("session-v2/") &&
+          method !== "session-v2/sessions/control" &&
           method !== hubSubmit &&
           method !== "session-v2/sessions/getInputReceipt")
       ) {
@@ -433,7 +434,7 @@ function prepareSockets() {
         method === hubSubmit &&
         params.hostId === hubHost &&
         params.projectId === hubProject &&
-        params.channel === "native" &&
+        params.channel === "work" &&
         owned(params.sessionId)
       ) {
         const { input: _input, channel: _channel, ...key } = params;
@@ -470,7 +471,10 @@ function prepareSockets() {
             running: state.sessions.find((entry) => entry.sessionId === sessionId).running,
           })),
         });
-      if (method === "agent/approve" || method === "agent/cancel") return reply(socket, id, {});
+      if (method === "session-v2/sessions/control" && params.action.kind === "stop" &&
+        params.hostId === hubHost && owned(params.sessionId))
+        return reply(socket, id, { kind: "completed", value: { ok: true, stopped: true } });
+      if (method === "agent/approve") return reply(socket, id, {});
       unexpected.push(`WS ${method} ${JSON.stringify(params)}`);
       reply(socket, id, undefined, { code: -32601, message: "Unhandled owned method" });
     });

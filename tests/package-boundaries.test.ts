@@ -101,7 +101,7 @@ const expectedWorkspaceDependencies: Record<
   host: { dependencies: ["core"] },
   web: { dependencies: ["core", "link"], devDependencies: ["session-client"] },
   server: { dependencies: ["core", "link", "host", "web", "capability-coding"] },
-  tui: { dependencies: ["core", "capability-coding", "server"] },
+  tui: { dependencies: ["core", "capability-coding", "host", "server"], devDependencies: ["session-client"] },
   desktop: {
     dependencies: ["core", "capability-coding", "pet", "capability-optimization-lab"],
     devDependencies: [
@@ -167,6 +167,20 @@ describe("workspace package boundaries", () => {
         (specifier) => !/^\.\/[\w-]+\.js$/.test(specifier),
       );
       expect(external, file).toEqual(allowed.map(() => "@cjhyy/code-shell-core/session-v2"));
+    }
+  });
+
+  it("keeps the TUI's Session client private and its local transport in the Host", async () => {
+    const tui = join(repoRoot, "packages/tui");
+    const manifest = await loadManifest(join(tui, "package.json"));
+    const name = "@cjhyy/code-shell-session-client";
+    expect(manifest.devDependencies?.[name]).toBe("workspace:*");
+    expect(manifest.dependencies?.[name]).toBeUndefined();
+    expect(manifest.scripts?.build).toContain("bundle-session-client.mjs tui");
+    for (const entry of ["run", "repl"]) {
+      const source = readFileSync(join(tui, "src/cli/commands", entry + ".ts"), "utf8");
+      expect(source).toContain("connectLocalSession(port)");
+      expect(source).not.toMatch(/new Agent(Client|Server)\b|createInProcessTransport\(/);
     }
   });
 

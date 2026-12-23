@@ -2267,8 +2267,19 @@ describe("ExternalRuntimeService", () => {
         const key = goalReplyKey(goal, question)!;
         expect(() => svc.answerRunningGoal(request.sessionId, key, response, 88)).toThrow();
         expect(() => svc.answerRunningGoal(request.sessionId, "other", response, 77)).toThrow();
-        expect(svc.answerRunningGoal(request.sessionId, key, response, 77, "choice-id")).toBe(true);
-        expect(svc.answerRunningGoal(request.sessionId, key, response, 77, "choice-id")).toBe(true);
+        let handed = 0;
+        const reserved = { token: "choice-token", handedOff: () => { handed++; } };
+        expect(svc.answerRunningGoal(request.sessionId, key, response, 77, "choice-id", undefined, reserved)).toBe(true);
+        expect(svc.answerRunningGoal(request.sessionId, key, response, 77, "choice-id", undefined, reserved)).toBe(true);
+        expect(handed).toBe(1);
+        const { transcript, state } = new SessionManager().resume(request.sessionId);
+        const recorded = transcript.findMessageByClientId("choice-id")!;
+        expect(recorded.data).toMatchObject({
+          source: "goal-control", sessionInputToken: "choice-token",
+          externalRuntimeSubmission: { sourceRunId: state.runId },
+        });
+        expect(recorded.id).not.toBe(state.runId);
+        expect(transcript.getEvents("run_input_admitted").some((e) => e.data.inputEventId === recorded.id)).toBe(true);
         expect(svc.getGoal(request.sessionId).openQuestion).toBeUndefined();
         expect(
           new ExternalRuntimeGoals(() => {}).pendingQuestion(request.sessionId),
@@ -8364,6 +8375,22 @@ test("expected external run cancellation cannot borrow the same runtime's later 
   };
   await expect(s.interrupt("sess-1", 77, captured)).rejects.toThrow("changed before cancellation");
   expect(cancelled).toBe(0);
+  // The Stop button names the run it was pressed for.
+  const command = createExternalRendererCommands({
+    externalRuntimeControl: () => s,
+    externalRuntimeMirror: mirrorOf(s),
+  });
+  const stop = (expectedRunId: string) =>
+    command(
+      "external/interrupt",
+      { sessionId: "sess-1", ifOwned: true, expectedRunId },
+      77,
+      () => {},
+    );
+  expect(await stop(captured.runId)).toEqual({ handled: true, stopped: false });
+  expect(cancelled).toBe(0);
+  expect(await stop(mirrorOf(s).captureActiveRun("sess-1", 77)!.runId)).toEqual({ handled: true });
+  expect(cancelled).toBe(1);
   release();
   await second;
   await s.stopAll();

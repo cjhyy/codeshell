@@ -11,6 +11,7 @@ import {
 import { join } from "node:path";
 import { readPublishedOutputStream } from "@cjhyy/code-shell-core/internal";
 import { sqliteDriver, type StorageDatabase } from "@cjhyy/code-shell-core/internal/storage";
+import { reconcileQueueInjections } from "./session-turn-queue.js";
 import { advanceProjectVersion } from "./session-directory-schema.js";
 
 export interface DirectoryActivity {
@@ -252,9 +253,13 @@ export function directoryActivitySink(directory: string, root: string) {
         [sessionId, coverage],
       );
     },
-    publish(value: DirectoryActivity) {
+    publish(value: DirectoryActivity, history?: StorageDatabase) {
       const connection = database();
-      if (connection) applyDirectoryActivity(connection, root, value);
+      if (!connection) return;
+      connection.transaction(() => {
+        if (recordDirectoryActivity(connection, root, value) && history)
+          reconcileQueueInjections(connection, history, value.sessionId, value.coverage);
+      });
     },
     /**
      * Before a history projection. When it then fails, record the rejection

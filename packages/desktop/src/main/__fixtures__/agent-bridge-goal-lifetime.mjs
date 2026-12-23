@@ -51,7 +51,7 @@ const window = Object.assign(new EventEmitter(), {
   },
 });
 let driver;
-const bridge = new AgentBridge(window, ...Array(9).fill(undefined), (options) => {
+const bridge = new AgentBridge(window, ...Array(8).fill(undefined), (options) => {
   driver = new DesktopHostWorkerClient({
     ...options,
     buildEnv: () => ({}),

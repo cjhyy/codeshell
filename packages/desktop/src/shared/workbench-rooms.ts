@@ -35,7 +35,7 @@ export type WorkbenchRoomCreate = {
 };
 export type RoomApprovalForm = Extract<
   import("@cjhyy/code-shell-core").MobileServerEvent,
-  { type: "ccRoom.approvalRequest" }
+  { type: "session-v2/rooms/cli/approvalRequest" }
 >["req"];
 export interface WorkbenchRoomReads {
   "rooms/approval": {

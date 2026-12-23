@@ -69,7 +69,6 @@ async function render() {
           updateAnchorComment={noop}
           resolveEngineSessionIdForBucket={(bucket) => `${bucket.split("::")[1]}${engineSuffix}`}
           quickChatSessions={{}}
-          transcripts={{}}
           mainChat={{}}
           busyKeys={new Set()}
           approvalForBucket={() => null}
@@ -78,16 +77,11 @@ async function render() {
           defaultPermissionMode="default"
           modelOverrides={{}}
           defaultSessionModelKey={null}
-          defaultActiveModelKey={null}
           quickChatDrafts={{}}
           quickChatAttachments={{}}
           quickChatImageComposer={() => undefined as any}
-          modelOptions={[]}
           imageDetail={undefined}
-          setQuickChatPermission={noop}
-          setQuickChatModel={noop}
           ensureQuickChatSession={noop}
-          cleanupQuickChatPanelSession={noop}
           restartQuickChatSession={noop}
           setQuickChatDraft={noop}
           setQuickChatAttachmentState={noop}

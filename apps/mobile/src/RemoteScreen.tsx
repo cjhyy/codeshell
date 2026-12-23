@@ -740,17 +740,24 @@ export function RemoteScreen({
     }
   }, [roomKey]);
 
-  const quick = useQuickChat(
-    api,
+  const quick = useQuickChat({
+    open: app.openQuickChat,
+    read,
     owner,
-    deviceName,
-    app.status === "online",
-    app.status === "unpaired" ||
+    device: deviceName,
+    online: app.status === "online",
+    choose: (id) => {
+      if (app.activeRoomId) closeRoom();
+      app.subagents?.close();
+      openSession(id);
+    },
+    lost: app.status === "unpaired" ||
       !!app.accessRequired ||
       !!app.accountAccessRequired ||
       read?.status === "denied" ||
-      read?.status === "upgrade",
-  );
+      read?.status === "upgrade" ||
+      read?.selection?.phase === "denied",
+  });
   const activity = useWorkbenchActivity({
     app,
     api,
@@ -850,7 +857,7 @@ export function RemoteScreen({
             quick={
               place === "computer" && tab === "chat" && view === "chat"
                 ? quick.launch(
-                    panelCwd,
+                    panelSessionId,
                     true,
                     read?.status === "error" || (!!selection?.id && !sessionRead),
                   )
@@ -1111,7 +1118,7 @@ export function RemoteScreen({
                     .join(" · ")}
                 </Text>
               </View>
-              {quick.launch(app.activeRoom?.cwd, true, !app.activeRoom)}
+              {quick.launch(undefined, true, !app.activeRoom)}
             </View>
             {app.notice && <WorkbenchNotice text={app.notice} />}
             <ChatImageScope api={api} cwd={app.activeRoom?.cwd} id={"room-" + roomId}>
@@ -1237,7 +1244,7 @@ export function RemoteScreen({
           action={
             activity.roomsOpen
               ? quick.launch(
-                  activity.room?.cwd,
+                  undefined,
                   true,
                   !!app.roomBrowser?.detail && (!activity.room || !!app.roomBrowser?.list.stale),
                 )
