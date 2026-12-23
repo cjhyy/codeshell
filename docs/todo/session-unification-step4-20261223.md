@@ -63,3 +63,9 @@
 - 并行执行时，`handle-client-event.test.ts` 的冷启动用例曾在 20 秒到期，子进程收到 SIGTERM。没有改变时限。原组单独复跑 143 项通过，该用例用时 15.26 秒。同期长命令触及工具调用时限，未完成的预算、构建与隔离脚本拆开重跑。尚无证据确定冷启动变慢的根因。
 - 最终桌面 Main、preload 和 renderer 构建及四个预加载脚本的沙箱检查通过。使用 `node scripts/run-isolated-node-smoke.mjs` 分别执行 `packages/desktop/scripts/` 下的 `e2e-desktop-host-stream.mjs`、`e2e-cross-device-confirmation.mjs`（加 `--private-keyring`）、`e2e-session-v2-registration.mjs`、`smoke-desktop-host.mjs` 和 `e2e-native-computer-use-grants.mjs`，五组均通过。覆盖重载后等待问题唯一、来自其他设备的决定撤下桌面卡片、手工审批日志、Worker 退出与接替、会话登记与撤权。
 - 测试使用本地模拟模型、隔离 Worker、回环设备或模拟端口。没有连接付费引擎，也没有验证实体手机锁屏、切网或整机断电。
+
+## 终审及后续补测
+
+Claude 静态复核 `d5a71f5ec` 通过。两条非阻塞意见已追加回归。延期派发前同时保护请求和目录记录，Core 在期限前取消定时器、延期通知在期限后到达时，仍可回答一次。Hub 的延期不改变认领人。Worker RPC 改由调用侧限定等待时间，已交接的请求保留原关联直到回包或 Worker 退出。迟到的可纠正错误能让出占用，迟到的成功只结束一次。
+
+新增桌面假时钟与延迟回包用例在修复前均失败。修复后桌面 63 项、Hub 与 Core 33 项、架构和包边界 29 项、Desktop 与 Server 类型检查、改动文件 lint、主进程构建、隔离 Worker 流和跨设备确认脚本均通过。延迟回包用例缩短调用方等待时间并控制响应顺序，未让真实模型等待 30 秒。

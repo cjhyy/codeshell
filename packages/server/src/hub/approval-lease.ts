@@ -6,7 +6,7 @@ export interface HubApproval extends ApprovalRoute {
 }
 
 /** Private dispatch identity. Never serialized into worker or device messages. */
-export type HubSubmission = Readonly<ApprovalRoute>;
+export type HubSubmission = Readonly<ApprovalRoute & { waiting?: true }>;
 
 export interface ApprovalLease {
   requestId: string;
@@ -51,6 +51,7 @@ export class ApprovalLeases {
     if (existing) {
       if (this.live && !announced) return false;
       existing.approval = approval;
+      if (existing.submitted?.waiting) this.finishSubmission(existing.submitted, false);
       return !existing.submitted;
     }
     this.entries.open(approval, {
@@ -109,16 +110,18 @@ export class ApprovalLeases {
   }
 
   /** Hold until worker acknowledgement; expiry must never permit duplicate decisions. */
-  submit(requestId: string, holderId: string): HubSubmission {
+  submit(requestId: string, holderId: string, waiting = false): HubSubmission {
     const entry = this.entries.byRequest(requestId);
-    this.claim(requestId, holderId);
+    // Extending a question never acquires another viewer's lease.
+    if (!waiting) this.claim(requestId, holderId);
     // A claim notification can synchronously release, submit or replace a prompt.
-    if (!entry || entry !== this.entries.byRequest(requestId) || entry.holderId !== holderId)
+    if (!entry || entry !== this.entries.byRequest(requestId) || !this.active(entry.approval) ||
+        (!waiting && entry.holderId !== holderId))
       throw new Error("approval is no longer pending");
     const attempt = this.entries.submit(entry.approval);
     if (!attempt) throw new Error("approval is no longer pending");
     const { sessionId, connectionId, generation } = entry.approval;
-    entry.submitted = { requestId, sessionId, connectionId, generation, finish: attempt.finish };
+    entry.submitted = { requestId, sessionId, connectionId, generation, ...(waiting && { waiting: true }), finish: attempt.finish };
     this.live?.submitted(entry.approval.sessionId, requestId, true);
     return entry.submitted;
   }
@@ -140,6 +143,12 @@ export class ApprovalLeases {
     const { requestId } = submission;
     const entry = this.entries.byRequest(requestId);
     if (!entry || entry.submitted !== submission) return false;
+    if (submission.waiting) {
+      if (!entry.submitted.finish("retry")) return false;
+      delete entry.submitted;
+      this.live?.submitted(entry.approval.sessionId, requestId, false);
+      return true;
+    }
     if (accepted) {
       if (!entry.submitted.finish("accepted")) return false;
       this.ended(entry.approval);

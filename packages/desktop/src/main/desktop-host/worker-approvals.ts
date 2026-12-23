@@ -21,6 +21,7 @@ export function workerApprovalDispatch(pending: SessionWorkerApprovals, live?: H
     input: unknown,
     send: (params: unknown) => Promise<WorkerRpcOutcome>,
     publish: (line: string) => void,
+    timeoutMs = 0,
   ): Promise<WorkerRpcOutcome> => {
     const params = input as Record<string, unknown> | undefined;
     if (!params || typeof params.sessionId !== "string" || typeof params.requestId !== "string")
@@ -38,29 +39,42 @@ export function workerApprovalDispatch(pending: SessionWorkerApprovals, live?: H
     const attempt = pending.begin(route);
     if (!attempt) return rejected("Approval already being handled");
     const address = { sessionId, requestId, connectionId, generation };
-    if (method === "agent/approvalKeepWaiting") {
-      // Extending a deadline never consumes the right to answer.
-      attempt.finish("retry");
-      return send({ ...params, ...address });
-    }
-
+    // Core republishes a continued question before acknowledging the RPC.
+    // Protect both projections until that frame has crossed the process boundary.
     live?.decisions.submitted(sessionId, requestId, true);
-    const outcome = await send({ ...params, ...address });
-    const data = outcome.status === "error"
-      ? (outcome.error as { data?: { failure?: string; delivery?: string } }).data
-      : undefined;
-    const gone = data?.failure === "not_pending";
-    if (outcome.status === "result" || gone) {
-      // Core normally publishes the ending first. An ACK can only complete
-      // the original prompt if that ending has not already consumed it.
-      if (attempt.finish("accepted")) publish(JSON.stringify({
-        jsonrpc: "2.0", method: "agent/approvalResolved",
-        params: { ...address, ...(!gone && { approved: answer?.approved, answer: answer?.answer }) },
-      }));
-    } else if (outcome.status === "sendFailed" || (outcome.status === "error" && data?.delivery !== "unknown")) {
+    const release = () => {
       if (attempt.finish("retry")) live?.decisions.submitted(sessionId, requestId, false);
-    }
-    // Lost replies stay submitted until the producer ends the prompt or exits.
-    return outcome;
+    };
+    const complete = async (): Promise<WorkerRpcOutcome> => {
+      const outcome = await send({ ...params, ...address });
+      if (method === "agent/approvalKeepWaiting") {
+        release();
+        return outcome;
+      }
+      const data = outcome.status === "error"
+        ? (outcome.error as { data?: { failure?: string; delivery?: string } }).data
+        : undefined;
+      const gone = data?.failure === "not_pending";
+      if (outcome.status === "result" || gone) {
+        // Core normally publishes the ending first. An ACK can only complete
+        // the original prompt if that ending has not already consumed it.
+        if (attempt.finish("accepted")) publish(JSON.stringify({
+          jsonrpc: "2.0", method: "agent/approvalResolved",
+          params: { ...address, ...(!gone && { approved: answer?.approved, answer: answer?.answer }) },
+        }));
+      } else if (outcome.status === "sendFailed" || (outcome.status === "error" && data?.delivery !== "unknown")) {
+        release();
+      }
+      return outcome;
+    };
+    // Bound the caller's wait, not the lifetime of the correlated Worker reply.
+    const completion = complete();
+    if (!(timeoutMs > 0)) return completion;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<WorkerRpcOutcome>((resolve) => {
+      timer = setTimeout(() => resolve({ status: "timeout" }), timeoutMs);
+      timer.unref();
+    });
+    return Promise.race([completion, timeout]).finally(() => clearTimeout(timer));
   };
 }

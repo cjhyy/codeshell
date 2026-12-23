@@ -51,7 +51,8 @@ export function routeHubDecision(
     ...(connectionId !== undefined && { connectionId }),
     ...(generation !== undefined && { generation }),
   };
-  if (method === "agent/approvalKeepWaiting") return { params: route };
+  if (method === "agent/approvalKeepWaiting")
+    return { params: route, submission: leases.submit(requestId, holderId, true) };
   const decision = input.decision;
   if (
     !decision ||
@@ -76,6 +77,11 @@ export function finishHubDecision(
   error: unknown,
   notify: (method: string, params: Record<string, unknown>) => void,
 ) {
+  if (submission.waiting) {
+    if (leases.finishSubmission(submission, false))
+      notify("serve/approvalSnapshot", { approvals: leases.snapshot() });
+    return;
+  }
   const data = (error as { data?: { failure?: string; delivery?: string } } | null)?.data;
   const terminal = !error || data?.failure === "not_pending";
   if (!terminal && data?.delivery === "unknown") return;

@@ -153,7 +153,7 @@ Claude 对 `b1696330c` 的增量静态复核确认 N-1 已闭环，第 2 步整�
 
 ## 第 4 步　跨端审批
 
-- 从 `764bd4c07` 继续。[方案与验证](session-unification-step4-20261223.md)记录了重复回答的复现和回归范围。Claude 复审待回。
+- 从 `764bd4c07` 继续。[方案与验证](session-unification-step4-20261223.md)记录了重复回答的复现和回归范围。Claude 对 `d5a71f5ec` 的静态终审通过。终审后的延期和迟到回执修复另见该文末。
 - `packages/host/src/services/session-approvals.ts` 统一登记、占用和结束。原生请求由 `session-worker-approvals.ts` 保存原始路由和可回放信封。桌面、手机和 Mimi 的人工回答在发给 Worker 前共用一次裁决。
 - Hub 的标签页租约和各端授权检查仍然有效。外部运行时和 CLI 房间在调用本地回调前完成裁决。继续等待只延长期限，不能代替回答。已交接且结果未知的请求不得因新窗口、重连或租约到期重新派发。
 - 后续按[迁移顺序](../session-architecture.md#迁移顺序)处理第 5 步生命周期和第 6 步 TUI、CLI 房间迁移。房间审批已接入统一裁决，房间会话协议仍需迁移。

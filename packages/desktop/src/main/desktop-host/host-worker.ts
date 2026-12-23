@@ -226,7 +226,9 @@ export function bindHostWorker(
     if (!isWorkerDecision(method))
       return core.request(method, params, options);
     return observers.dispatchApproval(method, params, (answer) =>
-      core.request(method, answer, { ...options, ensureWorker: false }), forwardLine);
+      core.request(method, answer, {
+        ...options, ensureWorker: false, settleOnExit: true, failFast: true, timeoutMs: 0,
+      }), forwardLine, options.timeoutMs);
   };
   function nativeAdmission(
     request: HostWorkerRequest | import("./ingress-wire.js").ExternalWorkbenchRequest
