@@ -94,7 +94,7 @@ const expanded = (f: Awaited<ReturnType<typeof mount>>, turn = "run") =>
 
 // ── interrupted turn (stopped) ──────────────────────────────────────────────
 
-test("an interrupted-then-continued turn renders flat with a stop row; only the next turn folds", async () => {
+test("an interrupted-then-continued turn folds under its stop header, apart from the next turn", async () => {
   const f = await mount([
     user("do a long thing"),
     delta("working…"),
@@ -105,8 +105,8 @@ test("an interrupted-then-continued turn renders flat with a stop row; only the 
   ]);
   const first = f.find("data-turn-id", "run")[0];
   expect(props(first)["data-turn-status"]).toBe("interrupted");
-  // No fold header on the interrupted turn: its tools are directly visible.
-  expect(f.find("data-process", "run")).toHaveLength(0);
+  expect(expanded(f)).toBe(false);
+  await f.click("data-process", "run");
   expect(all(first).filter((n) => props(n)["data-item-id"] === "read")).toHaveLength(1);
   expect(content(f.find("data-terminal", "interrupted")[0])).toContain("已停止");
   expect(f.find("data-process", "second")).toHaveLength(1);

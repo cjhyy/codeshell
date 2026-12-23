@@ -1,5 +1,7 @@
 import {
+  continuesInterruptedGoal,
   createExternalGoalRpcHandler,
+  goalLeftAlone,
   isExternalGoalRequest,
   type GoalRpcRequest,
 } from "../../main/external-runtime-goal-rpc.js";
@@ -188,6 +190,7 @@ export function serveExternalRuntimeControl(
       if (!isExternalGoalRequest(request)) return;
       const id = request.params?.sessionId;
       if (typeof id !== "string" || !owner.view(id)?.live) return;
+      if (continuesInterruptedGoal(request)) return Promise.resolve(goalLeftAlone(request));
       if (
         request.method === "agent/goalUpdate" &&
         request.params?.paused === false &&

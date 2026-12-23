@@ -12,12 +12,11 @@ import {
 } from "./pet-notice-actions.js";
 import {
   interpretReply,
+  type RecentLine,
   type ReplyInterpretation,
   type ReplyItem,
   type ReplyModel,
 } from "./pet-notice-reply-interpreter.js";
-import { describeLocalTime } from "./pet-notice-defer.js";
-import { hostTimezoneOffsetMin } from "./pet-notice-policy.js";
 import {
   createReplyModels,
   type ExternalReplyModel,
@@ -202,24 +201,22 @@ export function createOwnerReplyHandling(
   interpret: (
     message: string,
     items: ReplyItem[],
-    options: { bound: boolean },
+    options: { bound: boolean; recent?: readonly RecentLine[] },
   ) => Promise<ReplyInterpretation | undefined>;
   actions: {
     items(channel: string): NoticeActionRecord[] | Promise<NoticeActionRecord[]>;
     execute: NoticeActionExecutor["execute"];
   };
 } {
-  const now = deps.now ?? Date.now;
   const executor = createNoticeActionExecutor({
     router: deps.router,
     controls: createNoticeActionControls(deps),
     openHosts: deps.openHosts,
     onError: deps.onError,
-    now,
-    describeTime: (ms) => describeLocalTime(ms, now(), hostTimezoneOffsetMin),
+    ...(deps.now ? { now: deps.now } : {}),
   });
   return {
-    interpret: (message, items, { bound }) => {
+    interpret: (message, items, { bound, recent }) => {
       const models =
         deps.models ??
         createReplyModels(deps.cwd, {
@@ -229,7 +226,7 @@ export function createOwnerReplyHandling(
       return interpretReply({
         message,
         items,
-        clock: { now: now(), timezoneOffsetMin: hostTimezoneOffsetMin(now()) },
+        ...(recent ? { recent } : {}),
         // A bound chat answers inside the gateway's 20 s route call: one model, 8 s.
         ...(bound ? { models: models.slice(0, 1), timeoutMs: BOUND_TIMEOUT_MS } : { models }),
         onError: (error) => deps.onError(error),

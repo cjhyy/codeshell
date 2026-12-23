@@ -8,6 +8,7 @@
 export type WorkbenchRecoveryFlags = {
   projectId: string | null;
   incomplete: boolean;
+  blocked: boolean;
   historicalGap: boolean;
 };
 type Read = (sessionId: string) => Promise<WorkbenchRecoveryFlags>;

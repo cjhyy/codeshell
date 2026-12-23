@@ -84,6 +84,7 @@ export async function mount(initial: Frame[], cached = true) {
   const requests: { method: string; params: any }[] = [];
   const errors: string[] = [];
   const busy: [string, boolean][] = [];
+  const interrupted: { sessionId: string; goalId: string; revision: number }[] = [];
   let filesChanged = 0;
   const onFiles = () => filesChanged++;
   window.addEventListener("codeshell:files-changed", onFiles);
@@ -165,6 +166,7 @@ export async function mount(initial: Frame[], cached = true) {
       steeredIdsRef,
       injectedSteerIdsRef,
       dispatchMain,
+      onInterruptedGoal: (sessionId, goal) => interrupted.push({ sessionId, ...goal }),
     });
     state.feed = feed;
     const goal = mainChat[bucket]?.activeGoal ?? null;
@@ -245,6 +247,7 @@ export async function mount(initial: Frame[], cached = true) {
     requests,
     errors,
     busy,
+    interrupted,
     files: () => filesChanged,
     bar,
     togglePause,

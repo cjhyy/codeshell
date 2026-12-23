@@ -391,13 +391,13 @@ describe("the write-up", () => {
       ],
       closing: "今天先做哪个？",
     });
+    // A brief is a notice: a closing question the model still writes is dropped, not shown.
     expect(parseBriefWriteUp(valid, facts)).toEqual({
       opening: "早！",
       items: [
         { refs: ["r1"], text: "删库那个等你审批" },
         { refs: ["r3"], text: "周报" },
       ],
-      closing: "今天先做哪个？",
     });
     const bad = (value: unknown) => parseBriefWriteUp(JSON.stringify(value), facts);
     expect(bad({ items: [{ refs: ["r9"], text: "编出来的" }] })).toBeUndefined();
@@ -416,16 +416,15 @@ describe("the write-up", () => {
     expect(parseBriefWriteUp("就是一段话", facts)).toBeUndefined();
   });
 
-  test("an empty optional frame is the same as leaving it out", () => {
+  test("an empty optional opening is the same as leaving it out", () => {
     const parsed = parseBriefWriteUp(
       JSON.stringify({
-        opening: "主人，早上好！",
+        opening: "",
         items: [{ refs: ["r3"], text: "周报" }],
-        closing: "",
       }),
       facts,
     );
-    expect(parsed).toEqual({ opening: "主人，早上好！", items: [{ refs: ["r3"], text: "周报" }] });
+    expect(parsed).toEqual({ items: [{ refs: ["r3"], text: "周报" }] });
   });
 
   test("the host leads each line with the record's status and adds what must not be left out", () => {

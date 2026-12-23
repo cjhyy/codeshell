@@ -258,16 +258,17 @@ test("a completed turn marks a tool whose result never arrived as unfinished, no
   expect(orphan.text).toContain("未完成");
 });
 
-test("a turn ended by prompt_too_long keeps its tool cards visible without a collapsed process", async () => {
+test("a turn ended by prompt_too_long folds its tool cards under one terminal header", async () => {
   const f = await mount([
     user("input"),
     delta("partial"),
     tool("lost"),
     done("", { reason: "prompt_too_long", durationMs: 5000 }),
   ]);
-  expect(f.find("data-process")).toHaveLength(0);
-  expect(f.find("data-item-id", "lost")).toHaveLength(1);
   expect(f.text()).toContain("partial");
+  expect(f.find("data-item-id", "lost")).toHaveLength(0);
+  await f.click("data-process");
+  expect(f.find("data-item-id", "lost")).toHaveLength(1);
   expect(f.find("data-terminal")).toHaveLength(1);
 });
 

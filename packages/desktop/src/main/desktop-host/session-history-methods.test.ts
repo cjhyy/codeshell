@@ -1,6 +1,6 @@
 import { bindMobileLive, connectMobileLive } from "./mobile-session-live.js";
 import { expect, test } from "bun:test";
-import { readFileSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { codeShellHome, type StreamEvent } from "@cjhyy/code-shell-core";
 import { once } from "node:events";
@@ -29,6 +29,7 @@ import { ExternalRuntimeApprovals } from "../external-runtime-approvals.js";
 import { externalDecisionMirror } from "../../shared/pending-approvals.js";
 import { decisionEventPublisher } from "@cjhyy/code-shell-host/session-v2";
 import { HostRevokedError } from "./authority.js";
+import { captureSessionWorkspace } from "./session-workspace-capture.js";
 import { MAX_UNACKED_STREAM_FRAMES } from "./server.js";
 import { historyPorts, hello, result, failure } from "./session-history-ports.fixture.js";
 
@@ -347,6 +348,35 @@ test("桌面按转义后的请求标识计算信封，手机不接受信封覆�
     result(await f.mobile(method, params));
     expect(f.commands.at(-1)?.context).not.toHaveProperty("historyEnvelopeBytes");
   }
+});
+
+test("输出记录损坏的会话打开时返回读取失败，不当作撤权，仍不能写入", async () => {
+  const f = await fixture();
+  f.turn("run", "答复");
+  const { sessionId } = f.address;
+  const directory = join(f.manager.getStorageDir(), sessionId);
+  appendFileSync(join(directory, "output-journal.jsonl"), "invalid journal tail\n");
+  f.manager.updateSessionState(sessionId, {
+    status: "model_error",
+    outputRecoveryIncomplete: true,
+  });
+  await storage().index.projectDirectory?.([sessionId]);
+  const source = f.endpoints(f.adapter, true, true);
+  result(await source.desktop("initialize", hello));
+  const listed = (await source.desktop("session-v2/sessions/list", {
+    hostId: f.address.hostId,
+    projectId: f.scope.projectId,
+  })) as { result: { sessions: { sessionId: string }[] } };
+  expect(listed.result.sessions).toMatchObject([{ sessionId }]);
+  failure(await source.desktop(open, f.address), -32603);
+  // A read in flight when the failure lands is not a revocation either.
+  const read = await captureSessionWorkspace(f.scope);
+  expect(() => read.assertCurrent()).not.toThrow();
+  // Writes keep refusing a Session whose record cannot be extended.
+  await expect(captureSessionWorkspace(f.scope, true)).rejects.toMatchObject({
+    code: -32603,
+    message: "会话输出记录不完整，暂时无法继续",
+  });
 });
 
 test("批读超限返回 -32023，存储不可用或异常只给短错误", async () => {

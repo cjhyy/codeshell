@@ -7,6 +7,13 @@ import { getProjectStore } from "../project-store.js";
 import { assertDesktopSessionId } from "../session-validation.js";
 import { getSessionWorkspaceAuthorityForUi } from "../session-workspace-service.js";
 
+/** The Session is the caller's; only its record cannot be extended. Not a revocation. */
+export class SessionOutputIncompleteError extends Error {
+  constructor() {
+    super("会话输出记录不完整，暂时无法继续");
+  }
+}
+
 /** Authority for a Host-minted Session before its first canonical record exists. */
 export function mobileNewSessionAuthority(cwd: string, projectId?: string | null, rootId?: string) {
   const snapshot = () => {
@@ -44,13 +51,18 @@ export function mobileNewSessionAuthority(cwd: string, projectId?: string | null
   };
 }
 
-/** Re-resolve mounted project authority for every page; no worker or runtime is started. */
+/**
+ * Re-resolve mounted project authority for every page; no worker or runtime is
+ * started. `readsIncomplete` is for the directory's own reads: it answers a
+ * damaged record with a read failure, so the Session stays listed.
+ */
 export async function mobileSessionCommandAuthority(
   sessionId: string,
   requireUnarchived = false,
   directoryRead = false,
+  readsIncomplete = false,
 ) {
-  return sessionAuthority(sessionId, false, requireUnarchived, directoryRead);
+  return sessionAuthority(sessionId, false, requireUnarchived, directoryRead, readsIncomplete);
 }
 
 /**
@@ -76,7 +88,12 @@ async function sessionAuthority(
   readsMimi: boolean,
   requireUnarchived = false,
   directoryRead = false,
+  readsIncomplete = false,
 ) {
+  const assertRecorded = (state: { outputRecoveryIncomplete?: boolean }) => {
+    if (state.outputRecoveryIncomplete && !readsIncomplete)
+      throw new SessionOutputIncompleteError();
+  };
   // Commands and Desktop v3 reads admit a Quick Chat, the one ephemeral Session
   // the directory holds; the phone's read-only variant still refuses it.
   const refused = (state: { kind?: string; ephemeral?: boolean } | undefined) =>
@@ -87,8 +104,9 @@ async function sessionAuthority(
   if (!directory.isDirectory() || directory.isSymbolicLink()) throw new Error("invalid Session");
   const manager = sessionReader();
   const state = manager.readSessionState(sessionId);
-  if (!state || state.parentSessionId || refused(state) || state.outputRecoveryIncomplete)
+  if (!state || state.parentSessionId || refused(state))
     throw new Error("Session recovery unavailable");
+  assertRecorded(state);
   // The Host-owned main workspace has no project or worktree to look up.
   // Recheck its live identity and binding across the storage read. Never use
   // this for commands, linked roots, or a user-selected workspace.
@@ -164,7 +182,6 @@ async function sessionAuthority(
       JSON.stringify([state.cwd, state.project, state.workspace]) ||
     boundState.parentSessionId ||
     refused(boundState) ||
-    boundState.outputRecoveryIncomplete ||
     !boundDirectory.isDirectory() ||
     boundDirectory.isSymbolicLink() ||
     boundDirectory.dev !== directory.dev ||
@@ -173,6 +190,7 @@ async function sessionAuthority(
     (workspace?.kind === "worktree" && workspace.worktree?.path !== workspace.root)
   )
     throw new Error("Session command authority changed");
+  assertRecorded(boundState);
   const noRepo = getProjectStore().isNoRepoCwd(authority.mainRoot);
   const registered = noRepo
     ? undefined
@@ -231,7 +249,6 @@ async function sessionAuthority(
       !now ||
       now.parentSessionId ||
       refused(now) ||
-      now.outputRecoveryIncomplete ||
       !session.isDirectory() ||
       session.isSymbolicLink() ||
       session.dev !== directory.dev ||
@@ -258,6 +275,7 @@ async function sessionAuthority(
           mounted.mainRoot.id !== registered?.mainRoot.id))
     )
       throw new Error("Session command authority changed");
+    assertRecorded(now);
   };
   assertCurrent();
   return {

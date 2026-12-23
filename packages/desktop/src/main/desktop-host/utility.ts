@@ -8,6 +8,7 @@ import { SessionTitles } from "./session-title.js";
 import { SessionCreation, type RuntimeConfirmation } from "./session-creation.js";
 import { sessionV2Methods } from "./session-v2-methods.js";
 import { mobileSessionCommandAuthority } from "../mobile-remote/output-recovery-authority.js";
+import { captureSessionWorkspace } from "./session-workspace-capture.js";
 import { getPersistedTrustSync } from "../trust-store.js";
 import { sessionV2Projects } from "./session-v2-projects.js";
 import { sessionRunAdmissions } from "./session-run-admission.js";
@@ -468,34 +469,6 @@ const watchSessionTrust = (path: string) => {
     release: watcher.release,
   };
 };
-async function captureSessionWorkspace(
-  { projectId, sessionId }: { projectId: string; sessionId: string },
-  requireUnarchived = false,
-  directoryRead = false,
-) {
-  try {
-    const session = await mobileSessionCommandAuthority(sessionId, requireUnarchived, directoryRead);
-    if ((session.projectId ?? unassignedSessionProject) !== projectId) throw new HostRevokedError();
-    return {
-      cwd: session.cwd,
-      mainRoot: session.mainRoot,
-      rootId: session.rootId,
-      stamp: session.stamp,
-      assertCurrent() {
-        try {
-          session.assertCurrent();
-          if (requireUnarchived && projectId !== unassignedSessionProject && getPersistedTrustSync(session.mainRoot) !== "trusted")
-            throw new HostRevokedError();
-        } catch {
-          throw new HostRevokedError();
-        }
-      },
-    };
-  } catch {
-    throw new HostRevokedError();
-  }
-}
-
 function mobileSessionAuthority(deviceId: string, assertCurrent: () => void) {
   return {
     key: "mobile:" + deviceId,

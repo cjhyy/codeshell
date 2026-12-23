@@ -104,6 +104,8 @@ import {
   manageTriggerToolDef,
   delegatedTasksTool,
   delegatedTasksToolDef,
+  noticeActionTool,
+  noticeActionToolDef,
   noticesTool,
   noticesToolDef,
   noticeToolsAvailability,
@@ -143,6 +145,8 @@ const PET_MANAGER_EXTERNAL_REASONS: Readonly<Record<string, string>> = {
     "Records a Session archive request through the Host-owned per-turn Pet profile services and authorized host action kinds. The Host validates each Session after the turn; the tool cannot mutate the Session store directly.",
   BindConversationSession:
     "Records a conversation-binding request through the Host-owned per-turn Pet profile services and authorized host action kinds. The Host validates the current conversation and exact Session after the turn; the tool cannot reroute messages directly.",
+  NoticeAction:
+    "Acts on one open notice item through the current Mimi turn's Host loopback. Main checks the Mimi Session and live owner authorization, then rechecks the item, its Session and its Goal before it does one bounded action.",
   Notices:
     "Reads bounded notice history through the current Mimi turn's Host reader. Main checks the Mimi Session and live owner authorization before and after reading.",
   DelegatedTasks:
@@ -655,6 +659,9 @@ function buildPetParts(
         delegatedTasksTool(args, ctx, noticeReader(ctx)),
       ),
       noticeTool(noticesToolDef, true, (args, ctx) => noticesTool(args, ctx, noticeReader(ctx))),
+      noticeTool(noticeActionToolDef, false, (args, ctx) =>
+        noticeActionTool(args, ctx, noticeReader(ctx)),
+      ),
       noticeTool(triggersToolDef, true, (args, ctx) => triggersTool(args, ctx, noticeReader(ctx))),
       noticeTool(manageTriggerToolDef, false, manageTriggerTool),
       noticeTool(

@@ -7,7 +7,9 @@ import {
   DELEGATED_TASKS_TOOL_NAME,
   MANAGE_TRIGGER_TOOL_NAME,
   manageTriggerTool,
+  NOTICE_ACTION_TOOL_NAME,
   NOTICES_TOOL_NAME,
+  noticeActionTool,
   noticesTool,
   noticeToolsAvailability,
   NOTIFICATION_SETTINGS_TOOL_NAME,
@@ -59,6 +61,7 @@ test("receipt decisions require the live exact receipt; a changed user input inv
 
 const NOTICE_TOOLS = [
   DELEGATED_TASKS_TOOL_NAME,
+  NOTICE_ACTION_TOOL_NAME,
   NOTICES_TOOL_NAME,
   TRIGGERS_TOOL_NAME,
   MANAGE_TRIGGER_TOOL_NAME,
@@ -170,11 +173,39 @@ describe("Mimi notice tools: registration and visibility", () => {
     );
     expect(readOnly).toEqual({
       DelegatedTasks: true,
+      NoticeAction: false,
       Notices: true,
       Triggers: true,
       ManageTrigger: false,
       NotificationSettings: false,
     });
+  });
+});
+
+describe("NoticeAction", () => {
+  const ctx = { sessionId: "pet-session" } as ToolContext;
+  test("passes one exact action to the host and returns what really happened", async () => {
+    const calls: unknown[] = [];
+    const request = async (...call: unknown[]) => {
+      calls.push(call);
+      return { result: "这个会话不在了，没有执行。" };
+    };
+    expect(
+      await noticeActionTool({ ref: "AAAAAAAAAAAA", action: "continue" }, ctx, request as never),
+    ).toBe('{"result":"这个会话不在了，没有执行。"}');
+    expect(calls).toEqual([
+      ["pet-session", "pet.notices.act", { ref: "AAAAAAAAAAAA", action: "continue" }],
+    ]);
+    for (const args of [
+      { ref: "work-1", action: "continue" },
+      { ref: "AAAAAAAAAAAA", action: "approve" },
+      { ref: "AAAAAAAAAAAA", action: "reply" },
+      { ref: "AAAAAAAAAAAA", action: "continue", text: "x" },
+      { ref: "AAAAAAAAAAAA", action: "stop", index: 1 },
+      { ref: "AAAAAAAAAAAA", action: "stop", extra: 1 },
+    ])
+      expect(await noticeActionTool(args, ctx, request as never)).toStartWith("Error:");
+    expect(calls).toHaveLength(1);
   });
 });
 
