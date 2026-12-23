@@ -1322,7 +1322,7 @@ test("background agents expose live status by work id, then a UTF-8 bounded prev
   ).toBe(false);
 });
 
-test("a finished background launch folds into the process, flags its failure and does not inflate the duration", async () => {
+test("a finished background launch folds into the process, leaves its failure to its own row and does not inflate the duration", async () => {
   const f = await mount([
     { ...user("input"), timestamp: 1000 },
     { ...tool("cmd", "commandExecution", { command: "check" }), timestamp: 2000 },
@@ -1349,11 +1349,46 @@ test("a finished background launch folds into the process, flags its failure and
   expect(f.find("data-item-id", "cmd")).toHaveLength(0);
   expect(f.find("data-item-id", "other")).toHaveLength(0);
   expect(content(f.find("data-process-summary")[0])).toBe("· 2 条命令");
-  expect(content(f.find("data-process-failed")[0])).toBe("· 1 项失败");
+  expect(content(f.find("data-process")[0])).not.toContain("失败");
   await f.click("data-process");
   expect(f.find("data-item-id", "cmd")).toHaveLength(1);
   expect(f.text()).toContain("失败");
   expect(f.find("data-process-summary")).toHaveLength(0);
+});
+
+test("the collapsed command count stays the same while a long turn's items load", async () => {
+  const frames = [
+    user("input"),
+    ...["a", "b", "c", "d"].flatMap((id) => [
+      tool(id, "commandExecution", { command: id }),
+      result(id, "no match", { isError: true }),
+    ]),
+    done("answer"),
+  ];
+  const { open } = project(frames),
+    turn = open.turns[0]!,
+    items = turn.items!;
+  const f = await mount(frames, {
+    "session-v2/sessions/open": () => ({
+      ...open,
+      turns: [
+        {
+          ...turn,
+          itemsView: "summary",
+          items: items.filter((i) => i.type !== "commandExecution"),
+        },
+      ],
+    }),
+    "session-v2/items/list": ({ cursor }: { cursor?: string }) => {
+      const rows = items.filter((i) => i.type === "commandExecution");
+      return cursor ? { data: rows.slice(2) } : { data: rows.slice(0, 2), nextCursor: "next" };
+    },
+  });
+  for (let page = 0; page < 2; page++) {
+    await f.click("data-load-items");
+    expect(content(f.find("data-process-summary")[0])).toBe("· 4 条命令");
+    expect(content(f.find("data-process")[0])).not.toContain("失败");
+  }
 });
 
 test("a collapsed process hides every segment, memory notice and finished tool behind one header", async () => {
@@ -1379,7 +1414,6 @@ test("a collapsed process hides every segment, memory notice and finished tool b
   expect(f.text()).not.toContain("已回忆");
   expect(order()).toEqual(["userMessage", "userMessage"]);
   expect(content(f.find("data-process-summary")[0])).toBe("· 2 条命令 · 回忆 2 次");
-  expect(f.find("data-process-failed")).toHaveLength(0);
   expect(f.text().split("也看导出")).toHaveLength(2);
   // Expanded: the original order, notices inside the process frames.
   await f.click("data-process");

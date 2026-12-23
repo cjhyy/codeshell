@@ -68,7 +68,6 @@ export const sessionItemsNs = {
       processSummary: {
         commands: "{count} 条命令",
         memories: "回忆 {count} 次",
-        failed: "{count} 项失败",
       },
       tasks: {
         subagent: "{count} 个子代理",
@@ -200,7 +199,6 @@ export const sessionItemsNs = {
       processSummary: {
         commands: "Commands: {count}",
         memories: "Memories recalled: {count}",
-        failed: "Failed: {count}",
       },
       tasks: {
         subagent: "Subagents · {count}",

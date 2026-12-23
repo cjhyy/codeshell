@@ -136,15 +136,18 @@ export function Turn({
   const folded = parts.filter((p) => show && process(p[0]!)).flat();
   const commands = folded.filter(tool);
   const memories = folded.filter((i) => i.type === "notice" && i.notice === "memoryRecalled");
-  const failures = commands.filter(
-    (i) => i.status === "failed" && !("cancelled" in i && i.cancelled),
-  );
-  // Collapsed, the header summarizes what it hides.
+  // Collapsed, the header summarizes what it hides. A command that failed on
+  // the way says nothing about the outcome, so only its own row reports it.
+  // A long turn loads in pages: until all are here, count from its record.
+  const whole = turn.itemsView !== "summary" && turn.itemsView !== "notLoaded";
+  const commandCount = whole ? commands.length : Math.max(commands.length, turn.stats.operations);
   const summary =
     !live && !open
       ? [
-          commands.length && t("sessionItems.processSummary.commands", { count: commands.length }),
-          memories.length && t("sessionItems.processSummary.memories", { count: memories.length }),
+          commandCount && t("sessionItems.processSummary.commands", { count: commandCount }),
+          whole &&
+            memories.length &&
+            t("sessionItems.processSummary.memories", { count: memories.length }),
         ]
           .filter(Boolean)
           .join(" · ")
@@ -215,15 +218,6 @@ export function Turn({
                       {summary && (
                         <span className="min-w-0 truncate font-normal" data-process-summary="">
                           {"· " + summary}
-                        </span>
-                      )}
-                      {!live && failures.length > 0 && (
-                        <span
-                          className="shrink-0 font-normal text-destructive"
-                          data-process-failed=""
-                        >
-                          {"· " +
-                            t("sessionItems.processSummary.failed", { count: failures.length })}
                         </span>
                       )}
                     </span>
