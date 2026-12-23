@@ -14,10 +14,9 @@ import type { SessionHistoryReadCommand } from "@cjhyy/code-shell-host/session-v
 import { createSessionIndex } from "@cjhyy/code-shell-server/storage";
 import type { RpcResponse } from "../../shared/desktop-host-protocol.js";
 import { OutputHistoryFence } from "../../shared/output-history-fence.js";
-import { mobileSessionCommandAuthority } from "../mobile-remote/output-recovery-authority.js";
 import { getProjectStore } from "../project-store.js";
-import { HostRevokedError } from "./authority.js";
 import { DesktopHostServer } from "./server.js";
+import { captureSessionWorkspace } from "./session-workspace-capture.js";
 import {
   sessionV2Methods,
   type SessionReadAuthority,
@@ -173,23 +172,6 @@ export function historyPorts() {
         roots: [{ id: rootId, path: main, identity: "fixture" }],
       },
     ];
-    const capture = async (
-      target: { sessionId: string; projectId: string },
-      requireUnarchived = false,
-    ) => {
-      const current = await mobileSessionCommandAuthority(target.sessionId, requireUnarchived);
-      if (current.projectId !== target.projectId) throw new HostRevokedError();
-      return {
-        ...current,
-        assertCurrent() {
-          try {
-            current.assertCurrent();
-          } catch {
-            throw new HostRevokedError();
-          }
-        },
-      };
-    };
     const decisions = new SessionLiveDecisions({ publish: () => true });
     const fence = new OutputHistoryFence();
     function endpoints(
@@ -215,7 +197,7 @@ export function historyPorts() {
         fence,
         (): number => server.sessionV2VisibilityRevision(),
         undefined,
-        workspace ? capture : undefined,
+        workspace ? captureSessionWorkspace : undefined,
         dispatch,
         directory
           ? {
@@ -241,7 +223,7 @@ export function historyPorts() {
         key: "mobile:" + device,
         principal: "mobile:" + device,
         projects: grants,
-        capture: workspace ? capture : undefined,
+        capture: workspace ? (target) => captureSessionWorkspace(target) : undefined,
         visible: () => true,
         assertCurrent() {},
       });

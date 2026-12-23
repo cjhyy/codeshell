@@ -67,7 +67,7 @@ test("a final answer replaces the streamed partial; no partial is revived", asyn
   expect(f.find("data-item-type", "agentMessage")).toHaveLength(1);
 });
 
-test("text around a tool and the stop row keep their order inside the stopped turn", async () => {
+test("a stopped turn folds what led up to it and keeps its last text visible", async () => {
   const f = await mount({
     s: [
       user("Read it", "one"),
@@ -79,8 +79,11 @@ test("text around a tool and the stop row keep their order inside the stopped tu
       ...turnOf([user("Next", "two"), delta("final"), done("final")], "two"),
     ],
   });
+  expect(turnText(f, "run")).not.toContain("Working");
+  expect(turnText(f, "run")).toContain("Tool finished");
+  await f.click("data-process", "run");
   const turn = turnText(f, "run");
-  const order = ["Read it", "Working", "Tool finished", "已停止"].map((s) => turn.indexOf(s));
+  const order = ["Read it", "已停止", "Working", "Tool finished"].map((s) => turn.indexOf(s));
   expect(order.every((i) => i >= 0)).toBe(true);
   expect([...order].sort((a, b) => a - b)).toEqual(order);
   expect(f.find("data-item-id", "shared-call")).toHaveLength(1);

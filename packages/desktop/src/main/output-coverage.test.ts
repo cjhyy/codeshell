@@ -70,3 +70,19 @@ test("global identity budget rejects new proof without evicting existing session
   expect(store.get("after-forget").outputInputIds).toHaveLength(64);
   expect(store.get("after-forget").outputUnpaired).toBeUndefined();
 });
+
+test("a failure notice about lost output is not itself lost output", () => {
+  for (const notice of [
+    { type: "error", error: "Session output recovery is incomplete", outputRecovery: "incomplete" },
+    { type: "turn_complete", reason: "model_error", outputRecovery: "incomplete" },
+  ]) {
+    const proof = new OutputCoverage();
+    proof.observe({ type: "session_started", runId: "run", outputCursor: cursor });
+    proof.observe(notice);
+    expect(proof.incomplete).toBe(false);
+  }
+  // Real output that could not be recorded still counts as missing.
+  const lost = new OutputCoverage();
+  lost.observe({ type: "assistant_message", message: {}, outputRecovery: "incomplete" });
+  expect(lost.incomplete).toBe(true);
+});

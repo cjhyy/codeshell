@@ -8,6 +8,15 @@ breaking.
 
 ## [Unreleased]
 
+### Fixed
+
+- A session whose output record failed stays in the sidebar and shows the read failure in place. Sessions that only a failure notice had marked incomplete open again on their own once the record verifies.
+- A known gap in old output no longer locks the composer. Only a record that cannot be extended does.
+- A refused output write is kept and tried again before the session is marked incomplete.
+- An active Codex or Claude Code goal continues when you open its session after a restart. Goals you paused or stopped stay paused. Resuming a goal now uses the session's own permission mode instead of the default.
+- Stopped and failed turns fold like finished ones, with their outcome and time in the header, also after loading the turn's details.
+- A running conversation keeps following the newest output after the session is read again.
+
 ## [0.14.0-rc.6] - 2026-12-22
 
 ### Fixed

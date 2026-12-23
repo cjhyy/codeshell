@@ -700,8 +700,9 @@ export type OutputJournalRecoveryProof =
  * `outputRecoveryIncomplete`) against its journal, exactly as an ordinary
  * read would prove it: the pinned header and identity, the hash chain from
  * the floor through the end of the file, the published head (sidecar) at
- * that end with no uncommitted tail, the persistent binding, and no unpaired
- * coverage. Read-only and lock-free like any journal read; a caller that
+ * that end with no uncommitted tail, and the persistent binding. Unpaired
+ * coverage says that something shown was not recorded; it does not make the
+ * record unreadable, so it is left to the caller. Read-only and lock-free like any journal read; a caller that
  * clears the barrier must call it under the Session state lock, where the
  * barrier itself keeps every journal writer out.
  */
@@ -709,9 +710,7 @@ export function verifyOutputJournalForRecovery(
   root: string,
   sessionId: string,
 ): OutputJournalRecoveryProof {
-  let state: ReturnType<typeof sessionLocation>["state"] & {
-    outputCoverage?: { unpaired?: boolean };
-  };
+  let state: ReturnType<typeof sessionLocation>["state"];
   try {
     state = sessionLocation(root, sessionId).state;
   } catch (error) {
@@ -720,7 +719,6 @@ export function verifyOutputJournalForRecovery(
   if (!state.outputRecoveryIncomplete) return { ok: false, reason: "not_needed" };
   if (!state.outputJournalIdentity || !state.outputJournalHead)
     return { ok: false, reason: "unpublished_journal" };
-  if (state.outputCoverage?.unpaired) return { ok: false, reason: "unpaired_coverage" };
   const page = readOutputJournalAttempt(root, sessionId, { backward: {}, maxFrames: 64 }, 2, true);
   if (page.status !== "ok" || !page.coverageIdentity)
     return { ok: false, reason: `journal_${page.status}` };

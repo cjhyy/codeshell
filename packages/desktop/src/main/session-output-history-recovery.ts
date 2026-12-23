@@ -162,6 +162,8 @@ export class SessionOutputHistoryRecovery {
       release();
     }
   }
+  // `incomplete` offers the review of missing output; only `blocked` (the
+  // record itself cannot be extended) stops new messages.
   // Recovery state is not part of a v3 chat page. Return flags only, under
   // the same caller and physical workspace checks as a recovery review.
   async status(sessionId: string, caller: OutputHistoryRecoveryCaller) {
@@ -179,6 +181,7 @@ export class SessionOutputHistoryRecovery {
       projectId: authorized.projectId,
       incomplete:
         state?.outputCoverage?.unpaired === true || state?.outputRecoveryIncomplete === true,
+      blocked: state?.outputRecoveryIncomplete === true,
       historicalGap: state?.outputHistoryRecovery?.historicalGap === true,
     };
   }

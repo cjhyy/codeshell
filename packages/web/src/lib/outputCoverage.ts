@@ -71,6 +71,7 @@ export class OutputCoverage {
       agentId?: unknown;
       injected?: unknown;
       authority?: unknown;
+      outputRecovery?: unknown;
     } | null;
     if (!event) return;
     if (event.outputCursor !== undefined) {
@@ -89,6 +90,13 @@ export class OutputCoverage {
       return;
     }
     if (!event.type || !visible.has(event.type)) return;
+    // The notice that recording failed is not itself unrecorded output. It is
+    // never journaled, so counting it would make every such failure permanent.
+    if (
+      event.outputRecovery === "incomplete" &&
+      (event.type === "error" || event.type === "turn_complete")
+    )
+      return;
     if (
       ["session_user_message", "steer_injected"].includes(event.type) &&
       (event.agentId ||

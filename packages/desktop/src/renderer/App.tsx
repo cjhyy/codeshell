@@ -1113,6 +1113,21 @@ function App() {
     steeredIdsRef,
     injectedSteerIdsRef,
     dispatchMain,
+    // Codex continues an active Goal when its thread is resumed. Main decides
+    // again: a paused, asking or already running Goal is left alone.
+    onInterruptedGoal: (sessionId, { goalId, revision }) =>
+      void window.codeshell
+        .goalUpdate(sessionId, {
+          paused: false,
+          interrupted: true,
+          expectedGoalId: goalId,
+          expectedRevision: revision,
+        })
+        .catch((error) => {
+          const detail = error instanceof Error ? error.message : String(error);
+          window.codeshell.log("goal.continue.failed", { sessionId, error: detail });
+          toast({ message: t("chat.goal.continueFailed"), detail, variant: "error" });
+        }),
   });
 
   const recovery = useWorkbenchRecovery(
