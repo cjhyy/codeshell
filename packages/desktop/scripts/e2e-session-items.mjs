@@ -175,7 +175,8 @@ try {
   await page.evaluate(() => globalThis.exercise.sequence());
   const stopped = page.locator('[data-turn-id="run"]');
   await stopped.locator('[data-terminal="interrupted"]').waitFor();
-  assert.equal(await stopped.locator("[data-process]").count(), 0);
+  assert.equal(await stopped.locator("[data-process]").getAttribute("aria-expanded"), "false");
+  await stopped.locator("[data-process]").click();
   assert.equal(await stopped.locator('[data-item-id="same"]').count(), 1);
   const completed = page.locator('[data-turn-id="continued"]');
   assert.equal(await completed.locator("[data-process]").getAttribute("aria-expanded"), "false");

@@ -290,8 +290,7 @@ test.each(["aborted_streaming", "aborted_tools", "model_error", "completed"])(
       done("", { reason, durationMs: 5000 }),
     ]);
     const normal = reason === "completed";
-    if (normal) await f.click("data-process");
-    else expect(f.find("data-process")).toHaveLength(0);
+    await f.click("data-process");
     expect(f.text()).toContain("partial");
     expect(f.find("data-terminal")).toHaveLength(normal ? 0 : 1);
     if (!normal) expect(f.text()).toContain(reason === "model_error" ? "失败" : "已停止");
@@ -1390,6 +1389,35 @@ test("the collapsed command count stays the same while a long turn's items load"
     expect(content(f.find("data-process")[0])).not.toContain("失败");
   }
 });
+
+test.each([
+  ["aborted_streaming", "interrupted"],
+  ["model_error", "failed"],
+] as const)(
+  "a turn that ended with %s folds its commands like a finished one",
+  async (reason, status) => {
+    const f = await mount([
+      user("input"),
+      tool("a"),
+      result("a", "one"),
+      tool("b"),
+      result("b", "two"),
+      done("", { reason, durationMs: 1118000 }),
+    ]);
+    const header = f.find("data-process")[0];
+    expect(props(header)["aria-expanded"]).toBe(false);
+    expect(content(header)).toContain("18m 38s");
+    expect(content(f.find("data-process-summary")[0])).toContain("2");
+    expect(f.find("data-item-type", "toolCall")).toHaveLength(0);
+    // The outcome is said once, with its time.
+    expect(f.text().split("18m 38s")).toHaveLength(2);
+    expect(f.find("data-turn-status", status)).toHaveLength(1);
+    await f.click("data-process");
+    // Neighbouring commands stay one group inside the opened process.
+    expect(f.find("data-operations-count")).toHaveLength(1);
+    expect(f.find("data-item-type", "toolCall")).toHaveLength(2);
+  },
+);
 
 test("a collapsed process hides every segment, memory notice and finished tool behind one header", async () => {
   const f = await mount([

@@ -7,9 +7,12 @@ import type {
 
 export interface SessionOutputRecoveryApi {
   onSessionOutputHistoryReset?(listener: (sessionId: string) => void): () => void;
-  getSessionOutputRecoveryStatus?(
-    sessionId: string,
-  ): Promise<{ projectId: string | null; incomplete: boolean; historicalGap: boolean }>;
+  getSessionOutputRecoveryStatus?(sessionId: string): Promise<{
+    projectId: string | null;
+    incomplete: boolean;
+    blocked: boolean;
+    historicalGap: boolean;
+  }>;
   getSessionOutputRecoveryPlan?(sessionId: string): Promise<OutputHistoryRecoveryPlan>;
   applySessionOutputRecovery?(
     sessionId: string,

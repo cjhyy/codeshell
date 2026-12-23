@@ -32,7 +32,7 @@ test("the selected Session, user, steer and final reply appear once, with origin
     completedAt: asked + 4000,
   });
 });
-test("an interrupted turn stays flat with the original command timing on reopen", async () => {
+test("an interrupted turn folds with the original command timing on reopen", async () => {
   const f = await mount({
     s: [
       start,
@@ -43,7 +43,8 @@ test("an interrupted turn stays flat with the original command timing on reopen"
   });
   await f.select("s");
   expect(props(f.find("data-turn-id")[0])["data-turn-status"]).toBe("interrupted");
-  expect(f.find("data-process")).toHaveLength(0);
+  expect(props(f.find("data-process")[0])["aria-expanded"]).toBe(false);
+  await f.click("data-process");
   expect(f.text()).toContain("ls");
   expect(f.client.current!.state.items.find((i) => i.itemId === "tc")).toMatchObject({
     startedAt: asked + 2000,

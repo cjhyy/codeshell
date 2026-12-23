@@ -7,7 +7,12 @@ import {
   type WorkbenchRecoveryFlags,
 } from "./workbenchRecoveryStatus";
 
-const flags: WorkbenchRecoveryFlags = { projectId: null, incomplete: false, historicalGap: true };
+const flags: WorkbenchRecoveryFlags = {
+  projectId: null,
+  incomplete: false,
+  blocked: false,
+  historicalGap: true,
+};
 
 /** A status IPC whose replies the test releases, in any order. */
 function statusIpc() {

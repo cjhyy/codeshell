@@ -111,8 +111,17 @@ export function Turn({
     (i.type === "agentMessage" && i.itemId !== final) ||
     (i.type === "subAgent" && !i.background && i.status === "completed") ||
     aside(i);
-  const foldable = turn.status === "completed" || live;
-  const show = foldable && !!(last || items.some((i) => i.type === "subAgent" && process(i)));
+  // However a turn ended, its process folds the same way; the header names the
+  // outcome. Partial prose, errors and decisions stay outside the process.
+  const show = !!(last || items.some((i) => i.type === "subAgent" && process(i)));
+  const ended = stopped || turn.status === "failed";
+  const outcome = t(
+    turn.status === "failed" ? "sessionItems.error" : `sessionItems.${turn.status}`,
+  );
+  const errorText =
+    turn.error && !items.some((i) => i.type === "notice" && i.level === "error")
+      ? turn.error.text
+      : undefined;
   // Only group neighbouring operations. An injected user message or a
   // decision stays in its original position even when the process is closed.
   const parts: SessionItem[][] = [];
@@ -130,9 +139,11 @@ export function Turn({
   const controlled = parts.flatMap((p, i) => (show && process(p[0]!) ? [region(i)] : []));
   const label = live
     ? t("msg.process.processRunning")
-    : time
-      ? t("msg.process.elapsedLong", { time })
-      : t("msg.process.elapsedUnknown");
+    : ended
+      ? [outcome, time].filter(Boolean).join(" ")
+      : time
+        ? t("msg.process.elapsedLong", { time })
+        : t("msg.process.elapsedUnknown");
   const folded = parts.filter((p) => show && process(p[0]!)).flat();
   const commands = folded.filter(tool);
   const memories = folded.filter((i) => i.type === "notice" && i.notice === "memoryRecalled");
@@ -202,6 +213,7 @@ export function Turn({
                     className="cs-process-heading"
                     type="button"
                     data-process={turn.turnId}
+                    data-terminal={ended ? turn.status : undefined}
                     aria-expanded={open}
                     aria-controls={controlled.join(" ")}
                     onClick={(event) =>
@@ -249,20 +261,19 @@ export function Turn({
             {t(`sessionItems.${turn.modelStop}`)}
           </p>
         )}
-        {(stopped ||
-          turn.status === "failed" ||
+        {((ended && !show) ||
+          errorText ||
           (turn.completionKind && !waits) ||
           (!live && !show && time && !totals)) && (
-          <footer className="px-4 py-1 text-xs text-muted-foreground" data-terminal={turn.status}>
+          <footer
+            className="px-4 py-1 text-xs text-muted-foreground"
+            data-terminal={ended && show ? undefined : turn.status}
+          >
             {turn.completionKind && turn.completionKind !== "background_wait"
-              ? t(`sessionItems.${turn.completionKind}`)
-              : t(
-                  turn.status === "failed" ? "sessionItems.error" : `sessionItems.${turn.status}`,
-                )}{" "}
-            {!totals && time}
-            {turn.error && !items.some((i) => i.type === "notice" && i.level === "error") && (
-              <p role="alert">{turn.error.text}</p>
-            )}
+              ? t(`sessionItems.${turn.completionKind}`) + " "
+              : !(ended && show) && outcome + " "}
+            {!(ended && show) && !totals && time}
+            {errorText && <p role="alert">{errorText}</p>}
           </footer>
         )}
         {totals && (

@@ -1,11 +1,13 @@
 import type { BrowserWindow } from "electron";
 import type { CallShellBusiness } from "../../shared/shell-business-contracts.js";
 import { parseExternalRuntimeModelKey } from "../../shared/external-runtime-models.js";
+import { assertDesktopSessionId } from "../session-validation.js";
 import { externalPermissionMode } from "../external-runtime-renderer-start.js";
 import type { AdmitRun } from "../run-admission-client.js";
-import { assertDesktopSessionId } from "../session-validation.js";
 import {
+  continuesInterruptedGoal,
   createExternalGoalRpcHandler,
+  goalLeftAlone,
   isExternalGoalRequest,
   type ExternalGoalRpcHandler,
 } from "../external-runtime-goal-rpc.js";
@@ -30,8 +32,10 @@ export function nativeExternalGoals(deps: {
     return (async () => {
       const sessionId = request.params?.sessionId;
       assertDesktopSessionId(sessionId);
+      const continues = continuesInterruptedGoal(request);
       const window = deps.window(ownerId);
       if (!window) {
+        if (continues) return goalLeftAlone(request);
         if (!deps.ownsMimiDocument(ownerId, sessionId))
           throw Error("Goal controls require a live workbench");
         const record = await deps.call("goals/read", { sessionId });
@@ -60,8 +64,17 @@ export function nativeExternalGoals(deps: {
       };
       try {
         check();
+        if (continues && live()) return goalLeftAlone(request);
         const cold = live() ? undefined : await deps.call("goals/read", { sessionId }, signal);
         check();
+        if (
+          continues &&
+          (live() ||
+            !cold?.external ||
+            cold.goal.paused ||
+            ("waitingForUser" in cold.goal && cold.goal.waitingForUser))
+        )
+          return goalLeftAlone(request);
         if (cold && !cold.external && !live()) {
           // A durable native Goal remains visible when no stdio worker is running.
           if (request.method === "agent/goalGet" && !deps.hasWorker())
@@ -130,7 +143,6 @@ export function nativeExternalGoals(deps: {
               hasGoal: true,
               ownerWebContentsId: ownerId,
               async authorize() {
-                await settings.assertCurrent();
                 const current = await deps.call(
                   "goals/resume",
                   { sessionId: id, includeContext: false },
@@ -142,6 +154,7 @@ export function nativeExternalGoals(deps: {
                 )
                   throw Error("External goal Session changed before startup");
                 projectBound = current.projectBound;
+                await settings.assertCurrent();
                 check();
               },
             });

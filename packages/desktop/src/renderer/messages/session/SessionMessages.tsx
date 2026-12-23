@@ -310,13 +310,20 @@ function Feed({
   const { read, phase } = useRead();
   const [direction, setDirection] = useState<"older" | "newer">();
   const exhausted = useRef(new Set<string>());
-  const { ref, holdHistoryAnchor, preserveScrollOnChange, showJump, scrollToBottom, following } =
-    useStickToBottom<HTMLDivElement>({
-      trigger: state,
-      sendEpoch,
-      historyStartKey: state.turns[0]?.turnId,
-      onReadEarlier: () => move("older"),
-    });
+  const {
+    ref,
+    holdHistoryAnchor,
+    preserveScrollOnChange,
+    showJump,
+    scrollToBottom,
+    following,
+    isFollowing,
+  } = useStickToBottom<HTMLDivElement>({
+    trigger: state,
+    sendEpoch,
+    historyStartKey: state.turns[0]?.turnId,
+    onReadEarlier: () => move("older"),
+  });
   function move(dir: "older" | "newer") {
     if (
       !ref.current ||
@@ -356,10 +363,15 @@ function Feed({
       holdHistoryAnchor(target);
     }
   }, [state, ref, holdHistoryAnchor]);
+  // Only a paused reader has a place to return to. While following, the view
+  // belongs at the live bottom: a scroll event can still report a position
+  // above it (content grew after the snap), and recording that row made the
+  // next remount (every resync) restore it and stop following.
   function remember() {
     const el = ref.current;
     if (!el || !active()) return;
-    if (el.scrollHeight - el.clientHeight - el.scrollTop < 2 && !state.hasNewer) view.setAnchor();
+    const atEnd = isFollowing() || el.scrollHeight - el.clientHeight - el.scrollTop < 2;
+    if (atEnd && !state.hasNewer) view.setAnchor();
     else {
       const row = firstVisible(el);
       if (row) view.setAnchor({ turnId: row.dataset.turnId! });

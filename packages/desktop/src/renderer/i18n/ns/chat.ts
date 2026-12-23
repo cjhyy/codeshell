@@ -292,6 +292,7 @@ export const chat = {
         },
         stopTurnFailed: "本轮出错",
         resumeFailed: "目标没能启动：{error}",
+        continueFailed: "目标没能自动继续，点击继续或发一条消息可以重试",
         barPausedBusy: "已暂停的目标 · 当前这轮不属于它",
         barPausedBusyHint:
           "目标仍是暂停的：正在跑的这一轮只处理你刚发的消息，不推进目标。点击恢复才会接着推进。",
@@ -722,6 +723,7 @@ export const chat = {
         },
         stopTurnFailed: "the last turn failed",
         resumeFailed: "The goal could not start: {error}",
+        continueFailed: "The goal could not continue on its own. Resume it or send a message to retry",
         barPausedBusy: "Paused goal · this turn is not part of it",
         barPausedBusyHint:
           "The goal is still paused: the running turn only handles the message you sent. Resume the goal to keep it going.",

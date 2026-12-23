@@ -61,7 +61,10 @@ export class SessionOutputSelfHeal {
         // reached one was cut off by the failure.
         const next = proof.lastTerminal ?? "aborted_streaming";
         status = next;
-        return next;
+        // A run's terminal is appended after all of its output, and a failed
+        // append fences every later one. With it on record nothing the run
+        // showed is missing.
+        return { status: next, paired: proof.lastTerminal !== undefined };
       });
       if (healed) {
         this.refused.delete(sessionId);
