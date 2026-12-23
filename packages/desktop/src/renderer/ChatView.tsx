@@ -873,7 +873,7 @@ export function ChatView({
     commandResult?.request === commandRequest ? commandResult.commands : EMPTY_PLUGIN_COMMANDS;
 
   const activeModel = selectedExternalModel ?? modelOptions.find(o => o.key === activeModelKey);
-  const scoped = localRuntime && variant === "main" && !!window.codeshell.sessionV3;
+  const scoped = localRuntime && variant === "main" && !!globalThis.window?.codeshell?.sessionV3;
   const modelPolicy = composerModelPolicy({
     capabilities: runtimeCapabilities,
     goalActive: !!(goalEnabled || (activeGoal && !activeGoal.paused)),

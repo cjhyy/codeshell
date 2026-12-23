@@ -147,7 +147,6 @@ async function fixture(
   });
   cleanups.push(() => service.stopAll());
   service.subscribeViews((id, view) => mirror.apply(id, view));
-  const control = inProcessControl(service, 1, callbacks);
   if (external) await service.start({ kind: "codex", sessionId, cwd, ownerWebContentsId: 77 });
   else manager.create(cwd, "fixture", provider, sessionId);
   const state = manager.readSessionState(sessionId)!;
@@ -186,6 +185,8 @@ async function fixture(
     new OutputHistoryFence(),
     () => 0,
   );
+
+  const control = inProcessControl(service, 1, callbacks, methods);
 
   // Pause inside the real save call, after queue admission and version checks.
   // The second manager never runs through the phone's reservation.
@@ -271,6 +272,7 @@ async function fixture(
       const { id, params } = JSON.parse(prepared.outLine);
       expect(params.sessionId).toBe(sessionId);
       expect(params.clientMessageId).toBe(inputId);
+      methods.takeMobileInput(params.sessionInputToken);
       turn = chat.enqueueTurn(params.task, params);
       for (const fn of outbound)
         fn(JSON.stringify({ method: "agent/runAccepted", params: { requestId: id } }));
@@ -293,6 +295,7 @@ async function fixture(
   };
   let viewerId = "";
   let dispatched = 0;
+  let handedOff: string | undefined;
   let key: SessionInputKey;
   let admission: Awaited<ReturnType<typeof dispatchSessionInput>> | undefined;
   const history = new HubV3Fixture(directory.hostId, projectId).session(sessionId);
@@ -352,6 +355,7 @@ async function fixture(
                 selection: { fallbackCwd: () => cwd },
                 reserved: { token, authority, uploadOwner: { ...key, viewerId } },
               });
+              handedOff = token;
               if (turn) await turn;
               admission = result;
               return result;
@@ -459,6 +463,8 @@ async function fixture(
   );
   expect(sent).toHaveLength(1);
   expect(reply).toBeDefined();
+  expect(handedOff).toBeDefined();
+  expect(methods.renewMobileInput(handedOff!)).toBe(false);
   const receipt = reply.result.receipt;
   expect(draft.deliveryUncertain).toBe(drop || receipt.status === "unknown");
   if (external && !change) {
@@ -466,12 +472,12 @@ async function fixture(
     expect(mirror.isSessionRunning(sessionId)).toBe(false);
   }
   const settledCalls = calls;
-  const rows = new SessionManager(root)
-    .resume(sessionId)
-    .transcript.getEvents("message")
+  const { transcript } = new SessionManager(root).resume(sessionId);
+  const rows = transcript
+    .getEvents("message")
     .filter((row) => row.data.clientMessageId === inputId);
   expect(rows).toHaveLength(external && change ? 0 : 1);
-  if (rows.length) expect(receipt.turnId).toBe(rows[0].id);
+  if (!change) expect(receipt.turnId).toBe(rows[0].id);
   const saved = new SessionManager(root).readSessionState(sessionId)!.goalLifecycle;
   expect(key!).toMatchObject({ inputId, operationId: inputId, sessionId });
   if (change) {
@@ -485,14 +491,17 @@ async function fixture(
         sessionId,
         text: expect.stringContaining("Goal"),
       });
-      expect(receipt.status).toBe("accepted");
-    } else {
-      // The shared external adapter currently loses the pre-admission conflict.
-      // Preserve the unresolved draft until it can prove rejection.
-      expect(receipt.status).toBe("unknown");
-      expect(notices.length).toBeGreaterThan(0);
-      expect(draft.text).toBe("phone");
+      // The worker queued the run, but the lost Goal write left its input
+      // pending. Only a matching durable admission can prove acceptance.
+      expect(rows[0].data.pendingRunInput).toBe(true);
+      expect(
+        transcript.getEvents("run_input_admitted").some((row) => row.data.inputEventId === rows[0].id),
+      ).toBe(false);
     }
+    expect(receipt.status).toBe("unknown");
+    expect(receipt.turnId).toBeUndefined();
+    expect(notices.length).toBeGreaterThan(0);
+    expect(draft.text).toBe("phone");
   } else {
     expect(admission).toMatchObject({ status: "accepted" });
     expect(receipt.status).toBe("accepted");
