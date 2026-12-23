@@ -276,6 +276,7 @@ export class SessionCreation {
     source: {
       sessionId: string;
       projectId: string;
+      createdAt: number;
       settings: SessionSettingChoices;
       effective: SessionSettingChoices;
     },
@@ -293,18 +294,13 @@ export class SessionCreation {
       throw new SessionCreationConflict(
         "Context fork has no matching creation proof: " + sessionId,
       );
-    // Pin the source choices, including defaults resolved by the authorized open.
-    // Effort still follows the default unless explicitly set. Goal belongs to the source.
-    const { model, permission } = source.effective;
-    return this.commit(
-      state,
-      { origin: "desktop", runtime: "native" },
-      {
-        ...(model && { model }),
-        ...(permission && { permission }),
-        ...source.settings,
+    return this.submit({
+      ...this.command(state, { origin: "desktop", runtime: "native" }),
+      fork: {
+        mode, sessionId: source.sessionId, createdAt: source.createdAt,
+        settings: source.settings, effective: source.effective,
       },
-    );
+    });
   }
 
   async automation(

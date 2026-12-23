@@ -268,18 +268,23 @@ export function useActiveSessionUiAuthority({
         .map((root) => `${root.id}\0${root.path}`)
         .join("\0")}`
     : "";
+  // A draft can become registered while the first stream notification is
+  // in flight or absent. Invalidate its lookup on the committed row itself.
+  const registered = activeSessionSummary?.directory;
   const sessionUiAuthority = useSessionUiAuthority({
     sessionId: activeEngineSessionId,
     projectId: activeProjectId,
     projectPrimaryRoot: activeProject?.path ?? null,
     projectPrimaryRootId: activeProject?.primaryRootId ?? null,
-    projectAuthorityVersion,
+    projectAuthorityVersion: registered
+      ? JSON.stringify([projectAuthorityVersion, registered.hostId, registered.createdAt])
+      : projectAuthorityVersion,
     noRepoCwd,
-    allowProjectFallback: activeEngineSessionId
+    allowProjectFallback: !registered && activeEngineSessionId
       ? locallyCreatedSessionIds.current.has(activeEngineSessionId)
       : false,
     pendingFirstRun:
-      activeSessionSummary?.pendingFirstRun === true && !activeSessionSummary.engineSessionId,
+      !registered && activeSessionSummary?.pendingFirstRun === true && !activeSessionSummary.engineSessionId,
   });
   useEffect(() => {
     if (activeEngineSessionId && sessionUiAuthority.rootStatus === "ok") {

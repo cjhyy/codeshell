@@ -1,6 +1,7 @@
 // Web bundles this private dependency under dist/vendor when published.
 export {
   SessionClient,
+  SessionLifecycle,
   SessionQueue,
   sessionApproval,
   type QueueItem,

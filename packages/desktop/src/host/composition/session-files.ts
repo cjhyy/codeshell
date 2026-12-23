@@ -52,8 +52,7 @@ export function sessionFileOperations(
     } finally {
       if (fence) await db.request("session-v2/directory", { kind: "cancel", token: fence });
     }
-    // A closed Quick Chat leaves nothing behind: its Host rows go with its files.
-    // An ordinary Session keeps its rows for now (TODO B-41).
+    // Private views use the dedicated quick-chat sweep after file removal.
     if (command === "sessions/deleteFiles" && isQuickChatSessionId(input.sessionId)) {
       grant.assertCurrent();
       if (!(await db.request<boolean>(purgeQuickChatsCommand, input.sessionId)))
@@ -78,9 +77,9 @@ export async function changeSessionFiles(
   root: string,
   command: Command,
   operation: { input: Change; permit: Int32Array; fence?: string },
-  directory?: Pick<
+  directory: Pick<
     import("@cjhyy/code-shell-host/session-v2").SessionV2Directory,
-    "archiveRegistered"
+    "archiveRegistered" | "deleteSession"
   >,
 ) {
   const { sessionId, archivedAt } = operation.input;
@@ -90,6 +89,8 @@ export async function changeSessionFiles(
   claimBusinessCommit(operation.permit);
   if (command === "sessions/archive")
     await archiveDiskSession(sessionId, archivedAt, root, directory, operation.fence);
+  else if (!isQuickChatSessionId(sessionId))
+    await directory.deleteSession(sessionId, () => deleteSessionDir(sessionId, root));
   else await deleteSessionDir(sessionId, root);
   return true;
 }

@@ -808,6 +808,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
     workspaceCwd,
     (id) => isRunning(id) || isCompacting(id) || leases.hasSession(id),
     hubInputs?.quick.deleteParent,
+    hubInputs?.deleteSession,
   );
   bridge.subscribeLines(routeWorkerLine);
 

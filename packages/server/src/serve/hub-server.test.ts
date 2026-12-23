@@ -377,10 +377,20 @@ test("Hub Quick Chat restores the exact view on reconnect and retires it on pare
   expect(next.viewId).not.toBe(initial.viewId);
   await ask(other, close, { ...parent, ref: initial.ref, viewId: initial.viewId });
   expect((await ask(other, read, child)).result.session.sessionId).toBe(child.sessionId);
+  const catalog = new Database(join(root, "..", "session-v2", "directory.sqlite"), { readonly: true });
+  const rows = () => catalog.query("SELECT sessionId FROM registered_sessions WHERE sessionId = ?").all(parent.sessionId);
+  expect(rows()).toHaveLength(1);
   const response = await fetch(server.url + "/api/v1/sessions/work", {
     method: "DELETE", headers: { cookie: (await login(server)).cookie, origin: server.url },
   });
-  expect(response.ok).toBe(true);
+  try {
+    expect(response.ok).toBe(true);
+    expect(rows()).toHaveLength(0);
+    for (const table of ["session_inputs", "session_sources", "directory_activity", "session_settings"])
+      expect(catalog.query(`SELECT sessionId FROM ${table} WHERE sessionId = ?`).all(parent.sessionId)).toEqual([]);
+  } finally {
+    catalog.close();
+  }
   expect((await ask(other, read, child)).error.code).toBe(-32010);
   expect(existsSync(join(root, "sessions", initial.childSessionId))).toBe(false);
   expect(existsSync(join(root, "sessions", parent.sessionId))).toBe(false);

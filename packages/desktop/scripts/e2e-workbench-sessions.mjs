@@ -405,9 +405,16 @@ async function exercise(order) {
         assert.ok(first && item);
         report.streaming = { first, item };
         assert.equal(await own.count(), 1);
-        assert.ok(
-          (await ports())[0].calls.some((c) => c.method === subscribe && c.settled && !c.error),
+        // The first visible delta can also come from sessions/open. Check
+        // the first port's subscription once its own response has arrived.
+        const subscription = await waitForAsyncFunction(
+          app,
+          (_, method) => globalThis.workbenchPorts[0].calls.find(c => c.method === method && c.settled),
+          subscribe,
+          { timeout: 10000 },
         );
+        assert.ok(!subscription.error);
+        assert.equal(subscription.sessionId, (await acceptedTurn(first)).sessionId);
         await shot("stream-start");
         output.resolve();
         await prose.getByText("First local", { exact: true }).first().waitFor({ timeout: 23000 });

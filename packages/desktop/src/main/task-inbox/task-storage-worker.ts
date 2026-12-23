@@ -244,12 +244,11 @@ await serveSessionIndexWorker({
     }
     if (isApprovalLogCommand(command)) return runApprovalLog(ctx.sessionsRoot, command, payload);
     if (command === "sessions/archive" || command === "sessions/deleteFiles") {
-      if (command === "sessions/archive") sessionV2 = directory();
       return changeSessionFiles(
         ctx.sessionsRoot,
         command,
         payload as Parameters<typeof changeSessionFiles>[2],
-        sessionV2,
+        directory(),
       );
     }
     if (

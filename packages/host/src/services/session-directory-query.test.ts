@@ -1503,3 +1503,82 @@ for (const principal of ["desktop", "mobile:a", "hub:name"]) {
     expect(empty).toMatchObject({ paused: false, items: [] });
   });
 }
+
+test("ordinary deletion fences new writes and clears just the deleted generation across restart", async () => {
+  const f = fixture();
+  const id = "delete-me";
+  f.register(id);
+  f.register("keep");
+  await f.meta(id, { customTitle: "sensitive" });
+  await f.settings(id, { model: "one" });
+  const key = { hostId: f.hostId, projectId: "a", sessionId: id, inputId: "i", operationId: "send" };
+  const receipt = f.store.inputReservation(key, ["r"], "tester", "digest")!;
+  if (!receipt.token) throw Error("Missing reservation");
+  f.store.rejectInput(key, receipt.token, "rejected");
+  const { incarnation } = f.db.get<{ incarnation: string }>(
+    "SELECT incarnation FROM registered_sessions WHERE sessionId=?", [id],
+  )!;
+  f.db.run("INSERT INTO session_turn_queue VALUES (?,?,1,0,'[]')", [id, incarnation]);
+  f.db.run("INSERT INTO session_queue_keys VALUES (?,?,'queued','key')", [id, incarnation]);
+  f.db.run("INSERT INTO draft_creations VALUES (?,?,'desktop',NULL,'{}')", [receipt.token, incarnation]);
+  f.db.run("INSERT INTO desktop_draft_proofs VALUES (?, 'proof', 'native')", [receipt.token]);
+  f.start(id, "secret");
+  f.project(id);
+  f.start("keep", "other");
+  f.project("keep");
+  await f.store.deleteSession(id, async () => {
+    expect(f.store.inputReservation({ ...key, operationId: "other", inputId: "j" }, ["r"], "tester", "new")).toBeNull();
+    await expect(f.store.deleteSession(id, async () => {})).rejects.toThrow("busy");
+    await expect(f.meta(id, { pinned: true })).rejects.toThrow();
+    rmSync(join(f.sessions, id), { recursive: true });
+  });
+  f.reopen();
+  for (const table of f.db.all<{ name: string }>(
+    "SELECT name FROM sqlite_master WHERE type='table' AND sql LIKE '%sessionId %'",
+  )) {
+    expect(f.db.all(`SELECT * FROM ${table.name} WHERE sessionId=?`, [id])).toEqual([]);
+  }
+  for (const table of ["session_input_offsets", "desktop_draft_proofs", "draft_creations"])
+    expect(f.db.all(`SELECT * FROM ${table} WHERE token=?`, [receipt.token])).toEqual([]);
+  const history = sqliteDriver()!(join(f.path, "history-2.sqlite"), true);
+  try {
+    for (const table of ["items", "removed_items", "turns", "projection_state"])
+      expect(history.all(`SELECT * FROM ${table} WHERE sessionId=?`, [id])).toEqual([]);
+    expect(history.all("SELECT * FROM items WHERE sessionId='keep'").length).toBeGreaterThan(0);
+  } finally {
+    history.close();
+  }
+  expect((await f.list()).sessions.map(s => s.sessionId)).toEqual(["keep"]);
+  f.register(id);
+  expect(f.store.inputReservation(key, ["r"], "tester", "new")?.token).not.toBe(receipt.token);
+});
+
+test("cleanup recovers after an interrupted commit, never unlinks files or sweeps unmarked sessions", async () => {
+  const f = fixture();
+  f.register("lost");
+  f.register("other");
+  f.register("survivor");
+  await expect(f.store.deleteSession("survivor", async () => {
+    f.store.directory.run({ kind: "refresh", ids: ["survivor"] });
+    throw Error("disk");
+  })).rejects.toThrow("disk");
+  expect((await f.list()).sessions.map(row => row.sessionId)).toContain("survivor");
+  expect(f.store.registeredProject("survivor")).toBe("a");
+  await expect(f.store.deleteSession("../other", async () => {})).rejects.toThrow();
+  await expect(f.store.deleteSession("qchat-private", async () => {})).rejects.toThrow();
+  f.db.exec("CREATE TRIGGER fail_cleanup BEFORE DELETE ON registered_sessions BEGIN SELECT RAISE(ABORT,'power'); END");
+  await expect(f.store.deleteSession("lost", async () => {
+    rmSync(join(f.sessions, "lost"), { recursive: true });
+  })).rejects.toThrow("power");
+  f.db.exec("DROP TRIGGER fail_cleanup");
+  f.db.run("INSERT INTO session_deletions SELECT sessionId, incarnation FROM registered_sessions WHERE sessionId='survivor'");
+  rmSync(join(f.sessions, "other"), { recursive: true });
+  f.reopen();
+  expect(f.store.registeredProject("lost")).toBeUndefined();
+  expect(f.store.registeredProject("other")).toBe("a");
+  expect(f.manager.readSessionState("survivor")?.sessionId).toBe("survivor");
+  expect(f.db.all("SELECT * FROM session_deletions")).toEqual([]);
+  f.db.run("INSERT INTO session_deletions VALUES ('other','previous-generation')");
+  f.reopen();
+  expect(f.store.registeredProject("other")).toBe("a");
+});

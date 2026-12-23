@@ -968,7 +968,13 @@ test.each([
     const read = readPublishedOutputStream(f.root, "source", {}, () => {});
     if (read.status !== "ok") throw Error(read.status);
     const snapshot = { incarnation: read.incarnation, watermark: read.next.sequence };
+    const update = (permission: string) => f.directory.updateSettings(
+      { hostId: f.hostId, sessionId: "source", operationId: "settings-" + permission },
+      { ...settings, permission }, { principal: "desktop", rootIds: ["root"] },
+    );
+    if (settings.permission) expect(update(settings.permission)?.kind).toBe("committed");
     const session = {
+      createdAt: state.startedAt,
       sessionId: "source",
       projectId: "project",
       source: { origin: "desktop" },
@@ -1041,6 +1047,9 @@ test.each([
     expect(f.record(sessionId)?.settings).toEqual({ ...settings, ...effective });
     expect(f.sessions.readActiveGoal("source")?.objective).toBe("source goal");
     expect(f.sessions.readActiveGoal(sessionId)).toBeUndefined();
+    expect(update("plan")?.kind).toBe("committed");
+    await expect(method.run(ctx, input)).rejects.toThrow();
+    expect(f.directory.registeredProject(f.writes.at(-1)!.sessionId)).toBeUndefined();
     await expect(
       f.creation.contextFork(sessionId, { ...session, sessionId: "foreign" }, "selection"),
     ).rejects.toThrow();

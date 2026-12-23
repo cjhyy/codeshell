@@ -10,6 +10,7 @@ export function createHubSessionDeletion(
   workspace: string,
   busy: (sessionId: string) => boolean,
   deleteParent?: (id: string, remove: () => Promise<void>) => Promise<void>,
+  deleteSession?: (id: string, remove: () => Promise<void>) => Promise<void>,
 ) {
   const deleting = new Set<string>();
   const preparations = new Map<string, number>();
@@ -54,7 +55,9 @@ export function createHubSessionDeletion(
       });
       const removeFiles = () => withCurrentSession(async () => {
         requireIdle(sessionId);
-        await deleteSessionDir(sessionId, sessionRoot);
+        const unlink = () => deleteSessionDir(sessionId, sessionRoot);
+        if (deleteSession) await deleteSession(sessionId, unlink);
+        else await unlink();
         await cleanupSessionAttachments(workspace, sessionId);
       });
       if (deleteParent) {

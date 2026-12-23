@@ -151,6 +151,7 @@ export class SessionDirectoryQuery {
     private readonly now: () => number,
     /** Writer only: lift a verifiable output failure barrier before proving facts. */
     private readonly healOutput?: (sessionId: string, incarnation: string) => void,
+    private readonly deleting?: (id: string) => boolean,
   ) {}
 
   private registration(sessionId: string) {
@@ -161,6 +162,7 @@ export class SessionDirectoryQuery {
 
   /** Inside a writer transaction. Returns the project whose version moved. */
   refreshState(sessionId: string, advance = true) {
+    if (this.deleting?.(sessionId)) return;
     const row = this.healOutput && this.registration(sessionId);
     if (row) this.healOutput!(sessionId, row.incarnation);
     return recordDirectoryState(this.db, sessionId, this.current, advance);
@@ -310,6 +312,7 @@ export class SessionDirectoryQuery {
   }: Extract<DirectoryCommand, { kind: "write" }>): DirectoryAnswer {
     const { projectId, sessionId, incarnation } = view;
     const { hostId } = change.input;
+    if (this.deleting?.(sessionId)) return { kind: "busy" };
     // A write proves the Session's files first, like an open.
     this.refreshState(sessionId);
     const found = this.facts(view);

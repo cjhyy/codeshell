@@ -1,3 +1,4 @@
+import { SessionLifecycle } from "@cjhyy/code-shell-session-client";
 import type { ExternalSendResult } from "../shared/session-transport.js";
 import type { WorkspaceVersionRequest } from "../shared/workspace-runtime-version.js";
 
@@ -629,6 +630,7 @@ function externalModels(
 }
 
 const configurationHost = desktopHostRoutes.configuration === "host" ? desktopHost : undefined;
+const lifecycle = new SessionLifecycle();
 const workbenchRooms = createWorkbenchRooms(desktopHost);
 function writeWorkbench<K extends WorkbenchEdit>(
   method: K,
@@ -858,7 +860,7 @@ contextBridge.exposeInMainWorld("codeshell", {
     rpc("agent/approvalKeepWaiting", keepWaitingParams(sessionId, requestId)),
   closeSession: (sessionId: string) => rpc("agent/closeSession", { sessionId }),
   forkSession: (params: ForkSessionParams) =>
-    rpc("agent/forkSession", { ...params }).then(rpcResult<ForkSessionResult>),
+    lifecycle.fork(params, () => rpc("agent/forkSession", { ...params }).then(rpcResult<ForkSessionResult>)),
   compactSession: (sessionId: string) =>
     rpc("agent/query", { type: "compact", sessionId }).then(rpcResult) as Promise<{
       type: "compact";
@@ -1063,8 +1065,8 @@ contextBridge.exposeInMainWorld("codeshell", {
     return configurationHost ? configurationHost.patchSettings({ scope: "project", target, patch }, legacy) : legacy();
   },
   setSessionArchived: (id: string, archived: boolean) =>
-    ipcRenderer.invoke("sessions:setArchived", id, archived),
-  deleteSession: (id: string) => ipcRenderer.invoke("sessions:delete", id),
+    lifecycle.archive(id, archived, (target, value) => ipcRenderer.invoke("sessions:setArchived", target, value)),
+  deleteSession: (id: string) => lifecycle.delete(id, (target) => ipcRenderer.invoke("sessions:delete", target)),
   ...createSessionOutputRecoveryApi(ipcRenderer),
   modelTraces: createModelTraceApi(ipcRenderer),
   /**

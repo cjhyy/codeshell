@@ -1,4 +1,5 @@
 import type { SessionV3Params, SessionV3Result } from "@cjhyy/code-shell-core/session-v2";
+import { SessionLifecycle } from "./lifecycle.js";
 import { check, code } from "./protocol.js";
 
 const probe = "session-v2/sessions/inputCapabilities";
@@ -12,6 +13,7 @@ type Request = <M extends typeof probe | typeof prepare>(
 /** One instance per physical connection. Protocol support says nothing
  * about a particular engine's capabilities or model inventory. */
 export class SessionInputFeatures {
+  private readonly lifecycle = new SessionLifecycle();
   private pending?: Promise<Capabilities>;
   constructor(
     private readonly hostId: string,
@@ -40,13 +42,6 @@ export class SessionInputFeatures {
   async draft(projectId: string, sessionId: string) {
     check((await this.capabilities()).drafts, "Host upgrade required for Session drafts");
     const address = { hostId: this.hostId, projectId, sessionId };
-    const result = await this.request(prepare, address);
-    check(
-      result.hostId === this.hostId &&
-        result.projectId === projectId &&
-        result.sessionId === sessionId,
-      "Session draft scope changed",
-    );
-    return result;
+    return this.lifecycle.create(address, (target) => this.request(prepare, target));
   }
 }

@@ -1,3 +1,4 @@
+import { SessionCleanup } from "./session-cleanup.js";
 import { QuickChatDirectory, type QuickChatAccess, type QuickChatGrant, type QuickChatParent } from "./session-quick-chats.js";
 import { importSessionHistory } from "./session-history-import.js";
 import { DirectoryArchives } from "./session-directory-archive.js";
@@ -54,27 +55,6 @@ import {
 // against it, even after a crash between child disposal and the final commit.
 const discardedDesktopDraft = "discarded:desktop";
 const SESSION_ID = /^(?!.*\.\.)[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}$/;
-/** Every directory table keyed by one Session id (`session_input_offsets` follows its inputs). */
-const purgedTables = [
-  "registered_sessions",
-  "mobile_session_drafts",
-  "session_inputs",
-  "session_turn_queue",
-  "session_queue_keys",
-  "session_settings",
-  "session_meta",
-  "session_meta_context",
-  "session_sources",
-  "session_creation_receipts",
-  "session_title_attempts",
-  "directory_activity",
-  "directory_state",
-  "directory_archives",
-  "directory_writes",
-  "directory_recovery_rebinds",
-  "session_child_links",
-  "quick_chat_links",
-] as const;
 /** Whole-record confirmation bound, kept for reservations without an offset. */
 const LEGACY_CONFIRM_BYTES = 16 * 1024 * 1024;
 /** Bytes scanned after a reservation's recorded transcript offset. */
@@ -134,6 +114,7 @@ export class SessionV2Directory {
   // Unsent choices belong to the live draft. The client supplies them again
   // on reattachment. The creating input alone seeds the registered row.
   private readonly draftChoices = new Map<string, SessionSettingChoices>();
+  private readonly cleanup: SessionCleanup;
   private readonly archives: DirectoryArchives;
 
   constructor(
@@ -162,6 +143,15 @@ export class SessionV2Directory {
       throw error;
     }
     this.db = db;
+    this.cleanup = new SessionCleanup(db, directory, root, (id) => this.draftChoices.delete(id));
+    if (!offline) {
+      try {
+        this.cleanup.resume();
+      } catch (error) {
+        db.close();
+        throw error;
+      }
+    }
     this.archives = new DirectoryArchives(db, offline ? undefined : root, (sessionId, coverage) => {
       const row = db.get<Registration>("SELECT * FROM registered_sessions WHERE sessionId=?", [sessionId]);
       return row?.incarnation === coverage ? this.current(row) : undefined;
@@ -180,6 +170,7 @@ export class SessionV2Directory {
       this.archives,
       now,
       selfHeal && ((sessionId, incarnation) => selfHeal.heal(sessionId, incarnation)),
+      offline ? undefined : (id) => this.cleanup.pending(id),
     );
   }
 
@@ -268,6 +259,14 @@ export class SessionV2Directory {
       cwd: string;
       rootId: string;
       source: RegisteredSource;
+      /** Snapshot opened under the source grant, never supplied by the UI. */
+      fork?: {
+        mode: "summary" | "selection";
+        sessionId: string;
+        createdAt: number;
+        settings: SessionSettingChoices;
+        effective: SessionSettingChoices;
+      };
       /** Supplied by the external recorder, never by a session client. */
       draftToken?: string;
     },
@@ -281,6 +280,7 @@ export class SessionV2Directory {
     finish?: (row: Registration) => void,
   ): "created" | "duplicate" | "conflict" {
     return this.db.transaction(() => {
+      if (this.cleanup.pending(sessionId)) return "conflict";
       const draft = this.draft(sessionId);
       if (draft && (!expected || draft.principal !== "desktop")) return "conflict";
       const current = this.readSession(sessionId);
@@ -322,6 +322,21 @@ export class SessionV2Directory {
           )
           ? "duplicate"
           : "conflict";
+      }
+      if (expected?.fork) {
+        const fork = expected.fork;
+        const parent = this.admitted(this.hostId, fork.sessionId, [expected.rootId]);
+        const choices = storedSessionSettings(this.db, fork.sessionId).settings;
+        if (draft || state.ephemeral || state.forkedFrom?.sessionId !== fork.sessionId ||
+            state.forkedFrom.mode !== fork.mode || !parent || parent.projectId !== projectId ||
+            parent.createdAt !== fork.createdAt || this.archives.pending(fork.sessionId) ||
+            storedSessionMeta(this.db, fork.sessionId).archivedAt !== undefined ||
+            choices.model !== fork.settings.model || choices.permission !== fork.settings.permission ||
+            choices.effort !== fork.settings.effort) return "conflict";
+        // Pin only the resolved model and permission. Effort inherits only an
+        // explicit choice. A Goal and live runtime state stay with the source.
+        const { model, permission } = fork.effective;
+        settings = { ...(model && { model }), ...(permission && { permission }), ...choices };
       }
       const row = { sessionId, projectId, createdAt, incarnation };
       if (draft && expected) {
@@ -774,39 +789,15 @@ export class SessionV2Directory {
     });
   }
 
-  /**
-   * Remove every directory row of one Quick Chat, or of every Quick Chat when
-   * no id is given (startup sweep). Only Quick Chats are purged here: an
-   * ordinary deleted Session keeps its rows (TODO B-41).
-   */
+  /** Called only after the platform has stopped execution and retired child views. */
+  deleteSession(sessionId: string, removeFiles: () => Promise<void>) {
+    if (this.offline) throw Error("Offline deletion is unavailable");
+    return this.cleanup.remove(sessionId, removeFiles);
+  }
+
   purgeQuickChats(sessionId?: string): string[] {
-    if (
-      sessionId !== undefined &&
-      (!SESSION_ID.test(sessionId) || !isQuickChatSessionId(sessionId))
-    )
-      throw new Error("Only a Quick Chat can be purged");
     return this.db.transaction(() => {
-      const ids =
-        sessionId !== undefined
-          ? [sessionId]
-          : this.db
-              .all<{ sessionId: string }>(
-                purgedTables
-                  .map((table) => `SELECT sessionId FROM ${table} WHERE sessionId LIKE 'qchat-%'`)
-                  .join(" UNION "),
-              )
-              .map((row) => row.sessionId)
-              .filter(isQuickChatSessionId);
-      for (const id of ids) {
-        const projectId = this.registeredProject(id);
-        this.db.run(
-          "DELETE FROM session_input_offsets WHERE token IN (SELECT token FROM session_inputs WHERE sessionId=?)",
-          [id],
-        );
-        for (const table of purgedTables)
-          this.db.run(`DELETE FROM ${table} WHERE sessionId=?`, [id]);
-        if (projectId) advanceProjectVersion(this.db, projectId);
-      }
+      const ids = this.cleanup.purgeQuickChats(sessionId);
       if (sessionId === undefined) {
         for (const draft of this.db.all<Draft & { sessionId: string }>(
           "SELECT * FROM mobile_session_drafts WHERE principal=?", [discardedDesktopDraft],
@@ -837,7 +828,7 @@ export class SessionV2Directory {
   ): string | null {
     return this.db.transaction(() => {
       if (hostId !== this.hostId || !/^s-[a-z0-9]{1,12}-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(sessionId) ||
-          !identity || !rootId || this.registeredProject(sessionId)) return null;
+          !identity || !rootId || this.cleanup.pending(sessionId) || this.registeredProject(sessionId)) return null;
       const prior = this.draft(sessionId);
       if (prior) {
         if (prior.principal !== "desktop" || prior.projectId !== projectId ||
@@ -908,6 +899,7 @@ export class SessionV2Directory {
     quickChat?: QuickChatGrant,
   ) {
     return this.db.transaction(() => {
+      if (this.cleanup.pending(key.sessionId)) return null;
       if (key.hostId !== this.hostId || !SESSION_ID.test(key.sessionId)) return null;
       if (isQuickChatSessionId(key.sessionId)) {
         if (draftScope || !this.quickChats.permits(key, quickChat, principal)) return null;
@@ -1396,6 +1388,7 @@ export class SessionV2Directory {
   }
 
   private current(row: Registration, rootIds?: readonly string[], cwd?: string): SessionState | undefined {
+    if (!this.offline && this.cleanup.pending(row.sessionId)) return undefined;
     const current = this.readSession(row.sessionId);
     return current?.incarnation === row.incarnation &&
       this.project(current.state) === row.projectId &&

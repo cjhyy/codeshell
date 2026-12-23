@@ -16,6 +16,9 @@ const TABLES = `
   CREATE TABLE IF NOT EXISTS project_versions (
     projectId TEXT PRIMARY KEY, version INTEGER NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS session_deletions (
+    sessionId TEXT PRIMARY KEY, incarnation TEXT
+  );
   CREATE TABLE IF NOT EXISTS registered_sessions (
     sessionId TEXT PRIMARY KEY, projectId TEXT NOT NULL,
     createdAt INTEGER NOT NULL, incarnation TEXT NOT NULL

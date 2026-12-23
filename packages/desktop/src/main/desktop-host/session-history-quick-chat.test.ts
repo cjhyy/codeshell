@@ -186,9 +186,10 @@ test("closing a quick chat removes its directory, output journal and every Host 
     projectId: f.scope.projectId,
   });
 
-  // An ordinary Session keeps its Host rows on delete (TODO B-41).
+  // Ordinary deletion also clears its own rows and preserves unrelated views.
   await operations["sessions/deleteFiles"]({ sessionId: f.address.sessionId }, grant());
-  expect(hostRows(f.address.sessionId).directory).toBeGreaterThan(0);
+  expect(hostRows(f.address.sessionId)).toEqual({ directory: 0, history: 0 });
+  expect(hostRows(forked).directory).toBeGreaterThan(0);
 });
 
 test("the startup sweep removes leftover quick chats with their Host rows", async () => {
