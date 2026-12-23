@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import type { AdmitRun } from "../run-admission-client.js";
 import type { BrowserWindow } from "electron";
 import type {
   ExternalRuntimeControl,
@@ -8,6 +9,18 @@ import type { CallShellBusiness } from "../../shared/shell-business-contracts.js
 import { nativeExternalGoals } from "./external-goals.js";
 
 const window = { isDestroyed: () => false } as BrowserWindow;
+
+const admits =
+  (permissionMode: "default" | "bypassPermissions" | "plan"): AdmitRun =>
+  async () => ({
+    admission: {
+      permissionMode,
+      planMode: permissionMode === "plan",
+      modelExplicit: false,
+      settingsRevision: "1",
+    },
+    assertCurrent: async () => {},
+  });
 
 test("a reloaded workbench never receives the stored goal or starts a cold external runtime", async () => {
   const doc = new AbortController();
@@ -37,7 +50,8 @@ test("a reloaded workbench never receives the stored goal or starts a cold exter
       return stored.promise;
     }) as CallShellBusiness,
     runtime: () => runtime as unknown as ExternalRuntimeControl,
-    mirror: { hasSession: () => false },
+    mirror: { hasSession: () => false, isRunActive: () => false },
+    admitRun: admits("default"),
     hasWorker: () => false,
     onGoalRead: () => calls.push("notice"),
   });
@@ -76,7 +90,8 @@ test("a changed project or Session during persisted Goal resume prevents the pro
       documentSignal: () => signal,
       watchOwner: () => ({ signal, release: () => {} }),
       runtime: () => runtime as unknown as ExternalRuntimeControl,
-      mirror: { hasSession: () => false },
+      mirror: { hasSession: () => false, isRunActive: () => false },
+      admitRun: admits("default"),
       call: (async (method) => {
         if (method === "goals/read")
           return { external: true, goal: { goalId: "goal", revision: 1 } };
@@ -109,5 +124,73 @@ test("a changed project or Session during persisted Goal resume prevents the pro
       error: { message: "External goal Session changed before startup" },
     });
     expect(reads).toBe(2);
+  }
+});
+
+test("a cold Goal resume starts the runtime with the Session's stored permission", async () => {
+  for (const mode of ["bypassPermissions", "plan"] as const) {
+    const { signal } = new AbortController();
+    const started: ExternalRuntimeControlStartRequest[] = [];
+    let asked: unknown;
+    let updates = 0;
+    const runtime = {
+      epoch: 1,
+      canResumeGoal: async (_id: string, _owner: number, required: unknown) => {
+        asked = required;
+        return false;
+      },
+      ensure: async (request: ExternalRuntimeControlStartRequest) => {
+        await request.authorize!();
+        started.push(request);
+      },
+      updateGoal: async () => {
+        updates++;
+        return { goalId: "goal", revision: 2, paused: false, updated: true };
+      },
+      deleteGoal: () => {},
+      extendGoal: () => {},
+    };
+    const handle = nativeExternalGoals({
+      window: () => window,
+      ownsMimiDocument: () => false,
+      documentSignal: () => signal,
+      watchOwner: () => ({ signal, release: () => {} }),
+      runtime: () => runtime as unknown as ExternalRuntimeControl,
+      mirror: { hasSession: () => false, isRunActive: () => false },
+      admitRun: admits(mode),
+      call: (async (method) =>
+        method === "goals/read"
+          ? { external: true, goal: { goalId: "goal", revision: 1 } }
+          : {
+              modelKey: "claude-code/fixture",
+              cwd: "/fixture",
+              mainRoot: "/fixture",
+              identity: "same",
+              projectBound: true,
+            }) as CallShellBusiness,
+      hasWorker: () => false,
+      onGoalRead: () => {},
+    });
+    const result = await handle(
+      {
+        id: "resume",
+        method: "agent/goalUpdate",
+        params: {
+          sessionId: "fixture",
+          expectedGoalId: "goal",
+          expectedRevision: 1,
+          paused: false,
+        },
+      },
+      7,
+    );
+    if (mode === "plan") {
+      expect(result).toMatchObject({ error: { message: expect.stringContaining("计划模式") } });
+      expect({ started, updates }).toEqual({ started: [], updates: 0 });
+    } else {
+      expect(asked).toEqual({ modelKey: "claude-code/fixture", permissionMode: mode });
+      expect(started).toEqual([expect.objectContaining({ permissionMode: mode, hasGoal: true })]);
+      expect(updates).toBe(1);
+    }
   }
 });

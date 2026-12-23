@@ -1687,3 +1687,43 @@ test("Goal 续跑按钮只作用于状态中仍在运行的相同修订", async 
   await act(async () => click());
   expect(calls).toHaveLength(1);
 });
+
+test("background work stays listed after the last turn, with the turn's own time and usage above it", async () => {
+  const start = (id: string): Frame => ({
+    type: "background_work_started",
+    workId: id,
+    toolCallId: "call-" + id,
+    workKind: "cc",
+    description: "审查 " + id,
+    background: true,
+    cli: "claude-code",
+    timestamp: 1000,
+  });
+  const f = await mount([
+    user("input"),
+    start("a"),
+    start("b"),
+    {
+      ...work("a", { description: "审查 a", finalText: "## 结论\n通过", enqueuedAt: 62_000 }),
+      timestamp: 62_000,
+    },
+    done("reply", {
+      completionKind: "background_wait",
+      durationMs: 61_000,
+      usage: { promptTokens: 2000, cacheReadTokens: 1000 },
+    }),
+  ]);
+  const list = f.find("data-background-tasks")[0];
+  expect(content(list)).toContain("后台任务 · 1 运行中 · 1 已完成");
+  expect(content(list)).toContain("claude-code · 审查 a");
+  expect(content(list)).toContain("1m 1s");
+  expect(content(f.find("data-turn-totals")[0])).toBe(
+    "本轮用时 1m 1s · 用量 2.0k（其中缓存 1.0k）",
+  );
+  expect(f.text()).not.toContain("等待后台任务");
+  // The card's preview reads as text, not as Markdown source.
+  expect(f.text()).toContain("结论");
+  expect(f.text()).not.toContain("##");
+  await f.click("data-disclosure", "backgroundTask");
+  expect(content(f.find("data-background-tasks")[0])).toContain("通过");
+});

@@ -334,11 +334,23 @@ export class ExternalRuntimeLifecycle {
     );
   }
 
-  canResumeGoal(sessionId: string, callerWebContentsId?: number): boolean {
+  /** `required`: the settings the Host decided now; a runtime started with others is replaced. */
+  canResumeGoal(
+    sessionId: string,
+    callerWebContentsId?: number,
+    required?: { modelKey: string; permissionMode: string },
+  ): boolean {
     this.assertOwner(sessionId, callerWebContentsId);
     const entry = this.sessions.get(sessionId);
     return (
-      !!entry && entry.lifecycle.active && !entry.lifecycle.faulted && entry.goalToolsAvailable
+      !!entry &&
+      entry.lifecycle.active &&
+      !entry.lifecycle.faulted &&
+      entry.goalToolsAvailable &&
+      (!required ||
+        (entry.modelKey === required.modelKey &&
+          (entry.continuationConfiguration.permissionMode ?? "default") ===
+            required.permissionMode))
     );
   }
 
@@ -382,11 +394,15 @@ export class ExternalRuntimeLifecycle {
         callerWebContentsId,
         expected,
       ).catch((error) => {
-        this.goals.update(sessionId, {
-          paused: true,
-          expectedGoalId: expected.goalId,
-          expectedRevision: expected.revision,
-        });
+        this.goals.update(
+          sessionId,
+          {
+            paused: true,
+            expectedGoalId: expected.goalId,
+            expectedRevision: expected.revision,
+          },
+          "start_failed",
+        );
         dlog("external-runtime", "goal.resume_failed", { sessionId, error: String(error) });
       });
     }

@@ -1138,6 +1138,12 @@ test("Goal 状态不进入全局目录，只有单会话读取提供未回答的
     })?.waitingForUser,
   ).toBeUndefined();
   expect(activeGoalStatus(undefined)).toBeNull();
+  // Every stop reaches the client: a status without its Goal leaves the old one shown.
+  for (const pauseReason of ["user", "user_stop", "start_failed", "no_progress"] as const) {
+    const status = activeGoalStatus({ ...lifecycle, phase: "paused", pauseReason } as never);
+    expect(status).toMatchObject({ goalId: "g", paused: true });
+    expect(status?.pauseReason).toBe(pauseReason === "user" ? undefined : pauseReason);
+  }
   expect(JSON.stringify(await f.list())).not.toContain("private-goal-objective");
 });
 

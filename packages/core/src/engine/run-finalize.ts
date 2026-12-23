@@ -455,6 +455,14 @@ export async function finalizeRunSuccess(args: {
     singleTurnCacheCreationTokens: cacheUsage.cacheCreationTokens ?? 0,
   });
 
+  const runUsage = {
+    promptTokens: usage.totalPromptTokens,
+    completionTokens: usage.totalCompletionTokens,
+    totalTokens: usage.totalTokens,
+    cacheReadTokens: usage.totalCacheReadTokens,
+    cacheCreationTokens: usage.totalCacheCreationTokens,
+  };
+
   // Emit completion
   const backgroundWait =
     result.completionKind === "background_wait" && result.backgroundWaitId
@@ -466,6 +474,7 @@ export async function finalizeRunSuccess(args: {
     text: result.text,
     ...(result.completionKind ? { completionKind: result.completionKind } : {}),
     ...backgroundWait,
+    ...(usage.totalTokens > 0 ? { usage: runUsage } : {}),
   });
 
   // Structured results the active profile's run services reported, keyed
@@ -496,13 +505,7 @@ export async function finalizeRunSuccess(args: {
     goalTermination: firstGoalTermination,
     sessionId: session.state.sessionId,
     turnCount,
-    usage: {
-      promptTokens: usage.totalPromptTokens,
-      completionTokens: usage.totalCompletionTokens,
-      totalTokens: usage.totalTokens,
-      cacheReadTokens: usage.totalCacheReadTokens,
-      cacheCreationTokens: usage.totalCacheCreationTokens,
-    },
+    usage: runUsage,
     ...(runExtensions ? { extensions: runExtensions } : {}),
     ...(petWorkDelegationMirror ? { petWorkDelegation: petWorkDelegationMirror } : {}),
   };

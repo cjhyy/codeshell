@@ -237,6 +237,7 @@ export interface AgentServerOptions {
     patch: {
       objective?: string;
       paused?: boolean;
+      pauseReason?: import("../goal/lifecycle.js").GoalPauseReason;
       expectedGoalId?: string;
       expectedRevision?: number;
     },
@@ -324,6 +325,7 @@ export class AgentServer {
         patch: {
           objective?: string;
           paused?: boolean;
+          pauseReason?: import("../goal/lifecycle.js").GoalPauseReason;
           expectedGoalId?: string;
           expectedRevision?: number;
         },
@@ -1159,8 +1161,10 @@ export class AgentServer {
     }
     const wake =
       plugin &&
-      createNativePluginWakeOptions(plugin, messageId, () =>
-        !manager.isUnavailable(targetId) && !targetSession.wasCancelledSinceLastTurn(),
+      createNativePluginWakeOptions(
+        plugin,
+        messageId,
+        () => !manager.isUnavailable(targetId) && !targetSession.wasCancelledSinceLastTurn(),
       );
     wake?.assertCanStart();
     const tracker = trackSessionMessage(input, messageId, {
@@ -1212,7 +1216,11 @@ export class AgentServer {
         },
         () =>
           this.transport.send(
-            createErrorResponse(req.id, ErrorCodes.Cancelled, "Goal control expired or was revoked"),
+            createErrorResponse(
+              req.id,
+              ErrorCodes.Cancelled,
+              "Goal control expired or was revoked",
+            ),
           ),
       );
     }
@@ -1864,7 +1872,8 @@ export class AgentServer {
       try {
         const displayText = typeof params.displayText === "string" ? params.displayText.trim() : "";
         const echoDisplayTextOnStart =
-          !!displayText && (needsInputAdmission(params) ||
+          !!displayText &&
+          (needsInputAdmission(params) ||
             (!!params.clientMessageId && !params.injected && !params.ephemeral));
         if (displayText && !echoDisplayTextOnStart) {
           const userMessageEvent = {
@@ -2383,7 +2392,8 @@ export class AgentServer {
       transport: this.transport,
       chatManager: this.chatManager,
       cancelRunStarts,
-      cancelBackgroundPark: (sessionId, origin) => this.backgroundPark?.revoke(sessionId, origin) ?? false,
+      cancelBackgroundPark: (sessionId, origin) =>
+        this.backgroundPark?.revoke(sessionId, origin) ?? false,
       cancelSessionApprovals: (session) => this.cancelSessionApprovals(session),
       cancelLegacyRun: () => {
         if (!this.running || !this.abortController) return false;
@@ -2462,6 +2472,7 @@ export class AgentServer {
   ): void {
     const patch = {
       paused: true,
+      pauseReason: "start_failed" as const,
       expectedGoalId: goal.goalId,
       expectedRevision: goal.revision,
     };
@@ -3183,7 +3194,8 @@ export class AgentServer {
 
   private async handleQuery(req: RpcRequest): Promise<void> {
     const params = (req.params ?? {}) as unknown as QueryParams;
-    if (params.type === "permission_profile") return this.answerQuery(req, params, this.legacyEngine);
+    if (params.type === "permission_profile")
+      return this.answerQuery(req, params, this.legacyEngine);
     // Global queries use a detached manager-owned engine; session queries still
     // resolve their exact owner through the unchanged resolver below.
     if (
@@ -3780,7 +3792,9 @@ export class AgentServer {
         this.internalPendingMetadata(sessionId, requestId, routeEnvelope, "__credential_action__"),
         (decision: unknown) => {
           this.clearApprovalTimer(requestId);
-          resolve(credentialLoopbackResult(parseHostLoopbackDecision(decision, "credential inject")));
+          resolve(
+            credentialLoopbackResult(parseHostLoopbackDecision(decision, "credential inject")),
+          );
         },
         scope,
       );

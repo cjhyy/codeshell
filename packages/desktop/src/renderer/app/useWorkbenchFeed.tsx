@@ -1,3 +1,4 @@
+import { goalActivity, type GoalActivity } from "../messages/session/background";
 import { reviewSessionChange } from "../messages/session/review";
 import type { AskUserMessage } from "../types";
 import { describeActivity } from "../topbar/liveActivity";
@@ -123,6 +124,13 @@ export function useWorkbenchFeed(controls: Controls) {
     () => (contextJson ? (JSON.parse(contextJson) as WorkbenchContext) : undefined),
     [contextJson],
   );
+  // Whether something still drives the Goal: the Session's own turns and work.
+  const goalActivityJson = useSyncExternalStore(observe, () => {
+    if (!client || !sessionId || pending || client.selectedSessionId !== sessionId) return "";
+    const state = client.current?.state;
+    if (state?.session?.sessionId !== sessionId || state.session.projectId !== projectId) return "";
+    return state.hasNewer ? "" : JSON.stringify(goalActivity(state));
+  });
   // Bind interactive controls to the same live waiters as the item cards.
   // The separate approval channel owns the command payload, never history.
   function liveActions() {
@@ -363,6 +371,7 @@ export function useWorkbenchFeed(controls: Controls) {
     actionable,
     questions,
     context,
+    goalActivity: goalActivityJson ? (JSON.parse(goalActivityJson) as GoalActivity) : undefined,
     offline: !!window.codeshell.sessionV3 && !hello,
   };
 }

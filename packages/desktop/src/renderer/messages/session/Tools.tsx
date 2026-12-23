@@ -11,6 +11,7 @@ import { parseUnifiedDiff } from "../../diff/parseUnifiedDiff";
 import { SandboxBadge } from "../../tool-cards/SandboxBadge";
 import { StatusDot } from "../../ui/StatusDot";
 import { useT } from "../../i18n/I18nProvider";
+import { stripMarkdownToPlain } from "../../markdown/stripMarkdown";
 import { Disclosure, linkClass, useScope } from "./scope";
 import { Arguments, Output, Field, span, duration } from "./Fields";
 
@@ -27,7 +28,7 @@ type Tool = SessionItemOf<keyof typeof icons>;
 type Agent = SessionItemOf<"subAgent">;
 type Changes = SessionItemOf<"fileChange">;
 
-function State({ item }: { item: Tool | Agent }) {
+export function State({ item }: { item: Tool | Agent }) {
   const { t } = useT();
   const key = item.cancelled
     ? "cancelled"
@@ -58,7 +59,7 @@ function State({ item }: { item: Tool | Agent }) {
   );
 }
 
-function Work({ item }: { item: Tool | Agent }) {
+export function Work({ item }: { item: Tool | Agent }) {
   const { t } = useT(),
     { status } = useScope();
   const work =
@@ -86,6 +87,11 @@ function Work({ item }: { item: Tool | Agent }) {
       {notes.join(" · ")}
     </div>
   ) : null;
+}
+
+export function agentTitle(item: Agent, fallback: string) {
+  const who = [item.name, item.cli ?? item.agentType].filter(Boolean).join(" · ");
+  return [who || fallback, item.description].filter(Boolean).join(" · ");
 }
 
 export function toolTitle(item: Tool) {
@@ -319,22 +325,20 @@ export function SubAgent({ item, children }: { item: Agent; children: React.Reac
     <>
       <Bot size={16} />
       <span className="min-w-0 flex-1 truncate font-medium">
-        {[item.name, item.cli ?? item.agentType].filter(Boolean).join(" · ") ||
-          t("sessionItems.subAgent")}{" "}
-        · {item.description}
+        {agentTitle(item, t("sessionItems.subAgent"))}
       </span>
       <State item={item} />
     </>
   );
   return (
-    <section className="cs-agent min-w-0 text-xs">
+    <section className="min-w-0 text-xs">
       <Disclosure
         label={header}
         kind="subAgent"
         preview={
           (item.error || item.result) && (
-            <p className="line-clamp-3 whitespace-pre-wrap break-words px-2 py-1">
-              {preview((item.error ?? item.result)!.text)}
+            <p className="line-clamp-3 break-words px-3 pb-2 text-muted-foreground">
+              {stripMarkdownToPlain(preview((item.error ?? item.result)!.text))}
             </p>
           )
         }

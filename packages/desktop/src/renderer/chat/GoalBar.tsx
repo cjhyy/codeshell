@@ -15,6 +15,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import { useT } from "../i18n/I18nProvider";
 import type { ActiveGoal } from "../types";
+import type { GoalActivity } from "../messages/session/background";
 import { goalElapsedMs, goalQuestionOf } from "../goalClock";
 import { GoalReplyCard } from "./GoalReplyCard";
 import type { GoalReplyChoices } from "./GoalReplyChoices";
@@ -36,6 +37,8 @@ interface Props {
   goal: ActiveGoal;
   /** A provider turn is running in this conversation. */
   busy: boolean;
+  /** What the Session's turns and background work say about the Goal. */
+  activity?: GoalActivity;
   /** A pause/resume/edit is still in flight; controls stay disabled until it settles. */
   pending?: boolean;
   onPausedChange?: (paused: boolean) => void;
@@ -67,6 +70,7 @@ export function GoalBar({
   goal,
   busy,
   pending = false,
+  activity,
   onPausedChange,
   onUpdate,
   onDelete,
@@ -87,6 +91,10 @@ export function GoalBar({
   const [editing, setEditing] = React.useState(false);
   const [draft, setDraft] = React.useState(goal.objective);
   const [clock, setClock] = React.useState(now);
+  const [resuming, setResuming] = React.useState(false);
+  React.useEffect(() => {
+    if (!pending) setResuming(false);
+  }, [pending]);
   const replyKey = JSON.stringify([
     sessionId,
     goal.goalId,
@@ -156,34 +164,42 @@ export function GoalBar({
   const waiting = question?.parked === true;
   // Asked, but still running beside the question: answerable while it works.
   const asking = question !== undefined && !question.parked;
-  // A limit that ran out pauses the Goal until the next message; a pause the
-  // user asked for stays, and a turn running beside it is not the Goal's.
-  const limitPaused =
-    goal.paused && goal.pauseReason !== undefined && goal.pauseReason !== "user_stop";
-  // Stopped for lack of progress is not the same state as a spent budget.
-  const blocked = goal.paused && goal.pauseReason === "no_progress";
-  const pausedHint = blocked
-    ? t("chat.goal.barBlockedHint")
-    : limitPaused
-      ? t("chat.goal.barLimitPausedHint")
-      : busy
-        ? t("chat.goal.barPausedBusyHint")
-        : t("chat.goal.barPausedHint");
-  const label = goal.paused
-    ? blocked
-      ? t("chat.goal.barBlocked")
-      : limitPaused
-        ? t("chat.goal.barLimitPaused")
-        : busy
-          ? t("chat.goal.barPausedBusy")
-          : t("chat.goal.barPaused")
-    : pendingAnswer !== undefined
-      ? t("chat.goal.barReplyPending")
-      : waiting
-        ? t("chat.goal.barWaiting")
-        : asking
-          ? t("chat.goal.barAsking")
-          : t("chat.goal.barActive");
+  // Resume was asked for and the host has not confirmed it yet.
+  const starting = resuming && pending;
+  // Stopped is a fact of the host: a paused Goal, or one whose last turn ended
+  // without finishing, so that nothing drives it any more.
+  const ended =
+    !goal.paused && !busy && !question && pendingAnswer === undefined
+      ? activity?.stopped
+      : undefined;
+  const stopped = !starting && (goal.paused || ended !== undefined);
+  const reason = ended
+    ? ended === "failed"
+      ? t("chat.goal.stopTurnFailed")
+      : undefined
+    : goal.pauseReason && goal.pauseReason !== "user_stop"
+      ? t(`chat.goal.stop.${goal.pauseReason}`)
+      : undefined;
+  const beside = goal.paused && busy && !starting;
+  const ready = stopped && !busy && activity?.resultsReady === true;
+  const stoppedHint = beside ? t("chat.goal.barPausedBusyHint") : t("chat.goal.barStoppedHint");
+  const label = starting
+    ? t("chat.goal.barStarting")
+    : beside
+      ? t("chat.goal.barPausedBusy")
+      : stopped
+        ? [t("chat.goal.barStopped"), reason, ready && t("chat.goal.barResultsReady")]
+            .filter(Boolean)
+            .join(" · ")
+        : pendingAnswer !== undefined
+          ? t("chat.goal.barReplyPending")
+          : waiting
+            ? t("chat.goal.barWaiting")
+            : asking
+              ? t("chat.goal.barAsking")
+              : !busy && activity?.background
+                ? t("chat.goal.barBackground")
+                : t("chat.goal.barActive");
   const saveEdit = (): void => {
     const objective = draft.trim();
     if (!objective) return;
@@ -199,18 +215,28 @@ export function GoalBar({
     <div
       className={cn(
         "mx-3 rounded-t-2xl border border-b-0 px-3 text-sm",
-        goal.paused
+        stopped
           ? "border-status-warn/40 bg-status-warn/5"
           : waiting
             ? "border-primary/30 bg-primary/5"
             : "border-border bg-background/80",
       )}
-      data-goal-state={goal.paused ? "paused" : waiting ? "waiting" : busy ? "running" : "active"}
+      data-goal-state={
+        starting
+          ? "starting"
+          : stopped
+            ? "paused"
+            : waiting
+              ? "waiting"
+              : busy
+                ? "running"
+                : "active"
+      }
       data-goal-pause={goal.paused ? (goal.pauseReason ?? "user") : undefined}
       data-goal-question={asking ? "open" : waiting ? "parked" : undefined}
     >
       <div className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-2 py-1">
-        {goal.paused ? (
+        {stopped ? (
           <CirclePause
             size={15}
             className="shrink-0 text-status-warn"
@@ -228,15 +254,11 @@ export function GoalBar({
         <span
           className={cn(
             "min-w-0 truncate font-medium",
-            goal.paused
-              ? "text-status-warn"
-              : waiting || asking
-                ? "text-primary"
-                : "text-foreground",
+            stopped ? "text-status-warn" : waiting || asking ? "text-primary" : "text-foreground",
           )}
           title={
-            goal.paused
-              ? pausedHint
+            stopped
+              ? stoppedHint
               : pendingAnswer !== undefined
                 ? question?.text
                 : waiting
@@ -287,14 +309,17 @@ export function GoalBar({
               size="icon"
               className={cn(
                 "h-7 w-7",
-                goal.paused ? "text-status-warn hover:text-foreground" : "text-muted-foreground",
+                stopped ? "text-status-warn hover:text-foreground" : "text-muted-foreground",
               )}
               disabled={pending}
-              aria-label={goal.paused ? t("misc.status.resumeGoal") : t("misc.status.pauseGoal")}
-              title={goal.paused ? t("misc.status.resumeGoal") : t("misc.status.pauseGoal")}
-              onClick={() => onPausedChange(!goal.paused)}
+              aria-label={stopped ? t("misc.status.resumeGoal") : t("misc.status.pauseGoal")}
+              title={stopped ? t("misc.status.resumeGoal") : t("misc.status.pauseGoal")}
+              onClick={() => {
+                setResuming(stopped);
+                onPausedChange(!stopped);
+              }}
             >
-              {goal.paused ? <Play size={14} /> : <Pause size={14} />}
+              {stopped ? <Play size={14} /> : <Pause size={14} />}
             </Button>
           )}
           <Button
@@ -375,7 +400,7 @@ export function GoalBar({
               </div>
             </div>
           )}
-          {goal.paused && <p className="mt-1.5 text-xs text-status-warn">{pausedHint}</p>}
+          {stopped && <p className="mt-1.5 text-xs text-status-warn">{stoppedHint}</p>}
         </div>
       )}
       {(waiting || asking) && pendingAnswer !== undefined && (

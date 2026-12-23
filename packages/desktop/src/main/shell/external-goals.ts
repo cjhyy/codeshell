@@ -1,6 +1,8 @@
 import type { BrowserWindow } from "electron";
 import type { CallShellBusiness } from "../../shared/shell-business-contracts.js";
 import { parseExternalRuntimeModelKey } from "../../shared/external-runtime-models.js";
+import { externalPermissionMode } from "../external-runtime-renderer-start.js";
+import type { AdmitRun } from "../run-admission-client.js";
 import { assertDesktopSessionId } from "../session-validation.js";
 import {
   createExternalGoalRpcHandler,
@@ -16,8 +18,10 @@ export function nativeExternalGoals(deps: {
   documentSignal(window: BrowserWindow): AbortSignal;
   watchOwner(id: string, ownerId: number): { signal: AbortSignal; release(): void };
   call: CallShellBusiness;
+  /** The Host's decision of permission and model, as for any other turn of the Session. */
+  admitRun: AdmitRun;
   runtime(): ExternalRuntimeControl | null;
-  mirror: Pick<ExternalRuntimeMirror, "hasSession">;
+  mirror: Pick<ExternalRuntimeMirror, "hasSession" | "isRunActive">;
   hasWorker(): boolean;
   onGoalRead(id: string): void;
 }): ExternalGoalRpcHandler {
@@ -87,28 +91,46 @@ export function nativeExternalGoals(deps: {
             extendGoal: service.extendGoal,
           }),
           async prepareResume(id, caller) {
-            if (await service.canResumeGoal(id, caller)) return;
+            // A running turn owns its settings; the Goal continues beside it.
+            if (deps.mirror.isRunActive(id) && (await service.canResumeGoal(id, caller))) return;
             const initial = await deps.call(
               "goals/resume",
               { sessionId: id, includeContext: true },
               signal,
             );
             check();
-            const model = parseExternalRuntimeModelKey(initial.modelKey);
+            const settings = await deps.admitRun({
+              sessionId: id,
+              version: 3,
+              requested: { model: initial.modelKey },
+              created: { mainRoot: initial.mainRoot },
+            });
+            check();
+            const { admission } = settings;
+            if (admission.planMode) throw Error("计划模式下不能继续目标，请先切换权限模式。");
+            const modelKey =
+              admission.modelExplicit || admission.modelCleared
+                ? (admission.model ?? "")
+                : initial.modelKey;
+            const permissionMode = externalPermissionMode(admission.permissionMode);
+            if (await service.canResumeGoal(id, caller, { modelKey, permissionMode })) return;
+            check();
+            const model = parseExternalRuntimeModelKey(modelKey);
             if (!model || model.runtimeId) throw Error("External goal model unavailable");
             let projectBound = initial.projectBound;
             await service.ensure({
               kind: model.kind,
               sessionId: id,
-              modelKey: initial.modelKey,
+              modelKey,
               ...(model.model ? { model: model.model } : {}),
               cwd: initial.cwd,
               mainRoot: initial.mainRoot,
               initialContext: initial.initialContext,
-              permissionMode: "default",
+              permissionMode,
               hasGoal: true,
               ownerWebContentsId: ownerId,
               async authorize() {
+                await settings.assertCurrent();
                 const current = await deps.call(
                   "goals/resume",
                   { sessionId: id, includeContext: false },
