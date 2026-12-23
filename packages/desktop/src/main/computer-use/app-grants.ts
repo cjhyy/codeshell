@@ -5,11 +5,38 @@ export interface ApplicationIdentity {
   bundle: string;
   path: string;
   requirement: string;
-  launch: number;
+}
+/** Why a call may not run now, or that it may. */
+export type ApplicationAuthorization =
+  | "allowed"
+  | "turn-ended"
+  | "app-busy"
+  | "app-unidentified"
+  | "app-protected"
+  | "approval-pending";
+export type ApplicationRefusal = Exclude<ApplicationAuthorization, "allowed">;
+
+/** The identity helper's answer. Throws when it does not name one application. */
+export function parseApplicationIdentity(
+  target: ApplicationTarget,
+  output: string,
+): ApplicationIdentity {
+  const { bundle, path, requirement } = JSON.parse(output) as Partial<ApplicationIdentity>;
+  if (
+    typeof bundle !== "string" ||
+    !bundle ||
+    (target.kind === "bundle" && target.value !== bundle) ||
+    typeof requirement !== "string" ||
+    !requirement ||
+    typeof path !== "string" ||
+    !path.startsWith("/")
+  )
+    throw new Error("Unknown application identity");
+  return { bundle, path, requirement };
 }
 
 const forbidden =
-  /^(?:com\.apple\.(?:terminal|loginwindow|passwords|keychainaccess|securityagent|security\.authorizationhost|coreauthui|localauthentication\.uiagent)|com\.googlecode\.iterm2|com\.mitchellh\.ghostty|dev\.warp\.warp-stable|org\.alacritty|net\.kovidgoyal\.kitty|com\.agilebits\..*|com\.1password\..*|com\.bitwarden\..*|org\.keepassxc\..*)$/i;
+  /^(?:com\.apple\.(?:terminal|loginwindow|securityagent|security\.authorizationhost|coreauthui|localauthentication\.uiagent)|com\.googlecode\.iterm2|com\.mitchellh\.ghostty|dev\.warp\.warp-stable|org\.alacritty|net\.kovidgoyal\.kitty)$/i;
 export function isControlHostApplication(bundle: string): boolean {
   return /^(?:com\.cjhyy\.codeshell(?:\.|$)|com\.github\.electron$)/i.test(bundle);
 }
@@ -72,26 +99,32 @@ export class ApplicationGrants {
     for (const controller of this.pending.values()) controller.abort();
   }
 
+  /** Without a target (clipboard, whole desktop) only the live-turn rule applies. */
   async authorize(
-    target: ApplicationTarget,
+    target: ApplicationTarget | undefined,
     session: string,
     operation: string,
     socket: AbortSignal,
-  ): Promise<boolean> {
-    if (!this.live.has(session) || this.pending.has(session) || socket.aborted) return false;
+  ): Promise<ApplicationAuthorization> {
+    if (!this.live.has(session) || socket.aborted) return "turn-ended";
+    if (!target) return "allowed";
+    if (this.pending.has(session)) return "app-busy";
     const controller = new AbortController();
     const signal = AbortSignal.any([controller.signal, socket]);
     this.pending.set(session, controller);
     let keep = false;
     try {
-      const app = await this.identify(target);
-      if (signal.aborted || forbidden.test(app.bundle) || (await this.selfBlocked(app)))
-        return false;
+      const app = await this.identify(target).catch(() => undefined);
+      if (signal.aborted) return "turn-ended";
+      if (!app) return "app-unidentified";
+      if (forbidden.test(app.bundle)) return "app-protected";
+      if (await this.selfBlocked(app)) return "approval-pending";
+      if (signal.aborted || !this.live.has(session)) return "turn-ended";
       const id = identityKey(app);
-      if (this.owners.has(id) || signal.aborted || !this.live.has(session)) return false;
+      if (this.owners.has(id)) return "app-busy";
       this.owners.set(id, operation);
       keep = true;
-      return true;
+      return "allowed";
     } finally {
       if (!keep) this.release(operation);
       if (this.pending.get(session) === controller) this.pending.delete(session);

@@ -8,6 +8,12 @@ breaking.
 
 ## [Unreleased]
 
+### Fixed
+
+- Computer use no longer reports a missing permission (`app-permission`) when nothing is wrong with the permissions. Finder and applications started from the command line can be controlled, a click or edit that names only the control's token works, and the clipboard and whole-desktop screenshots work during a turn.
+- Computer use can now control password managers and read what they copy to the clipboard. That content may be sent to the model provider. Terminals, system security prompts, and CodeShell while it waits for an approval stay off limits.
+- When computer use does refuse a call, the reason now says what happened and whether to retry, so the agent continues instead of stopping to ask about settings.
+
 ## [0.14.0-rc.6] - 2026-12-22
 
 ### Fixed

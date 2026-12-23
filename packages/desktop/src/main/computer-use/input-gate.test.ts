@@ -16,6 +16,24 @@ const call = (name: string, args: Record<string, unknown> = {}, sessionIds: stri
 });
 
 describe("input gate policy", () => {
+  test("only a user's stop tells the model to give up; other refusals say how to go on", () => {
+    const text = (reason: any) =>
+      (refusalResponse(1, { allow: false, lane: "background", reason }) as any).result.content[0]
+        .text as string;
+    for (const reason of [
+      "target-unresolved",
+      "app-unidentified",
+      "app-busy",
+      "app-protected",
+      "approval-pending",
+      "host-unavailable",
+    ]) {
+      expect(text(reason)).toContain(`computer_input_refused (${reason})`);
+      expect(text(reason)).not.toMatch(/Stop and|undefined/);
+    }
+    expect(text("target-unresolved")).toContain("pid");
+  });
+
   test("classifies reads, background input and foreground input; unknown fails closed", () => {
     expect(inputLane("get_window_state", {})).toBe("read");
     expect(inputLane("type_text", {})).toBe("background");
