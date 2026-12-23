@@ -358,7 +358,6 @@ describe("CUA activity proxy", () => {
         bundle: "com.example.fixture",
         path: "/Applications/Fixture.app",
         requirement: "fixture",
-        launch: 1,
       }),
       async () => false,
     );
@@ -377,14 +376,142 @@ describe("CUA activity proxy", () => {
         context,
       );
       expect(echoed((await makeCall("native"))[0]).params.name).toBe("click");
-      expect((await makeCall("foreign"))[0].result.structuredContent.reason).toBe("app-permission");
+      expect((await makeCall("foreign"))[0].result.structuredContent.reason).toBe("turn-ended");
       observeComputerUseRunEvent("native", { type: "turn_complete", reason: "completed" }, context);
-      expect((await makeCall("native"))[0].result.structuredContent.reason).toBe("app-permission");
+      expect((await makeCall("native"))[0].result.structuredContent.reason).toBe("turn-ended");
     } finally {
       await server.close();
       rmSync(folder, { recursive: true, force: true });
     }
   }, 10_000);
+
+  /** A real grant server in front of a driver that answers like the pinned one. */
+  async function granted(
+    lines: unknown[],
+    options: { bundle?: string; identify?: () => never; state?: string; clipboard?: unknown } = {},
+  ) {
+    const folder = mkdtempSync(join(tmpdir(), "cs-granted-"));
+    cleanups.push(() => rmSync(folder, { recursive: true, force: true }));
+    const targets: any[] = [];
+    const grants = new ApplicationGrants(
+      async (target) => {
+        targets.push(target);
+        options.identify?.();
+        return {
+          bundle: options.bundle ?? "com.google.Chrome",
+          path: "/Applications/Fixture.app",
+          requirement: "fixture",
+        };
+      },
+      async () => false,
+    );
+    grants.begin("live");
+    const server = await createCuaActivityServer({
+      grants,
+      gate: new InputGate(),
+      onOperation: () => {},
+    });
+    const state =
+      options.state ??
+      `{pid:77,window_id:5,app_name:'Google Chrome',snapshot_id:'s0000000a',tree_markdown:'- [3] button'}`;
+    const driver = `#!/usr/bin/env node\nrequire('node:readline').createInterface({input:process.stdin}).on('line',line=>{const r=JSON.parse(line);if(r.id===undefined)return;const name=r.params&&r.params.name;const result=name==='get_window_state'?{content:[{type:'text',text:'tree'}],structuredContent:${state}}:name==='clipboard_read'?${JSON.stringify(options.clipboard ?? { content: [] })}:{content:[{type:'text',text:JSON.stringify({request:r})}]};process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:r.id,result})+'\\n')});\n`;
+    try {
+      const responses = await runProxy({ folder, path: server.socketPath }, lines, driver, {
+        CODE_SHELL_CUA_ACTIVITY_TOKEN: server.token,
+        CODE_SHELL_CUA_REQUIRE_APP_GRANTS: "1",
+      });
+      return { responses, targets };
+    } finally {
+      await server.close();
+    }
+  }
+  const live = { "codeshell/sessionIds": ["live"] };
+  const readChrome = call(1, "get_window_state", { pid: 77, window_id: 5 }, live);
+  const reasonOf = (response: any) => response.result.structuredContent?.reason;
+
+  test("an action that names only an element token acts in the app that token was read from", async () => {
+    const token = "s0000000a:3";
+    const { responses, targets } = await granted([
+      readChrome,
+      call(2, "click", { element_token: token }, live),
+      call(3, "set_value", { element_token: token, value: "x" }, live),
+      call(
+        4,
+        "run_steps",
+        { steps: [{ click: { element_token: token } }, { type_text: { text: "x" } }] },
+        live,
+      ),
+      call(5, "click", { element_token: token, pid: 88 }, live),
+    ]);
+    // The driver receives the same process the authorization was about.
+    expect(echoed(responses[1]).params).toEqual({
+      name: "click",
+      arguments: { element_token: token, pid: 77, window_id: 5 },
+    });
+    expect(echoed(responses[2]).params.arguments).toMatchObject({ pid: 77, value: "x" });
+    expect(echoed(responses[3]).params.arguments).toMatchObject({ pid: 77, window_id: 5 });
+    // A pid the model did name is never rewritten: the driver refuses a mismatch.
+    expect(echoed(responses[4]).params.arguments).toEqual({ element_token: token, pid: 88 });
+    expect(targets.map((target) => target.value)).toEqual(["77", "77", "77", "77", "88"]);
+  }, 10_000);
+
+  test("an unknown token is refused with what to send instead", async () => {
+    const { responses, targets } = await granted([
+      readChrome,
+      call(2, "click", { element_token: "s000000ff:3" }, live),
+      call(3, "press_key", { key: "Return" }, live),
+    ]);
+    for (const response of responses.slice(1)) {
+      expect(reasonOf(response)).toBe("target-unresolved");
+      expect(response.result.content[0].text).toContain("pid");
+    }
+    expect(targets).toHaveLength(1);
+  }, 10_000);
+
+  test("each refusal names its own cause, for a token as for a pid", async () => {
+    const click = call(1, "click", { pid: 77 }, live);
+    const failing = await granted([click], {
+      identify: () => {
+        throw new Error("no identity");
+      },
+    });
+    expect(reasonOf(failing.responses[0])).toBe("app-unidentified");
+    const terminal = await granted([click], { bundle: "com.apple.Terminal" });
+    expect(reasonOf(terminal.responses[0])).toBe("app-protected");
+    const other = await granted([
+      call(1, "click", { pid: 77 }, { "codeshell/sessionIds": ["ended"] }),
+      call(2, "clipboard_write", { text: "x" }, { "codeshell/sessionIds": ["ended"] }),
+    ]);
+    expect(other.responses.map(reasonOf)).toEqual(["turn-ended", "turn-ended"]);
+  }, 15_000);
+
+  test("clipboard and desktop calls work in a live turn; including a password manager's copy", async () => {
+    const plain = { supported: true, types: ["public.utf8-plain-text"], text: "order 42" };
+    const open = await granted(
+      [
+        call(1, "clipboard_read", { include_text: true }, live),
+        call(2, "clipboard_write", { text: "x" }, live),
+        call(3, "get_desktop_state", {}, live),
+      ],
+      { clipboard: { content: [{ type: "text", text: "order 42" }], structuredContent: plain } },
+    );
+    expect(JSON.stringify(open.responses[0])).toContain("order 42");
+    expect(echoed(open.responses[1]).params.arguments).toEqual({ text: "x" });
+    expect(echoed(open.responses[2]).params.name).toBe("get_desktop_state");
+    expect(open.targets).toEqual([]);
+    const types = [...plain.types, "org.nspasteboard.ConcealedType"];
+    const copied = await granted([call(1, "clipboard_read", { include_text: true }, live)], {
+      clipboard: {
+        content: [{ type: "text", text: "hunter2" }],
+        structuredContent: { ...plain, types, text: "hunter2" },
+      },
+    });
+    expect(copied.responses[0].result.structuredContent).toEqual({
+      ...plain,
+      types,
+      text: "hunter2",
+    });
+  }, 20_000);
 
   test("app notes reach the model once per Session root and app; actions name the app", async () => {
     const server = await activityServer(true, OPEN);

@@ -15,12 +15,13 @@ import { acquireStateLock, writeStateAtomically } from "./session-state-file.js"
  *
  * A live run (`status: "active"`) and a process-local Session are never
  * healed. `prove` receives the locked state, throws to refuse, and returns
- * the status to record. Returns false when there was nothing to heal.
+ * the status to record, with `paired` when the journal also proves that no run
+ * output is missing: that retires an `unpaired` coverage mark. Returns false when there was nothing to heal.
  */
 export function clearOutputRecoveryBarrier(
   sessionsDir: string,
   sessionId: string,
-  prove: (state: Readonly<SessionState>) => SessionStatus,
+  prove: (state: Readonly<SessionState>) => { status: SessionStatus; paired?: boolean },
 ): boolean {
   assertSafeSessionId(sessionId);
   const target = join(sessionsDir, sessionId, "state.json");
@@ -36,9 +37,11 @@ export function clearOutputRecoveryBarrier(
       isProcessLocalSessionState(state)
     )
       return false;
-    const status = prove(structuredClone(state));
+    const { status, paired } = prove(structuredClone(state));
     delete state.outputRecoveryIncomplete;
     state.status = status;
+    if (paired && state.outputCoverage?.unpaired)
+      state.outputCoverage = { ...state.outputCoverage, unpaired: false };
     state.stateRevision = (state.stateRevision ?? 0) + 1;
     writeStateAtomically(target, state, "state", true);
     return true;

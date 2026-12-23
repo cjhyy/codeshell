@@ -696,9 +696,9 @@ try {
   assert(
     second.result &&
       !second.result.isError &&
-      refusal(afterSecond) === "app-permission" &&
+      refusal(afterSecond) === "turn-ended" &&
       refusal(refused) === "session-cancelled" &&
-      refusal(afterRefused) === "app-permission",
+      refusal(afterRefused) === "turn-ended",
     "Stopped Claude turn retained app access",
   );
   await claudeTurn(win, cli, 3);
@@ -769,9 +769,9 @@ try {
   assert(
     sixth.result &&
       !sixth.result.isError &&
-      refusal(afterSixth) === "app-permission" &&
+      refusal(afterSixth) === "turn-ended" &&
       refusal(seventh) === "session-cancelled" &&
-      refusal(afterSeventh) === "app-permission",
+      refusal(afterSeventh) === "turn-ended",
     "Stopped Codex turn retained app access",
   );
   await codexTurn(3);

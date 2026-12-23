@@ -402,7 +402,8 @@ const control = z.discriminatedUnion("kind", [
     kind: z.literal("goalUpdate"), ...goalExpected,
     objective: z.string().min(1).max(512 * 1024).optional(),
     paused: z.boolean().optional(),
-  }),
+    interrupted: z.literal(true).optional(),
+  }).refine(action => !action.interrupted || (action.paused === false && action.objective === undefined)),
   z.strictObject({
     kind: z.literal("goalExtend"),
     addTurns: revision.optional(),

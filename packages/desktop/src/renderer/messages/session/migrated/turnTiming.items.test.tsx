@@ -107,10 +107,11 @@ test("DIFFERS: Stop has no local seal; the run stays live until the Host termina
     done("", { reason: "aborted_tools", durationMs: 5_000, completedAt: 105_000 }),
   ]);
   expect(props(f.find("data-turn-id", "run")[0])["data-turn-status"]).toBe("interrupted");
+  expect(props(f.find("data-process")[0])["aria-expanded"]).toBe(false);
+  await f.click("data-process");
   expect(f.state("read")).not.toBe("inProgress");
   expect(f.find("data-message-state", "streaming")).toHaveLength(0);
   expect(content(f.find("data-terminal", "interrupted")[0])).toContain("5s");
-  expect(f.find("data-process")).toHaveLength(0);
 });
 
 test("a failure seals only its current turn and leaves background agents running", async () => {
@@ -123,6 +124,7 @@ test("a failure seals only its current turn and leaves background agents running
     done("", { reason: "model_error", durationMs: 8_000 }),
   ]);
   expect(props(f.find("data-turn-id", "run")[0])["data-turn-status"]).toBe("failed");
+  await f.click("data-process");
   expect(f.state("read")).not.toBe("inProgress");
   expect(f.state("background")).toBe("inProgress");
   expect(f.text()).toContain("connection lost");

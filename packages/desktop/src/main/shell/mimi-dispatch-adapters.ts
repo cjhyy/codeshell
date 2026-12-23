@@ -94,6 +94,7 @@ export function connectMimiDispatch({
     // tools; each runs only after her turn, and the real outcome is folded
     // into the reply. The key set gates which tools the worker exposes.
     recentProactive: mimiNoticeTools.recentProactive,
+    noticeState: mimiNoticeTools.noticeState,
     noticeTurns: mimiNoticeTools.turnGate,
     hostActions: {
       ...mimiNoticeTools.hostActions,

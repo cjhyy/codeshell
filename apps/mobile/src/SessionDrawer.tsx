@@ -124,10 +124,11 @@ export function SessionDrawer({
       )
       .sort((a, b) => (b.at ?? 0) - (a.at ?? 0) || a.key.localeCompare(b.key));
   }, [app.sessions, app.projects, external.rows, options.provider, query, t]);
-  const hasMore = app.sessionsHasMore || external.hasMore;
-  const busy = app.loading.sessions || external.loading;
+  const externalOnly = options.provider === "claude" || options.provider === "codex";
+  const hasMore = (!externalOnly && app.sessionsHasMore) || external.hasMore;
+  const busy = (!externalOnly && app.loading.sessions) || external.loading;
   const loadMore = () => {
-    if (app.sessionsHasMore) app.loadMoreSessions?.();
+    if (!externalOnly && app.sessionsHasMore) app.loadMoreSessions?.();
     if (external.hasMore) external.loadMore();
   };
   const items = useMemo(() => {
@@ -164,10 +165,7 @@ export function SessionDrawer({
     }
     return items;
   }, [rows, expanded, limits, options.mode, options.provider, app.projects, query, hasMore, t]);
-  const stale =
-    options.provider !== "codex" &&
-    options.provider !== "claude" &&
-    app.workSessionRead?.status === "error";
+  const stale = !externalOnly && app.workSessionRead?.status === "error";
   return (
     <View style={{ flex: 1 }}>
       <View style={styles.controls}>
@@ -370,7 +368,7 @@ export function SessionDrawer({
           );
         }}
         ListEmptyComponent={
-          stale || external.failure ? undefined : (
+          stale || external.failure || (externalOnly && external.disabled.length > 0) ? undefined : (
             <ReadStatus
               busy={busy}
               text={
@@ -385,6 +383,14 @@ export function SessionDrawer({
         }
         ListFooterComponent={
           <View style={{ paddingHorizontal: 12 }}>
+            {external.disabled.length > 0 && (
+              <ReadStatus
+                text={t("externalSessionsDisabled", { sources: external.disabled.join(" / ") })}
+                busy={external.loading}
+                retry={external.retry}
+                label={t("retryExternalSessions")}
+              />
+            )}
             {external.messages.map((m) => (
               <Text key={m} style={ui.muted}>
                 {m}

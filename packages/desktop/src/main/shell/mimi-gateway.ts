@@ -26,7 +26,7 @@ interface MimiGatewayShellOptions {
 
 const PHONE_MESSAGE_ID = /^mobile-[A-Za-z0-9_-]{8,100}$/;
 
-/** An answer to an open item never reaches Mimi; the chat still shows both sides. */
+/** An answer the host took never starts a Mimi turn; the chat still shows both sides. */
 async function recordDecisionReply(
   options: MimiGatewayShellOptions,
   request: PetChatControlRequest,
@@ -71,41 +71,33 @@ export async function dispatchGatewayPetChat(
   // The owner just wrote, so this conversation can be written to again: what
   // it missed goes out first, word for word, ahead of any answer to this message.
   await resendMissedFirst(options.notices()?.resendMissed(request.origin));
-  // A reply to an open item (a decision prompt, a goal pause, a result) is read
-  // against those items first, before Mimi, a Session binding or the chat
-  // scheduler can take it as a new task or as inferred authorization.
+  // While an approval or a question waits in this conversation, a plain answer
+  // to it is taken by the host, before anything can be taken as inferred
+  // authorization. Every other message is Mimi's.
   const decisionReply = await options.decisions()?.reply(request);
   if (typeof decisionReply === "string") {
     await recordDecisionReply(options, request, mobileApp, decisionReply);
     return { text: decisionReply, petSessionId: sessionId };
   }
-  try {
-    const attachments = await stageGatewayAttachments(request, sessionId);
-    return await options.host.gatewayTurn(
-      {
-        sessionId,
-        message: request.message,
-        origin: request.origin,
-        ...(request.typingRequestId && { typingRequestId: request.typingRequestId }),
-        ...(mobileApp && {
-          entrance: "mobile-app" as const,
-          ...(mobileApp.clientMessageId && { clientMessageId: mobileApp.clientMessageId }),
-        }),
-        handoff: decisionReply?.handoff,
-        ...(decisionReply?.referencedTaskId && {
-          referencedTaskId: decisionReply.referencedTaskId,
-        }),
-        attachments,
-      },
-      {
-        submitted: () => mobileApp?.accepted?.(),
-        dispatched: () => void decisionReply?.dispatched(),
-        attachmentsSent: () => markAttachmentsSent(resolveNoRepoCwd(), sessionId, attachments),
-      },
-    );
-  } finally {
-    decisionReply?.abandoned();
-  }
+  const attachments = await stageGatewayAttachments(request, sessionId);
+  return await options.host.gatewayTurn(
+    {
+      sessionId,
+      message: request.message,
+      origin: request.origin,
+      ...(request.typingRequestId && { typingRequestId: request.typingRequestId }),
+      ...(mobileApp && {
+        entrance: "mobile-app" as const,
+        ...(mobileApp.clientMessageId && { clientMessageId: mobileApp.clientMessageId }),
+      }),
+      handoff: decisionReply?.handoff,
+      attachments,
+    },
+    {
+      submitted: () => mobileApp?.accepted?.(),
+      attachmentsSent: () => markAttachmentsSent(resolveNoRepoCwd(), sessionId, attachments),
+    },
+  );
 }
 
 async function stageGatewayAttachments(request: PetChatControlRequest, sessionId: string) {

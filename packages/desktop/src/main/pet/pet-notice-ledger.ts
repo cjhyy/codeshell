@@ -221,7 +221,7 @@ const MAX_TEXT = 1_024;
 const MAX_BODY = 32_000;
 const MAX_ERROR = 2_000;
 const MAX_RULE_IDS = 100;
-/** "Not now" at most twice per notice (design §8.8). */
+/** Older builds let the owner put a notice off, at most twice; their held copies are still read. */
 export const MAX_DEFERS = 2;
 const HEX24 = /^[0-9a-f]{24}$/u;
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/u;

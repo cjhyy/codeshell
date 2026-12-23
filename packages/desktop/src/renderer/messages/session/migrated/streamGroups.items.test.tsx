@@ -94,7 +94,7 @@ const expanded = (f: Awaited<ReturnType<typeof mount>>, turn = "run") =>
 
 // ── interrupted turn (stopped) ──────────────────────────────────────────────
 
-test("an interrupted-then-continued turn renders flat with a stop row; only the next turn folds", async () => {
+test("an interrupted-then-continued turn folds under its stop header, apart from the next turn", async () => {
   const f = await mount([
     user("do a long thing"),
     delta("working…"),
@@ -105,8 +105,8 @@ test("an interrupted-then-continued turn renders flat with a stop row; only the 
   ]);
   const first = f.find("data-turn-id", "run")[0];
   expect(props(first)["data-turn-status"]).toBe("interrupted");
-  // No fold header on the interrupted turn: its tools are directly visible.
-  expect(f.find("data-process", "run")).toHaveLength(0);
+  expect(expanded(f)).toBe(false);
+  await f.click("data-process", "run");
   expect(all(first).filter((n) => props(n)["data-item-id"] === "read")).toHaveLength(1);
   expect(content(f.find("data-terminal", "interrupted")[0])).toContain("已停止");
   expect(f.find("data-process", "second")).toHaveLength(1);
@@ -336,11 +336,11 @@ test("diagnostics and goal continuation after completion remain visible", async 
   const diagnostics: [string, Frame[], string][] = [
     ["notice", [{ type: "error", error: "目标完成状态未能保存。" }], "目标完成状态未能保存。"],
     ["turn error", [done("", { reason: "model_error" })], "失败"],
-    ["not met", [{ type: "goal_progress", status: "not_met", round: 2 }], "目标尚未达成"],
+    ["not met", [{ type: "goal_progress", status: "not_met", round: 2 }], "目标未达成"],
     [
       "waiting",
       [{ type: "goal_progress", status: "met", round: 2, waiting: { sinceMs: 100, tasks: [] } }],
-      "目标",
+      "等待后台任务",
     ],
     [
       "continuation",
@@ -447,6 +447,8 @@ test("the tool group label shows the latest concrete command", async () => {
     ...ran("read", "Read", { file_path: "/repo/src/index.ts" }),
     ...ran("bash", "Bash", { command: "bun test streamGroups.test.ts" }),
   ]);
+  // Closed, the label names the command it hides.
+  await f.click("data-disclosure", "operations");
   const label = content(f.find("data-disclosure", "operations")[0]);
   expect(label).toContain("已处理 2 条命令");
   expect(label).toContain("bun test streamGroups.test.ts");

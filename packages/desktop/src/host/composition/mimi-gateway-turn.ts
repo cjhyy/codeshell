@@ -76,10 +76,7 @@ export async function runMimiGatewayTurn(
         }),
       source: {
         kind: "im-gateway",
-        ...(input.handoff && {
-          originalMessage: input.message,
-          referencedTaskId: input.referencedTaskId,
-        }),
+        ...(input.handoff && { originalMessage: input.message }),
         ...(!origin?.messageId && { unstableMessageId: true }),
         channel,
         ...(origin?.senderId && { senderId: origin.senderId }),
@@ -102,7 +99,6 @@ export async function runMimiGatewayTurn(
     await deps.chat.finishTurn(failedTurn(clientMessageId, Error(result.message ?? result.code)));
     throw Error(result.message ?? result.code);
   }
-  await deps.native.dispatched();
   if (result.type !== "chat") throw Error("Mimi Pet 返回了非聊天结果");
   await deps.native.attachmentsSent().catch(() => {});
   if (result.suppressReply)
@@ -188,7 +184,6 @@ async function runMobileAppTurn(
     await deps.chat.finishTurn(failedTurn(clientMessageId, Error(result.message ?? result.code)));
     throw Error(result.message ?? result.code);
   }
-  await deps.native.dispatched();
   if (result.type !== "chat") throw Error("Mimi Pet 返回了非聊天结果");
   if (result.suppressReply) {
     // Merged into a running turn: that turn's final reply answers this

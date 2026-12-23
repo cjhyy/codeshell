@@ -48,7 +48,12 @@ export type MimiCompanionRefusal =
   | "host-unavailable"
   | "tool-withheld"
   | "tool-not-offered"
-  | "app-permission"
+  | "target-unresolved"
+  | "turn-ended"
+  | "app-busy"
+  | "app-unidentified"
+  | "app-protected"
+  | "approval-pending"
   | "user-in-target";
 
 /** The work's situation as the character should show it. Content-free. */

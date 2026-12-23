@@ -49,6 +49,8 @@ export interface GoalControlApi {
     update: {
       objective?: string;
       paused?: boolean;
+      /** Only continue a Goal a previous process left unfinished; otherwise change nothing. */
+      interrupted?: true;
       expectedGoalId: string;
       expectedRevision: number;
     },

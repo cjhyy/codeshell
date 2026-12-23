@@ -30,6 +30,7 @@ const MANAGER_NAMES = [
   "ManageTrigger",
   "Memory",
   "MobileRemote",
+  "NoticeAction",
   "Notices",
   "NotificationSettings",
   "SendMessage",
@@ -114,9 +115,14 @@ describe("reviewed external Mimi manager catalog", () => {
       // Notice readers bind a different transport for the native worker and
       // for an external manager. Exercise those executors at the Host below.
       if (
-        !["Notices", "DelegatedTasks", "Triggers", "NotificationSettings", "Focus"].includes(
-          tool.definition.name,
-        )
+        ![
+          "NoticeAction",
+          "Notices",
+          "DelegatedTasks",
+          "Triggers",
+          "NotificationSettings",
+          "Focus",
+        ].includes(tool.definition.name)
       )
         expect(tool.execute).toBe(original.execute);
       expect(tool.exposure).toEqual(original.exposure);

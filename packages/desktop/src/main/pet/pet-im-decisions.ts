@@ -33,14 +33,19 @@ import {
   type ExpirySource,
   type PromptMoment,
 } from "./pet-im-decision-text.js";
-import type { NoticeActionVerb } from "./pet-notice-action-codes.js";
 import {
-  actionReplyItem,
-  type NoticeActionReply,
+  describeActionItem,
+  openNoticeItem,
   type NoticeActionRequest,
-  type NoticeHandoff,
+  type OpenNoticeItem,
 } from "./pet-notice-actions.js";
-import type { ReplyInterpretation, ReplyItem } from "./pet-notice-reply-interpreter.js";
+import {
+  AnsweredDecisions,
+  unresolvedReply,
+  type AnsweredDecision,
+  type UnresolvedReply,
+} from "./pet-im-reply-context.js";
+import type { RecentLine, ReplyInterpretation, ReplyItem } from "./pet-notice-reply-interpreter.js";
 import { KeyedTimers } from "./pet-notice-timers.js";
 import { isPromptEnded, type NoticeDecisionPromptPatch } from "./pet-notice-ledger.js";
 import type { RouteDecision } from "./pet-notice-policy.js";
@@ -311,12 +316,14 @@ export interface PetImDecisionsOptions {
   interpret?: (
     message: string,
     items: ReplyItem[],
-    options: { bound: boolean },
+    options: { bound: boolean; recent?: readonly RecentLine[] },
   ) => Promise<ReplyInterpretation | undefined>;
-  /** Notice items (goal pauses, failures, results to open): listed per channel, executed on request. */
+  /** The last lines of Mimi's chat, oldest first, for what a short reply refers to. */
+  recent?: () => Promise<readonly RecentLine[]>;
+  /** Notice items (goal pauses, failures, results to open): listed per channel, executed for Mimi. */
   actions?: {
     items(channel: string): NoticeActionRecord[] | Promise<NoticeActionRecord[]>;
-    execute(request: NoticeActionRequest): Promise<NoticeActionReply>;
+    execute(request: NoticeActionRequest): Promise<string>;
   };
 }
 
@@ -325,10 +332,13 @@ type ReplyOrigin = Pick<
   "channel" | "target" | "senderId" | "isDirectMessage"
 >;
 
+/** A conversation by address; the sender is known only for an inbound message. */
+type NoticeChat = Omit<ReplyOrigin, "senderId"> & Partial<Pick<ReplyOrigin, "senderId">>;
+
 /** One open item as the reply model sees it, with what executes it. */
 type OpenItem =
   | { source: "decision"; code: string; entry: ImDecision; model: ReplyItem }
-  | { source: "action"; code: string; record: NoticeActionRecord; model: ReplyItem }
+  | { source: "notice"; code: string; target: NoticeTarget; model: ReplyItem }
   | { source: "ended"; code: string; target: NoticeTarget; model: ReplyItem };
 
 type DraftItem<T> = T extends OpenItem
@@ -345,7 +355,7 @@ function exactRequest(request: Envelope["request"]): string {
   return text.length > 500 ? `${text.slice(0, 499)}…` : text;
 }
 
-/** No model could read the reply: never guess, leave every item open. */
+/** A bound chat only (Mimi takes it anywhere else): no model could read the reply. */
 const NOT_UNDERSTOOD = "现在没法理解这条回复，请在桌面上处理。";
 
 /**
@@ -372,6 +382,7 @@ export class PetImDecisions {
   private readonly answering = new Set<string>();
   /** High-risk approvals the owner was asked to confirm plainly (still open). */
   private readonly confirming = new Set<string>();
+  private readonly answered = new AnsweredDecisions();
   /** Failed first-prompt tries per code while its record could not be written. */
   private readonly unrecordedTries = new Map<string, number>();
   /** One timer per decision: its grace end, then its deadline. */
@@ -471,10 +482,7 @@ export class PetImDecisions {
     if (skippableEnvelope(entry.envelope)) return Number.POSITIVE_INFINITY;
     return entry.createdAt + (this.options.timeoutMs ?? USER_DECISION_TIMEOUT_MS);
   }
-  private async sameOrigin(
-    target: NoticeTarget,
-    origin: Parameters<PetImDecisions["reply"]>[0]["origin"],
-  ): Promise<boolean> {
+  private async sameOrigin(target: NoticeTarget, origin: NoticeChat | undefined): Promise<boolean> {
     if (!origin || origin.isDirectMessage !== true || !this.canReply(target)) return false;
     if (target.kind === "owner") {
       return (
@@ -817,8 +825,9 @@ export class PetImDecisions {
   }
 
   /**
-   * The items open in the conversation `origin` is: decision prompts that
-   * reached it, and notice items delivered there. Numbered by their slot.
+   * The decision prompts waiting in the conversation `origin` is, numbered by
+   * their slot; none when none waits. With them, for telling a reply apart
+   * only: the notices open there and the prompts that ended lately.
    */
   private async openItems(
     entries: readonly ImDecision[],
@@ -851,19 +860,20 @@ export class PetImDecisions {
       const slot = record?.prompt.slot;
       ordinals.push(slot?.channel === origin.channel ? slot.ordinal : undefined);
     }
+    // No approval or question waits here: no model is asked, Mimi takes the message.
+    if (items.length === 0) return { items: [], expired };
     for (const record of (await this.options.actions?.items(origin.channel)) ?? []) {
-      if (!(await this.sameOrigin(record.target, origin))) continue;
+      const about = describeActionItem(record);
+      if (!about || !(await this.sameOrigin(record.target, origin))) continue;
       items.push({
-        source: "action",
+        source: "notice",
         code: record.actions.code,
-        record,
-        model: actionReplyItem(record),
+        target: record.target,
+        model: { kind: "notice", ...about, actions: [] },
       });
       ordinals.push(record.actions.slot?.ordinal);
     }
-    // Nothing open: no model is asked. Otherwise prompts that ended here lately
-    // are shown too (no actions), so a late answer to one is never taken for another.
-    if (items.length === 0) return { items: [], expired };
+    // A late answer to a prompt that ended is never taken for another one.
     const live = new Set(items.map((item) => item.code));
     for (const record of await this.recentlyEnded(origin)) {
       if (live.has(record.code)) continue;
@@ -937,18 +947,49 @@ export class PetImDecisions {
   }
 
   /**
-   * An owner's IM message, read by the reply model against the items open in
-   * its conversation, before any other model (or Session) sees it. Undefined
-   * when it is not about them, or nothing is open there (no model is asked
-   * then): the message goes on as usual. A handoff ("交给 Mimi") comes back
-   * as a NoticeHandoff: the caller runs Mimi's turn with its text.
+   * What was answered in this private chat lately (an answer is only taken from
+   * the chat its prompt reached), and, in the owner's own, the open notice items.
+   */
+  async noticeState(origin: NoticeChat): Promise<{
+    open: OpenNoticeItem[];
+    answered: AnsweredDecision[];
+  }> {
+    if (origin.isDirectMessage !== true) return { open: [], answered: [] };
+    const answered = this.answered.recent(origin, this.now());
+    if (!(await this.sameOrigin({ kind: "owner" }, origin))) return { open: [], answered };
+    const open: OpenNoticeItem[] = [];
+    for (const record of (await this.options.actions?.items(origin.channel)) ?? []) {
+      const { target } = record;
+      // The owner's own chat (checked above): a route is one started from it.
+      const here =
+        target.kind === "owner" ||
+        (target.route.channel === origin.channel && target.route.target === origin.target);
+      const item = here ? openNoticeItem(record) : undefined;
+      if (item) open.push(item);
+    }
+    return { open, answered };
+  }
+
+  /** Run what Mimi's NoticeAction tool asked for on an open notice item; what really happened. */
+  async actOnNotice(request: NoticeActionRequest): Promise<string> {
+    if (!this.options.actions) throw new Error("notice actions are unavailable");
+    return this.options.actions.execute(request);
+  }
+
+  /**
+   * An owner's IM message while an approval or a question waits in its
+   * conversation: a model reads whether it plainly answers one. A string is
+   * the host's own reply to an answer it took. Undefined, or an
+   * UnresolvedReply (the message was meant as an answer but nothing was done,
+   * and why), goes to Mimi: the model never speaks to the owner. When nothing
+   * waits no model is asked.
    */
   async reply(request: {
     message: string;
     origin?: ReplyOrigin;
     /** False where no Mimi turn can follow (a conversation bound to a Session). */
     handoff?: boolean;
-  }): Promise<string | NoticeHandoff | undefined> {
+  }): Promise<string | UnresolvedReply | undefined> {
     const message = request.message.trim();
     if (!message) return undefined;
     await this.router.decisionsLoaded();
@@ -956,51 +997,38 @@ export class PetImDecisions {
     // A reply to a prompt past its deadline: the timeout backstop runs now.
     if (expired) await this.scan();
     if (items.length === 0) return undefined;
-    // A chat bound to a Session answers within the gateway's route timeout.
+    // A chat bound to a Session answers within the gateway's route timeout,
+    // and what is said there is not Mimi's chat.
+    const bound = request.handoff === false;
+    const recent = bound ? undefined : await this.options.recent?.().catch(() => undefined);
     const reading = await this.options.interpret?.(
       message,
       items.map((item) => item.model),
-      { bound: request.handoff === false },
+      { bound, ...(recent?.length ? { recent } : {}) },
     );
     const hasOwnerItem = items.some(
       (item) =>
-        (item.source === "decision"
-          ? item.entry.delivery.target
-          : item.source === "action"
-            ? item.record.target
-            : item.target
-        ).kind === "owner",
+        (item.source === "decision" ? item.entry.delivery.target : item.target).kind === "owner",
     );
     if (hasOwnerItem && !(await this.sameOrigin({ kind: "owner" }, request.origin)))
       return "当前会话的主人授权已结束，没有采用这条回复。";
-    if (!reading)
-      // Only notice items open: nothing waits on an answer, so Mimi takes the message.
-      return items.some((item) => item.source === "decision") ? NOT_UNDERSTOOD : undefined;
+    const unresolved = (reason: string, item?: ReplyItem) =>
+      bound ? reason : unresolvedReply(message, reason, item);
+    if (!reading) return bound ? NOT_UNDERSTOOD : unresolved("没能判断这句话是不是在答复它");
     if (reading.kind === "unrelated") return undefined;
-    if (reading.kind === "ambiguous") return reading.question;
-    const item = items.find((entry) => entry.model.ordinal === reading.item)!;
-    if (item.source === "ended") return NOT_UNDERSTOOD;
-    if (item.source === "action") {
-      this.confirming.delete(item.code);
-      if (!this.options.actions) return NOT_UNDERSTOOD;
-      return this.options.actions.execute({
-        code: item.code,
-        action: reading.action as NoticeActionVerb,
-        ...(reading.answer !== undefined ? { text: reading.answer } : {}),
-        ...(reading.index !== undefined ? { index: reading.index } : {}),
-        ...(reading.until !== undefined ? { until: reading.until } : {}),
-        handoff: request.handoff !== false,
-        message,
-      });
-    }
-    return this.resolveDecision(item.entry, reading, request.origin);
+    const item = items.find((entry) => entry.model.ordinal === reading.item);
+    if (item?.source !== "decision") return undefined;
+    const outcome = await this.resolveDecision(item.entry, reading, request.origin, bound);
+    if (typeof outcome === "string") return outcome;
+    return unresolved(outcome.notDone, item.model);
   }
 
   private async resolveDecision(
     offered: ImDecision,
     reading: Extract<ReplyInterpretation, { kind: "resolve" }>,
     origin: ReplyOrigin | undefined,
-  ): Promise<string> {
+    bound: boolean,
+  ): Promise<string | { notDone: string }> {
     const { code } = offered;
     // The model took a while: the decision may have been answered or ended meanwhile.
     const prompted = await this.router.decisionRecord(code);
@@ -1010,11 +1038,11 @@ export class PetImDecisions {
       !(await this.sameOrigin(entry.delivery.target, origin)) ||
       (prompted && isPromptEnded(prompted.prompt.phase))
     )
-      return "这件事已经结束了，没有采用这条回答。";
+      return { notDone: "这件事已经结束了，没有采用这条回答。" };
     if (this.answering.has(code)) return "这件事正在处理，请稍等。";
     if (this.expired(entry)) {
       await this.scan();
-      return "这个确认已经超时，没有采用这条回答。";
+      return { notDone: "这个确认已经超时，没有采用这条回答。" };
     }
     const request = entry.envelope.request;
     const asked = request.toolName === "__ask_user__";
@@ -1025,6 +1053,8 @@ export class PetImDecisions {
         // Only a plain yes approves; a high-risk step always takes a second,
         // explicit yes after the exact command was repeated back.
         const high = request.riskLevel === "high";
+        // "嗯" is not a yes: Mimi, who sees the conversation, asks if she needs to.
+        if (!reading.explicit && !bound) return { notDone: "主人没有明确同意，没有批准" };
         if (!reading.explicit || (high && !this.confirming.has(code))) {
           this.confirming.add(code);
           return high
@@ -1049,21 +1079,21 @@ export class PetImDecisions {
           return "好的，它会一直等你回答，想好了再回我。";
         } catch (error) {
           this.options.onError(error);
-          return "没能改为一直等待，可能已在其他端处理。请查看任务状态。";
+          return { notDone: "没能改为一直等待，可能已在其他端处理。请查看任务状态。" };
         }
       case "answer": {
         if (!questionBody(entry))
-          return "内容较长，请在桌面 Session 查看后处理；不想要也可以直接说。";
+          return { notDone: "内容较长，请在桌面 Session 查看后处理；不想要也可以直接说。" };
         const labels = choices(entry);
         const answer = reading.choices?.join(", ") ?? reading.answer;
-        if (!answer) return "想怎么回答它？直接回我答案就行。";
+        if (!answer) return { notDone: "想怎么回答它？直接回我答案就行。" };
         if (!reading.choices && labels.length > 0 && request.args.optionsOnly === true)
-          return "这个问题只能从选项里选，想选哪一个？";
+          return { notDone: "这个问题只能从选项里选，想选哪一个？" };
         decision = { approved: true, answer };
         break;
       }
       default:
-        return "这件事不能这样处理，没有执行。";
+        return { notDone: "这件事不能这样处理，没有执行。" };
     }
     this.confirming.delete(code);
     this.answering.add(code);
@@ -1072,6 +1102,12 @@ export class PetImDecisions {
       const record = await this.router.decisionRecord(code);
       if (record && !isPromptEnded(record.prompt.phase))
         await this.router.updateDecision(code, { phase: "answered", endedAt: this.now() });
+      this.answered.add(origin, {
+        ...(entry.title ? { title: entry.title } : {}),
+        asked: questionBody(entry) ?? request.toolName,
+        answer: decision.answer ?? (decision.approved ? "允许这一次" : asked ? "跳过" : "拒绝"),
+        at: this.now(),
+      });
       if (asked)
         return decision.approved ? "已处理，回答已交给原任务。" : "已处理，已跳过这个问题。";
       return decision.approved
@@ -1079,7 +1115,7 @@ export class PetImDecisions {
         : "已处理：已拒绝，本次操作未授权。";
     } catch (error) {
       this.options.onError(error);
-      return "没能提交，可能已在其他端处理。请查看任务状态后重试。";
+      return { notDone: "没能提交，可能已在其他端处理。请查看任务状态后重试。" };
     } finally {
       this.answering.delete(code);
     }

@@ -51,7 +51,9 @@ function State({ item }: { item: Tool | Agent }) {
                 : "warn"
         }
       />
-      {label} {duration(span(item))}
+      {/* The dot is enough for the ordinary outcome; say the others. */}
+      <span className={key === "completed" ? "sr-only" : undefined}>{label}</span>{" "}
+      <span className="tabular-nums">{duration(span(item))}</span>
     </span>
   );
 }
@@ -88,8 +90,11 @@ function Work({ item }: { item: Tool | Agent }) {
 
 export function toolTitle(item: Tool) {
   switch (item.type) {
-    case "commandExecution":
-      return item.command?.text;
+    case "commandExecution": {
+      // What the command is for reads better than a long shell line.
+      const about = item.args && "value" in item.args ? item.args.value.description : undefined;
+      return (typeof about === "string" && about.trim()) || item.command?.text;
+    }
     case "mcpToolCall":
       return [item.server, item.toolName].filter(Boolean).join(" · ");
     case "fileChange":
@@ -209,7 +214,7 @@ function GeneratedImage({ item }: { item: SessionItemOf<"toolCall"> }) {
   );
 }
 
-export function ToolCard({ item }: { item: Tool }) {
+export function ToolCard({ item, nested }: { item: Tool; nested?: boolean }) {
   const { t } = useT();
   const Icon = icons[item.type];
   const title =
@@ -220,7 +225,10 @@ export function ToolCard({ item }: { item: Tool }) {
     <>
       <Icon size={14} className="shrink-0 text-muted-foreground" />
       <span className="shrink-0 font-medium">{title}</span>
-      <span className="min-w-0 flex-1 truncate text-muted-foreground">
+      <span
+        className="min-w-0 flex-1 truncate text-muted-foreground"
+        title={item.type === "commandExecution" && !item.withheld ? item.command?.text : undefined}
+      >
         {!item.withheld && toolTitle(item)}
       </span>
       {item.sandbox && <SandboxBadge sandbox={item.sandbox} />}
@@ -248,6 +256,7 @@ export function ToolCard({ item }: { item: Tool }) {
         <Disclosure
           label={header}
           kind={item.type}
+          tone={nested ? "row" : "card"}
           initial={item.type === "fileChange" && item.scope !== "tool"}
         >
           {item.withheld ? (

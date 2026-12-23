@@ -15,6 +15,7 @@ type SourcePage = {
   rows: MimiRecentExternalSession[];
   next: ExternalSessionPageRequest | null;
   note?: string;
+  disabled?: boolean;
 };
 type Result = SourcePage & {
   error?: string;
@@ -92,7 +93,8 @@ function useSource(api: WorkbenchApi, source: MimiRecentSource, enabled: boolean
         const next: SourcePage = {
           rows: [...rows.values()],
           next: page.enabled && page.next?.source === source ? page.next : null,
-          note: page.enabled ? note : name + " " + phoneText("externalSessionsDisabled"),
+          note: page.enabled ? note : undefined,
+          disabled: !page.enabled,
         };
         // Only the first page may be projected on a later visit. A fresh empty
         // first page replaces the entire directory, never merges with old rows.
@@ -108,6 +110,7 @@ function useSource(api: WorkbenchApi, source: MimiRecentSource, enabled: boolean
           scope,
           page: {
             ...prior,
+            disabled: false,
             next: null,
             failed: denied ? { source } : request,
             verified: false,
@@ -145,6 +148,7 @@ function useSource(api: WorkbenchApi, source: MimiRecentSource, enabled: boolean
     failure: current?.error,
     retry: () => {
       if (current?.failed) void fetchPage(current.failed);
+      else if (current?.disabled) void fetchPage({ source });
     },
     more: () => {
       if (current?.next) void fetchPage(current.next);
@@ -165,6 +169,10 @@ export function useDrawerExternalSessions(
   );
   return {
     rows,
+    disabled: [
+      ...(codex.page.disabled ? ["Codex"] : []),
+      ...(claude.page.disabled ? ["Claude Code"] : []),
+    ],
     verified: (source: MimiRecentSource) => (source === "codex" ? codex : claude).verified,
     messages: [...new Set([codex.page.note, claude.page.note].filter((s): s is string => !!s))],
     loading: codex.loading || claude.loading,

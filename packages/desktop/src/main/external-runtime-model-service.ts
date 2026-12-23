@@ -15,6 +15,7 @@ import {
   type ExternalRuntimeModelEntry,
 } from "../shared/external-runtime-models.js";
 import { probeExternalRuntimes } from "./external-runtime-availability.js";
+import type { RuntimeModelSnapshots } from "./external-runtime-model-snapshot.js";
 import { dlog } from "./desktop-logger.js";
 
 const CACHE_TTL_MS = 5 * 60 * 1000;
@@ -36,6 +37,8 @@ interface ExternalRuntimeModelServiceOptions {
   revision?: () => string;
   /** A discovery changed what the catalog reports. Presentation reads re-query. */
   onDiscovered?: () => void;
+  /** Lists saved by earlier discoveries, preferred to the bundled list until a new one lands. */
+  snapshots?: RuntimeModelSnapshots;
 }
 
 export function runtimeFileRevision(path: string): string | undefined {
@@ -178,6 +181,11 @@ export class ExternalRuntimeModelService {
       : rows.flatMap((entry) => entry ?? []);
   }
 
+  /** What can be shown without a CLI: the last saved list, else the bundled one. */
+  private knownEntries(descriptor: ExternalRuntimeDescriptor): ExternalRuntimeModelEntry[] {
+    return runtimeModelEntries(descriptor, this.options.snapshots?.read(descriptor.id));
+  }
+
   private async entries(
     descriptor: ExternalRuntimeDescriptor,
     command: string,
@@ -192,12 +200,12 @@ export class ExternalRuntimeModelService {
     if (presentationOnly)
       return cache?.key === key && !cache.controller.signal.aborted
         ? cache.entries
-        : runtimeModelEntries(descriptor);
+        : this.knownEntries(descriptor);
     if (cache?.key !== key) {
       cache?.controller.abort();
       cache = {
         key,
-        entries: runtimeModelEntries(descriptor),
+        entries: this.knownEntries(descriptor),
         expiresAt: 0,
         controller: new AbortController(),
       };
@@ -223,6 +231,7 @@ export class ExternalRuntimeModelService {
             current.vision = new Map(
               models.map(({ model, supportsImages }) => [model, supportsImages]),
             );
+            this.options.snapshots?.write(id, models);
             if (changed) this.options.onDiscovered?.();
           }
         } catch (error) {

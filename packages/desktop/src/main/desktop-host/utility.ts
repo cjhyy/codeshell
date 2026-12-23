@@ -10,6 +10,7 @@ import { SessionCreation, type RuntimeConfirmation } from "./session-creation.js
 import { desktopQuickChats } from "./quick-chat-runtime.js";
 import { sessionV2Methods } from "./session-v2-methods.js";
 import { mobileSessionCommandAuthority } from "../mobile-remote/output-recovery-authority.js";
+import { captureSessionWorkspace } from "./session-workspace-capture.js";
 import { getPersistedTrustSync } from "../trust-store.js";
 import { sessionV2Projects } from "./session-v2-projects.js";
 import { sessionRunAdmissions } from "./session-run-admission.js";
@@ -86,7 +87,7 @@ import { HostAutomationRuns } from "../../host/composition/automation-run.js";
 import { ExternalRuntimeDirectory } from "../../host/composition/external-runtime-directory.js";
 import { createSeatbeltAcpExecution } from "../../host/composition/acp-seatbelt-execution.js";
 import { externalRuntimeSettingsOperation } from "../../host/composition/external-runtime-settings.js";
-import { externalRuntimeEnabled, externalRuntimeCatalogOperations } from "../../host/composition/external-runtime-catalog.js";
+import { externalRuntimeEnabled, externalRuntimeCatalogOperations, warmExternalRuntimeCatalog } from "../../host/composition/external-runtime-catalog.js";
 import { MessageChannel, Worker } from "node:worker_threads";
 import { checkHostHealth } from "./health-check.js";
 import type { BusinessMethods } from "../../host/composition/business-calls.js";
@@ -299,6 +300,7 @@ const runtimeDirectory = new ExternalRuntimeDirectory(
   () => parent.postMessage({ type: "external-runtime-catalog-changed" }),
 );
 const runtimeCatalog = externalRuntimeCatalogOperations(runtimeDirectory);
+warmExternalRuntimeCatalog(runtimeDirectory);
 const mediaProtocol = hostedMediaProtocol();
 const externalWork: NonNullable<PetDispatchOptions["externalWork"]> = {
   workGeneration: (...args) => runtimeControl?.workGeneration(...args),
@@ -476,34 +478,6 @@ const watchSessionTrust = (path: string) => {
     release: watcher.release,
   };
 };
-async function captureSessionWorkspace(
-  { projectId, sessionId }: { projectId: string; sessionId: string },
-  requireUnarchived = false,
-  directoryRead = false,
-) {
-  try {
-    const session = await mobileSessionCommandAuthority(sessionId, requireUnarchived, directoryRead);
-    if ((session.projectId ?? unassignedSessionProject) !== projectId) throw new HostRevokedError();
-    return {
-      cwd: session.cwd,
-      mainRoot: session.mainRoot,
-      rootId: session.rootId,
-      stamp: session.stamp,
-      assertCurrent() {
-        try {
-          session.assertCurrent();
-          if (requireUnarchived && projectId !== unassignedSessionProject && getPersistedTrustSync(session.mainRoot) !== "trusted")
-            throw new HostRevokedError();
-        } catch {
-          throw new HostRevokedError();
-        }
-      },
-    };
-  } catch {
-    throw new HostRevokedError();
-  }
-}
-
 function mobileSessionAuthority(deviceId: string, assertCurrent: () => void) {
   return {
     key: "mobile:" + deviceId,

@@ -102,6 +102,9 @@ test("local Goal controls preserve the caller's revision and cannot broaden a ta
   });
   expect(calls).toHaveLength(0);
   const expected = { expectedGoalId: "g", expectedRevision: 2 };
+  const recovery = port.control("A", { kind: "goalUpdate", ...expected, paused: false, interrupted: true });
+  expect(calls).toHaveLength(0);
+  expect(await recovery).toEqual({ kind: "unsupported" });
   const updated = port.control("A", { kind: "goalUpdate", ...expected, paused: true });
   expect(calls[0]).toMatchObject({
     method: Methods.GoalUpdate,

@@ -1,6 +1,6 @@
 {
   "name": "@cjhyy/code-shell",
-  "version": "0.14.0-rc.4",
+  "version": "0.14.0-rc.6",
   "description": "Code Shell — meta package. Installs @cjhyy/code-shell-core and @cjhyy/code-shell-tui.",
   "type": "module",
   "packageManager": "bun@1.4.5",
@@ -87,7 +87,12 @@
     "builder-util-runtime": "9.7.1",
     "react": "19.2.6",
     "proxy-addr": "2.0.8",
-    "tar": "8.1.2"
+    "tar": "8.1.2",
+    "http-cache-semantics": "4.3.0",
+    "plist": "5.2.2",
+    "hast-util-raw": {
+      "parse5": "8.1.1"
+    }
   },
   "repository": {
     "type": "git",

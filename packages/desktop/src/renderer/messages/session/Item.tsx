@@ -253,7 +253,18 @@ function Decision({ item }: { item: Question | SessionItemOf<"approval"> }) {
   );
 }
 
-function Goal({ item }: { item: SessionItemOf<"goal"> }) {
+type GoalItem = SessionItemOf<"goal">;
+/** One more round without a question or a wait: routine progress of the run. */
+export function goalRound(item: SessionItem): item is GoalItem {
+  return (
+    item.type === "goal" &&
+    item.progress === "not_met" &&
+    !item.waitingForUser &&
+    !item.openQuestion &&
+    !item.waitingOnBackground
+  );
+}
+function Goal({ item }: { item: GoalItem }) {
   const { t } = useT();
   const { actions, active, view, identity } = useScope();
   function canExtend() {
@@ -270,42 +281,81 @@ function Goal({ item }: { item: SessionItemOf<"goal"> }) {
       state.items.some((i) => i.itemId === item.itemId)
     );
   }
-  if (item.progress === "approaching_limit" && actions.onExtendGoal && canExtend()) {
-    return (
+  const { visibleItems, turns } = view.state;
+  const asked = item.waitingForUser ?? item.openQuestion;
+  const { progress } = item;
+  if (progress && !asked) {
+    // A wait lasts until the next turn starts.
+    const next = turns[turns.findIndex((turn) => turn.turnId === item.turnId) + 1];
+    const row = (gaps?: string) => (
       <GoalProgressView
         sessionId={identity.sessionId}
         message={{
           kind: "goal_progress",
           id: item.itemId,
           goalId: item.goalId,
-          status: item.progress,
+          status: progress,
           round: item.round ?? 0,
+          gaps,
+          waiting: item.waitingOnBackground,
+          waitEndedAtMs: next?.startedAt,
           turnsRemaining: item.turnsRemaining,
           stopBlocksRemaining: item.stopBlocksRemaining,
           nearest: item.nearest,
         }}
-        onExtend={(opts) => {
-          if (canExtend()) actions.onExtendGoal?.(opts);
-        }}
+        onExtend={
+          actions.onExtendGoal && canExtend()
+            ? (opts) => {
+                if (canExtend()) actions.onExtendGoal?.(opts);
+              }
+            : undefined
+        }
       />
+    );
+    return item.gaps ? (
+      <Field item={item} field="gaps" value={item.gaps}>
+        {row}
+      </Field>
+    ) : (
+      row()
     );
   }
   const label = item.progress ?? item.event;
+  const Icon = asked ? MessageCircleQuestion : Target;
   const details = item.waitingForUserDetail ?? item.openQuestionDetail;
+  // An answered question leaves one line in the transcript; its text and
+  // options stay one click away.
+  const later = visibleItems.slice(visibleItems.indexOf(item) + 1);
+  const closed = !!asked && later.some((i) => i.type === "userMessage" || i.type === "goal");
+  const Shell = closed ? "details" : "div";
+  const Heading = closed ? "summary" : "div";
   return (
-    <div className="mx-4 space-y-1 border-l-2 border-primary/40 py-1 pl-3 text-sm [overflow-wrap:anywhere]">
-      <div className="flex flex-wrap items-center gap-2 font-medium">
-        <Target size={14} />
-        {t(`sessionItems.${label}`)}
-        {item.round !== undefined && " · " + item.round}
-        {item.paused && t("sessionItems.paused")}
-      </div>
+    <Shell className="px-4 py-1 text-xs text-muted-foreground [overflow-wrap:anywhere] [&>:not(:first-child)]:mt-1 [&>:not(:first-child)]:pl-[18px]">
+      <Heading
+        className={
+          "flex min-w-0 items-center gap-1.5" +
+          (closed ? " cursor-pointer list-none rounded-sm hover:text-foreground" : "")
+        }
+      >
+        <Icon size={12} className="shrink-0" />
+        <span className="shrink-0" data-goal-round="">
+          {asked
+            ? t(closed ? "msg.goal.askedUser" : "msg.goal.waitingUser", { count: item.round ?? 0 })
+            : t(`sessionItems.${label}`)}
+          {item.paused && " · " + t("sessionItems.paused")}
+        </span>
+        {closed && <span className="min-w-0 truncate">— {asked.text}</span>}
+      </Heading>
       {(["objective", "gaps", "waitingForUser", "openQuestion"] as const).map((field) => {
         const value = item[field];
         return (
           value && (
             <Field key={field} item={item} field={field} value={value}>
-              {(text) => <p className="whitespace-pre-wrap">{text}</p>}
+              {(text) => (
+                <CollapsibleContent maxHeight={96}>
+                  <p className="whitespace-pre-wrap text-foreground/80">{text}</p>
+                </CollapsibleContent>
+              )}
             </Field>
           )
         );
@@ -322,23 +372,7 @@ function Goal({ item }: { item: SessionItemOf<"goal"> }) {
           </ul>
         </div>
       ))}
-      {item.turnsRemaining !== undefined && (
-        <p>
-          {t("sessionItems.remaining")} {item.turnsRemaining}
-        </p>
-      )}
-      {item.stopBlocksRemaining !== undefined && (
-        <p>
-          {t("sessionItems.blocks")} {item.stopBlocksRemaining}
-        </p>
-      )}
-      {item.waitingOnBackground && (
-        <p>
-          {t("sessionItems.activeWork")}{" "}
-          {item.waitingOnBackground.tasks?.map((task) => task.label).join(" · ")}
-        </p>
-      )}
-    </div>
+    </Shell>
   );
 }
 
@@ -352,7 +386,7 @@ const Prose = React.memo(function Prose({
   done,
   doneAt,
 }: {
-  kind: "agentMessage" | "reasoning";
+  kind: "agentMessage" | "reasoning" | "narration";
   id: string;
   sessionId: string;
   text: string;
@@ -361,6 +395,14 @@ const Prose = React.memo(function Prose({
 }) {
   return kind === "reasoning" ? (
     <ThinkingMessageView message={{ kind: "thinking", id, text, done }} />
+  ) : kind === "narration" ? (
+    <div
+      className="cs-process-narration text-sm"
+      data-message-kind="assistant"
+      data-message-state={done ? "done" : "streaming"}
+    >
+      <StreamingMarkdown text={text} done={done} sessionId={sessionId} />
+    </div>
   ) : (
     <AssistantMessageView
       sessionId={sessionId}
@@ -374,15 +416,16 @@ export function ChildItems({ rows, childRows }: { rows: SessionItem[]; childRows
     const child = group[0]!;
     return browserStep(child) ? (
       <BrowserActivity key={itemKey(child)} items={group}>
-        {(row) => <Item item={row} childRows={childRows} />}
+        {(row) => <Item nested item={row} childRows={childRows} />}
       </BrowserActivity>
     ) : (
-      <Item key={itemKey(child)} item={child} childRows={childRows} />
+      <Item nested key={itemKey(child)} item={child} childRows={childRows} />
     );
   });
 }
 
-function Body({ item, childRows }: { item: SessionItem; childRows: Children }) {
+type RowProps = { item: SessionItem; childRows: Children; nested?: boolean };
+function Body({ item, childRows, nested }: RowProps) {
   const { t } = useT(),
     { identity } = useScope();
   const id = itemKey(item),
@@ -396,7 +439,7 @@ function Body({ item, childRows }: { item: SessionItem; childRows: Children }) {
         <Field item={item} field="text" value={item.text}>
           {(text) => (
             <Prose
-              kind={item.type}
+              kind={nested && item.type === "agentMessage" ? "narration" : item.type}
               id={id}
               sessionId={identity.sessionId}
               text={text}
@@ -413,7 +456,7 @@ function Body({ item, childRows }: { item: SessionItem; childRows: Children }) {
     case "fileChange":
     case "mcpToolCall":
     case "toolCall":
-      return <ToolCard item={item} />;
+      return <ToolCard item={item} nested={nested} />;
     case "subAgent": {
       const children = childRows.get(JSON.stringify([item.turnId, item.itemId])) ?? [];
       return (
@@ -481,31 +524,49 @@ function Body({ item, childRows }: { item: SessionItem; childRows: Children }) {
       );
   }
 }
-export function Item({ item, childRows }: { item: SessionItem; childRows: Children }) {
-  if (
-    item.type === "fileChange" &&
-    item.scope === "turn" &&
-    item.complete &&
-    !item.files?.length &&
-    !item.filesTruncated &&
-    !item.omitted
-  )
-    return null;
-  if (
+/** An item with nothing to draw. It must not leave an empty frame behind. */
+export function blank(item: SessionItem): boolean {
+  if (item.type === "fileChange")
+    return (
+      item.scope === "turn" &&
+      item.complete === true &&
+      !item.files?.length &&
+      !item.filesTruncated &&
+      !item.omitted
+    );
+  return (
     (item.type === "agentMessage" || item.type === "reasoning" || item.type === "notice") &&
-    !item.text.text &&
+    !item.text.text.trim() &&
     !item.text.truncated
-  )
-    return null;
+  );
+}
+// Cards without a margin of their own line up with the surrounding messages.
+const cards = new Set<SessionItem["type"]>([
+  "commandExecution",
+  "fileRead",
+  "search",
+  "webSearch",
+  "fileChange",
+  "mcpToolCall",
+  "toolCall",
+  "subAgent",
+  "todoList",
+]);
+/** `nested` rows sit inside a process card, a subagent or a browser task. */
+export function Item({ item, childRows, nested }: RowProps) {
+  if (blank(item)) return null;
   return (
     <div
       data-item-type={item.type}
       data-item-id={item.itemId}
       data-parent-id={item.parentItemId}
       data-state={item.status}
-      className="min-w-0"
+      className={
+        "min-w-0" +
+        (nested ? (item.type === "goal" ? " -mx-4" : "") : cards.has(item.type) ? " px-4" : "")
+      }
     >
-      <Body item={item} childRows={childRows} />
+      <Body item={item} childRows={childRows} nested={nested} />
     </div>
   );
 }

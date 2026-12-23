@@ -183,6 +183,9 @@ export function useExternalRuntimeModelCatalog(
     if (passiveOnly && (!target || (!invalidated && !stale))) return;
     let cancelled = false;
     let force = explicitRefresh;
+    // Nothing is listed for this workspace yet: show what the Host already knows
+    // before waiting for discovery, which launches a CLI and may use the network.
+    let listFirst = !!target && !force && (!held || !sameTarget(held.target, target));
     let refreshing: Promise<void> | null = null;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const refresh = (passive = false): Promise<void> => {
@@ -194,8 +197,16 @@ export function useExternalRuntimeModelCatalog(
           // Wait for it before issuing the new query, and never apply its old result.
           if (inFlight.current) await inFlight.current.catch(() => undefined);
           if (cancelled) return;
-          const generation = catalogGeneration.current;
           const external = window.codeshell.externalRuntime;
+          if (listFirst && !passive) {
+            listFirst = false;
+            const before = catalogGeneration.current;
+            const known = await external.models(false, target, true).catch(() => undefined);
+            if (cancelled) return;
+            if (known && before === catalogGeneration.current)
+              setCatalog({ models: known, settingsRevision, target });
+          }
+          const generation = catalogGeneration.current;
           const request = target
             ? passive && !force
               ? external.models(false, target, true)

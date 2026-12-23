@@ -798,6 +798,15 @@
         ]
       },
       {
+        "name": "NoticeAction",
+        "moduleId": "pet",
+        "exposure": "preset-tags",
+        "presetTags": [
+          "harness-min",
+          "general"
+        ]
+      },
+      {
         "name": "Triggers",
         "moduleId": "pet",
         "exposure": "preset-tags",

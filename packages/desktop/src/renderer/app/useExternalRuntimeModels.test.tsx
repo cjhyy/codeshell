@@ -88,6 +88,9 @@ describe("external runtime model refresh", () => {
       useExternalRuntimeModels(enabled, revision, open, refreshRevision, target),
     );
   };
+  /** A first targeted open reads the Host's known list, then discovers. */
+  const answerFirstOpen = (models: ExternalRuntimeModelEntry[]) =>
+    fetchModels.mockResolvedValueOnce(models).mockResolvedValueOnce(models);
   const focus = async () => {
     await act(async () => {
       window.dispatchEvent(new Event("focus"));
@@ -163,7 +166,7 @@ describe("external runtime model refresh", () => {
       key: "external-runtime/codex-app-server/local/pick",
       workspaceVersionExpiresAt: now + 30_000,
     };
-    fetchModels.mockResolvedValueOnce([...oldModels, local]);
+    answerFirstOpen([...oldModels, local]);
     await mount();
     expect(hook!.result.current).toEqual([...oldModels, local]);
 
@@ -174,7 +177,7 @@ describe("external runtime model refresh", () => {
       const expire = expiry?.[0] as () => void;
       await act(async () => expire());
       expect(hook!.result.current).toEqual(oldModels);
-      expect(fetchModels).toHaveBeenCalledTimes(1);
+      expect(fetchModels).toHaveBeenCalledTimes(2);
     } finally {
       clock.mockRestore();
     }
@@ -197,7 +200,7 @@ describe("external runtime model refresh", () => {
     };
     clock.mockReturnValue(now);
     try {
-      fetchModels.mockResolvedValueOnce([...oldModels, stable, first, second]);
+      answerFirstOpen([...oldModels, stable, first, second]);
       await mount();
       expect(hook!.result.current).toEqual([...oldModels, stable, first, second]);
 
@@ -212,7 +215,7 @@ describe("external runtime model refresh", () => {
         await act(async () => (timer![0] as () => void)());
         expect(hook!.result.current).toEqual([...oldModels, stable, ...remaining]);
       }
-      expect(fetchModels).toHaveBeenCalledTimes(1);
+      expect(fetchModels).toHaveBeenCalledTimes(2);
       expect(timeoutSpy.mock.calls.every(([, delay]) => delay !== 10_000)).toBe(true);
     } finally {
       clock.mockRestore();
@@ -235,7 +238,7 @@ describe("external runtime model refresh", () => {
         },
       },
     });
-    fetchModels.mockResolvedValueOnce([local]);
+    answerFirstOpen([local]);
     await mount();
     expect(hook!.result.current).toEqual([local]);
     const late = deferred<ExternalRuntimeModelEntry[]>();
@@ -255,7 +258,7 @@ describe("external runtime model refresh", () => {
   test("switching workspaces keeps built-in rows, drops prior local availability and fences an outstanding refresh", async () => {
     target = { projectId: "first" };
     const local = { ...oldModels[0], key: "external-runtime/codex-app-server/local/pick" };
-    fetchModels.mockResolvedValueOnce([...oldModels, local]);
+    answerFirstOpen([...oldModels, local]);
     await mount();
     expect(fetchModels).toHaveBeenLastCalledWith(false, target);
     expect(hook!.result.current).toEqual([...oldModels, local]);
@@ -265,7 +268,7 @@ describe("external runtime model refresh", () => {
     await focus();
 
     target = { projectId: "second" };
-    fetchModels.mockResolvedValueOnce(newModels);
+    answerFirstOpen(newModels);
     await hook!.rerender();
     // Codex / Claude Code rows stay listed while the new workspace is read.
     expect(hook!.result.current).toEqual(oldModels);
@@ -400,6 +403,35 @@ describe("external runtime model refresh", () => {
     expect(fetchModels).toHaveBeenLastCalledWith(false, target, true);
     expect(hook!.result.current).toEqual(oldModels);
     await act(async () => passive.resolve(newModels));
+    expect(hook!.result.current).toEqual(newModels);
+  });
+
+  test("the first open shows the Host's known list while discovery is still running", async () => {
+    target = { projectId: "first" };
+    const discovery = deferred<ExternalRuntimeModelEntry[]>();
+    fetchModels.mockResolvedValueOnce(oldModels).mockReturnValueOnce(discovery.promise);
+    await mount();
+    expect(fetchModels.mock.calls as unknown[]).toEqual([
+      [false, target, true],
+      [false, target],
+    ]);
+    expect(hook!.result.current).toEqual(oldModels);
+    await act(async () => discovery.resolve(newModels));
+    expect(hook!.result.current).toEqual(newModels);
+
+    // Opening again already has a list, so it only asks for the current one.
+    open = false;
+    await hook!.rerender();
+    open = true;
+    await hook!.rerender();
+    expect(fetchModels).toHaveBeenCalledTimes(3);
+    expect(fetchModels).toHaveBeenLastCalledWith(false, target);
+  });
+
+  test("a failed first presentation read does not stop discovery", async () => {
+    target = { projectId: "first" };
+    fetchModels.mockRejectedValueOnce(new Error("busy")).mockResolvedValueOnce(newModels);
+    await mount();
     expect(hook!.result.current).toEqual(newModels);
   });
 

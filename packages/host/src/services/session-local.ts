@@ -114,6 +114,9 @@ export function localSessionPort(client: AgentClient): LocalSessionPort {
                 };
               case "goalGet":
               case "goalUpdate": {
+                // Local Core cannot check for an interrupted external Goal. Never turn
+                // conditional recovery into an unconditional resume.
+                if (command.kind === "goalUpdate" && command.interrupted) return { kind: "unsupported" };
                 const goal =
                   command.kind === "goalGet"
                     ? await client.goalGetState(sessionId)

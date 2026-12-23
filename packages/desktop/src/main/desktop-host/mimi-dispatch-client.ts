@@ -67,6 +67,7 @@ function reverseMethods(
     taskInbox: services.taskInbox,
     validateContinuation: services.validateFollowUpContinuation,
     recentProactive: services.recentProactive,
+    noticeState: services.noticeState,
     owner: (...args: Parameters<typeof services.noticeTurns.isOwnerConversation>) =>
       services.noticeTurns.isOwnerConversation(...args),
     gateBegin: (sessionId: string, allowed: boolean, token: string) => {
@@ -94,7 +95,6 @@ function reverseMethods(
     executionTargets: async () => services.listExecutionTargets?.() ?? [],
     remoteContext: services.remoteContext,
     gatewaySubmitted: (id: string) => turn(id).submitted(),
-    gatewayDispatched: (id: string) => turn(id).dispatched(),
     gatewayAttachmentsSent: (id: string) => turn(id).attachmentsSent(),
   };
 }

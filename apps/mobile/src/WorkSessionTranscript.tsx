@@ -45,12 +45,15 @@ export function WorkSessionTranscript({
   );
   return (
     <>
-      <SessionBody
-        read={read}
-        selection={selection}
-        openFile={openFile}
-        openSubagent={openSubagent}
-      />
+      {/* Loading and notices need the same space as a list, including before the first turn. */}
+      <View style={{ flex: 1 }}>
+        <SessionBody
+          read={read}
+          selection={selection}
+          openFile={openFile}
+          openSubagent={openSubagent}
+        />
+      </View>
       {file && file.detail.sessionId === selection?.sessionId && (
         <WorkspaceFilePreview request={file} read={read} close={() => setFile(undefined)} />
       )}

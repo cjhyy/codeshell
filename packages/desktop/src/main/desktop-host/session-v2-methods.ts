@@ -1004,6 +1004,21 @@ export function sessionV2Methods(
           method === directoryMethods.queue ||
           method === directoryMethods.meta)
       ) {
+        // These rows also feed Desktop's phone grants. A phone may restrict
+        // itself but cannot acquire a grant by writing a mode or clearing it
+        // back to a more permissive default. Elevation uses composer.setMode.
+        if (method === directoryMethods.settings) {
+          const parsed = sessionV3[method].params.safeParse(params);
+          if (!parsed.success) throw new InvalidParams();
+          const { permission } = parsed.data;
+          if (
+            permission !== undefined &&
+            permission !== "default" &&
+            permission !== "plan" &&
+            permission !== "dontAsk"
+          )
+            throw new HostRevokedError();
+        }
         const result = await directory.service.read(
           method,
           params,

@@ -10,15 +10,18 @@ interface Manifest {
   version?: string;
   dependencies?: Record<string, string>;
   optionalDependencies?: Record<string, string>;
-  overrides?: Record<string, string>;
+  overrides?: Overrides;
   packageManager?: string;
 }
+
+/** A nested entry pins a dependency only below the named package. */
+type Overrides = Record<string, string | Record<string, string>>;
 
 interface Lockfile {
   lockfileVersion: number;
   configVersion: number;
   workspaces: Record<string, Manifest>;
-  overrides?: Record<string, string>;
+  overrides?: Overrides;
   packages: Record<string, [string, ...unknown[]]>;
 }
 
@@ -186,7 +189,8 @@ export function generateProductionClosures(repoRoot: string): Map<string, Produc
   if (root.packageManager !== `bun@${Bun.version}`)
     throw new Error(`Production locks require ${root.packageManager}; running bun@${Bun.version}`);
   const lock = Bun.JSONC.parse(readFileSync(join(repoRoot, "bun.lock"), "utf8")) as Lockfile;
-  if (lock.lockfileVersion !== 1 || lock.configVersion !== 1)
+  // Bun writes format 3 instead of 1 once the root has a nested override.
+  if (![1, 3].includes(lock.lockfileVersion) || lock.configVersion !== 1)
     throw new Error("Unsupported root Bun lock format");
   if (canonical(root.overrides ?? {}) !== canonical(lock.overrides ?? {}))
     throw new Error("Root overrides drifted from bun.lock; update the root lock first");

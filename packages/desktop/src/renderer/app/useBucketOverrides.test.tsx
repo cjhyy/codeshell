@@ -56,3 +56,46 @@ test("目录中的模型权限变化会保留未发草稿，各窗口 Goal 开�
   expect(localStorage.getItem("codeshell.overrides.model")).toBe(old);
   workbenchDirectory.disconnect();
 });
+
+test("手机只收到 Host 已发布的工作会话权限，运行中的 Codex、撤权和重连都更新", async () => {
+  const calls: unknown[] = [];
+  const publish = async (rows: unknown) => {
+    calls.push(rows);
+    return true;
+  };
+  const row = {
+    ...directoryRow("running"),
+    source: { origin: "desktop", runtime: "codex" },
+    runState: "running",
+    effective: { permission: "bypassPermissions" },
+  } as const;
+  workbenchDirectory.publish(
+    [
+      row,
+      { ...row, sessionId: "old", archivedAt: 3 },
+      { ...row, sessionId: "unsupported", effective: { permission: "plan" } },
+      { ...row, sessionId: "child", parentSessionId: "running" },
+      { ...row, sessionId: "hidden", projectId: "denied" },
+    ],
+    "none",
+    ["p"],
+  );
+  const hook = await renderHook(() => useBucketOverrides(publish));
+  hooks.push(hook);
+  expect(calls).toEqual([[{ sessionId: "running", mode: "bypassPermissions" }]]);
+  await act(async () => {
+    hook.result.current.setPermissionOverrides({ "p::running": "default" });
+    workbenchDirectory.publish([{ ...row, title: "progress" }]);
+  });
+  expect(calls).toHaveLength(1);
+  await act(async () => workbenchDirectory.disconnect());
+  expect(calls.at(-1)).toEqual([]);
+  await act(async () => workbenchDirectory.publish([row]));
+  expect(calls.at(-1)).toEqual([{ sessionId: "running", mode: "bypassPermissions" }]);
+  await act(async () =>
+    workbenchDirectory.publish([{ ...row, effective: { permission: "acceptEdits" } }]),
+  );
+  expect(calls.at(-1)).toEqual([{ sessionId: "running", mode: "acceptEdits" }]);
+  await act(async () => workbenchDirectory.publish([]));
+  expect(calls.at(-1)).toEqual([]);
+});

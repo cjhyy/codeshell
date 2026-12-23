@@ -32,7 +32,7 @@ function isDigestRecord(record: NoticeRecord): boolean {
 
 /**
  * A held notice that goes out again as itself: a brief or heartbeat held by
- * quiet hours or a cap, and anything the owner put off ("明早再说"), at its
+ * quiet hours or a cap, and anything an older build put off, at its
  * own time. Never a digest line, never bound to the digest slots.
  */
 function isSolo(record: NoticeRecord): boolean {

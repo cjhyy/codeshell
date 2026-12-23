@@ -367,6 +367,16 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
       queryTasks: (query) => longTaskStore.query(query),
       focusRead: (call) => desktopHost.callBusiness("focus/log", call) as never,
       controls: () => petNoticeControls,
+      noticeActions: () => {
+        const decisions = petImDecisions;
+        return decisions
+          ? {
+              noticeState: async (origin) =>
+                origin.kind === "im" ? decisions.noticeState(origin) : { open: [], answered: [] },
+              actOnNotice: (request) => decisions.actOnNotice(request),
+            }
+          : undefined;
+      },
       settingsView: notices.settingsView,
       writeNotificationSettings: writePetNotificationSettings,
       channels: () => imGatewayService.ownerChannels(),
@@ -411,6 +421,7 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
       longTaskCoordinator,
       currentSession,
       callBusiness: desktopHost.callBusiness,
+      readChat: (input) => desktopHost.callBusiness("mimi/chat.read", input),
     });
     // One interpretation of each Session event, handed to the long task and
     // the notice rules (see createSessionOutcomeTap). Which of them reports a

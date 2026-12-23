@@ -28,12 +28,10 @@ function referencedTask(command: Chat): string | undefined {
   if (command.source?.unstableMessageId || command.hostWake || typeof command.message !== "string")
     return;
   const input = command.source?.originalMessage ?? command.message;
-  // Only machine identifiers count: the Host-verified notice reference or the
-  // generated task id. User prose (quoted titles, topics, "the last task") is
+  // Only machine identifiers count: the generated task id. User prose (quoted titles, topics, "the last task") is
   // never parsed; an unmatched report stays independent and the model decides
   // per receipt whether the user's turn is about it.
   const ids = new Set(input.match(/(?<![a-zA-Z0-9_-])pet-task-[a-f0-9]{24}(?![a-zA-Z0-9_-])/gu));
-  if (command.source?.referencedTaskId) ids.add(command.source.referencedTaskId);
   if (ids.size === 1) return [...ids][0];
 }
 

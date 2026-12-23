@@ -116,6 +116,28 @@ test("permissions and Goal are checked again at dispatch, even after a successfu
   expect(calls).toBe(1);
 });
 
+test("interrupted Goal recovery keeps its guard and revision on the unified control path", async () => {
+  const seen: unknown[] = [];
+  const methods = new Map<string, DesktopHostMethod>([
+    ["agent/goalUpdate", { run(_ctx, args) { seen.push(args); return { updated: true }; } }],
+  ]);
+  const runtime = new DesktopSessionRuntime(methods, {
+    async hostId() { return "host"; },
+    workspace: (_target, _ctx, read) => read("/work"),
+    descriptor: () => undefined,
+    view: () => undefined,
+  });
+  const patch = { expectedGoalId: "cut", expectedRevision: 3, paused: false, interrupted: true };
+  const run = async (change: object) => runtime.method(control)!.run({
+    assertCurrent() {}, identity: { webContentsId: 3 },
+  } as HostRequestContext, { hostId: "host", sessionId: "s", action: { kind: "goalUpdate", ...patch, ...change } });
+  await expect(run({ objective: "overwrite" })).rejects.toThrow();
+  await expect(run({ paused: true })).rejects.toThrow();
+  await expect(run({ paused: undefined })).rejects.toThrow();
+  expect(await run({})).toEqual({ kind: "completed", value: { updated: true } });
+  expect(seen).toEqual([{ sessionId: "s", ...patch }]);
+});
+
 test("a control uses the live owner and never switches producer after a refusal", async () => {
   const seen: unknown[] = [];
   const methods = new Map<string, DesktopHostMethod>([

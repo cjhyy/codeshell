@@ -596,6 +596,7 @@ async function createWindow(): Promise<BrowserWindow> {
         ownsMimiDocument: (id, sessionId) => externalBridge.ownsMimiDocument(id, sessionId),
         watchOwner: desktopHost.watchGoalOwner,
         call: desktopHost.callBusiness,
+        admitRun: admitRunThroughHost(desktopHost.callBusiness),
         runtime: () => externalRuntime.control,
         mirror: externalRuntime.mirror,
         hasWorker: () => externalBridge.hasLiveWorker(),

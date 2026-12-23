@@ -11,7 +11,11 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionManager, type StreamEvent } from "@cjhyy/code-shell-core";
-import { SessionOutputJournal, historyAttachmentInput } from "@cjhyy/code-shell-core/internal";
+import {
+  SessionOutputCoverageStore,
+  SessionOutputJournal,
+  historyAttachmentInput,
+} from "@cjhyy/code-shell-core/internal";
 import { sqliteDriver } from "@cjhyy/code-shell-core/internal/storage";
 import {
   sessionV3,
@@ -1230,6 +1234,29 @@ test("输出日志完整的恢复未完成会话在对账或打开时自愈：�
   const opened = await f.open("opened");
   expect(opened.session).toMatchObject({ sessionId: "opened", runState: "idle" });
   expect(f.manager.readSessionState("opened")!.outputRecoveryIncomplete).not.toBe(true);
+});
+
+test("被失败通知误标为有缺失的会话，日志完整且本轮已结束时一并自愈；没有结束记录时只解除阻断", async () => {
+  const f = fixture();
+  for (const id of ["finished", "cut"]) {
+    f.register(id);
+    const append = f.start(id, "hello");
+    if (id === "finished") append({ type: "turn_complete", reason: "completed" });
+    f.project(id);
+    new SessionOutputCoverageStore(() => f.sessions).record(id, { unpaired: true, inputIds: [] });
+    fence(f, id, "model_error");
+  }
+  await f.open("finished");
+  const finished = f.manager.readSessionState("finished")!;
+  expect(finished.outputRecoveryIncomplete).not.toBe(true);
+  expect(finished.status).toBe("completed");
+  expect(finished.outputCoverage?.unpaired).toBe(false);
+  // The run never reached its terminal: usable again, its gap stays on record.
+  await f.open("cut");
+  const cut = f.manager.readSessionState("cut")!;
+  expect(cut.outputRecoveryIncomplete).not.toBe(true);
+  expect(cut.status).toBe("aborted_streaming");
+  expect(cut.outputCoverage?.unpaired).toBe(true);
 });
 
 test("日志尾部损坏的恢复未完成会话保留标记、留在列表里标为失败，打开返回明确的读取失败而非忙", async () => {

@@ -2,7 +2,7 @@ import { useLayoutEffect, useState } from "react";
 import type { SessionClient } from "@cjhyy/code-shell-session-client";
 import { readWorkbenchRecoveryStatus } from "./workbenchRecoveryStatus";
 
-type Flags = { incomplete: boolean; historicalGap: boolean };
+type Flags = { incomplete: boolean; blocked: boolean; historicalGap: boolean };
 
 /** The Host-validated output recovery of the selected Session, for its recovery controls. */
 export interface WorkbenchRecovery {
@@ -57,6 +57,7 @@ export function useWorkbenchRecovery(
         if (!flags || !current || client.hello !== hello || flags.projectId !== projectId) return;
         setCheck({
           incomplete: flags.incomplete,
+          blocked: flags.blocked,
           historicalGap: flags.historicalGap,
           sessionId,
           projectId,
@@ -78,7 +79,7 @@ export function useWorkbenchRecovery(
   return {
     historyFailed: !!flags?.incomplete || pending || phase === "failed",
     historicalGap: !!flags?.historicalGap,
-    outputRecoveryPending: pending || !!flags?.incomplete,
+    outputRecoveryPending: pending || !!flags?.blocked,
     historyLoading: pending && phase === "loading",
     beginOutputHistoryRecovery: () => setApplying(sessionId),
     reloadOutputHistory: () => {
