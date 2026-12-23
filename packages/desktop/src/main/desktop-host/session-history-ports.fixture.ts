@@ -15,6 +15,7 @@ import { createSessionIndex } from "@cjhyy/code-shell-server/storage";
 import type { RpcResponse } from "../../shared/desktop-host-protocol.js";
 import { OutputHistoryFence } from "../../shared/output-history-fence.js";
 import { getProjectStore } from "../project-store.js";
+import { __setTrustFileForTest, setTrust } from "../trust-store.js";
 import { DesktopHostServer } from "./server.js";
 import { captureSessionWorkspace } from "./session-workspace-capture.js";
 import {
@@ -118,6 +119,10 @@ export function historyPorts() {
     const store = getProjectStore();
     const { id: projectId, primaryRootId: rootId } = await store.createFromPath(main);
     cleanup.push(() => store.remove(projectId));
+    // Writes require a trusted project, as in the running app.
+    __setTrustFileForTest(join(base, "trust.json"));
+    cleanup.push(() => __setTrustFileForTest(null));
+    await setTrust(main, "trusted");
     const manager = new SessionManager();
     const { state } = manager.create(main, "fixture", "fixture");
     const { sessionId, startedAt: createdAt } = state;
