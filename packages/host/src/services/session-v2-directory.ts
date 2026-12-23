@@ -795,6 +795,10 @@ export class SessionV2Directory {
     return this.cleanup.remove(sessionId, removeFiles);
   }
 
+  resumeDeletion(sessionId: string): boolean {
+    return !this.offline && this.cleanup.retry(sessionId);
+  }
+
   purgeQuickChats(sessionId?: string): string[] {
     return this.db.transaction(() => {
       const ids = this.cleanup.purgeQuickChats(sessionId);

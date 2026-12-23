@@ -212,6 +212,7 @@ export function createHubSessionInput(
     history,
     quick,
     deleteSession: directory.deleteSession.bind(directory),
+    resumeDeletion: (id: string) => current() && directory.resumeDeletion(id),
     connectDirectory,
     directoryChanged(ids: string[]) {
       void connectDirectory?.refresh(ids).catch(() => {});

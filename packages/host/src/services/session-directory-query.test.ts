@@ -1582,3 +1582,28 @@ test("cleanup recovers after an interrupted commit, never unlinks files or sweep
   f.reopen();
   expect(f.store.registeredProject("other")).toBe("a");
 });
+
+test("failed deletion can finish in process only for the absent, inactive original generation", async () => {
+  const f = fixture();
+  const id = "retry-delete";
+  f.register(id);
+  f.db.exec("CREATE TRIGGER fail_cleanup BEFORE DELETE ON registered_sessions BEGIN SELECT RAISE(ABORT,'storage failed'); END");
+  const unexpected = async () => { throw Error("must not unlink twice"); };
+  await expect(f.store.deleteSession(id, async () => {
+    rmSync(join(f.sessions, id), { recursive: true });
+    await expect(f.store.deleteSession(id, unexpected)).rejects.toThrow("busy");
+  })).rejects.toThrow("storage failed");
+  f.db.exec("DROP TRIGGER fail_cleanup");
+  writeFileSync(join(f.sessions, id + ".jsonl"), "recreated");
+  await expect(f.store.deleteSession(id, unexpected)).rejects.toThrow("busy");
+  expect(readFileSync(join(f.sessions, id + ".jsonl"), "utf8")).toBe("recreated");
+  rmSync(join(f.sessions, id + ".jsonl"));
+  await f.store.deleteSession(id, unexpected);
+  expect(f.store.registeredProject(id)).toBeUndefined();
+  expect(f.db.all("SELECT * FROM session_deletions")).toEqual([]);
+  f.register(id);
+  f.db.run("INSERT INTO session_deletions VALUES (?, 'previous-generation')", [id]);
+  rmSync(join(f.sessions, id), { recursive: true });
+  await expect(f.store.deleteSession(id, unexpected)).rejects.toThrow("busy");
+  expect(f.store.registeredProject(id)).toBe("a");
+});

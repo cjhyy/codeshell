@@ -2981,3 +2981,30 @@ test("environment discovery is authenticated, origin-bound, and stable across re
   });
   expect(((await result.json()) as any).id).toBe(environment.id);
 });
+
+test("Hub can finish a failed directory commit after unlink without reopening the session", async () => {
+  const { server, root, cookie, parent } = await quickChatFixture();
+  const catalog = new Database(join(root, "..", "session-v2", "directory.sqlite"));
+  const attachments = join(root, "..", "..", "workspace", ".code-shell", "attachments", parent.sessionId);
+  mkdirSync(attachments, { recursive: true });
+  writeFileSync(join(attachments, "sample.txt"), "private");
+  const remove = (auth: string) => fetch(server.url + "/api/v1/sessions/" + parent.sessionId, {
+    method: "DELETE", headers: { cookie: auth, origin: server.url },
+  });
+  const pending = () => catalog.query("SELECT sessionId FROM session_deletions").all();
+  try {
+    catalog.exec("CREATE TRIGGER fail_cleanup BEFORE DELETE ON registered_sessions BEGIN SELECT RAISE(ABORT,'storage failed'); END");
+    expect((await remove(cookie)).status).toBe(500);
+    expect(existsSync(join(root, "sessions", parent.sessionId))).toBe(false);
+    expect(pending()).toHaveLength(1);
+    catalog.exec("DROP TRIGGER fail_cleanup");
+    expect((await remove("")).ok).toBe(false);
+    expect(pending()).toHaveLength(1);
+    expect((await remove(cookie)).status).toBe(200);
+    expect(existsSync(attachments)).toBe(false);
+    expect(pending()).toHaveLength(0);
+    expect((await remove(cookie)).status).toBe(404);
+  } finally {
+    catalog.close();
+  }
+});

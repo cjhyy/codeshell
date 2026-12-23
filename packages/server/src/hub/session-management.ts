@@ -113,6 +113,8 @@ export function createHubSessions(options: {
   inputProtocol?: (sessionId: string) => "session-v2" | undefined;
   archive?(sessionId: string, archived: boolean): boolean;
   remove?: HubSessionRemoval;
+  /** Completes only an existing deletion intent after its files have gone. */
+  resumeDeletion?: (sessionId: string) => boolean;
   onChanged: (sessionId: string) => void;
   sessionIndex?: () => SessionIndex;
 }) {
@@ -246,8 +248,42 @@ export function createHubSessions(options: {
       } catch {
         throw new SessionRequestError(400, "会话标识无效。");
       }
-      const state = owned(sessionId);
+      safeSessionId(sessionId);
       if (removals.has(sessionId)) throw new SessionRequestError(409, "会话正在删除。");
+      if (!match[2] && req.method === "DELETE" && options.remove) {
+        removals.add(sessionId);
+        try {
+          const running = options.isRunning(sessionId);
+          if (running || !options.resumeDeletion?.(sessionId)) {
+            const { startedAt } = owned(sessionId);
+            if (running) throw new SessionRequestError(409, "请等待当前任务完成后再删除会话。");
+            await options.remove(sessionId, async (action) => {
+              if (!(await options.isAuthorized(req)))
+                throw new SessionRequestError(401, "请重新登录。");
+              if (owned(sessionId).startedAt !== startedAt)
+                throw new SessionRequestError(409, "会话已变化，请刷新后重试。");
+              if (options.isRunning(sessionId))
+                throw new SessionRequestError(409, "请等待当前任务完成后再删除会话。");
+              return action();
+            });
+          }
+          // The record is already gone. A title-store failure must not turn
+          // that committed deletion into a failed or retryable response.
+          await titles
+            .setTitle(sessionId, "", {
+              beforeCommit: () => {
+                if (manager.exists(sessionId)) throw new Error("Session was recreated");
+              },
+            })
+            .catch(() => {});
+          options.onChanged(sessionId);
+          hubJson(res, 200, { ok: true });
+          return true;
+        } finally {
+          removals.delete(sessionId);
+        }
+      }
+      const state = owned(sessionId);
       if (!match[2] && req.method === "GET") {
         const customTitles = await titles.listTitles();
         if (!(await options.isAuthorized(req))) throw new SessionRequestError(401, "请重新登录。");
@@ -324,32 +360,6 @@ export function createHubSessions(options: {
         } else throw new SessionRequestError(400, "不支持这个会话属性。");
         options.onChanged(sessionId);
         hubJson(res, 200, { ok: true });
-      } else if (!match[2] && req.method === "DELETE" && options.remove) {
-        removals.add(sessionId);
-        try {
-          await options.remove(sessionId, async (action) => {
-            if (!(await options.isAuthorized(req)))
-              throw new SessionRequestError(401, "请重新登录。");
-            if (owned(sessionId).startedAt !== state.startedAt)
-              throw new SessionRequestError(409, "会话已变化，请刷新后重试。");
-            if (options.isRunning(sessionId))
-              throw new SessionRequestError(409, "请等待当前任务完成后再删除会话。");
-            return action();
-          });
-          // The record is already gone. A title-store failure must not turn
-          // that committed deletion into a failed or retryable response.
-          await titles
-            .setTitle(sessionId, "", {
-              beforeCommit: () => {
-                if (manager.exists(sessionId)) throw new Error("Session was recreated");
-              },
-            })
-            .catch(() => {});
-          options.onChanged(sessionId);
-          hubJson(res, 200, { ok: true });
-        } finally {
-          removals.delete(sessionId);
-        }
       } else throw new SessionRequestError(405, "不支持这个请求方式。");
     } catch (cause) {
       hubJson(

@@ -934,6 +934,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
         inputProtocol: sessionInputProtocol,
         archive: hubInputs?.archive,
         remove: sessionDeletion.remove,
+        resumeDeletion: hubInputs?.resumeDeletion,
         sessionIndex: getSessionIndex,
         onChanged: (sessionId) => {
           void sessionIndex?.changed(sessionId).catch(() => {});

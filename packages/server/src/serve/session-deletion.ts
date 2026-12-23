@@ -55,10 +55,14 @@ export function createHubSessionDeletion(
       });
       const removeFiles = () => withCurrentSession(async () => {
         requireIdle(sessionId);
-        const unlink = () => deleteSessionDir(sessionId, sessionRoot);
+        // Keep the deletion fence until attachment cleanup has run. A later
+        // database failure may be recovered without the original state file.
+        const unlink = async () => {
+          await deleteSessionDir(sessionId, sessionRoot);
+          await cleanupSessionAttachments(workspace, sessionId);
+        };
         if (deleteSession) await deleteSession(sessionId, unlink);
         else await unlink();
-        await cleanupSessionAttachments(workspace, sessionId);
       });
       if (deleteParent) {
         await withCurrentSession(async () => {

@@ -34,6 +34,8 @@ type Deletion = { sessionId: string; incarnation: string | null };
  * the independent history commit and the final directory commit. Recovery never
  * unlinks a file or infers a deletion from an absent or unreadable session. */
 export class SessionCleanup {
+  private readonly removing = new Set<string>();
+
   constructor(
     private readonly db: StorageDatabase,
     private readonly directory: string,
@@ -57,9 +59,21 @@ export class SessionCleanup {
       !lstatSync(join(this.root, id + suffix), { throwIfNoEntry: false }));
   }
 
+  /** Retry only the database phase of an authorized deletion. A missing file
+   * alone is never evidence of a deletion, even for a previously known id. */
+  retry(sessionId: string): boolean {
+    assertSessionFileId(sessionId);
+    if (this.removing.has(sessionId) || isQuickChatSessionId(sessionId)) return false;
+    const intent = this.db.get<Deletion>(
+      "SELECT sessionId, incarnation FROM session_deletions WHERE sessionId=?", [sessionId],
+    );
+    return !!intent && this.finish(intent, true);
+  }
+
   async remove(sessionId: string, removeFiles: () => Promise<void>) {
     assertSessionFileId(sessionId);
     if (isQuickChatSessionId(sessionId)) throw Error("Quick Chat requires a private view");
+    if (this.retry(sessionId)) return;
     const deletion = this.db.transaction(() => {
       if (this.pending(sessionId) ||
           this.db.get("SELECT 1 FROM quick_chat_links WHERE parentId=?", [sessionId]))
@@ -68,11 +82,14 @@ export class SessionCleanup {
       this.db.run("INSERT INTO session_deletions VALUES (?,?)", [sessionId, incarnation]);
       return { sessionId, incarnation };
     });
+    this.removing.add(sessionId);
     try {
       await removeFiles();
     } catch (error) {
       this.finish(deletion);
       throw error;
+    } finally {
+      this.removing.delete(sessionId);
     }
     if (!this.finish(deletion)) throw Error("Session files or registration changed during deletion");
   }
@@ -81,10 +98,14 @@ export class SessionCleanup {
     for (const row of this.db.all<Deletion>("SELECT * FROM session_deletions")) this.finish(row);
   }
 
-  private finish({ sessionId, incarnation }: Deletion) {
+  private finish({ sessionId, incarnation }: Deletion, retry = false) {
     assertSessionFileId(sessionId);
     return this.db.transaction(() => {
       const complete = this.incarnation(sessionId) === incarnation && this.absent(sessionId);
+      if (retry && (!complete || !this.db.get(
+        "SELECT 1 FROM session_deletions WHERE sessionId=? AND incarnation IS ?",
+        [sessionId, incarnation],
+      ))) return false;
       if (complete) {
         const path = join(this.directory, SESSION_HISTORY_FILE);
         if (lstatSync(path, { throwIfNoEntry: false })) {
