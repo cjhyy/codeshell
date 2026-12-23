@@ -1419,11 +1419,19 @@ test.each([
   },
 );
 
-test("a collapsed process hides every segment, memory notice and finished tool behind one header", async () => {
+test("a collapsed process hides every segment behind one header, and a recalled memory is named once", async () => {
   const f = await mount([
     user("检查"),
     { type: "memory_recalled", name: "偏好" },
-    tool("one"),
+    {
+      type: "tool_use_start",
+      toolCall: {
+        id: "one",
+        toolName: "MemoryRead",
+        presentation: "toolCall",
+        args: { scope: "user", name: "偏好" },
+      },
+    },
     result("one", "ok"),
     { type: "steer_injected", text: "也看导出" },
     { type: "memory_recalled", name: "约定" },
@@ -1437,25 +1445,16 @@ test("a collapsed process hides every segment, memory notice and finished tool b
       .find("data-item-type")
       .map((n) => props(n)["data-item-type"])
       .filter((type) => type !== "agentMessage");
-  // Collapsed: one frame, no notices or tools, the steer stays in place.
+  // Collapsed: one frame, no tools, the steer stays in place.
   expect(frames()).toHaveLength(1);
-  expect(f.text()).not.toContain("已回忆");
   expect(order()).toEqual(["userMessage", "userMessage"]);
-  expect(content(f.find("data-process-summary")[0])).toBe("· 2 条命令 · 回忆 2 次");
+  expect(content(f.find("data-process-summary")[0])).toBe("· 2 条命令");
   expect(f.text().split("也看导出")).toHaveLength(2);
-  // Expanded: the original order, notices inside the process frames.
+  // Expanded: the original order. The read names its memory, with no second row.
   await f.click("data-process");
   expect(frames()).toHaveLength(2);
-  expect(order()).toEqual([
-    "userMessage",
-    "notice",
-    "toolCall",
-    "userMessage",
-    "notice",
-    "toolCall",
-  ]);
-  for (const notice of f.find("data-item-type", "notice"))
-    expect(frames().some((frame) => all(frame).includes(notice))).toBe(true);
+  expect(order()).toEqual(["userMessage", "toolCall", "userMessage", "toolCall"]);
+  expect(content(f.find("data-item-id", "one")[0])).toContain("MemoryRead · 偏好");
   expect(f.find("data-process-summary")).toHaveLength(0);
 });
 

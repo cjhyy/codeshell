@@ -31,8 +31,8 @@ function operation(item: SessionItem) {
       return item.scope === "tool" ? item : undefined;
   }
 }
-// Finished side records a collapsed process absorbs: recalled memories and
-// completed background work. Errors and still-running work stay in the stream.
+// Finished side records a collapsed process absorbs: notices and completed
+// background work. Errors and still-running work stay in the stream.
 function aside(item: SessionItem) {
   if (item.type === "notice") return item.level !== "error";
   return item.type !== "fileChange" && item.type !== "subAgent" && background(item)
@@ -146,22 +146,14 @@ export function Turn({
         : t("msg.process.elapsedUnknown");
   const folded = parts.filter((p) => show && process(p[0]!)).flat();
   const commands = folded.filter(tool);
-  const memories = folded.filter((i) => i.type === "notice" && i.notice === "memoryRecalled");
   // Collapsed, the header summarizes what it hides. A command that failed on
   // the way says nothing about the outcome, so only its own row reports it.
   // A long turn loads in pages: until all are here, count from its record.
   const whole = turn.itemsView !== "summary" && turn.itemsView !== "notLoaded";
   const commandCount = whole ? commands.length : Math.max(commands.length, turn.stats.operations);
   const summary =
-    !live && !open
-      ? [
-          commandCount && t("sessionItems.processSummary.commands", { count: commandCount }),
-          whole &&
-            memories.length &&
-            t("sessionItems.processSummary.memories", { count: memories.length }),
-        ]
-          .filter(Boolean)
-          .join(" · ")
+    !live && !open && commandCount
+      ? t("sessionItems.processSummary.commands", { count: commandCount })
       : "";
   const usage = turn.usage;
   // History states how long this turn ran. What the Session waits for now is

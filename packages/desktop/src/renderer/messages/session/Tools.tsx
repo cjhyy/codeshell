@@ -108,8 +108,16 @@ export function toolTitle(item: Tool) {
     case "fileRead":
     case "search":
     case "webSearch":
-    case "toolCall":
       return item.summary ?? item.toolName;
+    case "toolCall": {
+      const read = item.toolName === "MemoryRead" && item.args && "value" in item.args;
+      const memory = read
+        ? (item.args as { value: Record<string, unknown> }).value.name
+        : undefined;
+      return typeof memory === "string" && memory.trim()
+        ? `${item.toolName} · ${memory.trim()}`
+        : (item.summary ?? item.toolName);
+    }
   }
 }
 function Patch({ text }: { text: string }) {

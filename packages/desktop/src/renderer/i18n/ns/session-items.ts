@@ -67,7 +67,6 @@ export const sessionItemsNs = {
       detached: "已分离",
       processSummary: {
         commands: "{count} 条命令",
-        memories: "回忆 {count} 次",
       },
       tasks: {
         subagent: "{count} 个子代理",
@@ -117,7 +116,6 @@ export const sessionItemsNs = {
       paused: "已暂停",
       compact: "上下文已压缩",
       transfer: "已转入上下文",
-      memoryRecalled: "已回忆",
       problem: "发生错误",
       refused: "模型拒绝了这次请求。",
       filtered: "模型提供方过滤了这次回复。",
@@ -198,7 +196,6 @@ export const sessionItemsNs = {
       detached: "Detached",
       processSummary: {
         commands: "Commands: {count}",
-        memories: "Memories recalled: {count}",
       },
       tasks: {
         subagent: "Subagents · {count}",
@@ -248,7 +245,6 @@ export const sessionItemsNs = {
       paused: "Paused",
       compact: "Context compacted",
       transfer: "Transferred context",
-      memoryRecalled: "Memory recalled",
       problem: "Error",
       refused: "The model refused this request.",
       filtered: "The provider filtered this reply.",
