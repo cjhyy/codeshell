@@ -1847,6 +1847,7 @@ function ChatView({
     sessionId,
     refreshDraft,
     composer.sending,
+    composer.unsent.length,
   ]);
 
   useEffect(() => {
@@ -1856,7 +1857,6 @@ function ChatView({
     composer,
     composer.deliveryUncertain,
     composer.awaitingReceipt,
-    composer.empty,
     online,
     lastTurn?.turnId,
     lastTurn?.status,

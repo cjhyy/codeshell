@@ -10,6 +10,7 @@ import { pickPhoneAttachments } from "./attachment-picker";
 import type { MobileMessageDraft } from "./message-draft";
 import { colors, ui } from "./theme";
 import { ComposerBar, type ComposerAction } from "./ComposerBar";
+import { UnsentMessages } from "./UnsentMessages";
 
 export function PhoneComposer({
   draft,
@@ -174,6 +175,7 @@ export function PhoneComposer({
       onSend={!canStop || !draft.empty ? onSend : undefined}
       onStop={canStop ? onStop : undefined}
     >
+      <UnsentMessages draft={draft} onChange={onChange} />
       {intent && (
         <View style={[ui.row, { paddingHorizontal: 8 }]}>
           <Text style={[ui.muted, { flex: 1, color: stale ? colors.warn : colors.chatAccent }]}>

@@ -41,6 +41,11 @@ function sending(draft: MobileMessageDraft) {
       answer(false);
       await done;
     },
+    async fail() {
+      input.onRejected?.("upload failed");
+      answer(false);
+      await done;
+    },
     async refuse() {
       input.onRetired?.();
       input.onRejected?.("refused");
@@ -114,23 +119,173 @@ test("an answer that arrives before the row is drawn still leaves one copy", asy
   expect([draft.text, draft.deliveryUncertain, draft.awaitingReceipt]).toEqual(["", false, true]);
 });
 
-test("a refused message comes back with its files, before anything written since", async () => {
+test("a refused message comes back to an empty composer with its files and a new key", async () => {
   const draft = new MobileMessageDraft();
   const image = picture("one");
   draft.edit("first");
   draft.addAttachments([image]);
   const first = sending(draft);
   first.show();
-  draft.edit("second");
-  draft.addAttachments([picture("two")]);
   await first.refuse();
-  expect(draft.text).toBe("first\n\nsecond");
-  expect(draft.attachments.map((item) => item.clientId)).toEqual(["one", "two"]);
+  expect([draft.text, draft.attachments, draft.unsent]).toEqual(["first", [image], []]);
   expect(image.dispose).not.toHaveBeenCalled();
   const again = sending(draft);
   expect(again.id).not.toBe(first.id);
   expect(again.input.resend).toBeUndefined();
   await again.accept();
+});
+
+test("a refused message waits beside a newer one and is put back only by the person", async () => {
+  const draft = new MobileMessageDraft();
+  const files = ["a", "b", "c"].map(picture);
+  draft.edit("first");
+  draft.addAttachments(files);
+  const first = sending(draft);
+  first.show();
+  draft.edit("/compact now");
+  draft.command = { name: "/compact", revision: "r" };
+  const next = ["d", "e"].map(picture);
+  draft.addAttachments(next);
+  await first.refuse();
+  // Neither message takes anything from the other, so no limit can be exceeded.
+  expect([draft.text, draft.command, draft.attachments]).toEqual([
+    "/compact now",
+    { name: "/compact", revision: "r" },
+    next,
+  ]);
+  expect(draft.unsent.map((message) => [message.text, message.attachments])).toEqual([
+    ["first", files],
+  ]);
+  // Emptying the composer to write something else does not fill it again.
+  draft.edit("");
+  await draft.verify(async () => "unknown", "session", "session", refresh);
+  expect(draft.text).toBe("");
+  draft.edit("/compact now");
+  draft.command = { name: "/compact", revision: "r" };
+
+  draft.restore(first.id);
+  expect([draft.text, draft.command, draft.attachments]).toEqual(["first", undefined, files]);
+  // What was being written changed places with it.
+  const [waiting] = draft.unsent;
+  expect(draft.unsent).toHaveLength(1);
+  const restored = sending(draft);
+  expect([restored.input.text, restored.input.command]).toEqual(["first", undefined]);
+  await restored.accept();
+  draft.restore(waiting!.id);
+  expect([draft.text, draft.command, draft.attachments, draft.unsent]).toEqual([
+    "/compact now",
+    { name: "/compact", revision: "r" },
+    next,
+    [],
+  ]);
+  for (const file of next) expect(file.dispose).not.toHaveBeenCalled();
+});
+
+test("a late refusal does not cost a message being resent its original key", async () => {
+  const draft = new MobileMessageDraft();
+  draft.edit("first");
+  const first = sending(draft);
+  first.show();
+  await first.lose();
+  draft.edit("second");
+  const second = sending(draft);
+  second.show();
+  await second.lose();
+  const answers: Record<string, "missing" | "rejected" | "unknown"> = {
+    [first.id]: "unknown",
+    [second.id]: "missing",
+  };
+  const check = async (_kind: string, _id: string, id: string) => answers[id]!;
+  await draft.verify(check, "session", "session", refresh);
+  expect(draft.text).toBe("second");
+  answers[first.id] = "rejected";
+  await draft.verify(check, "session", "session", refresh);
+  expect([draft.text, draft.unsent.map((message) => message.text)]).toEqual(["second", ["first"]]);
+
+  // Changing places keeps the key of the one put aside, too.
+  draft.restore(first.id);
+  expect([draft.text, draft.unsent.map((message) => message.id)]).toEqual(["first", [second.id]]);
+  draft.restore(second.id);
+  const again = sending(draft);
+  expect([again.id, again.input.resend, again.input.text]).toEqual([second.id, true, "second"]);
+  await again.accept();
+  expect(draft.unsent.map((message) => message.text)).toEqual(["first"]);
+});
+
+test("a resend that fails before leaving the phone keeps the original key", async () => {
+  const draft = new MobileMessageDraft();
+  draft.edit("first");
+  const first = sending(draft);
+  first.show();
+  await first.lose();
+  await draft.verify(async () => "missing", "session", "session", refresh);
+  const again = sending(draft);
+  // The transcript still has the earlier attempt, so the message moves there at once.
+  expect(again.show()).toBe(true);
+  await again.fail();
+  expect(draft.text).toBe("first");
+  const third = sending(draft);
+  expect([third.id, third.input.resend]).toEqual([first.id, true]);
+  await third.accept();
+});
+
+test("a chosen Goal is not attached to a late unsent message", async () => {
+  const draft = new MobileMessageDraft();
+  draft.edit("first");
+  const first = sending(draft);
+  first.show();
+  const goal = { action: "create" as const, revision: "r" };
+  draft.setGoal(goal);
+  await first.refuse();
+  expect([draft.text, draft.goalInput, draft.unsent.length]).toEqual(["", goal, 1]);
+  draft.edit("reach it");
+  draft.restore(first.id);
+  expect([draft.text, draft.goalInput]).toEqual(["first", undefined]);
+  expect(draft.unsent).toMatchObject([{ text: "reach it", goalInput: goal }]);
+});
+
+test("a resend whose model was changed is another message under another key", async () => {
+  const draft = new MobileMessageDraft();
+  draft.edit("first");
+  const first = sending(draft);
+  first.show();
+  await first.lose();
+  await draft.verify(async () => "missing", "session", "session", refresh);
+  draft.model = { kind: "external", id: "codex:model", label: "Codex" };
+  const again = sending(draft);
+  expect([again.id === first.id, again.input.resend, again.input.modelKey]).toEqual([
+    false,
+    undefined,
+    "codex:model",
+  ]);
+  expect(draft.holds(first.id)).toBe(true);
+  await again.accept();
+});
+
+test("an unsent message can be dropped, or turn out to be queued after all", async () => {
+  const draft = new MobileMessageDraft();
+  const image = picture("one");
+  draft.edit("first");
+  draft.addAttachments([image]);
+  const first = sending(draft);
+  first.show();
+  await first.lose();
+  draft.edit("second");
+  await draft.verify(async () => "missing", "session", "session", refresh);
+  expect(draft.unsent).toHaveLength(1);
+  const app = { activeSessionId: "session", chat: {} as never };
+  const row = { id: first.id, status: "queued" as const };
+  expect(draft.reconcile({ ...app, turnQueue: queue([row]) }, "session")).toBe(true);
+  expect([draft.unsent, draft.text]).toEqual([[], "second"]);
+  expect(image.dispose).toHaveBeenCalledTimes(1);
+
+  const other = sending(draft);
+  other.show();
+  await other.lose();
+  draft.edit("third");
+  await draft.verify(async () => "missing", "session", "session", refresh);
+  draft.discard(other.id);
+  expect([draft.unsent, draft.text, draft.holds(other.id)]).toEqual([[], "third", true]);
 });
 
 test("a missing receipt offers the original for a manual resend under its key, never over a newer draft", async () => {
@@ -144,14 +299,22 @@ test("a missing receipt offers the original for a manual resend under its key, n
   const check = async () => (asked++ ? ("unknown" as const) : ("missing" as const));
   draft.edit("newer");
   await draft.verify(check, "session", "session", refresh);
-  expect([draft.text, draft.holds(first.id)]).toEqual(["newer", false]);
+  // It is offered beside the composer, so the transcript no longer calls it unconfirmed.
+  expect([draft.text, draft.unsent.map((message) => message.id), draft.holds(first.id)]).toEqual([
+    "newer",
+    [first.id],
+    true,
+  ]);
   draft.edit("");
   await draft.verify(check, "session", "session", refresh);
   expect(asked).toBe(1);
-  expect([draft.text, draft.awaitingReceipt, draft.holds(first.id)]).toEqual([
+  expect(draft.text).toBe("");
+  draft.restore(first.id);
+  expect([draft.text, draft.awaitingReceipt, draft.holds(first.id), draft.unsent]).toEqual([
     "first",
     false,
     true,
+    [],
   ]);
   const again = sending(draft);
   expect([again.id, again.input.resend, again.input.checkOnly]).toEqual([
@@ -162,7 +325,7 @@ test("a missing receipt offers the original for a manual resend under its key, n
   await again.accept();
 });
 
-test("text edited while the message leaves is the next draft and is not duplicated on refusal", async () => {
+test("text edited while the message leaves is the next draft; a refusal keeps both", async () => {
   const draft = new MobileMessageDraft();
   draft.edit("first");
   const first = sending(draft);
@@ -170,7 +333,10 @@ test("text edited while the message leaves is the next draft and is not duplicat
   first.show();
   expect(draft.text).toBe("first, reworded");
   await first.refuse();
-  expect(draft.text).toBe("first, reworded");
+  expect([draft.text, draft.unsent.map((message) => message.text)]).toEqual([
+    "first, reworded",
+    ["first"],
+  ]);
 });
 
 test("a refusal that arrives while the next message leaves waits, and loses neither one's files", async () => {
@@ -186,7 +352,11 @@ test("a refusal that arrives while the next message leaves waits, and loses neit
   const second = sending(draft);
   await draft.verify(async () => "rejected", "session", "session", refresh);
   expect([draft.text, second.input.attachments.length]).toEqual(["second", 1]);
+  // The composer is taken; the message waits beside it.
+  draft.restore(first.id);
+  expect(draft.text).toBe("second");
   await second.accept();
+  draft.restore(first.id);
   expect([draft.text, draft.attachments]).toEqual(["first", [image]]);
   expect(image.dispose).not.toHaveBeenCalled();
 });

@@ -13,6 +13,7 @@ mock.module("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => 
 const t: PhoneTranslate = (key, args) => phoneTranslate("zh", key, args);
 mock.module("../src/phone-language", () => ({ usePhoneLanguage: () => ({ language: "zh", t }) }));
 const { CommandSuggestions, SessionChatControls } = await import("../src/SessionChatControls");
+const { UnsentMessages } = await import("../src/UnsentMessages");
 const target = { kind: "work", id: "current" } as const;
 
 let root: Root;
@@ -85,6 +86,39 @@ test("the candidate shows its command, title, description and source only for th
   expect(onChange).toHaveBeenCalledTimes(1);
   await draw(target);
   expect(ui.text()).toBe("");
+});
+
+test("a message the computer refused is shown beside the next one, and can be put back or dropped", async () => {
+  const ui = screen();
+  const draft = new MobileMessageDraft();
+  const onChange = mock(() => {});
+  const draw = () => ui.draw(React.createElement(UnsentMessages, { draft, onChange }));
+  const refuse = async (text: string, next: string) => {
+    draft.edit(text);
+    await draft.send(
+      async (input) => {
+        draft.project(new Set([input.clientMessageId!]));
+        draft.edit(next);
+        input.onRetired?.();
+        return false;
+      },
+      "current",
+      () => {},
+    );
+    await draw();
+  };
+  await draw();
+  expect(ui.text()).toBe("");
+  await refuse("first", "second");
+  expect(ui.text()).toContain("未发送：first");
+  await ui.press("放回输入框");
+  expect(draft.text).toBe("first");
+  await draw();
+  expect(ui.text()).toContain("未发送：second");
+  await ui.press("丢弃这条未发送的消息");
+  await draw();
+  expect([ui.text(), draft.text]).toEqual(["", "first"]);
+  expect(onChange).toHaveBeenCalledTimes(2);
 });
 
 test("approval requires the current Host selection and a fresh confirmation before requesting full access", async () => {
@@ -209,7 +243,9 @@ for (const runtime of ["native", "codex", "claude-code"] as const)
       refreshRuntimeModels: () => {},
       composerCatalog: {
         target,
-        models: [{ id: "device", label: "Device default", revision: "e".repeat(64), sessionEffort: "low" }],
+        models: [
+          { id: "device", label: "Device default", revision: "e".repeat(64), sessionEffort: "low" },
+        ],
       },
     };
     const draw = () =>
