@@ -20,10 +20,10 @@ export function nativeExternalGoals(deps: {
   documentSignal(window: BrowserWindow): AbortSignal;
   watchOwner(id: string, ownerId: number): { signal: AbortSignal; release(): void };
   call: CallShellBusiness;
-  /** The Host's decision of this Session's permission and model. */
+  /** The Host's decision of permission and model, as for any other turn of the Session. */
   admitRun: AdmitRun;
   runtime(): ExternalRuntimeControl | null;
-  mirror: Pick<ExternalRuntimeMirror, "hasSession">;
+  mirror: Pick<ExternalRuntimeMirror, "hasSession" | "isRunActive">;
   hasWorker(): boolean;
   onGoalRead(id: string): void;
 }): ExternalGoalRpcHandler {
@@ -104,24 +104,30 @@ export function nativeExternalGoals(deps: {
             extendGoal: service.extendGoal,
           }),
           async prepareResume(id, caller) {
-            if (await service.canResumeGoal(id, caller)) return;
+            // A running turn owns its settings; the Goal continues beside it.
+            if (deps.mirror.isRunActive(id) && (await service.canResumeGoal(id, caller))) return;
             const initial = await deps.call(
               "goals/resume",
               { sessionId: id, includeContext: true },
               signal,
             );
             check();
-            // The Session's stored permission, as for a message sent from the
-            // composer. The turn itself compares both and refuses a mismatch.
             const settings = await deps.admitRun({
               sessionId: id,
               version: 3,
               requested: { model: initial.modelKey },
+              created: { mainRoot: initial.mainRoot },
             });
             check();
-            const modelKey = settings.admission.modelCleared
-              ? ""
-              : (settings.admission.model ?? initial.modelKey);
+            const { admission } = settings;
+            if (admission.planMode) throw Error("计划模式下不能继续目标，请先切换权限模式。");
+            const modelKey =
+              admission.modelExplicit || admission.modelCleared
+                ? (admission.model ?? "")
+                : initial.modelKey;
+            const permissionMode = externalPermissionMode(admission.permissionMode);
+            if (await service.canResumeGoal(id, caller, { modelKey, permissionMode })) return;
+            check();
             const model = parseExternalRuntimeModelKey(modelKey);
             if (!model || model.runtimeId) throw Error("External goal model unavailable");
             let projectBound = initial.projectBound;
@@ -133,8 +139,7 @@ export function nativeExternalGoals(deps: {
               cwd: initial.cwd,
               mainRoot: initial.mainRoot,
               initialContext: initial.initialContext,
-              permissionMode: externalPermissionMode(settings.admission.permissionMode),
-              planMode: settings.admission.planMode,
+              permissionMode,
               hasGoal: true,
               ownerWebContentsId: ownerId,
               async authorize() {

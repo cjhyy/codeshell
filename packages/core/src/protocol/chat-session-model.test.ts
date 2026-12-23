@@ -382,9 +382,15 @@ it("a failed conditional Goal does not borrow prior turns or enter the next mode
       cold: JSON.stringify(cold.toMessages()).includes(text),
     }).toEqual({ turns: 0, receipt: 0, leaked: false, cold: false });
     expect(failed.reason).toBe("model_error");
+    // The ordinary message resumed the paused Goal, which then used up its one turn.
+    expect(desktop.readSessionState(id)?.goalLifecycle).toMatchObject({
+      goalId: "other",
+      revision: 2,
+      terminal: { reason: "max_turns_exhausted" },
+    });
     const retry = await session.enqueueTurn(text, {
       goal: text,
-      mobileGoalBase: { goalId: "other", revision: 1 },
+      mobileGoalBase: null,
       clientMessageId: "new-intent",
       sessionInputToken: "fresh",
     });

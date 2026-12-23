@@ -85,6 +85,7 @@ export interface GoalControlApi {
       | "turn_limit"
       | "no_progress"
       | "user_stop"
+      | "start_failed"
       | "user";
     revision?: number;
     /** When the objective was set (epoch ms). */

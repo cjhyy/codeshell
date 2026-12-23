@@ -256,7 +256,6 @@ export const chat = {
         onTitle: "Goal 模式:把这条消息当目标,跑到完成为止(危险操作仍按权限处理)",
         offTitle: "Goal 模式(关):点亮后设目标,agent 跑到完成为止",
         barActive: "进行中的目标",
-        barPaused: "已暂停的目标",
         barWaiting: "等待你的回复",
         barWaitingHint: "目标在等你回答这个问题，回复后才会继续：",
         barReplyPending: "回复待发送",
@@ -279,17 +278,24 @@ export const chat = {
         replyRecommended: "推荐",
         replyShowMore: "展开说明",
         replyShowLess: "收起",
-        barPausedHint: "目标已暂停，不会自动继续。点击恢复后接着推进。",
-        continueFailed: "目标没能自动继续，可暂停后再恢复来重试",
+        barStarting: "正在启动…",
+        barBackground: "等待后台任务",
+        barStopped: "目标已停止",
+        barStoppedHint: "现在没有在运行，也不会自动继续。点击继续或发一条消息，就接着推进。",
+        barResultsReady: "后台结果已就绪",
+        stop: {
+          time_budget: "时间预算用完",
+          token_budget: "用量预算用完",
+          turn_limit: "达到继续次数上限",
+          no_progress: "连续几轮没有进展",
+          start_failed: "启动失败",
+        },
+        stopTurnFailed: "本轮出错",
+        resumeFailed: "目标没能启动：{error}",
+        continueFailed: "目标没能自动继续，点击继续或发一条消息可以重试",
         barPausedBusy: "已暂停的目标 · 当前这轮不属于它",
         barPausedBusyHint:
           "目标仍是暂停的：正在跑的这一轮只处理你刚发的消息，不推进目标。点击恢复才会接着推进。",
-        barLimitPaused: "目标已停下（设定的预算用完）",
-        barLimitPausedHint:
-          "这个目标设定的预算用完了，现在没有在运行。发一条消息或点击恢复，就开始新的一轮。",
-        barBlocked: "目标卡住了（连续几轮没有进展）",
-        barBlockedHint:
-          "连续几轮没有新的进展，已停止自动继续，现在没有在运行。发一条消息告诉它怎么往下做，或点击恢复再试。",
         barElapsed: "目标已设置 {elapsed}",
         barActiveTime: "第 {round} 轮 · {elapsed}",
         barActiveTimeHint:
@@ -679,7 +685,6 @@ export const chat = {
           "Goal mode: treat this message as a goal and run until done (dangerous actions still respect permissions)",
         offTitle: "Goal mode (off): turn on to set a goal and let the agent run until done",
         barActive: "Active goal",
-        barPaused: "Paused goal",
         barWaiting: "Waiting for your reply",
         barWaitingHint: "The goal is waiting for your answer before it continues:",
         barReplyPending: "Reply pending",
@@ -703,18 +708,25 @@ export const chat = {
         replyRecommended: "Recommended",
         replyShowMore: "Show details",
         replyShowLess: "Show less",
-        barPausedHint:
-          "This goal is paused and will not continue on its own. Resume it to keep going.",
-        continueFailed: "The goal could not continue on its own. Pause and resume it to retry",
+        barStarting: "Starting…",
+        barBackground: "Waiting for background work",
+        barStopped: "Goal stopped",
+        barStoppedHint:
+          "Nothing is running and it will not continue on its own. Resume it or send a message to keep going.",
+        barResultsReady: "background results are ready",
+        stop: {
+          time_budget: "time budget used up",
+          token_budget: "token budget used up",
+          turn_limit: "turn limit reached",
+          no_progress: "no progress for several turns",
+          start_failed: "could not start",
+        },
+        stopTurnFailed: "the last turn failed",
+        resumeFailed: "The goal could not start: {error}",
+        continueFailed: "The goal could not continue on its own. Resume it or send a message to retry",
         barPausedBusy: "Paused goal · this turn is not part of it",
         barPausedBusyHint:
           "The goal is still paused: the running turn only handles the message you sent. Resume the goal to keep it going.",
-        barLimitPaused: "Goal stopped (its budget ran out)",
-        barLimitPausedHint:
-          "The budget set for this goal ran out and nothing is running. Send a message or resume to start a new round.",
-        barBlocked: "Goal blocked (no progress for several turns)",
-        barBlockedHint:
-          "Several turns in a row made no progress, so it stopped continuing on its own. Send a message to steer it, or resume to try again.",
         barElapsed: "Goal set {elapsed} ago",
         barActiveTime: "Turn {round} · {elapsed}",
         barActiveTimeHint:

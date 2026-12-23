@@ -28,6 +28,7 @@ import { PermissionPill, type PermissionMode } from "./chat/PermissionPill";
 import { RunPermissionProfileButton } from "./chat/RunPermissionProfileButton";
 import { GoalToggle } from "./chat/GoalToggle";
 import { GoalBar } from "./chat/GoalBar";
+import type { GoalActivity } from "./messages/session/background";
 import { goalReplyKey } from "../shared/goal-questions";
 import { goalQuestionOf } from "./goalClock";
 import { ModelPill, type ModelOption } from "./chat/ModelPill";
@@ -261,6 +262,7 @@ interface Props {
   activeGoal?: ActiveGoal | null;
   /** A Goal control is in flight; the bar's controls stay disabled. */
   goalPending?: boolean;
+  goalActivity?: GoalActivity;
   onUpdateGoal?: (objective: string) => void;
   onGoalPausedChange?: (paused: boolean) => void;
   onDeleteGoal?: () => void;
@@ -386,6 +388,7 @@ export function ChatView({
   onGoalToggle,
   activeGoal,
   goalPending,
+  goalActivity,
   onUpdateGoal,
   onGoalPausedChange,
   onDeleteGoal,
@@ -2102,8 +2105,9 @@ export function ChatView({
               : isNewChat
                 ? "w-full min-w-0 max-w-2xl shrink-0 p-3"
                 : cn(
-                    "min-w-0 shrink-0 p-3",
-                    variant === "main" ? "mx-auto w-full max-w-3xl" : "max-w-full",
+                    "min-w-0 shrink-0 px-4 py-3",
+                    // The same column as the messages above.
+                    variant === "main" ? "mx-auto w-full max-w-4xl" : "max-w-full",
                   ),
           )}
         >
@@ -2155,6 +2159,7 @@ export function ChatView({
               goal={activeGoal}
               busy={busy}
               pending={goalPending}
+              activity={goalActivity}
               onUpdate={onUpdateGoal}
               onPausedChange={onGoalPausedChange}
               onDelete={onDeleteGoal}

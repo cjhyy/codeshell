@@ -640,8 +640,8 @@ test("turn process and first expanded tool keep their nodes when a second stream
     tool("b", "commandExecution", { command: "pwd" }),
   ]).open.turns[0]!.items!.at(-1)!;
   await act(async () => f.send("session-v2/item/started", { item: other }));
-  expect(content(f.find("data-process")[0])).toContain("pwd");
-  // Open, the group leaves the command to the row below it.
+  // Open, both headers leave the command to the row below them.
+  expect(content(f.find("data-process")[0])).toBe("处理中");
   expect(content(f.find("data-disclosure", "operations")[0])).toBe("已处理 2 条命令");
   expect(f.find("data-process")[0] === header).toBe(true);
   expect(f.find("data-item-id", "a")[0] === old).toBe(true);
@@ -1321,7 +1321,7 @@ test("background agents expose live status by work id, then a UTF-8 bounded prev
   ).toBe(false);
 });
 
-test("a finished background launch folds into the process, flags its failure and does not inflate the duration", async () => {
+test("a finished background launch folds into the process, leaves its failure to its own row and does not inflate the duration", async () => {
   const f = await mount([
     { ...user("input"), timestamp: 1000 },
     { ...tool("cmd", "commandExecution", { command: "check" }), timestamp: 2000 },
@@ -1348,11 +1348,46 @@ test("a finished background launch folds into the process, flags its failure and
   expect(f.find("data-item-id", "cmd")).toHaveLength(0);
   expect(f.find("data-item-id", "other")).toHaveLength(0);
   expect(content(f.find("data-process-summary")[0])).toBe("· 2 条命令");
-  expect(content(f.find("data-process-failed")[0])).toBe("· 1 项失败");
+  expect(content(f.find("data-process")[0])).not.toContain("失败");
   await f.click("data-process");
   expect(f.find("data-item-id", "cmd")).toHaveLength(1);
   expect(f.text()).toContain("失败");
   expect(f.find("data-process-summary")).toHaveLength(0);
+});
+
+test("the collapsed command count stays the same while a long turn's items load", async () => {
+  const frames = [
+    user("input"),
+    ...["a", "b", "c", "d"].flatMap((id) => [
+      tool(id, "commandExecution", { command: id }),
+      result(id, "no match", { isError: true }),
+    ]),
+    done("answer"),
+  ];
+  const { open } = project(frames),
+    turn = open.turns[0]!,
+    items = turn.items!;
+  const f = await mount(frames, {
+    "session-v2/sessions/open": () => ({
+      ...open,
+      turns: [
+        {
+          ...turn,
+          itemsView: "summary",
+          items: items.filter((i) => i.type !== "commandExecution"),
+        },
+      ],
+    }),
+    "session-v2/items/list": ({ cursor }: { cursor?: string }) => {
+      const rows = items.filter((i) => i.type === "commandExecution");
+      return cursor ? { data: rows.slice(2) } : { data: rows.slice(0, 2), nextCursor: "next" };
+    },
+  });
+  for (let page = 0; page < 2; page++) {
+    await f.click("data-load-items");
+    expect(content(f.find("data-process-summary")[0])).toBe("· 4 条命令");
+    expect(content(f.find("data-process")[0])).not.toContain("失败");
+  }
 });
 
 test.each([
@@ -1384,11 +1419,19 @@ test.each([
   },
 );
 
-test("a collapsed process hides every segment, memory notice and finished tool behind one header", async () => {
+test("a collapsed process hides every segment behind one header, and a recalled memory is named once", async () => {
   const f = await mount([
     user("检查"),
     { type: "memory_recalled", name: "偏好" },
-    tool("one"),
+    {
+      type: "tool_use_start",
+      toolCall: {
+        id: "one",
+        toolName: "MemoryRead",
+        presentation: "toolCall",
+        args: { scope: "user", name: "偏好" },
+      },
+    },
     result("one", "ok"),
     { type: "steer_injected", text: "也看导出" },
     { type: "memory_recalled", name: "约定" },
@@ -1402,26 +1445,16 @@ test("a collapsed process hides every segment, memory notice and finished tool b
       .find("data-item-type")
       .map((n) => props(n)["data-item-type"])
       .filter((type) => type !== "agentMessage");
-  // Collapsed: one frame, no notices or tools, the steer stays in place.
+  // Collapsed: one frame, no tools, the steer stays in place.
   expect(frames()).toHaveLength(1);
-  expect(f.text()).not.toContain("已回忆");
   expect(order()).toEqual(["userMessage", "userMessage"]);
-  expect(content(f.find("data-process-summary")[0])).toBe("· 2 条命令 · 回忆 2 次");
-  expect(f.find("data-process-failed")).toHaveLength(0);
+  expect(content(f.find("data-process-summary")[0])).toBe("· 2 条命令");
   expect(f.text().split("也看导出")).toHaveLength(2);
-  // Expanded: the original order, notices inside the process frames.
+  // Expanded: the original order. The read names its memory, with no second row.
   await f.click("data-process");
   expect(frames()).toHaveLength(2);
-  expect(order()).toEqual([
-    "userMessage",
-    "notice",
-    "toolCall",
-    "userMessage",
-    "notice",
-    "toolCall",
-  ]);
-  for (const notice of f.find("data-item-type", "notice"))
-    expect(frames().some((frame) => all(frame).includes(notice))).toBe(true);
+  expect(order()).toEqual(["userMessage", "toolCall", "userMessage", "toolCall"]);
+  expect(content(f.find("data-item-id", "one")[0])).toContain("MemoryRead · 偏好");
   expect(f.find("data-process-summary")).toHaveLength(0);
 });
 
@@ -1714,4 +1747,44 @@ test("Goal 续跑按钮只作用于状态中仍在运行的相同修订", async 
   await act(async () => status(3));
   await act(async () => click());
   expect(calls).toHaveLength(1);
+});
+
+test("background work stays listed after the last turn, with the turn's own time and usage above it", async () => {
+  const start = (id: string): Frame => ({
+    type: "background_work_started",
+    workId: id,
+    toolCallId: "call-" + id,
+    workKind: "cc",
+    description: "审查 " + id,
+    background: true,
+    cli: "claude-code",
+    timestamp: 1000,
+  });
+  const f = await mount([
+    user("input"),
+    start("a"),
+    start("b"),
+    {
+      ...work("a", { description: "审查 a", finalText: "## 结论\n通过", enqueuedAt: 62_000 }),
+      timestamp: 62_000,
+    },
+    done("reply", {
+      completionKind: "background_wait",
+      durationMs: 61_000,
+      usage: { promptTokens: 2000, cacheReadTokens: 1000 },
+    }),
+  ]);
+  const list = f.find("data-background-tasks")[0];
+  expect(content(list)).toContain("后台任务 · 1 运行中 · 1 已完成");
+  expect(content(list)).toContain("claude-code · 审查 a");
+  expect(content(list)).toContain("1m 1s");
+  expect(content(f.find("data-turn-totals")[0])).toBe(
+    "本轮用时 1m 1s · 用量 2.0k（其中缓存 1.0k）",
+  );
+  expect(f.text()).not.toContain("等待后台任务");
+  // The card's preview reads as text, not as Markdown source.
+  expect(f.text()).toContain("结论");
+  expect(f.text()).not.toContain("##");
+  await f.click("data-disclosure", "backgroundTask");
+  expect(content(f.find("data-background-tasks")[0])).toContain("通过");
 });

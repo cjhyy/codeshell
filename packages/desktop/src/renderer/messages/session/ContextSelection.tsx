@@ -109,7 +109,7 @@ export function useContextSelection(state: SessionState) {
   return {
     header: (
       <div className="shrink-0 border-b border-border/60 bg-card/40 px-4 py-3">
-        <div className="mx-auto flex max-w-3xl items-start gap-3">
+        <div className="mx-auto flex max-w-4xl items-start gap-3">
           <span className="flex size-9 shrink-0 items-center justify-center rounded-xl border border-primary/10 bg-primary/5 text-primary">
             <Forward size={17} aria-hidden="true" />
           </span>
@@ -202,7 +202,7 @@ export function useContextSelection(state: SessionState) {
     },
     footer: (
       <div className="cs-context-selection-footer shrink-0 border-t border-border/60 bg-card/50 px-4 py-3">
-        <div className="mx-auto max-w-3xl">
+        <div className="mx-auto max-w-4xl">
           {selectionError && (
             <div
               className="mb-3 max-h-20 overflow-y-auto rounded-xl border border-status-err/20 bg-status-err/5 px-3 py-2 text-xs leading-5 text-status-err [overflow-wrap:anywhere]"

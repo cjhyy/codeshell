@@ -494,6 +494,7 @@ describe("Engine tool run yield gating", () => {
           {
             type: "turn_complete",
             reason: "completed",
+            usage: result.usage,
             text: result.text,
             // Only a top-level run reports an outcome.
             ...(label === "subagent"
@@ -542,6 +543,7 @@ describe("Engine tool run yield gating", () => {
         {
           type: "turn_complete",
           reason: "completed",
+          usage: result.usage,
           text: result.text,
           outcome: { didWork: true, backgroundPending: false },
         },

@@ -301,23 +301,10 @@ export class ExternalRuntimeGoals {
   }
 
   /**
-   * A pause the user did not ask for: a budget or limit ran out, or the Goal
-   * made no progress. The paused record says why, so this holds across a
-   * restart. Only a record written before the reason was persisted falls back
-   * to the run that ended on `limit_stop`.
-   */
-  private isLimitPause(sessionId: string, goal: GoalConfig): boolean {
-    if (goal.pauseReason !== undefined)
-      return goal.pauseReason !== "user" && goal.pauseReason !== "user_stop";
-    return this.manager.readSessionState(sessionId)?.lastCompletionKind === "limit_stop";
-  }
-
-  /**
    * `userMessage`: this run carries a message somebody sent (typed, or passed
-   * on by Mimi), not an automatic continuation. Such a message resumes a Goal
-   * that a limit paused, with fresh limits, through the same revisioned
-   * control as an explicit Resume. A pause the user asked for stays paused,
-   * and the message then runs as an ordinary turn (as in the native engine).
+   * on by Mimi), not an automatic continuation. Such a message resumes a
+   * stopped Goal, whatever stopped it, with fresh limits and through the same
+   * revisioned control as an explicit Resume (as in the native engine).
    */
   start(
     sessionId: string,
@@ -336,14 +323,13 @@ export class ExternalRuntimeGoals {
       userMessage &&
       explicit === undefined &&
       stored?.paused &&
-      this.isLimitPause(sessionId, stored) &&
       this.update(sessionId, {
         paused: false,
         expectedGoalId: stored.goalId!,
         expectedRevision: stored.revision!,
       }).updated
     ) {
-      // The limit pause is over; a later pause of this Goal is judged afresh.
+      // The pause is over; a later pause of this Goal is judged afresh.
       this.manager.updateSessionState(sessionId, { lastCompletionKind: undefined });
       stored = this.read(sessionId);
     }

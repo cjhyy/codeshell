@@ -1,6 +1,7 @@
+import { useT } from "../i18n/I18nProvider";
+import { goalActivity, type GoalActivity } from "../messages/session/background";
 import { reviewSessionChange } from "../messages/session/review";
 import type { AskUserMessage } from "../types";
-import { describeActivity } from "../topbar/liveActivity";
 import { useWorkbenchOverview } from "./useWorkbenchOverview";
 
 import React, { useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -147,6 +148,14 @@ export function useWorkbenchFeed(controls: Controls) {
     () => (contextJson ? (JSON.parse(contextJson) as WorkbenchContext) : undefined),
     [contextJson],
   );
+  // Whether something still drives the Goal: the Session's own turns and work.
+  const { t } = useT();
+  const goalActivityJson = useSyncExternalStore(observe, () => {
+    if (!client || !sessionId || pending || client.selectedSessionId !== sessionId) return "";
+    const state = client.current?.state;
+    if (state?.session?.sessionId !== sessionId || state.session.projectId !== projectId) return "";
+    return state.hasNewer ? "" : JSON.stringify(goalActivity(state));
+  });
   // Bind interactive controls to the same live waiters as the item cards.
   // The separate approval channel owns the command payload, never history.
   function liveActions() {
@@ -370,7 +379,11 @@ export function useWorkbenchFeed(controls: Controls) {
                         data-session-activity=""
                         className="px-4 py-1 text-sm font-medium text-muted-foreground motion-safe:animate-pulse"
                       >
-                        {describeActivity(overview.activity)}
+                        {t(
+                          overview.activity.lastTool
+                            ? "misc.activity.working"
+                            : "misc.activity.thinking",
+                        )}
                       </div>
                       {trailing}
                     </>
@@ -389,6 +402,7 @@ export function useWorkbenchFeed(controls: Controls) {
     actionable,
     questions,
     context,
+    goalActivity: goalActivityJson ? (JSON.parse(goalActivityJson) as GoalActivity) : undefined,
     offline: !!window.codeshell.sessionV3 && !hello,
   };
 }

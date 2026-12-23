@@ -1493,7 +1493,8 @@
                             "token_budget",
                             "turn_limit",
                             "no_progress",
-                            "user_stop"
+                            "user_stop",
+                            "start_failed"
                           ]
                         },
                         "progress": {

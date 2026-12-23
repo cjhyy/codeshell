@@ -279,7 +279,18 @@ describe("finalizeRunSuccess", () => {
           singleTurnCacheReadTokens: 2550,
           singleTurnCacheCreationTokens: 120,
         },
-        { type: "turn_complete", reason, text: "done" },
+        {
+          type: "turn_complete",
+          reason,
+          text: "done",
+          usage: {
+            promptTokens: 3400,
+            completionTokens: 120,
+            totalTokens: 3520,
+            cacheReadTokens: 2550,
+            cacheCreationTokens: 120,
+          },
+        },
       ]);
     },
   );

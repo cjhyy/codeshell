@@ -528,6 +528,7 @@ export class ChatSession {
   updateGoal(patch: {
     objective?: string;
     paused?: boolean;
+    pauseReason?: import("../goal/lifecycle.js").GoalPauseReason;
     expectedGoalId?: string;
     expectedRevision?: number;
   }): import("../goal/lifecycle.js").GoalConfig | undefined {

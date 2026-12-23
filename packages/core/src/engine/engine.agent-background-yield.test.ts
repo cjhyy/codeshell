@@ -207,6 +207,7 @@ describe("Agent background completion boundaries", () => {
           {
             type: "turn_complete",
             reason: "completed",
+            usage: expect.objectContaining({ totalTokens: expect.any(Number) }),
             completionKind: "background_wait",
             text: initial.text,
             outcome: { didWork: true, backgroundPending: true },
@@ -235,6 +236,7 @@ describe("Agent background completion boundaries", () => {
           {
             type: "turn_complete",
             reason: "completed",
+            usage: expect.objectContaining({ totalTokens: expect.any(Number) }),
             completionKind: "background_wait",
             text: initial.text,
             outcome: { didWork: true, backgroundPending: true },
@@ -242,6 +244,7 @@ describe("Agent background completion boundaries", () => {
           {
             type: "turn_complete",
             reason: "completed",
+            usage: expect.objectContaining({ totalTokens: expect.any(Number) }),
             text: result.text,
             // The follow-up run only reports the result. ChatSession marks a
             // real background wake as work; a direct Engine.run has no trigger.
@@ -269,6 +272,7 @@ describe("Agent background completion boundaries", () => {
           {
             type: "turn_complete",
             reason: "completed",
+            usage: expect.objectContaining({ totalTokens: expect.any(Number) }),
             text: result.text,
             outcome: { didWork: true, backgroundPending: false },
           },
@@ -300,6 +304,7 @@ describe("Agent background completion boundaries", () => {
         {
           type: "turn_complete",
           reason: "completed",
+          usage: expect.objectContaining({ totalTokens: expect.any(Number) }),
           completionKind: "background_wait",
           text: initial.text,
           outcome: { didWork: true, backgroundPending: true },

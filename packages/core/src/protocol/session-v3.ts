@@ -602,7 +602,14 @@ export const sessionStatus = z.strictObject({
       paused: z.boolean(),
       setAtMs: time.optional(),
       pauseReason: z
-        .enum(["time_budget", "token_budget", "turn_limit", "no_progress", "user_stop"])
+        .enum([
+          "time_budget",
+          "token_budget",
+          "turn_limit",
+          "no_progress",
+          "user_stop",
+          "start_failed",
+        ])
         .optional(),
       progress: z
         .strictObject({ rounds: count, activeMs: time, runningSinceMs: time.optional() })

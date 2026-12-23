@@ -110,6 +110,7 @@ export class LiveGoalControl {
     patch: {
       objective?: string;
       paused?: boolean;
+      pauseReason?: import("../goal/lifecycle.js").GoalPauseReason;
       expectedGoalId?: string;
       expectedRevision?: number;
     },
