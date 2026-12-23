@@ -72,7 +72,13 @@ type InputServices = {
   roomRecovery: RoomRecovery;
   composerGeneration?: number;
   sessionReads: MobileSessionReads;
-  queueWork?: (sessionId: string, inputId: string, text: string, payload: object) => Promise<boolean>;
+  queueWork?: (
+    sessionId: string,
+    inputId: string,
+    text: string,
+    payload: object,
+    resend?: boolean,
+  ) => Promise<boolean>;
   socket: RemoteSocket;
   setNotice(message: string, inputId?: string): void;
   beginMobileUpload(
@@ -388,13 +394,23 @@ export async function sendMobileInput(
       };
       if (queueWork && !input.command && !input.goalInput) {
         sessionReads.assertInputScope(workScope);
-        if (await queueWork(workScope.sessionId, clientMessageId, text, payload)) return true;
+        if (await queueWork(workScope.sessionId, clientMessageId, text, payload, input.resend))
+          return true;
       }
       const receipt = await sessionReads.submitInput(workScope, clientMessageId, payload, input.resend);
       return finishWorkInput(receipt);
     } catch (error) {
       const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
       if (error instanceof MobileInputNotSent) return rejectLocal(error.key);
+      if (code === sessionInputConflict && input.resend) {
+        // The key is taken: the original can have arrived after all. Read what became of it.
+        try {
+          const receipt = await sessionReads.recheckInput(workScope, clientMessageId);
+          return finishWorkInput(receipt);
+        } catch {
+          return uncertainInput();
+        }
+      }
       if (code === -32602 || code === sessionInputConflict)
         return reject(error instanceof Error ? error.message : String(error));
       return uncertainInput();

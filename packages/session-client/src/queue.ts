@@ -52,12 +52,12 @@ export class SessionQueue {
 
   get state(): QueueSnapshot | undefined { return this.snapshot; }
 
-  private async request(action: QueueAction, port = this.port) {
+  private async request(action: QueueAction, port = this.port, resend = false) {
     // A view can go away while its connection still owns a claim. Closing
     // the view stops new work, but cannot strand that claim on the Host.
     const bound = () => port && port === this.port && port === this.client.hello && this.authorized();
     if (!bound() || (this.disposed && action.kind !== "resolve")) throw Error("Queue binding changed");
-    const { token, ...next } = await this.client.queue(this.sessionId, action);
+    const { token, ...next } = await this.client.queue(this.sessionId, action, resend);
     if (!bound()) throw Error("Queue binding changed");
     if (this.disposed) {
       if (action.kind === "claim" || action.kind === "resolve") return token;
@@ -106,14 +106,16 @@ export class SessionQueue {
     return { generation: this.snapshot.generation, expected: this.snapshot.version };
   }
 
-  private async edit(action: QueueAction, port = this.port) {
-    try { return await this.request(action, port); }
+  private async edit(action: QueueAction, port = this.port, resend = false) {
+    try { return await this.request(action, port, resend); }
     catch (error) { void this.refresh(); throw error; }
   }
 
-  async enqueue(item: Enqueue["item"], priority?: "goal") {
+  /** `resend`: a person is sending a missing input again under its own key. */
+  async enqueue(item: Enqueue["item"], priority?: "goal", resend = false) {
     if (!this.snapshot) await this.refresh();
-    await this.edit({ kind: "enqueue", generation: this.require().generation, item, priority });
+    await this.edit(
+      { kind: "enqueue", generation: this.require().generation, item, priority }, this.port, resend);
   }
   async cancel(id: string) { await this.edit({ kind: "cancel", id, ...this.require() }); }
   async retry(id: string) { await this.edit({ kind: "retry", id, ...this.require() }); }

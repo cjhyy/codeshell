@@ -1782,12 +1782,12 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
           roomRecovery,
           composerGeneration,
           sessionReads,
-          queueWork: async (id, key, text, payload) => {
+          queueWork: async (id, key, text, payload, resend) => {
             const queue = workQueueRef.current;
             const snapshot = queue.state;
             if (!workSelectionRunning(sessionReads.getSnapshot().selection, id) &&
                 !(snapshot?.sessionId === id && (snapshot.paused || snapshot.items.some(i => i.status !== "rejected")))) return false;
-            return queue.enqueue(id, key, text, payload);
+            return queue.enqueue(id, key, text, payload, resend);
           },
           socket,
           setNotice,

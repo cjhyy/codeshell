@@ -456,13 +456,15 @@ export class SessionClient {
       if (!group.size) this.queueListeners.delete(sessionId);
     };
   }
-  async queue(sessionId: string, action: QueueAction): Promise<QueueSnapshot> {
+  /** `resend` marks an enqueue as a person sending a missing input again. */
+  async queue(sessionId: string, action: QueueAction, resend = false): Promise<QueueSnapshot> {
     const c = this.connection();
     check(!this.isRevoked(sessionId) && c.has("session-v2/sessions/updateSettings"));
+    const settle = this.inputs.queueing(c.hostId, sessionId, action, resend);
     const result = await c.wire.request("session-v2/sessions/queue", { hostId: c.hostId, sessionId, action });
     check(c === this.link && !this.isRevoked(sessionId) &&
       result.hostId === c.hostId && result.sessionId === sessionId, "Queue binding changed");
-    this.inputs.retries.observe(action, result);
+    settle(result);
     return result;
   }
   /** Binding-dependent reads are intentionally independent of model discovery. */

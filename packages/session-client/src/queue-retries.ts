@@ -35,7 +35,9 @@ export class QueueRetries {
       if (!sessionId || retry.sessionId === sessionId) this.pending.delete(key);
   }
 
-  observe(action: QueueAction, result: QueueSnapshot) {
+  /** `resent`: this enqueue is a person sending again an input the Host has no
+   * receipt for. Any other enqueue is a first send and grants nothing. */
+  observe(action: QueueAction, result: QueueSnapshot, resent = false) {
     const { hostId, sessionId, generation, version, token } = result;
     // Another authorized view can cancel an unclaimed retry. Don't keep
     // its text or permit beyond the lifetime of the corresponding item.
@@ -52,14 +54,19 @@ export class QueueRetries {
             (action.kind === "cancel" || retry.token === action.token)) this.pending.delete(key);
       return;
     }
-    if (action.kind !== "retry" && action.kind !== "claim") return;
-    const item = result.items.find(i => i.mine && i.id === action.id);
+    if (action.kind !== "retry" && action.kind !== "claim" && action.kind !== "enqueue") return;
+    const sent = action.kind === "enqueue" ? action.item : undefined;
+    if (sent && !resent) return;
+    const id = action.kind === "enqueue" ? action.item.id : action.id;
+    const item = result.items.find(i => i.mine && i.id === id);
     if (!item || generation !== action.generation) return;
     const key = slot(hostId, sessionId, item.inputId);
     const payload = item.payload && canonical(item.payload);
-    if (action.kind === "retry") {
+    if (action.kind !== "claim") {
       // A rejected input gets a new id, and therefore never matches here.
-      if (item.status === "queued")
+      // A resend counts only if the Host queued exactly what was sent again.
+      if (item.status === "queued" && (!sent || (sent.inputId === item.inputId &&
+          sent.text === item.text && canonical(sent.payload) === canonical(item.payload))))
         this.pending.set(key, { sessionId, generation, version, id: item.id, text: item.text, payload });
       return;
     }

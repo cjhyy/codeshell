@@ -716,6 +716,14 @@ export class MobileSessionReads {
     return receipt;
   }
 
+  /** Read an input's receipt again although its last answer had settled the question. */
+  async recheckInput(scope: Scope, inputId: string) {
+    this.assertInputScope(scope);
+    this.inputs.set(inputId, { ...scope, operationId: inputId, inputId });
+    this.saveInputs();
+    return (await this.recoverInput(scope.sessionId, inputId))!;
+  }
+
   async submitInput(
     scope: Scope,
     inputId: string,

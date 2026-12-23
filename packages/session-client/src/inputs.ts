@@ -8,6 +8,7 @@ import type {
 } from "@cjhyy/code-shell-core/session-v2";
 import { check, code, type Connection } from "./protocol.js";
 import { canonical, QueueRetries } from "./queue-retries.js";
+import type { QueueAction, QueueSnapshot } from "./queue.js";
 
 type Submit = SessionV3Result<"session-v2/sessions/submitInput">;
 type Lookup = SessionV3Params<"session-v2/sessions/getInputReceipt">;
@@ -30,6 +31,25 @@ const key = ({ hostId, projectId, sessionId, inputId, operationId }: SessionInpu
 const identity = (input: SessionInputKey) => JSON.stringify(key(input));
 const requiresClaim = ({ channel }: SessionInput) =>
   channel === "session" || channel === "work" || channel === "mobile";
+/**
+ * What one manual resend may differ in: the permission mode, which the Host
+ * takes from the message it receives, and the ticket of a repeated upload.
+ * Anything else is another input and needs its own key.
+ */
+function mobileIntent({ permissionMode: _mode, attachments, ...content }: SessionInput["input"]) {
+  return canonical({
+    ...content,
+    attachments: Array.isArray(attachments)
+      ? attachments.map((file) => {
+          if (!file || typeof file !== "object" || Array.isArray(file)) return file;
+          const { uploadId: _ticket, ...facts } = file;
+          return facts;
+        })
+      : attachments,
+  });
+}
+const mobileKey = ({ channel, inputId, operationId }: SessionInput) =>
+  channel === "mobile" && inputId === operationId;
 export type OptimisticInput = {
   clientMessageId: string;
   input: SessionInput["input"];
@@ -206,6 +226,40 @@ export class Inputs {
     };
   }
 
+  /** Called before a queue action leaves; the result is applied to the Host's reply. */
+  queueing(hostId: string, sessionId: string, action: QueueAction, resend: boolean) {
+    const inputId =
+      action.kind === "enqueue" ? action.item.inputId : action.kind === "cancel" ? action.id : "";
+    const found = () =>
+      [...this.entries.values()].find(
+        ({ request }) =>
+          mobileKey(request) &&
+          request.hostId === hostId &&
+          request.sessionId === sessionId &&
+          request.inputId === inputId,
+      );
+    // Only an input whose last receipt said the Host has no record of it.
+    const missing = (e?: Entry) =>
+      !!e && !e.local && !e.flight && !e.seen && e.status === "unknown" &&
+      e.result?.receipt.status === "missing";
+    const entry = found();
+    const payload = action.kind === "enqueue" && resend ? action.item.payload : undefined;
+    if (payload && entry)
+      check(mobileIntent(entry.request.input) === mobileIntent(payload), "Input identity conflict");
+    const resent = !!payload && missing(entry);
+    return (result: QueueSnapshot) => {
+      const same = entry && entry === found() && missing(entry);
+      this.retries.observe(action, result, resent && !!same);
+      if (!same) return;
+      // From here on this key means what the Host queued under it.
+      if (resent) entry.request = { ...entry.request, input: JSON.parse(JSON.stringify(payload)) };
+      // Taken back before it was sent again: nothing here is unconfirmed any more.
+      else if (action.kind === "cancel") this.entries.delete(identity(entry.request));
+      else return;
+      this.changed();
+    };
+  }
+
   private record(e: Entry, reply: Submit) {
     const { receipt } = reply;
     check(identity(receipt) === identity(e.request), "Input receipt mismatch");
@@ -248,8 +302,9 @@ export class Inputs {
     }
   }
 
-  /** `resend` is a person sending again after a missing receipt. The Host still
-   * admits one input per key, so a late original and this one cannot both run. */
+  /** `resend` is a person sending the same mobile input again after a missing
+   * receipt. The Host still admits one input per key, so a late original and
+   * this one cannot both run. */
   async submit(
     request: SessionInput,
     delivered: () => boolean,
@@ -262,12 +317,17 @@ export class Inputs {
       request.hostId === c.hostId && c.has("session-v2/sessions/submitInput"),
       "Input unavailable",
     );
+    check(!resend || mobileKey(request), "Input identity conflict");
     const k = identity(request);
     let entry = this.entries.get(k);
     if (entry) {
       check(!entry.local, "Input belongs to another sender");
       check(
-        (resend && !entry.flight) || canonical(request) === canonical(entry.request),
+        canonical(request) === canonical(entry.request) ||
+          (resend &&
+            !entry.flight &&
+            mobileKey(entry.request) &&
+            mobileIntent(request.input) === mobileIntent(entry.request.input)),
         "Input identity conflict",
       );
       if (entry.flight) return entry.flight;
@@ -280,7 +340,8 @@ export class Inputs {
     // A restored mobile key carries no outcome. Reconstruct the uncertain
     // entry before lookup so that history arriving during the read wins.
     if (!entry && (previouslyPosted || retry)) {
-      check(retry || resend, "Input awaits confirmation");
+      // Without the original here, a resend cannot be shown to be the same input.
+      check(retry, "Input awaits confirmation");
       this.reserve(request);
       entry = { request: JSON.parse(JSON.stringify(request)), status: "unknown" };
       this.entries.set(k, entry);
@@ -296,7 +357,7 @@ export class Inputs {
         return { receipt: { ...key(request), status: "unknown" } };
       if (entry.flight) return entry.flight;
       if (resend) {
-        // The Host never saw the original, so the current choices are the input.
+        // The Host never saw the original, so the current permission and uploads apply.
         entry.request = JSON.parse(JSON.stringify(request));
         entry.result = undefined;
       }
