@@ -15,6 +15,8 @@ export interface StickApi<T extends HTMLElement> {
   atBottom: boolean;
   /** Currently auto-following streaming content. */
   following: boolean;
+  /** The live follow decision, current even between renders (for scroll handlers). */
+  isFollowing: () => boolean;
   /** Whether to show the jump-to-bottom affordance. */
   showJump: boolean;
   /** Explicit "take me to now": re-arm follow + snap to bottom. */
@@ -371,6 +373,8 @@ export function useStickToBottom<T extends HTMLElement>({
     measurePosition(el);
   }, [trigger, measurePosition, restoreReadingAnchor, snapToBottom]);
 
+  const isFollowing = useCallback(() => followRef.current.following, []);
+
   const scrollToBottom = useCallback(() => {
     const el = ref.current;
     if (!el) return;
@@ -382,6 +386,7 @@ export function useStickToBottom<T extends HTMLElement>({
     ref,
     atBottom: uiState.atBottom,
     following: uiState.following,
+    isFollowing,
     showJump: showJumpButton(uiState),
     scrollToBottom,
     preserveScrollOnChange,

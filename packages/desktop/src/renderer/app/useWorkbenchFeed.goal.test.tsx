@@ -156,3 +156,33 @@ test("顶栏与活动提示按当前轮的工具条目和任务列表更新", as
   expect(overview?.showActivity).toBe(true);
   expect(overview?.tasks?.tasks[0]?.subject).toBe("Task");
 });
+
+test("a Goal whose last turn was cut off asks once to continue; every other state leaves it alone", async () => {
+  const { user, done } = await import("../../../scripts/session-items-fixture");
+  const cut = () => [user("go"), done("", { reason: "aborted_streaming" })];
+  const active = { ...cachedA, goalId: "cut-goal", paused: false };
+  const h = await mount(cut());
+  await h.sendStatus(active);
+  await h.sendStatus({ ...active, revision: active.revision + 1 });
+  expect(h.interrupted).toEqual([{ sessionId: A, goalId: "cut-goal", revision: active.revision }]);
+  cleanupWorkbench();
+  for (const [frames, goal] of [
+    [cut, { ...active, goalId: "paused", paused: true, pauseReason: "user_stop" }],
+    [cut, { ...active, goalId: "asking", waitingForUser: "Which?" }],
+    [
+      cut,
+      {
+        ...active,
+        goalId: "background",
+        progress: { rounds: 1, activeMs: 1, runningSinceMs: 1 },
+      },
+    ],
+    [completed, { ...active, goalId: "completed" }],
+  ] as const) {
+    const other = await mount(frames());
+    await other.sendStatus(goal);
+    expect(other.goal()?.goalId).toBe(goal.goalId);
+    expect(other.interrupted).toEqual([]);
+    cleanupWorkbench();
+  }
+});

@@ -3,6 +3,7 @@ import type { SessionBundle, SessionManager } from "../session/session-manager.j
 import { randomUUID } from "node:crypto";
 import type { StreamCallback, StreamEvent, TaskInfo, TranscriptEvent } from "../types.js";
 import { outputJournalCutover, SessionOutputJournal } from "../session/output-journal.js";
+import { isRetriableOutputFailure } from "../session/output-journal-records.js";
 import { outputCoverageIncarnation } from "../session/output-coverage-state.js";
 import { outputUserMessage } from "./run-output-user-message.js";
 import { stampStreamEvent } from "../session/stream-timing.js";
@@ -146,11 +147,11 @@ export function buildWrappedOnStream(args: {
   // or on a bounded timer (then a live output_checkpoint carries the cursor).
   // One journal append per delta held the worker's event loop for minutes.
   const parentOutput = new OutputDeltaJournal({
-    commit: (events) => {
+    commit: (events, retried) => {
       try {
         return journal!.appendBatch(events);
       } catch (cause) {
-        failure();
+        if (!(retried && isRetriableOutputFailure(cause))) failure();
         throw cause;
       }
     },
@@ -158,11 +159,11 @@ export function buildWrappedOnStream(args: {
     flushMs: args.outputJournal?.deltaFlushMs,
   });
   const childOutput = new OutputDeltaJournal({
-    commit: (events) => {
+    commit: (events, retried) => {
       try {
         return childJournal!.appendBatch(events);
       } catch (cause) {
-        failure(true);
+        if (!(retried && isRetriableOutputFailure(cause))) failure(true);
         throw cause;
       }
     },

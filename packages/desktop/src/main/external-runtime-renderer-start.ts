@@ -13,7 +13,7 @@ import type { ReadExternalRuntimeSessionContext } from "./external-runtime-sessi
 import type { AdmitRun } from "./run-admission-client.js";
 
 /** External runtimes run plan as a flag and have no auto mode. */
-function externalPermissionMode(mode: unknown) {
+export function externalPermissionMode(mode: unknown) {
   return mode === "default" ||
     mode === "acceptEdits" ||
     mode === "bypassPermissions" ||

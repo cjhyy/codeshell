@@ -31,6 +31,19 @@ export function isExternalGoalRequest(request: GoalRpcRequest): boolean {
   );
 }
 
+/**
+ * A workbench opened a Session whose Goal a previous process left unfinished.
+ * Unlike the user's own resume this never touches a Goal that is paused,
+ * asking, already has a runtime, or belongs to the native engine.
+ */
+export function continuesInterruptedGoal(request: GoalRpcRequest): boolean {
+  return request.method === "agent/goalUpdate" && request.params?.interrupted === true;
+}
+
+export function goalLeftAlone(request: GoalRpcRequest) {
+  return { jsonrpc: "2.0", id: request.id, result: { ok: true, updated: false } };
+}
+
 function objective(value: unknown): string {
   if (typeof value !== "string" || !value.trim() || value.length > MAX_OBJECTIVE_CHARS) {
     throw new Error("a non-empty, bounded goal objective is required");

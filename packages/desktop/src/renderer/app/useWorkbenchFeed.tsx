@@ -38,7 +38,31 @@ type Controls = {
   steeredIdsRef: React.RefObject<Set<string>>;
   injectedSteerIdsRef: React.RefObject<Set<string>>;
   dispatchMain: React.Dispatch<MainChatAction>;
+  /** An active Goal's last turn was cut off, as by quitting the app. */
+  onInterruptedGoal?(sessionId: string, goal: { goalId: string; revision: number }): void;
 };
+
+/** Goals this window already asked to continue: one attempt each, never a loop. */
+const continued = new Set<string>();
+
+function interruptedGoal(state: SessionState) {
+  const goal = state.status?.activeGoal;
+  const runState = state.status?.runState;
+  if (
+    !goal ||
+    goal.paused ||
+    goal.waitingForUser ||
+    goal.progress?.runningSinceMs !== undefined ||
+    runState === "running" ||
+    runState === "waiting" ||
+    state.session?.archivedAt !== undefined ||
+    state.turns.at(-1)?.status !== "interrupted" ||
+    continued.has(goal.goalId)
+  )
+    return;
+  continued.add(goal.goalId);
+  return { goalId: goal.goalId, revision: goal.revision };
+}
 
 export function goalFromStatus(r: NonNullable<SessionState["status"]>["activeGoal"]) {
   return r
@@ -215,6 +239,8 @@ export function useWorkbenchFeed(controls: Controls) {
           c.dispatchMain({ type: "goal_status", bucket, goal: goalFromStatus(activeGoal) });
         }
       }
+      const cut = c.onInterruptedGoal && interruptedGoal(state);
+      if (cut) c.onInterruptedGoal!(sessionId, cut);
       const key = JSON.stringify([
         state.incarnation,
         turn?.turnId,

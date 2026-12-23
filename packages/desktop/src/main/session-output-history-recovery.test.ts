@@ -461,3 +461,19 @@ test("a registration that no longer matches stops recovery before Core publishes
   expect(() => assertOutputHistoryWriteAvailable(f.id)).not.toThrow();
   v2.store.close();
 });
+
+test("a known gap offers a review; only an unextendable record blocks new messages", async () => {
+  const f = fixture();
+  const manager = new SessionManager();
+  const state = manager.readSessionState(f.id)!;
+  expect(state.outputCoverage?.unpaired).toBe(true);
+  expect(await f.service.status(f.id, f.caller)).toMatchObject({
+    incomplete: true,
+    blocked: false,
+  });
+  manager.updateSessionState(f.id, { outputRecoveryIncomplete: true });
+  expect(await f.service.status(f.id, f.caller)).toMatchObject({
+    incomplete: true,
+    blocked: true,
+  });
+});

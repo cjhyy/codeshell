@@ -241,7 +241,7 @@ try {
   const rendererErrors = captureRendererErrors(win);
   const recovery = win.locator("[data-native-output-recovery]");
   await reviewStep(
-    "incomplete history blocks sending and exposes an actual recovery review",
+    "incomplete history keeps the draft and exposes an actual recovery review",
     async () => {
       await recovery.getByRole("button", { name: "Review recovery", exact: true }).waitFor();
       await recovery.getByRole("button", { name: "Review recovery", exact: true }).click();
