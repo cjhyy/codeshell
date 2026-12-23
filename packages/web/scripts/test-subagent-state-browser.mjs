@@ -275,6 +275,7 @@ try {
         if (
           method === "initialize" ||
           (method.startsWith("session-v2/") &&
+            method !== "session-v2/sessions/control" &&
             method !== hubSubmit &&
             method !== "session-v2/sessions/getInputReceipt")
         ) {
@@ -292,7 +293,7 @@ try {
         }
         if (method === hubSubmit) {
           assert.ok(params.hostId === hubHost && params.projectId === hubProject);
-          assert.ok(sessions.has(params.sessionId) && params.channel === "native");
+          assert.ok(sessions.has(params.sessionId) && params.channel === "work");
           const { input: _input, channel: _channel, ...key } = params;
           submitted.set(JSON.stringify(key), key);
           // Explicit fixture admission only; no engine.
@@ -320,9 +321,10 @@ try {
             })),
           });
         }
-        if (method === "agent/cancel") {
-          assert.ok(sessions.has(params.sessionId));
-          return reply(socket, id, {}); // Explicit fixture cancel only; no engine.
+        if (method === "session-v2/sessions/control") {
+          assert.ok(sessions.has(params.sessionId) && params.hostId === hubHost);
+          assert.equal(params.action.kind, "stop");
+          return reply(socket, id, { kind: "completed", value: { ok: true, stopped: true } });
         }
         unexpected.push(`WS ${method} ${params?.type ?? ""}`);
         reply(socket, id, {});
@@ -659,11 +661,11 @@ try {
       await stop.click();
       await until(
         () =>
-          rpc.filter((v) => v.method === "agent/cancel" && v.params.sessionId === id).length === 1,
+          rpc.filter((v) => v.method === "session-v2/sessions/control" && v.params.action.kind === "stop" && v.params.sessionId === id).length === 1,
         "Actual Stop click must reach owned Host once",
       );
       item.actualCancelRequests = rpc.filter(
-        (v) => v.method === "agent/cancel" && v.params.sessionId === id,
+        (v) => v.method === "session-v2/sessions/control" && v.params.action.kind === "stop" && v.params.sessionId === id,
       );
       running(id, false);
       await send.waitFor({ state: "visible" });
@@ -765,7 +767,7 @@ try {
   for (const item of cases) {
     for (const [field, method] of [
       ["actualRunRequests", hubSubmit],
-      ["actualCancelRequests", "agent/cancel"],
+      ["actualCancelRequests", "session-v2/sessions/control"],
     ]) {
       if (!item[field]) continue;
       const finalCount = rpc.filter(

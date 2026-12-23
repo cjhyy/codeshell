@@ -22,6 +22,7 @@ test("the shared main build delivers the worker Link and Cua proxy entries with 
       "link-provider-module",
       "marketplace-worker",
       "output-lane-worker",
+      "quick-chat-snapshot-worker",
       "session-index-maintenance",
       "session-index-worker",
       "skill-worker",
@@ -123,6 +124,9 @@ test("the shared main build delivers the worker Link and Cua proxy entries with 
     const proxy = [...outputs.keys()].find((path) => path.endsWith("cua-activity-proxy.mjs"));
     expect(proxy).toBeDefined();
     expect([...externalsOf(proxy!)].filter((specifier) => !isBuiltin(specifier))).toEqual([]);
+    const snapshot = [...outputs.keys()].find((path) => path.endsWith("quick-chat-snapshot-worker.mjs"));
+    expect(snapshot).toBeDefined();
+    expect(externalsOf(snapshot!).has("electron")).toBe(false);
     const memory = [...outputs.keys()].find((path) => path.endsWith("startup-memory-worker.mjs"));
     expect(memory).toBeDefined();
     expect(
