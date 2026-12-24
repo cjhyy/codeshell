@@ -33,14 +33,15 @@ export interface PetWidgetWindowLike {
   };
 }
 
+// A reconnected display can take over the origin the others are placed from.
+const DISPLAY_EVENTS = ["display-added", "display-removed", "display-metrics-changed"] as const;
+type PetWidgetDisplayEvent = (typeof DISPLAY_EVENTS)[number];
+
 export interface PetWidgetScreenLike {
   getDisplayNearestPoint(point: Point): { workArea: PetWidgetWorkArea };
   getPrimaryDisplay(): { workArea: PetWidgetWorkArea };
-  on(event: "display-metrics-changed" | "display-removed", listener: () => void): unknown;
-  removeListener(
-    event: "display-metrics-changed" | "display-removed",
-    listener: () => void,
-  ): unknown;
+  on(event: PetWidgetDisplayEvent, listener: () => void): unknown;
+  removeListener(event: PetWidgetDisplayEvent, listener: () => void): unknown;
 }
 
 export interface PetWidgetSurfaceOptions {
@@ -257,8 +258,7 @@ export function createPetWidgetSurface(options: PetWidgetSurfaceOptions) {
     const bounds = win.getBounds();
     if (bounds.x !== origin.x || bounds.y !== origin.y) win.setPosition(origin.x, origin.y, false);
   };
-  options.screen.on("display-metrics-changed", onDisplaysChanged);
-  options.screen.on("display-removed", onDisplaysChanged);
+  for (const event of DISPLAY_EVENTS) options.screen.on(event, onDisplaysChanged);
 
   const surface: MimiDockedSurface & {
     window(): PetWidgetWindowLike | null;
@@ -326,8 +326,7 @@ export function createPetWidgetSurface(options: PetWidgetSurfaceOptions) {
       win.setPosition(origin.x, origin.y, false);
     },
     dispose() {
-      options.screen.removeListener("display-metrics-changed", onDisplaysChanged);
-      options.screen.removeListener("display-removed", onDisplaysChanged);
+      for (const event of DISPLAY_EVENTS) options.screen.removeListener(event, onDisplaysChanged);
       presenting = false;
       epoch++;
       creation = null;

@@ -7,6 +7,7 @@ import type {
 } from "../../preload/types";
 import {
   buildPetWidgetActivity,
+  PET_WIDGET_RECEIPTS_KEY,
   initialPetWidgetReceiptState,
   markPetWidgetCompletionSeen,
   markPetWidgetActivityDismissed,
@@ -205,6 +206,14 @@ describe("Pet widget work activity", () => {
       // The worker is reclaimed and the same turn now comes from disk.
       expect(buildPetWidgetActivity(finished("run-1", 307), read).badgeCount).toBe(0);
       expect(buildPetWidgetActivity(finished("run-2", 400), read).unreadCompletedCount).toBe(1);
+    });
+
+    test("receipts written before the run-named key still hold after an update", () => {
+      expect(PET_WIDGET_RECEIPTS_KEY).toBe("codeshell.pet.widget-work-receipts.v1");
+      const saved = { baselineAt: 200, seenCompletionKeys: ["completed:work:300"] };
+      expect(buildPetWidgetActivity(finished("run-1", 300), saved).badgeCount).toBe(0);
+      // A result nobody looked at before the update is still unread.
+      expect(buildPetWidgetActivity(finished("run-2", 400), saved).unreadCompletedCount).toBe(1);
     });
 
     test("a delegated turn read as a task is not unread again as a Session", () => {
