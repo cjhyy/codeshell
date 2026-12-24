@@ -5,7 +5,12 @@ import { join } from "node:path";
 import type { StreamEvent } from "../types.js";
 import { buildWrappedOnStream } from "../engine/run-stream.js";
 import { OutputDeltaJournal } from "./output-delta-journal.js";
-import { readOutputJournal, SessionOutputJournal } from "./output-journal.js";
+import {
+  discardUnpublishedOutputTail,
+  readOutputJournal,
+  SessionOutputJournal,
+  verifyOutputJournalForRecovery,
+} from "./output-journal.js";
 import { SessionManager } from "./session-manager.js";
 
 const roots: string[] = [];
@@ -179,4 +184,90 @@ test("a run keeps going after a timed flush that failed twice in a row", async (
   }
   expect(fenced).toBe(0);
   expect(texts(f.root)).toContain("kept");
+});
+
+test("a tail left by a full disk is cut only behind the barrier, with the original kept", () => {
+  for (const whole of [false, true]) {
+    const f = fixture();
+    f.writer.append(text("old"));
+    const write = fs.writeSync;
+    let full = false;
+    const hook = spyOn(fs, "writeSync").mockImplementation(((
+      fd: number,
+      data: Buffer,
+      ...r: any[]
+    ) => {
+      if (full || !data.includes("LOST")) throw denied("ENOSPC");
+      full = true;
+      (write as any)(fd, data, 0, whole ? data.length : 40, r[2]);
+      throw denied("ENOSPC");
+    }) as typeof fs.writeSync);
+    try {
+      expect(() => f.writer.append(text("LOST"))).toThrow("denied ENOSPC");
+    } finally {
+      hook.mockRestore();
+    }
+    expect(() => discardUnpublishedOutputTail(f.root, "session")).toThrow("recovery barrier");
+    const manager = new SessionManager(f.root);
+    manager.updateSessionState("session", {
+      status: "model_error",
+      outputRecoveryIncomplete: true,
+    });
+    const proof = () => verifyOutputJournalForRecovery(f.root, "session");
+    expect(proof()).toEqual({ ok: false, reason: "uncommitted_tail" });
+    const file = join(f.root, "session", "output-journal.jsonl");
+    const original = fs.readFileSync(file, "utf8");
+    discardUnpublishedOutputTail(f.root, "session");
+    expect(proof()).toMatchObject({ ok: true });
+    expect(fs.readFileSync(file, "utf8")).not.toContain("LOST");
+    const evidence = fs
+      .readdirSync(join(f.root, "session"))
+      .filter((name) => name.endsWith(".evidence.jsonl"));
+    expect(
+      evidence.map((name) => fs.readFileSync(join(f.root, "session", name), "utf8")),
+    ).toContain(original);
+  }
+});
+
+test("damage before or after the published head is never cut away", () => {
+  for (const damage of [
+    (file: string) => fs.appendFileSync(file, "foreign bytes\n"),
+    (file: string) =>
+      fs.writeFileSync(file, fs.readFileSync(file, "utf8").replace('"old"', '"odd"')),
+  ]) {
+    const f = fixture();
+    f.writer.append(text("old"));
+    const file = join(f.root, "session", "output-journal.jsonl");
+    damage(file);
+    new SessionManager(f.root).updateSessionState("session", { outputRecoveryIncomplete: true });
+    const before = fs.readFileSync(file, "utf8");
+    expect(verifyOutputJournalForRecovery(f.root, "session").ok).toBe(false);
+    expect(() => discardUnpublishedOutputTail(f.root, "session")).toThrow();
+    expect(fs.readFileSync(file, "utf8")).toBe(before);
+  }
+});
+
+test("a run stopped by a full disk says so instead of naming the recovery barrier", () => {
+  const f = fixture();
+  const shown: StreamEvent[] = [];
+  const stream = buildWrappedOnStream({
+    getSession: () => f.session,
+    setLatestTodos() {},
+    userOnStream: (event: StreamEvent) => shown.push(event),
+    outputJournal: { root: f.root, getRunId: () => f.run, onFailure() {} },
+  } as never) as (event: StreamEvent) => void;
+  const hook = spyOn(SessionOutputJournal.prototype, "appendBatch").mockImplementation(() => {
+    throw denied("ENOSPC");
+  });
+  try {
+    expect(() => stream({ type: "turn_start" } as never)).toThrow("ENOSPC");
+  } finally {
+    hook.mockRestore();
+  }
+  stream({ type: "error", error: "Session output recovery is incomplete" });
+  expect(shown).toHaveLength(1);
+  expect(shown[0]).toMatchObject({ type: "error", outputRecovery: "incomplete" });
+  const { error } = shown[0] as { error: string };
+  expect(error).toContain("磁盘空间已满");
+  expect(error).toContain("disk is full");
 });

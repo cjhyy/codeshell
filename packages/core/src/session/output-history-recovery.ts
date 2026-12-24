@@ -180,10 +180,8 @@ export class OutputHistoryRecovery {
     );
     // Persisted status can outlive a worker. The Host authority proves actual
     // quiescence; the complete closed-turn comparison below proves the source.
-    requireProof(
-      !state.outputRecoveryIncomplete && !state.outputJournalStorage,
-      "unsupported_history",
-    );
+    requireProof(!state.outputRecoveryIncomplete, "damaged_record");
+    requireProof(!state.outputJournalStorage, "unsupported_history");
     requireProof(state.outputCoverage?.unpaired === true, "not_needed");
     const coverage = new SessionOutputCoverageStore(() => root).read(sessionId);
     requireProof(coverage.status === "ok" && coverage.unpaired, "unsupported_history");

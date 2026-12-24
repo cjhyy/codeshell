@@ -51,7 +51,14 @@ export function createDesktopOutputRecoveryAuthorizer(deps: DesktopAuthorityDeps
         throw new Error("Output history recovery window or Session owner changed");
     };
     assertOwner();
-    const workspace = await (deps.workspace ?? mobileSessionCommandAuthority)(sessionId);
+    // Recovery is for exactly the Sessions whose record is incomplete; that
+    // must not read as a lost connection or a revoked workspace.
+    const workspace = await (deps.workspace ?? mobileSessionCommandAuthority)(
+      sessionId,
+      false,
+      false,
+      true,
+    );
     const assertCurrent = () => {
       assertOwner();
       workspace.assertCurrent();
@@ -101,7 +108,7 @@ export function registerDesktopOutputHistoryHost(deps: {
   confirmRecoveryHold: (sessionId: string, token: string) => Promise<() => void>;
   outputRecoveryRegistration: (
     request:
-      | { action: "pending"; sessionId: string }
+      | { action: "pending" | "repair"; sessionId: string }
       | {
           action: "prepare" | "settle";
           sessionId: string;
@@ -131,6 +138,7 @@ export function registerDesktopOutputHistoryHost(deps: {
           release();
         };
       }),
+    repair: (sessionId) => deps.outputRecoveryRegistration({ action: "repair", sessionId }),
     registration: {
       pending: async (sessionId) =>
         (await deps.outputRecoveryRegistration({ action: "pending", sessionId })) === true,

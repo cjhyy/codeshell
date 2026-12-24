@@ -553,6 +553,8 @@ async function outputRecoveryRegistration(params: unknown) {
   const { action, sessionId, token, projectId, planId } = (params ?? {}) as Record<string, unknown>;
   if (typeof sessionId !== "string") throw new Error("Invalid output recovery registration");
   const db = await storage;
+  // The writer proves the journal itself; asking twice changes nothing.
+  if (action === "repair") return void (await index.projectDirectory?.([sessionId]));
   if (action === "pending")
     return (await db.request<boolean>("session-v2/recoveryRebindPending", sessionId)) === true;
   if (

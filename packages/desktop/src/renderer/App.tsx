@@ -2961,6 +2961,7 @@ function App() {
                         history={recovery}
                         controller={runController}
                         busy={busy}
+                        onStartNew={() => newVisibleConversation()}
                       />
                     }
                     engineSessionId={engineSessionIdForActive()}

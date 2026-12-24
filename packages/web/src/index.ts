@@ -62,7 +62,10 @@ export type { EnvironmentDescriptor, ProjectReference } from "./lib/environment.
 
 export { ExecutionLifecycleHistory } from "./components/ExecutionLifecycleHistory.js";
 export { ModelTraceExplorer } from "./components/ModelTraceExplorer.js";
-export { OutputHistoryRecovery } from "./components/OutputHistoryRecovery.js";
+export {
+  OutputHistoryRecovery,
+  OutputHistoryRecoveryExit,
+} from "./components/OutputHistoryRecovery.js";
 
 export * from "./account/features.js";
 

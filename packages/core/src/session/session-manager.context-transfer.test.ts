@@ -151,6 +151,33 @@ describe("SessionManager context-transfer fork", () => {
     }
   });
 
+  it("leaves out an input whose turn was never published, and still refuses other mismatches", () => {
+    dir = mkdtempSync(join(tmpdir(), "session-lost-turn-"));
+    const manager = new SessionManager(dir);
+    const { transcript } = manager.create(dir, "claude-code/opus", "claude-code", "source");
+    for (const text of ["one", "lost", "three"]) {
+      transcript.appendMessage("user", `ask ${text}`, { clientMessageId: text });
+      if (text !== "lost") transcript.appendMessage("assistant", `answer ${text}`);
+    }
+    const snapshot = publishedTurns(dir, "one", "three");
+    const fork = manager.createSelectionFork("source", { ...snapshot, turnIds: ["one", "three"] });
+    const contents = fork.bundle.transcript.toMessages().map((message) => String(message.content));
+    expect(contents.join("\n")).not.toContain("ask lost");
+    expect(contents.filter((content) => content.includes("left out here"))).toHaveLength(1);
+
+    // A published turn the transcript does not have is no such loss.
+    rmSync(dir, { recursive: true, force: true });
+    dir = mkdtempSync(join(tmpdir(), "session-lost-turn-"));
+    const again = new SessionManager(dir);
+    const other = again.create(dir, "claude-code/opus", "claude-code", "source").transcript;
+    for (const text of ["one", "three"])
+      other.appendMessage("user", `ask ${text}`, { clientMessageId: text });
+    const extra = publishedTurns(dir, "one", "two", "three");
+    expect(() =>
+      again.createSelectionFork("source", { ...extra, turnIds: ["one", "three"] }),
+    ).toThrow(/selection/i);
+  });
+
   it.each(["codex", "synthetic-local"])(
     "copies a whole %s turn with overlapping tool calls and rejects a partial selection",
     (provider) => {
@@ -367,14 +394,15 @@ describe("v3 turn selection", () => {
     ).toThrow();
     expect(f.manager.exists("invalid")).toBe(false);
   });
-  it("rejects a gap between allegedly adjacent tasks and an ambiguous input", () => {
+  it("never copies a task between two adjacent turns that was not shown, and rejects an ambiguous input", () => {
     const f = setup();
     f.add("a");
     f.transcript.appendMessage("user", "unseen task", { clientMessageId: "unseen" });
     f.add("b");
-    expect(() =>
-      f.manager.createSelectionFork("source", { ...f.source(), turnIds: ["a", "b"] }),
-    ).toThrow();
+    const fork = f.manager.createSelectionFork("source", { ...f.source(), turnIds: ["a", "b"] });
+    const copied = JSON.stringify(fork.bundle.transcript.toMessages());
+    expect(copied).not.toContain("unseen task");
+    expect(copied).toContain("left out here");
     f.transcript.append("message", {
       role: "user",
       content: "duplicate",

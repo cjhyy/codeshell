@@ -1,5 +1,13 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync, readdirSync } from "node:fs";
+import {
+  appendFileSync,
+  mkdtempSync,
+  rmSync,
+  mkdirSync,
+  writeFileSync,
+  readFileSync,
+  readdirSync,
+} from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,6 +18,9 @@ import { SessionV2Directory } from "@cjhyy/code-shell-host/session-v2";
 import { ExternalRuntimeSessionRecorder } from "./external-runtime-state.js";
 import { SessionSnapshotStore } from "./SessionSnapshotStore.js";
 import { SessionOutputHistoryRecovery } from "./session-output-history-recovery.js";
+import { __resetProjectStoreForTest } from "./project-store.js";
+import { createDesktopOutputRecoveryAuthorizer } from "./session-output-history-host.js";
+import { SessionOutputSelfHeal } from "../../../host/src/services/session-output-self-heal.js";
 import {
   acquireOutputHistoryRecovery,
   assertOutputHistoryWriteAvailable,
@@ -25,8 +36,10 @@ beforeEach(() => {
   previous = process.env.CODE_SHELL_HOME;
   directory = mkdtempSync(join(tmpdir(), "host-history-recovery-"));
   process.env.CODE_SHELL_HOME = directory;
+  __resetProjectStoreForTest();
 });
 afterEach(() => {
+  __resetProjectStoreForTest();
   if (previous === undefined) delete process.env.CODE_SHELL_HOME;
   else process.env.CODE_SHELL_HOME = previous;
   rmSync(directory, { recursive: true, force: true });
@@ -79,9 +92,15 @@ function registry(fault: { settle?: number }) {
   };
 }
 
-function fixture(options: { registered?: boolean } = {}) {
+type Deps = ConstructorParameters<typeof SessionOutputHistoryRecovery>[0];
+function fixture(options: { registered?: boolean; cwd?: string; deps?: Partial<Deps> } = {}) {
   const id = `history-${Math.random().toString(36).slice(2)}`;
-  const recorder = new ExternalRuntimeSessionRecorder(id, directory, "fixture", "codex");
+  const recorder = new ExternalRuntimeSessionRecorder(
+    id,
+    options.cwd ?? directory,
+    "fixture",
+    "codex",
+  );
   const coverage = new SessionOutputCoverageStore(sessionsRoot);
   const snapshots = new SessionSnapshotStore({ coverage });
   snapshots.append(
@@ -155,6 +174,7 @@ function fixture(options: { registered?: boolean } = {}) {
       retired++;
     },
   };
+  Object.assign(deps, options.deps);
   const service = new SessionOutputHistoryRecovery(deps);
   const caller = { kind: "mobile" as const, deviceId: "paired", viewerId: "viewer" };
   return {
@@ -476,4 +496,77 @@ test("a known gap offers a review; only an unextendable record blocks new messag
     incomplete: true,
     blocked: true,
   });
+});
+
+/** The real Desktop authorizer over a Session without a project, as a window asks. */
+function windowDeps(): Partial<Deps> {
+  const window = {
+    isDestroyed: () => false,
+    webContents: { id: 71, mainFrame: {}, isDestroyed: () => false },
+  };
+  const bridge = { panelOwnerWebContentsId: () => undefined, sessionPanelOwnerRevision: () => 0 };
+  const authorize = createDesktopOutputRecoveryAuthorizer({
+    windows: () => [window] as never,
+    bridge: () => bridge,
+  });
+  return { authorize: (id, caller) => authorize(id, caller as never), freeBytes: () => 1e12 };
+}
+const windowCaller = { kind: "desktop" as const, webContentsId: 71 };
+
+function barrier(options: Partial<Deps> = {}) {
+  const cwd = join(directory, "no-repo");
+  mkdirSync(cwd);
+  const f = fixture({ cwd, deps: { ...windowDeps(), ...options } });
+  const manager = new SessionManager();
+  manager.updateSessionState(f.id, { status: "model_error", outputRecoveryIncomplete: true });
+  return { ...f, manager, file: join(sessionsRoot(), f.id, "output-journal.jsonl") };
+}
+
+for (const ask of ["status", "plan"] as const)
+  test(`a Session behind the write-failure barrier is healed by asking for its ${ask}`, async () => {
+    const f = barrier({
+      repair: async (id) => {
+        const proof = new SessionManager().readSessionState(id)!.outputJournalBinding!;
+        new SessionOutputSelfHeal(sessionsRoot(), () => {}).heal(id, proof.coverageIdentity);
+      },
+    });
+    // What a write cut short by a full disk leaves behind.
+    appendFileSync(f.file, '{"version":2,"cut');
+    if (ask === "status")
+      expect(await f.service.status(f.id, windowCaller)).toMatchObject({ blocked: false });
+    else
+      expect(await f.service.plan(f.id, windowCaller)).toEqual({
+        status: "blocked",
+        sessionId: f.id,
+        reason: "not_needed",
+      });
+    expect(f.manager.readSessionState(f.id)!.outputRecoveryIncomplete).toBeUndefined();
+  });
+
+test("a barrier that cannot be lifted names the full disk or the damaged record, not the connection", async () => {
+  let free = 0;
+  const f = barrier({ repair: async () => {}, freeBytes: () => free });
+  const reason = async () => {
+    const plan = await f.service.plan(f.id, windowCaller);
+    return plan.status === "blocked" && plan.reason;
+  };
+  expect(await f.service.status(f.id, windowCaller)).toMatchObject({
+    incomplete: true,
+    blocked: true,
+  });
+  expect(await reason()).toBe("disk_full");
+  free = 1e12;
+  // It verifies; the Host just has not lifted it yet.
+  expect(await reason()).toBe("busy");
+  appendFileSync(f.file, "foreign bytes\n");
+  expect(await reason()).toBe("damaged_record");
+  expect(f.manager.readSessionState(f.id)!.outputRecoveryIncomplete).toBe(true);
+  // Accepting a gap never turns a damaged record into a usable one.
+  const applied = await f.service.apply(
+    f.id,
+    { planId: "guess", acceptHistoricalGap: true },
+    windowCaller,
+  );
+  expect(applied.status).not.toBe("applied");
+  expect(f.manager.readSessionState(f.id)!.outputRecoveryIncomplete).toBe(true);
 });
