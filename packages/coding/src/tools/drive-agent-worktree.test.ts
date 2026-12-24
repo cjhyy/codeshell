@@ -403,6 +403,57 @@ describe("DriveAgent worktree isolation lifecycle", () => {
     }
   });
 
+  test.each([
+    ["hidden untracked work", "auto"],
+    ["hidden untracked work", "detach"],
+    ["an unreadable status", "auto"],
+    ["an unreadable status", "detach"],
+    ["a commit on a detached HEAD", "auto"],
+    ["a commit on a detached HEAD", "detach"],
+    ["another branch", "auto"],
+  ] as const)("keeps a worktree with %s under cleanup:%s", async (work, cleanup) => {
+    const { root, repo } = createRepo("drive-wt-unproven-");
+    try {
+      if (work === "hidden untracked work")
+        git(repo, ["config", "status.showUntrackedFiles", "no"]);
+      const tool = makeDriveAgentTool(async ({ cwd }) => {
+        if (work === "another branch") git(cwd, ["switch", "-q", "-c", "worktree/chosen"]);
+        else if (work === "a commit on a detached HEAD") {
+          git(cwd, ["checkout", "-q", "--detach"]);
+          git(cwd, ["commit", "-q", "--allow-empty", "-m", "on no branch"]);
+        } else {
+          writeFileSync(join(cwd, "result.txt"), "result\n");
+          if (work === "an unreadable status")
+            writeFileSync(join(git(cwd, ["rev-parse", "--absolute-git-dir"]), "index"), "broken");
+        }
+        return { sessionId: "external", finalText: "done", isError: false, exitCode: 0, lines: [] };
+      });
+      await tool({ prompt: "fixture", cwd: repo, isolation: "worktree", cleanup }, {
+        cwd: repo,
+        sessionId: "unproven",
+      } as any);
+      const { jobId } = backgroundJobRegistry.listForSession("unproven")[0]!;
+      await waitForTerminal(jobId);
+      const job = backgroundJobRegistry.get(jobId)!;
+      expect(job.worktreeLifecycle).toBe("kept");
+      expect(existsSync(job.worktreePath!)).toBe(true);
+      const cleanupJob = (action: string) =>
+        driveAgentJobsTool({ action: "cleanup", jobId, cleanup: action });
+      if (work !== "another branch") {
+        expect(await cleanupJob("detach")).toContain("Error");
+        expect(existsSync(job.worktreePath!)).toBe(true);
+      }
+      // An explicit discard is still honoured, and takes only the job's branch.
+      expect(await cleanupJob("discard")).toContain("deleted");
+      expect(existsSync(job.worktreePath!)).toBe(false);
+      expect(git(repo, ["branch", "--list", "worktree/*"])).toBe(
+        work === "another branch" ? "worktree/chosen" : "",
+      );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test("session-less handoff finalizes the worktree only after the run settles", async () => {
     // Regression: the failure branch called abort() then synchronously removed
     // the worktree. Aborting only *starts* async teardown (SIGTERM, 500ms grace,
@@ -531,7 +582,10 @@ describe("DriveAgent worktree isolation lifecycle", () => {
         // The clean run's worktree is auto-discarded by cleanup:"auto".
         expect(existsSync(runnerCwd)).toBe(false);
         if (permissionMode === "acceptEdits") {
-          const outside = await tool({ ...args, additionalReadDirs: [join(repo, "logs")] }, context);
+          const outside = await tool(
+            { ...args, additionalReadDirs: [join(repo, "logs")] },
+            context,
+          );
           expect(outside).toContain("refusing to widen a writable DriveAgent run");
         }
       } finally {

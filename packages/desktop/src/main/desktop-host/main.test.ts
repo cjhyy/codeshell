@@ -917,20 +917,18 @@ test("native recovery authorization expires on owner or deletion ABA and Host ex
   expect(last.signal.aborted).toBe(true);
 });
 
-test("a cold Goal permits its own initial claim and expires on any ownership or deletion round trip", () => {
+test("a Goal change survives owner changes and expires with deletion or the Host", () => {
   const { supervisor, children } = processFixture();
   children[0]!.emit("message", { type: "ready" });
-  const first = supervisor.watchGoalOwner("fixture", 4);
+  const first = supervisor.watchGoal("fixture");
   supervisor.setOwner("fixture", 4);
-  expect(first.signal.aborted).toBe(false);
   supervisor.setOwner("fixture", 5);
-  supervisor.setOwner("fixture", 4);
-  expect(first.signal.aborted).toBe(true);
-  const second = supervisor.watchGoalOwner("fixture", 4);
+  expect(first.signal.aborted).toBe(false);
+  const second = supervisor.watchGoal("fixture");
   supervisor.setDeleting("fixture", true);
   supervisor.setDeleting("fixture", false);
   expect(second.signal.aborted).toBe(true);
-  const last = supervisor.watchGoalOwner("fixture", 4);
+  const last = supervisor.watchGoal("fixture");
   children[0]!.emit("exit", 1);
   expect(last.signal.aborted).toBe(true);
 });

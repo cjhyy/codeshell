@@ -2,8 +2,12 @@ import { CHANNEL_MESSAGE_FORMATS, formatOutgoingMessage } from "./message-format
 import type { ChannelRunLifecycle } from "./channel.js";
 import * as lark from "@larksuiteoapi/node-sdk";
 import type { ChannelAdapter, ChannelMessageHandler, OutgoingMessage } from "./channel.js";
-import { BUILTIN_CHANNEL_CAPABILITIES, NotDeliveredError } from "./channel.js";
-import { dispatchSafely, waitForAbort } from "./lifecycle.js";
+import {
+  AttachmentTooLargeError,
+  BUILTIN_CHANNEL_CAPABILITIES,
+  NotDeliveredError,
+} from "./channel.js";
+import { waitForAbort } from "./lifecycle.js";
 import { OutgoingDeliveryTracker, outgoingAttachments, safeAttachmentName } from "./media.js";
 
 export interface LarkAdapterConfig {
@@ -57,9 +61,9 @@ export class LarkAdapter implements ChannelAdapter {
           event.sender.sender_id?.user_id ??
           event.sender.sender_id?.union_id;
         if ((!text && !attachment) || !sender) return;
-        // dispatchSafely so a rejected delivery never escapes the Lark event
-        // dispatcher callback as an unhandled rejection.
-        await dispatchSafely(handler, {
+        // The SDK catches a rejection here and answers Lark with a failure code,
+        // so an unsaved message is sent again instead of being acknowledged.
+        await handler({
           channel: this.channel,
           target: event.message.chat_id,
           senderId: sender,
@@ -166,7 +170,7 @@ export class LarkAdapter implements ChannelAdapter {
       if (signal?.aborted) throw signal.reason;
       const chunk = Buffer.isBuffer(raw) ? raw : Buffer.from(raw as Uint8Array);
       total += chunk.byteLength;
-      if (total > 10 * 1024 * 1024) throw new Error("飞书附件超过大小限制");
+      if (total > 10 * 1024 * 1024) throw new AttachmentTooLargeError("飞书附件超过大小限制");
       chunks.push(chunk);
     }
     return Buffer.concat(chunks, total);

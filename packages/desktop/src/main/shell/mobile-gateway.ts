@@ -58,6 +58,7 @@ import {
   type MobileRemoteOrchestratorDeps,
 } from "../mobile-remote-orchestrator.js";
 import {
+  phoneSessionQueue,
   preparePhoneInputAttachments,
   submitPhoneSessionInput,
 } from "../mobile-remote/session-v2-input.js";
@@ -74,6 +75,7 @@ import { dlog } from "../desktop-logger.js";
 import type { GatewayControlEventInput } from "../im-gateway-control-server.js";
 import type { PanelAppBridge } from "../panel-app-bridge.js";
 import type { createDesktopHost } from "../desktop-host/main.js";
+import { logRevocation } from "../desktop-host/revocation-log.js";
 
 type WebService = Parameters<typeof createDesktopWebService>[0];
 type MobileShellOptions = Required<
@@ -219,21 +221,34 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
                   void desktopHost.callBusiness("mobile/dropSessionView", binding).catch(() => {});
                 }, { once: true });
               }
-              const reply = await desktopHost.callBusiness(
-                "mobile/sessionV2Read",
-                {
-                  deviceId,
-                  method,
-                  params: parsed.data,
-                  sessionVersion: input.sessionVersion,
-                  viewerId: input.viewerId,
-                  ...(claim && { view: { parentId: parsed.data.sessionId, key: selection.key } }),
-                },
-                signal,
-              );
+              const request = () =>
+                desktopHost.callBusiness(
+                  "mobile/sessionV2Read",
+                  {
+                    deviceId,
+                    method,
+                    params: parsed.data,
+                    sessionVersion: input.sessionVersion,
+                    viewerId: input.viewerId,
+                    ...(claim && { view: { parentId: parsed.data.sessionId, key: selection.key } }),
+                  },
+                  signal,
+                );
+              const reply = await ("action" in parsed.data
+                ? phoneSessionQueue(mobileUploads, deviceId, parsed.data, request)
+                : request());
               selection.assertCurrent();
               return reply;
-            } catch {
+            } catch (error) {
+              logRevocation({
+                source: "phone_queue",
+                method,
+                reason:
+                  lifetime.aborted || (error as { name?: unknown } | null)?.name === "AbortError"
+                    ? "document_revoked"
+                    : "access_denied",
+                sessionId: parsed.data.sessionId,
+              });
               return { error: { code: -32010, message: "Session write authority unavailable" } };
             }
           }

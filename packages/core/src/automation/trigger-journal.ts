@@ -7,6 +7,7 @@ import {
   lstatSync,
   mkdirSync,
   openSync,
+  readFileSync,
   readSync,
   writeSync,
 } from "node:fs";
@@ -52,6 +53,17 @@ function latest(fd: number): CronTrigger | undefined {
   )
     throw Error("Invalid automation trigger history");
   return row;
+}
+
+/** The last recorded outcome of a superseded trigger. Only recovery reads history. */
+function outcomeInHistory(fd: number, id: string): Exclude<Outcome, "started"> {
+  const rows = readFileSync(fd, "utf8").trimEnd().split("\n");
+  for (let i = rows.length - 1; i >= 0; i--) {
+    if (!rows[i].includes(id)) continue;
+    const row = JSON.parse(rows[i]) as CronTrigger;
+    if (row.id === id) return row.status === "started" ? "unknown" : row.status;
+  }
+  return "unknown";
 }
 
 function append(fd: number, record: CronTrigger) {
@@ -145,7 +157,8 @@ export class CronTriggerJournal {
     if (!execution.acquire()) return false;
     try {
       return this.withJob(jobId, (fd, last) => {
-        if (last?.id !== id) return "unknown";
+        // Later triggers may have followed the one whose receipt was left behind.
+        if (last?.id !== id) return outcomeInHistory(fd, id);
         if (last.status !== "started") return last.status;
         append(fd, { ...last, status: "unknown", updatedAt: Date.now() });
         return "unknown";

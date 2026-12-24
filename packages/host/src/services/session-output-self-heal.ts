@@ -1,8 +1,10 @@
 import { statSync } from "node:fs";
 import { join } from "node:path";
-import { SessionManager } from "@cjhyy/code-shell-core";
+import { SessionError, SessionManager } from "@cjhyy/code-shell-core";
 import {
   clearOutputRecoveryBarrier,
+  discardUnpublishedOutputTail,
+  isRetriableOutputFailure,
   verifyOutputJournalForRecovery,
 } from "@cjhyy/code-shell-core/internal";
 
@@ -17,7 +19,8 @@ class Refused extends Error {}
  * The proof and the write happen under the Session state lock. The barrier
  * itself keeps every journal writer out, and a live run (`status: "active"`)
  * is left alone. Any failed proof keeps the barrier; it is retried only after
- * the Session's state changes.
+ * the Session's state changes, except a storage failure or a held state lock,
+ * which may have passed.
  */
 export class SessionOutputSelfHeal {
   private readonly manager: SessionManager;
@@ -53,7 +56,13 @@ export class SessionOutputSelfHeal {
       const healed = clearOutputRecoveryBarrier(this.root, sessionId, (latest) => {
         if (!latest.outputRecoveryIncomplete || latest.status === "active")
           throw new Refused("state_changed");
-        const proof = verifyOutputJournalForRecovery(this.root, sessionId);
+        let proof = verifyOutputJournalForRecovery(this.root, sessionId);
+        if (!proof.ok && proof.reason === "uncommitted_tail") {
+          // A full disk leaves part of the write that failed. It was never
+          // published; keep it as evidence and prove what remains again.
+          discardUnpublishedOutputTail(this.root, sessionId);
+          proof = verifyOutputJournalForRecovery(this.root, sessionId);
+        }
         if (!proof.ok) throw new Refused(proof.reason);
         if (proof.coverageIdentity !== incarnation) throw new Refused("coverage_identity");
         previousStatus = latest.status;
@@ -63,8 +72,9 @@ export class SessionOutputSelfHeal {
         status = next;
         // A run's terminal is appended after all of its output, and a failed
         // append fences every later one. With it on record nothing the run
-        // showed is missing.
-        return { status: next, paired: proof.lastTerminal !== undefined };
+        // showed is missing, unless a later write is the one that was cut, now
+        // or by a repair that stopped before it could lift the barrier.
+        return { status: next, paired: proof.lastTerminal !== undefined && !proof.tailCut };
       });
       if (healed) {
         this.refused.delete(sessionId);
@@ -72,7 +82,10 @@ export class SessionOutputSelfHeal {
       }
       return healed;
     } catch (error) {
-      this.refused.set(sessionId, stamp);
+      // A disk that is still full, or a state lock held elsewhere (the only
+      // SessionError here), proves nothing about the journal: try again.
+      if (!isRetriableOutputFailure(error) && !(error instanceof SessionError))
+        this.refused.set(sessionId, stamp);
       if (this.refused.size > 4096) this.refused.delete(this.refused.keys().next().value!);
       this.log("output.recovery_self_heal_refused", {
         sessionId,

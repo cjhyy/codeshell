@@ -95,6 +95,8 @@ describe("Computer Use for external runtime sessions", () => {
     });
     // The activity token is a secret: separate, so it never lands in argv.
     expect(server!.secretEnv).toEqual({ CODE_SHELL_CUA_ACTIVITY_TOKEN: "ACTIVITY-SECRET" });
+    // Longer than the ten minutes a protected application's question may wait.
+    expect(server!.toolTimeoutSeconds).toBe(660);
     expect(JSON.stringify([server!.args, server!.env])).not.toContain("ACTIVITY-SECRET");
   });
 

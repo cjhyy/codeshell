@@ -6,6 +6,7 @@ import type {
 } from "@cjhyy/code-shell-core";
 import {
   LocalInputError,
+  MobileInputNotRegistered,
   MobileInputNotSent,
   type MobileSessionReads,
 } from "./mobileSessionReads.js";
@@ -72,13 +73,14 @@ type InputServices = {
   roomRecovery: RoomRecovery;
   composerGeneration?: number;
   sessionReads: MobileSessionReads;
+  /** The call that queues this input on the Host, or nothing when it should be submitted. */
   queueWork?: (
     sessionId: string,
     inputId: string,
     text: string,
     payload: object,
     resend?: boolean,
-  ) => Promise<boolean>;
+  ) => Promise<(() => Promise<void>) | undefined>;
   socket: RemoteSocket;
   setNotice(message: string, inputId?: string): void;
   beginMobileUpload(
@@ -270,7 +272,14 @@ export async function sendMobileInput(
     notifyLocal(setNotice, "mobile.composer.sendUncertain", undefined, clientMessageId);
     return false;
   };
-  const finishWorkInput = (receipt: SessionInputReceipt) => {
+  const finishWorkInput = (receipt: SessionInputReceipt | "queued") => {
+    if (receipt === "queued") {
+      // The Host has the content and its queue shows it from here on.
+      sessionReads.forgetInput(clientMessageId);
+      messages.delete(clientMessageId);
+      sessionPins.delete(clientMessageId);
+      return true;
+    }
     if (receipt.status !== "accepted" && receipt.status !== "rejected") return uncertainInput();
     sessionReads.forgetInput(clientMessageId);
     messages.delete(clientMessageId);
@@ -380,6 +389,7 @@ export async function sendMobileInput(
     return rejectLocal("mobile.notice.selectionChanged");
   if (!roomId) {
     if (!workScope) return rejectLocal("mobile.notice.sendUnauthorized");
+    let queueing = false;
     try {
       const payload = {
         text,
@@ -394,18 +404,38 @@ export async function sendMobileInput(
       };
       if (queueWork && !input.command && !input.goalInput) {
         sessionReads.assertInputScope(workScope);
-        if (await queueWork(workScope.sessionId, clientMessageId, text, payload, input.resend))
+        const post = await queueWork(
+          workScope.sessionId,
+          clientMessageId,
+          text,
+          payload,
+          input.resend,
+        );
+        if (post) {
+          queueing = true;
+          await sessionReads.enqueueInput(workScope, clientMessageId, post);
           return true;
+        }
       }
       const receipt = await sessionReads.submitInput(workScope, clientMessageId, payload, input.resend);
       return finishWorkInput(receipt);
     } catch (error) {
       const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
+      if (error instanceof MobileInputNotRegistered) input.onRetryable?.(clientMessageId);
       if (error instanceof MobileInputNotSent) return rejectLocal(error.key);
       if (code === sessionInputConflict && input.resend) {
         // The key is taken: the original can have arrived after all. Read what became of it.
         try {
-          const receipt = await sessionReads.recheckInput(workScope, clientMessageId);
+          const receipt = await sessionReads.recheckInput(workScope, clientMessageId, queueing);
+          if (queueing && receipt !== "queued" && receipt.status === "missing") {
+            // The queue took this key once and holds nothing for it: someone removed
+            // the message before it ran, and the queue never takes the key again.
+            sessionReads.forgetInput(clientMessageId);
+            messages.delete(clientMessageId);
+            sessionPins.delete(clientMessageId);
+            input.onRetired?.();
+            return rejectLocal("mobile.notice.queueRemoved");
+          }
           return finishWorkInput(receipt);
         } catch {
           return uncertainInput();

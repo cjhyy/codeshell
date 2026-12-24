@@ -13,6 +13,8 @@ import {
   goalBlocksAutomaticContinuation,
   isGoalLifecycleCurrent,
   isSameGoalVersion,
+  driveGoalLifecycle,
+  releaseGoalDriver,
   type GoalConfig,
   type GoalTerminationReason,
   type PersistedGoalTerminationReason,
@@ -497,16 +499,42 @@ export function createRunGoalProgressMeter(
   return meter;
 }
 
-/** Engine run teardown: persist the meter's per-goal deltas. Never throws. */
+/**
+ * Record that this process drives the run's Goal, so a later one can tell a
+ * run cut off by the process ending from one that ended or was stopped. A
+ * headless run is one-shot: nothing may continue its Goal afterwards.
+ */
+export function driveRunGoal(
+  sessionManager: Pick<SessionManager, "recordGoalProgress">,
+  state: SessionBundle["state"],
+  runGoal: GoalConfig | undefined,
+  headless: boolean,
+): void {
+  if (runGoal?.goalId && !headless)
+    sessionManager.recordGoalProgress(state, runGoal.goalId, {}, driveGoalLifecycle);
+}
+
+/**
+ * Engine run teardown: persist the meter's per-goal deltas. Never throws.
+ * The run no longer drives the Goal unless the process is exiting under it; a
+ * wait on background work stays driven unless the user stopped the run.
+ */
 export function persistRunGoalProgress(
   meter: GoalProgressMeter | null,
   sessionManager: Pick<SessionManager, "recordGoalProgress">,
   state: SessionBundle["state"],
+  end: { exiting?: boolean; stopped?: boolean } = {},
 ): void {
   if (!meter) return;
   for (const delta of meter.drain()) {
     try {
-      if (!sessionManager.recordGoalProgress(state, delta.goalId, delta)) {
+      if (
+        !sessionManager.recordGoalProgress(state, delta.goalId, delta, (lifecycle) =>
+          !end.exiting && (end.stopped || lifecycle.phase === "active")
+            ? releaseGoalDriver(lifecycle)
+            : lifecycle,
+        )
+      ) {
         logger.info("goal.progress_not_recorded", {
           cat: "goal",
           sessionId: state.sessionId,

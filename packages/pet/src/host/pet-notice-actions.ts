@@ -34,12 +34,19 @@ export interface NoticeLiveGoal {
 export interface NoticeActionControls {
   /** Throws when the Goal cannot be read right now. */
   goal(sessionId: string, runtime: NoticeActionRuntime): Promise<NoticeLiveGoal | null>;
-  sessionState(sessionId: string, runtime: NoticeActionRuntime): "idle" | "running" | "missing";
-  /** The owner's words (or a resent message) as the Session's next user turn. */
+  /** "missing" is a confirmed deletion; "unknown" could not be read right now. */
+  sessionState(
+    sessionId: string,
+    runtime: NoticeActionRuntime,
+  ): "idle" | "running" | "archived" | "missing" | "unknown";
+  /**
+   * The owner's words (or a resent message) as the Session's next user turn.
+   * An error with `uncertain: true` means it may have been accepted.
+   */
   send(
     sessionId: string,
     runtime: NoticeActionRuntime,
-    input: { text: string; displayText: string; clientMessageId: string },
+    input: { text: string; displayText: string; clientMessageId: string; fromOwner?: true },
   ): Promise<void>;
   /**
    * Resume a paused Goal, only if it is still this one at this revision
@@ -50,6 +57,7 @@ export interface NoticeActionControls {
     sessionId: string,
     runtime: NoticeActionRuntime,
     expected: { goalId: string; revision: number },
+    fromOwner?: true,
   ): Promise<boolean>;
   /** Clear the Goal only if it is still this one; false when it was not. */
   deleteGoal(
@@ -101,6 +109,8 @@ export interface NoticeActionRequest {
   text?: string;
   /** open: which artifact (1-based) when the item has several. */
   index?: number;
+  /** The Host's word, never Mimi's: the verified owner asked for this in their own IM chat. */
+  fromOwner?: true;
 }
 
 export interface NoticeActionExecutor {
@@ -118,8 +128,13 @@ const GOAL_CHANGED = "这个 Goal 已经变了，没有动它。";
 const GOAL_UNREADABLE = "现在读不到这个 Goal 的状态，没有动它。请稍后再试，或在电脑上处理。";
 const RUNNING = "会话已经又在跑了，没有动它。";
 const MISSING = "这个会话不在了，没有执行。";
+const ARCHIVED = "这个会话已归档，没有执行。请先在电脑上恢复它。";
+const UNREADABLE = "现在读不到这个会话的状态，没有执行。请稍后再试，或在电脑上处理。";
 const OPENED = "在电脑上开好了。";
 const FAILED = "没能执行，可能已在电脑上处理过。请在电脑上查看这个会话。";
+const UNCONFIRMED = "已经提交，但还不能确认会话是否收到。请在电脑上查看这个会话。";
+/** A stopped Session's next turn when the owner only said to go on. */
+export const CONTINUE_TURN = { text: "请从上次停下的地方继续。", displayText: "继续" };
 const MAX_REPLY = 12_000;
 const TERMINAL_TASKS = new Set(["completed", "failed", "cancelled"]);
 /**
@@ -257,6 +272,8 @@ export function createNoticeActionExecutor(deps: NoticeActionExecutorDeps): Noti
     const state = controls.sessionState(sessionId, runtime);
     if (state === "running") return RUNNING;
     if (state === "missing") return MISSING;
+    if (state === "archived") return ARCHIVED;
+    if (state === "unknown") return UNREADABLE;
     let live: NoticeLiveGoal | null;
     try {
       live = await controls.goal(sessionId, runtime);
@@ -271,7 +288,11 @@ export function createNoticeActionExecutor(deps: NoticeActionExecutorDeps): Noti
     return undefined;
   }
 
-  async function answer(record: SessionActionRecord, text: string | undefined) {
+  async function answer(
+    record: SessionActionRecord,
+    text: string | undefined,
+    fromOwner: true | undefined,
+  ) {
     const { code, sessionId, runtime } = record.actions;
     if (!text) return "没有要转达的话，没有发给会话。";
     if (text.length > MAX_REPLY) return "回复过长，请缩短后重试。";
@@ -281,12 +302,13 @@ export function createNoticeActionExecutor(deps: NoticeActionExecutorDeps): Noti
       text,
       displayText: text,
       clientMessageId: clientMessageId(code),
+      ...(fromOwner && { fromOwner }),
     });
     await use(code);
     return "已把你的回复发给会话，它会接着做。";
   }
 
-  async function resume(record: SessionActionRecord) {
+  async function resume(record: SessionActionRecord, fromOwner: true | undefined) {
     const { code, sessionId, runtime, reason, goalId } = record.actions;
     const blocked = await recheck(record);
     if (blocked) return blocked;
@@ -302,16 +324,17 @@ export function createNoticeActionExecutor(deps: NoticeActionExecutorDeps): Noti
     if (goalId && live && live.goalId !== goalId) return GOAL_CHANGED;
     if (live?.paused && live.goalId && live.revision !== undefined) {
       const expected = { goalId: live.goalId, revision: live.revision };
-      if (!(await controls.resumeGoal(sessionId, runtime, expected))) return GOAL_CHANGED;
+      if (!(await controls.resumeGoal(sessionId, runtime, expected, fromOwner)))
+        return GOAL_CHANGED;
       await use(code);
       return "已让这个 Goal 接着做。";
     }
     // A stopped run cannot be extended in place (core's goalExtend needs a run
     // in flight): the next turn continues, and re-arms a Goal that is still live.
     await controls.send(sessionId, runtime, {
-      text: "请从上次停下的地方继续。",
-      displayText: "继续",
+      ...CONTINUE_TURN,
       clientMessageId: clientMessageId(code),
+      ...(fromOwner && { fromOwner }),
     });
     await use(code);
     return reason === "goal_exhausted"
@@ -328,7 +351,9 @@ export function createNoticeActionExecutor(deps: NoticeActionExecutorDeps): Noti
       await use(code);
       return "已停止这个任务，不会再继续。";
     }
-    if (controls.sessionState(sessionId, runtime) === "running") return RUNNING;
+    const state = controls.sessionState(sessionId, runtime);
+    if (state === "running") return RUNNING;
+    if (state === "unknown") return UNREADABLE;
     if (goalId === undefined) {
       await use(code);
       return "它已经停了，不会自己再继续。";
@@ -355,7 +380,7 @@ export function createNoticeActionExecutor(deps: NoticeActionExecutorDeps): Noti
     return "已停止这个 Goal，不会再自己继续。";
   }
 
-  async function retry(record: SessionActionRecord) {
+  async function retry(record: SessionActionRecord, fromOwner: true | undefined) {
     const { code, sessionId, runtime, taskId } = record.actions;
     if (taskId) {
       const task = await controls.task(taskId);
@@ -375,6 +400,7 @@ export function createNoticeActionExecutor(deps: NoticeActionExecutorDeps): Noti
       text,
       displayText: text,
       clientMessageId: clientMessageId(code),
+      ...(fromOwner && { fromOwner }),
     });
     await use(code);
     return "已把上一条消息重新发给会话。";
@@ -441,13 +467,13 @@ export function createNoticeActionExecutor(deps: NoticeActionExecutorDeps): Noti
   async function run(record: SessionActionRecord, request: NoticeActionRequest) {
     switch (request.action) {
       case "reply":
-        return answer(record, request.text?.trim());
+        return answer(record, request.text?.trim(), request.fromOwner);
       case "continue":
-        return resume(record);
+        return resume(record, request.fromOwner);
       case "stop":
         return stop(record);
       case "retry":
-        return retry(record);
+        return retry(record, request.fromOwner);
       case "open":
         return open(record, request.index);
       case "confirm":
@@ -473,7 +499,7 @@ export function createNoticeActionExecutor(deps: NoticeActionExecutorDeps): Noti
         return await run(record as SessionActionRecord, request);
       } catch (error) {
         deps.onError?.(error);
-        return FAILED;
+        return (error as { uncertain?: unknown } | null)?.uncertain === true ? UNCONFIRMED : FAILED;
       } finally {
         busy.delete(record.recordId);
       }

@@ -1,5 +1,5 @@
 import React, { useEffect } from "react";
-import { OutputHistoryRecovery, translate } from "@cjhyy/code-shell-web";
+import { OutputHistoryRecovery, OutputHistoryRecoveryExit, translate } from "@cjhyy/code-shell-web";
 import { useT } from "../i18n/I18nProvider";
 import { Button } from "../components/ui/button";
 import type { RecoveryHeldInput, useRunController } from "./useRunController";
@@ -18,6 +18,8 @@ export function NativeOutputHistoryRecovery(props: {
   onApplied(): void;
   onReload(): void;
   onConfirmHeld(): void;
+  /** The way on when this Session's record cannot be repaired. */
+  onStartNew(): void;
 }) {
   const { lang, t } = useT();
   const { sessionId } = props;
@@ -26,13 +28,15 @@ export function NativeOutputHistoryRecovery(props: {
   return (
     <div className="shrink-0 px-4" data-native-output-recovery>
       {sessionId && plan && apply && (
-        <OutputHistoryRecovery
-          {...props}
-          sessionId={sessionId}
-          plan={plan}
-          apply={apply}
-          t={(key, params) => translate(lang, key, params)}
-        />
+        <OutputHistoryRecoveryExit.Provider value={props.onStartNew}>
+          <OutputHistoryRecovery
+            {...props}
+            sessionId={sessionId}
+            plan={plan}
+            apply={apply}
+            t={(key, params) => translate(lang, key, params)}
+          />
+        </OutputHistoryRecoveryExit.Provider>
       )}
       {props.pending && (
         <Button size="sm" variant="ghost" disabled={props.disabled} onClick={props.onReload}>
@@ -86,6 +90,7 @@ export function NativeOutputHistoryRecoveryController(props: {
   history: WorkbenchRecovery;
   controller: ReturnType<typeof useRunController>;
   busy: boolean;
+  onStartNew(): void;
 }) {
   const { history, controller } = props;
   useEffect(() => {
@@ -113,6 +118,7 @@ export function NativeOutputHistoryRecoveryController(props: {
       }}
       onApplied={history.reloadOutputHistory}
       onReload={history.reloadOutputHistory}
+      onStartNew={props.onStartNew}
     />
   );
 }

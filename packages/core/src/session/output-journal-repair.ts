@@ -8,8 +8,10 @@ import {
   ftruncateSync,
   lstatSync,
   openSync,
+  readFileSync,
   readSync,
   readdirSync,
+  rmSync,
   writeSync,
 } from "node:fs";
 import { join } from "node:path";
@@ -42,6 +44,28 @@ function syncDirectory(directory: string): void {
   } finally {
     closeSync(fd);
   }
+}
+
+/**
+ * Whether a repair cut bytes off right after the record with `hash`. The receipt
+ * outlives a repair that stopped before its caller recorded what was lost.
+ */
+export function wasOutputTailCutAfter(directory: string, hash: string): boolean {
+  return readdirSync(directory)
+    .filter((name) => /^\.output-repair-[0-9a-f-]{36}\.json$/.test(name))
+    .some((name) => {
+      try {
+        const file = join(directory, name);
+        if (!lstatSync(file).isFile()) return false;
+        const receipt = JSON.parse(readFileSync(file, "utf8")) as {
+          published?: { hash?: unknown };
+        };
+        return receipt.published?.hash === hash;
+      } catch {
+        // A receipt cut short belongs to a repair that never reached the journal.
+        return false;
+      }
+    });
 }
 
 /** Caller holds state.json.lock and has verified head against the original inode. */
@@ -77,6 +101,7 @@ export function repairUncommittedOutputTail(
     constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0);
   const digest = createHash("sha256");
   let target: number | undefined;
+  let truncating = false;
   try {
     target = openSync(join(directory, evidence), flags, 0o600);
     const buffer = Buffer.allocUnsafe(64 * 1024);
@@ -128,11 +153,20 @@ export function repairUncommittedOutputTail(
       named.ino !== before.ino
     )
       throw new Error("Output repair source was replaced");
+    truncating = true;
     ftruncateSync(journal, published.offset);
     fsyncSync(journal);
   } finally {
     if (target !== undefined) closeSync(target);
-    // Failed evidence remains private beside the intact source for diagnosis.
-    // No failure before the final truncate can discard original bytes.
+    // No failure before the truncate can discard original bytes, so the source
+    // still holds everything a partial copy does. Keeping one per attempt would
+    // refill a full disk and use up the evidence budget of the later repair.
+    if (!truncating)
+      for (const name of [evidence, receipt])
+        try {
+          rmSync(join(directory, name), { force: true });
+        } catch {
+          // The repair's own failure is the one to report.
+        }
   }
 }

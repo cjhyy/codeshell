@@ -65,7 +65,17 @@ export function attachCronStorage(
     for (const row of records) pending.set(row.id, row.notice);
     flush();
     clearTimeout(recoveryRetry);
-    if (busy) recoveryRetry = setTimeout(recover, 1000).unref();
+    if (busy) recoverLater();
+  }
+  function recoverLater() {
+    clearTimeout(recoveryRetry);
+    recoveryRetry = setTimeout(() => {
+      try {
+        recover();
+      } catch {
+        recoverLater();
+      }
+    }, 1000).unref();
   }
   function flush() {
     if (stopped) return;
@@ -109,10 +119,22 @@ export function attachCronStorage(
     });
     scheduler.setJobEventListener((event) => {
       if (event.type === "job_start") return;
-      const id = event.type === "job_missed" ? receipts.missed(event) : active.get(event.job.id);
+      // A missed occurrence is its own notice. The job may still be executing an earlier one.
+      const missed = event.type === "job_missed";
+      const id = missed ? receipts.missed(event) : active.get(event.job.id);
       if (!id) return;
-      const notice = event.type === "job_missed" ? event : receipts.finish(id, event);
-      active.delete(event.job.id);
+      let notice: CronNotice = event;
+      if (!missed) {
+        active.delete(event.job.id);
+        try {
+          notice = receipts.finish(id, event);
+        } catch {
+          // The trigger journal already holds the outcome. Left "running", the
+          // receipt would refuse the job's next run.
+          recoverLater();
+          return;
+        }
+      }
       pending.set(id, notice);
       flush();
     });

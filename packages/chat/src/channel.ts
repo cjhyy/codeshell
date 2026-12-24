@@ -153,6 +153,23 @@ export interface ChatAttachment {
   load(signal?: AbortSignal): Promise<Uint8Array>;
 }
 
+/** Thrown by a {@link ChatAttachment} loader for a file that no retry can bring under the limit. */
+export class AttachmentTooLargeError extends Error {
+  constructor(message = "附件超过大小限制") {
+    super(message);
+    this.name = "AttachmentTooLargeError";
+  }
+}
+
+/** An inbound attachment whose bytes could not be kept when the message was accepted. */
+export interface MissingChatAttachment {
+  kind: ChatAttachmentKind;
+  name?: string;
+  /** 1-based place in the original message; platforms often give every image the same name. */
+  position?: number;
+  reason: "download-failed" | "too-large" | "too-many";
+}
+
 export interface ChannelMessage {
   channel: string;
   target: string;
@@ -161,6 +178,11 @@ export interface ChannelMessage {
   isDirectMessage?: boolean;
   text: string;
   attachments?: readonly ChatAttachment[];
+  /**
+   * Set by the durable inbox and by the per-message attachment limit. Every
+   * delivery of one message carries the same content.
+   */
+  missingAttachments?: readonly MissingChatAttachment[];
   messageId?: string;
   threadId?: string;
   metadata?: Readonly<Record<string, unknown>>;

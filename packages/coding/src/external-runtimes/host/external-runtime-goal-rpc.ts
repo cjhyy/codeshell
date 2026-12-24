@@ -34,7 +34,8 @@ export function isExternalGoalRequest(request: GoalRpcRequest): boolean {
 /**
  * A workbench opened a Session whose Goal a previous process left unfinished.
  * Unlike the user's own resume this never touches a Goal that is paused,
- * asking, already has a runtime, or belongs to the native engine.
+ * asking or already has a runtime. A native Goal goes on to its worker only
+ * when its record proves that the process driving it died.
  */
 export function continuesInterruptedGoal(request: GoalRpcRequest): boolean {
   return request.method === "agent/goalUpdate" && request.params?.interrupted === true;

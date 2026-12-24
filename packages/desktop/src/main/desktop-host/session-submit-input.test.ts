@@ -13,14 +13,21 @@ const receipt = "session-v2/sessions/getInputReceipt";
 const { fixture, storage } = historyPorts();
 type Dispatch = NonNullable<Parameters<typeof sessionV2Methods>[7]>;
 
-async function host(dispatch: Dispatch, commands = new SessionCommandQueue(), directory = false) {
+type Reserve = NonNullable<SessionV2Storage["inputReservation"]>;
+
+async function host(
+  dispatch: Dispatch,
+  commands = new SessionCommandQueue(),
+  directory = false,
+  reservation = (request: Reserve): Reserve => request,
+) {
   const f = await fixture();
   const { db } = storage();
   const source: SessionV2Storage = {
     ...f.adapter,
     prepareDesktopDraft: (...args) => db.request("session-v2/prepareDesktopDraft", args),
     stageDraftSettings: (...args) => db.request("session-v2/stageDraftSettings", args),
-    inputReservation: (...args) => db.request("session-v2/inputReservation", args),
+    inputReservation: reservation((...args) => db.request("session-v2/inputReservation", args)),
     inputEvidence: (key, token) => db.request("session-v2/inputEvidence", { ...key, token }),
     rejectInput: (...args) => db.request("session-v2/rejectInput", args),
   };
@@ -88,6 +95,72 @@ test("the Host pins first input to the approved mount, replays refusals and keep
   expect(result(await h.desktop(receipt, second))).toMatchObject({ status: "unknown" });
   expect(result(await send(input, second))).toMatchObject({ receipt: { status: "unknown" } });
   expect(calls).toHaveLength(2);
+});
+
+test.each([
+  { fault: "nothing written", proven: true },
+  { fault: "written, reply lost", proven: false },
+  { fault: "nothing written, nothing readable", proven: false },
+])("a failed registration is not sent only when the Host proves it ($fault)", async ({ fault, proven }) => {
+  const { submitPhoneSessionInput } = await import("../mobile-remote/session-v2-input.js");
+  let broken = true;
+  const runs: unknown[] = [];
+  const h = await host(
+    async (_channel, params, ctx) => {
+      runs.push(params.clientMessageId);
+      ctx.progress!.handedOff();
+      h.record(params.clientMessageId as string, params);
+      ctx.progress!.accepted();
+    },
+    undefined,
+    false,
+    (request) => async (...args) => {
+      const reserve = args[4];
+      if (broken && reserve && fault === "written, reply lost") await request(...args);
+      if (broken && (reserve || fault.endsWith("readable"))) throw Error("database or disk is full");
+      return request(...args);
+    },
+  );
+  const phone = h.f.phone();
+  const fromPhone = () =>
+    submitPhoneSessionInput(
+      {
+        lookup: (_, query) => h.methods.mobileRead(receipt, query, phone),
+        reserve: (_, input) => h.methods.mobileReserve(input, phone),
+        reject: async () => {},
+        capture: async () => ({
+          cwd: h.f.main, projectId: h.f.scope.projectId, assertCurrent() {}, release() {},
+        }),
+        async dispatch(_, token) {
+          h.methods.takeMobileInput(token);
+          runs.push("phone");
+          h.record("phone", { sessionInputToken: token });
+          return { status: "accepted", cwd: h.f.main, clientMessageId: "phone", attachments: [] };
+        },
+      },
+      {
+        viewerId: "tab", deviceId: "a",
+        params: { ...h.key("phone"), channel: "mobile", input: { text: "hi" } },
+      },
+      new AbortController().signal,
+    ).catch((error) => ({ error }));
+
+  for (const answer of [await h.send("desktop"), await fromPhone()]) {
+    expect(answer).toHaveProperty("error");
+    const { data } = (answer as { error: { data?: unknown } }).error;
+    expect(data).toEqual(proven ? { delivery: "not_sent" } : undefined);
+  }
+  expect(runs).toEqual([]);
+  broken = false;
+  if (fault === "written, reply lost") {
+    expect(await h.read("desktop")).toMatchObject({ status: "unknown" });
+    return;
+  }
+  // The same key goes through once the disk has room again.
+  expect(await h.read("desktop")).toMatchObject({ status: "missing" });
+  expect(result(await h.send("desktop"))).toMatchObject({ receipt: { status: "accepted" } });
+  expect(await fromPhone()).toMatchObject({ result: { receipt: { status: "accepted" } } });
+  expect(runs).toEqual(["desktop", "phone"]);
 });
 
 test("only a reserved external draft may start, and registration alone is not acceptance", async () => {

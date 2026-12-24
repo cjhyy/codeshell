@@ -24,6 +24,7 @@ const diskInfo = spyOn(childProcess, "execFileSync").mockImplementation((file, a
 installNativeBridgeServices({ stubCredentials: true });
 
 const { AgentBridge } = await import("../agent-bridge.js");
+const { WorkerRunOwnership } = await import("../worker-run-ownership.js");
 const { WorkerBridgeCore } = await import("../../../../server/src/worker-bridge-core.js");
 const { SessionManager } = await import("../../../../core/src/session/session-manager.js");
 const { handleClientEvent } = await import("../mobile-remote/handle-client-event.js");
@@ -50,7 +51,8 @@ try {
   });
   bridge.lastRunContext = { cwd, sessionId: state.sessionId };
   bridge.outboundTaps = new Set();
-  bridge.webConfiguration = { runBlocked: false, settleRun() {} };
+  bridge.workerRuns = new WorkerRunOwnership();
+  bridge.webConfiguration = { runBlocked: false, settleRun() {}, isRunning: () => false };
   bridge.sessionMainRootMigrationClaims = new Set();
   bridge.fallbackSessions = sessions;
   bridge.safeSend = () => {};
@@ -94,8 +96,27 @@ try {
   assert.equal(refusals[0]?.error?.code, -32001);
   assert.ok(refusals[0]?.error?.message.includes("外部运行时"), JSON.stringify(refusals));
   assert.equal(bridge.core.hasChild(), false);
-  delete bridge.handleWorkerLine;
+  assert.ok(bridge.foreignRunRefusal(state.sessionId)?.includes("外部运行时"));
   bridge.externalRunActive = undefined;
+  bridge.automationRunActive = (id) => id === state.sessionId;
+  bridge.injectWorkerMessage(busyRun, { origin: "renderer" });
+  assert.ok(refusals[1]?.error?.message.includes("自动化任务"), JSON.stringify(refusals));
+  assert.equal(bridge.nativeRunActive(state.sessionId), true);
+  bridge.automationRunActive = undefined;
+  assert.equal(bridge.foreignRunRefusal(state.sessionId), undefined);
+  // A turn the worker starts itself was never an agent/run request, yet it
+  // owns the Session's output until its terminal.
+  const wake = { runId: "wake", clientMessageId: "wake-message" };
+  assert.equal(bridge.nativeRunActive(state.sessionId), false);
+  bridge.workerRuns.observeWorker(state.sessionId, { type: "session_started", ...wake });
+  assert.equal(bridge.isSessionRunning(state.sessionId), false);
+  assert.equal(bridge.nativeRunActive(state.sessionId), true);
+  bridge.workerRuns.observeWorker(state.sessionId, { type: "turn_complete", ...wake });
+  assert.equal(bridge.nativeRunActive(state.sessionId), false);
+  // A submission refused without any event must not block the Session forever.
+  bridge.workerRuns.beginRun(state.sessionId, "refused");
+  assert.equal(bridge.nativeRunActive(state.sessionId), false);
+  delete bridge.handleWorkerLine;
   const replies = [];
   let revoked = false;
   const ctx = {

@@ -10,6 +10,14 @@ import type { GoalConfig, GoalExtension, GoalProgressSnapshot } from "../goal/li
 import { goalExtensionInputError } from "./dispatch.js";
 import { ErrorCodes } from "./types.js";
 
+/** What a Host that reads a stored Goal itself needs to report its clock and its driver. */
+export {
+  goalProgressSnapshot,
+  isGoalCutOff,
+  isGoalWaitAbandoned,
+  releaseGoalDriver,
+} from "../goal/lifecycle.js";
+
 /** Anything whose in-flight Goal run can be extended (ChatSession or a legacy Engine). */
 export interface GoalExtendTarget {
   extendGoalRun(ext: GoalExtension): {

@@ -538,7 +538,12 @@ test("registration, a second window, task resume and Mimi share the same live di
       task: "continue",
       workspacePath: f.cwd,
     });
-  const wake = backgroundHostAction(admitRun);
+  let foreign: string | undefined;
+  const wake = backgroundHostAction(admitRun, () => foreign);
+  // Another producer holds the Session: a background result must wait, not take it over.
+  foreign = "外部运行时";
+  await expect(wake(sessionId, { permissionMode: "dontAsk" })).rejects.toThrow("外部运行时");
+  foreign = undefined;
   expect(await wake(sessionId, { permissionMode: "dontAsk" })).toMatchObject({
     permissionMode: "dontAsk",
     model: "native-one",

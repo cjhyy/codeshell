@@ -69,6 +69,21 @@ export function isRetriableOutputFailure(error: unknown): boolean {
     RETRIABLE_WRITE_CODES.has(String((error as NodeJS.ErrnoException).code))
   );
 }
+/** What a person must know when output could not be stored because no space is left. */
+export const DISK_FULL_OUTPUT_MESSAGE =
+  "电脑磁盘空间已满，这一轮的输出没有存完，任务已停止。请清理空间后重新打开会话。" +
+  " The computer's disk is full, so this turn's output was not fully saved and the task stopped." +
+  " Free some space, then reopen the conversation.";
+export function isDiskFullError(error: unknown): boolean {
+  const code = error instanceof Error && (error as NodeJS.ErrnoException).code;
+  return code === "ENOSPC" || code === "EDQUOT";
+}
+/** The outcome text of a run whose output could not be recorded. */
+export function outputFailureMessage(error: unknown): string {
+  return isDiskFullError(error)
+    ? DISK_FULL_OUTPUT_MESSAGE
+    : "Session output recovery is incomplete; no further CLI request was started.";
+}
 export function invalid(message: string): never {
   throw new JournalError("cursor_invalid", message);
 }

@@ -2,11 +2,11 @@ import type { BrowserWindow } from "electron";
 import type { CallShellBusiness } from "../../shared/shell-business-contracts.js";
 import { parseExternalRuntimeModelKey } from "@cjhyy/code-shell-core/browser/session";
 import { assertDesktopSessionId } from "../session-validation.js";
-import { externalPermissionMode } from "../external-runtime-renderer-start.js";
 import type { AdmitRun } from "../run-admission-client.js";
 import {
   continuesInterruptedGoal,
   createExternalGoalRpcHandler,
+  externalPermissionMode,
   goalLeftAlone,
   isExternalGoalRequest,
   type ExternalGoalRpcHandler,
@@ -19,7 +19,7 @@ export function nativeExternalGoals(deps: {
   window(id: number): BrowserWindow | undefined;
   ownsMimiDocument(id: number, sessionId: string): boolean;
   documentSignal(window: BrowserWindow): AbortSignal;
-  watchOwner(id: string, ownerId: number): { signal: AbortSignal; release(): void };
+  watchGoal(id: string): { signal: AbortSignal; release(): void };
   call: CallShellBusiness;
   /** The Host's decision of permission and model, as for any other turn of the Session. */
   admitRun: AdmitRun;
@@ -52,7 +52,7 @@ export function nativeExternalGoals(deps: {
         return undefined;
       }
       const document = deps.documentSignal(window);
-      const lease = deps.watchOwner(sessionId, ownerId);
+      const lease = deps.watchGoal(sessionId);
       const signal = AbortSignal.any([document, lease.signal]);
       const service = deps.runtime();
       const live = () => !!service && deps.mirror.hasSession(sessionId);
@@ -71,8 +71,11 @@ export function nativeExternalGoals(deps: {
         if (
           continues &&
           (live() ||
-            !cold?.external ||
+            !cold ||
+            (!cold.external && !cold.cutOff) ||
             cold.goal.paused ||
+            // Another process still holds the background work it waits on.
+            ("progress" in cold.goal && cold.goal.progress?.runningSinceMs !== undefined) ||
             ("waitingForUser" in cold.goal && cold.goal.waitingForUser))
         )
           return goalLeftAlone(request);

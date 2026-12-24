@@ -28,6 +28,7 @@ export {
   type CredentialFileCommand,
   type CredentialFileSnapshot,
 } from "./credential-files.js";
+export { GrantSaveRetry, grantFailure } from "./grant-save-retry.js";
 export {
   EncryptedGrantStore,
   AsyncEncryptedGrantStore,

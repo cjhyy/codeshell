@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { lstat, realpath } from "node:fs/promises";
 import { join } from "node:path";
 import { createWorktree } from "./crud.js";
-import { execGit } from "./git-exec.js";
+import { execGit, WORKTREE_STATUS_ARGS } from "./git-exec.js";
 import { findMainWorktreeRoot, listWorktreesFast } from "./query.js";
 import { DEFAULT_WORKTREE_BRANCH_PREFIX } from "./slug.js";
 import { subAgentWorktree } from "./subagent.js";
@@ -88,20 +88,7 @@ export async function createShellWorkspace(
       )
         throw new Error("Task checkout or owner changed");
     }
-    const status = (check: AbortSignal) =>
-      execGit(
-        root,
-        [
-          "--no-optional-locks",
-          "status",
-          "--porcelain=v1",
-          "-z",
-          "--untracked-files=normal",
-          "--ignore-submodules=none",
-        ],
-        10000,
-        check,
-      );
+    const status = (check: AbortSignal) => execGit(root, WORKTREE_STATUS_ARGS, 10000, check);
     async function snapshot(check: AbortSignal, authorize: () => Promise<void>) {
       await verify(check);
       const now = await head(root, check);

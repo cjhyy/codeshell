@@ -9,7 +9,7 @@ import {
 import { captureRendererRunFacts, type RendererRunFacts } from "./renderer-run-facts.js";
 import type { WorkbenchAdmission } from "./ingress-wire.js";
 import type { DesktopWorkerDriver } from "./worker-wire.js";
-import { targetsQuickChat } from "../../shared/desktop-agent-methods.js";
+import { isDesktopAgentMethod, targetsQuickChat } from "../../shared/desktop-agent-methods.js";
 import {
   buildNoChildFallbackReply,
   forkSourceSessionId,
@@ -28,6 +28,7 @@ import { observeComputerUseRunControl } from "../computer-use/service.js";
 import { getSessionCwdIndex } from "../session-cwd-index.js";
 import { isOptimizationLabQuery } from "../../shared/optimization-lab.js";
 import { dlog } from "../desktop-logger.js";
+import { logRevocation } from "./revocation-log.js";
 import {
   isExternalGoalRequest,
   type ExternalGoalRpcHandler,
@@ -146,9 +147,18 @@ export async function handleRendererCommand(
   const parsed = prepared.parsed;
   if (direct) direct.assertCurrent();
   if (targetsQuickChat(parsed.params)) {
+    logRevocation({
+      source: "quick_chat_ipc",
+      method: isDesktopAgentMethod(parsed.method) ? parsed.method : "unknown",
+      reason: "access_denied",
+      requestId: parsed.id,
+      sessionId: parsed.params?.sessionId,
+    });
     if (parsed.id !== undefined && !sender.isDestroyed())
       target.send("agent:msg", JSON.stringify({
-        jsonrpc: "2.0", id: parsed.id, error: { code: -32010, message: "Quick Chat requires a Session view" },
+        jsonrpc: "2.0", id: parsed.id, error: {
+          code: -32010, message: "Quick Chat requires a Session view", data: { reason: "access_denied" },
+        },
       }));
     return;
   }

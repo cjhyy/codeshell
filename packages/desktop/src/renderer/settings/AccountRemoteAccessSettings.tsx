@@ -108,7 +108,9 @@ export function AccountRemoteAccessSettings({
             !bound
               ? "settingsX.cloudAccount.remoteAccessSyncing"
               : !enabled
-                ? "settingsX.cloudAccount.remoteAccessOff"
+                ? status.remoteAccessNeedsConsent
+                  ? "settingsX.cloudAccount.remoteAccessNeedsConsent"
+                  : "settingsX.cloudAccount.remoteAccessOff"
                 : status.state === "ready"
                   ? "settingsX.cloudAccount.remoteAccessOn"
                   : "settingsX.adv.relayState_connecting",

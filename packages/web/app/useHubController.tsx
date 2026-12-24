@@ -47,7 +47,7 @@ import { captureApiScope, type ApiScope } from "./api-context.js";
 import { HubQuickChat } from "./HubQuickChat.js";
 import { hubInput, useHubQueue } from "./hub-session/queue.js";
 import { HubSessionLink } from "./hub-session/link.js";
-import { HubSessionError, hubAccessRefused, hubNotSent } from "./hub-session/transport.js";
+import { hubAccessRefused, hubNotSent } from "./hub-session/transport.js";
 import type { HubOptimisticInput } from "./hub-session/types.js";
 import type { WorkbenchController } from "./workbench-types.js";
 import { HubRunAuthority } from "./hub-run-authority.js";
@@ -1170,9 +1170,8 @@ export function useHubController({
       .catch((cause) => {
         if (!isCurrent()) return;
         const rpc = cause instanceof ProtocolRequestError ? cause : undefined;
-        // A Hub reply is definite; anything else after the key was made may have arrived.
-        const definite =
-          hubAccessRefused(cause) || cause instanceof HubSessionError || hubNotSent(cause);
+        // Anything but a proven refusal after the key was made may have arrived.
+        const definite = hubAccessRefused(cause) || hubNotSent(cause);
         if (
           (submission.key && !definite) ||
           (!hub && (rpc?.kind === "transport" || rpc?.kind === "timeout"))

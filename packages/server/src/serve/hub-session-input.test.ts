@@ -1,12 +1,15 @@
 import { expect, test } from "bun:test";
-import { appendFileSync, mkdirSync, mkdtempSync, renameSync, rmSync, statSync } from "node:fs";
+import { Database } from "bun:sqlite";
+import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionManager } from "@cjhyy/code-shell-core";
 import { sessionV3 } from "@cjhyy/code-shell-core/session-v2";
+import { DirectoryError } from "@cjhyy/code-shell-host/session-v2";
 import { HubInputDispatcher } from "./hub-input-dispatch.js";
 import { answerHubBackground } from "./hub-run-settings.js";
 import { createHubSessionInput, isHubSessionMethod } from "./hub-session-input.js";
+import { routeHubSessionInput } from "./hub-session-route.js";
 
 const MiB = 1024 * 1024;
 
@@ -21,13 +24,15 @@ type Run = {
 };
 
 /** Real Hub handler and SQLite ledger; the Worker is replaced by synthetic durable rows. */
-function hub() {
+function hub(settingDefaults?: Parameters<typeof createHubSessionInput>[6]) {
   const root = mkdtempSync(join(tmpdir(), "codeshell-hub-input-"));
   const workspace = join(root, "workspace");
   const dataDir = join(root, "data");
   mkdirSync(workspace);
   const sessions = new SessionManager(join(root, "sessions"));
-  const handler = createHubSessionInput(dataDir, workspace, "hub-project", sessions);
+  const handler = createHubSessionInput(
+    dataDir, workspace, "hub-project", sessions, undefined, undefined, settingDefaults,
+  );
   if (!handler) throw new Error("SQLite is required for Hub input");
   const connection = {};
   const call = (method: string, params: unknown) =>
@@ -114,6 +119,78 @@ test.each([false, true])("Hub only drops a prepared input when Core confirms the
     const answer = await pending.receipt;
     expect(sent).toBe(!stopped);
     expect(answer.status).toBe(stopped ? "rejected" : "unknown");
+  } finally {
+    h.handler.close();
+    rmSync(h.root, { recursive: true, force: true });
+  }
+});
+
+test("a Hub whose disk refuses the registration says that nothing was sent", async () => {
+  const h = hub();
+  const path = join(h.root, "data", "session-v2");
+  const file = readdirSync(path).find((name) => /\.(db|sqlite)$/.test(name))!;
+  const db = new Database(join(path, file));
+  try {
+    db.run(
+      "CREATE TRIGGER full BEFORE INSERT ON session_inputs " +
+        "BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END",
+    );
+    expect(h.submit("session-a", "work")).toMatchObject({
+      error: { code: -32000, data: { delivery: "not_sent" } },
+    });
+    // The record itself cannot be read: nothing is proven.
+    db.run("ALTER TABLE mobile_session_drafts RENAME TO away");
+    expect(() => h.submit("session-a", "work")).toThrow();
+    db.run("ALTER TABLE away RENAME TO mobile_session_drafts");
+    db.run("DROP TRIGGER full");
+    expect(h.submit("session-a", "work").run).toBeDefined();
+  } finally {
+    db.close();
+    h.handler.close();
+    rmSync(h.root, { recursive: true, force: true });
+  }
+});
+
+test("a Hub input that cannot be prepared after registration is recorded as refused", () => {
+  const h = hub(() => {
+    throw Error("settings are unreadable");
+  });
+  try {
+    expect(h.submit("session-a", "work")).toMatchObject({
+      result: { receipt: { status: "rejected" } },
+    });
+    expect(h.receipt("session-a", "work")).toMatchObject({ status: "rejected" });
+  } finally {
+    h.handler.close();
+    rmSync(h.root, { recursive: true, force: true });
+  }
+});
+
+test("a Hub failure after the worker got the input never reads as a refusal", async () => {
+  const h = hub();
+  const lines: any[] = [];
+  try {
+    const { run } = h.submit("session-a", "work");
+    const dispatcher = new HubInputDispatcher();
+    run.finish = () => {
+      throw new DirectoryError(-32010, "gone");
+    };
+    await routeHubSessionInput(
+      { quick: h.handler.quick, handle: () => ({ run }) } as any,
+      { version: 3 } as any,
+      dispatcher,
+      { method: "session-v2/sessions/submitInput", id: 1, username: "synthetic" },
+      async (_params, input) => {
+        input.dispatched("worker");
+        dispatcher.accepted("worker");
+      },
+      (line) => lines.push(JSON.parse(line)),
+      () => {},
+      async () => {},
+    );
+    await Bun.sleep(5);
+    expect(lines).toMatchObject([{ id: 1, error: { code: -32000 } }]);
+    expect(lines[0].error).not.toHaveProperty("data");
   } finally {
     h.handler.close();
     rmSync(h.root, { recursive: true, force: true });

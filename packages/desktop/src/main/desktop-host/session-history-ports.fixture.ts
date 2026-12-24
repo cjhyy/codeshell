@@ -207,7 +207,7 @@ export function historyPorts() {
       const methods = sessionV2Methods(
         source,
         grants,
-        (ctx, id) => server.allowsSessionV2Read(id, ctx.identity.webContentsId),
+        (_ctx, id) => server.allowsSessionV2Read(id),
         fence,
         (): number => server.sessionV2VisibilityRevision(),
         undefined,
@@ -231,11 +231,11 @@ export function historyPorts() {
         new Map([
           ["links/listLocalProviders", { run: () => [] }],
           ["agent/subscribe", { run: forbidden }],
-          ["agent/steer", { run: forbidden }],
-          ["agent/unsteer", { run: forbidden }],
-          ["agent/cancel", { run: forbidden }],
-          ["external/interrupt", { run: forbidden }],
-          ["external/yieldGoal", { run: forbidden }],
+          ["agent/steer", { run: () => ({ accepted: true }) }],
+          ["agent/unsteer", { run: () => ({ ok: true }) }],
+          ["agent/cancel", { run: () => ({ ok: true, stopped: true }) }],
+          ["external/interrupt", { run: () => ({ handled: true }) }],
+          ["external/yieldGoal", { run: () => false }],
         ]),
         undefined,
         methods,
@@ -303,6 +303,10 @@ export function failure(reply: MobileSessionReadReply, code: number) {
     error: {
       code,
       message: expect.any(String),
+      // Desktop port replies name the cause; phone replies carry only the code.
+      ...(code === -32010 &&
+        "error" in reply &&
+        "data" in reply.error && { data: { reason: expect.any(String) } }),
       ...(code === -32020 && { data: { supportedSessionVersions: [3] } }),
     },
   });

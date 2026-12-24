@@ -614,6 +614,7 @@ export abstract class PetDispatchChat extends PetDispatchLaunch {
         ok: false,
         code: "worker-error",
         message: response.message,
+        ...("settled" in response && response.settled && { settled: true as const }),
         ...(references && { referenceStatus: references.status }),
       };
     }

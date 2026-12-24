@@ -15,8 +15,8 @@ export interface PetChatSubmission {
 
 export interface PetChatFailure extends PetChatSubmission {
   error: string;
-  /** Unknown transport outcomes may be retried idempotently. Completed receipts
-   * need a new user intent, created by restoring the draft and sending again. */
+  /** Unknown transport outcomes may be retried idempotently. Settled receipts
+   * (completed or confirmed failed) need a new user intent, created by restoring the draft and sending again. */
   retryable: boolean;
 }
 
@@ -24,7 +24,8 @@ export function petChatResultFailure(
   result: PetDispatchResult,
   t: TFunction,
 ): { error: string; retryable: boolean } | null {
-  if (!result.ok) return { error: result.message || t("pet.chat.failed"), retryable: true };
+  if (!result.ok)
+    return { error: result.message || t("pet.chat.failed"), retryable: !result.settled };
   if (result.type !== "chat") return null;
   if (result.delegationError) return { error: result.delegationError, retryable: false };
   const run = result.result;

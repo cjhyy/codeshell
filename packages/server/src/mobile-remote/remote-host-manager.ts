@@ -220,7 +220,7 @@ export class RemoteHostManager extends EventEmitter {
     this.push = opts.pushGateway;
     this.accountAccess = new AccountRelayAccessGate(
       opts.devices,
-      (id) => this.revokeDevice(id),
+      (id) => this.revokeDevice(id, !opts.devices.hasEndedEphemeralDevice(id)),
       (id) => this.opts.uploads?.restoreDevice(id),
     );
     // Bundled main is out/main/index.mjs → mobile app is the sibling out/mobile.
@@ -1418,10 +1418,11 @@ export class RemoteHostManager extends EventEmitter {
     this.emit("viewers-changed");
   }
 
-  /** Call after revoking/removing a trusted device to release both transports immediately. */
-  revokeDevice(deviceId: string): void {
+  /** Call after revoking/removing a trusted device to release both transports immediately.
+   *  `returning`: only its grant ran out, and the same device may be authorized again. */
+  revokeDevice(deviceId: string, returning = false): void {
     if (this.accountAccess.revokeDevice(deviceId)) return;
-    void this.opts.uploads?.revokeDevice(deviceId).catch((error) => {
+    void this.opts.uploads?.revokeDevice(deviceId, returning).catch((error) => {
       this.emit("host-error", error instanceof Error ? error.message : String(error));
     });
     this.opts.webApi?.revokeDevice(deviceId);

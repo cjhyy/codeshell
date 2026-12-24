@@ -44,7 +44,7 @@ mock.module("electron", () => ({
   },
 }));
 
-const { cleanupStaleWorktrees } = await import("./desktop-services.js");
+const { cleanupStaleWorktrees, getGitStatus } = await import("./desktop-services.js");
 
 const ENV = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" };
 
@@ -78,6 +78,14 @@ describe("cleanupStaleWorktrees", () => {
 
   afterEach(() => {
     rmSync(root, { recursive: true, force: true });
+  });
+
+  test("a failed status in a repository is not reported as clean", async () => {
+    expect((await getGitStatus(repo)).clean).toBe(true);
+    writeFileSync(join(repo, ".git", "index"), "broken");
+    expect((await getGitStatus(repo)).clean).toBe(false);
+    // Outside a repository there is nothing to report.
+    expect(await getGitStatus(root)).toMatchObject({ branch: null, clean: true });
   });
 
   test("removes clean merged managed worktrees and keeps external/detached ones", async () => {
@@ -132,6 +140,47 @@ describe("cleanupStaleWorktrees", () => {
     expect(existsSync(untrackedPath)).toBe(true);
     expect(git(repo, ["branch", "--list", "agent/dirty"])).toContain("agent/dirty");
     expect(git(repo, ["branch", "--list", "agent/untracked"])).toContain("agent/untracked");
+  });
+
+  test("keeps a submodule change that config hides and work that appears after the check", async () => {
+    git(repo, ["config", "status.showUntrackedFiles", "no"]);
+    git(repo, ["config", "diff.ignoreSubmodules", "all"]);
+    const commit = ["-c", "user.name=t", "-c", "user.email=t@t.t", "commit", "-q", "--allow-empty"];
+    git(repo, ["init", "-q", "sub"]);
+    git(join(repo, "sub"), [...commit, "-m", "one"]);
+    git(repo, ["add", "sub"]);
+    git(repo, ["commit", "-q", "-m", "submodule"]);
+    const worktreesDir = resolve(repo, "..", ".worktrees");
+    const subPath = join(worktreesDir, "sub");
+    const latePath = join(worktreesDir, "late");
+    git(repo, ["worktree", "add", "-b", "agent/sub", subPath]);
+    git(repo, ["worktree", "add", "-b", "agent/late", latePath]);
+    git(subPath, ["init", "-q", "sub"]);
+    git(join(subPath, "sub"), [...commit, "-m", "two"]);
+    // Comparing the branch runs right after the status check.
+    const bin = join(root, "bin");
+    mkdirSync(bin);
+    const real = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
+    writeFileSync(
+      join(bin, "git"),
+      `#!/bin/sh\ncase "$*" in rev-list*agent/late) echo late > "${latePath}/late.txt";; esac\nexec "${real}" "$@"\n`,
+      { mode: 0o755 },
+    );
+    stale([subPath, latePath]);
+    const path = process.env.PATH;
+    process.env.PATH = `${bin}:${path}`;
+    let result: Awaited<ReturnType<typeof cleanupStaleWorktrees>>;
+    try {
+      result = await cleanupStaleWorktrees(repo, 1, "agent/");
+    } finally {
+      process.env.PATH = path;
+    }
+    expect(result.removed).toEqual([]);
+    expect(result.skipped.map((item) => [basename(item.path), item.reason]).sort()).toEqual([
+      ["late", "remove_failed"],
+      ["sub", "dirty"],
+    ]);
+    expect(existsSync(join(latePath, "late.txt"))).toBe(true);
   });
 
   test("keeps managed worktrees with commits ahead of the base branch", async () => {

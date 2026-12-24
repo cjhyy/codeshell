@@ -30,15 +30,51 @@ export async function claimNativeRelay(
   signal: AbortSignal,
 ): Promise<HostTarget> {
   const ticket = new URL(claimUrl);
-  const opaque = (value: unknown): value is string =>
-    typeof value === "string" && /^[A-Za-z0-9_-]{43}$/.test(value);
   if (
     ticket.protocol !== "https:" ||
     ticket.href !== host.publicOrigin + "/__relay/claim" + ticket.hash ||
     !opaque(ticket.hash.slice(1))
   )
     throw new RelayClaimError(phoneText("invalidComputerAccessLink"));
-  const post = async (path: string, body: object) => {
+  const post = relayPost(host, request, signal);
+  const claim = await post("/__relay/claim", { ticket: ticket.hash.slice(1), delivery: "cookie" });
+  return exchange(host, claim, post);
+}
+
+/**
+ * Continue the authorization whose cookies this phone still holds, as a
+ * running connection does. `undefined` when it is refused or not a grant for
+ * this computer: the caller then claims it anew. Anything that may pass, such
+ * as a computer that is restarting, fails instead: a new claim is a new identity.
+ */
+export async function resumeNativeRelay(
+  host: WebsiteComputer,
+  request: typeof fetch,
+  signal: AbortSignal,
+): Promise<HostTarget | undefined> {
+  const post = relayPost(host, request, signal);
+  try {
+    return await exchange(host, await post("/__relay/session/resume", {}), post);
+  } catch (error) {
+    signal.throwIfAborted();
+    // An answer that is no grant, or a definite refusal.
+    if (error instanceof SyntaxError) return undefined;
+    if (error instanceof RelayClaimError) {
+      const { status } = error;
+      if (status === undefined || (status < 500 && status !== 408 && status !== 429))
+        return undefined;
+      if (status !== 408) throw error;
+    }
+    // Each fetch names an unreachable network differently; status 0 means the same everywhere.
+    throw new RelayClaimError(phoneText("computerOpenFailed"), 0);
+  }
+}
+
+const opaque = (value: unknown): value is string =>
+  typeof value === "string" && /^[A-Za-z0-9_-]{43}$/.test(value);
+
+function relayPost(host: WebsiteComputer, request: typeof fetch, signal: AbortSignal) {
+  return async (path: string, body: object) => {
     const response = await request(path, {
       method: "POST",
       credentials: "include",
@@ -51,7 +87,13 @@ export async function claimNativeRelay(
       throw new RelayClaimError(phoneText("computerAccessExpired"), response.status);
     return response.json();
   };
-  const claim = await post("/__relay/claim", { ticket: ticket.hash.slice(1), delivery: "cookie" });
+}
+
+async function exchange(
+  host: WebsiteComputer,
+  claim: { handoff?: unknown; expiresAt?: unknown } | null,
+  post: ReturnType<typeof relayPost>,
+): Promise<HostTarget> {
   if (!opaque(claim?.handoff) || !shortLived(claim.expiresAt))
     throw new RelayClaimError(phoneText("invalidComputerGrant"));
   const grant = await post("/api/v1/relay/session", { handoff: claim.handoff });

@@ -118,7 +118,6 @@ import { configurationReads } from "./configuration-reads.js";
 import { isDesktopAgentMethod } from "../../shared/desktop-agent-methods.js";
 import { installCapabilityLogs } from "../capability-logs.js";
 import { existsSync } from "node:fs";
-import { lstat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { contextForks } from "./context-fork.js";
 import { ingressMethods } from "./ingress-methods.js";
@@ -160,7 +159,8 @@ import {
   isRpcRequest,
   isRpcResponse,
 } from "../../shared/desktop-host-protocol.js";
-import { DesktopSessionListVisibility } from "./session-list-visibility.js";
+import { failedCommand } from "./revocation-log.js";
+import { DesktopSessionListVisibility, unlistedSession } from "./session-list-visibility.js";
 import {
   DesktopHostServer,
   desktopHostMethods,
@@ -556,6 +556,8 @@ async function outputRecoveryRegistration(params: unknown) {
   const { action, sessionId, token, projectId, planId } = (params ?? {}) as Record<string, unknown>;
   if (typeof sessionId !== "string") throw new Error("Invalid output recovery registration");
   const db = await storage;
+  // The writer proves the journal itself; asking twice changes nothing.
+  if (action === "repair") return void (await index.projectDirectory?.([sessionId]));
   if (action === "pending")
     return (await db.request<boolean>("session-v2/recoveryRebindPending", sessionId)) === true;
   if (
@@ -584,6 +586,10 @@ const quickChat = desktopQuickChats({
   storage, root: sessionsRoot(), creation, admissions: runAdmissions, worker: () => worker,
   snapshotUrl: new URL("./quick-chat-snapshot-worker.mjs", import.meta.url),
 });
+async function sessionVisibility(id: string): Promise<"visible" | "absent" | "hidden"> {
+  if (await hostSessionVisible((options) => catalog.list(options), id)) return "visible";
+  return unlistedSession(sessionsRoot(), id);
+}
 const sessionReads = sessionV2Methods(
   {
     quickChat,
@@ -611,7 +617,7 @@ const sessionReads = sessionV2Methods(
     rejectInput: async (...input) => (await storage).request("session-v2/rejectInput", input),
   },
   (ctx, projectId) => readSessionProjects(projectId, ctx.sessionProtocol === 3),
-  (ctx, id) => server!.allowsSessionV2Read(id, ctx.identity.webContentsId),
+  (_ctx, id) => server!.allowsSessionV2Read(id),
   historyFence,
   () => server!.sessionV2VisibilityRevision(),
   watchSessionTrust,
@@ -1165,6 +1171,7 @@ parent.on("message", ({ data, ports }) => {
             );
           },
           sessionReads.commands,
+          (id) => hostSessionVisible((options) => catalog.list(options), id),
         ),
         businessRead("external/available", noBusinessArguments, () =>
           runtimeCatalog["external-runtime/available"]({ searchPath: process.env.PATH ?? "" }),
@@ -1237,22 +1244,11 @@ parent.on("message", ({ data, ports }) => {
             if (!worker) throw new Error("Desktop worker is unavailable");
             return worker.rendererCommand(req, current, beforeDispatch, sent, progress);
           },
-          async (id) => {
-            if (await hostSessionVisible((options) => catalog.list(options), id)) return "visible";
-            try {
-              await lstat(join(sessionsRoot(), id));
-              return "hidden";
-            } catch (error) {
-              if ((error as NodeJS.ErrnoException).code === "ENOENT") return "absent";
-              throw error;
-            }
-          },
+          sessionVisibility,
           historyFence,
           contextForks(sessionReads, creation, sessionReadHostId),
           sessionReads.commands,
           sessionReads,
-          (sessionId, requestId) =>
-            liveDecisions.decisions.find(sessionId, requestId)?.kind === "question",
         ),
         ["agent/pendingApprovals", approvals.method] as const,
         ...outputMethods(
@@ -1267,7 +1263,8 @@ parent.on("message", ({ data, ports }) => {
       sessionReads,
       runtimeBindings(sessionReadHostId, (options) => catalog.list(options), runtimeDirectory,
         externalRuntimeEnabled, id => runtimeControl?.view(id),
-        (id, caller, input) => runtimeControl?.append(id, caller, input) ?? Promise.resolve("stale")),
+        (id, caller, input) => runtimeControl?.append(id, caller, input) ?? Promise.resolve("stale"),
+        sessionVisibility),
     );
     // The Host-owned no-repo root is the unassigned project's only grant. Make
     // it before reporting ready, so a first read waits for it instead of
@@ -1404,10 +1401,15 @@ parent.on("message", ({ data, ports }) => {
             error:
               error instanceof WorkerCommandError
                 ? error.rpcError
-                : {
-                    code: error instanceof InvalidParams ? -32602 : -32010,
-                    message: error instanceof Error ? error.message : "Command unavailable",
-                  },
+                : error instanceof InvalidParams
+                  ? { code: -32602, message: error.message }
+                  : failedCommand(error, {
+                      source: "legacy_host",
+                      method: isDesktopAgentMethod(method) ? method : "unknown",
+                      requestId: data.id,
+                      sessionId: (params as { sessionId?: unknown } | undefined)?.sessionId,
+                      ...(isDesktopHostIdentity(caller) && { identity: caller }),
+                    }),
           });
       },
     );
@@ -1479,7 +1481,7 @@ parent.on("message", ({ data, ports }) => {
       server.revoke(data.identity);
       break;
     case "owner":
-      server.setOwner(data.sessionId, data.webContentsId, data.externalRelease);
+      server.setOwner(data.sessionId, data.webContentsId);
       break;
     case "deleting":
       if (data.deleting) approvals.forgetSession(data.sessionId);

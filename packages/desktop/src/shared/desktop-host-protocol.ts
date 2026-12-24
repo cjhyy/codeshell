@@ -21,6 +21,31 @@ export const DesktopHostErrors = {
   revoked: -32010,
   reconnecting: -32011,
 } as const;
+/**
+ * Carried in `error.data.reason` of a `revoked` (-32010) reply: which check
+ * withdrew or refused the request. For diagnosis only. The code alone decides
+ * what a client does, so an unknown reason needs no handling.
+ */
+export type DesktopHostRevocation =
+  /** A newer document of the same window took over its port. */
+  | "document_replaced"
+  /** Main withdrew the document (navigation, reload, window closed). */
+  | "document_revoked"
+  /** The document's port closed, or a message could not be delivered on it. */
+  | "port_closed"
+  | "port_failed"
+  /** The document broke the port protocol (foreign ports, a reused request id). */
+  | "protocol_violation"
+  /** The Session changed owner, view or deletion state while the request ran. */
+  | "session_changed"
+  /** Refused up front: this window is not the Session's owner. */
+  | "other_owner"
+  | "session_unowned"
+  | "session_deleting"
+  /** Refused by a project, workspace, registration or protocol check. */
+  | "access_denied"
+  /** Not a withdrawal: the command failed without a code of its own. */
+  | "command_failed";
 export const DESKTOP_HOST_REQUEST_LIMIT_MESSAGE = "Too many pending Desktop Host requests";
 /**
  * Carried in `error.data.delivery` of a failed `agent/*` command (not session v2
@@ -56,7 +81,7 @@ export type DesktopHostControl =
   | { type: "session-index-changed"; ids: string[] }
   | { type: "bind" | "revoke"; identity: DesktopHostIdentity }
   | { type: "stream-view"; sessionId: string; enabled: boolean }
-  | { type: "owner"; sessionId: string; webContentsId: number | null; externalRelease?: true }
+  | { type: "owner"; sessionId: string; webContentsId: number | null }
   | { type: "deleting"; sessionId: string; deleting: boolean };
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -161,9 +186,7 @@ export function isDesktopHostControl(value: unknown): value is DesktopHostContro
     return typeof value.enabled === "boolean" && hasOnly(value, ["type", "sessionId", "enabled"]);
   if (value.type === "owner") {
     return (
-      hasOnly(value, ["type", "sessionId", "webContentsId", "externalRelease"]) &&
-      (value.externalRelease === undefined ||
-        (value.externalRelease === true && value.webContentsId === null)) &&
+      hasOnly(value, ["type", "sessionId", "webContentsId"]) &&
       (value.webContentsId === null || positiveId(value.webContentsId))
     );
   }

@@ -211,6 +211,19 @@ function entryRow(
   };
 }
 
+/**
+ * Whether a send still has something to show: her chat does not have it, or
+ * has the message but nothing that answers it while the turn is known to have
+ * failed (its closing row is on the way, or could not be written).
+ */
+export function isPetSendPending(view: MimiChatView, send: PetPendingSend): boolean {
+  if (!view.entries.has(send.clientMessageId)) return true;
+  if (!send.failure || send.failure.retryable) return false;
+  for (const entry of view.entries.values())
+    if (entry.answers === send.clientMessageId) return false;
+  return true;
+}
+
 function pendingRow(send: PetPendingSend, referenceStatus?: MimiReferenceStatus): PetChatRow {
   const { failure, queued, ...submission } = send;
   return {
@@ -240,14 +253,19 @@ export function selectMimiChatRows(input: {
   const sourceLabel = input.sourceLabel ?? (() => undefined);
   const entries = mimiChatRows(view);
   const rows = entries.map((entry) => entryRow(entry, view, sourceLabel, referenceInputs));
-  for (const send of pending)
+  for (const send of pending) {
+    const shown = rows.find((row) => row.id === send.clientMessageId);
+    if (shown) {
+      if (isPetSendPending(view, send)) shown.failure = pendingRow(send).failure;
+      continue;
+    }
     if (
-      !view.entries.has(send.clientMessageId) &&
-      (referenceSessionId === undefined ||
-        !send.recentSessions ||
-        send.recentSessions.petSessionId === referenceSessionId)
+      referenceSessionId === undefined ||
+      !send.recentSessions ||
+      send.recentSessions.petSessionId === referenceSessionId
     )
       rows.push(pendingRow(send, referenceInputs?.get(send.clientMessageId)?.status));
+  }
   if (!draft?.segments.length) return rows;
   // Only an owner message's turn is drafted: internal turns show as busy.
   const owned =

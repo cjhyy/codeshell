@@ -2782,6 +2782,10 @@
                         },
                         "openQuestionDetail": {
                           "$ref": "#/$defs/__schema121"
+                        },
+                        "interrupted": {
+                          "type": "boolean",
+                          "const": true
                         }
                       },
                       "required": [

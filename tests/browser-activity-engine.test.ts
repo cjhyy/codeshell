@@ -31,6 +31,21 @@ const { home, reader, cleanupHistoryFixtures, everyItem, openPage } =
 afterEach(cleanupHistoryFixtures);
 const provider = "browser-activity-fixture";
 const name = "browser_act";
+const scrollAmount = 87654;
+/**
+ * Paths whose complete value is the scroll amount, or whose text carries it as a
+ * token of its own. A longer number that merely contains the digits, such as a
+ * millisecond timestamp, is not a leak.
+ */
+function scrollAmountLeaks(value: unknown, path = "$"): string[] {
+  if (typeof value === "number") return value === scrollAmount ? [path] : [];
+  if (typeof value === "string")
+    return value.split(/[^0-9A-Za-z]+/).includes(String(scrollAmount)) ? [path] : [];
+  if (!value || typeof value !== "object") return [];
+  return Object.entries(value).flatMap(([key, child]) =>
+    scrollAmountLeaks(child, path + "." + key),
+  );
+}
 let requests: string[] = [];
 class Client extends LLMClientBase {
   protected initClient() {}
@@ -44,7 +59,7 @@ class Client extends LLMClientBase {
               {
                 id: "move",
                 toolName: name,
-                args: { action: "scroll", direction: "down", amount: 87654 },
+                args: { action: "scroll", direction: "down", amount: scrollAmount },
                 uiVisibility: "full",
                 browser: { takeover: { id: "fake" } },
               } as ToolCall,
@@ -138,7 +153,19 @@ for (const scenario of ["hidden", "milestones", "full", "denied"] as const)
           expect(result.browser.takeover).toBeUndefined();
         } else if (mode === "hidden") {
           expect(JSON.stringify(source)).not.toContain("bridge-only");
-          expect(JSON.stringify(source)).not.toContain("87654");
+          expect(scrollAmountLeaks(source)).toEqual([]);
+          // Digits inside a clock value pass; the same amount in any event field fails.
+          const stamped = source.map((e) => ({ ...e, timestamp: 1798043876540 }));
+          expect(JSON.stringify(stamped)).toContain(String(scrollAmount));
+          expect(scrollAmountLeaks(stamped)).toEqual([]);
+          const index = source.findIndex((e) => e.type === "tool_use_start");
+          for (const args of [{ amount: scrollAmount }, { raw: '{"amount":87654}' }]) {
+            const leaked = structuredClone(stamped);
+            leaked[index].toolCall.args = args;
+            expect(scrollAmountLeaks(leaked)).toEqual([
+              `$.${index}.toolCall.args.${Object.keys(args)[0]}`,
+            ]);
+          }
         } else
           expect(result.browser).toMatchObject({
             operation: "scroll",

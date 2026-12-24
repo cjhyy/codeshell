@@ -96,7 +96,7 @@ export function createExternalRendererCommands(deps: {
         }
         // The service owns the canonical cwd; use the renderer payload only for
         // turn content, never to retarget an existing runtime.
-        const entryCwd = deps.externalRuntimeMirror.getCwd(sessionId, ownerId);
+        const entryCwd = deps.externalRuntimeMirror.getCwd(sessionId);
         if (!entryCwd) throw new Error("external runtime session has no authorized project");
         const attachments: ExternalRuntimeAttachment[] = await Promise.all(
           attachmentValues.map(async (value) => {
@@ -234,7 +234,7 @@ export function createExternalRendererCommands(deps: {
           if (typeof expectedRunId !== "string" || !expectedRunId)
             throw new Error("Invalid external runtime expectedRunId");
           // Pressed for a run that a newer one has already replaced.
-          expected = deps.externalRuntimeMirror.captureActiveRun(sessionId, ownerId);
+          expected = deps.externalRuntimeMirror.captureActiveRun(sessionId);
           if (!expected || expected.runId !== expectedRunId) return { handled: true, stopped: false };
         }
         await control.interrupt(sessionId, ownerId, expected, {

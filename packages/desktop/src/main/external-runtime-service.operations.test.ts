@@ -35,12 +35,14 @@ expect(() => fetch("https://outside.invalid/probe")).toThrow("denied outbound");
 expect(() => https.get("https://outside.invalid/probe")).toThrow("denied outbound");
 
 const { SessionManager, UsageLedger, sessionsRoot } = await import("@cjhyy/code-shell-core");
+const { saveWorkspaceProfile } = await import("@cjhyy/code-shell-core/internal");
 const runtimeExports = {
   ...(await import("@cjhyy/code-shell-capability-coding/external-runtimes")),
 };
 type StartArgs = Parameters<typeof runtimeExports.startExternalRuntimeSession>[0];
 type RunContext = NonNullable<ReturnType<NonNullable<StartArgs["captureRunContext"]>>>;
 let providerBody: ((args: StartArgs) => Promise<void>) | undefined;
+type PermissionMode = "bypassPermissions" | "acceptEdits" | "auto" | "default" | "plan";
 let turns = 0;
 let lastStart: StartArgs;
 mock.module("@cjhyy/code-shell-capability-coding/external-runtimes", () => ({
@@ -64,7 +66,7 @@ mock.module("@cjhyy/code-shell-capability-coding/external-runtimes", () => ({
   },
 }));
 const { ExternalRuntimeService } = await import("./external-runtime-service.js");
-const { ExternalRuntimeMirror } =
+const { ExternalRuntimeMirror, createExternalRuntimeHostSubmission, externalPermissionMode } =
   await import("@cjhyy/code-shell-capability-coding/external-runtimes/host");
 let home: string, previousHome: string | undefined, cwd: string;
 let svc: InstanceType<typeof ExternalRuntimeService>;
@@ -445,4 +447,137 @@ test("a replaced runtime starts with an empty queue", async () => {
   providerBody = undefined;
   await svc.start({ kind: "codex", sessionId, cwd });
   expect(mirror.noticeProbe(sessionId)).toEqual(idleProbe);
+});
+
+/** Bound chat replies into the real service; the Session's setting is `stored()`. */
+function boundReplies(stored: () => PermissionMode) {
+  type Deps = Parameters<typeof createExternalRuntimeHostSubmission>[0];
+  const control = {
+    epoch: 1,
+    lookupSubmission: async () => undefined,
+    prepareSubmission: async (
+      {
+        authorize: _authorize,
+        ...request
+      }: Parameters<typeof svc.prepareSubmission>[0] & {
+        authorize?: unknown;
+      },
+      ...rest: [any, any, boolean]
+    ) => {
+      const prepared = await svc.prepareSubmission(request, ...rest);
+      return "receipt" in prepared ? prepared : { started: {} };
+    },
+    send: async (id: string, input: any, _owner: unknown, goal: any, hooks: any) => {
+      await hooks.beforeInput();
+      return svc.send(id, input, undefined, goal);
+    },
+  };
+  return createExternalRuntimeHostSubmission({
+    admitRun: async () => ({
+      admission: {
+        permissionMode: stored(),
+        planMode: stored() === "plan",
+        modelExplicit: false,
+      },
+      assertCurrent: async () => {},
+    }),
+    control: () => control as unknown as ReturnType<Deps["control"]>,
+    mirror,
+    ownerWindow: () => undefined,
+    initialContext: async () => undefined,
+    resolveStartWorkspace: async () => ({ cwd, mainRoot: cwd, assertStartAuthority() {} }),
+  });
+}
+
+test("the owner's reply from a chat uses the runtime the window already started", async () => {
+  const sessionId = "owner-chat-reply";
+  let stored: PermissionMode = "default";
+  const { runBound } = boundReplies(() => stored);
+  for (stored of ["bypassPermissions", "acceptEdits", "auto", "default", "plan"] as const) {
+    await svc.start({
+      kind: "codex",
+      sessionId,
+      cwd,
+      mainRoot: cwd,
+      model: "fixture",
+      modelKey: "codex/fixture",
+      permissionMode: externalPermissionMode(stored),
+      planMode: stored === "plan",
+    });
+    const running = lastStart;
+    const sent = turns;
+    expect(
+      await runBound({ sessionId, text: "继续", clientMessageId: stored, fromOwner: true }),
+    ).toMatchObject({ started: true });
+    expect(lastStart === running).toBe(true);
+    expect(turns).toBe(sent + 1);
+  }
+});
+
+test("a digital human limited to plan mode still answers its owner's chat in plan mode", async () => {
+  const sessionId = "owner-chat-plan-human";
+  saveWorkspaceProfile({
+    basePreset: "general",
+    name: "planner",
+    label: "planner",
+    permissionCeiling: "plan",
+  });
+  await svc.start({
+    kind: "codex",
+    sessionId,
+    cwd,
+    mainRoot: cwd,
+    model: "fixture",
+    modelKey: "codex/fixture",
+    profileChoice: { kind: "profile", name: "planner" },
+    permissionMode: "plan",
+    planMode: true,
+  });
+  let stored: PermissionMode = "plan";
+  const { runBound } = boundReplies(() => stored);
+  const reply = (clientMessageId: string) =>
+    runBound({ sessionId, text: "继续", clientMessageId, fromOwner: true });
+  expect(await reply("plan")).toMatchObject({ started: true });
+  expect(lastStart).toMatchObject({ planMode: true, sandbox: "read-only" });
+  stored = "bypassPermissions";
+  expect(await reply("full")).toMatchObject({
+    started: false,
+    reason: expect.stringContaining('at most "plan"'),
+  });
+});
+
+test("the owner's chat reply resumes a paused Goal with the Session's setting at that moment", async () => {
+  const sessionId = "owner-chat-goal";
+  const runtime = { kind: "codex", sessionId, cwd, mainRoot: cwd } as const;
+  await svc.start({
+    ...runtime,
+    model: "fixture",
+    modelKey: "codex/fixture",
+    permissionMode: "bypassPermissions",
+  });
+  providerBody = async () => {
+    const goal = svc.getGoal(sessionId);
+    await svc.updateGoal(sessionId, {
+      paused: true,
+      expectedGoalId: goal.goalId!,
+      expectedRevision: goal.revision!,
+    });
+  };
+  await svc.send(sessionId, { text: "start", goal: { objective: "finish", maxTurns: 1 } });
+  expect(svc.getGoal(sessionId)).toMatchObject({ paused: true });
+  // The owner lowered the Session since: the runtime that is still connected must not go on as it was.
+  let pausedInTurn: boolean | undefined;
+  providerBody = async () => {
+    pausedInTurn ??= svc.getGoal(sessionId).paused === true;
+  };
+  const { runBound } = boundReplies(() => "default");
+  const result = await runBound({
+    sessionId,
+    text: "继续",
+    clientMessageId: "goal",
+    fromOwner: true,
+  });
+  expect(result).toMatchObject({ started: true });
+  expect(lastStart.nativePermissionMode).toBe("default");
+  expect(pausedInTurn).toBe(false);
 });

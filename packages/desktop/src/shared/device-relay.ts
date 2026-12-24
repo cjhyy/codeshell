@@ -19,6 +19,8 @@ export interface DesktopRelayStatus {
   name?: string;
   accountId?: string;
   remoteAccessEnabled?: boolean;
+  /** This computer was registered again after remote access had been allowed; its owner must allow it again. */
+  remoteAccessNeedsConsent?: true;
   computerPasscodeEnabled?: boolean;
   environmentId?: string;
   message?: string;

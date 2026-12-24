@@ -10,7 +10,12 @@ import {
   type OutgoingAttachment,
   type OutgoingMessage,
 } from "./channel.js";
-import { materializeChatAttachments } from "./attachments.js";
+import {
+  limitChatAttachments,
+  materializeChatAttachments,
+  missingAttachmentsNotice,
+  textWithMissingAttachments,
+} from "./attachments.js";
 import {
   DesktopControlOperationError,
   DesktopControlUnavailableError,
@@ -139,7 +144,8 @@ export function createMimiPetChat(options: MimiPetChatOptions): ChatMiddleware {
   let nextAnonymousAccount = 0;
   const configuredChannels = options.channels ?? [];
   const handle = async ({ message, adapter, reply }: ChatContext, typingRequestId?: string) => {
-    if (!message.text.trim() && !message.attachments?.length) return;
+    if (!message.text.trim() && !message.attachments?.length && !message.missingAttachments?.length)
+      return;
     let account = adapter.accountId;
     if (!account) {
       let id = anonymousAccounts.get(adapter);
@@ -246,14 +252,15 @@ export function createMimiPetChat(options: MimiPetChatOptions): ChatMiddleware {
 
 async function buildMimiOutgoingReplies(
   options: MimiPetChatOptions,
-  message: ChannelMessage,
+  inbound: ChannelMessage,
   capabilities: ChannelCapabilities,
   configuredChannels: readonly ChannelAdapter[],
   { accountId, typingRequestId }: { accountId?: string; typingRequestId?: string },
 ): Promise<OutgoingMessage[]> {
+  const message = limitChatAttachments(inbound);
   const attachments = await materializeChatAttachments(message.attachments);
   const result = await options.desktop.petChat({
-    message: message.text,
+    message: textWithMissingAttachments(message),
     ...(typingRequestId && { typingRequestId }),
     ...(attachments.length > 0 ? { attachments } : {}),
     origin: {
@@ -268,9 +275,13 @@ async function buildMimiOutgoingReplies(
       channels: gatewayChannelCatalog(message.channel, capabilities, configuredChannels),
     },
   });
-  if (result.suppressReply) return [];
+  const notice = missingAttachmentsNotice(message.missingAttachments);
+  if (result.suppressReply && !notice) return [];
+  const replyText = result.suppressReply
+    ? undefined
+    : result.text || "Mimi Pet 已处理，但没有返回文字内容。";
   const body = formatOutgoingMessage(
-    { text: result.text || "Mimi Pet 已处理，但没有返回文字内容。" },
+    { text: [replyText, notice].filter(Boolean).join("\n\n") },
     channelMessageFormat(message.channel, capabilities),
   );
   const outgoing = splitNotificationTextForChannel(body.text, message.channel, capabilities).map(
@@ -356,7 +367,14 @@ function normalizePetReplyButton(value: unknown): OutgoingMessage["button"] | un
 
 function mimiReplyCacheKey(message: ChannelMessage, account: string): string | undefined {
   if (!message.messageId) return undefined;
-  return JSON.stringify([account, message.channel, message.target, message.senderId, message.threadId ?? null, message.messageId]);
+  return JSON.stringify([
+    account,
+    message.channel,
+    message.target,
+    message.senderId,
+    message.threadId ?? null,
+    message.messageId,
+  ]);
 }
 
 /** Render the one-time pairing URL as a PNG QR code; failures degrade to text+button. */

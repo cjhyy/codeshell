@@ -44,8 +44,11 @@ test("native adapter exposes held inputs without authorizing resend until comple
     onApplied() {},
     onReload() {},
     onConfirmHeld() {},
+    onStartNew() {},
   };
   const blocked = renderToStaticMarkup(<NativeOutputHistoryRecovery {...base} />);
+  // A record that can never be repaired still leaves a way on.
+  expect(blocked).toContain("新建对话继续");
   expect(blocked).toContain("retained text");
   expect(blocked).toContain('disabled=""');
   const ready = renderToStaticMarkup(

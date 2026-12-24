@@ -15,6 +15,8 @@ const display = {
   bounds: { x: 0, y: 0, width: 1920, height: 1080 },
   workArea: { x: 0, y: 0, width: 1920, height: 1050 },
 };
+const powerMonitor = new EventEmitter();
+const logged: Array<{ event: string; data?: Record<string, unknown> }> = [];
 const handlers = new Map<string, (...args: any[]) => any>();
 const ipcMain = Object.assign(new EventEmitter(), {
   handle(channel: string, handler: (...args: any[]) => any) {
@@ -136,6 +138,7 @@ mock.module("electron", () => ({
   app,
   BrowserWindow: FakeWindow,
   ipcMain,
+  powerMonitor,
   screen,
   session: { fromPartition: () => isolated },
 }));
@@ -200,7 +203,7 @@ const host = await createMimiCompanionHost({
   onMoved: (near) => moves.push(near),
   bus,
   gate: gate as any,
-  log() {},
+  log: (event, data) => logged.push({ event, ...(data ? { data } : {}) }),
 });
 const tick = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 const event = (win: FakeWindow) => ({
@@ -364,6 +367,70 @@ try {
       assert.equal(await Promise.race([next, tick().then(() => "still waiting")]), undefined);
       break;
     }
+    case "display-changes-move-the-window": {
+      const win = await present();
+      const emitters = [
+        [screen, "display-added"],
+        [screen, "display-removed"],
+        [screen, "display-metrics-changed"],
+        [powerMonitor, "resume"],
+      ] as const;
+      for (const [index, [emitter, name]] of emitters.entries()) {
+        const x = 380 * (index + 1);
+        display.bounds = { ...display.bounds, x };
+        display.workArea = { ...display.workArea, x };
+        emitter.emit(name);
+        assert.equal(win.bounds.x, x, `${name} should put the window on her display`);
+        assert.equal(latestState(win).windowOrigin.x, x);
+      }
+      break;
+    }
+    case "window-moved-without-an-event": {
+      const win = await present();
+      ipcMain.emit("mimiCompanion:interaction", event(win), "begin");
+      ipcMain.emit("mimiCompanion:move", event(win), { x: 600, y: 300 });
+      ipcMain.emit("mimiCompanion:interaction", event(win), "end");
+      ipcMain.emit("mimiCompanion:interaction", event(win), "leave");
+      ipcMain.emit("mimiCompanion:interaction", event(win), "regions", [
+        [600, 300, 740, 300, 740, 500, 600, 500],
+      ]);
+      assert.deepEqual(latestState(win).position, { x: 600, y: 300 });
+      win.bounds = { ...win.bounds, x: 380 };
+      const sent = win.webContents.messages.length;
+      await new Promise((resolve) => setTimeout(resolve, 350));
+      assert.deepEqual(latestState(win).windowOrigin, { x: 380, y: 0 });
+      assert.deepEqual(latestState(win).position, { x: 220, y: 300 }, "she stays where she was");
+      assert.equal(win.webContents.messages.length, sent + 1, "one move is one update");
+      break;
+    }
+    case "display-round-leaves-two-lines": {
+      const win = await present();
+      const outline = [[100, 100, 200, 100, 200, 200, 100, 200]];
+      const emit = (phase: string, data?: unknown) =>
+        ipcMain.emit("mimiCompanion:interaction", event(win), phase, data);
+      emit("regions", outline);
+      for (let i = 0; i < 20; i++) screen.emit(i % 2 ? "display-added" : "display-removed");
+      emit("regions", outline);
+      emit("regions", [[0, 0]]);
+      cursor = { x: 150, y: 150 };
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      emit("hover");
+      await new Promise((resolve) => setTimeout(resolve, 2_200));
+      const [first, second, ...rest] = logged;
+      assert.equal(rest.length, 0, "a storm of events is one round");
+      assert.equal(first!.event, "mimi_pointer_first_hover");
+      assert.equal(first!.data!.mainHit, true);
+      assert.equal(first!.data!.pageHover, true);
+      assert.equal(first!.data!.passthrough, false);
+      assert.equal(second!.event, "mimi_pointer_layout");
+      assert.deepEqual(second!.data!.reasons, { "display-removed": 10, "display-added": 10 });
+      assert.equal(second!.data!.layout, 1);
+      assert.equal(second!.data!.reports, 1);
+      assert.equal(second!.data!.rejected, 1);
+      assert.equal(typeof second!.data!.firstReportMs, "number");
+      assert(!JSON.stringify(logged).includes("150"), "never where the cursor is");
+      break;
+    }
     case "close-cleans-listeners": {
       const win = await present();
       await host.startPreview();
@@ -381,6 +448,7 @@ try {
       assert.equal(handlers.size, 0);
       assert.deepEqual(ipcMain.eventNames(), []);
       assert.deepEqual(screen.eventNames(), []);
+      assert.deepEqual(powerMonitor.eventNames(), []);
       assert.deepEqual(app.eventNames(), []);
       ipcMain.emit("mimiCompanion:ready", event(win));
       screen.emit("display-removed");
