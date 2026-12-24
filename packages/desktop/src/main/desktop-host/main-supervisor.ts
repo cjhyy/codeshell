@@ -399,7 +399,7 @@ export class DesktopHostSupervisor {
    */
   async outputRecoveryRegistration(
     request:
-      | { action: "pending"; sessionId: string }
+      | { action: "pending" | "repair"; sessionId: string }
       | {
           action: "prepare" | "settle";
           sessionId: string;
@@ -408,7 +408,8 @@ export class DesktopHostSupervisor {
           planId?: string;
         },
   ): Promise<unknown> {
-    if (request.action !== "pending" && this.recoveryHolds.get(request.sessionId) !== request.token)
+    const locked = request.action === "prepare" || request.action === "settle";
+    if (locked && this.recoveryHolds.get(request.sessionId) !== request.token)
       throw Error("Output recovery fence is not held");
     await this.waitUntilReady();
     return this.request("host/outputRecoveryRegistration", { ...request });
@@ -434,6 +435,11 @@ export class DesktopHostSupervisor {
     }
     signal?.throwIfAborted();
     if (!this.ready || this.stopped) throw new Error("Desktop Host is unavailable");
+  }
+
+  /** Aborts with the Host process that is running now, and everything it hosts. */
+  currentGeneration(): AbortSignal {
+    return this.generation.signal;
   }
 
   async generationSignal(document: AbortSignal): Promise<AbortSignal> {

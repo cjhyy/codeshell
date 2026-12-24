@@ -738,6 +738,68 @@ export function verifyOutputJournalForRecovery(
   };
 }
 
+/** Under the state lock: cut the file back to `through`, after keeping the original as evidence. */
+function repairTail(
+  output: OutputFile,
+  location: Pick<ReturnType<typeof sessionLocation>, "file" | "directory">,
+  identity: string,
+  through: Position,
+): void {
+  const { sequence, offset, hash } = through;
+  const published = { identity, sequence, offset, hash };
+  if (typeof output === "number")
+    return repairUncommittedOutputTail(output, location.file, location.directory, published);
+  const active = output.active();
+  try {
+    if (offset < active.start.offset) invalid("Output repair would cross a sealed segment");
+    repairUncommittedOutputTail(
+      active.fd,
+      join(location.directory, output.manifest.segments.at(-1)!.name),
+      location.directory,
+      { ...published, offset: offset - active.start.offset, logicalOffset: offset },
+    );
+  } finally {
+    closeSync(active.fd);
+  }
+}
+
+/**
+ * Remove what a failed write (a full disk) left past the published head of a
+ * Session behind the recovery barrier. No cursor was ever issued for those
+ * bytes: their writer reported them as failed. The caller holds the Session
+ * state lock, has a proof of `uncommitted_tail`, and must prove the journal
+ * again afterwards. The complete original stays beside it as evidence.
+ */
+export function discardUnpublishedOutputTail(root: string, sessionId: string): void {
+  const location = sessionLocation(root, sessionId);
+  if (!location.state.outputRecoveryIncomplete || !location.state.outputJournalHead)
+    invalid("Output tail is not behind a recovery barrier");
+  const fd = openRegular(location.file, constants.O_RDWR);
+  let storage: SegmentedOutputFile | undefined;
+  try {
+    const loaded = readHeader(fd, location);
+    if (location.state.outputJournalStorage)
+      storage = new SegmentedOutputFile(
+        fd,
+        location.directory,
+        location.file,
+        loaded.start.offset,
+        location.state.outputJournalStorage,
+        loaded.identity,
+      );
+    const output = storage ?? fd;
+    const verified = verifiedFile(output, location.file, loaded.start, outputSize(output));
+    const published = publishedHead(output, location, loaded, verified);
+    if (outputSize(output) > published.offset)
+      repairTail(output, location, loaded.identity, published);
+  } finally {
+    releaseOutputResources(
+      () => storage?.close(),
+      () => closeSync(fd),
+    );
+  }
+}
+
 function readOutputJournalAttempt(
   root: string,
   sessionId: string,
@@ -1303,29 +1365,7 @@ export class SessionOutputJournal {
       // Isolate only a non-newline tail or an unfinished final whole-event
       // fragment group, including complete lines. Never skip interior damage.
       if (this.position.offset !== outputSize(output)) {
-        if (storage) {
-          const active = storage.active();
-          try {
-            const name = storage.manifest.segments.at(-1)!.name;
-            repairUncommittedOutputTail(
-              active.fd,
-              join(this.location.directory, name),
-              this.location.directory,
-              {
-                identity: this.identity,
-                ...this.position,
-                offset: this.position.offset - active.start.offset,
-                logicalOffset: this.position.offset,
-              },
-            );
-          } finally {
-            closeSync(active.fd);
-          }
-        } else
-          repairUncommittedOutputTail(fd, this.location.file, this.location.directory, {
-            identity: this.identity,
-            ...this.position,
-          });
+        repairTail(storage ?? fd, this.location, this.identity, this.position);
       }
       this.fileIdentity = fstatSync(fd, { bigint: true });
       this.verifiedStamp = fileStamp(output);
@@ -1613,27 +1653,8 @@ export class SessionOutputJournal {
   private discardFailedAppend(storage: SegmentedOutputFile | undefined, fd: number): void {
     if (this.observedHead?.sequence !== this.position.sequence)
       throw new JournalError("incomplete", "A failed append may already be published");
-    const published = { identity: this.identity, ...this.position };
-    if (outputSize(storage ?? fd) > this.position.offset) {
-      if (storage) {
-        const active = storage.active();
-        try {
-          repairUncommittedOutputTail(
-            active.fd,
-            join(this.location.directory, storage.manifest.segments.at(-1)!.name),
-            this.location.directory,
-            {
-              ...published,
-              offset: this.position.offset - active.start.offset,
-              logicalOffset: this.position.offset,
-            },
-          );
-        } finally {
-          closeSync(active.fd);
-        }
-      } else
-        repairUncommittedOutputTail(fd, this.location.file, this.location.directory, published);
-    }
+    if (outputSize(storage ?? fd) > this.position.offset)
+      repairTail(storage ?? fd, this.location, this.identity, this.position);
   }
   private publishBatch(
     events: readonly StreamEvent[],

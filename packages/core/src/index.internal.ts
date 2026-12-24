@@ -114,6 +114,9 @@ export {
 
 export {
   clearOutputRecoveryBarrier,
+  discardUnpublishedOutputTail,
+  isRetriableOutputFailure,
+  outputFailureMessage,
   readOutputJournal,
   verifyOutputJournalForRecovery,
   type OutputJournalRecoveryProof,

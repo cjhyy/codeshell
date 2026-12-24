@@ -1,14 +1,17 @@
+import { statfsSync } from "node:fs";
 import {
   SessionManager,
   sessionsRoot,
   type OutputHistoryRecoveryAcceptance,
   type OutputHistoryRecoveryPlan,
+  type OutputHistoryRecoveryReason,
   type OutputHistoryRecoveryResult,
 } from "@cjhyy/code-shell-core";
 import {
   OutputHistoryRecovery,
   listBackgroundWorkForUI,
   notificationQueue,
+  verifyOutputJournalForRecovery,
 } from "@cjhyy/code-shell-core/internal";
 import type { AgentBridge } from "./agent-bridge.js";
 import type { ExternalRuntimeControl } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
@@ -36,6 +39,13 @@ type RecoveryExternal = Pick<
   "assertOutputRecoveryIdle" | "quiesceForOutputRecovery"
 >;
 
+/** Below this a repair, which keeps a copy of the journal, cannot be relied on. */
+const MIN_FREE_BYTES = 64 * 1024 * 1024;
+function freeBytes(path: string): number {
+  const { bavail, bsize } = statfsSync(path);
+  return bavail * bsize;
+}
+
 /** Shared trusted Desktop/mobile endpoint. Client payloads never supply storage paths or authority. */
 export class SessionOutputHistoryRecovery {
   private readonly recovery: OutputHistoryRecovery;
@@ -59,6 +69,10 @@ export class SessionOutputHistoryRecovery {
        * The Session v2 registration of this exact recovery. Prepare and
        * settle run only while this service holds the Session's write fence.
        */
+      /** Have the Host prove the Session's journal again and lift a barrier it can. */
+      repair?: (sessionId: string) => Promise<unknown>;
+      /** Only for synthetic tests; production asks the file system. */
+      freeBytes?: (path: string) => number;
       registration?: {
         pending(sessionId: string): Promise<boolean>;
         change(
@@ -162,6 +176,26 @@ export class SessionOutputHistoryRecovery {
       release();
     }
   }
+  /** The Session's state once the Host had its chance to lift a write failure's barrier. */
+  private async readState(sessionId: string) {
+    const read = () => new SessionManager().readSessionState(sessionId);
+    const state = read();
+    if (!state?.outputRecoveryIncomplete || !this.deps.repair) return state;
+    // Unreachable Host: the barrier simply stays until the next look.
+    await this.deps.repair(sessionId).catch(() => {});
+    return read();
+  }
+  /** Why a barrier the Host could not lift is still there, for the person to act on. */
+  private barrierReason(sessionId: string): OutputHistoryRecoveryReason {
+    const root = sessionsRoot();
+    try {
+      if ((this.deps.freeBytes ?? freeBytes)(root) < MIN_FREE_BYTES) return "disk_full";
+    } catch {
+      // Unknown free space is no evidence of a full disk.
+    }
+    const proof = verifyOutputJournalForRecovery(root, sessionId);
+    return proof.ok || proof.reason === "uncommitted_tail" ? "busy" : "damaged_record";
+  }
   // `incomplete` offers the review of missing output; only `blocked` (the
   // record itself cannot be extended) stops new messages.
   // Recovery state is not part of a v3 chat page. Return flags only, under
@@ -169,7 +203,7 @@ export class SessionOutputHistoryRecovery {
   async status(sessionId: string, caller: OutputHistoryRecoveryCaller) {
     const authorized = await this.deps.authorize(sessionId, caller);
     authorized.assertCurrent();
-    let state = new SessionManager().readSessionState(sessionId);
+    let state = await this.readState(sessionId);
     authorized.assertCurrent();
     if (state?.outputHistoryRecovery?.historicalGap === true) {
       await this.finishRegistration(sessionId, authorized).catch(() => {});
@@ -193,6 +227,19 @@ export class SessionOutputHistoryRecovery {
     try {
       authorized = await this.deps.authorize(sessionId, caller);
       authorized.assertCurrent();
+    } catch {
+      return { status: "blocked", sessionId, reason: "unavailable" };
+    }
+    try {
+      if (new SessionManager().readSessionState(sessionId)?.outputRecoveryIncomplete) {
+        const state = await this.readState(sessionId);
+        authorized.assertCurrent();
+        return {
+          status: "blocked",
+          sessionId,
+          reason: state?.outputRecoveryIncomplete ? this.barrierReason(sessionId) : "not_needed",
+        };
+      }
     } catch {
       return { status: "blocked", sessionId, reason: "unavailable" };
     }

@@ -378,7 +378,7 @@ export class MobileRemoteOrchestrator {
       caller.deviceId,
       sessionId,
     );
-    const authority = await mobileSessionCommandAuthority(sessionId);
+    const authority = await mobileSessionCommandAuthority(sessionId, false, false, true);
     const owner = bridge.panelOwnerWebContentsId(sessionId);
     const assertCurrent = () => {
       selected.assertCurrent();

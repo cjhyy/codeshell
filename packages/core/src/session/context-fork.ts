@@ -160,8 +160,16 @@ export function resolveTurnSelection(
     while (end > start && (pending.has(events[end]!.id) || events[end]!.type === "session_meta"))
       end--;
     const toEventId = events[end]!.id;
-    if (previous >= 0 && (index === previous + 1) !== (task === priorTask + 1)) invalid();
-    if (previous >= 0 && index === previous + 1) ranges[ranges.length - 1]!.toEventId = toEventId;
+    const adjacent = previous >= 0 && task === priorTask + 1;
+    if (previous >= 0 && (index === previous + 1) !== adjacent) {
+      // A failed write (a full disk) leaves an input whose turn was never
+      // published. It is left out like any unselected turn; every other
+      // disagreement means the two records do not describe the same turns.
+      const lost = tasks.slice(priorTask + 1, task).map((at) => events[at]!.data.clientMessageId);
+      if (index !== previous + 1 || lost.some((id) => typeof id !== "string" || counts.has(id)))
+        invalid();
+    }
+    if (adjacent) ranges[ranges.length - 1]!.toEventId = toEventId;
     else ranges.push({ fromEventId: events[start]!.id, toEventId });
     if (tools.has(turnId)) selectedTools.set(client, tools.get(turnId)!);
     previous = index;

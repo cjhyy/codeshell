@@ -25,6 +25,7 @@ import { inProcessControl } from "./__fixtures__/in-process-external-runtime.js"
  * here is what Desktop passes down — not whether a Codex binary is installed.
  */
 import { afterAll, afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
+import * as fs from "node:fs";
 import {
   appendFileSync,
   existsSync,
@@ -62,6 +63,7 @@ import {
   SessionOutputJournal,
   outputUserMessage,
   readOutputJournal,
+  readPublishedOutputStream,
   legacySingleRootWorkspace,
 } from "@cjhyy/code-shell-core/internal";
 import { SessionSnapshotStore } from "./SessionSnapshotStore.js";
@@ -69,6 +71,7 @@ import {
   cleanupHistoryFixtures,
   hostItems,
 } from "../../../host/src/services/session-history-pages.fixture.js";
+import { SessionOutputSelfHeal } from "../../../host/src/services/session-output-self-heal.js";
 import { acquireOutputHistoryRecovery } from "./session-output-history-lease.js";
 import {
   createSessionToolHost,
@@ -2947,6 +2950,145 @@ describe("ExternalRuntimeService", () => {
       await svc.stopAll();
     }
   });
+
+  test("a worker run that claims the Session after admission is not taken over", async () => {
+    // The worker may start its own turn (a background result) while this send
+    // still awaits its setup, after Main last said the Session was free.
+    let claim: (() => void) | undefined;
+    const svc = service({ external_agent_runtime: true, external_host_tools: true }, undefined, {
+      userTurnStarted: async () => claim?.(),
+    });
+    try {
+      await svc.start(request);
+      claim = () => {
+        const manager = new SessionManager();
+        manager.startSessionRun(manager.readSessionState(request.sessionId)!, "worker-wake");
+      };
+      await expect(
+        svc.send(request.sessionId, { text: "继续", clientMessageId: "raced" }, 77),
+      ).rejects.toThrow("该会话正在执行另一轮任务");
+      const state = new SessionManager().readSessionState(request.sessionId)!;
+      expect(state).toMatchObject({ runId: "worker-wake", status: "active" });
+      expect(state.outputRecoveryIncomplete).not.toBe(true);
+      expect(providerInputs).toHaveLength(0);
+
+      claim = undefined;
+      await svc.send(request.sessionId, { text: "继续", clientMessageId: "raced" }, 77);
+      expect(providerInputs).toHaveLength(1);
+    } finally {
+      await svc.stopAll();
+    }
+  });
+
+  test("a send refused before its run starts leaves the earlier output readable", async () => {
+    let changed = false;
+    const svc = service({ external_agent_runtime: true, external_host_tools: true }, undefined, {
+      assertRunAdmissible: () => {
+        if (changed) throw new Error("refused during setup");
+      },
+      userTurnStarted: () => {
+        changed = refuse;
+      },
+    });
+    let refuse = false;
+    try {
+      await svc.start(request);
+      await svc.send(request.sessionId, { text: "one", clientMessageId: "one" }, 77);
+      const before = new SessionManager().readSessionState(request.sessionId)!;
+      refuse = true;
+      await expect(
+        svc.send(request.sessionId, { text: "two", clientMessageId: "two" }, 77),
+      ).rejects.toThrow("refused during setup");
+      const after = new SessionManager().readSessionState(request.sessionId)!;
+      // Nothing was written, so nothing can be incomplete.
+      expect(after.outputRecoveryIncomplete).not.toBe(true);
+      expect(after).toMatchObject({ runId: before.runId!, status: before.status });
+      expect(providerInputs).toHaveLength(1);
+
+      refuse = changed = false;
+      await svc.send(request.sessionId, { text: "two", clientMessageId: "two" }, 77);
+      expect(providerInputs).toHaveLength(2);
+    } finally {
+      await svc.stopAll();
+    }
+  });
+
+  for (const cut of ["inside a record", "after a whole record"] as const)
+    test(`a disk that fills up ${cut} costs one turn: after a restart the Session continues and forks`, async () => {
+      const flags = { external_agent_runtime: true, external_host_tools: true };
+      // A fork records where it was created, so the workspace has to exist.
+      const start = { ...request, cwd: testHome };
+      let svc = service(flags);
+      await svc.start(start);
+      await svc.send(request.sessionId, { text: "kept answer", clientMessageId: "one" }, 77);
+      const write = fs.writeSync;
+      let full = false;
+      const deny = () => Object.assign(new Error("no space left"), { code: "ENOSPC" });
+      const hook = spyOn(fs, "writeSync").mockImplementation(((
+        fd: number,
+        data: Buffer,
+        ...rest: number[]
+      ) => {
+        if (!full && data.includes("LOST")) {
+          full = true;
+          const size = cut === "inside a record" ? 40 : data.length;
+          (write as any)(fd, data, 0, size, rest[2]);
+          throw deny();
+        }
+        if (full) throw deny();
+        return (write as any)(fd, data, ...rest);
+      }) as typeof fs.writeSync);
+      let failed: { ok: boolean; text?: string };
+      try {
+        failed = await svc.send(request.sessionId, { text: "LOST", clientMessageId: "two" }, 77);
+      } finally {
+        hook.mockRestore();
+      }
+      expect(full).toBe(true);
+      expect(failed).toMatchObject({ ok: false });
+      expect(failed.text).toContain("磁盘空间已满");
+      expect(failed.text).toContain("disk is full");
+      expect(providerInputs).toHaveLength(1);
+      const fenced = new SessionManager().readSessionState(request.sessionId)!;
+      expect(fenced).toMatchObject({ outputRecoveryIncomplete: true, status: "model_error" });
+
+      // Space is back and the application restarts. Opening the Session heals it.
+      await svc.stopAll();
+      const root = sessionsRoot();
+      const proof = fenced.outputJournalBinding!.coverageIdentity;
+      expect(new SessionOutputSelfHeal(root, () => {}).heal(request.sessionId, proof)).toBe(true);
+      const healed = new SessionManager().readSessionState(request.sessionId)!;
+      expect(healed.outputRecoveryIncomplete).toBeUndefined();
+      // The cut-off run is reported as cut off, never as finished.
+      expect(healed.status).toBe("aborted_streaming");
+
+      svc = service(flags);
+      try {
+        await svc.start(start);
+        await svc.send(request.sessionId, { text: "continue", clientMessageId: "three" }, 77);
+        expect(providerInputs).toHaveLength(2);
+        const page = readOutputJournal(root, request.sessionId);
+        expect(page).toMatchObject({ status: "ok", complete: true });
+        const inputs = page.frames.flatMap(({ event }) =>
+          event.type === "session_user_message" ? [event.clientMessageId] : [],
+        );
+        expect(inputs).toEqual(["one", "three"]);
+        const turnIds = page.frames.flatMap(({ event, runId }) =>
+          event.type === "turn_complete" ? [runId!] : [],
+        );
+        const manager = new SessionManager();
+        const stream = readPublishedOutputStream(root, request.sessionId, {}, () => {});
+        if (stream.status !== "ok") throw new Error(stream.status);
+        const fork = manager.createSelectionFork(request.sessionId, {
+          turnIds,
+          incarnation: stream.incarnation,
+          watermark: stream.next.sequence,
+        });
+        expect(fork.copiedEventCount).toBeGreaterThan(0);
+      } finally {
+        await svc.stopAll();
+      }
+    });
 
   test("Stop during input acceptance retains results and prevents that provider send", async () => {
     const background = backgroundDelivery();

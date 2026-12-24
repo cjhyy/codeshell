@@ -32,8 +32,17 @@ export function nativeHostRunFields(admission: RunAdmission, pin?: string) {
   };
 }
 
-export function backgroundHostAction(admit: AdmitRun) {
+/** A refused wake keeps its results in the worker's mailbox for the next turn. */
+export function backgroundHostAction(
+  admit: AdmitRun,
+  refusal: (sessionId: string) => string | undefined,
+) {
+  const assertFree = (sessionId: string) => {
+    const reason = refusal(sessionId);
+    if (reason) throw Error(reason);
+  };
   return async (sessionId: string, args: Record<string, unknown>) => {
+    assertFree(sessionId);
     const mode = args.permissionMode;
     if (!isPermissionMode(mode)) throw Error("无效的后台运行权限。");
     const settings = await admit({
@@ -45,6 +54,7 @@ export function backgroundHostAction(admit: AdmitRun) {
     });
     const fields = nativeHostRunFields(settings.admission);
     await settings.assertCurrent();
+    assertFree(sessionId);
     return { ok: true, ...fields };
   };
 }

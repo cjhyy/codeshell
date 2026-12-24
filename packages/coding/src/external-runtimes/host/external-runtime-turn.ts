@@ -233,6 +233,7 @@ export async function runTurnExclusive({
   entry.admission?.signal?.throwIfAborted();
   if (!isCurrent()) return resumeQueued();
   if (interrupted()) return { ok: false, reason: "aborted_streaming", streamed: true };
+  const admittedOver = entry.recorder.persistedRunId;
   const config = entry.continuationConfiguration;
   // An idle executor may still have the previous window's permissions. Host
   // submissions without a window own a separate per-task mode and beforeInput check.
@@ -540,7 +541,9 @@ export async function runTurnExclusive({
         const acceptingReply = providerRound === 0 && replyIntent !== undefined;
         entry.lifecycle.turnActive = !acceptingReply;
         let prepared = false;
-        let writingOutput = !acceptingReply;
+        // Refused before the run claims the journal, a first round wrote nothing:
+        // the sender hears why, and the Session's earlier output stays usable.
+        let writingOutput = providerRound > 0;
         let endProviderTurn: (() => Promise<void>) | undefined;
         let trace: ReturnType<typeof startExternalRuntimeTrace>;
         let background = providerRound === 0 ? initialBackground?.() : undefined;
@@ -593,6 +596,14 @@ export async function runTurnExclusive({
           if (settings && providerRound === 0) {
             await settings.assertCurrent();
             assertAdmissionCurrent();
+          }
+          // Setup awaited after the admission above. A worker run that began
+          // meanwhile owns the output journal; claiming runId would orphan it.
+          if (providerRound === 0) {
+            if (deps.assertRunAdmissible) await deps.assertRunAdmissible(sessionId);
+            assertAdmissionCurrent();
+            if (entry.recorder.persistedRunId !== admittedOver)
+              throw new Error("该会话正在执行另一轮任务，请等待本轮结束或先停止后再发送。");
           }
           writingOutput = true;
           const recovered =
