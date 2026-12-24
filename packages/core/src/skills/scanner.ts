@@ -84,12 +84,10 @@ function readSkillFile(skillFile: string): string | null {
     return readFileSync(skillFile, "utf-8");
   } catch (e) {
     if (isENOENT(e)) return null;
-    if (isInaccessible(e)) {
-      // eslint-disable-next-line no-console
-      console.warn(`[skills] cannot read ${skillFile}: ${(e as Error).message}`);
-      return null;
-    }
-    throw e;
+    // Whatever is wrong with this file, it must not hide every other skill.
+    // eslint-disable-next-line no-console
+    console.warn(`[skills] cannot read ${skillFile}: ${(e as Error).message}`);
+    return null;
   }
 }
 

@@ -3,7 +3,7 @@ import { promises as fs } from "node:fs";
 import { mkdir, mkdtemp, readFile, readdir, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { deleteAgent, readAgentBody, saveAgent } from "./agents-service.js";
+import { deleteAgent, listAgents, readAgentBody, saveAgent } from "./agents-service.js";
 
 const roots: string[] = [];
 
@@ -16,6 +16,20 @@ async function projectRoot(): Promise<string> {
   roots.push(root);
   return root;
 }
+
+test("an agent linked outside the readable roots is skipped without hiding the others", async () => {
+  const cwd = await projectRoot();
+  const outside = await projectRoot();
+  const text = (name: string) => `---\nname: ${name}\ndescription: ${name}\n---\nPrompt\n`;
+  const dir = join(cwd, ".code-shell", "agents");
+  await mkdir(dir, { recursive: true });
+  await fs.writeFile(join(dir, "kept.md"), text("kept"));
+  await fs.writeFile(join(outside, "linked.md"), text("linked"));
+  await symlink(join(outside, "linked.md"), join(dir, "linked.md"));
+
+  const project = listAgents(cwd).filter((agent) => agent.source === "project");
+  expect(project.map((agent) => agent.name)).toEqual(["kept"]);
+});
 
 describe("saveAgent atomic writes", () => {
   test("a revoked document cannot replace or delete an active role", async () => {

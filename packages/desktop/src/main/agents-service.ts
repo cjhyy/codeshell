@@ -14,7 +14,11 @@ import {
   type AgentDefinition,
 } from "@cjhyy/code-shell-core";
 import { computeEffectiveDisabledLists } from "@cjhyy/code-shell-core/internal";
-import { assertCodeShellMarkdownPath, rememberCodeShellMarkdownPath } from "./safe-read.js";
+import {
+  assertCodeShellMarkdownPath,
+  rememberCodeShellMarkdownPath,
+  tryRememberCodeShellMarkdownPath,
+} from "./safe-read.js";
 import { promises as fs } from "node:fs";
 import { randomUUID } from "node:crypto";
 import * as os from "node:os";
@@ -75,9 +79,10 @@ export function listAgents(cwd: string): AgentSummary[] {
     disabledPlugins = [];
   }
   const reg = loadAgentDefinitionsForCwd(cwd, [], disabledPlugins);
-  return reg.list().map((d) => {
-    if (d.filePath) rememberCodeShellMarkdownPath(d.filePath);
-    return {
+  return reg
+    .list()
+    .filter((d) => !d.filePath || tryRememberCodeShellMarkdownPath(d.filePath))
+    .map((d) => ({
       name: d.name,
       description: d.description,
       model: d.model,
@@ -88,8 +93,7 @@ export function listAgents(cwd: string): AgentSummary[] {
       override: d.override === true,
       shadowedSources: d.shadowedSources,
       filePath: d.filePath ?? "",
-    };
-  });
+    }));
 }
 
 export async function readAgentBody(filePath: string): Promise<string> {
