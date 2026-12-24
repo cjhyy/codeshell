@@ -64,7 +64,19 @@ interface UploadRecord extends MobileAttachmentSummary {
   claimAttempts: number;
   owner?: MobileWorkUploadOwner;
   roomInput?: RoomInput;
+  /** The Host's Session queue holds this input. See `holdQueued`. */
+  queued?: boolean;
 }
+
+/** A queue entry belongs to the device, not to the connection that sent it. */
+function ownsUpload(record: UploadRecord, input: MobileWorkUploadOwner): boolean {
+  const { owner, queued } = record;
+  return !!owner && sameInput(queued ? { ...owner, viewerId: input.viewerId } : owner, input);
+}
+
+type QueueSession = Pick<SessionInputKey, "hostId" | "sessionId">;
+/** Upload ids of one device's queued messages, each with its message's inputId. */
+export type QueuedUploads = ReadonlyMap<string, string>;
 
 export interface MobileUploadServiceOptions {
   rootDir: string;
@@ -168,7 +180,7 @@ export class MobileUploadService {
     if (new Set(metadata.map(({ clientId }) => clientId)).size !== metadata.length)
       throw new Error("duplicate attachment clientId");
     // The phone may never have seen or used its first tickets. The same input
-    // gets new ones for the same files until any of them has been claimed.
+    // gets new ones for the same files until any of them has been claimed or queued.
     const previous = [...this.uploads.values()].filter(
       (record) => record.deviceId === deviceId && record.owner && sameInput(record.owner, owner),
     );
@@ -179,6 +191,7 @@ export class MobileUploadService {
           (record) =>
             record.status === "claimed" ||
             record.claimAttempts > 0 ||
+            record.queued ||
             !metadata.some((item) => sameAttachment(record, item)),
         ))
     )
@@ -417,7 +430,7 @@ export class MobileUploadService {
       throw new Error("upload is not ready or no longer exists");
     }
     if (record.deviceId !== deviceId) throw new Error("upload belongs to another device");
-    if (record.owner && (!owner || !sameInput(record.owner, owner)))
+    if (record.owner && !(owner && ownsUpload(record, owner)))
       throw new Error("upload belongs to another work input");
     if (!matchesRoom(record, roomInput)) throw new Error("upload belongs to another room input");
     if (record.status !== "ready") throw new Error("upload is already claimed or not ready");
@@ -462,6 +475,51 @@ export class MobileUploadService {
     if (until > record.expiresAt) record.expiresAt = until;
   }
 
+  private queuedRecords(deviceId: string, session: QueueSession): UploadRecord[] {
+    return [...this.uploads.values()].filter(
+      ({ deviceId: device, owner, expiresAt }) =>
+        device === deviceId &&
+        owner?.hostId === session.hostId &&
+        owner.sessionId === session.sessionId &&
+        expiresAt > this.now(),
+    );
+  }
+
+  /**
+   * Keep the uploads of a message that is about to enter the Host's Session
+   * queue, where it can wait much longer than a ticket lives. False when one
+   * of them is not there any more: queued, the message could only fail later.
+   */
+  holdQueued(deviceId: string, session: QueueSession, uploads: QueuedUploads): boolean {
+    if (this.revokedDevices.has(deviceId)) return false;
+    const held = this.queuedRecords(deviceId, session).filter(
+      (record) =>
+        record.status === "ready" && uploads.get(record.uploadId) === record.owner!.inputId,
+    );
+    if (held.length !== uploads.size) return false;
+    for (const record of held) this.keepQueued(record);
+    return true;
+  }
+
+  /**
+   * Follow the queue as the Host just listed it: extend what waits there, and
+   * return files of messages that left it to the ordinary ticket lifetime.
+   */
+  followQueue(deviceId: string, session: QueueSession, uploads: QueuedUploads): void {
+    for (const record of this.queuedRecords(deviceId, session)) {
+      if (uploads.get(record.uploadId) === record.owner!.inputId) this.keepQueued(record);
+      else if (record.queued) {
+        record.queued = false;
+        record.expiresAt = Math.min(record.expiresAt, this.now() + this.uploadTtlMs);
+      }
+    }
+  }
+
+  private keepQueued(record: UploadRecord): void {
+    record.queued = true;
+    record.expiresAt = this.now() + MOBILE_UPLOAD_QUEUE_RETENTION_MS;
+  }
+
   /** Drop an unclaimed upload of a cancelled queued turn immediately. */
   async discard(deviceId: string, uploadId: string, roomInput?: RoomInput): Promise<void> {
     const record = this.uploads.get(uploadId);
@@ -494,8 +552,7 @@ export class MobileUploadService {
       if (
         record?.status === "ready" &&
         record.deviceId === deviceId &&
-        record.owner &&
-        sameInput(record.owner, owner) &&
+        ownsUpload(record, owner) &&
         sameAttachment(record, descriptor)
       )
         removals.push(this.expire(descriptor.uploadId, record));
@@ -536,13 +593,20 @@ export class MobileUploadService {
     await this.cleanupOrphanSpools(now, false);
   }
 
-  /** Fence new tickets immediately; retain only leases already owned by a request. */
-  revokeDevice(deviceId: string): Promise<void> {
+  /**
+   * Fence new tickets immediately; retain only leases already owned by a request.
+   * `keepQueued`: the grant ran out while the phone was away. The Host still
+   * holds its queued messages, so their files wait, unusable, for its return.
+   */
+  revokeDevice(deviceId: string, keepQueued = false): Promise<void> {
     const previous = this.revokedDevices.get(deviceId);
-    if (previous) return previous;
     const records = [...this.uploads].filter(
-      ([, record]) => record.deviceId === deviceId && record.status !== "claimed",
+      ([, record]) =>
+        record.deviceId === deviceId &&
+        record.status !== "claimed" &&
+        !(keepQueued && record.queued),
     );
+    if (previous && !records.length) return previous;
     const transfers = records.flatMap(([uploadId]) => {
       const transfer = this.activeTransfers.get(uploadId);
       return transfer ? [transfer] : [];
@@ -552,6 +616,7 @@ export class MobileUploadService {
     const cleanup = Promise.resolve().then(async () => {
       await Promise.allSettled(transfers.map((transfer) => transfer.done));
       await awaitCleanup(records.map(([, record]) => this.cleanupRecordFiles(record, true)));
+      await previous;
     });
     this.revokedDevices.set(deviceId, cleanup);
     for (const [uploadId] of records) this.uploads.delete(uploadId);
@@ -559,7 +624,7 @@ export class MobileUploadService {
     return cleanup;
   }
 
-  /** The device was authorized again. Its earlier tickets stay deleted. */
+  /** The device was authorized again. Its deleted tickets stay gone. */
   restoreDevice(deviceId: string): void {
     const cleanup = this.revokedDevices.get(deviceId);
     if (!cleanup) return;

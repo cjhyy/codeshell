@@ -3,8 +3,10 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionManager } from "@cjhyy/code-shell-core";
+import type { SessionV3Result } from "@cjhyy/code-shell-core/session-v2";
 import { SessionV2Directory } from "@cjhyy/code-shell-host/session-v2";
 import { AccountRelayAccessGate } from "./account-relay-access.js";
+import { RemoteHostManager } from "./remote-host-manager.js";
 import { TrustedDeviceStore } from "./trusted-device-store.js";
 
 const cleanups: (() => void)[] = [];
@@ -93,6 +95,32 @@ function computer() {
         undefined,
         [root],
       ),
+    /** One action on the Session's queue; the row belongs to the device that added it. */
+    queue(deviceId: string, action: object) {
+      const found = directory.directory.run({
+        kind: "inventory",
+        projects: ["project-a"],
+        sessionId,
+      });
+      if (found.kind !== "inventory") throw new Error("Expected the registered Session");
+      const answer = directory.directory.run({
+        kind: "write",
+        view: {
+          ...found.rows[0]!,
+          defaults: { user: {} },
+          pendingApprovals: 0,
+          pendingQuestions: 0,
+        } as never,
+        change: {
+          method: "queue",
+          input: { hostId: directory.hostId, sessionId, action } as never,
+        },
+        principal: "mobile:" + deviceId,
+        ownership: { owner: "connection", active: ["connection"] },
+      });
+      if (answer.kind !== "result") throw new Error("Queue answered " + answer.kind);
+      return answer.result as SessionV3Result<"session-v2/sessions/queue">;
+    },
     /** The first input runs, which registers the Session. */
     register(inputId: string, token: string) {
       const manager = new SessionManager(sessions);
@@ -115,13 +143,91 @@ const interruptions = {
   "after a revocation": (host: ReturnType<typeof computer>, id: string) => host.revoke(id),
 };
 
-test.each(
+const phoneChecks = test.each(
   (["account", "lan"] as const).flatMap((route) =>
     (Object.keys(interruptions) as (keyof typeof interruptions)[])
       .filter((when) => route === "account" || when !== "after a revocation")
       .map((when) => [route, when] as const),
   ),
-)("a returning phone finds its own receipts: %s, %s", async (route, when) => {
+);
+
+phoneChecks("a returning phone keeps its queued message: %s, %s", async (route, when) => {
+  const host = computer();
+  const before = await host.signIn[route]("lease-1");
+  const first = host.submit(before, "first");
+  if (first?.kind !== "reserved") throw new Error("Expected a reservation");
+  host.register("first", first.token);
+  const { generation } = host.queue(before, { kind: "read" });
+  const item = { id: "waiting", inputId: "waiting", text: "next", payload: { text: "next" } };
+  host.queue(before, { kind: "enqueue", generation, item });
+
+  interruptions[when](host, before);
+  const after = await host.signIn[route]("lease-2");
+  const same = when !== "after a revocation";
+  const { version, items } = host.queue(after, { kind: "read" });
+  expect(items).toMatchObject([{ id: "waiting", status: "queued", mine: same }]);
+  // Only the owner sees what it would run with, and may take it out of the queue to run it.
+  expect(items[0]!.payload).toEqual(same ? item.payload : undefined);
+  const claim = () =>
+    host.queue(after, {
+      kind: "claim",
+      generation,
+      id: "waiting",
+      mode: "send",
+      expected: version,
+    });
+  if (same) expect(claim().token).toBeString();
+  else expect(claim).toThrow("conflict");
+});
+
+test("only a sign-out or revocation takes the files of queued messages from a phone", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "codeshell-device-files-"));
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+  let now = Date.now();
+  const clock = spyOn(Date, "now").mockImplementation(() => now);
+  cleanups.push(() => clock.mockRestore());
+  const calls: unknown[] = [];
+  const host = new RemoteHostManager({
+    devices: new TrustedDeviceStore(join(dir, "devices.json")),
+    onClientEvent() {},
+    uploads: {
+      revokeDevice: async (id: string, keepQueued: boolean) => void calls.push([id, keepQueued]),
+      restoreDevice: (id: string) => void calls.push([id, "restored"]),
+    } as never,
+  });
+  host.setAccountRelayAccess({
+    hostId: "host-a",
+    environmentId: "env-a",
+    accountId: "account-a",
+    listProjects: async () => [],
+    redeem: async (handoff) => ({
+      authorizationId: "auth-a",
+      authorizationKind: "passkey-remote",
+      sourceKind: "browser",
+      clientKind: "native-app",
+      accountId: "account-a",
+      rootSessionId: "root-session-a",
+      hostId: "host-a",
+      environmentId: "env-a",
+      leaseId: handoff,
+      expiresAt: now + 60_000,
+    }),
+  });
+  const { accountAccess } = host as unknown as { accountAccess: AccountRelayAccessGate };
+  cleanups.push(() => accountAccess.clear());
+  const { deviceId: id } = await accountAccess.exchange("lease-1", "native-app");
+  now += 61_000;
+  expect((await accountAccess.exchange("lease-2", "native-app")).deviceId).toBe(id);
+  host.revokeDevice(id);
+  expect(calls).toEqual([
+    [id, "restored"],
+    [id, true],
+    [id, "restored"],
+    [id, false],
+  ]);
+});
+
+phoneChecks("a returning phone finds its own receipts: %s, %s", async (route, when) => {
   const host = computer();
   const before = await host.signIn[route]("lease-1");
   const first = host.submit(before, "first");

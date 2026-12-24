@@ -7,6 +7,8 @@ import {
   type MobileSessionReadReply,
   type SessionInput,
   type SessionInputKey,
+  type SessionV3Params,
+  type SessionV3Result,
 } from "@cjhyy/code-shell-core/session-v2";
 import {
   isMobileImage,
@@ -132,6 +134,45 @@ export async function preparePhoneInputAttachments(
   } finally {
     authority.release();
   }
+}
+
+type QueueItems = readonly Pick<
+  SessionV3Result<"session-v2/sessions/queue">["items"][number],
+  "inputId" | "payload"
+>[];
+function queuedUploads(items: QueueItems): Map<string, string> {
+  const uploads = new Map<string, string>();
+  for (const { inputId, payload } of items)
+    for (const file of Array.isArray(payload?.attachments) ? payload.attachments : [])
+      if (file && typeof file === "object" && !Array.isArray(file) && file.transport === "upload")
+        uploads.set(String(file.uploadId), inputId);
+  return uploads;
+}
+
+/**
+ * One queue action of a phone. Files of a queued message are not claimed until
+ * its turn comes, on whatever connection the phone has then, so they are kept
+ * for as long as the queue lists the message.
+ */
+export async function phoneSessionQueue(
+  uploads: Pick<MobileUploadService, "holdQueued" | "followQueue">,
+  deviceId: string,
+  { action, ...session }: SessionV3Params<"session-v2/sessions/queue">,
+  request: () => Promise<MobileSessionReadReply>,
+): Promise<MobileSessionReadReply> {
+  // Before the entry exists: a reply lost with the connection must not lose the files.
+  if (
+    action.kind === "enqueue" &&
+    !uploads.holdQueued(deviceId, session, queuedUploads([action.item]))
+  )
+    return { error: { code: -32602, message: "An attachment is no longer available" } };
+  const reply = await request();
+  if ("result" in reply) {
+    const { items } = reply.result as SessionV3Result<"session-v2/sessions/queue">;
+    const waiting = items.filter((item) => item.mine && item.status !== "rejected");
+    uploads.followQueue(deviceId, session, queuedUploads(waiting));
+  }
+  return reply;
 }
 
 /** Orchestrate the Host receipt boundary for the authenticated connection. */
