@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import {
   cpSync,
   existsSync,
@@ -10,7 +10,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readOutputJournal } from "../session/output-journal.js";
+import { readOutputJournal, SessionOutputJournal } from "../session/output-journal.js";
 import { SessionManager } from "../session/session-manager.js";
 import type { StreamCallback, StreamEvent, TaskInfo } from "../types.js";
 import { buildWrappedOnStream, createRunOutputJournalPolicy } from "./run-stream.js";
@@ -266,7 +266,11 @@ describe("run stream background output boundaries", () => {
       getSession: () => reopened,
       setLatestTodos() {},
       userOnStream: undefined,
-      outputJournal: createRunOutputJournalPolicy(f.manager, () => reopened, () => nextRun),
+      outputJournal: createRunOutputJournalPolicy(
+        f.manager,
+        () => reopened,
+        () => nextRun,
+      ),
     });
     next({ type: "session_started", sessionId: f.id, promptTokens: 0 });
     next({ type: "turn_complete", reason: "completed" });
@@ -408,6 +412,32 @@ describe("run stream background output boundaries", () => {
       expect(readOutputJournal(f.root, f.id).status).toBe("ok");
     }
   });
+  test("a long reply whose chunks are already buffered is not journaled chunk by chunk", async () => {
+    // Between buffered chunks only microtasks run, so every synchronous append
+    // made here holds back timers and the output already queued for the host.
+    const f = fixture();
+    const append = SessionOutputJournal.prototype.appendBatch;
+    let appends = 0;
+    const hook = spyOn(SessionOutputJournal.prototype, "appendBatch").mockImplementation(function (
+      this: SessionOutputJournal,
+      events,
+    ) {
+      appends++;
+      return append.call(this, events);
+    });
+    try {
+      const before = f.events.length;
+      for (let index = 0; index < 1_500; index++) {
+        f.wrapped({ type: "text_delta", text: "word " });
+        await Promise.resolve();
+      }
+      expect(f.events.length - before).toBe(1_500);
+      expect(appends).toBeLessThanOrEqual(2);
+    } finally {
+      hook.mockRestore();
+    }
+  });
+
   test("streamed tool argument snapshots are batched and only the newest is journaled", () => {
     const f = fixture();
     f.wrapped({

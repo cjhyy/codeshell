@@ -63,6 +63,7 @@ import {
 } from "./main-output-publisher.js";
 import { WorkerSteerReadiness, type HostWorkerRequestOptions } from "./worker-steer-readiness.js";
 import { WorkerRunOwnership } from "./worker-run-ownership.js";
+import { WorkerStreamLag } from "./worker-stream-lag.js";
 import { resolveNoRepoCwd } from "./no-repo-cwd.js";
 export { resolveNoRepoCwd } from "./no-repo-cwd.js";
 import { BrowserWindow, ipcMain } from "electron";
@@ -323,9 +324,12 @@ export class AgentBridge implements PetStateBridge {
   });
   /** In-flight runs actually owned by the CURRENT stdio worker. */
   private readonly workerRuns = new WorkerRunOwnership();
+  private readonly streamLag = new WorkerStreamLag();
   private readonly outputObserver: WorkerOutputObserver = {
     observeLifecycle: (sessionId, event) => {
       this.workerRuns.observeWorker(sessionId, event);
+      const late = this.streamLag.observe(sessionId, event);
+      if (late) dlog("bridge", "stream.delivery_late", late);
       observeComputerUseRunEvent(sessionId, event);
     },
     report: (event, details) => dlog("bridge", event, details),
