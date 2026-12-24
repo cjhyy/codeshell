@@ -3191,6 +3191,61 @@ describe("ExternalRuntimeService", () => {
     },
   );
 
+  test("quitting while a Goal waits settles its clock; the next start continues it exactly once", async () => {
+    const work = {
+      subscribe: () => () => {},
+      claimResults: () => undefined,
+      hasPending: () => false,
+      hasRunning: () => true,
+      dropSession: () => {},
+    };
+    const flags = { external_agent_runtime: true, external_host_tools: true };
+    const manager = new SessionManager();
+    const first = service(flags, undefined, { backgroundWork: work });
+    await first.start(request);
+    providerSend = (args) => parkOnBackground(first, args);
+    await first.send(request.sessionId, { text: "启动后台任务", goal: "等待渲染" });
+    expect(first.getGoal(request.sessionId).progress?.runningSinceMs).toBeNumber();
+    await first.stopAll();
+
+    const left = manager.readSessionState(request.sessionId)!.goalLifecycle!;
+    expect(left).toMatchObject({ phase: "waiting", waitKind: "background" });
+    const second = service(flags, undefined, {
+      backgroundWork: { ...work, hasRunning: () => false },
+    });
+    try {
+      // Before anything runs the clock shows the time settled at the quit.
+      const goal = second.getGoal(request.sessionId);
+      expect(goal).toMatchObject({ paused: false });
+      expect(goal.progress).not.toHaveProperty("runningSinceMs");
+      expect(goal.progress?.activeMs).toBe(left.progress!.activeMs);
+
+      const sent = providerInputs.length;
+      const continued = Promise.withResolvers<void>();
+      providerSend = async (args) => {
+        const current = second.getGoal(request.sessionId);
+        await (args.registry as ToolRegistry).executeTool("complete_goal", {
+          goalId: current.goalId,
+          revision: current.revision,
+        });
+        continued.resolve();
+      };
+      await second.start(request);
+      const patch = {
+        paused: false,
+        expectedGoalId: goal.goalId!,
+        expectedRevision: goal.revision!,
+      };
+      expect(await second.updateGoal(request.sessionId, patch)).toMatchObject({ updated: true });
+      await continued.promise;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(providerInputs.length - sent).toBe(1);
+      expect(providerInputs.at(-1)!.text).toContain("不会再返回结果");
+    } finally {
+      await second.stopAll();
+    }
+  });
+
   test("a paused waiting Goal retains its completion until the user resumes it", async () => {
     let listener: ((sessionId: string, event: StreamEvent) => void) | undefined;
     let pending: string | undefined;

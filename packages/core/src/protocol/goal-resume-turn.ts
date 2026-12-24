@@ -1,8 +1,40 @@
 import { trackRunStart } from "./run-start-claims.js";
-import type { GoalConfig } from "../goal/lifecycle.js";
+import { isGoalCutOff, releaseGoalDriver, type GoalConfig } from "../goal/lifecycle.js";
+import { logger } from "../logging/logger.js";
+import type { PermissionMode } from "../permission-mode.js";
+import type { SessionManager } from "../session/session-manager.js";
 import type { StreamEvent } from "../types.js";
+import { lastRunPermission } from "./background-result-wakeup.js";
 import type { ChatSession, TurnOpts } from "./chat-session.js";
 import type { ChatSessionManager } from "./chat-session-manager.js";
+
+const CUT_OFF_TASK =
+  "<system-reminder>\n上次退出时，这个持久目标的执行或它等待的后台任务被中断，被中断的后台任务不会再返回结果。这是 CodeShell 的自动继续，不是用户的新消息。请先核对实际进展，再读取当前持久目标并继续执行。\n</system-reminder>";
+
+/** The expected Goal version is still the one a dead process was driving. */
+export function isCutOffGoalVersion(
+  sessions: SessionManager,
+  sessionId: string,
+  expected: { expectedGoalId?: string; expectedRevision?: number },
+): boolean {
+  const lifecycle = sessions.readSessionState(sessionId)?.goalLifecycle;
+  return (
+    isGoalCutOff(lifecycle) &&
+    lifecycle?.goalId === expected.expectedGoalId &&
+    lifecycle?.revision === expected.expectedRevision
+  );
+}
+
+/** A Stop for a session no engine holds: its goal may still be parked on background work. */
+export function releaseStoredGoal(sessions: SessionManager, sessionId: string): void {
+  try {
+    const state = sessions.exists(sessionId) ? sessions.readSessionState(sessionId) : undefined;
+    if (state?.goalLifecycle)
+      sessions.recordGoalProgress(state, state.goalLifecycle.goalId, {}, releaseGoalDriver);
+  } catch (error) {
+    logger.warn("goal.driver_persist_failed", { sessionId, error: String(error) });
+  }
+}
 
 /**
  * Queue the synthetic continuation turn of a resumed Goal. A cold Session is
@@ -15,6 +47,13 @@ export async function queueGoalResumeTurn(input: {
   sessionId: string;
   goal: GoalConfig;
   existing?: ChatSession;
+  /** The process driving the Goal died; nobody asked for this turn. */
+  interrupted?: boolean;
+  /** The Host's decision for an unasked turn: `run` is the permission of the turn it continues. */
+  admit?(
+    session: ChatSession,
+    run: PermissionMode,
+  ): Promise<{ permissionMode: PermissionMode; model?: string; effort?: string }>;
   manager: ChatSessionManager;
   wire(session: ChatSession): void;
   resolveWorkspace(session: ChatSession): Promise<Pick<TurnOpts, "cwd" | "workspaceContext">>;
@@ -39,6 +78,9 @@ export async function queueGoalResumeTurn(input: {
     }
     if (session.engine.isHeadless()) return null;
     const workspace = input.existing ? {} : await input.resolveWorkspace(session);
+    const admitted = input.interrupted
+      ? await input.admit?.(session, lastRunPermission(session, input.sessionId))
+      : undefined;
     start.signal.throwIfAborted();
     if (
       input.manager.isUnavailable(input.sessionId) ||
@@ -47,11 +89,22 @@ export async function queueGoalResumeTurn(input: {
       return null;
     return {
       completion: session
-        .enqueueGoalResumeTurn(input.goal, {
-          ...workspace,
-          onStream: input.onStream,
-          approvalRouter: input.approvalRouter,
-        })
+        .enqueueGoalResumeTurn(
+          input.goal,
+          {
+            ...workspace,
+            ...(admitted && {
+              permissionMode: admitted.permissionMode,
+              planMode: admitted.permissionMode === "plan",
+              ...(admitted.model && {
+                modelSelection: { key: admitted.model, effort: admitted.effort },
+              }),
+            }),
+            onStream: input.onStream,
+            approvalRouter: input.approvalRouter,
+          },
+          input.interrupted ? CUT_OFF_TASK : undefined,
+        )
         .finally(input.onEnd),
     };
   } finally {

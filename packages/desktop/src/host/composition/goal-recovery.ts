@@ -5,7 +5,7 @@ import { recentSessionIds } from "../../main/pet/pet-notice-goal-reconcile.js";
 import { isTopLevelWork } from "../../main/pet/pet-notice-external-sessions.js";
 import { persistedGoalAttention } from "../../main/external-runtime-goal-attention.js";
 import { SessionManager } from "@cjhyy/code-shell-core";
-import { goalGetPayload } from "@cjhyy/code-shell-core/internal";
+import { goalGetPayload, isGoalCutOff } from "@cjhyy/code-shell-core/internal";
 import type { StateStorage } from "@cjhyy/code-shell-core/internal/storage";
 import { assertDesktopSessionId } from "../../main/session-validation.js";
 import { ExternalRuntimeGoals } from "../../main/external-runtime-goals.js";
@@ -55,7 +55,11 @@ export async function readStoredGoal(
     const goal = external
       ? new ExternalRuntimeGoals(() => {}, Date.now, sessions).get(sessionId)
       : goalGetPayload(sessions.readActiveGoal(sessionId), sessions.readGoalProgress(sessionId));
-    return { external, goal };
+    return {
+      external,
+      goal,
+      ...(!external && isGoalCutOff(state?.goalLifecycle) ? { cutOff: true as const } : {}),
+    };
   }
   if (!("includeContext" in input) || typeof input.includeContext !== "boolean")
     throw Error("Invalid goal resume read");

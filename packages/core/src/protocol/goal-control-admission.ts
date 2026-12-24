@@ -79,6 +79,8 @@ export class GoalControlAdmissions {
       )
         return refuse();
       // No await between this check and the original handler's synchronous CAS.
+      // Its own claim ends here: the handler must see only other pending starts.
+      release?.();
       return dispatch({ ...req, method, params });
     } finally {
       release?.();

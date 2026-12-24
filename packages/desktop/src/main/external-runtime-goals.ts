@@ -1,6 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { SessionManager, type GoalConfig, type StreamEvent } from "@cjhyy/code-shell-core";
-import { goalGetPayload } from "@cjhyy/code-shell-core/internal";
+import {
+  goalGetPayload,
+  isGoalWaitAbandoned,
+  releaseGoalDriver,
+} from "@cjhyy/code-shell-core/internal";
 import {
   goalQuestionFullText,
   goalReplyKey,
@@ -194,6 +198,8 @@ export class ExternalRuntimeGoals {
   private readonly pendingQuestions = new Map<string, GoalQuestion>();
   /** Sessions whose persisted question was already read back into `pendingQuestions`. */
   private readonly questionsRestored = new Set<string>();
+  /** Sessions whose last resume ended a background wait nothing will answer any more. */
+  private readonly lostWaits = new Set<string>();
 
   constructor(
     private readonly emit: (sessionId: string, event: StreamEvent) => void,
@@ -842,11 +848,14 @@ export class ExternalRuntimeGoals {
       live.goal.goalId === patch.expectedGoalId
     )
       return { ...this.get(sessionId), updated: false };
+    const lostWait = isGoalWaitAbandoned(this.manager.readSessionState(sessionId)?.goalLifecycle);
     const updated = this.manager.updateActiveGoal(sessionId, {
       ...patch,
       ...(patch.paused === true ? { pauseReason, ...(pauseRunId ? { pauseRunId } : {}) } : {}),
     });
     if (!updated) return { ...this.get(sessionId), updated: false };
+    if (lostWait && !updated.goal.paused) this.lostWaits.add(sessionId);
+    else this.lostWaits.delete(sessionId);
     this.stop(sessionId);
     this.emitUpdated(sessionId, updated.goal);
     return { ...this.get(sessionId), updated: true };
@@ -913,6 +922,29 @@ export class ExternalRuntimeGoals {
   remainingTime(run: ExternalGoalRun): number {
     if (run.timeBudgetMs === undefined) return Number.POSITIVE_INFINITY;
     return Math.max(0, run.timeBudgetMs - (this.now() - run.startedAtMs));
+  }
+
+  /**
+   * The Session's background work was dropped with its runtime, so the wait on
+   * it is over: settle the clock now. The Goal stays unpaused, and opening the
+   * Session continues it.
+   */
+  releaseWait(sessionId: string): void {
+    try {
+      const state = this.manager.readSessionState(sessionId);
+      if (state?.goalLifecycle?.phase === "waiting")
+        this.manager.recordGoalProgress(state, state.goalLifecycle.goalId, {}, releaseGoalDriver);
+    } catch (error) {
+      dlog("external-runtime", "goal.release_wait_failed", { sessionId, error: String(error) });
+    }
+  }
+
+  /** The turn that continues a resumed Goal, told once that the work it waited on is gone. */
+  resumeTask(sessionId: string): string {
+    const lost = this.lostWaits.delete(sessionId);
+    return lost
+      ? "继续执行已保存的目标。你之前等待的后台任务已随上次退出中断，不会再返回结果；先核对它实际完成到哪里，再继续。"
+      : "继续执行已保存的目标。";
   }
 
   /** Park only the matching live Goal; completion delivery will re-arm it. */

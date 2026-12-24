@@ -545,7 +545,11 @@ export class ChatSession {
    * Resume. The version guard is checked at queue head, so a later edit/delete
    * cannot leave a stale "resume" turn behind another user turn.
    */
-  enqueueGoalResumeTurn(goal: GoalConfig, opts: Omit<TurnOpts, "goal"> = {}): Promise<boolean> {
+  enqueueGoalResumeTurn(
+    goal: GoalConfig,
+    opts: Omit<TurnOpts, "goal"> = {},
+    task = "<system-reminder>\n用户已恢复持久目标。请读取当前持久目标并继续执行。\n</system-reminder>",
+  ): Promise<boolean> {
     this.lastActivityAt = Date.now();
     this.cancelledSinceLastTurn = false;
     return new Promise<boolean>((resolve, reject) => {
@@ -563,7 +567,7 @@ export class ChatSession {
         }
       }
       this.queue.push({
-        task: "<system-reminder>\n用户已恢复持久目标。请读取当前持久目标并继续执行。\n</system-reminder>",
+        task,
         opts: { ...opts, injected: true },
         ...(goal.goalId ? { goalResumeId: goal.goalId } : {}),
         guard: () => {

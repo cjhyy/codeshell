@@ -550,6 +550,8 @@ export interface GoalUpdateParams {
   paused?: boolean;
   expectedGoalId: string;
   expectedRevision: number;
+  /** With `paused: false`: continue only a Goal whose driving process died (no user asked). */
+  interrupted?: true;
 }
 
 /** Update runtime configuration. */

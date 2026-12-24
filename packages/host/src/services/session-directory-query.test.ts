@@ -1146,6 +1146,15 @@ test("Goal 状态不进入全局目录，只有单会话读取提供未回答的
     })?.waitingForUser,
   ).toBeUndefined();
   expect(activeGoalStatus(undefined)).toBeNull();
+  // A wait on background work ticks, and is live, only while its process holds it.
+  const { question: _question, ...rest } = lifecycle;
+  const parked = { ...rest, waitKind: "background" as const, progress: { rounds: 2, activeMs: 5 } };
+  expect(
+    activeGoalStatus({ ...parked, driver: { pid: process.pid, atMs: Date.now() } }),
+  ).toMatchObject({ progress: { rounds: 2, activeMs: 5, runningSinceMs: 3 } });
+  const left = activeGoalStatus(parked);
+  expect(left).toMatchObject({ interrupted: true });
+  expect(left?.progress).not.toHaveProperty("runningSinceMs");
   // Every stop reaches the client: a status without its Goal leaves the old one shown.
   for (const pauseReason of ["user", "user_stop", "start_failed", "no_progress"] as const) {
     const status = activeGoalStatus({ ...lifecycle, phase: "paused", pauseReason } as never);

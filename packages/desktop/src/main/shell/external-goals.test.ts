@@ -200,6 +200,7 @@ function resumable(options: {
   external?: boolean;
   live?: boolean;
   permissionMode?: string;
+  cutOff?: boolean;
 }) {
   const signal = new AbortController().signal;
   const calls: string[] = [];
@@ -230,7 +231,8 @@ function resumable(options: {
     mirror: { hasSession: () => options.live === true, isRunActive: () => false },
     call: (async (method) => {
       calls.push(method);
-      if (method === "goals/read") return { external: options.external !== false, goal };
+      if (method === "goals/read")
+        return { external: options.external !== false, goal, cutOff: options.cutOff };
       return {
         modelKey: "codex/fixture",
         cwd: "/fixture",
@@ -304,7 +306,9 @@ test("a Goal cut off by a restart continues only while it is active and nothing 
     { goal: { paused: false, waitingForUser: "Which?" } },
     // This process already has its runtime.
     { goal: { paused: false }, live: true },
-    // The native engine cannot tell a user stop from a restart.
+    // Another process still holds the background work it waits on.
+    { goal: { paused: false, progress: { rounds: 1, activeMs: 1, runningSinceMs: 1 } } },
+    // A native Goal the user stopped has no record of a process dying under it.
     { goal: { paused: false }, external: false },
   ]) {
     const f = resumable(skipped);
@@ -314,4 +318,9 @@ test("a Goal cut off by a restart continues only while it is active and nothing 
     expect(f.started).toEqual([]);
     expect(f.updates).toEqual([]);
   }
+
+  // A native one that was cut off goes on to its own worker.
+  const native = resumable({ goal: { paused: false }, external: false, cutOff: true });
+  expect(await native.update({ interrupted: true })).toBeUndefined();
+  expect(native.started).toEqual([]);
 });

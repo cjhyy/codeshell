@@ -12,6 +12,7 @@
  */
 
 import { createHash, randomUUID } from "node:crypto";
+import { currentGoalDriver, decodeGoalDriver, goalDriverAlive, type GoalDriver } from "./driver.js";
 
 export interface GoalConfig {
   /** Stable unique identity for this concrete armed goal instance. */
@@ -263,6 +264,8 @@ interface GoalLifecycleBaseV1 {
   config: GoalLifecycleConfig;
   updatedAtMs: number;
   progress?: GoalProgress;
+  /** Present while a run (`active`) or its background work (`waiting`) drives the goal. */
+  driver?: GoalDriver;
 }
 
 export type GoalLifecycleV1 =
@@ -315,6 +318,50 @@ export function goalBlocksAutomaticContinuation(lifecycle: GoalLifecycleV1 | und
     lifecycle?.phase === "paused" ||
     (lifecycle?.phase === "waiting" && lifecycle.waitKind === "user")
   );
+}
+
+function isBackgroundWait(lifecycle: GoalLifecycleV1): boolean {
+  return lifecycle.phase === "waiting" && lifecycle.waitKind === "background";
+}
+
+/** A background wait no live process holds: its work is gone and will never report. */
+export function isGoalWaitAbandoned(lifecycle: GoalLifecycleV1 | undefined): boolean {
+  return !!lifecycle && isBackgroundWait(lifecycle) && !goalDriverAlive(lifecycle.driver);
+}
+
+/** The interactive process driving the goal died. A run that ended, or was stopped, left no driver. */
+export function isGoalCutOff(lifecycle: GoalLifecycleV1 | undefined): boolean {
+  return (
+    !!lifecycle &&
+    (lifecycle.phase === "active" || isBackgroundWait(lifecycle)) &&
+    lifecycle.driver?.continues === true &&
+    !goalDriverAlive(lifecycle.driver)
+  );
+}
+
+/** Record this process as the one whose interactive run drives an active goal. */
+export function driveGoalLifecycle(lifecycle: GoalLifecycleV1): GoalLifecycleV1 {
+  return lifecycle.phase === "active"
+    ? { ...lifecycle, driver: currentGoalDriver(true) }
+    : lifecycle;
+}
+
+/** Charge an open background wait up to now, before the process holding it exits. */
+export function settleGoalWait(lifecycle: GoalLifecycleV1, nowMs = Date.now()): GoalLifecycleV1 {
+  if (!isBackgroundWait(lifecycle)) return lifecycle;
+  return {
+    ...lifecycle,
+    progress: settledGoalProgress(lifecycle, nowMs),
+    waitingSinceMs: nowMs,
+    updatedAtMs: nowMs,
+  } as GoalLifecycleV1;
+}
+
+/** Nothing drives the goal any more: the run ended, the user stopped it, or its work was dropped. */
+export function releaseGoalDriver(lifecycle: GoalLifecycleV1, nowMs = Date.now()): GoalLifecycleV1 {
+  if (!lifecycle.driver) return lifecycle;
+  const { driver: _driver, ...rest } = settleGoalWait(lifecycle, nowMs);
+  return rest as GoalLifecycleV1;
 }
 
 function positiveSafeNumber(value: unknown): value is number {
@@ -467,6 +514,9 @@ export function decodeGoalLifecycle(value: unknown): GoalLifecycleV1 | undefined
     updatedAtMs: candidate.updatedAtMs,
     ...(progress ? { progress } : {}),
   };
+  // Lenient like progress: an unreadable driver is no driver, so nothing runs or resumes on it.
+  const driver = decodeGoalDriver(candidate.driver);
+  const driven = driver ? { driver } : {};
   const hasWaitingFields =
     Object.prototype.hasOwnProperty.call(candidate, "waitingFor") ||
     Object.prototype.hasOwnProperty.call(candidate, "waitingSinceMs");
@@ -484,7 +534,7 @@ export function decodeGoalLifecycle(value: unknown): GoalLifecycleV1 | undefined
       };
     }
     // Lenient like progress: a malformed question drops the question, never the goal.
-    return { ...base, phase, ...decodeGoalWaitDetail(candidate) };
+    return { ...base, ...driven, phase, ...decodeGoalWaitDetail(candidate) };
   }
   if (phase === "waiting") {
     if (hasTerminalField) return undefined;
@@ -502,6 +552,7 @@ export function decodeGoalLifecycle(value: unknown): GoalLifecycleV1 | undefined
         : undefined;
     return {
       ...base,
+      ...(waitKind === "background" ? driven : {}),
       phase,
       waitingFor: "finite_background_work",
       waitingSinceMs: candidate.waitingSinceMs,
@@ -549,7 +600,7 @@ export function waitGoalLifecycle(
 ): GoalLifecycleV1 | undefined {
   if (lifecycle.phase !== "active") return undefined;
   // An open question carries over into the wait; a `user` wait's own detail replaces it.
-  const { runId, question, ...rest } = lifecycle;
+  const { runId, question, driver, ...rest } = lifecycle;
   const carried =
     waitKind === "user" && detail ? decodeGoalWaitDetail(detail) : { runId, question };
   return {
@@ -559,6 +610,8 @@ export function waitGoalLifecycle(
     waitingSinceMs: nowMs,
     waitingFor: "finite_background_work",
     waitKind,
+    // The work waited on belongs to this process; a wait for the user needs nobody.
+    ...(waitKind === "background" ? { driver: currentGoalDriver(driver?.continues) } : {}),
     ...(carried.runId ? { runId: carried.runId } : {}),
     ...(carried.question ? { question: carried.question } : {}),
   };
@@ -598,6 +651,7 @@ export function armGoalLifecycle(
     waitingFor: _waitingFor,
     waitKind: _waitKind,
     progress: _progress,
+    driver: _driver,
     ...base
   } = lifecycle;
   // A question still open (not answered by whatever ended the wait) stays recorded.
@@ -639,14 +693,19 @@ function boundedSum(a: number, b: number): number {
   return Math.min(Number.MAX_SAFE_INTEGER, a + b);
 }
 
-/** Settled progress, including an open background wait up to `nowMs`. */
+/**
+ * Settled progress, including an open background wait up to `nowMs`. A wait
+ * whose process is gone counts only to what that process last recorded: the
+ * time the app was closed is not goal time.
+ */
 export function settledGoalProgress(
   lifecycle: GoalLifecycleV1,
   nowMs = Date.now(),
 ): GoalProgress | undefined {
   const progress = lifecycle.progress;
   if (lifecycle.phase !== "waiting" || lifecycle.waitKind !== "background") return progress;
-  const waitedMs = Math.max(0, Math.floor(nowMs - lifecycle.waitingSinceMs));
+  const endMs = goalDriverAlive(lifecycle.driver) ? nowMs : lifecycle.updatedAtMs;
+  const waitedMs = Math.max(0, Math.floor(endMs - lifecycle.waitingSinceMs));
   return {
     rounds: progress?.rounds ?? 0,
     activeMs: boundedSum(progress?.activeMs ?? 0, waitedMs),
@@ -665,9 +724,15 @@ export function carryGoalProgress(
 ): GoalLifecycleV1 {
   if (!previous || previous.goalId !== next.goalId) return next;
   const progress = settledGoalProgress(previous, nowMs);
-  if (!progress && !previous.closedQuestionKeys?.length) return next;
+  // An edit during a run does not change which process drives it.
+  const driver =
+    next.phase === "active" && previous.phase === "active" && goalDriverAlive(previous.driver)
+      ? previous.driver
+      : undefined;
+  if (!progress && !driver && !previous.closedQuestionKeys?.length) return next;
   return {
     ...next,
+    ...(driver ? { driver } : {}),
     ...(progress ? { progress } : {}),
     ...(previous.closedQuestionKeys?.length
       ? { closedQuestionKeys: previous.closedQuestionKeys }
@@ -694,7 +759,7 @@ export function addGoalProgress(
 
 /** What a client needs to render goal-level progress and a live clock. */
 export interface GoalProgressSnapshot extends GoalProgress {
-  /** Epoch ms the clock has been running since (an open background wait). */
+  /** Epoch ms the clock has been running since (a background wait a live process holds). */
   runningSinceMs?: number;
 }
 
@@ -706,9 +771,10 @@ export interface GoalProgressSnapshot extends GoalProgress {
 export function goalProgressSnapshot(lifecycle: GoalLifecycleV1): GoalProgressSnapshot | undefined {
   const progress = lifecycle.progress;
   if (!progress) return undefined;
-  return lifecycle.phase === "waiting" && lifecycle.waitKind === "background"
+  if (lifecycle.phase !== "waiting" || lifecycle.waitKind !== "background") return { ...progress };
+  return goalDriverAlive(lifecycle.driver)
     ? { ...progress, runningSinceMs: lifecycle.waitingSinceMs }
-    : { ...progress };
+    : settledGoalProgress(lifecycle);
 }
 
 /** A forced stop outcome for a Goal run. Some outcomes intentionally preserve the Goal. */

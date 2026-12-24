@@ -390,7 +390,7 @@ export class ExternalRuntimeLifecycle {
       const expected = { goalId: result.goalId!, revision: result.revision! };
       void this.send(
         sessionId,
-        { text: "继续执行已保存的目标。", injected: true },
+        { text: this.goals.resumeTask(sessionId), injected: true },
         callerWebContentsId,
         expected,
       ).catch((error) => {
@@ -638,6 +638,7 @@ export class ExternalRuntimeLifecycle {
       firstError ??= error;
     }
     if (!preserveBackgroundWork) {
+      this.goals.releaseWait(sessionId);
       this.retainedBackgroundOwners.delete(sessionId);
       this.views.publish(sessionId);
       this.backgroundWakePaused.delete(sessionId);
