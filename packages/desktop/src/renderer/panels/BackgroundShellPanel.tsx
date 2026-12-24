@@ -1,15 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  Ban,
-  Bot,
-  RefreshCw,
-  Square,
-  Terminal,
-  Film,
-  GitBranch,
-  CheckCircle2,
-  XCircle,
-} from "lucide-react";
+import { Bot, RefreshCw, Square, Terminal, Film } from "lucide-react";
 import type {
   BackgroundShellInfo,
   BackgroundWorkInfo,
@@ -19,6 +9,9 @@ import { useT, type TFunction } from "../i18n/I18nProvider";
 import { driveAgentLinkDetail } from "../cc-room/driveAgentLink";
 import { TaskDeliveryReview } from "../messages/TaskDeliveryReview";
 import type { ShellDeliverySummary } from "../../shared/review";
+import { duration } from "../messages/session/Fields";
+import type { Status } from "../ui/StatusDot";
+import { TaskLabel } from "../ui/TaskLabel";
 import { DriveAgentLinkButton } from "../cc-room/DriveAgentLinkButton";
 
 type AgentStatus = "running" | "completed" | "failed" | "cancelled";
@@ -421,23 +414,17 @@ export function BackgroundShellPanel({
                 {agents.map((a) => (
                   <li key={a.agentId} className="border-b border-border/60">
                     <div className="flex w-full items-center gap-2 px-2 py-1.5 text-left text-xs">
-                      <AgentStatusDot status={a.status} />
-                      <Bot className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                      <span
-                        className="min-w-0 flex-1 truncate text-foreground"
-                        title={a.description}
-                      >
-                        {a.description || a.name || a.agentType || a.agentId}
-                      </span>
-                      {a.agentType && (
-                        <span className="shrink-0 rounded bg-muted px-1 text-[10px] text-muted-foreground">
-                          {a.agentType}
-                        </span>
-                      )}
+                      <TaskLabel
+                        icon={Bot}
+                        status={taskStatus(a.status)}
+                        title={a.description || a.name || a.agentType || a.agentId}
+                        meta={[
+                          a.agentType,
+                          agentStatusLabel(t, a.status),
+                          duration((a.finishedAt ?? Date.now()) - a.startedAt),
+                        ]}
+                      />
                       <SourceSessionBadge source={a.sourceSession} t={t} />
-                      <span className="shrink-0 text-[10px] text-muted-foreground">
-                        {agentStatusLabel(t, a.status)}
-                      </span>
                     </div>
                   </li>
                 ))}
@@ -476,46 +463,30 @@ export function BackgroundShellPanel({
                           expandable ? () => setExpandedJobId(isOpen ? null : j.jobId) : undefined
                         }
                       >
-                        {j.status === "running" || j.status === "cancelling" ? (
-                          <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-status-running" />
-                        ) : j.status === "completed" ? (
-                          <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-status-ok" />
-                        ) : j.status === "cancelled" || j.status === "unknown" ? (
-                          <Ban className="h-3.5 w-3.5 shrink-0 text-status-warn" />
-                        ) : (
-                          <XCircle className="h-3.5 w-3.5 shrink-0 text-status-err" />
-                        )}
-                        {j.jobKind === "drive-agent" ? (
-                          <GitBranch className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                        ) : (
-                          <Film className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                        )}
-                        <span
-                          className="min-w-0 flex-1 truncate text-foreground"
+                        <TaskLabel
+                          icon={j.jobKind === "drive-agent" ? Bot : Film}
+                          status={taskStatus(j.status)}
                           title={j.description}
-                        >
-                          {j.description}
-                        </span>
-                        {changed.length > 0 && (
-                          <span className="shrink-0 text-[10px] text-muted-foreground">
-                            {t("panels.shells.jobChangedFiles", { count: changed.length })}
-                          </span>
-                        )}
-                        {j.worktreeLifecycle && (
-                          <span
-                            className="shrink-0 rounded bg-muted px-1 text-[10px] text-muted-foreground"
-                            title={j.worktreePath}
-                          >
-                            {t(`panels.shells.worktreeLifecycle.${j.worktreeLifecycle}`)}
-                          </span>
-                        )}
+                          meta={[
+                            j.cli && (j.cli === "codex" ? "Codex" : "Claude Code"),
+                            statusLabel,
+                            j.status !== "unknown" &&
+                              duration((j.finishedAt ?? Date.now()) - j.startedAt),
+                            changed.length > 0 &&
+                              t("panels.shells.jobChangedFiles", { count: changed.length }),
+                            j.worktreeLifecycle &&
+                              t(`panels.shells.worktreeLifecycle.${j.worktreeLifecycle}`),
+                            !done && j.progress?.summary,
+                          ]}
+                        />
                         {cliLink && (
-                          <DriveAgentLinkButton detail={cliLink} onOpened={onProgressOpened} />
+                          <DriveAgentLinkButton
+                            detail={cliLink}
+                            text={t("sessionItems.openTask")}
+                            onOpened={onProgressOpened}
+                          />
                         )}
                         <SourceSessionBadge source={j.sourceSession} t={t} />
-                        <span className="shrink-0 text-[10px] text-muted-foreground">
-                          {statusLabel}
-                        </span>
                       </div>
                       {expandable && isOpen && (
                         <div className="border-t border-border/60 bg-muted/30">
@@ -725,14 +696,7 @@ function StatusDot({ status }: { status: BackgroundShellInfo["status"] }) {
   return <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${cls}`} />;
 }
 
-function AgentStatusDot({ status }: { status: AgentStatus }) {
-  const cls =
-    status === "running"
-      ? "bg-status-running animate-pulse"
-      : status === "completed"
-        ? "bg-status-ok"
-        : status === "failed"
-          ? "bg-status-err"
-          : "bg-status-warn";
-  return <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${cls}`} />;
+function taskStatus(status: AgentStatus | "cancelling" | "unknown"): Status {
+  if (status === "running" || status === "cancelling") return "running";
+  return status === "completed" ? "ok" : status === "failed" ? "err" : "warn";
 }

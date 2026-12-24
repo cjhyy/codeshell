@@ -145,10 +145,15 @@ test("a round trip, canceled menu, revoked observation and superseding intent di
 test("an empty or failed inventory cannot grant capabilities, nor can a late prior binding", async () => {
   const late = Promise.withResolvers<void>();
   let calls = 0;
+  let hold: Promise<void> | undefined;
+  let fail = false;
   const h = historyBridge({
     rows: () => [],
     async read(method) {
-      if (method === "session-v2/sessions/runtimeCapabilities" && ++calls === 1) await late.promise;
+      if (method !== "session-v2/sessions/runtimeCapabilities") return;
+      if (++calls === 1) await late.promise;
+      await hold;
+      if (fail) throw Error("Host offline");
     },
   });
   const modelInfo = mock(async () => { throw Error("catalog offline"); });
@@ -173,11 +178,26 @@ test("an empty or failed inventory cannot grant capabilities, nor can a late pri
     expect(hook.result.current?.handoff).toBe(false);
     model = "codex/test";
     await hook.rerender();
+    const refresh = Promise.withResolvers<void>();
+    hold = refresh.promise;
     await act(async () => invalidate());
+    // A known model keeps its last answer on screen while it is read again.
+    expect(hook.result.current?.handoff).toBe(true);
+    model = "fixture-native";
+    await hook.rerender();
+    expect(hook.result.current).toMatchObject({ handoff: false, goal: true, append: true });
+    model = "codex/test";
+    await hook.rerender();
+    expect(hook.result.current?.handoff).toBe(true);
+    await act(async () => { refresh.resolve(); });
+    hold = undefined;
     expect(hook.result.current).toMatchObject({
       handoff: true, goal: true, append: false, permissionModes: ["default", "plan"],
     });
-    expect(calls).toBe(4);
+    expect(calls).toBe(6);
+    fail = true;
+    await act(async () => invalidate());
+    expect(hook.result.current).toBeNull();
     expect(modelInfo).not.toHaveBeenCalled();
   } finally {
     await hook.unmount();

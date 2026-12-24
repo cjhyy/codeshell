@@ -22,6 +22,7 @@ import {
   Clock,
   GitBranch,
   Loader2,
+  Bot,
   Pin,
   Star,
   Trash2,
@@ -69,6 +70,8 @@ interface SidebarProps {
   revealedSessionIds?: Record<string, string>;
   /** Per-bucket status mark, keyed by the shared bucketKey(projectId, sessionId). */
   sessionStatuses?: Record<string, SessionStatus>;
+  /** Running background work by Session id. */
+  backgroundCounts?: Readonly<Record<string, number>>;
   sidebarCollapsed?: boolean;
   petPendingCount: number;
   petRunningCount: number;
@@ -140,6 +143,7 @@ export function Sidebar({
   collapsedProjects,
   revealedSessionIds,
   sessionStatuses,
+  backgroundCounts,
   petPendingCount,
   petRunningCount,
   petWidgetVisible,
@@ -476,6 +480,7 @@ export function Sidebar({
                 activeSessionId={activeSessionId}
                 revealedSessionId={revealedSessionIds?.[project.id]}
                 statusFor={(sid) => sessionStatuses?.[bucketKey(project.id, sid)]}
+                backgroundCounts={backgroundCounts}
                 onToggle={() => onToggleProject(project.id)}
                 onSelectProject={() => onSelectProject(project.id)}
                 onSelectSession={(sid) => onSelectSession(project.id, sid)}
@@ -506,6 +511,7 @@ export function Sidebar({
                 sessions={noRepoSessions}
                 activeSessionId={activeProjectId === null ? activeSessionId : null}
                 statusFor={(sid) => sessionStatuses?.[bucketKey(null, sid)]}
+                backgroundCounts={backgroundCounts}
                 onSelectSession={(sid) => onSelectSession(null, sid)}
                 onSessionContextMenu={(e, s) => {
                   e.preventDefault();
@@ -999,6 +1005,7 @@ export function ProjectGroup({
   activeSessionId,
   revealedSessionId,
   statusFor,
+  backgroundCounts,
   onToggle,
   onSelectProject,
   onSelectSession,
@@ -1019,6 +1026,7 @@ export function ProjectGroup({
   activeSessionId: string | null;
   revealedSessionId?: string;
   statusFor: (sid: string) => SessionStatus | undefined;
+  backgroundCounts?: Readonly<Record<string, number>>;
   onToggle: () => void;
   onSelectProject: () => void;
   onSelectSession: (sid: string) => void;
@@ -1162,6 +1170,7 @@ export function ProjectGroup({
                     s={s}
                     isActive={isActiveProject && activeSessionId === s.id}
                     status={statusFor(s.id)}
+                    background={backgroundCounts?.[s.engineSessionId ?? s.id]}
                     worktreeBranch={worktreeBranch}
                     branch={sessionHoverBranch(
                       worktreeBranch,
@@ -1242,6 +1251,7 @@ function NoRepoSection({
   sessions,
   activeSessionId,
   statusFor,
+  backgroundCounts,
   onSelectSession,
   onSessionContextMenu,
   onPinSession,
@@ -1250,6 +1260,7 @@ function NoRepoSection({
   sessions: SessionSummary[];
   activeSessionId: string | null;
   statusFor: (sid: string) => SessionStatus | undefined;
+  backgroundCounts?: Readonly<Record<string, number>>;
   onSelectSession: (sid: string) => void;
   onSessionContextMenu: (e: React.MouseEvent, s: SessionSummary) => void;
   onPinSession: (sid: string, pinned: boolean) => void;
@@ -1269,6 +1280,7 @@ function NoRepoSection({
             s={s}
             isActive={activeSessionId === s.id}
             status={statusFor(s.id)}
+            background={backgroundCounts?.[s.engineSessionId ?? s.id]}
             folderName={t("sidebar.unboundFolder")}
             showKbd={false}
             kbdIndex={0}
@@ -1350,6 +1362,7 @@ interface SessionRowProps {
   s: SessionSummary;
   isActive: boolean;
   status?: SessionStatus;
+  background?: number;
   worktreeBranch?: string;
   branch?: string;
   folderName: string;
@@ -1402,6 +1415,7 @@ const SessionRowView = React.memo(
     s,
     isActive,
     status,
+    background,
     worktreeBranch,
     branch,
     folderName,
@@ -1551,6 +1565,20 @@ const SessionRowView = React.memo(
                 aria-label={t("sidebar.pinnedSession")}
               />
             )}
+            {/* Its turn is over but work it started is not. While a turn runs, the
+              spinner already says so. */}
+            {!!background && status !== "running" && (
+              <span
+                data-session-background={background}
+                className="flex h-4 shrink-0 items-center gap-0.5 rounded-full bg-status-running/15 px-1.5 text-[10px] font-medium tabular-nums text-status-running"
+                aria-label={t("sidebar.sessionBackground", { count: background })}
+                title={t("sidebar.sessionBackground", { count: background })}
+                role="img"
+              >
+                <Bot className="h-3 w-3 motion-safe:animate-pulse" aria-hidden />
+                {background}
+              </span>
+            )}
             {status === "running" ? (
               <Loader2
                 className="h-3 w-3 shrink-0 animate-spin text-status-running"
@@ -1691,6 +1719,7 @@ const SessionRowView = React.memo(
     prev.s.runStatus === next.s.runStatus &&
     prev.isActive === next.isActive &&
     prev.status === next.status &&
+    prev.background === next.background &&
     prev.worktreeBranch === next.worktreeBranch &&
     prev.branch === next.branch &&
     prev.folderName === next.folderName &&

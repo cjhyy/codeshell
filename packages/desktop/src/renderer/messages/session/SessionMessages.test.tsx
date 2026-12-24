@@ -1137,6 +1137,39 @@ test("a goal round recorded twice is one line with what is missing", async () =>
   ]);
 });
 
+test("a goal change says what changed and repeats the objective only when it did", async () => {
+  const change = (revision: number, objective: string, paused: boolean): Frame => ({
+    type: "goal_updated",
+    goalId: "g",
+    revision,
+    objective,
+    paused,
+  });
+  const f = await mount([
+    user("input"),
+    { type: "goal_set", goalId: "g", revision: 1, objective: "做完", replaced: false },
+    change(2, "做完", true),
+    change(3, "做完", false),
+    change(4, "做完并测试", false),
+  ]);
+  const rows = f.find("data-item-type", "goal");
+  expect(rows.map(content)).toEqual([
+    "设置目标— 做完做完",
+    "目标已暂停",
+    "目标已继续",
+    "更新目标— 做完并测试做完并测试",
+  ]);
+  expect(rows.map((row) => all(row).some((n) => n.nodeName === "DETAILS"))).toEqual([
+    true,
+    false,
+    false,
+    true,
+  ]);
+  // The earlier record is outside the loaded page: no edit is claimed.
+  const partial = await mount([user("input"), change(5, "做完", false)]);
+  expect(content(partial.find("data-item-type", "goal")[0])).toStartWith("目标进行中");
+});
+
 test("a goal question stays open until it is answered, then keeps its text one click away", async () => {
   const ask: Frame = {
     type: "goal_progress",
@@ -1321,7 +1354,7 @@ test("background agents expose live status by work id, then a UTF-8 bounded prev
   ).toBe(false);
 });
 
-test("a finished background launch folds into the process, leaves its failure to its own row and does not inflate the duration", async () => {
+test("a finished background launch folds into the process, leaves its exit code to its own row and does not inflate the duration", async () => {
   const f = await mount([
     { ...user("input"), timestamp: 1000 },
     { ...tool("cmd", "commandExecution", { command: "check" }), timestamp: 2000 },
@@ -1351,7 +1384,10 @@ test("a finished background launch folds into the process, leaves its failure to
   expect(content(f.find("data-process")[0])).not.toContain("失败");
   await f.click("data-process");
   expect(f.find("data-item-id", "cmd")).toHaveLength(1);
-  expect(f.text()).toContain("失败");
+  // The command ran and returned its code; only work that broke is called a failure.
+  expect(f.text()).toContain("已退出 · 代码 1");
+  expect(content(f.find("data-background-tasks")[0])).toContain("1 非正常退出");
+  expect(f.text()).not.toContain("失败");
   expect(f.find("data-process-summary")).toHaveLength(0);
 });
 
@@ -1749,6 +1785,60 @@ test("Goal 续跑按钮只作用于状态中仍在运行的相同修订", async 
   expect(calls).toHaveLength(1);
 });
 
+test("an external agent opens its task page from the list while it runs and from its card afterwards", async () => {
+  const opened: unknown[] = [];
+  const dispatch = window.dispatchEvent;
+  window.dispatchEvent = ((event: CustomEvent) => {
+    if (event.type === "codeshell:open-cli-session") opened.push(event.detail);
+    return dispatch.call(window, event);
+  }) as typeof dispatch;
+  try {
+    const frames: Frame[] = [
+      user("input"),
+      {
+        type: "background_work_started",
+        workId: "cc-1",
+        toolCallId: "launch",
+        workKind: "cc",
+        description: "修复",
+        background: true,
+        cli: "claude",
+        cwd: "/repo",
+      },
+      done("reply", { completionKind: "background_wait" }),
+    ];
+    const open = async (f: Awaited<ReturnType<typeof mount>>, area: string, value?: string) => {
+      const button = all(f.find(area, value)[0]).find(
+        (n) => n.nodeName === "BUTTON" && props(n)["aria-label"] === "查看 Claude Code 进度",
+      )!;
+      await act(async () => props(button).onClick({ stopPropagation() {} }));
+    };
+    const running = await mount(frames);
+    // One live row: the launch itself is a plain line.
+    expect(running.find("data-disclosure", "subAgent")).toHaveLength(0);
+    expect(content(running.find("data-agent-launch")[0])).toBe("已转到后台修复");
+    expect(running.text()).not.toContain("后台运行");
+    await open(running, "data-background-tasks");
+    const finished = await mount([...frames, work("cc-1", { ccSessionId: "ext" })]);
+    await open(finished, "data-item-type", "subAgent");
+    await open(finished, "data-background-tasks");
+    const detail = {
+      jobId: "cc-1",
+      title: "修复",
+      cliKind: "claude-code",
+      cwd: "/repo",
+      sourceSessionId: "s",
+    };
+    expect(opened).toEqual([
+      detail,
+      { ...detail, externalSessionId: "ext" },
+      { ...detail, externalSessionId: "ext" },
+    ]);
+  } finally {
+    window.dispatchEvent = dispatch;
+  }
+});
+
 test("background work stays listed after the last turn, with the turn's own time and usage above it", async () => {
   const start = (id: string): Frame => ({
     type: "background_work_started",
@@ -1776,7 +1866,7 @@ test("background work stays listed after the last turn, with the turn's own time
   ]);
   const list = f.find("data-background-tasks")[0];
   expect(content(list)).toContain("后台任务 · 1 运行中 · 1 已完成");
-  expect(content(list)).toContain("claude-code · 审查 a");
+  expect(content(list)).toContain("审查 aClaude Code · 已完成 · 1m 1s");
   expect(content(list)).toContain("1m 1s");
   expect(content(f.find("data-turn-totals")[0])).toBe(
     "本轮用时 1m 1s · 用量 2.0k（其中缓存 1.0k）",

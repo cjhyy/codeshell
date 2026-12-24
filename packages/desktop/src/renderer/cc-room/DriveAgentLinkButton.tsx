@@ -5,9 +5,12 @@ import type { OpenCliSessionEventDetail } from "./types";
 
 export function DriveAgentLinkButton({
   detail,
+  text,
   onOpened,
 }: {
   detail: OpenCliSessionEventDetail;
+  /** A shorter visible text where the row already names the agent. */
+  text?: string;
   onOpened?: () => void;
 }) {
   const { t } = useT();
@@ -38,7 +41,7 @@ export function DriveAgentLinkButton({
       }}
     >
       <ExternalLink className="h-3.5 w-3.5" />
-      {detail.jobId && <span>{label}</span>}
+      {detail.jobId && <span>{text ?? label}</span>}
     </button>
   );
 }

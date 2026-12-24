@@ -53,7 +53,30 @@ const source = `
     ...command("woken").map((frame) => ({ ...frame, runId: "wake" })),
     { ...done("**检查全部通过。**", { durationMs: 12000 }), runId: "wake" },
   ];
-  const scenes = { live, waiting, resumed: [...waiting, ...next] };
+  const objective = "交接文档写好了，提交在本地分支。里面有当前状态、每一步从哪些代码下手、完成标准、不能破坏的约定。\\n\\n  怎么交给下一位\\n\\n  先读说明，再继续全部做完剩下的内容。\\n".repeat(3);
+  const change = (revision, paused, text = objective) => ({ type: "goal_updated", goalId: "g", revision, objective: text, paused });
+  const goals = [
+    user("开始这个目标"),
+    { type: "goal_set", goalId: "g", revision: 1, objective, replaced: false },
+    delta("先核对现状。"),
+    change(2, true), change(3, false),
+    delta("继续处理。"),
+    change(4, false, "范围缩小：" + objective),
+    done("完成。", { durationMs: 12000 }),
+  ];
+  const launch = (id, description) => ({ type: "background_work_started", workId: id, toolCallId: "call-" + id, workKind: "cc", description, background: true, cli: "claude", cwd: "/fixture", timestamp: Date.now() - 713000 });
+  const agents = [
+    user("让 cc 修复一下"),
+    ...command("agents-1"),
+    tool("watch", "commandExecution", { command: "watch-ci", description: "等检查全部通过后再继续" }),
+    { type: "background_work_started", workId: "sh-1", toolCallId: "watch", workKind: "shell", description: "等检查全部通过后再继续", background: true, timestamp: Date.now() - 713000 },
+    { type: "background_agent_completed", agentId: "sh-1", workKind: "shell", description: "等检查全部通过后再继续", status: "failed", exitCode: 6, error: "exit 6", enqueuedAt: Date.now() },
+    launch("cc-1", "修复手机发送、设置误报、步骤跳动与文件预览"),
+    launch("cc-2", "复核上一步的改动"),
+    { type: "background_agent_completed", agentId: "cc-2", workKind: "cc", description: "复核上一步的改动", status: "completed", finalText: "## 结论\\n通过，没有阻塞问题。", enqueuedAt: Date.now() },
+    done("已交给 Claude Code 后台修复，完成后我会复审。", { durationMs: 90000, completionKind: "background_wait" }),
+  ];
+  const scenes = { agents, goals, live, waiting, resumed: [...waiting, ...next] };
   window.codeshell = {};
   const root = createRoot(document.getElementById("root"));
   let generation = 0;
@@ -117,7 +140,7 @@ try {
   await page.addScriptTag({ content: bundle.outputFiles[0].text });
   for (const width of [920, 480])
     for (const lang of ["zh", "en"])
-      for (const scene of ["live", "waiting", "resumed"]) {
+      for (const scene of ["live", "waiting", "resumed", "goals", "agents"]) {
         const dark = lang === "en";
         const name = [scene, lang, width].join("-");
         await page.setViewportSize({ width, height: 900 });
@@ -133,7 +156,7 @@ try {
             return new Set([...range.getClientRects()].map((r) => Math.round(r.top))).size;
           };
           for (const node of document.querySelectorAll(
-            "[data-process-time], [data-operations-count], [data-goal-round]",
+            "[data-process-time], [data-operations-count], [data-goal-round], [data-goal-change]",
           ))
             if (node.getClientRects().length && lines(node) > 1)
               found.push("wrapped label: " + node.textContent);
