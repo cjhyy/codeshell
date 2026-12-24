@@ -218,7 +218,7 @@ acceptance run. Use the guarded runner before reporting a passing check.
 
 ## Architecture Gotchas
 
-- **Package manager is `bun`**, not npm/yarn/pnpm. `preinstall` enforces Node >= 20.10 via `scripts/check-node.cjs`.
+- **Package manager is `bun`**, not npm/yarn/pnpm. `preinstall` enforces Node >= 22.13 via `scripts/check-node.cjs`.
 - **Browser actions reuse maintained libraries**: Desktop's `src/browser-library/` provides the shared Puppeteer driver for Electron and the Chrome extension; the independent Playwright backend remains available. The legacy CDP driver has been deleted; shared read cursors, text normalization, and screenshot types live in Desktop's `src/browser-library/page-utils.ts`. Keep task grants, revocation, and exact element identity above the transport layer.
 - **Browser diagnostics are host-neutral**: `packages/browser-devtools` owns bounded Console/Network collection and DOM/Performance summaries through an injected page adapter, with no runtime dependencies. Core retains the `BrowserInspect` contracts; Desktop owns target selection, permissions, debugger attachment, revocation, and Puppeteer/Playwright adapters. Debugging UI and domain workflows belong in a Panel package.
 - **React is pinned to 19.2.6** via root `overrides` — do not upgrade casually.

@@ -14,7 +14,7 @@ npx @cjhyy/code-shell-tui
 
 Most users install the meta package [`@cjhyy/code-shell`](https://www.npmjs.com/package/@cjhyy/code-shell) instead, whose `code-shell` bin loads this CLI. Installing this package directly gives you the same `code-shell` binary.
 
-Requires Node ≥ 20.10 and an ESM-capable runtime.
+Requires Node ≥ 22.13 and an ESM-capable runtime.
 
 ## Usage
 

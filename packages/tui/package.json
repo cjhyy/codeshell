@@ -35,7 +35,7 @@
     "clean": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\""
   },
   "engines": {
-    "node": ">=20.10"
+    "node": ">=22.13"
   },
   "dependencies": {
     "@cjhyy/code-shell-capability-coding": "workspace:*",

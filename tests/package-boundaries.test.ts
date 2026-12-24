@@ -452,7 +452,7 @@ describe("workspace package boundaries", () => {
     for (const definition of PUBLIC_RELEASE_PACKAGES) {
       const manifest = manifests.get(definition.name)!;
       expect(manifest.engines?.node, `${manifest.name} must declare its Node support`).toBe(
-        ">=20.10",
+        ">=22.13",
       );
       expect(manifest.repository?.type, `${manifest.name} must publish repository metadata`).toBe(
         "git",

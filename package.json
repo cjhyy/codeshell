@@ -106,7 +106,7 @@
     "access": "public"
   },
   "engines": {
-    "node": ">=20.10"
+    "node": ">=22.13"
   },
   "files": [
     "assets/codeshell-dog-icon.png",
