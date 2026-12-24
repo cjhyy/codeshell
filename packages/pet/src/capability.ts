@@ -81,7 +81,7 @@ import {
   memoryTool,
   memoryToolDef,
 } from "./host-actions.js";
-import { PET_ALLOWED_TOOL_NAMES, PET_BEHAVIOR_PROFILE } from "./profile.js";
+import { MIMI_PRESET_NAME, PET_ALLOWED_TOOL_NAMES, PET_BEHAVIOR_PROFILE } from "./profile.js";
 import { createPetProjectionObserver, PET_HIDDEN_SESSION_KINDS } from "./projection-extension.js";
 import { PET_REPORT_TO_MIMI_METHOD, GET_PET_PROJECTION_SNAPSHOT_METHOD } from "./protocol.js";
 import {
@@ -194,8 +194,6 @@ function withManagerExternalCatalog(tools: BuiltinTool[]): BuiltinTool[] {
  * report-to-mimi sink closure keeps binding the observer to the tools of the
  * SAME module instance.
  */
-/** The preset Mimi's own Session runs with; work Sessions never use it. */
-const MIMI_PRESET_NAME = "mimi";
 /** Pet tools work Sessions use to reach Mimi; every other pet tool is Mimi's own. */
 const MIMI_LINK_TOOL_NAMES = [
   reportToMimiToolDef.name,

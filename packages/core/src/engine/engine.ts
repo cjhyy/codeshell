@@ -1031,6 +1031,18 @@ export class Engine {
     }
   }
 
+  /** Switch the preset; true when that changes which tools this Engine owns. */
+  private switchPreset(name: string): boolean {
+    const toolNames = () => presetToolNames(this.presetToolInput()).sort().join(",");
+    const previousTools = toolNames();
+    // Injected catalog tools and their permission rules stay merged.
+    this.preset = withInjectedTools(
+      this.composition,
+      resolvePresetFromComposition(this.composition, name),
+    );
+    return toolNames() !== previousTools;
+  }
+
   /** Replace this Engine's tools after a preset change; pooled MCP tools re-sync next run. */
   private rebuildToolRegistry(): void {
     this.toolRegistryRebuildPending = false;
@@ -1547,6 +1559,10 @@ export class Engine {
         profileMemoryDir,
       },
     } = workspaceResolved.resolution;
+    // Before anything of this run reads the preset's tools, prompt or rules.
+    if (profile?.preset && profile.preset !== this.preset.name) {
+      if (this.switchPreset(profile.preset)) this.rebuildToolRegistry();
+    }
     const configured = this.configuredModels.prepare(
       options,
       cwd,
@@ -4220,13 +4236,7 @@ export class Engine {
     // (rebuilt per turn from this.preset) reflects the new preset's system
     // prompt / behavior. Only when the preset actually changed.
     if (patch.preset !== undefined && patch.preset !== prevPresetName) {
-      const previousTools = presetToolNames(this.presetToolInput()).sort().join(",");
-      // Injected catalog tools and their permission rules stay merged.
-      this.preset = withInjectedTools(
-        this.composition,
-        resolvePresetFromComposition(this.composition, this.config.preset),
-      );
-      if (presetToolNames(this.presetToolInput()).sort().join(",") !== previousTools) {
+      if (this.switchPreset(patch.preset)) {
         // A running turn keeps its tools; the next run starts with the new set.
         if (this.runInProgress) this.toolRegistryRebuildPending = true;
         else this.rebuildToolRegistry();

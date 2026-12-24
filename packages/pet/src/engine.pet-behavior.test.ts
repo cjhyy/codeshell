@@ -348,6 +348,73 @@ describe("Engine pet behavior", () => {
     );
   });
 
+  test("an Engine opened without a preset still runs Mimi with her own tools and prompt", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "engine-pet-preset-"));
+    tempDirs.push(cwd);
+    const open = (preset?: string) => {
+      const model = `pet-preset-${crypto.randomUUID()}`;
+      calls.set(model, []);
+      const engine = new Engine({
+        llm: { provider, model, apiKey: "test" } as never,
+        cwd,
+        modules: [createPetModule()],
+        ...(preset && { preset }),
+        sessionStorageDir: join(cwd, "sessions"),
+        permissionMode: "bypassPermissions",
+        settingsScope: "isolated",
+        headless: true,
+        maxTurns: 3,
+      });
+      (engine as any).hooks.clear();
+      return { engine, model };
+    };
+    const own = open("mimi");
+    await own.engine.run("first", { sessionId: "pet", kind: "pet" });
+    const expected = calls.get(own.model)![0]!;
+
+    // Startup maintenance opens the saved Session knowing only its folder, and
+    // the next chat turn reuses that Engine.
+    const reopened = open();
+    await reopened.engine.appendArchiveMarker("pet", {
+      summary: "earlier turns",
+      toClientMessageId: "missing",
+      segmentId: "context-migration-v1",
+    });
+    await reopened.engine.run("second", { sessionId: "pet", kind: "pet", behaviorMode: "pet" });
+
+    const actual = calls.get(reopened.model)![0]!;
+    expect(actual.tools).toEqual(expected.tools);
+    expect(actual.systemPrompt.replace(reopened.model, own.model)).toBe(expected.systemPrompt);
+    // The table can come from the saved cache prefix; the executor's own
+    // eligibility decides whether a call goes through.
+    const state = reopened.engine.getSessionManager().readSessionState("pet");
+    expect(state?.runPermissionProfile?.eligibleTools).toEqual([...PET_ALLOWED_TOOL_NAMES].sort());
+  });
+
+  test("a reloaded default preset does not replace Mimi's own", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "engine-pet-reload-"));
+    tempDirs.push(cwd);
+    const model = `pet-reload-${crypto.randomUUID()}`;
+    calls.set(model, []);
+    const engine = new Engine({
+      llm: { provider, model, apiKey: "test" } as never,
+      cwd,
+      modules: [createPetModule()],
+      preset: "mimi",
+      sessionStorageDir: join(cwd, "sessions"),
+      permissionMode: "bypassPermissions",
+      settingsScope: "isolated",
+      headless: true,
+      maxTurns: 3,
+    });
+    (engine as any).hooks.clear();
+    engine.refreshRuntimeConfig({ preset: "general" }, 1);
+
+    await engine.run("status", { sessionId: "pet", kind: "pet" });
+
+    expect([...calls.get(model)![0]!.tools].sort()).toEqual([...PET_ALLOWED_TOOL_NAMES].sort());
+  });
+
   test("explicit summary settings override Mimi's notes default without widening its tools", async () => {
     const cwd = mkdtempSync(join(tmpdir(), "engine-pet-summary-"));
     tempDirs.push(cwd);

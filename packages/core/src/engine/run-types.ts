@@ -35,6 +35,12 @@ export interface RunBehaviorProfile {
   /** A verified full-history archive can bound model replay while audit readers keep every event. */
   transcriptReplay?: "full" | "after-archive";
   id: string;
+  /**
+   * The preset this profile's runs need. It wins over the Engine's configured
+   * preset: an Engine may have been opened for maintenance or a wakeup by a
+   * caller that knew only the Session's folder.
+   */
+  preset?: string;
   /** Default context policy; explicit Engine/settings choices take precedence. */
   contextStrategy?: "summary" | "notes";
   /**

@@ -201,8 +201,12 @@ export interface PetRunScopedServices {
   invalidatePetGatewayReply: () => void;
 }
 
+/** The preset Mimi's own Session runs with; work Sessions never use it. */
+export const MIMI_PRESET_NAME = "mimi";
+
 export const PET_BEHAVIOR_PROFILE: RunBehaviorProfile = {
   id: "pet",
+  preset: MIMI_PRESET_NAME,
   contextSizeEvent: "pet.turn.context_sizes",
   transcriptReplay: "after-archive",
   systemPromptAppend: PET_SYSTEM_PROMPT,
