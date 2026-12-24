@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { runProofAutoApproves, type RunProof } from "@cjhyy/code-shell-host/session-v2";
 import type { ExternalRuntimeLiveSession } from "./external-runtime-live-session.js";
 import {
+  type ExternalRunAutoApproves,
+  type ExternalRunProof,
   assertExternalPermissionCeiling,
   externalApprovalCeiling,
 } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
@@ -34,6 +35,7 @@ export function externalApprovalCapture(
   lookup: () => ExternalRuntimeLiveSession | undefined,
   lifecycle: ExternalRuntimeLiveSession["lifecycle"],
   authorized: () => boolean,
+  autoApproves: ExternalRunAutoApproves,
   profileName?: string,
 ): CaptureApproval {
   return (request, options) => {
@@ -86,7 +88,7 @@ export function externalApprovalCapture(
     }
 
     // Runtime authority is the grant. The live Profile can only narrow it.
-    function proof(): RunProof | undefined {
+    function proof(): ExternalRunProof | undefined {
       const live = lookup();
       if (!live || !turn || !current()) return;
       const { authority, recorder, runtimeEpoch } = live;
@@ -131,7 +133,7 @@ export function externalApprovalCapture(
         if (!turn || !runId || generation === undefined) return "manual";
         const live = proof();
         if (!live) return "deny";
-        return runProofAutoApproves(live, {
+        return autoApproves(live, {
           sessionId,
           runId,
           generation,

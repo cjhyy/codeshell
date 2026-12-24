@@ -25,8 +25,8 @@ import {
   createExternalRuntimeSourceContext,
   startExternalRuntimeTrace,
   persistedExternalRuntimeProfile,
+  dlog,
 } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
-import { dlog } from "./desktop-logger.js";
 import type { ExternalGoalRun, ExternalRuntimeGoals } from "./external-runtime-goals.js";
 import type { ExternalRuntimeLiveSession } from "./external-runtime-live-session.js";
 import {

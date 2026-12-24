@@ -2,7 +2,7 @@
  * Why a queued background result did not wake an external Session. Only these
  * fixed codes and the Session id are logged; no result, title or path.
  */
-import { dlog } from "./desktop-logger.js";
+import { dlog } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 
 export type BackgroundWakeSkip =
   | "session_missing"

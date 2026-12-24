@@ -1,8 +1,6 @@
 import { questionOutcome, recordExternalQuestion } from "./external-runtime-question.js";
-import { askUserApprovalRequest } from "./external-runtime-approvals.js";
-import type { ExternalRuntimeServiceDeps } from "./external-runtime-service-deps.js";
-import type { startExternalRuntimeSession } from "@cjhyy/code-shell-capability-coding/external-runtimes";
 import {
+  askUserApprovalRequest,
   type ExternalNativeRuntimePolicy,
   type NativeRuntimeOffer,
   type NativeRuntimeApprovalCard,
@@ -10,8 +8,10 @@ import {
   codexNativeApprovalAnswer,
   codexNativeApprovalPresentation,
   codexNativeSessionGrantable,
+  type ExternalApprovalDecision,
 } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
-import type { ExternalApprovalResult } from "../shared/external-runtime-port.js";
+import type { ExternalRuntimeServiceDeps } from "./external-runtime-service-deps.js";
+import type { startExternalRuntimeSession } from "@cjhyy/code-shell-capability-coding/external-runtimes";
 import type { ToolContext } from "@cjhyy/code-shell-core/extension";
 import type { CaptureApproval, ExternalApprovalAttempt } from "./external-runtime-approval-turn.js";
 
@@ -113,7 +113,7 @@ interface ApprovalBackend {
     request: NativeRuntimeApprovalCard,
     options?: Parameters<Ask>[2] & { requireExplicitApproval?: boolean },
     attempt?: ExternalApprovalAttempt,
-  ): Promise<ExternalApprovalResult>;
+  ): Promise<ExternalApprovalDecision>;
 }
 
 export function externalAskUser(

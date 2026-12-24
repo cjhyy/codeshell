@@ -32,7 +32,6 @@ import {
   type RuntimeDiscoveredModel,
 } from "@cjhyy/code-shell-capability-coding/external-runtimes";
 import { findOnPath } from "../../main/external-runtime-availability.js";
-import type { AcpIsolationState, HostAcpExecution } from "./acp-seatbelt-execution.js";
 import {
   fileRuntimeModelSnapshots,
   type RuntimeModelSnapshots,
@@ -42,6 +41,11 @@ import {
   runtimeWorkspaceIdentity,
   type RuntimeWorkspaceIdentity,
   VERSION_TIMEOUT_MS,
+  type AcpIsolationState,
+  type HostAcpExecution,
+  type RuntimeAvailability,
+  type WorkspaceVersionCheck,
+  type WorkspaceVersionChoice,
 } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import {
   ExternalRuntimeModelService,
@@ -55,8 +59,6 @@ import {
   type ExternalRuntimeModelEntry,
 } from "@cjhyy/code-shell-core/browser/session";
 
-import type { RuntimeAvailability } from "../../shared/runtime-settings.js";
-import type { WorkspaceVersionCheck, WorkspaceVersionChoice } from "../../shared/workspace-runtime-version.js";
 
 function presentationRevision(approval: Approval): string {
   return createHash("sha256").update(approval.nonce).digest("hex");

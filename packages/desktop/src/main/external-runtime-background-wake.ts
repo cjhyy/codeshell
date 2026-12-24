@@ -1,4 +1,4 @@
-import { dlog } from "./desktop-logger.js";
+import { dlog } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 
 export type BackgroundWakeResult = "accepted" | "skipped" | "unaccepted";
 

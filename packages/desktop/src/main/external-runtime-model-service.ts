@@ -15,8 +15,10 @@ import {
   type ExternalRuntimeModelEntry,
 } from "@cjhyy/code-shell-core/browser/session";
 import { probeExternalRuntimes } from "./external-runtime-availability.js";
-import type { RuntimeModelSnapshots } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
-import { dlog } from "./desktop-logger.js";
+import {
+  type RuntimeModelSnapshots,
+  dlog,
+} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 
 const CACHE_TTL_MS = 5 * 60 * 1000;
 

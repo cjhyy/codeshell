@@ -1,3 +1,4 @@
+import { resolveExternalRuntimeStartWorkspace } from "./external-runtime-start-workspace.js";
 import {
   claudePermissionModeFor,
   type ExternalRuntimeTurnInput,
@@ -3796,6 +3797,8 @@ describe("ExternalRuntimeService", () => {
             ownerWindow,
             sessions: manager,
             initialContext,
+            resolveStartWorkspace: (id, cwd) =>
+              resolveExternalRuntimeStartWorkspace(id, cwd, { sessions: manager }),
           });
 
         if (scenario === "running-config-handoff") {
@@ -4796,6 +4799,8 @@ describe("ExternalRuntimeService", () => {
             mirror,
             ownerWindow: () => owner as never,
             sessions: manager,
+            resolveStartWorkspace: (id, cwd) =>
+              resolveExternalRuntimeStartWorkspace(id, cwd, { sessions: manager }),
             initialContext: async () => {
               mainPreflightFinished.resolve();
               await resumeMain.promise;
@@ -9213,6 +9218,7 @@ describe("Host creation authority", () => {
       creation: {
         external: creation.external.bind(creation),
         failed: creation.failed,
+        isConflict: creation.isConflict.bind(creation),
         confirmRuntime: async (event) => directory.confirmRuntime(event),
         async externalDraft(sessionId, inputId, token) {
           const { rememberMobileInput } =

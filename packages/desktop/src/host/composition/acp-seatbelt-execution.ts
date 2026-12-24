@@ -15,6 +15,11 @@ import {
   type AcpHostExecution,
   type AcpHostInvocation,
 } from "@cjhyy/code-shell-capability-coding/external-runtimes";
+import type {
+  AcpIsolationBlock,
+  AcpIsolationState,
+  HostAcpExecution,
+} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 
 /**
  * Host-only ACP process boundary for macOS.
@@ -50,32 +55,6 @@ const SELF_CHECK_TIMEOUT_MS = 5_000;
 const PROBE_TIMEOUT_MS = 5_000;
 const PROBE_OUTPUT_BYTES = 4_096;
 const HEADER_BYTES = 256 * 1024;
-
-export type AcpIsolationState =
-  | "unsupported-platform"
-  | "sandbox-unavailable"
-  | "self-check-failed"
-  | "unverified"
-  | "verified";
-
-export interface AcpIsolationBlock {
-  readonly code:
-    | "EXTERNAL_RUNTIME_ACP_ISOLATION_UNAVAILABLE"
-    | "EXTERNAL_RUNTIME_ACP_LAUNCH_UNSUPPORTED";
-  readonly message: string;
-}
-
-/** Desktop Host extension of the Coding contract. Descriptions cannot reach it. */
-export interface HostAcpExecution extends AcpHostExecution {
-  readonly probeVersion: NonNullable<AcpHostExecution["probeVersion"]>;
-  state(): AcpIsolationState;
-  /** A closed boundary blocks probing and launch for every ACP description. */
-  unavailable(): AcpIsolationBlock | undefined;
-  /** Static, side-effect-free launch-type check of the resolved executable. */
-  assertLaunchable(command: string): void;
-  /** Run (once) the fixed Host self-check. Never runs a described program. */
-  verify(): Promise<void>;
-}
 
 export interface SandboxChild {
   readonly pid?: number;

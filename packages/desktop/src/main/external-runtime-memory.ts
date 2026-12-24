@@ -11,7 +11,7 @@ import {
   withModelTraceContext,
 } from "@cjhyy/code-shell-core/internal";
 import type { ExternalRuntimeKind } from "@cjhyy/code-shell-capability-coding/external-runtimes";
-import { dlog } from "./desktop-logger.js";
+import { dlog } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 
 import { runDetachedMemoryClosure } from "./detached-memory-closure.js";
 export {

@@ -1,3 +1,4 @@
+import { resolveExternalRuntimeStartWorkspace } from "./external-runtime-start-workspace.js";
 import { createExternalRuntimeHostSubmission } from "./external-runtime-host-submission.js";
 import { createAutomationExternalRun } from "./automation-external-run.js";
 import {
@@ -26,6 +27,7 @@ export function createDesktopAutomationExternal(deps: {
     // Unattended: no window owns the turn, so nothing can prompt.
     ownerWindow: () => undefined,
     initialContext: deps.initialContext,
+    resolveStartWorkspace: resolveExternalRuntimeStartWorkspace,
   });
   const runNew = createAutomationExternalRun({
     external: () => external,

@@ -10,11 +10,17 @@ import type { ExternalRuntimeSession } from "@cjhyy/code-shell-capability-coding
 import { ExternalRuntimeWorkspaceLeases } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { takeExternalProfileSwitch } from "../../main/external-runtime-binding-identity.js";
 
+/** Phone inputs reserved by the Host before their run starts. */
+interface ReservedInputs {
+  pendingMobileStop(token: string): Promise<void> | undefined;
+  takeMobileInput(token: string): unknown;
+}
+
 /** Main holds the callbacks and workspace mutation. The lifecycle owner sees only data. */
 export function createExternalRuntimeCommands(
   service: ExternalRuntimeLifecycle,
   background?: HostedRuntimeBackground,
-  inputs?: import("../../main/desktop-host/session-v2-methods.js").SessionInputControl,
+  inputs?: ReservedInputs,
 ) {
   const leases = new ExternalRuntimeWorkspaceLeases(service.withWorkspaceMutation.bind(service));
   const started = (sessionId: string, session: ExternalRuntimeSession): ExternalRuntimeStarted => {

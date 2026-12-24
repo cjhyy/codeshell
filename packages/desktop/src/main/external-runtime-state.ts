@@ -10,7 +10,14 @@ import {
   persistExternalRuntimeModel,
 } from "./external-runtime-session-setup.js";
 import { preserveLegacyAcpTarget } from "./external-runtime-binding-identity.js";
-import { dlog } from "./desktop-logger.js";
+import {
+  dlog,
+  boundedTerminalText,
+  captureExternalRuntimeUsage,
+  announcesUserMessage,
+  type ExternalRunEnvelope,
+  type SessionRunTrigger,
+} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { lstatSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -39,13 +46,6 @@ import {
   isEphemeralSessionState,
   type HistoryAttachmentInput,
 } from "@cjhyy/code-shell-core/internal";
-import {
-  boundedTerminalText,
-  captureExternalRuntimeUsage,
-  announcesUserMessage,
-  type ExternalRunEnvelope,
-  type SessionRunTrigger,
-} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import type { ExternalMemorySnapshot } from "./external-runtime-memory.js";
 
 import {

@@ -7,8 +7,10 @@ import {
   normalizeGoalQuestion,
   type GoalQuestion,
 } from "@cjhyy/code-shell-core/browser/session";
-import { persistedGoalQuestion } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
-import { dlog } from "./desktop-logger.js";
+import {
+  persistedGoalQuestion,
+  dlog,
+} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 
 /**
  * Consecutive provider turns without progress (the same reply again, or a turn

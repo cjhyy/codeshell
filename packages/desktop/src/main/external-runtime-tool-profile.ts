@@ -1,9 +1,9 @@
-import type {
-  BuiltinTool,
-  ToolContext,
-  ToolVisibilityInputs,
+import {
+  type BuiltinTool,
+  type ToolContext,
+  type ToolVisibilityInputs,
+  FIRST_PHASE_EXPOSURE,
 } from "@cjhyy/code-shell-core/extension";
-import { FIRST_PHASE_EXPOSURE } from "@cjhyy/code-shell-core/extension";
 import {
   BUILTIN_AGENT_PRESETS,
   BUILTIN_TOOLS,
@@ -15,11 +15,10 @@ import {
 import { createCodingModule } from "@cjhyy/code-shell-capability-coding/capability";
 import type { ExternalRuntimeSessionOptions } from "@cjhyy/code-shell-capability-coding/external-runtimes";
 import { EXTERNAL_GOAL_TOOLS } from "./external-runtime-goals.js";
-import {
-  EXTERNAL_MIMI_TOOL_CATALOG,
-  registerExternalMimiTools,
-  type ExternalRuntimeMimiHost,
-} from "./external-runtime-mimi-tools.js";
+import type {
+  ExternalRuntimeMimi,
+  ExternalRuntimeMimiHost,
+} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 
 import {
   type createExternalMainToolDispatch,
@@ -89,6 +88,7 @@ export function createExternalRuntimeToolSurface(options: {
   createMainToolDispatch: typeof createExternalMainToolDispatch;
   mainToolBindings: Parameters<typeof createExternalMainToolDispatch>[1];
   captureMainToolAuthority(): () => boolean;
+  mimi?: ExternalRuntimeMimi["work"];
   mimiHost(): ExternalRuntimeMimiHost | undefined;
   readGoal(): GoalConfig | undefined;
   assertActive(): void;
@@ -134,8 +134,8 @@ export function createExternalRuntimeToolSurface(options: {
       ? options.mimiHost()
       : undefined;
   const mimiTools =
-    !toolProfile && mimiHost
-      ? registerExternalMimiTools(registry, {
+    !toolProfile && mimiHost && options.mimi
+      ? options.mimi.register(registry, {
           sessionId: options.sessionId,
           host: mimiHost,
           readGoal: options.readGoal,
@@ -164,9 +164,9 @@ export function createExternalRuntimeToolSurface(options: {
   const presetRules = [
     ...BUILTIN_AGENT_PRESETS.general.defaultPermissionRules,
     ...EXTERNAL_GOAL_TOOLS.map((tool) => ({ tool, decision: "allow" as const })),
-    ...EXTERNAL_MIMI_TOOL_CATALOG.filter(({ definition }) =>
-      mimiTools.includes(definition.name),
-    ).flatMap(({ exposure }) => exposure.defaultPermissionRules ?? []),
+    ...(options.mimi?.catalog ?? [])
+      .filter(({ definition }) => mimiTools.includes(definition.name))
+      .flatMap(({ exposure }) => exposure.defaultPermissionRules ?? []),
     ...(toolProfile?.catalog.flatMap(({ exposure }) => exposure.defaultPermissionRules ?? []) ??
       []),
   ];

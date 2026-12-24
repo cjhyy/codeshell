@@ -62,6 +62,10 @@ export class SessionCreation {
       console.warn("[Desktop Host] Session registration failed", error),
   ) {}
 
+  isConflict(error: unknown): boolean {
+    return error instanceof SessionCreationConflict;
+  }
+
   workbench(context: NativeRetryContext) {
     const retry = new NativeCreationRetry(context);
     const confirm = async (

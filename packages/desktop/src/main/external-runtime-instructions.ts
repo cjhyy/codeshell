@@ -1,6 +1,5 @@
 import { loadSection } from "@cjhyy/code-shell-core";
 import type { ExternalRuntimeDescriptor } from "@cjhyy/code-shell-capability-coding/external-runtimes";
-import { externalMimiToolInstructions } from "./external-runtime-mimi-tools.js";
 
 /** External runtimes get the bridge's browser tools but not the native browser section. */
 export const CONTROL_SURFACE_GUIDANCE =
@@ -54,7 +53,7 @@ function hostToolInstructions(runtime: ExternalRuntimeDescriptor, tools: Readonl
 export function composeExternalRuntimeInstructions(input: {
   runtime: ExternalRuntimeDescriptor;
   tools: ReadonlySet<string>;
-  mimiTools: readonly string[];
+  mimiInstructions?: string;
   nativeInstructions?: string;
   profileInstructions?: string;
   memoryIndex?: string | null;
@@ -64,7 +63,7 @@ export function composeExternalRuntimeInstructions(input: {
   return [
     hostToolInstructions(input.runtime, input.tools),
     input.tools.size > 0 && EXTERNAL_MEDIA_INSTRUCTIONS,
-    externalMimiToolInstructions(input.mimiTools),
+    input.mimiInstructions,
     input.nativeInstructions,
     input.profileInstructions,
     input.memoryIndex,

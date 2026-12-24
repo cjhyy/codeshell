@@ -1,13 +1,15 @@
+import {
+  type ExternalApprovalDecision,
+  codexNativeApprovalPresentation,
+} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { createHash } from "node:crypto";
 import type { PetLongTask } from "@cjhyy/code-shell-pet";
 import {
   isExternalApprovalRequestId,
-  type ExternalApprovalDecision,
   type ExternalApprovalEvent,
   type ExternalApprovalRequest,
   type ExternalPendingApproval,
 } from "../external-runtime-approvals.js";
-import { codexNativeApprovalPresentation } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import type { ApprovalLogVia, ApprovalLogViaSource } from "../../shared/approval-log.js";
 import type {
   ImDecision,

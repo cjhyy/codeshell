@@ -19,6 +19,7 @@ import { SessionApprovals } from "@cjhyy/code-shell-host/session-v2";
 import type { ExternalPromptOrigin } from "./external-runtime-approval-turn.js";
 import type { BrowserWindow } from "electron";
 import { randomUUID } from "node:crypto";
+import type { ExternalApprovalDecision } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { validStructuredQuestionAnswer } from "../shared/structured-question-answer.js";
 import { dlog } from "./desktop-logger.js";
 import {
@@ -40,41 +41,6 @@ export interface ExternalApprovalRequest {
   /** Private Host requester wants withdrawal and delivery failures as typed outcomes. */
   reportFailure?: true;
   [key: string]: unknown;
-}
-
-export function askUserApprovalRequest(question: string, options?: Record<string, unknown>) {
-  // External approvals share the native ApprovalRequest wire contract. The
-  // renderer reads presentation fields from args, not the request's top level.
-  // Runtime-only controls (cancellation, deadlines) never cross the wire.
-  const {
-    signal: _signal,
-    throwOnFailure: _throwOnFailure,
-    autoResolveMs: _autoResolveMs,
-    onOutcome: _onOutcome,
-    ...presentation
-  } = options ?? {};
-  return {
-    toolName: "__ask_user__",
-    args: { ...presentation, question },
-    description: question,
-    riskLevel: "low" as const,
-  };
-}
-
-export interface ExternalApprovalDecision {
-  approved: boolean;
-  failure?: "cancelled" | "timed_out" | "unavailable";
-  reason?: string;
-  /**
-   * Main's own wording for the model when the person gave no reason (Mimi's IM
-   * refusal). The runtime receives it as the reason; the log never keeps it.
-   */
-  explanation?: string;
-  answer?: string;
-  /** Remember the approval for `scope`; set only by {@link parseExternalApprovalDecision}. */
-  always?: boolean;
-  scope?: "once" | "session" | "project";
-  pathScope?: "file" | "dir" | "tool";
 }
 
 /** Every external request id starts with this, so no native (worker) request id can collide. */

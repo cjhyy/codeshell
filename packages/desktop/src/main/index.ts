@@ -92,6 +92,7 @@ import { findNotificationWindow } from "./native-desktop-notification.js";
 import { registerNotificationFallback, showSystemNotification } from "./system-notification.js";
 import * as desktopNotifications from "./desktop-notification-routes.js";
 import type { CreateAutomationInput } from "./automation-service.js";
+import { installCapabilityLogs } from "./capability-logs.js";
 import { dlog } from "./desktop-logger.js";
 import {
   type GatewayControlEventAttachment,
@@ -248,6 +249,7 @@ const { ownsDesktopInstance, restoreMainWindow } = bindWorkbenchInstance(
   createWindow,
 );
 
+installCapabilityLogs();
 dlog("main", "boot", { argv: process.argv, execPath: process.execPath, cwd: process.cwd() });
 
 /**

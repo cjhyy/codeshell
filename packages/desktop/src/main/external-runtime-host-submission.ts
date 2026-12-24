@@ -1,25 +1,24 @@
-import type { BrowserWindow } from "electron";
 import {
   EXTERNAL_RUNTIME_TARGET_CHANGED,
   parseExternalRuntimeProfileChoice,
   persistedProfileChoice,
   profileChoiceKey,
   requestedProfileChoice,
+  type AdmitExternalRun,
+  type InputAttachmentMeta,
 } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { SessionManager, type GoalConfig, type PermissionMode } from "@cjhyy/code-shell-core";
-import type { InputAttachmentMeta } from "@cjhyy/code-shell-server/storage";
-import { parseExternalRuntimeModelKey } from "@cjhyy/code-shell-core/browser/session";
 import {
-  persistedExternalRuntimeModelKey,
+  assertClientSessionId,
   isPersistedExternalRuntime,
-} from "./mobile-remote/external-runtime-commands.js";
+  parseExternalRuntimeModelKey,
+  persistedExternalRuntimeModelKey,
+} from "@cjhyy/code-shell-core/browser/session";
 import type { ExternalRuntimeControl, ExternalRuntimeMirror } from "./external-runtime-control.js";
-import { resolveExternalRuntimeStartWorkspace } from "./external-runtime-start-workspace.js";
 import type {
   DesktopExternalRuntimeTurnInput,
   ExternalRuntimeStartRequest,
-} from "./external-runtime-service.js";
-import { assertDesktopSessionId } from "./session-validation.js";
+} from "./external-runtime-lifecycle.js";
 import type { ExternalRuntimeToolPreset } from "./external-runtime-tool-presets.js";
 
 type PriorSubmission = NonNullable<Awaited<ReturnType<ExternalRuntimeControl["lookupSubmission"]>>>;
@@ -85,34 +84,38 @@ interface SubmissionOptions {
   traceSource?: string;
 }
 
+/** The part of a window this path needs: its identity and whether it is gone. */
+interface OwnerWindow {
+  isDestroyed(): boolean;
+  webContents: { id: number };
+}
+
 /** Main-originated IM/delegation submissions keep their selected provider. */
 export function createExternalRuntimeHostSubmission(deps: {
-  admitRun?: import("./run-admission-client.js").AdmitRun;
+  admitRun?: AdmitExternalRun;
   control(): Pick<
     ExternalRuntimeControl,
     "epoch" | "prepareSubmission" | "lookupSubmission" | "send" | "stop" | "interrupt"
   > | null;
   mirror: Pick<ExternalRuntimeMirror, "hasSession" | "isSessionRunning">;
-  ownerWindow(sessionId: string): BrowserWindow | undefined;
+  ownerWindow(sessionId: string): OwnerWindow | undefined;
   sessions?: SessionManager;
   initialContext(sessionId: string): Promise<string | undefined>;
-  resolveStartWorkspace?: (
+  /** Resolves the authorized execution directory with the Host's project authority. */
+  resolveStartWorkspace: (
     sessionId: string,
     requestedCwd: unknown,
-  ) => ReturnType<typeof resolveExternalRuntimeStartWorkspace>;
+  ) => Promise<{ cwd: string; mainRoot: string; assertStartAuthority: () => void }>;
 }) {
   const sessions = deps.sessions ?? new SessionManager();
-  const resolveStartWorkspace =
-    deps.resolveStartWorkspace ??
-    ((sessionId, requestedCwd) =>
-      resolveExternalRuntimeStartWorkspace(sessionId, requestedCwd, { sessions }));
+  const { resolveStartWorkspace } = deps;
   async function run(
     params: Record<string, unknown>,
     options: SubmissionOptions = {},
   ): Promise<SubmissionResult> {
     try {
       const sessionId = params.sessionId;
-      assertDesktopSessionId(sessionId);
+      assertClientSessionId(sessionId);
       const control = deps.control();
       if (!control) throw new Error("外部运行时尚未就绪，未切换到 API 模型。");
       const state = sessions.readSessionState(sessionId);

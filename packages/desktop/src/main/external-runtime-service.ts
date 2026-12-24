@@ -3,6 +3,9 @@ import { captureOutputHistoryWrite } from "./session-output-history-lease.js";
 import { createExternalMainToolDispatch } from "./external-runtime-interactive-tools.js";
 import { ExternalRuntimeLifecycle } from "./external-runtime-lifecycle.js";
 import type { ExternalRuntimeServiceDeps } from "./external-runtime-service-deps.js";
+import { runProofAutoApproves } from "@cjhyy/code-shell-host/session-v2";
+import { createDesktopRuntimeLaunchResolver } from "./runtime-launch-environment.js";
+import { desktopExternalRuntimeMimi } from "./external-runtime-mimi-tools.js";
 import { nativeRuntimePolicy } from "./external-runtime-computer-use.js";
 
 export {
@@ -20,7 +23,10 @@ export class ExternalRuntimeService extends ExternalRuntimeLifecycle {
   constructor(deps: ExternalRuntimeServiceDeps) {
     super(
       {
+        mimi: desktopExternalRuntimeMimi,
         ...deps,
+        prepareRuntimeLaunch: deps.prepareRuntimeLaunch ?? createDesktopRuntimeLaunchResolver(),
+        runProofAutoApproves,
         captureHistoryWrite: captureOutputHistoryWrite,
         beforeInterrupt(sessionId, keepGoal) {
           deps.userTurnInterrupted?.(sessionId);

@@ -1,4 +1,4 @@
-import type { ExternalRuntimeStartRequest } from "./external-runtime-service.js";
+import type { ExternalRuntimeStartRequest } from "./external-runtime-start-request.js";
 import { externalToolPresetId } from "./external-runtime-tool-presets.js";
 
 /**
@@ -32,10 +32,13 @@ export function externalRuntimeRoutingKey(
 export function externalRuntimeConfigurationKey(
   request: ExternalRuntimeStartRequest,
   hostToolsEnabled: boolean,
+  managerCatalog?: Parameters<typeof externalToolPresetId>[1],
 ): string {
   return JSON.stringify({
     routingKey: externalRuntimeRoutingKey(request, hostToolsEnabled),
     developerInstructions: request.developerInstructions ?? null,
-    toolProfile: request.toolProfile ? externalToolPresetId(request.toolProfile) : null,
+    toolProfile: request.toolProfile
+      ? externalToolPresetId(request.toolProfile, managerCatalog)
+      : null,
   });
 }

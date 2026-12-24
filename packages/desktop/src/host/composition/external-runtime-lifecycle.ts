@@ -8,6 +8,10 @@ import { ExternalRuntimeLifecycle } from "../../main/external-runtime-lifecycle.
 import { ExternalRuntimeMemory } from "../../main/external-runtime-memory.js";
 import { createExternalRuntimeBackgroundWork } from "../../main/external-runtime-background-work.js";
 import { externalRuntimeWorkspaceForSession } from "../../main/external-runtime-tool-context.js";
+import type { PetReportToMimiEvent } from "@cjhyy/code-shell-pet";
+import { runProofAutoApproves } from "@cjhyy/code-shell-host/session-v2";
+import { desktopExternalRuntimeMimi } from "../../main/external-runtime-mimi-tools.js";
+import { createDesktopRuntimeLaunchResolver } from "../../main/runtime-launch-environment.js";
 import { getProjectStore } from "../../main/project-store.js";
 import type { HostOutput } from "../../main/desktop-host/host-output.js";
 import type { OutputHistoryFence } from "../../shared/output-history-fence.js";
@@ -38,6 +42,9 @@ export function createHostedExternalRuntime(
   return new ExternalRuntimeLifecycle(
     {
       admitRun,
+      mimi: desktopExternalRuntimeMimi,
+      prepareRuntimeLaunch: createDesktopRuntimeLaunchResolver(),
+      runProofAutoApproves,
       featureFlags,
       titles,
       creation,
@@ -119,7 +126,9 @@ export function createHostedExternalRuntime(
             upsertRule: (_id: string, args: Record<string, unknown>) =>
               port.currentTurn().upsertRule(args),
           }),
-          ...(capabilities.report && { report: (event) => port.currentTurn().report(event) }),
+          ...(capabilities.report && {
+            report: (event) => port.currentTurn().report(event as PetReportToMimiEvent),
+          }),
         };
       },
     },

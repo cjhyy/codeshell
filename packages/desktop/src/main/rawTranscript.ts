@@ -7,6 +7,7 @@
  * transcript from a known event `id` and resume without gaps or duplicates.
  * The disk `id` is the stable dedup key (live StreamEvents have none).
  */
+import type { RawTranscriptEvent } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { sessionsRoot } from "@cjhyy/code-shell-core";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
@@ -15,13 +16,7 @@ const SAFE_ID = /^[A-Za-z0-9_.-]+$/;
 const MAX_TRANSCRIPT_SCAN_BYTES = 64 * 1024 * 1024;
 const MAX_RAW_TRANSCRIPT_EVENTS = 20_000;
 
-export interface RawTranscriptEvent {
-  id: string;
-  type: string;
-  timestamp: number;
-  turnNumber: number;
-  data: Record<string, unknown>;
-}
+export type { RawTranscriptEvent };
 
 /**
  * Parse newline-delimited transcript JSON into raw events. With `sinceId`,

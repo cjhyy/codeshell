@@ -168,8 +168,8 @@ import type {
   ExternalRuntimeMethods,
 } from "../host/composition/external-runtime-commands.js";
 
-type Service = import("./external-runtime-service.js").ExternalRuntimeService;
-type StartRequest = import("./external-runtime-service.js").ExternalRuntimeStartRequest;
+type Service = import("./external-runtime-lifecycle.js").ExternalRuntimeLifecycle;
+type StartRequest = import("./external-runtime-lifecycle.js").ExternalRuntimeStartRequest;
 type Started = Awaited<ReturnType<Service["ensure"]>>;
 
 /** What Main asks to start. Serializable except `authorize`, which stays in Main. */

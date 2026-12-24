@@ -1,7 +1,6 @@
 import type { DesktopExternalRuntimeTurnInput } from "./external-runtime-turn.js";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
-import { assertDesktopSessionId } from "./session-validation.js";
 import {
   EXTERNAL_RUNTIME_TARGET_CHANGED,
   EXTERNAL_RUNTIME_SUBMISSION_STOPPED,
@@ -24,16 +23,18 @@ import {
   ExternalRuntimeWorkspaceGate,
   assertExternalSubmission,
   ExternalRunEnvelope,
+  dlog,
 } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { deliverRunningGoalReply, runTurnExclusive } from "./external-runtime-turn.js";
 import {
   queueExternalRuntimeTurn,
   type QueuedSubmissionReplay,
 } from "./external-runtime-turn-queue.js";
-import { captureExternalRuntimeToolTurn } from "./external-runtime-tool-context.js";
+import { captureExternalRuntimeToolTurn } from "./external-runtime-tool-turn.js";
 import type { ExternalRuntimeLiveSession } from "./external-runtime-live-session.js";
 import { delegatedWorkGeneration, stopDelegatedWork } from "./external-runtime-delegated-work.js";
 import {
+  assertClientSessionId,
   goalReplyKey,
   externalRuntimeModelKeyFromProvider,
   localExternalRuntimeModelKey,
@@ -94,7 +95,6 @@ import {
   BackgroundContinuationController,
   type BackgroundResultDelivery,
 } from "@cjhyy/code-shell-core/internal";
-import { dlog } from "./desktop-logger.js";
 import {
   scheduleBackgroundWake,
   type BackgroundWakeResult,
@@ -160,7 +160,6 @@ export { EXTERNAL_RUNTIME_TARGET_CHANGED, EXTERNAL_RUNTIME_SUBMISSION_STOPPED };
 
 export type { DesktopExternalRuntimeTurnInput } from "./external-runtime-turn.js";
 
-import { SessionCreationConflict } from "./desktop-host/session-creation.js";
 import type { ExternalRuntimeStartRequest } from "./external-runtime-start-request.js";
 export type { ExternalRuntimeStartRequest } from "./external-runtime-start-request.js";
 
@@ -212,6 +211,7 @@ export class ExternalRuntimeLifecycle {
     this.toolPresets = new ExternalRuntimeToolPresets(
       deps.immediateDelegation,
       deps.mimiSessionsRead,
+      deps.mimi?.manager,
     );
     this.authorities = new ExternalRuntimeAuthorities(deps.readMainAuthority);
     this.goals = new ExternalRuntimeGoals((sessionId, event) => {
@@ -579,7 +579,11 @@ export class ExternalRuntimeLifecycle {
   private readonly routingKey = (request: ExternalRuntimeStartRequest) =>
     externalRuntimeRoutingKey(request, this.areHostToolsEnabled());
   private readonly configurationKey = (request: ExternalRuntimeStartRequest) =>
-    externalRuntimeConfigurationKey(request, this.areHostToolsEnabled());
+    externalRuntimeConfigurationKey(
+      request,
+      this.areHostToolsEnabled(),
+      this.deps.mimi?.manager.catalog,
+    );
 
   private submissionConfiguration(
     request: ExternalRuntimeStartRequest,
@@ -795,7 +799,7 @@ export class ExternalRuntimeLifecycle {
     expectedGoal?: { goalId: string; revision: number },
   ): Promise<ExternalRuntimeTurnOutcome | undefined> {
     const { sessionId, ownerWebContentsId } = request;
-    assertDesktopSessionId(sessionId);
+    assertClientSessionId(sessionId);
     const { turnInput } = normalizeExternalSubmission(input);
     if (!turnInput.clientMessageId) return undefined;
     await this.authorizeStart(request.startAuthority);
@@ -1124,6 +1128,7 @@ export class ExternalRuntimeLifecycle {
             lifecycle.turnActive &&
             currentAuthority();
         },
+        mimi: this.deps.mimi?.work,
         mimiHost: () => this.deps.mimiTools?.(),
         readGoal: () => this.goals.read(request.sessionId),
         assertActive: () => {
@@ -1188,7 +1193,7 @@ export class ExternalRuntimeLifecycle {
     const developerInstructions = composeExternalRuntimeInstructions({
       runtime: descriptor,
       tools: exposure.toolNames,
-      mimiTools,
+      mimiInstructions: this.deps.mimi?.work.instructions(mimiTools),
       nativeInstructions: nativeOffer?.instructions,
       profileInstructions: externalRuntimeProfileInstructions(profile),
       memoryIndex,
@@ -1303,6 +1308,7 @@ export class ExternalRuntimeLifecycle {
       () => this.sessions.get(request.sessionId),
       lifecycle,
       () => this.isEnabled() && currentAuthority(),
+      this.deps.runProofAutoApproves,
       profile.name,
     );
     const contextOverrides = {
@@ -1602,7 +1608,7 @@ export class ExternalRuntimeLifecycle {
       await recorder.registerReady(this.deps.creation);
     } catch (error) {
       // Only a lost reply can be retried against this same live instance.
-      if (error instanceof SessionCreationConflict) await this.stopExclusive(request.sessionId);
+      if (this.deps.creation?.isConflict(error)) await this.stopExclusive(request.sessionId);
       throw error;
     }
     this.views.refreshGoal(request.sessionId, () => this.goals.get(request.sessionId));

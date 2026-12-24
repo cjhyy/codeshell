@@ -1,5 +1,5 @@
 import type { BuiltinTool, ToolContext } from "@cjhyy/code-shell-core/extension";
-import { bindApprovedPanelTool } from "./external-runtime-panel-approval.js";
+import { bindApprovedPanelTool } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 
 type MainToolHandler = NonNullable<BuiltinTool["executeOnInteractiveHost"]>;
 type MainContext = Parameters<MainToolHandler>[1];

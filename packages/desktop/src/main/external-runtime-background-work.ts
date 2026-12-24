@@ -9,7 +9,7 @@ import {
   backgroundShellManager,
   notificationQueue,
 } from "@cjhyy/code-shell-core/internal";
-import type { ExternalRuntimeBackgroundWorkDelivery } from "./external-runtime-service.js";
+import type { ExternalRuntimeBackgroundWorkDelivery } from "./external-runtime-service-deps.js";
 
 const MAX_WAITING_TASKS = 8;
 const MAX_WAITING_LABEL_CHARS = 80;

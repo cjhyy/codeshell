@@ -1,5 +1,5 @@
 import { withoutContextEvents } from "@cjhyy/code-shell-core/internal";
-import type { RawTranscriptEvent } from "./rawTranscript.js";
+import type { RawTranscriptEvent } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 
 const MAX_HANDOFF_CHARS = 48_000;
 const MAX_LINE_CHARS = 12_000;

@@ -13,8 +13,7 @@ import type { ExternalRuntimeStartRequest } from "./external-runtime-lifecycle.j
 import type { ExternalRuntimeServiceDeps } from "./external-runtime-service-deps.js";
 import { stat } from "node:fs/promises";
 import { findOnPath } from "./external-runtime-availability.js";
-import { injectLoginShellPathAtStartup } from "./login-shell-path.js";
-import { dlog } from "./desktop-logger.js";
+import { dlog } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 
 const REFRESH_TIMEOUT_MS = 5_000;
 const REFRESH_COOLDOWN_MS = 30_000;
@@ -37,7 +36,15 @@ export function needsRuntimeLaunchRenewal(admission?: ExternalRuntimeAdmission):
 
 interface RuntimeLaunchResolverOptions {
   env?: NodeJS.ProcessEnv;
-  refreshEnvironment?: () => Promise<unknown>;
+  /**
+   * Update `env` in place once when the executable is missing, e.g. a GUI Host
+   * re-reading the login shell. Omitted: the current environment is final.
+   */
+  refreshEnvironment?: (context: {
+    env: NodeJS.ProcessEnv;
+    timeoutMs: number;
+    log: (event: string, data?: Record<string, unknown>) => void;
+  }) => Promise<unknown>;
   now?: () => number;
   log?: (event: string, data: Record<string, unknown>) => void;
 }
@@ -52,13 +59,13 @@ export function createRuntimeLaunchResolver(options: RuntimeLaunchResolverOption
   const env = options.env ?? process.env;
   const now = options.now ?? Date.now;
   const log = options.log ?? ((event, data) => dlog("external-runtime", event, data));
+  const refreshEnvironment = options.refreshEnvironment;
   const refresh =
-    options.refreshEnvironment ??
+    refreshEnvironment &&
     (() =>
-      injectLoginShellPathAtStartup({
+      refreshEnvironment({
         env,
         timeoutMs: REFRESH_TIMEOUT_MS,
-        phase: "runtime-retry",
         log: (event, data) => log(event, data ?? {}),
       }));
   let pendingRefresh: Promise<void> | undefined;
@@ -88,7 +95,7 @@ export function createRuntimeLaunchResolver(options: RuntimeLaunchResolverOption
       // Concurrent windows share the same refresh. A repeatedly missing CLI
       // cannot spawn a login shell on every click; every call still reprobes
       // PATH, so a newly installed executable is immediately usable.
-      if (!pendingRefresh && now() >= retryAfter) {
+      if (refresh && !pendingRefresh && now() >= retryAfter) {
         pendingRefresh = Promise.resolve().then(async () => {
           const startedAt = now();
           log("launch.environment_refresh", { runtime: id });

@@ -4,15 +4,23 @@ import type {
   ExternalRuntimeDescriptor,
   startExternalRuntimeSession,
 } from "@cjhyy/code-shell-capability-coding/external-runtimes";
-import type { ExternalRuntimeMainAuthority } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
+import type {
+  ExternalRuntimeMainAuthority,
+  AdmitExternalRun,
+  ExternalApprovalDecision,
+  ExternalImmediateDelegation,
+  ExternalRunAutoApproves,
+  ExternalRuntimeMimi,
+  ExternalRuntimeMimiHost,
+  ExternalSessionCreation,
+  ExternalSessionTitles,
+} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import type { StreamEvent } from "@cjhyy/code-shell-core";
 import type { FeatureFlagOverrides, ToolContext } from "@cjhyy/code-shell-core/extension";
 import type { NotificationResultClaim } from "@cjhyy/code-shell-core/internal";
 import type { RuntimeLaunch } from "./external-runtime-launch.js";
 import type { ExternalRuntimeMemory } from "./external-runtime-memory.js";
-import type { ExternalRuntimeMimiHost } from "./external-runtime-mimi-tools.js";
 import type { writeExternalRuntimeBinding } from "./external-runtime-binding.js";
-import type { ExternalApprovalDecision } from "./external-runtime-approvals.js";
 
 /**
  * Main-process delivery path for notificationQueue work launched by an external
@@ -38,19 +46,13 @@ export interface ExternalMemoryIndexInput {
 }
 
 export interface ExternalRuntimeServiceDeps {
-  admitRun?: import("./run-admission-client.js").AdmitRun;
-  titles?: Pick<import("./desktop-host/session-title.js").SessionTitles, "generate">;
-  creation?: Pick<
-    import("./desktop-host/session-creation.js").SessionCreation,
-    "external" | "failed"
-  > & {
-    externalDraft?(sessionId: string, inputId: string, token: string): Promise<unknown>;
-    confirmRuntime?(
-      event: import("./desktop-host/session-creation.js").RuntimeConfirmation,
-    ): Promise<unknown>;
-  };
-  immediateDelegation?: import("@cjhyy/code-shell-pet/protocol").ImmediateDelegationRequest;
+  admitRun?: AdmitExternalRun;
+  titles?: ExternalSessionTitles;
+  creation?: ExternalSessionCreation;
+  immediateDelegation?: ExternalImmediateDelegation;
   mimiSessionsRead?: import("./external-runtime-tool-presets.js").ExternalMimiSessionsRead;
+  /** Mimi's tools and manager profile; a Host without Mimi leaves it out. */
+  mimi?: ExternalRuntimeMimi;
 
   readMemoryIndex?(input: ExternalMemoryIndexInput): Promise<string | null>;
   /** Resolved feature flags for this workspace. */
@@ -113,7 +115,10 @@ export interface ExternalRuntimeServiceDeps {
   /** Injectable sidecar writer; failure must never orphan an otherwise-live runtime. */
   writeBinding?: typeof writeExternalRuntimeBinding;
   /** Resolve the executable before reserving resources; injectable for tests. */
-  prepareRuntimeLaunch?: (cwd: string) => Promise<RuntimeLaunch>;
+  prepareRuntimeLaunch?: (
+    cwd: string,
+    descriptor: ExternalRuntimeDescriptor,
+  ) => Promise<RuntimeLaunch>;
   admitRuntime?: (
     id: string,
     cwd: string,
@@ -150,6 +155,8 @@ export interface ExternalRuntimeLifecycleDeps extends Omit<
   userTurnStarted?(sessionId: string): void | Promise<void>;
   beforeInterrupt(sessionId: string, keepGoal: boolean): void | Promise<void>;
   captureHistoryWrite(sessionId: string): () => void;
+  /** The Host's rule for answering an approval without a person. */
+  runProofAutoApproves: ExternalRunAutoApproves;
   /** Acquire native effects for exactly one physical provider round. */
   openProviderTurn?(sessionId: string, signal: AbortSignal): Promise<() => Promise<void>>;
   createMainToolDispatch: typeof import("./external-runtime-interactive-tools.js").createExternalMainToolDispatch;

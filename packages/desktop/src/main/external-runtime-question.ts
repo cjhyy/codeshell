@@ -4,7 +4,7 @@ import type { ExternalApprovalAttempt } from "./external-runtime-approval-turn.j
 import {
   askUserApprovalRequest,
   type ExternalApprovalDecision,
-} from "./external-runtime-approvals.js";
+} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 
 export function questionOutcome(
   decision: ExternalApprovalDecision,

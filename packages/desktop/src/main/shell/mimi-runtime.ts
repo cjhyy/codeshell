@@ -146,6 +146,8 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
       control: () => externalRuntime.control,
       mirror: externalRuntime.mirror,
       sessions: sessionStore,
+      resolveStartWorkspace: (sessionId, cwd) =>
+        resolveExternalRuntimeStartWorkspace(sessionId, cwd, { sessions: sessionStore }),
       ownerWindow: (sessionId) => {
         const owner = bridge.panelOwnerWebContentsId(sessionId);
         return trustedMimiWindows(mainWindows, appRendererNavigation).find(

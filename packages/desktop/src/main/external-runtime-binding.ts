@@ -16,7 +16,7 @@ import {
   type ExternalRuntimeKind,
 } from "@cjhyy/code-shell-capability-coding/external-runtimes";
 import { randomUUID } from "node:crypto";
-import { dlog } from "./desktop-logger.js";
+import { dlog } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import {
   externalRuntimeModelKeyFromProvider,
   isBuiltinRuntimeId,

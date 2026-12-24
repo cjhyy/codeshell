@@ -1,5 +1,5 @@
 import type { StreamEvent, TerminalReason } from "@cjhyy/code-shell-core";
-import { dlog } from "./desktop-logger.js";
+import { dlog } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import type { ExternalRuntimeLiveSession } from "./external-runtime-live-session.js";
 import type {
   ExternalRuntimeSessionRecorder,

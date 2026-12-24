@@ -112,6 +112,7 @@ import { settingsOperations } from "../../host/composition/settings.js";
 import { scopedConfigurationReads } from "./scoped-configuration-reads.js";
 import { configurationReads } from "./configuration-reads.js";
 import { isDesktopAgentMethod } from "../../shared/desktop-agent-methods.js";
+import { installCapabilityLogs } from "../capability-logs.js";
 import { existsSync } from "node:fs";
 import { lstat } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -157,6 +158,8 @@ import {
   WorkerCommandError,
   InvalidParams,
 } from "./server.js";
+
+installCapabilityLogs();
 
 // Dream, scheduled Engines and Mimi auxiliary models price their calls in this process.
 registerOpenRouterCatalogCache(join(codeShellHome(), "cache", "openrouter-models.json"));
@@ -953,6 +956,7 @@ parent.on("message", ({ data, ports }) => {
         titles,
         {
           external: creation.external.bind(creation), failed: creation.failed, confirmRuntime,
+          isConflict: creation.isConflict.bind(creation),
           externalDraft: async (sessionId, inputId, token) =>
             (await storage).request("session-v2/externalDraft", { sessionId, inputId, token }),
         },

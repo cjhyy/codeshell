@@ -20,7 +20,7 @@ import {
 import { accessSync, constants, statSync } from "node:fs";
 import { delimiter, isAbsolute, resolve } from "node:path";
 import { isBuiltinRuntimeId } from "@cjhyy/code-shell-core/browser/session";
-import { dlog } from "./desktop-logger.js";
+import { dlog } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 
 /** Windows resolves a bare name against these extensions. */
 function windowsCandidates(name: string): string[] {

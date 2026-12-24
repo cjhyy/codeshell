@@ -6,6 +6,10 @@
  * loading Host passes those in as interfaces and installs the log sink.
  */
 export {
+  askUserApprovalRequest,
+  type ExternalApprovalDecision,
+} from "./external-runtime-approval-request.js";
+export {
   ExternalRuntimeAuthorities,
   type ExternalRuntimeAuthority,
   type ExternalRuntimeMainAuthority,
@@ -24,6 +28,25 @@ export {
   type GoalAttentionState,
 } from "./external-runtime-goal-attention.js";
 export {
+  type AcpIsolationBlock,
+  type AcpIsolationState,
+  type AdmitExternalRun,
+  type ExternalImmediateDelegation,
+  type ExternalMimiToolBinding,
+  type ExternalRunAutoApproves,
+  type ExternalRunProof,
+  type ExternalRuntimeMimi,
+  type ExternalRuntimeMimiHost,
+  type ExternalSessionCreation,
+  type ExternalSessionTitles,
+  type HostAcpExecution,
+  type InputAttachmentMeta,
+  type RawTranscriptEvent,
+  type RuntimeAvailability,
+  type WorkspaceVersionCheck,
+  type WorkspaceVersionChoice,
+} from "./external-runtime-host-contracts.js";
+export {
   fileRuntimeModelSnapshots,
   type RuntimeModelSnapshots,
 } from "./external-runtime-model-snapshot.js";
@@ -37,6 +60,10 @@ export {
   ExternalAccountingOwnershipError,
   ExternalRuntimeOperationRun,
 } from "./external-runtime-operations.js";
+export {
+  bindApprovedPanelTool,
+  type ApprovedPanelToolBinding,
+} from "./external-runtime-panel-binding.js";
 export { assertExternalPermissionCeiling } from "./external-runtime-permission-ceiling.js";
 export {
   NO_PERSONA_PROFILE_BASIS,
@@ -92,3 +119,4 @@ export {
 export { ExternalRuntimeWorkspaceGate } from "./external-runtime-workspace-gate.js";
 export { ExternalRuntimeWorkspaceLeases } from "./external-runtime-workspace-leases.js";
 export { EXTERNAL_TERMINAL_TEXT_MAX, boundedTerminalText } from "./external-terminal-text.js";
+export { dlog, installExternalRuntimeLog } from "./log.js";

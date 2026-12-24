@@ -1,3 +1,8 @@
+import {
+  type ExternalApprovalDecision,
+  goalReplyQuestionDigest,
+  type ExternalGoalAttention,
+} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { historyAttachmentInput } from "@cjhyy/code-shell-core/internal";
 import type { SessionState } from "@cjhyy/code-shell-core";
 import { randomUUID } from "node:crypto";
@@ -11,13 +16,8 @@ import type {
   MobileServerEvent,
 } from "@cjhyy/code-shell-server/mobile-remote";
 import { createExternalGoalRpcHandler } from "../external-runtime-goal-rpc.js";
-import {
-  goalReplyQuestionDigest,
-  type ExternalGoalAttention,
-} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import type { InputAttachmentMeta } from "@cjhyy/code-shell-server/storage";
 import type {
-  ExternalApprovalDecision,
   ExternalApprovalEvent,
   ExternalRuntimeApprovals,
 } from "../external-runtime-approvals.js";

@@ -15,7 +15,7 @@ import { HostBusinessCalls } from "./business-calls.js";
 import { ExternalRuntimeDirectory } from "./external-runtime-directory.js";
 import { externalRuntimeSettingsOperation } from "./external-runtime-settings.js";
 import { builtinExternalRuntimes } from "@cjhyy/code-shell-capability-coding/external-runtimes";
-import { createRuntimeLaunchResolver } from "../../main/external-runtime-launch.js";
+import { createDesktopRuntimeLaunchResolver } from "../../main/runtime-launch-environment.js";
 import type {
   RuntimeSettingsRequest,
   RuntimeSettingsSnapshot,
@@ -228,7 +228,9 @@ console.log("PATH=" + ${JSON.stringify(f.bin)});
 `,
     { mode: 0o700 },
   );
-  const launch = createRuntimeLaunchResolver({ env: { PATH: "", HOME: f.root, SHELL: shell } });
+  const launch = createDesktopRuntimeLaunchResolver({
+    env: { PATH: "", HOME: f.root, SHELL: shell },
+  });
   const resolved = await launch(f.root, builtinExternalRuntimes.get("codex")!);
   // A real launch would be refused here before passing an unrecognized path to spawn.
   expect(realpathSync(resolved.command)).toBe(program);

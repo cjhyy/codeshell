@@ -2,7 +2,7 @@ import {
   requireAcpRuntimeSessionId,
   type ExternalRuntimeSession,
 } from "@cjhyy/code-shell-capability-coding/external-runtimes";
-import { dlog } from "./desktop-logger.js";
+import { dlog } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import {
   inspectExternalRuntimeBinding,
   readExternalRuntimeBinding,

@@ -27,7 +27,7 @@ import {
 } from "../external-runtime-approval-turn.js";
 import { ExternalRuntimeApprovals } from "../external-runtime-approvals.js";
 import { externalDecisionMirror } from "../../shared/pending-approvals.js";
-import { decisionEventPublisher } from "@cjhyy/code-shell-host/session-v2";
+import { decisionEventPublisher, runProofAutoApproves } from "@cjhyy/code-shell-host/session-v2";
 import { HostRevokedError } from "./authority.js";
 import { captureSessionWorkspace } from "./session-workspace-capture.js";
 import { MAX_UNACKED_STREAM_FRAMES } from "./server.js";
@@ -1221,6 +1221,7 @@ test("外部运行时实际轮次随私有审批抵达首屏，窗口与等待�
     () => entry as never,
     lifecycle as never,
     () => true,
+    runProofAutoApproves,
   );
   let mode = "no-window";
   const card = {
