@@ -312,17 +312,23 @@ describe("ExternalRuntimeApprovals", () => {
     await expect(pending).resolves.toMatchObject({ approved: true });
   });
 
-  test("only the renderer that received a prompt can settle it", async () => {
+  test("any prompt window can settle it once, and nothing else can", async () => {
     const owner = fakeWindow(1);
     const other = fakeWindow(2);
     const approvals = router([owner.window, other.window], () => 1);
     const pending = approvals.request("sess-1", request);
     const { requestId } = owner.sent[0]!.payload as { requestId: string };
 
-    expect(approvals.settle(requestId, { approved: true }, 2)).toBe(false);
+    expect(approvals.settle(requestId, { approved: true }, 3)).toBe(false);
     expect(approvals.pendingCount).toBe(1);
-    expect(approvals.settle(requestId, { approved: false }, 1)).toBe(true);
+    expect(approvals.settle(requestId, { approved: false }, 2)).toBe(true);
+    expect(approvals.settle(requestId, { approved: true }, 1)).toBe(false);
     await expect(pending).resolves.toMatchObject({ approved: false });
+    // The window the prompt was sent to retires its card.
+    expect(owner.sent.at(-1)).toMatchObject({
+      channel: "externalRuntime:approvalResolved",
+      payload: { requestId, approved: false },
+    });
   });
 
   test("closing a session denies its pending prompts", async () => {
@@ -357,7 +363,7 @@ describe("ExternalRuntimeApprovals", () => {
     ]);
     expect(approvals.pendingForWindow(2)).toHaveLength(1);
     expect(approvals.pendingForWindow(3)).toEqual([]);
-    expect(approvals.settle(firstId, { approved: true, answer: "Read only" }, 2)).toBe(false);
+    expect(approvals.settle(firstId, { approved: true, answer: "Read only" }, 3)).toBe(false);
     expect(approvals.pendingForWindow(1)).toHaveLength(1);
     expect(approvals.settle(firstId, { approved: true, answer: "Read only" }, 1)).toBe(true);
     expect(approvals.pendingForWindow(1)).toEqual([]);

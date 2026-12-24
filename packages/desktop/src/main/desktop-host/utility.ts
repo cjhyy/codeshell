@@ -608,7 +608,7 @@ const sessionReads = sessionV2Methods(
     rejectInput: async (...input) => (await storage).request("session-v2/rejectInput", input),
   },
   (ctx, projectId) => readSessionProjects(projectId, ctx.sessionProtocol === 3),
-  (ctx, id) => server!.allowsSessionV2Read(id, ctx.identity.webContentsId),
+  (_ctx, id) => server!.allowsSessionV2Read(id),
   historyFence,
   () => server!.sessionV2VisibilityRevision(),
   watchSessionTrust,
@@ -1161,6 +1161,7 @@ parent.on("message", ({ data, ports }) => {
             );
           },
           sessionReads.commands,
+          (id) => hostSessionVisible((options) => catalog.list(options), id),
         ),
         businessRead("external/available", noBusinessArguments, () =>
           runtimeCatalog["external-runtime/available"]({ searchPath: process.env.PATH ?? "" }),
@@ -1247,8 +1248,6 @@ parent.on("message", ({ data, ports }) => {
           contextForks(sessionReads, creation, sessionReadHostId),
           sessionReads.commands,
           sessionReads,
-          (sessionId, requestId) =>
-            liveDecisions.decisions.find(sessionId, requestId)?.kind === "question",
         ),
         ["agent/pendingApprovals", approvals.method] as const,
         ...outputMethods(

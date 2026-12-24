@@ -230,12 +230,13 @@ export function createExternalRendererCommands(deps: {
           if (typeof expectedRunId !== "string" || !expectedRunId)
             throw new Error("Invalid external runtime expectedRunId");
           // Pressed for a run that a newer one has already replaced.
-          expected = deps.externalRuntimeMirror.captureActiveRun(sessionId, ownerId);
+          expected = deps.externalRuntimeMirror.captureActiveRun(sessionId);
           if (!expected || expected.runId !== expectedRunId) return { handled: true, stopped: false };
         }
-        await control.interrupt(sessionId, ownerId, expected, {
-          keepGoal: payload.keepGoal === true,
-        });
+        // Anyone who sees the Session may stop it. Interrupt-and-send belongs to
+        // the window whose message follows, so it still names its caller.
+        const keepGoal = payload.keepGoal === true;
+        await control.interrupt(sessionId, keepGoal ? ownerId : undefined, expected, { keepGoal });
         return { handled: true };
       }
       case "external/yieldGoal": {

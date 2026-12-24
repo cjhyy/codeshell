@@ -6,7 +6,7 @@ import {
   type ExternalRendererMethod,
 } from "../../shared/external-runtime-rpc.js";
 import { InvalidParams, type DesktopHostMethod } from "../../main/desktop-host/server.js";
-import type { HostRequestContext } from "../../main/desktop-host/authority.js";
+import { HostRevokedError, type HostRequestContext } from "../../main/desktop-host/authority.js";
 import type { ExternalWorkbenchRequest } from "../../main/desktop-host/ingress-wire.js";
 
 export function externalRuntimeWorkbench(
@@ -17,6 +17,7 @@ export function externalRuntimeWorkbench(
     ctx: HostRequestContext,
   ) => Promise<unknown>,
   commands = new SessionCommandQueue(),
+  visible: (sessionId: string) => Promise<boolean> = async () => false,
 ) {
   /** External inputs keep the same per-Session order as native ones. */
   const inOrder: typeof live = (method, params, ctx) => {
@@ -49,14 +50,22 @@ export function externalRuntimeWorkbench(
       method,
       {
         admission:
-          method === "external/start" || method === "external/stop" ? "external-lifecycle" : true,
+          method === "external/start" || method === "external/stop"
+            ? "external-lifecycle"
+            : method === "external/interrupt"
+              ? "control"
+              : true,
         sessionId(params) {
           if (!isDesktopSessionId(params?.sessionId))
             throw new InvalidParams("A valid sessionId is required");
           return params.sessionId;
         },
-        run(ctx, params) {
+        async run(ctx, params) {
           ctx.assertCurrent();
+          if (method === "external/interrupt" && ctx.historical) {
+            if (!(await visible(params!.sessionId as string))) throw new HostRevokedError();
+            ctx.assertCurrent();
+          }
           return method === "external/start"
             ? start(
                 {

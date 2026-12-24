@@ -173,6 +173,10 @@ test("a control uses the live owner and never switches producer after a refusal"
     kind: "completed", value: { stopped: false },
   });
   expect(seen).toEqual([{ sessionId: "s" }, { sessionId: "s", ifOwned: true, expectedRunId: "original" }]);
+  // Another window stops the same run; it still cannot send into it.
+  expect(await run({ kind: "stop", expectedRunId: "original" }, 2)).toMatchObject({ kind: "completed" });
+  await expect(run({ kind: "stop", expectedRunId: "original", keepGoal: true }, 2)).rejects.toThrow();
+  seen.pop();
   unavailable = false;
   enabled = true;
   const next = { ...action, id: "next", inputId: "next" };

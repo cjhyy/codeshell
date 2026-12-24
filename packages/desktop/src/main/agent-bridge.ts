@@ -1064,8 +1064,14 @@ export class AgentBridge implements PetStateBridge {
       (w) => !w.isDestroyed() && w.webContents.id === identity.webContentsId,
     );
     if (!window) throw new Error("Workbench window was closed");
+    // Answers and Stop come from any window; the Host has checked they may.
+    const control =
+      method === "agent/cancel" ||
+      method === "agent/approve" ||
+      method === "agent/approvalKeepWaiting";
     const assertSessionOwner = () => {
       assertCurrent();
+      if (control) return;
       for (const id of [params.sessionId, params.sourceSessionId, params.targetSessionId]) {
         if (typeof id !== "string") continue;
         const owner = this.panelOwnerWebContentsId(id);

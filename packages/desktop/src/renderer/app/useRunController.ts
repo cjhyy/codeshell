@@ -1,3 +1,4 @@
+import { DecisionHandledError, decisionError } from "../approvals/decisionHandled";
 import { isSessionOperationUnsupported } from "@cjhyy/code-shell-session-client";
 import { useWorkQueue } from "./useWorkQueue";
 import { goalControls, offerWork, stopWork, withdrawWork } from "./sessionControls";
@@ -1910,7 +1911,7 @@ export function useRunController({
       });
       if (!isCurrent()) return;
       // The core RPC bridge returns error envelopes without rejecting.
-      if (response?.error) throw new Error(response.error.message);
+      if (response?.error) throw decisionError(response.error, t("activityApprovals.handled"));
       // The Host logs the accepted decision; the approvals page reads it from there.
       timePhase("approval.decide", () => {
         acknowledgedApprovalKeysRef.current.add(key);
@@ -1927,9 +1928,13 @@ export function useRunController({
         approvalSubmissionsRef.current.delete(key);
         if (!isCurrent()) return;
         toast({
-          message: t("activityApprovals.failed"),
-          detail: error instanceof Error ? error.message : String(error),
-          variant: "error",
+          ...(error instanceof DecisionHandledError
+            ? { message: error.message }
+            : {
+                message: t("activityApprovals.failed"),
+                detail: error instanceof Error ? error.message : String(error),
+                variant: "error" as const,
+              }),
         });
       },
     );

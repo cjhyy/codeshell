@@ -109,8 +109,7 @@ async function fixture(register = true) {
   const methods = sessionV2Methods(
     storage,
     projects,
-    (ctx, id) =>
-      access.visible && sessionsAuthority.allowsSessionV2Read(id, ctx.identity.webContentsId),
+    (_ctx, id) => access.visible && sessionsAuthority.allowsSessionV2Read(id),
     fence,
     () => sessionsAuthority.sessionV2VisibilityRevision(),
     () => {

@@ -194,8 +194,14 @@ test.each(["unowned", "shared-native", "shared-external"] as const)(
     expect(await client.control(sessionId, action)).toEqual({ kind: "queued", turnId: runId });
     expect(await client.control(sessionId, { ...action, inputId: "late", expectedRunId: "old" }))
       .toEqual({ kind: "stale" });
+    // Stop works from every window; interrupt-and-send needs the one that sends next.
     expect(await client.control(sessionId, { kind: "stop", expectedRunId: runId }))
-      .toEqual({ kind: "unsupported" });
+      .toMatchObject({ kind: "completed", value: { stopped: true } });
+    if (kind !== "unowned") {
+      const redirect = { kind: "stop", expectedRunId: runId, keepGoal: true } as const;
+      const denial = await client.control(sessionId, redirect).catch(e => e);
+      expect(denial.code).toBe(-32010);
+    }
     expect(await client.control(sessionId, { kind: "withdraw", id: action.id }))
       .toEqual({ kind: "unsupported" });
     if (kind !== "unowned") {
@@ -244,7 +250,10 @@ test.each(["unowned", "shared-native", "shared-external"] as const)(
     await resolve("delivered").catch(() => queue.refresh());
     expect(queue.state?.items).toEqual([]);
 
-    server.setOwner(sessionId, 9); // No shared view this time.
+    server.setOwner(sessionId, 9); // Another window owns it; this one keeps reading.
+    expect((await view.listTurns()).data.length).toBeGreaterThan(0);
+    expect(client.isRevoked(sessionId)).toBe(false);
+    server.setDeleting(sessionId, true);
     for (let i = 0; i < 200 && !client.isRevoked(sessionId); i++) await Bun.sleep(10);
     expect(client.isRevoked(sessionId)).toBe(true);
     await expect(client.open(sessionId)).rejects.toThrow();
@@ -291,7 +300,7 @@ test.each(["recovered", "busy", "revoked"] as const)(
   },
 );
 
-test("losing the shared read during an append check cannot return queued or acquire ownership", async () => {
+test("deleting the Session during an append check cannot return queued or acquire ownership", async () => {
   const f = await fixture();
   const { sessionId } = f.scope;
   f.turn("prior", "active", false);
@@ -317,17 +326,15 @@ test("losing the shared read during an append check cannot return queued or acqu
     action: { kind: "append", expectedRunId: "prior", inputId: "m", id: "draft", text: "hello" },
   };
   expect(await desktop("initialize", hello)).toHaveProperty("result");
-  expect(await desktop(method, params)).toMatchObject({ error: { code: -32010 } });
-  server.setStreamView(sessionId, true);
   const pending = desktop(method, params);
   try {
     await entered.promise;
-    server.setStreamView(sessionId, false);
-    server.setOwner(sessionId, 1);
+    server.setDeleting(sessionId, true);
     expect(await pending).toMatchObject({ error: { code: -32010 } });
   } finally {
     release.resolve();
   }
+  server.setDeleting(sessionId, false);
   expect(await desktop("session-v2/sessions/open", f.address)).toHaveProperty("result");
   expect(f.calls.legacy).toBe(0);
 });

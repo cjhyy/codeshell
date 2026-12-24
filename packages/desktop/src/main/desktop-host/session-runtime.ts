@@ -71,6 +71,12 @@ export class DesktopSessionRuntime {
     return method === control && isTurnAction(params?.action);
   }
 
+  /** Stop works from any window. Interrupt-and-send is that window's next input. */
+  isStop(method: string, params?: Params) {
+    const action = params?.action as { kind?: unknown; keepGoal?: unknown } | undefined;
+    return method === control && action?.kind === "stop" && action.keepGoal !== true;
+  }
+
   // Use the existing registered history grant, including its project,
   // workspace and publication fences. No adapter command (even yieldGoal)
   // is allowed from a spectator. Only the renderer holds the queued draft.
@@ -141,7 +147,7 @@ export class DesktopSessionRuntime {
         const otherOwner = live && live.ownerWebContentsId !== ctx.identity.webContentsId;
         if (ctx.readOnlyTurn || ((ctx.historical || otherOwner) && isTurnAction(action)))
           return this.observeTurn(ctx, request);
-        if (otherOwner) throw new HostRevokedError();
+        if (otherOwner && !this.isStop(method, { action })) throw new HostRevokedError();
         const adapter = this.adapter(ctx, sessionId, live);
         return this.service.control(sessionId, adapter, action);
       },
@@ -182,10 +188,10 @@ export class DesktopSessionRuntime {
       const view = this.bindings?.view(sessionId);
       // Native checks expectedRunId atomically with enqueue in Core.
       return !external ? !view?.live : !!view?.runActive && view.runtimeEpoch === live?.runtimeEpoch &&
-        view.ownerWebContentsId === ctx.identity.webContentsId && view.runId === turnId;
+        view.runId === turnId;
     };
     // Stop and withdrawal must remain available when a previously approved
-    // descriptor disappears. Ownership and the turn are still checked above.
+    // descriptor disappears. Access and the turn are still checked above.
     const capabilitiesForTurn = () => {
       if (selected) return selected;
       const defaults = nativeSessionCapabilities();
@@ -249,7 +255,7 @@ export class DesktopSessionRuntime {
 
 function isTurnAction(action: unknown) {
   const kind = (action as { kind?: unknown } | undefined)?.kind;
-  return kind === "append" || kind === "stop" || kind === "withdraw";
+  return kind === "append" || kind === "withdraw";
 }
 
 function workId(id: unknown) {

@@ -57,7 +57,8 @@ interface HostPort {
 export interface DesktopHostMethod {
   /** Allows an unowned row only when run verifies current, visible disk history. */
   readonly historyRead?: "output" | "operation" | "session-v2";
-  readonly admission?: boolean | "external-lifecycle";
+  /** `control`: a person answers or stops a Session, from any window that sees it. */
+  readonly admission?: boolean | "external-lifecycle" | "control";
   /** A session-scoped method derives its scope from its validated arguments. */
   sessionId?(params: RpcRequest["params"]): string | undefined;
   /** Configuration views can be user/project-scoped or refer to a session. */
@@ -437,8 +438,8 @@ export class DesktopHostServer {
     return this.sessions.sessionV2VisibilityRevision();
   }
 
-  allowsSessionV2Read(sessionId: string, windowId: number) {
-    return this.sessions.allowsSessionV2Read(sessionId, windowId);
+  allowsSessionV2Read(sessionId: string) {
+    return this.sessions.allowsSessionV2Read(sessionId);
   }
 
   /** A trusted Host handler reserves a one-shot write for its bound document.
@@ -557,14 +558,14 @@ export class DesktopHostServer {
   }
 
   notifySessionV2Revocation(sessionId?: string, workspaceChanged = false) {
-    for (const [id, connection] of this.windows) {
+    for (const connection of this.windows.values()) {
       connection.directory?.invalidate();
-      if (!sessionId || workspaceChanged || !this.sessions.allowsSessionV2Read(sessionId, id))
+      if (!sessionId || workspaceChanged || !this.sessions.allowsSessionV2Read(sessionId))
         connection.live?.revoke(sessionId);
       const seen = connection.sessionV2Sessions;
       if (!seen?.size) continue;
       if (sessionId !== undefined) {
-        if (!workspaceChanged && this.sessions.allowsSessionV2Read(sessionId, id)) continue;
+        if (!workspaceChanged && this.sessions.allowsSessionV2Read(sessionId)) continue;
         if (!seen.delete(sessionId)) continue;
       } else seen.clear();
       try {
@@ -867,7 +868,10 @@ export class DesktopHostServer {
     // Only the agent commands report where a failure happened. Session v2
     // input has its own durable receipt and keeps its replies unchanged.
     const delivery: CommandDelivery | undefined =
-      handler.admission === true && isDesktopAgentMethod(method) ? { sent: false } : undefined;
+      (handler.admission === true || handler.admission === "control") &&
+      isDesktopAgentMethod(method)
+        ? { sent: false }
+        : undefined;
     try {
       const sessionId = handler.sessionId?.(params) ?? handler.optionalSessionId?.(params);
       if (
@@ -897,6 +901,7 @@ export class DesktopHostServer {
           ? authority.captureHistoryRead(
               sessionId,
               replacing ? "external-lifecycle" :
+                this.runtime.isStop(method, params) ? "control" :
                 handler.admission === true || claiming ? "admission" : handler.admission || handler.historyRead,
             )
           : authority.capture(sessionId);

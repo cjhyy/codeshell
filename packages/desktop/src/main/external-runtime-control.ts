@@ -148,7 +148,8 @@ export class ExternalRuntimeMirror {
 
   captureActiveRun(
     sessionId: string,
-    callerWebContentsId: number,
+    /** A phone names the window it borrowed; a window's Stop needs none. */
+    callerWebContentsId?: number,
   ): CapturedExternalRun | undefined {
     this.assertOwner(sessionId, callerWebContentsId);
     const view = this.views.get(sessionId);
