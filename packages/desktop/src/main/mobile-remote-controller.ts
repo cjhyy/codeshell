@@ -38,7 +38,11 @@ import {
   type RelayPasscodeVerifier,
   type RelayRegistration,
 } from "./device-relay-store.js";
-import type { GrantStorage } from "@cjhyy/code-shell-core/internal/storage";
+import {
+  GrantSaveRetry,
+  grantFailure,
+  type GrantStorage,
+} from "@cjhyy/code-shell-core/internal/storage";
 import type { CloudAccountManager } from "./cloud-account-manager.js";
 import {
   CloudAccountHttpError,
@@ -47,6 +51,7 @@ import {
 } from "./cloud-account-http.js";
 import { validCloudAccountGrant } from "./cloud-account-store.js";
 import { dlog } from "./desktop-logger.js";
+import { RemoteAccessChoice } from "./remote-access-choice.js";
 
 /** One owner for all three transports. Stop fences pending starts/enrollment immediately. */
 export class MobileRemoteController {
@@ -58,6 +63,11 @@ export class MobileRemoteController {
   private loaded = false;
   private loading?: Promise<void>;
   private grantWrites: Promise<void> = Promise.resolve();
+  private readonly unsaved = new GrantSaveRetry(
+    () => this.saveAgain(),
+    (event, detail) => dlog("main", `mobile.account_relay.${event}`, detail),
+  );
+  private readonly remoteAccessChoice: RemoteAccessChoice;
   private loadFailed = false;
   private state: DesktopRelayState = "unregistered";
   private disposed = false;
@@ -86,6 +96,7 @@ export class MobileRemoteController {
       now?: () => number;
     },
   ) {
+    this.remoteAccessChoice = new RemoteAccessChoice(deps.environmentDir);
     this.gateway = "gateway" in deps ? deps.gateway : localMobileGateway(deps);
   }
   private serial<T>(work: () => Promise<T>): Promise<T> {
@@ -101,9 +112,10 @@ export class MobileRemoteController {
       this.loadFailed = false;
       this.state = registration ? "stopped" : "unregistered";
     };
-    const fail = () => {
+    const fail = (error: unknown) => {
       this.loadFailed = true;
       this.state = "storage-error";
+      dlog("main", "mobile.account_relay.load_failed", grantFailure(error));
     };
     try {
       const initial = this.deps.store.load();
@@ -115,16 +127,23 @@ export class MobileRemoteController {
         return this.loading;
       }
       receive(initial);
-    } catch {
-      fail();
+    } catch (error) {
+      fail(error);
     }
   }
 
-  private writeGrant(assertCurrent: () => void, build: () => RelayRegistration) {
+  private writeGrant(
+    assertCurrent: () => void,
+    build: () => RelayRegistration,
+    save: GrantStorage<RelayRegistration>["save"] = async (grant, check) => {
+      await this.deps.store.save(grant, check);
+      this.unsaved.saved();
+    },
+  ) {
     const write = this.grantWrites.then(async () => {
       assertCurrent();
       const next = build();
-      await this.deps.store.save(next, assertCurrent);
+      await save(next, assertCurrent);
       assertCurrent();
       this.registration = next;
       return next;
@@ -134,6 +153,27 @@ export class MobileRemoteController {
       () => {},
     );
     return write;
+  }
+  /** Save a rotated credential; when that fails, use it from memory and write it again later. */
+  private readonly keepRotatedGrant: GrantStorage<RelayRegistration>["save"] = (grant, check) =>
+    this.unsaved.keep(async () => this.deps.store.save(grant, check), check);
+  private saveAgain() {
+    const authority = this.deviceAuthority;
+    const hostId = this.registration?.hostId;
+    return this.writeGrant(
+      () => {
+        if (!hostId || authority !== this.deviceAuthority || this.registration?.hostId !== hostId)
+          throw new Error("电脑授权已变更。");
+      },
+      () => this.registration!,
+      this.keepRotatedGrant,
+    );
+  }
+  /** Before quitting: rejects while a rotated credential is still unsaved. */
+  async savePendingGrant(): Promise<void> {
+    await this.deviceRefresh?.catch(() => {});
+    await this.unsaved.flush();
+    if (this.unsaved.pending) throw new Error("电脑授权尚未保存，请检查磁盘空间后重试。");
   }
 
   relayStatus(): DesktopRelayStatus {
@@ -158,6 +198,9 @@ export class MobileRemoteController {
               ? {
                   accountId: data.accountId,
                   remoteAccessEnabled: data.remoteAccessEnabled === true,
+                  ...(data.remoteAccessEnabled !== true && this.remoteAccessChoice.allowed(data)
+                    ? { remoteAccessNeedsConsent: true as const }
+                    : {}),
                 }
               : {}),
           }
@@ -216,6 +259,7 @@ export class MobileRemoteController {
       // sending; an ambiguous response must never resurrect invalid authority.
       this.deps.store.forget();
       this.registration = undefined;
+      this.unsaved.drop();
       this.publish("unregistered");
       let result: RelayRegistration | undefined;
       try {
@@ -701,7 +745,9 @@ export class MobileRemoteController {
       if (loading) await loading;
       const previous = this.registration;
       await this.closeTransport();
+      if (previous?.accountId) this.rememberRemoteAccess(previous, false);
       this.registration = undefined;
+      this.unsaved.drop();
       this.loaded = true;
       this.loadFailed = false;
       try {
@@ -807,7 +853,9 @@ export class MobileRemoteController {
               void this.checkRestoredPasscode(leaseId, this.passcodeVersion, signal);
           }
           if (state === "unauthorized") {
+            dlog("main", "mobile.account_relay.unauthorized", {});
             this.registration = undefined;
+            this.unsaved.drop();
             try {
               this.deps.store.forget();
             } catch {
@@ -816,8 +864,9 @@ export class MobileRemoteController {
             this.publish(this.state === "storage-error" ? "storage-error" : "unauthorized");
             finish(new Error("电脑登记已被撤销或替换，请使用新票据重新登记。"));
             // Running connections have already resolved start: retire their Host
-            // without queuing behind that earlier start promise.
-            void this.stop().then(
+            // without queuing behind that earlier start promise. The owner did
+            // not turn remote access off, so their choice is not cleared.
+            void this.stop(true).then(
               () => this.publish("unauthorized"),
               () => this.publish("unauthorized"),
             );
@@ -855,6 +904,8 @@ export class MobileRemoteController {
       )
         return;
       this.registration = undefined;
+      this.unsaved.drop();
+      dlog("main", "mobile.account_relay.retired", {});
       try {
         this.deps.store.forget();
         this.publish("unregistered");
@@ -915,11 +966,16 @@ export class MobileRemoteController {
         };
         let next: RelayRegistration;
         try {
-          next = await this.writeGrant(current, () => ({ ...this.registration!, ...rotated }));
-        } catch {
+          // A failed write keeps the new credential in memory, so only a
+          // replaced or retired registration throws here.
+          next = await this.writeGrant(
+            current,
+            () => ({ ...this.registration!, ...rotated }),
+            this.keepRotatedGrant,
+          );
+        } catch (error) {
           void this.revokeAccountDevice({ ...registration, ...rotated });
-          current();
-          throw new CloudAccountHttpError(401);
+          throw error;
         }
         return next.credential;
       })();
@@ -929,7 +985,10 @@ export class MobileRemoteController {
           if (this.deviceRefresh === pending) this.deviceRefresh = undefined;
           if (this.deviceRefreshResponse === response) this.deviceRefreshResponse = undefined;
         })
-        .catch(() => {});
+        .then(
+          () => dlog("main", "mobile.account_relay.refreshed", { saved: !this.unsaved.pending }),
+          (error) => dlog("main", "mobile.account_relay.refresh_failed", grantFailure(error)),
+        );
     }
     const credential = await this.deviceRefresh;
     signal.throwIfAborted();
@@ -992,7 +1051,20 @@ export class MobileRemoteController {
   }
   private async saveRemoteAccessPreference(enabled: boolean, signal: AbortSignal) {
     const saved = this.registration;
-    if (!saved?.accountId || saved.remoteAccessEnabled === enabled) return;
+    if (!saved?.accountId) return;
+    if (!enabled) this.rememberRemoteAccess(saved, false);
+    if (saved.remoteAccessEnabled !== enabled) await this.writeRemoteAccess(saved, enabled, signal);
+    if (enabled) this.rememberRemoteAccess(saved, true);
+  }
+  private rememberRemoteAccess(account: RelayRegistration, allowed: boolean) {
+    try {
+      this.remoteAccessChoice.set(account, allowed);
+    } catch (error) {
+      // Only the reminder after a lost registration depends on this file.
+      dlog("main", "mobile.account_relay.choice_save_failed", grantFailure(error));
+    }
+  }
+  private async writeRemoteAccess(saved: RelayRegistration, enabled: boolean, signal: AbortSignal) {
     const authority = this.deviceAuthority;
     await this.writeGrant(
       () => {
@@ -1050,6 +1122,7 @@ export class MobileRemoteController {
           if (signal.aborted) return;
           const saved = this.registration;
           this.registration = undefined;
+          this.unsaved.drop();
           try {
             this.deps.store.forget();
           } finally {
@@ -1065,7 +1138,7 @@ export class MobileRemoteController {
   async dispose(): Promise<void> {
     this.disposed = true;
     await this.stop(true);
-    await this.deviceRefresh?.catch(() => {});
+    await this.savePendingGrant();
   }
   pairingUrl() {
     if (!this.status().url) throw new Error("远程连接尚未就绪。");

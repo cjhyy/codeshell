@@ -129,6 +129,14 @@ describe("routing into the Session", () => {
     expect(loads).toBe(0);
   });
 
+  test("a message whose only attachment never arrived still reaches the host as media", async () => {
+    const { seen } = await run(
+      { kind: "not-bound" },
+      { text: "", missingAttachments: [{ kind: "image", reason: "download-failed" }] },
+    );
+    expect(seen[0]).toMatchObject({ text: "", hasAttachments: true });
+  });
+
   test("reports a group chat so the host can refuse to bind it", async () => {
     const { seen } = await run({ kind: "not-bound" }, { isDirectMessage: false });
     expect(seen[0]).toMatchObject({ isDirectMessage: false });

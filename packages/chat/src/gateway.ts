@@ -10,7 +10,7 @@ import {
   type OutgoingAttachment,
   type OutgoingMessage,
 } from "./channel.js";
-import { materializeChatAttachments } from "./attachments.js";
+import { materializeChatAttachments, textWithMissingAttachments } from "./attachments.js";
 import {
   DesktopControlOperationError,
   DesktopControlUnavailableError,
@@ -139,7 +139,8 @@ export function createMimiPetChat(options: MimiPetChatOptions): ChatMiddleware {
   let nextAnonymousAccount = 0;
   const configuredChannels = options.channels ?? [];
   const handle = async ({ message, adapter, reply }: ChatContext, typingRequestId?: string) => {
-    if (!message.text.trim() && !message.attachments?.length) return;
+    if (!message.text.trim() && !message.attachments?.length && !message.missingAttachments?.length)
+      return;
     let account = adapter.accountId;
     if (!account) {
       let id = anonymousAccounts.get(adapter);
@@ -253,7 +254,7 @@ async function buildMimiOutgoingReplies(
 ): Promise<OutgoingMessage[]> {
   const attachments = await materializeChatAttachments(message.attachments);
   const result = await options.desktop.petChat({
-    message: message.text,
+    message: textWithMissingAttachments(message),
     ...(typingRequestId && { typingRequestId }),
     ...(attachments.length > 0 ? { attachments } : {}),
     origin: {
@@ -356,7 +357,14 @@ function normalizePetReplyButton(value: unknown): OutgoingMessage["button"] | un
 
 function mimiReplyCacheKey(message: ChannelMessage, account: string): string | undefined {
   if (!message.messageId) return undefined;
-  return JSON.stringify([account, message.channel, message.target, message.senderId, message.threadId ?? null, message.messageId]);
+  return JSON.stringify([
+    account,
+    message.channel,
+    message.target,
+    message.senderId,
+    message.threadId ?? null,
+    message.messageId,
+  ]);
 }
 
 /** Render the one-time pairing URL as a PNG QR code; failures degrade to text+button. */

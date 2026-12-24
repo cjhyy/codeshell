@@ -16,6 +16,7 @@ const scenarios = {
   "settings-logout-stale": "ignores a late settings revocation notice after a new account signs in",
   "storage-logout-unconfirmed":
     "explains unconfirmed revocation after clearing unavailable account storage",
+  "storage-retry": "reads the saved account again after its storage was unavailable",
   "settings-logout-failure":
     "preserves settings account state on sign-out failure and allows retry",
   "profile-read-pending": "gates updates while loading and compares edits to the latest profile",

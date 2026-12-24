@@ -134,6 +134,39 @@ describe("adapter-authenticated private conversation identity", () => {
     }
   });
 
+  test("Lark reports a message that could not be saved as failed, so it is sent again", async () => {
+    const adapter = new LarkAdapter({ appId: "test", appSecret: "test" });
+    let dispatcher: any;
+    (adapter as any).ws.start = async (input) => {
+      dispatcher = input.eventDispatcher;
+    };
+    (adapter as any).ws.close = () => undefined;
+    const abort = new AbortController();
+    const running = adapter.run(async () => {
+      throw new Error("disk full");
+    }, abort.signal);
+    await Promise.resolve();
+    try {
+      // The SDK answers Lark with a failure code only when this rejects.
+      await expect(
+        dispatcher.invoke(
+          {
+            schema: "2.0",
+            header: { event_type: "im.message.receive_v1" },
+            event: {
+              sender: { sender_id: { open_id: "ou-owner" } },
+              message: { chat_id: "oc", message_type: "text", content: '{"text":"hello"}' },
+            },
+          },
+          { needCheck: false },
+        ),
+      ).rejects.toThrow("disk full");
+    } finally {
+      abort.abort();
+      await running;
+    }
+  });
+
   test("WeCom uses its single/group message flag", async () => {
     const adapter = new WeComAdapter({ botId: "test", secret: "test" });
     const client = (adapter as any).client;

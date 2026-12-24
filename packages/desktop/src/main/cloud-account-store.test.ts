@@ -69,3 +69,27 @@ test("account store persists ciphertext with owner-only permissions; corruption,
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("a damaged grant is reported without quoting its decrypted contents", () => {
+  const root = mkdtempSync(join(tmpdir(), "cloud-account-store-"));
+  const file = join(root, "account.enc");
+  const secret = randomBytes(8).toString("hex");
+  const store = new CloudAccountStore(file, {
+    available: () => true,
+    encrypt: (value) => Buffer.from(value),
+    decrypt: (bytes) => bytes.toString("utf8"),
+  });
+  try {
+    writeFileSync(file, secret);
+    let message = "";
+    try {
+      store.load();
+    } catch (error) {
+      message = String(error);
+    }
+    expect(message).not.toBe("");
+    expect(message).not.toContain(secret);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

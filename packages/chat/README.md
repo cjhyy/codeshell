@@ -344,13 +344,14 @@ Desktop 的「编辑配置」会生成包含所有渠道的模板；在模板里
 未知会话和用户会被静默忽略。配置文件包含 bot secret、允许远程拉起桌面端的命令，非 Windows
 系统只接受 `0600` 权限。
 
-可序列化的文字入站会先原子写入 `~/.code-shell/im-gateway/inbox.json`，webhook 平台随后才会
+每条入站消息会先原子写入 `~/.code-shell/im-gateway/inbox.json`，webhook 平台随后才会
 收到确认；同一账号的相同平台 message ID 会持久去重。处理采用有界队列、全局并发和 per-target
 串行，暂时失败按指数退避重试，默认最多投递 12 次。路由已移除时，第一次失败即进入死信。
 持久化网关将死信保存在同一份 inbox 文件的 `deadLetters` 数组中，记录账号、原消息、失败时间、次数和原因。
-已缓存的附件保留在 spool 中，未能缓存的附件标记为 `attachmentsUnavailable`。死信按时间保留最近 256 条，元数据上限 8 MiB、附件上限 512 MiB，超出时淘汰最早记录。
+已缓存的附件保留在 spool 中，未能收到的附件记录在消息的 `missingAttachments`。死信按时间保留最近 256 条，元数据上限 8 MiB、附件上限 512 MiB，超出时淘汰最早记录。
 本地健康探针的 `inbox.deadLetters` 可查看条数。附件字节先写入 inbox 旁的 spool 再确认；spool 本地写入失败时
-拒绝确认，交由平台重投。超出 spool 上限或下载失败的媒体保留在内存队列，仍受平台重投策略约束。
+拒绝确认，交由平台重投。下载失败会重试一次；仍失败或超出 spool 上限的附件记为缺失，正文照常持久化，
+投递时会告诉 Mimi 哪些附件没有收到。
 `notifications.targets` 最多 32 个，只能引用已启用渠道且必须同时位于该渠道 target 白名单。Desktop 主动
 通知游标会按事件流实例原子写入 `~/.code-shell/im-gateway/desktop-events.json`（可用
 `runtime.eventCursorPath` 覆盖）；Gateway 和 Desktop 正常重启后都会续传。只有 Desktop 初始化了全新的

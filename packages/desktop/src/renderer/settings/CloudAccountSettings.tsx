@@ -609,9 +609,19 @@ export function CloudAccountSettings({
         </Button>
       ) : null}
       {status.state === "storage-error" ? (
-        <Button className="self-start" variant="outline" onClick={() => void logout()}>
-          {t("settingsX.cloudAccount.logout")}
-        </Button>
+        <div className="flex flex-wrap gap-2">
+          {window.codeshell.cloudAccount.resume ? (
+            <Button
+              disabled={busy}
+              onClick={() => void act(() => window.codeshell.cloudAccount.resume!())}
+            >
+              {t("settingsX.cloudAccount.storageRetry")}
+            </Button>
+          ) : null}
+          <Button variant="outline" disabled={busy} onClick={() => void logout()}>
+            {t("settingsX.cloudAccount.logout")}
+          </Button>
+        </div>
       ) : null}
     </section>
   );

@@ -26,7 +26,11 @@ import type {
 } from "./types.js";
 import { accountLinksRequest, accountLinkView, accountLinkRevocation } from "./links.js";
 import { accountProfile, accountProfileRequest } from "./profile.js";
-import type { GrantStorage } from "@cjhyy/code-shell-core/internal/storage";
+import {
+  GrantSaveRetry,
+  grantFailure,
+  type GrantStorage,
+} from "@cjhyy/code-shell-core/internal/storage";
 import { savedGrant } from "./saved-grant.js";
 import { validCloudAccountGrant, type SavedCloudAccount } from "./store.js";
 import {
@@ -97,9 +101,15 @@ function wait(ms: number, signal: AbortSignal): Promise<void> {
 /** Optional cloud identity. Construction/status never initiate network activity. */
 export class CloudAccountManager {
   private loaded = false;
+  private loadFailed = false;
   private loading?: Promise<void>;
   private grantWrites: Promise<void> = Promise.resolve();
-  private disposed?: Promise<void>;
+  private disposed = false;
+  private closing?: Promise<void>;
+  private readonly unsaved = new GrantSaveRetry(
+    () => this.saveAgain(),
+    (event, detail) => this.log(event, detail),
+  );
   private readonly statusListeners = new Set<(status: CloudAccountStatus) => void>();
   private saved?: SavedCloudAccount;
   private state: CloudAccountStatus["state"] = "signed-out";
@@ -129,6 +139,8 @@ export class CloudAccountManager {
         authorized: () => boolean,
       ) => Promise<PreparedGitHubLink>;
       changed: (status: CloudAccountStatus) => void;
+      /** Diagnostics for a lost sign-in. Never receives a token or the account's name. */
+      log?: (event: string, detail: Record<string, unknown>) => void;
       /** Retire captured native leases immediately, including before an asynchronous keyring prompt. */
       authorityChanged?: () => void;
       /** Retire only this account's remote access; never local work or LAN. */
@@ -147,30 +159,36 @@ export class CloudAccountManager {
   private now() {
     return this.deps.now?.() ?? Date.now();
   }
+  private log(event: string, detail: Record<string, unknown> = {}) {
+    this.deps.log?.(event, detail);
+  }
   private load(): Promise<void> | undefined {
     if (this.loaded) return this.loading;
     this.loaded = true;
+    this.loadFailed = false;
     const receive = (saved: SavedCloudAccount | undefined) => {
       if (this.disposed) return;
       this.saved = saved;
       this.state = saved ? "signed-in" : "signed-out";
+      this.log("loaded", { state: this.state });
+    };
+    const fail = (error: unknown) => {
+      this.loadFailed = true;
+      this.state = "storage-error";
+      this.log("load_failed", grantFailure(error));
     };
     try {
       const initial = this.deps.store.load();
       if (initial instanceof Promise) {
-        this.loading = initial
-          .then(receive, () => {
-            this.state = "storage-error";
-          })
-          .finally(() => {
-            this.loading = undefined;
-            if (!this.disposed) this.publish(this.state);
-          });
+        this.loading = initial.then(receive, fail).finally(() => {
+          this.loading = undefined;
+          if (!this.disposed) this.publish(this.state);
+        });
         return this.loading;
       }
       receive(initial);
-    } catch {
-      this.state = "storage-error";
+    } catch (error) {
+      fail(error);
     }
   }
 
@@ -178,8 +196,10 @@ export class CloudAccountManager {
   private writeGrant(
     current: () => void,
     build: () => SavedCloudAccount,
-    save: GrantStorage<SavedCloudAccount>["save"] = (grant, check) =>
-      this.deps.store.save(grant, check),
+    save: GrantStorage<SavedCloudAccount>["save"] = async (grant, check) => {
+      await this.deps.store.save(grant, check);
+      this.unsaved.saved();
+    },
   ) {
     const pending = this.grantWrites.then(async () => {
       current();
@@ -194,6 +214,24 @@ export class CloudAccountManager {
       () => {},
     );
     return pending;
+  }
+  /** Save a rotated grant; when that fails, use it from memory and write it again later. */
+  private readonly keepRefreshedGrant: GrantStorage<SavedCloudAccount>["save"] = (grant, check) =>
+    this.unsaved.keep(
+      async () =>
+        (this.deps.saveRefreshedGrant ?? this.deps.store.save.bind(this.deps.store))(grant, check),
+      check,
+    );
+  private saveAgain() {
+    const sessionId = this.saved?.sessionId;
+    return this.writeGrant(
+      () => {
+        if (!sessionId || this.saved?.sessionId !== sessionId)
+          throw new Error("云账号操作已取消。");
+      },
+      () => this.saved!,
+      this.keepRefreshedGrant,
+    );
   }
   status(): CloudAccountStatus {
     this.load();
@@ -225,21 +263,30 @@ export class CloudAccountManager {
       this.statusListeners.delete(listener);
     };
   }
-  /** Cancel this host's work without revoking a saved account session. */
+  /**
+   * Cancel this host's work without revoking a saved account session. Rejects
+   * while a rotated grant is still unsaved; calling again repeats that write.
+   */
   dispose() {
     if (!this.disposed) {
-      // The server may already have spent the old refresh token. Keep custody
-      // available until its replacement is committed, while fencing all callers.
-      this.disposed =
-        this.refresh?.then(
-          () => {},
-          () => {},
-        ) ?? Promise.resolve();
+      this.disposed = true;
       this.invalidate({ preserveRefresh: true });
       this.operation.abort();
       this.statusListeners.clear();
     }
-    return this.disposed;
+    return (this.closing ??= this.savePendingGrant().catch((error) => {
+      this.closing = undefined;
+      throw error;
+    }));
+  }
+  /**
+   * The server may already have spent the old refresh token. Keep custody
+   * available until its replacement is committed, while fencing all callers.
+   */
+  private async savePendingGrant() {
+    await this.refresh?.catch(() => {});
+    await this.unsaved.flush();
+    if (this.unsaved.pending) throw new Error("账号凭据尚未保存，请检查磁盘空间后重试。");
   }
   async overview(
     input: { origin: string; accountId: string },
@@ -360,7 +407,7 @@ export class CloudAccountManager {
     const delay = Math.min(2_147_483_647, Math.max(1, saved.refreshTokenExpiresAt - this.now()));
     this.expiryTimer = setTimeout(() => {
       if (this.saved?.sessionId !== saved.sessionId) return;
-      if (saved.refreshTokenExpiresAt <= this.now()) void this.logout().catch(() => {});
+      if (saved.refreshTokenExpiresAt <= this.now()) void this.logout("expired").catch(() => {});
       else this.armExpiry();
     }, delay);
     this.expiryTimer.unref?.();
@@ -394,8 +441,13 @@ export class CloudAccountManager {
   }
   /** The application explicitly restores saved authority once its main window is ready. */
   async resume(authorized: () => boolean = () => true): Promise<CloudAccountStatus> {
+    // Only a failed read is repeated; a sign-out whose file could not be removed stays signed out.
+    const rereading = this.loadFailed && this.state === "storage-error" && !this.disposed;
+    if (rereading) this.loaded = false;
     const loading = this.load();
     if (loading) await loading;
+    else if (rereading && !this.loadFailed) this.publish(this.state);
+    await this.unsaved.flush();
     const saved = this.saved;
     if (!saved || this.state !== "signed-in" || !authorized()) return this.status();
     await this.getCredential(saved.origin, saved.account.id);
@@ -485,6 +537,7 @@ export class CloudAccountManager {
     }
     this.current(generation, authorized);
     this.armExpiry();
+    this.log("signed_in", { replaced: !!previous });
     this.publish("signed-in");
     if (previous && previous.sessionId !== next.sessionId) await this.revoke(previous);
     await this.activate(authorized);
@@ -995,7 +1048,9 @@ export class CloudAccountManager {
     this.invalidate();
     this.publish(this.saved ? "signed-in" : "signed-out");
   }
-  async logout(): Promise<CloudAccountLogoutResult> {
+  async logout(
+    reason: "requested" | "expired" | "rejected" = "requested",
+  ): Promise<CloudAccountLogoutResult> {
     const loading = this.load();
     if (loading) await loading;
     const previous = this.saved;
@@ -1003,13 +1058,16 @@ export class CloudAccountManager {
     if (inFlightRefresh) this.revocationResponses.add(inFlightRefresh);
     this.invalidate();
     this.saved = undefined;
+    this.unsaved.drop();
+    this.loadFailed = false;
     this.githubConnection = undefined;
     let storageError = false;
     try {
       this.deps.store.forget();
       this.publish("signed-out");
-    } catch {
+    } catch (error) {
       storageError = true;
+      this.log("forget_failed", grantFailure(error));
       this.publish("storage-error");
     }
     let retireError: unknown;
@@ -1017,8 +1075,10 @@ export class CloudAccountManager {
       await this.retire(previous);
     } catch (error) {
       retireError = error;
+      this.log("retire_failed", grantFailure(error));
     }
     const confirmed = previous ? await this.revoke(previous, inFlightRefresh) : true;
+    this.log("signed_out", { reason, hadSession: !!previous, revoked: confirmed });
     if (retireError) throw retireError;
     if (storageError) throw new Error("无法移除账号登记，请检查文件权限后重试。");
     return { state: "signed-out", revocation: confirmed ? "confirmed" : "unconfirmed" };
@@ -1097,7 +1157,7 @@ export class CloudAccountManager {
       throw new Error("请先登录此云服务的账号。");
     signal?.throwIfAborted();
     if (saved.refreshTokenExpiresAt <= this.now()) {
-      await this.logout();
+      await this.logout("expired");
       throw new Error("云账号授权已过期，请重新登录。");
     }
     if (saved.accessTokenExpiresAt > this.now() + 30_000) return saved.accessToken;
@@ -1135,6 +1195,8 @@ export class CloudAccountManager {
             throw new Error("云账号授权发生变化，请重新登录。");
           let next: SavedCloudAccount;
           try {
+            // A failed write keeps the new grant in memory, so only a replaced
+            // or signed-out session throws here.
             next = await this.writeGrant(
               current,
               () => {
@@ -1146,35 +1208,27 @@ export class CloudAccountManager {
                   rotated.account = { ...this.saved.account };
                 return rotated;
               },
-              this.deps.saveRefreshedGrant,
+              this.keepRefreshedGrant,
             );
             current();
           } catch (error) {
-            if (this.refreshResponse !== response) {
-              if (!this.revocationResponses.has(response)) void this.revoke({ ...grant, origin });
-              throw error;
-            }
-            this.saved = undefined;
-            this.publish("storage-error");
-            try {
-              await this.retire(saved);
-            } finally {
-              void this.revoke({ ...grant, origin });
-            }
+            if (!this.revocationResponses.has(response)) void this.revoke({ ...grant, origin });
             throw error;
           }
+          this.log("refreshed", { saved: !this.unsaved.pending });
           if (!this.disposed) {
             this.armExpiry();
             this.publish("signed-in");
           }
           return next.accessToken;
         } catch (error) {
+          this.log("refresh_failed", grantFailure(error));
           if (
             this.refreshResponse === response &&
             error instanceof CloudAccountHttpError &&
             (error.status === 401 || error.status === 403)
           )
-            await this.logout();
+            await this.logout("rejected");
           throw error;
         }
       })();

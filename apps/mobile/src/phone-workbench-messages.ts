@@ -51,6 +51,10 @@ export const workbenchMessages = {
   relayStatusSeparator: ["，账号中继，", ", account relay, "],
   online: ["在线", "Online"],
   offline: ["离线", "Offline"],
+  computerOfflineHint: [
+    "如果电脑已开机联网，请在电脑端「账号管理」中确认已允许远程访问。",
+    "If the computer is on and online, check that remote access is allowed in its account settings.",
+  ],
   computerPasscode: ["电脑口令", "Computer passcode"],
   enterComputerPasscode: ["输入电脑口令", "Enter computer passcode"],
   connectWithPasscode: ["用口令连接", "Connect with passcode"],

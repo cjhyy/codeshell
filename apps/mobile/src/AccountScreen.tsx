@@ -659,6 +659,9 @@ export function AccountScreen({
                                     ? t("online")
                                     : t("offline")}
                               </Text>
+                              {!host.online && currentOrigin !== host.publicOrigin && (
+                                <Text style={ui.muted}>{t("computerOfflineHint")}</Text>
+                              )}
                             </View>
                             <Feather name="chevron-right" size={16} color={colors.muted} />
                           </Pressable>
