@@ -27,12 +27,20 @@ const MISSING_REASON_LABEL: Record<MissingChatAttachment["reason"], string> = {
 };
 const MAX_LISTED_MISSING = 32;
 
+/** The gateway repeats these names itself, so `@everyone.pdf` must not notify anyone. */
+const MENTION_SAFE: Record<string, string> = { "@": "＠", "<": "＜", ">": "＞" };
+
 export function missingChatAttachment(
   { kind, name }: ChatAttachment,
-  position: number,
+  position: number | undefined,
   reason: MissingChatAttachment["reason"],
 ): MissingChatAttachment {
-  return { kind, ...(name ? { name: safeAttachmentName(name) } : {}), position, reason };
+  return {
+    kind,
+    ...(name ? { name: safeAttachmentName(name) } : {}),
+    ...(position ? { position } : {}),
+    reason,
+  };
 }
 
 /**
@@ -44,13 +52,19 @@ export function limitChatAttachments(message: ChannelMessage): ChannelMessage {
   const attachments = message.attachments ?? [];
   const extra = attachments.slice(DEFAULT_MAX_CHAT_ATTACHMENTS);
   if (extra.length === 0) return message;
+  // Once some were already lost, the remaining list no longer shows original places.
+  const known = !message.missingAttachments?.length;
   return {
     ...message,
     attachments: attachments.slice(0, DEFAULT_MAX_CHAT_ATTACHMENTS),
     missingAttachments: [
       ...(message.missingAttachments ?? []),
       ...extra.map((attachment, index) =>
-        missingChatAttachment(attachment, DEFAULT_MAX_CHAT_ATTACHMENTS + index + 1, "too-many"),
+        missingChatAttachment(
+          attachment,
+          known ? DEFAULT_MAX_CHAT_ATTACHMENTS + index + 1 : undefined,
+          "too-many",
+        ),
       ),
     ],
   };
@@ -65,7 +79,7 @@ export function missingAttachmentsNotice(
     .slice(0, MAX_LISTED_MISSING)
     .map(
       ({ kind, name, position, reason }) =>
-        `${position ? `第 ${position} 个：` : ""}${MISSING_KIND_LABEL[kind]}${name ? `「${name}」` : ""}（${MISSING_REASON_LABEL[reason]}）`,
+        `${position ? `第 ${position} 个：` : ""}${MISSING_KIND_LABEL[kind]}${name ? `「${name.replace(/[@<>]/gu, (mark) => MENTION_SAFE[mark]!)}」` : ""}（${MISSING_REASON_LABEL[reason]}）`,
     )
     .join("、");
   return `这条消息有 ${missing.length} 个附件未能收到：${listed}${

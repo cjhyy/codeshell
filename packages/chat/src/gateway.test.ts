@@ -280,6 +280,31 @@ describe("CodeShell remote command integration", () => {
     for (const text of replies) expect(text).toContain(left);
   });
 
+  test("a left-out file's name cannot mention anyone, and never gets a wrong position", async () => {
+    const adapter = fakeAdapter();
+    const gateway = new ChatGateway({ adapters: [adapter] });
+    gateway.use(
+      createMimiPetChat({
+        desktop: { petChat: async () => ({ text: "ok", petSessionId: "pet-1" }) },
+      }),
+    );
+    await gateway.dispatch(adapter, {
+      ...message("看看"),
+      attachments: ["1", "2", "3", "4", "@everyone <!channel>"].map((id) => ({
+        id,
+        kind: "file" as const,
+        name: `${id}.pdf`,
+        load: async () => Uint8Array.from([1]),
+      })),
+      // Already lost at admission, so the saved list no longer shows original places.
+      missingAttachments: [{ kind: "file", name: "lost.pdf", reason: "download-failed" }],
+    });
+    const text = adapter.replies.map((reply) => reply.message.text).join("\n");
+    expect(text).toContain("＠everyone ＜!channel＞.pdf");
+    expect(text).not.toMatch(/[@<>]/u);
+    expect(text).not.toContain("第 5 个");
+  });
+
   test("routes ordinary text and lazily downloaded media to Mimi Pet", async () => {
     const adapter = fakeAdapter();
     const staleTelegram = {
