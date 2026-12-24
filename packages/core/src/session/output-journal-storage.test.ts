@@ -382,8 +382,10 @@ test("every first-migration flush failure preserves rejecting bytes or an unchan
     if (page.status !== "ok") expect(page.complete).toBe(false);
   }
 });
-test("retention faults never expose a header-only anchor and preserve retained cursor recovery", () => {
-  for (let step = 1; step <= 6; step++) {
+// One case per flush: each writes 12 large segments, too much for one time limit together.
+test.each([1, 2, 3, 4, 5, 6])(
+  "a retention fault at flush %i never exposes a header-only anchor and preserves retained cursor recovery",
+  (step) => {
     const f = fixture();
     f.writer.append({ type: "text_delta", text: "retired anchor content" });
     let retained = "";
@@ -415,8 +417,8 @@ test("retention faults never expose a header-only anchor and preserve retained c
     const restarted = new SessionOutputJournal(f.root, f.id, f.runId);
     const latest = restarted.append({ type: "text_delta", text: "fault recovery" });
     expect(readOutputJournal(f.root, f.id, { after: latest, through: latest }).complete).toBe(true);
-  }
-});
+  },
+);
 test("retention truncate failure keeps a durable rejecting marker and a valid retained prefix", () => {
   const f = fixture();
   f.writer.append({ type: "text_delta", text: "retired anchor content" });
