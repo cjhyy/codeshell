@@ -11,7 +11,11 @@ import {
   installSkillFromDirectory as installSharedSkillDirectory,
   removeOwnedSkill,
 } from "@cjhyy/code-shell-core/internal/skills";
-import { assertCodeShellMarkdownPath, rememberCodeShellMarkdownPath } from "./safe-read.js";
+import {
+  assertCodeShellMarkdownPath,
+  rememberCodeShellMarkdownPath,
+  tryRememberCodeShellMarkdownPath,
+} from "./safe-read.js";
 import { promises as fs } from "node:fs";
 import * as path from "node:path";
 
@@ -44,16 +48,14 @@ export function listSkills(cwd: string, opts?: { includeDisabled?: boolean }): S
   }
   return inventory.skills
     .filter((skill) => opts?.includeDisabled || skill.enabled)
-    .map(({ definition: d, enabled }) => {
-      rememberCodeShellMarkdownPath(d.filePath);
-      return {
-        name: d.name,
-        description: d.description,
-        source: d.source,
-        filePath: d.filePath,
-        enabled,
-      };
-    });
+    .filter((skill) => tryRememberCodeShellMarkdownPath(skill.definition.filePath))
+    .map(({ definition: d, enabled }) => ({
+      name: d.name,
+      description: d.description,
+      source: d.source,
+      filePath: d.filePath,
+      enabled,
+    }));
 }
 
 export async function readSkillBody(filePath: string): Promise<string> {

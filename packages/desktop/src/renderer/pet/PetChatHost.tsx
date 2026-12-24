@@ -307,11 +307,34 @@ function clockTime(at: number): string {
   });
 }
 
+/** Why Mimi withdrew a message herself, by the reason the notice router recorded. */
+const WITHDRAWN_REASONS = {
+  superseded: "superseded",
+  viewed: "viewed",
+  resolved: "handled",
+  answered: "handled",
+  "action-used": "handled",
+  "session-ran": "moved_on",
+  "goal-cleared": "moved_on",
+  "goal-moved-on": "moved_on",
+  expired: "expired",
+} as const;
+
+function withdrawnReason(detail: string | undefined) {
+  return detail !== undefined && Object.hasOwn(WITHDRAWN_REASONS, detail)
+    ? WITHDRAWN_REASONS[detail as keyof typeof WITHDRAWN_REASONS]
+    : undefined;
+}
+
 /** How her message to an IM channel went, under the bubble. */
 export function PetDeliveryStatusTip({ delivery }: { delivery: MimiChatDelivery }) {
   const { t } = useT();
   const channel = channelName(delivery.channel);
-  const reason = t(`pet.chat.deliveryReason.${delivery.reason ?? "unknown"}`);
+  const withdrawn = delivery.state === "failed" && delivery.reason === "revoked";
+  const why = withdrawn ? withdrawnReason(delivery.detail) : undefined;
+  const reason = why
+    ? t(`pet.chat.withdrawnReason.${why}`)
+    : t(`pet.chat.deliveryReason.${delivery.reason ?? "unknown"}`);
   // Not a failure for sure: it may have gone out, it just was never confirmed.
   const unconfirmed = delivery.state === "failed" && delivery.reason === "unconfirmed";
   const text =
@@ -325,7 +348,10 @@ export function PetDeliveryStatusTip({ delivery }: { delivery: MimiChatDelivery 
           ? t("pet.chat.deliveryWaiting", { channel, reason })
           : unconfirmed
             ? t("pet.chat.deliveryUnconfirmed", { channel })
-            : t("pet.chat.deliveryFailed", { channel, reason });
+            : t(withdrawn ? "pet.chat.deliveryWithdrawn" : "pet.chat.deliveryFailed", {
+                channel,
+                reason,
+              });
   const Icon =
     delivery.state === "sent"
       ? CheckCircle2
