@@ -56,8 +56,7 @@ export class SessionOutputSelfHeal {
         if (!latest.outputRecoveryIncomplete || latest.status === "active")
           throw new Refused("state_changed");
         let proof = verifyOutputJournalForRecovery(this.root, sessionId);
-        const cut = !proof.ok && proof.reason === "uncommitted_tail";
-        if (cut) {
+        if (!proof.ok && proof.reason === "uncommitted_tail") {
           // A full disk leaves part of the write that failed. It was never
           // published; keep it as evidence and prove what remains again.
           discardUnpublishedOutputTail(this.root, sessionId);
@@ -72,8 +71,9 @@ export class SessionOutputSelfHeal {
         status = next;
         // A run's terminal is appended after all of its output, and a failed
         // append fences every later one. With it on record nothing the run
-        // showed is missing, unless a later write is the one that was cut.
-        return { status: next, paired: proof.lastTerminal !== undefined && !cut };
+        // showed is missing, unless a later write is the one that was cut, now
+        // or by a repair that stopped before it could lift the barrier.
+        return { status: next, paired: proof.lastTerminal !== undefined && !proof.tailCut };
       });
       if (healed) {
         this.refused.delete(sessionId);

@@ -22,7 +22,7 @@ import {
   acknowledgeOutputCoverageAnchor,
   outputCoverageIncarnation,
 } from "./output-coverage-state.js";
-import { repairUncommittedOutputTail } from "./output-journal-repair.js";
+import { repairUncommittedOutputTail, wasOutputTailCutAfter } from "./output-journal-repair.js";
 import {
   admitPersistentPublishedOutputHead,
   initializePublishedOutputHead,
@@ -219,6 +219,9 @@ function boundedInt(value: unknown, fallback: number, maximum: number): number {
 function token(identity: string, position: Position): string {
   return Buffer.from(JSON.stringify({ identity, ...position })).toString("base64url");
 }
+/** Of a cursor this module just issued. */
+const headHash = (through: string): string =>
+  (JSON.parse(Buffer.from(through, "base64url").toString("utf8")) as Cursor).hash;
 function cursor(value: unknown, identity: string): Cursor {
   if (typeof value !== "string" || value.length > 2048 || !/^[A-Za-z0-9_-]+$/.test(value))
     invalid("Invalid output cursor");
@@ -692,6 +695,8 @@ export type OutputJournalRecoveryProof =
       coverageIdentity: string;
       /** Reason of the current run's last committed terminal, if the tail holds one. */
       lastTerminal?: TerminalReason;
+      /** An earlier repair cut unpublished output right after the published head. */
+      tailCut?: true;
     }
   | { ok: false; reason: string };
 
@@ -735,6 +740,9 @@ export function verifyOutputJournalForRecovery(
     ok: true,
     coverageIdentity: page.coverageIdentity,
     ...(lastTerminal ? { lastTerminal } : {}),
+    ...(wasOutputTailCutAfter(join(root, sessionId), headHash(page.through!))
+      ? { tailCut: true as const }
+      : {}),
   };
 }
 
