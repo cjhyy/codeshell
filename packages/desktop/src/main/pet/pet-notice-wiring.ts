@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { PET_RULE_UPSERT_ACTION } from "@cjhyy/code-shell-pet/protocol";
-import { dlog } from "../desktop-logger.js";
+import { dlog } from "@cjhyy/code-shell-pet/host";
 import { createPetDeliveryResolver } from "./pet-delivery-plan.js";
 import { createNoticeActionSources } from "./pet-notice-action-sources.js";
 import { createNoticeAttention, SessionViewTracker } from "./pet-notice-attention.js";
@@ -23,7 +23,6 @@ import { createNoticeSettings } from "./pet-notice-settings.js";
 import { createTaskClosureAdapter } from "./pet-notice-task-closure.js";
 import { errorText } from "./pet-notice-types.js";
 import type { PetNoticeWiring, PetNoticeWiringDeps } from "./pet-notice-wiring-types.js";
-import { createPresenceDetector } from "./pet-presence.js";
 import {
   goalPauseDedupeKey,
   PetSessionRuleWatcher,
@@ -104,11 +103,13 @@ export function wirePetNotices(deps: PetNoticeWiringDeps): PetNoticeWiring {
 
   const presence = {
     isPresent: () =>
-      createPresenceDetector({
-        getSystemIdleTimeSec: deps.presence.getSystemIdleTimeSec,
-        hasFocusedWindow: deps.presence.hasFocusedWindow,
-        idleSec: settings.settings().presenceIdleSec,
-      }).isPresent(),
+      deps.presence
+        .createDetector({
+          getSystemIdleTimeSec: deps.presence.getSystemIdleTimeSec,
+          hasFocusedWindow: deps.presence.hasFocusedWindow,
+          idleSec: settings.settings().presenceIdleSec,
+        })
+        .isPresent(),
   };
 
   const router = new PetNoticeRouter({

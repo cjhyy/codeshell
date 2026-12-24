@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { injectMobileRunAndAwaitAcceptance } from "@cjhyy/code-shell-server/mobile-remote";
 import {
   BOUND_TIMEOUT_MS,
   createNoticeActionControls,
@@ -25,6 +26,7 @@ function controls(
         return { ok: true, result: { updated: true, deleted: true } };
       },
     },
+    injectRun: injectMobileRunAndAwaitAcceptance,
     externalState: { hasSession: () => true, isSessionRunning: () => false },
     external: () => ({
       getGoal: () => ({ goal: "x", goalId: "g", revision: 2, paused: true }),

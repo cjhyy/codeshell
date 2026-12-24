@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { assertSafeSessionId } from "@cjhyy/code-shell-server/storage";
 import { HostBusinessCalls } from "./business-calls.js";
 import { hostedMimiFollowUps } from "./mimi-follow-ups.js";
 import { PetWorkInboxStore } from "../../main/pet/pet-work-inbox-store.js";
@@ -27,6 +28,7 @@ describe("hosted Mimi follow-ups", () => {
         petDir: dir,
         sessions: async () => input.sessions,
         sessionsDir: dir,
+        assertSessionId: assertSafeSessionId,
         history: { mimiSummaryInput: async (id) => (id === "work" ? "Choose a day?" : null) },
         generationAllowed: () => true,
         managerId: async () => "pet-manager",
@@ -81,6 +83,7 @@ describe("hosted Mimi follow-ups", () => {
           petDir: dir,
           sessions: async () => input.sessions,
           sessionsDir: dir,
+          assertSessionId: assertSafeSessionId,
           managerId: async () => "pet-manager",
           inbox: () => inbox,
           generationAllowed: () => true,

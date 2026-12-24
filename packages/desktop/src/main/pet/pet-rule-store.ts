@@ -15,7 +15,7 @@ import {
   type NoticeEvent,
   type NoticeRuleUpsert,
 } from "@cjhyy/code-shell-pet/protocol";
-import { dlog } from "../desktop-logger.js";
+import { dlog } from "@cjhyy/code-shell-pet/host";
 import {
   quarantineCorruptJson,
   readBoundedJson,

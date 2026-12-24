@@ -8,6 +8,7 @@ import {
 } from "./pet-dispatch-service";
 
 import { createPetExternalRuntime } from "./pet-external-runtime";
+import { mimiExternalChatHost } from "../shell/mimi-external-adapters.js";
 
 type RunResponse = Awaited<ReturnType<PetDispatchOptions["worker"]["requestWorker"]>>;
 
@@ -104,7 +105,7 @@ describe("Mimi external manager execution", () => {
       const secret = "synthetic excerpt";
       const runtime = createPetExternalRuntime({
         cwd: "/synthetic",
-        history: async () => [],
+        host: { ...mimiExternalChatHost, history: async () => [] },
         manager: {
           exists: () => true,
           resume: () => ({

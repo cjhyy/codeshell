@@ -1,5 +1,5 @@
 import type { MimiChatDeliveryUpdate } from "@cjhyy/code-shell-pet/browser";
-import { dlog } from "../desktop-logger.js";
+import { dlog } from "@cjhyy/code-shell-pet/host";
 import type { NoticeActions } from "./pet-notice-action-codes.js";
 import {
   chatDeliveryFailure,

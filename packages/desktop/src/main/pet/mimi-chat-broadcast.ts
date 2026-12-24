@@ -1,5 +1,7 @@
 import { MIMI_CHAT_CHANGED_METHOD, type MimiChatChange } from "@cjhyy/code-shell-pet/browser";
-import { PET_CHAT_EVENT_CHANNEL } from "./pet-ipc.js";
+
+/** Mimi's chat lines, as each Mimi window receives them. */
+export const PET_CHAT_EVENT_CHANNEL = "pet:chat-event";
 
 interface ChatWindow {
   isDestroyed(): boolean;

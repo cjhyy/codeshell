@@ -4,14 +4,20 @@ import type {
   PetProjectionSnapshotResult,
   PetSessionProjection,
 } from "@cjhyy/code-shell-pet";
+import type {
+  DiskSessionMeta,
+  ListSessions,
+  PetNavigationRequest,
+} from "@cjhyy/code-shell-pet/host";
 import path from "node:path";
 import { modelStopNotice } from "../../shared/model-stop.js";
 import {
   externalRuntimeModelKeyFromProvider,
+  isClientSessionId,
   parseExternalRuntimeModelKey,
 } from "@cjhyy/code-shell-core/browser/session";
-import type { DiskSessionMeta } from "@cjhyy/code-shell-server/storage";
-import { isDesktopSessionId, type ListSessions } from "../../shared/disk-session-query.js";
+
+export type { PetNavigationRequest } from "@cjhyy/code-shell-pet/host";
 
 export type DesktopPetWorkerState =
   | "active"
@@ -68,14 +74,6 @@ export interface DesktopPetProjectionSnapshot {
    * when no boundary-history provider is wired.
    */
   workMemorySegments: DesktopPetWorkMemorySegment[];
-}
-
-export interface PetNavigationRequest {
-  agentSessionId: string;
-  snapshotVersion: number;
-  generation: number;
-  requestId?: string;
-  routeGeneration?: number;
 }
 
 export interface PetNavigationTarget {
@@ -448,7 +446,7 @@ export class PetStateAggregator {
 
   async resolveNavigation(request: PetNavigationRequest): Promise<PetNavigationResult> {
     const sessionId = request.agentSessionId;
-    if (!isDesktopSessionId(sessionId) || isQuickChatSessionId(sessionId)) {
+    if (!isClientSessionId(sessionId) || isQuickChatSessionId(sessionId)) {
       return { status: "not-found" };
     }
     // Ask the durable catalog for this identity, including its archive state.
@@ -489,10 +487,10 @@ export class PetStateAggregator {
       status: stale ? "stale" : "ok",
       pendingStatus,
       target: {
-        uiSessionId: session.id,
+        uiSessionId: session.engineSessionId,
         engineSessionId: session.engineSessionId,
         projectPath: session.cwd || null,
-        title: bounded(session.title, MAX_TITLE_LENGTH) ?? session.id,
+        title: bounded(session.title, MAX_TITLE_LENGTH) ?? session.engineSessionId,
         updatedAt: session.updatedAt,
         origin: session.origin,
         status: session.status,

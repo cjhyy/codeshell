@@ -4,10 +4,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { enrichPetChatReplyWithHostActions } from "./host-action-reply";
 
+/** Stands in for the Host's encoder: a PNG signature, then the encoded text. */
+const renderQrPng = async (text: string) =>
+  Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47]), Buffer.from(text)]);
+
 describe("enrichPetChatReplyWithHostActions", () => {
   test("returns the base reply untouched without host actions", async () => {
     const enriched = await enrichPetChatReplyWithHostActions("你好", undefined, {
       qrDir: join(tmpdir(), "unused"),
+      renderQrPng,
     });
     expect(enriched).toEqual({ text: "你好", attachments: [] });
   });
@@ -49,7 +54,7 @@ describe("enrichPetChatReplyWithHostActions", () => {
       const enriched = await enrichPetChatReplyWithHostActions(
         "已提交进入请求，由宿主校验后给出结果。",
         executions,
-        { qrDir: join(tmpdir(), "unused") },
+        { qrDir: join(tmpdir(), "unused"), renderQrPng },
       );
       expect(enriched).toEqual({ text: result.message, attachments: [] });
     }
@@ -77,7 +82,7 @@ describe("enrichPetChatReplyWithHostActions", () => {
             result: { text: "切换请求已提交。" },
           },
         ],
-        { qrDir: join(tmpdir(), "unused") },
+        { qrDir: join(tmpdir(), "unused"), renderQrPng },
       );
       expect(enriched).toEqual({ text: `${label}操作失败：会话路由不可用`, attachments: [] });
     },
@@ -93,7 +98,7 @@ describe("enrichPetChatReplyWithHostActions", () => {
     const enriched = await enrichPetChatReplyWithHostActions(
       "已经进入。",
       [{ kind: "sessionBind", payload: { action: "enter" }, ok: true, result }],
-      { qrDir: join(tmpdir(), "unused") },
+      { qrDir: join(tmpdir(), "unused"), renderQrPng },
     );
     expect(enriched).toEqual({
       text: "进入 Session结果无法确认：宿主返回了无效结果。",
@@ -119,7 +124,7 @@ describe("enrichPetChatReplyWithHostActions", () => {
             },
           },
         ],
-        { qrDir },
+        { qrDir, renderQrPng },
       );
 
       expect(enriched.text).toContain("我去打开手机遥控。");
@@ -135,6 +140,9 @@ describe("enrichPetChatReplyWithHostActions", () => {
       expect(bytes.byteLength).toBe(attachment.size);
       expect(bytes[0]).toBe(0x89);
       expect(bytes[1]).toBe(0x50);
+      expect(bytes.subarray(4).toString()).toBe(
+        "https://demo.trycloudflare.com/mobile?pairing=one-time",
+      );
     } finally {
       await rm(qrDir, { recursive: true, force: true });
     }
@@ -155,7 +163,7 @@ describe("enrichPetChatReplyWithHostActions", () => {
           },
         },
       ],
-      { qrDir: join(tmpdir(), "unused"), attachmentKinds: [] },
+      { qrDir: join(tmpdir(), "unused"), renderQrPng, attachmentKinds: [] },
     );
 
     expect(enriched.text).toContain("https://demo.trycloudflare.com/mobile?pairing=one-time");
@@ -180,7 +188,7 @@ describe("enrichPetChatReplyWithHostActions", () => {
     const enriched = await enrichPetChatReplyWithHostActions(
       "我去打开手机遥控。",
       [{ kind: "mobileRemote", payload: { action: "open" }, ok: true, result }],
-      { qrDir: join(tmpdir(), "unused"), attachmentKinds: [] },
+      { qrDir: join(tmpdir(), "unused"), renderQrPng, attachmentKinds: [] },
     );
 
     const links = enriched.text.split(/\s+/u).flatMap((word) => {
@@ -221,7 +229,7 @@ describe("enrichPetChatReplyWithHostActions", () => {
               },
             },
           ],
-          { qrDir },
+          { qrDir, renderQrPng },
         );
       }
       const files = await readdir(qrDir);
@@ -254,7 +262,7 @@ describe("enrichPetChatReplyWithHostActions", () => {
           result: { action: "remember", id: "mem-1", unchanged: true },
         },
       ],
-      { qrDir: join(tmpdir(), "unused") },
+      { qrDir: join(tmpdir(), "unused"), renderQrPng },
     );
     expect(enriched.text).toContain("已取消");
     expect(enriched.text).toContain("整理发布说明");
@@ -290,7 +298,7 @@ describe("enrichPetChatReplyWithHostActions", () => {
           result: { label: "微信", accepted: true, attachmentCount: 1 },
         },
       ],
-      { qrDir: join(tmpdir(), "unused"), attachmentKinds: [] },
+      { qrDir: join(tmpdir(), "unused"), renderQrPng, attachmentKinds: [] },
     );
 
     expect(enriched.text).toContain("跟进项已标记为已处理：「整理发布说明」");
@@ -318,7 +326,7 @@ describe("enrichPetChatReplyWithHostActions", () => {
           },
         },
       ],
-      { qrDir: join(tmpdir(), "unused") },
+      { qrDir: join(tmpdir(), "unused"), renderQrPng },
     );
     expect(enriched.text).toContain("跟进项已登记：「写周报」");
     // The label is one line; the dates are the two upcoming ones; the cron stays visible.
@@ -346,7 +354,7 @@ describe("enrichPetChatReplyWithHostActions", () => {
           result: { watching: false, title: "另一个任务", status: "completed" },
         },
       ],
-      { qrDir: join(tmpdir(), "unused") },
+      { qrDir: join(tmpdir(), "unused"), renderQrPng },
     );
 
     expect(enriched.text).toContain("已订阅任务「审查后端路线图题目」");
@@ -370,7 +378,7 @@ describe("enrichPetChatReplyWithHostActions", () => {
           error: "群聊里不能修改提醒和通知设置，没有修改。请在桌面或和 Mimi 的私聊里说。",
         },
       ],
-      { qrDir: join(tmpdir(), "unused"), attachmentKinds: [] },
+      { qrDir: join(tmpdir(), "unused"), renderQrPng, attachmentKinds: [] },
     );
     expect(enriched.text).toBe(
       "好的，我来改。\n\n晨报已关闭。\n心跳已关闭。\n通知设置操作失败：群聊里不能修改提醒和通知设置，没有修改。请在桌面或和 Mimi 的私聊里说。",
@@ -393,7 +401,7 @@ describe("enrichPetChatReplyWithHostActions", () => {
           },
         },
       ],
-      { qrDir: join(tmpdir(), "unused"), attachmentKinds: [] },
+      { qrDir: join(tmpdir(), "unused"), renderQrPng, attachmentKinds: [] },
     );
 
     expect(enriched.text).toBe("消息已交给 微信 发送。");
@@ -412,7 +420,7 @@ describe("enrichPetChatReplyWithHostActions", () => {
           result: { accepted: true },
         },
       ],
-      { qrDir: join(tmpdir(), "unused"), attachmentKinds: [] },
+      { qrDir: join(tmpdir(), "unused"), renderQrPng, attachmentKinds: [] },
     );
     expect(enriched.text).toBe("消息已交给发送队列。");
   });
@@ -428,7 +436,7 @@ describe("enrichPetChatReplyWithHostActions", () => {
           error: "微信发送失败：prepare failed",
         },
       ],
-      { qrDir: join(tmpdir(), "unused"), attachmentKinds: [] },
+      { qrDir: join(tmpdir(), "unused"), renderQrPng, attachmentKinds: [] },
     );
 
     expect(enriched.text).toBe("主动消息操作失败：微信发送失败：prepare failed");
@@ -488,7 +496,7 @@ describe("enrichPetChatReplyWithHostActions", () => {
           },
         },
       ],
-      { qrDir: join(tmpdir(), "unused") },
+      { qrDir: join(tmpdir(), "unused"), renderQrPng },
     );
 
     expect(enriched.text).toBe("这是完整结果。");
@@ -514,6 +522,7 @@ describe("enrichPetChatReplyWithHostActions", () => {
       ],
       {
         qrDir: join(tmpdir(), "unused"),
+        renderQrPng,
         authoritativeBaseText: true,
       },
     );
@@ -535,7 +544,7 @@ describe("enrichPetChatReplyWithHostActions", () => {
           result: { action: "close" },
         },
       ],
-      { qrDir: join(tmpdir(), "unused") },
+      { qrDir: join(tmpdir(), "unused"), renderQrPng },
     );
     expect(closed.text).toContain("公网隧道已关闭");
     expect(closed.attachments).toEqual([]);
@@ -556,7 +565,7 @@ describe("enrichPetChatReplyWithHostActions", () => {
           error: "memory not found: mem-9",
         },
       ],
-      { qrDir: join(tmpdir(), "unused") },
+      { qrDir: join(tmpdir(), "unused"), renderQrPng },
     );
     expect(failed.text).toContain("cloudflared exited");
     expect(failed.text).toContain("memory not found");
@@ -574,7 +583,7 @@ describe("enrichPetChatReplyWithHostActions", () => {
           error: "附件不在允许的目录内",
         },
       ],
-      { qrDir: join(tmpdir(), "unused") },
+      { qrDir: join(tmpdir(), "unused"), renderQrPng },
     );
 
     expect(failed.text).toBe("Gateway 回复未发送：附件不在允许的目录内");

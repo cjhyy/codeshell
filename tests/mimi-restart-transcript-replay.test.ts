@@ -33,6 +33,7 @@ import {
 import { PetDispatchService } from "../packages/desktop/src/main/pet/pet-dispatch-service.js";
 import { PetHostActionReceiptStore } from "../packages/desktop/src/main/pet/pet-host-action-receipts.js";
 import { enrichPetChatReplyWithHostActions } from "../packages/desktop/src/main/pet/host-action-reply.js";
+import { renderQrPng } from "../packages/desktop/src/main/qr-png.js";
 
 // What the owner sees of an IM turn (the reply the host confirmed) is a row of
 // Mimi's chat log, never a line of her transcript. A reload (worker restart,
@@ -292,6 +293,7 @@ function createHarness(enableImmediate = false) {
             result.hostActions,
             {
               qrDir: join(dir, "qr"),
+              renderQrPng,
               authoritativeBaseText: Boolean(result.authoritativeReply),
               attachmentKinds: [],
             },

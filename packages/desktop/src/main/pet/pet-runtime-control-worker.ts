@@ -1,8 +1,4 @@
-import type { WorkerFrameMeta } from "@cjhyy/code-shell-server/worker";
-import type {
-  ExternalRuntimeControl,
-  ExternalRuntimeMirror,
-} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
+import type { WorkerFrameMeta } from "@cjhyy/code-shell-pet/host";
 
 export interface PetRuntimeControlWorker {
   hasLiveWorker(sessionId?: string): boolean;
@@ -14,10 +10,24 @@ export interface PetRuntimeControlWorker {
   ): Promise<{ ok: true; result: unknown } | { ok: false; message: string; code?: number }>;
 }
 
-type ControlService = Pick<
-  ExternalRuntimeControl,
-  "getGoal" | "updateGoal" | "deleteGoal" | "stop"
->;
+/** The external runtime's Goal and stop controls, as the durable task uses them. */
+export interface PetExternalTaskControl {
+  getGoal(sessionId: string): Promise<{ goalId?: string; revision?: number }>;
+  updateGoal(
+    sessionId: string,
+    patch: {
+      expectedGoalId: string;
+      expectedRevision: number;
+      objective?: string;
+      paused?: boolean;
+    },
+  ): Promise<unknown>;
+  deleteGoal(
+    sessionId: string,
+    expected: { expectedGoalId?: string; expectedRevision?: number },
+  ): Promise<unknown>;
+  stop(sessionId: string): Promise<void>;
+}
 
 function expectedGoalVersion(params: Record<string, unknown>) {
   if (
@@ -41,8 +51,8 @@ function expectedGoalVersion(params: Record<string, unknown>) {
 export function createPetRuntimeControlWorker(options: {
   worker: PetRuntimeControlWorker;
   isExternal(sessionId: string): boolean;
-  service(): ControlService | null;
-  mirror: Pick<ExternalRuntimeMirror, "hasSession">;
+  service(): PetExternalTaskControl | null;
+  mirror: { hasSession(sessionId: string): boolean };
 }): PetRuntimeControlWorker {
   return {
     hasLiveWorker(sessionId) {

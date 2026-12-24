@@ -31,6 +31,8 @@ import { SessionCreation, SessionCreationConflict, type Creation } from "./sessi
 import { backgroundHostAction } from "../run-admission-client.js";
 import { createAutomationResumeTurn } from "../automation-resume-turn.js";
 import { PetWorkDelegationHost } from "../pet/pet-work-delegation-host.js";
+import { mimiAttachmentStore, mimiRunAdmission } from "../shell/mimi-external-adapters.js";
+import { injectMobileRunAndAwaitAcceptance } from "@cjhyy/code-shell-server/mobile-remote";
 import { startExternalRendererSession } from "../external-runtime-renderer-start.js";
 import type { AdmitRun } from "../run-admission-client.js";
 import { applyNativeRunAdmission, type PreparedAgentRunMetadata } from "../agent-run-metadata.js";
@@ -509,7 +511,9 @@ test("registration, a second window, task resume and Mimi share the same live di
   let reply: (line: string) => void;
   const mimi = new PetWorkDelegationHost({
     noWorkspaceCwd: f.noRepo,
-    admitRun,
+    admitRun: mimiRunAdmission(admitRun),
+    injectRun: injectMobileRunAndAwaitAcceptance,
+    attachments: mimiAttachmentStore,
     bridge: {
       hasKnownSession: () => true,
       reserveHostSession() {},

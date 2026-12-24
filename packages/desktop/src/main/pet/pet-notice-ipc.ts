@@ -10,8 +10,6 @@ import type {
   PetNoticeChannel,
   PetNoticeRuleAction,
   PetNoticeRuleUpdate,
-  PetNoticeRuleUpdateResult,
-  PetNoticesState,
   PetProactiveStatus,
   PetNoticeSystemRule,
   PetNoticeSystemRulePatch,
@@ -22,9 +20,12 @@ import {
   updateNoticeRule,
   type NoticeRuleUpdaterDeps,
   type NotificationSettingsWrite,
+  type PetNoticeControls,
 } from "./pet-notice-rule-list.js";
 import type { PetNoticeWiring } from "./pet-notice-wiring.js";
 import { PetRuleStoreError, type NoticeRule } from "./pet-rule-store.js";
+
+export type { PetNoticeControls } from "./pet-notice-rule-list.js";
 
 export const PET_NOTICES_GET_STATE_CHANNEL = "pet:notices:get-state";
 export const PET_NOTICES_SESSION_BELL_CHANNEL = "pet:notices:session-bell";
@@ -41,18 +42,6 @@ export const PET_NOTICES_CHANGED_CHANNEL = "pet:notices:changed";
 const SESSION_ID = /^[A-Za-z0-9_-]{1,128}$/u;
 const MAX_CHANNELS = 32;
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/u;
-
-/** What the renderer can see and change about notice rules. */
-export interface PetNoticeControls {
-  getState(): Promise<PetNoticesState>;
-  sessionBell(sessionId: string): Promise<PetSessionBellState>;
-  setSessionBell(sessionId: string, on: boolean): Promise<PetSessionBellState>;
-  setSystemRule(patch: PetNoticeSystemRulePatch): Promise<PetNoticeSystemRule>;
-  /** Pause, resume or cancel one listed rule (optimistic: `expectedVersion`). */
-  updateRule(request: PetNoticeRuleUpdate): Promise<PetNoticeRuleUpdateResult>;
-  /** Rules or notification settings changed; bells and the settings card refetch. */
-  subscribe(listener: () => void): () => void;
-}
 
 export interface PetNoticeControlsDeps {
   bindings?: NoticeRuleUpdaterDeps["bindings"];

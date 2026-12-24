@@ -1,4 +1,4 @@
-import { dlog } from "../desktop-logger.js";
+import { dlog } from "@cjhyy/code-shell-pet/host";
 import {
   quarantineCorruptJson,
   readBoundedJson,

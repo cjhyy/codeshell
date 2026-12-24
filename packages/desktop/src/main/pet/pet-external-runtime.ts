@@ -2,11 +2,6 @@ import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { extname, join } from "node:path";
-import {
-  CLAUDE_MAX_IMAGE_FILE_BYTES,
-  type ExternalRuntimeAttachment,
-} from "@cjhyy/code-shell-capability-coding/external-runtimes";
-import type { InputAttachmentMeta } from "@cjhyy/code-shell-server/storage";
 import { SessionManager, type EngineResult } from "@cjhyy/code-shell-core";
 import {
   MAX_MIMI_LEDGER_CONTEXT_LENGTH,
@@ -15,24 +10,91 @@ import {
 } from "@cjhyy/code-shell-pet";
 import { MAX_RUNTIME_CONTEXT_LENGTH, readPetWorldContext } from "@cjhyy/code-shell-pet/protocol";
 import {
+  assertClientSessionId,
   externalRuntimeModelKey,
   parseExternalRuntimeModelKey,
+  type ExternalRuntimeKind,
 } from "@cjhyy/code-shell-core/browser/session";
-import { dlog } from "../desktop-logger.js";
-import {
-  type ExternalRuntimeControl,
-  type ExternalRuntimeToolPreset,
-  removeExternalRuntimeBinding,
-  buildExternalRuntimeHandoffFromEvents,
-  type ExternalRuntimeReceipt,
-} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
-import { getSessionEvents } from "../rawTranscript.js";
-import { assertDesktopSessionId } from "../session-validation.js";
-import { readPetExternalOutput } from "./pet-external-output.js";
+import { dlog, type InputAttachmentMeta } from "@cjhyy/code-shell-pet/host";
+import { readPetExternalOutput, type PetExternalReceipt } from "./pet-external-output.js";
 import { readPetStagedImage } from "./pet-delegation-attachments.js";
 import { stringifyBoundedPetWorld } from "./pet-dispatch-helpers.js";
 
-type Service = Pick<ExternalRuntimeControl, "ensure" | "send" | "stop">;
+interface PetTurnAttachment {
+  kind: "image";
+  path: string;
+  imageContentOnly: true;
+  mime?: string;
+  detail?: "low" | "standard" | "high";
+}
+
+interface PetManagerToolPreset {
+  preset: "pet-manager";
+  tools?: string[];
+  profileParams?: Record<string, unknown>;
+}
+
+/** The external runtime control, as Mimi's own chat uses it. */
+export interface PetExternalChatRuntime {
+  ensure(request: {
+    kind: ExternalRuntimeKind;
+    sessionId: string;
+    cwd: string;
+    modelKey?: string;
+    model: string;
+    permissionMode: "default";
+    toolProfile: PetManagerToolPreset;
+    authorize: () => void;
+    initialContext?: string;
+  }): Promise<{ submissionTarget?: string }>;
+  send(
+    sessionId: string,
+    input: {
+      submissionTarget?: string;
+      text: string;
+      displayText: string;
+      transcriptContent: string;
+      omitTraceContent?: true;
+      attachments?: PetTurnAttachment[];
+      clientMessageId?: string;
+      injected?: true;
+      disableGoal: true;
+      modelTraceSource: string;
+    },
+  ): Promise<{
+    ok: boolean;
+    reason: EngineResult["reason"];
+    completionKind?: EngineResult["completionKind"];
+    text?: string;
+    profileResult?: Record<string, unknown>;
+    receipt?: PetExternalReceipt;
+  }>;
+  stop(sessionId: string): Promise<void>;
+}
+
+/** One stored transcript event, with the fields the handoff text is built from. */
+export interface PetTranscriptEvent {
+  id: string;
+  type: string;
+  timestamp: number;
+  turnNumber: number;
+  data: Record<string, unknown>;
+}
+
+/** What Mimi's external chat needs of the Host around the runtime itself. */
+export interface PetExternalChatHost {
+  /** Largest image Claude Code accepts. */
+  readonly claudeImageBytes: number;
+  /** Largest image the Host stages. */
+  readonly stagedImageBytes: number;
+  history(sessionId: string): Promise<PetTranscriptEvent[]>;
+  /** The bounded context a new provider thread starts from. */
+  handoff(events: readonly PetTranscriptEvent[]): string | undefined;
+  /** Drop the provider's resume key. Throws when it cannot be removed. */
+  removeBinding(sessionId: string): void;
+}
+
+type Service = PetExternalChatRuntime;
 type Response =
   | { ok: true; result: EngineResult }
   | { ok: false; message: string; reason?: "replay_incomplete" };
@@ -58,8 +120,8 @@ function imagePreparationFailed(): never {
 /** The CLI opens paths later. Give it only the bytes verified for this turn. */
 async function withGatewayImages(
   images: InputAttachmentMeta[],
-  scope: { cwd: string; sessionId: string },
-  send: (attachments: ExternalRuntimeAttachment[]) => ReturnType<Service["send"]>,
+  scope: { cwd: string; sessionId: string; maxImageBytes: number },
+  send: (attachments: PetTurnAttachment[]) => ReturnType<Service["send"]>,
 ): ReturnType<Service["send"]> {
   if (!images.length) return send([]);
   if (images.length > 4 || images.reduce((sum, image) => sum + image.size, 0) > 20 * 1024 * 1024)
@@ -68,9 +130,9 @@ async function withGatewayImages(
     .mkdtemp(join(tmpdir(), "codeshell-mimi-image-"))
     .catch(imagePreparationFailed);
   try {
-    const attachments: ExternalRuntimeAttachment[] = [];
+    const attachments: PetTurnAttachment[] = [];
     for (const image of images) {
-      const bytes = await readPetStagedImage(scope, image);
+      const bytes = await readPetStagedImage(scope, image, scope.maxImageBytes);
       const path = join(directory, `${attachments.length}${extname(image.absPath)}`);
       await fs.writeFile(path, bytes, { flag: "wx", mode: 0o600 }).catch(imagePreparationFailed);
       attachments.push({
@@ -95,20 +157,20 @@ export function createPetExternalRuntime(deps: {
   service(): Service | null;
   cwd: string;
   manager?: SessionManager;
-  history?: typeof getSessionEvents;
+  host: PetExternalChatHost;
   supportsVision?(modelKey: string): Promise<boolean>;
 }) {
   const manager = deps.manager ?? new SessionManager();
   const tails = new Map<string, Promise<unknown>>();
   const generations = new Map<string, number>();
 
-  function restoreOutput(result: EngineResult, receipt: ExternalRuntimeReceipt): Response {
+  function restoreOutput(result: EngineResult, receipt: PetExternalReceipt): Response {
     const text = readPetExternalOutput(receipt, manager.getStorageDir());
     return text === undefined ? unknownOutput() : { ok: true, result: { ...result, text } };
   }
 
   function session(sessionId: string) {
-    assertDesktopSessionId(sessionId);
+    assertClientSessionId(sessionId);
     return manager.exists(sessionId)
       ? manager.resume(sessionId)
       : manager.create(deps.cwd, "", "", sessionId, null, "desktop", "pet");
@@ -120,7 +182,7 @@ export function createPetExternalRuntime(deps: {
     await service.stop(sessionId);
     const bundle = session(sessionId);
     // Removing a resume key must succeed: otherwise /clear could revive old context.
-    removeExternalRuntimeBinding(sessionId, true);
+    deps.host.removeBinding(sessionId);
     bundle.transcript.append("session_meta", { externalContextReset: true });
     if (bundle.transcript.flushFailed()) throw new Error("外部聊天上下文重置未能保存。");
   }
@@ -136,7 +198,7 @@ export function createPetExternalRuntime(deps: {
     const invalid = validatePetRunParams(params);
     if (invalid) throw new Error(invalid);
     const sessionId = params.sessionId;
-    assertDesktopSessionId(sessionId);
+    assertClientSessionId(sessionId);
     const attachments: InputAttachmentMeta[] = Array.isArray(params.attachments)
       ? params.attachments
       : [];
@@ -241,7 +303,7 @@ export function createPetExternalRuntime(deps: {
     const { sessionReferenceContext: _sessionReferenceContext, ...turnToolParams } =
       allProfileParams;
     const referenceContext = PET_BEHAVIOR_PROFILE.buildTransientContext?.(allProfileParams);
-    const toolProfile: ExternalRuntimeToolPreset = {
+    const toolProfile: PetManagerToolPreset = {
       preset: "pet-manager",
       ...(Array.isArray(params.toolAllowlist)
         ? {
@@ -270,7 +332,7 @@ export function createPetExternalRuntime(deps: {
         : [];
     if (
       parsed.kind === "claude-code" &&
-      images.some((image) => image.size > CLAUDE_MAX_IMAGE_FILE_BYTES)
+      images.some((image) => image.size > deps.host.claudeImageBytes)
     )
       throw new Error("图片超过 Claude Code 的单图上限，请压缩图片或选择其他支持视觉的模型。");
     if (
@@ -281,7 +343,7 @@ export function createPetExternalRuntime(deps: {
       throw new Error("当前外部聊天模型不支持图片输入，请选择支持视觉的模型。");
     assertCurrent();
     if (params.archiveBeforeCurrentTurn) await resetContext(sessionId);
-    const events = await (deps.history ?? getSessionEvents)(sessionId);
+    const events = await deps.host.history(sessionId);
     let resetIndex = -1;
     for (let i = events.length - 1; i >= 0; i -= 1) {
       if (events[i]!.type === "session_meta" && events[i]!.data.externalContextReset === true) {
@@ -308,9 +370,9 @@ export function createPetExternalRuntime(deps: {
     // but absent from the provider thread. Restart with a bounded handoff.
     if (lastUser && receipt?.extensions?.externalManagerModel !== model) {
       await service.stop(sessionId);
-      removeExternalRuntimeBinding(sessionId, true);
+      deps.host.removeBinding(sessionId);
     }
-    const initialContext = buildExternalRuntimeHandoffFromEvents(visibleEvents);
+    const initialContext = deps.host.handoff(visibleEvents);
     const started = await service.ensure({
       kind: parsed.kind,
       sessionId,
@@ -331,7 +393,8 @@ export function createPetExternalRuntime(deps: {
     const displayText =
       task || (attachments.every((item) => item.kind === "image") ? "图片" : "附件");
     const usageBefore = manager.readSessionState(sessionId)?.tokenUsage;
-    const outcome = await withGatewayImages(images, { cwd: deps.cwd, sessionId }, (verified) => {
+    const imageScope = { cwd: deps.cwd, sessionId, maxImageBytes: deps.host.stagedImageBytes };
+    const outcome = await withGatewayImages(images, imageScope, (verified) => {
       assertCurrent();
       return service.send(sessionId, {
         ...(started.submissionTarget ? { submissionTarget: started.submissionTarget } : {}),
@@ -402,7 +465,7 @@ export function createPetExternalRuntime(deps: {
   return {
     run(params: Record<string, unknown>): Promise<Response> {
       const sessionId = params.sessionId;
-      assertDesktopSessionId(sessionId);
+      assertClientSessionId(sessionId);
       const generation = generations.get(sessionId) ?? 0;
       const operation = (tails.get(sessionId) ?? Promise.resolve())
         .catch(() => undefined)
@@ -416,7 +479,7 @@ export function createPetExternalRuntime(deps: {
       return operation;
     },
     async stop(sessionId: string): Promise<void> {
-      assertDesktopSessionId(sessionId);
+      assertClientSessionId(sessionId);
       generations.set(sessionId, (generations.get(sessionId) ?? 0) + 1);
       const service = deps.service();
       if (!service) throw new Error("外部聊天运行时尚未就绪。");

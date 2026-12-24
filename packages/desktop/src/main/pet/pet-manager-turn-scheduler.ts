@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { InputAttachmentMeta } from "@cjhyy/code-shell-server/storage";
+import type { InputAttachmentMeta } from "@cjhyy/code-shell-pet/host";
 import { parseExternalRuntimeModelKey } from "@cjhyy/code-shell-core/browser/session";
 import { isPetChatModelKey, PET_MODEL_RESELECT } from "@cjhyy/code-shell-pet/browser";
 import { parseMimiSessionSelection } from "./pet-session-reference-context.js";
@@ -7,7 +7,7 @@ import type {
   PetDispatchCommand,
   PetDispatchOptions,
   PetDispatchResult,
-} from "./pet-dispatch-service.js";
+} from "./pet-dispatch-contracts.js";
 import {
   AdmissionGate,
   imConversationRouteKey,

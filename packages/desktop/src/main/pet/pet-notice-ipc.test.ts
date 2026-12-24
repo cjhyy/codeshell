@@ -13,6 +13,7 @@ import {
   type PetNoticeControls,
 } from "./pet-notice-ipc.js";
 import { wirePetNotices, type PetNoticeWiring } from "./pet-notice-wiring.js";
+import { createPresenceDetector } from "./pet-presence.js";
 import { PetRuleStore, PetRuleStoreError } from "./pet-rule-store.js";
 import type { DesktopPetSession } from "./pet-state-aggregator.js";
 
@@ -95,7 +96,11 @@ function fixture(): Fixture {
     },
     notifyDesktop: async () => undefined,
     readSettings: () => settings.value,
-    presence: { getSystemIdleTimeSec: () => 0, hasFocusedWindow: () => true },
+    presence: {
+      getSystemIdleTimeSec: () => 0,
+      hasFocusedWindow: () => true,
+      createDetector: createPresenceDetector,
+    },
     isMimiSession: (id) => id === MIMI,
     now: () => NOW,
     log: () => undefined,

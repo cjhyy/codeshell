@@ -1,6 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { stablePromptHash } from "@cjhyy/code-shell-server/storage";
-import type { PetChatControlRequest } from "../im-gateway-control-server.js";
+import type { PetChatControlRequest } from "@cjhyy/code-shell-pet/host";
 
 type Origin = PetChatControlRequest["origin"];
 
@@ -19,8 +18,9 @@ export function mimiGatewayChannel(origin: Origin): string {
  * The id of an owner's IM message. A redelivered platform message gets the
  * same id, so Mimi answers it once and the chat shows it once; the same
  * platform id from another account or thread stays a different message.
+ * `promptHash` is the Host's stable text hash; stored ids depend on it.
  */
-export function mimiGatewayMessageId(origin: Origin): string {
+export function mimiGatewayMessageId(origin: Origin, promptHash: (text: string) => string): string {
   const channel = mimiGatewayChannel(origin);
   if (!origin?.messageId) return `im:${channel}:${randomUUID()}`;
   const scoped =
@@ -38,5 +38,5 @@ export function mimiGatewayMessageId(origin: Origin): string {
           )
           .digest("hex")
       : undefined;
-  return `im:${channel}:${scoped ?? stablePromptHash([origin.channel, origin.target, origin.senderId, origin.messageId].join("\0"))}`;
+  return `im:${channel}:${scoped ?? promptHash([origin.channel, origin.target, origin.senderId, origin.messageId].join("\0"))}`;
 }

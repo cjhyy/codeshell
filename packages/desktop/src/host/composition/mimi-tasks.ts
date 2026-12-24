@@ -8,10 +8,14 @@ import {
   type PetLongTaskWorker,
 } from "../../main/pet/pet-long-task-coordinator.js";
 import { PetLongTaskStore } from "../../main/pet/pet-long-task-store.js";
-import { PrivateHostReplyLost, PrivateHostPeer, type PrivatePort } from "../native-peer.js";
 import type { MimiTaskCommand } from "../../shared/mimi-tasks.js";
-import type { BusinessGrant } from "./business-calls.js";
-import { dlog } from "../../main/desktop-logger.js";
+import {
+  dlog,
+  type BusinessGrant,
+  type MimiPrivatePeer,
+  type MimiPrivatePeers,
+  type PrivatePort,
+} from "@cjhyy/code-shell-pet/host";
 
 /** Owns the durable task transitions, per-session ordering, reconciliation and closure receipts. */
 export class HostedMimiTasks {
@@ -21,7 +25,7 @@ export class HostedMimiTasks {
   }>();
   private readonly store: PetLongTaskStore;
   private readonly coordinator: PetLongTaskCoordinator;
-  private peer?: PrivateHostPeer;
+  private peer?: MimiPrivatePeer;
   private notified = false;
   private loaded?: Promise<void>;
   private startup?: Promise<void>;
@@ -29,6 +33,7 @@ export class HostedMimiTasks {
   constructor(
     directory: string,
     projection: PetLongTaskCoordinatorOptions["projection"],
+    private readonly peers: MimiPrivatePeers,
     externalWork?: PetLongTaskCoordinatorOptions["externalWork"],
     onChanged?: () => void,
     onResultUpdated?: PetLongTaskCoordinatorOptions["onResultUpdated"],
@@ -67,7 +72,7 @@ export class HostedMimiTasks {
               import("../../main/pet/pet-work-delegation-host.js").PetWorkDelegationLaunch
             >("launch", input, true);
           } catch (error) {
-            if (!(error instanceof PrivateHostReplyLost)) throw error;
+            if (!peers.replyLost(error)) throw error;
             // Main may have handed the input to the worker before losing the port.
             return {
               sessionId: input.targetSessionId ?? petDelegationSessionId(input.clientMessageId),
@@ -114,7 +119,7 @@ export class HostedMimiTasks {
   bind(port: PrivatePort) {
     this.peer?.close();
     this.notified = false;
-    const next: PrivateHostPeer = new PrivateHostPeer(
+    const next: MimiPrivatePeer = this.peers.connect(
       port,
       () => {
         throw Error("Mimi task native port only accepts adapter replies");

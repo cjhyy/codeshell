@@ -1,9 +1,7 @@
-/** One private duplex port. Request ids, cancellation and outstanding replies expire with the port. */
-export interface PrivatePort {
-  send(message: unknown): void;
-  listen(receive: (message: unknown) => void, closed: () => void): void;
-  close(): void;
-}
+import type { MimiPrivatePeers, PrivatePort } from "@cjhyy/code-shell-pet/host";
+
+export type { PrivatePort } from "@cjhyy/code-shell-pet/host";
+
 interface Request {
   type: "call";
   id: number;
@@ -114,6 +112,12 @@ export class PrivateHostPeer {
     this.onClose?.();
   }
 }
+/** The private channel handed to the Mimi services. */
+export const mimiPrivatePeers: MimiPrivatePeers = {
+  connect: (port, handle, onClose, onNotice) =>
+    new PrivateHostPeer(port, handle, onClose, onNotice),
+  replyLost: (error) => error instanceof PrivateHostReplyLost,
+};
 export function nodePrivatePort(port: import("node:worker_threads").MessagePort): PrivatePort {
   return {
     send: (v) => port.postMessage(v),

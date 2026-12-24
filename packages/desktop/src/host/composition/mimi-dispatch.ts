@@ -10,7 +10,6 @@ import {
   readPetPersonaSettings,
   resolvePetPersona,
 } from "@cjhyy/code-shell-pet";
-import { readSettings } from "../../main/settings-service.js";
 import {
   PetDispatchService,
   type PetDispatchOptions,
@@ -32,19 +31,26 @@ import {
 import type { MimiRecordCall, MimiRecords } from "../../shared/mimi-records.js";
 import { immediateWorkPrefix } from "../../main/pet/pet-long-task-stop.js";
 import type { PetLongTask, PetLongTaskControlResult } from "@cjhyy/code-shell-pet";
-import type { ListSessions } from "../../shared/disk-session-query.js";
+import type {
+  ListSessions,
+  MimiPrivatePeer,
+  MimiPrivatePeers,
+  PrivatePort,
+} from "@cjhyy/code-shell-pet/host";
 import { mimiTurnStores, type MimiTurnStorageCommand } from "../../shared/mimi-turn-storage.js";
 import type { MimiTaskCommand } from "../../shared/mimi-tasks.js";
-import type { MimiNativeMethods } from "../../main/desktop-host/mimi-dispatch-client.js";
-import type { DispatchConfiguration, WiredMimiCommand } from "../../shared/mimi-dispatch.js";
-import { PrivateHostPeer, type PrivatePort } from "../native-peer.js";
+import type {
+  DispatchConfiguration,
+  MimiNativeMethods,
+  WiredMimiCommand,
+} from "../../shared/mimi-dispatch.js";
 import { readMimiList } from "./mimi-records.js";
 import type { HostedMimiTasks } from "./mimi-tasks.js";
 import type { SessionDirectoryReader } from "@cjhyy/code-shell-pet/disclosure";
 
 export class HostedMimiDispatch {
   private manager?: PetDispatchService;
-  private peer?: PrivateHostPeer;
+  private peer?: MimiPrivatePeer;
   async requestImmediateDelegation(id: string, args: Record<string, unknown>) {
     if (!this.peer || !this.manager) throw Error("Mimi manager disconnected");
     return this.manager.requestImmediateDelegation(id, args);
@@ -62,7 +68,7 @@ export class HostedMimiDispatch {
     private readonly projection: PetDispatchOptions["aggregator"],
     private readonly replies: Pick<
       Parameters<typeof runMimiGatewayTurn>[1],
-      "render" | "chat" | "admitTyping"
+      "render" | "chat" | "admitTyping" | "promptHash"
     >,
     private readonly runTask: (command: MimiTaskCommand, signal?: AbortSignal) => Promise<unknown>,
     private readonly runRecord: (command: MimiRecordCall, signal?: AbortSignal) => Promise<unknown>,
@@ -70,6 +76,8 @@ export class HostedMimiDispatch {
       command: MimiTurnStorageCommand,
       signal?: AbortSignal,
     ) => Promise<unknown>,
+    private readonly peers: MimiPrivatePeers,
+    private readonly readUserSettings: () => Promise<Record<string, unknown> | null>,
     private readonly externalWork?: PetDispatchOptions["externalWork"],
     private readonly sessionsDirectory?: SessionDirectoryReader,
   ) {}
@@ -200,7 +208,7 @@ export class HostedMimiDispatch {
         worker,
         aggregator: this.projection,
         managerModel: async () => {
-          const settings = await readSettings("user");
+          const settings = await this.readUserSettings();
           const explicit = petChatModelKeyFromSettings(settings);
           if (isPetChatModelKey(explicit) && !parseExternalRuntimeModelKey(explicit)) {
             const resolved = resolveLLMConfigForTag(
@@ -215,7 +223,7 @@ export class HostedMimiDispatch {
         chatInputState: (id, state) => void this.replies.chat.updateQuietly(id, { input: state }),
         voiceContext: async () => {
           const [settings, appearance] = await Promise.all([
-            readSettings("user"),
+            this.readUserSettings(),
             native("appearance")().catch(() => "mimi-sprite"),
           ]);
           const persona = readPetPersonaSettings(petPersonaSettingValue(settings));
@@ -325,7 +333,7 @@ export class HostedMimiDispatch {
               admission(),
             ) as Promise<ReturnType<MimiRecords["memoryRecall"]>>,
             native("remoteContext")(),
-            readSettings("user"),
+            this.readUserSettings(),
           ]);
           return {
             ...memory,
@@ -354,7 +362,7 @@ export class HostedMimiDispatch {
       });
       this.manager = service;
     };
-    const peer: PrivateHostPeer = new PrivateHostPeer(
+    const peer: MimiPrivatePeer = this.peers.connect(
       port,
       (method, args, signal) => {
         if (!Array.isArray(args)) throw Error("Invalid Mimi request");

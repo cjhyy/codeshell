@@ -2,12 +2,26 @@ import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, open, realpath } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve } from "node:path";
-import {
-  assertSafeSessionId,
-  MAX_STAGED_IMAGE_BYTES,
-  stageImageBytes,
-  type InputAttachmentMeta,
-} from "@cjhyy/code-shell-server/storage";
+import type { InputAttachmentMeta } from "@cjhyy/code-shell-pet/host";
+
+/** The Host's attachment staging; it owns the size limit, the id rule and the files. */
+export interface PetAttachmentStore {
+  readonly maxImageBytes: number;
+  /** Throws for an id that cannot name an attachment directory. */
+  assertSessionId(sessionId: unknown): void;
+  stageImage(
+    input: {
+      cwd: string;
+      sessionId: string;
+      name?: string;
+      mime: string;
+      bytes: Uint8Array;
+      origin: "tool";
+    },
+    options: { onPrefixMismatch: "reject" },
+  ): Promise<InputAttachmentMeta>;
+  markSent(cwd: string, sessionId: string, attachments: InputAttachmentMeta[]): Promise<void>;
+}
 
 /** Host-selected metadata, never paths supplied by the delegating model. */
 export interface PetDelegationAttachmentInput {
@@ -48,9 +62,10 @@ async function sourceLocation(cwd: string, sessionId: string, absPath: string) {
 export async function readPetStagedImage(
   source: Pick<PetDelegationAttachmentInput, "cwd" | "sessionId">,
   attachment: InputAttachmentMeta,
+  maxImageBytes: number,
 ): Promise<Buffer> {
   try {
-    return await readVerifiedImage(source, attachment);
+    return await readVerifiedImage(source, attachment, maxImageBytes);
   } catch (error) {
     if (error instanceof PetImageHandoffError) throw error;
     throw new Error("无法读取本轮图片，请重新选择图片后发送。", { cause: error });
@@ -60,6 +75,7 @@ export async function readPetStagedImage(
 async function readVerifiedImage(
   source: Pick<PetDelegationAttachmentInput, "cwd" | "sessionId">,
   attachment: InputAttachmentMeta,
+  maxImageBytes: number,
 ): Promise<Buffer> {
   if (
     attachment.kind !== "image" ||
@@ -69,7 +85,7 @@ async function readVerifiedImage(
     attachment.absPath.includes("\0") ||
     !Number.isSafeInteger(attachment.size) ||
     attachment.size <= 0 ||
-    attachment.size > MAX_STAGED_IMAGE_BYTES ||
+    attachment.size > maxImageBytes ||
     typeof attachment.sha256 !== "string" ||
     !/^[a-f0-9]{64}$/i.test(attachment.sha256) ||
     typeof attachment.mime !== "string"
@@ -118,11 +134,13 @@ export async function preparePetDelegationAttachments(input: {
   cwd: string;
   sessionId: string;
   inputAttachments?: PetDelegationAttachmentInput;
+  store: PetAttachmentStore;
 }): Promise<{ task: string; objectiveLength?: number; attachments: InputAttachmentMeta[] }> {
   const source = input.inputAttachments;
   if (!source) return { task: input.task, attachments: [] };
-  assertSafeSessionId(source.sessionId);
-  assertSafeSessionId(input.sessionId);
+  const { store } = input;
+  store.assertSessionId(source.sessionId);
+  store.assertSessionId(input.sessionId);
   if (
     typeof source.cwd !== "string" ||
     !isAbsolute(source.cwd) ||
@@ -142,12 +160,15 @@ export async function preparePetDelegationAttachments(input: {
     totalBytes += attachment.size;
     if (!Number.isSafeInteger(totalBytes) || totalBytes > MAX_TOTAL_BYTES)
       throw handoffError("selected images exceed the transfer size limit");
-    verified.push({ original: attachment, bytes: await readPetStagedImage(source, attachment) });
+    verified.push({
+      original: attachment,
+      bytes: await readPetStagedImage(source, attachment, store.maxImageBytes),
+    });
   }
   const attachments: InputAttachmentMeta[] = [];
   const targetCwd = verified.length > 0 ? await realpath(input.cwd) : input.cwd;
   for (const { original, bytes } of verified) {
-    const staged = await stageImageBytes(
+    const staged = await store.stageImage(
       {
         cwd: targetCwd,
         sessionId: input.sessionId,
@@ -160,7 +181,11 @@ export async function preparePetDelegationAttachments(input: {
     );
     // Staging may reuse an existing file with this hash prefix. Verify the
     // actual target bytes before launching instead of trusting its filename.
-    await readPetStagedImage({ cwd: targetCwd, sessionId: input.sessionId }, staged);
+    await readPetStagedImage(
+      { cwd: targetCwd, sessionId: input.sessionId },
+      staged,
+      store.maxImageBytes,
+    );
     attachments.push(staged);
   }
   if (attachments.length === 0) return { task: input.task, attachments };

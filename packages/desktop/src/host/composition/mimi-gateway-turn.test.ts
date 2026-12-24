@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { runMimiGatewayTurn, type MimiGatewayTurnDeps } from "./mimi-gateway-turn.js";
 import type { MimiGatewayInput } from "../../shared/mimi-gateway-turn.js";
 import type { PetDispatchCommand, PetDispatchResult } from "../../main/pet/pet-dispatch-service.js";
@@ -43,6 +44,7 @@ function fixture(result: PetDispatchResult) {
         effects.push("sent");
       },
     },
+    promptHash: (text) => createHash("sha256").update(text).digest("hex"),
     render: async ({ baseText }) => ({ text: baseText + " (enriched)", attachments: [] }),
     chat: {
       owner: async (entry) => {

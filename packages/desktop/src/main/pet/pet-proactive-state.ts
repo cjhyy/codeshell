@@ -2,7 +2,7 @@ import type {
   MimiProactiveAccess,
   MimiProactiveChange,
 } from "../../shared/mimi-proactive-state.js";
-import { dlog } from "../desktop-logger.js";
+import { dlog } from "@cjhyy/code-shell-pet/host";
 import {
   quarantineCorruptJson,
   readBoundedJson,

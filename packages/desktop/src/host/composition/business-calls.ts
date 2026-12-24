@@ -1,14 +1,10 @@
 import { claimBusinessCommit } from "@cjhyy/code-shell-core/internal";
+import type { BusinessGrant } from "@cjhyy/code-shell-pet/host";
 import type { ShellBusinessOperations } from "../../shared/shell-business-contracts.js";
 
 export { claimBusinessCommit };
+export type { BusinessGrant } from "@cjhyy/code-shell-pet/host";
 
-export interface BusinessGrant {
-  readonly requestId: string;
-  readonly permit: Int32Array;
-  readonly signal: AbortSignal;
-  assertCurrent(): void;
-}
 type Method<K extends keyof ShellBusinessOperations> = (
   input: ShellBusinessOperations[K]["input"],
   grant: BusinessGrant,

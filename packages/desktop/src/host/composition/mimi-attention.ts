@@ -1,5 +1,5 @@
 import type { HostedMimiProjection } from "./mimi-projection.js";
-import type { BusinessMethods } from "./business-calls.js";
+import type { MimiBusinessMethods } from "./mimi-business-methods.js";
 import { MimiAttentionTracker } from "./mimi-attention-tracker.js";
 import type {
   AttentionReceiptWrite,
@@ -67,7 +67,7 @@ export function hostedMimiAttention(
       await write({ type: "mark", rows: keys.map((key) => ({ key, state })) }, grant.permit);
       tracker.markAcknowledged(keys);
     },
-  } satisfies Pick<BusinessMethods, keyof MimiAttentionOperations>;
+  } satisfies MimiBusinessMethods<MimiAttentionOperations>;
   return {
     methods,
     close() {

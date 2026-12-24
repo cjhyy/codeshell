@@ -7,7 +7,7 @@ import {
   type MimiRouteCall,
   type MimiRouteReply,
 } from "../../shared/mimi-conversation-routes.js";
-import { claimBusinessCommit } from "./business-calls.js";
+import { claimBusinessCommit } from "@cjhyy/code-shell-core/internal";
 
 /** The storage worker serializes every read or change to one route file for this installation. */
 export class StoredMimiConversationRoutes {

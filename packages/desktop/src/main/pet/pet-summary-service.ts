@@ -24,7 +24,7 @@ import {
 import { join } from "node:path";
 import { readPetSummaryInput } from "./pet-summary-input.js";
 import type { PetSummaryStore } from "./pet-summary-store.js";
-import { dlog } from "../desktop-logger.js";
+import { dlog } from "@cjhyy/code-shell-pet/host";
 import { withSessionHelperTrace } from "@cjhyy/code-shell-core/internal";
 
 export interface PetSessionSummary {

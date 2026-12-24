@@ -2,7 +2,6 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ActivityHistoryWorker } from "../../main/activity-history-worker-client.js";
 import { MimiChatLog } from "../../main/pet/mimi-chat-log.js";
 import type { PetDispatchResult } from "../../main/pet/pet-dispatch-service.js";
 import {
@@ -12,7 +11,7 @@ import {
   type MimiChatChange,
   type MimiChatDeliveryUpdate,
 } from "@cjhyy/code-shell-pet/browser";
-import { HostedMimiChat, mimiSegmentDivider } from "./mimi-chat.js";
+import { HostedMimiChat, mimiSegmentDivider, type MimiChatWorker } from "./mimi-chat.js";
 
 const roots: string[] = [];
 afterEach(async () => {
@@ -58,7 +57,7 @@ async function setup(progress: Record<string, Progress> = {}) {
     throw Error(`unexpected ${method}`);
   };
   const chat = new HostedMimiChat({
-    worker: { mimiChat: mimiChat as unknown as ActivityHistoryWorker["mimiChat"] },
+    worker: { mimiChat: mimiChat as unknown as MimiChatWorker["mimiChat"] },
     sessionId: async () => "pet-one",
     changed: (change) => {
       changes.push(change);

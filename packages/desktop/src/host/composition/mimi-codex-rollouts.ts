@@ -9,10 +9,7 @@ import {
   type Stats,
 } from "node:fs";
 import { join } from "node:path";
-import {
-  externalSessionCwdEnabled,
-  type ExternalSessionDiscoveryScope,
-} from "@cjhyy/code-shell-capability-coding/orchestration";
+import type { ExternalSessionReaders, ExternalSessionScope } from "./mimi-external-readers.js";
 import {
   codexLineEvents,
   includeCodexSession,
@@ -107,7 +104,8 @@ function sameFile(before: Stats, after: Stats): boolean {
   );
 }
 
-function readEvidence(rollout: Rollout, deadline: number) {
+function readEvidence(readers: ExternalSessionReaders, rollout: Rollout, deadline: number) {
+  const lineEvents = (line: string) => codexLineEvents(readers, line);
   const fd = openRollout(rollout.file);
   try {
     const stat = fstatSync(fd);
@@ -131,22 +129,23 @@ function readEvidence(rollout: Rollout, deadline: number) {
       const events = Buffer.concat([prefix, suffix])
         .toString("utf8")
         .split("\n")
-        .flatMap(codexLineEvents);
+        .flatMap(lineEvents);
       return { head: events, tail: events, gap: false };
     }
     const head = prefix.toString("utf8").split("\n");
     const tail = suffix.toString("utf8").split("\n");
     head.pop();
     tail.shift();
-    return { head: head.flatMap(codexLineEvents), tail: tail.flatMap(codexLineEvents), gap: true };
+    return { head: head.flatMap(lineEvents), tail: tail.flatMap(lineEvents), gap: true };
   } finally {
     closeSync(fd);
   }
 }
 
 export function readCodexRolloutDirectory(
+  readers: ExternalSessionReaders,
   home: string,
-  scope: ExternalSessionDiscoveryScope,
+  scope: ExternalSessionScope,
   deadline: number,
   include: (identity: RolloutIdentity) => boolean = () => true,
 ) {
@@ -173,7 +172,7 @@ export function readCodexRolloutDirectory(
             if (
               metadata &&
               includeCodexSession(metadata) &&
-              externalSessionCwdEnabled(metadata.cwd, scope) &&
+              readers.externalSessionCwdEnabled(metadata.cwd, scope) &&
               include(metadata)
             )
               rollouts.push(metadata);
@@ -206,7 +205,12 @@ export function readCodexRolloutDirectory(
   return { byThread, incomplete };
 }
 
-export function readCodexThreadEvidence(group: Rollout[], incomplete: boolean, deadline: number) {
+export function readCodexThreadEvidence(
+  readers: ExternalSessionReaders,
+  group: Rollout[],
+  incomplete: boolean,
+  deadline: number,
+) {
   const newest = group[0]!;
   const sameProject = group.filter(({ cwd }) => cwd === newest.cwd);
   const newestTied = group[1]?.stat.mtimeMs === newest.stat.mtimeMs;
@@ -227,7 +231,7 @@ export function readCodexThreadEvidence(group: Rollout[], incomplete: boolean, d
     : retained.map((rollout) => {
         if (performance.now() < deadline) {
           try {
-            const evidence = readEvidence(rollout, deadline);
+            const evidence = readEvidence(readers, rollout, deadline);
             truncated ||= evidence.gap;
             return evidence;
           } catch {

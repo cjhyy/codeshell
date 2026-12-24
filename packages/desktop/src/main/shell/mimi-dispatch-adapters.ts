@@ -9,6 +9,7 @@ import { archivePetSessionsBySelector } from "../pet/pet-session-archive.js";
 import { parseNoticeMedia } from "../pet/pet-notice-types.js";
 import { type SessionBridgeWiring } from "../pet/session-bridge-wiring.js";
 import { createPetExternalRuntime } from "../pet/pet-external-runtime.js";
+import { mimiExternalChatHost } from "./mimi-external-adapters.js";
 import { taskInboxPetView } from "../task-inbox/task-inbox-pet-view.js";
 import type {
   MimiShellOptions,
@@ -66,6 +67,7 @@ export function connectMimiDispatch({
     hostCwd: resolveNoRepoCwd(),
     externalRuntime: createPetExternalRuntime({
       service: () => externalRuntime.control,
+      host: mimiExternalChatHost,
       supportsVision: async (key) => {
         const models = await desktopHost.callBusiness("external-runtime/models", {
           searchPath: process.env.PATH ?? "",

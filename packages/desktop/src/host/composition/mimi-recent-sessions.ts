@@ -3,15 +3,6 @@ import { closeSync, fstatSync, openSync, readSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import {
-  discoverRecentClaudeSessions,
-  discoverRecentCodexSessions,
-  parseClaudeTranscriptLine,
-  parseCodexTranscriptLine,
-  pathWithCommonBins,
-  type ExternalSessionDiscoveryScope,
-  type SessionTailEvent,
-} from "@cjhyy/code-shell-capability-coding/orchestration";
-import {
   type ExternalSessionPageRequest,
   type ExternalSessionPage,
   type MimiRecentExternalSession,
@@ -22,6 +13,13 @@ import {
   MIMI_RECENT_RANGES,
   recentRangeStart,
 } from "@cjhyy/code-shell-pet/browser";
+import type {
+  ExternalSessionCandidate as Candidate,
+  ExternalSessionDiscovery,
+  ExternalSessionEvent,
+  ExternalSessionReaders,
+  ExternalSessionScope,
+} from "./mimi-external-readers.js";
 
 /** Rows kept per source. CodeShell's own runs are excluded before this limit applies. */
 export const MIMI_RECENT_SESSION_LIMIT = 30;
@@ -83,22 +81,26 @@ export function codexTitleText(text: string): string {
 }
 
 /** One Codex rollout line as the session's own events. */
-export function codexLineEvents(line: string): SessionTailEvent[] {
+export function codexLineEvents(
+  readers: Pick<ExternalSessionReaders, "parseCodexTranscriptLine">,
+  line: string,
+): ExternalSessionEvent[] {
   const record = parseObject(line);
   const payload = record?.payload as Record<string, unknown> | undefined;
   // An interrupted turn writes turn_aborted instead of task_complete.
   if (record?.type === "event_msg" && payload?.type === "turn_aborted")
     return [{ type: "turn_end", reason: "aborted" }];
-  return parseCodexTranscriptLine(line).flatMap((event): SessionTailEvent[] => {
+  return readers.parseCodexTranscriptLine(line).flatMap((event): ExternalSessionEvent[] => {
     if (event.type !== "user") return [event];
     const text = codexTitleText(event.text);
     return text ? [{ ...event, text }] : [];
   });
 }
 
-export type MimiRecentScopes = Record<MimiRecentSource, ExternalSessionDiscoveryScope | null>;
+export type MimiRecentScopes = Record<MimiRecentSource, ExternalSessionScope | null>;
 
 export interface MimiRecentSessionsOptions {
+  readers: ExternalSessionReaders;
   sinceDays: MimiRecentRange;
   /** null disables a source entirely; a scope applies the existing visibility rules. */
   scopes: MimiRecentScopes;
@@ -189,7 +191,7 @@ export interface TailSummary {
   turnOpen: boolean;
 }
 
-export function summarizeTail(events: readonly SessionTailEvent[]): TailSummary {
+export function summarizeTail(events: readonly ExternalSessionEvent[]): TailSummary {
   let latest: TailSummary["latest"];
   let turnOpen = false;
   for (const event of events) {
@@ -213,7 +215,10 @@ export function claudeTitleText(text: string): string {
 }
 
 /** One Claude Code transcript line as the session's own events. */
-export function claudeLineEvents(line: string): SessionTailEvent[] {
+export function claudeLineEvents(
+  readers: Pick<ExternalSessionReaders, "parseClaudeTranscriptLine">,
+  line: string,
+): ExternalSessionEvent[] {
   const record = parseObject(line);
   // Sub-agent turns, compaction summaries and meta records are not the session's own progress.
   if (
@@ -223,7 +228,7 @@ export function claudeLineEvents(line: string): SessionTailEvent[] {
     record?.isMeta === true
   )
     return [];
-  return parseClaudeTranscriptLine(line).flatMap((event): SessionTailEvent[] => {
+  return readers.parseClaudeTranscriptLine(line).flatMap((event): ExternalSessionEvent[] => {
     if (event.type !== "user") return [event];
     if (CLAUDE_CLI_ECHO.some((prefix) => event.text.startsWith(prefix))) return [];
     const text = claudeTitleText(event.text);
@@ -264,10 +269,13 @@ export function parseClaudeAgents(stdout: string): Map<string, ClaudeLiveState> 
 }
 
 /** Bounded `claude agents --json`; a missing or slow CLI yields no live states. */
-export function runClaudeAgents(timeoutMs = AGENTS_TIMEOUT_MS): Promise<string> {
+export function runClaudeAgents(
+  readers: Pick<ExternalSessionReaders, "pathWithCommonBins">,
+  timeoutMs = AGENTS_TIMEOUT_MS,
+): Promise<string> {
   return new Promise((resolve, reject) => {
     const child = spawn("claude", ["agents", "--json"], {
-      env: { ...process.env, PATH: pathWithCommonBins() },
+      env: { ...process.env, PATH: readers.pathWithCommonBins() },
       stdio: ["ignore", "pipe", "ignore"],
     });
     const chunks: Buffer[] = [];
@@ -306,23 +314,22 @@ function sortByActivity(rows: MimiRecentExternalSession[]): MimiRecentExternalSe
   );
 }
 
-type Candidate = ReturnType<typeof discoverRecentCodexSessions>[number];
-type Discovery = NonNullable<Parameters<typeof discoverRecentCodexSessions>[0]>;
 type Homes = Pick<MimiRecentSessionsOptions, "claudeHome" | "codexHome">;
+type Reading = Homes & Pick<MimiRecentSessionsOptions, "readers">;
 const externalSources = {
   claude: {
-    discover: discoverRecentClaudeSessions,
+    discover: "discoverRecentClaudeSessions",
     include: includeClaudeSession,
     title: claudeTitleText,
     events: claudeLineEvents,
   },
   codex: {
-    discover: discoverRecentCodexSessions,
+    discover: "discoverRecentCodexSessions",
     include: includeCodexSession,
     title: codexTitleText,
     events: codexLineEvents,
   },
-};
+} as const;
 
 export function mimiExternalHome(source: MimiRecentSource, homes: Homes): string {
   return (source === "codex" ? homes.codexHome : homes.claudeHome) ?? join(homedir(), `.${source}`);
@@ -330,12 +337,12 @@ export function mimiExternalHome(source: MimiRecentSource, homes: Homes): string
 
 export function discoverMimiExternalSessions(
   source: MimiRecentSource,
-  scope: ExternalSessionDiscoveryScope,
-  homes: Homes,
-  query: Discovery,
+  scope: ExternalSessionScope,
+  options: Reading,
+  query: ExternalSessionDiscovery,
 ): Candidate[] {
   const adapter = externalSources[source];
-  return adapter.discover(
+  return options.readers[adapter.discover](
     {
       ...query,
       include: (session, time) =>
@@ -345,7 +352,7 @@ export function discoverMimiExternalSessions(
         session.sessionId !== ".." &&
         (query.include?.(session, time) ?? true),
     },
-    mimiExternalHome(source, homes),
+    mimiExternalHome(source, options),
     scope,
   );
 }
@@ -361,10 +368,11 @@ export function uniqueMimiExternalSessions(candidates: Candidate[]): Candidate[]
 }
 
 export function mimiExternalEvents(
+  readers: ExternalSessionReaders,
   source: MimiRecentSource,
   lines: readonly string[],
-): SessionTailEvent[] {
-  return lines.flatMap(externalSources[source].events);
+): ExternalSessionEvent[] {
+  return lines.flatMap((line) => externalSources[source].events(readers, line));
 }
 
 export function mimiExternalRow(
@@ -388,7 +396,7 @@ export function mimiExternalRow(
 
 async function readSource(
   source: MimiRecentSource,
-  scope: ExternalSessionDiscoveryScope,
+  scope: ExternalSessionScope,
   options: MimiRecentSessionsOptions,
   sinceMs: number,
   now: number,
@@ -404,7 +412,9 @@ async function readSource(
   const rows = uniqueMimiExternalSessions(kept).map((session) => {
     let tail: TailSummary = { turnOpen: false };
     try {
-      tail = summarizeTail(mimiExternalEvents(source, readTailLines(session.file)));
+      tail = summarizeTail(
+        mimiExternalEvents(options.readers, source, readTailLines(session.file)),
+      );
     } catch {
       // A transcript removed after discovery keeps its listing.
     }
@@ -420,7 +430,7 @@ async function readSource(
     return row;
   });
   if (source === "claude" && options.liveStatus !== false) {
-    const live = await (options.claudeAgents ?? (() => runClaudeAgents()))()
+    const live = await (options.claudeAgents ?? (() => runClaudeAgents(options.readers)))()
       .then(parseClaudeAgents)
       .catch(() => new Map<string, ClaudeLiveState>());
     for (const row of rows) {
@@ -455,7 +465,7 @@ export async function readMimiRecentSessions(
   };
   const read = async (
     source: MimiRecentSource,
-    run: (scope: ExternalSessionDiscoveryScope) => Promise<MimiRecentExternalSession[]>,
+    run: (scope: ExternalSessionScope) => Promise<MimiRecentExternalSession[]>,
   ) => {
     const scope = options.scopes[source];
     if (!scope) return;
@@ -480,7 +490,7 @@ export async function readMimiRecentSessions(
 export function externalSessionPage(
   request: ExternalSessionPageRequest,
   scopes: MimiRecentScopes,
-  homes: { claudeHome?: string; codexHome?: string } = {},
+  options: Reading,
 ): ExternalSessionPage {
   const { source, before, skipped = 0 } = request;
   const scope = scopes[source];
@@ -489,13 +499,13 @@ export function externalSessionPage(
   let ties = 0;
   const afterCursor = (time: number) =>
     before === undefined || time < before || (time === before && ++ties > skipped);
-  const found = discoverMimiExternalSessions(source, scope, homes, {
+  const found = discoverMimiExternalSessions(source, scope, options, {
     limit: size + 1,
     include: (_session, time) => afterCursor(time),
   });
   const names =
     source === "codex" && found.length
-      ? readCodexThreadNames(mimiExternalHome(source, homes))
+      ? readCodexThreadNames(mimiExternalHome(source, options))
       : undefined;
   const page = found.slice(0, size);
   const sessions = page.map((session) => mimiExternalRow(source, session, names));

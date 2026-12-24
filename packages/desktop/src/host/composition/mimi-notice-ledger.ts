@@ -7,7 +7,7 @@ import {
   type NoticeLedgerCall,
   type NoticeLedgerReply,
 } from "../../shared/mimi-notice-ledger.js";
-import { claimBusinessCommit } from "./business-calls.js";
+import { claimBusinessCommit } from "@cjhyy/code-shell-core/internal";
 
 export class StoredMimiNoticeLedger {
   private readonly permits = new AsyncLocalStorage<Int32Array>();

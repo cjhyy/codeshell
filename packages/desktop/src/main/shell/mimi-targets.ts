@@ -12,6 +12,7 @@ import { resolveExternalRuntimeStartWorkspace } from "../external-runtime-start-
 import { PetExecutionDirectory } from "../pet/pet-execution-directory.js";
 import { getTrustCachedSync } from "../trust-store.js";
 import { readSettings } from "../settings-service.js";
+import { mimiProfileRules } from "./mimi-external-adapters.js";
 import type { NativeMimiHost } from "./mimi-shell-types.js";
 
 export async function mimiDelegatedPermission(cwd: string) {
@@ -28,6 +29,7 @@ export function mimiExecutionDirectory(
   noWorkspaceCwd: string,
 ) {
   return new PetExecutionDirectory({
+    profileRules: mimiProfileRules,
     projects,
     noWorkspaceCwd,
     state: (id) => sessions.readSessionState(id),

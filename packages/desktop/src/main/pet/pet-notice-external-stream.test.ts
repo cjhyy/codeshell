@@ -24,6 +24,7 @@ import {
   ExternalRunEnvelope,
   externalRunTrigger,
   ExternalRuntimeMirror,
+  persistedGoalAttention,
 } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import {
   ExternalRuntimeService,
@@ -177,7 +178,10 @@ function noticeHarness(readsPersistedGoals = false): Harness {
       ? {
           externalGoals: externalGoalNoticeSource({
             sessionsRootDir: sessionsRoot(),
-            readState: (id) => new SessionManager().readSessionState(id),
+            readAttention: (id) => {
+              const state = new SessionManager().readSessionState(id);
+              return state && { attention: persistedGoalAttention(state) };
+            },
             isRunning: (id) => mirror.isSessionRunning(id),
           }),
         }

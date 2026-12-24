@@ -7,7 +7,7 @@ import {
   type SessionDirectoryReader,
 } from "@cjhyy/code-shell-pet/disclosure";
 import { MAX_RUNTIME_CONTEXT_LENGTH, serializePetWorldJson } from "@cjhyy/code-shell-pet/protocol";
-import { isDesktopSessionId } from "../../shared/disk-session-query.js";
+import { isClientSessionId } from "@cjhyy/code-shell-core/browser/session";
 import {
   MAX_MIMI_SESSION_REFERENCES,
   mimiSessionReferenceKey,
@@ -26,7 +26,7 @@ export function parseMimiSessionSelection(value: unknown): MimiSessionSelection 
   const { petSessionId, references, ...extras } = record(value);
   if (
     Object.keys(extras).length ||
-    !isDesktopSessionId(petSessionId) ||
+    !isClientSessionId(petSessionId) ||
     !Array.isArray(references) ||
     !references.length ||
     references.length > MAX_MIMI_SESSION_REFERENCES
@@ -40,7 +40,7 @@ export function parseMimiSessionSelection(value: unknown): MimiSessionSelection 
       (source !== "codeshell" && source !== "claude" && source !== "codex") ||
       typeof sessionId !== "string" ||
       (source === "codeshell"
-        ? !isDesktopSessionId(sessionId)
+        ? !isClientSessionId(sessionId)
         : !/^[A-Za-z0-9_.-]{1,256}$/u.test(sessionId) || sessionId === "." || sessionId === "..")
     )
       throw new Error("invalid Mimi session reference");

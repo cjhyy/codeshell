@@ -31,6 +31,7 @@ import {
   type FocusSegmentSession,
 } from "./focus-digest-segments.js";
 import type { FocusNativeSession } from "./focus-native-sessions.js";
+import { externalSessionReaders } from "./external-session-readers.js";
 import {
   claudeLineEvents,
   claudeTitleText,
@@ -408,7 +409,7 @@ export async function readFocusDigests(options: FocusDigestOptions): Promise<Foc
         claudeHome,
         options.scopes.claude!,
       ),
-    claudeLineEvents,
+    (line) => claudeLineEvents(externalSessionReaders, line),
     (session) => withoutOpenValue(session.firstMessage, claudeTitleText(session.firstMessage)),
   );
   const codexHome = options.codexHome ?? join(homedir(), ".codex");
@@ -421,7 +422,7 @@ export async function readFocusDigests(options: FocusDigestOptions): Promise<Foc
         codexHome,
         options.scopes.codex!,
       ),
-    codexLineEvents,
+    (line) => codexLineEvents(externalSessionReaders, line),
     (session) =>
       (names ??= readCodexThreadNames(codexHome)).get(session.sessionId) ||
       withoutOpenValue(session.firstMessage, codexTitleText(session.firstMessage)),

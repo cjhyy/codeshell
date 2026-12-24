@@ -1,4 +1,3 @@
-import type { ActivityHistoryWorker } from "../../main/activity-history-worker-client.js";
 import {
   mimiRunEnding,
   mimiTurnRows,
@@ -15,11 +14,21 @@ import type {
   MimiChatPage,
   MimiChatPatch,
   MimiChatReadInput,
+  MimiChatWorkerOperations,
 } from "@cjhyy/code-shell-pet/browser";
 import type { MimiWorkCommand, MimiWorkSnapshot } from "../../shared/mimi-work-memory.js";
-import type { BusinessMethods } from "./business-calls.js";
+import type { MimiBusinessMethods } from "./mimi-business-methods.js";
 
 type ChatResult = { lines: MimiChatLine[] };
+
+/** The owner of Mimi's chat log. */
+export interface MimiChatWorker {
+  mimiChat<K extends keyof MimiChatWorkerOperations>(
+    method: K,
+    input: MimiChatWorkerOperations[K]["input"],
+    permit?: Int32Array,
+  ): Promise<MimiChatWorkerOperations[K]["result"]>;
+}
 
 /**
  * The divider a turn adds when it opened a new topic segment: it sits right
@@ -62,7 +71,7 @@ export interface MimiTurnEnd {
 export class HostedMimiChat {
   constructor(
     private readonly deps: {
-      worker: Pick<ActivityHistoryWorker, "mimiChat">;
+      worker: MimiChatWorker;
       /** The current Mimi Session: the only one with a visible chat. */
       sessionId(): Promise<string>;
       changed(change: MimiChatChange): void;
@@ -143,7 +152,7 @@ export class HostedMimiChat {
     }
   }
 
-  methods(): Pick<BusinessMethods, keyof MimiChatOperations> {
+  methods(): MimiBusinessMethods<MimiChatOperations> {
     return {
       "mimi/chat.append": (input, grant) =>
         this.append(Array.isArray(input?.entries) ? input.entries : [], grant.permit),

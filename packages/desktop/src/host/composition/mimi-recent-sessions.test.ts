@@ -8,6 +8,8 @@ import { PET_MANAGER_TOOL_CATALOG } from "@cjhyy/code-shell-pet/capability";
 import { sessionSelectorId } from "@cjhyy/code-shell-pet/disclosure";
 import { PetStateAggregator } from "../../main/pet/pet-state-aggregator.js";
 import type { ListSessions } from "../../shared/disk-session-query.js";
+import { externalSessionReaders } from "./external-session-readers.js";
+import { readFocusDigests } from "./focus-digests.js";
 import { hostedMimiSessionDirectory } from "./mimi-session-directory-host.js";
 import { createMimiExternalActivity } from "./mimi-external-activity.js";
 import {
@@ -163,6 +165,7 @@ describe("readMimiRecentSessions", () => {
       );
       let agentCalls = 0;
       const snapshot = await readMimiRecentSessions({
+        readers: externalSessionReaders,
         sinceDays: 1,
         scopes: { claude: everywhere, codex: everywhere },
         now: NOW,
@@ -229,6 +232,7 @@ describe("readMimiRecentSessions", () => {
       );
       const scopes: MimiRecentScopes = { claude: null, codex: everywhere };
       const snapshot = await readMimiRecentSessions({
+        readers: externalSessionReaders,
         sinceDays: 1,
         scopes,
         now: NOW,
@@ -244,6 +248,7 @@ describe("readMimiRecentSessions", () => {
         ["dddddddd-dddd-4ddd-8ddd-dddddddddddd", undefined],
       ]);
       const week = await readMimiRecentSessions({
+        readers: externalSessionReaders,
         sinceDays: 7,
         scopes,
         now: NOW,
@@ -286,6 +291,7 @@ describe("readMimiRecentSessions", () => {
         true,
       );
       const snapshot = await readMimiRecentSessions({
+        readers: externalSessionReaders,
         sinceDays: 1,
         scopes: { claude: everywhere, codex: everywhere },
         now: NOW,
@@ -313,6 +319,7 @@ describe("readMimiRecentSessions", () => {
         "aborted",
       );
       const snapshot = await readMimiRecentSessions({
+        readers: externalSessionReaders,
         sinceDays: 1,
         scopes: { claude: null, codex: everywhere },
         now: NOW,
@@ -348,6 +355,7 @@ describe("readMimiRecentSessions", () => {
       );
       const read = (sinceDays: 1 | 3) =>
         readMimiRecentSessions({
+          readers: externalSessionReaders,
           sinceDays,
           scopes: { claude: null, codex: everywhere },
           now: earlyMorning,
@@ -370,6 +378,7 @@ describe("readMimiRecentSessions", () => {
     try {
       claudeSession(f.claudeHome, "44444444-4444-4444-8444-444444444444", "cli", NOW - 60_000);
       const snapshot = await readMimiRecentSessions({
+        readers: externalSessionReaders,
         sinceDays: 1,
         scopes: { claude: everywhere, codex: null },
         now: NOW,
@@ -443,13 +452,21 @@ test("the mobile drawer pages older CLI sessions across identical activity times
       const id = "aaaaaaaa-aaaa-4aaa-8aaa-" + String(i).padStart(12, "0");
       codexSession(f.codexHome, id, i === 0 ? "codeshell" : "Codex Desktop", NOW, false);
     }
-    const first = externalSessionPage({ source: "codex" }, scopes, f);
+    const first = externalSessionPage({ source: "codex" }, scopes, {
+      ...f,
+      readers: externalSessionReaders,
+    });
     expect(first.sessions).toHaveLength(40);
-    const last = externalSessionPage(first.next!, scopes, f);
+    const last = externalSessionPage(first.next!, scopes, {
+      ...f,
+      readers: externalSessionReaders,
+    });
     expect(last.sessions).toHaveLength(2);
     expect(last.next).toBeNull();
     expect(new Set([...first.sessions, ...last.sessions].map((s) => s.sessionId)).size).toBe(42);
-    expect(externalSessionPage({ source: "claude" }, scopes, f)).toEqual({
+    expect(
+      externalSessionPage({ source: "claude" }, scopes, { ...f, readers: externalSessionReaders }),
+    ).toEqual({
       enabled: false,
       sessions: [],
       next: null,
@@ -485,14 +502,21 @@ test("Claude sessions show their last message time and still page by file time",
         NOW - i * 60_000,
       );
     }
-    const first = externalSessionPage({ source: "claude" }, scopes, f);
-    const rest = externalSessionPage(first.next!, scopes, f);
+    const first = externalSessionPage({ source: "claude" }, scopes, {
+      ...f,
+      readers: externalSessionReaders,
+    });
+    const rest = externalSessionPage(first.next!, scopes, {
+      ...f,
+      readers: externalSessionReaders,
+    });
     const rows = [...first.sessions, ...rest.sessions];
     expect(rest.next).toBeNull();
     expect(new Set(rows.map((row) => row.sessionId)).size).toBe(42);
     for (const row of rows) expect(row.lastActiveAt).toBe(said(Number(row.sessionId.slice(-12))));
 
     const snapshot = await readMimiRecentSessions({
+      readers: externalSessionReaders,
       scopes,
       sinceDays: 7,
       now: NOW,
@@ -556,6 +580,8 @@ test("workbench and Sessions share source identities, current scope and read-onl
     let projectOff = false;
     let claudeOn = true;
     const activity = createMimiExternalActivity({
+      readers: externalSessionReaders,
+      readDigests: readFocusDigests,
       recentOptions: {
         ...f,
         now: NOW,
@@ -729,6 +755,8 @@ test("Sessions shares bounded Codex rollout evidence across search and describe"
     const other = join(f.root, "outside");
     let otherVisible = false;
     const activity = createMimiExternalActivity({
+      readers: externalSessionReaders,
+      readDigests: readFocusDigests,
       recentOptions: { codexHome: f.codexHome, claudeHome: f.claudeHome, liveStatus: false },
       readSettings: (cwd, scope) =>
         scope === "project" && (cwd === project || (otherVisible && cwd === other))
@@ -965,6 +993,8 @@ describe("Codex rollout metadata first line", () => {
           write(file, content, file === newer ? NOW : NOW - 99_000);
 
         const activity = createMimiExternalActivity({
+          readers: externalSessionReaders,
+          readDigests: readFocusDigests,
           recentOptions: { ...f, now: NOW, liveStatus: false },
           readSettings: (_cwd, scope) =>
             scope === "project"

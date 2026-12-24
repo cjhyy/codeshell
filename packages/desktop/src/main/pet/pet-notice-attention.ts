@@ -1,4 +1,4 @@
-import type { PetIpcAttention } from "./pet-ipc.js";
+import type { PetIpcAttention } from "@cjhyy/code-shell-pet/host";
 
 const MAX_VIEWED_SESSIONS = 500;
 

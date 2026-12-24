@@ -18,6 +18,7 @@ import {
   settle,
   upsertArgs,
   type Harness,
+  type NoticeWiringOverrides,
 } from "./test-utils/notice-wiring-harness.js";
 
 let current: Harness | undefined;
@@ -127,7 +128,7 @@ describe("decision prompts through the router", () => {
   });
 
   /** Stop this run (stores flushed) and start the next one on the same files. */
-  async function restart(overrides: Partial<PetNoticeWiringDeps> = {}): Promise<void> {
+  async function restart(overrides: NoticeWiringOverrides = {}): Promise<void> {
     await current!.wiring.flush();
     current!.wiring.dispose();
     current = harness(overrides);
@@ -209,7 +210,7 @@ describe("decision prompts through the router", () => {
     const presence = { present: true };
     const focus = new EventEmitter();
     const timers = fakeTimers();
-    const overrides: Partial<PetNoticeWiringDeps> = {
+    const overrides: NoticeWiringOverrides = {
       presence: {
         getSystemIdleTimeSec: () => (presence.present ? idle.sec : 3_600),
         hasFocusedWindow: () => presence.present,

@@ -2,7 +2,6 @@ import { PetNotificationSettingsSchema } from "@cjhyy/code-shell-pet/settings";
 import type { PetNotificationSettingsView } from "@cjhyy/code-shell-pet/browser";
 import { DEFAULT_MAX_P0_PER_HOUR, DEFAULT_MAX_PER_HOUR } from "./pet-notice-policy.js";
 import { errorText, type NoticeRouterSettings } from "./pet-notice-types.js";
-import { DEFAULT_PRESENCE_IDLE_SEC } from "./pet-presence.js";
 
 /** Notification preferences read from `settings.pet.notifications` (all optional). */
 export interface PetNotificationSettings
@@ -18,6 +17,8 @@ export const DEFAULT_QUIET_HOURS = { start: "23:00", end: "08:30" } as const;
 /** Owner decision (2026-11-11): briefs and the heartbeat are off until switched on. */
 export const DEFAULT_BRIEF_TIMES = { morning: "09:00", evening: "18:30" } as const;
 export const DEFAULT_ACTIVE_HOURS = { start: "09:00", end: "22:00" } as const;
+/** Default idle threshold: two minutes without input means the owner stepped away. */
+export const DEFAULT_PRESENCE_IDLE_SEC = 120;
 const DEFAULT_MERGE_WINDOW_SEC = 600;
 const SETTINGS_TTL_MS = 5_000;
 

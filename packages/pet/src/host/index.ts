@@ -1,0 +1,50 @@
+/**
+ * Mimi services a Host loads into its own process.
+ *
+ * They never import Desktop, Electron, the Host/Server packages or the coding
+ * capability. The loading Host passes those in and installs the log sink.
+ */
+export type {
+  BusinessGrant,
+  DesktopNotificationInput,
+  DiskSessionMeta,
+  GatewayControlEventAttachment,
+  GatewayControlEventInput,
+  HostActionHandler,
+  HostWorkerRequestOptions,
+  ImGatewayChannel,
+  ImGatewayOwnerChannel,
+  ImGatewayOwnerChannelReadiness,
+  ImGatewayOwnerTarget,
+  ImNoticeOwner,
+  InjectMobileRun,
+  InputAttachmentMeta,
+  ListSessions,
+  MimiCronCalls,
+  MimiPrivatePeer,
+  MimiPrivatePeers,
+  MobileRemoteGatewayStatus,
+  MobileRunAcceptance,
+  MobileRunBridge,
+  MobileRunRequest,
+  ParsedWorkerLine,
+  PetAttentionEvent,
+  PetAttentionSnapshot,
+  PetChatControlAttachment,
+  PetChatControlAttachmentKind,
+  PetChatControlChannelCapabilities,
+  PetChatControlGatewayChannel,
+  PetChatControlRequest,
+  PetChatControlResult,
+  PetIpcAttention,
+  PetNavigationRequest,
+  PetPeek,
+  PrivatePort,
+  SessionRouteControlRequest,
+  TaskInboxPetView,
+  TaskInboxPetViewOptions,
+  TaskInboxSource,
+  TaskInboxStatus,
+  WorkerFrameMeta,
+} from "./host-contracts.js";
+export { dlog, installMimiLog, type MimiLog } from "./log.js";

@@ -9,6 +9,7 @@ import { PrivateHostPeer, type PrivatePort } from "../../host/native-peer.js";
 import type {
   DispatchConfiguration,
   MimiDispatchService,
+  MimiNativeMethods,
   NativeMimiServices,
 } from "../../shared/mimi-dispatch.js";
 import type { PetDispatchCommand, PetHostActionExecutor } from "../pet/pet-dispatch-service.js";
@@ -27,7 +28,7 @@ function reverseMethods(
   gates: Map<string, string>,
   gateway: Map<string, MimiGatewayNative>,
   peer: () => PrivateHostPeer,
-) {
+): MimiNativeMethods {
   const turn = (id: string) => {
     const bound = gateway.get(id);
     if (!bound) throw Error("Mimi gateway turn expired");
@@ -101,7 +102,6 @@ function reverseMethods(
 type MimiPrivateCalls = MimiDispatchService & {
   gatewayTurn(input: MimiGatewayInput, token: string): Promise<MimiGatewayResult>;
 };
-export type MimiNativeMethods = ReturnType<typeof reverseMethods>;
 export class NativeMimiDispatch implements MimiDispatchService {
   private services?: NativeMimiServices;
   private peer?: PrivateHostPeer;

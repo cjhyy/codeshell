@@ -22,6 +22,8 @@ export function mimiWorkerText(result: unknown): string {
 export interface MimiGatewayTurnDeps {
   manager: Pick<PetDispatchService, "getSessionId" | "dispatch"> &
     Partial<Pick<PetDispatchService, "takeAbsorbingTurn">>;
+  /** The Host's stable text hash behind an IM message's id. */
+  promptHash(text: string): string;
   admitTyping?(id: string, origin: NonNullable<MimiGatewayInput["origin"]>): void;
   native: {
     [K in keyof MimiGatewayNative]: (...args: Parameters<MimiGatewayNative[K]>) => Promise<void>;
@@ -53,7 +55,7 @@ export async function runMimiGatewayTurn(
   if (input.entrance === "mobile-app") return runMobileAppTurn(input, deps);
   const { origin, attachments } = input;
   const channel = mimiGatewayChannel(origin);
-  const clientMessageId = mimiGatewayMessageId(origin);
+  const clientMessageId = mimiGatewayMessageId(origin, deps.promptHash);
   const owned = chatAttachments(attachments);
   await deps.chat.owner({
     id: clientMessageId,

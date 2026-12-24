@@ -1,4 +1,4 @@
-import type { ImGatewayOwnerChannel } from "../im-gateway-service.js";
+import type { ImGatewayOwnerChannel } from "@cjhyy/code-shell-pet/host";
 import type { PetDeliveryResolver } from "./pet-delivery-plan.js";
 import type { PetExternalDecisions } from "./pet-notice-external-decisions.js";
 import type { ImDecisionDeliveryResolver } from "./pet-im-decisions.js";

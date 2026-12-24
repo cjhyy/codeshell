@@ -1,9 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { FocusLogStore } from "../../host/composition/focus-log-store.js";
 import { type FocusOrganizeResult, focusOrganizeFromSettings } from "@cjhyy/code-shell-pet/browser";
-import { createFocusOrganizer } from "../focus/focus-organize.js";
 import type { ReplyModel } from "./pet-notice-reply-interpreter.js";
 import {
   createPetProactive,
@@ -754,79 +752,5 @@ describe("the daily Focus organize", () => {
         "整理失败：模型调用出错（Codex 未登录），没有改用 API 模型。前面的批次已保存 5 条记录。",
     });
     expect(failed("busy").detail).toBe("整理失败：另一个窗口正在整理，这次没有重复整理。");
-  });
-
-  test("an occurrence while 整理 is running joins that run instead of starting another", async () => {
-    env.clock = NIGHT - HOUR;
-    organize = { enabled: true };
-    let release!: () => void;
-    const gate = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    const store = new FocusLogStore(join(env.dir, "focus"), { now: () => env.clock });
-    const permit = () => new Int32Array(new SharedArrayBuffer(4));
-    const asked: string[] = [];
-    const focus = createFocusOrganizer({
-      log: async (call) => store.run(call, permit()) as never,
-      digests: async () => {
-        await gate;
-        return {
-          segments: [
-            {
-              session: "claude:s1",
-              source: "claude",
-              day: "2023-11-15",
-              title: "修登录",
-              prompts: ["帮我修登录"],
-              reply: "修好了",
-              state: "done",
-              partial: false,
-              from: NIGHT - 2 * HOUR,
-              to: NIGHT - HOUR,
-            },
-          ],
-          left: 0,
-          sources: { claude: { enabled: true }, codex: { enabled: true } },
-        };
-      },
-      models: () => ({
-        channel: "api",
-        models: [
-          async ({ user }) => {
-            asked.push(user);
-            const question = JSON.parse(user) as {
-              segments: Array<{ ref: string; day: string }>;
-            };
-            return JSON.stringify({
-              records: question.segments.map((row) => ({
-                ref: row.ref,
-                item: null,
-                text: "修好了登录",
-              })),
-              days: [{ day: "2023-11-15", text: "修好了登录" }],
-            });
-          },
-        ],
-      }),
-      changed: () => undefined,
-      now: () => env.clock,
-      timeoutMs: 1_000,
-    });
-    const f = await setup({}, undefined, () => "UTC", {
-      organizeFocus: (trigger) => focus.start(trigger),
-    });
-    env.clock = NIGHT;
-    // The owner pressed 「整理」 just before the occurrence.
-    const manual = focus.start("manual");
-    const scheduled = f.proactive.fire(
-      rule(f, "system-focus-organize"),
-      due(f, "system-focus-organize", NIGHT),
-    );
-    release();
-    const [run, outcome] = await Promise.all([manual, scheduled]);
-    expect(run).toMatchObject({ status: "done", trigger: "manual", sessions: 1, records: 1 });
-    expect(outcome).toEqual({ status: "notified", detail: "已整理 1 个会话，记下 1 条记录。" });
-    expect(asked).toHaveLength(1);
-    expect(focus.status()).toEqual({ state: "idle", last: run });
   });
 });

@@ -22,29 +22,10 @@ import {
 import type {
   DesktopPetProjectionEvent,
   DesktopPetProjectionSnapshot,
-  PetNavigationRequest,
 } from "./pet-state-aggregator.js";
 
 export type { NoticeFacts } from "./pet-notice-compose.js";
-
-export interface PetPeek {
-  id: string;
-  title: string;
-  detail: string;
-  receiptKeys: string[];
-  action:
-    | { type: "open_session"; target: PetNavigationRequest }
-    | { type: "open_pet_pending"; count: number };
-}
-
-export type PetAttentionEvent =
-  | { kind: "count"; surfaceablePendingCount: number }
-  | { kind: "peek"; peek: PetPeek }
-  | { kind: "retire"; receiptKeys: string[] };
-
-export interface PetAttentionSnapshot {
-  surfaceablePendingCount: number;
-}
+export type { PetPeek, PetAttentionEvent, PetAttentionSnapshot } from "@cjhyy/code-shell-pet/host";
 
 export interface PetAttentionOptions {
   source: {

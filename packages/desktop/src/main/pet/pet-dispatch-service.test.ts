@@ -5065,6 +5065,8 @@ test("an admitted Mimi chat grants Sessions through the worker loopback only for
 test("the Desktop Host and native Mimi client carry the Sessions grant over the private port", async () => {
   const { HostedMimiDispatch } = await import("../../host/composition/mimi-dispatch.js");
   const { NativeMimiDispatch } = await import("../desktop-host/mimi-dispatch-client.js");
+  const { mimiPrivatePeers } = await import("../../host/native-peer.js");
+  const { readSettings } = await import("../settings-service.js");
   const workerModule = createPetModule();
   const profile = workerModule.engine!.behaviorProfiles!.find(({ id }) => id === "pet")!;
   const sessions = PET_MANAGER_TOOL_CATALOG.find(
@@ -5091,6 +5093,8 @@ test("the Desktop Host and native Mimi client carry the Sessions grant over the 
     },
     async () => ({}),
     async () => [],
+    mimiPrivatePeers,
+    () => readSettings("user"),
     undefined,
     async (query) => {
       reads.push(query);

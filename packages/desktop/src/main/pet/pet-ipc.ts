@@ -7,7 +7,7 @@ import type {
   PetNavigationResult,
 } from "./pet-state-aggregator.js";
 import type { PetDispatchCommand, PetDispatchResult } from "./pet-dispatch-service.js";
-import type { PetAttentionEvent, PetAttentionSnapshot } from "./pet-notice-router.js";
+import type { PetIpcAttention } from "@cjhyy/code-shell-pet/host";
 import {
   type PetLongTaskControlRequest,
   type PetLongTaskControlResult,
@@ -32,6 +32,9 @@ import type { PetFollowUpSummaryRow } from "./pet-follow-up-service.js";
 import { registerPetNoticeIpc, type PetNoticeControls } from "./pet-notice-ipc.js";
 import { parseMimiSessionSelection } from "./pet-session-reference-context.js";
 
+export type { PetIpcAttention } from "@cjhyy/code-shell-pet/host";
+export { PET_CHAT_EVENT_CHANNEL } from "./mimi-chat-broadcast.js";
+
 export const PET_SNAPSHOT_CHANNEL = "pet:get-snapshot";
 export const PET_WORK_MEMORY_CHANNEL = "pet:get-work-memory";
 export const PET_EVENT_CHANNEL = "pet:projection-event";
@@ -41,7 +44,6 @@ export const PET_ATTENTION_SNAPSHOT_CHANNEL = "pet:get-attention";
 export const PET_ATTENTION_EVENT_CHANNEL = "pet:attention-event";
 export const PET_ACTIVE_SESSION_CHANNEL = "pet:set-active-session";
 export const PET_ATTENTION_RECEIPT_CHANNEL = "pet:attention-receipt";
-export const PET_CHAT_EVENT_CHANNEL = "pet:chat-event";
 export const PET_CHAT_READ_CHANNEL = "pet:chat-read";
 export const PET_CHAT_IMAGE_CHANNEL = "pet:chat-image";
 export const PET_WORK_INBOX_SNAPSHOT_CHANNEL = "pet:work-inbox-dismissed-get";
@@ -86,17 +88,6 @@ export interface PetIpcWindowLike {
 
 export interface PetIpcDispatcher {
   dispatch(command: PetDispatchCommand, signal?: AbortSignal): Promise<PetDispatchResult>;
-}
-
-export interface PetIpcAttention {
-  getSnapshot(): PetAttentionSnapshot | Promise<PetAttentionSnapshot>;
-  subscribe(listener: (event: PetAttentionEvent) => void): () => void;
-  setActiveSession(sessionId: string | null, signal?: AbortSignal): void | Promise<void>;
-  markReceipts(
-    keys: readonly string[],
-    state: "seen" | "dismissed",
-    signal?: AbortSignal,
-  ): void | Promise<void>;
 }
 
 export interface PetIpcWorkInbox {

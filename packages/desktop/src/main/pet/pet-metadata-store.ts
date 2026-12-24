@@ -1,4 +1,4 @@
-import { assertSafeSessionId } from "@cjhyy/code-shell-server/storage";
+import { assertClientSessionId } from "@cjhyy/code-shell-core/browser/session";
 import { readBoundedJson } from "./bounded-json-store.js";
 import { randomUUID } from "node:crypto";
 import { mkdir, rename, rm, writeFile } from "node:fs/promises";
@@ -48,7 +48,7 @@ export class PetMetadataStore {
         parsed.petSessionId.startsWith("pet-") &&
         typeof parsed.createdAt === "number"
       ) {
-        assertSafeSessionId(parsed.petSessionId);
+        assertClientSessionId(parsed.petSessionId);
         return parsed as LocalPetMetadata;
       }
       throw new Error("invalid local pet metadata");

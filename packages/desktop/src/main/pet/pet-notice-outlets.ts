@@ -1,8 +1,11 @@
 import { createHash } from "node:crypto";
-import type { DesktopNotificationInput } from "../desktop-notifier.js";
-import type { ImNoticeOwner } from "../../host/im/private-notices.js";
-import type { GatewayControlEventInput } from "../im-gateway-control-server.js";
-import type { ImGatewayOwnerChannel, ImGatewayOwnerTarget } from "../im-gateway-service.js";
+import type {
+  DesktopNotificationInput,
+  GatewayControlEventInput,
+  ImGatewayOwnerChannel,
+  ImGatewayOwnerTarget,
+  ImNoticeOwner,
+} from "@cjhyy/code-shell-pet/host";
 import { usesP0Budget, type ImReadiness } from "./pet-notice-policy.js";
 import {
   errorText,

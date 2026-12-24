@@ -8,10 +8,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ConversationSessionRoute, PetLongTask } from "@cjhyy/code-shell-pet";
 import { PET_RULE_UPSERT_ACTION } from "@cjhyy/code-shell-pet/protocol";
-import type { DesktopNotificationInput } from "../../desktop-notifier.js";
-import type { HostActionHandler } from "../../host-action-dispatch.js";
-import type { GatewayControlEventInput } from "../../im-gateway-control-server.js";
-import type { ImGatewayOwnerChannel } from "../../im-gateway-service.js";
+import type {
+  DesktopNotificationInput,
+  GatewayControlEventInput,
+  HostActionHandler,
+  ImGatewayOwnerChannel,
+} from "@cjhyy/code-shell-pet/host";
 import { collectCurrentImDecisions, PetImDecisions } from "../pet-im-decisions.js";
 import type { NoticeSubmission } from "../pet-notice-router.js";
 import type {
@@ -182,7 +184,24 @@ export interface Harness {
   subscribeProjection(listener: (event: DesktopPetProjectionEvent) => void): () => void;
 }
 
-export function harness(overrides: Partial<PetNoticeWiringDeps> = {}): Harness {
+/** Any dependency of the wiring; of `presence` only the probes, judged by {@link testPresence}. */
+export type NoticeWiringOverrides = Omit<Partial<PetNoticeWiringDeps>, "presence"> & {
+  presence?: Omit<PetNoticeWiringDeps["presence"], "createDetector">;
+};
+
+/** The two presence probes with a plain detector over them (the device's own is Desktop's). */
+export function testPresence(
+  probes: Omit<PetNoticeWiringDeps["presence"], "createDetector">,
+): PetNoticeWiringDeps["presence"] {
+  return {
+    ...probes,
+    createDetector: ({ getSystemIdleTimeSec, hasFocusedWindow, idleSec }) => ({
+      isPresent: () => getSystemIdleTimeSec() < idleSec! && hasFocusedWindow(),
+    }),
+  };
+}
+
+export function harness({ presence, ...overrides }: NoticeWiringOverrides = {}): Harness {
   const sessions = [session(SID)];
   const pending: DesktopPendingDecision[] = [];
   const tasks: PetLongTask[] = [];
@@ -364,7 +383,9 @@ export function harness(overrides: Partial<PetNoticeWiringDeps> = {}): Harness {
     },
     readSettings: () => ({}),
     // Away from the computer: auto notices go to IM.
-    presence: { getSystemIdleTimeSec: () => 3_600, hasFocusedWindow: () => false },
+    presence: testPresence(
+      presence ?? { getSystemIdleTimeSec: () => 3_600, hasFocusedWindow: () => false },
+    ),
     now: () => env.clock,
     log: () => undefined,
     timezoneOffsetMin: () => 0,

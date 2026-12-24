@@ -23,7 +23,7 @@ import type {
   PetAutoDelegation,
   PetDispatchOptions,
   PetHostActionExecution,
-} from "./pet-dispatch-service.js";
+} from "./pet-dispatch-contracts.js";
 
 /**
  * Pure helpers shared by the dispatch service and the manager turns moved

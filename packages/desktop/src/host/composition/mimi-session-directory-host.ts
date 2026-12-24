@@ -5,7 +5,7 @@ import {
   type SessionDirectoryReader,
   type SessionDirectoryReply,
 } from "@cjhyy/code-shell-pet/disclosure";
-import type { ListSessions } from "../../shared/disk-session-query.js";
+import type { ListSessions } from "@cjhyy/code-shell-pet/host";
 import { isMimiCatalogSession } from "../../main/pet/pet-state-aggregator.js";
 import type { MimiSessionDirectoryRead } from "./mimi-session-directory.js";
 

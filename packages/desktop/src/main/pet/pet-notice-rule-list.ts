@@ -8,7 +8,11 @@ import {
   type PetNoticeRuleTarget,
   type PetNoticeRuleUpdate,
   type PetNoticeRuleUpdateResult,
+  type PetNoticesState,
+  type PetNoticeSystemRule,
+  type PetNoticeSystemRulePatch,
   type PetNotificationSettingsView,
+  type PetSessionBellState,
   PET_NOTICE_ENDED_RULES_LIMIT,
   type FocusOrganizeChange,
   type FocusOrganizeSettings,
@@ -45,6 +49,18 @@ type ListedSystemSchedule = (typeof LISTED_SYSTEM_SCHEDULES)[number];
 /** The daily Focus organize: listed with Mimi's rules, switched in `pet.focus.organize`. */
 const FOCUS_ORGANIZE_ID = "system-focus-organize" satisfies SystemScheduleRuleId;
 const ENDED: ReadonlySet<NoticeRule["state"]> = new Set(["spent", "completed", "cancelled"]);
+
+/** What the renderer can see and change about notice rules. */
+export interface PetNoticeControls {
+  getState(): Promise<PetNoticesState>;
+  sessionBell(sessionId: string): Promise<PetSessionBellState>;
+  setSessionBell(sessionId: string, on: boolean): Promise<PetSessionBellState>;
+  setSystemRule(patch: PetNoticeSystemRulePatch): Promise<PetNoticeSystemRule>;
+  /** Pause, resume or cancel one listed rule (optimistic: `expectedVersion`). */
+  updateRule(request: PetNoticeRuleUpdate): Promise<PetNoticeRuleUpdateResult>;
+  /** Rules or notification settings changed; bells and the settings card refetch. */
+  subscribe(listener: () => void): () => void;
+}
 
 export interface NoticeRuleListSource {
   rules: Pick<PetRuleStore, "list" | "systemRule">;

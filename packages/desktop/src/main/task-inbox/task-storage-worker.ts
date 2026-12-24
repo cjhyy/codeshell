@@ -60,10 +60,13 @@ import {
   type CredentialFileCommand,
 } from "@cjhyy/code-shell-core/internal/storage";
 import { serveSessionIndexWorker } from "@cjhyy/code-shell-server/storage";
+import { installMimiLog } from "@cjhyy/code-shell-pet/host";
+import { dlog } from "../desktop-logger.js";
 import { isTaskSource, TASK_SOURCES } from "./task-inbox-types.js";
 import { createTaskInboxStorageHandlers } from "./task-projection-storage.js";
 import { usageIndexCommand } from "../usage-history-service.js";
 
+installMimiLog(dlog);
 const port = workerData?.config?.schedulerPort;
 if (port instanceof MessagePort) attachCronStorage(port);
 const taskRefreshPort = workerData?.config?.taskRefreshPort;

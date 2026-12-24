@@ -1,7 +1,6 @@
 import { basename, join } from "node:path";
 import { SessionManager, SettingsManager } from "@cjhyy/code-shell-core";
-import { assertSafeSessionId } from "@cjhyy/code-shell-server/storage";
-import type { ActivityHistoryWorker } from "../../main/activity-history-worker-client.js";
+import type { BusinessGrant } from "@cjhyy/code-shell-pet/host";
 import { resolveNoRepoCwd } from "@cjhyy/code-shell-core/internal";
 import { allowNativePetAuxiliary } from "../../main/pet/pet-native-extraction-policy.js";
 import {
@@ -12,12 +11,14 @@ import {
 import { createPetSummaryService } from "../../main/pet/pet-summary-service.js";
 import { createPetSummaryStore } from "../../main/pet/pet-summary-store.js";
 import type { MimiFollowUpOperations, MimiFollowUpView } from "../../shared/mimi-follow-ups.js";
-import type { BusinessGrant, BusinessMethods } from "./business-calls.js";
+import type { MimiBusinessMethods } from "./mimi-business-methods.js";
 
 export function hostedMimiFollowUps(options: {
   petDir: string;
   sessionsDir: string;
-  history: Pick<ActivityHistoryWorker, "mimiSummaryInput">;
+  history: { mimiSummaryInput(sessionId: string): Promise<string | null> };
+  /** Throws when an id is not safe to join into a Session path. */
+  assertSessionId(sessionId: string): void;
   sessions(): Promise<readonly PetFollowUpSession[]>;
   managerId(): Promise<string>;
   inbox(grant: BusinessGrant): PetFollowUpInbox;
@@ -49,7 +50,7 @@ export function hostedMimiFollowUps(options: {
     const sessions = await options.sessions();
     for (const row of sessions) {
       if (!row.external && row.terminal?.status === "completed")
-        assertSafeSessionId(row.agentSessionId);
+        options.assertSessionId(row.agentSessionId);
     }
     const id = await options.managerId();
     grant.assertCurrent();
@@ -88,7 +89,7 @@ export function hostedMimiFollowUps(options: {
         await store.flush();
         return result;
       },
-    } satisfies Pick<BusinessMethods, keyof MimiFollowUpOperations>,
+    } satisfies MimiBusinessMethods<MimiFollowUpOperations>,
     close: () => store.flush(),
   };
 }

@@ -6,6 +6,7 @@ import type { MimiChatOperations } from "@cjhyy/code-shell-pet/browser";
 import type { ProjectMigrationOperations } from "./project-migration.js";
 import type { MimiAttentionOperations } from "./mimi-attention.js";
 import type { MimiProjectionOperations } from "./mimi-projection.js";
+import type { MimiRecordOperations, MimiSegmentOperations } from "./mimi-records.js";
 import type { MimiFollowUpOperations } from "./mimi-follow-ups.js";
 import type { GitOperations } from "./git-operations.js";
 import type { LabFileOperations } from "./optimization-lab-project.js";
@@ -50,6 +51,8 @@ export interface ShellBusinessOperations
     MimiChatOperations,
     MimiProjectionOperations,
     MimiFollowUpOperations,
+    MimiRecordOperations,
+    MimiSegmentOperations,
     MarketplaceOperations,
     PluginPackageOperations,
     GitOperations,
@@ -176,10 +179,6 @@ export interface ShellBusinessOperations
     input: import("./mimi-rules.js").MimiRuleCall;
     result: import("./mimi-rules.js").MimiRuleReply;
   };
-  "mimi/turnStorage": {
-    input: import("./mimi-turn-storage.js").MimiTurnStorageCommand;
-    result: unknown;
-  };
   "mimi/tasks": { input: import("./mimi-tasks.js").MimiTaskCommand; result: unknown };
   "mobile/externalSessionPage": {
     input: import("@cjhyy/code-shell-pet/browser").ExternalSessionPageRequest;
@@ -188,25 +187,6 @@ export interface ShellBusinessOperations
   "mimi/recentSessions": Operation<
     import("../main/activity-history-worker-client.js").ActivityHistoryWorker["mimiRecentSessions"]
   >;
-  "mimi/extractionAllowed": { input: Record<string, never>; result: boolean };
-  "mimi/closeSegment": Operation<
-    import("../main/pet/pet-segment-closure-service.js").PetSegmentClosureService["close"]
-  >;
-  "mimi/backfillSegments": {
-    input: {
-      segments: readonly import("../main/pet/pet-segment-closure-service.js").ClosedSegmentDescriptor[];
-      now: number;
-    };
-    result: void;
-  };
-  "mimi/segmentMessages": Operation<
-    import("../main/pet/pet-segment-closure-service.js").PetSegmentClosureService["readSegmentMessages"]
-  >;
-  "mimi/workMemory": {
-    input: import("./mimi-work-memory.js").MimiWorkCommand;
-    result: import("./mimi-work-memory.js").MimiWorkSnapshot;
-  };
-  "mimi/records": { input: import("./mimi-records.js").MimiRecordCall; result: unknown };
   "automation/command": { input: CronCommand; result: unknown };
   "external-runtime/session": {
     input: import("@cjhyy/code-shell-capability-coding/external-runtimes/host").ExternalRuntimeRpc;

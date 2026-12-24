@@ -5,8 +5,10 @@ import {
   isPetChatModelKey,
   petMemoryAutoExtractFromSettings,
 } from "@cjhyy/code-shell-pet/browser";
-import { parseExternalRuntimeModelKey } from "@cjhyy/code-shell-core/browser/session";
-import { isPersistedExternalRuntime } from "../mobile-remote/external-runtime-commands.js";
+import {
+  isPersistedExternalRuntime,
+  parseExternalRuntimeModelKey,
+} from "@cjhyy/code-shell-core/browser/session";
 
 /** Neither an external default nor an actual external turn authorizes native aux spend. */
 export function allowNativePetAuxiliary(

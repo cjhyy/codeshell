@@ -3,6 +3,7 @@ import {
   markAttachmentsSent,
   stageFileBytes,
   stageImageBytes,
+  stablePromptHash,
   type InputAttachmentMeta,
 } from "@cjhyy/code-shell-server/storage";
 import type { PetChatControlRequest, PetChatControlResult } from "../im-gateway-control-server.js";
@@ -37,7 +38,7 @@ async function recordDecisionReply(
     ? mobileApp.clientMessageId && PHONE_MESSAGE_ID.test(mobileApp.clientMessageId)
       ? mobileApp.clientMessageId
       : `mobile-${randomUUID()}`
-    : mimiGatewayMessageId(request.origin);
+    : mimiGatewayMessageId(request.origin, stablePromptHash);
   await options
     .chat([
       {

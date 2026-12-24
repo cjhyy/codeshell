@@ -6,7 +6,7 @@ import type {
   MimiProactiveCommand,
   MimiProactiveReply,
 } from "../../shared/mimi-proactive-state.js";
-import { claimBusinessCommit } from "./business-calls.js";
+import { claimBusinessCommit } from "@cjhyy/code-shell-core/internal";
 
 export function storedMimiProactiveState(petDir: string) {
   const grants = new AsyncLocalStorage<Int32Array>();

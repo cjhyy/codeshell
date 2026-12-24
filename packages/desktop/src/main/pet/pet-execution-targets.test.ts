@@ -8,6 +8,8 @@ import { createPetModule } from "@cjhyy/code-shell-pet/capability";
 import type { ExternalRuntimeControlStartRequest } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { PetExecutionDirectory, type MimiDirectorySource } from "./pet-execution-directory.js";
 import { mimiWorkSubmission } from "./mimi-work-submission.js";
+import { injectMobileRunAndAwaitAcceptance } from "@cjhyy/code-shell-server/mobile-remote";
+import { mimiAttachmentStore, mimiProfileRules } from "../shell/mimi-external-adapters.js";
 import {
   PetWorkDelegationHost,
   petDelegationTaskId,
@@ -81,6 +83,7 @@ function fixture(cwd = "/work") {
     },
   });
   const directory = new PetExecutionDirectory({
+    profileRules: mimiProfileRules,
     projects: async () => projects,
     noWorkspaceCwd: "/none",
     state: () => env.state,
@@ -144,6 +147,8 @@ function fixture(cwd = "/work") {
   });
   const listeners = new Set<(line: string) => void>();
   const launcher = new PetWorkDelegationHost({
+    injectRun: injectMobileRunAndAwaitAcceptance,
+    attachments: mimiAttachmentStore,
     directory,
     noWorkspaceCwd: "/none",
     external: {

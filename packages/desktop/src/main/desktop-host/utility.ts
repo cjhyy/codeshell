@@ -55,7 +55,7 @@ import { hostSessionVisible } from "../../shared/disk-session-query.js";
 import { hostedMimiSegments } from "../../host/composition/mimi-segments.js";
 import { hostedSkills } from "../../host/composition/skills.js";
 import { wechatLoginOperations } from "../../host/composition/wechat-login.js";
-import { electronPrivatePort } from "../../host/native-peer.js";
+import { electronPrivatePort, mimiPrivatePeers } from "../../host/native-peer.js";
 import { mimiWorkView, type MimiWorkSnapshot } from "../../shared/mimi-work-memory.js";
 import { ccRoomReads } from "../../host/composition/cc-room-reads.js";
 import { hostedMediaProtocol } from "../../host/composition/media-protocol.js";
@@ -142,7 +142,12 @@ import { approvalLogOperations, kernelDecisionLog } from "../../host/composition
 import { approvalLogWorkbench } from "../../host/composition/approval-log-workbench.js";
 import { linkedFileSourceOperation } from "../../host/composition/linked-file-sources.js";
 import { startupOperations } from "../../host/composition/startup.js";
-import { createSessionIndex } from "@cjhyy/code-shell-server/storage";
+import {
+  assertSafeSessionId,
+  createSessionIndex,
+  stablePromptHash,
+} from "@cjhyy/code-shell-server/storage";
+import { readSettings } from "../settings-service.js";
 import {
   isDesktopHostControl,
   isDesktopHostIdentity,
@@ -315,6 +320,7 @@ const mimiTasks = new HostedMimiTasks(
     getSnapshot: () => projection.snapshot(),
     subscribe: (listener) => projection.state.subscribe(listener),
   },
+  mimiPrivatePeers,
   externalWork,
   () => taskChanges.mark(["mimi-delegation"]),
   // A corrected result replaces the closure's text in place; it is not re-sent.
@@ -355,6 +361,7 @@ const followUps = hostedMimiFollowUps({
   petDir: join(dirname(process.argv[2]), "pet"),
   sessionsDir: sessionsRoot(),
   history: historyWorker,
+  assertSessionId: assertSafeSessionId,
   sessions: async () => (await projection.snapshot()).sessions,
   managerId: async () => (await readMimiList(storage, "metadata")).petSessionId,
   inbox: (grant) => ({
@@ -390,10 +397,13 @@ const mimiDispatch = new HostedMimiDispatch(
     admitTyping: (id, origin) => im?.admitTyping(id, origin),
     render: (input) => historyWorker.mimiReply("mimi/renderReply", input),
     chat: mimiChat,
+    promptHash: stablePromptHash,
   },
   (cmd, signal) => mimiBusiness("mimi/tasks", cmd, signal),
   (cmd, signal) => mimiBusiness("mimi/records", cmd, signal),
   (cmd, signal) => mimiBusiness("mimi/turnStorage", cmd, signal),
+  mimiPrivatePeers,
+  () => readSettings("user"),
   externalWork,
   hostedMimiSessionDirectory(
     (options) => catalog.list(options),

@@ -1,15 +1,31 @@
-import type { CallShellBusiness } from "../../shared/shell-business-contracts.js";
 import { readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
-import {
-  persistedGoalAttention,
-  type ExternalGoalAttention,
-  type GoalAttentionState,
-} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
+import type { GoalQuestion } from "@cjhyy/code-shell-core/browser/session";
 import { mapWithConcurrency } from "./map-with-concurrency.js";
 import { NOTICE_DEDUPE_RETENTION_MS } from "./pet-notice-ledger.js";
 import { errorText } from "./pet-notice-types.js";
-import { SessionOutcomeDeriver, type SessionOutcome } from "./session-outcome.js";
+import {
+  SessionOutcomeDeriver,
+  type SessionOutcome,
+  type SessionPauseLimit,
+} from "./session-outcome.js";
+
+/**
+ * Why a persisted external Goal needs its owner: a limit paused it, it waits
+ * for an answer, or it waits on a question that was never recorded.
+ */
+export type PetGoalAttention = {
+  goalId: string;
+  revision: number;
+  /** The run that paused or asked, when it is known. */
+  runId?: string;
+  /** When the Goal stopped (epoch ms). */
+  atMs: number;
+} & (
+  | { kind: "limit"; limit?: SessionPauseLimit }
+  | { kind: "question"; question: GoalQuestion }
+  | { kind: "waiting" }
+);
 
 /**
  * Goal pauses and open questions of desktop external-runtime Sessions, read
@@ -51,10 +67,10 @@ type BlockedOutcome = Extract<SessionOutcome, { kind: "blocked" }>;
 export interface ExternalGoalNoticeSource {
   /** Sessions whose persisted state was written at or after `sinceMs`. */
   recentSessions(sinceMs: number): Promise<readonly string[]>;
-  /** The Session store's state (`SessionManager.readSessionState`). */
-  readState?(sessionId: string): GoalAttentionState | undefined;
+  /** What the stored state says the Goal needs; undefined without a stored state. */
+  readAttention?(sessionId: string): { attention?: PetGoalAttention } | undefined;
   /** The worker returns only eligible persisted external work and the attention it needs. */
-  inspect?(sessionId: string): Promise<{ attention?: ExternalGoalAttention } | null>;
+  inspect?(sessionId: string): Promise<{ attention?: PetGoalAttention } | null>;
   /** A run of the Session is in flight: its own events report what it does. */
   isRunning(sessionId: string): boolean;
 }
@@ -90,7 +106,7 @@ export interface GoalNoticeReconciler {
  */
 export function persistedBlockedOutcome(
   sessionId: string,
-  attention: Extract<ExternalGoalAttention, { kind: "limit" | "question" }>,
+  attention: Extract<PetGoalAttention, { kind: "limit" | "question" }>,
 ): BlockedOutcome | undefined {
   const deriver = new SessionOutcomeDeriver({ now: () => attention.atMs });
   const run = attention.runId ? { runId: attention.runId } : {};
@@ -138,16 +154,16 @@ export function createGoalNoticeReconciler(deps: GoalNoticeReconcilerDeps): Goal
   const check = async (sessionId: string): Promise<void> => {
     try {
       if (deps.source.isRunning(sessionId) || deps.isMimiSession?.(sessionId)) return;
-      let attention: ExternalGoalAttention | undefined;
+      let attention: PetGoalAttention | undefined;
       if (deps.source.inspect) {
         const current = await deps.source.inspect(sessionId);
         if (!current || deps.source.isRunning(sessionId) || deps.isMimiSession?.(sessionId)) return;
         attention = current.attention;
       } else {
         if (!deps.isExternalSession(sessionId)) return;
-        const state = deps.source.readState?.(sessionId);
-        if (!state) return;
-        attention = persistedGoalAttention(state);
+        const stored = deps.source.readAttention?.(sessionId);
+        if (!stored) return;
+        attention = stored.attention;
       }
       if (!attention) {
         // Resumed, completed, cleared or paused by the user since: nothing to say any more.
@@ -182,15 +198,19 @@ export function createGoalNoticeReconciler(deps: GoalNoticeReconcilerDeps): Goal
 }
 
 export function hostedExternalGoalNoticeSource(input: {
-  call: CallShellBusiness;
+  /** Sessions whose stored state was written at or after `sinceMs`. */
+  recent(sinceMs: number): Promise<readonly string[]>;
+  attention(
+    sessionId: string,
+  ): Promise<{ topLevel: boolean; external: boolean; attention?: PetGoalAttention }>;
   isLive(sessionId: string): boolean;
   isRunning(sessionId: string): boolean;
 }): ExternalGoalNoticeSource {
   return {
-    recentSessions: (sinceMs) => input.call("goals/recent", { sinceMs }),
+    recentSessions: (sinceMs) => input.recent(sinceMs),
     isRunning: input.isRunning,
     async inspect(sessionId) {
-      const state = await input.call("goals/attention", { sessionId });
+      const state = await input.attention(sessionId);
       return state.topLevel && (state.external || input.isLive(sessionId))
         ? { attention: state.attention }
         : null;
@@ -201,12 +221,12 @@ export function hostedExternalGoalNoticeSource(input: {
 /** The Session store on disk as an {@link ExternalGoalNoticeSource}. */
 export function externalGoalNoticeSource(input: {
   sessionsRootDir: string;
-  readState: ExternalGoalNoticeSource["readState"];
+  readAttention: NonNullable<ExternalGoalNoticeSource["readAttention"]>;
   isRunning: ExternalGoalNoticeSource["isRunning"];
 }): ExternalGoalNoticeSource {
   return {
     recentSessions: (sinceMs) => recentSessionIds(input.sessionsRootDir, sinceMs),
-    readState: input.readState,
+    readAttention: input.readAttention,
     isRunning: input.isRunning,
   };
 }

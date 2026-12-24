@@ -6,8 +6,7 @@ import {
   type NoticeRuleUpsertReply,
   type RuleEffect,
 } from "@cjhyy/code-shell-pet/protocol";
-import type { HostActionHandler } from "../host-action-dispatch.js";
-import type { ImGatewayOwnerChannel } from "../im-gateway-service.js";
+import type { HostActionHandler, ImGatewayOwnerChannel } from "@cjhyy/code-shell-pet/host";
 import type { PetDeliveryResolver } from "./pet-delivery-plan.js";
 import { quietHoursText, type PetNotificationSettings } from "./pet-notice-settings.js";
 import type { NoticeRule } from "./pet-rule-store.js";

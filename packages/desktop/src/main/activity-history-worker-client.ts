@@ -144,7 +144,9 @@ export class ActivityHistoryWorker {
   }
   /** On-demand session excerpts for one Focus organize run. */
   focusDigests(
-    input: import("../host/composition/mimi-external-activity.js").FocusDigestWork,
+    input: import("../host/composition/mimi-external-activity.js").FocusDigestWork<
+      import("../host/composition/focus-native-sessions.js").FocusNativeSession
+    >,
     permit?: Int32Array,
   ): Promise<import("@cjhyy/code-shell-pet/browser").FocusDigests> {
     return this.request("focusDigests", input, permit);

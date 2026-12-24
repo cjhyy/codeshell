@@ -1,8 +1,8 @@
-import type { InputAttachmentMeta } from "@cjhyy/code-shell-server/storage";
 import type {
+  InputAttachmentMeta,
   PetChatControlRequest,
   PetChatControlResult,
-} from "../main/im-gateway-control-server.js";
+} from "@cjhyy/code-shell-pet/host";
 import type { enrichPetChatReplyWithHostActions } from "../main/pet/host-action-reply.js";
 
 export type MimiGatewayInput = Pick<PetChatControlRequest, "message" | "origin"> & {
@@ -27,7 +27,7 @@ export type MimiGatewayResult = PetChatControlResult;
 export type MimiReplyRender = {
   baseText: string;
   executions: Parameters<typeof enrichPetChatReplyWithHostActions>[1];
-  options: Omit<Parameters<typeof enrichPetChatReplyWithHostActions>[2], "qrDir">;
+  options: Omit<Parameters<typeof enrichPetChatReplyWithHostActions>[2], "qrDir" | "renderQrPng">;
 };
 export interface MimiReplyOperations {
   "mimi/renderReply": {

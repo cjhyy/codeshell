@@ -1,16 +1,39 @@
 import { sessionsRoot } from "@cjhyy/code-shell-core";
 import type { StateStorage } from "@cjhyy/code-shell-core/internal/storage";
-import type { ActivityHistoryWorker } from "../../main/activity-history-worker-client.js";
-import { createPetSegmentClosureService } from "../../main/pet/pet-segment-closure-service.js";
+import type { BusinessGrant } from "@cjhyy/code-shell-pet/host";
+import {
+  createPetSegmentClosureService,
+  type petSegmentTranscript,
+  type SegmentClosureInput,
+} from "../../main/pet/pet-segment-closure-service.js";
 import { nativeExtractionAllowed } from "../../main/pet/pet-native-extraction-policy.js";
 import { resolveNoRepoCwd } from "@cjhyy/code-shell-core/internal";
-import type { MimiRecordCall, MimiRecords, MimiRecordDomain } from "../../shared/mimi-records.js";
-import type { BusinessGrant, BusinessMethods } from "./business-calls.js";
+import type {
+  MimiRecordCall,
+  MimiRecordDomain,
+  MimiRecords,
+  MimiSegmentOperations,
+} from "../../shared/mimi-records.js";
+import type { MimiBusinessMethods } from "./mimi-business-methods.js";
+
+type SegmentTranscript = ReturnType<typeof petSegmentTranscript>;
+
+/** Transcript reads done by the history worker. */
+export interface MimiSegmentHistory {
+  mimiSegmentWindow(input: {
+    petSessionId: string;
+    input: SegmentClosureInput;
+  }): ReturnType<SegmentTranscript["prepare"]>;
+  mimiSegmentMessages(input: {
+    petSessionId: string;
+    range: { start: number; end: number };
+  }): ReturnType<SegmentTranscript["read"]>;
+}
 
 /** The storage owner provides the local Mimi identity; the document cannot select a transcript path. */
 export function hostedMimiSegments(
   storage: Promise<StateStorage>,
-  history: ActivityHistoryWorker,
+  history: MimiSegmentHistory,
   announce: (domain: MimiRecordDomain) => void,
 ) {
   async function record<K extends keyof MimiRecords>(
@@ -67,11 +90,5 @@ export function hostedMimiSegments(
     async "mimi/segmentMessages"(range) {
       return (await service()).readSegmentMessages(range);
     },
-  } satisfies Pick<
-    BusinessMethods,
-    | "mimi/extractionAllowed"
-    | "mimi/closeSegment"
-    | "mimi/backfillSegments"
-    | "mimi/segmentMessages"
-  >;
+  } satisfies MimiBusinessMethods<MimiSegmentOperations>;
 }

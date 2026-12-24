@@ -1,33 +1,49 @@
 import { canonicalJson } from "./bounded-json-store.js";
 import type { PetExecutionDirectory } from "./pet-execution-directory.js";
-import type { ExternalRuntimeReceipt } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
+import type { PetExternalReceipt } from "./pet-external-output.js";
 import { createHash } from "node:crypto";
 import { isAbsolute } from "node:path";
-import {
-  injectMobileRunAndAwaitAcceptance,
-  type MobileRunBridge,
-} from "@cjhyy/code-shell-server/mobile-remote";
-import { markAttachmentsSent } from "@cjhyy/code-shell-server/storage";
-import type { WorkerFrameMeta } from "@cjhyy/code-shell-server/worker";
+import type { InjectMobileRun, MobileRunBridge, WorkerFrameMeta } from "@cjhyy/code-shell-pet/host";
 import {
   isExternalRuntimeModelKey,
   normalizeExternalRuntimeModelKey,
   isSessionModelKey,
 } from "@cjhyy/code-shell-core/browser/session";
-import { nativeHostRunFields, type AdmitRun } from "../run-admission-client.js";
 import type { PetDelegatedEnginePermissionMode } from "@cjhyy/code-shell-pet/browser";
-import { preparePetDelegationAttachments } from "./pet-delegation-attachments.js";
+import {
+  preparePetDelegationAttachments,
+  type PetAttachmentStore,
+} from "./pet-delegation-attachments.js";
 import { delegatedRunText } from "./pet-delegation-brief.js";
 import type { PetAutoDelegation } from "./pet-dispatch-service.js";
 
 export interface PetWorkDelegationLaunch {
   /** The input was submitted but its original acceptance could not be confirmed. */
   uncertain?: true;
-  receipt?: ExternalRuntimeReceipt;
+  receipt?: PetExternalReceipt;
   sessionStartedAt?: number;
   sessionId: string;
   cwd: string;
 }
+
+/** The settings the Host decided for one native run. */
+export interface PetAdmittedRun {
+  /** This run creates its Session, with these initial choices. */
+  creates?: WorkerFrameMeta["creates"];
+  /** The `agent/run` fields; throws when the Session no longer uses the pinned model. */
+  runFields(pinnedModel?: string): Record<string, unknown>;
+  /** Repeat the check right before dispatch. */
+  assertCurrent(): Promise<void>;
+}
+
+/** Asks the Host, which owns the Session directory, for a native run's settings. */
+export type AdmitPetRun = (request: {
+  sessionId: string;
+  version: 3;
+  requested: { model: string | null };
+  hostMode: PetDelegatedEnginePermissionMode | "dontAsk";
+  created?: { mainRoot: string };
+}) => Promise<PetAdmittedRun>;
 
 interface PetWorkDelegationBridge extends MobileRunBridge {
   hasKnownSession(sessionId: string): boolean;
@@ -64,7 +80,7 @@ export function originalSubmission(task: {
   launchTurnId?: string;
   sessionId: string;
   originClientMessageId: string;
-}): { receipt?: ExternalRuntimeReceipt } {
+}): { receipt?: PetExternalReceipt } {
   return task.launchTurnId
     ? {
         receipt: {
@@ -93,7 +109,10 @@ export class PetWorkDelegationHost {
 
   constructor(
     private readonly options: {
-      admitRun?: AdmitRun;
+      admitRun?: AdmitPetRun;
+      /** The Host's run submission, which waits for the worker's acceptance. */
+      injectRun: InjectMobileRun;
+      attachments: PetAttachmentStore;
       bridge: PetWorkDelegationBridge;
       directory?: PetExecutionDirectory;
       noWorkspaceCwd: string;
@@ -123,7 +142,7 @@ export class PetWorkDelegationHost {
           ok: boolean;
           message?: string;
           uncertain?: true;
-          receipt?: ExternalRuntimeReceipt;
+          receipt?: PetExternalReceipt;
         }>;
       };
     },
@@ -217,7 +236,7 @@ export class PetWorkDelegationHost {
     // display surface shows the owner's objective (displayText) instead.
     const runText = delegatedRunText(delegation, this.options.channelLabel);
     const prefix = runText.task.slice(0, runText.task.length - delegation.task.length);
-    let receipt: ExternalRuntimeReceipt | undefined;
+    let receipt: PetExternalReceipt | undefined;
     let prepared: Awaited<ReturnType<typeof preparePetDelegationAttachments>>;
     try {
       prepared = await preparePetDelegationAttachments({
@@ -225,6 +244,7 @@ export class PetWorkDelegationHost {
         cwd,
         sessionId,
         inputAttachments: delegation.inputAttachments,
+        store: this.options.attachments,
       });
       const selectedModel =
         target?.binding.modelKey ??
@@ -317,17 +337,14 @@ export class PetWorkDelegationHost {
           ...(!delegation.targetSessionId && { created: { mainRoot: cwd } }),
         });
         if (settings) {
-          if (settings.admission.creating) creates = settings.admission.initial ?? {};
-          const fields = nativeHostRunFields(
-            settings.admission,
-            target?.binding.modelKey ?? undefined,
-          );
+          creates = settings.creates;
+          const fields = settings.runFields(target?.binding.modelKey ?? undefined);
           if (target?.configuredModel) delete fields.model;
           Object.assign(params, fields);
           if (target) await validate(false);
           await settings.assertCurrent();
         }
-        acceptance = await injectMobileRunAndAwaitAcceptance(
+        acceptance = await this.options.injectRun(
           this.options.bridge,
           { id: runId, params },
           // The Work Session has no owning window. Mirror its output so the
@@ -356,7 +373,9 @@ export class PetWorkDelegationHost {
     }
     // Acceptance owns the run now. A retention-write failure must not turn an
     // accepted launch into a retry that could execute the same task twice.
-    await markAttachmentsSent(cwd, sessionId, prepared.attachments).catch(() => undefined);
+    await this.options.attachments
+      .markSent(cwd, sessionId, prepared.attachments)
+      .catch(() => undefined);
     try {
       this.options.bridge.broadcastPetDelegationSession({
         sessionId,

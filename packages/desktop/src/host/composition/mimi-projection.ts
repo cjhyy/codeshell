@@ -1,5 +1,5 @@
 import type { PetProjectionDelta, PetProjectionSnapshotResult } from "@cjhyy/code-shell-pet";
-import type { ListSessions } from "../../shared/disk-session-query.js";
+import type { ListSessions, ParsedWorkerLine } from "@cjhyy/code-shell-pet/host";
 import type {
   MimiProjectionOperations,
   MimiProjectionUpdate,
@@ -11,8 +11,7 @@ import {
   type DesktopPetSession,
   type DesktopPetWorkMemorySegment,
 } from "../../main/pet/pet-state-aggregator.js";
-import type { ParsedWorkerLine } from "../../main/worker-line.js";
-import type { BusinessMethods } from "./business-calls.js";
+import type { MimiBusinessMethods } from "./mimi-business-methods.js";
 
 interface ProjectionWorker {
   petProjectionSnapshot(): Promise<PetProjectionSnapshotResult | null>;
@@ -201,7 +200,7 @@ export class HostedMimiProjection {
       await this.start();
       await this.external(input);
     },
-  } satisfies Pick<BusinessMethods, keyof MimiProjectionOperations>;
+  } satisfies MimiBusinessMethods<MimiProjectionOperations>;
   async close() {
     this.stopped = true;
     await this.startup?.catch(() => {});

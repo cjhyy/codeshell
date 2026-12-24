@@ -19,6 +19,7 @@ import { ownerTurnRefusal, wireMimiNoticeTools } from "./pet-mimi-notice-tools.j
 import { createPetNoticeControls, type PetNoticeControls } from "./pet-notice-ipc.js";
 import { PetNoticeLedger, type NoticeRecordInput } from "./pet-notice-ledger.js";
 import { wirePetNotices, type PetNoticeWiring } from "./pet-notice-wiring.js";
+import { createPresenceDetector } from "./pet-presence.js";
 import type { DesktopPetSession } from "./pet-state-aggregator.js";
 
 const SID = "s-work";
@@ -126,7 +127,11 @@ function fixture() {
     },
     notifyDesktop: async () => undefined,
     readSettings: () => settings.value,
-    presence: { getSystemIdleTimeSec: () => 0, hasFocusedWindow: () => true },
+    presence: {
+      getSystemIdleTimeSec: () => 0,
+      hasFocusedWindow: () => true,
+      createDetector: createPresenceDetector,
+    },
     isMimiSession: (id) => id === MIMI,
     now: () => clock,
     log: () => undefined,

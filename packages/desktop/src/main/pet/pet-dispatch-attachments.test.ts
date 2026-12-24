@@ -3,7 +3,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { InputAttachmentMeta } from "@cjhyy/code-shell-server/storage";
+import type { InputAttachmentMeta } from "@cjhyy/code-shell-pet/host";
 import { PetChatAttachmentContext } from "./pet-chat-attachment-context";
 import {
   PetDispatchService,

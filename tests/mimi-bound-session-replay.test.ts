@@ -18,6 +18,7 @@ import {
 } from "@cjhyy/code-shell-core/extension";
 import { createPetModule } from "@cjhyy/code-shell-pet";
 import { sessionSelectorId } from "@cjhyy/code-shell-pet/disclosure";
+import { injectMobileRunAndAwaitAcceptance } from "@cjhyy/code-shell-server/mobile-remote";
 import { ChatGateway } from "../packages/chat/src/chat-gateway.js";
 import { createBoundSessionChat } from "../packages/chat/src/bound-session-chat.js";
 import { createMimiPetChat } from "../packages/chat/src/gateway.js";
@@ -32,6 +33,7 @@ import { GatewayControlServer } from "../packages/desktop/src/main/im-gateway-co
 import { ConversationSessionRouteStore } from "../packages/desktop/src/main/pet/conversation-session-route-store.js";
 import { PetDispatchService } from "../packages/desktop/src/main/pet/pet-dispatch-service.js";
 import { enrichPetChatReplyWithHostActions } from "../packages/desktop/src/main/pet/host-action-reply.js";
+import { renderQrPng } from "../packages/desktop/src/main/qr-png.js";
 import { createReusableSessionResolver } from "../packages/desktop/src/main/pet/reusable-session-resolver.js";
 import {
   createBoundSessionHealth,
@@ -206,7 +208,8 @@ async function harness() {
   const wiring = createSessionBridgeWiring({
     routes: new ConversationSessionRouteStore(join(dir, "routes.json")),
     resolveSelector: createReusableSessionResolver(sessionsRootDir),
-    createRunner: (onTurn) => createBoundSessionRunner(worker, aggregator, onTurn),
+    createRunner: (onTurn) =>
+      createBoundSessionRunner(worker, injectMobileRunAndAwaitAcceptance, aggregator, onTurn),
     health: createBoundSessionHealth(aggregator, sessionsRootDir),
     describeStatus: async (route) => `当前在「${route.sessionTitle}」。`,
     publish: async (event) => {
@@ -253,6 +256,7 @@ async function harness() {
       const run = result.result as { text?: string; reason?: string };
       const enriched = await enrichPetChatReplyWithHostActions(run.text ?? "", result.hostActions, {
         qrDir: join(dir, "qr"),
+        renderQrPng,
         attachmentKinds: [],
       });
       return { ...enriched, petSessionId: result.petSessionId, reason: run.reason };

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MessageChannel } from "node:worker_threads";
 import { NativeMimiTasks } from "../../main/desktop-host/mimi-task-client.js";
-import { nodePrivatePort } from "../native-peer.js";
+import { mimiPrivatePeers, nodePrivatePort } from "../native-peer.js";
 import { HostBusinessCalls } from "./business-calls.js";
 import { HostedMimiTasks } from "./mimi-tasks.js";
 import { PetLongTaskStore } from "../../main/pet/pet-long-task-store.js";
@@ -23,18 +23,22 @@ test("only the Host owns the committed task ledger and a withdrawn native contro
   });
   await seed.transition("test-task", { kind: "started", at: 6 });
   await seed.transition("test-task", { kind: "interrupted", at: 7, reason: "offline" });
-  const host = new HostedMimiTasks(directory, {
-    getSnapshot: () => ({
-      version: 1,
-      generation: 1,
-      workerState: "active",
-      sessions: [],
-      pending: [],
-      observedAt: 10,
-      workMemorySegments: [],
-    }),
-    subscribe: () => () => {},
-  });
+  const host = new HostedMimiTasks(
+    directory,
+    {
+      getSnapshot: () => ({
+        version: 1,
+        generation: 1,
+        workerState: "active",
+        sessions: [],
+        pending: [],
+        observedAt: 10,
+        workMemorySegments: [],
+      }),
+      subscribe: () => () => {},
+    },
+    mimiPrivatePeers,
+  );
   const commands = new HostBusinessCalls({ "mimi/tasks": (cmd, grant) => host.run(cmd, grant) });
   const entered = Promise.withResolvers<void>();
   const released = Promise.withResolvers<boolean>();

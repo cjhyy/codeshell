@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { injectMobileRunAndAwaitAcceptance } from "@cjhyy/code-shell-server/mobile-remote";
 import {
   createBoundSessionRunner,
   type BridgeAggregatorLike,
@@ -30,7 +31,7 @@ function harness(
     { agentSessionId: "s-1", runState: "idle" },
   ],
   onTurn?: (turn: BoundSessionTurnResult) => void | Promise<void>,
-  options?: Parameters<typeof createBoundSessionRunner>[4],
+  options?: Parameters<typeof createBoundSessionRunner>[5],
 ) {
   const calls: Call[] = [];
   const turns: BoundSessionTurnResult[] = [];
@@ -71,6 +72,7 @@ function harness(
   };
   const runner = createBoundSessionRunner(
     worker,
+    injectMobileRunAndAwaitAcceptance,
     aggregator,
     (turn) => {
       turns.push(turn);

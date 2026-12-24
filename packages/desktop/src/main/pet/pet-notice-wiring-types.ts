@@ -1,7 +1,10 @@
 import type { ConversationSessionRoute, PetLongTask } from "@cjhyy/code-shell-pet";
 import type { NoticeChannel, RuleEffect } from "@cjhyy/code-shell-pet/protocol";
-import type { DesktopNotificationInput } from "../desktop-notifier.js";
-import type { HostActionHandler } from "../host-action-dispatch.js";
+import type {
+  DesktopNotificationInput,
+  HostActionHandler,
+  PetIpcAttention,
+} from "@cjhyy/code-shell-pet/host";
 import type { PetNotificationSettingsView } from "@cjhyy/code-shell-pet/browser";
 import type { PetDeliveryResolver } from "./pet-delivery-plan.js";
 import type { PetHostActionExecutor } from "./pet-dispatch-service.js";
@@ -11,7 +14,6 @@ import type {
 } from "./pet-notice-external-decisions.js";
 import type { ExternalNoticeSessionCatalog } from "./pet-notice-external-sessions.js";
 import type { ExternalGoalNoticeSource } from "./pet-notice-goal-reconcile.js";
-import type { PetIpcAttention } from "./pet-ipc.js";
 import type {
   PetDecisionNoticeHooks,
   PetNoticeFocusEvents,
@@ -38,6 +40,19 @@ import type { PetRuleAccess } from "../../shared/mimi-rules.js";
 import type { NoticeRule } from "./pet-rule-store.js";
 import type { PetSessionRuleWatcher } from "./pet-session-rule-watcher.js";
 import type { SessionOutcome } from "./session-outcome.js";
+
+export interface PresenceDetectorOptions {
+  /** Seconds since the last system-wide input. */
+  getSystemIdleTimeSec: () => number;
+  /** True when a CodeShell window has focus. */
+  hasFocusedWindow: () => boolean;
+  idleSec?: number;
+}
+
+export interface PresenceDetector {
+  /** The owner is at this computer and looking at CodeShell. */
+  isPresent(): boolean;
+}
 
 /** What `wirePetNotices` needs from main: stores' home, projection, gateway, Electron seams. */
 export interface PetNoticeWiringDeps {
@@ -96,7 +111,12 @@ export interface PetNoticeWiringDeps {
   notifyDesktop(input: DesktopNotificationInput): Promise<unknown>;
   /** The user settings object (raw); only `pet.notifications` is read. */
   readSettings(): unknown;
-  presence: { getSystemIdleTimeSec(): number; hasFocusedWindow(): boolean };
+  presence: {
+    getSystemIdleTimeSec(): number;
+    hasFocusedWindow(): boolean;
+    /** Judges from the two probes whether the owner is at this device. */
+    createDetector(options: PresenceDetectorOptions): PresenceDetector;
+  };
   /** A Session's last message from its user (a failure's `重试` resends it). */
   lastUserMessage?: (sessionId: string) => Promise<string | undefined>;
   /** Mimi's own Sessions never fire notice rules. */

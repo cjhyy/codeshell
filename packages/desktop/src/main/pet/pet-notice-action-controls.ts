@@ -1,8 +1,5 @@
 import { randomUUID } from "node:crypto";
-import {
-  injectMobileRunAndAwaitAcceptance,
-  type MobileRunBridge,
-} from "@cjhyy/code-shell-server/mobile-remote";
+import type { InjectMobileRun, MobileRunBridge } from "@cjhyy/code-shell-pet/host";
 import {
   createNoticeActionExecutor,
   type NoticeActionControls,
@@ -56,6 +53,8 @@ export interface NoticeExternalState {
 
 export interface NoticeActionControlsDeps {
   worker: MobileRunBridge & { requestWorker: WorkerRequest };
+  /** The Host's run submission, which waits for the worker's acceptance. */
+  injectRun: InjectMobileRun;
   external: () => NoticeExternalRuntime | undefined;
   externalState: NoticeExternalState;
   /** The projection's Sessions (run state). */
@@ -124,7 +123,7 @@ export function createNoticeActionControls(deps: NoticeActionControlsDeps): Noti
         await external.send(sessionId, input);
         return;
       }
-      const acceptance = await injectMobileRunAndAwaitAcceptance(
+      const acceptance = await deps.injectRun(
         deps.worker,
         {
           id: `pet-notice-action-${randomUUID()}`,

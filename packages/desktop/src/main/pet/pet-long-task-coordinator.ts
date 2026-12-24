@@ -44,7 +44,7 @@ import type {
   PetStateAggregator,
 } from "./pet-state-aggregator.js";
 import { PetLongTaskStore } from "./pet-long-task-store.js";
-import type { WorkerFrameMeta } from "@cjhyy/code-shell-server/worker";
+import type { WorkerFrameMeta } from "@cjhyy/code-shell-pet/host";
 import { ErrorCodes } from "@cjhyy/code-shell-core";
 import { closingOutcome, runningOutcome, type SessionOutcome } from "./session-outcome.js";
 

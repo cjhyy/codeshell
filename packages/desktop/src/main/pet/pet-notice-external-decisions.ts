@@ -1,19 +1,9 @@
-import {
-  type ExternalApprovalDecision,
-  codexNativeApprovalPresentation,
-} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { createHash } from "node:crypto";
 import type { PetLongTask } from "@cjhyy/code-shell-pet";
-import {
-  isExternalApprovalRequestId,
-  type ExternalApprovalEvent,
-  type ExternalApprovalRequest,
-  type ExternalPendingApproval,
-} from "../external-runtime-approvals.js";
-import type { ApprovalLogVia, ApprovalLogViaSource } from "../../shared/approval-log.js";
 import type {
   ImDecision,
   ImDecisionDeliveryResolver,
+  ImDecisionVia,
   PetImDecisionsOptions,
 } from "./pet-im-decisions.js";
 
@@ -25,18 +15,54 @@ import type {
  * the worker's requests become, so `PetImDecisions` prompts, escalates,
  * expires and answers both alike; only where a decision is read from, how it
  * is answered and how its liveness is judged differ, and that is decided by
- * the request id (`isExternalApprovalRequestId`), never by worker state.
+ * the request id (`ExternalDecisionSource.isExternalRequest`), never by worker state.
  */
+
+/** What an external runtime asks, as its approval router keeps it. */
+export interface PetExternalApprovalRequest {
+  toolName: string;
+  [key: string]: unknown;
+}
+
+/** One unresolved prompt of the router. */
+export interface PetExternalPendingApproval {
+  sessionId: string;
+  requestId: string;
+  request: PetExternalApprovalRequest;
+  createdAt: number;
+  /** When it is denied unanswered. */
+  expiresAt: number;
+}
+
+/** A prompt appeared, or stopped waiting and why. */
+export type PetExternalApprovalEvent =
+  | {
+      type: "requested";
+      sessionId: string;
+      requestId: string;
+      request: PetExternalApprovalRequest;
+    }
+  | {
+      type: "resolved";
+      sessionId: string;
+      requestId: string;
+      cause: "answered" | "timed_out" | "cancelled";
+    };
+
+type PresentCodexApproval = (
+  method: string,
+  params: unknown,
+) => { description: string; args: Record<string, unknown> };
 
 /** The approval router as Main reads and answers it (`ExternalRuntimeApprovals`). */
 export interface ExternalDecisionApprovals {
-  pendingAll(): ExternalPendingApproval[];
+  pendingAll(): PetExternalPendingApproval[];
   /** Answer without a window id, as Main; false when it is no longer pending. `via`: who answered. */
   settle(
     requestId: string,
-    decision: ExternalApprovalDecision,
+    decision: { approved: boolean; answer?: string; reason?: string; explanation?: string },
     callerWebContentsId?: number,
-    via?: ApprovalLogViaSource,
+    via?: ImDecisionVia,
   ): boolean;
   /** Deny it as timed out (its deadline passed), exactly as the router's own timer would. */
   expire(requestId: string): boolean;
@@ -45,8 +71,12 @@ export interface ExternalDecisionApprovals {
 /** What main hands the notice wiring: the router once it started, and its changes. */
 export interface ExternalDecisionSource {
   approvals(): ExternalDecisionApprovals | null | undefined;
+  /** The router minted this request id; no worker request id is ever one of them. */
+  isExternalRequest(requestId: string): boolean;
+  /** Readable text for a Codex native approval that came without its own. */
+  presentCodexApproval: PresentCodexApproval;
   /** Every prompt appearing and retiring (`ExternalRuntimeModule.subscribeApprovals`). */
-  subscribe(listener: (event: ExternalApprovalEvent) => void): () => void;
+  subscribe(listener: (event: PetExternalApprovalEvent) => void): () => void;
 }
 
 /**
@@ -65,7 +95,7 @@ export interface PetExternalDecisions {
   /** The pending external decisions that have somewhere to be prompted. */
   read(): Promise<ImDecision[]>;
   /** Settle the prompt in the router; throws when it is no longer pending. `via`: who answered. */
-  approve(entry: ImDecision, decision: ImAnswer, via?: ApprovalLogVia): Promise<void>;
+  approve(entry: ImDecision, decision: ImAnswer, via?: ImDecisionVia): Promise<void>;
   dispose(): void;
 }
 
@@ -82,7 +112,7 @@ export function createExternalDecisions(deps: {
   deliveryFor: ImDecisionDeliveryResolver;
   title: (sessionId: string) => string | undefined;
   /** A prompt appeared or retired (after its outcome is recorded here). */
-  onChange: (event: ExternalApprovalEvent) => void;
+  onChange: (event: PetExternalApprovalEvent) => void;
   now?: () => number;
 }): PetExternalDecisions {
   const now = deps.now ?? Date.now;
@@ -90,7 +120,7 @@ export function createExternalDecisions(deps: {
     string,
     { sessionId: string; status: ExternalDecisionStatus; at: number }
   >();
-  const remember = (event: Extract<ExternalApprovalEvent, { type: "resolved" }>): void => {
+  const remember = (event: Extract<PetExternalApprovalEvent, { type: "resolved" }>): void => {
     const at = now();
     for (const [id, entry] of resolutions)
       if (at - entry.at > RESOLUTION_MEMORY_MS || resolutions.size >= RESOLUTION_MEMORY_MAX)
@@ -106,13 +136,16 @@ export function createExternalDecisions(deps: {
       at,
     });
   };
-  const pending = (): ExternalPendingApproval[] => {
+  const pending = (): PetExternalPendingApproval[] => {
     try {
       return deps.source?.approvals()?.pendingAll() ?? [];
     } catch {
       return [];
     }
   };
+  // Without a source there is no external runtime, so no request is one of its own.
+  const isExternalRequest = (requestId: string): boolean =>
+    deps.source?.isExternalRequest(requestId) === true;
   const find = (sessionId: string, requestId: string) =>
     pending().find((entry) => entry.sessionId === sessionId && entry.requestId === requestId);
   const unsubscribe = deps.source?.subscribe((event) => {
@@ -121,14 +154,16 @@ export function createExternalDecisions(deps: {
   });
 
   return {
-    isExternal: (_sessionId, requestId) => isExternalApprovalRequestId(requestId),
+    isExternal: (_sessionId, requestId) => isExternalRequest(requestId),
     status(sessionId, requestId) {
-      if (!isExternalApprovalRequestId(requestId)) return undefined;
+      if (!isExternalRequest(requestId)) return undefined;
       if (find(sessionId, requestId)) return "pending";
       const resolved = resolutions.get(requestId);
       return resolved?.sessionId === sessionId ? resolved.status : undefined;
     },
     async read() {
+      const source = deps.source;
+      if (!source) return [];
       const tasks = await deps.tasks();
       const result: ImDecision[] = [];
       for (const item of pending()) {
@@ -158,7 +193,7 @@ export function createExternalDecisions(deps: {
             sessionId: item.sessionId,
             requestId: item.requestId,
             expiresAt: item.expiresAt,
-            request: externalDecisionRequest(item.request),
+            request: externalDecisionRequest(item.request, source.presentCodexApproval),
           },
         });
       }
@@ -207,10 +242,11 @@ export function externalDecisionCode(sessionId: string, requestId: string): stri
 /**
  * The request as a prompt reads it. A question is never skippable or kept
  * open here (the runtime denies it at its deadline). A Codex native approval
- * already carries a description and readable args (`codexNativeApprovalPresentation`).
+ * already carries a description and readable args (`ExternalDecisionSource.presentCodexApproval`).
  */
 export function externalDecisionRequest(
-  request: ExternalApprovalRequest,
+  request: PetExternalApprovalRequest,
+  presentCodexApproval: PresentCodexApproval,
 ): ImDecision["envelope"]["request"] {
   const description = typeof request.description === "string" ? request.description : undefined;
   const args = record(request.args);
@@ -230,7 +266,7 @@ export function externalDecisionRequest(
   if (!args && request.toolName === CODEX_NATIVE_TOOL && typeof request.method === "string")
     return {
       toolName: CODEX_NATIVE_TOOL,
-      ...codexNativeApprovalPresentation(request.method, request.params),
+      ...presentCodexApproval(request.method, request.params),
     };
   return {
     toolName: request.toolName,

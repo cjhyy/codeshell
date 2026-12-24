@@ -33,7 +33,7 @@ import {
 } from "@cjhyy/code-shell-pet";
 import type { PetJournalStore } from "./pet-journal-store.js";
 import type { PetMemoryStore } from "./pet-memory-store.js";
-import { dlog } from "../desktop-logger.js";
+import { dlog } from "@cjhyy/code-shell-pet/host";
 import { withSessionHelperTrace } from "@cjhyy/code-shell-core/internal";
 
 export interface SegmentClosureInput {

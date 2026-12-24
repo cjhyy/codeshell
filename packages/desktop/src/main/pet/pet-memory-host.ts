@@ -1,6 +1,7 @@
 import { selectPetMemories } from "@cjhyy/code-shell-pet";
-import type { MobileRemoteGatewayStatus } from "../im-gateway-control-server.js";
-import type { PetHostActionContext, PetWorldContextInput } from "./pet-dispatch-service.js";
+import type { MobileRemoteGatewayStatus } from "@cjhyy/code-shell-pet/host";
+import type { PetHostActionContext } from "./pet-dispatch-contracts.js";
+import type { PetWorldContextInput } from "./pet-dispatch-helpers.js";
 import type { PetMemoryStore } from "./pet-memory-store.js";
 
 export function createPetMemoryHost(store: PetMemoryStore) {

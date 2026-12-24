@@ -4,15 +4,23 @@ import {
   readOutputJournal,
   type OutputJournalFrame,
 } from "@cjhyy/code-shell-core/internal";
-import type { ExternalRuntimeReceipt } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 
 const PAGE_BYTES = 128 * 1024;
 const MAX_PAGES = 64;
 const MAX_TEXT_BYTES = 4 * 1024 * 1024;
 
+/** Proof that an external runtime accepted one input. */
+export interface PetExternalReceipt {
+  operationId: string;
+  sessionId: string;
+  /** The accepted input event, which is also the output journal's run id. */
+  turnId: string;
+  outputReferenced?: true;
+}
+
 /** Read one accepted run's complete text from a frozen, verified journal prefix. */
 export function readPetExternalOutput(
-  receipt: ExternalRuntimeReceipt,
+  receipt: PetExternalReceipt,
   storageDir = sessionsRoot(),
 ): string | undefined {
   let after: string | undefined;

@@ -35,7 +35,7 @@ import {
   sendExternalSessionProjects,
   watchExternalSessionProjects,
 } from "../pet/external-session-visibility.js";
-import { hostedExternalGoalNoticeSource } from "../pet/pet-notice-goal-reconcile.js";
+import { createPresenceDetector } from "../pet/pet-presence.js";
 import { createPetNoticeControls, type PetNoticeControls } from "../pet/pet-notice-ipc.js";
 import { wireMimiNoticeTools } from "../pet/pet-mimi-notice-tools.js";
 import { createPetFollowUpRules } from "../pet/pet-follow-up-rules.js";
@@ -75,6 +75,13 @@ import { resolveExternalRuntimeStartWorkspace } from "../external-runtime-start-
 import { admitRunThroughHost } from "../run-admission-client.js";
 import { mimiWorkSubmission } from "../pet/mimi-work-submission.js";
 import { mimiDelegatedPermission, mimiExecutionDirectory } from "./mimi-targets.js";
+import { injectMobileRunAndAwaitAcceptance } from "@cjhyy/code-shell-server/mobile-remote";
+import {
+  mimiAttachmentStore,
+  mimiExternalApprovals,
+  mimiExternalGoals,
+  mimiRunAdmission,
+} from "./mimi-external-adapters.js";
 import { createPetExternalReplyModel } from "../pet/pet-external-reply-model.js";
 import { dlog } from "../desktop-logger.js";
 import { readSettings } from "../settings-service.js";
@@ -155,7 +162,9 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
       },
     });
     const petWorkDelegationHost = new PetWorkDelegationHost({
-      admitRun,
+      admitRun: mimiRunAdmission(admitRun),
+      injectRun: injectMobileRunAndAwaitAcceptance,
+      attachments: mimiAttachmentStore,
       directory,
       bridge,
       noWorkspaceCwd: resolveNoRepoCwd(),
@@ -294,20 +303,21 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
       presence: {
         getSystemIdleTimeSec: () => powerMonitor.getSystemIdleTime(),
         hasFocusedWindow: () => BrowserWindow.getFocusedWindow() !== null,
+        createDetector: createPresenceDetector,
       },
       powerEvents: powerMonitor,
       focusEvents: app,
       hasLiveWorker: () => bridge?.hasLiveWorker() ?? false,
       externalSessions,
-      externalGoals: hostedExternalGoalNoticeSource({
+      externalGoals: mimiExternalGoals({
         call: desktopHost.callBusiness,
         isLive: (id) => externalSessions.isLive(id),
         isRunning: (id) => externalRuntime.mirror.isSessionRunning(id),
       }),
-      externalApprovals: {
+      externalApprovals: mimiExternalApprovals({
         approvals: () => externalRuntime.approvals,
         subscribe: (listener) => externalRuntime.subscribeApprovals(listener),
-      },
+      }),
       onWorkerLost: (keep) => sessionOutcomeDeriver.reset(keep),
       lastUserMessage,
       // Every IM notice is a row of Mimi's chat, and its delivery is written back there.
@@ -512,14 +522,21 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
       routes: nativeMimiConversationRoutes(desktopHost.callBusiness),
       resolveSelector: createReusableSessionResolver(petSessionsRootDir),
       createRunner: (onTurn) =>
-        createBoundSessionRunner(worker, aggregator, onTurn, sessionOutcomes, {
-          external: {
-            isExternal: imExternalSubmissions.isExternal,
-            isRunning: imExternalSubmissions.isRunning,
-            run: imExternalSubmissions.runBound,
-            stop: imExternalSubmissions.stop,
+        createBoundSessionRunner(
+          worker,
+          injectMobileRunAndAwaitAcceptance,
+          aggregator,
+          onTurn,
+          sessionOutcomes,
+          {
+            external: {
+              isExternal: imExternalSubmissions.isExternal,
+              isRunning: imExternalSubmissions.isRunning,
+              run: imExternalSubmissions.runBound,
+              stop: imExternalSubmissions.stop,
+            },
           },
-        }),
+        ),
       health: createBoundSessionHealth(aggregator, petSessionsRootDir),
       describeStatus: async (route) => `当前在「${route.sessionTitle}」中。发送 /mimi 可退出。`,
       publish: (event) => publishGatewayControlEvent(event),

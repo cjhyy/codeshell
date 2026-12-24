@@ -2,7 +2,11 @@ import { join } from "node:path";
 import { PetRuleScheduler, type PetRuleSchedulerDeps } from "../../main/pet/pet-rule-schedule.js";
 import { PetRuleStoreError, type PetRuleStore } from "../../main/pet/pet-rule-store.js";
 import type { MimiRuleCall, MimiRuleReply } from "../../shared/mimi-rules.js";
-import type { CronCalls, CronCommand } from "../automation/commands.js";
+import type { MimiCronCalls } from "@cjhyy/code-shell-pet/host";
+
+export type MimiCronCommand = {
+  [K in keyof MimiCronCalls]: { method: K; input: MimiCronCalls[K]["input"] };
+}[keyof MimiCronCalls];
 
 type ReadScheduleMethod =
   | "load"
@@ -14,7 +18,7 @@ type ReadScheduleMethod =
 export function hostedMimiRuleScheduler(input: {
   petDir: string;
   rule(call: MimiRuleCall): Promise<MimiRuleReply>;
-  cron(command: CronCommand): Promise<unknown>;
+  cron(command: MimiCronCommand): Promise<unknown>;
   fire: PetRuleSchedulerDeps["fire"];
   report(event: string, error: unknown): void;
 }) {
@@ -26,10 +30,10 @@ export function hostedMimiRuleScheduler(input: {
       if (!reply.ok) throw new PetRuleStoreError(reply.code);
       return reply.value as Awaited<ReturnType<PetRuleStore[K]>>;
     };
-  const cron = <K extends "petList" | "petCreate" | "petDelete">(
-    method: K,
-    payload: CronCalls[K]["input"],
-  ) => input.cron({ method, input: payload } as CronCommand) as Promise<CronCalls[K]["result"]>;
+  const cron = <K extends keyof MimiCronCalls>(method: K, payload: MimiCronCalls[K]["input"]) =>
+    input.cron({ method, input: payload } as MimiCronCommand) as Promise<
+      MimiCronCalls[K]["result"]
+    >;
   const coordinator = new PetRuleScheduler({
     rules: {
       load: rule("load"),

@@ -18,14 +18,14 @@ import {
   type PetLongTaskCompletionTarget,
   type PetReusableSessionOption,
 } from "@cjhyy/code-shell-pet";
-import type { InputAttachmentMeta } from "@cjhyy/code-shell-server/storage";
+import type { InputAttachmentMeta } from "@cjhyy/code-shell-pet/host";
 import { canonicalJson } from "./bounded-json-store.js";
 import { selectPetChatAttachments } from "./pet-chat-attachment-context.js";
 import type {
   PetDispatchOptions,
   PetReusableSessionCandidate,
   PetStartedDelegation,
-} from "./pet-dispatch-service.js";
+} from "./pet-dispatch-contracts.js";
 import { parsePetWorkDelegation } from "./pet-dispatch-helpers.js";
 import type { PetHostActionReceiptStore } from "./pet-host-action-receipts.js";
 import {

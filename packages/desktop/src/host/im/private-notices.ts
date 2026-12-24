@@ -4,12 +4,10 @@ import {
   parseGatewayControlEvent,
   type GatewayControlEvent,
 } from "../../main/im-gateway-control-server.js";
+import type { ImNoticeOwner } from "@cjhyy/code-shell-pet/host";
 
-export interface ImNoticeOwner {
-  targetId: string;
-  /** Safe text for a client that cannot revalidate a private destination. */
-  nonDirectBody?: string;
-}
+export type { ImNoticeOwner } from "@cjhyy/code-shell-pet/host";
+
 interface PrivateCopy {
   key: string;
   owner: string;

@@ -4,8 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Transcript } from "@cjhyy/code-shell-core";
 import { sessionSelectorId } from "@cjhyy/code-shell-pet/disclosure";
+import { injectMobileRunAndAwaitAcceptance } from "@cjhyy/code-shell-server/mobile-remote";
 import { ConversationSessionRouteStore } from "./conversation-session-route-store.js";
 import { enrichPetChatReplyWithHostActions } from "./host-action-reply.js";
+import { renderQrPng } from "../qr-png.js";
 import { PetDispatchService } from "./pet-dispatch-service.js";
 import { PetHostActionReceiptStore } from "./pet-host-action-receipts.js";
 import type { DesktopPetProjectionSnapshot } from "./pet-state-aggregator.js";
@@ -138,7 +140,8 @@ async function harness(options: { missingWorkspace?: boolean } = {}) {
   const wiring = createSessionBridgeWiring({
     routes: new ConversationSessionRouteStore(routesFilePath),
     resolveSelector: createReusableSessionResolver(sessionsRootDir),
-    createRunner: (onTurn) => createBoundSessionRunner(worker, aggregator, onTurn),
+    createRunner: (onTurn) =>
+      createBoundSessionRunner(worker, injectMobileRunAndAwaitAcceptance, aggregator, onTurn),
     health: createBoundSessionHealth(aggregator, sessionsRootDir),
     describeStatus: async (route) => `当前在「${route.sessionTitle}」。`,
     publish: async () => {
@@ -182,7 +185,7 @@ async function harness(options: { missingWorkspace?: boolean } = {}) {
     const enriched = await enrichPetChatReplyWithHostActions(
       (result.result as { text: string }).text,
       result.hostActions,
-      { qrDir: join(root, "qr"), attachmentKinds: [] },
+      { qrDir: join(root, "qr"), renderQrPng, attachmentKinds: [] },
     );
     expect(enriched.text).toBe(expectedMessage);
     expect(enriched.text).not.toContain("由宿主校验后给出结果");

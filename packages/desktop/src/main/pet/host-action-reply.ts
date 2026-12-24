@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { lstat, mkdir, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { GatewayControlEventAttachment } from "../im-gateway-control-server.js";
+import type { GatewayControlEventAttachment } from "@cjhyy/code-shell-pet/host";
 import type { PetHostActionExecution } from "./pet-dispatch-service.js";
 
 const MAX_KEPT_QR_FILES = 4;
@@ -33,6 +33,8 @@ const MEMORY_ACTION_LABELS: Record<string, string> = {
   forget: "已删除这条记忆。",
 };
 
+export type RenderQrPng = (text: string) => Promise<Uint8Array>;
+
 export interface HostActionReplyEnrichment {
   text: string;
   button?: { text: string; url: string };
@@ -50,6 +52,8 @@ export async function enrichPetChatReplyWithHostActions(
   executions: readonly PetHostActionExecution[] | undefined,
   options: {
     qrDir: string;
+    /** The Host's QR encoder: a PNG of this text. */
+    renderQrPng: RenderQrPng;
     attachmentKinds?: readonly ("image" | "file" | "audio" | "video")[];
     /** A post-launch host reply wins over any pre-launch GatewayReply payload. */
     authoritativeBaseText?: boolean;
@@ -88,6 +92,7 @@ export async function enrichPetChatReplyWithHostActions(
       const rendered = await renderMobileRemoteLines(
         execution,
         options.qrDir,
+        options.renderQrPng,
         attachmentKinds.includes("image"),
       );
       lines.push(...rendered.lines);
@@ -214,6 +219,7 @@ function renderGatewayReply(
 async function renderMobileRemoteLines(
   execution: PetHostActionExecution,
   qrDir: string,
+  renderQrPng: RenderQrPng,
   renderQr: boolean,
 ): Promise<{ lines: string[]; attachments: GatewayControlEventAttachment[] }> {
   if (execution.payload.action === "close") {
@@ -229,7 +235,7 @@ async function renderMobileRemoteLines(
     : [pageUrl ? `手机遥控已开启：${pageUrl}` : "手机遥控已开启，但未取得访问地址。"];
   const attachments: GatewayControlEventAttachment[] = [];
   if (pairingUrl && renderQr) {
-    const qr = await renderPairingQrFile(pairingUrl, qrDir);
+    const qr = await renderPairingQrFile(pairingUrl, qrDir, renderQrPng);
     if (qr) {
       attachments.push(qr);
       lines.push("也可以直接扫描下方二维码。");
@@ -373,10 +379,10 @@ function renderOutboundMessageLine(execution: PetHostActionExecution): string {
 async function renderPairingQrFile(
   pairingUrl: string,
   qrDir: string,
+  renderQrPng: RenderQrPng,
 ): Promise<GatewayControlEventAttachment | undefined> {
   try {
-    const { default: QRCode } = await import("qrcode");
-    const data = await QRCode.toBuffer(pairingUrl, { type: "png", width: 512, margin: 2 });
+    const data = await renderQrPng(pairingUrl);
     await mkdir(qrDir, { recursive: true, mode: 0o700 });
     if (!(await lstat(qrDir)).isDirectory()) return undefined;
     const path = join(qrDir, `pairing-qr-${Date.now()}-${randomUUID()}.png`);

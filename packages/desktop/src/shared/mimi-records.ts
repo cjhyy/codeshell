@@ -3,6 +3,12 @@ import type { selectPetMemories } from "@cjhyy/code-shell-pet";
 import type { PetMemoryStore, PetMemoryEntry } from "../main/pet/pet-memory-store.js";
 import type { PetJournalEntry, PetJournalRecord } from "../main/pet/pet-journal-store.js";
 import type { PetHostActionContext } from "../main/pet/pet-dispatch-service.js";
+import type {
+  ClosedSegmentDescriptor,
+  PetSegmentClosureService,
+} from "../main/pet/pet-segment-closure-service.js";
+import type { MimiTurnStorageCommand } from "./mimi-turn-storage.js";
+import type { MimiWorkCommand, MimiWorkSnapshot } from "./mimi-work-memory.js";
 
 export type MimiRecordDomain = "memories" | "journal" | "work-inbox";
 export interface MimiRecords {
@@ -29,6 +35,27 @@ export interface MimiRecords {
 export type MimiRecordCall = {
   [K in keyof MimiRecords]: { action: K; args: Parameters<MimiRecords[K]> };
 }[keyof MimiRecords];
+
+export interface MimiRecordOperations {
+  "mimi/turnStorage": { input: MimiTurnStorageCommand; result: unknown };
+  "mimi/workMemory": { input: MimiWorkCommand; result: MimiWorkSnapshot };
+  "mimi/records": { input: MimiRecordCall; result: unknown };
+}
+export interface MimiSegmentOperations {
+  "mimi/extractionAllowed": { input: Record<string, never>; result: boolean };
+  "mimi/closeSegment": {
+    input: Parameters<PetSegmentClosureService["close"]>[0];
+    result: Awaited<ReturnType<PetSegmentClosureService["close"]>>;
+  };
+  "mimi/backfillSegments": {
+    input: { segments: readonly ClosedSegmentDescriptor[]; now: number };
+    result: void;
+  };
+  "mimi/segmentMessages": {
+    input: Parameters<PetSegmentClosureService["readSegmentMessages"]>[0];
+    result: Awaited<ReturnType<PetSegmentClosureService["readSegmentMessages"]>>;
+  };
+}
 
 export function parseMimiSegmentRange(input: unknown): { start: number; end: number } {
   const row = input as { start?: unknown; end?: unknown } | undefined;

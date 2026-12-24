@@ -3,27 +3,40 @@ import { join } from "node:path";
 import {
   resolveExternalDiscoveryScopes,
   type SettingsRecord,
-} from "../../main/pet/external-session-visibility.js";
+} from "../../main/pet/external-session-scopes.js";
 import type { DesktopPetSession } from "../../main/pet/pet-state-aggregator.js";
 import {
   type ExternalSessionPageRequest,
   type MimiRecentRange,
   type MimiRecentSessionsSnapshot,
   type FocusDigestRequest,
+  type FocusDigests,
   externalSessionsHidden,
 } from "@cjhyy/code-shell-pet/browser";
-import { readFocusDigests, type FocusDigestsRead, type FocusReadNote } from "./focus-digests.js";
-import type { FocusNativeSession } from "./focus-native-sessions.js";
-import { externalSessionPage, readMimiRecentSessions } from "./mimi-recent-sessions.js";
+import type { ExternalSessionReaders } from "./mimi-external-readers.js";
+import {
+  externalSessionPage,
+  readMimiRecentSessions,
+  type MimiRecentScopes,
+} from "./mimi-recent-sessions.js";
 import {
   readMimiSessionDirectory,
   type MimiSessionDirectoryRead,
 } from "./mimi-session-directory.js";
 
 /** One organize run's read: the request, and the CodeShell sessions the Host listed for it. */
-export interface FocusDigestWork {
+export interface FocusDigestWork<Native> {
   request: FocusDigestRequest;
-  native: readonly FocusNativeSession[];
+  native: readonly Native[];
+}
+
+/** What the Host's digest reader gets; the listed sessions and its own notes pass through as they are. */
+export interface FocusDigestReadInput<Native, Note> extends FocusDigestRequest {
+  sessionsDir: string;
+  permit?: Int32Array;
+  native: readonly Native[];
+  scopes: MimiRecentScopes;
+  readBefore: Map<string, Note>;
 }
 
 /**
@@ -31,14 +44,18 @@ export interface FocusDigestWork {
  * only when the Mimi workbench asks for them: nothing here watches, polls or
  * tails a transcript, and the live projection carries no external rows.
  */
-export function createMimiExternalActivity(
-  options: {
-    readRecent?: typeof readMimiRecentSessions;
-    readDigests?: typeof readFocusDigests;
-    readSettings?: (cwd: string, scope: "user" | "project") => SettingsRecord;
-    recentOptions?: Omit<Parameters<typeof readMimiRecentSessions>[0], "scopes" | "sinceDays">;
-  } = {},
-) {
+export function createMimiExternalActivity<Native, Note>(options: {
+  readers: ExternalSessionReaders;
+  readDigests: (input: FocusDigestReadInput<Native, Note>) => Promise<FocusDigests>;
+  readRecent?: typeof readMimiRecentSessions;
+  readSettings?: (cwd: string, scope: "user" | "project") => SettingsRecord;
+  recentOptions?: Omit<
+    Parameters<typeof readMimiRecentSessions>[0],
+    "readers" | "scopes" | "sinceDays"
+  >;
+}) {
+  const { readers, readDigests } = options;
+  const reading = { ...options.recentOptions, readers };
   /**
    * The registered projects, as the projection last reported them. Unknown
    * until its first report: an organize read before then cannot honour a
@@ -46,7 +63,7 @@ export function createMimiExternalActivity(
    */
   let projectCwds: string[] | undefined;
   /** What earlier organize reads saw, so a session the organizer has caught up with is not read again. */
-  const readBefore = new Map<string, FocusReadNote>();
+  const readBefore = new Map<string, Note>();
   const settings =
     options.readSettings ??
     ((cwd: string, scope: "user" | "project"): SettingsRecord => {
@@ -66,6 +83,7 @@ export function createMimiExternalActivity(
    */
   const scopes = (roots: readonly string[] = projectCwds ?? []) =>
     resolveExternalDiscoveryScopes(
+      readers,
       settings(join(codeShellHome(), "no-repo"), "user"),
       new Map(roots.map((cwd) => [cwd, settings(cwd, "project")] as const)),
     );
@@ -80,7 +98,7 @@ export function createMimiExternalActivity(
       const atStart = scopes();
       const known = projectCwds !== undefined;
       const result = await read({
-        ...options.recentOptions,
+        ...reading,
         ...input,
         scopes: atStart,
         projectScopeKnown: known,
@@ -94,7 +112,7 @@ export function createMimiExternalActivity(
       // The workbench may be waiting on a status probe while visibility changes.
       // Do not deliver rows from a scope that was revoked during that wait.
       return read({
-        ...options.recentOptions,
+        ...reading,
         ...input,
         scopes: current,
         projectScopeKnown: projectCwds !== undefined,
@@ -103,7 +121,7 @@ export function createMimiExternalActivity(
     },
     directory(input: MimiSessionDirectoryRead, sessionsDir: string) {
       return readMimiSessionDirectory(
-        options.recentOptions ?? {},
+        reading,
         () => (projectCwds ? scopes() : { claude: null, codex: null }),
         sessionsDir,
         input,
@@ -111,15 +129,14 @@ export function createMimiExternalActivity(
     },
     /** Session excerpts for one Focus organize run, under the visibility `recent` uses. */
     async digests(
-      input: FocusDigestWork,
+      input: FocusDigestWork<Native>,
       sessionsDir: string,
       permit?: Int32Array,
-    ): Promise<FocusDigestsRead> {
-      const read = options.readDigests ?? readFocusDigests;
+    ): Promise<FocusDigests> {
       const work = { ...input.request, sessionsDir, native: input.native, readBefore, permit };
       if (projectCwds) {
         const atStart = scopes();
-        const result = await read({ ...work, scopes: atStart });
+        const result = await readDigests({ ...work, scopes: atStart });
         // A change while reading can revoke part of the material. Do not
         // hand it to a model or advance any cursor with the old scope.
         if (JSON.stringify(atStart) !== JSON.stringify(scopes()))
@@ -127,12 +144,12 @@ export function createMimiExternalActivity(
         return result;
       }
       // Nothing is marked as read for a source that was not read, so the next run catches up.
-      const digests = await read({ ...work, scopes: { claude: null, codex: null } });
+      const digests = await readDigests({ ...work, scopes: { claude: null, codex: null } });
       const waiting = () => ({ enabled: true, error: "project list not loaded" });
       return { ...digests, sources: { claude: waiting(), codex: waiting() } };
     },
     page: ({ request, roots }: { request: ExternalSessionPageRequest; roots: string[] }) =>
-      externalSessionPage(request, scopes(roots), options.recentOptions),
+      externalSessionPage(request, scopes(roots), reading),
     close() {},
   };
 }

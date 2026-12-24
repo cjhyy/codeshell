@@ -37,6 +37,7 @@ import {
   petDelegationTaskId,
 } from "./pet-work-delegation-host.js";
 import { createPetExternalRuntime } from "./pet-external-runtime.js";
+import { mimiExternalChatHost } from "../shell/mimi-external-adapters.js";
 
 let root: string, cwd: string, previousHome: string | undefined;
 let service: ExternalRuntimeService;
@@ -134,7 +135,7 @@ beforeEach(() => {
   const mirror = new ExternalRuntimeMirror();
   service.subscribeViews((id, view) => mirror.apply(id, view));
   control = inProcessControl(service, 1, authorities);
-  adapter = createPetExternalRuntime({ service: () => control, cwd });
+  adapter = createPetExternalRuntime({ service: () => control, cwd, host: mimiExternalChatHost });
 });
 afterEach(async () => {
   await service.stopAll();
@@ -223,7 +224,11 @@ describe("actual external Mimi runtime composition", () => {
       const first = await adapter.run(request);
       expect(first.ok && hash(first.result.text)).toBe(hash(text));
       await control.stop(request.sessionId);
-      const cold = createPetExternalRuntime({ service: () => null, cwd });
+      const cold = createPetExternalRuntime({
+        service: () => null,
+        cwd,
+        host: mimiExternalChatHost,
+      });
       const repeated = await cold.run(request);
       expect(repeated.ok && hash(repeated.result.text)).toBe(hash(text));
       expect(inputs).toHaveLength(1);
@@ -516,7 +521,9 @@ describe("actual external Mimi runtime composition", () => {
     });
     expect(transcript.flushFailed()).toBe(false);
     await control.stop("pet-external");
-    const cold = setup(createPetExternalRuntime({ service: () => null, cwd }));
+    const cold = setup(
+      createPetExternalRuntime({ service: () => null, cwd, host: mimiExternalChatHost }),
+    );
     expect(await cold.dispatch(command)).toMatchObject({
       ok: true,
       result: { replayed: true },
@@ -550,7 +557,11 @@ describe("actual external Mimi runtime composition", () => {
     expect(next.ok && next.result.extensions?.pet).toMatchObject({
       hostActions: [{ payload: { text: "reply-2" } }],
     });
-    const restarted = createPetExternalRuntime({ service: () => control, cwd });
+    const restarted = createPetExternalRuntime({
+      service: () => control,
+      cwd,
+      host: mimiExternalChatHost,
+    });
     const replay = await restarted.run(params("im:wechat:second"));
     expect(next.ok && next.result.replayed).toBeUndefined();
     expect(replay).toEqual(
@@ -591,10 +602,13 @@ describe("actual external Mimi runtime composition", () => {
     adapter = createPetExternalRuntime({
       service: () => control,
       cwd,
-      history: async () => {
-        entered();
-        await blocked;
-        return [];
+      host: {
+        ...mimiExternalChatHost,
+        history: async () => {
+          entered();
+          await blocked;
+          return [];
+        },
       },
     });
     const pending = adapter.run(params());
@@ -1030,6 +1044,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     adapter = createPetExternalRuntime({
       service: () => control,
       cwd,
+      host: mimiExternalChatHost,
       supportsVision: async (key) => {
         expect(key).toBe("codex/gpt-5.6-sol");
         return false;

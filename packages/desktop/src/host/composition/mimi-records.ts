@@ -9,8 +9,14 @@ import type { StateStorage } from "@cjhyy/code-shell-core/internal/storage";
 import { PetMemoryStore } from "../../main/pet/pet-memory-store.js";
 import { PetJournalStore } from "../../main/pet/pet-journal-store.js";
 import { createPetMemoryHost } from "../../main/pet/pet-memory-host.js";
-import type { MimiRecordDomain, MimiRecordCall, MimiRecords } from "../../shared/mimi-records.js";
-import { claimBusinessCommit, type BusinessMethods } from "./business-calls.js";
+import type {
+  MimiRecordCall,
+  MimiRecordDomain,
+  MimiRecordOperations,
+  MimiRecords,
+} from "../../shared/mimi-records.js";
+import { claimBusinessCommit } from "@cjhyy/code-shell-core/internal";
+import type { MimiBusinessMethods } from "./mimi-business-methods.js";
 
 export class StoredMimiRecords {
   private readonly grants = new AsyncLocalStorage<{ permit: Int32Array; autoSessionId?: string }>();
@@ -158,7 +164,7 @@ export function mimiRecordsOperations(
       if (row.changed) announce(row.changed);
       return row.result;
     },
-  } satisfies Pick<BusinessMethods, "mimi/turnStorage" | "mimi/records" | "mimi/workMemory">;
+  } satisfies MimiBusinessMethods<MimiRecordOperations>;
 }
 
 export async function readMimiList<K extends "metadata" | "memoryList" | "journalList" | "inboxSnapshot">(

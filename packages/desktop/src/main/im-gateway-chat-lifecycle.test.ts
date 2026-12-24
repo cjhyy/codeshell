@@ -12,6 +12,7 @@ import { WorkerSteerReadiness } from "./worker-steer-readiness.js";
 import { GatewayControlServer } from "./im-gateway-control-server.js";
 import { PetDispatchService } from "./pet/pet-dispatch-service.js";
 import { enrichPetChatReplyWithHostActions } from "./pet/host-action-reply.js";
+import { renderQrPng } from "./qr-png.js";
 
 // Only model output is scripted. HTTP, stdio, run admission, queue persistence,
 // steering, work launch and host reply handling all use the production code.
@@ -170,7 +171,11 @@ test("WeChat long run survives a dropped poll, steers the next input, launches o
       const enriched = await enrichPetChatReplyWithHostActions(
         reply.authoritativeReply ?? "",
         reply.hostActions,
-        { qrDir: root, authoritativeBaseText: Boolean(reply.authoritativeReply) },
+        {
+          qrDir: root,
+          renderQrPng,
+          authoritativeBaseText: Boolean(reply.authoritativeReply),
+        },
       );
       return { ...enriched, petSessionId: reply.petSessionId };
     },

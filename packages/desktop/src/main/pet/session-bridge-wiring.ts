@@ -16,10 +16,11 @@
 import { randomUUID } from "node:crypto";
 import { createHash } from "node:crypto";
 import { parseBoundSessionCommand, type ConversationSessionRoute } from "@cjhyy/code-shell-pet";
-import {
-  injectMobileRunAndAwaitAcceptance,
-  type MobileRunBridge,
-} from "@cjhyy/code-shell-server/mobile-remote";
+import type {
+  InjectMobileRun,
+  MobileRunBridge,
+  SessionRouteControlRequest,
+} from "@cjhyy/code-shell-pet/host";
 import type { MimiConversationRoutes } from "../../shared/mimi-conversation-routes.js";
 import { createConversationSessionBindValidator } from "./conversation-session-bind-validator.js";
 import {
@@ -31,7 +32,6 @@ import {
 } from "./session-conversation-bridge.js";
 import { createSessionBindHostAction, type BindActionContext } from "./session-bind-host-action.js";
 import { imConversationRouteKey } from "./session-turn-scheduler.js";
-import type { SessionRouteControlRequest } from "../im-gateway-control-server.js";
 import type { PetReusableSessionCandidate } from "./pet-dispatch-service.js";
 import {
   closingOutcome,
@@ -313,6 +313,8 @@ export interface BoundExternalSessionRunner {
  */
 export function createBoundSessionRunner(
   worker: BridgeWorkerLike,
+  /** The Host's run submission, which waits for the worker's acceptance. */
+  injectRun: InjectMobileRun,
   aggregator: BridgeAggregatorLike,
   onTurn?: (result: BoundSessionTurnResult) => void | Promise<void>,
   /**
@@ -467,7 +469,7 @@ export function createBoundSessionRunner(
         };
       }
     }
-    const acceptance = await injectMobileRunAndAwaitAcceptance(
+    const acceptance = await injectRun(
       worker,
       {
         id: `session-bridge-run-${randomUUID()}`,

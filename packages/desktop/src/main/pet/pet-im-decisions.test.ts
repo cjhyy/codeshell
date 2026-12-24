@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { approvalLogSink } from "../../shared/approval-log.js";
+import { imDecisionLog } from "../shell/im-decision-log.js";
 import { scriptedReplyModel } from "./test-utils/scripted-reply-model.js";
 import { createPetLongTask, parsePetLongTask } from "../../../../pet/src/long-task.js";
 import type { DesktopPetProjectionSnapshot } from "./pet-state-aggregator.js";
@@ -1492,10 +1493,10 @@ describe("IM decisions in the approval log", () => {
         return outcome;
       },
       (params) => resolved.push(params),
-      {
+      imDecisionLog({
         append: log.append ?? ((value) => recorded.push(value)),
         failed: log.failed ?? ((error) => failures.push(error)),
-      },
+      }),
     );
     return { actions, sent, resolved, recorded, failures };
   }
@@ -1567,9 +1568,11 @@ describe("IM decisions in the approval log", () => {
     const actions = imDecisionWorkerActions(
       async () => accepted,
       () => {},
-      approvalLogSink(
-        async (method, input) => void writes.push([method, input]),
-        (error) => failures.push(error),
+      imDecisionLog(
+        approvalLogSink(
+          async (method, input) => void writes.push([method, input]),
+          (error) => failures.push(error),
+        ),
       ),
     );
     await actions.approve(bash, { approved: true }, wechat);

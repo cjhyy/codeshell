@@ -18,12 +18,6 @@ import {
   resolveExecutionSelection,
   isSessionModelKey,
 } from "@cjhyy/code-shell-core/browser/session";
-import {
-  assertExternalPermissionCeiling,
-  parseExternalRuntimeProfileChoice,
-  persistedProfileChoice,
-  profileChoiceKey,
-} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import type { PetDelegatedEnginePermissionMode } from "@cjhyy/code-shell-pet/browser";
 import { mapWithConcurrency } from "./map-with-concurrency.js";
 import type { PetAutoDelegation } from "./pet-dispatch-service.js";
@@ -60,7 +54,23 @@ type Catalog = {
   mode: PetDelegatedEnginePermissionMode;
 };
 
+/** The external runtimes' own rules for a digital human and what it may do. */
+export interface MimiProfileRules {
+  /** Throws for a value that is no profile choice. */
+  parseChoice(value: unknown): Choice | undefined;
+  persistedChoice(
+    state: Pick<TargetState, "profileChoice" | "workspaceProfile">,
+  ): Choice | undefined;
+  choiceKey(choice: Choice): string;
+  /** Throws when `mode` is wider than `ceiling`. */
+  assertPermissionCeiling(
+    mode: PetDelegatedEnginePermissionMode | "dontAsk",
+    ceiling: Profile["permissionCeiling"],
+  ): void;
+}
+
 export interface MimiDirectorySource {
+  profileRules: MimiProfileRules;
   projects(): Promise<readonly { path: string }[]>;
   noWorkspaceCwd: string;
   state(sessionId: string): TargetState | undefined;
@@ -113,13 +123,14 @@ function keys(catalog: Catalog) {
 }
 
 function selection(
+  rules: MimiProfileRules,
   catalog: Catalog,
   target: PetExecutionTarget,
   state?: TargetState,
   availableKeys = keys(catalog),
 ) {
   const choice: Choice = state
-    ? (parseExternalRuntimeProfileChoice(persistedProfileChoice(state)) ?? { kind: "inherit" })
+    ? (rules.parseChoice(rules.persistedChoice(state)) ?? { kind: "inherit" })
     : target.kind === "profile"
       ? target
       : { kind: "none" };
@@ -176,7 +187,7 @@ function selection(
     throw Error("原会话的运行时与模型冲突。");
   const permissionMode = parsed && catalog.mode === "auto" ? "dontAsk" : catalog.mode;
   try {
-    assertExternalPermissionCeiling(permissionMode, profile?.permissionCeiling);
+    rules.assertPermissionCeiling(permissionMode, profile?.permissionCeiling);
     if (row?.permissionModes && !row.permissionModes.some((mode) => mode === permissionMode))
       throw Error();
   } catch {
@@ -209,7 +220,7 @@ export class PetExecutionDirectory {
         ];
         for (const target of candidates.filter(isPetExecutionTarget).slice(0, 128)) {
           try {
-            selection(catalog, target, undefined, availableKeys);
+            selection(this.source.profileRules, catalog, target, undefined, availableKeys);
             targets.push(target);
           } catch (error) {
             targets.push({
@@ -267,6 +278,7 @@ export class PetExecutionDirectory {
     )
       throw Error("原工作会话身份或工作目录不符，未新建或改绑。");
     const { choice, name, runtimeId, modelKey, row, permissionMode } = selection(
+      this.source.profileRules,
       catalog,
       target,
       state,
@@ -288,7 +300,7 @@ export class PetExecutionDirectory {
     const binding: PetExecutionBinding = {
       runtimeId,
       modelKey,
-      choice: profileChoiceKey(choice),
+      choice: this.source.profileRules.choiceKey(choice),
       ...(state && { sessionStartedAt: state.startedAt }),
       basis: createHash("sha256")
         .update(

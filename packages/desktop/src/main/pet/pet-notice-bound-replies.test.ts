@@ -1,8 +1,8 @@
 import { ConversationSessionRouteStore } from "./conversation-session-route-store.js";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { join } from "node:path";
+import { injectMobileRunAndAwaitAcceptance } from "@cjhyy/code-shell-server/mobile-remote";
 import type { PetReusableSessionCandidate } from "./pet-dispatch-service.js";
-import type { PetNoticeWiringDeps } from "./pet-notice-wiring.js";
 import {
   createBoundSessionRunner,
   createSessionBridgeWiring,
@@ -22,6 +22,7 @@ import {
   settle,
   upsertArgs,
   type Harness,
+  type NoticeWiringOverrides,
 } from "./test-utils/notice-wiring-harness.js";
 
 let current: Harness | undefined;
@@ -165,7 +166,7 @@ describe("bound Session replies", () => {
   });
 
   /** A goal-scope rule in a bound Session whose Goal was met mid-run: the report is parked. */
-  async function parkGoalReport(overrides: Partial<PetNoticeWiringDeps> = {}): Promise<void> {
+  async function parkGoalReport(overrides: NoticeWiringOverrides = {}): Promise<void> {
     current = harness({
       readSettings: () => ({ pet: { notifications: { mergeWindowSec: 0 } } }),
       ...overrides,
@@ -371,6 +372,7 @@ describe("bound Session replies", () => {
       createRunner: (onTurn) =>
         createBoundSessionRunner(
           worker,
+          injectMobileRunAndAwaitAcceptance,
           { getSnapshot: () => ({ sessions: [] }), refreshCatalog: async () => undefined },
           onTurn,
           sessions,

@@ -1,5 +1,5 @@
 import { isAbsolute, join } from "node:path";
-import type { InputAttachmentMeta } from "@cjhyy/code-shell-server/storage";
+import type { InputAttachmentMeta } from "@cjhyy/code-shell-pet/host";
 import {
   quarantineCorruptJson,
   readBoundedJson,

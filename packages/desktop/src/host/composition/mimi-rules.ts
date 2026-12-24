@@ -3,7 +3,7 @@ import { renameSync } from "node:fs";
 import { join } from "node:path";
 import { PetRuleStore, PetRuleStoreError } from "../../main/pet/pet-rule-store.js";
 import { mimiRuleMethods, type MimiRuleCall, type MimiRuleReply } from "../../shared/mimi-rules.js";
-import { claimBusinessCommit } from "./business-calls.js";
+import { claimBusinessCommit } from "@cjhyy/code-shell-core/internal";
 
 export class StoredMimiRules {
   private readonly permit = new AsyncLocalStorage<Int32Array>();

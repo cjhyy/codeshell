@@ -15,12 +15,12 @@ import {
   type SessionDirectoryRow,
   type SessionTodoItem,
 } from "@cjhyy/code-shell-pet/disclosure";
-import type { SessionTailEvent } from "@cjhyy/code-shell-capability-coding/orchestration";
 import {
   recentRangeStart,
   type MimiRecentRange,
   type MimiRecentSource,
 } from "@cjhyy/code-shell-pet/browser";
+import type { ExternalSessionEvent, ExternalSessionReaders } from "./mimi-external-readers.js";
 import {
   discoverMimiExternalSessions,
   mimiExternalEvents,
@@ -35,7 +35,7 @@ import {
 
 import { readCodexRolloutDirectory, readCodexThreadEvidence } from "./mimi-codex-rollouts.js";
 
-type Options = Pick<MimiRecentSessionsOptions, "scopes" | "claudeHome" | "codexHome">;
+type Options = Pick<MimiRecentSessionsOptions, "readers" | "scopes" | "claudeHome" | "codexHome">;
 type Candidate = ReturnType<typeof discoverMimiExternalSessions>[number];
 type CandidateFilter = NonNullable<Parameters<typeof discoverMimiExternalSessions>[3]["include"]>;
 const SOURCES = ["claude", "codex"] as const;
@@ -74,7 +74,12 @@ function externalRow(
 }
 
 /** Fixed history roots only. Each disclosure gets a complete bounded prefix and tail. */
-function evidence(file: string, home: string, source: MimiRecentSource) {
+function evidence(
+  readers: ExternalSessionReaders,
+  file: string,
+  home: string,
+  source: MimiRecentSource,
+) {
   const resolved = realpathSync(file);
   const subpath = relative(realpathSync(home), resolved);
   if (!subpath || isAbsolute(subpath) || subpath === ".." || subpath.startsWith(`..${sep}`)) {
@@ -98,15 +103,15 @@ function evidence(file: string, home: string, source: MimiRecentSource) {
     };
     const head = read(0);
     if (size <= length) {
-      const events = mimiExternalEvents(source, head);
+      const events = mimiExternalEvents(readers, source, head);
       return { head: events, tail: events, truncated: false };
     }
     head.pop();
     const tail = read(size - length);
     tail.shift();
     return {
-      head: mimiExternalEvents(source, head),
-      tail: mimiExternalEvents(source, tail),
+      head: mimiExternalEvents(readers, source, head),
+      tail: mimiExternalEvents(readers, source, tail),
       truncated: true,
     };
   } finally {
@@ -115,7 +120,7 @@ function evidence(file: string, home: string, source: MimiRecentSource) {
 }
 
 function excerpt(
-  events: SessionTailEvent[],
+  events: ExternalSessionEvent[],
   role: "user" | "assistant",
   first = false,
 ): LatestAssistantText | null {
@@ -127,7 +132,7 @@ function excerpt(
     : null;
 }
 
-function planSteps(events: SessionTailEvent[], source: MimiRecentSource) {
+function planSteps(events: ExternalSessionEvent[], source: MimiRecentSource) {
   const steps: SessionTodoItem[] = [];
   const tool = [...events]
     .reverse()
@@ -235,11 +240,17 @@ function externalDescription(
   if (source === "codex") {
     const scope = options.scopes.codex;
     if (!scope) return null;
-    const { byThread, incomplete } = readCodexRolloutDirectory(home, scope, deadline, matches);
+    const { byThread, incomplete } = readCodexRolloutDirectory(
+      options.readers,
+      home,
+      scope,
+      deadline,
+      matches,
+    );
     const group = byThread.values().next().value;
     return group
       ? codexDescription(
-          readCodexThreadEvidence(group, incomplete, deadline),
+          readCodexThreadEvidence(options.readers, group, incomplete, deadline),
           readCodexThreadNames(home),
         )
       : null;
@@ -248,7 +259,7 @@ function externalDescription(
   if (!candidate) return null;
   const row = externalRow(source, candidate);
   try {
-    const present = evidence(candidate.file, home, source);
+    const present = evidence(options.readers, candidate.file, home, source);
     const initialRequest = excerpt(present.head, "user", true);
     const latestRequest = excerpt(present.tail, "user");
     const latestResult = excerpt(present.tail, "assistant");
@@ -279,7 +290,12 @@ function searchCodex(options: Options, query: string, deadline: number) {
   const matches: SessionDirectoryMatch[] = [];
   if (!options.scopes.codex) return { matches, truncated: false };
   const home = mimiExternalHome("codex", options);
-  const { byThread, incomplete } = readCodexRolloutDirectory(home, options.scopes.codex, deadline);
+  const { byThread, incomplete } = readCodexRolloutDirectory(
+    options.readers,
+    home,
+    options.scopes.codex,
+    deadline,
+  );
   const names = byThread.size ? readCodexThreadNames(home) : new Map<string, string>();
   let truncated = incomplete || byThread.size > MIMI_RECENT_SESSION_LIMIT;
   for (const group of [...byThread.values()].slice(0, MIMI_RECENT_SESSION_LIMIT)) {
@@ -287,7 +303,7 @@ function searchCodex(options: Options, query: string, deadline: number) {
       truncated = true;
       break;
     }
-    const history = readCodexThreadEvidence(group, incomplete, deadline);
+    const history = readCodexThreadEvidence(options.readers, group, incomplete, deadline);
     truncated ||= history.truncated;
     const snippets: SessionDirectoryMatch["snippets"] = [];
     const seen = new Set<string>();
@@ -317,7 +333,7 @@ const byActivity = (a: SessionDirectoryRow, b: SessionDirectoryRow) =>
   a.sessionId.localeCompare(b.sessionId);
 
 export async function readMimiSessionDirectory(
-  homes: Omit<Options, "scopes">,
+  reading: Omit<Options, "scopes">,
   scopes: () => Options["scopes"],
   sessionsDir: string,
   input: MimiSessionDirectoryRead,
@@ -339,7 +355,12 @@ export async function readMimiSessionDirectory(
     try {
       return {
         action: "describe",
-        session: externalDescription(ref.source, ref.id, { ...homes, scopes: scopes() }, deadline),
+        session: externalDescription(
+          ref.source,
+          ref.id,
+          { ...reading, scopes: scopes() },
+          deadline,
+        ),
       };
     } catch {
       return { action: "describe", session: null };
@@ -347,7 +368,7 @@ export async function readMimiSessionDirectory(
   }
 
   const cs = await native(query);
-  const options = { ...homes, scopes: scopes() };
+  const options = { ...reading, scopes: scopes() };
   const sessions = cs.action === "list" ? cs.sessions : [];
   const found: SessionDirectoryMatch[] = cs.action === "search" ? cs.matches : [];
   let truncated = cs.action !== "describe" && !!cs.truncated;
@@ -381,7 +402,7 @@ export async function readMimiSessionDirectory(
             break;
           }
           try {
-            const parts = evidence(candidate.file, home, source);
+            const parts = evidence(options.readers, candidate.file, home, source);
             truncated ||= parts.truncated;
             const snippets: SessionDirectoryMatch["snippets"] = [];
             const events = parts.head === parts.tail ? parts.head : [...parts.head, ...parts.tail];

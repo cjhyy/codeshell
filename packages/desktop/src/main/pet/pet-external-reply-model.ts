@@ -1,10 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { parseExternalRuntimeModelKey } from "@cjhyy/code-shell-core/browser/session";
+import {
+  parseExternalRuntimeModelKey,
+  type ExternalRuntimeKind,
+} from "@cjhyy/code-shell-core/browser/session";
 import {
   NOTICE_REPLY_QUESTION_PREFIX,
   type HiddenQuestionPrefix,
 } from "../../shared/hidden-questions.js";
-import type { ExternalRuntimeControl } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import type { ExternalReplyModel } from "./pet-notice-reply-models.js";
 
 /**
@@ -68,9 +70,29 @@ const NOTICE_REPLY: ExternalReplyModelKind = {
   sessionPrefix: NOTICE_REPLY_QUESTION_PREFIX,
 };
 
+/** What a hidden question needs of the external runtime control. */
+export interface PetHiddenQuestionRuntime {
+  readonly epoch: number;
+  ensure(request: {
+    kind: ExternalRuntimeKind;
+    sessionId: string;
+    cwd: string;
+    modelKey: string;
+    model: string;
+    permissionMode: "default";
+    authorize: () => void;
+    toolProfile: { preset: ExternalReplyModelKind["preset"]; instructions: string };
+  }): Promise<unknown>;
+  send(
+    sessionId: string,
+    input: { text: string; injected: true; disableGoal: true; modelTraceSource: string },
+  ): Promise<{ ok: boolean; text?: string }>;
+  stop(sessionId: string): Promise<void>;
+}
+
 /** Hidden, tool-free interpreter calls never share Mimi's conversation or cancel one another. */
 export function createPetExternalReplyModel(deps: {
-  service(): Pick<ExternalRuntimeControl, "epoch" | "ensure" | "send" | "stop"> | null;
+  service(): PetHiddenQuestionRuntime | null;
   cwd: string;
   kind?: ExternalReplyModelKind;
 }): ExternalReplyModel {

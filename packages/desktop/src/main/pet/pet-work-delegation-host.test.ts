@@ -10,6 +10,14 @@ import {
   petDelegationClientMessageId,
   petDelegationSessionId,
 } from "./pet-work-delegation-host";
+import { injectMobileRunAndAwaitAcceptance } from "@cjhyy/code-shell-server/mobile-remote";
+import { mimiAttachmentStore, mimiRunAdmission } from "../shell/mimi-external-adapters.js";
+
+/** The Desktop services every host here is built with. */
+const hostServices = {
+  injectRun: injectMobileRunAndAwaitAcceptance,
+  attachments: mimiAttachmentStore,
+};
 
 const DESKTOP_BRIEF = buildDelegationBrief({ origin: "desktop" });
 
@@ -102,6 +110,7 @@ describe("PetWorkDelegationHost", () => {
     const selections: unknown[] = [];
     const runs: Array<Record<string, any>> = [];
     const host = new PetWorkDelegationHost({
+      ...hostServices,
       bridge: fake.bridge,
       noWorkspaceCwd: "/unused",
       channelLabel: () => "微信",
@@ -166,6 +175,7 @@ describe("PetWorkDelegationHost", () => {
     const selections: unknown[] = [];
     const runs: Array<Record<string, any>> = [];
     const host = new PetWorkDelegationHost({
+      ...hostServices,
       bridge: fake.bridge,
       noWorkspaceCwd: "/unused",
       resolveSessionCwd: async () => actualCwd,
@@ -212,6 +222,7 @@ describe("PetWorkDelegationHost", () => {
     const selections: unknown[] = [];
     const externalRuns: unknown[] = [];
     const host = new PetWorkDelegationHost({
+      ...hostServices,
       bridge: fake.bridge,
       noWorkspaceCwd: "/safe",
       external: {
@@ -244,6 +255,7 @@ describe("PetWorkDelegationHost", () => {
     const fake = fakeBridge("accepted");
     let attempts = 0;
     const host = new PetWorkDelegationHost({
+      ...hostServices,
       bridge: fake.bridge,
       noWorkspaceCwd: "/safe",
       external: {
@@ -278,6 +290,7 @@ describe("PetWorkDelegationHost", () => {
       const fake = fakeBridge("accepted", known ? [sessionId] : []);
       let attempts = 0;
       const host = new PetWorkDelegationHost({
+        ...hostServices,
         bridge: fake.bridge,
         noWorkspaceCwd: "/safe",
         external: {
@@ -305,6 +318,7 @@ describe("PetWorkDelegationHost", () => {
   test("an unavailable external submitter fails explicitly before any native launch", async () => {
     const fake = fakeBridge();
     const host = new PetWorkDelegationHost({
+      ...hostServices,
       bridge: fake.bridge,
       noWorkspaceCwd: "/safe",
       external: { modelKey: async () => "codex/gpt-6.1-sol" },
@@ -330,6 +344,7 @@ describe("PetWorkDelegationHost", () => {
     ]) {
       const fake = fakeBridge();
       const host = new PetWorkDelegationHost({
+        ...hostServices,
         bridge: fake.bridge,
         noWorkspaceCwd: "/safe",
         external: { modelKey },
@@ -346,7 +361,11 @@ describe("PetWorkDelegationHost", () => {
   test("sends target-owned images with the accepted Work run and retains them as sent", async () => {
     const fixture = await stagedInput();
     const fake = fakeBridge();
-    const host = new PetWorkDelegationHost({ bridge: fake.bridge, noWorkspaceCwd: "/unused" });
+    const host = new PetWorkDelegationHost({
+      ...hostServices,
+      bridge: fake.bridge,
+      noWorkspaceCwd: "/unused",
+    });
     const launched = await host.start({
       clientMessageId: "wechat:with-image",
       task: `Diagnose the screenshot ${fixture.image.path}`,
@@ -376,7 +395,11 @@ describe("PetWorkDelegationHost", () => {
       const id = "wechat:missing-image";
       const sessionId = petDelegationSessionId(id);
       const fake = fakeBridge("accepted", known ? [sessionId] : []);
-      const host = new PetWorkDelegationHost({ bridge: fake.bridge, noWorkspaceCwd: "/unused" });
+      const host = new PetWorkDelegationHost({
+        ...hostServices,
+        bridge: fake.bridge,
+        noWorkspaceCwd: "/unused",
+      });
       const request = {
         clientMessageId: id,
         task: `Read ${fixture.image.path}`,
@@ -398,6 +421,7 @@ describe("PetWorkDelegationHost", () => {
     const fake = fakeBridge("accepted", ["existing-work"]);
     const resolved: string[] = [];
     const host = new PetWorkDelegationHost({
+      ...hostServices,
       bridge: fake.bridge,
       noWorkspaceCwd: "/unused",
       resolveSessionCwd: async (sessionId) => {
@@ -433,6 +457,7 @@ describe("PetWorkDelegationHost", () => {
     for (const resolveSessionCwd of [undefined, async () => undefined]) {
       const fake = fakeBridge("accepted", ["existing-work"]);
       const host = new PetWorkDelegationHost({
+        ...hostServices,
         bridge: fake.bridge,
         noWorkspaceCwd: "/unused",
         resolveSessionCwd,
@@ -455,7 +480,11 @@ describe("PetWorkDelegationHost", () => {
 
   test("automatic Goal continuation inherits its version without submitting a new Goal", async () => {
     const fake = fakeBridge("accepted", ["existing"]);
-    const host = new PetWorkDelegationHost({ bridge: fake.bridge, noWorkspaceCwd: "/safe" });
+    const host = new PetWorkDelegationHost({
+      ...hostServices,
+      bridge: fake.bridge,
+      noWorkspaceCwd: "/safe",
+    });
     await host.start({
       clientMessageId: "continue-goal",
       task: "continue",
@@ -474,6 +503,7 @@ describe("PetWorkDelegationHost", () => {
   test("turns Mimi's validated decision into one normal accepted Work Session", async () => {
     const fake = fakeBridge();
     const host = new PetWorkDelegationHost({
+      ...hostServices,
       bridge: fake.bridge,
       noWorkspaceCwd: "/safe/no-repo",
     });
@@ -522,6 +552,7 @@ describe("PetWorkDelegationHost", () => {
   test("rejects unsupported Codex execution instead of substituting CodeShell", async () => {
     const fake = fakeBridge();
     const host = new PetWorkDelegationHost({
+      ...hostServices,
       bridge: fake.bridge,
       noWorkspaceCwd: "/safe/no-repo",
     });
@@ -540,6 +571,7 @@ describe("PetWorkDelegationHost", () => {
   test("sets a persistent Goal only when the delegation explicitly requests it", async () => {
     const fake = fakeBridge();
     const host = new PetWorkDelegationHost({
+      ...hostServices,
       bridge: fake.bridge,
       noWorkspaceCwd: "/safe/no-repo",
     });
@@ -557,6 +589,7 @@ describe("PetWorkDelegationHost", () => {
   test("fails the delegation and releases its reservation when the worker rejects it", async () => {
     const fake = fakeBridge("rejected");
     const host = new PetWorkDelegationHost({
+      ...hostServices,
       bridge: fake.bridge,
       noWorkspaceCwd: "/safe/no-repo",
     });
@@ -572,9 +605,10 @@ describe("PetWorkDelegationHost", () => {
     const fake = fakeBridge();
     let current = true;
     const host = new PetWorkDelegationHost({
+      ...hostServices,
       bridge: fake.bridge,
       noWorkspaceCwd: "/safe/no-repo",
-      admitRun: async (input) => {
+      admitRun: mimiRunAdmission(async (input) => {
         expect(input.hostMode).toBe("default");
         return {
           admission: {
@@ -589,7 +623,7 @@ describe("PetWorkDelegationHost", () => {
             if (!current) throw Error("revoked");
           },
         };
-      },
+      }),
     });
     const job = {
       clientMessageId: "pet:one",
@@ -611,9 +645,10 @@ describe("PetWorkDelegationHost", () => {
   test("only a turn that creates its Session asks the Host to register it", async () => {
     const fake = fakeBridge();
     const host = new PetWorkDelegationHost({
+      ...hostServices,
       bridge: fake.bridge,
       noWorkspaceCwd: "/safe/no-repo",
-      admitRun: async (input) => ({
+      admitRun: mimiRunAdmission(async (input) => ({
         admission: {
           permissionMode: "default",
           modelExplicit: false,
@@ -622,7 +657,7 @@ describe("PetWorkDelegationHost", () => {
           ...(input.created && { creating: true as const, initial: { model: "chosen" } }),
         },
         assertCurrent: async () => {},
-      }),
+      })),
     });
     await host.start({ clientMessageId: "pet:new", task: "look", workspacePath: null });
     await host.start({
@@ -638,6 +673,7 @@ describe("PetWorkDelegationHost", () => {
   test("continues a selected existing Session instead of minting a new one", async () => {
     const fake = fakeBridge();
     const host = new PetWorkDelegationHost({
+      ...hostServices,
       bridge: fake.bridge,
       noWorkspaceCwd: "/safe/no-repo",
     });
@@ -676,6 +712,7 @@ describe("PetWorkDelegationHost", () => {
     const fake = fakeBridge();
     const labels: string[] = [];
     const host = new PetWorkDelegationHost({
+      ...hostServices,
       bridge: fake.bridge,
       noWorkspaceCwd: "/safe/no-repo",
       channelLabel: (channel) => {
@@ -706,7 +743,11 @@ describe("PetWorkDelegationHost", () => {
 
   test("a host re-drive (continuation, resume, retry) does not repeat the brief", async () => {
     const fake = fakeBridge("accepted", ["work-login"]);
-    const host = new PetWorkDelegationHost({ bridge: fake.bridge, noWorkspaceCwd: "/safe" });
+    const host = new PetWorkDelegationHost({
+      ...hostServices,
+      bridge: fake.bridge,
+      noWorkspaceCwd: "/safe",
+    });
     const task = "Continue the same user objective…\n\nOriginal objective:\nFix login";
     await host.start({
       clientMessageId: "pet-continuation:task:1:completed",
@@ -726,7 +767,11 @@ describe("PetWorkDelegationHost", () => {
 
   test("the full brief always goes first; only displayText is bounded", async () => {
     const fake = fakeBridge();
-    const host = new PetWorkDelegationHost({ bridge: fake.bridge, noWorkspaceCwd: "/safe" });
+    const host = new PetWorkDelegationHost({
+      ...hostServices,
+      bridge: fake.bridge,
+      noWorkspaceCwd: "/safe",
+    });
     const long = "y".repeat(MAX_DELEGATION_DISPLAY_TEXT_LENGTH + 50);
     await host.start({ clientMessageId: "long:1", task: long, workspacePath: null });
     const params = JSON.parse(fake.lines[0]!).params;
@@ -737,6 +782,7 @@ describe("PetWorkDelegationHost", () => {
   test("does not forget a previously known reusable Session when its run is rejected", async () => {
     const fake = fakeBridge("rejected", ["work-login"]);
     const host = new PetWorkDelegationHost({
+      ...hostServices,
       bridge: fake.bridge,
       noWorkspaceCwd: "/safe/no-repo",
     });
@@ -760,7 +806,11 @@ describe("PetWorkDelegationHost", () => {
 
 test("never substitutes the default executor or reuses another target's operation receipt", async () => {
   const fake = fakeBridge();
-  const host = new PetWorkDelegationHost({ bridge: fake.bridge, noWorkspaceCwd: "/unused" });
+  const host = new PetWorkDelegationHost({
+    ...hostServices,
+    bridge: fake.bridge,
+    noWorkspaceCwd: "/unused",
+  });
   const request = { clientMessageId: "one", workspacePath: "/work", task: "summarize" };
   const selected = { ...request, executionTarget: { kind: "runtime", id: "codex" } as const };
   await host.start(request);

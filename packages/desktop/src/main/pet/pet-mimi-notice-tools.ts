@@ -9,9 +9,9 @@ import {
   PET_NOTIFICATION_SETTINGS_QUERY_ACTION,
   PET_TRIGGERS_QUERY_ACTION,
 } from "@cjhyy/code-shell-pet/protocol";
-import type { HostActionHandler } from "../host-action-dispatch.js";
+import type { HostActionHandler } from "@cjhyy/code-shell-pet/host";
 import type { PetHostActionExecutor } from "./pet-dispatch-service.js";
-import type { PetNoticeControls } from "./pet-notice-ipc.js";
+import type { PetNoticeControls } from "./pet-notice-rule-list.js";
 import type { PetNoticeTurnGate } from "./pet-notice-turn-gate.js";
 import {
   createMimiNoticeChanges,

@@ -4,7 +4,7 @@ import type {
   ImmediateWorkAction,
 } from "@cjhyy/code-shell-pet/protocol";
 import type { PetLongTask } from "@cjhyy/code-shell-pet";
-import type { PetDispatchOptions } from "./pet-dispatch-service.js";
+import type { PetDispatchOptions } from "./pet-dispatch-contracts.js";
 
 export interface WorkControlTarget {
   receipt: ImmediateDelegationReceipt;
