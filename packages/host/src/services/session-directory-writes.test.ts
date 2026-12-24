@@ -643,12 +643,24 @@ test("two processes writing at once commit every change exactly once", async () 
   const count = 20;
   // Each child opens the shared file like another Host process and commits a
   // run of writes that all differ, retrying only while SQLite reports it busy.
+  // Opening takes the write lock too, so it can meet the other child's writes.
   const script = `
     import { SessionV2Directory } from ${JSON.stringify(
       fileURLToPath(new URL("./session-v2-directory.ts", import.meta.url)),
     )};
     const [v2, sessions, kind] = process.argv.slice(-3);
-    const directory = new SessionV2Directory(v2, sessions);
+    const busy = async (attempt, error) => {
+      if (!String(error?.code ?? error).includes("BUSY") || attempt >= 400) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    };
+    let directory;
+    for (let attempt = 0; !directory; attempt++) {
+      try {
+        directory = new SessionV2Directory(v2, sessions);
+      } catch (error) {
+        await busy(attempt, error);
+      }
+    }
     const access = { principal: "writer:" + kind, rootIds: [${JSON.stringify(rootId)}] };
     const modes = ["default", "acceptEdits", "plan"];
     for (let i = 0; i < ${count}; i++) {
@@ -661,8 +673,7 @@ test("two processes writing at once commit every change exactly once", async () 
           if (result?.kind !== "committed" || !result.changed) throw new Error("lost: " + JSON.stringify(result));
           break;
         } catch (error) {
-          if (!String(error?.code ?? error).includes("BUSY") || attempt >= 400) throw error;
-          await new Promise((resolve) => setTimeout(resolve, 5));
+          await busy(attempt, error);
         }
       }
     }
