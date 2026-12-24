@@ -25,6 +25,15 @@ export function isCutOffGoalVersion(
   );
 }
 
+/**
+ * Nothing drove the goal when its last process ended: the user stopped it, or
+ * its run had ended. A result left over from that process must not restart it.
+ */
+export function isGoalLeftIdle(sessions: SessionManager, sessionId: string): boolean {
+  const lifecycle = sessions.readSessionState(sessionId)?.goalLifecycle;
+  return !!lifecycle && lifecycle.phase !== "terminal" && !lifecycle.driver;
+}
+
 /** A Stop for a session no engine holds: its goal may still be parked on background work. */
 export function releaseStoredGoal(sessions: SessionManager, sessionId: string): void {
   try {

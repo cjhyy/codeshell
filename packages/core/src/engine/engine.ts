@@ -2074,6 +2074,7 @@ export class Engine {
           const {
             turnLoop,
             preparedGoal,
+            persistedRunGoal,
             applyGoalTermination,
             goalHookHandler,
             getRunUsage,
@@ -2138,6 +2139,8 @@ export class Engine {
           let result: Awaited<ReturnType<typeof turnLoop.run>>;
           let firstGoalTermination: GoalTerminationReason | undefined;
           try {
+            // Only from here does the finally below release it, whatever ends the run.
+            driveRunGoal(this.sessionManager, session.state, persistedRunGoal, this.isHeadless());
             ({ result, firstGoalTermination } = await this.runTurnLoopWithHeadlessDrain({
               turnLoop,
               messages,
@@ -2854,6 +2857,7 @@ export class Engine {
   }): Promise<{
     turnLoop: TurnLoop;
     preparedGoal: SessionBundle["state"]["goalLifecycle"];
+    persistedRunGoal: GoalConfig | undefined;
     applyGoalTermination: ReturnType<typeof createGoalTerminationApplier>;
     goalHookHandler: import("./run-goal.js").GoalStopHookHandler | null;
     fileHistoryHook: ReturnType<typeof registerFileHistoryHook>;
@@ -3010,7 +3014,6 @@ export class Engine {
       sid,
       onStream: options?.onStream,
     });
-    driveRunGoal(this.sessionManager, session.state, persistedRunGoal, this.isHeadless());
     const preparedGoal = session.state.goalLifecycle;
     if (this.config.isSubAgent !== true)
       this.goalControl.meter = createRunGoalProgressMeter(
@@ -3104,6 +3107,7 @@ export class Engine {
     return {
       turnLoop,
       preparedGoal,
+      persistedRunGoal,
       applyGoalTermination,
       goalHookHandler,
       fileHistoryHook,

@@ -38,6 +38,7 @@ import { deliverAsyncUserAnswer } from "./async-user-answer.js";
 import { approvalNotPending, approvalRouteMismatch } from "./approval-replies.js";
 import {
   isCutOffGoalVersion,
+  isGoalLeftIdle,
   queueGoalResumeTurn as queueGoalResume,
   releaseStoredGoal,
 } from "./goal-resume-turn.js";
@@ -731,7 +732,8 @@ export class AgentServer {
     // them into the same guarded wake path as live completions instead.
     if (this.ownsBackgroundWakeups) {
       for (const sessionId of this.notificationMailbox.restorePersistedSessions()) {
-        this.maybeWakeIdleSession(sessionId);
+        // The result of a stopped goal waits for the user's next message.
+        if (!isGoalLeftIdle(this.diskSessions(), sessionId)) this.maybeWakeIdleSession(sessionId);
       }
       this.backgroundPark?.restore();
     }
