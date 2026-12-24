@@ -1,12 +1,26 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { PassThrough } from "node:stream";
 import {
   encodeSessionInputIntent,
   mobileInputAttachmentBatch,
   type SessionInput,
   type SessionInputReceipt,
 } from "@cjhyy/code-shell-core/session-v2";
-import { preparePhoneInputAttachments, submitPhoneSessionInput } from "./session-v2-input.js";
+import {
+  MOBILE_UPLOAD_TTL_MS,
+  materializeMobileAttachments,
+  MobileUploadService,
+} from "@cjhyy/code-shell-server/mobile-remote";
+import {
+  phoneSessionQueue,
+  preparePhoneInputAttachments,
+  submitPhoneSessionInput,
+} from "./session-v2-input.js";
 
 const key = {
   hostId: "host",
@@ -423,4 +437,134 @@ test("turn effort participates in the V2 reservation, with no mixed selectors or
     expect(await h.submit({ ...intent, input: { ...input, ...invalid } })).toMatchObject({
       error: { code: -32602 },
     });
+});
+
+/** A phone's messages with one real upload each, and what the Host's queue lists of them. */
+async function queueWithFiles() {
+  const root = mkdtempSync(join(tmpdir(), "cs-phone-queue-"));
+  let now = Date.now();
+  const uploads = new MobileUploadService({ rootDir: join(root, "up"), now: () => now, cleanupIntervalMs: 0 });
+  await uploads.ready();
+  const png = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+    "base64",
+  );
+  type Item = Record<string, unknown> & { id: string; mine: boolean; status: string };
+  let items: Item[] = [];
+  const owner = (inputId: string, viewerId: string) => ({
+    ...key,
+    inputId,
+    operationId: inputId,
+    viewerId,
+  });
+  const run = (action: Record<string, unknown>, change?: () => void, lost = false) =>
+    phoneSessionQueue(
+      uploads,
+      viewer.deviceId,
+      { hostId: key.hostId, sessionId: key.sessionId, action } as never,
+      async () => {
+        change?.();
+        if (lost) throw Error("connection lost");
+        return { result: { items } };
+      },
+    );
+  return {
+    uploads,
+    wait: (ms: number) => void (now += ms),
+    read: () => run({ kind: "read" }),
+    async upload(inputId: string, viewerId = viewer.viewerId) {
+      const file = { clientId: "a", name: "a.png", mime: "image/png" as const, size: png.length };
+      const [ticket] = uploads.beginForInput(viewer.deviceId, owner(inputId, viewerId), [file]);
+      const request = new PassThrough() as unknown as IncomingMessage & PassThrough;
+      request.method = "PUT";
+      request.headers = { "content-type": file.mime };
+      const status: number[] = [];
+      const done = uploads.acceptPut(ticket!.uploadId, request, {
+        writeHead: (code: number) => status.push(code),
+        end() {},
+      } as unknown as ServerResponse);
+      request.end(png);
+      await done;
+      expect(status).toEqual([201]);
+      return { ...file, transport: "upload" as const, uploadId: ticket!.uploadId };
+    },
+    enqueue(id: string, file: object, lost = false) {
+      const item = { id, inputId: id, text: id, payload: { text: id, attachments: [file] } };
+      return run(
+        { kind: "enqueue", generation: "g", item },
+        () => (items = [...items, { ...item, mine: true, status: "queued" }]),
+        lost,
+      );
+    },
+    remove: (id: string) => (items = items.filter((item) => item.id !== id)),
+    /** What dispatching the queued message does with its files. */
+    deliver: (id: string, file: object, viewerId: string) =>
+      materializeMobileAttachments({
+        deviceId: viewer.deviceId,
+        cwd: root,
+        sessionId: key.sessionId,
+        attachments: [file as never],
+        uploadOwner: owner(id, viewerId),
+        uploads,
+      }),
+    spool: (file: { uploadId: string }) => existsSync(join(root, "up", file.uploadId + ".upload")),
+    async close() {
+      await uploads.dispose();
+      rmSync(root, { recursive: true, force: true });
+    },
+  };
+}
+
+test("a queued message keeps its files behind a long turn and across the phone's connections", async () => {
+  const h = await queueWithFiles();
+  try {
+    const kept = await h.upload("kept");
+    const lost = await h.upload("lost");
+    expect(await h.enqueue("kept", kept)).toHaveProperty("result");
+    // The reply never reaches the phone, which stays away longer than a ticket lives.
+    await expect(h.enqueue("lost", lost, true)).rejects.toThrow("connection lost");
+    // Never uploaded again while queued: the entry names this very file.
+    expect(() =>
+      h.uploads.beginForInput(
+        viewer.deviceId,
+        { ...key, inputId: "kept", operationId: "kept", viewerId: viewer.viewerId },
+        [kept],
+      ),
+    ).toThrow("already exist");
+    h.wait(MOBILE_UPLOAD_TTL_MS * 3);
+    // The account grant ran out meanwhile; the same device is authorized again.
+    await h.uploads.revokeDevice(viewer.deviceId, true);
+    await expect(h.deliver("kept", kept, "later-tab")).rejects.toThrow("revoked");
+    h.uploads.restoreDevice(viewer.deviceId);
+    await h.uploads.cleanupExpired();
+    await expect(h.deliver("other", kept, "later-tab")).rejects.toThrow("another work input");
+    for (const [id, file] of [["kept", kept], ["lost", lost]] as const)
+      expect((await h.deliver(id, file, "later-tab")).metas).toHaveLength(1);
+  } finally {
+    await h.close();
+  }
+});
+
+test("files of a message that left the queue are not kept, and neither are a revoked phone's", async () => {
+  const h = await queueWithFiles();
+  try {
+    const gone = await h.upload("gone");
+    const waiting = await h.upload("waiting");
+    await h.enqueue("gone", gone);
+    await h.enqueue("waiting", waiting);
+    // Another device cancelled it; this phone's next read of the queue shows that.
+    h.remove("gone");
+    await h.read();
+    h.wait(MOBILE_UPLOAD_TTL_MS);
+    await h.uploads.cleanupExpired();
+    expect([h.spool(gone), h.spool(waiting)]).toEqual([false, true]);
+    // A file that is gone cannot be queued: the phone still has it and can send it again.
+    expect(await h.enqueue("again", { ...gone })).toMatchObject({ error: { code: -32602 } });
+    await h.uploads.revokeDevice(viewer.deviceId, true);
+    expect(h.spool(waiting)).toBe(true);
+    await h.uploads.revokeDevice(viewer.deviceId);
+    expect(h.spool(waiting)).toBe(false);
+  } finally {
+    await h.close();
+  }
 });

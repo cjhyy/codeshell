@@ -196,6 +196,8 @@ export const mobile = {
         commandUnsupported: "此会话不支持该指令，请重新选择。",
         turnModelUnsupported: "此会话不支持单轮模型和推理强度，请重新选择。",
         queueUnread: "未能读取电脑上的排队消息，这条消息还没有发出。内容已保留，请重试。",
+        queueRemoved:
+          "这条消息已从电脑的排队中移除，没有执行。内容已保留，再次发送会作为新消息排队。",
         selectionChanged: "发送前所选会话已改变，请核对当前会话后再发送。",
         sendUnauthorized: "会话尚未获得发送授权。",
         sendConnectionChanged: "发送前与电脑的连接已改变，请重新连接后再发送。",
@@ -520,6 +522,8 @@ export const mobile = {
           "This session does not support per-turn model and reasoning settings. Choose another session.",
         queueUnread:
           "Could not read the queued messages on your computer, so this message was not sent. Your draft is saved. Try again.",
+        queueRemoved:
+          "This message was removed from the queue on your computer and did not run. Your draft is saved. Send it again to queue it as a new message.",
         selectionChanged: "The selected session changed. Check the current session before sending.",
         sendUnauthorized: "This session is not yet authorized to send messages.",
         sendConnectionChanged: "The connection to your computer changed. Reconnect before sending.",
