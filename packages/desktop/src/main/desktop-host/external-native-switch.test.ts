@@ -52,7 +52,12 @@ async function host() {
     stop: () =>
       external.get("external/stop")!.run(
         server.captureOperation(
-          { webContentsId: 1, frameGeneration: 1, frameToken: "fixture", windowKind: "workbench" },
+          {
+            webContentsId: 1,
+            frameGeneration: 1,
+            frameToken: "fixture",
+            windowKind: "workbench",
+          },
           sessionId,
         ),
         { sessionId },
