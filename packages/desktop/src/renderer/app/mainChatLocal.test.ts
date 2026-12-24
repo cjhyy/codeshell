@@ -36,6 +36,22 @@ test("a replayed pending question keeps one card and never reopens its answer", 
   });
 });
 
+test("a question withdrawn from this window reopens when it is listed again", () => {
+  const withdraw = {
+    type: "ask_user_answered" as const,
+    bucket,
+    requestId: question.requestId,
+    answer: "Cancelled",
+    withdrawn: true as const,
+  };
+  const closed = run(question, withdraw)[bucket]!.messages[0]!;
+  expect(closed).toMatchObject({ answer: "Cancelled" });
+  const [open, ...rest] = run(question, withdraw, question)[bucket]!.messages;
+  expect(rest).toEqual([]);
+  expect(open).not.toHaveProperty("answer");
+  expect(open).not.toHaveProperty("withdrawn");
+});
+
 test("a republished question moves only its deadline", () => {
   const map = run(question, { ...question, expiresAt: 5 });
   expect(map[bucket]?.messages).toEqual([expect.objectContaining({ expiresAt: 5 })]);

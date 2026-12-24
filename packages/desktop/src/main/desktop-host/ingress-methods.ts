@@ -84,6 +84,8 @@ export function ingressMethods(
   authorizeFork?: ReturnType<typeof contextForks>,
   commands = new SessionCommandQueue(),
   quickChats?: Pick<ReturnType<typeof import("./session-v2-methods.js").sessionV2Methods>, "withQuickChatAccess">,
+  /** Who may answer a pending request of an unowned Session. */
+  answers: (sessionId: string, windowId: number) => boolean = () => false,
 ) {
   /** Inputs of one Session reach their runtime in the order they were sent. */
   function inOrder(method: DesktopAgentMethod, command: DesktopHostMethod): DesktopHostMethod {
@@ -147,9 +149,17 @@ export function ingressMethods(
             (params?.mode === "selection" || params?.mode === "summary");
           if (isPackage && !authorizeFork) throw new HostRevokedError();
           const fork = isPackage ? await authorizeFork!(ctx, params!) : undefined;
+          // An unowned Session's request belongs to the windows showing it.
+          const answering =
+            !!id &&
+            !isHostQuickChatId(id) &&
+            !!ctx.historical &&
+            (method === "agent/approve" || method === "agent/approvalKeepWaiting");
           const assertCurrent = () => {
             fork?.check();
             ctx.assertCurrent();
+            if (answering && !answers(id, ctx.identity.webContentsId))
+              throw new HostRevokedError("session_unowned");
             checkSource?.();
             checkTarget?.();
           };
@@ -187,7 +197,8 @@ export function ingressMethods(
             });
           }
           if (id && ctx.historical) {
-            if (ownedOnly.has(method)) throw new HostRevokedError();
+            if (answering) assertCurrent();
+            else if (ownedOnly.has(method)) throw new HostRevokedError("session_unowned");
             const visibility = await cold(id);
             ctx.assertCurrent();
             const newSession =

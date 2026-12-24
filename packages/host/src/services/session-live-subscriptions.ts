@@ -32,6 +32,8 @@ type Options = {
   read(params: LiveParams, refresh: boolean): Promise<LiveBatch>;
   send(notice: LiveNotice): boolean;
   resync?(): void;
+  /** A delivered subscription to this Session began or ended. */
+  viewChanged?(sessionId: string): void;
 };
 const revoked = () => new DirectoryError(sessionAccessRevoked, "会话访问已失效");
 const failure = (error: unknown) => ({
@@ -238,6 +240,10 @@ export class SessionLiveConnection {
   has(id: string) {
     return this.active.has(id) || [...this.pending].some((w) => w.params.sessionId === id);
   }
+  /** Only a subscription whose access was proved and delivered. */
+  viewing(id: string) {
+    return this.active.has(id);
+  }
   close() {
     for (const offer of this.offers) offer.resolve();
     this.offers.clear();
@@ -300,7 +306,9 @@ export class SessionLiveConnection {
     const { sessionId } = params;
     const watch = new Watch(params, this.options, () => {
       this.pending.delete(watch);
-      if (this.active.get(sessionId) === watch) this.active.delete(sessionId);
+      if (this.active.get(sessionId) !== watch) return;
+      this.active.delete(sessionId);
+      this.options.viewChanged?.(sessionId);
     });
     this.pending.add(watch);
     try {
@@ -346,6 +354,7 @@ export class SessionLiveConnection {
             if (watch.closed) return;
             this.pending.delete(watch);
             this.active.set(sessionId, watch);
+            this.options.viewChanged?.(sessionId);
             watch.deliver(batch);
           } finally {
             release();

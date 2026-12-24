@@ -648,9 +648,19 @@ export class AgentBridge implements PetStateBridge {
         dlog("bridge", "stream.forwarded", { count: this.forwardedStreamEvents });
       this.safeSend("agent:streamEvent", liveStreamEnvelope);
     } else {
-      const message = parsedLine.message as { method?: string; id?: string | number } | null;
+      const message = parsedLine.message as {
+        method?: string;
+        id?: string | number;
+        params?: { sessionId?: unknown };
+      } | null;
       dlog("bridge", "worker→renderer", { method: message?.method, responseId: message?.id });
-      this.safeSend("agent:msg", line);
+      this.safeSend(
+        "agent:msg",
+        line,
+        message?.method === "agent/approvalRequest" && this.core.hostedOutput
+          ? this.panelHostWindowRoutes.recipients(message.params?.sessionId, this.windows)
+          : undefined,
+      );
     }
     for (const tap of this.outboundTaps) {
       try {
@@ -1169,8 +1179,12 @@ export class AgentBridge implements PetStateBridge {
     });
   }
 
-  private safeSend(channel: string, payload: unknown): void {
-    for (const w of this.windows) {
+  private safeSend(
+    channel: string,
+    payload: unknown,
+    windows: Iterable<BrowserWindow> = this.windows,
+  ): void {
+    for (const w of windows) {
       if (w.isDestroyed()) {
         this.windows.delete(w);
         this.panelHostWindowRoutes.releaseWindow(w.webContents.id);

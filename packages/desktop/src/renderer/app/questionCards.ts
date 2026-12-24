@@ -29,6 +29,8 @@ export interface QuestionAnswered {
   bucket: string;
   requestId: string;
   answer: string;
+  /** Closed only because this window may no longer answer; listed again, it reopens. */
+  withdrawn?: true;
 }
 /** Where question cards are shown: the local cards of each chat bucket. */
 export type QuestionHolders = Record<string, { messages: readonly Message[] }>;

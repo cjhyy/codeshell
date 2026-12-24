@@ -409,7 +409,7 @@ try {
   console.error("[desktop-host] pending request recovery failed", error);
 }
 const approvals = new HostApprovalState(
-  (id, owner) => server?.allows(id, owner) ?? false,
+  (id, window) => server?.answers(id, window) ?? false,
   Date.now,
   liveDecisions,
   {
@@ -419,6 +419,7 @@ const approvals = new HostApprovalState(
       console.warn("[desktop-host] private approval no longer available");
     }),
   },
+  (id) => server?.approvalRequested(id),
 );
 const decisionLog = kernelDecisionLog(storage, (decision) => approvals.logEntry(decision));
 // Native lifecycle retains the verified roots across Host restarts for its periodic sweep.
@@ -1248,6 +1249,7 @@ parent.on("message", ({ data, ports }) => {
           contextForks(sessionReads, creation, sessionReadHostId),
           sessionReads.commands,
           sessionReads,
+          (id, window) => server!.answers(id, window),
         ),
         ["agent/pendingApprovals", approvals.method] as const,
         ...outputMethods(
@@ -1263,6 +1265,7 @@ parent.on("message", ({ data, ports }) => {
       runtimeBindings(sessionReadHostId, (options) => catalog.list(options), runtimeDirectory,
         externalRuntimeEnabled, id => runtimeControl?.view(id),
         (id, caller, input) => runtimeControl?.append(id, caller, input) ?? Promise.resolve("stale")),
+      (id) => approvals.waiting(id),
     );
     // The Host-owned no-repo root is the unassigned project's only grant. Make
     // it before reporting ready, so a first read waits for it instead of

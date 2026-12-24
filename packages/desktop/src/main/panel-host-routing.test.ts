@@ -55,6 +55,15 @@ describe("PanelHostWindowRoutes", () => {
     });
   });
 
+  test("a request for a person reaches only its Session's owner", () => {
+    const routes = new PanelHostWindowRoutes();
+    const [first, second] = [fakeWindow(11), fakeWindow(12)];
+    routes.claim("session-a", 12);
+    expect(routes.recipients("session-a", [first, second])).toEqual([second]);
+    expect(routes.recipients("session-b", [first, second])).toEqual([]);
+    expect(routes.recipients(undefined, [first, second])).toEqual([]);
+  });
+
   test("reports actual reclaims, transfers and all authority release paths", () => {
     const changes: Array<[string, number | null]> = [];
     const routes = new PanelHostWindowRoutes((id, owner) => changes.push([id, owner]));
