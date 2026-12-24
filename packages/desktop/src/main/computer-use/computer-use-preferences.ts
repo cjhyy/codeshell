@@ -71,6 +71,16 @@ export function createComputerUsePreferences(path: string) {
     current = { ...DEFAULT_COMPUTER_USE_PREFERENCES };
   }
   const listeners = new Set<(preferences: ComputerUsePreferences) => void>();
+  const apply = (next: ComputerUsePreferences) => {
+    current = next;
+    for (const listener of [...listeners]) {
+      try {
+        listener({ ...current });
+      } catch {
+        /* One listener must not keep the others from the change. */
+      }
+    }
+  };
   return {
     get(): ComputerUsePreferences {
       return { ...current };
@@ -79,18 +89,22 @@ export function createComputerUsePreferences(path: string) {
       const merged: Record<string, unknown> = { ...current, ...patch };
       if ("motionProfile" in patch && patch.motionProfile === undefined)
         delete merged.motionProfile;
-      current = parseComputerUsePreferences(merged);
-      mkdirSync(dirname(path), { recursive: true });
-      const temporary = `${path}.${process.pid}.tmp`;
-      writeFileSync(temporary, `${JSON.stringify(current, null, 2)}\n`, { mode: 0o600 });
-      renameSync(temporary, path);
-      for (const listener of [...listeners]) {
-        try {
-          listener({ ...current });
-        } catch {
-          /* One listener must not keep the others from the change. */
-        }
+      const next = parseComputerUsePreferences(merged);
+      try {
+        mkdirSync(dirname(path), { recursive: true });
+        const temporary = `${path}.${process.pid}.tmp`;
+        writeFileSync(temporary, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 });
+        renameSync(temporary, path);
+      } catch (error) {
+        // Nothing opens unsaved; an application the user closed closes anyway.
+        const kept = current.allowedProtectedApps.filter((app) =>
+          next.allowedProtectedApps.includes(app),
+        );
+        if (kept.length < current.allowedProtectedApps.length)
+          apply({ ...current, allowedProtectedApps: kept });
+        throw error;
       }
+      apply(next);
       return { ...current };
     },
     subscribe(listener: (preferences: ComputerUsePreferences) => void): () => void {
