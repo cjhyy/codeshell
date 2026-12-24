@@ -85,6 +85,8 @@ export const settingsNs = {
         remoteAccessToggle: "允许远程访问这台电脑",
         remoteAccessSyncing: "正在同步这台电脑，联网后会自动完成。",
         remoteAccessOff: "远程访问已关闭。你仍可以访问账号下其他已开启远程访问的电脑。",
+        remoteAccessNeedsConsent:
+          "这台电脑已重新登记，需要你重新允许远程访问。打开上面的开关后，手机才能再次连接。",
         remoteAccessOn: "已允许远程访问这台电脑。",
         remoteAccessRetry: "重试连接",
         manageRemoteAccess: "在账号设置中管理远程访问",
@@ -134,6 +136,7 @@ export const settingsNs = {
         signedIn: "CodeShell 云账号",
         signingIn: "正在登录…",
         storageError: "账号存储不可用",
+        storageRetry: "重新读取账号",
         unavailable: "暂时无法读取账号状态",
         checking: "正在检查可用登录方式…",
         enterOrigin: "请输入完整的 HTTPS 云服务地址。",
@@ -1366,6 +1369,8 @@ export const settingsNs = {
         remoteAccessSyncing: "Syncing this computer. This will finish automatically when online.",
         remoteAccessOff:
           "Remote access is off. You can still access your other available computers.",
+        remoteAccessNeedsConsent:
+          "This computer was registered again, so remote access needs your permission again. Turn on the switch above to let your phone reconnect.",
         remoteAccessOn: "Remote access to this computer is allowed.",
         remoteAccessRetry: "Retry connection",
         manageRemoteAccess: "Manage remote access in account settings",
@@ -1421,6 +1426,7 @@ export const settingsNs = {
         signedIn: "CodeShell cloud account",
         signingIn: "Signing in…",
         storageError: "Account storage unavailable",
+        storageRetry: "Read account again",
         unavailable: "Account status is temporarily unavailable",
         checking: "Checking available sign-in methods…",
         enterOrigin: "Enter the complete HTTPS cloud service address.",

@@ -670,6 +670,19 @@ try {
     assert.ok(text(accountPage()!).includes("请联网后在账号会话管理中撤销此设备"));
     assert.ok(!text(document.body).includes("Error invoking remote method"));
     assert.equal(toastErrors.length, 0, "Unconfirmed revocation does not raise an error toast");
+  } else if (scenario === "storage-retry") {
+    let resumes = 0;
+    (api as any).resume = async () => {
+      resumes++;
+      emit(signedIn("restored-user"));
+      return signedIn("restored-user");
+    };
+    await settle(() => emit({ state: "storage-error" }));
+    await open();
+    await click(button("重新读取账号"));
+    assert.equal(resumes, 1);
+    assert.equal(logoutCalls, 0);
+    assertSignedIn("restored-user");
   } else if (scenario === "settings-logout-failure") {
     await settle(() => emit(signedIn("settings-user")));
     await open();

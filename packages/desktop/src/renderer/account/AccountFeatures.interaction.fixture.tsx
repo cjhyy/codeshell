@@ -382,6 +382,24 @@ try {
     ]);
     assert.equal(enrolled, 0);
     assert.equal(resumed, 0);
+    // Registering this computer again never turns access back on, but says so.
+    const lost = "需要你重新允许远程访问";
+    assert.ok(!text(container).includes(lost));
+    const allowed = remoteStatus;
+    const calls = remoteCalls.length;
+    await update(() =>
+      remoteListener?.({
+        ...allowed,
+        state: "stopped",
+        remoteAccessEnabled: false,
+        remoteAccessNeedsConsent: true,
+      }),
+    );
+    assert.ok(text(container).includes(lost));
+    assert.equal(props(control())["aria-checked"], false);
+    assert.equal(remoteCalls.length, calls);
+    await update(() => remoteListener?.(allowed));
+    assert.ok(!text(container).includes(lost));
     // Trusted phones reload after every passcode change, then revoke one and all.
     assert.ok(trustedCalls.length >= 3);
     assert.ok(text(container).includes("Alice phone"));
