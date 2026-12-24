@@ -425,6 +425,15 @@ export async function sendMobileInput(
         // The key is taken: the original can have arrived after all. Read what became of it.
         try {
           const receipt = await sessionReads.recheckInput(workScope, clientMessageId, queueing);
+          if (queueing && receipt !== "queued" && receipt.status === "missing") {
+            // The queue took this key once and holds nothing for it: someone removed
+            // the message before it ran, and the queue never takes the key again.
+            sessionReads.forgetInput(clientMessageId);
+            messages.delete(clientMessageId);
+            sessionPins.delete(clientMessageId);
+            input.onRetired?.();
+            return rejectLocal("mobile.notice.queueRemoved");
+          }
           return finishWorkInput(receipt);
         } catch {
           return uncertainInput();
