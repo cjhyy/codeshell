@@ -73,7 +73,7 @@ import {
   isPersistedExternalRuntime,
 } from "@cjhyy/code-shell-core/browser/session";
 import { resolveExternalRuntimeStartWorkspace } from "../external-runtime-start-workspace.js";
-import { admitRunThroughHost } from "../run-admission-client.js";
+import { admitRunThroughHost, ownerRunFieldsThrough } from "../run-admission-client.js";
 import { mimiWorkSubmission } from "../pet/mimi-work-submission.js";
 import { mimiDelegatedPermission, mimiExecutionDirectory } from "./mimi-targets.js";
 import { injectMobileRunAndAwaitAcceptance } from "@cjhyy/code-shell-server/mobile-remote";
@@ -142,6 +142,7 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
       resolveNoRepoCwd(),
     );
     const admitRun = admitRunThroughHost(desktopHost.callBusiness);
+    const ownerRunFields = ownerRunFieldsThrough(admitRun);
     const imExternalSubmissions = mimiWorkSubmission({
       admitRun,
       initialContext: (sessionId) =>
@@ -424,6 +425,7 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
     petImDecisions = startMimiDecisions({
       lastUserMessage,
       submitExternal: imExternalSubmissions.runBound,
+      ownerRunFields,
       options,
       bridge,
       notices,
@@ -534,9 +536,12 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
               run: imExternalSubmissions.runBound,
               stop: imExternalSubmissions.stop,
             },
+            ownerRunFields,
           },
         ),
       health: createBoundSessionHealth(aggregator, petSessionsRootDir),
+      isOwnerConversation: (channel, target) =>
+        imGatewayService.isOwnerConversation(channel, target),
       describeStatus: async (route) => `当前在「${route.sessionTitle}」中。发送 /mimi 可退出。`,
       publish: (event) => publishGatewayControlEvent(event),
       // The conversations a turn's reply goes to come from the delivery plan.

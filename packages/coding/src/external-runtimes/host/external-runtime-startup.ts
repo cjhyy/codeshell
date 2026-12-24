@@ -15,6 +15,7 @@ import {
   readExternalRuntimeProfileOverrides,
   requestedExternalRuntimeProfile,
 } from "./external-runtime-profile.js";
+import { ceilingPermissionMode } from "./external-runtime-permission-ceiling.js";
 import { requestedProfileChoice } from "./external-runtime-profile-choice.js";
 import { ExternalRunEnvelope } from "./external-runtime-run-envelope.js";
 import { dlog } from "./log.js";
@@ -528,7 +529,7 @@ export abstract class ExternalRuntimeStartup extends ExternalRuntimeSessionOwner
       cwd: authority.mainRoot,
       requested: requestedProfileChoice(request),
       expectedBasis: target.profileBasis,
-      permissionMode: request.permissionMode,
+      permissionMode: ceilingPermissionMode(request),
     });
     const memoryIndex =
       projectTrusted &&

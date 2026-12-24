@@ -2,11 +2,11 @@ import type { BrowserWindow } from "electron";
 import type { CallShellBusiness } from "../../shared/shell-business-contracts.js";
 import { parseExternalRuntimeModelKey } from "@cjhyy/code-shell-core/browser/session";
 import { assertDesktopSessionId } from "../session-validation.js";
-import { externalPermissionMode } from "../external-runtime-renderer-start.js";
 import type { AdmitRun } from "../run-admission-client.js";
 import {
   continuesInterruptedGoal,
   createExternalGoalRpcHandler,
+  externalPermissionMode,
   goalLeftAlone,
   isExternalGoalRequest,
   type ExternalGoalRpcHandler,

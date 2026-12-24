@@ -3,7 +3,7 @@
  * and re-exported by it; types of the Server package are structural mirrors,
  * holding what Mimi needs, that the real type must stay assignable to.
  */
-import type { TurnCompletionKind } from "@cjhyy/code-shell-core/extension";
+import type { PermissionMode, TurnCompletionKind } from "@cjhyy/code-shell-core/extension";
 import type {
   CronJob,
   CronScheduler,
@@ -87,6 +87,9 @@ export type InjectMobileRun = (
   meta: WorkerFrameMeta,
   timeoutMs?: number,
 ) => Promise<MobileRunAcceptance>;
+
+/** The permission a native Session's own setting gives a turn sent now. Never throws. */
+export type OwnerRunFields = (sessionId: string) => Promise<{ permissionMode: PermissionMode }>;
 
 /** The stored Session fields Mimi reads. */
 export interface DiskSessionMeta {
