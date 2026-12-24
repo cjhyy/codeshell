@@ -70,6 +70,7 @@ const INPUTS_KEY = "cs.sessionInputAttempts";
 /** Storage of the retired version 2 reader. Nothing reads it any more. */
 const RETIRED_KEYS = ["cs.sessionReadHost", "cs.sessionReadCheckpoints"];
 const MAX_INPUTS = 128;
+const MAX_EARLIER = 16;
 export type WorkDraftRoot = { projectId: string; cwd?: string };
 export type RegisteredWorkRead = WorkDraftRoot & { current(): boolean };
 type WorkDraftTarget = WorkDraftRoot & {
@@ -87,7 +88,14 @@ export type WorkSessionSnapshot = typeof EMPTY_WORK_DIRECTORY & {
   /** The reader as a whole: no usable Host, refused, or the directory read failed. */
   status?: "upgrade" | "denied" | "error";
   draftAuthority?: string;
-  draftTarget?: { sessionId: string; key: string; projectId: string | null; cwd?: string };
+  draftTarget?: {
+    sessionId: string;
+    key: string;
+    /** Keys of the same draft before the computer renamed this device, newest first. */
+    earlier?: string[];
+    projectId: string | null;
+    cwd?: string;
+  };
 };
 
 /** Only client-side failures carry a key. RPC errors keep the exact Host message. */
@@ -139,6 +147,9 @@ export class MobileSessionReads {
   private auth?: { hostId: string; deviceId: string; uploads: boolean; files: boolean };
   /** The pair whose cache the link still holds while offline. */
   private identity?: { hostId: string; deviceId: string };
+  /** The account authorization of `identity`, and the names this device had under it. */
+  private authorization?: object;
+  private earlier: string[] = [];
   private selected?: Selected;
   private draftTarget?: WorkDraftTarget;
   /** The socket of the newest `auth.ok`; its frames feed the link. */
@@ -259,7 +270,12 @@ export class MobileSessionReads {
     if (selected.phase !== "denied" && selected.phase !== "unregistered") void this.load(selected);
   }
 
-  connect(event: AuthOk, send: (event: MobileClientEvent) => boolean) {
+  /** `authorization`: proves the same account when the computer renames this device. */
+  connect(
+    event: AuthOk,
+    send: (event: MobileClientEvent) => boolean,
+    authorization?: object,
+  ) {
     const hostId = event?.sessionReadHostId;
     const deviceId = event?.device?.id;
     try {
@@ -270,6 +286,14 @@ export class MobileSessionReads {
     }
     const previous = this.auth ?? this.identity;
     const changed = previous?.hostId !== hostId || previous?.deviceId !== deviceId;
+    if (changed) {
+      this.earlier =
+        previous && authorization && authorization === this.authorization &&
+        previous.hostId === hostId
+          ? [JSON.stringify([previous.hostId, previous.deviceId]), ...this.earlier].slice(0, MAX_EARLIER)
+          : [];
+    }
+    this.authorization = authorization;
     if (changed && previous) {
       // Another Host or device: nothing selected or drafted earlier belongs to it.
       this.draftTarget = undefined;
@@ -380,18 +404,16 @@ export class MobileSessionReads {
   private draftFields(): Pick<WorkSessionSnapshot, "draftAuthority" | "draftTarget"> {
     const target = this.draftTarget;
     const draftAuthority = this.authorityKey();
+    const key = (authority: string) =>
+      JSON.stringify([authority, target!.projectId, target!.cwd ?? null, target!.sessionId]);
     const draftTarget =
       target && target.authority === draftAuthority
         ? {
             sessionId: target.sessionId,
             projectId: target.projectId === unassignedSessionProject ? null : target.projectId,
             cwd: target.cwd,
-            key: JSON.stringify([
-              target.authority,
-              target.projectId,
-              target.cwd ?? null,
-              target.sessionId,
-            ]),
+            key: key(target.authority),
+            ...(this.earlier.length && { earlier: this.earlier.map(key) }),
           }
         : undefined;
     const previous = this.snapshot.draftTarget;

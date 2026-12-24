@@ -11,6 +11,7 @@ export type AccountRelayCredential = AccountRelayBootstrapCredential;
 
 // Account Host grants are never written over a browser's durable legacy pairing.
 let account: AccountRelayCredential | undefined;
+let authorization: object | undefined;
 export class AccountRelaySessionExpired extends Error {
   constructor(
     message: string,
@@ -20,8 +21,18 @@ export class AccountRelaySessionExpired extends Error {
   }
 }
 
-export function setAccountRelayCredential(value?: AccountRelayCredential): void {
+export function setAccountRelayCredential(value?: AccountRelayCredential, from?: object): void {
   account = value;
+  authorization = value && from;
+}
+/**
+ * The relay authorization behind the current credential. The computer names a
+ * new device after an expired grant or a restart; the same object here proves
+ * the same account asked again. A new sign-in, or a client whose relay session
+ * another page can replace, proves nothing.
+ */
+export function accountRelayAuthorization(): object | undefined {
+  return authorization;
 }
 export function hasAccountRelayCredential(): boolean {
   return !!account;

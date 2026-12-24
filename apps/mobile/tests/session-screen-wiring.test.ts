@@ -3,6 +3,7 @@ import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 import type { RemoteApp } from "@codeshell/web/hooks/useRemoteApp";
 import { MobileSessionReads } from "@codeshell/web/hooks/mobileSessionReads";
+import { sessionInputConflict } from "@cjhyy/code-shell-core/session-v2";
 import { ensureMiniDom } from "../../../packages/web/src/test-utils/renderHook";
 import {
   V3Host,
@@ -11,7 +12,7 @@ import {
   v3Opened,
   v3Row,
 } from "../../../packages/web/src/test-utils/sessionV3Host";
-import { MobileMessageDraft } from "../src/message-draft";
+import { earlierWorkDraft, MobileMessageDraft } from "../src/message-draft";
 import { phoneTranslate, type PhoneTranslate } from "../src/phone-messages";
 import { transcriptList } from "./react-native-fixture";
 
@@ -431,7 +432,10 @@ async function deliveryScreen(turns: object[]) {
     setItem: (key: string, value: string) => void saved.set(key, value),
     removeItem: (key: string) => void saved.delete(key),
   }));
-  const connect = async (prepare: (host: V3Host) => void) => {
+  const connect = async (
+    prepare: (host: V3Host) => void,
+    { device = "phone", authorization }: { device?: string; authorization?: object } = {},
+  ) => {
     const sent: string[] = [];
     const host = new V3Host({ sent, message: (event) => void reads.observe(event as never) });
     host.rows = [v3Row("s")];
@@ -444,12 +448,15 @@ async function deliveryScreen(turns: object[]) {
       reads.connect(
         {
           type: "auth.ok",
-          device: { id: "phone", name: "Phone" },
+          device: { id: device, name: "Phone" },
           sessionReadHostId: v3HostId,
         } as never,
         (event) => !!sent.push(JSON.stringify(event)),
+        authorization,
       );
       await host.drain(settle);
+      // Another device: the phone went home, and the person opens the Session again.
+      if (device !== "phone") reads.deselect();
       void reads.select(
         "s",
         () => {},
@@ -459,7 +466,9 @@ async function deliveryScreen(turns: object[]) {
     });
     return host;
   };
-  const draft = new MobileMessageDraft();
+  // As RemoteScreen keeps them: one draft per draft key.
+  const drafts = new Map<string, MobileMessageDraft>();
+  let draft = new MobileMessageDraft();
   const app = {
     activeSessionId: "s",
     status: "online",
@@ -495,6 +504,17 @@ async function deliveryScreen(turns: object[]) {
     const [, bump] = React.useReducer((count: number) => count + 1, 0);
     refresh = bump;
     const view = React.useSyncExternalStore(reads.subscribe, reads.getSnapshot);
+    const target = view.draftTarget;
+    if (target) {
+      if (!drafts.has(target.key))
+        drafts.set(
+          target.key,
+          drafts.size
+            ? (earlierWorkDraft(drafts, target.earlier, true) ?? new MobileMessageDraft())
+            : draft,
+        );
+      draft = drafts.get(target.key)!;
+    }
     const delivery = useSessionDelivery({
       app,
       sessionId: "s",
@@ -519,7 +539,9 @@ async function deliveryScreen(turns: object[]) {
   const root = createRoot(container);
   await act(async () => root.render(React.createElement(Screen)));
   return {
-    draft,
+    get draft() {
+      return draft;
+    },
     connect,
     /** How often the transcript calls a message unconfirmed. */
     unconfirmed: () =>
@@ -566,6 +588,17 @@ const oneTurn = (status: "inProgress" | "completed") => [
 ];
 const submitInput = "session-v2/sessions/submitInput";
 const getReceipt = "session-v2/sessions/getInputReceipt";
+const queueRead = "session-v2/sessions/queue";
+const emptyQueue = () => ({
+  result: {
+    hostId: v3HostId,
+    sessionId: "s",
+    generation: "a".repeat(64),
+    version: 0,
+    paused: false,
+    items: [],
+  },
+});
 
 test.each([
   ["before any turn", [], false],
@@ -619,6 +652,114 @@ test.each([
       const again = await ui.connect(() => {});
       expect(place()).toEqual(back);
       expect([again.reads(getReceipt), again.reads(submitInput)]).toEqual([[], []]);
+      expect(after.reads(submitInput)).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  },
+);
+
+test.each([
+  ["the computer has it", "same authorization"],
+  ["the computer never got it", "same authorization"],
+  ["the computer has it", "another sign-in"],
+] as const)(
+  "an unconfirmed message after the computer renamed this phone: %s, %s",
+  async (outcome, access) => {
+    const ui = await deliveryScreen([]);
+    const photo = {
+      clientId: "photo",
+      file: new File([new Uint8Array([1])], "a.png", { type: "image/png" }),
+    };
+    const grant = {};
+    try {
+      const before = await ui.connect((host) => delete host.answers[submitInput], {
+        device: "grant-1",
+        authorization: grant,
+      });
+      await ui.edit("first");
+      ui.draft.addAttachments([photo]);
+      await ui.send(before);
+      const { inputId } = before.reads(submitInput)[0]!.params as { inputId: string };
+      const sender = ui.draft;
+      await ui.drop();
+
+      const received = outcome === "the computer has it";
+      const same = access === "same authorization";
+      const owner = same ? grant : {};
+      // The Host refuses to answer another device about an input it holds.
+      const after = await ui.connect(
+        (host) => {
+          host.answers[queueRead] = emptyQueue;
+          host.answers[getReceipt] = (params) =>
+            received
+              ? v3Error(sessionInputConflict, "conflict")
+              : { result: { ...params, status: "missing" } };
+        },
+        { device: "grant-2", authorization: owner },
+      );
+      if (!same) {
+        // Nothing proves the account, so nothing of the old draft is shown.
+        expect([ui.draft === sender, ui.draft.text, ui.unconfirmed()]).toEqual([false, "", 0]);
+        expect(after.reads(getReceipt)).toEqual([]);
+        return;
+      }
+      expect(ui.draft).toBe(sender);
+      expect(after.reads(getReceipt).map((frame) => frame.params)).toContainEqual(
+        expect.objectContaining({ inputId }),
+      );
+      if (!received) {
+        // Proven missing: back in the composer for a person to send again.
+        expect([ui.draft.text, ui.draft.attachments, ui.unconfirmed()]).toEqual([
+          "first",
+          [photo],
+          0,
+        ]);
+      } else {
+        expect([ui.draft.text, ui.unconfirmed()]).toEqual(["", 1]);
+        await ui.drop();
+        // The Session's history carries the same input: it was taken after all.
+        const later = await ui.connect(
+          (host) => {
+            host.answers[queueRead] = emptyQueue;
+            host.answers[getReceipt] = () => v3Error(sessionInputConflict, "conflict");
+            const open = host.answers["session-v2/sessions/open"] as () => {
+              result: { turns: object[] };
+            };
+            host.answers["session-v2/sessions/open"] = () => {
+              const { result } = open();
+              return {
+                result: {
+                  ...result,
+                  turns: [
+                    {
+                      ...oneTurn("completed")[0],
+                      items: [
+                        {
+                          itemId: "message",
+                          turnId: "turn",
+                          ordinal: 1,
+                          ordinalInFrame: 0,
+                          updatedOrdinal: 1,
+                          source: { channel: "native" },
+                          type: "userMessage",
+                          status: "completed",
+                          text: { text: "first" },
+                          clientMessageId: inputId,
+                        },
+                      ],
+                    },
+                  ],
+                },
+              };
+            };
+          },
+          { device: "grant-3", authorization: owner },
+        );
+        expect(ui.draft).toBe(sender);
+        expect([ui.draft.text, ui.draft.awaiting, ui.unconfirmed()]).toEqual(["", [], 0]);
+        expect(later.reads(submitInput)).toEqual([]);
+      }
       expect(after.reads(submitInput)).toEqual([]);
     } finally {
       await ui.close();
