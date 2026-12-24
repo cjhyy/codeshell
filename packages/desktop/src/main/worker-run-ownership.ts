@@ -126,6 +126,12 @@ export class WorkerRunOwnership {
     );
   }
 
+  /** A run that announced itself. A mere submission may still be refused without any event. */
+  hasStarted(sessionId: string): boolean {
+    const run = this.running.get(sessionId);
+    return !!run && !run.pending;
+  }
+
   sessionIds(): string[] {
     return [...this.running.keys()];
   }

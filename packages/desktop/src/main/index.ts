@@ -361,10 +361,11 @@ const nativeMimiScheduler = new NativeMimiScheduler(
 );
 const taskInboxDisposers: Array<() => void> = [];
 const taskInboxAutomationSessions = new Map<string, string>();
+/** Sessions an automation's own process is running, unlike those a runtime runs for a job. */
+const automationProcessSessions = new Map<string, AbortSignal>();
 let mcpOAuthService: McpOAuthService | null = null;
 const linkDeviceOAuthBroker = new LinkDeviceOAuthBroker();
 const managedCliInstallJobs = new Map<string, Promise<ManagedCliInstallResult>>();
-
 
 function getMcpOAuthService(): McpOAuthService {
   if (!mcpOAuthService) {
@@ -560,7 +561,8 @@ async function createWindow(): Promise<BrowserWindow> {
           (process.platform !== "linux" ||
             !["basic_text", "unknown"].includes(safeStorage.getSelectedStorageBackend())),
         hasActiveEphemeralOwner: (sessionId) =>
-          isHostQuickChatId(sessionId) && desktopHost.callBusiness("sessions/quickChatRunning", { sessionId }),
+          isHostQuickChatId(sessionId) &&
+          desktopHost.callBusiness("sessions/quickChatRunning", { sessionId }),
         hasActiveHostTaskOwner: (sessionId) => panelAppBridge.hasActiveAgentTaskOwner(sessionId),
       }),
       captureLinkAccount,
@@ -583,6 +585,8 @@ async function createWindow(): Promise<BrowserWindow> {
     observeWorkerTasks(bridge);
     const externalBridge = bridge;
     externalBridge.externalRunActive = (id) => externalRuntime.mirror.isRunActive(id);
+    externalBridge.automationRunActive = (id) =>
+      automationProcessSessions.get(id)?.aborted === false;
     desktopModules.start();
 
     externalBridge.setExternalGoalRpcHandler(
@@ -606,7 +610,9 @@ async function createWindow(): Promise<BrowserWindow> {
 
     bridge.setHostActionHandler(
       "session.backgroundRun",
-      backgroundHostAction(admitRunThroughHost(desktopHost.callBusiness)),
+      backgroundHostAction(admitRunThroughHost(desktopHost.callBusiness), (id) =>
+        externalBridge.foreignRunRefusal(id),
+      ),
     );
     bridge.mobileOutput.setMobileSink((output, viewers) => {
       if (output.type === "raw") {
@@ -794,8 +800,11 @@ async function startDesktopAutomations(initialWindowReady: Promise<BrowserWindow
     const onAutomationNotice = (
       notice: import("../host/composition/automation-run.js").AutomationRunNotice,
     ) => {
-      if (notice.type === "session") announceAutomationSession(notice.meta);
-      else {
+      if (notice.type === "session") {
+        automationProcessSessions.set(notice.meta.sessionId, desktopHost.currentGeneration());
+        announceAutomationSession(notice.meta);
+      } else {
+        automationProcessSessions.delete(notice.sessionId);
         taskInboxAutomationSessions.delete(notice.sessionId);
         markSessionTaskDirty(notice.sessionId);
       }

@@ -2946,6 +2946,68 @@ describe("ExternalRuntimeService", () => {
     }
   });
 
+  test("a worker run that claims the Session after admission is not taken over", async () => {
+    // The worker may start its own turn (a background result) while this send
+    // still awaits its setup, after Main last said the Session was free.
+    let claim: (() => void) | undefined;
+    const svc = service({ external_agent_runtime: true, external_host_tools: true }, undefined, {
+      userTurnStarted: async () => claim?.(),
+    });
+    try {
+      await svc.start(request);
+      claim = () => {
+        const manager = new SessionManager();
+        manager.startSessionRun(manager.readSessionState(request.sessionId)!, "worker-wake");
+      };
+      await expect(
+        svc.send(request.sessionId, { text: "继续", clientMessageId: "raced" }, 77),
+      ).rejects.toThrow("该会话正在执行另一轮任务");
+      const state = new SessionManager().readSessionState(request.sessionId)!;
+      expect(state).toMatchObject({ runId: "worker-wake", status: "active" });
+      expect(state.outputRecoveryIncomplete).not.toBe(true);
+      expect(providerInputs).toHaveLength(0);
+
+      claim = undefined;
+      await svc.send(request.sessionId, { text: "继续", clientMessageId: "raced" }, 77);
+      expect(providerInputs).toHaveLength(1);
+    } finally {
+      await svc.stopAll();
+    }
+  });
+
+  test("a send refused before its run starts leaves the earlier output readable", async () => {
+    let changed = false;
+    const svc = service({ external_agent_runtime: true, external_host_tools: true }, undefined, {
+      assertRunAdmissible: () => {
+        if (changed) throw new Error("refused during setup");
+      },
+      userTurnStarted: () => {
+        changed = refuse;
+      },
+    });
+    let refuse = false;
+    try {
+      await svc.start(request);
+      await svc.send(request.sessionId, { text: "one", clientMessageId: "one" }, 77);
+      const before = new SessionManager().readSessionState(request.sessionId)!;
+      refuse = true;
+      await expect(
+        svc.send(request.sessionId, { text: "two", clientMessageId: "two" }, 77),
+      ).rejects.toThrow("refused during setup");
+      const after = new SessionManager().readSessionState(request.sessionId)!;
+      // Nothing was written, so nothing can be incomplete.
+      expect(after.outputRecoveryIncomplete).not.toBe(true);
+      expect(after).toMatchObject({ runId: before.runId!, status: before.status });
+      expect(providerInputs).toHaveLength(1);
+
+      refuse = changed = false;
+      await svc.send(request.sessionId, { text: "two", clientMessageId: "two" }, 77);
+      expect(providerInputs).toHaveLength(2);
+    } finally {
+      await svc.stopAll();
+    }
+  });
+
   test("Stop during input acceptance retains results and prevents that provider send", async () => {
     const background = backgroundDelivery();
     const svc = service({ external_agent_runtime: true, external_host_tools: true }, undefined, {

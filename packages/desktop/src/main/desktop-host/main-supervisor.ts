@@ -436,6 +436,11 @@ export class DesktopHostSupervisor {
     if (!this.ready || this.stopped) throw new Error("Desktop Host is unavailable");
   }
 
+  /** Aborts with the Host process that is running now, and everything it hosts. */
+  currentGeneration(): AbortSignal {
+    return this.generation.signal;
+  }
+
   async generationSignal(document: AbortSignal): Promise<AbortSignal> {
     await this.waitUntilReady(document);
     return this.generation.signal;

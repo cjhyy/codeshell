@@ -733,6 +733,9 @@ export class ExternalRuntimeSessionRecorder {
   get outputRunId(): string | undefined {
     return this.runId;
   }
+  get persistedRunId(): string | undefined {
+    return this.manager.readSessionState(this.sessionId)?.runId;
+  }
 
   /** Freeze the completed transcript before another foreground submission can append. */
   memorySnapshot(): Omit<ExternalMemorySnapshot, "kind" | "model"> | undefined {

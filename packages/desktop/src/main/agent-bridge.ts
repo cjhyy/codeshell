@@ -101,7 +101,11 @@ import {
   activateChildBrowserRuntime,
   interactiveBrowserRuntimeOwner,
 } from "./browser-runtime/index.js";
-import { notifyRunInterrupted, notifyRunStopRequested, observeRunStopFrame } from "./run-stop-signals.js";
+import {
+  notifyRunInterrupted,
+  notifyRunStopRequested,
+  observeRunStopFrame,
+} from "./run-stop-signals.js";
 import {
   executeRemoteLinkAction,
   RemoteLinkError,
@@ -223,7 +227,6 @@ function broadcastBrowserReload(bucket: string): void {
     if (!window.isDestroyed()) window.webContents.send("browser:reload", { bucket });
   }
 }
-
 
 type WorkerAutomationCreate = (input: Record<string, unknown>) => Promise<Record<string, unknown>>;
 
@@ -1859,6 +1862,18 @@ export class AgentBridge implements PetStateBridge {
     return this.webConfiguration.isRunning(sessionId);
   }
 
+  /**
+   * Any native run holds the Session: a submitted one, one the worker started
+   * itself (a background result, an async answer), or an automation process's.
+   */
+  nativeRunActive(sessionId: string): boolean {
+    return (
+      this.isSessionRunning(sessionId) ||
+      this.workerRuns.hasStarted(sessionId) ||
+      this.automationRunActive?.(sessionId) === true
+    );
+  }
+
   /** Apply Web settings to the same worker used by Desktop and mobile runs. */
   withWebConfigurationMutation<T>(cwd: string, write: () => Promise<T>): Promise<T> {
     return this.webConfiguration.mutate(write, async () => {
@@ -2375,6 +2390,17 @@ export class AgentBridge implements PetStateBridge {
    */
   /** Main wires this: an external runtime run currently owns the Session. */
   externalRunActive?: (sessionId: string) => boolean;
+  /** Main wires this: an automation's own process currently runs the Session. */
+  automationRunActive?: (sessionId: string) => boolean;
+
+  /** Why this worker cannot run the Session: a producer outside it already does. */
+  foreignRunRefusal(sessionId: string): string | undefined {
+    if (this.externalRunActive?.(sessionId))
+      return "该会话正在由外部运行时执行上一轮任务，请等待本轮结束或先停止后再发送。";
+    if (this.automationRunActive?.(sessionId))
+      return "该会话正在执行自动化任务，请等待本轮结束或先停止后再发送。";
+    return undefined;
+  }
 
   /** Why a new worker run cannot start now. One Session has one live run. */
   private runAdmissionRefusal(sessionId: unknown): string | undefined {
@@ -2382,9 +2408,7 @@ export class AgentBridge implements PetStateBridge {
     if (typeof sessionId !== "string" || !sessionId) return undefined;
     if (this.sessionMainRootMigrationClaims.has(sessionId))
       return `Session ${sessionId} root migration is in progress; retry the run`;
-    if (this.externalRunActive?.(sessionId))
-      return "该会话正在由外部运行时执行上一轮任务，请等待本轮结束或先停止后再发送。";
-    return undefined;
+    return this.foreignRunRefusal(sessionId);
   }
 
   injectWorkerMessage(line: string, meta: WorkerFrameMeta): void {
