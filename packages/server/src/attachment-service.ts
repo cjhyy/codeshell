@@ -124,6 +124,9 @@ export const DRAFT_ATTACHMENT_TTL_MS = 24 * 60 * 60 * 1000;
 export const SENT_ATTACHMENT_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 export const MAX_STAGED_IMAGE_BYTES = 10 * 1024 * 1024;
 export const MAX_STAGED_FILE_BYTES = 20 * 1024 * 1024;
+/** A copy nobody has written to for this long was left by a process that ended. */
+const ABANDONED_COPY_MS = 60 * 60 * 1000;
+const ABANDONED_COPY = /^\.[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.tmp$/;
 const MAX_ATTACHMENT_NAME_CHARS = 1_024;
 const MAX_ATTACHMENT_MIME_CHARS = 256;
 const MAX_MANIFEST_LINE_BYTES = 128 * 1024;
@@ -455,6 +458,7 @@ export async function cleanupAttachments(
       continue;
     }
 
+    removed.push(...(await removeAbandonedCopies(sessionDir, now, beforeCommit)));
     const byPath = new Map<string, ManifestRecord[]>();
     for (const state of latestAttachmentState(records).values()) {
       if (!state.absPath) continue;
@@ -493,6 +497,25 @@ export async function cleanupAttachments(
   }
 
   return { removed, sessionsRemoved };
+}
+
+/** Partial copies are in no manifest, and one can be as large as the largest upload. */
+async function removeAbandonedCopies(
+  sessionDir: string,
+  now: number,
+  beforeCommit?: () => void,
+): Promise<string[]> {
+  const removed: string[] = [];
+  for (const entry of await readdir(sessionDir, { withFileTypes: true }).catch(() => [])) {
+    if (!entry.isFile() || !ABANDONED_COPY.test(entry.name)) continue;
+    const path = join(sessionDir, entry.name);
+    const info = await lstat(path).catch(() => undefined);
+    if (!info || now - info.mtimeMs < ABANDONED_COPY_MS) continue;
+    beforeCommit?.();
+    await rm(path, { force: true }).catch(() => undefined);
+    removed.push(path);
+  }
+  return removed;
 }
 
 export async function cleanupSessionAttachments(cwd: string, sessionId: string): Promise<void> {
@@ -711,7 +734,6 @@ function safeSlug(name: string | undefined, fallback: string): string {
   return slug || fallback;
 }
 
-// An exclusive copy can expose an incomplete file to both scans and competing uploads.
 /** A complete private file whose size and hash its receiver has checked. */
 export interface VerifiedSpool {
   path: string;
@@ -754,6 +776,7 @@ async function copyVerifiedSpool(
   }
 }
 
+// An exclusive copy can expose an incomplete file to both scans and competing uploads.
 const pendingCopies = new Map<string, Promise<boolean>>();
 
 async function matchesAttachment(path: string, expected: Buffer | VerifiedSpool): Promise<boolean> {

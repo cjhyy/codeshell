@@ -296,11 +296,11 @@ export class MobileUploadService {
     );
     if (held.length + added.length > MAX_MOBILE_UPLOAD_TICKETS_PER_DEVICE)
       throw new Error("too many pending attachment uploads for this device");
-    if (!resumable) return;
     const bytes = (files: MobileAttachmentSummary[]) =>
       files.reduce((total, { size }) => total + size, 0);
     if (bytes(held) + bytes(added) > MAX_MOBILE_UPLOAD_BYTES_PER_DEVICE)
       throw new Error("files of earlier messages from this device still wait on the computer");
+    if (!resumable) return;
     // Files that continue are already counted in what is outstanding.
     const continued = new Set(replaced.flatMap(({ spool, clientId }) => (spool ? [clientId] : [])));
     this.assertSpace(2 * bytes(added.filter(({ clientId }) => !continued.has(clientId))));
@@ -461,9 +461,11 @@ export class MobileUploadService {
       }
       req.resume();
     };
+    /** The computer already took it for a message, so the phone cannot drop it here. */
+    const sent = () => record.status === "claimed" || record.queued || record.retained;
+    const SENT = "upload belongs to a sent message";
     if (req.method === "DELETE") {
-      if (record.status === "claimed" || record.queued || record.retained)
-        return refuse(409, "upload belongs to a sent message");
+      if (sent()) return refuse(409, SENT);
       await this.expire(uploadId, record);
       return refuse(204, "");
     }
@@ -521,6 +523,7 @@ export class MobileUploadService {
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       const status = error instanceof UploadRefusal ? error.status : undefined;
+      if (status === 422 && sent()) return refuse(409, SENT);
       if (status === 422 && this.uploads.get(uploadId) === record) {
         this.uploads.delete(uploadId);
         await spool.remove().catch(() => undefined);

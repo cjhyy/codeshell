@@ -8,6 +8,7 @@ import {
   readFileSync,
   rmSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { realpath } from "node:fs/promises";
@@ -69,6 +70,27 @@ describe("attachment-service", () => {
     await expect(cleanupAttachments(input, revoked)).rejects.toThrow("document revoked");
     expect(readFileSync(staged.absPath)).toEqual(IMAGE_FIXTURES["image/png"]);
     expect((await listRecentAttachments(input)).map((entry) => entry.id)).toEqual([staged.id]);
+  });
+
+  test("project cleanup removes copies a crash left half written, and nothing newer", async () => {
+    const staged = await stageImageDataUrl({
+      cwd,
+      sessionId: "crashed",
+      dataUrl: PNG_URL,
+      origin: "mobile",
+    });
+    const dir = dirname(staged.absPath);
+    const abandoned = join(dir, ".0a7e0d3c-5f0e-4a52-9a53-0d5b2a7d1c11.tmp");
+    const running = join(dir, ".1b7e0d3c-5f0e-4a52-9a53-0d5b2a7d1c22.tmp");
+    for (const path of [abandoned, running, join(dir, "notes.tmp")]) writeFileSync(path, "part");
+    const old = new Date(Date.now() - 2 * 60 * 60 * 1000);
+    utimesSync(abandoned, old, old);
+    utimesSync(join(dir, "notes.tmp"), old, old);
+    const { removed } = await cleanupAttachments({ cwd });
+    expect(removed).toEqual([abandoned]);
+    expect(readdirSync(dir).sort()).toEqual(
+      [basename(running), basename(staged.absPath), "manifest.jsonl", "notes.tmp"].sort(),
+    );
   });
 
   test("writes a png data URL under .code-shell/attachments/<sessionId>", async () => {

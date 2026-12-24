@@ -140,6 +140,23 @@ test("a wrong hash deletes the file, and bad requests are refused without harm",
   ).toBe(413);
 });
 
+test("a late request with another hash cannot take a file from a sent message", async () => {
+  const f = await setup();
+  const bytes = content(1000);
+  const queue = { hostId: owner.hostId, sessionId: owner.sessionId };
+  const [ticket] = f.service.beginForInput(DEVICE, owner, [file(1000)], true);
+  const id = ticket!.uploadId;
+  await f.chunk(id, bytes, 0, 1000);
+  await f.finish(id, 1000, sha(bytes));
+  expect(f.service.holdQueued(DEVICE, queue, new Map([[id, owner.inputId]]))).toBe(true);
+  expect((await f.finish(id, 1000, "0".repeat(64))).status).toBe(409);
+  const claim = f.service.claim(DEVICE, id, owner);
+  expect((await f.finish(id, 1000, "0".repeat(64))).status).toBe(409);
+  expect(sha(readFileSync(claim.path))).toBe(sha(bytes));
+  await f.service.finalize(DEVICE, id, claim.claimId);
+  expect(readdirSync(f.rootDir)).toEqual([]);
+});
+
 test("an empty file completes without a chunk", async () => {
   const f = await setup();
   const [ticket] = f.service.beginForInput(DEVICE, owner, [file(0)], true);
@@ -323,6 +340,9 @@ test("limits: 200 MiB per file and message, 512 MiB per device, and 20 MiB witho
   service.beginForInput(DEVICE, input("two"), [file(max)], true);
   expect(() => service.beginForInput(DEVICE, input("three"), [file(max)], true)).toThrow("wait");
   service.beginForInput("other", input("three"), [file(max)], true);
+  // Tickets without resume use up the same allowance: 400 of 512 MiB are held.
+  for (let i = 0; i < 5; i++) service.begin(DEVICE, file(20 * MiB, "small" + i));
+  expect(() => service.begin(DEVICE, file(20 * MiB, "last"))).toThrow("wait");
 });
 
 test("a 200 MiB file is staged by streaming, reused when identical and refused when changed", async () => {
