@@ -21,7 +21,7 @@ import {
   externalRuntimeModelKeyFromProvider,
   isBuiltinRuntimeId,
   parseExternalRuntimeModelKey,
-} from "../shared/external-runtime-models.js";
+} from "@cjhyy/code-shell-core/browser/session";
 
 const BINDING_FILE = "external-runtime.json";
 const CONFIRMATION_FILE = "external-runtime-confirmation.json";

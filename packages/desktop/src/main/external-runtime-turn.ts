@@ -10,7 +10,7 @@ import {
   UnknownExternalRuntimeDelivery,
   type ExternalRuntimeTurnInput,
 } from "@cjhyy/code-shell-capability-coding/external-runtimes";
-import { goalReplyKey } from "../shared/goal-questions.js";
+import { goalReplyKey } from "@cjhyy/code-shell-core/browser/session";
 import {
   externalTargetChanged,
   EXTERNAL_RUNTIME_SUBMISSION_STOPPED,

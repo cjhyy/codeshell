@@ -1,4 +1,4 @@
-import type { StreamEvent } from "@cjhyy/code-shell-core";
+import type { StreamEvent } from "../types.js";
 
 /** Structure of an open wait_for_user question, as `goal_progress` carries it. */
 export type GoalQuestionDetail = NonNullable<

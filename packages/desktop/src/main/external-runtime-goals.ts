@@ -6,7 +6,7 @@ import {
   goalReplyKey,
   normalizeGoalQuestion,
   type GoalQuestion,
-} from "../shared/goal-questions.js";
+} from "@cjhyy/code-shell-core/browser/session";
 import { persistedGoalQuestion } from "./external-runtime-goal-attention.js";
 import { dlog } from "./desktop-logger.js";
 

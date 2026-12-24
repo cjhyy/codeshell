@@ -7,7 +7,7 @@ import {
   profileRuntimeModelKey,
   resolveExecutionSelection,
   switchProfileRuntimeBase,
-} from "./session-execution-model";
+} from "./execution-selection.js";
 
 const AVAILABLE = ["claude-sonnet", "codex/gpt-5", "codex/gpt-5-mini", "claude-code/opus"];
 

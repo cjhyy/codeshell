@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { act } from "react";
-import type { ExternalRuntimeModelEntry } from "../../shared/external-runtime-models";
+import type { ExternalRuntimeModelEntry } from "@cjhyy/code-shell-core/browser/session";
 import type { RendererConfigurationTarget } from "../../shared/renderer-configuration";
 import { ensureMiniDom, renderHook } from "../test-utils/renderHook";
 import {

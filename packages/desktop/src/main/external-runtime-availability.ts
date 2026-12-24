@@ -13,11 +13,13 @@
  * installed" for a `codex` the user can run in their terminal, which is the
  * confusing direction.
  */
-import { builtinExternalRuntimes } from "@cjhyy/code-shell-capability-coding/external-runtimes";
+import {
+  builtinExternalRuntimes,
+  type BuiltinExternalRuntimeKind,
+} from "@cjhyy/code-shell-capability-coding/external-runtimes";
 import { accessSync, constants, statSync } from "node:fs";
 import { delimiter, isAbsolute, resolve } from "node:path";
-import { isBuiltinRuntimeId } from "../shared/external-runtime-models.js";
-import type { BuiltinExternalRuntimeKind } from "@cjhyy/code-shell-capability-coding/external-runtimes";
+import { isBuiltinRuntimeId } from "@cjhyy/code-shell-core/browser/session";
 import { dlog } from "./desktop-logger.js";
 
 /** Windows resolves a bare name against these extensions. */

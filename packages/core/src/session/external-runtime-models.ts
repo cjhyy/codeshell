@@ -1,9 +1,9 @@
-import { isSessionModelKey } from "./session-model-default.js";
-import type {
-  BuiltinExternalRuntimeKind,
-  ExternalRuntimeKind,
-  RuntimeProtocol,
-} from "@cjhyy/code-shell-capability-coding/external-runtimes";
+import { isSessionModelKey } from "./session-model-key.js";
+
+/** Runtime identities a persisted Session model key can name. */
+export type BuiltinExternalRuntimeKind = "codex" | "claude-code";
+export type ExternalRuntimeKind = BuiltinExternalRuntimeKind | "acp";
+export type RuntimeProtocol = "codex-app-server" | "claude-stream-json" | "acp";
 
 /**
  * External Agent Runtimes as model choices.
@@ -25,7 +25,7 @@ import type {
  * persists them like any other key, and only the send path has to branch.
  *
  * This module is the single source of truth for that encoding and is imported
- * by BOTH the renderer (to build options) and main (to route a send). Parsing
+ * by every client (to build options) and by the Host (to route a send). Parsing
  * it in two places would be the obvious way to let the two drift apart.
  */
 

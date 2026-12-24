@@ -229,14 +229,19 @@ acceptance run. Use the guarded runner before reporting a passing check.
   boundaries, then checks all 13 workspace packages, including Desktop's main/preload/renderer/mobile
   configs and the standalone Web SPA. `bun run typecheck:workspaces` is the faster no-emit-only pass
   when dependency packages are already built.
-- **Two hard ESLint guardrails** (in `eslint.config.js`):
+- **Hard ESLint guardrails** (in `eslint.config.js`):
   - `packages/core/**` MUST NOT import `@cjhyy/code-shell-tui` (core is UI-agnostic).
     Core may consume the dependency-free `@cjhyy/code-shell-link` public provider
     contract; other product/Host workspace dependencies and private Link entries
     remain forbidden.
   - `packages/desktop/src/renderer/**` may runtime-import only the reviewed browser-safe
-    `@cjhyy/code-shell-core/browser/panel-app-runtime` and `@cjhyy/code-shell-web` entries.
+    `@cjhyy/code-shell-core/browser/panel-app-runtime`, `@cjhyy/code-shell-core/browser/session`,
+    `@cjhyy/code-shell-pet/browser` and `@cjhyy/code-shell-web` entries.
     Everything else must cross `window.codeshell.*`; type-only imports remain allowed.
+  - `packages/coding/**` and `packages/pet/**` MUST NOT import `packages/desktop` or Electron,
+    tests included. `@cjhyy/code-shell-core/extension/host` is reserved for
+    `coding/src/external-runtimes/host` and `pet/src/host`; see
+    [docs/host-ownership-extraction.md](docs/host-ownership-extraction.md).
 - **Custom ESLint runtime-safety rules are active** for TUI renderer production code:
   `no-sync-fs`, `no-top-level-side-effects`, `no-top-level-dynamic-import`, `no-process-exit`,
   `no-process-cwd`, and `no-process-env-top-level`. A suppression needs a local reason.

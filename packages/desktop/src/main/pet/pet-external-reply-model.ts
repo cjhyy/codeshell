@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { parseExternalRuntimeModelKey } from "../../shared/external-runtime-models.js";
+import { parseExternalRuntimeModelKey } from "@cjhyy/code-shell-core/browser/session";
 import {
   NOTICE_REPLY_QUESTION_PREFIX,
   type HiddenQuestionPrefix,

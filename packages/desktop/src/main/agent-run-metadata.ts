@@ -4,7 +4,7 @@ import type { WorkerFrameMeta } from "@cjhyy/code-shell-server/worker";
 import { canonicalKey, type WorkspaceContext } from "@cjhyy/code-shell-core/internal";
 import type { SessionCwdIndexEntry } from "./session-cwd-index.js";
 import type { RunAdmission, RunSettingsRequest } from "@cjhyy/code-shell-host/session-v2";
-import { isExternalRuntimeModelKey } from "../shared/external-runtime-models.js";
+import { isExternalRuntimeModelKey } from "@cjhyy/code-shell-core/browser/session";
 
 export interface PreparedAgentRunMetadata {
   parsed: ParsedRpc;

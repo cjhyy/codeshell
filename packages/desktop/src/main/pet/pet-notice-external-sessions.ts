@@ -2,8 +2,8 @@ import { PROVIDER_KINDS } from "@cjhyy/code-shell-core/internal";
 import {
   isPersistedExternalRuntime,
   parseExternalRuntimeModelKey,
-} from "../../shared/external-runtime-models.js";
-import { isSessionModelKey } from "../../shared/session-model-default.js";
+  isSessionModelKey,
+} from "@cjhyy/code-shell-core/browser/session";
 
 /**
  * A work Session this desktop runs on an external runtime (Codex / Claude Code

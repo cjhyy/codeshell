@@ -2,7 +2,7 @@ import type { SessionManager } from "@cjhyy/code-shell-core";
 import { petRemoteMemoryContext } from "../pet/pet-memory-host.js";
 import { taskInboxEnabled } from "../task-inbox/task-host-reads.js";
 import { AgentBridge, resolveNoRepoCwd } from "../agent-bridge.js";
-import { parseExternalRuntimeModelKey } from "../../shared/external-runtime-models.js";
+import { parseExternalRuntimeModelKey } from "@cjhyy/code-shell-core/browser/session";
 import { type PetNoticeWiring } from "../pet/pet-notice-wiring.js";
 import { wireMimiNoticeTools } from "../pet/pet-mimi-notice-tools.js";
 import { archivePetSessionsBySelector } from "../pet/pet-session-archive.js";

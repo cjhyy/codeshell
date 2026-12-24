@@ -1,9 +1,9 @@
-import { parseExternalRuntimeModelKey } from "./external-runtime-models.js";
 import {
+  parseExternalRuntimeModelKey,
   isSessionModelKey,
   nativeSessionModelKeyFromSettings,
   sessionModelKeyFromSettings,
-} from "./session-model-default.js";
+} from "@cjhyy/code-shell-core/browser/session";
 
 export const PET_CHAT_MODEL_SETTING = "chatModelKey";
 export const INVALID_PET_MODEL_KEY = "";

@@ -94,7 +94,7 @@ import type { MediaPreviewRequest, MediaPreviewResult } from "../shared/media-pr
 import type { InstalledThemePack, ThemeImportKind, ThemePickPreview } from "../shared/theme-packs";
 import type { WindowTitleBarOverlay } from "../shared/window-titlebar";
 import type { RendererConfigurationTarget } from "../shared/renderer-configuration";
-import type { ExternalRuntimeModelEntry } from "../shared/external-runtime-models";
+import type { ExternalRuntimeModelEntry } from "@cjhyy/code-shell-core/browser/session";
 import type { PanelAppWindowTarget } from "../shared/panel-apps";
 import type { GoalConfig, RunResult } from "@cjhyy/code-shell-core";
 import type {

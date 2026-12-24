@@ -6,7 +6,7 @@ import {
   listWorkspaceProfiles,
   resolveActiveWorkspaceProfileSelection,
 } from "@cjhyy/code-shell-core/internal";
-import { defaultSessionModelKeyFromSettings } from "../../shared/session-model-default.js";
+import { defaultSessionModelKeyFromSettings } from "@cjhyy/code-shell-core/browser/session";
 import { resolvePetDelegatedPermissionMode } from "../../shared/pet-settings.js";
 import { resolveExternalRuntimeStartWorkspace } from "../external-runtime-start-workspace.js";
 import { PetExecutionDirectory } from "../pet/pet-execution-directory.js";

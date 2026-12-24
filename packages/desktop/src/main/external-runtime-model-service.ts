@@ -13,7 +13,7 @@ import {
   isBuiltinRuntimeId,
   localExternalRuntimeModelKey,
   type ExternalRuntimeModelEntry,
-} from "../shared/external-runtime-models.js";
+} from "@cjhyy/code-shell-core/browser/session";
 import { probeExternalRuntimes } from "./external-runtime-availability.js";
 import type { RuntimeModelSnapshots } from "./external-runtime-model-snapshot.js";
 import { dlog } from "./desktop-logger.js";

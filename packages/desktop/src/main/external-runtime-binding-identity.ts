@@ -4,7 +4,7 @@ import type { ExternalRuntimeKind } from "@cjhyy/code-shell-capability-coding/ex
 import {
   externalRuntimeModelKeyFromProvider,
   parseExternalRuntimeModelKey,
-} from "../shared/external-runtime-models.js";
+} from "@cjhyy/code-shell-core/browser/session";
 import {
   inspectExternalRuntimeBinding,
   readExternalRuntimeConfirmation,

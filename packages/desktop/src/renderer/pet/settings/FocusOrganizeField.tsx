@@ -9,7 +9,7 @@ import { useT } from "../../i18n";
 import { useTargetedDebouncedSave } from "../../settings/useTargetedDebouncedSave";
 import type { ModelOption } from "../../chat/ModelPill";
 import { INVALID_PET_MODEL_KEY, isPetChatModelKey } from "../../../shared/pet-settings";
-import { isExternalRuntimeModelKey } from "../../../shared/external-runtime-models";
+import { isExternalRuntimeModelKey } from "@cjhyy/code-shell-core/browser/session";
 import {
   focusOrganizeFromSettings,
   focusOrganizeSettingsPatch,

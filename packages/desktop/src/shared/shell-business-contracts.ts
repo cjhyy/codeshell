@@ -26,7 +26,7 @@ import type { CronCommand } from "../host/automation/commands.js";
 import type {
   ExternalRuntimeModelEntry,
   ExternalRuntimeModelKind,
-} from "./external-runtime-models.js";
+} from "@cjhyy/code-shell-core/browser/session";
 import type { DesktopHostIdentity } from "./desktop-host-protocol.js";
 import type { CatalogEdits } from "./catalog-edits.js";
 import type { ProjectRegistryOperations } from "./project-registry-operations.js";

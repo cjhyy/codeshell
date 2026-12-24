@@ -1,4 +1,4 @@
-import { isSessionModelKey } from "../../shared/session-model-default.js";
+import { isSessionModelKey } from "@cjhyy/code-shell-core/browser/session";
 import { hostRuntimePath } from "../runtime-path.js";
 import { isFeatureEnabled } from "@cjhyy/code-shell-core/extension";
 import { readUserFeatureFlags } from "../../main/capability-modules-env.js";

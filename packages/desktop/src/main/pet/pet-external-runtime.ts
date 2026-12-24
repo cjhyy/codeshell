@@ -17,7 +17,7 @@ import { MAX_RUNTIME_CONTEXT_LENGTH, readPetWorldContext } from "@cjhyy/code-she
 import {
   externalRuntimeModelKey,
   parseExternalRuntimeModelKey,
-} from "../../shared/external-runtime-models.js";
+} from "@cjhyy/code-shell-core/browser/session";
 import { dlog } from "../desktop-logger.js";
 import type { ExternalRuntimeControl } from "../external-runtime-control.js";
 import type { ExternalRuntimeToolPreset } from "../external-runtime-tool-presets.js";

@@ -2,7 +2,7 @@ import { historyAttachmentInput } from "@cjhyy/code-shell-core/internal";
 import type { SessionState } from "@cjhyy/code-shell-core";
 import { randomUUID } from "node:crypto";
 import { posix } from "node:path";
-import { parseExternalRuntimeModelKey } from "../../shared/external-runtime-models.js";
+import { parseExternalRuntimeModelKey, goalReplyKey } from "@cjhyy/code-shell-core/browser/session";
 import type { ApprovalLogViaSource } from "../../shared/approval-log.js";
 import type { ExternalRuntimeControl, ExternalRuntimeMirror } from "../external-runtime-control.js";
 import type {
@@ -11,7 +11,6 @@ import type {
   MobileServerEvent,
 } from "@cjhyy/code-shell-server/mobile-remote";
 import { createExternalGoalRpcHandler } from "../external-runtime-goal-rpc.js";
-import { goalReplyKey } from "../../shared/goal-questions.js";
 import {
   goalReplyQuestionDigest,
   type ExternalGoalAttention,
@@ -30,7 +29,7 @@ const EXTERNAL_RUNTIME_CONFIGURATION_LOCKED = "EXTERNAL_RUNTIME_CONFIGURATION_LO
 export {
   isPersistedExternalRuntime,
   persistedExternalRuntimeModelKey,
-} from "../../shared/external-runtime-models.js";
+} from "@cjhyy/code-shell-core/browser/session";
 
 type Authority = {
   stamp: string;

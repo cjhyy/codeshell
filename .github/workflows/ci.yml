@@ -287,7 +287,6 @@ jobs:
               --path-ignore-patterns '**/src/main/pet/pet-external-*.test.ts'
               --path-ignore-patterns '**/src/main/pet/pet-native-extraction-policy.test.ts'
               --path-ignore-patterns '**/src/main/pet/pet-runtime-control-worker.test.ts'
-              --path-ignore-patterns '**/src/shared/session-model-default.test.ts'
               --path-ignore-patterns '**/renderer/settings/SessionDefaultModelSelector.interaction.test.tsx'
               --path-ignore-patterns '**/renderer/pet/settings/**'
               --path-ignore-patterns '**/renderer/pet/PetSettingsPage.test.tsx'
@@ -370,7 +369,7 @@ jobs:
         if: matrix.shard == 'desktop'
         run: |
           node scripts/run-bun-test-shard.mjs --timeout 30000 packages/desktop/src/main/external-runtime-host-submission.test.ts packages/desktop/src/main/external-runtime-profile-control.test.ts packages/desktop/src/main/pet/pet-dispatch-external-runtime.test.ts packages/desktop/src/main/pet/pet-external-runtime.test.ts packages/desktop/src/main/pet/pet-external-reply-model.test.ts packages/desktop/src/main/pet/pet-native-extraction-policy.test.ts packages/desktop/src/main/pet/pet-runtime-control-worker.test.ts packages/desktop/src/main/pet/pet-notice-reply-models.test.ts
-          node scripts/run-bun-test-shard.mjs --timeout 30000 packages/desktop/src/shared/session-model-default.test.ts packages/desktop/src/renderer/settings/SessionDefaultModelSelector.interaction.test.tsx
+          node scripts/run-bun-test-shard.mjs --timeout 30000 packages/desktop/src/renderer/settings/SessionDefaultModelSelector.interaction.test.tsx
           node scripts/run-bun-test-shard.mjs --timeout 30000 packages/desktop/src/main/pet/pet-proactive-models.test.ts packages/desktop/src/main/pet/pet-proactive-wiring.test.ts
       - name: test shard
         if: matrix.paths

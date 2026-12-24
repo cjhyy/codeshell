@@ -2,7 +2,7 @@ import type { BrowserWindow } from "electron";
 import { EXTERNAL_RUNTIME_TARGET_CHANGED } from "../shared/external-runtime-rpc.js";
 import { SessionManager, type GoalConfig, type PermissionMode } from "@cjhyy/code-shell-core";
 import type { InputAttachmentMeta } from "@cjhyy/code-shell-server/storage";
-import { parseExternalRuntimeModelKey } from "../shared/external-runtime-models.js";
+import { parseExternalRuntimeModelKey } from "@cjhyy/code-shell-core/browser/session";
 import {
   persistedExternalRuntimeModelKey,
   isPersistedExternalRuntime,

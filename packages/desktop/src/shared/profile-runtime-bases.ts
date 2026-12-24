@@ -1,5 +1,9 @@
-import { isBuiltinRuntimeId, parseExternalRuntimeModelKey } from "./external-runtime-models.js";
-import { executionRuntimeId, type ProfileRuntimePreference } from "./session-execution-model.js";
+import {
+  isBuiltinRuntimeId,
+  parseExternalRuntimeModelKey,
+  executionRuntimeId,
+  type ProfileRuntimePreference,
+} from "@cjhyy/code-shell-core/browser/session";
 
 /** One row of the model picker's directory snapshot (configured + external models). */
 export interface RuntimeDirectoryEntry {

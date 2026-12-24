@@ -7,7 +7,7 @@ export interface SessionWorkspaceProfile {
   description?: string;
   active?: boolean;
   /** Locally approved execution preference (imported hints never appear here). */
-  runtime?: import("../../shared/session-execution-model").ProfileRuntimePreference;
+  runtime?: import("@cjhyy/code-shell-core/browser/session").ProfileRuntimePreference;
 }
 
 /**

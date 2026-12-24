@@ -8,7 +8,7 @@ import {
   goalQuestionsText,
   normalizeGoalQuestion,
   replayedGoalQuestionDetail,
-} from "../shared/goal-questions.js";
+} from "@cjhyy/code-shell-core/browser/session";
 
 const definition = (name: string) =>
   EXTERNAL_GOAL_TOOL_CATALOG.find((tool) => tool.definition.name === name)!.definition;

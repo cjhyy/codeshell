@@ -11,7 +11,7 @@ import type { SessionInput, SessionInputKey } from "@cjhyy/code-shell-core/sessi
 import type { InputAttachmentMeta } from "../../preload/types";
 import { captureWorkbenchPort } from "../session-connection";
 import { decodeWireForDisplay, titleFromWire } from "../chat/attachments";
-import { goalReplyKey } from "../../shared/goal-questions";
+import { goalReplyKey } from "@cjhyy/code-shell-core/browser/session";
 import { goalQuestionOf } from "../goalClock";
 import type { ActiveGoal } from "../types";
 

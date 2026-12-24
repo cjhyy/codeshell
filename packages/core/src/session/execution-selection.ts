@@ -1,4 +1,4 @@
-import type { WorkspaceProfile } from "@cjhyy/code-shell-core";
+import type { WorkspaceProfile } from "../profile/types.js";
 import { parseExternalRuntimeModelKey } from "./external-runtime-models.js";
 
 export type ProfileRuntimePreference = NonNullable<WorkspaceProfile["runtime"]>;

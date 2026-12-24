@@ -21,7 +21,7 @@ import {
   normalizeExternalRuntimeModelKey,
   parseExternalRuntimeModelKey,
   requiresExternalRuntimeTurnStart,
-} from "./external-runtime-models.js";
+} from "@cjhyy/code-shell-core/browser/session";
 
 describe("external runtime model keys", () => {
   test.each([

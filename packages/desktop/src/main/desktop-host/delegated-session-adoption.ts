@@ -1,7 +1,7 @@
 import { readdir } from "node:fs/promises";
 import type { SessionManager } from "@cjhyy/code-shell-core";
 import type { SessionV2Registration } from "@cjhyy/code-shell-host/session-v2";
-import { isPersistedExternalRuntime } from "../../shared/external-runtime-models.js";
+import { isPersistedExternalRuntime } from "@cjhyy/code-shell-core/browser/session";
 
 /**
  * Builds before 0.14.0-rc.7 started Mimi's native Work Sessions without

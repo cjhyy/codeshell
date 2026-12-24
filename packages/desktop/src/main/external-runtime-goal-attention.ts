@@ -1,6 +1,9 @@
 import type { SessionState } from "@cjhyy/code-shell-core";
 import { createHash } from "node:crypto";
-import { replayedGoalQuestionDetail, type GoalQuestion } from "../shared/goal-questions.js";
+import {
+  replayedGoalQuestionDetail,
+  type GoalQuestion,
+} from "@cjhyy/code-shell-core/browser/session";
 
 /** A private reply checkpoint may outlive the question text. */
 export function goalReplyQuestionDigest(key: string): string {

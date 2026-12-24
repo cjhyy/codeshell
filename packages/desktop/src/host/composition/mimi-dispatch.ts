@@ -25,11 +25,13 @@ import {
   petPersonalizationFromSettings,
   petPersonaSettingValue,
 } from "../../shared/pet-settings.js";
-import { parseExternalRuntimeModelKey } from "../../shared/external-runtime-models.js";
+import {
+  parseExternalRuntimeModelKey,
+  defaultSessionModelKeyFromSettings,
+} from "@cjhyy/code-shell-core/browser/session";
 import type { MimiRecordCall, MimiRecords } from "../../shared/mimi-records.js";
 import { immediateWorkPrefix } from "../../main/pet/pet-long-task-stop.js";
 import type { PetLongTask, PetLongTaskControlResult } from "@cjhyy/code-shell-pet";
-import { defaultSessionModelKeyFromSettings } from "../../shared/session-model-default.js";
 import type { ListSessions } from "../../shared/disk-session-query.js";
 import { mimiTurnStores, type MimiTurnStorageCommand } from "../../shared/mimi-turn-storage.js";
 import type { MimiTaskCommand } from "../../shared/mimi-tasks.js";

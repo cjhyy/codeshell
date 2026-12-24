@@ -8,7 +8,7 @@ import {
   RUNTIME_PROTOCOL_KIND,
   startExternalRuntimeSession,
 } from "@cjhyy/code-shell-capability-coding/external-runtimes";
-import { localExternalRuntimeModelKey } from "../shared/external-runtime-models.js";
+import { localExternalRuntimeModelKey } from "@cjhyy/code-shell-core/browser/session";
 import type { ExternalRuntimeStartRequest } from "./external-runtime-lifecycle.js";
 import type { ExternalRuntimeServiceDeps } from "./external-runtime-service-deps.js";
 import { stat } from "node:fs/promises";

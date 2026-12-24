@@ -6,7 +6,7 @@ import type {
 } from "@cjhyy/code-shell-core";
 import type { TaskInfo } from "@cjhyy/code-shell-core/internal";
 import type { PetChatAttachment } from "../shared/pet-chat-attachments";
-import type { GoalQuestionDetail, GoalUserQuestion } from "../shared/goal-questions";
+import type { GoalQuestionDetail, GoalUserQuestion } from "@cjhyy/code-shell-core/browser/session";
 
 /** Mirrors Core's ToolResult.question; recorded beside the model-facing text. */
 export type AskUserQuestionOutcome =

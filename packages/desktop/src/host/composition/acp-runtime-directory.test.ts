@@ -23,7 +23,7 @@ import { readExternalRuntimeBinding } from "../../main/external-runtime-binding.
 import {
   parseExternalRuntimeModelKey,
   persistedWorkbenchModelKey,
-} from "../../shared/external-runtime-models.js";
+} from "@cjhyy/code-shell-core/browser/session";
 
 const fixtures: Array<() => Promise<void>> = [];
 afterEach(async () => {

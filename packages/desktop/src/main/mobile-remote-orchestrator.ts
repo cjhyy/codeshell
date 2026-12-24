@@ -53,7 +53,7 @@ import type {
 import {
   parseExternalRuntimeModelKey,
   type ExternalRuntimeModelEntry,
-} from "../shared/external-runtime-models.js";
+} from "@cjhyy/code-shell-core/browser/session";
 import { SessionManager } from "@cjhyy/code-shell-core";
 import { requireRendererProjectEntryPath } from "./renderer-project-path.js";
 import type { OwnedExternalStreamEntry } from "./owned-external-stream.js";

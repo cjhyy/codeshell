@@ -15,7 +15,11 @@ import {
 import { captureExternalRuntimeToolTurn } from "./external-runtime-tool-context.js";
 import type { ExternalRuntimeLiveSession } from "./external-runtime-live-session.js";
 import { delegatedWorkGeneration, stopDelegatedWork } from "./external-runtime-delegated-work.js";
-import { goalReplyKey } from "../shared/goal-questions.js";
+import {
+  goalReplyKey,
+  externalRuntimeModelKeyFromProvider,
+  localExternalRuntimeModelKey,
+} from "@cjhyy/code-shell-core/browser/session";
 import { goalReplyQuestionDigest } from "./external-runtime-goal-attention.js";
 import { externalApprovalCapture } from "./external-runtime-approval-turn.js";
 import type { ExternalRuntimeSessionView } from "./external-runtime-control.js";
@@ -58,8 +62,8 @@ import {
   ExternalRuntimeSteerRejected,
   runtimeUsageAccounting,
   startExternalRuntimeSession,
+  type ExternalRuntimeSession,
 } from "@cjhyy/code-shell-capability-coding/external-runtimes";
-import type { ExternalRuntimeSession } from "@cjhyy/code-shell-capability-coding/external-runtimes";
 import {
   SessionManager,
   sessionsRoot,
@@ -143,10 +147,6 @@ import {
 import { requestedProfileChoice } from "./external-runtime-profile-choice.js";
 import type { ExternalRuntimeLifecycleDeps } from "./external-runtime-service-deps.js";
 import type { ExternalNativeRuntimePolicy } from "../shared/external-runtime-native-policy.js";
-import {
-  externalRuntimeModelKeyFromProvider,
-  localExternalRuntimeModelKey,
-} from "../shared/external-runtime-models.js";
 import { composeExternalRuntimeInstructions } from "./external-runtime-instructions.js";
 import { ExternalRuntimeWorkspaceGate } from "./external-runtime-workspace-gate.js";
 import { assertExternalSubmission, ExternalRunEnvelope } from "./external-runtime-run-envelope.js";

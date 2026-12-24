@@ -11,7 +11,7 @@ import {
   type SettingDefaultsLayer,
   type SessionV2Directory,
 } from "@cjhyy/code-shell-host/session-v2";
-import { defaultSessionModelKeyFromSettings } from "../../shared/session-model-default.js";
+import { defaultSessionModelKeyFromSettings } from "@cjhyy/code-shell-core/browser/session";
 import { requestedRunSettings, type PreparedAgentRunMetadata } from "../agent-run-metadata.js";
 
 /** One turn's request for settings, from any sender. */

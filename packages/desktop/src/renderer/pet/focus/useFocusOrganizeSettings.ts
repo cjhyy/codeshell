@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { normalizeExternalRuntimeModelKey } from "../../../shared/external-runtime-models";
+import { normalizeExternalRuntimeModelKey } from "@cjhyy/code-shell-core/browser/session";
 import {
   focusOrganizeFromSettings,
   type FocusOrganizeSettings,

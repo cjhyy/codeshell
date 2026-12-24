@@ -47,7 +47,7 @@ import {
   isBuiltinRuntimeId,
   parseExternalRuntimeModelKey,
   type ExternalRuntimeModelEntry,
-} from "../../shared/external-runtime-models.js";
+} from "@cjhyy/code-shell-core/browser/session";
 
 import type { RuntimeAvailability } from "../../shared/runtime-settings.js";
 import type { WorkspaceVersionCheck, WorkspaceVersionChoice } from "../../shared/workspace-runtime-version.js";

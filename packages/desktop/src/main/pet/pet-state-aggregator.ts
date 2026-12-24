@@ -9,7 +9,7 @@ import { modelStopNotice } from "../../shared/model-stop.js";
 import {
   externalRuntimeModelKeyFromProvider,
   parseExternalRuntimeModelKey,
-} from "../../shared/external-runtime-models.js";
+} from "@cjhyy/code-shell-core/browser/session";
 import type { DiskSessionMeta } from "@cjhyy/code-shell-server/storage";
 import { isDesktopSessionId, type ListSessions } from "../../shared/disk-session-query.js";
 

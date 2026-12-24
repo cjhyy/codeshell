@@ -1,7 +1,7 @@
 import { externalRuntimeSessionInstructions } from "../shared/external-runtime-session-instructions.js";
 import { assertWorkspaceProfileName } from "./external-runtime-profile.js";
 import { parseExternalRuntimeProfileChoice } from "./external-runtime-profile-choice.js";
-import { parseExternalRuntimeModelKey } from "../shared/external-runtime-models.js";
+import { parseExternalRuntimeModelKey } from "@cjhyy/code-shell-core/browser/session";
 import { resolveExternalRuntimeStartWorkspace } from "./external-runtime-start-workspace.js";
 import { assertDesktopSessionId } from "./session-validation.js";
 import {

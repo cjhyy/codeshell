@@ -23,6 +23,8 @@
       ],
       "@cjhyy/code-shell-core/internal/operations": ["packages/core/src/index.operations.ts"],
       "@cjhyy/code-shell-core/internal": ["packages/core/src/index.internal.ts"],
+      "@cjhyy/code-shell-core/browser/session": ["packages/core/src/index.browser-session.ts"],
+      "@cjhyy/code-shell-core/extension/host": ["packages/core/src/index.extension-host.ts"],
       "@cjhyy/code-shell-core/extension": ["packages/core/src/index.extension.ts"],
       "@cjhyy/code-shell-core/bin/agent-server-stdio": [
         "packages/core/src/cli/agent-server-stdio.ts"

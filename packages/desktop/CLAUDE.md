@@ -24,7 +24,8 @@ or editing renderer UI:
 
 The renderer is a thin client: host functionality crosses `window.codeshell.*`
 (see `src/preload/index.ts`). Type-only core imports and the reviewed browser-safe
-`@cjhyy/code-shell-core/browser/panel-app-runtime` runtime entry are allowed;
+`@cjhyy/code-shell-core/browser/panel-app-runtime`, `@cjhyy/code-shell-core/browser/session`
+and `@cjhyy/code-shell-pet/browser` runtime entries are allowed;
 other core runtime imports are prohibited by ESLint.
 
 Session business logic does not belong in the renderer or in Main. The renderer

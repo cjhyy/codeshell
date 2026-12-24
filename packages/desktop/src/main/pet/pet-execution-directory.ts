@@ -14,12 +14,10 @@ import {
   parseExternalRuntimeModelKey,
   persistedWorkbenchModelKey,
   type ExternalRuntimeModelEntry,
-} from "../../shared/external-runtime-models.js";
-import {
   executionRuntimeId,
   resolveExecutionSelection,
-} from "../../shared/session-execution-model.js";
-import { isSessionModelKey } from "../../shared/session-model-default.js";
+  isSessionModelKey,
+} from "@cjhyy/code-shell-core/browser/session";
 import { assertExternalPermissionCeiling } from "../external-runtime-permission-ceiling.js";
 import {
   parseExternalRuntimeProfileChoice,

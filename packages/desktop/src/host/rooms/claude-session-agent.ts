@@ -22,7 +22,7 @@ import {
   startOwnedClaudeSession,
   type ClaudeProcessOwner,
 } from "../composition/claude-session-writer.js";
-import { parseExternalRuntimeModelKey } from "../../shared/external-runtime-models.js";
+import { parseExternalRuntimeModelKey } from "@cjhyy/code-shell-core/browser/session";
 import type { RoomSessionJournal } from "./room-journal.js";
 import {
   roomInputAttachments,

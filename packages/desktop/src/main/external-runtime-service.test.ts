@@ -1,4 +1,7 @@
-import { claudePermissionModeFor } from "@cjhyy/code-shell-capability-coding/external-runtimes";
+import {
+  claudePermissionModeFor,
+  type ExternalRuntimeTurnInput,
+} from "@cjhyy/code-shell-capability-coding/external-runtimes";
 import { createExternalRendererCommands } from "./external-runtime-renderer-commands.js";
 import { createExternalRuntimeHostSubmission } from "./external-runtime-host-submission.js";
 import { createExternalRuntimeCommands } from "../host/composition/external-runtime-commands.js";
@@ -35,7 +38,7 @@ import {
   type SessionState,
   type ToolRegistry,
 } from "@cjhyy/code-shell-core";
-import { goalReplyKey } from "../shared/goal-questions.js";
+import { goalReplyKey } from "@cjhyy/code-shell-core/browser/session";
 import { onRunInterrupted, onRunStopRequested } from "./run-stop-signals.js";
 import {
   backgroundJobRegistry,
@@ -88,7 +91,6 @@ import {
   type MobileServerEvent,
 } from "@cjhyy/code-shell-server/mobile-remote";
 import { rejects } from "node:assert/strict";
-import type { ExternalRuntimeTurnInput } from "@cjhyy/code-shell-capability-coding/external-runtimes";
 import { MessageChannel } from "node:worker_threads";
 import { nodePrivatePort } from "../host/native-peer.js";
 import { serveExternalRuntimeControl } from "../host/composition/external-runtime-control-port.js";

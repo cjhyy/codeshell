@@ -1,4 +1,4 @@
-import { isExternalRuntimeModelKey } from "../shared/external-runtime-models.js";
+import { isExternalRuntimeModelKey } from "@cjhyy/code-shell-core/browser/session";
 import type { RunAdmission } from "@cjhyy/code-shell-host/session-v2";
 import type { CallShellBusiness } from "../shared/shell-business-contracts.js";
 import type { RunAdmissionRequest } from "./desktop-host/session-run-admission.js";

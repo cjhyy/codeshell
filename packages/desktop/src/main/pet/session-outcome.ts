@@ -41,7 +41,7 @@ import {
   goalQuestionFullText,
   goalQuestionRecommended,
   replayedGoalQuestionDetail,
-} from "../../shared/goal-questions.js";
+} from "@cjhyy/code-shell-core/browser/session";
 
 import { modelStopNotice } from "../../shared/model-stop.js";
 

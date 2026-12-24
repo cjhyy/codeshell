@@ -45,7 +45,7 @@ import {
 import { DigitalHumanRequirementsEditor } from "./DigitalHumanRequirementsEditor";
 import { ProfileRuntimeField } from "./ProfileRuntimeField";
 import type { RuntimeBase } from "../../shared/profile-runtime-bases";
-import type { ProfileRuntimePreference } from "../../shared/session-execution-model";
+import type { ProfileRuntimePreference } from "@cjhyy/code-shell-core/browser/session";
 import { parseSourceAccessDraft } from "./sourceAccessEditor";
 import { useDialogFocus } from "../ui/useDialogFocus";
 import {

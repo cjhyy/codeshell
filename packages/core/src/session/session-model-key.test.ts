@@ -4,7 +4,7 @@ import {
   defaultSessionModelKeyFromSettingsLayers,
   sessionModelKeyFromSettings,
   sessionModelSettingsPatch,
-} from "./session-model-default";
+} from "./session-model-key.js";
 
 describe("session model defaults", () => {
   test("explicit session preference wins without replacing the native default", () => {

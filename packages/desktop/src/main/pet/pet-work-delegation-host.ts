@@ -12,10 +12,10 @@ import type { WorkerFrameMeta } from "@cjhyy/code-shell-server/worker";
 import {
   isExternalRuntimeModelKey,
   normalizeExternalRuntimeModelKey,
-} from "../../shared/external-runtime-models.js";
+  isSessionModelKey,
+} from "@cjhyy/code-shell-core/browser/session";
 import { nativeHostRunFields, type AdmitRun } from "../run-admission-client.js";
 import type { PetDelegatedEnginePermissionMode } from "../../shared/pet-settings.js";
-import { isSessionModelKey } from "../../shared/session-model-default.js";
 import { preparePetDelegationAttachments } from "./pet-delegation-attachments.js";
 import { delegatedRunText } from "./pet-delegation-brief.js";
 import type { PetAutoDelegation } from "./pet-dispatch-service.js";

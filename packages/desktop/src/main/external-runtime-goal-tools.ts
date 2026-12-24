@@ -1,7 +1,7 @@
 import type { GoalConfig, RegisteredTool } from "@cjhyy/code-shell-core";
 import type { BuiltinToolExposure } from "@cjhyy/code-shell-core/extension";
 import { EXTERNAL_GOAL_TOOLS, type ExternalRuntimeGoals } from "./external-runtime-goals.js";
-import { GOAL_WAIT_FOR_USER_PROPERTIES } from "../shared/goal-questions.js";
+import { GOAL_WAIT_FOR_USER_PROPERTIES } from "@cjhyy/code-shell-core/browser/session";
 
 type GoalToolName = (typeof EXTERNAL_GOAL_TOOLS)[number];
 

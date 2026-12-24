@@ -67,16 +67,16 @@ import {
   type FocusOrganizeChange,
 } from "../../shared/focus-settings.js";
 import { createFocusOrganizeSettings } from "../focus/focus-organize-settings.js";
-import { sessionModelKeyFromSettings } from "../../shared/session-model-default.js";
+import {
+  sessionModelKeyFromSettings,
+  persistedWorkbenchModelKey,
+  parseExternalRuntimeModelKey,
+  isPersistedExternalRuntime,
+} from "@cjhyy/code-shell-core/browser/session";
 import { resolveExternalRuntimeStartWorkspace } from "../external-runtime-start-workspace.js";
 import { admitRunThroughHost } from "../run-admission-client.js";
 import { mimiWorkSubmission } from "../pet/mimi-work-submission.js";
 import { mimiDelegatedPermission, mimiExecutionDirectory } from "./mimi-targets.js";
-import {
-  persistedWorkbenchModelKey,
-  parseExternalRuntimeModelKey,
-  isPersistedExternalRuntime,
-} from "../../shared/external-runtime-models.js";
 import { createPetExternalReplyModel } from "../pet/pet-external-reply-model.js";
 import { dlog } from "../desktop-logger.js";
 import { readSettings } from "../settings-service.js";
