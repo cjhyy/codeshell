@@ -8,6 +8,7 @@ import {
   type GoalQuestion,
 } from "../shared/goal-questions.js";
 import { persistedGoalQuestion } from "./external-runtime-goal-attention.js";
+import { dlog } from "./desktop-logger.js";
 
 /**
  * Consecutive provider turns without progress (the same reply again, or a turn
@@ -450,9 +451,19 @@ export class ExternalRuntimeGoals {
     return EXTERNAL_GOAL_YIELD_NOTICE;
   }
 
-  /** The notice never reached a provider turn; the next one carries it. */
-  returnYieldNotice(run: ExternalGoalRun): void {
-    run.yieldNoticeSent = false;
+  /** Ask the running provider turn to wrap up. If it cannot be steered, the next turn carries the notice. */
+  steerYieldNotice(
+    sessionId: string,
+    session: { steer?: (text: string) => Promise<unknown> },
+  ): void {
+    const run = this.running(sessionId);
+    if (!run || !session.steer) return;
+    const notice = this.takeYieldNotice(run);
+    if (!notice) return;
+    void session.steer(notice).catch((error) => {
+      if (this.running(sessionId) === run) run.yieldNoticeSent = false;
+      dlog("external-runtime", "goal.yield_notice_failed", { sessionId, error: String(error) });
+    });
   }
 
   /**

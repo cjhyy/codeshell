@@ -2082,15 +2082,7 @@ export class ExternalRuntimeLifecycle {
     void this.releaseIdle(sessionId, true).catch(() => false);
     if (!this.goals.yieldAfterTurn(sessionId)) return false;
     const entry = this.sessions.get(sessionId);
-    const run = this.goals.running(sessionId);
-    const steer = entry?.session.steer;
-    if (!entry?.providerTurn || !steer || !run) return true;
-    const notice = this.goals.takeYieldNotice(run);
-    if (notice)
-      void steer.call(entry.session, notice).catch((error) => {
-        if (this.goals.running(sessionId) === run) this.goals.returnYieldNotice(run);
-        dlog("external-runtime", "goal.yield_notice_failed", { sessionId, error: String(error) });
-      });
+    if (entry?.providerTurn) this.goals.steerYieldNotice(sessionId, entry.session);
     return true;
   }
 
