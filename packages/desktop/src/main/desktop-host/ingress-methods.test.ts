@@ -418,10 +418,10 @@ test("a Session's run and steer reach the worker in order, and Stop overtakes a 
   expect(sent).toEqual(["agent/steer:b", "agent/cancel:a", "agent/steer:a"]);
 });
 
-test("only a window showing an unowned Session answers its request", async () => {
+test("a window answers a waiting question of a visible Session no window owns", async () => {
   // Mimi starts Work Sessions without a window; opening one does not claim it.
   const sessions = new HostSessionAuthority();
-  const showing = new Set([1]);
+  const kinds: Record<string, "question" | "approval"> = { ask: "question", tool: "approval" };
   const sent: string[] = [];
   const methods = ingressMethods(
     async (request, _current, beforeDispatch) => {
@@ -434,7 +434,7 @@ test("only a window showing an unowned Session answers its request", async () =>
     undefined,
     undefined,
     undefined,
-    (sessionId, windowId) => sessions.viewersDecide(sessionId) && showing.has(windowId),
+    (_sessionId, requestId) => kinds[requestId] === "question",
   );
   const call = async (method: string, sessionId: string, requestId: string, windowId = 1) => {
     const port = new HostPortAuthority(
@@ -454,8 +454,9 @@ test("only a window showing an unowned Session answers its request", async () =>
   const delivered = ["agent/approve:pet-work-1:ask", "agent/approvalKeepWaiting:pet-work-1:ask"];
   expect(sent).toEqual(delivered);
 
-  // Other windows, hidden Sessions and other controls stay refused.
-  await expect(call("agent/approve", "pet-work-1", "ask", 3)).rejects.toThrow("revoked");
+  // Tool approvals, ended questions, hidden Sessions and other controls still need the owner.
+  await expect(call("agent/approve", "pet-work-1", "tool")).rejects.toThrow("revoked");
+  await expect(call("agent/approve", "pet-work-1", "gone")).rejects.toThrow("revoked");
   await expect(call("agent/approve", "secret", "ask")).rejects.toThrow("revoked");
   await expect(call("agent/cancel", "pet-work-1", "ask")).rejects.toThrow("revoked");
   sessions.setOwner("pet-work-1", 2);

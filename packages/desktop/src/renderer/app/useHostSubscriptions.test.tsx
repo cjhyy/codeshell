@@ -175,7 +175,6 @@ describe("host subscriptions and recovery", () => {
             "onPetDelegationSession",
             "onApprovalRequest",
             "onApprovalResolved",
-            "onApprovalsChanged",
             "onMobileSessionSettings",
             "onStatus",
             "onAgentLifecycle",
@@ -468,47 +467,6 @@ describe("host subscriptions and recovery", () => {
     });
     expect(approvals.value.map((row) => row.requestId).sort()).toEqual(["fresh", "kept"]);
     expect(approveCalls).toEqual([]);
-  });
-  test("a change in who may answer withdraws and restores this window's requests", async () => {
-    const sounds: string[] = [];
-    const player = {
-      play: (_event: string, _force: boolean, id?: string) => sounds.push(id ?? ""),
-      stop: () => {},
-    } as unknown as ThemeSoundPlayer;
-    const offPlayer = bindThemeSoundPlayer(player);
-    const bucket = bucketKey("project", "pinned-1");
-    hook = await renderHook(() => {
-      const [transcripts, dispatch] = useReducer(cardsReducer, {});
-      params.services.dispatchQuestion = dispatchCards = dispatch;
-      params.routing.questionHoldersRef.current = transcripts;
-      useHostSubscriptions(params);
-    });
-    await act(flushMicrotasks);
-    const change = (requested: boolean, pending: ApprovalRequestEnvelope[]) =>
-      act(async () => {
-        readApprovals = async () => pending;
-        listeners.get("onApprovalsChanged")!({ requested });
-        await flushMicrotasks();
-      });
-    const card = () => params.routing.questionHoldersRef.current[bucket]?.messages[0];
-    const listed = [approval("tool"), approval("question", "__ask_user__")];
-
-    await change(true, listed);
-    expect(approvals.value.map((row) => row.requestId)).toEqual(["tool"]);
-    expect(card()).not.toHaveProperty("answer");
-    expect(sounds).toEqual(["tool", "question"]);
-
-    await change(false, []);
-    expect(approvals.value).toEqual([]);
-    expect(currentApproval.value).toBeNull();
-    expect(card()).toMatchObject({ answer: "msg.ask.withdrawn" });
-
-    await change(false, listed);
-    expect(approvals.value.map((row) => row.requestId)).toEqual(["tool"]);
-    expect(card()).not.toHaveProperty("answer");
-    expect(sounds).toEqual(["tool", "question"]);
-    expect(approveCalls).toEqual([]);
-    offPlayer();
   });
   test("restores pending approvals after live listeners register and keeps the originating bucket", async () => {
     const read = deferred<ApprovalRequestEnvelope[]>();

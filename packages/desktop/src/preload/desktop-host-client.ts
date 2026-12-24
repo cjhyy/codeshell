@@ -184,15 +184,6 @@ export class DesktopHostClient {
     this.quickChatApproval = listener;
   }
 
-  private readonly approvalChanges = new Set<(change: { requested: boolean }) => void>();
-  /** Which requests this window may answer changed; its list must be read again. */
-  onApprovalsChanged(listener: (change: { requested: boolean }) => void): () => void {
-    this.approvalChanges.add(listener);
-    return () => {
-      this.approvalChanges.delete(listener);
-    };
-  }
-
   private approvalRead = 0;
   private approvals?: { epoch: string; stateVersion: number; pending: ApprovalRequestEnvelope[] };
   private readonly terminalData = new Set<(message: TerminalEvents["pty/data"]) => void>();
@@ -377,20 +368,6 @@ export class DesktopHostClient {
           this.quickChatApproval?.(data.method, params as ApprovalResolvedEnvelope);
         else if (params.request)
           this.quickChatApproval?.(data.method, params as ApprovalRequestEnvelope);
-        return;
-      }
-      if (
-        this.status === "ready" &&
-        this.methods.has("agent/pendingApprovals") &&
-        data &&
-        typeof data === "object" &&
-        !("id" in data) &&
-        "method" in data &&
-        data.method === "agent/approvalsChanged"
-      ) {
-        const params = "params" in data ? (data.params as { requested?: unknown } | null) : null;
-        for (const listener of this.approvalChanges)
-          listener({ requested: params?.requested === true });
         return;
       }
       if (

@@ -1,6 +1,6 @@
 import { carryGoalClock, stopGoalClock } from "../goalClock";
 import type { ActiveGoal, AskUserMessage } from "../messageTypes";
-import type { QuestionAnswered, QuestionProjection } from "./questionCards";
+import type { QuestionProjection } from "./questionCards";
 
 /**
  * What the main chat keeps locally for one conversation. History, turns and
@@ -19,7 +19,7 @@ type GoalFence = Pick<ActiveGoal, "goalId" | "revision"> | null;
 
 export type MainChatAction =
   | QuestionProjection
-  | QuestionAnswered
+  | { type: "ask_user_answered"; bucket: string; requestId: string; answer: string }
   /** Ordered session status replaces the shown question fields. */
   | { type: "goal_status"; bucket: string; goal: ActiveGoal | null }
   /** Roll back or confirm an optimistic edit; ignored when a newer one superseded it. */
@@ -62,11 +62,6 @@ function reduce(current: MainChatLocal, action: MainChatAction): MainChatLocal {
           messages: [...current.messages, { kind: "ask_user", id: `ask-${++cardSeq}`, ...payload }],
         };
       const existing = current.messages[index]!;
-      if (existing.withdrawn) {
-        const messages = current.messages.slice();
-        messages[index] = { kind: "ask_user", id: existing.id, ...payload };
-        return { ...current, messages };
-      }
       if (
         existing.answer !== undefined ||
         (existing.expiresAt === action.expiresAt && existing.keepWaitable === action.keepWaitable)
@@ -85,9 +80,7 @@ function reduce(current: MainChatLocal, action: MainChatAction): MainChatLocal {
       return {
         ...current,
         messages: current.messages.map((m) =>
-          m.requestId === action.requestId
-            ? { ...m, answer: action.answer, ...(action.withdrawn && { withdrawn: true }) }
-            : m,
+          m.requestId === action.requestId ? { ...m, answer: action.answer } : m,
         ),
       };
     }

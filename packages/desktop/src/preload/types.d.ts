@@ -1296,11 +1296,6 @@ export interface CodeshellApi
   /** Current native worker approvals, for recovery after a renderer reload. */
   getPendingApprovals(): Promise<ApprovalRequestEnvelope[]>;
   onApprovalRequest(cb: (env: ApprovalRequestEnvelope) => void): Unsubscribe;
-  /**
-   * The requests this window may answer changed. The notice names none: read
-   * `getPendingApprovals` again. `requested`: a new request now waits for it.
-   */
-  onApprovalsChanged?(cb: (change: { requested: boolean }) => void): Unsubscribe;
   onApprovalResolved(cb: (env: ApprovalResolvedEnvelope) => void): Unsubscribe;
   onMobileSessionSettings(cb: (env: MobileSessionSettingsEnvelope) => void): Unsubscribe;
   onStatus(cb: (evt: AgentStatusEvent) => void): Unsubscribe;

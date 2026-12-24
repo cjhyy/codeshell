@@ -1,3 +1,4 @@
+import { workRuntimeInput } from "./work-input-fields.js";
 import { DesktopSessionRuntime, type RuntimeBindings } from "./session-runtime.js";
 import type { StreamEvent } from "@cjhyy/code-shell-core";
 import type { OutputPublication } from "./stored-output.js";
@@ -258,8 +259,6 @@ export class DesktopHostServer {
       desktopSnapshot?(ctx: HostRequestContext, projectId?: string): Promise<DirectorySnapshot>;
     },
     bindings?: RuntimeBindings,
-    /** Whether a Session's worker waits for a person. */
-    private readonly waiting?: (sessionId: string) => boolean,
   ) {
     this.runtime = new DesktopSessionRuntime(methods, bindings, sessionV2);
   }
@@ -494,32 +493,6 @@ export class DesktopHostServer {
   allows(sessionId: string, owner: number): boolean {
     return this.sessions.allows(sessionId, owner);
   }
-
-  /**
-   * Who may answer a Session's pending requests: its owner; without one (a
-   * background result woke it), the windows whose live view of it is proved.
-   */
-  answers(sessionId: string, windowId: number): boolean {
-    if (!this.sessions.viewersDecide(sessionId)) return this.allows(sessionId, windowId);
-    return this.windows.get(windowId)?.live?.viewing(sessionId) === true;
-  }
-
-  /** The owner's window receives the request itself; other answerers read their list again. */
-  approvalRequested(sessionId: string): void {
-    // A window that cannot answer still lists the Session as waiting.
-    for (const connection of this.windows.values()) connection.directory?.invalidate();
-    if (!this.sessions.viewersDecide(sessionId)) return;
-    for (const id of this.windows.keys())
-      if (this.answers(sessionId, id))
-        this.notifyWindow(id, "agent/approvalsChanged", { requested: true });
-  }
-
-  /** Who may answer changed. The notice names nothing: each window reads its own list. */
-  private answerersChanged(sessionId: string, windows: Iterable<number> = this.windows.keys()) {
-    if (!this.waiting?.(sessionId)) return;
-    for (const id of [...windows])
-      this.notifyWindow(id, "agent/approvalsChanged", { requested: false });
-  }
   async runWorkbenchTerminal(
     call: import("../../shared/pty.js").NativeTerminalCommand,
     signal: AbortSignal,
@@ -590,14 +563,12 @@ export class DesktopHostServer {
     this.sessions.setOwner(sessionId, owner, externalRelease);
     this.notifySessionV2Revocation(sessionId);
     this.rejectRevoked(externalRelease ? "external_released" : "session_changed");
-    this.answerersChanged(sessionId);
   }
 
   setStreamView(sessionId: string, enabled: boolean): void {
     this.sessions.setStreamView(sessionId, enabled);
     this.notifySessionV2Revocation(sessionId);
     this.rejectRevoked();
-    this.answerersChanged(sessionId);
   }
 
   setDeleting(sessionId: string, deleting: boolean): void {
@@ -606,7 +577,6 @@ export class DesktopHostServer {
     if (deleting) this.sessionV2?.liveSource?.revoke(sessionId);
     this.notifySessionV2Revocation(sessionId);
     this.rejectRevoked(deleting ? "session_deleting" : "session_changed");
-    this.answerersChanged(sessionId);
   }
 
   sessionV2WorkspaceChanged(sessionId?: string) {
@@ -947,12 +917,12 @@ export class DesktopHostServer {
       )
         throw new InvalidParams();
       requested = sessionId;
-      // A reserved start or a native turn may replace the same window's previous
-      // external runtime. Only such submissions can cross its single
-      // Main-attributed release; an input for the released runtime cannot.
+      // A reserved start may replace the same window's previous runtime.
+      // Only such submissions can cross its single Main-attributed release.
       const replacing = method === "session-v2/sessions/submitInput" &&
-        (params?.channel === "native" || (params?.channel === "work" && !!params.input) ||
-          (params?.channel === "external" && !!(params.input as { startup?: unknown })?.startup));
+        ((params?.channel === "external" && !!(params.input as { startup?: unknown })?.startup) ||
+         (params?.channel === "work" && !!params.input &&
+          workRuntimeInput(params.input as Record<string, unknown>).channel === "external"));
       // A window watching another producer has read access only. Decide
       // before admission, never reinterpret a failed dispatch as unsent.
       const spectator = sessionId && this.runtime.isTurnControl(method, params) &&
@@ -1033,10 +1003,6 @@ export class DesktopHostServer {
             read: (params, refresh) =>
               this.sessionV2!.desktopLiveRead!(authority.capture(), params, refresh),
             send: (notice) => this.sendNotice(connection, notice),
-            viewChanged: (id) => {
-              if (this.windows.get(authority.identity.webContentsId) === connection)
-                this.answerersChanged(id, [authority.identity.webContentsId]);
-            },
             resync: () => {
               if (!current()) return;
               connection.live?.close();

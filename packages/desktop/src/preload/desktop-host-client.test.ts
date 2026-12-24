@@ -609,32 +609,6 @@ test("a private approval arrives only on the current workbench port", async () =
   expect(events).toEqual([{ method, params }, { method: "agent/approvalResolved", params }]);
 });
 
-test("a change in the answerable requests arrives without their content", async () => {
-  const { client } = clientWithStatus();
-  const host = await attach(client, {
-    ...capabilities,
-    methods: [...capabilities.methods, "agent/pendingApprovals"],
-  });
-  const changes: unknown[] = [];
-  const off = client.onApprovalsChanged((change) => changes.push(change));
-  const method = "agent/approvalsChanged";
-  const settle = async () => {
-    const request = nextRequest(host);
-    const snapshot = client.pendingApprovals(async () => []);
-    const { id } = await request;
-    host.postMessage({ jsonrpc: "2.0", id, result: { epoch: "e", stateVersion: 1, pending: [] } });
-    await snapshot;
-  };
-  host.postMessage({ jsonrpc: "2.0", method, params: { requested: true, request: "x" } });
-  host.postMessage({ jsonrpc: "2.0", method, params: {} });
-  await settle();
-  expect(changes).toEqual([{ requested: true }, { requested: false }]);
-  off();
-  host.postMessage({ jsonrpc: "2.0", method, params: {} });
-  await settle();
-  expect(changes).toHaveLength(2);
-});
-
 test("a negotiated stream arrives on the port while its subscription snapshot is outstanding", async () => {
   const { client } = clientWithStatus();
   const host = await attach(client, {

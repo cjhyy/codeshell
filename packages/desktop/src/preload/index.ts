@@ -941,8 +941,6 @@ contextBridge.exposeInMainWorld("codeshell", {
       if (i >= 0) approvalListeners.splice(i, 1);
     };
   },
-  onApprovalsChanged: (cb: (change: { requested: boolean }) => void): (() => void) =>
-    agentHost?.onApprovalsChanged(cb) ?? (() => {}),
   onApprovalResolved: (cb: (req: ApprovalResolvedEnvelope) => void): (() => void) => {
     approvalResolvedListeners.push(cb);
     return () => {

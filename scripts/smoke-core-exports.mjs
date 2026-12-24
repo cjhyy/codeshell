@@ -282,6 +282,7 @@ const expectedInternalTypeExports = [
   "OutputJournalOptions",
   "OutputJournalPage",
   "OutputJournalProducer",
+  "OutputJournalRecoveryProof",
   "ParsedCron",
   "ParsedSource",
   "PluginHookDiagnostic",

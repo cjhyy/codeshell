@@ -63,8 +63,6 @@ export class HostApprovalState {
         ...args: Parameters<import("./server.js").DesktopHostServer["notifyQuickChatApproval"]>
       ): void;
     },
-    /** A person is now needed for this ordinary Session's request. */
-    private readonly requested?: (sessionId: string) => void,
   ) {
     this.pending = new SessionWorkerApprovals(now);
   }
@@ -122,12 +120,6 @@ export class HostApprovalState {
         () => this.seen.get(key) === seen && !seen.declineSent && !!this.pending.find(sessionId, requestId),
         () => this.declinePrivate(seen),
       );
-    else this.requested?.(sessionId);
-  }
-
-  /** Whether an ordinary Session has a request a person can still answer. */
-  waiting(sessionId: string): boolean {
-    return !isHostQuickChatId(sessionId) && this.pending.pendingSessions([sessionId]).length > 0;
   }
 
   private declinePrivate(seen: SeenRequest) {

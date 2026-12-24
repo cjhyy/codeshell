@@ -20,7 +20,7 @@ import type { RpcResponse } from "../../shared/desktop-host-protocol.js";
 import { OutputHistoryFence } from "../../shared/output-history-fence.js";
 import { getProjectStore } from "../project-store.js";
 import { __setTrustFileForTest, setTrust } from "../trust-store.js";
-import { DesktopHostServer, type DesktopHostMethod } from "./server.js";
+import { DesktopHostServer } from "./server.js";
 import { captureSessionWorkspace } from "./session-workspace-capture.js";
 import {
   sessionV2Methods,
@@ -193,8 +193,6 @@ export function historyPorts() {
       dispatch?: Parameters<typeof sessionV2Methods>[7],
       commands?: Parameters<typeof sessionV2Methods>[9],
       runtime?: import("./session-runtime.js").RuntimeBindings,
-      extra: Iterable<[string, DesktopHostMethod]> = [],
-      waiting?: (sessionId: string) => boolean,
     ) {
       const service = new SessionDirectoryService({
         hostId: source.hostId,
@@ -238,12 +236,10 @@ export function historyPorts() {
           ["agent/cancel", { run: forbidden }],
           ["external/interrupt", { run: forbidden }],
           ["external/yieldGoal", { run: forbidden }],
-          ...extra,
         ]),
         undefined,
         methods,
         runtime,
-        waiting,
       );
       const phone = (device = "a"): SessionReadAuthority => ({
         key: "mobile:" + device,

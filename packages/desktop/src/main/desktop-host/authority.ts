@@ -86,11 +86,6 @@ export class HostSessionAuthority {
     return !!entry && entry.owner === webContentsId && !entry.deleting;
   }
 
-  /** Nobody owns this Session and no shared view exposes it to every window. */
-  viewersDecide(sessionId: string): boolean {
-    return this.isUnowned(sessionId) && !this.streamViews.has(sessionId);
-  }
-
   setStreamView(sessionId: string, enabled: boolean): void {
     if (this.streamViews.has(sessionId) === enabled) return;
     for (const candidate of this.admissions.get(sessionId) ?? []) candidate.current = false;

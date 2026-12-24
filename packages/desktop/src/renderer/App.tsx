@@ -961,8 +961,6 @@ function App() {
       const projectId = projectBucketSegment === GLOBAL_KEY ? null : projectBucketSegment;
       for (const s of index.sessions) {
         const bucket = bucketKey(projectId, s.id);
-        // The Host counts requests this window may not answer until it shows the Session.
-        if (s.runStatus === "waiting") asking.add(bucket);
         const status = statusForBucket(bucket, asking, busyKeys, unreadBuckets);
         if (status) map[bucket] = status;
       }

@@ -347,8 +347,6 @@ export interface AskUserMessage {
   skippable?: boolean;
   /** Set after the user answers; chat then renders as resolved. */
   answer?: string;
-  /** `answer` only says this window could no longer answer; listed again, the card reopens. */
-  withdrawn?: true;
 }
 
 export interface ExternalFileOrigin {

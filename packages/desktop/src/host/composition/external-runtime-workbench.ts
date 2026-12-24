@@ -22,15 +22,7 @@ export function externalRuntimeWorkbench(
   const inOrder: typeof live = (method, params, ctx) => {
     const sessionId = params.sessionId as string;
     // Interrupt is fenced by the lifecycle only after it verifies the run.
-    if (!ctx.historical && method === "external/stop") {
-      // Earlier inputs are dropped and the stop itself never waits. Later ones
-      // wait until Main has retired the runtime: a native turn started before
-      // that would lose its window when the runtime's release arrives.
-      commands.stop(sessionId);
-      const stopping = live(method, params, ctx);
-      void commands.run(sessionId, () => stopping).catch(() => {});
-      return stopping;
-    }
+    if (!ctx.historical && method === "external/stop") commands.stop(sessionId);
     if (method !== "external/send" || ctx.progress) return live(method, params, ctx);
     const run = commands.run(sessionId, (slot) =>
       live(
