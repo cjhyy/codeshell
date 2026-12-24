@@ -2,7 +2,7 @@ import { OutputHistoryFence } from "../../shared/output-history-fence.js";
 import { EventEmitter } from "node:events";
 import { expect, test } from "bun:test";
 import { prepareAgentRunMetadata } from "../agent-run-metadata.js";
-import { HostSessionAuthority } from "./authority.js";
+import { HostPortAuthority, HostSessionAuthority } from "./authority.js";
 import {
   captureRendererRunFacts,
   rendererRunFactReader,
@@ -409,4 +409,51 @@ test("a Session's run and steer reach the worker in order, and Stop overtakes a 
   expect(await run).toMatchObject({ reason: "aborted_streaming", sessionId: "a" });
   await steer;
   expect(sent).toEqual(["agent/steer:b", "agent/cancel:a", "agent/steer:a"]);
+});
+
+test("a window answers a waiting question of a visible Session no window owns", async () => {
+  // Mimi starts Work Sessions without a window; opening one does not claim it.
+  const sessions = new HostSessionAuthority();
+  const kinds: Record<string, "question" | "approval"> = { ask: "question", tool: "approval" };
+  const sent: string[] = [];
+  const methods = ingressMethods(
+    async (request, _current, beforeDispatch) => {
+      beforeDispatch();
+      sent.push(`${request.method}:${request.params.sessionId}:${request.params.requestId}`);
+      return { ok: true };
+    },
+    async (id) => (id === "secret" ? "hidden" : "visible"),
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    (_sessionId, requestId) => kinds[requestId] === "question",
+  );
+  const call = async (method: string, sessionId: string, requestId: string, windowId = 1) => {
+    const port = new HostPortAuthority(
+      { webContentsId: windowId, frameToken: "doc", frameGeneration: 1, windowKind: "workbench" },
+      sessions,
+    );
+    const ctx = port.captureHistoryRead(sessionId, "admission");
+    try {
+      return await methods.get(method)!.run(ctx, { sessionId, requestId });
+    } finally {
+      ctx.release?.();
+    }
+  };
+
+  expect(await call("agent/approve", "pet-work-1", "ask")).toEqual({ ok: true });
+  expect(await call("agent/approvalKeepWaiting", "pet-work-1", "ask")).toEqual({ ok: true });
+  const delivered = ["agent/approve:pet-work-1:ask", "agent/approvalKeepWaiting:pet-work-1:ask"];
+  expect(sent).toEqual(delivered);
+
+  // Tool approvals, ended questions, hidden Sessions and other controls still need the owner.
+  await expect(call("agent/approve", "pet-work-1", "tool")).rejects.toThrow("revoked");
+  await expect(call("agent/approve", "pet-work-1", "gone")).rejects.toThrow("revoked");
+  await expect(call("agent/approve", "secret", "ask")).rejects.toThrow("revoked");
+  await expect(call("agent/cancel", "pet-work-1", "ask")).rejects.toThrow("revoked");
+  sessions.setOwner("pet-work-1", 2);
+  await expect(call("agent/approve", "pet-work-1", "ask", 1)).rejects.toThrow("revoked");
+  expect(sent).toEqual(delivered);
+  expect(await call("agent/approve", "pet-work-1", "ask", 2)).toEqual({ ok: true });
 });
