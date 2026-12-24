@@ -218,13 +218,14 @@ function foldStreamEvent(c: FoldContext, event: FoldEvent): void {
     case "task_update": {
       const target = targetFor(c, event);
       const itemId = `${target.parent?.agentId ?? target.turnId}:todoList`;
-      const tasks = event.tasks.slice(0, sessionItemLimits.todoItems).map((task) => ({
+      const list = event.finished ?? event.tasks;
+      const tasks = list.slice(0, sessionItemLimits.todoItems).map((task) => ({
         id: task.id,
         subject: task.subject,
         ...(task.activeForm !== undefined ? { activeForm: task.activeForm } : {}),
         status: task.status,
       }));
-      const truncated = event.tasks.length > tasks.length ? { tasksTruncated: true as const } : {};
+      const truncated = list.length > tasks.length ? { tasksTruncated: true as const } : {};
       if (target.scope.todo) return c.patch(target.turnId, itemId, { tasks, ...truncated });
       target.scope.todo = true;
       return c.add(target.turnId, target.parent, itemId, "completed", {

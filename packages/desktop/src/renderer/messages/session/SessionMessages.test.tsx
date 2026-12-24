@@ -259,6 +259,9 @@ test("interleaved tools preserve frame order, distinct summaries, grouping and n
     tool("third"),
     delta("latest"),
   ]);
+  // The group before the current step is folded.
+  expect(f.find("data-item-id", "first")).toHaveLength(0);
+  await f.click("data-disclosure", "operations");
   expect(f.find("data-item-id", "first")).toHaveLength(1);
   expect(f.find("data-item-type", "agentMessage")).toHaveLength(2);
   expect(f.find("data-disclosure", "operations")).toHaveLength(1);

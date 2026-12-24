@@ -135,6 +135,9 @@ test("lead-in, mid-run narration and five tools share one process card; the fina
   await f.click("data-process");
   expect(f.text()).toContain("我先查一下。");
   expect(f.text()).toContain("目录比较大");
+  // Only the newest group is open.
+  expect(f.ids()).not.toContain("glob");
+  await f.click("data-disclosure", "operations");
   expect(f.ids().filter((id) => ["glob", "grep", "r1", "r2", "r3"].includes(id))).toHaveLength(5);
   // Order: process content, then the final reply exactly once, last.
   expect(f.ids().at(-1)).toBe(f.ids("agentMessage").at(-1));
@@ -158,6 +161,7 @@ test("DIFFERS: a trailing bookkeeping tool keeps the report outside, but the too
   // the turn's process region and is hidden until the card is opened.
   expect(f.ids()).not.toContain("mem");
   await f.click("data-process");
+  await f.click("data-disclosure", "operations");
   expect(f.ids()).toEqual(["request", "ws", "wf", "run:agentMessage:0", "mem"]);
   expect(f.text().split("每日美股晨报")).toHaveLength(2);
 });
@@ -376,6 +380,8 @@ test("inside the card, adjacent tools group together and narration splits the gr
   for (const g of groups) expect(content(g)).toContain("已处理 2 条命令");
   const text = f.text();
   expect(text.indexOf("中间说明。")).toBeGreaterThan(0);
+  expect(groups.map((g) => props(g)["aria-expanded"])).toEqual([false, true]);
+  await f.click("data-disclosure", "operations");
   expect(f.ids()).toEqual([
     "request",
     "glob",
@@ -385,6 +391,90 @@ test("inside the card, adjacent tools group together and narration splits the gr
     "r2",
     "run:agentMessage:1",
   ]);
+});
+
+test("granted approvals and the to-do list leave one process, with only its newest group open", async () => {
+  const gate = (decision: string, id: string): Frame[] => [
+    {
+      type: "approval_requested",
+      requestId: "gate-" + id,
+      toolName: "Bash",
+      toolCallId: id,
+      action: "跑测试",
+    },
+    {
+      type: "approval_resolved",
+      requestId: "gate-" + id,
+      decision,
+      decidedBy: { kind: "user", surface: "desktop" },
+    } as Frame,
+  ];
+  const f = await mount([
+    user("hi"),
+    ...ran("a", "Read"),
+    ...ran("b", "Grep"),
+    { type: "task_update", tasks: [{ id: "1", subject: "盘点", status: "in_progress" }] } as Frame,
+    delta("继续。"),
+    ...ran("c", "Read"),
+    call("d", "Bash", { command: "test" }),
+    ...gate("approved", "d"),
+    reply("d", "Bash"),
+    call("e", "Bash", { command: "lint" }),
+    ...gate("approved", "e"),
+    reply("e", "Bash"),
+  ]);
+  // One frame: neither the list nor the granted approval cuts it in two.
+  expect(f.find("data-process")).toHaveLength(1);
+  const groups = f.find("data-disclosure", "operations");
+  expect(groups.map((g) => [content(g).slice(0, 9), props(g)["aria-expanded"]])).toEqual([
+    ["已处理 2 条命令", false],
+    ["已处理 3 条命令", true],
+  ]);
+  // Any number of approvals takes one row; its details are a click away.
+  expect(f.find("data-approval-granted")).toHaveLength(0);
+  expect(content(f.find("data-disclosure", "approvals")[0])).toBe("已批准 2 项");
+  await f.click("data-disclosure", "approvals");
+  expect(f.find("data-approval-granted").map(content)).toEqual([
+    "已批准 · Bash · 跑测试",
+    "已批准 · Bash · 跑测试",
+  ]);
+  // The to-do list keeps its own place, open while the turn runs.
+  expect(props(f.find("data-disclosure", "todoList")[0])["aria-expanded"]).toBe(true);
+  expect(f.text()).toContain("盘点");
+  await f.click("data-process");
+  expect(f.ids()).toEqual(["request", "run:todoList"]);
+  expect(f.find("data-approval-granted")).toHaveLength(0);
+  // A refusal explains why the work changed course, so it stays in view.
+  const refused = await mount([
+    user("hi"),
+    call("d", "Bash", { command: "test" }),
+    ...gate("denied", "d"),
+    reply("d", "Bash", "denied", { isError: true }),
+    done("换个办法。"),
+  ]);
+  expect(expanded(refused)).toBe(false);
+  expect(refused.text()).toContain("跑测试");
+});
+
+test("a finished to-do list folds to its count above the answer; an empty one shows nothing", async () => {
+  const list = (status: string) => [{ id: "1", subject: "盘点", status }];
+  const turn = (last: object) => [
+    user("hi"),
+    { type: "task_update", tasks: list("in_progress") } as Frame,
+    ...ran("a", "Read"),
+    last as Frame,
+    delta("结论。"),
+    done("结论。"),
+  ];
+  const f = await mount(turn({ type: "task_update", tasks: [], finished: list("completed") }));
+  expect(f.ids()).toEqual(["request", "run:todoList", "run:agentMessage:0"]);
+  const row = f.find("data-disclosure", "todoList")[0];
+  expect(props(row)["aria-expanded"]).toBe(false);
+  expect(content(row)).toContain("1/1");
+  await f.click("data-disclosure", "todoList");
+  expect(f.text()).toContain("盘点");
+  const cleared = await mount(turn({ type: "task_update", tasks: [] }));
+  expect(cleared.ids()).toEqual(["request", "run:agentMessage:0"]);
 });
 
 test("a tools-first live process keeps its header node when the first tool becomes a group", async () => {

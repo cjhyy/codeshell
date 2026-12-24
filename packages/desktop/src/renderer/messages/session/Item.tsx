@@ -3,6 +3,8 @@ import { BrowserActivity } from "./BrowserActivity";
 import { browserStep, browserGroups } from "./browserGroups";
 import React from "react";
 import {
+  ListTodo,
+  ShieldCheck,
   ShieldQuestion,
   MessageCircleQuestion,
   Target,
@@ -21,7 +23,7 @@ import { useT } from "../../i18n/I18nProvider";
 import { Arguments, Field } from "./Fields";
 import { UserAttachmentView } from "./UserAttachment";
 import { ToolCard, SubAgent } from "./Tools";
-import { ItemPages, itemKey, useScope } from "./scope";
+import { Disclosure, ItemPages, itemKey, useScope } from "./scope";
 
 type Question = SessionItemOf<"question">;
 type User = SessionItemOf<"userMessage">;
@@ -478,8 +480,14 @@ export function ChildItems({ rows, childRows }: { rows: SessionItem[]; childRows
   });
 }
 
-type RowProps = { item: SessionItem; childRows: Children; nested?: boolean };
-function Body({ item, childRows, nested }: RowProps) {
+type RowProps = {
+  item: SessionItem;
+  childRows: Children;
+  nested?: boolean;
+  /** The turn is still running. */
+  live?: boolean;
+};
+function Body({ item, childRows, nested, live }: RowProps) {
   const { t } = useT(),
     { identity } = useScope();
   const id = itemKey(item),
@@ -522,14 +530,29 @@ function Body({ item, childRows, nested }: RowProps) {
         </SubAgent>
       );
     }
-    case "todoList":
+    case "todoList": {
+      const done = item.tasks.filter((task) => task.status === "completed").length;
       return (
-        <section className="rounded-lg border bg-card p-3 text-sm">
-          <strong>{t("sessionItems.todo")}</strong>
-          <ul>
+        <Disclosure
+          kind="todoList"
+          // Inside an agent's card the reader already opened it.
+          initial={live || nested}
+          label={
+            <>
+              <ListTodo size={14} className="shrink-0 text-muted-foreground" />
+              <span className="font-medium">{t("sessionItems.todo")}</span>
+              <span className="tabular-nums text-muted-foreground">
+                {done}/{item.tasks.length}
+              </span>
+            </>
+          }
+        >
+          <ul className="space-y-1">
             {item.tasks.map((task) => (
               <li key={task.id} className="flex gap-2">
-                <span className="text-muted-foreground">{t(`sessionItems.${task.status}`)}</span>
+                <span className="shrink-0 text-muted-foreground">
+                  {t(`sessionItems.${task.status}`)}
+                </span>
                 <span className={task.status === "completed" ? "line-through" : ""}>
                   {task.status === "in_progress" ? (task.activeForm ?? task.subject) : task.subject}
                 </span>
@@ -537,9 +560,25 @@ function Body({ item, childRows, nested }: RowProps) {
             ))}
           </ul>
           {item.tasksTruncated && t("sessionItems.partial")}
-        </section>
+        </Disclosure>
       );
+    }
     case "approval":
+      if (nested && item.decision === "approved")
+        return (
+          <p
+            data-approval-granted={item.itemId}
+            className="flex min-h-7 items-center gap-2 px-3 text-xs text-muted-foreground"
+          >
+            <ShieldCheck size={12} className="shrink-0" />
+            <span className="min-w-0 truncate">
+              {[t("sessionItems.approved"), item.toolName, item.action?.text]
+                .filter(Boolean)
+                .join(" · ")}
+            </span>
+          </p>
+        );
+      return <Decision item={item} />;
     case "question":
       return <Decision item={item} />;
     case "goal":
@@ -581,6 +620,7 @@ function Body({ item, childRows, nested }: RowProps) {
 export function blank(item: SessionItem): boolean {
   // The MemoryRead row beside it already names the memory.
   if (item.type === "notice" && item.notice === "memoryRecalled") return true;
+  if (item.type === "todoList") return !item.tasks.length;
   if (item.type === "fileChange")
     return (
       item.scope === "turn" &&
@@ -608,7 +648,7 @@ const cards = new Set<SessionItem["type"]>([
   "todoList",
 ]);
 /** `nested` rows sit inside a process card, a subagent or a browser task. */
-export function Item({ item, childRows, nested }: RowProps) {
+export function Item({ item, childRows, nested, live }: RowProps) {
   if (blank(item)) return null;
   return (
     <div
@@ -621,7 +661,7 @@ export function Item({ item, childRows, nested }: RowProps) {
         (nested ? (item.type === "goal" ? " -mx-4" : "") : cards.has(item.type) ? " px-4" : "")
       }
     >
-      <Body item={item} childRows={childRows} nested={nested} />
+      <Body item={item} childRows={childRows} nested={nested} live={live} />
     </div>
   );
 }

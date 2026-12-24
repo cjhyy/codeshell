@@ -33,6 +33,11 @@ breaking.
 - Images Mimi sends from a work folder show in her chat on the computer instead of only their file name.
 - Command cards in a conversation line up with the cards around them.
 - Computer control no longer offers the model a whole-desktop target that CodeShell always refuses. The agent cursor moves inside one window, and your own pointer stays where it is.
+- Only the newest group of commands in a turn is open; earlier ones fold as the next begins. Approvals you granted are one line inside the process instead of a card each.
+- The to-do list has one place under the process, folds to its count when the turn ends, and keeps its items after the last one is done. Before, only an empty "To-dos" card was left.
+- Commands run by OpenAI models on the Responses API show what they ran. Their arguments were missing from the history, so only "Run command" was left. Sessions from before this version stay as they are.
+- Messages waiting for the current turn take one plain row each on the desktop, with a heading only for several or a paused queue. The phone shows Cancel beside each message, including those queued on another device.
+- The preview of an agent's result no longer shows half of a fourth line.
 - Running background tasks no longer show an internal word such as "tool" on a line of their own.
 - The background task list folds to one line with its counts, and stays that way until you open it.
 - Opening a background command in the task list shows the command, its folder and its latest output, live while it runs. Tasks with nothing to show have no arrow.

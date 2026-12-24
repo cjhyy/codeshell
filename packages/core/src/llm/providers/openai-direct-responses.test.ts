@@ -310,8 +310,10 @@ test.each([false, true])(
     if (stream)
       expect(chunks).toEqual([
         "tool_use_start",
+        "tool_use_delta",
         "tool_use_end",
         "tool_use_start",
+        "tool_use_delta",
         "tool_use_end",
         "stop",
       ]);

@@ -39,6 +39,10 @@ function aside(item: SessionItem) {
     ? item.status !== "inProgress"
     : false;
 }
+/** An approval the user gave. The call it allowed tells the rest of the story. */
+function granted(item: SessionItem) {
+  return item.type === "approval" && item.decision === "approved";
+}
 function tool(item: SessionItem) {
   return !!operation(item) || (aside(item) && item.type !== "notice");
 }
@@ -88,7 +92,11 @@ export function Turn({
     anchor = useAnchoredLayoutChange(),
     id = useId();
   const [routes] = useState(() => new Map<string | undefined, PageRoute>());
-  const items = withoutRepeatedRounds(all.filter((item) => !blank(item)));
+  // The to-do list has its own place below the process, wherever it was written.
+  const todo = all.find((item) => item.type === "todoList" && !blank(item));
+  const items = withoutRepeatedRounds(
+    all.filter((item) => item.type !== "todoList" && !blank(item)),
+  );
   const live = turn.status === "inProgress",
     stopped = turn.status === "interrupted";
   const collapse = !live && !turn.modelStop;
@@ -110,6 +118,7 @@ export function Turn({
     goalRound(i) ||
     (i.type === "agentMessage" && i.itemId !== final) ||
     (i.type === "subAgent" && !i.background && i.status === "completed") ||
+    granted(i) ||
     aside(i);
   // However a turn ended, its process folds the same way; the header names the
   // outcome. Partial prose, errors and decisions stay outside the process.
@@ -134,6 +143,14 @@ export function Turn({
     const lastPart = parts[parts.length - 1];
     if (show && process(item) && lastPart && process(lastPart[0]!)) lastPart.push(item);
     else parts.push([item]);
+  }
+  if (todo) {
+    // Under the process and above the answer; without a process, before the answer.
+    const after = parts.findIndex((p) =>
+      p.some((i) => i.type === "agentMessage" && i.itemId === final),
+    );
+    const worked = parts.reduce((at, p, i) => (show && process(p[0]!) ? i + 1 : at), 0);
+    parts.splice(worked || (after < 0 ? parts.length : after), 0, [todo]);
   }
   const region = (index: number) => id + "-" + index;
   const controlled = parts.flatMap((p, i) => (show && process(p[0]!) ? [region(i)] : []));
@@ -192,7 +209,7 @@ export function Turn({
               </BrowserActivity>
             );
           if (!show || !process(item))
-            return <Item key={itemKey(item)} item={item} childRows={childRows} />;
+            return <Item key={itemKey(item)} item={item} childRows={childRows} live={live} />;
           const header = controlled[0] === region(index);
           // Collapsed, the single header stands for the whole process: later
           // segments keep only their (hidden) region, never an empty frame.
@@ -235,7 +252,13 @@ export function Turn({
                   </button>
                 )}
                 <div className="cs-process-content" hidden={!open} id={region(index)}>
-                  {open && <Activity items={part} childRows={childRows} />}
+                  {open && (
+                    <Activity
+                      items={part}
+                      childRows={childRows}
+                      latest={!!last && part.includes(last)}
+                    />
+                  )}
                 </div>
               </div>
             </div>
@@ -282,23 +305,56 @@ export function Turn({
   );
 }
 
-function Activity({ items, childRows }: { items: SessionItem[]; childRows: Children }) {
+/** `latest`: this part holds the turn's newest operation. */
+function Activity({
+  items,
+  childRows,
+  latest: newest,
+}: {
+  items: SessionItem[];
+  childRows: Children;
+  latest: boolean;
+}) {
   const { t } = useT();
   const groups: SessionItem[][] = [];
   for (const item of items) {
     const group = groups[groups.length - 1];
-    if (group && operation(group[0]!) && (operation(item) || item.type === "reasoning"))
+    if (
+      group &&
+      operation(group[0]!) &&
+      (operation(item) || item.type === "reasoning" || granted(item))
+    )
       group.push(item);
     else groups.push([item]);
   }
+  const current = newest ? groups.filter((group) => operation(group[0]!)).pop() : undefined;
   return (
     <>
       {groups.map((group) => {
         const count = group.filter(operation).length;
         const key = itemKey(group[0]!);
-        const rows = group.map((row) => (
+        const draw = (row: SessionItem) => (
           <Item nested key={itemKey(row)} item={row} childRows={childRows} />
-        ));
+        );
+        // Several granted approvals share one quiet row after the commands.
+        const approvals = group.filter(granted);
+        const several = approvals.length > 1;
+        const rows = (several ? group.filter((row) => !granted(row)) : group).map(draw);
+        if (several)
+          rows.push(
+            <Disclosure
+              key="approvals"
+              kind="approvals"
+              tone="row"
+              label={
+                <span className="text-muted-foreground">
+                  {t("sessionItems.approvedCount", { count: approvals.length })}
+                </span>
+              }
+            >
+              {approvals.map(draw)}
+            </Disclosure>,
+          );
         const latest = group
           .slice()
           .reverse()
@@ -309,7 +365,8 @@ function Activity({ items, childRows }: { items: SessionItem[]; childRows: Child
           <Disclosure
             key={key}
             kind="operations"
-            initial
+            // One open group at most: earlier ones fold when the next begins.
+            initial={group === current}
             tone="group"
             plain={count < 2}
             label={(open) => (

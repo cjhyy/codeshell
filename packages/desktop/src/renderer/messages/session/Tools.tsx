@@ -448,9 +448,12 @@ export function SubAgent({ item, children }: { item: Agent; children: React.Reac
         action={<OpenAgent item={item} />}
         preview={
           (item.error || item.result) && (
-            <p className="line-clamp-3 break-words px-3 pb-2 text-muted-foreground">
-              {stripMarkdownToPlain(preview((item.error ?? item.result)!.text))}
-            </p>
+            // The padding sits outside: a clamped block shows its next line in it.
+            <div className="px-3 pb-2">
+              <p className="line-clamp-3 break-words text-muted-foreground">
+                {stripMarkdownToPlain(preview((item.error ?? item.result)!.text))}
+              </p>
+            </div>
           )
         }
         foot={

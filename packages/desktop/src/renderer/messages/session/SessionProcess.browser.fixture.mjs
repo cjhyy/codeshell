@@ -93,7 +93,31 @@ const source = `
     const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg"));
     return shrink("image/jpeg", new Uint8Array(await blob.arrayBuffer()), tile);
   }
-  const scenes = { images, agents, goals, live, waiting, resumed: [...waiting, ...next] };
+  // Commands the user approved, and a to-do list that was worked through.
+  const approved = (id, action) => [
+    tool(id, "commandExecution", { command: long + " # " + id }),
+    { type: "approval_requested", requestId: "gate-" + id, toolCallId: id, toolName: "Bash", action, risk: "medium" },
+    { type: "approval_resolved", requestId: "gate-" + id, decision: "approved", decidedBy: { kind: "user", surface: "desktop" } },
+    result(id, "ok"),
+  ];
+  const plan = ["盘点依赖、入口和架构约束", "交叉审查实际链路", "给出架构决策"];
+  const list = (at) => plan.map((subject, i) => ({ id: String(i), subject, status: i < at ? "completed" : i === at ? "in_progress" : "pending" }));
+  const planned = [
+    user("审查一下架构"),
+    { type: "task_update", tasks: list(0) },
+    ...command("plan-1"), ...command("plan-2"),
+    delta("入口已经理清，接着核对实际链路。"),
+    { type: "task_update", tasks: list(1) },
+    ...approved("gate-1", "Run shell command"),
+    ...approved("gate-2", "隔离 HOME 运行提交、回执、恢复和切换测试"),
+    ...approved("gate-3", "区分手机端对桌面类型和运行时代码的依赖"),
+  ];
+  const reviewed = [
+    ...planned,
+    { type: "task_update", tasks: [], finished: list(3) },
+    done("**结论**：方向正确，可以继续。", { durationMs: 212000 }),
+  ];
+  const scenes = { planned, reviewed, images, agents, goals, live, waiting, resumed: [...waiting, ...next] };
   // A stopped command, and one still running with live output.
   agents.splice(-1, 0,
     tool("stopped", "commandExecution", { command: "gh pr checks 1 --watch", description: "跟踪原生构建和所有合并检查" }),
@@ -170,7 +194,16 @@ try {
   await page.addScriptTag({ content: bundle.outputFiles[0].text });
   for (const width of [920, 480])
     for (const lang of ["zh", "en"])
-      for (const scene of ["live", "waiting", "resumed", "goals", "images", "agents"]) {
+      for (const scene of [
+        "planned",
+        "reviewed",
+        "live",
+        "waiting",
+        "resumed",
+        "goals",
+        "images",
+        "agents",
+      ]) {
         const dark = lang === "en";
         const name = [scene, lang, width].join("-");
         await page.setViewportSize({ width, height: 900 });
@@ -236,6 +269,10 @@ try {
           )
             failures.push(name + ": thumbnail sizes " + JSON.stringify(sizes));
           await page.screenshot({ path: path.join(output, name + ".png") });
+        }
+        if (scene === "reviewed") {
+          await page.locator("[data-process]").click();
+          await page.screenshot({ path: path.join(output, name + "-open.png") });
         }
         if (scene !== "agents") continue;
         const rows = page.locator('[data-disclosure="backgroundTask"]');

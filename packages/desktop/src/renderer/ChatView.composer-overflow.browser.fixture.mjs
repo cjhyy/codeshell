@@ -456,6 +456,25 @@ try {
       comparisons.push({ height, sixty, seventy });
       await page.close();
     }
+    // One waiting message is a single row: no heading, and Steer sits beside it.
+    const single = await mount({
+      variant: "main",
+      width: 800,
+      height: 480,
+      queueCount: 1,
+      busy: true,
+      lang: "zh",
+    });
+    await screenshot(single, "queue-single");
+    const card = single.locator("[data-queued-input-card]");
+    assert.ok((await card.boundingBox()).height < 48, "One queued message fits one row");
+    await card.getByText("引导", { exact: true }).click();
+    assert.equal((await single.evaluate(() => window.calls.at(-1)))[0], "guide-all");
+    await single.evaluate(() => window.fixture.setQueue(3));
+    await card.getByText("3 条消息待发送").waitFor();
+    await screenshot(single, "queue-several");
+    cases.push("One queued message takes a single row; several add a heading");
+    await single.close();
     const page = await mount({
       variant: "main",
       width: 800,
