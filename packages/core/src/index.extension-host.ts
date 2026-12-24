@@ -42,7 +42,7 @@ export { resolveActiveWorkspaceProfileSelection } from "./profile/resolve.js";
 export { readWorkspaceProfile, workspaceProfileDir } from "./profile/store.js";
 export { type WorkspaceProfile } from "./profile/types.js";
 export { loadSection } from "./prompt/section-loader.js";
-export { goalGetPayload } from "./protocol/goal-rpc.js";
+export { goalGetPayload, isGoalWaitAbandoned, releaseGoalDriver } from "./protocol/goal-rpc.js";
 export { unassignedSessionProject } from "./protocol/session-v2.js";
 export { type SessionDirectoryEntry, type SessionSettingChoices } from "./protocol/session-v3.js";
 export { ErrorCodes, USER_DECISION_TIMEOUT_MS } from "./protocol/types.js";

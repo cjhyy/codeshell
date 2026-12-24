@@ -79,6 +79,8 @@ import {
   resolveMaxStopBlocks,
   goalConfigFromLifecycle,
   goalBlocksAutomaticContinuation,
+  releaseGoalDriver,
+  settleGoalWait,
   isGoalLifecycleCurrent,
   type GoalConfig,
   type GoalExtension,
@@ -233,6 +235,7 @@ import {
   armRunGoalHook,
   createGoalTerminationApplier,
   createRunGoalProgressMeter,
+  driveRunGoal,
   persistRunGoalProgress,
 } from "./run-goal.js";
 import { LiveGoalControl, extendLiveGoalRun } from "./live-goal-control.js";
@@ -2153,7 +2156,10 @@ export class Engine {
               this.activeProfileMaxTurns = undefined;
             }
             if (this.activeRunSession === session) this.activeRunSession = null;
-            persistRunGoalProgress(this.goalControl.meter, this.sessionManager, session.state);
+            persistRunGoalProgress(this.goalControl.meter, this.sessionManager, session.state, {
+              exiting: this.goalControl.exiting,
+              stopped: options?.signal?.aborted,
+            });
             this.goalControl.meter = null;
           }
           result = parkWakeOnRunningWork(
@@ -3004,6 +3010,7 @@ export class Engine {
       sid,
       onStream: options?.onStream,
     });
+    driveRunGoal(this.sessionManager, session.state, persistedRunGoal, this.isHeadless());
     const preparedGoal = session.state.goalLifecycle;
     if (this.config.isSubAgent !== true)
       this.goalControl.meter = createRunGoalProgressMeter(
@@ -4259,6 +4266,17 @@ export class Engine {
     return goalBlocksAutomaticContinuation(
       this.sessionManager.readSessionState(sessionId)?.goalLifecycle,
     );
+  }
+
+  /** The user stopped this session: nothing drives its goal until they continue it. */
+  releaseGoalDriver(sessionId: string): void {
+    this.goalControl.changeDriver(sessionId, releaseGoalDriver);
+  }
+
+  /** The process is exiting: settle the clock and leave the goal marked as cut off by it. */
+  prepareGoalForExit(sessionId: string): void {
+    this.goalControl.exiting = true;
+    this.goalControl.changeDriver(sessionId, settleGoalWait);
   }
 
   /** True when the current run was built with Goal prompt/tools and can resume in place. */

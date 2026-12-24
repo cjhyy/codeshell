@@ -59,6 +59,8 @@ interface CancelHost extends RunControlHost {
   cancelRunStarts: (manager: ChatSessionManager, sessionId: string) => boolean;
   cancelBackgroundPark?: (sessionId: string, origin?: string) => boolean;
   cancelSessionApprovals: (session: ChatSession) => void;
+  /** Record the user's stop on the goal, so a later process never continues it by itself. */
+  releaseGoal: (sessionId: string, session?: ChatSession) => void;
   cancelLegacyRun: () => boolean;
 }
 
@@ -120,6 +122,7 @@ export function handleCancelRequest(req: RpcRequest, host: CancelHost): void {
     const stoppedTurn =
       session?.cancelActiveTurn(params.expectedClientMessageId, params.expectedRunId) ?? false;
     if (stoppedTurn && session) {
+      host.releaseGoal(params.sessionId, session);
       host.cancelSessionApprovals(session);
       host.transport.send(
         createNotification("host/scopedRunStopped", {
@@ -167,6 +170,7 @@ export function handleCancelRequest(req: RpcRequest, host: CancelHost): void {
     };
     const stoppedStart = host.cancelRunStarts(manager, params.sessionId);
     const s = manager.get(params.sessionId);
+    host.releaseGoal(params.sessionId, s);
     if (!s && (stoppedStart || host.cancelBackgroundPark?.(params.sessionId))) {
       stopped();
       return;

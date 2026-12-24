@@ -266,7 +266,7 @@ export abstract class ExternalRuntimeSessionOwner {
       const expected = { goalId: result.goalId!, revision: result.revision! };
       void this.send(
         sessionId,
-        { text: "继续执行已保存的目标。", injected: true },
+        { text: this.goals.resumeTask(sessionId), injected: true },
         callerWebContentsId,
         expected,
       ).catch((error) => {
@@ -518,6 +518,7 @@ export abstract class ExternalRuntimeSessionOwner {
       firstError ??= error;
     }
     if (!preserveBackgroundWork) {
+      this.goals.releaseWait(sessionId);
       this.retainedBackgroundOwners.delete(sessionId);
       this.views.publish(sessionId);
       this.backgroundWakePaused.delete(sessionId);

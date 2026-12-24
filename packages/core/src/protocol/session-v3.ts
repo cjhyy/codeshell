@@ -618,6 +618,8 @@ export const sessionStatus = z.strictObject({
       waitingForUserDetail: goalQuestion.optional(),
       openQuestion: byteString(limits.largeField).optional(),
       openQuestionDetail: goalQuestion.optional(),
+      /** The process driving it, or holding the work it waits on, is gone. */
+      interrupted: z.literal(true).optional(),
     })
     .nullable()
     .optional(),

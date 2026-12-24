@@ -40,7 +40,7 @@ type Controls = {
   steeredIdsRef: React.RefObject<Set<string>>;
   injectedSteerIdsRef: React.RefObject<Set<string>>;
   dispatchMain: React.Dispatch<MainChatAction>;
-  /** An active Goal's last turn was cut off, as by quitting the app. */
+  /** Quitting the app cut off an active Goal's last turn, or the background work it waits on. */
   onInterruptedGoal?(sessionId: string, goal: { goalId: string; revision: number }): void;
 };
 
@@ -58,7 +58,7 @@ function interruptedGoal(state: SessionState) {
     runState === "running" ||
     runState === "waiting" ||
     state.session?.archivedAt !== undefined ||
-    state.turns.at(-1)?.status !== "interrupted" ||
+    (state.turns.at(-1)?.status !== "interrupted" && !goal.interrupted) ||
     continued.has(goal.goalId)
   )
     return;

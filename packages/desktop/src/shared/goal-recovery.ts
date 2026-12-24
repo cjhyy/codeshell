@@ -12,7 +12,12 @@ export interface GoalRecoveryOperations {
   };
   "goals/read": {
     input: { sessionId: string };
-    result: { external: boolean; goal: ReturnType<ExternalRuntimeGoals["get"]> };
+    result: {
+      external: boolean;
+      goal: ReturnType<ExternalRuntimeGoals["get"]>;
+      /** A native Goal whose process died while driving it; a user's Stop never leaves this. */
+      cutOff?: true;
+    };
   };
   "goals/resume": {
     input: { sessionId: string; includeContext: boolean };

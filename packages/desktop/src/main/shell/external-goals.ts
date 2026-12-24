@@ -71,8 +71,11 @@ export function nativeExternalGoals(deps: {
         if (
           continues &&
           (live() ||
-            !cold?.external ||
+            !cold ||
+            (!cold.external && !cold.cutOff) ||
             cold.goal.paused ||
+            // Another process still holds the background work it waits on.
+            ("progress" in cold.goal && cold.goal.progress?.runningSinceMs !== undefined) ||
             ("waitingForUser" in cold.goal && cold.goal.waitingForUser))
         )
           return goalLeftAlone(request);

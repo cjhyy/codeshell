@@ -36,7 +36,11 @@ import {
 } from "./server-run-controls.js";
 import { deliverAsyncUserAnswer } from "./async-user-answer.js";
 import { approvalNotPending, approvalRouteMismatch } from "./approval-replies.js";
-import { queueGoalResumeTurn as queueGoalResume } from "./goal-resume-turn.js";
+import {
+  isCutOffGoalVersion,
+  queueGoalResumeTurn as queueGoalResume,
+  releaseStoredGoal,
+} from "./goal-resume-turn.js";
 import { goalExtendOutcome, goalGetPayload } from "./goal-rpc.js";
 import {
   type RpcRequest,
@@ -528,7 +532,7 @@ export class AgentServer {
         (
           this.chatManager?.get(sessionId)?.engine?.getSessionManager?.() ??
           this.legacyEngine?.getSessionManager?.() ??
-          (this.diskSessionReader ??= new SessionManager(this.sessionDiskRoot))
+          this.diskSessions()
         ).getStorageDir(),
       "protocol",
     );
@@ -796,29 +800,7 @@ export class AgentServer {
       notificationMailbox: this.notificationMailbox,
       backgroundPark: this.backgroundPark,
       admitBackground: this.backgroundRunAdmission
-        ? async (session, run) => {
-            if (!this.approvalRouter.register(sessionId, this.connectionId).ok)
-              throw Error("Background owner changed");
-            const reply = (await this.requestHostLoopback(
-              session,
-              sessionId,
-              hostActionLoopback("session.backgroundRun", { permissionMode: run }),
-            )) as Record<string, unknown>;
-            if (
-              reply.ok !== true ||
-              !isValidPermissionMode(reply.permissionMode) ||
-              // The Host may narrow what the last run had, never widen it.
-              continuationPermission(run, reply.permissionMode) !== reply.permissionMode ||
-              (reply.model !== undefined && typeof reply.model !== "string") ||
-              (reply.effort !== undefined && typeof reply.effort !== "string")
-            )
-              throw Error("Background turn refused");
-            return {
-              permissionMode: reply.permissionMode,
-              model: reply.model as string | undefined,
-              effort: reply.effort as string | undefined,
-            };
-          }
+        ? (session, run) => this.admitBackgroundRun(session, sessionId, run)
         : undefined,
       resolveWorkspace: this.workspaceBridgeEnabled
         ? async (session) => {
@@ -830,6 +812,30 @@ export class AgentServer {
     });
     if (ranTurn) this.observeRunBoundary(sessionId, "end");
     return ranTurn;
+  }
+
+  /** The Host's permission and model for a turn no client asked for; it may narrow `run`, never widen it. */
+  private async admitBackgroundRun(session: ChatSession, sessionId: string, run: PermissionMode) {
+    if (!this.approvalRouter.register(sessionId, this.connectionId).ok)
+      throw Error("Background owner changed");
+    const reply = (await this.requestHostLoopback(
+      session,
+      sessionId,
+      hostActionLoopback("session.backgroundRun", { permissionMode: run }),
+    )) as Record<string, unknown>;
+    if (
+      reply.ok !== true ||
+      !isValidPermissionMode(reply.permissionMode) ||
+      continuationPermission(run, reply.permissionMode) !== reply.permissionMode ||
+      (reply.model !== undefined && typeof reply.model !== "string") ||
+      (reply.effort !== undefined && typeof reply.effort !== "string")
+    )
+      throw Error("Background turn refused");
+    return {
+      permissionMode: reply.permissionMode,
+      model: reply.model as string | undefined,
+      effort: reply.effort as string | undefined,
+    };
   }
 
   private async rehydrateSessionForWake(sessionId: string): Promise<ChatSession | null> {
@@ -879,12 +885,15 @@ export class AgentServer {
     }
   }
 
+  private diskSessions(): SessionManager {
+    return (this.diskSessionReader ??= new SessionManager(this.sessionDiskRoot));
+  }
+
   private sliceForWakeRehydrate(sessionId: string): EngineConfigSlice | null {
     const cached = this.lastSliceBySession.get(sessionId);
     if (cached) return { ...cached };
 
-    if (!this.diskSessionReader) this.diskSessionReader = new SessionManager(this.sessionDiskRoot);
-    const cwd = this.diskSessionReader.readSessionMainRoot(sessionId);
+    const cwd = this.diskSessions().readSessionMainRoot(sessionId);
     if (!cwd) return null;
     return {
       projectTrusted: false,
@@ -1108,9 +1117,7 @@ export class AgentServer {
       if (!sourceSession) throw new Error("source Session is no longer available");
       targetSlice = await this.resolveHostSessionWorkspace(sourceSession, targetId);
     } else {
-      const sessionManager =
-        sourceSession?.engine.getSessionManager?.() ??
-        (this.diskSessionReader ??= new SessionManager(this.sessionDiskRoot));
+      const sessionManager = sourceSession?.engine.getSessionManager?.() ?? this.diskSessions();
       const sourceWorkspace = sourceSession?.engine.resolveSessionRunWorkspace?.(
         input.sourceSessionId,
       );
@@ -2400,6 +2407,10 @@ export class AgentServer {
         this.backgroundPark?.revoke(sessionId, origin) ?? false,
       cancelSessionApprovals: (session) =>
         this.cancelSessionApprovals(session, { keepDetached: true }),
+      releaseGoal: (sessionId, session) => {
+        if (session) session.engine.releaseGoalDriver?.(sessionId);
+        else releaseStoredGoal(this.diskSessions(), sessionId);
+      },
       cancelLegacyRun: () => {
         if (!this.running || !this.abortController) return false;
         this.abortController.abort();
@@ -2451,12 +2462,17 @@ export class AgentServer {
     sessionId: string,
     goal: import("../goal/lifecycle.js").GoalConfig,
     existing?: import("./chat-session.js").ChatSession,
+    interrupted = false,
   ): Promise<{ completion: Promise<boolean> } | null> {
     if (!this.chatManager) return null;
     return queueGoalResume({
       sessionId,
       goal,
       existing,
+      interrupted,
+      admit: this.backgroundRunAdmission
+        ? (session, run) => this.admitBackgroundRun(session, sessionId, run)
+        : undefined,
       manager: this.chatManager,
       wire: (session) => this.wireInteractiveSession(session, sessionId),
       resolveWorkspace: (session) => this.resolveSessionTurnWorkspace(session, sessionId),
@@ -2581,6 +2597,22 @@ export class AgentServer {
       expectedRevision: params.expectedRevision,
     };
     const session = this.chatManager?.get(params.sessionId);
+    const interrupted = params.interrupted === true;
+    if (
+      interrupted &&
+      // Nobody asked for this turn: it only replaces a run or wait that a dead
+      // process left behind. A result that did arrive wakes the session itself.
+      (!this.chatManager ||
+        session?.isBusy() === true ||
+        hasPendingRunStarts(this.chatManager, params.sessionId) ||
+        this.wakeupsInFlight.has(params.sessionId) ||
+        this.notificationMailbox.hasWakeableResults(params.sessionId) ||
+        (this.backgroundPark?.status(params.sessionId) ?? "inactive") !== "inactive" ||
+        !isCutOffGoalVersion(this.diskSessions(), params.sessionId, params))
+    ) {
+      this.transport.send(createResponse(req.id, { ok: true, updated: false }));
+      return;
+    }
     const beforeGoal =
       session?.getGoal?.() ??
       this.legacyEngine?.getGoal(params.sessionId) ??
@@ -2661,7 +2693,7 @@ export class AgentServer {
       }),
     );
     if (driveRequested) {
-      void this.queueGoalResumeTurn(params.sessionId, goal, session)
+      void this.queueGoalResumeTurn(params.sessionId, goal, session, interrupted)
         .then((ticket) => {
           if (!ticket) {
             this.reconcileFailedGoalResume(
@@ -2745,7 +2777,7 @@ export class AgentServer {
     const clearingState = (
       session?.engine?.getSessionManager?.() ??
       this.legacyEngine?.getSessionManager?.() ??
-      (this.diskSessionReader ??= new SessionManager(this.sessionDiskRoot))
+      this.diskSessions()
     ).readSessionState(params.sessionId);
     const cleared = session
       ? session.clearGoal(expected)
@@ -2810,11 +2842,7 @@ export class AgentServer {
         this.legacyEngine?.getGoal(params.sessionId) ??
         undefined);
     // Goal-level rounds/time live on disk with the goal (settled at run ends).
-    const progress = goal
-      ? (this.diskSessionReader ??= new SessionManager(this.sessionDiskRoot)).readGoalProgress(
-          params.sessionId,
-        )
-      : undefined;
+    const progress = goal ? this.diskSessions().readGoalProgress(params.sessionId) : undefined;
     this.transport.send(createResponse(req.id, goalGetPayload(goal, progress)));
   }
 

@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -136,6 +136,78 @@ test("a Host crash after journal settlement preserves its completed delivery", a
     expect(records).toHaveLength(1);
     expect(records[0].notice).toMatchObject({ type: "job_end", triggerId: started.trigger.id });
     expect(store.load()[0].enabled).toBe(true);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("an occurrence missed during a run neither drops the run's receipt nor blocks the next run", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "cron-missed-running-"));
+  const file = join(dir, "cron.json");
+  const port = new MessageChannel();
+  const runs: Array<() => void> = [];
+  const notices: CronNotice[] = [];
+  const storage = attachCronStorage(port.port2, file);
+  const host = new CronPeer(nodeCronPort(port.port1), async (method, input) => {
+    if (method === "execute") {
+      await new Promise<void>((resolve) => runs.push(resolve));
+      return { text: "", reason: "completed" };
+    }
+    if (method === "deliver") notices.push(input as CronNotice);
+  });
+  const permit = new Int32Array(new SharedArrayBuffer(4));
+  const runNow = () =>
+    host.call("command", { cmd: { method: "runNow", input: "fixture" }, permit });
+  const realNow = Date.now;
+  let skew = 0;
+  const clock = spyOn(Date, "now").mockImplementation(() => realNow() + skew);
+  try {
+    new CronStore(file).save([{ ...job, schedule: "2s", createdAt: realNow() }]);
+    await host.call("start", undefined);
+    expect(await runNow()).toBe(true);
+    await waitFor(() => runs.length === 1);
+    // The machine sleeps through the next occurrence while the run is still going.
+    skew = 60 * 60_000;
+    await waitFor(() => notices.some((notice) => notice.type === "job_missed"));
+    runs[0]();
+    await waitFor(() => notices.some((notice) => notice.type === "job_end"));
+    await waitFor(() => runs.length === 2);
+    runs[1]();
+    await waitFor(() => notices.filter((notice) => notice.type === "job_end").length === 2);
+  } finally {
+    for (const finish of runs) finish();
+    clock.mockRestore();
+    await host.call("stop", undefined);
+    host.close();
+    storage.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+}, 20_000);
+
+test("a receipt left running by a finished run is settled with that run's own outcome on start", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "cron-stuck-receipt-"));
+  try {
+    const store = new CronStore(join(dir, "cron.json"));
+    store.save([job]);
+    const receipts = new CronExecutionReceipts(join(dir, "deliveries.json"), store);
+    const recover = () => receipts.recover((j, id) => store.recoverTrigger(j, id));
+    const stuck = store.claimTrigger(undefined, job, null, () => {})!;
+    receipts.claim(job, stuck.trigger.id);
+    store.finishTrigger(stuck.trigger, "completed");
+    stuck.execution.close();
+    // Later attempts were refused by the leftover receipt, so the journal moved on.
+    const refused = store.claimTrigger(undefined, job, null, () => {})!;
+    try {
+      expect(() => receipts.claim(job, refused.trigger.id)).toThrow("claim");
+      expect(recover()).toHaveLength(0);
+      store.finishTrigger(refused.trigger, "failed");
+    } finally {
+      refused.execution.close();
+    }
+    expect(recover()[0].notice).toMatchObject({ type: "job_end", triggerId: stuck.trigger.id });
+    expect(store.load()[0].enabled).toBe(true);
+    receipts.acknowledge(stuck.trigger.id);
+    expect(() => receipts.claim(job)).not.toThrow();
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

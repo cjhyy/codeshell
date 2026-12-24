@@ -75,6 +75,8 @@ const defaults = {
   canResumeGoalInPlace: unexpected("canResumeGoalInPlace"),
   updateGoal: unexpected("updateGoal"),
   clearGoal: unexpected("clearGoal"),
+  releaseGoalDriver: () => {},
+  prepareGoalForExit: () => {},
   setSessionWorkspace: () => null,
   migrateSessionMainRoot: unexpected("migrateSessionMainRoot"),
   releaseSessionWorkspace: unexpected("releaseSessionWorkspace"),

@@ -109,10 +109,12 @@ export function attachCronStorage(
     });
     scheduler.setJobEventListener((event) => {
       if (event.type === "job_start") return;
-      const id = event.type === "job_missed" ? receipts.missed(event) : active.get(event.job.id);
+      // A missed occurrence is its own notice. The job may still be executing an earlier one.
+      const missed = event.type === "job_missed";
+      const id = missed ? receipts.missed(event) : active.get(event.job.id);
       if (!id) return;
-      const notice = event.type === "job_missed" ? event : receipts.finish(id, event);
-      active.delete(event.job.id);
+      const notice = missed ? event : receipts.finish(id, event);
+      if (!missed) active.delete(event.job.id);
       pending.set(id, notice);
       flush();
     });
