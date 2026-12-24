@@ -21,6 +21,22 @@ function extractText(value: unknown): string | undefined {
   return text ? text.slice(0, MAX_PET_LONG_TASK_SUMMARY_LENGTH) : undefined;
 }
 
+/** The image path after "saved to". Reads each line once, however long the output is. */
+function savedImagePath(output: string): string | undefined {
+  const marker = /\bsaved to\s+/giu;
+  while (marker.exec(output)) {
+    const start = marker.lastIndex;
+    const length = output.slice(start).search(/[\r\n]/u);
+    const line = length < 0 ? output.slice(start) : output.slice(start, start + length);
+    const extension = /\.(?:png|jpe?g|gif|webp)(?=$|\s)/iu.exec(line.slice(1));
+    if (extension) return line.slice(0, 1 + extension.index + extension[0].length).trim();
+    // A later marker on this line has the same tail and cannot match either,
+    // except one that ends the line: its path is on the next line.
+    marker.lastIndex = start + Math.max(0, line.trimEnd().length - "saved to".length);
+  }
+  return undefined;
+}
+
 function generatedImageArtifacts(value: unknown): PetLongTaskArtifact[] {
   if (!value || typeof value !== "object" || Array.isArray(value)) return [];
   const event = value as Record<string, unknown>;
@@ -32,8 +48,7 @@ function generatedImageArtifacts(value: unknown): PetLongTaskArtifact[] {
     (candidate): candidate is string => typeof candidate === "string" && candidate.length > 0,
   );
   if (!output) return [];
-  const match = /\bsaved to\s+([^\r\n]+?\.(?:png|jpe?g|gif|webp))(?=$|\s)/iu.exec(output);
-  const reference = match?.[1]?.trim().replace(/^`|`$/gu, "");
+  const reference = savedImagePath(output)?.replace(/^`|`$/gu, "");
   return reference
     ? [{ kind: "file", label: "Generated image", reference: reference.slice(0, 2_048) }]
     : [];
