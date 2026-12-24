@@ -496,10 +496,10 @@ export const INPUT_POLICY_NOTES: Readonly<Record<string, string>> = {
     "CodeShell policy: for shortcuts and navigation keys only, never to type text character by character.",
   hotkey: "CodeShell policy: for shortcuts only, never to type text.",
   click:
-    'CodeShell policy: use background delivery by default. For multiple known clicks in one window, send the observed targets together in run_steps. Use delivery_mode:"foreground" only after background_occluded or background_unavailable, and tell the user.',
+    'CodeShell policy: use background delivery by default. For a web link, click the link element itself, not the text or image inside it. For multiple known clicks in one window, send the observed targets together in run_steps. Use delivery_mode:"foreground" only after background_occluded or background_unavailable, and tell the user.',
   drag: 'CodeShell policy: use delivery_mode:"foreground" only after background_unavailable, and tell the user.',
   run_steps:
-    "CodeShell policy: combine a known action and its verification, or several already-known actions, in one call. Use pid and window_id from list_windows to bind the batch. Pass observe:{} instead of a separate get_window_state; add include_screenshot only when you must see pixels. Leave foreground_fallback off unless a step was refused as background_unavailable, and tell the user before retrying in the foreground.",
+    "CodeShell policy: combine a known action and its verification, or several already-known actions, in one call. Use pid and window_id from list_windows to bind the batch. Pass observe:{} instead of a separate get_window_state; add include_screenshot only when you must see pixels. Leave foreground_fallback off unless a step was refused as background_unavailable, and tell the user before retrying in the foreground. In wait_for and expect, give a role only as the last observation showed it, or leave it out: a role that never matches is waited for until the timeout.",
 };
 
 /** Appended to every tool whose whole-desktop target is taken out of its schema. */

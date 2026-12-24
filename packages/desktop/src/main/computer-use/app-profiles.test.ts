@@ -27,6 +27,9 @@ describe("app profiles", () => {
     ]);
     expect(index.byId("video-calls")?.stage.quiet).toBe(true);
     expect(index.match({ bundleId: "com.cjhyy.codeshell" })?.id).toBe("codeshell");
+    // The address bar of an extension's new-tab page refuses element writes.
+    expect(index.byId("chrome")?.notes).toContain("use ⌘L, type, then Return");
+    expect(index.byId("chrome")?.notes).toContain("for links, the link element");
     expect(index.byId("chrome")?.stage).toEqual({
       perch: "title-bar",
       keepClear: ["text"],
