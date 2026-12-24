@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { DesktopHostClient } from "./desktop-host-client.js";
-import { historyPorts, hello } from "../main/desktop-host/session-history-ports.fixture.js";
+import { historyPorts } from "../main/desktop-host/session-history-ports.fixture.js";
 
 const { fixture, connect, cleanup, storage } = historyPorts();
 test("the desktop v3 port rejects a mixed hello before it can select or replace a reader", async () => {

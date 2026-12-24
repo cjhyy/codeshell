@@ -57,7 +57,7 @@ export function externalRuntimeWorkbench(
         },
         async run(ctx, params) {
           ctx.assertCurrent();
-          // Start and `submitInput` prove a registered Session themselves; it may be new.
+          // `submitInput` (which sets `progress`) was checked before its start.
           if (method !== "external/start" && !ctx.progress && ctx.historical) {
             if (!(await visible(params!.sessionId as string))) throw new HostRevokedError();
             ctx.assertCurrent();

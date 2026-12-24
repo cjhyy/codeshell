@@ -23,6 +23,7 @@ export interface RuntimeBindings {
   workspace<T>(target: Target, ctx: HostRequestContext, read: (cwd: string) => Promise<T>): Promise<T>;
   descriptor(key: string, cwd?: string): ExternalRuntimeDescriptor | undefined;
   view(id: string): ExternalRuntimeSessionView | undefined;
+  visibility?(id: string): Promise<"visible" | "absent" | "hidden">;
   append?(id: string, owner: number, input: Parameters<Adapter["append"]>[0]): ReturnType<Adapter["append"]>;
 }
 
@@ -61,6 +62,14 @@ export class DesktopSessionRuntime {
     ctx.assertCurrent();
   }
 
+  /** Any window may act on a Session it can open. Native methods check their own;
+   * this runs before an external start, which may be what creates the Session. */
+  private async checkExternal(ctx: HostRequestContext, sessionId: string) {
+    if (!ctx.historical) return;
+    if (await this.bindings?.visibility?.(sessionId) === "hidden") throw new HostRevokedError();
+    ctx.assertCurrent();
+  }
+
   method(method: string): DesktopHostMethod | undefined {
     if (!this.bindings) return;
     if (method === capabilities) {
@@ -91,6 +100,7 @@ export class DesktopSessionRuntime {
         await this.check(ctx, hostId);
         const view = this.bindings!.view(sessionId);
         const live = view?.live ? view : undefined;
+        if (live) await this.checkExternal(ctx, sessionId);
         const adapter = this.adapter(ctx, sessionId, live);
         return this.service.control(sessionId, adapter, action);
       },
@@ -99,6 +109,7 @@ export class DesktopSessionRuntime {
 
   async send(channel: "native" | "external", params: Params, ctx: HostRequestContext) {
     const sessionId = workId(params.sessionId);
+    if (channel === "external") await this.checkExternal(ctx, sessionId);
     const startup = params.startup as Params | undefined;
     const choice = startup ?? params;
     const view = this.bindings?.view(sessionId);

@@ -581,6 +581,16 @@ const quickChat = desktopQuickChats({
   storage, root: sessionsRoot(), creation, admissions: runAdmissions, worker: () => worker,
   snapshotUrl: new URL("./quick-chat-snapshot-worker.mjs", import.meta.url),
 });
+async function sessionVisibility(id: string): Promise<"visible" | "absent" | "hidden"> {
+  if (await hostSessionVisible((options) => catalog.list(options), id)) return "visible";
+  try {
+    await lstat(join(sessionsRoot(), id));
+    return "hidden";
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return "absent";
+    throw error;
+  }
+}
 const sessionReads = sessionV2Methods(
   {
     quickChat,
@@ -1234,16 +1244,7 @@ parent.on("message", ({ data, ports }) => {
             if (!worker) throw new Error("Desktop worker is unavailable");
             return worker.rendererCommand(req, current, beforeDispatch, sent, progress);
           },
-          async (id) => {
-            if (await hostSessionVisible((options) => catalog.list(options), id)) return "visible";
-            try {
-              await lstat(join(sessionsRoot(), id));
-              return "hidden";
-            } catch (error) {
-              if ((error as NodeJS.ErrnoException).code === "ENOENT") return "absent";
-              throw error;
-            }
-          },
+          sessionVisibility,
           historyFence,
           contextForks(sessionReads, creation, sessionReadHostId),
           sessionReads.commands,
@@ -1262,7 +1263,8 @@ parent.on("message", ({ data, ports }) => {
       sessionReads,
       runtimeBindings(sessionReadHostId, (options) => catalog.list(options), runtimeDirectory,
         externalRuntimeEnabled, id => runtimeControl?.view(id),
-        (id, caller, input) => runtimeControl?.append(id, caller, input) ?? Promise.resolve("stale")),
+        (id, caller, input) => runtimeControl?.append(id, caller, input) ?? Promise.resolve("stale"),
+        sessionVisibility),
     );
     // The Host-owned no-repo root is the unassigned project's only grant. Make
     // it before reporting ready, so a first read waits for it instead of
