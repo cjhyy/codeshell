@@ -9,6 +9,7 @@ import {
   boundClientMessageId,
   type BoundSessionHealth,
   type BoundSessionRunner,
+  type SessionConversationBridgeDeps,
 } from "./session-conversation-bridge.js";
 
 const NOW = 1_700_000_000_000;
@@ -311,5 +312,59 @@ describe("message identity", () => {
   test("falls back to the text when an adapter supplies no message id", () => {
     const id = boundClientMessageId("route-1", { ...INBOUND, messageId: undefined });
     expect(id).toContain("text:");
+  });
+});
+
+describe("whose message it is", () => {
+  const sent = async (
+    isOwnerConversation: SessionConversationBridgeDeps["isOwnerConversation"],
+    running = false,
+  ) => {
+    const inputs: unknown[] = [];
+    const { bridge, routes, runner } = harness({
+      isRunning: async () => running,
+      run: async (input) => {
+        inputs.push(input);
+        return { started: true };
+      },
+      queueNextTurn: async (input) => void inputs.push(input),
+    });
+    await bind(routes);
+    const owned = new SessionConversationBridge({
+      routes,
+      runner,
+      health: { check: async () => ({ ok: true }) },
+      describeStatus: async () => "",
+      isOwnerConversation,
+    });
+    expect((await bridge.accept({ ...INBOUND, isDirectMessage: false })).kind).toBe("suspended");
+    expect((await owned.accept({ ...INBOUND, isDirectMessage: false })).kind).toBe("suspended");
+    expect(inputs).toEqual([]);
+    expect((await owned.accept(INBOUND)).kind).toBe("accepted");
+    return inputs[0];
+  };
+
+  test("a started or queued turn is marked only in the owner's own private chat", async () => {
+    const asked: unknown[] = [];
+    const owner = (channel: string, target: string) => {
+      asked.push([channel, target]);
+      return true;
+    };
+    expect(await sent(owner)).toMatchObject({ fromOwner: true });
+    expect(await sent(owner, true)).toMatchObject({ fromOwner: true });
+    expect(asked).toEqual([
+      ["wechat", "owner-1"],
+      ["wechat", "owner-1"],
+    ]);
+  });
+
+  test("anyone else, and an owner who cannot be verified, is not marked", async () => {
+    expect(await sent(() => false)).not.toHaveProperty("fromOwner");
+    expect(await sent(undefined)).not.toHaveProperty("fromOwner");
+    expect(
+      await sent(async () => {
+        throw new Error("gateway unavailable");
+      }),
+    ).not.toHaveProperty("fromOwner");
   });
 });

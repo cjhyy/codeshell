@@ -327,3 +327,62 @@ describe("owner notice reply controls", () => {
     expect(called).toEqual([1, 1, 2]);
   });
 });
+
+test("only the owner's own words from a chat carry the Session's permission", async () => {
+  const { deps } = controls({ sessions: [{ agentSessionId: "s1", runState: "idle" }] });
+  const external: unknown[] = [];
+  const native: Array<Record<string, unknown>> = [];
+  let runtime: "external" | "native" = "external";
+  const { actions } = createOwnerReplyHandling({
+    ...deps,
+    cwd: "/unused",
+    models: [],
+    externalState: { hasSession: () => false, isSessionRunning: () => false },
+    external: () => ({
+      getGoal: () => ({ goal: "x", goalId: "g", revision: 2, paused: true }),
+      updateGoal: async () => ({ updated: true }),
+      deleteGoal: () => ({ cleared: true }),
+    }),
+    externalSubmit: async (input) => {
+      external.push(input);
+      return { started: true };
+    },
+    ownerRunFields: async () => ({ permissionMode: "bypassPermissions" }),
+    injectRun: async (_worker, request) => {
+      native.push(request.params);
+      return { ok: true };
+    },
+    router: {
+      openActionItems: () => [],
+      actionRecord: () => ({
+        recordId: "r",
+        kind: "session.blocked",
+        createdAt: Date.now(),
+        facts: {},
+        actions: {
+          code: "ABC",
+          family: "limit",
+          sessionId: "s1",
+          runtime,
+          ...(runtime === "external" && { goalId: "g", revision: 2 }),
+          expiresAt: Date.now() + 60_000,
+        },
+      }),
+      useAction: async () => undefined,
+    },
+    onError: (error) => {
+      throw error;
+    },
+  });
+  // A paused Goal of a disconnected runtime goes on through the same submission.
+  await actions.execute({ code: "ABC", action: "continue", fromOwner: true });
+  await actions.execute({ code: "ABC", action: "continue" });
+  expect(external[0]).toMatchObject({ fromOwner: true });
+  expect(external[1]).not.toHaveProperty("fromOwner");
+  runtime = "native";
+  deps.worker.requestWorker = async () => ({ ok: true, result: null });
+  await actions.execute({ code: "ABC", action: "continue", fromOwner: true });
+  await actions.execute({ code: "ABC", action: "continue" });
+  expect(native[0]).toMatchObject({ permissionMode: "bypassPermissions" });
+  expect(native[1]).not.toHaveProperty("permissionMode");
+});

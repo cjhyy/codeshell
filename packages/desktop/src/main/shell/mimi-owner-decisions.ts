@@ -23,6 +23,7 @@ import type { MimiShellOptions, NativeMimiHost, MimiBoundTasks } from "./mimi-sh
 export function startMimiDecisions({
   lastUserMessage,
   submitExternal,
+  ownerRunFields,
   options,
   bridge,
   notices,
@@ -38,6 +39,7 @@ export function startMimiDecisions({
   lastUserMessage(sessionId: string): Promise<string | undefined>;
   /** The host submission a bound chat uses (`runBound`). */
   submitExternal: NoticeActionControlsDeps["externalSubmit"];
+  ownerRunFields: NoticeActionControlsDeps["ownerRunFields"];
   /** The Host's private append: an owner's IM answer is kept in its approval log. */
   callBusiness: ApprovalLogCall<"approvalLog/append">;
   options: Pick<
@@ -118,6 +120,7 @@ export function startMimiDecisions({
       externalState: externalRuntime.mirror,
       externalSession: (sessionId) => getSessionCwdIndex().refreshSync(sessionId),
       externalSubmit: submitExternal,
+      ownerRunFields,
       sessions: () => aggregator.getSnapshot().sessions,
       longTasks: {
         get: (id) => longTaskStore.get(id),

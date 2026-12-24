@@ -732,6 +732,66 @@ test("a bound reply never runs wider than its Session's own permission", async (
   }
 });
 
+test("the owner's bound reply runs with its Session's own permission, read when it is sent", async () => {
+  let stored: string | undefined;
+  let count = 0;
+  let defaults: Parameters<typeof admitRunSettings>[0]["defaults"] = { user: {} };
+  const reply = async (fromOwner: boolean) => {
+    const f = harness({
+      hasOwner: false,
+      admitRun: async ({ version, requested, hostMode, continues }) => {
+        const result = admitRunSettings({
+          session: {
+            state: "registered",
+            settings: { model: "claude-code/opus", ...(stored && { permission: stored }) },
+            directoryVersion: 1,
+          },
+          version,
+          requested,
+          defaults,
+          hostMode,
+          continues,
+        });
+        if (result.kind !== "admitted") throw Error(result.kind);
+        return { admission: result.admission, assertCurrent: async () => {} };
+      },
+    });
+    const sessionId = `bound-${++count}`;
+    f.sessions.create("/project", "claude-code/opus", "claude-code", sessionId);
+    const result = f.submit.runBound({
+      sessionId,
+      text: "继续",
+      clientMessageId: "reply",
+      ...(fromOwner && { fromOwner: true as const }),
+    });
+    await f.sent;
+    await f.accept();
+    expect(await result).toEqual({ started: true });
+    const { permissionMode, planMode } = f.starts[0]!;
+    return { permissionMode, planMode };
+  };
+  // The same start request a window or the phone makes, so a live runtime is kept.
+  for (const [setting, permissionMode, planMode] of [
+    ["bypassPermissions", "bypassPermissions", false],
+    ["acceptEdits", "acceptEdits", false],
+    ["dontAsk", "dontAsk", false],
+    ["auto", "default", false],
+    ["default", "default", false],
+    ["plan", "default", true],
+  ] as const) {
+    stored = setting;
+    expect(await reply(true)).toEqual({ permissionMode, planMode });
+  }
+  stored = "bypassPermissions";
+  expect((await reply(false)).permissionMode).toBe("default");
+  // Without a choice of its own the Session follows the default, unless that is unreadable.
+  stored = undefined;
+  defaults = { user: { permission: "bypassPermissions" } };
+  expect((await reply(true)).permissionMode).toBe("bypassPermissions");
+  defaults = { user: null };
+  expect((await reply(true)).permissionMode).toBe("default");
+});
+
 test("scheduled external turns keep the unattended mode and validate the queued slot", async () => {
   const checked: string[] = [];
   let revoked = false;

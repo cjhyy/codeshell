@@ -64,7 +64,7 @@ mock.module("@cjhyy/code-shell-capability-coding/external-runtimes", () => ({
   },
 }));
 const { ExternalRuntimeService } = await import("./external-runtime-service.js");
-const { ExternalRuntimeMirror } =
+const { ExternalRuntimeMirror, createExternalRuntimeHostSubmission, externalPermissionMode } =
   await import("@cjhyy/code-shell-capability-coding/external-runtimes/host");
 let home: string, previousHome: string | undefined, cwd: string;
 let svc: InstanceType<typeof ExternalRuntimeService>;
@@ -445,4 +445,61 @@ test("a replaced runtime starts with an empty queue", async () => {
   providerBody = undefined;
   await svc.start({ kind: "codex", sessionId, cwd });
   expect(mirror.noticeProbe(sessionId)).toEqual(idleProbe);
+});
+
+test("the owner's reply from a chat uses the runtime the window already started", async () => {
+  type Deps = Parameters<typeof createExternalRuntimeHostSubmission>[0];
+  const sessionId = "owner-chat-reply";
+  let stored: "bypassPermissions" | "acceptEdits" | "auto" | "default" | "plan";
+  const planMode = () => stored === "plan";
+  const control = {
+    epoch: 1,
+    lookupSubmission: async () => undefined,
+    prepareSubmission: async (
+      {
+        authorize: _authorize,
+        ...request
+      }: Parameters<typeof svc.prepareSubmission>[0] & {
+        authorize?: unknown;
+      },
+      ...rest: [any, any, boolean]
+    ) => {
+      const prepared = await svc.prepareSubmission(request, ...rest);
+      return "receipt" in prepared ? prepared : { started: {} };
+    },
+    send: async (id: string, input: any, _owner: unknown, goal: any, hooks: any) => {
+      await hooks.beforeInput();
+      return svc.send(id, input, undefined, goal);
+    },
+  };
+  const { runBound } = createExternalRuntimeHostSubmission({
+    admitRun: async () => ({
+      admission: { permissionMode: stored, planMode: planMode(), modelExplicit: false },
+      assertCurrent: async () => {},
+    }),
+    control: () => control as unknown as ReturnType<Deps["control"]>,
+    mirror,
+    ownerWindow: () => undefined,
+    initialContext: async () => undefined,
+    resolveStartWorkspace: async () => ({ cwd, mainRoot: cwd, assertStartAuthority() {} }),
+  });
+  for (stored of ["bypassPermissions", "acceptEdits", "auto", "default", "plan"] as const) {
+    await svc.start({
+      kind: "codex",
+      sessionId,
+      cwd,
+      mainRoot: cwd,
+      model: "fixture",
+      modelKey: "codex/fixture",
+      permissionMode: externalPermissionMode(stored),
+      planMode: planMode(),
+    });
+    const running = lastStart;
+    const sent = turns;
+    expect(
+      await runBound({ sessionId, text: "继续", clientMessageId: stored, fromOwner: true }),
+    ).toMatchObject({ started: true });
+    expect(lastStart === running).toBe(true);
+    expect(turns).toBe(sent + 1);
+  }
 });
