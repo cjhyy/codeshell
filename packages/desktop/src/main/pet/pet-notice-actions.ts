@@ -34,8 +34,15 @@ export interface NoticeLiveGoal {
 export interface NoticeActionControls {
   /** Throws when the Goal cannot be read right now. */
   goal(sessionId: string, runtime: NoticeActionRuntime): Promise<NoticeLiveGoal | null>;
-  sessionState(sessionId: string, runtime: NoticeActionRuntime): "idle" | "running" | "missing";
-  /** The owner's words (or a resent message) as the Session's next user turn. */
+  /** "missing" is a confirmed deletion; "unknown" could not be read right now. */
+  sessionState(
+    sessionId: string,
+    runtime: NoticeActionRuntime,
+  ): "idle" | "running" | "archived" | "missing" | "unknown";
+  /**
+   * The owner's words (or a resent message) as the Session's next user turn.
+   * An error with `uncertain: true` means it may have been accepted.
+   */
   send(
     sessionId: string,
     runtime: NoticeActionRuntime,
@@ -118,8 +125,13 @@ const GOAL_CHANGED = "这个 Goal 已经变了，没有动它。";
 const GOAL_UNREADABLE = "现在读不到这个 Goal 的状态，没有动它。请稍后再试，或在电脑上处理。";
 const RUNNING = "会话已经又在跑了，没有动它。";
 const MISSING = "这个会话不在了，没有执行。";
+const ARCHIVED = "这个会话已归档，没有执行。请先在电脑上恢复它。";
+const UNREADABLE = "现在读不到这个会话的状态，没有执行。请稍后再试，或在电脑上处理。";
 const OPENED = "在电脑上开好了。";
 const FAILED = "没能执行，可能已在电脑上处理过。请在电脑上查看这个会话。";
+const UNCONFIRMED = "已经提交，但还不能确认会话是否收到。请在电脑上查看这个会话。";
+/** A stopped Session's next turn when the owner only said to go on. */
+export const CONTINUE_TURN = { text: "请从上次停下的地方继续。", displayText: "继续" };
 const MAX_REPLY = 12_000;
 const TERMINAL_TASKS = new Set(["completed", "failed", "cancelled"]);
 /**
@@ -257,6 +269,8 @@ export function createNoticeActionExecutor(deps: NoticeActionExecutorDeps): Noti
     const state = controls.sessionState(sessionId, runtime);
     if (state === "running") return RUNNING;
     if (state === "missing") return MISSING;
+    if (state === "archived") return ARCHIVED;
+    if (state === "unknown") return UNREADABLE;
     let live: NoticeLiveGoal | null;
     try {
       live = await controls.goal(sessionId, runtime);
@@ -309,8 +323,7 @@ export function createNoticeActionExecutor(deps: NoticeActionExecutorDeps): Noti
     // A stopped run cannot be extended in place (core's goalExtend needs a run
     // in flight): the next turn continues, and re-arms a Goal that is still live.
     await controls.send(sessionId, runtime, {
-      text: "请从上次停下的地方继续。",
-      displayText: "继续",
+      ...CONTINUE_TURN,
       clientMessageId: clientMessageId(code),
     });
     await use(code);
@@ -328,7 +341,9 @@ export function createNoticeActionExecutor(deps: NoticeActionExecutorDeps): Noti
       await use(code);
       return "已停止这个任务，不会再继续。";
     }
-    if (controls.sessionState(sessionId, runtime) === "running") return RUNNING;
+    const state = controls.sessionState(sessionId, runtime);
+    if (state === "running") return RUNNING;
+    if (state === "unknown") return UNREADABLE;
     if (goalId === undefined) {
       await use(code);
       return "它已经停了，不会自己再继续。";
@@ -473,7 +488,7 @@ export function createNoticeActionExecutor(deps: NoticeActionExecutorDeps): Noti
         return await run(record as SessionActionRecord, request);
       } catch (error) {
         deps.onError?.(error);
-        return FAILED;
+        return (error as { uncertain?: unknown } | null)?.uncertain === true ? UNCONFIRMED : FAILED;
       } finally {
         busy.delete(record.recordId);
       }

@@ -364,11 +364,16 @@ export function createExternalRuntimeHostSubmission(deps: {
       return state ? isPersistedExternalRuntime(state) : deps.mirror.hasSession(sessionId);
     },
     isRunning: (sessionId: string) => deps.mirror.isSessionRunning(sessionId),
-    async runBound(input: { sessionId: string; text: string; clientMessageId: string }) {
+    async runBound(input: {
+      sessionId: string;
+      text: string;
+      displayText?: string;
+      clientMessageId: string;
+    }) {
       const result = await run({
         ...input,
         task: input.text,
-        displayText: input.text,
+        displayText: input.displayText ?? input.text,
         requireExisting: true,
       });
       return {

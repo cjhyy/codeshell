@@ -36,8 +36,9 @@ function controls(
         external.push({ method: "deleteGoal", args });
         return { cleared: true };
       },
-      send: async () => undefined,
     }),
+    externalSession: () => ({}),
+    externalSubmit: async () => ({ started: true }),
     sessions: () => options.sessions ?? [],
     longTasks: { get: () => undefined, control: async () => ({ ok: true }) },
     lastUserMessage: async () => undefined,
@@ -56,6 +57,117 @@ describe("notice item controls", () => {
     const { made } = controls({ sessions: [{ agentSessionId: "a", runState: "idle" }] });
     expect(made.sessionState("a", "native")).toBe("idle");
     expect(made.sessionState("deleted", "native")).toBe("missing");
+  });
+
+  test("a disconnected external Session is told apart from a deleted or unreadable one", () => {
+    const { deps } = controls();
+    const at = (session: NoticeActionControlsDeps["externalSession"], live = false) =>
+      createNoticeActionControls({
+        ...deps,
+        externalState: { hasSession: () => live, isSessionRunning: () => live },
+        externalSession: session,
+      }).sessionState("x", "external");
+    const unreadable = () => {
+      throw new Error("EPERM");
+    };
+    expect(at(() => ({}))).toBe("idle");
+    expect(at(() => ({ archivedAt: 1 }))).toBe("archived");
+    expect(at(() => undefined)).toBe("missing");
+    expect(at(unreadable)).toBe("unknown");
+    // A live runtime answers for itself.
+    expect(at(unreadable, true)).toBe("running");
+  });
+
+  test("a reply reaches a disconnected Session through the submission that restores it", async () => {
+    const { deps } = controls();
+    const sent: unknown[] = [];
+    const used: unknown[] = [];
+    let outcome: Awaited<ReturnType<NoticeActionControlsDeps["externalSubmit"]>> = {
+      started: true,
+    };
+    let family: "goal" | "limit" = "goal";
+    const goals: Record<string, unknown> = {
+      s1: { goal: "x", goalId: "g", revision: 2, paused: true },
+    };
+    const { actions } = createOwnerReplyHandling({
+      ...deps,
+      cwd: "/unused",
+      models: [],
+      externalState: { hasSession: () => false, isSessionRunning: () => false },
+      external: () => ({
+        getGoal: (id) => goals[id],
+        updateGoal: async () => {
+          throw new Error("Resume requires the owning external runtime to be started first");
+        },
+        deleteGoal: () => ({ cleared: true }),
+      }),
+      externalSubmit: async (input) => {
+        sent.push(input);
+        return outcome;
+      },
+      router: {
+        openActionItems: () => [],
+        actionRecord: () => ({
+          recordId: "r",
+          kind: "session.blocked",
+          createdAt: Date.now(),
+          facts: {},
+          actions: {
+            code: "ABC",
+            family,
+            sessionId: "s1",
+            runtime: "external",
+            goalId: "g",
+            revision: 2,
+            expiresAt: Date.now() + 60_000,
+          },
+        }),
+        useAction: async (code) => {
+          used.push(code);
+          return undefined;
+        },
+      },
+      onError: () => {},
+    });
+    expect(await actions.execute({ code: "ABC", action: "reply", text: "用方案二" })).toBe(
+      "已把你的回复发给会话，它会接着做。",
+    );
+    family = "limit";
+    expect(await actions.execute({ code: "ABC", action: "continue" })).toBe(
+      "已让这个 Goal 接着做。",
+    );
+    expect(sent).toEqual([
+      {
+        sessionId: "s1",
+        text: "用方案二",
+        displayText: "用方案二",
+        clientMessageId: "pet-notice-action-abc",
+      },
+      {
+        sessionId: "s1",
+        text: "请从上次停下的地方继续。",
+        displayText: "继续",
+        clientMessageId: "pet-notice-goal-g-2",
+      },
+    ]);
+    expect(used).toEqual(["ABC", "ABC"]);
+
+    // Neither a refusal nor an unconfirmed send consumes the item.
+    family = "goal";
+    outcome = { started: false, reason: "offline" };
+    expect(await actions.execute({ code: "ABC", action: "reply", text: "好" })).toContain(
+      "没能执行",
+    );
+    outcome = { started: false, uncertain: true };
+    expect(await actions.execute({ code: "ABC", action: "reply", text: "好" })).toContain(
+      "还不能确认",
+    );
+    // The Goal changed before the runtime was restored: nothing is sent.
+    goals.s1 = { goal: "x", goalId: "g", revision: 3, paused: true };
+    family = "limit";
+    expect(await actions.execute({ code: "ABC", action: "continue" })).toContain("已经变了");
+    expect(sent).toHaveLength(4);
+    expect(used).toHaveLength(2);
   });
 
   test("a paused Goal resumes through its own control, fenced by id and revision", async () => {

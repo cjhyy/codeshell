@@ -415,6 +415,7 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
     });
     petImDecisions = startMimiDecisions({
       lastUserMessage,
+      submitExternal: imExternalSubmissions.runBound,
       options,
       bridge,
       notices,

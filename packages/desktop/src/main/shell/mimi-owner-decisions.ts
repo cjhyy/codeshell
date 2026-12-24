@@ -9,7 +9,10 @@ import {
   collectCurrentImDecisions,
   imDecisionWorkerActions,
 } from "../pet/pet-im-decisions.js";
-import { createOwnerReplyHandling } from "../pet/pet-notice-action-controls.js";
+import {
+  createOwnerReplyHandling,
+  type NoticeActionControlsDeps,
+} from "../pet/pet-notice-action-controls.js";
 import { createPetExternalReplyModel } from "../pet/pet-external-reply-model.js";
 import { dlog } from "../desktop-logger.js";
 import { approvalLogSink, type ApprovalLogCall } from "../../shared/approval-log.js";
@@ -18,6 +21,7 @@ import { recentChatLines, RECENT_CHAT_READ } from "../pet/pet-im-reply-context.j
 import type { MimiShellOptions, NativeMimiHost, MimiBoundTasks } from "./mimi-shell-types.js";
 export function startMimiDecisions({
   lastUserMessage,
+  submitExternal,
   options,
   bridge,
   notices,
@@ -31,6 +35,8 @@ export function startMimiDecisions({
   /** Mimi's chat, for what a short IM reply refers to. */
   readChat(input: MimiChatReadInput): Promise<MimiChatPage>;
   lastUserMessage(sessionId: string): Promise<string | undefined>;
+  /** The host submission a bound chat uses (`runBound`). */
+  submitExternal: NoticeActionControlsDeps["externalSubmit"];
   /** The Host's private append: an owner's IM answer is kept in its approval log. */
   callBusiness: ApprovalLogCall<"approvalLog/append">;
   options: Pick<
@@ -106,6 +112,8 @@ export function startMimiDecisions({
       worker: bridge,
       external: () => externalRuntime.control ?? undefined,
       externalState: externalRuntime.mirror,
+      externalSession: (sessionId) => getSessionCwdIndex().refreshSync(sessionId),
+      externalSubmit: submitExternal,
       sessions: () => aggregator.getSnapshot().sessions,
       longTasks: {
         get: (id) => longTaskStore.get(id),
