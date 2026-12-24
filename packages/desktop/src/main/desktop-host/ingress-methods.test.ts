@@ -53,65 +53,32 @@ test("Host rewrites workbench trust from native facts for this exact session and
   ).toThrow();
 });
 
-test("admission allows only the initial claim and rejects owner and deletion ABA", () => {
-  const sessions = new HostSessionAuthority();
-  const a = sessions.captureAdmission("new", 1);
-  const b = sessions.captureAdmission("new", 2);
-  sessions.setOwner("new", 1);
-  expect(() => a.assertCurrent()).not.toThrow();
-  expect(() => b.assertCurrent()).toThrow();
-  sessions.setOwner("new", null);
-  sessions.setOwner("new", 1);
-  expect(() => a.assertCurrent()).toThrow();
-  const current = sessions.captureAdmission("new", 1);
-  sessions.setDeleting("new", true);
-  sessions.setDeleting("new", false);
-  expect(() => current.assertCurrent()).toThrow();
-  a.release?.();
-  b.release?.();
-});
-
-test("only external lifecycle requests cross their own provider's single explicit release", () => {
+test("an admitted input survives owner changes and ends with deletion", () => {
   const sessions = new HostSessionAuthority();
   const id = "session";
+  const a = sessions.captureAdmission(id, 1);
   sessions.setOwner(id, 1);
-  const lifecycle = () => sessions.captureAdmission(id, 1, true);
-  const replacement = lifecycle();
-  const send = sessions.captureAdmission(id, 1);
-  expect(() => sessions.captureAdmission(id, 2, true)).toThrow();
-  sessions.setOwner(id, null, true);
-  sessions.setOwner(id, 1);
-  replacement.assertCurrent();
-  expect(() => send.assertCurrent()).toThrow();
-  sessions.setOwner(id, null, true);
-  expect(() => replacement.assertCurrent()).toThrow();
-  replacement.release?.();
-  sessions.setOwner(id, 1);
-
-  for (const revoke of [
-    () => sessions.setOwner(id, null),
-    () => {
-      sessions.setOwner(id, null, true);
-      sessions.setOwner(id, 2);
-    },
-    () => {
-      sessions.setDeleting(id, true);
-      sessions.setDeleting(id, false);
-    },
-    () => {
-      sessions.setStreamView(id, true);
-      sessions.setStreamView(id, false);
-    },
-  ]) {
-    const lease = lifecycle();
-    revoke();
-    sessions.setOwner(id, 1);
+  const b = sessions.captureAdmission(id, 2);
+  expect([a.historical, b.historical]).toEqual([true, true]);
+  expect(sessions.captureAdmission(id, 1).historical).toBe(false);
+  // Another window sends next, or a runtime is replaced: neither withdraws an input.
+  for (const owner of [2, null, 1]) sessions.setOwner(id, owner);
+  a.assertCurrent();
+  b.assertCurrent();
+  sessions.setDeleting(id, true);
+  expect(() => sessions.captureAdmission(id, 1)).toThrow();
+  sessions.setDeleting(id, false);
+  for (const lease of [a, b]) {
     expect(() => lease.assertCurrent()).toThrow();
-    lease.release?.();
+    lease.release();
   }
+  // Mimi's own shared conversation shows other windows its output only.
+  sessions.setStreamView(id, true);
+  expect(() => sessions.captureAdmission(id, 2)).toThrow();
+  sessions.captureAdmission(id, 1).assertCurrent();
 });
 
-test("unowned live controls require an owner while new runs pass only after checking visibility", async () => {
+test("unowned commands reach no hidden Session", async () => {
   const id = "new";
   const caller: DesktopHostIdentity = {
     webContentsId: 1,
@@ -135,7 +102,7 @@ test("unowned live controls require an owner while new runs pass only after chec
   const ctx = { identity: caller, historical: true, assertCurrent() {} };
   await expect(methods.get("agent/run")!.run(ctx, { sessionId: id })).rejects.toThrow();
   await expect(methods.get("agent/approve")!.run(ctx, { sessionId: id })).rejects.toThrow();
-  expect(seen).toBe(1);
+  expect(seen).toBe(2);
   expect(delivered).toBe(0);
   expect(methods.has("desktop/modelRequestSign")).toBe(false);
   expect(() =>
@@ -271,7 +238,7 @@ test("revocation tells an agent command never sent from one whose result is unkn
   await settle();
   // agent/steer reached its dispatch point; agent/cancel(a) is still waiting.
   calls.get("agent/steer:a")!.sent();
-  server.setOwner("a", 2);
+  server.setDeleting("a", true);
   await settle();
   expect(port.reply(1)?.error).toMatchObject({
     code: DesktopHostErrors.revoked,
@@ -334,7 +301,7 @@ test("a replaced document and a failed dispatch keep the same distinction", asyn
   expect(port.reply(5)?.error).toEqual({ code: -32602, message: "Nothing to unsteer" });
 });
 
-test("non-command reads and session v2 input report a revocation without a delivery state", async () => {
+test("an owner change ends an output read but not a submitted input; deletion ends both", async () => {
   const hold = { sessionId: () => "a", run: () => new Promise(() => {}) };
   const server = new DesktopHostServer(
     "test",
@@ -354,12 +321,15 @@ test("non-command reads and session v2 input report a revocation without a deliv
   port.request(2, "session-v2/sessions/submitInput", { sessionId: "a" });
   await settle();
   server.setOwner("a", 2);
-  for (const id of [1, 2])
-    expect(port.reply(id)?.error).toEqual({
-      code: DesktopHostErrors.revoked,
-      message: "Desktop Host authority was revoked",
-      data: { reason: "session_changed" },
-    });
+  const revoked = {
+    code: DesktopHostErrors.revoked,
+    message: "Desktop Host authority was revoked",
+    data: { reason: "session_changed" },
+  };
+  expect(port.reply(1)?.error).toEqual(revoked);
+  expect(port.reply(2)).toBeUndefined();
+  server.setDeleting("a", true);
+  expect(port.reply(2)?.error).toEqual({ ...revoked, data: { reason: "session_deleting" } });
 });
 
 test.each([
@@ -418,49 +388,73 @@ test("a Session's run and steer reach the worker in order, and Stop overtakes a 
   expect(sent).toEqual(["agent/steer:b", "agent/cancel:a", "agent/steer:a"]);
 });
 
-test("a window answers a waiting question of a visible Session no window owns", async () => {
-  // Mimi starts Work Sessions without a window; opening one does not claim it.
+test("any window sends, answers, approves and stops in a Session it can see", async () => {
   const sessions = new HostSessionAuthority();
-  const kinds: Record<string, "question" | "approval"> = { ask: "question", tool: "approval" };
   const sent: string[] = [];
   const methods = ingressMethods(
     async (request, _current, beforeDispatch) => {
       beforeDispatch();
-      sent.push(`${request.method}:${request.params.sessionId}:${request.params.requestId}`);
+      sent.push(`${request.method}:${request.identity.webContentsId}`);
       return { ok: true };
     },
     async (id) => (id === "secret" ? "hidden" : "visible"),
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    (_sessionId, requestId) => kinds[requestId] === "question",
   );
-  const call = async (method: string, sessionId: string, requestId: string, windowId = 1) => {
+  const call = async (
+    method: string,
+    windowId = 1,
+    sessionId = "work",
+    during: () => void = () => {},
+  ) => {
     const port = new HostPortAuthority(
       { webContentsId: windowId, frameToken: "doc", frameGeneration: 1, windowKind: "workbench" },
       sessions,
     );
-    const ctx = port.captureHistoryRead(sessionId, "admission");
+    const handler = methods.get(method)!;
+    const ctx = port.captureHistoryRead(
+      sessionId,
+      handler.admission ? "admission" : undefined,
+    );
     try {
-      return await methods.get(method)!.run(ctx, { sessionId, requestId });
+      const reply = handler.run(ctx, { sessionId, requestId: "r" });
+      during();
+      return await reply;
     } finally {
       ctx.release?.();
     }
   };
+  const controls = [
+    "agent/run",
+    "agent/steer",
+    "agent/unsteer",
+    "agent/approve",
+    "agent/approvalKeepWaiting",
+    "agent/cancel",
+  ];
 
-  expect(await call("agent/approve", "pet-work-1", "ask")).toEqual({ ok: true });
-  expect(await call("agent/approvalKeepWaiting", "pet-work-1", "ask")).toEqual({ ok: true });
-  const delivered = ["agent/approve:pet-work-1:ask", "agent/approvalKeepWaiting:pet-work-1:ask"];
-  expect(sent).toEqual(delivered);
+  // Mimi's Work Sessions have no window; others may belong to this one or another.
+  for (const owner of [null, 1, 2]) {
+    sessions.setOwner("work", owner);
+    for (const method of controls) expect(await call(method)).toEqual({ ok: true });
+  }
+  expect(sent).toEqual([0, 1, 2].flatMap(() => controls.map((method) => method + ":1")));
 
-  // Tool approvals, ended questions, hidden Sessions and other controls still need the owner.
-  await expect(call("agent/approve", "pet-work-1", "tool")).rejects.toThrow("revoked");
-  await expect(call("agent/approve", "pet-work-1", "gone")).rejects.toThrow("revoked");
-  await expect(call("agent/approve", "secret", "ask")).rejects.toThrow("revoked");
-  await expect(call("agent/cancel", "pet-work-1", "ask")).rejects.toThrow("revoked");
-  sessions.setOwner("pet-work-1", 2);
-  await expect(call("agent/approve", "pet-work-1", "ask", 1)).rejects.toThrow("revoked");
-  expect(sent).toEqual(delivered);
-  expect(await call("agent/approve", "pet-work-1", "ask", 2)).toEqual({ ok: true });
+  // Another window taking the Session meanwhile does not withdraw a person's click.
+  await call("agent/approve", 1, "work", () => sessions.setOwner("work", 3));
+
+  sent.length = 0;
+  sessions.setOwner("secret", 2);
+  for (const method of controls) {
+    await expect(call(method, 1, "secret")).rejects.toThrow("revoked");
+    await expect(
+      call(method, 1, "work", () => {
+        sessions.setDeleting("work", true);
+        sessions.setDeleting("work", false);
+      }),
+    ).rejects.toThrow("revoked");
+    sessions.setDeleting("work", true);
+    await expect(call(method)).rejects.toThrow("revoked");
+    sessions.setDeleting("work", false);
+  }
+  await expect(call("agent/closeSession")).rejects.toThrow("revoked");
+  expect(sent).toEqual([]);
 });

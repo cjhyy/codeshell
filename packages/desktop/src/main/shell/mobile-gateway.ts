@@ -58,6 +58,7 @@ import {
   type MobileRemoteOrchestratorDeps,
 } from "../mobile-remote-orchestrator.js";
 import {
+  phoneSessionQueue,
   preparePhoneInputAttachments,
   submitPhoneSessionInput,
 } from "../mobile-remote/session-v2-input.js";
@@ -220,18 +221,22 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
                   void desktopHost.callBusiness("mobile/dropSessionView", binding).catch(() => {});
                 }, { once: true });
               }
-              const reply = await desktopHost.callBusiness(
-                "mobile/sessionV2Read",
-                {
-                  deviceId,
-                  method,
-                  params: parsed.data,
-                  sessionVersion: input.sessionVersion,
-                  viewerId: input.viewerId,
-                  ...(claim && { view: { parentId: parsed.data.sessionId, key: selection.key } }),
-                },
-                signal,
-              );
+              const request = () =>
+                desktopHost.callBusiness(
+                  "mobile/sessionV2Read",
+                  {
+                    deviceId,
+                    method,
+                    params: parsed.data,
+                    sessionVersion: input.sessionVersion,
+                    viewerId: input.viewerId,
+                    ...(claim && { view: { parentId: parsed.data.sessionId, key: selection.key } }),
+                  },
+                  signal,
+                );
+              const reply = await ("action" in parsed.data
+                ? phoneSessionQueue(mobileUploads, deviceId, parsed.data, request)
+                : request());
               selection.assertCurrent();
               return reply;
             } catch (error) {

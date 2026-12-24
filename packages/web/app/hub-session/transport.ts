@@ -13,6 +13,7 @@ export class HubSessionError extends Error {
   constructor(
     message: string,
     readonly code: number,
+    readonly delivery?: "not_sent",
   ) {
     super(message);
   }
@@ -46,7 +47,7 @@ export class HubSessionTransport implements SessionTransport {
       result = await this.protocol.request<unknown>(method, input.data as Record<string, unknown>);
     } catch (cause) {
       if (cause instanceof ProtocolRequestError && cause.kind === "response")
-        throw new HubSessionError(cause.message, cause.code ?? -32603);
+        throw new HubSessionError(cause.message, cause.code ?? -32603, cause.delivery);
       throw cause;
     }
     if (!this.current) throw new ProtocolRequestError("connection changed", "transport");
@@ -95,7 +96,11 @@ export function hubAccessRefused(error: unknown) {
   return error instanceof Error && (error as { code?: unknown }).code === -32010;
 }
 
-/** Whether nothing reached the Hub, so the input may be sent again safely. */
+/** Whether the Hub registered nothing, so the input may be sent again safely.
+ * A Hub that only failed (-32000), or a reply that cannot be read (-32603), proves
+ * nothing: the receipt decides. */
 export function hubNotSent(error: unknown) {
+  if (error instanceof HubSessionError)
+    return error.delivery === "not_sent" || (error.code !== -32000 && error.code !== -32603);
   return error instanceof ProtocolRequestError && error.kind === "not-sent";
 }

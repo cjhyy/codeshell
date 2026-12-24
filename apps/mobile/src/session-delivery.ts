@@ -26,7 +26,7 @@ export function useSessionDelivery({
   selection?: Selection;
   composer: MobileMessageDraft;
   refreshDraft: () => void;
-  /** The Session is open on this connection and accepts input. */
+  /** The socket is authenticated and the Session accepts input. */
   online: boolean;
   draftKey?: string;
   latest?: ShowLatest;
@@ -55,14 +55,16 @@ export function useSessionDelivery({
 
   // An open question is asked again on every connection and whenever a turn
   // moves on. It does not wait for a turn to end: the Host may have refused
-  // the message, and then no turn ever comes from it.
+  // the message, and then no turn ever comes from it. A new socket is online
+  // before the Session is open on it; asked any earlier, nothing answers.
+  const askable = online && !!selection?.bound;
   useEffect(() => {
-    if (online) void composer.verify(app.checkDelivery, "session", sessionId, refreshDraft);
+    if (askable) void composer.verify(app.checkDelivery, "session", sessionId, refreshDraft);
   }, [
     composer,
     composer.deliveryUncertain,
     composer.awaiting.length,
-    online,
+    askable,
     lastTurn?.turnId,
     lastTurn?.status,
     sessionId,

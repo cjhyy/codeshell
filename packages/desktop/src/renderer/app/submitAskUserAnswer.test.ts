@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { ensureMiniDom } from "../test-utils/renderHook";
+import { DecisionHandledError } from "../approvals/decisionHandled";
 import { submitAskUserAnswer } from "./submitAskUserAnswer";
 
 let savedBridge: PropertyDescriptor | undefined;
@@ -48,6 +49,19 @@ test("a rejected RPC cannot report an accepted answer", async () => {
   await expect(submitAskUserAnswer("session", "request", "answer", () => true)).rejects.toThrow(
     "Confirmation already resolved",
   );
+});
+
+test("an answer given elsewhere is told apart from a failed send", async () => {
+  const failure = (data?: object) =>
+    Object.defineProperty(window, "codeshell", {
+      configurable: true,
+      value: { approve: async () => ({ error: { message: "No pending approval", data } }) },
+    });
+  const submit = () => submitAskUserAnswer("session", "request", "answer", () => true);
+  failure({ failure: "not_pending" });
+  await expect(submit()).rejects.toBeInstanceOf(DecisionHandledError);
+  failure();
+  await expect(submit()).rejects.not.toBeInstanceOf(DecisionHandledError);
 });
 
 test("a retired submission cannot acknowledge a replacement UI after its response arrives", async () => {

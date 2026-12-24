@@ -119,7 +119,12 @@ export function createNoticeActionControls(deps: NoticeActionControlsDeps): Noti
   };
   return {
     async goal(sessionId, runtime) {
-      if (runtime === "external") return liveGoal(await deps.external()?.getGoal(sessionId));
+      if (runtime === "external") {
+        const external = deps.external();
+        // Still starting: the Goal cannot be read, which is not the same as having none.
+        if (!external) throw new Error("external runtime service is unavailable");
+        return liveGoal(await external.getGoal(sessionId));
+      }
       return liveGoal(await request("agent/goalGet", { sessionId }));
     },
     sessionState(sessionId, runtime) {

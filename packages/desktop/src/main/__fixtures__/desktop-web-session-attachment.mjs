@@ -25,7 +25,11 @@ try {
   const devices = new TrustedDeviceStore(join(process.env.CODE_SHELL_TEST_HOME, "devices.json"));
   const pairing = { name: "合成设备", secretHash: "fixture-secret" };
   const device = relay
-    ? devices.addEphemeralDevice({ ...pairing, expiresAt: Date.now() + 60_000 })
+    ? devices.addEphemeralDevice({
+        id: "account-device",
+        ...pairing,
+        expiresAt: Date.now() + 60_000,
+      })
     : devices.addDevice(pairing);
   const reads = [];
   const started = Promise.withResolvers();

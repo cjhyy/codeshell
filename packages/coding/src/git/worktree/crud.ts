@@ -132,6 +132,19 @@ export async function cleanupAbortedWorktree(
   }
 }
 
+/**
+ * A killed `git worktree add` unregisters itself, but the checkout it started
+ * can write some more files, which would block the same name for good. Only for
+ * a path that did not exist before that command. A registered worktree, or a
+ * directory with its own `.git`, belongs to someone else and stays.
+ */
+async function removeInterruptedCheckout(gitRoot: string, worktreePath: string): Promise<void> {
+  const entries = await listWorktreesFast(gitRoot);
+  if (entries.length === 0 || entries.some((entry) => entry.path === worktreePath)) return;
+  if (lstatSync(join(worktreePath, ".git"), { throwIfNoEntry: false })) return;
+  await rm(worktreePath, { recursive: true, force: true }).catch(() => {});
+}
+
 /** Git records real paths; the last component may not exist any more. */
 function canonicalChild(path: string): string {
   try {
@@ -215,7 +228,10 @@ async function createWorktreeLocked(
 ): Promise<WorktreeSession> {
   throwIfAborted(opts.signal);
   const branchName = applyPrefix(opts.prefix, slug, sessionId);
-  const worktreePath = resolve(gitRoot, "..", `.worktrees/${slug}-${sessionId.slice(0, 8)}`);
+  const worktreesDir = resolve(gitRoot, "..", ".worktrees");
+  // Git records real paths. A symlinked parent kept here would make every later
+  // comparison miss: the lock, the rollback and who else uses the worktree.
+  const worktreePath = canonicalChild(join(worktreesDir, `${slug}-${sessionId.slice(0, 8)}`));
   await assertBranchNotCheckedOut(gitRoot, branchName);
   if (await gitRefExists(gitRoot, `refs/heads/${branchName}`)) {
     throw new Error(`branch ${branchName} already exists`);
@@ -223,7 +239,7 @@ async function createWorktreeLocked(
   // `git worktree add` accepts an existing empty directory; a rollback puts it back.
   const worktreePathPreexisted = existsSync(worktreePath);
   if (opts.checkoutOnly || opts.lockReason) {
-    const parent = lstatSync(dirname(worktreePath), { throwIfNoEntry: false });
+    const parent = lstatSync(worktreesDir, { throwIfNoEntry: false });
     if (parent && !parent.isDirectory()) throw new Error("Unsafe worktree parent");
     if (lstatSync(worktreePath, { throwIfNoEntry: false }))
       throw new Error("Task checkout already exists");
@@ -244,6 +260,7 @@ async function createWorktreeLocked(
   // when another process created it since the check above, so from here on the
   // branch is ours and tells a rollback which checkout is ours.
   await execGit(gitRoot, ["branch", "--no-track", branchName, resolvedBase.commit], 10_000);
+  let interrupted = false;
   // The argv form keeps branchName/worktreePath as literal positional
   // arguments even if a future caller bypasses validateWorktreeSlug.
   try {
@@ -258,7 +275,11 @@ async function createWorktreeLocked(
       ],
       30_000,
       opts.signal,
-    );
+      true,
+    ).catch((error) => {
+      interrupted = opts.signal?.aborted === true || error?.code === "ETIMEDOUT";
+      throw error;
+    });
     throwIfAborted(opts.signal);
 
     let includedFiles: string[] = [];
@@ -306,6 +327,7 @@ async function createWorktreeLocked(
     });
     if (kept) throw new Error(`${gitErrorMessage(error)} (${kept})`, { cause: error });
     if (worktreePathPreexisted) mkdirSync(worktreePath, { recursive: true });
+    else if (interrupted) await removeInterruptedCheckout(gitRoot, worktreePath);
     throw error;
   }
 }

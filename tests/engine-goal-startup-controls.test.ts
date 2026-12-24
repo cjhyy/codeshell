@@ -354,6 +354,77 @@ for (const end of ["user stop", "process exit"] as const)
     }
   });
 
+test("a Goal the user stopped while its run was still starting never continues by itself", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "engine-goal-startup-stop-"));
+  const saved = new Map(PROVIDER_REGISTRY);
+  const starting = deferred();
+  const release = deferred();
+  let calls = 0;
+  class UnusedProvider extends LLMClientBase {
+    protected initClient() {}
+    async createMessage(): Promise<any> {
+      calls++;
+      throw new Error("The stopped run reached the model");
+    }
+  }
+  PROVIDER_REGISTRY.clear();
+  registerProvider("openai", UnusedProvider);
+  const engine = new Engine({
+    cwd,
+    sessionStorageDir: join(cwd, "sessions"),
+    llm: {
+      provider: "openai",
+      providerKind: "openai",
+      model: "fixture",
+      apiKey: "fixture",
+      enableStreaming: false,
+    },
+    enabledBuiltinTools: [],
+    headless: false,
+    maxTurns: 1,
+    permissionMode: "bypassPermissions",
+    hooks: [
+      {
+        event: "on_agent_start",
+        async handler() {
+          starting.resolve();
+          await release.promise;
+          return {};
+        },
+      },
+    ],
+  });
+  let running: Promise<unknown> | undefined;
+  try {
+    const sessions = engine.getSessionManager();
+    const { state } = sessions.create(cwd, "fixture", "openai", "startup-stop");
+    sessions.saveActiveGoal(state, { objective: "render", goalId: "g", revision: 1 });
+    const stop = new AbortController();
+    // An injected turn is admitted only after its Goal was prepared.
+    running = engine.run("continue", {
+      sessionId: "startup-stop",
+      injected: true,
+      signal: stop.signal,
+    });
+    await starting.promise;
+    engine.releaseGoalDriver("startup-stop");
+    stop.abort();
+    release.resolve();
+    expect(await running).toMatchObject({ reason: "aborted_streaming" });
+    expect(calls).toBe(0);
+    const goal = sessions.readSessionState("startup-stop")!.goalLifecycle!;
+    expect(goal.phase).toBe("active");
+    expect(goal.driver).toBeUndefined();
+  } finally {
+    release.resolve();
+    await running?.catch(() => {});
+    await engine.dispose();
+    PROVIDER_REGISTRY.clear();
+    for (const [key, provider] of saved) PROVIDER_REGISTRY.set(key, provider);
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
 async function until(condition: () => boolean, label: string) {
   const deadline = Date.now() + 5_000;
   while (!condition()) {

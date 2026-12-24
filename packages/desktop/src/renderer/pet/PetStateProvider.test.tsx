@@ -598,6 +598,54 @@ describe("PetStateProvider", () => {
     }
   });
 
+  test("a settled failure shows even though her chat already had the message", async () => {
+    let settle!: (result: unknown) => void;
+    const chat = await mountChat({
+      chat: () => new Promise((resolve) => (settle = resolve)) as never,
+    });
+    const failed = () =>
+      selectMimiChatRows({ view: chat.state.chatView, pending: chat.state.chatPending }).map(
+        ({ id, failure }) => [id, failure?.error, failure?.retryable],
+      );
+    try {
+      let sent!: Promise<unknown>;
+      await act(async () => {
+        chat.answer({ petSessionId: PET, entries: [], hasMore: false });
+        await flushMicrotasks();
+        sent = Promise.resolve(
+          chat.state.submitChat({
+            clientMessageId: "pet-1",
+            message: "你好",
+            draft: "",
+            paths: [],
+          }),
+        );
+        await flushMicrotasks();
+      });
+      await act(async () => {
+        chat.push(PET, [add(1, { id: "pet-1", who: "you", text: "你好", from: "desktop" })]);
+        await flushMicrotasks();
+      });
+      expect(failed()).toEqual([["pet-1", undefined, undefined]]);
+      // The turn fails and its closing row could not be written.
+      await act(async () => {
+        settle({ ok: false, code: "worker-error", message: "额度不足", settled: true });
+        await sent;
+      });
+      expect(failed()).toEqual([["pet-1", "额度不足", false]]);
+      await act(async () => {
+        chat.push(PET, [
+          add(2, { id: "error:pet-1", who: "system", text: "额度不足", answers: "pet-1" }),
+        ]);
+        await flushMicrotasks();
+      });
+      expect(failed().map(([, error]) => error)).toEqual([undefined, undefined]);
+      expect(chat.state.chatPending).toEqual([]);
+    } finally {
+      await chat.close();
+    }
+  });
+
   test("Mimi starting over in a new Session shows her new chat", async () => {
     const chat = await mountChat();
     try {

@@ -212,3 +212,69 @@ test("a receipt left running by a finished run is settled with that run's own ou
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("a missed occurrence beside an interrupted run does not leave the job enabled", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "cron-interrupted-missed-"));
+  try {
+    const store = new CronStore(join(dir, "cron.json"));
+    store.save([job]);
+    const receipts = new CronExecutionReceipts(join(dir, "deliveries.json"), store);
+    receipts.claim(job);
+    receipts.missed({ type: "job_missed", job, scheduledFor: 1, observedAt: 2 });
+    const rows = receipts.recover();
+    expect(rows.map((row) => row.notice.type)).toEqual(["job_error", "job_missed"]);
+    expect(store.load()[0]).toMatchObject({
+      enabled: false,
+      lastExecution: { status: "interrupted", id: rows[0].id },
+    });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("a run whose receipt could not be written settles later and does not block the next run", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "cron-finish-failed-"));
+  const file = join(dir, "cron.json");
+  const port = new MessageChannel();
+  const notices: CronNotice[] = [];
+  let runs = 0;
+  const storage = attachCronStorage(port.port2, file);
+  const host = new CronPeer(nodeCronPort(port.port1), async (method, input) => {
+    if (method === "execute") {
+      runs++;
+      return { text: "", reason: "completed" };
+    }
+    if (method === "deliver") notices.push(input as CronNotice);
+  });
+  const permit = new Int32Array(new SharedArrayBuffer(4));
+  const runNow = () =>
+    host.call("command", { cmd: { method: "runNow", input: "fixture" }, permit });
+  // The disk refuses the write of the terminal notice, and the first attempt to repair it.
+  const full = () => {
+    throw Object.assign(new Error("fixture"), { code: "ENOSPC" });
+  };
+  const finish = spyOn(CronExecutionReceipts.prototype, "finish").mockImplementationOnce(full);
+  try {
+    new CronStore(file).save([{ ...job, createdAt: Date.now() }]);
+    await host.call("start", undefined);
+    const recover = spyOn(CronExecutionReceipts.prototype, "recover").mockImplementationOnce(full);
+    try {
+      expect(await runNow()).toBe(true);
+      await waitFor(() => notices.length === 1);
+      expect(recover).toHaveBeenCalledTimes(2);
+    } finally {
+      recover.mockRestore();
+    }
+    expect(notices[0].type).toBe("job_end");
+    expect(await runNow()).toBe(true);
+    await waitFor(() => notices.length === 2);
+    expect(notices[1].type).toBe("job_end");
+    expect(runs).toBe(2);
+  } finally {
+    finish.mockRestore();
+    await host.call("stop", undefined);
+    host.close();
+    storage.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+}, 20_000);

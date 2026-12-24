@@ -29,6 +29,7 @@ mock.module("../src/RoomApprovalInbox", () => ({ RoomApprovalInbox: () => null }
 const { WorkSessionTranscript } = await import("../src/WorkSessionTranscript");
 const { SessionDrawer } = await import("../src/SessionDrawer");
 const { useSessionDelivery } = await import("../src/session-delivery");
+const { workWritable } = await import("../src/work-session-state");
 
 function findReload(node: Element): HTMLElement | undefined {
   if (
@@ -449,6 +450,11 @@ async function deliveryScreen(turns: object[]) {
         } as never,
         (event) => !!sent.push(JSON.stringify(event)),
       );
+      online = true;
+      refresh();
+    });
+    // The socket is authenticated and drawn before the Session client has its handshake.
+    await act(async () => {
       await host.drain(settle);
       void reads.select(
         "s",
@@ -482,13 +488,16 @@ async function deliveryScreen(turns: object[]) {
           text: input.text,
         });
         return receipt.status === "accepted";
-      } catch {
-        input.onUncertain?.(input.clientMessageId!);
+      } catch (error) {
+        // Like sendMobileInput: an invalid request was not taken, anything else is unknown.
+        if ((error as { code?: number }).code === -32602) input.onRejected?.("invalid");
+        else input.onUncertain?.(input.clientMessageId!);
         return false;
       }
     },
   } as unknown as RemoteApp;
   let refresh = () => {};
+  let online = false;
   let send!: () => Promise<void>;
   function Screen() {
     const latest = React.useRef<(() => void) | null>(null);
@@ -501,7 +510,7 @@ async function deliveryScreen(turns: object[]) {
       selection: view.selection,
       composer: draft,
       refreshDraft: bump,
-      online: reads.connected && view.selection?.phase === "ready",
+      online: online && workWritable(view.selection),
       latest,
     });
     const { inputs } = delivery;
@@ -537,6 +546,7 @@ async function deliveryScreen(turns: object[]) {
       }),
     drop: () =>
       act(async () => {
+        online = false;
         reads.disconnect();
         await settle();
       }),
@@ -625,3 +635,25 @@ test.each([
     }
   },
 );
+
+test("a message the Host refuses outright is only in the composer, not also unconfirmed", async () => {
+  const ui = await deliveryScreen([]);
+  try {
+    const host = await ui.connect((host) => {
+      host.answers[submitInput] = () => v3Error(-32602, "Invalid session input");
+    });
+    await ui.edit("first");
+    await ui.send(host);
+    expect([ui.draft.text, ui.draft.locked, ui.unconfirmed()]).toEqual(["first", false, 0]);
+    // Sent again it is a new message, and the refused one never comes back.
+    host.answers[submitInput] = (params) => ({
+      result: { receipt: { ...V3Host.scope(params), status: "accepted", turnId: "turn" } },
+    });
+    await ui.send(host);
+    const ids = host.reads(submitInput).map(({ params }) => params.inputId);
+    expect(new Set(ids).size).toBe(2);
+    expect([ui.draft.text, ui.unconfirmed()]).toEqual(["", 0]);
+  } finally {
+    await ui.close();
+  }
+});

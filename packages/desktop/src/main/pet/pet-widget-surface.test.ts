@@ -140,6 +140,7 @@ function setup(platform: NodeJS.Platform = "darwin") {
       workArea = next;
     },
     displaysChanged: () => screenListeners.get("display-metrics-changed")?.forEach((run) => run()),
+    displayAdded: () => screenListeners.get("display-added")?.forEach((run) => run()),
     displayRemoved: () => screenListeners.get("display-removed")?.forEach((run) => run()),
     screenListeners,
   };
@@ -331,7 +332,7 @@ describe("docked pet widget surface", () => {
     h.surface.dispose();
   });
 
-  test("display removal/metrics change clamps the docked window back into the work area", async () => {
+  test("any display change clamps the docked window back into the work area", async () => {
     const h = setup();
     const presented = h.surface.present(() => true);
     await flush();
@@ -346,7 +347,12 @@ describe("docked pet widget surface", () => {
     win.bounds = { ...win.bounds, x: -500 };
     h.displaysChanged();
     expect(win.bounds.x).toBe(12);
+    // A reconnected display can take over the origin the others are placed from.
+    h.setWorkArea({ x: 1512, y: -199, width: 1440, height: 900 });
+    h.displayAdded();
+    expect(win.bounds.x).toBe(1512 + 12);
     h.surface.dispose();
+    expect(h.screenListeners.get("display-added")).toEqual([]);
     expect(h.screenListeners.get("display-removed")).toEqual([]);
     expect(h.screenListeners.get("display-metrics-changed")).toEqual([]);
   });

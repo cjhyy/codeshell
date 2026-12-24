@@ -101,7 +101,7 @@ export class ExternalRuntimeLifecycle extends ExternalRuntimeStartup {
     // Someone's message (typed, or passed on by Mimi) must not wait out a Goal run.
     if (!turnInput.injected && this.goals.running(sessionId)) {
       try {
-        this.assertOwner(sessionId, callerWebContentsId);
+        this.assertWindow(callerWebContentsId);
         this.yieldGoalToUser(sessionId);
       } catch {
         /* submit() reports the ownership failure. */
@@ -124,7 +124,7 @@ export class ExternalRuntimeLifecycle extends ExternalRuntimeStartup {
         assertQueuedCurrent?.();
         this.workspaceMutations.assertAvailable(sessionId);
         this.deps.captureHistoryWrite(sessionId);
-        this.assertOwner(sessionId, callerWebContentsId);
+        this.assertWindow(callerWebContentsId);
         const current = this.sessions.get(sessionId);
         if (
           current?.submissionTarget !== submissionTarget ||
@@ -201,7 +201,7 @@ export class ExternalRuntimeLifecycle extends ExternalRuntimeStartup {
       await this.lifecycleTails.get(sessionId);
     this.workspaceMutations.assertAvailable(sessionId);
     this.deps.captureHistoryWrite(sessionId);
-    this.assertOwner(sessionId, callerWebContentsId);
+    this.assertWindow(callerWebContentsId);
     const entry = this.sessions.get(sessionId);
     if (expectedTarget !== undefined && entry?.submissionTarget !== expectedTarget)
       throw externalTargetChanged();
@@ -269,7 +269,7 @@ export class ExternalRuntimeLifecycle extends ExternalRuntimeStartup {
           toolPresets: this.toolPresets,
           isCurrent: () => this.sessions.get(sessionId) === entry,
           assertWorkspaceAvailable: () => this.workspaceMutations.assertAvailable(sessionId),
-          assertOwner: this.assertOwner.bind(this),
+          assertWindow: this.assertWindow.bind(this),
           runtimeAdmissionCurrent: this.runtimeAdmissionCurrent.bind(this),
           authorityStillCurrent: this.authorityStillCurrent.bind(this),
           stopRuntime: () => this.stop(sessionId),
@@ -413,7 +413,7 @@ export class ExternalRuntimeLifecycle extends ExternalRuntimeStartup {
     deviceId?: string,
     reservation?: { token: string; handedOff(): void },
   ): boolean {
-    this.assertOwner(sessionId, ownerId);
+    this.assertWindow(ownerId);
     this.workspaceMutations.assertAvailable(sessionId);
     this.deps.captureHistoryWrite(sessionId);
     const entry = this.sessions.get(sessionId);
@@ -493,7 +493,7 @@ export class ExternalRuntimeLifecycle extends ExternalRuntimeStartup {
     owner: number,
     input: Parameters<NonNullable<ExternalRuntimeSession["append"]>>[0],
   ) {
-    this.assertOwner(sessionId, owner);
+    this.assertWindow(owner);
     this.workspaceMutations.assertAvailable(sessionId);
     this.deps.captureHistoryWrite(sessionId);
     const entry = this.sessions.get(sessionId);
@@ -520,7 +520,7 @@ export class ExternalRuntimeLifecycle extends ExternalRuntimeStartup {
 
   /** Let queued user input in after the current provider turn; see `yieldAfterTurn`. */
   yieldGoal(sessionId: string, callerWebContentsId?: number): boolean {
-    this.assertOwner(sessionId, callerWebContentsId);
+    this.assertWindow(callerWebContentsId);
     return this.yieldGoalToUser(sessionId);
   }
 
@@ -565,7 +565,7 @@ export class ExternalRuntimeLifecycle extends ExternalRuntimeStartup {
     keepGoal: boolean,
     delegated = false,
   ): Promise<void> {
-    this.assertOwner(sessionId, callerWebContentsId);
+    this.assertWindow(callerWebContentsId);
     const entry = this.sessions.get(sessionId);
     if (
       expected &&
@@ -582,7 +582,7 @@ export class ExternalRuntimeLifecycle extends ExternalRuntimeStartup {
       const runId = entry?.recorder.outputRunId;
       const providerTurn = entry?.providerTurn;
       await interrupted;
-      this.assertOwner(sessionId, callerWebContentsId);
+      this.assertWindow(callerWebContentsId);
       if (
         this.sessions.get(sessionId) !== entry ||
         entry?.recorder.outputRunId !== runId ||
@@ -712,11 +712,7 @@ export class ExternalRuntimeLifecycle extends ExternalRuntimeStartup {
 
   async stop(sessionId: string, callerWebContentsId?: number): Promise<void> {
     await this.enqueueLifecycle(sessionId, () => {
-      // Ownership must be checked after earlier lifecycle work has settled. A
-      // renderer can enqueue stop() while start() is awaiting provider startup,
-      // before the new entry is visible in `sessions`; checking only at call
-      // time would let that queued request close another window's fresh runtime.
-      this.assertOwner(sessionId, callerWebContentsId);
+      this.assertWindow(callerWebContentsId);
       const entry = this.sessions.get(sessionId);
       if (entry) this.cancelQueuedTurns(sessionId, entry);
       return this.stopExclusive(sessionId);

@@ -77,6 +77,8 @@ export interface AutomationSubmission {
 /** Main-only options; never read from a caller's params. */
 interface SubmissionOptions {
   newOccurrence?: string;
+  /** Never run wider than the Session's own permission. */
+  withinSession?: true;
   /** Start-level restriction the runtime must be (re)started with for this turn. */
   toolProfile?: ExternalRuntimeToolPreset;
   /** Settle with the turn's own result instead of at durable acceptance. */
@@ -189,6 +191,7 @@ export function createExternalRuntimeHostSubmission(deps: {
         sessionId,
         version: 3,
         hostMode,
+        ...(options.withinSession && { continues: true as const }),
         requested: { model: modelKey, planMode: params.planMode },
         ...((!state || options.newOccurrence) && { created: { mainRoot: workspace.mainRoot } }),
       });
@@ -376,12 +379,15 @@ export function createExternalRuntimeHostSubmission(deps: {
       displayText?: string;
       clientMessageId: string;
     }) {
-      const result = await run({
-        ...input,
-        task: input.text,
-        displayText: input.displayText ?? input.text,
-        requireExisting: true,
-      });
+      const result = await run(
+        {
+          ...input,
+          task: input.text,
+          displayText: input.displayText ?? input.text,
+          requireExisting: true,
+        },
+        { withinSession: true },
+      );
       return {
         started: result.ok,
         ...(result.message ? { reason: result.message } : {}),

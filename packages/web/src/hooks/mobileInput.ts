@@ -6,6 +6,7 @@ import type {
 } from "@cjhyy/code-shell-core";
 import {
   LocalInputError,
+  MobileInputNotRegistered,
   MobileInputNotSent,
   type MobileSessionReads,
 } from "./mobileSessionReads.js";
@@ -420,11 +421,21 @@ export async function sendMobileInput(
       return finishWorkInput(receipt);
     } catch (error) {
       const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
+      if (error instanceof MobileInputNotRegistered) input.onRetryable?.(clientMessageId);
       if (error instanceof MobileInputNotSent) return rejectLocal(error.key);
       if (code === sessionInputConflict && input.resend) {
         // The key is taken: the original can have arrived after all. Read what became of it.
         try {
           const receipt = await sessionReads.recheckInput(workScope, clientMessageId, queueing);
+          if (queueing && receipt !== "queued" && receipt.status === "missing") {
+            // The queue took this key once and holds nothing for it: someone removed
+            // the message before it ran, and the queue never takes the key again.
+            sessionReads.forgetInput(clientMessageId);
+            messages.delete(clientMessageId);
+            sessionPins.delete(clientMessageId);
+            input.onRetired?.();
+            return rejectLocal("mobile.notice.queueRemoved");
+          }
           return finishWorkInput(receipt);
         } catch {
           return uncertainInput();

@@ -15,6 +15,7 @@ export const activityApprovals = {
       unknownTime: "时间未知",
       submitting: "正在提交决定…",
       failed: "提交失败，请重试",
+      handled: "这项请求已经处理过了，或者已经结束。",
       // History read from the Host's approval log
       scopeNote:
         "只记录人手做出的决定：本机窗口、已配对的远程设备、IM 里经 Mimi 的回复。自动放行和超时不记，记录保留 90 天。云端项目、CLI 房间、面板任务里的审批暂不记录。插件安装、钩子、MCP 授权、项目信任、待批的记忆不属于工具审批，也不在这里。",
@@ -92,6 +93,7 @@ export const activityApprovals = {
       unknownTime: "Unknown time",
       submitting: "Submitting decision…",
       failed: "Submission failed. Try again.",
+      handled: "This request was already handled or has ended.",
       scopeNote:
         "Only decisions a person made are recorded: in this window, on paired remote devices, and in replies through Mimi in IM. Automatic approvals and timeouts are not recorded; records are kept for 90 days. Approvals in cloud projects, CLI rooms and panel tasks are not recorded yet. Plugin installs, hooks, MCP authorization, project trust and pending memories are not tool approvals and are not listed here.",
       sourceFilter: "Filter by source",

@@ -50,6 +50,8 @@ export type WorkSelection = {
   phase: WorkSelectionPhase;
   projectId?: string;
   cwd?: string;
+  /** Open on the current connection. A `ready` one still shows its content without it. */
+  bound?: true;
   /** The shared client's state of this Session, cached data included. */
   session?: SessionState;
   /** The Host's message for `error`; local failures carry none. */
@@ -98,6 +100,8 @@ export class LocalInputError extends Error {
 }
 
 export class MobileInputNotSent extends LocalInputError {}
+/** The Host looked and has no record of this input: it can go again under its key. */
+export class MobileInputNotRegistered extends MobileInputNotSent {}
 
 const errorCode = (error: unknown) =>
   error && typeof error === "object" && "code" in error ? error.code : undefined;
@@ -195,6 +199,7 @@ export class MobileSessionReads {
       selection = {
         sessionId: selected.sessionId,
         phase: selected.phase,
+        ...(selected.bound && selected.bound === this.link.connection && { bound: true }),
         ...(projectId && { projectId }),
         ...((row?.workspace?.root ?? draft?.cwd) && { cwd: row?.workspace?.root ?? draft?.cwd }),
         ...(session && selected.phase === "ready" && { session }),
@@ -834,6 +839,10 @@ export class MobileSessionReads {
       if (notSent(error)) {
         this.forgetInput(inputId);
         throw new MobileInputNotSent("mobile.notice.sendConnectionChanged");
+      }
+      if (code !== -32602 && (error as { delivery?: unknown } | null)?.delivery === "not_sent") {
+        this.forgetInput(inputId);
+        throw new MobileInputNotRegistered("mobile.notice.inputNotRegistered");
       }
       if (code === -32602 || code === sessionInputConflict) this.forgetInput(inputId);
       throw error;

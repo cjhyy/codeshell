@@ -16,14 +16,6 @@ import { HostRevokedError, type HostRequestContext } from "./authority.js";
 import { InvalidParams, type DesktopHostMethod } from "./server.js";
 import type { WorkbenchRequest } from "./ingress-wire.js";
 
-const ownedOnly = new Set<DesktopAgentMethod>([
-  "agent/cancel",
-  "agent/steer",
-  "agent/unsteer",
-  "agent/approve",
-  "agent/approvalKeepWaiting",
-  "agent/closeSession",
-]);
 
 function scope(method: DesktopAgentMethod, p?: Record<string, unknown>): string | undefined {
   if (!p) throw new InvalidParams();
@@ -84,8 +76,6 @@ export function ingressMethods(
   authorizeFork?: ReturnType<typeof contextForks>,
   commands = new SessionCommandQueue(),
   quickChats?: Pick<ReturnType<typeof import("./session-v2-methods.js").sessionV2Methods>, "withQuickChatAccess">,
-  /** The Host still holds this request as a question waiting for a person. */
-  waitingQuestion: (sessionId: string, requestId: string) => boolean = () => false,
 ) {
   /** Inputs of one Session reach their runtime in the order they were sent. */
   function inOrder(method: DesktopAgentMethod, command: DesktopHostMethod): DesktopHostMethod {
@@ -94,7 +84,11 @@ export function ingressMethods(
         ...command,
         async run(ctx, params) {
           ctx.assertCurrent();
-          const settle = !ctx.historical && params ? commands.beginStop(params) : undefined;
+          const id = scope(method, params);
+          // Pending input is held back only by a Stop this window may ask for.
+          if (id && ctx.historical && (await cold(id)) !== "visible") throw new HostRevokedError();
+          ctx.assertCurrent();
+          const settle = params ? commands.beginStop(params) : undefined;
           let result: unknown;
           try {
             result = await command.run(ctx, params);
@@ -189,14 +183,8 @@ export function ingressMethods(
             });
           }
           if (id && ctx.historical) {
-            // Mimi starts Work Sessions without a window, and opening one does not
-            // claim it. Any window that can see it may answer its question; the
-            // worker port still accepts one answer. Everything else needs the owner.
-            const answering =
-              (method === "agent/approve" || method === "agent/approvalKeepWaiting") &&
-              typeof params?.requestId === "string" &&
-              waitingQuestion(id, params.requestId);
-            if (ownedOnly.has(method) && !answering) throw new HostRevokedError();
+            // Closing a Session is its own window's housekeeping, not a person's command.
+            if (method === "agent/closeSession") throw new HostRevokedError();
             const visibility = await cold(id);
             ctx.assertCurrent();
             const newSession =

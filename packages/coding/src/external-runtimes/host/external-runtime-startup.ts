@@ -156,7 +156,7 @@ export abstract class ExternalRuntimeStartup extends ExternalRuntimeSessionOwner
     const { turnInput } = normalizeExternalSubmission(input);
     if (!turnInput.clientMessageId) return undefined;
     await this.authorizeStart(request.startAuthority);
-    this.assertOwner(sessionId, ownerWebContentsId);
+    this.assertWindow(ownerWebContentsId);
     this.workspaceMutations.assertAvailable(sessionId);
     if (!this.isEnabled() || this.ownerClosed(request))
       throw new Error("External runtime authority is unavailable");
@@ -276,7 +276,7 @@ export abstract class ExternalRuntimeStartup extends ExternalRuntimeSessionOwner
       throw new Error(`external runtime owner window is closed: ${request.sessionId}`);
     }
     const ownerId = request.ownerWebContentsId;
-    this.assertOwner(request.sessionId, ownerId);
+    this.assertWindow(ownerId);
     const entry = this.sessions.get(request.sessionId);
     // A faulted runtime is never reused: the caller has already been told its
     // turn failed and dropped its own binding expecting the next start to
@@ -345,7 +345,7 @@ export abstract class ExternalRuntimeStartup extends ExternalRuntimeSessionOwner
     }
 
     const ownerId = request.ownerWebContentsId;
-    this.assertOwner(request.sessionId, ownerId);
+    this.assertWindow(ownerId);
 
     let authority: ExternalRuntimeAuthority;
     try {

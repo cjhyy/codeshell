@@ -123,7 +123,7 @@ async function registered() {
       if (ctx.sessionProtocol !== 3) return [];
       return [structuredClone(grants.get(grant.project)!)];
     },
-    (ctx, id) => authority.allowsSessionV2Read(id, ctx.identity.webContentsId),
+    (_ctx, id) => authority.allowsSessionV2Read(id),
     new OutputHistoryFence(),
     () => authority.sessionV2VisibilityRevision(),
     () => {
@@ -260,15 +260,15 @@ test("正确登记但会话已切到另一工作树时，主根里的同名原�
   expect(await handler.run(f.context(), f.address(file))).toEqual({ status: "unavailable" });
 });
 
-test("读取途中切换工作树、收回可见性或端口失效时不交付原件", async () => {
-  for (const mode of ["worktree", "owner", "port"] as const) {
+test("读取途中切换工作树、删除会话或端口失效时不交付原件", async () => {
+  for (const mode of ["worktree", "deleting", "port"] as const) {
     const f = await registered();
     f.switchTo(f.worktree);
     const file = await f.stage(f.worktree, Buffer.from("在途原件"), "b.png", "image/png");
     const ctx = f.context();
     const handler = method(f, async () => {
       if (mode === "worktree") f.switchTo(f.main);
-      if (mode === "owner") f.authority.setOwner(f.address(file).sessionId, 9);
+      if (mode === "deleting") f.authority.setDeleting(f.address(file).sessionId, true);
       if (mode === "port") f.port.revoke();
       return { status: "ok", file };
     });
@@ -611,15 +611,15 @@ test("回执只归发起文档：别的文档不能写也不能撤销，撤销�
   ).toEqual({ status: "unavailable" });
 });
 
-test("选完路径后重连、撤掉条目读取、换主、切工作树、过期或写许可被收回时 Host 不写", async () => {
+test("选完路径后重连、撤掉条目读取、删除会话、切工作树、过期或写许可被收回时 Host 不写", async () => {
   const modes = [
     "reconnect",
     "rehello",
-    "owner",
+    "deleting",
     "worktree",
     "expired",
     "permit",
-    "inflight-owner",
+    "inflight-deleting",
     "inflight-close",
   ] as const;
   for (const mode of modes) {
@@ -651,11 +651,11 @@ test("选完路径后重连、撤掉条目读取、换主、切工作树、过�
       continue;
     }
     if (mode === "rehello") await first.rehello(false);
-    if (mode === "owner") h.server.setOwner(sessionId, 2);
+    if (mode === "deleting") h.server.setDeleting(sessionId, true);
     if (mode === "worktree") h.f.switchTo(h.f.worktree);
     if (mode === "expired") h.advance(10 * 60_000);
     if (mode === "permit") Atomics.store(grant.permit, 0, -1);
-    if (mode === "inflight-owner") resume = h.pause(() => h.server.setOwner(sessionId, 2));
+    if (mode === "inflight-deleting") resume = h.pause(() => h.server.setDeleting(sessionId, true));
     if (mode === "inflight-close") resume = h.pause(() => first.port.close());
     const pending = h.saves["sessionAttachments/write"](
       { caller, ticket: prepared.ticket, filePath },

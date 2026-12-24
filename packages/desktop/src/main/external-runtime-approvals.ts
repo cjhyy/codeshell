@@ -370,7 +370,8 @@ export class ExternalRuntimeApprovals {
   ): boolean {
     const entry = this.pending.byRequest(requestId);
     if (!entry) return false;
-    if (callerWebContentsId !== undefined && entry.targetWebContentsId !== callerWebContentsId) {
+    // The card is shown wherever the Session is open, not only where it was sent.
+    if (callerWebContentsId !== undefined && !this.isPromptWindow(callerWebContentsId)) {
       dlog("external-runtime", "approval.wrong_window", { requestId });
       return false;
     }
@@ -611,6 +612,12 @@ export class ExternalRuntimeApprovals {
   /** Live prompt count — for teardown assertions. */
   get pendingCount(): number {
     return this.pending.size;
+  }
+
+  private isPromptWindow(webContentsId: number): boolean {
+    for (const window of this.deps.windows())
+      if (!window.isDestroyed() && window.webContents.id === webContentsId) return true;
+    return false;
   }
 
   /**

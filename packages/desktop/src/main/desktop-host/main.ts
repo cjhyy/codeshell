@@ -484,7 +484,7 @@ export function createDesktopHost(
       );
     },
     captureOperationClient,
-    watchGoalOwner: supervisor.watchGoalOwner.bind(supervisor),
+    watchGoal: supervisor.watchGoal.bind(supervisor),
     async withNativeRead<T>(
       input: { sessionId: string; token: string; id: string; revision: string },
       work: (key: PreparedOperationKey, check: () => void) => Promise<T>,
@@ -534,8 +534,8 @@ export function createDesktopHost(
     },
     setStreamView: (sessionId: string, enabled: boolean) =>
       supervisor.setStreamView(sessionId, enabled),
-    setOwner: (sessionId: string, owner: number | null, externalRelease?: boolean) =>
-      supervisor.setOwner(sessionId, owner, externalRelease),
+    setOwner: (sessionId: string, owner: number | null) =>
+      supervisor.setOwner(sessionId, owner),
     setDeleting: (sessionId: string, deleting: boolean) =>
       supervisor.setDeleting(sessionId, deleting),
     dispose() {

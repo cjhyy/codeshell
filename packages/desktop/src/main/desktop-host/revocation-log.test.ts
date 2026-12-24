@@ -88,7 +88,7 @@ test("each cause of a refused or withdrawn port request is answered and logged b
   const reasons = [
     "session_unowned",
     "other_owner",
-    "external_released",
+    "session_changed",
     "session_deleting",
     "session_deleting",
     "session_changed",

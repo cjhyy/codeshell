@@ -17,6 +17,7 @@ import { createShellWorkspace } from "./background-shell.js";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, sep } from "node:path";
 import * as gitExec from "./git-exec.js";
+import { listWorktreesFast } from "./query.js";
 import { subAgentWorktree } from "./subagent.js";
 import {
   copyWorktreeIncludes,
@@ -397,6 +398,55 @@ printf 'token\\0/\\0'
       },
     );
   }
+
+  test.skipIf(process.platform === "win32")(
+    "a checkout stopped while git writes files leaves nothing, so the name can be used again",
+    async () => {
+      writeFileSync(join(repo, ".gitattributes"), "*.slow filter=slow\n");
+      for (let i = 0; i < 40; i++) writeFileSync(join(repo, `${i}.slow`), `${i}\n`);
+      git(repo, ["add", "-A"]);
+      git(repo, ["commit", "-q", "-m", "slow files"]);
+      git(repo, ["config", "filter.slow.smudge", "sleep 0.02; cat"]);
+      const path = join(root, ".worktrees", "stop-sess1234");
+      const controller = new AbortController();
+      const result = createWorktree(repo, "stop", "sess123456", {
+        signal: controller.signal,
+      }).then(
+        () => "created",
+        () => "stopped",
+      );
+      for (let i = 0; i < 1000 && !existsSync(join(path, "0.slow")); i++) await Bun.sleep(5);
+      controller.abort();
+      expect(await result).toBe("stopped");
+      await Bun.sleep(300);
+      expect(existsSync(path)).toBe(false);
+      expect(git(repo, ["branch", "--list", "worktree/stop-*"])).toBe("");
+      git(repo, ["config", "filter.slow.smudge", "cat"]);
+      await createWorktree(repo, "stop", "sess123456");
+      expect(existsSync(join(path, "0.slow"))).toBe(true);
+    },
+  );
+
+  test.skipIf(process.platform === "win32")(
+    "a symlinked worktree directory still finds its lock and its other sessions",
+    async () => {
+      mkdirSync(join(root, "elsewhere"));
+      symlinkSync(join(root, "elsewhere"), join(root, ".worktrees"));
+      const wt = await createWorktree(repo, "linked", "sess123456");
+      const owner = { sessionId: "sess123456", root: wt.worktreePath };
+      const listed = (
+        await listWorktreesFast(repo, {
+          workspaceOwners: [
+            { sessionId: owner.sessionId, workspace: { root: owner.root, kind: "worktree" } },
+          ],
+        })
+      ).find((entry) => entry.branch === wt.worktreeBranch);
+      expect(listed?.occupiedBySessionIds).toEqual(["sess123456"]);
+      lockWorktree(wt.worktreePath, "run");
+      unlockWorktree(wt.worktreePath);
+      expect(removeWorktree(wt.worktreePath)).toEqual({ dirRemoved: true });
+    },
+  );
 
   test.skipIf(process.platform === "win32")(
     "a rollback keeps a checkout that already holds a commit",

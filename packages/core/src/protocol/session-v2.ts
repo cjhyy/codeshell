@@ -148,7 +148,10 @@ export const mobileActivity = z.strictObject({
     .optional(),
 });
 export type MobileActivity = z.infer<typeof mobileActivity>;
-export type MobileSessionReadReply = { result: unknown } | { error: { code: number; message: string } };
+/** `data.delivery` is "not_sent" only when the Host proved that it registered nothing for this input. */
+export type MobileSessionReadReply =
+  | { result: unknown }
+  | { error: { code: number; message: string; data?: unknown } };
 
 const id = z.string().min(1).max(256);
 const sessionId = z.string().regex(/^(?!.*\.\.)[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}$/);

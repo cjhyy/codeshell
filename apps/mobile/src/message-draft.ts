@@ -83,7 +83,10 @@ export class MobileMessageDraft {
     shown?: Submitted;
   };
   private submitted: Submitted[] = [];
-  /** Messages the Host never recorded and the person replaced instead of resending. */
+  /**
+   * Keys that will not be used again: the Host refused the message, or never
+   * recorded it and the person replaced it instead of resending.
+   */
   private readonly abandoned = new Set<string>();
 
   private abandonRetry(): void {
@@ -527,6 +530,8 @@ export class MobileMessageDraft {
     } finally {
       this.sending = false;
       this.flight = undefined;
+      // Its content is back in or beside the composer. The transcript's copy goes.
+      if (answer === "rejected" && flight.id) this.abandoned.add(flight.id);
       if (flight.shown) {
         flight.shown.unknown = true;
         if (answer !== "unknown") this.settle(flight.shown, answer);

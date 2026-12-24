@@ -542,6 +542,7 @@ describe("useRemoteApp session switching recovery", () => {
     "reply lost",
     "delivered before the check",
     "busy check",
+    "cancelled elsewhere",
   ])(
     "a message sent to a busy session never locks the composer or is queued twice: %s",
     async (scenario) => {
@@ -559,13 +560,16 @@ describe("useRemoteApp session switching recovery", () => {
       let holdReceipt = false;
       let holdHistory = false;
       const deliveredFirst = scenario === "delivered before the check";
-      const recorded = scenario === "reply lost" || deliveredFirst;
+      const cancelled = scenario === "cancelled elsewhere";
+      const recorded = scenario === "reply lost" || deliveredFirst || cancelled;
       // Until a test lets it, the busy computer gives no queued message its turn.
       let paused = true;
       // The computer's own records; they outlive every phone connection.
       let items: Record<string, any>[] = [];
       const taken: string[] = [];
       const enqueued = new Set<string>();
+      // The computer never takes a key twice, also after its message left the queue.
+      const keys = new Set<string>();
       const prepare = () => {
         host.rows = [v3Row("work"), v3Row("other")];
         host.answers[submit] = (params) => {
@@ -593,7 +597,10 @@ describe("useRemoteApp session switching recovery", () => {
           if (action.kind === "enqueue") {
             const first = !enqueued.has(frame.requestId);
             enqueued.add(frame.requestId);
+            if (first && keys.has(action.item.inputId))
+              return v3Error(-32022, "Input operation conflicts");
             if (first && (!losing || recorded)) {
+              keys.add(action.item.inputId);
               version++;
               items.push({ ...action.item, createdAt: 2, mine: true, status: "queued" });
             }
@@ -705,6 +712,10 @@ describe("useRemoteApp session switching recovery", () => {
         } else {
           expect([enqueued.size, draft.locked]).toEqual([1, true]);
           paused = !deliveredFirst;
+          if (cancelled) {
+            version++;
+            items = [];
+          }
           holdHistory = deliveredFirst;
           await reconnect();
           if (deliveredFirst) {
@@ -748,6 +759,16 @@ describe("useRemoteApp session switching recovery", () => {
             expect([enqueued.size, items.length, kept()]).toEqual([1, 0, ["while busy", 1, false]]);
             await (await send()).sent;
             expect(enqueued.size).toBe(2);
+            if (cancelled) {
+              // Its key is spent: the person is told, and sends it as a new message.
+              expect([items.length, kept(), hook.result.current.notice]).toEqual([
+                0,
+                ["while busy", 1, false],
+                translate("zh", "mobile.notice.queueRemoved"),
+              ]);
+              await (await send()).sent;
+              expect([keys.size, items.length]).toEqual([2, 1]);
+            }
           }
         }
         await verify();
@@ -4218,6 +4239,55 @@ describe("ordinary work selection during session creation", () => {
       }
     });
   }
+
+  for (const proven of [true, false])
+    test(`a Host that ${proven ? "proves" : "cannot prove"} it registered nothing decides whether the phone may resend`, async () => {
+      const { hook, ws, events, requests } = await connect();
+      const draft = new MobileMessageDraft();
+      draft.edit("keep this draft");
+      const send = async (sessionId?: string) => {
+        await act(async () => {
+          const sending = draft.send(hook.result.current.sendChat, sessionId, () => {});
+          const create = events().find((event) => event.type === "session.create");
+          if (!sessionId)
+            ws.message({
+              type: "chat.accepted",
+              clientRequestId: create.clientRequestId,
+              sessionId: "assigned",
+              ...projectRoot,
+            });
+          await settle();
+          const { requestId } = requests(submitMethod).at(-1);
+          ws.message({
+            type: "session.v2.reply",
+            requestId,
+            error: {
+              code: -32603,
+              message: "full",
+              ...(proven && { data: { delivery: "not_sent" } }),
+            },
+          });
+          void sending;
+          await settle();
+        });
+      };
+      try {
+        await act(async () => {
+          hook.result.current.newSession({ projectId });
+        });
+        await send();
+        expect(draft.text).toBe("keep this draft");
+        expect(draft.deliveryUncertain).toBe(!proven);
+        expect(requests(submitMethod)).toHaveLength(1);
+        if (!proven) return;
+        expect(hook.result.current.notice).toBe("电脑没能登记这条消息，消息没有发送，请重试。");
+        await send("assigned");
+        const [first, second] = requests(submitMethod);
+        expect(second.params.inputId).toBe(first.params.inputId);
+      } finally {
+        await hook.unmount();
+      }
+    });
 
   for (const [label, target, fields, readHost] of [
     ["missing project", { projectId }, { ...projectRoot, projectId: undefined }, hostId],

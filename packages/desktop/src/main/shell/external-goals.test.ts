@@ -38,7 +38,7 @@ test("a reloaded workbench never receives the stored goal or starts a cold exter
     window: () => window,
     ownsMimiDocument: () => false,
     documentSignal: () => doc.signal,
-    watchOwner: () => ({
+    watchGoal: () => ({
       signal: new AbortController().signal,
       release: () => {
         release++;
@@ -88,7 +88,7 @@ test("a changed project or Session during persisted Goal resume prevents the pro
       window: () => window,
       ownsMimiDocument: () => false,
       documentSignal: () => signal,
-      watchOwner: () => ({ signal, release: () => {} }),
+      watchGoal: () => ({ signal, release: () => {} }),
       runtime: () => runtime as unknown as ExternalRuntimeControl,
       mirror: { hasSession: () => false, isRunActive: () => false },
       admitRun: admits("default"),
@@ -154,7 +154,7 @@ test("a cold Goal resume starts the runtime with the Session's stored permission
       window: () => window,
       ownsMimiDocument: () => false,
       documentSignal: () => signal,
-      watchOwner: () => ({ signal, release: () => {} }),
+      watchGoal: () => ({ signal, release: () => {} }),
       runtime: () => runtime as unknown as ExternalRuntimeControl,
       mirror: { hasSession: () => false, isRunActive: () => false },
       admitRun: admits(mode),
@@ -226,7 +226,7 @@ function resumable(options: {
     window: () => window,
     ownsMimiDocument: () => false,
     documentSignal: () => signal,
-    watchOwner: () => ({ signal, release: () => {} }),
+    watchGoal: () => ({ signal, release: () => {} }),
     runtime: () => runtime as unknown as ExternalRuntimeControl,
     mirror: { hasSession: () => options.live === true, isRunActive: () => false },
     call: (async (method) => {

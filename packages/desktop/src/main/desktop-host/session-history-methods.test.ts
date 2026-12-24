@@ -190,7 +190,7 @@ test("非法参数和伪造的可信字段在查询登记或读取存储前被�
   expect(f.commands).toEqual([]);
 });
 
-test("未登记的可恢复会话不读不补，隐藏、越权或登记失效也不读", async () => {
+test("未登记的可恢复会话不读不补，隐藏、删除中或登记失效也不读", async () => {
   const other = await fixture(false);
   other.turn("hidden", "未登记内容");
   for (const call of [other.desktop, other.mobile]) {
@@ -201,7 +201,7 @@ test("未登记的可恢复会话不读不补，隐藏、越权或登记失效�
   expect(other.commands).toEqual([]);
   const f = await fixture();
   result(await f.desktop("initialize", hello));
-  f.server.setOwner(f.address.sessionId, 2);
+  f.server.setDeleting(f.address.sessionId, true);
   for (const method of history) {
     const params = { ...f.address, ...(method === read && { turnId: "t", itemIds: ["i"] }) };
     failure(await f.desktop(method, params), -32010);
@@ -210,7 +210,7 @@ test("未登记的可恢复会话不读不补，隐藏、越权或登记失效�
       -32010,
     );
   }
-  f.server.setOwner(f.address.sessionId, null);
+  f.server.setDeleting(f.address.sessionId, false);
   for (const call of [f.desktop, f.mobile]) {
     failure(await call(items, { ...f.address, hostId: "other" }), -32010);
     // 第二次核对属于读前的 local.assertCurrent()。

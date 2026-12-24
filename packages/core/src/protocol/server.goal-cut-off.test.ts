@@ -5,9 +5,10 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { EngineResult } from "../engine/engine.js";
-import { driveGoalLifecycle } from "../goal/lifecycle.js";
+import { driveGoalLifecycle, releaseGoalDriver } from "../goal/lifecycle.js";
 import { SessionManager } from "../session/session-manager.js";
 import { createFakeEngine } from "../testing/create-fake-engine.js";
+import { NotificationQueue } from "../tool-system/builtin/agent-notifications.js";
 import { ChatSessionManager } from "./chat-session-manager.js";
 import { AgentServer } from "./server.js";
 import { Methods } from "./types.js";
@@ -21,7 +22,12 @@ const goal = { objective: "render", goalId: "g", revision: 1 };
 const settle = () => new Promise((resolve) => setTimeout(resolve, 60));
 
 /** A worker over a session whose goal was driven, or parked, by `owner`. */
-function fixture(options: { parked: boolean; owner: "dead" | "live" | "older" }) {
+function fixture(options: {
+  parked: boolean;
+  owner: "dead" | "live" | "older";
+  /** Its background work reported before that process ended; `stopped` after the user's Stop. */
+  result?: "waiting" | "stopped";
+}) {
   const root = mkdtempSync(join(tmpdir(), "goal-cut-off-"));
   const project = mkdtempSync(join(tmpdir(), "goal-cut-off-project-"));
   const sessions = new SessionManager(root);
@@ -36,6 +42,20 @@ function fixture(options: { parked: boolean; owner: "dead" | "live" | "older" })
     else raw.goalLifecycle.driver.pid = spawnSync(process.execPath, ["-e", ""]).pid;
     writeFileSync(file, JSON.stringify(raw));
   }
+  if (options.result === "stopped")
+    sessions.recordGoalProgress(sessions.readSessionState("s")!, "g", {}, releaseGoalDriver);
+  const notificationPersistence = {
+    fileForSession: (id: string) => join(root, id, "pending.json"),
+    listSessionIds: () => ["s"],
+  };
+  if (options.result) {
+    const previous = new NotificationQueue();
+    previous.attachPersistence(notificationPersistence);
+    const agentId = "render-job";
+    const description = "render finished";
+    previous.enqueue({ agentId, description, status: "completed", enqueuedAt: 1 }, "s");
+  }
+  const mailbox = new NotificationQueue();
   const runs: string[] = [];
   const manager = new ChatSessionManager({
     runtime: {} as never,
@@ -48,6 +68,7 @@ function fixture(options: { parked: boolean; owner: "dead" | "live" | "older" })
         restoreSessionModel: () => {},
         getGoal: (id: string) => sessions.readActiveGoal(id),
         isHeadless: () => false,
+        isGoalContinuationBlocked: () => false,
         async run(task: string): Promise<EngineResult> {
           runs.push(task);
           return {
@@ -72,6 +93,8 @@ function fixture(options: { parked: boolean; owner: "dead" | "live" | "older" })
     } as any,
     chatManager: manager,
     sessionDiskRoot: root,
+    notificationMailbox: mailbox,
+    notificationPersistence,
     claimGoalControl: async () => true,
     readActiveGoalFromDisk: (id) => sessions.readActiveGoal(id),
     updateActiveGoalOnDisk: (id, patch) => sessions.updateActiveGoal(id, patch)?.goal,
@@ -97,6 +120,7 @@ function fixture(options: { parked: boolean; owner: "dead" | "live" | "older" })
     });
   return {
     runs,
+    mailbox,
     proceed,
     request,
     lifecycle: () => sessions.readSessionState("s")!.goalLifecycle!,
@@ -162,4 +186,17 @@ it("a user's Stop, or a pause, of a parked goal survives the restart", async () 
   });
   expect((await paused.proceed(2)).result).toEqual({ ok: true, updated: false });
   expect(paused.runs).toEqual([]);
+});
+
+it("a background result kept across a restart never continues a goal the user had stopped", async () => {
+  const stopped = fixture({ parked: true, owner: "dead", result: "stopped" });
+  await settle();
+  expect(stopped.runs).toEqual([]);
+  // The result stays for the user's next message.
+  expect(stopped.mailbox.hasWakeableResults("s")).toBe(true);
+
+  const waiting = fixture({ parked: true, owner: "dead", result: "waiting" });
+  await settle();
+  expect(waiting.runs).toHaveLength(1);
+  expect(waiting.runs[0]).toContain("render finished");
 });

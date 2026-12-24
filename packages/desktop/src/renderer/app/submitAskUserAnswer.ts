@@ -1,3 +1,5 @@
+import { decisionError } from "../approvals/decisionHandled";
+
 /** A transport acknowledgement is not acceptance when Core returns an RPC error. */
 export async function submitAskUserAnswer(
   sessionId: string | undefined,
@@ -16,6 +18,6 @@ export async function submitAskUserAnswer(
   });
   // Recovery or another device can retire this UI while the submission awaits.
   if (!isCurrent()) return false;
-  if (response?.error) throw new Error(response.error.message);
+  if (response?.error) throw decisionError(response.error);
   return true;
 }

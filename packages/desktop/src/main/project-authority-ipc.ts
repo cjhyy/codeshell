@@ -404,7 +404,15 @@ export function registerProjectAuthorityIpc(deps: ProjectAuthorityIpcDependencie
               ? (id, workspace) => bridge.setWorkspace(id, workspace)
               : undefined,
         }),
-      );
+      ).catch(async (error) => {
+        // The Session leaves the worktree before it is deleted, so a refused
+        // deletion can still have moved it.
+        await getSessionWorkspaceForUi(sessionId, cwd).then(
+          (workspace) => broadcastWorkspaceChanged({ sessionId, workspace }),
+          () => undefined,
+        );
+        throw error;
+      });
       deps.trackGitRoot(list.mainRoot);
       broadcastWorkspaceChanged({ sessionId, workspace: list.current, mainRoot: list.mainRoot });
       return list;
