@@ -461,7 +461,9 @@ const batchClient =
 const { canonicalKey } = await import("../../packages/core/src/workspace/workspace-context.js");
 const { allowsLinkAction, linkAuthoritySnapshot } =
   await import("../../packages/core/src/links/authority.js");
+const { claimBusinessCommit } = await import("../../packages/core/src/runtime/commit-permit.js");
 mock.module("@cjhyy/code-shell-core/internal", () => ({
+  claimBusinessCommit,
   createGithubIssueBatch,
   normalizeGithubIssueBatch,
   githubIssueBatchPolicy,
