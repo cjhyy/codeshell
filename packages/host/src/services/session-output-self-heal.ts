@@ -1,6 +1,6 @@
 import { statSync } from "node:fs";
 import { join } from "node:path";
-import { SessionManager } from "@cjhyy/code-shell-core";
+import { SessionError, SessionManager } from "@cjhyy/code-shell-core";
 import {
   clearOutputRecoveryBarrier,
   discardUnpublishedOutputTail,
@@ -19,7 +19,8 @@ class Refused extends Error {}
  * The proof and the write happen under the Session state lock. The barrier
  * itself keeps every journal writer out, and a live run (`status: "active"`)
  * is left alone. Any failed proof keeps the barrier; it is retried only after
- * the Session's state changes, except a storage failure, which may have passed.
+ * the Session's state changes, except a storage failure or a held state lock,
+ * which may have passed.
  */
 export class SessionOutputSelfHeal {
   private readonly manager: SessionManager;
@@ -81,8 +82,10 @@ export class SessionOutputSelfHeal {
       }
       return healed;
     } catch (error) {
-      // A disk that is still full proves nothing about the journal: try again.
-      if (!isRetriableOutputFailure(error)) this.refused.set(sessionId, stamp);
+      // A disk that is still full, or a state lock held elsewhere (the only
+      // SessionError here), proves nothing about the journal: try again.
+      if (!isRetriableOutputFailure(error) && !(error instanceof SessionError))
+        this.refused.set(sessionId, stamp);
       if (this.refused.size > 4096) this.refused.delete(this.refused.keys().next().value!);
       this.log("output.recovery_self_heal_refused", {
         sessionId,
