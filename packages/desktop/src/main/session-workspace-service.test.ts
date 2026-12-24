@@ -313,7 +313,7 @@ describe("cleanupSessionWorktreeForUi", () => {
     await expect(readSessionDirectoryForUi(sessionId, mainRoot.id)).rejects.toThrow(
       /authorized worktree/i,
     );
-    removeWorktree(wt.worktreePath, true);
+    removeWorktree(wt.worktreePath, true, { force: true });
   });
 
   test("authorizes a terminal or image cwd at the Session's managed worktree only through that Session", async () => {
@@ -353,7 +353,7 @@ describe("cleanupSessionWorktreeForUi", () => {
     await expect(requireRendererOrSessionPath(other, sessionId, registered)).rejects.toThrow(
       /not registered/,
     );
-    removeWorktree(wt.worktreePath, true);
+    removeWorktree(wt.worktreePath, true, { force: true });
   });
 
   test("discard partial branch-delete failure still moves the active session back to main", async () => {
@@ -542,7 +542,7 @@ describe("cleanupSessionWorktreeForUi", () => {
     const lastMeta = transcript.filter((event) => event.type === "session_meta").at(-1);
     expect(lastMeta.data.workspace).toEqual({ root: repo, kind: "main" });
     expect(lastMeta.data.handoffFrom).toBe(wt.worktreePath);
-    removeWorktree(wt.worktreePath, true);
+    removeWorktree(wt.worktreePath, true, { force: true });
   });
 
   test("switch routes persistence through a live worker callback before recording handoff", async () => {
@@ -565,7 +565,7 @@ describe("cleanupSessionWorktreeForUi", () => {
     expect(order).toEqual(["live-rebase", "returned"]);
     expect(list.current.root).toBe(wt.worktreePath);
     expect(sm.getSessionWorkspace(sessionId)?.root).toBe(wt.worktreePath);
-    removeWorktree(wt.worktreePath, true);
+    removeWorktree(wt.worktreePath, true, { force: true });
   });
 
   test("a concurrent duplicate new-worktree switch fails without undoing the first", async () => {
@@ -586,7 +586,7 @@ describe("cleanupSessionWorktreeForUi", () => {
     const branch = created.worktree!.branch;
     expect(git(repo, ["branch", "--list", branch])).toContain(branch);
     expect(new SessionManager(sessionsDir).getSessionWorkspace(sessionId)?.root).toBe(created.root);
-    removeWorktree(created.root, true);
+    removeWorktree(created.root, true, { force: true });
   });
 
   test("cleanup rebases an active session to main before removing its worktree", async () => {
@@ -677,7 +677,34 @@ describe("cleanupSessionWorktreeForUi", () => {
     expect(existsSync(wt.worktreePath)).toBe(true);
   });
 
+  test.each(["hidden untracked file", "unreadable status"])(
+    "detach refuses a worktree with an %s and discard still removes it",
+    async (state) => {
+      const sm = new SessionManager(sessionsDir);
+      sm.create(repo, "m", "p", "detach-unproven");
+      const wt = await createWorktree(repo, "unproven", "detach-unproven");
+      await switchSessionWorkspaceForUi("detach-unproven", repo, wt.worktreePath);
+      writeFileSync(join(wt.worktreePath, "draft.txt"), "draft");
+      if (state === "hidden untracked file")
+        git(repo, ["config", "status.showUntrackedFiles", "no"]);
+      else
+        writeFileSync(
+          join(git(wt.worktreePath, ["rev-parse", "--absolute-git-dir"]), "index"),
+          "broken",
+        );
+      const clean = (action: "detach" | "discard") =>
+        cleanupSessionWorktreeForUi("detach-unproven", repo, wt.worktreePath, action);
+      await expect(clean("detach")).rejects.toThrow();
+      expect(readFileSync(join(wt.worktreePath, "draft.txt"), "utf8")).toBe("draft");
+      // Refused before the session was moved off its worktree.
+      expect(sm.getSessionWorkspace("detach-unproven")?.root).toBe(wt.worktreePath);
+      await clean("discard");
+      expect(existsSync(wt.worktreePath)).toBe(false);
+    },
+  );
+
   test("detach preserves changes created after its clean preflight", async () => {
+    git(repo, ["config", "status.showUntrackedFiles", "no"]);
     const sm = new SessionManager(sessionsDir);
     sm.create(repo, "m", "p", "detach-late-edit");
     const wt = await createWorktree(repo, "late-edit", "detach-late-edit");
@@ -764,7 +791,7 @@ describe("cleanupSessionWorktreeForUi", () => {
     expect(
       after.worktrees.find((entry) => entry.path === wt.worktreePath)?.occupiedBySessionIds ?? [],
     ).not.toContain(sessionId);
-    removeWorktree(wt.worktreePath, true);
+    removeWorktree(wt.worktreePath, true, { force: true });
   });
 
   test("release of one owner leaves a shared worktree occupied by the other session", async () => {
@@ -797,7 +824,7 @@ describe("cleanupSessionWorktreeForUi", () => {
     });
     expect(row?.occupiedBySessionIds).toContain(secondSessionId);
     expect(row?.occupiedBySessionIds).not.toContain(firstSessionId);
-    removeWorktree(wt.worktreePath, true);
+    removeWorktree(wt.worktreePath, true, { force: true });
   });
 
   test("releaseMany releases each requested session workspace", async () => {
@@ -842,8 +869,8 @@ describe("cleanupSessionWorktreeForUi", () => {
       root: repo,
       kind: "main",
     });
-    removeWorktree(first.worktreePath, true);
-    removeWorktree(second.worktreePath, true);
+    removeWorktree(first.worktreePath, true, { force: true });
+    removeWorktree(second.worktreePath, true, { force: true });
   });
 
   test("releaseMany returns per-id outcomes for valid and missing sessions", async () => {
@@ -878,7 +905,7 @@ describe("cleanupSessionWorktreeForUi", () => {
       root: repo,
       kind: "main",
     });
-    removeWorktree(wt.worktreePath, true);
+    removeWorktree(wt.worktreePath, true, { force: true });
   });
 
   test("release of an unknown session is a missing no-op success", async () => {
@@ -941,7 +968,7 @@ describe("cleanupSessionWorktreeForUi", () => {
       root: repo,
       kind: "main",
     });
-    removeWorktree(wt.worktreePath, true);
+    removeWorktree(wt.worktreePath, true, { force: true });
   });
 
   test("release does not persist when the live worker reset fails", async () => {
@@ -974,7 +1001,7 @@ describe("cleanupSessionWorktreeForUi", () => {
       error: "worker release timed out",
     });
     expect(new SessionManager(sessionsDir).getSessionWorkspace(sessionId)).toEqual(workspace);
-    removeWorktree(wt.worktreePath, true);
+    removeWorktree(wt.worktreePath, true, { force: true });
   });
 
   test("release is idempotent for a session already on main", async () => {

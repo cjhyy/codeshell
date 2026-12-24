@@ -486,7 +486,7 @@ describe("Engine workspace cwd resolution", () => {
     });
 
     expect(toolResults.join("\n")).toContain(wt.worktreePath);
-    removeWorktree(wt.worktreePath, true);
+    removeWorktree(wt.worktreePath, true, { force: true });
     scenarios.delete(model);
   });
 
@@ -517,7 +517,7 @@ describe("Engine workspace cwd resolution", () => {
     expect(workspace?.root).toContain(join(".worktrees", "persist-enterper"));
     expect(existsSync(workspace!.root)).toBe(true);
 
-    removeWorktree(workspace!.root, true);
+    removeWorktree(workspace!.root, true, { force: true });
     scenarios.delete(model);
   });
 
@@ -632,7 +632,7 @@ describe("Engine workspace cwd resolution", () => {
     expect(nextTurnPwd).toContain(expectedWorktree);
     expect(runtime.sandboxCwds).toEqual([repo, expectedWorktree]);
 
-    removeWorktree(expectedWorktree, true);
+    removeWorktree(expectedWorktree, true, { force: true });
     scenarios.delete(model);
   });
 
@@ -717,7 +717,7 @@ describe("Engine workspace cwd resolution", () => {
     expect(nextTurnPwd).toContain(wt.worktreePath);
     expect(runtime.sandboxCwds.at(-1)).toBe(wt.worktreePath);
 
-    removeWorktree(wt.worktreePath, true);
+    removeWorktree(wt.worktreePath, true, { force: true });
     scenarios.delete(model);
   });
 
@@ -758,7 +758,7 @@ describe("Engine workspace cwd resolution", () => {
       kind: "main",
     });
     (engine as any).activeRunSession = null;
-    removeWorktree(wt.worktreePath, true);
+    removeWorktree(wt.worktreePath, true, { force: true });
     scenarios.delete(model);
   });
 });

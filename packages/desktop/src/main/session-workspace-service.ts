@@ -634,7 +634,7 @@ async function switchSessionWorkspace(
         worktree: {
           path: created.worktreePath,
           branch: created.worktreeBranch,
-          baseRef: created.originalBranch ?? (await currentBranch(mainRoot)) ?? "HEAD",
+          baseRef: created.originalBranch ?? created.baseRef ?? "HEAD",
           createdBy: "codeshell",
         },
       };
@@ -741,8 +741,8 @@ async function cleanupSessionWorktree(
     current.kind === "worktree" && resolve(current.root) === resolve(match.path)
       ? current.worktree?.baseRef
       : undefined;
-  const dirty = await worktreeHasUncommittedOrAheadChanges(match.path, baseRef);
-  if (action === "detach" && dirty) {
+  // An unreadable status rejects here, before the session is moved to main.
+  if (action === "detach" && (await worktreeHasUncommittedOrAheadChanges(match.path, baseRef))) {
     throw new Error(
       "detach would drop uncommitted changes or new commits. Choose discard to delete the worktree and branch.",
     );
@@ -759,7 +759,12 @@ async function cleanupSessionWorktree(
     getSessionCwdIndex().setWorkspaceRoot(sessionId, mainWorkspace.root);
     sm.recordWorkspaceHandoff(sessionId, current, mainWorkspace);
   }
-  removeWorktree(match.path, action === "discard", { prefix, force: action === "discard" });
+  removeWorktree(match.path, action === "discard", {
+    prefix,
+    // The branch the user confirmed, even if the worktree moved to another since.
+    branch: match.branch,
+    force: action === "discard",
+  });
   return await listSessionWorktreesForUi(sessionId, mainRoot);
 }
 

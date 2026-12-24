@@ -1304,11 +1304,15 @@ function WorkspaceGroup({
   );
 }
 
-function cleanupDescription(confirm: CleanupConfirm, t: TFunction): string {
+export function cleanupDescription(confirm: CleanupConfirm, t: TFunction): string {
   const branch = confirm.row.branch || confirm.row.path;
   if (confirm.action === "discard") {
-    return confirm.row.diff?.hasUncommittedChanges
-      ? t("topbar.workspace.discardDirtyDescription", { branch })
+    const diff = confirm.row.diff;
+    if (!diff) return t("topbar.workspace.discardUnknownDescription", { branch });
+    if (diff.hasUncommittedChanges)
+      return t("topbar.workspace.discardDirtyDescription", { branch });
+    return diff.aheadCommits > 0
+      ? t("topbar.workspace.discardAheadDescription", { branch, commits: diff.aheadCommits })
       : t("topbar.workspace.discardDescription", { branch });
   }
   return t("topbar.workspace.detachDescription", { branch });
