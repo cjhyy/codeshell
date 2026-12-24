@@ -262,7 +262,9 @@ describe("MobileUploadService", () => {
     expect(await Promise.all(first.map(put))).toEqual([404, 404]);
     expect(() => service.claim("device-a", first[0]!, owner)).toThrow("no longer exists");
     expect(() => service.begin("device-a", manifest[0]!)).toThrow("too many pending");
-    await service.cleanupExpired();
+    // Replacing does not wait for the old files to be removed.
+    for (let wait = 0; wait < 200 && readdirSync(roots.at(-1)!).length; wait++)
+      await new Promise((done) => setTimeout(done, 10));
     expect(readdirSync(roots.at(-1)!)).toEqual([]);
 
     // Another device or connection never replaces them.
