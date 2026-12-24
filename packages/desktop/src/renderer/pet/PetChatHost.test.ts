@@ -114,6 +114,16 @@ describe("PetDeliveryStatusTip", () => {
     expect(unconfirmed).toContain("text-status-warn");
   });
 
+  test("a message Mimi did not send says why, not that someone recalled it", () => {
+    const withdrawn = (detail?: string) =>
+      html({ channel: "wechat", state: "failed", reason: "revoked", detail });
+    expect(withdrawn("superseded")).toContain("没有发到个人微信（这个会话已有更新的通知）");
+    expect(withdrawn("viewed")).toContain("你已经在电脑上看过");
+    expect(withdrawn("something-new")).toContain("没有发到个人微信（已取消发送）");
+    expect(withdrawn()).toContain("已取消发送");
+    expect(withdrawn("superseded")).not.toContain("撤回");
+  });
+
   test("a resent message says when it finally went out", () => {
     const sentAt = new Date(2026, 11, 11, 9, 5).getTime();
     expect(html({ channel: "wechat", state: "sent", sentAt })).toContain(
