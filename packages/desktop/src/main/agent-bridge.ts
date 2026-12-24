@@ -174,7 +174,7 @@ import {
 } from "./agent-run-browser-registration.js";
 import { getProjectStore } from "./project-store.js";
 import { getSessionCwdIndex } from "./session-cwd-index.js";
-import type { ExternalGoalRpcHandler } from "./external-runtime-goal-rpc.js";
+import type { ExternalGoalRpcHandler } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { getTrustCachedSync } from "./trust-store.js";
 import { isOptimizationLabQuery, unwrapOptimizationLabReply } from "../shared/optimization-lab.js";
 import { reloadAutomations } from "./automation-service.js";

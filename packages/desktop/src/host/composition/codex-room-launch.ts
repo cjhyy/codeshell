@@ -1,11 +1,13 @@
-import { prepareExternalRuntimeProvider } from "../../main/external-runtime-launch.js";
+import {
+  prepareExternalRuntimeProvider,
+  type ExternalRuntimeDirectory,
+} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { createDesktopRuntimeLaunchResolver } from "../../main/runtime-launch-environment.js";
 import {
   claudeRoomLaunch,
   codexRoomLaunch,
   type RoomExecutable,
 } from "../rooms/codex-room-launch.js";
-import type { ExternalRuntimeDirectory } from "./external-runtime-directory.js";
 
 /**
  * Rooms resolve the built-in Codex executable through the same runtime

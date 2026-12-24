@@ -17,7 +17,13 @@ export { resolveAuxKey } from "./engine/aux-key.js";
 export { composeRunSystemPrompt } from "./engine/run-context.js";
 export { createTurnOutcomeTracker, withOutcomeTrigger } from "./engine/turn-outcome.js";
 export { type EngineResult } from "./engine/types.js";
-export { type GoalConfig } from "./goal/lifecycle.js";
+export {
+  type GoalConfig,
+  type GoalPauseReason,
+  type GoalProgressSnapshot,
+  type GoalWaitDetail,
+  type GoalWaitQuestion,
+} from "./goal/lifecycle.js";
 export { auxCachedRequest } from "./llm/aux-prompt-cache.js";
 export { PROVIDER_KINDS } from "./llm/provider-kinds.js";
 export {
@@ -57,6 +63,7 @@ export {
   BackgroundResultDelivery,
 } from "./session/background-continuation.js";
 export { withoutContextEvents } from "./session/context-messages.js";
+export { type GoalWriteCondition } from "./session/goal-write.js";
 export { type HistoryAttachmentInput } from "./session/history-attachments.js";
 export { OutputDeltaJournal, isStreamDelta } from "./session/output-delta-journal.js";
 export { outputHistoryEvents } from "./session/output-history-events.js";
@@ -87,6 +94,7 @@ export {
 export {
   cancelBackgroundWorkForUI,
   listBackgroundWorkForUI,
+  type BackgroundWorkEntry,
 } from "./tool-system/builtin/background-work.js";
 export { ToolRegistry } from "./tool-system/registry.js";
 export {

@@ -530,7 +530,7 @@ test("model picker hook discovers through the production Host catalog and shares
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
   const { ExternalRuntimeDirectory } =
-    await import("../../host/composition/external-runtime-directory");
+    await import("@cjhyy/code-shell-capability-coding/external-runtimes/host");
   const { externalRuntimeCatalogOperations } =
     await import("../../host/composition/external-runtime-catalog");
   ensureMiniDom();

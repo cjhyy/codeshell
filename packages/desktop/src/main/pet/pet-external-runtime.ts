@@ -19,13 +19,15 @@ import {
   parseExternalRuntimeModelKey,
 } from "@cjhyy/code-shell-core/browser/session";
 import { dlog } from "../desktop-logger.js";
-import type { ExternalRuntimeControl } from "../external-runtime-control.js";
-import type { ExternalRuntimeToolPreset } from "../external-runtime-tool-presets.js";
-import { removeExternalRuntimeBinding } from "../external-runtime-binding.js";
-import { buildExternalRuntimeHandoffFromEvents } from "../external-runtime-handoff.js";
+import {
+  type ExternalRuntimeControl,
+  type ExternalRuntimeToolPreset,
+  removeExternalRuntimeBinding,
+  buildExternalRuntimeHandoffFromEvents,
+  type ExternalRuntimeReceipt,
+} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { getSessionEvents } from "../rawTranscript.js";
 import { assertDesktopSessionId } from "../session-validation.js";
-import type { ExternalRuntimeReceipt } from "../external-runtime-receipt.js";
 import { readPetExternalOutput } from "./pet-external-output.js";
 import { readPetStagedImage } from "./pet-delegation-attachments.js";
 import { stringifyBoundedPetWorld } from "./pet-dispatch-helpers.js";

@@ -85,7 +85,7 @@ import { HostScheduler } from "../../host/automation/host-scheduler.js";
 import { installDefaultLinkProviders } from "@cjhyy/code-shell-server/links";
 import { workspaceReads } from "./workspace-reads.js";
 import { HostAutomationRuns } from "../../host/composition/automation-run.js";
-import { ExternalRuntimeDirectory } from "../../host/composition/external-runtime-directory.js";
+import { ExternalRuntimeDirectory } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { createSeatbeltAcpExecution } from "../../host/composition/acp-seatbelt-execution.js";
 import { externalRuntimeSettingsOperation } from "../../host/composition/external-runtime-settings.js";
 import { externalRuntimeEnabled, externalRuntimeCatalogOperations, warmExternalRuntimeCatalog } from "../../host/composition/external-runtime-catalog.js";

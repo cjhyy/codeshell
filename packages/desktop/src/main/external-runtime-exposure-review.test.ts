@@ -10,7 +10,7 @@ import {
 } from "@cjhyy/code-shell-core/extension";
 import { CODING_TOOLS } from "@cjhyy/code-shell-capability-coding";
 import { PET_MANAGER_TOOL_CATALOG } from "@cjhyy/code-shell-pet/capability";
-import { EXTERNAL_GOAL_TOOL_CATALOG } from "./external-runtime-goal-tools.js";
+import { EXTERNAL_GOAL_TOOL_CATALOG } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { EXTERNAL_MIMI_TOOL_CATALOG } from "./external-runtime-mimi-tools.js";
 
 describe("Desktop composed external exposure review", () => {

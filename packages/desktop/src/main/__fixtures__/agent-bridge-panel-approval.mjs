@@ -30,10 +30,11 @@ const { BUILTIN_AGENT_PRESETS, FIRST_PHASE_EXPOSURE, createSessionToolHost } =
   await import("@cjhyy/code-shell-core/extension");
 const { AgentBridge } = await import("../agent-bridge.js");
 const { DesktopHostWorkerClient } = await import("../desktop-host/main-worker.js");
-const { externalRuntimeApprovalOptions } = await import("../external-runtime-native-approvals.js");
+const { externalRuntimeApprovalOptions } =
+  await import("../../../../coding/src/external-runtimes/host/external-runtime-native-approvals.js");
 const { askWithCurrentPanelDeclaration } = await import("../external-runtime-panel-approval.js");
 const { createExternalMainToolDispatch, delegateExternalMainTools } =
-  await import("../external-runtime-interactive-tools.js");
+  await import("../../../../coding/src/external-runtimes/host/external-runtime-interactive-tools.js");
 const { externalRuntimeToolContextForSession } =
   await import("../external-runtime-tool-context.js");
 const { panelHandleAgentToolResponse, panelInvokeAgentTool } =

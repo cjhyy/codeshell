@@ -16,10 +16,12 @@
  * correct — a second one would drift, and the drift would be silent.
  */
 import { SessionApprovals } from "@cjhyy/code-shell-host/session-v2";
-import type { ExternalPromptOrigin } from "./external-runtime-approval-turn.js";
+import type {
+  ExternalPromptOrigin,
+  ExternalApprovalDecision,
+} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import type { BrowserWindow } from "electron";
 import { randomUUID } from "node:crypto";
-import type { ExternalApprovalDecision } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { validStructuredQuestionAnswer } from "../shared/structured-question-answer.js";
 import { dlog } from "./desktop-logger.js";
 import {

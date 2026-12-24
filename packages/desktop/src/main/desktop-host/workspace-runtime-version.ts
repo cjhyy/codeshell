@@ -1,6 +1,8 @@
 import { isDeepStrictEqual } from "node:util";
-import type { ExternalRuntimeDirectory } from "../../host/composition/external-runtime-directory.js";
-import type { RuntimeWorkspaceIdentity } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
+import type {
+  ExternalRuntimeDirectory,
+  RuntimeWorkspaceIdentity,
+} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import type { ListSessions } from "../../shared/disk-session-query.js";
 import type { WorkspaceVersionRequest, WorkspaceVersionTarget } from "../../shared/workspace-runtime-version.js";
 import { HostRevokedError } from "./authority.js";

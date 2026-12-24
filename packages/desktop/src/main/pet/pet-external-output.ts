@@ -4,7 +4,7 @@ import {
   readOutputJournal,
   type OutputJournalFrame,
 } from "@cjhyy/code-shell-core/internal";
-import type { ExternalRuntimeReceipt } from "../external-runtime-receipt.js";
+import type { ExternalRuntimeReceipt } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 
 const PAGE_BYTES = 128 * 1024;
 const MAX_PAGES = 64;

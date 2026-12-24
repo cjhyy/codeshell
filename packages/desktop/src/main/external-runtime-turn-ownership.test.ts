@@ -17,8 +17,10 @@ import {
 import { SessionHistoryIndex } from "../../../host/src/services/session-history-index.js";
 import { SessionHistoryPages } from "../../../host/src/services/session-history-pages.js";
 import { openPage } from "../../../host/src/services/session-history-pages.fixture.js";
-import { ExternalRuntimeSessionRecorder } from "./external-runtime-state.js";
-import { ExternalRunEnvelope } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
+import {
+  ExternalRuntimeSessionRecorder,
+  ExternalRunEnvelope,
+} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 
 function contents(turns: Pick<SessionTurn, "turnId" | "items" | "status">[]) {
   return turns.map(({ turnId, items, status }) => ({

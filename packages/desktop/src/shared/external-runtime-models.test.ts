@@ -4,7 +4,7 @@ const EXTERNAL_RUNTIME_MODELS = Object.fromEntries(
     .list()
     .map(({ id, models }) => [id, models.map((model) => ({ ...model, model: model.id }))]),
 );
-import { externalRuntimeModelEntries } from "../main/__fixtures__/external-runtime-models.js";
+import { externalRuntimeModelEntries } from "../../../coding/src/external-runtimes/host/__fixtures__/external-runtime-models.js";
 /**
  * The key encoding is a routing decision, so it gets assertions.
  *

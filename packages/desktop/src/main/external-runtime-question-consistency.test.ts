@@ -5,16 +5,13 @@ import { createInterface } from "node:readline";
 import { Transcript } from "@cjhyy/code-shell-core";
 import { acpAdapter } from "../../../coding/src/external-runtimes/adapters/acp";
 import { parseExternalRuntimeDescriptor } from "../../../coding/src/external-runtimes/registry/descriptor";
+import { ExternalRuntimeApprovals, settleWindowDecision } from "./external-runtime-approvals";
 import {
   askUserApprovalRequest,
-  ExternalRuntimeApprovals,
-  settleWindowDecision,
-} from "./external-runtime-approvals";
-import { externalRuntimeApprovalOptions } from "./external-runtime-native-approvals";
-import {
+  externalRuntimeApprovalOptions,
   ExternalRuntimeSessionRecorder,
   bindExternalRuntimeOutput,
-} from "./external-runtime-state";
+} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { project } from "../../scripts/session-items-fixture";
 import { projectAskUserToolCards } from "../renderer/messages/askUserToolProjection";
 import { readApprovalSubmission, externalDecisionPayload } from "../preload/approval-submission";

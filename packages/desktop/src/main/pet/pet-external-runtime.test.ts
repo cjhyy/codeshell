@@ -21,8 +21,12 @@ import {
   type ExternalRuntimeTurnInput,
 } from "@cjhyy/code-shell-capability-coding/external-runtimes";
 import { ExternalRuntimeService } from "../external-runtime-service.js";
-import { ExternalRuntimeMirror, type ExternalRuntimeControl } from "../external-runtime-control.js";
-import { ExternalRuntimeMainCallbacks } from "../external-runtime-main-callbacks.js";
+import {
+  ExternalRuntimeMirror,
+  type ExternalRuntimeControl,
+  ExternalRuntimeMainCallbacks,
+  readExternalRuntimeBinding,
+} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { PetDispatchService } from "./pet-dispatch-service.js";
 import { workspaceIdForPath } from "./pet-dispatch-helpers.js";
 import { storedMimiTurns } from "../../host/composition/mimi-turn-storage.js";
@@ -33,7 +37,6 @@ import {
   petDelegationTaskId,
 } from "./pet-work-delegation-host.js";
 import { createPetExternalRuntime } from "./pet-external-runtime.js";
-import { readExternalRuntimeBinding } from "../external-runtime-state.js";
 
 let root: string, cwd: string, previousHome: string | undefined;
 let service: ExternalRuntimeService;

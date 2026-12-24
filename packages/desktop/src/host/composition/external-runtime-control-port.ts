@@ -4,22 +4,20 @@ import {
   goalLeftAlone,
   isExternalGoalRequest,
   type GoalRpcRequest,
-} from "../../main/external-runtime-goal-rpc.js";
-import { createExternalRendererCommands } from "../../main/external-runtime-renderer-commands.js";
-import { randomUUID } from "node:crypto";
-import {
   externalRuntimeRpcRoute,
   type CallExternalRuntime,
   type ExternalRuntimeReply,
+  type HostedRuntimeBackground,
+  type ExternalRuntimeStartRequest,
+  createExternalRuntimeCommands,
+  type ExternalRuntimeLifecycle,
+  type ExternalRuntimeMainCallbackPort,
 } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
-import type { HostedRuntimeBackground } from "../../main/external-runtime-control.js";
+import { createExternalRendererCommands } from "../../main/external-runtime-renderer-commands.js";
+import { randomUUID } from "node:crypto";
 import { record } from "../../shared/external-runtime-port.js";
 import type { HostedExternalRuntimeScopes } from "./external-runtime-scopes.js";
-import type { ExternalRuntimeStartRequest } from "../../main/external-runtime-lifecycle.js";
 import { PrivateHostPeer, type PrivatePort } from "../native-peer.js";
-import { createExternalRuntimeCommands } from "./external-runtime-commands.js";
-import type { ExternalRuntimeLifecycle } from "../../main/external-runtime-lifecycle.js";
-import type { ExternalRuntimeMainCallbackPort } from "../../main/external-runtime-main-callbacks.js";
 
 export interface HostedExternalRuntimeCallbacks extends ExternalRuntimeMainCallbackPort {
   stateChanged(sessionId: string, active: boolean, ownerId?: number): void;

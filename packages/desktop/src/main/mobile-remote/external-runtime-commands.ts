@@ -2,6 +2,9 @@ import {
   type ExternalApprovalDecision,
   goalReplyQuestionDigest,
   type ExternalGoalAttention,
+  type ExternalRuntimeControl,
+  type ExternalRuntimeMirror,
+  createExternalGoalRpcHandler,
 } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { historyAttachmentInput } from "@cjhyy/code-shell-core/internal";
 import type { SessionState } from "@cjhyy/code-shell-core";
@@ -9,13 +12,11 @@ import { randomUUID } from "node:crypto";
 import { posix } from "node:path";
 import { parseExternalRuntimeModelKey, goalReplyKey } from "@cjhyy/code-shell-core/browser/session";
 import type { ApprovalLogViaSource } from "../../shared/approval-log.js";
-import type { ExternalRuntimeControl, ExternalRuntimeMirror } from "../external-runtime-control.js";
 import type {
   DispatchMobileChatTurnInput,
   MobileClientEvent,
   MobileServerEvent,
 } from "@cjhyy/code-shell-server/mobile-remote";
-import { createExternalGoalRpcHandler } from "../external-runtime-goal-rpc.js";
 import type { InputAttachmentMeta } from "@cjhyy/code-shell-server/storage";
 import type {
   ExternalApprovalEvent,

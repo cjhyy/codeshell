@@ -4,7 +4,7 @@ import {
   NOTICE_REPLY_QUESTION_PREFIX,
   type HiddenQuestionPrefix,
 } from "../../shared/hidden-questions.js";
-import type { ExternalRuntimeControl } from "../external-runtime-control.js";
+import type { ExternalRuntimeControl } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import type { ExternalReplyModel } from "./pet-notice-reply-models.js";
 
 /**

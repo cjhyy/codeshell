@@ -26,7 +26,7 @@ import { listRunsForUi, getRunHistory } from "./run-history-service.js";
 import { parentPort, workerData } from "node:worker_threads";
 import { dirname, join } from "node:path";
 import { PromptComposer, SettingsManager } from "@cjhyy/code-shell-core";
-import type { ExternalMemoryIndexInput } from "./external-runtime-service-deps.js";
+import type { ExternalMemoryIndexInput } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { ModelTraceStore } from "@cjhyy/code-shell-core/internal";
 import { createTraceHistoryService } from "./trace-history-service.js";
 import { readUsageHistory } from "./usage-history-service.js";

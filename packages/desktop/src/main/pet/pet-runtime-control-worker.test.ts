@@ -3,8 +3,10 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionManager } from "@cjhyy/code-shell-core";
-import { ExternalRuntimeGoals } from "../external-runtime-goals.js";
-import type { ExternalRuntimeControl } from "../external-runtime-control.js";
+import {
+  ExternalRuntimeGoals,
+  type ExternalRuntimeControl,
+} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { PetLongTaskCoordinator } from "./pet-long-task-coordinator.js";
 import { PetLongTaskStore } from "./pet-long-task-store.js";
 import {

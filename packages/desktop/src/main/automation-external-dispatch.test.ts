@@ -11,24 +11,20 @@ import {
   type ResumeSessionBinding,
 } from "../shared/automation-dispatch.js";
 import type { AutomationProfileView } from "../shared/automation-target.js";
-import { createExternalRuntimeHostSubmission } from "./external-runtime-host-submission.js";
-import type { DesktopExternalRuntimeTurnInput } from "./external-runtime-service.js";
-import type { ExternalRuntimeSubmissionHooks } from "./external-runtime-main-callbacks.js";
-import type { ExternalRuntimeTurnOutcome } from "./external-runtime-state.js";
-import type {
-  ExternalRuntimeControl,
-  ExternalRuntimeControlStartRequest,
-} from "./external-runtime-control.js";
 import {
+  createExternalRuntimeHostSubmission,
+  type ExternalRuntimeSubmissionHooks,
+  type ExternalRuntimeTurnOutcome,
+  type ExternalRuntimeControl,
+  type ExternalRuntimeControlStartRequest,
   AUTOMATION_READ_ONLY_TOOLS,
   ExternalRuntimeToolPresets,
-} from "./external-runtime-tool-presets.js";
-import { prepareExternalRuntimeApprovals } from "./external-runtime-native-approvals.js";
-import type { ExternalNativeRuntimePolicy } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
-import {
+  prepareExternalRuntimeApprovals,
+  type ExternalNativeRuntimePolicy,
   createExternalRuntimeToolSurface,
   externalRuntimePermissionPolicy,
-} from "./external-runtime-tool-profile.js";
+} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
+import type { DesktopExternalRuntimeTurnInput } from "./external-runtime-service.js";
 import {
   automationOccurrenceId,
   createAutomationResumeTurn,

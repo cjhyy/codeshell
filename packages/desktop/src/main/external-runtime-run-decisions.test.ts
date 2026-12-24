@@ -1,11 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import type { PermissionMode } from "@cjhyy/code-shell-core";
 import type { RunAdmission } from "@cjhyy/code-shell-host/session-v2";
-import { prepareExternalRuntimeApprovals } from "./external-runtime-native-approvals.js";
-import { externalRuntimePermissionPolicy } from "./external-runtime-tool-profile.js";
+import {
+  prepareExternalRuntimeApprovals,
+  externalRuntimePermissionPolicy,
+  type ExternalNativeRuntimePolicy,
+  type ExternalRuntimeControl,
+} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { startExternalRendererSession } from "./external-runtime-renderer-start.js";
-import type { ExternalNativeRuntimePolicy } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
-import type { ExternalRuntimeControl } from "./external-runtime-control.js";
 import type { AdmitRun } from "./run-admission-client.js";
 
 /** The approval backend one runtime start gets, with a person who answers "yes". */

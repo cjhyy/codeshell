@@ -4,8 +4,18 @@ import {
   type ExternalRuntimeTurnInput,
 } from "@cjhyy/code-shell-capability-coding/external-runtimes";
 import { createExternalRendererCommands } from "./external-runtime-renderer-commands.js";
-import { createExternalRuntimeHostSubmission } from "./external-runtime-host-submission.js";
-import { createExternalRuntimeCommands } from "../host/composition/external-runtime-commands.js";
+import {
+  createExternalRuntimeHostSubmission,
+  createExternalRuntimeCommands,
+  ExternalRuntimeAuthorities,
+  createExternalRuntimeSourceContext,
+  EXTERNAL_GOAL_TOOLS,
+  EXTERNAL_GOAL_YIELD_NOTICE,
+  ExternalRuntimeGoals,
+  ExternalRuntimeMirror,
+  ExternalRuntimeMainCallbacks,
+  type ExternalRuntimeSubmissionHooks,
+} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { inProcessControl } from "./__fixtures__/in-process-external-runtime.js";
 /**
  * Desktop is the layer that resolves the security-relevant inputs, so these tests
@@ -66,16 +76,7 @@ import {
   type ToolVisibilityInputs,
 } from "@cjhyy/code-shell-core/extension";
 import { NotificationQueue } from "../../../core/src/tool-system/builtin/agent-notifications.js";
-import {
-  ExternalRuntimeAuthorities,
-  createExternalRuntimeSourceContext,
-} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { ExternalRuntimeApprovals } from "./external-runtime-approvals.js";
-import {
-  EXTERNAL_GOAL_TOOLS,
-  EXTERNAL_GOAL_YIELD_NOTICE,
-  ExternalRuntimeGoals,
-} from "./external-runtime-goals.js";
 import type { ExternalRuntimeServiceDeps } from "./external-runtime-service.js";
 import { getProjectStore, ProjectStore } from "./project-store.js";
 import { mobileSessionCommandAuthority } from "./mobile-remote/output-recovery-authority.js";
@@ -98,11 +99,6 @@ import { MessageChannel } from "node:worker_threads";
 import { nodePrivatePort } from "../host/native-peer.js";
 import { serveExternalRuntimeControl } from "../host/composition/external-runtime-control-port.js";
 import { connectExternalRuntimeControl } from "./desktop-host/external-runtime-control-client.js";
-import { ExternalRuntimeMirror } from "./external-runtime-control.js";
-import {
-  ExternalRuntimeMainCallbacks,
-  type ExternalRuntimeSubmissionHooks,
-} from "./external-runtime-main-callbacks.js";
 
 test("the captured Main authority is detached, serializable and revoked by either root", () => {
   const projectBinding = { projectId: "project-a", mainRootId: "root-a" };
@@ -1542,7 +1538,7 @@ describe("ExternalRuntimeService", () => {
       // The provider thread was started under the main project's persona, so
       // its binding carries that persona's continuation evidence (a binding
       // without evidence may only continue a persona-free selection).
-      const { writeExternalRuntimeBinding } = await import("./external-runtime-binding.js");
+      const { writeExternalRuntimeBinding } = await import("@cjhyy/code-shell-capability-coding/external-runtimes/host");
       const { previewExternalRuntimeProfileBasis } =
         await import("@cjhyy/code-shell-capability-coding/external-runtimes/host");
       writeExternalRuntimeBinding(sessionId, {
@@ -1555,7 +1551,7 @@ describe("ExternalRuntimeService", () => {
       const ownerWindow = { isDestroyed: () => false, webContents: { id: 77 } } as never;
       let owner: number | undefined;
       const registeredCwds: string[] = [];
-      const snapshots: import("./external-runtime-memory.js").ExternalMemorySnapshot[] = [];
+      const snapshots: import("@cjhyy/code-shell-capability-coding/external-runtimes/host").ExternalMemorySnapshot[] = [];
       const svc = service({ external_agent_runtime: true, external_host_tools: true }, undefined, {
         readMainAuthority: (root: string) => {
           const resolved = getProjectStore().resolveExactRootSync(root);
@@ -1757,7 +1753,7 @@ describe("ExternalRuntimeService", () => {
   });
 
   test("completed logical turns schedule captured memory and replacement cancels its ownership", async () => {
-    const snapshots: import("./external-runtime-memory.js").ExternalMemorySnapshot[] = [];
+    const snapshots: import("@cjhyy/code-shell-capability-coding/external-runtimes/host").ExternalMemorySnapshot[] = [];
     const cancelled: string[] = [];
     let disposed = false;
     const svc = service({ external_agent_runtime: true }, undefined, {

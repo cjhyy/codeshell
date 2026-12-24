@@ -5,7 +5,7 @@ import {
   resolveQuotaCredentials,
   type ProviderQuota,
 } from "@cjhyy/code-shell-capability-coding/orchestration";
-import { findOnPath } from "./external-runtime-availability.js";
+import { findOnPath } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import {
   createLegacyQuotaQuery,
   UsageProviderService,

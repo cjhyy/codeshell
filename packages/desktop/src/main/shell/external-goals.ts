@@ -10,8 +10,9 @@ import {
   goalLeftAlone,
   isExternalGoalRequest,
   type ExternalGoalRpcHandler,
-} from "../external-runtime-goal-rpc.js";
-import type { ExternalRuntimeControl, ExternalRuntimeMirror } from "../external-runtime-control.js";
+  type ExternalRuntimeControl,
+  type ExternalRuntimeMirror,
+} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { assertOutputHistoryWriteAvailable } from "../session-output-history-lease.js";
 
 export function nativeExternalGoals(deps: {

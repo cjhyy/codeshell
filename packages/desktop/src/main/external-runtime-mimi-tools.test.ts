@@ -1,5 +1,7 @@
-import { ExternalRuntimeToolPresets } from "./external-runtime-tool-presets.js";
-import type { ExternalRuntimeMimiHost } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
+import {
+  ExternalRuntimeToolPresets,
+  type ExternalRuntimeMimiHost,
+} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { describe, expect, test } from "bun:test";
 import { ToolRegistry, type GoalConfig } from "@cjhyy/code-shell-core";
 import type { ToolContext } from "@cjhyy/code-shell-core/extension";

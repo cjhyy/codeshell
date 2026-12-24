@@ -5,8 +5,8 @@ import type { DesktopExternalRuntimeTurnInput } from "../external-runtime-servic
 import type {
   ExternalRuntimeControl,
   ExternalRuntimeControlStartRequest,
-} from "../external-runtime-control.js";
-import type { ExternalRuntimeTurnOutcome } from "../external-runtime-state.js";
+  ExternalRuntimeTurnOutcome,
+} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;

@@ -7,10 +7,10 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { scriptedReplyModel } from "./test-utils/scripted-reply-model.js";
 import {
   ExternalRuntimeApprovals,
-  type ExternalApprovalDecision,
   type ExternalApprovalEvent,
   type ExternalApprovalRequest,
 } from "../external-runtime-approvals.js";
+import { type ExternalApprovalDecision } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { collectCurrentImDecisions, PetImDecisions, type ImDecision } from "./pet-im-decisions.js";
 import {
   externalDecisionCode,

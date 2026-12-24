@@ -9,7 +9,7 @@ import {
 import { PetWorkDelegationHost } from "../pet/pet-work-delegation-host.js";
 import { type PetNoticeWiring } from "../pet/pet-notice-wiring.js";
 import { recordPetDelegationClosureBestEffort } from "../pet/pet-delegation-closure.js";
-import { createExternalRuntimeHostSubmission } from "../external-runtime-host-submission.js";
+import { createExternalRuntimeHostSubmission } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { createPetRuntimeControlWorker } from "../pet/pet-runtime-control-worker.js";
 import { dlog } from "../desktop-logger.js";
 import type {

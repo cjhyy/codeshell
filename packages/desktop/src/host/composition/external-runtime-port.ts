@@ -1,8 +1,10 @@
-import type { ExternalRuntimeReceipt } from "../../main/external-runtime-receipt.js";
 import type {
+  ExternalRuntimeReceipt,
   NativeRuntimeApprovalCard,
   NativeRuntimeOffer,
   ExternalRuntimeMainAuthority,
+  ExternalMainToolDispatch,
+  ExternalRuntimeMainCallbackPort,
 } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { ToolContext } from "@cjhyy/code-shell-core/extension";
@@ -10,8 +12,6 @@ import { isAbsolute } from "node:path";
 import type { OutputHistoryFence } from "../../shared/output-history-fence.js";
 import type { ExternalProjectTrust } from "./external-project-trust.js";
 import { PrivateHostPeer, type PrivatePort } from "../native-peer.js";
-import type { ExternalMainToolDispatch } from "../../main/external-runtime-interactive-tools.js";
-import type { ExternalRuntimeMainCallbackPort } from "../../main/external-runtime-main-callbacks.js";
 import type { PetReportToMimiEvent } from "@cjhyy/code-shell-pet";
 import { notificationQueue } from "@cjhyy/code-shell-core/internal";
 import {
@@ -261,7 +261,7 @@ export class HostedExternalRuntimePort implements ExternalRuntimeMainCallbackPor
       requestApproval: async (
         request: ExternalApprovalRequest,
         signal?: AbortSignal,
-        origin?: import("../../main/external-runtime-approval-turn.js").ExternalPromptOrigin,
+        origin?: import("@cjhyy/code-shell-capability-coding/external-runtimes/host").ExternalPromptOrigin,
       ) => {
         await this.drain();
         return this.peer.call<ExternalApprovalResult>(
@@ -296,7 +296,7 @@ export class HostedExternalRuntimePort implements ExternalRuntimeMainCallbackPor
       requestApproval: async (
         request: ExternalApprovalRequest,
         signal?: AbortSignal,
-        origin?: import("../../main/external-runtime-approval-turn.js").ExternalPromptOrigin,
+        origin?: import("@cjhyy/code-shell-capability-coding/external-runtimes/host").ExternalPromptOrigin,
       ) => {
         await this.drain();
         const active = signalForTurn(signal);

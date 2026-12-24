@@ -23,12 +23,12 @@ import type { PetLongTask, PetReportToMimiEvent } from "@cjhyy/code-shell-pet";
 import {
   ExternalRunEnvelope,
   externalRunTrigger,
+  ExternalRuntimeMirror,
 } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import {
   ExternalRuntimeService,
   type ExternalRuntimeServiceDeps,
 } from "../external-runtime-service.js";
-import { ExternalRuntimeMirror } from "../external-runtime-control.js";
 import { createExternalSessionCatalog } from "./pet-notice-external-sessions.js";
 import { externalGoalNoticeSource } from "./pet-notice-goal-reconcile.js";
 import { PetLongTaskCoordinator } from "./pet-long-task-coordinator.js";

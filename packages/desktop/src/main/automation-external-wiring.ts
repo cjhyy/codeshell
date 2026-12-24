@@ -1,5 +1,5 @@
 import { resolveExternalRuntimeStartWorkspace } from "./external-runtime-start-workspace.js";
-import { createExternalRuntimeHostSubmission } from "./external-runtime-host-submission.js";
+import { createExternalRuntimeHostSubmission } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { createAutomationExternalRun } from "./automation-external-run.js";
 import {
   resolveDesktopAutomationWorkspace,

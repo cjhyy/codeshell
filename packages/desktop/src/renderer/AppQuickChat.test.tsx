@@ -9,7 +9,7 @@ import {
 } from "@cjhyy/code-shell-core/browser/session";
 let restoreModel: (() => void) | undefined;
 import { seedDirectory, directoryProject } from "./test-utils/directory.fixture";
-import { externalRuntimeModelEntries } from "../main/__fixtures__/external-runtime-models.js";
+import { externalRuntimeModelEntries } from "../../../coding/src/external-runtimes/host/__fixtures__/external-runtime-models.js";
 import { afterAll, afterEach, describe, expect, mock, test, spyOn } from "bun:test";
 import React, { act } from "react";
 import { ToastProvider } from "./ui/ToastProvider";

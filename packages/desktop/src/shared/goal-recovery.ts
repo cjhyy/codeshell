@@ -1,4 +1,4 @@
-import type { ExternalRuntimeGoals } from "../main/external-runtime-goals.js";
+import type { ExternalRuntimeGoals } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 
 export interface GoalRecoveryOperations {
   "goals/recent": { input: { sinceMs: number }; result: string[] };

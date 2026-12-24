@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import type { SessionManager } from "@cjhyy/code-shell-core";
 import { createPetModule } from "@cjhyy/code-shell-pet/capability";
-import type { ExternalRuntimeControlStartRequest } from "../external-runtime-control.js";
+import type { ExternalRuntimeControlStartRequest } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { PetExecutionDirectory, type MimiDirectorySource } from "./pet-execution-directory.js";
 import { mimiWorkSubmission } from "./mimi-work-submission.js";
 import {

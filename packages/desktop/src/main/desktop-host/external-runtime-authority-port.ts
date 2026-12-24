@@ -1,6 +1,9 @@
-import type {
-  ExternalNativeRuntimePolicy,
-  NativeRuntimeOffer,
+import {
+  type ExternalNativeRuntimePolicy,
+  type NativeRuntimeOffer,
+  type ExternalRuntimeServiceDeps,
+  type ExternalMainToolDispatch,
+  ExternalRuntimeMainCallbacks,
 } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { PrivateHostPeer, type PrivatePort } from "../../host/native-peer.js";
 import {
@@ -8,9 +11,6 @@ import {
   toolRequest,
   type ExternalToolNotice,
 } from "../../shared/external-runtime-port.js";
-import type { ExternalRuntimeServiceDeps } from "../external-runtime-service-deps.js";
-import type { ExternalMainToolDispatch } from "../external-runtime-interactive-tools.js";
-import { ExternalRuntimeMainCallbacks } from "../external-runtime-main-callbacks.js";
 import type { PetReportToMimiEvent } from "@cjhyy/code-shell-pet";
 import { dlog } from "../desktop-logger.js";
 import {

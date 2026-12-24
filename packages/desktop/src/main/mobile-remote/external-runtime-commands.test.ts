@@ -30,7 +30,7 @@ import {
   type ExternalApprovalEvent,
 } from "../external-runtime-approvals.js";
 import type { BrowserWindow } from "electron";
-import type { ExternalRuntimeControlStartRequest } from "../external-runtime-control.js";
+import type { ExternalRuntimeControlStartRequest } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { startMobileExternalRuntime } from "./start-external-runtime.js";
 
 /** Fake runtime objects stand in for sessions; Main sees only their start epoch. */
@@ -1460,7 +1460,7 @@ test("the recorded native model makes the former CLI Session native for every re
 });
 
 test("only a live trusted external Goal owner can start a versioned mobile input", async () => {
-  const { ExternalRuntimeGoals } = await import("../external-runtime-goals.js");
+  const { ExternalRuntimeGoals } = await import("@cjhyy/code-shell-capability-coding/external-runtimes/host");
   const { readGoalInput, verifyGoalInput } = await import("./composer.js");
   const f = harness({ isGoalConsentTrusted: () => true });
   const root = mkdtempSync(join(tmpdir(), "mobile-owner-"));

@@ -1,6 +1,6 @@
 import { canonicalJson } from "./bounded-json-store.js";
 import type { PetExecutionDirectory } from "./pet-execution-directory.js";
-import type { ExternalRuntimeReceipt } from "../external-runtime-receipt.js";
+import type { ExternalRuntimeReceipt } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { createHash } from "node:crypto";
 import { isAbsolute } from "node:path";
 import {

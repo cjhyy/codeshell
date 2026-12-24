@@ -12,7 +12,7 @@ import {
   parseExternalRuntimeModelKey,
   isSessionModelKey,
 } from "@cjhyy/code-shell-core/browser/session";
-import type { ExternalRuntimeSessionView } from "../external-runtime-control.js";
+import type { ExternalRuntimeSessionView } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { HostRevokedError, type HostRequestContext } from "./authority.js";
 import { InvalidParams, type DesktopHostMethod } from "./server.js";
 

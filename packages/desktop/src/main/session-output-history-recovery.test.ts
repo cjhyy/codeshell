@@ -7,7 +7,7 @@ import { SessionManager, sessionsRoot } from "@cjhyy/code-shell-core";
 import { SessionOutputCoverageStore } from "@cjhyy/code-shell-core/internal";
 import { unassignedSessionProject } from "@cjhyy/code-shell-core/session-v2";
 import { SessionV2Directory } from "@cjhyy/code-shell-host/session-v2";
-import { ExternalRuntimeSessionRecorder } from "./external-runtime-state.js";
+import { ExternalRuntimeSessionRecorder } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { SessionSnapshotStore } from "./SessionSnapshotStore.js";
 import { SessionOutputHistoryRecovery } from "./session-output-history-recovery.js";
 import {

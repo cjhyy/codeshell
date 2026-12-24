@@ -1,5 +1,8 @@
 import type { BusinessMethods } from "../../host/composition/business-calls.js";
-import { runtimeWorkspaceIdentity } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
+import {
+  runtimeWorkspaceIdentity,
+  type ExternalRuntimeDirectory,
+} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import type { DesktopBusinessReads } from "../../shared/desktop-business-contracts.js";
 import type { ListSessions } from "../../shared/disk-session-query.js";
 import type { RendererConfigurationTarget } from "../../shared/renderer-configuration.js";
@@ -20,7 +23,6 @@ import { InvalidParams } from "./server.js";
 import { hostSessionVisible } from "../../shared/disk-session-query.js";
 import { HostRevokedError } from "./authority.js";
 import type { RuntimeBindings } from "./session-runtime.js";
-import type { ExternalRuntimeDirectory } from "../../host/composition/external-runtime-directory.js";
 
 export function runtimeBindings(
   hostId: RuntimeBindings["hostId"],

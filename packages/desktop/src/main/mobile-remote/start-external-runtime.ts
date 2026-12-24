@@ -1,11 +1,14 @@
 import type { BrowserWindow } from "electron";
 import type { AgentBridge } from "../agent-bridge.js";
-import type { ExternalRuntimeControl, ExternalRuntimeMirror } from "../external-runtime-control.js";
+import {
+  type ExternalRuntimeControl,
+  type ExternalRuntimeMirror,
+  buildExternalRuntimeHandoffFromEvents,
+} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import type { MobileRuntimeStart } from "./external-runtime-commands.js";
 import { parseExternalRuntimeModelKey } from "@cjhyy/code-shell-core/browser/session";
 import { assertDesktopSessionId } from "../session-validation.js";
 import { getSessionEvents } from "../rawTranscript.js";
-import { buildExternalRuntimeHandoffFromEvents } from "../external-runtime-handoff.js";
 
 /** The paired browser never names a window. Main pins a live owner before startup. */
 export async function startMobileExternalRuntime(

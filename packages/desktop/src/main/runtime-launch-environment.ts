@@ -1,4 +1,4 @@
-import { createRuntimeLaunchResolver } from "./external-runtime-launch.js";
+import { createRuntimeLaunchResolver } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { injectLoginShellPathAtStartup } from "./login-shell-path.js";
 
 /** A GUI app inherits no shell PATH, so a missing CLI re-reads the login shell once. */

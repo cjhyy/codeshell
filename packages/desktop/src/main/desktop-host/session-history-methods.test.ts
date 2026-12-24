@@ -24,7 +24,7 @@ import {
   externalApprovalCapture,
   withExternalPrompt,
   withExternalProviderTurn,
-} from "../external-runtime-approval-turn.js";
+} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { ExternalRuntimeApprovals } from "../external-runtime-approvals.js";
 import { externalDecisionMirror } from "../../shared/pending-approvals.js";
 import { decisionEventPublisher, runProofAutoApproves } from "@cjhyy/code-shell-host/session-v2";

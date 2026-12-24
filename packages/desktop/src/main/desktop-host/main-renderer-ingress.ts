@@ -31,7 +31,7 @@ import { dlog } from "../desktop-logger.js";
 import {
   isExternalGoalRequest,
   type ExternalGoalRpcHandler,
-} from "../external-runtime-goal-rpc.js";
+} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import type { WebConfigurationGate } from "../web-configuration-gate.js";
 
 export interface DirectAdmission {

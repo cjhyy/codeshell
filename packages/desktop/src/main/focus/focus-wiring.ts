@@ -5,7 +5,7 @@ import { focusOrganizeFromSettings } from "../../shared/focus-settings.js";
 import type { CallShellBusiness } from "../../shared/shell-business-contracts.js";
 import { resolveNoRepoCwd } from "../no-repo-cwd.js";
 import { dlog } from "../desktop-logger.js";
-import type { ExternalRuntimeControl } from "../external-runtime-control.js";
+import type { ExternalRuntimeControl } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { createPetExternalReplyModel } from "../pet/pet-external-reply-model.js";
 import {
   createReplyModels,

@@ -1,5 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { openExternalRuntimeSession } from "../external-runtime-session-setup.js";
+import {
+  openExternalRuntimeSession,
+  type ExternalRuntimeControl,
+} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { contextForks } from "./context-fork.js";
 import { ingressMethods } from "./ingress-methods.js";
 
@@ -29,7 +32,6 @@ import { backgroundHostAction } from "../run-admission-client.js";
 import { createAutomationResumeTurn } from "../automation-resume-turn.js";
 import { PetWorkDelegationHost } from "../pet/pet-work-delegation-host.js";
 import { startExternalRendererSession } from "../external-runtime-renderer-start.js";
-import type { ExternalRuntimeControl } from "../external-runtime-control.js";
 import type { AdmitRun } from "../run-admission-client.js";
 import { applyNativeRunAdmission, type PreparedAgentRunMetadata } from "../agent-run-metadata.js";
 import { admitWorkbenchRun, sessionRunAdmissions } from "./session-run-admission.js";

@@ -16,7 +16,7 @@ import {
   MEMORY_CLOSURE_IDLE_MS,
   planMemoryClosure,
 } from "@cjhyy/code-shell-core/internal";
-import { runDetachedMemoryClosure } from "../../main/detached-memory-closure.js";
+import { runDetachedMemoryClosure } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { getPersistedTrustSync } from "../../main/trust-store.js";
 import { dlog } from "../../main/desktop-logger.js";
 

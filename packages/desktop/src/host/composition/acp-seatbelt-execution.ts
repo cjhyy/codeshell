@@ -12,7 +12,6 @@ import { dirname, isAbsolute } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import {
   RUNTIME_VERSION,
-  type AcpHostExecution,
   type AcpHostInvocation,
 } from "@cjhyy/code-shell-capability-coding/external-runtimes";
 import type {

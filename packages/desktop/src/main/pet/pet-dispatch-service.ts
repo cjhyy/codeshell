@@ -26,7 +26,7 @@ import {
 } from "@cjhyy/code-shell-pet/disclosure";
 import { createMtimeSessionCache } from "./mtime-session-cache.js";
 import { mapWithConcurrency } from "./map-with-concurrency.js";
-import type { ExternalRuntimeReceipt } from "../external-runtime-receipt.js";
+import type { ExternalRuntimeReceipt } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import type {
   PetLongTask,
   PetLongTaskClosureDecision,
@@ -379,7 +379,7 @@ export interface PetDispatchOptions {
     resetContext?(sessionId: string): Promise<void>;
   };
   externalWork?: Pick<
-    import("../external-runtime-lifecycle.js").ExternalRuntimeLifecycle,
+    import("@cjhyy/code-shell-capability-coding/external-runtimes/host").ExternalRuntimeLifecycle,
     "workGeneration" | "controlDelegatedWork"
   >;
   hostCwd: string;

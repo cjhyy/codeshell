@@ -87,7 +87,7 @@ export class ActivityHistoryWorker {
     ) => HistoryWorker = createActivityHistoryWorker,
   ) {}
 
-  externalMemoryIndex(input: import("./external-runtime-service-deps.js").ExternalMemoryIndexInput): Promise<string | null> {
+  externalMemoryIndex(input: import("@cjhyy/code-shell-capability-coding/external-runtimes/host").ExternalMemoryIndexInput): Promise<string | null> {
     return this.request("externalMemoryIndex", input);
   }
 

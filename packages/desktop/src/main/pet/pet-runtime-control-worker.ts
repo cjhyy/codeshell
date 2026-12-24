@@ -1,5 +1,8 @@
 import type { WorkerFrameMeta } from "@cjhyy/code-shell-server/worker";
-import type { ExternalRuntimeControl, ExternalRuntimeMirror } from "../external-runtime-control.js";
+import type {
+  ExternalRuntimeControl,
+  ExternalRuntimeMirror,
+} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 
 export interface PetRuntimeControlWorker {
   hasLiveWorker(sessionId?: string): boolean;

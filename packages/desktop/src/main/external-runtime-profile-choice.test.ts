@@ -17,9 +17,9 @@ import {
   requestedExternalRuntimeProfile,
   NO_PERSONA_PROFILE_BASIS,
   parseExternalRuntimeProfileChoice,
+  resolveExternalRuntimeContinuation,
 } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { startExternalRendererSession } from "./external-runtime-renderer-start.js";
-import { resolveExternalRuntimeContinuation } from "./external-runtime-continuation.js";
 
 let home: string;
 let cwd: string;
