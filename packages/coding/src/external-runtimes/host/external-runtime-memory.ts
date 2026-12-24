@@ -5,16 +5,11 @@ import {
   type TranscriptEvent,
   MEMORY_CLOSURE_IDLE_MS,
   recordModelTraceEvent,
+  runDetachedMemoryClosure,
   withModelTraceContext,
 } from "@cjhyy/code-shell-core/extension/host";
 import type { ExternalRuntimeKind } from "../index.js";
 import { dlog } from "./log.js";
-
-import { runDetachedMemoryClosure } from "./detached-memory-closure.js";
-export {
-  resolveExternalMemoryModel,
-  EXTERNAL_MEMORY_CACHE_PURPOSE_PREFIX,
-} from "./detached-memory-closure.js";
 
 type Settings = ReturnType<SettingsManager["get"]>;
 /** A frozen, durable completion; its guard never borrows a later foreground run. */
@@ -118,11 +113,10 @@ export class ExternalRuntimeMemory {
           const operation = Promise.resolve().then(() =>
             this.deps.run
               ? this.deps.run(snapshot, abort.signal, assertCurrent)
-              : runDetachedMemoryClosure(
-                  { ...snapshot, assertCurrent },
-                  abort.signal,
-                  this.deps,
-                ).then(() => {}),
+              : runDetachedMemoryClosure({ ...snapshot, assertCurrent }, abort.signal, {
+                  ...this.deps,
+                  log: dlog,
+                }).then(() => {}),
           );
           this.inFlight.add(operation);
           void operation.then(

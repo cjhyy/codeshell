@@ -15,8 +15,8 @@ import {
   listSessionEntries,
   MEMORY_CLOSURE_IDLE_MS,
   planMemoryClosure,
+  runDetachedMemoryClosure,
 } from "@cjhyy/code-shell-core/internal";
-import { runDetachedMemoryClosure } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { getPersistedTrustSync } from "../../main/trust-store.js";
 import { dlog } from "../../main/desktop-logger.js";
 
@@ -152,6 +152,7 @@ export async function recoverStartupMemory(
         },
         AbortSignal.any([signal, AbortSignal.timeout(180_000)]),
         {
+          log: dlog,
           storageDir: storage,
           recoverLegacyOwner: true,
           readSettings: settings,

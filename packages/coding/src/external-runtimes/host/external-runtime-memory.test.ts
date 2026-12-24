@@ -9,13 +9,12 @@ import {
   type SettingsManager,
   type TranscriptEvent,
 } from "@cjhyy/code-shell-core";
-import { setTimeout as wait } from "node:timers/promises";
 import {
   EXTERNAL_MEMORY_CACHE_PURPOSE_PREFIX,
-  ExternalRuntimeMemory,
   resolveExternalMemoryModel,
-  type ExternalMemorySnapshot,
-} from "./external-runtime-memory.js";
+} from "@cjhyy/code-shell-core/extension/host";
+import { setTimeout as wait } from "node:timers/promises";
+import { ExternalRuntimeMemory, type ExternalMemorySnapshot } from "./external-runtime-memory.js";
 
 type Settings = ReturnType<SettingsManager["get"]>;
 let directory: string;

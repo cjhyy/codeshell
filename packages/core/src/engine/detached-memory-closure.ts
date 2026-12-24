@@ -1,28 +1,24 @@
 import { createHash } from "node:crypto";
 import { dirname, join } from "node:path";
+import { withUsageOwner } from "../cost-ledger/context.js";
+import { UsageLedger } from "../cost-ledger/store.js";
+import { resolveLLMConfigForTag } from "./resolve-llm-config.js";
+import { auxCachedRequest } from "../llm/aux-prompt-cache.js";
+import { createLLMClient } from "../llm/client-factory.js";
+import { withModelTraceContext } from "../model-traces/context.js";
+import { SessionManager } from "../session/session-manager.js";
+import { sessionsRoot } from "../session/session-paths.js";
+import { SettingsManager } from "../settings/manager.js";
+import type { ToolContext } from "../tool-system/context.js";
+import { ToolRegistry } from "../tool-system/registry.js";
+import type { TranscriptEvent } from "../types.js";
+import { runDreamConsolidation } from "../services/dream-consolidation.js";
+import { planMemoryClosure, withMemoryClosureLease } from "../services/memory-closure.js";
 import {
-  SettingsManager,
-  SessionManager,
-  createLLMClient,
-  resolveLLMConfigForTag,
-  type ToolContext,
-} from "@cjhyy/code-shell-core/extension";
-import {
-  ToolRegistry,
-  UsageLedger,
-  runDreamConsolidation,
-  sessionsRoot,
-  withUsageOwner,
-  type TranscriptEvent,
   MemoryOrchestrator,
-  auxCachedRequest,
-  planMemoryClosure,
   runDueDream,
-  withMemoryClosureLease,
-  withModelTraceContext,
   type MemoryOrchestratorOptions,
-} from "@cjhyy/code-shell-core/extension/host";
-import { dlog } from "./log.js";
+} from "../services/memory-orchestrator.js";
 
 type Settings = ReturnType<SettingsManager["get"]>;
 export interface DetachedMemorySnapshot {
@@ -35,6 +31,11 @@ export interface DetachedMemorySnapshot {
   assertCurrent(): void;
 }
 interface DetachedMemoryOptions {
+  log: (
+    source: "external-runtime" | "desktop-host",
+    message: string,
+    data?: Record<string, unknown>,
+  ) => void;
   storageDir?: string;
   recoverLegacyOwner?: boolean;
   onAttempt?(): void;
@@ -86,7 +87,7 @@ export function resolveExternalMemoryModel(settings: Settings) {
 export async function runDetachedMemoryClosure(
   snapshot: DetachedMemorySnapshot,
   signal: AbortSignal,
-  options: DetachedMemoryOptions = {},
+  options: DetachedMemoryOptions,
 ): Promise<boolean> {
   const storage = options.storageDir ?? sessionsRoot();
   let attempted = false;
@@ -118,7 +119,7 @@ export async function runDetachedMemoryClosure(
       // Only a model the user picked reads an external session for memories;
       // the session's own model is never borrowed for it. The cursor stays
       // put, so the stretch is read once a model is selected.
-      dlog(source, "memory.closure", {
+      options.log(source, "memory.closure", {
         sessionId: snapshot.sessionId,
         skipped: "no-model",
       });
@@ -130,7 +131,7 @@ export async function runDetachedMemoryClosure(
     const plan = planMemoryClosure(snapshot.events, state.memoryCursor);
     const window = plan.window;
     if (!plan.run) {
-      dlog(source, "memory.closure", {
+      options.log(source, "memory.closure", {
         sessionId: snapshot.sessionId,
         skipped: plan.reason,
         freshCount: plan.window.fresh.length,
@@ -235,7 +236,7 @@ export async function runDetachedMemoryClosure(
         assertCurrent,
       );
     }
-    dlog(source, "memory.closure", {
+    options.log(source, "memory.closure", {
       sessionId: snapshot.sessionId,
       anchor: window.anchor,
       freshCount: window.fresh.length,
@@ -282,7 +283,7 @@ export async function runDetachedMemoryClosure(
         },
       }),
     );
-    if (consolidated) dlog(source, "memory.consolidated", { sessionId: snapshot.sessionId });
+    if (consolidated) options.log(source, "memory.consolidated", { sessionId: snapshot.sessionId });
   });
   return attempted;
 }

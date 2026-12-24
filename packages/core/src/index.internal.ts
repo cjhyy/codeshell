@@ -684,3 +684,4 @@ export {
 export { usageOwnerFor, withSessionHelperTrace } from "./model-traces/helper-trace.js";
 export { claimBusinessCommit } from "./runtime/commit-permit.js";
 export { resolveNoRepoCwd } from "./session/no-repo-cwd.js";
+export { runDetachedMemoryClosure } from "./engine/detached-memory-closure.js";

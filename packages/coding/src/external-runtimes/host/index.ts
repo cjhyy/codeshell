@@ -5,7 +5,6 @@
  * It never imports Desktop, Electron, the Host/Server packages or Mimi. The
  * loading Host passes those in as interfaces and installs the log sink.
  */
-export { runDetachedMemoryClosure } from "./detached-memory-closure.js";
 export {
   askUserApprovalRequest,
   type ExternalApprovalDecision,
@@ -162,7 +161,6 @@ export {
   AUTOMATION_READ_ONLY_TOOLS,
   ExternalRuntimeToolPresets,
   type ExternalMimiSessionsRead,
-  type ExternalRuntimeToolPreset,
 } from "./external-runtime-tool-presets.js";
 export {
   createExternalRuntimeToolSurface,

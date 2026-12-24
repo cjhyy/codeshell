@@ -49,6 +49,11 @@ export { ErrorCodes, USER_DECISION_TIMEOUT_MS } from "./protocol/types.js";
 export { recommendedAnswer } from "./protocol/user-decision-lifecycle.js";
 export { backgroundShellManager } from "./runtime/background-shell.js";
 export { claimBusinessCommit } from "./runtime/commit-permit.js";
+export {
+  EXTERNAL_MEMORY_CACHE_PURPOSE_PREFIX,
+  resolveExternalMemoryModel,
+  runDetachedMemoryClosure,
+} from "./engine/detached-memory-closure.js";
 export { runDreamConsolidation } from "./services/dream-consolidation.js";
 export {
   MEMORY_CLOSURE_IDLE_MS,
