@@ -1,6 +1,5 @@
 import {
   mimiChatRows,
-  type MimiChatAttachment,
   type MimiChatDelivery,
   type MimiChatEntry,
   type MimiChatView,
@@ -33,6 +32,9 @@ export interface PetChatImage {
   mime?: string;
   cwd: string | null;
   sessionId?: string;
+  /** The chat row that carries the image. A file outside a Session's own
+   * attachments is read through that row. */
+  seq?: number;
 }
 
 export interface PetChatFile {
@@ -129,7 +131,7 @@ function attachmentPathContext(path: string): { cwd: string | null; sessionId?: 
   };
 }
 
-function media(attachments: readonly MimiChatAttachment[] = []) {
+function media({ attachments = [], seq }: Pick<MimiChatEntry, "attachments" | "seq">) {
   const images: PetChatImage[] = [];
   const files: PetChatFile[] = [];
   for (const item of attachments) {
@@ -139,6 +141,7 @@ function media(attachments: readonly MimiChatAttachment[] = []) {
         name: item.name,
         ...(item.mime && { mime: item.mime }),
         ...attachmentPathContext(item.path),
+        seq,
       });
     else files.push({ path: item.path, name: item.name });
   }
@@ -151,7 +154,7 @@ function entryRow(
   sourceLabel: (from: string) => string | undefined,
   referenceInputs: ReadonlyMap<string, PetChatReferenceInput> | undefined,
 ): PetChatRow {
-  const base = { id: entry.id, text: entry.text, ...media(entry.attachments) };
+  const base = { id: entry.id, text: entry.text, ...media(entry) };
   if (entry.who === "you") {
     const source = entry.from ? sourceLabel(entry.from) : undefined;
     const referenceStatus = referenceInputs?.get(entry.id)?.status;

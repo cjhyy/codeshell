@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DesktopHostIdentity } from "../../shared/desktop-host-protocol.js";
@@ -7,6 +7,7 @@ import { kernelDecisionLog } from "../../host/composition/approval-log.js";
 import { HostApprovalState } from "./approval-state.js";
 import { sessionRunAdmissions } from "./session-run-admission.js";
 import { ErrorCodes, SessionManager } from "@cjhyy/code-shell-core";
+import { unassignedSessionProject } from "@cjhyy/code-shell-core/session-v2";
 import { SessionCommandQueue, SessionV2Directory } from "@cjhyy/code-shell-host/session-v2";
 import { SessionCreation } from "./session-creation.js";
 import { bindHostWorker } from "./host-worker.js";
@@ -104,9 +105,12 @@ async function startWorker(
         params: { emit: { jsonrpc: "2.0", method: "agent/approvalRequest", params } },
       }, () => {});
     },
-    write(line: string) {
+    write(line: string, extra: object = {}) {
       for (const listener of listeners)
-        listener({ data: { type: "write", generation: 1, line, userInput: true }, ports: [] });
+        listener({
+          data: { type: "write", generation: 1, line, userInput: true, ...extra },
+          ports: [],
+        });
     },
   };
 }
@@ -599,6 +603,84 @@ test("an admitted creation is scoped to its Run and registration recovery preced
   }
   worker.observeSessionCreation(receipt);
   expect(calls).toHaveLength(3);
+});
+
+test("a Session Mimi's delegation creates is registered, in or out of a project", async () => {
+  const home = mkdtempSync(join(tmpdir(), "host-delegated-"));
+  cleanup.push(() => rmSync(home, { recursive: true, force: true }));
+  const root = join(home, "sessions");
+  const cwd = join(home, "project");
+  const noRepo = join(home, "no-repo");
+  for (const path of [cwd, noRepo]) mkdirSync(path);
+  const project = { projectId: "mounted", mainRootId: "primary" };
+  const directory = new SessionV2Directory(join(home, "directory"), root, noRepo);
+  cleanup.push(() => directory.close());
+  const sessions = new SessionManager(root);
+  const creation = new SessionCreation(
+    async (input) => directory.commitCreation(input),
+    sessions,
+    (path) => (path === cwd ? project : undefined),
+    () => noRepo,
+  );
+  const registration = creation.workbench({
+    directory: join(home, "private"),
+    hostId: async () => directory.hostId,
+    authorize: async () => {
+      throw Error("not a retry");
+    },
+  });
+  const settled = new Map<string, () => void>();
+  const worker = await startWorker({
+    approvalAccepted() {},
+    observeMobileRun: (_id, sessionId) => () => settled.get(sessionId)!(),
+    sessionRegistration: {
+      ...registration,
+      async recover(scope, proof) {
+        // Stand in for the Core which created the Session with the private nonce.
+        sessions.create(
+          proof.cwd,
+          "local",
+          "fixture",
+          scope.sessionId,
+          null,
+          "desktop",
+          "work",
+          false,
+          undefined,
+          {
+            capture: true,
+            project: proof.cwd === cwd ? project : undefined,
+            proof: { id: proof.proofId, origin: "desktop", runtime: "native" },
+          },
+        );
+        return registration.recover(scope, proof);
+      },
+    },
+  });
+  const run = async (sessionId: string, params: object, creates?: object) => {
+    const done = new Promise<void>((resolve) => settled.set(sessionId, resolve));
+    worker.write(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: "run-" + sessionId,
+        method: "agent/run",
+        params: { sessionId, task: "look", clientMessageId: "c-" + sessionId, ...params },
+      }),
+      { mobileChat: true, ...(creates && { creates }) },
+    );
+    await done;
+  };
+  await run("pet-work-a", { cwd: noRepo }, { model: "local" });
+  await run("pet-work-b", { cwd, projectId: "mounted", rootId: "primary" }, {});
+  await run("phone-turn", { cwd: noRepo });
+  expect(directory.registeredProject("pet-work-a")).toBe(unassignedSessionProject);
+  expect(directory.registeredProject("pet-work-b")).toBe("mounted");
+  expect(directory.registeredProject("phone-turn")).toBeFalsy();
+  expect(
+    directory.sessionRecord({ hostId: directory.hostId, sessionId: "pet-work-a" }, [
+      unassignedSessionProject,
+    ]),
+  ).toMatchObject({ settings: { model: "local" }, source: { origin: "desktop" } });
 });
 
 test("a restarted workbench retries only the admitted creation before dispatching the next turn", async () => {

@@ -116,6 +116,18 @@ export function bindHostWorker(
       void close();
     }
   };
+  /** The reply waits until a Session its run created is in the directory. */
+  async function confirmCreation(requestId: string | number) {
+    const admitted = workbenchRuns.get(requestId);
+    const handler = observers.sessionRegistration;
+    if (!admitted || !handler || (await admitted.registration)) return;
+    const { sessionId, projectId, creation } = admitted;
+    try {
+      await handler.recover({ sessionId, projectId }, creation);
+    } catch (error) {
+      handler.failed(error);
+    }
+  }
   function checkNativeWrite(method: unknown, params: unknown) {
     if (
       method === "agent/admittedGoalControl" &&
@@ -433,6 +445,10 @@ export function bindHostWorker(
               displayText?: string;
               clientMessageId?: string;
               attachments?: InputAttachmentMeta[];
+              cwd?: string;
+              projectId?: string;
+              rootId?: string;
+              captureSessionV2Creation?: string;
             }
           | undefined;
         const sessionId = params?.sessionId;
@@ -445,7 +461,24 @@ export function bindHostWorker(
           typeof params.clientMessageId === "string" &&
           observers.observeMobileRun
         ) {
-          const release = observers.observeMobileRun(frame.id, sessionId, {
+          const requestId = frame.id;
+          if (message.creates && observers.sessionRegistration && typeof params.cwd === "string") {
+            // Main has resolved the project of this turn. A folder outside every
+            // project keeps no directory row: its registration is refused.
+            const projectId = params.projectId ?? unassignedSessionProject;
+            const creation = {
+              sessionId,
+              projectId,
+              rootId: params.rootId ?? unassignedSessionProject,
+              settings: message.creates,
+              proofId: randomUUID(),
+              mount: creationMount(params.cwd),
+              cwd: params.cwd,
+            };
+            params.captureSessionV2Creation = creation.proofId;
+            workbenchRuns.set(requestId, { sessionId, projectId, creation });
+          }
+          const release = observers.observeMobileRun(requestId, sessionId, {
             type: "session_user_message",
             sessionId,
             // A Mimi delegation's task begins with a model-only brief.
@@ -463,15 +496,21 @@ export function bindHostWorker(
           // the asynchronous journal and must be published before the view expires.
           void core
             .request("agent/run", frame.params, {
-              id: frame.id,
+              id: requestId,
               timeoutMs: 0,
               failFast: true,
               settleOnExit: true,
               consume: false,
               meta: { origin: "mobile", producer: "mobile-chat" },
             })
-            .then(() => observers.output?.drain())
-            .finally(release);
+            .then(async () => {
+              await observers.output?.drain();
+              await confirmCreation(requestId);
+            })
+            .finally(() => {
+              workbenchRuns.delete(requestId);
+              release();
+            });
         } else core.sendLine(message.line);
       }
     }
@@ -718,20 +757,7 @@ export function bindHostWorker(
           meta: { origin: "renderer", producer: "agent:msg" },
         });
         await observers.output?.drain();
-        const admitted = workbenchRuns.get(admission.id);
-        if (admitted && observers.sessionRegistration && !(await admitted.registration)) {
-          try {
-            await observers.sessionRegistration.recover(
-              {
-                sessionId: admitted.sessionId,
-                projectId: admitted.projectId,
-              },
-              admitted.creation,
-            );
-          } catch (error) {
-            observers.sessionRegistration.failed(error);
-          }
-        }
+        await confirmCreation(admission.id);
       } finally {
         if (privateRun) privateRuns.delete(privateRun);
         acceptances.delete(admission.id);

@@ -247,6 +247,8 @@ const expectedRuntimeExportsByPartition = {
     "asyncAgentRegistry",
     "backgroundJobRegistry",
     "backgroundShellManager",
+    "endedShell",
+    "readShellTail",
     "listBackgroundWorkForUI",
     "isBackgroundWorkChange",
     "observeBackgroundWorkChange",

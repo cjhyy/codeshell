@@ -274,6 +274,51 @@ describe("Mimi chat interactions", () => {
     expect(renderedText(container)).not.toContain("已排队");
   });
 
+  test("an image Mimi sent from a work folder shows in her chat", async () => {
+    const path = "/no-repo/mac-desktop.png";
+    const asked: unknown[] = [];
+    api.readChat = async () => ({
+      petSessionId: "pet-input-test",
+      hasMore: false,
+      entries: [
+        {
+          id: "closure",
+          who: "mimi",
+          kind: "text",
+          text: "截图来了",
+          at: 1,
+          seq: 7,
+          rev: 7,
+          attachments: [{ kind: "image", name: "mac-desktop.png", path, mime: "image/png" }],
+        },
+      ],
+    });
+    api.readChatImage = async (input) => {
+      asked.push(input);
+      return "data:image/png;base64,AA==";
+    };
+    await act(async () => {
+      root.render(
+        <PetStateProvider api={api}>
+          <PetChatHost
+            defaultProjectPath={null}
+            defaultModelKey={null}
+            modelOptions={[]}
+            onOpenSession={() => {}}
+          />
+        </PetStateProvider>,
+      );
+      await flushMicrotasks();
+    });
+    await act(async () => flushMicrotasks());
+    expect(asked[0]).toEqual({ seq: 7, path });
+    const shown = elements(container, "IMG").filter(
+      (node) => propsOf(node).alt === "mac-desktop.png",
+    );
+    expect(shown.length).toBeGreaterThan(0);
+    expect(propsOf(shown[0]!).src).toBe("data:image/png;base64,AA==");
+  });
+
   test("moving Mimi reports and opens the pending approval before its catalog row loads", async () => {
     const snapshot = await api.getSnapshot();
     snapshot.pending.push({

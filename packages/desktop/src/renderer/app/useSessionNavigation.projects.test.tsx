@@ -2,6 +2,7 @@ import { workbenchDirectory as view } from "../workbenchDirectory";
 import { addFixtureRow, directoryProject, directoryRow } from "../test-utils/directory.fixture";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { act, useRef, useState } from "react";
+import { createRoot } from "react-dom/client";
 import type { LocalProject } from "../../preload/project-authority-types";
 import {
   loadProjects,
@@ -12,6 +13,7 @@ import {
 } from "../projects";
 import { bucketKey, type SessionIndex } from "../transcripts";
 import { ensureMiniDom, flushMicrotasks, renderHook } from "../test-utils/renderHook";
+import { ToastProvider, useToastHistory } from "../ui/ToastProvider";
 import { useTrackedProjects } from "./useTrackedProjects";
 import { useProjectRegistrySync } from "./useProjectRegistrySync";
 import { useSessionNavigation } from "./useSessionNavigation";
@@ -400,6 +402,36 @@ describe("project picker and registry synchronization", () => {
     expect(traceTargets).toEqual([{ sessionId: undefined, traceId: "unbound-run" }]);
     expect(hook.result.current.activeProjectId).toBeNull();
     expect(hook.result.current.sessionIndices).toEqual({});
+  });
+
+  test("opening a Session the directory does not hold says so", async () => {
+    let open!: () => Promise<void>;
+    let notices: Array<{ message: string }> = [];
+    function Probe() {
+      const navigation = useHarness();
+      notices = useToastHistory()?.history ?? [];
+      open = () =>
+        navigation.handleOpenAutomationDiskSession({
+          id: "pet-work-missing",
+          engineSessionId: "pet-work-missing",
+          cwd: "",
+          title: "截图",
+          updatedAt: 2,
+        });
+      return null;
+    }
+    const root = createRoot(document.createElement("div"));
+    await act(async () => {
+      root.render(
+        <ToastProvider>
+          <Probe />
+        </ToastProvider>,
+      );
+      await flushMicrotasks();
+    });
+    await act(async () => open());
+    expect(notices.map((item) => item.message)).toEqual(["原会话已不存在或不可打开"]);
+    await act(async () => root.unmount());
   });
 
   test("keeps local selection mutations synchronous when no runtime guard is supplied", async () => {

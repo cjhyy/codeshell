@@ -344,6 +344,8 @@ export {
   BackgroundShellManager,
   type BgShell,
   type BgShellStatus,
+  endedShell,
+  readShellTail,
 } from "./runtime/background-shell.js";
 export { ENV_DENY_REGEX, ENV_ALLOWLIST } from "./runtime/spawn-common.js";
 export {

@@ -57,7 +57,10 @@ function outcome(item: Tool | Agent) {
 }
 function outcomeLabel(t: ReturnType<typeof useT>["t"], item: Tool | Agent) {
   const code = item.type === "commandExecution" ? (item.exitCode ?? "?") : "?";
-  return t(`sessionItems.${outcome(item)}`, { code });
+  const key = outcome(item);
+  // Background work that ended early was stopped, whoever or whatever stopped it.
+  if (key === "cancelled" && item.background) return t("sessionItems.interrupted");
+  return t(`sessionItems.${key}`, { code });
 }
 function dot(key: ReturnType<typeof outcome>): Status {
   return key === "completed"
@@ -108,7 +111,7 @@ export function Work({ item, listed }: { item: Tool | Agent; listed?: boolean })
     tree?.disposition && t(`sessionItems.${tree.disposition}`),
   ].filter(Boolean);
   return notes.length ? (
-    <div className="px-2 py-1 text-xs text-muted-foreground [overflow-wrap:anywhere]">
+    <div className="px-3 pb-2 text-xs text-muted-foreground [overflow-wrap:anywhere]">
       {notes.join(" · ")}
     </div>
   ) : null;
@@ -454,7 +457,7 @@ export function SubAgent({ item, children }: { item: Agent; children: React.Reac
           <>
             <Work item={item} />
             {item.changedFileCount !== undefined && (
-              <p className="px-2 py-1 text-muted-foreground">
+              <p className="px-3 pb-2 text-muted-foreground">
                 {t("msg.files.editedCount", { count: item.changedFileCount })}
               </p>
             )}

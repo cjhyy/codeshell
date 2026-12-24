@@ -375,7 +375,9 @@ export function useSessionNavigation({
       onOpenTrace(run.sessionId ?? undefined, run.runId);
   };
   const openAutomationDiskSession = async (session: DiskSessionMeta) => {
-    await openHistorySession(session.engineSessionId);
+    // Without a word, a Session the directory does not hold looks like a dead click.
+    if ((await openHistorySession(session.engineSessionId)) === "unavailable")
+      toast({ message: t("pet.navigation.notFound"), variant: "error" });
   };
 
   return {

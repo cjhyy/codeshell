@@ -506,9 +506,10 @@ export function Sidebar({
               />
             ))}
 
-            {noRepoSessions.length > 0 && (
+            {(orderedProjects.length > 0 || noRepoSessions.length > 0) && (
               <NoRepoSection
                 sessions={noRepoSessions}
+                onNewChat={() => onNewConversationForProject(null)}
                 activeSessionId={activeProjectId === null ? activeSessionId : null}
                 statusFor={(sid) => sessionStatuses?.[bucketKey(null, sid)]}
                 backgroundCounts={backgroundCounts}
@@ -1243,12 +1244,14 @@ export function ProjectGroup({
 }
 
 /**
- * No-repo "对话" section pinned at the bottom of the projects list.
+ * No-repo "对话" section pinned at the bottom of the projects list. It stays
+ * when it is empty, so archiving the last one does not make the group vanish.
  * Sessions here ran without a cwd; we render them flat (no folder
  * chrome) so users distinguish them at a glance from project sessions.
  */
-function NoRepoSection({
+export function NoRepoSection({
   sessions,
+  onNewChat,
   activeSessionId,
   statusFor,
   backgroundCounts,
@@ -1258,6 +1261,7 @@ function NoRepoSection({
   onArchiveSession,
 }: {
   sessions: SessionSummary[];
+  onNewChat: () => void;
   activeSessionId: string | null;
   statusFor: (sid: string) => SessionStatus | undefined;
   backgroundCounts?: Readonly<Record<string, number>>;
@@ -1267,12 +1271,27 @@ function NoRepoSection({
   onArchiveSession: (sid: string) => void;
 }) {
   const { t } = useT();
-  if (sessions.length === 0) return null;
   return (
-    <div className="mt-2">
-      <div className="px-2 pb-2 pt-1 text-[11px] font-semibold tracking-wide text-muted-foreground">
-        {t("sidebar.conversations")}
+    <div className="mt-2" data-no-repo-section="">
+      <div className="flex items-center justify-between pb-1 pl-2">
+        <span className="text-[11px] font-semibold tracking-wide text-muted-foreground">
+          {t("sidebar.conversations")}
+        </span>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          className="size-7 text-muted-foreground"
+          onClick={onNewChat}
+          aria-label={t("sidebar.newWithoutProject")}
+          title={t("sidebar.newWithoutProject")}
+        >
+          <PenSquare size={14} />
+        </Button>
       </div>
+      {sessions.length === 0 && (
+        <p className="px-2 py-1 text-xs text-muted-foreground">{t("sidebar.noConversations")}</p>
+      )}
       <ul className="space-y-0.5">
         {sessions.map((s) => (
           <SessionRow

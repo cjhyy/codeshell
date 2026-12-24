@@ -1,5 +1,6 @@
 import type { AudienceOutput, OutputAudiences } from "../../shared/output-audiences.js";
 import type { IpcMainEvent } from "electron";
+import type { SessionSettingChoices } from "@cjhyy/code-shell-core/session-v2";
 import type {
   HostWorkerRequest,
   ExternalWorkbenchRequest,
@@ -52,7 +53,15 @@ export type WorkerCommand =
   | { type: "output"; call: number; command: OutputMutation }
   | { type: "snapshot"; call: number; sessionId: string; sinceSeq: number }
   | { type: "start"; generation: number; cwd: string; env: NodeJS.ProcessEnv }
-  | { type: "write"; generation: number; line: string; mobileChat?: true; userInput?: true }
+  | {
+      type: "write";
+      generation: number;
+      line: string;
+      mobileChat?: true;
+      userInput?: true;
+      /** A Host turn that creates its Session, with the Session's initial choices. */
+      creates?: SessionSettingChoices;
+    }
   | {
       type: "request";
       generation: number;

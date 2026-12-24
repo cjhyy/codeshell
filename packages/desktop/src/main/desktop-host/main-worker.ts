@@ -392,7 +392,12 @@ export class DesktopHostWorkerClient implements DesktopWorkerDriver {
     return this.writeLine(line, false);
   }
 
-  private writeLine(line: string, mobileChat: boolean, userInput = false): boolean {
+  private writeLine(
+    line: string,
+    mobileChat: boolean,
+    userInput = false,
+    creates?: WorkerFrameMeta["creates"],
+  ): boolean {
     return (
       !!this.active &&
       this.dispatchInput(line, () =>
@@ -402,6 +407,7 @@ export class DesktopHostWorkerClient implements DesktopWorkerDriver {
           line,
           ...(mobileChat && { mobileChat: true }),
           ...(userInput && { userInput: true }),
+          ...(creates && { creates }),
         }),
       )
     );
@@ -413,6 +419,7 @@ export class DesktopHostWorkerClient implements DesktopWorkerDriver {
       prepared?.line ?? line,
       (meta.origin === "mobile" || meta.origin === "host") && meta.mirrorMobileChat === true,
       true,
+      meta.origin === "host" ? meta.creates : undefined,
     );
   }
 

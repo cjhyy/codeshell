@@ -12,12 +12,18 @@ import { useAnchoredLayoutChange } from "../../chat/TranscriptScrollContext";
 type Identity = Pick<SessionDirectoryEntry, "hostId" | "projectId" | "sessionId">;
 type Target<T extends SessionItem["type"]> = Identity & { item: SessionItemOf<T> };
 type Waiter = { request: NonNullable<ReturnType<SessionView["action"]>> };
-type UserAttachment = NonNullable<SessionItemOf<"userMessage">["attachments"]>[number];
+export type UserAttachment = NonNullable<SessionItemOf<"userMessage">["attachments"]>[number];
 export interface SessionMessageActions {
   contextSelection?: import("../../contextSelection").ContextSelectionActions;
   browser?: import("./browserActions").BrowserPeer;
   onExtendGoal?(opts: import("../GoalProgressView").GoalExtendOpts): void;
   onAttachment?(target: Target<"userMessage"> & { attachment: UserAttachment }): void;
+  /** A small preview of an image attachment; undefined when it cannot be shown. */
+  thumbnail?(
+    target: Target<"userMessage"> & { attachment: UserAttachment },
+    tile: { width: number; height: number },
+    wanted: () => boolean,
+  ): Promise<string | undefined>;
   onQuestion?(target: Target<"question"> & Waiter): void;
   onApproval?(target: Target<"approval"> & Waiter): void;
   onReview?(target: Target<"fileChange"> & { path: string }): void;
@@ -88,6 +94,7 @@ export function Disclosure({
   preview,
   action,
   foot,
+  empty = false,
 }: {
   /** A label may leave out what its open body already shows. */
   label: React.ReactNode | ((open: boolean) => React.ReactNode);
@@ -102,6 +109,8 @@ export function Disclosure({
   action?: React.ReactNode;
   /** Always visible inside the frame, open or closed. */
   foot?: React.ReactNode;
+  /** Nothing to open: keep the row, offer no control. */
+  empty?: boolean;
 }) {
   const id = React.useId(),
     [open, set] = useState(initial);
@@ -122,23 +131,29 @@ export function Disclosure({
     >
       {!plain && (
         <div className="flex min-w-0 items-center">
-          <button
-            className="flex min-h-8 min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring/60"
-            type="button"
-            aria-expanded={open}
-            aria-controls={id}
-            data-disclosure={kind}
-            onClick={(e) => {
-              anchor(e.currentTarget, () => set(!open));
-            }}
-          >
-            <ChevronRight
-              aria-hidden
-              size={12}
-              className={"shrink-0 text-muted-foreground" + (open ? " rotate-90" : "")}
-            />
-            {typeof label === "function" ? label(open) : label}
-          </button>
+          {empty ? (
+            <div className="flex min-h-8 min-w-0 flex-1 items-center gap-2 py-1.5 pl-7 pr-2">
+              {typeof label === "function" ? label(false) : label}
+            </div>
+          ) : (
+            <button
+              className="flex min-h-8 min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring/60"
+              type="button"
+              aria-expanded={open}
+              aria-controls={id}
+              data-disclosure={kind}
+              onClick={(e) => {
+                anchor(e.currentTarget, () => set(!open));
+              }}
+            >
+              <ChevronRight
+                aria-hidden
+                size={12}
+                className={"shrink-0 text-muted-foreground" + (open ? " rotate-90" : "")}
+              />
+              {typeof label === "function" ? label(open) : label}
+            </button>
+          )}
           {action && <span className="flex shrink-0 items-center pr-1">{action}</span>}
         </div>
       )}
@@ -153,7 +168,7 @@ export function Disclosure({
               : "min-w-0 space-y-2 px-3 pb-3"
         }
       >
-        {(plain || open) && children}
+        {!empty && (plain || open) && children}
       </div>
       {!open && preview}
       {foot}

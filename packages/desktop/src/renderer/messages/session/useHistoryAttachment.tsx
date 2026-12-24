@@ -8,13 +8,11 @@ import {
   workbenchClient,
 } from "../../session-connection";
 import type { SessionMessageActions } from "./scope";
+import { PREVIEW } from "./UserAttachment";
 
 type Open = NonNullable<SessionMessageActions["onAttachment"]>;
+type Thumbnail = NonNullable<SessionMessageActions["thumbnail"]>;
 type Target = Parameters<Open>[0];
-// Raster types an <img> decodes without running content. Anything else,
-// SVG included, is only saved as a file through the registered-original route.
-const PREVIEW = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
-
 function dataUrl(mime: string, bytes: Uint8Array) {
   let binary = "";
   for (let i = 0; i < bytes.length; i += 0x8000)
@@ -34,13 +32,79 @@ async function decodes(src: string) {
   }
 }
 
+/** Decode at most once and keep only pixels the tile can show on a dense screen. */
+export async function shrink(mime: string, bytes: Uint8Array, tile: Parameters<Thumbnail>[1]) {
+  const bitmap = await createImageBitmap(new Blob([bytes as BlobPart], { type: mime }));
+  try {
+    const scale = Math.min(
+      1,
+      Math.max((2 * tile.width) / bitmap.width, (2 * tile.height) / bitmap.height),
+    );
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+    canvas.getContext("2d")!.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL("image/webp", 0.85);
+  } finally {
+    bitmap.close();
+  }
+}
+
+type Client = NonNullable<ReturnType<typeof workbenchClient>>;
+/** True while the connection, the view and the Item that showed the attachment are unchanged. */
+function binding(client: Client | undefined, target: Target) {
+  const { hostId, projectId, sessionId, item, attachment } = target;
+  const connection = client?.hello,
+    view = client?.current;
+  if (!client || !connection || !view) return;
+  const valid = () => {
+    const session = view.state.session;
+    return (
+      client.hello === connection &&
+      client.current === view &&
+      connection.hostId === hostId &&
+      session?.hostId === hostId &&
+      session.sessionId === sessionId &&
+      session.projectId === projectId &&
+      view.state.items.some(
+        (row) =>
+          row.type === "userMessage" &&
+          row.turnId === item.turnId &&
+          row.itemId === item.itemId &&
+          !!row.attachments?.some(
+            (a) => same(a, attachment) && a.attachmentId === attachment.attachmentId,
+          ),
+      )
+    );
+  };
+  return {
+    connection,
+    valid,
+    address: {
+      hostId,
+      sessionId,
+      turnId: item.turnId,
+      itemId: item.itemId,
+      attachmentId: attachment.attachmentId,
+    },
+  };
+}
+const same = (
+  a: { name: string; mime: string; size: number },
+  b: { name: string; mime: string; size: number },
+) => a.name === b.name && a.mime === b.mime && a.size === b.size;
+
 /**
  * Open a history attachment of the selected workbench Session on demand.
  * Each click binds the connection, the view and the Item that showed it.
  * A later click, a switch, a reconnect, a revocation or unmounting drops
  * the earlier result and releases the preview.
  */
-export function useHistoryAttachment(): { onAttachment?: Open; view: React.ReactNode } {
+export function useHistoryAttachment(): {
+  onAttachment?: Open;
+  thumbnail?: Thumbnail;
+  view: React.ReactNode;
+} {
   const { t } = useT();
   const toast = useToast();
   // Server-rendered and non-workbench surfaces have no desktop session bridge.
@@ -74,37 +138,39 @@ export function useHistoryAttachment(): { onAttachment?: Open; view: React.React
       ? (target: Target) => void open(target)
       : undefined;
 
-  async function open({ hostId, projectId, sessionId, item, attachment }: Target) {
-    const connection = client?.hello,
-      view = client?.current;
-    if (!client || !connection || !view) return;
+  // One original at a time: a long picture history must not crowd out other reads.
+  const queue = useRef<Promise<unknown>>(Promise.resolve());
+  const thumbnail = React.useCallback<Thumbnail>(
+    (target, tile, wanted) => {
+      const read = async () => {
+        const bound = wanted() ? binding(client, target) : undefined;
+        if (!bound?.valid()) return;
+        try {
+          const reply = await readWorkbenchAttachment(bound.connection, bound.address);
+          if (!wanted() || !bound.valid() || reply.status !== "ok") return;
+          if (!same({ ...reply, size: reply.bytes.byteLength }, target.attachment)) return;
+          const src = await shrink(reply.mime, reply.bytes, tile);
+          return bound.valid() ? src : undefined;
+        } catch {
+          // The row keeps the file name, and a click still reports the reason.
+        }
+      };
+      const next = queue.current.then(read);
+      queue.current = next;
+      return next;
+    },
+    // A new connection gives rows that are still waiting a fresh attempt.
+    [client, hello],
+  );
+
+  async function open(target: Target) {
+    const { attachment } = target;
+    const bound = binding(client, target);
+    if (!bound) return;
+    const { connection, valid, address } = bound;
     const token = ++click.current;
     show(undefined);
     setOpening(false);
-    const valid = () => {
-      const session = view.state.session;
-      return (
-        client.hello === connection &&
-        client.current === view &&
-        connection.hostId === hostId &&
-        session?.hostId === hostId &&
-        session.sessionId === sessionId &&
-        session.projectId === projectId &&
-        view.state.items.some(
-          (row) =>
-            row.type === "userMessage" &&
-            row.turnId === item.turnId &&
-            row.itemId === item.itemId &&
-            !!row.attachments?.some(
-              (a) =>
-                a.attachmentId === attachment.attachmentId &&
-                a.name === attachment.name &&
-                a.mime === attachment.mime &&
-                a.size === attachment.size,
-            ),
-        )
-      );
-    };
     const current = () => click.current === token && valid();
     if (!current()) return;
     const preview = PREVIEW.has(attachment.mime);
@@ -119,13 +185,6 @@ export function useHistoryAttachment(): { onAttachment?: Open; view: React.React
         ),
         variant: "error",
       });
-    const address = {
-      hostId,
-      sessionId,
-      turnId: item.turnId,
-      itemId: item.itemId,
-      attachmentId: attachment.attachmentId,
-    };
     setOpening(true);
     try {
       if (!preview) {
@@ -147,11 +206,7 @@ export function useHistoryAttachment(): { onAttachment?: Open; view: React.React
       const reply = await readWorkbenchAttachment(connection, address);
       if (!current()) return;
       if (reply.status !== "ok") return refused(reply.status);
-      if (
-        reply.name !== attachment.name ||
-        reply.mime !== attachment.mime ||
-        reply.bytes.byteLength !== attachment.size
-      ) {
+      if (!same({ ...reply, size: reply.bytes.byteLength }, attachment)) {
         toast({ message: t("sessionItems.attachmentFailed"), variant: "error" });
         return;
       }
@@ -169,6 +224,7 @@ export function useHistoryAttachment(): { onAttachment?: Open; view: React.React
 
   return {
     onAttachment,
+    thumbnail: onAttachment && thumbnail,
     view: (
       <>
         <span className="sr-only" role="status" data-attachment-opening={opening || undefined}>

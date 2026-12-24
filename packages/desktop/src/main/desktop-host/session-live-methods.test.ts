@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test";
-import type { StreamEvent } from "@cjhyy/code-shell-core";
+import { mkdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { codeShellHome, type StreamEvent } from "@cjhyy/code-shell-core";
 import { sessionV3 } from "@cjhyy/code-shell-core/session-v2";
 import { HostOutput } from "./host-output.js";
 import { StoredDesktopOutput, type OutputMutation } from "./stored-output.js";
@@ -434,3 +436,57 @@ test.each(["liveState", "verifyChanges", "sessions/changes", "sessions/open"])(
     expect(frames).toMatchObject([{ method: "host/streamResync" }]);
   },
 );
+
+test("reading a Session records the end of a background command whose owner died, and only of that one", async () => {
+  const f = await fixture();
+  const { server } = f.endpoints(f.adapter, true, true);
+  const frames: { method: string; params: Record<string, any> }[] = [];
+  const client = connect(server, 9, frames);
+  result(await client("initialize", hello));
+  const { sessionId } = f.address;
+  f.turn("one", "first", false);
+  const journal = new SessionOutputJournal(f.manager.getStorageDir(), sessionId, "one");
+  const shells = join(codeShellHome(), "bg-shells", sessionId);
+  mkdirSync(shells, { recursive: true });
+  try {
+    const ended = Date.now() - 3_600_000;
+    for (const id of ["bg_gone", "bg_unknown"]) {
+      journal.append({
+        type: "tool_use_start",
+        runId: "one",
+        timestamp: ended - 60_000,
+        toolCall: { id: "call-" + id, toolName: "Bash", args: { command: "watch " + id } },
+      } as StreamEvent);
+      journal.append({
+        type: "background_work_started",
+        runId: "one",
+        workId: id,
+        toolCallId: "call-" + id,
+        workKind: "shell",
+        description: id,
+        background: true,
+      } as StreamEvent);
+    }
+    journal.append({ type: "turn_complete", runId: "one", reason: "completed", text: "first" });
+    // Only the first left a log behind.
+    writeFileSync(join(shells, "bg_gone.log"), "last line");
+    utimesSync(join(shells, "bg_gone.log"), ended / 1000, ended / 1000);
+    const opened = sessionV3[open].result.parse(result(await client(open, f.address)));
+    result(
+      await client(sub, {
+        ...f.address,
+        since: opened.watermark,
+        incarnation: opened.incarnation,
+      }),
+    );
+    const settled = () =>
+      frames.filter((n) => n.method.endsWith("item/completed")).map((n) => n.params.item);
+    for (let i = 0; i < 200 && !settled().length; i++) await Bun.sleep(10);
+    expect(settled()).toMatchObject([{ workId: "bg_gone", cancelled: true }]);
+    expect(Math.abs(settled()[0].completedAt - ended)).toBeLessThan(2);
+    const again = sessionV3[open].result.parse(result(await client(open, f.address)));
+    expect(again.watermark).toBeGreaterThan(opened.watermark);
+  } finally {
+    rmSync(shells, { recursive: true, force: true });
+  }
+});

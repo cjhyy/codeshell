@@ -5,8 +5,9 @@ import { setSessionArchiveAuthority, sessionArchiveTime } from "../session-archi
 import { SessionDirectoryService } from "@cjhyy/code-shell-host/session-v2";
 import { workbenchDirectoryOperation } from "./workbench-directory.js";
 import { unassignedSessionProject } from "@cjhyy/code-shell-core/session-v2";
+import { adoptDelegatedSessions } from "./delegated-session-adoption.js";
 import { SessionTitles } from "./session-title.js";
-import { SessionCreation, type RuntimeConfirmation } from "./session-creation.js";
+import { mountedProject, SessionCreation, type RuntimeConfirmation } from "./session-creation.js";
 import { desktopQuickChats } from "./quick-chat-runtime.js";
 import { sessionV2Methods } from "./session-v2-methods.js";
 import { mobileSessionCommandAuthority } from "../mobile-remote/output-recovery-authority.js";
@@ -615,7 +616,7 @@ const sessionReads = sessionV2Methods(
   (channel, params, ctx) => server!.dispatchSessionInput(channel, params, ctx),
   {
     service: directoryService,
-    decisions: liveDecisions.decisions,
+    ...liveDecisions,
     releaseLiveWorkspace,
     reserve: reserveWorkbenchCommit,
     visibility: () => server!.sessionV2VisibilityRevision(),
@@ -1268,6 +1269,18 @@ parent.on("message", ({ data, ports }) => {
     resolveNoRepoCwd();
     parent.postMessage({ type: "ready" });
     startupMemory.schedule();
+    void adoptDelegatedSessions({
+      root: sessionsRoot(),
+      sessions: new SessionManager(),
+      registered: async (id) =>
+        !!(await (await storage).request<{ projectId: string | null }>("session-v2/registeredProject", id))?.projectId,
+      project: (cwd) =>
+        mountedProject(cwd)?.projectId ??
+        (getProjectStore().isNoRepoCwd(cwd) ? unassignedSessionProject : undefined),
+      register: async (input) => (await storage).request<boolean>("session-v2/register", input),
+      adopted: (id, project) =>
+        void sessionReadHostId().then((hostId) => directoryService.announce(hostId, project, id)),
+    }).catch((error) => console.warn("[Desktop Host] Delegated Session registration failed", error));
     return;
   }
 

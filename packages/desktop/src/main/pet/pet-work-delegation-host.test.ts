@@ -608,6 +608,33 @@ describe("PetWorkDelegationHost", () => {
     expect(fake.lines).toHaveLength(1);
   });
 
+  test("only a turn that creates its Session asks the Host to register it", async () => {
+    const fake = fakeBridge();
+    const host = new PetWorkDelegationHost({
+      bridge: fake.bridge,
+      noWorkspaceCwd: "/safe/no-repo",
+      admitRun: async (input) => ({
+        admission: {
+          permissionMode: "default",
+          modelExplicit: false,
+          settingsRevision: "1",
+          planMode: false,
+          ...(input.created && { creating: true as const, initial: { model: "chosen" } }),
+        },
+        assertCurrent: async () => {},
+      }),
+    });
+    await host.start({ clientMessageId: "pet:new", task: "look", workspacePath: null });
+    await host.start({
+      clientMessageId: "pet:again",
+      task: "again",
+      workspacePath: null,
+      targetSessionId: "work-login",
+    });
+    expect(fake.metas[0]).toMatchObject({ creates: { model: "chosen" } });
+    expect(fake.metas[1]).not.toHaveProperty("creates");
+  });
+
   test("continues a selected existing Session instead of minting a new one", async () => {
     const fake = fakeBridge();
     const host = new PetWorkDelegationHost({

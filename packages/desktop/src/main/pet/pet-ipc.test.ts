@@ -411,6 +411,7 @@ describe("registerPetIpc", () => {
           reads.push(input);
           return { petSessionId: "pet-one", entries: [], hasMore: false };
         },
+        image: async () => null,
       },
       windows: () => [],
     });
@@ -423,6 +424,66 @@ describe("registerPetIpc", () => {
     expect(() => read({}, {}, {})).toThrow("invalid Mimi chat read");
     dispose();
     expect(removed).toContain("pet:chat-read");
+  });
+
+  test("reads an image of Mimi's chat only when that row carries it", async () => {
+    const handlers = new Map<string, (event: unknown, ...args: unknown[]) => unknown>();
+    const opened: string[] = [];
+    registerPetIpc({
+      ipcMain: { handle: (channel, handler) => handlers.set(channel, handler), removeHandler() {} },
+      aggregator: {
+        getSnapshot: snapshot,
+        subscribe: () => () => {},
+        resolveNavigation: async () => ({ status: "not-found" }),
+      },
+      chat: {
+        // The newest row before the asked position, as the log answers.
+        read: async ({ beforeSeq }) => ({
+          petSessionId: "pet-one",
+          hasMore: false,
+          entries:
+            beforeSeq! > 7
+              ? [
+                  {
+                    id: "closure",
+                    who: "mimi",
+                    kind: "text",
+                    text: "截图",
+                    at: 1,
+                    seq: 7,
+                    rev: 7,
+                    attachments: [
+                      { kind: "image", name: "shot.png", path: "/w/shot.png" },
+                      { kind: "file", name: "notes.png", path: "/w/notes.png" },
+                    ],
+                  },
+                ]
+              : [],
+        }),
+        image: async (path) => {
+          opened.push(path);
+          return "data:image/png;base64,AA==";
+        },
+      },
+      windows: () => [],
+    });
+    const image = handlers.get("pet:chat-image")!;
+    expect(await image({}, { seq: 7, path: "/w/shot.png" })).toBe("data:image/png;base64,AA==");
+    for (const [seq, path] of [
+      [7, "/etc/other.png"],
+      [7, "/w/notes.png"],
+      [8, "/w/shot.png"],
+      [6, "/w/shot.png"],
+    ])
+      expect(await image({}, { seq, path })).toBeNull();
+    expect(opened).toEqual(["/w/shot.png"]);
+    for (const bad of [
+      undefined,
+      {},
+      { seq: "7", path: "/w/shot.png" },
+      { seq: 7, path: "/w/shot.png", petSessionId: "x" },
+    ])
+      expect(() => image({}, bad)).toThrow("invalid Mimi chat image");
   });
 
   test("exposes recoverable Session archive over its own validated IPC call", async () => {

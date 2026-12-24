@@ -22,6 +22,7 @@ import { bindWorkerOperations, type WorkerOperation } from "./worker-operation-c
 // pet projection, browser/credential intercepts, …) live in the caller via
 // the constructor callbacks and `subscribeLines`.
 
+import type { SessionSettingChoices } from "@cjhyy/code-shell-core/session-v2";
 import { spawn, type ChildProcess } from "node:child_process";
 import { createInterface } from "node:readline";
 
@@ -45,6 +46,11 @@ export interface WorkerFrameMeta {
    * delegations), so its output reaches workbenches only through this mirror.
    */
   mirrorMobileChat?: true;
+  /**
+   * Host only. This turn creates its Session, with these initial choices. The
+   * Desktop Host registers it, so every client can list and open it.
+   */
+  creates?: SessionSettingChoices;
 }
 
 export interface WorkerExitInfo {

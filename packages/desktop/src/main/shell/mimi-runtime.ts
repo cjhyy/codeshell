@@ -20,7 +20,8 @@ import { AgentBridge, resolveNoRepoCwd } from "../agent-bridge.js";
 import { nativeMimiFollowUps } from "../desktop-host/mimi-follow-ups-client.js";
 import { registerPetIpc } from "../pet/pet-ipc.js";
 import { connectMimiChatBroadcast } from "../pet/mimi-chat-broadcast.js";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { readImageDataUrl } from "../image-read-service.js";
 import { nativeMimiNoticeLedger } from "../desktop-host/mimi-notice-ledger-client.js";
 import { currentMimiRuleDocument } from "../desktop-host/mimi-rules-client.js";
 import type { MimiReplyRender } from "../../shared/mimi-gateway-turn.js";
@@ -121,6 +122,7 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
       publishGatewayControlEvent,
       listAllDiskSessions,
       archiveDiskSession,
+      inspectKnownReplyAttachments,
     } = options;
     const mimiRecords = nativeMimiRecords(
       desktopHost.callBusiness,
@@ -692,7 +694,14 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
           return { ok: true };
         },
       },
-      chat: { read: (input) => desktopHost.callBusiness("mimi/chat.read", input) },
+      chat: {
+        read: (input) => desktopHost.callBusiness("mimi/chat.read", input),
+        // The same folders and file rules Mimi may send from.
+        image: async (path) => {
+          const [file] = await inspectKnownReplyAttachments([path]).catch(() => []);
+          return file ? readImageDataUrl(file.path, { cwd: dirname(file.path) }) : null;
+        },
+      },
       windows: options.windows,
       ready: petInitialization,
     });

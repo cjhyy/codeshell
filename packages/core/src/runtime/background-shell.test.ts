@@ -244,7 +244,9 @@ describe("process group kill (难点2)", () => {
     await new Promise((res) => setTimeout(res, 100));
     expect(groupAlive(pgid)).toBe(false);
     expect(mgr.get(r.shellId)?.status).toBe("killed");
-    expect(notificationQueue.getSnapshot("sessA")).toHaveLength(0);
+    // The end is on record for the Session, without waking the model.
+    expect(notificationQueue.getSnapshot("sessA")).toHaveLength(1);
+    expect(notificationQueue.hasWakeableResults("sessA")).toBe(false);
   });
 
   test("kill is idempotent on already-exited shell", async () => {

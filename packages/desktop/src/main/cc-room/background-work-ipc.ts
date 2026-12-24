@@ -4,6 +4,7 @@ import type { BrowserWindow, IpcMain, IpcMainInvokeEvent } from "electron";
 import {
   findActiveBackgroundJobForExternalSession,
   markBackgroundJobInterruptedForUI,
+  readShellTail,
 } from "@cjhyy/code-shell-core/internal";
 import { createTaskInboxBackgroundHost } from "../task-inbox/task-inbox-background-host.js";
 import type { TaskInboxSourcesDeps } from "../task-inbox/task-inbox-sources.js";
@@ -75,6 +76,15 @@ export function registerBackgroundWorkIpc(
             return { ...entry, sourceSession: { ...entry.sourceSession, current } };
           }),
       };
+    },
+  );
+  // The log outlives the process that wrote it, so this also answers for
+  // finished commands and for ones another process runs.
+  ipcMain.handle(
+    "backgroundWork:shellTail",
+    async (event, sessionId: unknown, shellId: unknown) => {
+      requireWindow(event);
+      return (await readShellTail(requireId(sessionId), requireId(shellId))) ?? null;
     },
   );
   ipcMain.handle(

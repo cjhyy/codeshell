@@ -29,6 +29,12 @@ export function createBackgroundWorkApi<Info>(ipc: Pick<IpcRenderer, "invoke">) 
         items: Info[];
         shellDeliveries?: import("../shared/review").ShellDeliverySummary[];
       }>,
+    /** Latest output of a command, running or finished; null when none was kept. */
+    backgroundShellTail: (sessionId: string, shellId: string) =>
+      ipc.invoke("backgroundWork:shellTail", sessionId, shellId) as Promise<{
+        text: string;
+        truncated: boolean;
+      } | null>,
     cancelBackgroundJob: (sessionId: string, jobId: string, expectedStartedAt: number) =>
       ipc.invoke("backgroundWork:cancelJob", sessionId, jobId, expectedStartedAt) as Promise<{
         cancelled: boolean;

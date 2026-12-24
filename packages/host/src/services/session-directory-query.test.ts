@@ -296,7 +296,7 @@ test("列表只读已提交行，每次按当前可见性、设置及运行状�
 test("列表按可见项定页界，并列按 id，置顶组内按活动，游标绑定访问域、版本和筛选", async () => {
   const f = fixture();
   f.register("legacy", "a", false);
-  for (const id of ["a", "b", "c", "pet-work-hide", "secret"]) {
+  for (const id of ["a", "b", "c", "pet-work-d", "secret"]) {
     f.register(id);
     f.start(id, id, id === "c" ? 20 : 10);
   }
@@ -308,10 +308,9 @@ test("列表按可见项定页界，并列按 id，置顶组内按活动，游�
   const cursor = page.nextCursor!;
   expect(cursor).toBeTruthy();
   const next = await f.list({ cursor, limit: 5 });
-  expect(next.sessions.map((s) => s.sessionId)).toEqual(["c", "a"]);
+  expect(next.sessions.map((s) => s.sessionId)).toEqual(["pet-work-d", "c", "a"]);
   expect(next.nextCursor).toBeUndefined();
   expect(f.store.registeredProject("legacy")).toBeUndefined();
-  expect(f.store.registeredProject("pet-work-hide")).toBe("a");
   for (const params of [
     { cursor: cursor + "x" },
     { cursor, projectId: "b" },
@@ -324,7 +323,12 @@ test("列表按可见项定页界，并列按 id，置顶组内按活动，游�
   f.state.scope = "a";
   await f.meta("a", { pinned: true });
   await expect(f.list({ cursor })).rejects.toMatchObject({ code: -32021 });
-  expect((await f.list()).sessions.map((s) => s.sessionId)).toEqual(["a", "b", "c"]);
+  expect((await f.list()).sessions.map((s) => s.sessionId)).toEqual([
+    "a",
+    "b",
+    "pet-work-d",
+    "c",
+  ]);
 });
 
 test("首条展示正文按 Unicode 取 80 字，空展示不读取模型文本，标题四级回落", async () => {

@@ -97,7 +97,7 @@ export function recordDirectoryState(
   const row = db.get<Registration>("SELECT * FROM registered_sessions WHERE sessionId=?", [
     sessionId,
   ]);
-  const state = row && !sessionId.startsWith("pet-work-") ? current(row) : undefined;
+  const state = row ? current(row) : undefined;
   const next = row && state ? stateRow(row, state) : undefined;
   if (same(prior, next)) return;
   db.run("DELETE FROM directory_state WHERE sessionId=?", [sessionId]);
@@ -110,12 +110,7 @@ export function recordDirectoryState(
 /** Committed directory facts of one registration, or undefined when unproven. */
 export function directoryState(db: StorageDatabase, row: Registration) {
   const stored = readDirectoryState(db, row.sessionId);
-  if (
-    !stored ||
-    stored.incarnation !== row.incarnation ||
-    stored.projectId !== row.projectId ||
-    row.sessionId.startsWith("pet-work-")
-  )
+  if (!stored || stored.incarnation !== row.incarnation || stored.projectId !== row.projectId)
     return;
   return {
     rootId: stored.rootId,

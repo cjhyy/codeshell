@@ -8,6 +8,7 @@ import {
   type MobileRunBridge,
 } from "@cjhyy/code-shell-server/mobile-remote";
 import { markAttachmentsSent } from "@cjhyy/code-shell-server/storage";
+import type { WorkerFrameMeta } from "@cjhyy/code-shell-server/worker";
 import {
   isExternalRuntimeModelKey,
   normalizeExternalRuntimeModelKey,
@@ -307,6 +308,7 @@ export class PetWorkDelegationHost {
         // failed or its replay is incomplete. Completion belongs to the stream.
         acceptance = receipt ? { ok: true } : result;
       } else {
+        let creates: WorkerFrameMeta["creates"];
         const settings = await this.options.admitRun?.({
           sessionId,
           version: 3,
@@ -315,6 +317,7 @@ export class PetWorkDelegationHost {
           ...(!delegation.targetSessionId && { created: { mainRoot: cwd } }),
         });
         if (settings) {
+          if (settings.admission.creating) creates = settings.admission.initial ?? {};
           const fields = nativeHostRunFields(
             settings.admission,
             target?.binding.modelKey ?? undefined,
@@ -329,7 +332,12 @@ export class PetWorkDelegationHost {
           { id: runId, params },
           // The Work Session has no owning window. Mirror its output so the
           // workbench that shows it running also receives its completion.
-          { origin: "host", producer: "pet-work-delegation", mirrorMobileChat: true },
+          {
+            origin: "host",
+            producer: "pet-work-delegation",
+            mirrorMobileChat: true,
+            ...(creates && { creates }),
+          },
         );
       }
       if (!acceptance.ok) {

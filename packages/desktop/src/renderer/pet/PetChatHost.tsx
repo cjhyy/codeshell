@@ -100,22 +100,25 @@ function PetChatImagePreview({ image }: { image: PetChatImage }) {
   React.useEffect(() => {
     let active = true;
     setSrc(null);
-    if (!image.cwd)
-      return () => {
-        active = false;
-      };
-    void window.codeshell
-      .readImageDataUrl(image.path, {
-        cwd: image.cwd,
-        ...(image.sessionId ? { sessionId: image.sessionId } : {}),
-      })
-      .then((dataUrl) => {
+    const read = image.cwd
+      ? window.codeshell.readImageDataUrl(image.path, {
+          cwd: image.cwd,
+          ...(image.sessionId ? { sessionId: image.sessionId } : {}),
+        })
+      : image.seq !== undefined
+        ? window.codeshell.pet.readChatImage?.({ seq: image.seq, path: image.path })
+        : undefined;
+    // A file that is gone keeps its name.
+    void read?.then(
+      (dataUrl) => {
         if (active) setSrc(dataUrl);
-      });
+      },
+      () => {},
+    );
     return () => {
       active = false;
     };
-  }, [image.cwd, image.path, image.sessionId]);
+  }, [image.cwd, image.path, image.sessionId, image.seq]);
 
   if (!src) {
     return (

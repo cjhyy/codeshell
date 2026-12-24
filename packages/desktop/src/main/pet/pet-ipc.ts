@@ -21,7 +21,11 @@ import {
 import type { PetMemoryEntry } from "./pet-memory-store.js";
 import type { PetJournalEntry } from "./pet-journal-store.js";
 import { randomUUID } from "node:crypto";
-import type { MimiChatPage, MimiChatReadInput } from "../../shared/mimi-chat.js";
+import type {
+  MimiChatImageInput,
+  MimiChatPage,
+  MimiChatReadInput,
+} from "../../shared/mimi-chat.js";
 import { isPetChatModelKey } from "../../shared/pet-settings.js";
 import type { PetFollowUpControlRequest } from "../../shared/pet-follow-up-control.js";
 import type { PetFollowUpSummaryRow } from "./pet-follow-up-service.js";
@@ -39,6 +43,7 @@ export const PET_ACTIVE_SESSION_CHANNEL = "pet:set-active-session";
 export const PET_ATTENTION_RECEIPT_CHANNEL = "pet:attention-receipt";
 export const PET_CHAT_EVENT_CHANNEL = "pet:chat-event";
 export const PET_CHAT_READ_CHANNEL = "pet:chat-read";
+export const PET_CHAT_IMAGE_CHANNEL = "pet:chat-image";
 export const PET_WORK_INBOX_SNAPSHOT_CHANNEL = "pet:work-inbox-dismissed-get";
 export const PET_WORK_INBOX_UPDATE_CHANNEL = "pet:work-inbox-dismissed-update";
 export const PET_WORK_INBOX_EVENT_CHANNEL = "pet:work-inbox-dismissed-changed";
@@ -198,6 +203,19 @@ function parseMimiChatRead(value: unknown): MimiChatReadInput {
     ...(typeof beforeSeq === "number" && { beforeSeq }),
     ...(typeof limit === "number" && { limit }),
   };
+}
+
+function parseMimiChatImage(args: unknown[]): MimiChatImageInput {
+  const { seq, path, ...rest } = (args[0] ?? {}) as Record<string, unknown>;
+  if (
+    args.length !== 1 ||
+    Object.keys(rest).length > 0 ||
+    !Number.isSafeInteger(seq) ||
+    typeof path !== "string" ||
+    !path
+  )
+    throw Error("invalid Mimi chat image");
+  return { seq: seq as number, path };
 }
 
 function afterReady<T>(ready: Promise<void> | undefined, callback: () => T): T | Promise<T> {
@@ -412,7 +430,11 @@ export function registerPetIpc(options: {
   preferences?: PetIpcPreferences;
   sessionArchive?: PetIpcSessionArchive;
   /** Mimi's chat log (pet:chat-read); new lines arrive on pet:chat-event. */
-  chat?: { read(input: MimiChatReadInput): Promise<MimiChatPage> };
+  chat?: {
+    read(input: MimiChatReadInput): Promise<MimiChatPage>;
+    /** Reads an image the chat row names (pet:chat-image). */
+    image(path: string): Promise<string | null>;
+  };
   /** Session bell, system rule and notification settings state (pet:notices:*). */
   notices?: PetNoticeControls;
   /** Register handlers immediately while their backing indexes hydrate. */
@@ -624,6 +646,19 @@ export function registerPetIpc(options: {
       const input = parseMimiChatRead(args[0]);
       return afterReady(options.ready, () => options.chat!.read(input));
     });
+    options.ipcMain.handle(PET_CHAT_IMAGE_CHANNEL, (_event, ...args) => {
+      const { seq, path } = parseMimiChatImage(args);
+      return afterReady(options.ready, async () => {
+        // The Host's own log says which files a row carries, never the window.
+        const { entries } = await options.chat!.read({ beforeSeq: seq + 1, limit: 1 });
+        const image = entries.find(
+          (entry) =>
+            entry.seq === seq &&
+            entry.attachments?.some((item) => item.kind === "image" && item.path === path),
+        );
+        return image ? options.chat!.image(path) : null;
+      });
+    });
   }
   if (options.journal) {
     options.ipcMain.handle(PET_JOURNAL_LIST_CHANNEL, (_event, ...args) => {
@@ -752,7 +787,10 @@ export function registerPetIpc(options: {
     if (options.latestResult) options.ipcMain.removeHandler(PET_LATEST_RESULT_CHANNEL);
     if (options.summaries) options.ipcMain.removeHandler(PET_SUMMARIES_CHANNEL);
     if (options.summaries?.control) options.ipcMain.removeHandler(PET_FOLLOW_UP_CONTROL_CHANNEL);
-    if (options.chat) options.ipcMain.removeHandler(PET_CHAT_READ_CHANNEL);
+    if (options.chat) {
+      options.ipcMain.removeHandler(PET_CHAT_READ_CHANNEL);
+      options.ipcMain.removeHandler(PET_CHAT_IMAGE_CHANNEL);
+    }
     if (options.journal) {
       options.ipcMain.removeHandler(PET_JOURNAL_LIST_CHANNEL);
       options.ipcMain.removeHandler(PET_SEGMENT_TRANSCRIPT_CHANNEL);
