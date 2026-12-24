@@ -226,27 +226,34 @@ export function PetStateProvider({
       };
       if (selection)
         dispatch({ type: "chat-reference-input", clientMessageId, input: { selection } });
+      const send: PetPendingSend = {
+        clientMessageId,
+        message,
+        draft,
+        paths,
+        ...(model && { model }),
+        ...(preferredProjectPath && { preferredProjectPath }),
+        ...(recentSessions && { recentSessions }),
+        ...(queued && { queued: true }),
+      };
       setChatPending((current) => [
-        ...current.filter((send) => send.clientMessageId !== clientMessageId),
-        {
-          clientMessageId,
-          message,
-          draft,
-          paths,
-          ...(model && { model }),
-          ...(preferredProjectPath && { preferredProjectPath }),
-          ...(recentSessions && { recentSessions }),
-          ...(queued && { queued: true }),
-        },
+        ...current.filter((other) => other.clientMessageId !== clientMessageId),
+        send,
       ]);
-      // Once her chat shows the message, its rows tell how the turn went;
-      // a failure stays on a send her chat never received.
-      const markFailed = (failure: Pick<PetChatFailure, "error" | "retryable">): void =>
+      // Once her chat shows the message the send is dropped, and its rows tell
+      // how the turn went. A failure those rows do not tell brings it back.
+      const markFailed = (failure: Pick<PetChatFailure, "error" | "retryable">): void => {
+        const failed = { ...send, failure };
+        const view = chatViewRef.current;
+        const untold = view.entries.has(clientMessageId) && isPetSendPending(view, failed);
         setChatPending((current) =>
-          current.map((send) =>
-            send.clientMessageId === submission.clientMessageId ? { ...send, failure } : send,
-          ),
+          current.some((other) => other.clientMessageId === clientMessageId)
+            ? current.map((other) => (other.clientMessageId === clientMessageId ? failed : other))
+            : untold
+              ? [...current, failed]
+              : current,
         );
+      };
       const operation = Promise.resolve().then(async () => {
         let confirmedRunEnded = false;
         try {
