@@ -6,6 +6,7 @@ import type {
 } from "@cjhyy/code-shell-core";
 import {
   LocalInputError,
+  MobileInputNotRegistered,
   MobileInputNotSent,
   type MobileSessionReads,
 } from "./mobileSessionReads.js";
@@ -420,6 +421,7 @@ export async function sendMobileInput(
       return finishWorkInput(receipt);
     } catch (error) {
       const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
+      if (error instanceof MobileInputNotRegistered) input.onRetryable?.(clientMessageId);
       if (error instanceof MobileInputNotSent) return rejectLocal(error.key);
       if (code === sessionInputConflict && input.resend) {
         // The key is taken: the original can have arrived after all. Read what became of it.

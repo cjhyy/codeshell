@@ -384,6 +384,49 @@ test("input preflight cannot follow a replacement port or release a foreign clai
   }
 });
 
+test.each([
+  { code: -32603, data: { delivery: "not_sent" }, record: "missing", delivery: "not_sent" },
+  { code: -32010, data: { delivery: "not_sent" }, record: "missing", delivery: "not_sent" },
+  { code: -32602, data: undefined, record: "missing", delivery: "not_sent" },
+  { code: -32602, data: undefined, record: "unknown", delivery: "unknown" },
+  { code: -32602, data: undefined, record: "unreadable", delivery: "unknown" },
+  // Without the Host's word a missing receipt is not enough for any other failure.
+  { code: -32603, data: undefined, record: "missing", delivery: "unknown" },
+])("a Host failure releases the input only when proven ($code, $data, $record)", async (c) => {
+  const { host, attach, install, attempts } = setup();
+  const owner = install();
+  let failing = true;
+  const p = await attach({
+    [receipt]: (_params, req) => {
+      if (!p.requests(submit).length || c.record === "missing") return { ...key, status: "missing" };
+      if (c.record === "unknown") return { ...key, status: "unknown" };
+      p.fail(req, -32603);
+      return pause;
+    },
+    [submit]: (_params, req) => {
+      if (!failing) return { receipt: { ...key, status: "accepted", turnId: "t" } };
+      p.port2.postMessage({
+        jsonrpc: "2.0", id: req.id, error: { code: c.code, message: "private", data: c.data },
+      });
+      return pause;
+    },
+  });
+  await owner.ready();
+  await owner.client.open(address.sessionId);
+  const slot = JSON.stringify([key.sessionId, key.inputId]);
+  const send = () => host.submitWorkInput("native", {
+    task: "hi", sessionId: key.sessionId, projectId: key.projectId, clientMessageId: key.inputId,
+  });
+  const error = await send().catch((e) => e);
+  expect(readRunDelivery(new Error(error.message), key.inputId) ?? "unknown").toBe(c.delivery);
+  expect(!!(await attempts.get(slot))).toBe(c.delivery === "unknown");
+  expect(p.requests(submit)).toHaveLength(1);
+  if (c.delivery === "unknown" || c.code === -32010) return;
+  failing = false;
+  expect(await send()).toMatchObject({ accepted: true });
+  expect(p.requests(submit).map((r) => r.params.inputId)).toEqual([key.inputId, key.inputId]);
+});
+
 test("a draft Goal and a continuation use one capability probe and distinct receipt keys", async () => {
   const { host, install, attach } = setup();
   const owner = install();

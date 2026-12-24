@@ -4240,6 +4240,55 @@ describe("ordinary work selection during session creation", () => {
     });
   }
 
+  for (const proven of [true, false])
+    test(`a Host that ${proven ? "proves" : "cannot prove"} it registered nothing decides whether the phone may resend`, async () => {
+      const { hook, ws, events, requests } = await connect();
+      const draft = new MobileMessageDraft();
+      draft.edit("keep this draft");
+      const send = async (sessionId?: string) => {
+        await act(async () => {
+          const sending = draft.send(hook.result.current.sendChat, sessionId, () => {});
+          const create = events().find((event) => event.type === "session.create");
+          if (!sessionId)
+            ws.message({
+              type: "chat.accepted",
+              clientRequestId: create.clientRequestId,
+              sessionId: "assigned",
+              ...projectRoot,
+            });
+          await settle();
+          const { requestId } = requests(submitMethod).at(-1);
+          ws.message({
+            type: "session.v2.reply",
+            requestId,
+            error: {
+              code: -32603,
+              message: "full",
+              ...(proven && { data: { delivery: "not_sent" } }),
+            },
+          });
+          void sending;
+          await settle();
+        });
+      };
+      try {
+        await act(async () => {
+          hook.result.current.newSession({ projectId });
+        });
+        await send();
+        expect(draft.text).toBe("keep this draft");
+        expect(draft.deliveryUncertain).toBe(!proven);
+        expect(requests(submitMethod)).toHaveLength(1);
+        if (!proven) return;
+        expect(hook.result.current.notice).toBe("电脑没能登记这条消息，消息没有发送，请重试。");
+        await send("assigned");
+        const [first, second] = requests(submitMethod);
+        expect(second.params.inputId).toBe(first.params.inputId);
+      } finally {
+        await hook.unmount();
+      }
+    });
+
   for (const [label, target, fields, readHost] of [
     ["missing project", { projectId }, { ...projectRoot, projectId: undefined }, hostId],
     ["missing root", { projectId }, { ...projectRoot, rootId: undefined }, hostId],

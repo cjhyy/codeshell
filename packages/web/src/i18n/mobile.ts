@@ -201,6 +201,7 @@ export const mobile = {
         selectionChanged: "发送前所选会话已改变，请核对当前会话后再发送。",
         sendUnauthorized: "会话尚未获得发送授权。",
         sendConnectionChanged: "发送前与电脑的连接已改变，请重新连接后再发送。",
+        inputNotRegistered: "电脑没能登记这条消息，消息没有发送，请重试。",
         permissionTimeout: "电脑尚未确认批准方式，请重新核对。",
         permissionUnconfirmed: "电脑未确认所选的批准方式。",
         permissionConnectionChanged: "连接已改变，未能提交批准方式。",
@@ -527,6 +528,8 @@ export const mobile = {
         selectionChanged: "The selected session changed. Check the current session before sending.",
         sendUnauthorized: "This session is not yet authorized to send messages.",
         sendConnectionChanged: "The connection to your computer changed. Reconnect before sending.",
+        inputNotRegistered:
+          "Your computer could not register this message, so it was not sent. Try again.",
         permissionTimeout: "Your computer has not confirmed the approval mode. Check it again.",
         permissionUnconfirmed: "Your computer did not confirm the selected approval mode.",
         permissionConnectionChanged:

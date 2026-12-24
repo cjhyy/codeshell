@@ -33,11 +33,19 @@ export const WORKTREE_REMOVE_ARGS = [
   "remove",
 ];
 
+/** How long an interrupted command may take to stop before the caller goes on. */
+const INTERRUPTED_EXIT_MS = 2000;
+
+/**
+ * `untilExit` holds back the rejection of an interrupted command until git and
+ * its helpers are gone, for a caller that then cleans up what they were writing.
+ */
 export async function execGit(
   cwd: string,
   args: string[],
   timeout = 10000,
   signal?: AbortSignal,
+  untilExit = false,
 ): Promise<string> {
   return new Promise<string>((resolve, reject) => {
     if (signal?.aborted) {
@@ -62,7 +70,14 @@ export async function execGit(
       settled = true;
       cleanup();
       killChildTree(child, 1000);
-      reject(error);
+      if (!untilExit || child.pid === undefined) return reject(error);
+      // Killing git does not stop a checkout it started; that one still holds
+      // the output streams, so "close" is the moment nothing writes any more.
+      const limit = setTimeout(() => reject(error), INTERRUPTED_EXIT_MS);
+      child.once("close", () => {
+        clearTimeout(limit);
+        reject(error);
+      });
     };
     const onAbort = () =>
       terminate(
