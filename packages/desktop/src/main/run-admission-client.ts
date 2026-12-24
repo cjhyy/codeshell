@@ -1,4 +1,5 @@
 import { isExternalRuntimeModelKey } from "@cjhyy/code-shell-core/browser/session";
+import { isPermissionMode } from "@cjhyy/code-shell-core/session-v2";
 import type { RunAdmission } from "@cjhyy/code-shell-host/session-v2";
 import type { CallShellBusiness } from "../shared/shell-business-contracts.js";
 import type { RunAdmissionRequest } from "./desktop-host/session-run-admission.js";
@@ -34,9 +35,14 @@ export function nativeHostRunFields(admission: RunAdmission, pin?: string) {
 export function backgroundHostAction(admit: AdmitRun) {
   return async (sessionId: string, args: Record<string, unknown>) => {
     const mode = args.permissionMode;
-    if (mode !== "default" && mode !== "plan" && mode !== "dontAsk")
-      throw Error("无效的后台运行权限。");
-    const settings = await admit({ sessionId, version: 3, requested: {}, hostMode: mode });
+    if (!isPermissionMode(mode)) throw Error("无效的后台运行权限。");
+    const settings = await admit({
+      sessionId,
+      version: 3,
+      requested: {},
+      hostMode: mode,
+      continues: true,
+    });
     const fields = nativeHostRunFields(settings.admission);
     await settings.assertCurrent();
     return { ok: true, ...fields };

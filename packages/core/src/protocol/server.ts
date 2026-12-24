@@ -117,6 +117,7 @@ import {
   type TurnOpts,
 } from "./chat-session.js";
 import type { ChatSessionManager, EngineConfigSlice } from "./chat-session-manager.js";
+import { continuationPermission } from "../profile/permission-ceiling.js";
 import { wakeSessionForBackgroundResults } from "./background-result-wakeup.js";
 import { BackgroundParkHost } from "./background-park.js";
 import {
@@ -795,22 +796,25 @@ export class AgentServer {
       notificationMailbox: this.notificationMailbox,
       backgroundPark: this.backgroundPark,
       admitBackground: this.backgroundRunAdmission
-        ? async (session, permissionMode) => {
+        ? async (session, run) => {
             if (!this.approvalRouter.register(sessionId, this.connectionId).ok)
               throw Error("Background owner changed");
             const reply = (await this.requestHostLoopback(
               session,
               sessionId,
-              hostActionLoopback("session.backgroundRun", { permissionMode }),
+              hostActionLoopback("session.backgroundRun", { permissionMode: run }),
             )) as Record<string, unknown>;
             if (
               reply.ok !== true ||
-              reply.permissionMode !== permissionMode ||
+              !isValidPermissionMode(reply.permissionMode) ||
+              // The Host may narrow what the last run had, never widen it.
+              continuationPermission(run, reply.permissionMode) !== reply.permissionMode ||
               (reply.model !== undefined && typeof reply.model !== "string") ||
               (reply.effort !== undefined && typeof reply.effort !== "string")
             )
               throw Error("Background turn refused");
             return {
+              permissionMode: reply.permissionMode,
               model: reply.model as string | undefined,
               effort: reply.effort as string | undefined,
             };

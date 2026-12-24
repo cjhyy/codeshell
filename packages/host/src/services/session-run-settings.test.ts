@@ -105,6 +105,21 @@ test("an unreadable default stops the turn instead of handing over to a lower la
   ).toBe("default");
 });
 
+test("a continuation keeps its run's mode within what the Session allows now", () => {
+  const next = (hostMode: RunPermissionMode, permission?: string, layers = defaults) =>
+    admit({
+      session: registered(permission ? { permission } : {}),
+      hostMode,
+      continues: true,
+      defaults: layers,
+    }).permissionMode;
+  expect(next("bypassPermissions", "bypassPermissions")).toBe("bypassPermissions");
+  expect(next("bypassPermissions", "default")).toBe("default");
+  expect(next("default", "bypassPermissions")).toBe("default");
+  expect(next("dontAsk", "bypassPermissions")).toBe("dontAsk");
+  expect(next("bypassPermissions")).toBe("acceptEdits");
+});
+
 test("a trusted caller's own mode replaces what the layers resolved", () => {
   const everywhere = {
     user: { permission: "bypassPermissions" },

@@ -544,7 +544,15 @@ test("registration, a second window, task resume and Mimi share the same live di
     model: "native-one",
     effort: "high",
   });
-  await expect(wake(sessionId, { permissionMode: "bypassPermissions" })).rejects.toThrow();
+  // The Session has full access, so the turn after a full-access run keeps it.
+  expect(await wake(sessionId, { permissionMode: "bypassPermissions" })).toMatchObject({
+    permissionMode: "bypassPermissions",
+  });
+  // A run Mimi or a schedule started with less is not raised.
+  expect(await wake(sessionId, { permissionMode: "default" })).toMatchObject({
+    permissionMode: "default",
+  });
+  await expect(wake(sessionId, { permissionMode: "root" })).rejects.toThrow();
   await resume(sessionId, "resume");
   await delegate();
   expect(calls).toHaveLength(2);
@@ -562,6 +570,9 @@ test("registration, a second window, task resume and Mimi share the same live di
       rootIds: ["root"],
     });
   update("restrict", { permission: "default" });
+  expect(await wake(sessionId, { permissionMode: "bypassPermissions" })).toMatchObject({
+    permissionMode: "default",
+  });
   await expect(second.assertCurrent()).rejects.toThrow("会话设置已改变");
   update("codex", { model: "codex/gpt-6" });
   await expect(wake(sessionId, { permissionMode: "default" })).rejects.toThrow("模型已改变");

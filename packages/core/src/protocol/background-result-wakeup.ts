@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type { Engine } from "../engine/engine.js";
 import { logger } from "../logging/logger.js";
+import type { PermissionMode } from "../permission-mode.js";
+import { readRunPermissionProfile } from "../session/run-permission-profile.js";
 import type { StreamEvent } from "../types.js";
 import {
   notificationQueue,
@@ -30,13 +32,19 @@ interface BackgroundResultWakeOptions {
   onStream(event: StreamEvent): void;
   notificationMailbox?: NotificationQueue;
   backgroundPark?: BackgroundParkHost;
-  /** A private Host policy for this wake, after the park claim names its ceiling. */
+  /** The Host's decision for this wake: `run` is the permission of the turn it continues. */
   admitBackground?(
     session: ChatSession,
-    permissionMode: "default" | "dontAsk" | "plan",
-  ): Promise<{ model?: string; effort?: string }>;
+    run: PermissionMode,
+  ): Promise<{ permissionMode: PermissionMode; model?: string; effort?: string }>;
   /** Reconstruct fresh host authority for a cold, project-bound Session. */
   resolveWorkspace?(session: ChatSession): Promise<BackgroundRunWorkspace>;
+}
+
+/** The permission the Session's last turn ran with. No record of it means asking. */
+function lastRunPermission(session: ChatSession, sessionId: string): PermissionMode {
+  const state = session.engine.getSessionManager?.().readSessionState(sessionId);
+  return (state && readRunPermissionProfile(state)?.permissionMode) ?? "default";
 }
 
 /**
@@ -216,11 +224,13 @@ export async function wakeSessionForBackgroundResults({
   const parkOrigin = `background-wake:${randomUUID()}`;
   let dispatchStarted = false;
   try {
-    const mode = parkClaim?.permissionMode ?? "default";
-    let admitted: { model?: string; effort?: string } | undefined;
+    let admitted: Awaited<ReturnType<NonNullable<typeof admitBackground>>> | undefined;
     if (admitBackground) {
       try {
-        admitted = await admitBackground(session, mode);
+        admitted = await admitBackground(
+          session,
+          parkClaim?.permissionMode ?? lastRunPermission(session, sessionId),
+        );
       } catch {
         logger.warn("bg_wakeup.admission_refused", { sessionId });
         return false;
@@ -230,9 +240,10 @@ export async function wakeSessionForBackgroundResults({
     if (admitBackground && !continuation.canContinue()) return false;
     const result = await session.enqueueTurn(task, {
       injected: true,
+      ...(parkClaim && { permissionMode: parkClaim.permissionMode }),
       ...(admitted && {
-        permissionMode: mode,
-        planMode: mode === "plan",
+        permissionMode: admitted.permissionMode,
+        planMode: admitted.permissionMode === "plan",
         ...(admitted.model && { modelSelection: { key: admitted.model, effort: admitted.effort } }),
       }),
       trigger: "background_wake",
@@ -241,7 +252,6 @@ export async function wakeSessionForBackgroundResults({
         prepareBackgroundPark: backgroundPark.prepare(sessionId, parkOrigin, !!parkClaim),
       }),
       ...(parkClaim && {
-        permissionMode: parkClaim.permissionMode,
         assertCanStart: () => {
           if (owner.wasCancelledSinceLastTurn() || !parkClaim.begin())
             throw new Error("Background wait is no longer owned by this turn");

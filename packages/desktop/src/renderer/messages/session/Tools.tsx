@@ -101,7 +101,7 @@ export function Work({ item, listed }: { item: Tool | Agent; listed?: boolean })
     work?.sandboxBlocked ?? ("sandboxBlocked" in item ? item.sandboxBlocked : undefined);
   const notes = [
     !listed && item.background && item.status === "inProgress" && t("sessionItems.background"),
-    work?.phase,
+    // `work.phase` is an internal word that changes with every step; the row says "Running".
     work?.waitingApproval && t("sessionItems.approval"),
     work?.lastActivity,
     denials && t("sessionItems.denials") + " " + denials,
@@ -448,9 +448,12 @@ export function SubAgent({ item, children }: { item: Agent; children: React.Reac
         action={<OpenAgent item={item} />}
         preview={
           (item.error || item.result) && (
-            <p className="line-clamp-3 break-words px-3 pb-2 text-muted-foreground">
-              {stripMarkdownToPlain(preview((item.error ?? item.result)!.text))}
-            </p>
+            // The padding sits outside: a clamped block shows its next line in it.
+            <div className="px-3 pb-2">
+              <p className="line-clamp-3 break-words text-muted-foreground">
+                {stripMarkdownToPlain(preview((item.error ?? item.result)!.text))}
+              </p>
+            </div>
           )
         }
         foot={

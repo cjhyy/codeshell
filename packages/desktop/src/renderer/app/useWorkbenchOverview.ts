@@ -50,7 +50,11 @@ function summarize(state: SessionState, query: string): Overview {
     )
       streaming = true;
     if ("text" in item) matches += countMatches(item, item.text.text, query);
-    if (item.type === "todoList") tasks = { kind: "task_list", id: item.itemId, tasks: item.tasks };
+    // A finished list belongs to history, not to what is going on now.
+    if (item.type === "todoList")
+      tasks = item.tasks.every((task) => task.status === "completed")
+        ? null
+        : { kind: "task_list", id: item.itemId, tasks: item.tasks };
     if (
       item.turnId !== turn?.turnId ||
       !("toolName" in item) ||

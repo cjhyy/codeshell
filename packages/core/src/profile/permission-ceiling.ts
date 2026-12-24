@@ -17,6 +17,19 @@ const WITHIN: Record<PermissionMode, readonly PermissionMode[]> = {
   bypassPermissions: ["bypassPermissions", "auto", "acceptEdits", "default", "plan", "dontAsk"],
 };
 
+/**
+ * What an automatic continuation runs with: the permission of the run it
+ * continues, held to what the Session allows now. Neither side is ever
+ * exceeded, so a turn that ran below its Session is not raised, and a Session
+ * narrowed in the meantime applies at once.
+ */
+export function continuationPermission(run: PermissionMode, session: PermissionMode) {
+  if (WITHIN[session].includes(run)) return run;
+  if (WITHIN[run].includes(session)) return session;
+  // Neither contains the other: keep a mode that never asks for more, else ask.
+  return [run, session].find((mode) => mode === "dontAsk" || mode === "plan") ?? "default";
+}
+
 export class ProfilePermissionCeilingError extends Error {
   readonly code = "PROFILE_PERMISSION_CEILING";
   constructor(
