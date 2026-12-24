@@ -24,8 +24,9 @@ describe("input gate policy", () => {
       "target-unresolved",
       "app-unidentified",
       "app-busy",
-      "app-protected",
-      "approval-pending",
+      "protected-app-denied",
+      "protected-app-timed-out",
+      "protected-app-unanswered",
       "host-unavailable",
     ]) {
       expect(text(reason)).toContain(`computer_input_refused (${reason})`);

@@ -1,5 +1,11 @@
 import { expect, test } from "bun:test";
-import { ApplicationGrants, parseApplicationIdentity } from "./app-grants.js";
+import {
+  ApplicationGrants,
+  parseApplicationIdentity,
+  type ProtectedAppAnswer,
+  type ProtectedAppRequest,
+} from "./app-grants.js";
+import { PROTECTED_APPS, type ProtectedAppId } from "../../shared/protected-apps.js";
 import { applicationTarget } from "./input-gate-policy.js";
 
 const target = { kind: "pid", value: "51" } as const;
@@ -9,19 +15,28 @@ function fixture(identify?: () => Promise<void>) {
     path: "/System/Applications/Calculator.app",
     requirement: "identifier Calculator and anchor apple",
   };
-  let selfBlocked = false;
+  const allowed = new Set<ProtectedAppId>();
+  const asked: ProtectedAppRequest[] = [];
+  let answer: (signal: AbortSignal) => Promise<ProtectedAppAnswer> = async () => "denied";
   const grants = new ApplicationGrants(
     async () => {
       await identify?.();
       return { ...app };
     },
-    async () => selfBlocked,
+    {
+      allowed: (id) => allowed.has(id),
+      confirm: (request, signal) => {
+        asked.push(request);
+        return answer(signal);
+      },
+    },
   );
   const dispatch = (session: string, operation: string, socket = new AbortController().signal) =>
     grants.authorize(target, session, operation, socket);
   const general = (session: string) =>
     grants.authorize(undefined, session, "general", new AbortController().signal);
-  return { app, grants, dispatch, general, block: (value: boolean) => void (selfBlocked = value) };
+  const answers = (next: typeof answer) => void (answer = next);
+  return { app, grants, dispatch, general, allowed, asked, answers };
 }
 
 test("a live turn controls any application without a prompt, one operation per app at a time", async () => {
@@ -78,23 +93,134 @@ test("a stopped turn or disconnected proxy cannot submit input resolved in fligh
   }
 });
 
-test("protected applications and CodeShell's own pending approval are always refused", async () => {
+test("every protected application asks by default and stays closed without a yes", async () => {
   const f = fixture();
   f.grants.begin("a");
-  for (const bundle of [
-    "com.apple.Terminal",
-    "com.googlecode.iterm2",
-    "com.apple.loginwindow",
-    "com.apple.SecurityAgent",
-  ]) {
-    f.app.bundle = bundle;
-    expect(await f.dispatch("a", "denied")).toBe("app-protected");
+  for (const { id } of PROTECTED_APPS) {
+    f.app.bundle = id;
+    for (const [answer, refusal] of [
+      ["denied", "protected-app-denied"],
+      ["timed-out", "protected-app-timed-out"],
+      ["unanswered", "protected-app-unanswered"],
+    ] as const) {
+      f.answers(async () => answer);
+      expect(await f.dispatch("a", answer)).toBe(refusal);
+    }
+    f.answers(async () => {
+      throw new Error("router gone");
+    });
+    expect(await f.dispatch("a", "broken")).toBe("protected-app-unanswered");
   }
+  expect(new Set(f.asked.map(({ app }) => app))).toEqual(new Set(PROTECTED_APPS.map((p) => p.id)));
+  // The real bundle ids are mixed case, and a development build runs as Electron.
+  f.asked.length = 0;
+  for (const bundle of ["com.apple.Terminal", "com.cjhyy.codeshell", "com.github.Electron"]) {
+    f.app.bundle = bundle;
+    await f.dispatch("a", bundle);
+  }
+  expect(f.asked.map(({ app }) => app)).toEqual(["com.apple.terminal", "codeshell", "codeshell"]);
+});
+
+test("once allows exactly one call; a session answer lasts across turns and ends with the session", async () => {
+  const f = fixture();
+  f.app.bundle = "com.apple.Terminal";
+  f.grants.begin("a");
+  f.answers(async () => "once");
+  expect(await f.dispatch("a", "1")).toBe("allowed");
+  f.grants.release("1");
+  f.answers(async () => "denied");
+  expect(await f.dispatch("a", "2")).toBe("protected-app-denied");
+
+  f.answers(async () => "session");
+  expect(await f.dispatch("a", "3")).toBe("allowed");
+  f.grants.release("3");
+  f.answers(async () => "denied");
+  f.grants.endTurn("a");
+  expect(await f.dispatch("a", "ended")).toBe("turn-ended");
+  f.grants.begin("a");
+  const before = f.asked.length;
+  expect(await f.dispatch("a", "4")).toBe("allowed");
+  f.grants.release("4");
+  expect(f.asked).toHaveLength(before);
+  // It covers neither another protected application nor another session.
+  f.app.bundle = "com.googlecode.iterm2";
+  expect(await f.dispatch("a", "other app")).toBe("protected-app-denied");
+  f.app.bundle = "com.apple.Terminal";
+  f.grants.begin("b");
+  expect(await f.dispatch("b", "other session")).toBe("protected-app-denied");
+
+  for (const end of ["forget", "endSessionGrants"] as const) {
+    f.answers(async () => "session");
+    f.grants.begin("a");
+    expect(await f.dispatch("a", `grant ${end}`)).toBe("allowed");
+    f.grants.release(`grant ${end}`);
+    f.answers(async () => "denied");
+    f.grants[end]("a");
+    f.grants.begin("a");
+    expect(await f.dispatch("a", `after ${end}`)).toBe("protected-app-denied");
+  }
+});
+
+test("a setting opens and closes one application at once, for running sessions too", async () => {
+  const f = fixture();
+  f.app.bundle = "com.apple.Terminal";
+  f.grants.begin("a");
+  f.allowed.add("com.apple.terminal");
+  expect(await f.dispatch("a", "on")).toBe("allowed");
+  f.grants.release("on");
+  expect(f.asked).toEqual([]);
   f.app.bundle = "com.cjhyy.codeshell";
-  f.block(true);
-  expect(await f.dispatch("a", "approval")).toBe("approval-pending");
-  f.block(false);
-  expect(await f.dispatch("a", "self")).toBe("allowed");
+  expect(await f.dispatch("a", "self")).toBe("protected-app-denied");
+  f.app.bundle = "com.apple.Terminal";
+  f.allowed.clear();
+  expect(await f.dispatch("a", "off")).toBe("protected-app-denied");
+  f.answers(async () => "session");
+  expect(await f.dispatch("a", "session")).toBe("allowed");
+  f.grants.release("session");
+  f.answers(async () => "denied");
+  f.grants.revoke("com.apple.terminal");
+  expect(await f.dispatch("a", "revoked")).toBe("protected-app-denied");
+});
+
+test("a stop, an ended turn or a gone caller withdraws the question, and a late yes does nothing", async () => {
+  for (const change of ["cancel", "cancelPending", "endTurn", "forget", "disconnect"] as const) {
+    const f = fixture();
+    f.app.bundle = "com.apple.Terminal";
+    f.grants.begin("a");
+    const shown = Promise.withResolvers<AbortSignal>();
+    const late = Promise.withResolvers<ProtectedAppAnswer>();
+    f.answers((signal) => {
+      shown.resolve(signal);
+      return late.promise;
+    });
+    const socket = new AbortController();
+    const waiting = f.dispatch("a", "wait", socket.signal);
+    const signal = await shown.promise;
+    if (change === "disconnect") socket.abort();
+    else if (change === "cancelPending") f.grants.cancelPending();
+    else f.grants[change]("a");
+    expect(signal.aborted).toBe(true);
+    late.resolve("session");
+    expect(await waiting).toBe("turn-ended");
+    f.answers(async () => "denied");
+    f.grants.endTurn("a");
+    f.grants.begin("a");
+    expect(await f.dispatch("a", "again")).toBe("protected-app-denied");
+  }
+});
+
+test("an answer is for the application that was asked about, not one that took its place", async () => {
+  const f = fixture();
+  f.app.bundle = "com.apple.Terminal";
+  f.grants.begin("a");
+  f.answers(async () => {
+    f.app.bundle = "com.apple.SecurityAgent";
+    return "session";
+  });
+  expect(await f.dispatch("a", "swap")).toBe("app-unidentified");
+  f.app.bundle = "com.apple.Terminal";
+  f.answers(async () => "denied");
+  expect(await f.dispatch("a", "after")).toBe("protected-app-denied");
 });
 
 test("password managers are ordinary applications", async () => {

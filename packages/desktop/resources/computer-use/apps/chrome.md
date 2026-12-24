@@ -17,9 +17,9 @@ stage:
 
 ## Chromium browsers (Chrome, Edge)
 
-- For the user's browser or sign-in, start with `list_windows`. Use `get_window_state` with the observed `pid`, `window_id` and `browser_tab_search` (title fragment, or empty to list). Reuse the selected match. For an inactive match, follow the inventory’s selection_hint: click that tab's element_token in the background, then verify the page. A partial read may miss tabs. Open any new tab in the same regular window. Use a separate profile only on request.
+- For the user's browser or sign-in, start with `list_windows`. Use `get_window_state` with the observed `pid`, `window_id` and `browser_tab_search` (title fragment, or empty to list). Reuse the selected match. For an inactive one, follow selection_hint: click its element_token in the background, then verify. A partial read may miss tabs. Open any new tab in the same regular window. If the new tab is an extension's page, writing to the address bar is refused: use ⌘L, type, then Return. Separate profile only on request.
 - Without a browser preference, use CodeShell's built-in `browser_navigate`, `browser_observe` and `browser_act` for reading or testing.
-- A covered Chrome page can go stale. If its web area is missing, inspect a screenshot, scroll one line down and back at the page centre and read again. If still missing, ask the user to bring it into view.
-- Use background `set_value` for replacement. For visible typing or live search, send one background `type_text` with the observed field token, full string and positive `delay_ms`. Verify the field and page response. Click observed tokens. Use screenshot coordinates for canvas, video or custom controls.
-- For uploads, compare windows before and after opening the chooser. Read the sheet, check the filename and verify the attachment. List view (⌘2) exposes file rows but may bring the sheet forward. Leave the chooser for the user if selection is unclear or switching would interrupt them.
+- A covered Chrome page can go stale. If its web area is missing, scroll one line down and back at the page centre and read again. Still missing: ask the user to show it.
+- Use background `set_value` for replacement. For visible typing or live search, send one background `type_text` with the observed field token, full string and positive `delay_ms`. Verify the page response. Click observed tokens; for links, the link element. Use screenshot coordinates for canvas, video or custom controls.
+- For uploads, compare windows before and after opening the chooser. Check the filename and verify the attachment. List view (⌘2) shows file rows but may bring the sheet forward. Leave the chooser to the user if selection is unclear or would interrupt them.
 - Submit, send or purchase only when requested.

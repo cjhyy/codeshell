@@ -239,6 +239,20 @@ export const automation = {
           },
         },
       },
+      // Computer use of a protected application (card and settings).
+      protectedApp: {
+        title: "操控 {app}",
+        description: "AI 想操控受保护的应用 {app}。",
+        descriptionAction: "AI 想操控受保护的应用 {app}：{action}。",
+        once: "允许这一次",
+        session: "本会话内都允许",
+        risk: {
+          terminal: "AI 可以在终端里执行任意命令，这些命令不受 CodeShell 的权限和审批限制。",
+          "system-auth":
+            "放行后，AI 可以在系统的密码、指纹和登录弹窗里输入或点击，相当于能替你授权系统操作。",
+          self: "放行后，AI 可以点 CodeShell 自己的批准按钮，也能改这里的设置，等于可以自己批准自己。以后的确认卡片将不再可靠。",
+        },
+      },
       // approvalDecision options
       approveOption: {
         once: "仅本次",
@@ -559,6 +573,20 @@ export const automation = {
             start_recording: "start a screen recording",
             stop_recording: "stop the screen recording",
           },
+        },
+      },
+      protectedApp: {
+        title: "Control {app}",
+        description: "The AI wants to control {app}, a protected application.",
+        descriptionAction: "The AI wants to control {app}, a protected application: {action}.",
+        once: "Allow this once",
+        session: "Allow for this session",
+        risk: {
+          terminal:
+            "The AI can run any command in a terminal. CodeShell's permissions and approvals do not apply to those commands.",
+          "system-auth":
+            "If allowed, the AI can type into and click the system's password, Touch ID and login dialogs, and so authorize system actions for you.",
+          self: "If allowed, the AI can press CodeShell's own approval buttons and change these settings. It can approve itself, so confirmation cards can no longer be relied on.",
         },
       },
       approveOption: {

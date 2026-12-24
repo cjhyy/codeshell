@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { protectedAppOf, type ProtectedAppId } from "../../shared/protected-apps.js";
 
 export type ApplicationTarget = { kind: "pid" | "bundle" | "name"; value: string };
 export interface ApplicationIdentity {
@@ -12,8 +13,9 @@ export type ApplicationAuthorization =
   | "turn-ended"
   | "app-busy"
   | "app-unidentified"
-  | "app-protected"
-  | "approval-pending";
+  | "protected-app-denied"
+  | "protected-app-timed-out"
+  | "protected-app-unanswered";
 export type ApplicationRefusal = Exclude<ApplicationAuthorization, "allowed">;
 
 /** The identity helper's answer. Throws when it does not name one application. */
@@ -35,11 +37,30 @@ export function parseApplicationIdentity(
   return { bundle, path, requirement };
 }
 
-const forbidden =
-  /^(?:com\.apple\.(?:terminal|loginwindow|securityagent|security\.authorizationhost|coreauthui|localauthentication\.uiagent)|com\.googlecode\.iterm2|com\.mitchellh\.ghostty|dev\.warp\.warp-stable|org\.alacritty|net\.kovidgoyal\.kitty)$/i;
-export function isControlHostApplication(bundle: string): boolean {
-  return /^(?:com\.cjhyy\.codeshell(?:\.|$)|com\.github\.electron$)/i.test(bundle);
+/** What a person is asked before a protected application may be controlled. */
+export interface ProtectedAppRequest {
+  session: string;
+  app: ProtectedAppId;
+  /** The driver tool about to run, e.g. `click`. Never its arguments. */
+  action?: string;
 }
+/** `unanswered`: the question could not be shown, or its window closed. */
+export type ProtectedAppAnswer = "once" | "session" | "denied" | "timed-out" | "unanswered";
+
+export interface ProtectedAppAuthority {
+  /** The user's standing setting, read for every call. */
+  allowed(app: ProtectedAppId): boolean;
+  /** Asks a person and waits. Aborting `signal` withdraws the question. */
+  confirm(request: ProtectedAppRequest, signal: AbortSignal): Promise<ProtectedAppAnswer>;
+}
+
+/** What the proxy says about one call besides its target. */
+export interface ApplicationCall {
+  action?: string;
+  /** A person is being asked; the answer may take minutes. */
+  onWaiting?(): void;
+}
+
 function identityKey(app: ApplicationIdentity): string {
   return createHash("sha256")
     .update(JSON.stringify([app.bundle, app.path, app.requirement]))
@@ -48,19 +69,24 @@ function identityKey(app: ApplicationIdentity): string {
 
 /**
  * Turning computer control on is the user's consent for every application
- * outside the forbidden list: nothing is asked per application and nothing is
- * stored. The main process still resolves each target so the forbidden list,
- * the live-turn rule and one operation per application are enforced.
+ * outside the protected list: nothing is asked per application. A protected
+ * one needs the user's standing setting, or their answer to a question asked
+ * for this call. That answer lives here, in memory, for one call or until its
+ * Session ends; no agent message or permission mode can supply it. The main
+ * process resolves each target so that rule, the live-turn rule and one
+ * operation per application are enforced.
  */
 export class ApplicationGrants {
   private readonly pending = new Map<string, AbortController>();
   private readonly owners = new Map<string, string>();
   private readonly live = new Set<string>();
   private readonly awaitingStreamStart = new Set<string>();
+  /** Session → identity of each protected application allowed until it ends. */
+  private readonly sessionGrants = new Map<string, Map<string, ProtectedAppId>>();
 
   constructor(
     private readonly identify: (target: ApplicationTarget) => Promise<ApplicationIdentity>,
-    private readonly selfBlocked: (app: ApplicationIdentity) => Promise<boolean>,
+    private readonly protection: ProtectedAppAuthority,
   ) {}
 
   begin(session: string) {
@@ -91,6 +117,16 @@ export class ApplicationGrants {
   }
   forget(session: string) {
     this.endTurn(session);
+    this.endSessionGrants(session);
+  }
+  /** The Session was archived or deleted: what it was allowed goes with it. */
+  endSessionGrants(session: string) {
+    this.sessionGrants.delete(session);
+  }
+  /** The user turned an application's setting off: every Session must ask again. */
+  revoke(app: ProtectedAppId) {
+    for (const grants of this.sessionGrants.values())
+      for (const [key, granted] of grants) if (granted === app) grants.delete(key);
   }
   release(operation: string) {
     for (const [key, owner] of this.owners) if (owner === operation) this.owners.delete(key);
@@ -105,6 +141,7 @@ export class ApplicationGrants {
     session: string,
     operation: string,
     socket: AbortSignal,
+    call: ApplicationCall = {},
   ): Promise<ApplicationAuthorization> {
     if (!this.live.has(session) || socket.aborted) return "turn-ended";
     if (!target) return "allowed";
@@ -117,12 +154,37 @@ export class ApplicationGrants {
       const app = await this.identify(target).catch(() => undefined);
       if (signal.aborted) return "turn-ended";
       if (!app) return "app-unidentified";
-      if (forbidden.test(app.bundle)) return "app-protected";
-      if (await this.selfBlocked(app)) return "approval-pending";
+      const key = identityKey(app);
+      if (this.owners.has(key)) return "app-busy";
+      // Held while the person decides, so their one answer runs one operation.
+      this.owners.set(key, operation);
+      const protectedApp = protectedAppOf(app.bundle);
+      if (
+        protectedApp &&
+        !this.protection.allowed(protectedApp) &&
+        !this.sessionGrants.get(session)?.has(key)
+      ) {
+        call.onWaiting?.();
+        const answer = await this.protection
+          .confirm(
+            { session, app: protectedApp, ...(call.action ? { action: call.action } : {}) },
+            signal,
+          )
+          .catch(() => "unanswered" as const);
+        if (signal.aborted || !this.live.has(session)) return "turn-ended";
+        if (answer === "denied") return "protected-app-denied";
+        if (answer === "timed-out") return "protected-app-timed-out";
+        if (answer === "unanswered") return "protected-app-unanswered";
+        // The question took a while: the answer is for this application only.
+        const current = await this.identify(target).catch(() => undefined);
+        if (signal.aborted) return "turn-ended";
+        if (!current || identityKey(current) !== key) return "app-unidentified";
+        if (answer === "session") {
+          const grants = this.sessionGrants.get(session) ?? new Map<string, ProtectedAppId>();
+          this.sessionGrants.set(session, grants.set(key, protectedApp));
+        }
+      }
       if (signal.aborted || !this.live.has(session)) return "turn-ended";
-      const id = identityKey(app);
-      if (this.owners.has(id)) return "app-busy";
-      this.owners.set(id, operation);
       keep = true;
       return "allowed";
     } finally {

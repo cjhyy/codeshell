@@ -26,6 +26,8 @@ import { useT, type TFunction } from "../i18n/I18nProvider";
 import { translate } from "../i18n/translate";
 import { loadUILanguage } from "../uiLanguage";
 import { approvalKey } from "./approvalRecords";
+import { protectedApp, readProtectedAppPresentation } from "../../shared/protected-apps";
+import { ProtectedAppRiskNote } from "./ProtectedAppRisk";
 import {
   COMPUTER_USE_RUNTIME_LABEL,
   readComputerUseApprovalPresentation,
@@ -98,7 +100,8 @@ function ApprovalCardBody({ envelope, onDecide, allowScopes = true, expired = fa
     riskFor(request.toolName, argsJson);
   const summary = summarizeRequest(request, t);
   // A computer-use call of Claude Code / Codex says what it is about to control.
-  const computerUse = computerUseWording(request, t);
+  const protectedUse = protectedAppWording(request, t);
+  const computerUse = protectedUse ?? computerUseWording(request, t);
 
   // Path-scoped options for file tools (Write/Edit) — pulls file_path so the
   // menu can offer "this file / this dir / all paths".
@@ -164,7 +167,11 @@ function ApprovalCardBody({ envelope, onDecide, allowScopes = true, expired = fa
           </span>
         )}
       </div>
-      <div className="mt-2 break-all font-mono text-sm">{summary}</div>
+      {protectedUse ? (
+        <ProtectedAppRiskNote risk={protectedUse.risk} className="mt-2" />
+      ) : (
+        <div className="mt-2 break-all font-mono text-sm">{summary}</div>
+      )}
 
       <button
         type="button"
@@ -222,7 +229,7 @@ function ApprovalCardBody({ envelope, onDecide, allowScopes = true, expired = fa
               grants for Write/Edit — fold into the "更多范围 ▾" menu. */}
           <div className="flex flex-wrap items-center gap-2">
             <Button size="sm" onClick={() => approve("once")}>
-              {t("auto.approvalCard.approveOnce")}
+              {protectedUse ? t("auto.protectedApp.once") : t("auto.approvalCard.approveOnce")}
             </Button>
             {sessionOption && (
               <Button
@@ -232,7 +239,7 @@ function ApprovalCardBody({ envelope, onDecide, allowScopes = true, expired = fa
                   approve(sessionOption.scope, sessionOption.pathScope, sessionOption.label)
                 }
               >
-                {sessionOption.label}
+                {protectedUse ? t("auto.protectedApp.session") : sessionOption.label}
               </Button>
             )}
             {moreOptions.length > 0 && (
@@ -284,6 +291,31 @@ function ApprovalCardBody({ envelope, onDecide, allowScopes = true, expired = fa
   );
 }
 
+/** The driver action in the user's language; one without a translation keeps its own name. */
+function computerUseAction(name: string, t: TFunction): string {
+  const key = `auto.approvalCard.computerUse.action.${name}`;
+  // The action comes from the request, so its key is not statically known.
+  const known = t(key as Parameters<TFunction>[0]);
+  return known === key ? name : known;
+}
+
+/** A question about an application computer use may not touch on its own. */
+function protectedAppWording(req: ApprovalRequestEnvelope["request"], t: TFunction) {
+  const asked = readProtectedAppPresentation((req as { protectedApp?: unknown }).protectedApp);
+  if (!asked) return undefined;
+  const { name: app, risk } = protectedApp(asked.app);
+  return {
+    risk,
+    title: t("auto.protectedApp.title", { app }),
+    description: asked.action
+      ? t("auto.protectedApp.descriptionAction", {
+          app,
+          action: computerUseAction(asked.action, t),
+        })
+      : t("auto.protectedApp.description", { app }),
+  };
+}
+
 /**
  * Title and description of a computer-use approval, worded from the structured
  * presentation Main attaches (`request.computerUse`). Undefined for every
@@ -297,11 +329,7 @@ export function computerUseWording(
     (req as { computerUse?: unknown }).computerUse,
   );
   if (!presentation) return undefined;
-  const actionKey = `auto.approvalCard.computerUse.action.${presentation.action}`;
-  // The action comes from the request, so its key is not statically known.
-  const known = t(actionKey as Parameters<TFunction>[0]);
-  // An action without a translation keeps the driver's own name.
-  const action = known === actionKey ? presentation.action : known;
+  const action = computerUseAction(presentation.action, t);
   const target = presentation.app
     ? t("auto.approvalCard.computerUse.targetApp", { app: presentation.app })
     : presentation.pid === undefined

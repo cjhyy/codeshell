@@ -42,6 +42,11 @@ export interface ExternalApprovalRequest {
   riskLevel?: "low" | "medium" | "high";
   /** Private Host requester wants withdrawal and delivery failures as typed outcomes. */
   reportFailure?: true;
+  /**
+   * Only a person's own click in a window of this app may approve it: never a
+   * phone, an IM reply or an automatic answer. Those surfaces are not shown it.
+   */
+  windowOnly?: true;
   [key: string]: unknown;
 }
 
@@ -158,7 +163,7 @@ interface Pending {
  * abandoned prompt otherwise pins the runtime's turn forever, and the tool call
  * behind it holds whatever resources it acquired.
  */
-const APPROVAL_TIMEOUT_MS = 10 * 60_000;
+export const APPROVAL_TIMEOUT_MS = 10 * 60_000;
 
 const WITHDRAWN_REASON = "the request was withdrawn before the prompt was answered";
 
@@ -369,6 +374,14 @@ export class ExternalRuntimeApprovals {
       dlog("external-runtime", "approval.wrong_window", { requestId });
       return false;
     }
+    if (
+      entry.request.windowOnly &&
+      decision.approved &&
+      (callerWebContentsId === undefined || typeof via === "function" || via?.kind !== "desktop")
+    ) {
+      dlog("external-runtime", "approval.window_only", { requestId });
+      return false;
+    }
     const args = entry.request.args as Record<string, unknown> | undefined;
     if (entry.request.toolName === "__ask_user__" && args?.structuredQuestion === "acp") {
       const answer = decision.answer ?? unparsedAnswer;
@@ -402,7 +415,12 @@ export class ExternalRuntimeApprovals {
     via?: ApprovalLogViaSource,
   ): boolean {
     const entry = this.pending.byRequest(requestId);
-    if (!entry || entry.sessionId !== sessionId || entry.targetWebContentsId !== ownerWebContentsId)
+    if (
+      !entry ||
+      entry.request.windowOnly ||
+      entry.sessionId !== sessionId ||
+      entry.targetWebContentsId !== ownerWebContentsId
+    )
       return false;
     return this.settle(requestId, decision, ownerWebContentsId, via);
   }
@@ -459,15 +477,22 @@ export class ExternalRuntimeApprovals {
    * Every unresolved prompt, for Main itself (Mimi's IM decision prompts, which
    * answer through {@link settle} without a window id). Never handed to a
    * renderer or a paired client: those see only their own window's prompts.
+   * A `windowOnly` prompt is left out: it cannot be answered from here.
    */
   pendingAll(): ExternalPendingApproval[] {
-    return this.pending.snapshot().map((entry) => ({
-      sessionId: entry.sessionId,
-      requestId: entry.requestId,
-      request: entry.request,
-      createdAt: entry.createdAt,
-      expiresAt: entry.expiresAt,
-    }));
+    return this.pending.snapshot().flatMap((entry) =>
+      entry.request.windowOnly
+        ? []
+        : [
+            {
+              sessionId: entry.sessionId,
+              requestId: entry.requestId,
+              request: entry.request,
+              createdAt: entry.createdAt,
+              expiresAt: entry.expiresAt,
+            },
+          ],
+    );
   }
 
   /**
@@ -479,10 +504,10 @@ export class ExternalRuntimeApprovals {
     return () => this.observers.delete(listener);
   }
 
-  /** Reconnect replay must be scoped to both the selected Session and its owner. */
+  /** A phone's view, scoped to both the selected Session and its owner. */
   pendingForSession(sessionId: string, ownerWebContentsId: number) {
     return this.pendingForWindow(ownerWebContentsId).filter(
-      (entry) => entry.sessionId === sessionId,
+      (entry) => entry.sessionId === sessionId && !entry.request.windowOnly,
     );
   }
 

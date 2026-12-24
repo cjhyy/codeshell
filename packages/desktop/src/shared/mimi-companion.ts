@@ -52,8 +52,9 @@ export type MimiCompanionRefusal =
   | "turn-ended"
   | "app-busy"
   | "app-unidentified"
-  | "app-protected"
-  | "approval-pending"
+  | "protected-app-denied"
+  | "protected-app-timed-out"
+  | "protected-app-unanswered"
   | "user-in-target";
 
 /** The work's situation as the character should show it. Content-free. */

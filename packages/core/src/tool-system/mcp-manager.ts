@@ -646,6 +646,8 @@ function toOpenAIToolName(name: string): string {
 
 /** `_meta` key read by host-owned MCP proxies (Desktop's Computer Use gate). */
 export const HOST_MCP_SESSION_META_KEY = "codeshell/sessionIds";
+/** Progress message of a host-owned tool while the host waits for a person's answer. */
+export const HOST_MCP_WAITING_FOR_USER = "codeshell/waiting-for-user";
 
 /**
  * Host-owned servers learn which Session (and its parent chain) issued a call,
@@ -1779,19 +1781,31 @@ export class MCPManager {
           throw new Error(`MCP tool "${toolName}" is not available in the current workspace.`);
         if (expectedTool && tool !== expectedTool && !isDeepStrictEqual(tool, expectedTool))
           throw new Error("The MCP tool changed. Observe the available tools again.");
-        const callResult = await connection.client.callTool(
-          {
-            name: toolName,
-            arguments: normalizeMcpToolArgs(
-              connection.client.getServerVersion?.()?.name,
-              tool,
-              stripInternalToolArgs(args),
-            ),
-            ...hostSessionMeta(serverName, ctx),
+        // Only a host-owned tool may pause the call's time limits: its host is
+        // asking a person, and that question carries its own deadline.
+        let userWait: ReturnType<NonNullable<ToolContext["beginUserDecisionWait"]>> | undefined;
+        const hostWait = expected && {
+          resetTimeoutOnProgress: true,
+          onprogress: ({ message }: { message?: string }) => {
+            if (message === HOST_MCP_WAITING_FOR_USER && !signal?.aborted)
+              userWait ??= ctx?.beginUserDecisionWait?.();
           },
-          undefined,
-          signal ? { signal } : undefined,
-        );
+        };
+        const callResult = await connection.client
+          .callTool(
+            {
+              name: toolName,
+              arguments: normalizeMcpToolArgs(
+                connection.client.getServerVersion?.()?.name,
+                tool,
+                stripInternalToolArgs(args),
+              ),
+              ...hostSessionMeta(serverName, ctx),
+            },
+            undefined,
+            signal || hostWait ? { ...(signal ? { signal } : {}), ...hostWait } : undefined,
+          )
+          .finally(() => userWait?.finish());
         return formatMcpToolResult(
           serverName,
           toolName,

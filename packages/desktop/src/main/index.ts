@@ -9,6 +9,8 @@ import { registerSessionLifecycle } from "./shell/session-lifecycle.js";
 import { createDesktopTaskInbox } from "./shell/task-inbox.js";
 import { createMobileMimiSettings } from "./mobile-mimi-settings.js";
 import { createMimiPresenceShell } from "./shell/mimi-presence.js";
+import { confirmProtectedApp } from "./computer-use/protected-app-confirmation.js";
+import { endComputerUseSessionGrants } from "./computer-use/service.js";
 import { createPanelCookieAdapter, registerPanelWindowShell } from "./shell/panel-app.js";
 import { registerPluginLibraryIpc } from "./plugin-library-ipc.js";
 import { registerNativePluginIpc } from "./native-plugins-ipc.js";
@@ -224,12 +226,7 @@ const petIpcReady = new Promise<void>((resolveReady) => {
   markPetIpcReady = resolveReady;
 });
 const mimiShell = createMimiPresenceShell({
-  pendingApproval: async () =>
-    [...mainWindows].some(
-      (window) =>
-        !window.isDestroyed() &&
-        externalRuntime.approvals?.pendingForWindow(window.webContents.id).length,
-    ) || (await pendingMobileApprovals.replayForMimi()).length > 0,
+  confirmProtectedApp: confirmProtectedApp(() => externalRuntime.approvals),
   mainDirectory: __dirname,
   navigation: appRendererNavigation,
   mainWindows,
@@ -1236,6 +1233,7 @@ const {
   mimiSessionId: () => mimiRuntime.sessionId,
   reportProjects: () => mimiRuntime.reconcileSources(),
 });
+taskInboxDisposers.push(onSessionArchived(endComputerUseSessionGrants));
 taskInboxDisposers.push(mobileShell.attachTaskInbox(taskInboxService));
 let closeActivityHistory: (() => Promise<void>) | undefined;
 registerDesktopOutputHistoryHost({
