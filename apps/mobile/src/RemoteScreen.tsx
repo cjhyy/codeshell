@@ -3,21 +3,15 @@ import { SessionSearch } from "./SessionSearch";
 import { SessionListRow } from "./SessionListRow";
 import { WorkSessionTranscript, type ShowLatest } from "./WorkSessionTranscript";
 import { useSessionDelivery } from "./session-delivery";
+import { messageDrafts } from "./message-draft-storage";
+import { useMessageDrafts } from "./use-message-drafts";
 import { MobilePushSettings, useNotificationOpen } from "./MobilePushSettings";
 import Feather from "@expo/vector-icons/Feather";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import type { CurrentComputer } from "./direct-computer-list";
 import { updateRecentComputer } from "./recent-computers";
 import { type HostTarget } from "./host-target";
-import {
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useReducer,
-  useRef,
-  useState,
-} from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   AppState,
@@ -177,14 +171,6 @@ export function RemoteScreen({
   }>();
   const latestMessage: ShowLatest = useRef(null);
 
-  const drafts = useRef(new Map<string, MobileMessageDraft>());
-  useEffect(() => {
-    const attached = drafts.current;
-    return () => {
-      for (const draft of attached.values()) draft.dispose();
-    };
-  }, []);
-  const [, refreshDraft] = useReducer((revision: number) => revision + 1, 0);
   const [page, setPage] = useState<Page>({ kind: "home" });
   const tabHistory = useRef<WorkbenchTab[]>([]);
   const sessionOrigin = useRef<WorkbenchTab>("chat");
@@ -214,6 +200,14 @@ export function RemoteScreen({
   const { origin } = target;
   const environmentId = target.relay?.environmentId ?? app.hostIdentity?.environmentId;
   const authority = app.workSessionRead?.draftAuthority;
+  const { drafts, refreshDraft } = useMessageDrafts(
+    messageDrafts,
+    origin,
+    authority,
+    app.status === "unpaired" ||
+      !!app.accountAccessRequired ||
+      app.workSessionRead?.status === "denied",
+  );
   const owner = displayOwner(
     origin,
     target.accountRelay ? "account" : relay ? "relay" : "direct",
@@ -504,7 +498,7 @@ export function RemoteScreen({
         ? JSON.stringify(["pending-work", read?.draftAuthority, target?.id ?? target?.path ?? null])
         : undefined;
       const pendingDraft = pendingKey
-        ? (drafts.current.get(pendingKey) ?? new MobileMessageDraft())
+        ? (drafts.current.get(pendingKey) ?? new MobileMessageDraft(pendingKey))
         : undefined;
       if (pendingKey && pendingDraft) drafts.current.set(pendingKey, pendingDraft);
       if (pendingDraft && pendingModel.current) {
@@ -753,7 +747,8 @@ export function RemoteScreen({
       app.subagents?.close();
       openSession(id);
     },
-    lost: app.status === "unpaired" ||
+    lost:
+      app.status === "unpaired" ||
       !!app.accessRequired ||
       !!app.accountAccessRequired ||
       read?.status === "denied" ||

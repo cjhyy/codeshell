@@ -40,6 +40,7 @@ import {
 import { CloudWorkspace } from "./CloudWorkspace";
 import { colors, ui } from "./theme";
 import { forgetAllPairedDisplay } from "./use-paired-display";
+import { forgetAllMessageDrafts, forgetMessageDrafts } from "./message-draft-storage";
 
 /** Transient failures retried on a cold-start remembered reconnect. */
 const AUTO_RECONNECT_RETRIES = 4;
@@ -402,8 +403,9 @@ export function AccountScreen({
     try {
       if (beforeLogout && !(await beforeLogout())) throw new Error(t("disableNotificationsFailed"));
       const next = await api.logoutSession();
-      // Signed out: no paired computer's display choices stay on this phone.
+      // Signed out: no paired computer's display choices or message text stay on this phone.
       void forgetAllPairedDisplay();
+      await forgetAllMessageDrafts();
       if (session?.account?.id)
         await updateRememberedComputers(ACCOUNT_ORIGIN, session.account.id, "clear").catch(
           () => undefined,
@@ -769,6 +771,7 @@ export function AccountScreen({
                               onPress={async () => {
                                 if (!session.account?.id) return;
                                 attemptedReconnect.current = true;
+                                void forgetMessageDrafts(host.publicOrigin);
                                 try {
                                   setSaved(
                                     await updateRememberedComputers(

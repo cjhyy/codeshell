@@ -12,6 +12,7 @@ import { forgetLastHost, installHostPlatform, loadLastHost } from "./src/platfor
 import type { HostTarget } from "./src/host-target";
 import type { CurrentComputer } from "./src/direct-computer-list";
 import { updateRecentComputer } from "./src/recent-computers";
+import { forgetMessageDrafts } from "./src/message-draft-storage";
 import { colors, light, ui } from "./src/theme";
 
 type Phase =
@@ -60,6 +61,7 @@ function AppContent() {
     releasing.current = true;
     try {
       const ended = await picker.release();
+      if (ended) await forgetMessageDrafts(phase.target.origin);
       setPicker((current) => (ended && current ? { ...current, released: true } : undefined));
       return ended;
     } finally {
@@ -115,7 +117,7 @@ function AppContent() {
     setPhase({ kind: "account" });
   };
   const forgetAddress = async (origin: string) => {
-    await updateRecentComputer(origin);
+    await Promise.all([updateRecentComputer(origin), forgetMessageDrafts(origin)]);
     if (phase.kind === "remote" && phase.target.origin === origin) setForgottenCurrent(origin);
     if (origin === lastOrigin) {
       const last = await loadLastHost();
@@ -165,6 +167,7 @@ function AppContent() {
             setPicker(current);
           }}
           onDisconnect={() => {
+            void forgetMessageDrafts(phase.target.origin);
             if (phase.target.relay || phase.target.accountRelay) {
               setPhase({ kind: "account" });
               return;

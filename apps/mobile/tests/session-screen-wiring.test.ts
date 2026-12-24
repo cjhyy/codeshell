@@ -13,7 +13,8 @@ import {
 } from "../../../packages/web/src/test-utils/sessionV3Host";
 import { MobileMessageDraft } from "../src/message-draft";
 import { phoneTranslate, type PhoneTranslate } from "../src/phone-messages";
-import { transcriptList } from "./react-native-fixture";
+import { appState, transcriptList } from "./react-native-fixture";
+import { SavedDrafts } from "../src/saved-drafts";
 
 mock.module("@expo/vector-icons/Feather", () => ({ default: () => null }));
 mock.module("../src/phone-language", () => ({
@@ -29,6 +30,8 @@ mock.module("../src/RoomApprovalInbox", () => ({ RoomApprovalInbox: () => null }
 const { WorkSessionTranscript } = await import("../src/WorkSessionTranscript");
 const { SessionDrawer } = await import("../src/SessionDrawer");
 const { useSessionDelivery } = await import("../src/session-delivery");
+const { useMessageDrafts } = await import("../src/use-message-drafts");
+const { LostFiles, UnsentMessages } = await import("../src/UnsentMessages");
 const { workWritable } = await import("../src/work-session-state");
 
 function findReload(node: Element): HTMLElement | undefined {
@@ -421,7 +424,7 @@ test("a message shown elsewhere has no transcript row; an unconfirmed row can on
 });
 
 /** One Session screen over the real phone reader and Session client. */
-async function deliveryScreen(turns: object[]) {
+async function deliveryScreen(turns: object[], draft = new MobileMessageDraft()) {
   ensureMiniDom();
   const settle = async () => {
     for (let round = 0; round < 8; round++) await new Promise((done) => setTimeout(done, 0));
@@ -465,7 +468,6 @@ async function deliveryScreen(turns: object[]) {
     });
     return host;
   };
-  const draft = new MobileMessageDraft();
   const app = {
     activeSessionId: "s",
     status: "online",
@@ -655,5 +657,131 @@ test("a message the Host refuses outright is only in the composer, not also unco
     expect([ui.draft.text, ui.unconfirmed()]).toEqual(["", 0]);
   } finally {
     await ui.close();
+  }
+});
+
+test.each(["accepted", "rejected", "missing"] as const)(
+  "an unconfirmed message from before an app restart is only looked up once connected: %s",
+  async (status) => {
+    const draft = new MobileMessageDraft();
+    draft.load([{ state: "sent", id: "before", text: "deploy it" }], "session");
+    const ui = await deliveryScreen([...oneTurn("completed")], draft);
+    try {
+      const queue = "session-v2/sessions/queue";
+      const host = await ui.connect((host) => {
+        host.answers[queue] = ({ hostId, sessionId }) => ({
+          result: { hostId, sessionId, generation: "g", version: 1, paused: false, items: [] },
+        });
+        host.answers[getReceipt] = (params) => ({
+          result: {
+            ...params,
+            status,
+            ...(status === "accepted" && { turnId: "turn" }),
+            ...(status === "rejected" && { message: "refused" }),
+          },
+        });
+      });
+      expect(host.reads(getReceipt).map(({ params }) => params.inputId)).toEqual(["before"]);
+      expect(host.reads(queue).map(({ params }) => params.action.kind)).toEqual(["read"]);
+      expect(host.reads(submitInput)).toEqual([]);
+      expect([ui.unconfirmed(), draft.text]).toEqual([0, status === "accepted" ? "" : "deploy it"]);
+    } finally {
+      await ui.close();
+    }
+  },
+);
+
+test("drafts are saved when the app leaves the foreground and cleared when access ends", async () => {
+  ensureMiniDom();
+  const data = new Map<string, string>();
+  const store = new SavedDrafts({
+    getItem: async (key) => data.get(key) ?? null,
+    setItem: async (key, value) => void data.set(key, value),
+    removeItem: async (key) => void data.delete(key),
+    getAllKeys: async () => [...data.keys()],
+  });
+  const authority = JSON.stringify(["host", "phone"]);
+  const key = JSON.stringify([authority, "project", null, "s"]);
+  const settle = () => new Promise((done) => setTimeout(done, 0));
+  let screen!: ReturnType<typeof useMessageDrafts>;
+  function Screen(props: { authority?: string; revoked: boolean }) {
+    screen = useMessageDrafts(store, "http://192.0.2.1:4000", props.authority, props.revoked);
+    return null;
+  }
+  const mount = async () => {
+    const root = createRoot(document.createElement("div"));
+    const draw = (owner: string | undefined, revoked = false) =>
+      act(async () => {
+        root.render(React.createElement(Screen, { authority: owner, revoked }));
+        await settle();
+      });
+    await draw(authority);
+    return { root, draw };
+  };
+  const first = await mount();
+  const draft = new MobileMessageDraft();
+  screen.drafts.current.set(key, draft);
+  draft.edit("half a thought");
+  await act(async () => screen.refreshDraft());
+  expect(data.size).toBe(0);
+  await act(async () => {
+    appState.emit("background");
+    await settle();
+  });
+  expect([...data.values()].join()).toContain("half a thought");
+  appState.emit("active");
+  // Leaving the screen writes what the last pause had not.
+  draft.edit("a whole thought");
+  await act(async () => {
+    first.root.unmount();
+    await settle();
+  });
+
+  const second = await mount();
+  expect(screen.drafts.current.get(key)?.text).toBe("a whole thought");
+  await second.draw(undefined, true);
+  expect(data.size).toBe(0);
+  await act(async () => {
+    screen.refreshDraft();
+    appState.emit("background");
+    second.root.unmount();
+    await settle();
+  });
+  appState.emit("active");
+  expect(data.size).toBe(0);
+});
+
+test("what a restart could not keep is said beside the message, and the person decides", async () => {
+  ensureMiniDom();
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const draft = new MobileMessageDraft();
+  draft.load([{ state: "draft", text: "see this", files: 2 }], "room");
+  draft.load([{ state: "sent", id: "one", text: "continue" }], "room");
+  const props = { draft, onChange: () => {} };
+  const draw = () =>
+    act(async () =>
+      root.render(
+        React.createElement(
+          "div",
+          null,
+          React.createElement(UnsentMessages, props),
+          React.createElement(LostFiles, props),
+        ),
+      ),
+    );
+  try {
+    await draw();
+    const lost = phoneTranslate("zh", "lostFiles", { count: 2 });
+    expect(text(container)).toContain(
+      phoneTranslate("zh", "unprovenMessage", { text: "continue" }),
+    );
+    expect(text(container)).toContain(lost);
+    draft.dropLostFiles();
+    await draw();
+    expect(text(container)).not.toContain(lost);
+    expect(draft.text).toBe("see this");
+  } finally {
+    await act(async () => root.unmount());
   }
 });
