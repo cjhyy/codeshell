@@ -525,6 +525,15 @@ const messages = {
   ],
   unsentMessage: ["未发送：{text}", "Not sent: {text}"],
   unsentFiles: ["{count} 个附件", "{count} attachments"],
+  unprovenMessage: [
+    "送达未确认，请先核对记录：{text}",
+    "Delivery unconfirmed. Check the history first: {text}",
+  ],
+  lostFiles: [
+    "{count} 个附件没有保存，请重新选择",
+    "Attachments not kept: {count}. Choose them again.",
+  ],
+  dropLostFiles: ["不带附件", "Continue without"],
   restoreUnsent: ["放回输入框", "Put back"],
   discardUnsent: ["丢弃这条未发送的消息", "Discard this unsent message"],
   verifyDelivery: ["核对送达记录", "Verify delivery"],

@@ -28,7 +28,7 @@ type Intent = Omit<SendOptions, "permissionMode">;
 /** A message that left the composer. Its content stays here until the Host answers. */
 type Submitted = Pick<
   MobileMessageDraft,
-  "text" | "attachments" | "goalInput" | "command" | "model"
+  "text" | "attachments" | "lostFiles" | "goalInput" | "command" | "model"
 > & {
   id: string;
   /** What it was sent with. Only the same message may use its key again. */
@@ -37,10 +37,55 @@ type Submitted = Pick<
   /**
    * The Host did not take it, and the composer had other content. It waits
    * beside the composer until the person puts it back or drops it. A missing
-   * one keeps its key for a manual resend; a rejected one gets a new key.
+   * one keeps its key for a manual resend; a rejected one gets a new key. An
+   * unproven one was sent to a room before the app restarted: no read can
+   * settle it any more, so it says so and also keeps its key.
    */
-  unsent?: "rejected" | "missing";
+  unsent?: "rejected" | "missing" | "unproven";
 };
+
+/**
+ * One message as it outlives the app. Files are only counted: their bytes stay
+ * with the running app, and the person chooses them again.
+ */
+export type SavedMessage = Partial<Pick<Submitted, "goalInput" | "command" | "model">> & {
+  /** `draft` was in the composer, `sent` left it without a final answer. */
+  state: "draft" | "sent" | NonNullable<Submitted["unsent"]>;
+  /** Its key. A draft has one only when a resend must use it again. */
+  id?: string;
+  text: string;
+  files?: number;
+};
+
+const savedContent = (
+  message: Pick<
+    Submitted,
+    "text" | "attachments" | "lostFiles" | "goalInput" | "command" | "model"
+  >,
+) => {
+  const files = message.attachments.length + message.lostFiles;
+  return {
+    text: message.text,
+    ...(files && { files }),
+    ...(message.goalInput && { goalInput: message.goalInput }),
+    ...(message.command && { command: message.command }),
+    ...(message.model?.kind === "turn" && { model: message.model }),
+  };
+};
+
+const messageIntent = ({
+  model,
+  goalInput,
+  command,
+}: Pick<Partial<Submitted>, "model" | "goalInput" | "command">): Intent => ({
+  ...(model?.kind === "turn" && {
+    turnModel: { id: model.id, effort: model.effort, revision: model.revision },
+  }),
+  ...(goalInput && { goalInput }),
+  ...(command && { command }),
+  ...(model?.kind === "native" ? { nativeConnectionId: model.id } : {}),
+  ...(model?.kind === "external" ? { modelKey: model.id } : {}),
+});
 
 type CheckDelivery = NonNullable<RemoteApp["checkDelivery"]>;
 
@@ -50,9 +95,13 @@ const newInputId = () =>
 
 /** Owned by one conversation for as long as the phone stays connected to this Host. */
 export class MobileMessageDraft {
+  /** `home` is the key of the new conversation this was started for. */
+  constructor(readonly home?: string) {}
   text = "";
   sending = false;
   attachments: PhoneAttachment[] = [];
+  /** Files an app restart took from this message. It is not sent until they are settled. */
+  lostFiles = 0;
   // Only this conversation’s recent locally picked thumbnails. Host paths never become image URLs.
   readonly sentPreviews = new Map<
     string,
@@ -76,7 +125,7 @@ export class MobileMessageDraft {
   /** Messages being looked up, with the newest request made while the read was out. */
   private readonly checking = new Map<string, CheckDelivery | undefined>();
   private flight?: {
-    id?: string;
+    id: string;
     intent: Intent;
     revision: number;
     text: string;
@@ -131,6 +180,7 @@ export class MobileMessageDraft {
       unknown: !!this.uncertain,
       text: flight?.text ?? this.text,
       attachments: this.attachments,
+      lostFiles: this.lostFiles,
       goalInput: this.goalInput,
       command: this.command,
       model: this.model?.kind === "turn" ? this.model : undefined,
@@ -138,6 +188,7 @@ export class MobileMessageDraft {
     this.submitted.push(message);
     if (flight) flight.shown = message;
     this.attachments = [];
+    this.lostFiles = 0;
     this.goalInput = undefined;
     this.command = undefined;
     if (message.model) this.model = undefined;
@@ -149,7 +200,7 @@ export class MobileMessageDraft {
   }
 
   /** Messages the Host did not take, waiting beside the composer. */
-  get unsent(): readonly Pick<Submitted, "id" | "text" | "attachments">[] {
+  get unsent(): readonly Pick<Submitted, "id" | "text" | "attachments" | "lostFiles" | "unsent">[] {
     return this.submitted.filter((message) => message.unsent);
   }
 
@@ -157,8 +208,11 @@ export class MobileMessageDraft {
   private settle(message: Submitted, answer: "accepted" | "rejected" | "missing"): void {
     if (answer === "accepted") return this.forget(message);
     message.unsent = answer;
-    // It goes back only where it cannot meet another message's text, files,
-    // command, Goal, model or resend key.
+    this.putBack(message.id);
+  }
+
+  /** It goes back only where it cannot meet another message's content or resend key. */
+  private putBack(id: string): void {
     if (
       this.empty &&
       !this.locked &&
@@ -167,7 +221,62 @@ export class MobileMessageDraft {
       !this.command &&
       this.model?.kind !== "turn"
     )
-      this.restore(message.id);
+      this.restore(id);
+  }
+
+  /** Everything here that is still unsent or unconfirmed, for a later start of the app. */
+  save(): SavedMessage[] {
+    const flight = this.sending ? this.flight : undefined;
+    const left = flight?.shown ? undefined : (flight ?? this.uncertain);
+    const saved: SavedMessage[] = this.submitted.map((message) => ({
+      ...savedContent(message),
+      state: message.unsent ?? "sent",
+      id: message.id,
+    }));
+    if (left)
+      saved.push({
+        ...savedContent(this),
+        text: flight?.text ?? this.text,
+        state: "sent",
+        id: left.id,
+      });
+    if (!left && !this.empty)
+      saved.unshift({
+        ...savedContent(this),
+        state: "draft",
+        ...(this.retry && { id: this.retry.id }),
+      });
+    // Text edited while the message leaves is already the next draft.
+    else if (left && flight && flight.revision !== this.revision && this.text.trim())
+      saved.unshift({ text: this.text, state: "draft" });
+    return saved;
+  }
+
+  /**
+   * Take in what an earlier start of the app saved. Nothing is sent: an
+   * unconfirmed message is only looked up under its key, and a draft never
+   * replaces what is in the composer now.
+   */
+  load(saved: readonly SavedMessage[], kind: "session" | "room"): void {
+    for (const { state, id: key, text, files = 0, ...content } of saved) {
+      const id = key ?? newInputId();
+      if (this.holds(id) || this.submitted.some((message) => message.id === id)) continue;
+      const sent = state === "sent";
+      const unconfirmed = kind === "room" ? "unproven" : undefined;
+      const draft = key ? "missing" : "rejected";
+      this.submitted.push({
+        ...content,
+        id,
+        intent: messageIntent(content),
+        text,
+        attachments: [],
+        lostFiles: files,
+        unknown: sent && kind === "session",
+        unsent: sent ? unconfirmed : state === "draft" ? draft : state,
+      });
+      if (sent) this.deliveryObserved = true;
+      if (state === "draft") this.putBack(id);
+    }
   }
 
   private forget(message: Submitted): void {
@@ -175,34 +284,54 @@ export class MobileMessageDraft {
     for (const attachment of message.attachments) attachment.dispose?.();
   }
 
+  /** The composer's content as a message waiting beside it. */
+  private waiting(): Submitted[] {
+    if (this.empty) return [];
+    return [
+      {
+        id: this.retry?.id ?? newInputId(),
+        intent: this.retry?.intent ?? {},
+        unknown: false,
+        unsent: this.retry ? "missing" : "rejected",
+        text: this.text,
+        attachments: this.attachments,
+        lostFiles: this.lostFiles,
+        goalInput: this.goalInput,
+        command: this.command,
+        model: this.model?.kind === "turn" ? this.model : undefined,
+      },
+    ];
+  }
+
+  /** Text written elsewhere continues here. What was waiting here stays beside it. */
+  carry(text: string): void {
+    if (!text.trim()) return;
+    if (!this.locked && !this.empty) {
+      this.submitted.push(...this.waiting());
+      this.attachments = [];
+      this.lostFiles = 0;
+      this.goalInput = undefined;
+      this.command = undefined;
+      this.retry = undefined;
+    }
+    this.edit(text);
+  }
+
   /** Put an unsent message into the composer. What was being written takes its place. */
   restore(id: string): void {
     const message = this.submitted.find((entry) => entry.unsent && entry.id === id);
     if (!message || this.locked) return;
     const turnModel = this.model?.kind === "turn" ? this.model : undefined;
-    const current: Submitted[] = this.empty
-      ? []
-      : [
-          {
-            id: this.retry?.id ?? newInputId(),
-            intent: this.retry?.intent ?? {},
-            unknown: false,
-            unsent: this.retry ? "missing" : "rejected",
-            text: this.text,
-            attachments: this.attachments,
-            goalInput: this.goalInput,
-            command: this.command,
-            model: turnModel,
-          },
-        ];
+    const current = this.waiting();
     this.submitted = this.submitted.flatMap((entry) => (entry === message ? current : [entry]));
     this.text = message.text;
     this.attachments = message.attachments;
+    this.lostFiles = message.lostFiles;
     this.goalInput = message.goalInput;
     this.command = message.command;
     if (message.model || turnModel) this.model = message.model;
     this.retry =
-      message.unsent === "missing" ? { id: message.id, intent: message.intent } : undefined;
+      message.unsent === "rejected" ? undefined : { id: message.id, intent: message.intent };
     this.revision++;
   }
 
@@ -210,7 +339,7 @@ export class MobileMessageDraft {
   discard(id: string): void {
     const message = this.submitted.find((entry) => entry.unsent && entry.id === id);
     if (!message) return;
-    if (message.unsent === "missing") this.abandoned.add(id);
+    if (message.unsent !== "rejected") this.abandoned.add(id);
     this.forget(message);
   }
 
@@ -272,15 +401,18 @@ export class MobileMessageDraft {
   }
 
   get empty(): boolean {
-    return !this.text.trim() && !this.attachments.length;
+    return !this.text.trim() && !this.attachments.length && !this.lostFiles;
   }
 
   get deliveryUncertain(): boolean {
     return !!this.uncertain;
   }
 
+  /** Nothing here can have reached the Host, so it belongs to no Session yet. */
   get canMoveToReplacement(): boolean {
-    return !this.sending && !this.deliveryObserved && !this.submitted.length;
+    return (
+      !this.sending && !this.deliveryObserved && this.submitted.every((message) => message.unsent)
+    );
   }
 
   edit(text: string) {
@@ -310,6 +442,15 @@ export class MobileMessageDraft {
     }
     this.abandonRetry();
     this.attachments = all;
+    this.lostFiles = Math.max(0, this.lostFiles - files.length);
+    this.revision++;
+  }
+
+  /** The person sends the message without the files a restart took. */
+  dropLostFiles(): void {
+    if (this.locked || !this.lostFiles) return;
+    this.lostFiles = 0;
+    this.abandonRetry();
     this.revision++;
   }
 
@@ -346,6 +487,7 @@ export class MobileMessageDraft {
 
   private clearDelivered(): void {
     this.clearAttachments();
+    this.lostFiles = 0;
     this.retry = undefined;
     this.command = undefined;
     this.goalInput = undefined;
@@ -366,8 +508,8 @@ export class MobileMessageDraft {
     // and no input receipt exists yet.
     const messageId = this.sending ? undefined : (this.uncertain?.id ?? this.retry?.id);
     const selectedId = kind === "room" ? app.activeRoomId : app.activeSessionId;
-    const open = this.submitted.filter(
-      (message) => message.unsent === "missing" || (message.unknown && !message.unsent),
+    const open = this.submitted.filter(({ unsent, unknown }) =>
+      unsent ? unsent !== "rejected" : unknown,
     );
     if ((!messageId && !open.length) || selectedId !== id) return false;
     const target = app.turnQueue?.target;
@@ -399,19 +541,12 @@ export class MobileMessageDraft {
   ) {
     const text = this.text.trim();
     if ((!text && !this.attachments.length) || this.sending) return;
+    if (this.lostFiles && !this.uncertain) return;
     const revision = this.revision;
     // A retry keeps the original model so the Host can match its receipt, but
     // uses the permission mode shown now: the Host saves the mode it receives,
     // and the Desktop may have tightened it while the receipt was lost.
-    const intent: Intent = this.uncertain?.intent ?? {
-      ...(this.model?.kind === "turn" && {
-        turnModel: { id: this.model.id, effort: this.model.effort, revision: this.model.revision },
-      }),
-      ...(this.goalInput && { goalInput: this.goalInput }),
-      ...(this.command && { command: this.command }),
-      ...(this.model?.kind === "native" ? { nativeConnectionId: this.model.id } : {}),
-      ...(this.model?.kind === "external" ? { modelKey: this.model.id } : {}),
-    };
+    const intent: Intent = this.uncertain?.intent ?? messageIntent(this);
     const options: SendOptions = {
       ...intent,
       ...(permissionMode ? { permissionMode } : {}),
@@ -421,10 +556,10 @@ export class MobileMessageDraft {
       this.abandonRetry();
     const hasPreview = kind === "session" && this.attachments.some((item) => item.previewUri);
     const resend = !this.uncertain && !!this.retry;
-    // A Session message is named before it leaves, so its transcript copy can be recognized.
-    const clientMessageId =
-      this.uncertain?.id ?? this.retry?.id ?? (kind === "session" ? newInputId() : undefined);
-    if (clientMessageId && hasPreview) {
+    // A message is named before it leaves, so its transcript copy can be
+    // recognized and a restarted app still knows that it left.
+    const clientMessageId = this.uncertain?.id ?? this.retry?.id ?? newInputId();
+    if (hasPreview) {
       this.sentPreviews.set(
         clientMessageId,
         this.attachments.map((item) => ({
@@ -531,7 +666,7 @@ export class MobileMessageDraft {
       this.sending = false;
       this.flight = undefined;
       // Its content is back in or beside the composer. The transcript's copy goes.
-      if (answer === "rejected" && flight.id) this.abandoned.add(flight.id);
+      if (answer === "rejected") this.abandoned.add(flight.id);
       if (flight.shown) {
         flight.shown.unknown = true;
         if (answer !== "unknown") this.settle(flight.shown, answer);
