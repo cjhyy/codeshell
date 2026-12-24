@@ -1,5 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
-import { mobilePrepareInputAttachments } from "@cjhyy/code-shell-core/session-v2";
+import {
+  mobilePrepareInputAttachments,
+  mobileUploadNoSpace,
+} from "@cjhyy/code-shell-core/session-v2";
 import { act } from "react";
 import { ensureMiniDom, renderHook } from "../test-utils/renderHook";
 import { V3Host, v3HostId, v3Row } from "../test-utils/sessionV3Host";
@@ -302,4 +305,36 @@ test("a new Session is selected again on each new connection, and another comput
   authority = "host/phone";
   now.revision = 2;
   await expect(upload.connect()).rejects.toMatchObject({ key: "mobile.notice.selectionChanged" });
+});
+
+test("a room waits for its receipts, asks for each file and names a full disk", async () => {
+  const now = { online: true, largeUploads: LARGE, generation: 1, revision: 1, roomId: "room" };
+  const room = { authority: "host/phone", ready: false, enabled: () => room.ready };
+  const asked: unknown[][] = [];
+  const failures: Error[] = [];
+  const roomInput = { roomId: "room", inputId: "input" };
+  const upload = resumableInput(
+    {
+      current: () => now,
+      uploads: new Set(),
+      sessionReads: {} as ResumableInputServices["sessionReads"],
+      roomRecovery: room,
+      selectSession: () => {},
+      beginMobileUpload: async (...args) => {
+        asked.push(args);
+        if (failures[0]) throw failures[0];
+        return { clientId: "a", uploadId: "u", putUrl: "/u", expiresAt: 1, receivedBytes: 5 };
+      },
+    },
+    { inputId: "input", roomInput, models: {} },
+    LARGE,
+  );
+  const connecting = upload.connect();
+  setTimeout(() => (room.ready = true), 20);
+  const link = await connecting;
+  const file = { clientId: "a", name: "a.zip", mime: "application/zip", size: 9 };
+  expect(await link.prepare([file])).toMatchObject([{ receivedBytes: 5 }]);
+  expect(asked).toEqual([[file, 1, roomInput, true]]);
+  failures.push(Object.assign(new Error("full"), { code: mobileUploadNoSpace }));
+  await expect(link.prepare([file])).rejects.toMatchObject({ problem: "noSpace" });
 });
