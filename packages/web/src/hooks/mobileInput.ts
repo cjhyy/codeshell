@@ -23,6 +23,16 @@ import type { RemoteSocket } from "./useRemoteSocket.js";
 import type { QueuedLocalMessages } from "./turnQueueState.js";
 import type { RoomRecovery } from "./roomRecovery.js";
 import type { CcRoomOpenRequest } from "./ccRoomSettingsRequests.js";
+import { MobileUploadError } from "../lib/mobileChunkUpload.js";
+import { resumableInput, type ResumableInputServices } from "./mobileResumableUpload.js";
+
+const UPLOAD_PROBLEMS = {
+  tooLarge: "mobile.notice.uploadTooLarge",
+  noSpace: "mobile.notice.uploadNoSpace",
+  connection: "mobile.notice.uploadInterrupted",
+  mismatch: "mobile.notice.uploadMismatch",
+  cancelled: "mobile.notice.uploadCancelled",
+} as const satisfies Record<string, WebTranslationKey>;
 
 /** The host explicitly refused a message, so it was not admitted. */
 export class MessageRejectedError extends Error {
@@ -48,7 +58,7 @@ export type PreparedMessage = {
   attachments: Awaited<ReturnType<typeof prepareMobileAttachments>>;
 };
 type InputServices = {
-  current(): {
+  current(): ReturnType<ResumableInputServices["current"]> & {
     roomId?: string;
     sessionId?: string;
     generation: number;
@@ -87,7 +97,9 @@ type InputServices = {
     metadata: MobileAttachmentSummary,
     generation: number,
     roomInput?: { roomId: string; inputId: string; sessionId?: string },
+    resumable?: true,
   ): Promise<MobileUploadTicket>;
+  selectSession: ResumableInputServices["selectSession"];
   waitForMessageAck(
     id: string,
     generation: number,
@@ -114,6 +126,7 @@ export async function sendMobileInput(
     socket,
     setNotice,
     beginMobileUpload,
+    selectSession,
     waitForMessageAck,
     settleMessageAck,
   }: InputServices,
@@ -184,7 +197,7 @@ export async function sendMobileInput(
   if (replacement && replacement.status !== "complete")
     return rejectLocal("mobile.notice.sessionCreating");
   finishCreation();
-  const connectionGeneration = current().generation;
+  let connectionGeneration = current().generation;
   const conversationRevision = current().revision;
   const roomId = current().roomId;
   const sessionId =
@@ -344,6 +357,24 @@ export async function sendMobileInput(
   }
   const upload = new AbortController();
   uploads.add(upload);
+  const { largeUploads } = current();
+  // A room without input receipts cannot prove which message a file belongs to.
+  const resumable =
+    largeUploads && (workScope || roomInput)
+      ? resumableInput(
+          { current, uploads, sessionReads, roomRecovery, selectSession, beginMobileUpload },
+          {
+            inputId: clientMessageId,
+            sessionId: roomId ? undefined : sessionId,
+            roomInput,
+            draftKey: input.expectedDraftKey,
+            models: input,
+            cancel: input.cancelUpload,
+            onProgress: input.onUploadProgress,
+          },
+          largeUploads,
+        )
+      : undefined;
   if (roomId) preparing.set(roomId, (preparing.get(roomId) ?? 0) + 1);
   try {
     attachments =
@@ -361,8 +392,16 @@ export async function sendMobileInput(
           return remotePlatform().fetch(url, init);
         },
         signal: upload.signal,
+        resumable,
       }));
+    if (resumable && input.cancelUpload?.aborted) throw new MobileUploadError("cancelled");
+    // The verified tickets belong to this connection. Submission is held to it as before.
+    if (resumable?.latest) {
+      workScope = resumable.latest.scope;
+      connectionGeneration = resumable.latest.generation;
+    }
   } catch (error) {
+    if (error instanceof MobileUploadError) return rejectLocal(UPLOAD_PROBLEMS[error.problem]);
     if (error instanceof LocalInputError) {
       const { key } = error;
       return rejectLocal("mobile.notice.attachmentSendFailed", (language) => ({
@@ -374,6 +413,7 @@ export async function sendMobileInput(
     });
   } finally {
     uploads.delete(upload);
+    resumable?.close();
     if (roomId) {
       const remaining = (preparing.get(roomId) ?? 1) - 1;
       if (remaining > 0) preparing.set(roomId, remaining);

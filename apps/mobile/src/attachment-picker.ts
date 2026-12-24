@@ -2,17 +2,17 @@ import { imageDataUri } from "./chat-image-source";
 import type { PhoneTranslate } from "./phone-messages";
 import { Platform } from "react-native";
 import * as DocumentPicker from "expo-document-picker";
-import { File as LocalFile, Paths } from "expo-file-system";
+import { File as LocalFile, FileMode, Paths } from "expo-file-system";
 import * as ImagePicker from "expo-image-picker";
 import { ImageManipulator, SaveFormat } from "expo-image-manipulator";
-import { randomUUID } from "expo-crypto";
+import { CryptoDigestAlgorithm, digest, randomUUID } from "expo-crypto";
 import type { MobileImageMime } from "@cjhyy/code-shell-core";
 import {
   MOBILE_MAX_ATTACHMENT_TOTAL_BYTES,
   MOBILE_MAX_IMAGE_BYTES,
   normalizeMobileImage,
 } from "@codeshell/web/lib/mobileAttachments";
-import type { PhoneAttachment } from "./message-draft";
+import { megabytes, type PhoneAttachment } from "./message-draft";
 import {
   knownByteSize,
   PHONE_IMAGE_ATTEMPTS,
@@ -179,6 +179,13 @@ async function nativeImage(
         type: normalizedMime,
         size: bytes.byteLength,
         arrayBuffer: async () => bytes,
+        chunks: {
+          read: async (offset, length) => new Uint8Array(bytes.slice(offset, offset + length)),
+          sha256: async () =>
+            Array.from(new Uint8Array(await digest(CryptoDigestAlgorithm.SHA256, bytes)), (byte) =>
+              byte.toString(16).padStart(2, "0"),
+            ).join(""),
+        },
       },
     };
   } finally {
@@ -191,6 +198,7 @@ async function browserAttachment(
   asFile: boolean,
   t: PhoneTranslate,
 ): Promise<PhoneAttachment> {
+  const maxBytes = MOBILE_MAX_ATTACHMENT_TOTAL_BYTES;
   let file = asset.file;
   if (!file) {
     if (!/^(blob:|data:)/.test(asset.uri)) throw new Error(t("cannotReadAttachment"));
@@ -198,7 +206,7 @@ async function browserAttachment(
     file = new File([blob], assetName(asset, t), { type: asset.mimeType || blob.type });
   }
   if (asFile) {
-    if (file.size > MOBILE_MAX_ATTACHMENT_TOTAL_BYTES) throw new Error(t("fileSize"));
+    if (file.size > maxBytes) throw new Error(t("fileSize", { size: megabytes(maxBytes) }));
     return { clientId: randomUUID(), kind: "file", file };
   }
   const normalized = await normalizeMobileImage(file);
@@ -215,23 +223,41 @@ async function browserAttachment(
   }
 }
 
-async function nativeFile(asset: PickedAsset, t: PhoneTranslate): Promise<PhoneAttachment> {
+async function nativeFile(
+  asset: PickedAsset,
+  maxBytes: number,
+  t: PhoneTranslate,
+): Promise<PhoneAttachment> {
   const source = new LocalFile(asset.uri);
-  if (!source.exists || source.size > MOBILE_MAX_ATTACHMENT_TOTAL_BYTES)
-    throw new Error(t("fileSize"));
+  if (!source.exists || source.size > maxBytes)
+    throw new Error(t("fileSize", { size: megabytes(maxBytes) }));
+  const type = asset.mimeType || source.type || "application/octet-stream";
   const id = randomUUID();
   const owned = new LocalFile(Paths.cache, `codeshell-file-${id}`);
   try {
-    await source.copy(owned);
+    // The picker already made a private copy. Take that one over instead of a second.
+    await source.move(owned);
     return {
       clientId: id,
       kind: "file",
       file: {
         kind: "native-file",
         name: assetName(asset, t),
-        type: asset.mimeType || source.type || "application/octet-stream",
+        type,
         size: owned.size,
         arrayBuffer: () => owned.arrayBuffer(),
+        chunks: {
+          async read(offset, length) {
+            const handle = owned.open(FileMode.ReadOnly);
+            try {
+              handle.offset = offset;
+              return await handle.readBytes(length);
+            } finally {
+              handle.close();
+            }
+          },
+          sha256: async () => (await owned.digest("SHA-256")).toLowerCase(),
+        },
       },
       dispose: () => removeCachedFile(owned),
     };
@@ -245,6 +271,8 @@ export async function pickPhoneAttachments(
   kind: "camera" | "photos" | "files",
   limit: number,
   t: PhoneTranslate,
+  /** What the connected computer accepts for one file. */
+  maxBytes = MOBILE_MAX_ATTACHMENT_TOTAL_BYTES,
 ): Promise<PhoneAttachment[]> {
   if (kind === "camera" && Platform.OS !== "web") {
     const permission = await ImagePicker.requestCameraPermissionsAsync();
@@ -289,7 +317,7 @@ export async function pickPhoneAttachments(
         Platform.OS === "web"
           ? await browserAttachment(asset, asFile, t)
           : asFile
-            ? await nativeFile(asset, t)
+            ? await nativeFile(asset, maxBytes, t)
             : await nativeImage(asset, randomUUID(), t),
       );
     }

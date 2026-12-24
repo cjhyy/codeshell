@@ -1,9 +1,11 @@
 import "./react-native-fixture";
 import { afterEach, expect, mock, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { MobileMessageDraft } from "../src/message-draft";
 import {
   MOBILE_INLINE_IMAGE_BYTES,
   prepareMobileAttachments,
+  type MobileNativeFile,
 } from "../../../packages/web/src/lib/mobileAttachments";
 
 const cache = new Map<string, Uint8Array<ArrayBuffer>>();
@@ -40,12 +42,50 @@ class FixtureFile {
     void done.catch(() => {}); // The regression discarded this promise.
     return done;
   }
+  /** The person's picker copy becomes ours; nothing is left behind. */
+  async move(target: FixtureFile) {
+    const from = this.uri;
+    await this.copy(target);
+    cache.delete(from);
+    this.uri = target.uri;
+  }
+  get type() {
+    return "";
+  }
+  open() {
+    const { uri } = this;
+    return {
+      offset: 0,
+      async readBytes(length: number) {
+        reads.push(length);
+        return cache.get(uri)!.slice(this.offset, this.offset + length);
+      },
+      close() {
+        reads.push(0);
+      },
+    };
+  }
+  async digest(algorithm: string) {
+    expect(algorithm).toBe("SHA-256");
+    return createHash("sha256").update(cache.get(this.uri)!).digest("hex").toUpperCase();
+  }
   delete() {
     cache.delete(this.uri);
   }
 }
-mock.module("expo-file-system", () => ({ File: FixtureFile, Paths: { cache: "cache" } }));
-mock.module("expo-crypto", () => ({ randomUUID: () => "fixture-id" }));
+/** Bytes per read of an open file; 0 when it was closed. */
+const reads: number[] = [];
+mock.module("expo-file-system", () => ({
+  File: FixtureFile,
+  FileMode: { ReadOnly: "r" },
+  Paths: { cache: "cache" },
+}));
+mock.module("expo-crypto", () => ({
+  randomUUID: () => "fixture-id",
+  CryptoDigestAlgorithm: { SHA256: "SHA-256" },
+  digest: async (_: string, bytes: ArrayBuffer) =>
+    new Uint8Array(createHash("sha256").update(new Uint8Array(bytes)).digest()).buffer,
+}));
 mock.module("expo-document-picker", () => ({
   getDocumentAsync: async () => ({ assets: [asset] }),
 }));
@@ -163,8 +203,61 @@ test("a picked document becomes available only after the native cache copy finis
   const [doc] = await picked;
   expect(doc!.file.size).toBe(3);
   expect(new Uint8Array(await doc!.file.arrayBuffer())).toEqual(Uint8Array.of(1, 2, 3));
-  doc!.dispose?.();
+  // It is sent piece by piece from the one copy this app keeps.
+  const { chunks } = doc!.file as MobileNativeFile;
   expect(cache.size).toBe(1);
+  expect(await chunks!.read(1, 2)).toEqual(Uint8Array.of(2, 3));
+  expect(reads.splice(0)).toEqual([2, 0]);
+  expect(await chunks!.sha256()).toBe(
+    createHash("sha256")
+      .update(Uint8Array.of(1, 2, 3))
+      .digest("hex"),
+  );
+  doc!.dispose?.();
+  expect(cache.size).toBe(0);
+});
+
+test("the connected computer decides how large a picked document may be", async () => {
+  const MiB = 1024 * 1024;
+  asset = { uri: "picker/big", name: "big.zip", mimeType: "application/zip" };
+  const t = (key: string, args?: Record<string, unknown>) => key + " " + (args?.size ?? "");
+  const pick = async (maxBytes?: number) => {
+    cache.set(asset.uri, new Uint8Array(21 * MiB));
+    const picked = pickPhoneAttachments("files", 1, t, maxBytes);
+    picked.catch(() => {});
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    for (const finish of copies.splice(0)) finish();
+    return picked;
+  };
+  await expect(pick()).rejects.toThrow("fileSize 20");
+  const files = await pick(200 * MiB);
+  expect(files[0]!.file.size).toBe(21 * MiB);
+  const draft = new MobileMessageDraft();
+  expect(() => draft.addAttachments(files, t)).toThrow("attachmentLimit 20");
+  draft.addAttachments(files, t, 200 * MiB);
+  expect(draft.attachments).toHaveLength(1);
+});
+
+test("a draft shows how far its upload is and can stop it", async () => {
+  const draft = new MobileMessageDraft();
+  draft.edit("文字");
+  let refreshed = 0;
+  const sent = draft.send(
+    ({ cancelUpload, onUploadProgress }) =>
+      new Promise((resolve) => {
+        onUploadProgress!({ sent: 1, total: 4, waiting: true });
+        expect(draft.upload).toEqual({ sent: 1, total: 4, waiting: true });
+        cancelUpload!.addEventListener("abort", () => resolve(false));
+      }),
+    "ordinary-session",
+    () => refreshed++,
+  );
+  draft.cancelUpload();
+  await sent;
+  expect(refreshed).toBeGreaterThan(1);
+  expect(draft.upload).toBeUndefined();
+  expect(draft.sending).toBe(false);
+  expect(draft.text).toBe("文字");
 });
 
 test("an ordinary native draft sends only after it contains text or an attachment", async () => {

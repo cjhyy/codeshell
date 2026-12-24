@@ -22,6 +22,9 @@ export type PhoneModelChoice =
   | { kind: "native"; id: string; label: string }
   | { kind: "external"; id: string; label: string };
 
+/** Whole megabytes, as shown to people. */
+export const megabytes = (bytes: number) => Math.floor(bytes / 1024 / 1024);
+
 /** What one message carries besides its text, files and the permission shown when it is sent. */
 type Intent = Omit<SendOptions, "permissionMode">;
 
@@ -99,6 +102,9 @@ export class MobileMessageDraft {
   constructor(readonly home?: string) {}
   text = "";
   sending = false;
+  /** Files of the message being sent that still travel to the computer. */
+  upload?: Parameters<NonNullable<Parameters<RemoteApp["sendChat"]>[0]["onUploadProgress"]>>[0];
+  private uploading?: AbortController;
   attachments: PhoneAttachment[] = [];
   /** Files an app restart took from this message. It is not sent until they are settled. */
   lostFiles = 0;
@@ -428,22 +434,27 @@ export class MobileMessageDraft {
   addAttachments(
     files: PhoneAttachment[],
     t: PhoneTranslate = (key, args) => phoneTranslate("zh", key, args),
+    maxBytes = MOBILE_MAX_ATTACHMENT_TOTAL_BYTES,
   ): void {
     if (!files.length) return;
     const all = [...this.attachments, ...files];
     if (
       this.locked ||
       all.length > MOBILE_MAX_ATTACHMENTS ||
-      all.reduce((bytes, attachment) => bytes + attachment.file.size, 0) >
-        MOBILE_MAX_ATTACHMENT_TOTAL_BYTES
+      all.reduce((bytes, attachment) => bytes + attachment.file.size, 0) > maxBytes
     ) {
       for (const attachment of files) attachment.dispose?.();
-      throw new Error(t("attachmentLimit"));
+      throw new Error(t("attachmentLimit", { size: megabytes(maxBytes) }));
     }
     this.abandonRetry();
     this.attachments = all;
     this.lostFiles = Math.max(0, this.lostFiles - files.length);
     this.revision++;
+  }
+
+  /** The person stops an upload. The message was not submitted yet and stays in the composer. */
+  cancelUpload(): void {
+    this.uploading?.abort();
   }
 
   /** The person sends the message without the files a restart took. */
@@ -589,6 +600,7 @@ export class MobileMessageDraft {
       text: this.text,
     };
     this.flight = flight;
+    const uploading = (this.uploading = new AbortController());
     // Only an explicit answer changes what was known: a check stays unconfirmed,
     // and a resend that never left keeps the key of the missing original.
     let answer: "accepted" | "unknown" | "missing" | "rejected" = this.uncertain
@@ -607,6 +619,12 @@ export class MobileMessageDraft {
         ...options,
         ...(this.uncertain && { checkOnly: true }),
         ...(resend && { resend: true }),
+        cancelUpload: uploading.signal,
+        onUploadProgress: (progress) => {
+          if (this.uploading !== uploading) return;
+          this.upload = progress.waiting || progress.sent < progress.total ? progress : undefined;
+          refresh();
+        },
         onLateReceipt: (id, accepted) => {
           if (this.revision !== revision || this.uncertain?.id !== id) return;
           if (accepted) this.clearDelivered();
@@ -665,6 +683,8 @@ export class MobileMessageDraft {
     } finally {
       this.sending = false;
       this.flight = undefined;
+      this.upload = undefined;
+      this.uploading = undefined;
       // Its content is back in or beside the composer. The transcript's copy goes.
       if (answer === "rejected") this.abandoned.add(flight.id);
       if (flight.shown) {

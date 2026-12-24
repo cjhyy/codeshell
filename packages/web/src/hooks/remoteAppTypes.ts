@@ -39,6 +39,7 @@ export type MobileRuntimeModel = Extract<
 >["models"][number];
 
 import type { PendingApproval } from "./pendingApproval.js";
+import type { MobileUploadProgress } from "../lib/mobileChunkUpload.js";
 
 export interface RemoteApp {
   openQuickChat: MobileSessionReads["openQuickChat"];
@@ -102,6 +103,8 @@ export interface RemoteApp {
   refreshComposer?: () => void;
   composerCatalog?: import("@cjhyy/code-shell-core").MobileComposerCatalog;
   nativeModelSelection?: boolean;
+  /** The connected computer takes larger files in resumable chunks. */
+  largeUploads?: import("@cjhyy/code-shell-core").MobileLargeUploads;
   runtimeModelsLoading?: boolean;
   runtimeModelsError?: string;
   refreshRuntimeModels?: (sessionId?: string) => void;
@@ -164,6 +167,10 @@ export interface RemoteApp {
     /** This attempt was not sent or was explicitly rejected by the host.
      *  Does not settle the delivery of an earlier uncertain attempt. */
     onRejected?: (reason: string) => void;
+    /** Ends an upload that is still in progress. Nothing was submitted by then. */
+    cancelUpload?: AbortSignal;
+    /** Resumable uploads only. `waiting`: the connection is gone and will be continued. */
+    onUploadProgress?: (progress: MobileUploadProgress) => void;
   }) => Promise<boolean>;
   stopRun: () => void;
   selectSession: (id: string) => boolean;

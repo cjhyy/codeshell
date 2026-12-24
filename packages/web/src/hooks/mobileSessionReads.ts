@@ -713,6 +713,7 @@ export class MobileSessionReads {
       modelKey,
       nativeConnectionId,
     }: Pick<MobileInputAttachmentBatch, "modelKey" | "nativeConnectionId">,
+    resumable?: true,
   ) {
     const port = this.assertInputScope(scope);
     if (!this.auth?.uploads) return;
@@ -722,6 +723,7 @@ export class MobileSessionReads {
         operationId: inputId,
         inputId,
         uploads,
+        ...(resumable && { resumable }),
         ...(modelKey ? { modelKey } : {}),
         ...(nativeConnectionId ? { nativeConnectionId } : {}),
       })
