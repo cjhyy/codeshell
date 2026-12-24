@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { claimNativeRelay } from "../apps/mobile/src/relay-session";
+import { claimNativeRelay, resumeNativeRelay } from "../apps/mobile/src/relay-session";
 import { accountRelayBootstrap } from "../packages/web/src/lib/accountRelayBootstrap";
 
 const host = {
@@ -59,6 +59,47 @@ describe("native account workbench entry", () => {
       kind: "ready",
       credential: { deviceId: f.credential.deviceId, secretHash: f.credential.secretHash },
     });
+  });
+
+  test("a reopened app continues the authorization it still holds, or claims anew when refused", async () => {
+    const f = fixture();
+    const paths: string[] = [];
+    const answering = (resume: () => Response) =>
+      (async (path: string, init?: RequestInit) => {
+        paths.push(path);
+        return path === "/__relay/session/resume" ? resume() : f.request(path, init);
+      }) as typeof fetch;
+    const granted = () => Response.json({ handoff, expiresAt: Date.now() + 300_000 });
+    expect(await resumeNativeRelay(host, answering(granted), signal)).toEqual({
+      origin: host.publicOrigin,
+      relay: { name: host.name, environmentId: host.environmentId },
+    });
+    expect(paths).toEqual(["/__relay/session/resume", "/api/v1/relay/session"]);
+    for (const status of [401, 404])
+      expect(
+        await resumeNativeRelay(
+          host,
+          answering(() => Response.json({}, { status })),
+          signal,
+        ),
+      ).toBeUndefined();
+    const other = fixture({}, { hostId: "other" });
+    const elsewhere = (async (path: string, init?: RequestInit) =>
+      path === "/__relay/session/resume" ? granted() : other.request(path, init)) as typeof fetch;
+    expect(await resumeNativeRelay(host, elsewhere, signal)).toBeUndefined();
+    // A computer that is restarting must not cost the phone its identity.
+    for (const status of [429, 503])
+      await expect(
+        resumeNativeRelay(
+          host,
+          answering(() => Response.json({}, { status })),
+          signal,
+        ),
+      ).rejects.toThrow();
+    const offline = (async () => {
+      throw new TypeError("Network request failed");
+    }) as unknown as typeof fetch;
+    await expect(resumeNativeRelay(host, offline, signal)).rejects.toThrow();
   });
 
   test("rejects another origin before sending a ticket", async () => {

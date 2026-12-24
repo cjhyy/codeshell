@@ -25,7 +25,7 @@ import { AccountWebError, type AccountWebSession } from "@codeshell/account-ui/a
 import { parseWebsiteComputers, type WebsiteComputer } from "@codeshell/account-ui/website-devices";
 import { ACCOUNT_ORIGIN, mobileAccountClient, registrationPolicy } from "./account-client";
 import { claimComputer, createFirstPasskey } from "./computer-passkey";
-import { claimNativeRelay } from "./relay-session";
+import { claimNativeRelay, resumeNativeRelay } from "./relay-session";
 import { claimComputerWithPasscode } from "./relay-reclaim";
 import { classifyReclaimFailure, forgetsRememberedPasscode } from "./remembered-reclaim";
 import { relayFetch } from "./platform";
@@ -145,23 +145,25 @@ export function AccountScreen({
         await createFirstPasskey(api, original, operation.signal);
         setEnrolling(undefined);
       }
-      let uri: string;
+      let uri = "";
+      let resumed: HostTarget | undefined;
       if (method === "code") {
         passcode = previous?.passcode ?? (codeEntry?.hostId === host.hostId ? codeEntry.value : "");
         if (passcode.length < 6) throw new Error(t("passcodeMinLength"));
+        // Reopening the app is not a new sign-in: the authorization this phone still
+        // has keeps its identity, and with it its receipts, queue and drafts.
+        if (previous && !beforeClaim)
+          resumed = await resumeNativeRelay(host, relayFetch(host.publicOrigin), operation.signal);
         setCodeEntry({ hostId: host.hostId, value: "" });
-        uri = await claimComputerWithPasscode(api, host, passcode, operation.signal);
+        if (!resumed) uri = await claimComputerWithPasscode(api, host, passcode, operation.signal);
         setCodeEntry(undefined);
       } else uri = await claimComputer(api, host, operation.signal);
       operation.signal.throwIfAborted();
       if (beforeClaim && !(await beforeClaim())) return;
       operation.signal.throwIfAborted();
-      const target = await claimNativeRelay(
-        host,
-        uri,
-        relayFetch(host.publicOrigin),
-        operation.signal,
-      );
+      const target =
+        resumed ??
+        (await claimNativeRelay(host, uri, relayFetch(host.publicOrigin), operation.signal));
       operation.signal.throwIfAborted();
       let reconnect = false;
       if (passcode && (previous || remember) && Platform.OS !== "web") {
