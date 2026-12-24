@@ -451,7 +451,10 @@ test("a Hub turn runs with the Session's directory choice, decided again for eve
       model: "model-1",
       effort: "high",
     });
-    expect(wake("bypassPermissions")).toEqual({ ok: false });
+    expect(wake("acceptEdits")).toMatchObject({ ok: true, permissionMode: "acceptEdits" });
+    // Never more than the Session allows now.
+    expect(wake("bypassPermissions")).toMatchObject({ ok: true, permissionMode: "acceptEdits" });
+    expect(wake("root")).toEqual({ ok: false });
     const task = h.handler.hostRun(sessionId, "dontAsk");
     expect(task.admission).toMatchObject({
       permissionMode: "dontAsk",

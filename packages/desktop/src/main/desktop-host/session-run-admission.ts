@@ -28,6 +28,8 @@ export type RunAdmissionRequest = {
   created?: { mainRoot: string };
   /** A trusted Host caller's own mode for this turn. Never from a client. */
   hostMode?: RunPermissionMode;
+  /** `hostMode` is the finished run's mode, for the automatic turn that follows it. */
+  continues?: true;
   /** Only the private phone dispatcher supplies its reserved first-input token. */
   draftToken?: string;
   /**
@@ -114,7 +116,7 @@ export function settingsFileLayer(
  */
 export function sessionRunAdmissions(deps: RunAdmissionDeps) {
   async function resolve(request: RunAdmissionRequest, creating = false) {
-    const { sessionId, version, requested, created, hostMode } = request;
+    const { sessionId, version, requested, created, hostMode, continues } = request;
     const read = {
       user: () =>
         request.identityOnly
@@ -147,6 +149,7 @@ export function sessionRunAdmissions(deps: RunAdmissionDeps) {
             read,
           ),
           hostMode,
+          continues,
         }),
         authority: undefined,
       };
@@ -177,6 +180,7 @@ export function sessionRunAdmissions(deps: RunAdmissionDeps) {
           requested,
           defaults: { user: read.user() },
           hostMode,
+          continues,
         }),
         authority: undefined,
       };
@@ -193,6 +197,7 @@ export function sessionRunAdmissions(deps: RunAdmissionDeps) {
           requested,
           defaults,
           hostMode,
+          continues,
         }),
         authority,
       };
@@ -227,6 +232,7 @@ export function sessionRunAdmissions(deps: RunAdmissionDeps) {
         requested,
         defaults,
         hostMode,
+        continues,
       }),
       authority,
     };

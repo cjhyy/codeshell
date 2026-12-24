@@ -229,7 +229,11 @@ export function createHubSessionInput(
         throw Error("Session access denied");
       return directory.archiveRegistered(sessionId, archived);
     },
-    hostRun(sessionId: string, hostMode: import("@cjhyy/code-shell-core").PermissionMode) {
+    hostRun(
+      sessionId: string,
+      hostMode: import("@cjhyy/code-shell-core").PermissionMode,
+      continues?: true,
+    ) {
       const denied = () => {
         throw Error("Hub automation Session is unavailable");
       };
@@ -245,7 +249,7 @@ export function createHubSessionInput(
           (directory.ownsSession(sessionId) && recover(sessionId) !== "registered")
         )
           return denied();
-        const settings = runSettings(sessionId, 3, hostMode);
+        const settings = runSettings(sessionId, 3, hostMode, continues);
         if (!settings.admission) throw Error(settings.rejection);
         return { settings, startedAt: state.startedAt };
       };

@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { permissionModes } from "../permission-mode.js";
 import {
   assertProfilePermissionCeiling,
+  continuationPermission,
   ProfilePermissionCeilingError,
 } from "./permission-ceiling.js";
 import { WorkspaceProfileSchema } from "./types.js";
@@ -33,6 +34,34 @@ describe("profile permission ceiling", () => {
       expect(() => assertProfilePermissionCeiling(mode, mode)).not.toThrow();
       expect(() => assertProfilePermissionCeiling(mode, "bypassPermissions")).not.toThrow();
     }
+  });
+});
+
+describe("automatic continuation permission", () => {
+  test.each([
+    ["bypassPermissions", "bypassPermissions", "bypassPermissions"],
+    ["acceptEdits", "acceptEdits", "acceptEdits"],
+    // A turn that ran below its Session is not raised.
+    ["default", "bypassPermissions", "default"],
+    ["dontAsk", "bypassPermissions", "dontAsk"],
+    // A Session narrowed in the meantime applies at once.
+    ["bypassPermissions", "default", "default"],
+    ["bypassPermissions", "plan", "plan"],
+    ["acceptEdits", "plan", "plan"],
+    ["acceptEdits", "default", "default"],
+    ["auto", "acceptEdits", "default"],
+  ] as const)("run %s in a %s Session continues with %s", (run, session, expected) => {
+    expect(continuationPermission(run, session)).toBe(expected);
+  });
+
+  test("the worker accepts exactly what the Host may answer", () => {
+    for (const run of permissionModes)
+      for (const session of permissionModes) {
+        const mode = continuationPermission(run, session);
+        expect(continuationPermission(run, mode)).toBe(mode);
+        if (mode === "bypassPermissions") expect([run, session]).toEqual([mode, mode]);
+      }
+    expect(continuationPermission("default", "bypassPermissions")).not.toBe("bypassPermissions");
   });
 });
 
