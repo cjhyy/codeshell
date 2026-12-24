@@ -4,6 +4,35 @@ import { killChildTree, resolveExecutable } from "@cjhyy/code-shell-core/extensi
 // git resolved via PATH×PATHEXT on Windows (.cmd/.exe shim); no-op on POSIX.
 export const GIT_BIN = resolveExecutable("git");
 
+/**
+ * `git status` for deciding whether a checkout holds work. The explicit flags
+ * override status.showUntrackedFiles and every submodule ignore setting, which
+ * would otherwise hide files that a removal deletes. If the command fails the
+ * state is unknown, which callers must not treat as clean.
+ */
+export const WORKTREE_STATUS_ARGS = [
+  "--no-optional-locks",
+  "status",
+  "--porcelain=v1",
+  "-z",
+  "--untracked-files=normal",
+  "--ignore-submodules=none",
+];
+
+/**
+ * `git worktree remove` without --force; append the path. Git repeats the
+ * status check right before deleting, but that inner check obeys the user's
+ * showUntrackedFiles setting and file monitor unless both are overridden here.
+ */
+export const WORKTREE_REMOVE_ARGS = [
+  "-c",
+  "core.fsmonitor=false",
+  "-c",
+  "status.showUntrackedFiles=normal",
+  "worktree",
+  "remove",
+];
+
 export async function execGit(
   cwd: string,
   args: string[],

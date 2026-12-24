@@ -19,6 +19,7 @@ import {
   runWorktreeSetup,
   worktreeHasUncommittedOrAheadChanges,
   currentBranch,
+  gitErrorMessage,
   cleanupAbortedWorktree,
   type RemoveWorktreeResult,
   type WorktreeSession,
@@ -268,24 +269,30 @@ export async function exitWorktreeTool(
     return `Error: unknown action "${requested}" (expected keep, detach, or discard).`;
   }
 
-  const hasPendingChanges =
-    existsSync(workspace.worktree.path) &&
-    (await worktreeHasUncommittedOrAheadChanges(
-      workspace.worktree.path,
-      workspace.worktree.baseRef,
-    ));
-  const action = requested ?? (hasPendingChanges ? undefined : "detach");
-  if (!action) {
-    return (
-      `Error: worktree has uncommitted changes or new commits. Choose action "keep" to preserve ` +
-      `the directory or "discard" to delete the worktree and branch.`
-    );
-  }
-  if (action === "detach" && hasPendingChanges) {
-    return (
-      `Error: detach would drop uncommitted changes or new commits. Choose action "keep" to preserve ` +
-      `the directory or "discard" to delete the worktree and branch.`
-    );
+  const action = requested ?? "detach";
+  // Only detach promises to lose nothing; keep deletes nothing and discard was
+  // asked for, so neither depends on a readable status.
+  if (action === "detach" && existsSync(workspace.worktree.path)) {
+    let blocked: string | undefined;
+    try {
+      const pending = await worktreeHasUncommittedOrAheadChanges(
+        workspace.worktree.path,
+        workspace.worktree.baseRef,
+      );
+      if (pending) {
+        blocked = requested
+          ? "detach would drop uncommitted changes or new commits"
+          : "worktree has uncommitted changes or new commits";
+      }
+    } catch (err) {
+      blocked = `worktree could not be checked for unsaved work: ${gitErrorMessage(err)}`;
+    }
+    if (blocked) {
+      return (
+        `Error: ${blocked}. Choose action "keep" to preserve ` +
+        `the directory or "discard" to delete the worktree and branch.`
+      );
+    }
   }
 
   const mainRoot = sessionManager.readSessionMainRoot(sessionId) ?? workspace.root;
@@ -308,9 +315,13 @@ export async function exitWorktreeTool(
       }
     }
     if (action === "discard") {
-      removal = removeWorktree(workspace.worktree.path, true, { prefix: branchPrefix });
+      removal = removeWorktree(workspace.worktree.path, true, {
+        prefix: branchPrefix,
+        branch: workspace.worktree.branch,
+        force: true,
+      });
     } else if (action === "detach") {
-      removal = removeWorktree(workspace.worktree.path, false);
+      removal = removeWorktree(workspace.worktree.path);
     }
     const mainWorkspace: SessionWorkspace = { root: mainRoot, kind: "main" };
     persistSessionWorkspace(sessionManager, sessionId, mainWorkspace, ctx);
@@ -469,7 +480,8 @@ function toSessionWorkspace(
     worktree: {
       path: selected.session.worktreePath,
       branch: selected.session.worktreeBranch,
-      baseRef: previous?.baseRef ?? selected.session.originalBranch ?? "HEAD",
+      baseRef:
+        previous?.baseRef ?? selected.session.originalBranch ?? selected.session.baseRef ?? "HEAD",
       createdBy: "codeshell",
     },
   };

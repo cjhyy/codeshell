@@ -128,6 +128,10 @@ export const core = {
         discardTitle: "丢弃 worktree",
         detachDescription: "删除「{branch}」的 worktree 目录并保留分支。",
         discardDescription: "删除「{branch}」的 worktree 目录和分支。",
+        discardUnknownDescription:
+          "尚未确认「{branch}」有没有未提交改动。丢弃会删除目录和分支,其中未保存的内容会丢失。",
+        discardAheadDescription:
+          "「{branch}」有 {commits} 个新提交。丢弃会删除目录和分支,没有合并或推送的提交会丢失。",
         discardDirtyDescription: "「{branch}」有未提交改动。丢弃会删除目录和分支,这些改动会丢失。",
         changedFilesBadge: "{files} 文件",
         aheadBadge: "领先 {commits}",
@@ -366,6 +370,10 @@ export const core = {
         discardTitle: "Discard worktree",
         detachDescription: "Remove the worktree directory for “{branch}” and keep the branch.",
         discardDescription: "Remove the worktree directory and branch for “{branch}”.",
+        discardUnknownDescription:
+          "“{branch}” has not been checked for uncommitted changes. Discarding deletes the directory and branch, and any unsaved work in them is lost.",
+        discardAheadDescription:
+          "“{branch}” has {commits} new commit(s). Discarding deletes the directory and branch, and commits that were not merged or pushed are lost.",
         discardDirtyDescription:
           "“{branch}” has uncommitted changes. Discard removes the directory and branch, so those changes will be lost.",
         changedFilesBadge: "{files} files",

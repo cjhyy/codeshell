@@ -1,7 +1,7 @@
 import { realpath } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { createWorktree } from "./crud.js";
-import { execGit } from "./git-exec.js";
+import { execGit, WORKTREE_REMOVE_ARGS, WORKTREE_STATUS_ARGS } from "./git-exec.js";
 import {
   currentBranch,
   findMainWorktreeRoot,
@@ -58,15 +58,6 @@ async function validate(
   }
 }
 
-const statusArgs = [
-  "--no-optional-locks",
-  "status",
-  "--porcelain=v1",
-  "-z",
-  "--untracked-files=normal",
-  "--ignore-submodules=none",
-];
-
 // Status can race a checkout or a new commit. A matching commit alone
 // does not prove the child still owns the checked-out branch.
 async function stillAt(
@@ -92,7 +83,7 @@ async function captureDelivery(
   const headRef = (
     await execGit(worktree.root, ["rev-parse", "--verify", "HEAD^{commit}"], 5000, signal)
   ).trim();
-  const status = await execGit(worktree.root, statusArgs, 10000, signal);
+  const status = await execGit(worktree.root, WORKTREE_STATUS_ARGS, 10000, signal);
   if (!(await stillAt(cwd, worktree, headRef, signal))) return undefined;
   return { headRef, hasUncommittedChanges: status.length > 0 };
 }
@@ -144,17 +135,13 @@ async function discardUnused(
     execGit(worktree.root, ["rev-parse", "--verify", "HEAD^{commit}"], 5000),
     // A clean porcelain report normally omits ignored files, which Git
     // would silently remove together with an otherwise unused checkout.
-    execGit(worktree.root, [...statusArgs, "--ignored=matching"], 10000),
+    execGit(worktree.root, [...WORKTREE_STATUS_ARGS, "--ignored=matching"], 10000),
   ]);
   if (head.trim() !== worktree.baseRef || status.length > 0) return false;
   if (!(await stillAt(cwd, worktree, worktree.baseRef))) return false;
   // Git runs its own status inside remove. Keep that final dirty-tree check,
   // but do not let it invoke a monitor that can switch HEAD after stillAt.
-  await execGit(
-    worktree.repositoryRoot,
-    ["-c", "core.fsmonitor=false", "worktree", "remove", worktree.root],
-    30000,
-  );
+  await execGit(worktree.repositoryRoot, [...WORKTREE_REMOVE_ARGS, worktree.root], 30000);
   await execGit(worktree.repositoryRoot, ["branch", "-D", worktree.branch], 10000);
   return true;
 }

@@ -17,7 +17,14 @@ import {
   safeSpawnShell,
   type SandboxBackend,
 } from "@cjhyy/code-shell-core/extension";
-import { execGit, execGitSync, gitErrorMessage, gitOutput } from "./git-exec.js";
+import {
+  execGit,
+  execGitSync,
+  gitErrorMessage,
+  gitOutput,
+  WORKTREE_REMOVE_ARGS,
+  WORKTREE_STATUS_ARGS,
+} from "./git-exec.js";
 import {
   assertBranchNotCheckedOut,
   currentBranch,
@@ -537,35 +544,55 @@ export interface RemoveWorktreeResult {
 
 export interface RemoveWorktreeOptions {
   prefix?: string;
-  /** False lets Git reject working-tree changes made after the caller's preflight. */
+  /** Branch to delete with removeBranch. Defaults to the one checked out. */
+  branch?: string;
+  /**
+   * Delete whatever the worktree holds. Only for a discard someone asked for.
+   * Otherwise git refuses to remove a checkout that is not clean.
+   */
   force?: boolean;
+  /** Without `force`, the branch is deleted only while it still points here. */
+  expectedHead?: string;
 }
 
 export interface WorktreeChangeState {
+  /** Commit the state was read at. */
+  head: string;
   uncommitted: boolean;
-  commitsAhead: number;
+  /** Undefined when there is no base to count from. */
+  commitsAhead: number | undefined;
+  /** HEAD is on no branch, so its commits would go with the directory. */
+  detachedHead: boolean;
+  /** False only when the worktree is proven to be exactly as it was created. */
   hasChanges: boolean;
 }
 
 /** Inspect both working-tree changes and commits made since the immutable base
- * commit captured at creation time. */
+ * commit captured at creation time. Throws when git cannot tell. */
 export function inspectWorktreeChanges(
   worktreePath: string,
-  baseRef?: string,
+  baseRef: string | undefined,
+  expectedBranch: string,
 ): WorktreeChangeState {
-  const uncommitted =
-    execGitSync(worktreePath, ["--no-optional-locks", "status", "--porcelain"], 10_000).trim()
-      .length > 0;
-  let commitsAhead = 0;
+  // Read HEAD first: a commit made during the other reads then fails the
+  // expectedHead comparison instead of going unnoticed.
+  const head = execGitSync(worktreePath, ["rev-parse", "--verify", "HEAD^{commit}"], 5000).trim();
+  const branch = execGitSync(worktreePath, ["branch", "--show-current"], 5000).trim();
+  const uncommitted = execGitSync(worktreePath, WORKTREE_STATUS_ARGS, 10_000).length > 0;
+  let commitsAhead: number | undefined;
   if (baseRef) {
-    const raw = execGitSync(
-      worktreePath,
-      ["rev-list", "--count", `${baseRef}..HEAD`],
-      10_000,
-    ).trim();
-    commitsAhead = Number.parseInt(raw, 10) || 0;
+    const count = Number(
+      execGitSync(worktreePath, ["rev-list", "--count", `${baseRef}..${head}`], 10_000).trim(),
+    );
+    if (Number.isSafeInteger(count)) commitsAhead = count;
   }
-  return { uncommitted, commitsAhead, hasChanges: uncommitted || commitsAhead > 0 };
+  return {
+    head,
+    uncommitted,
+    commitsAhead,
+    detachedHead: branch === "",
+    hasChanges: uncommitted || commitsAhead !== 0 || branch !== expectedBranch,
+  };
 }
 
 /** Prevent pruning/removal while an external agent owns the worktree. */
@@ -593,7 +620,8 @@ export function unlockWorktree(worktreePath: string): void {
 }
 
 /**
- * Remove a worktree and optionally its branch.
+ * Remove a worktree and optionally its branch. Without `force` this deletes
+ * only what is clean at that moment and throws otherwise.
  */
 export function removeWorktree(
   worktreePath: string,
@@ -622,8 +650,11 @@ export function removeWorktree(
   // the directory is gone and `git branch --show-current` in it would fail.
   let branch = "";
   if (removeBranch) {
+    if (!opts.force && !opts.expectedHead) {
+      throw new Error("deleting a worktree branch needs force or the inspected commit");
+    }
     try {
-      branch = execGitSync(worktreePath, ["branch", "--show-current"], 5000).trim();
+      branch = opts.branch ?? execGitSync(worktreePath, ["branch", "--show-current"], 5000).trim();
     } catch (err) {
       throw new Error(
         `failed to determine branch for worktree ${worktreePath}: ${gitErrorMessage(err)}`,
@@ -641,7 +672,9 @@ export function removeWorktree(
   try {
     execGitSync(
       mainRoot,
-      ["worktree", "remove", worktreePath, ...(opts.force === false ? [] : ["--force"])],
+      opts.force
+        ? ["worktree", "remove", worktreePath, "--force"]
+        : [...WORKTREE_REMOVE_ARGS, worktreePath],
       30000,
     );
   } catch (err) {
@@ -652,7 +685,13 @@ export function removeWorktree(
 
   if (removeBranch) {
     try {
-      execGitSync(mainRoot, ["branch", "-D", branch], 10000);
+      execGitSync(
+        mainRoot,
+        opts.force
+          ? ["branch", "-D", branch]
+          : ["update-ref", "-d", `refs/heads/${branch}`, opts.expectedHead!],
+        10000,
+      );
     } catch (err) {
       return {
         dirRemoved: true,

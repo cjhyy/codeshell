@@ -8,7 +8,11 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import * as path from "node:path";
 import * as fs from "node:fs/promises";
-import { isManagedWorktreeBranch } from "@cjhyy/code-shell-capability-coding/git";
+import {
+  isManagedWorktreeBranch,
+  WORKTREE_REMOVE_ARGS,
+  WORKTREE_STATUS_ARGS,
+} from "@cjhyy/code-shell-capability-coding/git";
 import { canonicalPath } from "@cjhyy/code-shell-core/internal";
 
 const execFileAsync = promisify(execFile);
@@ -103,7 +107,8 @@ export async function getGitStatus(cwd: string): Promise<GitStatus> {
   try {
     raw = await gitRun(cwd, ["status", "--porcelain=v1"]);
   } catch {
-    return { branch, entries: [], clean: true };
+    // In a repository a failed status is unknown, not clean.
+    return { branch, entries: [], clean: branch === null };
   }
   const entries: GitStatusEntry[] = [];
   for (const line of raw.split("\n")) {
@@ -270,7 +275,7 @@ async function checkStaleWorktreeDeletion(
 ): Promise<{ ok: true } | { ok: false; reason: StaleWorktreeSkipReason; detail?: string }> {
   let status: string;
   try {
-    status = await gitRun(wtPath, ["status", "--porcelain=v1", "--untracked-files=all"]);
+    status = await gitRun(wtPath, WORKTREE_STATUS_ARGS);
   } catch (error) {
     return { ok: false, reason: "inspect_failed", detail: errorDetail(error) };
   }
@@ -375,7 +380,7 @@ export async function cleanupStaleWorktrees(
     }
 
     try {
-      await gitRun(root, ["worktree", "remove", "--force", wtPath]);
+      await gitRun(root, [...WORKTREE_REMOVE_ARGS, wtPath]);
       result.removed.push(wtPath);
     } catch (error) {
       result.skipped.push({

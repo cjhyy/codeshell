@@ -76,6 +76,7 @@ mock.module("../components/ui/popover", () => ({
 const {
   WorkspaceIndicator,
   WorkspaceRow,
+  cleanupDescription,
   formatWorkspaceDiffSummary,
   normalizeCurrentBranch,
   workspaceCleanupActionState,
@@ -412,6 +413,24 @@ describe("WorkspaceRow", () => {
     expect(cleanupState.detachDisabled).toBe(true);
     expect(cleanupState.discardDisabled).toBe(true);
   });
+});
+
+test("discard confirmation says what is known about unsaved work", () => {
+  const describeDiscard = (diff?: SessionWorkspaceWorktreeInfo["diff"]) =>
+    cleanupDescription(
+      { row: { path: "/wt", branch: "b", head: "1", diff }, action: "discard" },
+      t,
+    );
+  const clean = { changedFiles: 0, aheadCommits: 0, hasUncommittedChanges: false };
+  const texts = [
+    describeDiscard(),
+    describeDiscard(clean),
+    describeDiscard({ ...clean, aheadCommits: 2 }),
+    describeDiscard({ ...clean, hasUncommittedChanges: true }),
+  ];
+  expect(new Set(texts).size).toBe(4);
+  expect(texts[0]).toContain("not been checked");
+  expect(texts[2]).toContain("2 new commit");
 });
 
 describe("WorkspaceIndicator", () => {

@@ -21,6 +21,7 @@ import { subAgentWorktree } from "./subagent.js";
 import {
   copyWorktreeIncludes,
   createWorktree,
+  inspectWorktreeChanges,
   lockWorktree,
   removeWorktree,
   unlockWorktree,
@@ -539,7 +540,7 @@ console.log(read("${lib}"), read("${privateDep}"));`,
     expect(existsSync(wt.worktreePath)).toBe(true);
     expect(git(repo, ["branch", "--list", wt.worktreeBranch])).toContain("feat");
 
-    removeWorktree(wt.worktreePath, true);
+    removeWorktree(wt.worktreePath, true, { force: true });
 
     expect(existsSync(wt.worktreePath)).toBe(false);
     expect(git(repo, ["branch", "--list", wt.worktreeBranch])).toBe("");
@@ -547,11 +548,11 @@ console.log(read("${lib}"), read("${privateDep}"));`,
 
   test("removeBranch=true allows configured prefixes and historical worktree prefixes", async () => {
     const custom = await createWorktree(repo, "custom", "abcd1234ef", { prefix: "agent/" });
-    removeWorktree(custom.worktreePath, true, { prefix: "agent/" });
+    removeWorktree(custom.worktreePath, true, { prefix: "agent/", force: true });
     expect(git(repo, ["branch", "--list", custom.worktreeBranch])).toBe("");
 
     const historical = await createWorktree(repo, "old", "abcd1234ef");
-    removeWorktree(historical.worktreePath, true, { prefix: "agent/" });
+    removeWorktree(historical.worktreePath, true, { prefix: "agent/", force: true });
     expect(git(repo, ["branch", "--list", historical.worktreeBranch])).toBe("");
   });
 
@@ -559,10 +560,62 @@ console.log(read("${lib}"), read("${privateDep}"));`,
     const externalPath = join(repo, "..", ".worktrees", "external-crud");
     git(repo, ["worktree", "add", "-b", "external/feature", externalPath]);
 
-    expect(() => removeWorktree(externalPath, true, { prefix: "agent/" })).toThrow(
+    expect(() => removeWorktree(externalPath, true, { prefix: "agent/", force: true })).toThrow(
       /refusing to delete non-CodeShell worktree branch/i,
     );
     expect(existsSync(externalPath)).toBe(true);
+  });
+
+  test("removal without force keeps untracked work that status config hides", async () => {
+    git(repo, ["config", "status.showUntrackedFiles", "no"]);
+    const wt = await createWorktree(repo, "late", "abcd1234ef");
+    const { head } = inspectWorktreeChanges(wt.worktreePath, wt.baseRef, wt.worktreeBranch);
+    // Work that appears between the check and the removal.
+    writeFileSync(join(wt.worktreePath, "late.txt"), "late\n");
+
+    expect(() => removeWorktree(wt.worktreePath)).toThrow(/untracked/);
+    expect(() => removeWorktree(wt.worktreePath, true, { expectedHead: head })).toThrow(
+      /untracked/,
+    );
+    expect(readFileSync(join(wt.worktreePath, "late.txt"), "utf8")).toBe("late\n");
+    expect(git(repo, ["branch", "--list", wt.worktreeBranch])).toContain(wt.worktreeBranch);
+
+    removeWorktree(wt.worktreePath, true, { force: true });
+    expect(existsSync(wt.worktreePath)).toBe(false);
+    expect(git(repo, ["branch", "--list", wt.worktreeBranch])).toBe("");
+  });
+
+  test("removal without force keeps a branch that gained a commit after the check", async () => {
+    const wt = await createWorktree(repo, "moved", "abcd1234ef");
+    const { head } = inspectWorktreeChanges(wt.worktreePath, wt.baseRef, wt.worktreeBranch);
+    git(wt.worktreePath, ["commit", "-q", "--allow-empty", "-m", "late commit"]);
+
+    expect(removeWorktree(wt.worktreePath, true, { expectedHead: head })).toMatchObject({
+      dirRemoved: true,
+      branchDeleted: false,
+    });
+    expect(git(repo, ["log", "-1", "--format=%s", wt.worktreeBranch])).toBe("late commit");
+    expect(() => removeWorktree(wt.worktreePath, true)).toThrow();
+  });
+
+  test("inspection reports a missing base, another branch and a detached HEAD as changes", async () => {
+    const wt = await createWorktree(repo, "inspect", "abcd1234ef");
+    const inspect = (base: string | undefined = wt.baseRef) =>
+      inspectWorktreeChanges(wt.worktreePath, base, wt.worktreeBranch);
+    expect(inspect()).toMatchObject({ uncommitted: false, commitsAhead: 0, hasChanges: false });
+    expect(inspectWorktreeChanges(wt.worktreePath, undefined, wt.worktreeBranch)).toMatchObject({
+      commitsAhead: undefined,
+      hasChanges: true,
+    });
+    git(wt.worktreePath, ["switch", "-q", "-c", "worktree/else"]);
+    expect(inspect()).toMatchObject({ detachedHead: false, hasChanges: true });
+    git(wt.worktreePath, ["checkout", "-q", "--detach"]);
+    expect(inspect()).toMatchObject({ detachedHead: true, hasChanges: true });
+
+    // Discarding this worktree must not take a branch it merely visited.
+    git(wt.worktreePath, ["switch", "-q", "worktree/else"]);
+    removeWorktree(wt.worktreePath, true, { force: true, branch: wt.worktreeBranch });
+    expect(git(repo, ["branch", "--list", "worktree/*"])).toBe("worktree/else");
   });
 
   test("creates from an explicit base ref and records its immutable base commit", async () => {
@@ -579,7 +632,7 @@ console.log(read("${lib}"), read("${privateDep}"));`,
     expect(readFileSync(join(wt.worktreePath, "stable.txt"), "utf8")).toBe("from stable\n");
     expect(wt.baseRef).toBe(stableCommit);
     expect(wt.baseRefLabel).toBe("stable");
-    removeWorktree(wt.worktreePath, true);
+    removeWorktree(wt.worktreePath, true, { force: true });
   });
 
   test.each(["leaf", "parent"])("refuses an include through a target %s symlink", (kind) => {
@@ -624,18 +677,18 @@ console.log(read("${lib}"), read("${privateDep}"));`,
       "local",
     );
     expect(wt.includedFiles?.sort()).toEqual([".env", "local/override.json", "secrets/app.json"]);
-    removeWorktree(wt.worktreePath, true);
+    removeWorktree(wt.worktreePath, true, { force: true });
   });
 
   test("worktree locks block cleanup until the DriveAgent owner unlocks", async () => {
     const wt = await createWorktree(repo, "locked", "lock123456");
     lockWorktree(wt.worktreePath, "test owner");
 
-    expect(() => removeWorktree(wt.worktreePath, true)).toThrow(/locked/i);
+    expect(() => removeWorktree(wt.worktreePath, true, { force: true })).toThrow(/locked/i);
     expect(existsSync(wt.worktreePath)).toBe(true);
 
     unlockWorktree(wt.worktreePath);
-    removeWorktree(wt.worktreePath, true);
+    removeWorktree(wt.worktreePath, true, { force: true });
     expect(existsSync(wt.worktreePath)).toBe(false);
   });
 });
