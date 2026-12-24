@@ -167,18 +167,6 @@ export class MobileMessageDraft {
       this.restore(message.id);
   }
 
-  /**
-   * The Session's own history contains these inputs, so the Host took them.
-   * This answers for a message whose receipt this device may no longer read.
-   */
-  recorded(ids: ReadonlySet<string>): boolean {
-    const found = this.awaiting.filter((message) => ids.has(message.id));
-    for (const message of found) this.forget(message);
-    if (this.sending || !this.uncertain || !ids.has(this.uncertain.id)) return found.length > 0;
-    this.clearDelivered();
-    return true;
-  }
-
   private forget(message: Submitted): void {
     this.submitted = this.submitted.filter((entry) => entry !== message);
     for (const attachment of message.attachments) attachment.dispose?.();
@@ -546,21 +534,6 @@ export class MobileMessageDraft {
       refresh();
     }
   }
-}
-
-/**
- * The draft this phone kept for a Session before the computer renamed the
- * device. Taking it moves it, so no other key can show the same message.
- */
-export function earlierWorkDraft(
-  drafts: Map<string, MobileMessageDraft>,
-  earlier: readonly string[] | undefined,
-  take = false,
-) {
-  const key = earlier?.find((name) => drafts.has(name));
-  const draft = key === undefined ? undefined : drafts.get(key);
-  if (take && key !== undefined) drafts.delete(key);
-  return draft;
 }
 
 export function moveUnusedWorkDraft(

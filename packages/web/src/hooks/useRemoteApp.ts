@@ -1,4 +1,3 @@
-import { accountRelayAuthorization } from "../lib/accountRelaySession.js";
 import { useSessionQueue } from "./useSessionQueue.js";
 import { notifyFailure, notifyLocal, useRemoteNotice } from "./useRemoteNotice.js";
 import { sendMobileInput, MessageRejectedError, type PreparedMessage } from "./mobileInput.js";
@@ -773,7 +772,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
           failSessionCreation(pending.clientRequestId)
         )
           notifyLocal(setNotice, "mobile.notice.createInterrupted");
-        sessionReads.connect(event, workSender(generation), accountRelayAuthorization());
+        sessionReads.connect(event, workSender(generation));
         const unused = unsentCreatedSessionRef.current ?? replacementSourceRef.current;
         if (unused && unused.authority !== sessionReads.authorityKey()) retireUnusedSession();
       }

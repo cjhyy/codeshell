@@ -6,7 +6,6 @@ import { useRemoteSocket, type ResyncReason } from "./useRemoteSocket";
 import { invokeRoomQueueControl } from "./roomQueueControl";
 import { accountRelayRecoveryPage } from "../lib/accountRelayBootstrap";
 import {
-  accountRelayAuthorization,
   AccountRelaySessionExpired,
   loadAccountRelayCredential,
   remoteDeviceCredential,
@@ -599,8 +598,6 @@ describe("useRemoteSocket resync", () => {
       const recoveries: AbortSignal[] = [];
       configureRemotePlatform({
         ...browserRemotePlatform,
-        requireAccountRelay: true,
-        fetch: (...args) => globalThis.fetch(...args),
         recoverAccountRelay: async (signal) => {
           recoveries.push(signal);
           reclaimed = succeeds;
@@ -622,16 +619,12 @@ describe("useRemoteSocket resync", () => {
       const hook = await renderHook(() => useRemoteSocket({}));
       try {
         const old = FakeWebSocket.instances[0]!;
-        const authorization = accountRelayAuthorization();
-        expect(authorization).toBeDefined();
         await act(async () => {
           old.open();
           old.message({ type: "auth.ok" });
           renew!();
           await flushMicrotasks();
         });
-        // A new claim is a new sign-in: it does not prove the account it replaced.
-        expect(accountRelayAuthorization() === authorization).toBe(!succeeds);
         expect(recoveries).toHaveLength(1);
         expect(calls).toEqual([
           "/api/v1/relay/session",
@@ -662,57 +655,6 @@ describe("useRemoteSocket resync", () => {
       }
     },
   );
-
-  test.each([
-    ["the phone app", true],
-    ["a browser, whose relay session another page can replace", false],
-  ] as const)("a renewal under one relay session keeps its proof of the account: %s", async (_who, app) => {
-    setupBrowser();
-    window.location.origin = "https://computer.fixture.test";
-    if (app)
-      configureRemotePlatform({
-        ...browserRemotePlatform,
-        requireAccountRelay: true,
-        fetch: (...args) => globalThis.fetch(...args),
-      });
-    let grants = 1;
-    let active = true;
-    globalThis.fetch = (async (url: string) => {
-      if (url === "/__relay/session/resume") {
-        // The computer restarted: it knows the authorization, not the old device.
-        grants++;
-        active = true;
-        return Response.json({ handoff: "h".repeat(43), expiresAt: Date.now() + 60_000 });
-      }
-      return Response.json({
-        active,
-        accountRelay: true,
-        deviceId: "device-" + grants,
-        secretHash: "a".repeat(43),
-        expiresAt: Date.now() + 60_000,
-      });
-    }) as typeof fetch;
-    const hook = await renderHook(() => useRemoteSocket({}));
-    try {
-      const first = accountRelayAuthorization();
-      expect([remoteDeviceCredential().deviceId, !!first]).toEqual(["device-1", app]);
-      active = false;
-      await act(async () => {
-        const ws = FakeWebSocket.instances[0]!;
-        ws.open();
-        ws.message({ type: "auth.ok" });
-        ws.onclose?.({ code: 4401 });
-        window.dispatchEvent(new Event("focus"));
-        await flushMicrotasks();
-      });
-      expect(remoteDeviceCredential().deviceId).toBe("device-2");
-      expect(accountRelayAuthorization() === first).toBe(true);
-    } finally {
-      await hook.unmount();
-      configureRemotePlatform(browserRemotePlatform);
-    }
-    expect(accountRelayAuthorization()).toBeUndefined();
-  });
 
   /** Cold start on an ended relay grant with a scripted native recovery hook. */
   async function recoveringColdStart(outcomes: AccountRelayRecovery[]) {

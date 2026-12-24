@@ -70,12 +70,7 @@ import { SubagentScreen } from "./SubagentScreen";
 import { ApprovalCard } from "./ApprovalCard";
 import { GoalConsentCard } from "./GoalConsentCard";
 import { formatSessionActivity } from "./session-activity";
-import {
-  earlierWorkDraft,
-  MobileMessageDraft,
-  moveUnusedWorkDraft,
-  type PhoneModelChoice,
-} from "./message-draft";
+import { MobileMessageDraft, moveUnusedWorkDraft, type PhoneModelChoice } from "./message-draft";
 import { PhoneComposer } from "./PhoneComposer";
 import { SessionChatControls } from "./SessionChatControls";
 import { usePhoneLanguage } from "./phone-language";
@@ -345,8 +340,7 @@ export function RemoteScreen({
     selection?.pendingAuthority === read?.draftAuthority ? selection?.pendingDraft : undefined;
   const draft = draftKey
     ? (drafts.current.get(draftKey) ??
-      (sourceDraft?.canMoveToReplacement ? sourceDraft : pendingDraft) ??
-      earlierWorkDraft(drafts.current, draftTarget?.earlier))
+      (sourceDraft?.canMoveToReplacement ? sourceDraft : pendingDraft))
     : pendingDraft;
 
   useLayoutEffect(() => {
@@ -370,12 +364,7 @@ export function RemoteScreen({
     const confirmed = selection.id ?? (!creationFailed ? app.activeSessionId : undefined);
     if (!confirmed || !draftKey) return;
     if (!drafts.current.has(draftKey)) {
-      drafts.current.set(
-        draftKey,
-        pendingDraft ??
-          earlierWorkDraft(drafts.current, draftTarget?.earlier, true) ??
-          new MobileMessageDraft(),
-      );
+      drafts.current.set(draftKey, pendingDraft ?? new MobileMessageDraft());
       refreshDraft();
     }
     if (selection.pendingKey && drafts.current.get(draftKey) === selection.pendingDraft)
@@ -394,7 +383,6 @@ export function RemoteScreen({
     creationFailed,
     moveTo,
     draftKey,
-    draftTarget,
     pendingDraft,
     refreshDraft,
   ]);

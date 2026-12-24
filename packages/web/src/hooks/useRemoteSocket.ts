@@ -171,7 +171,6 @@ export function useRemoteSocket(handlers: RemoteSocketHandlers): RemoteSocket {
     // One silent re-authorization per ended grant; reset once a socket is online.
     // Transient failures (computer restarting, network) do not use it up.
     let relayRecovered = false;
-    let relayAuthorization = {};
     let transientRecoveries = 0;
 
     const log = (event: string, detail?: Record<string, unknown>): void => {
@@ -302,7 +301,6 @@ export function useRemoteSocket(handlers: RemoteSocketHandlers): RemoteSocket {
         relayRecovered = true;
         log("account.recover_result", { ...result, attempt });
         if (result.outcome !== "recovered") throw error;
-        relayAuthorization = {};
         return await loadAccountRelayCredential(signal, { expectedAccount: true });
       }
     };
@@ -318,11 +316,7 @@ export function useRemoteSocket(handlers: RemoteSocketHandlers): RemoteSocket {
           ? await loadCredential(attempt.signal)
           : undefined;
         if (attempt.signal.aborted || closedByUs.current || bootstrap !== attempt) return;
-        const { requireAccountRelay, nativeAccountRelay } = remotePlatform();
-        setAccountRelayCredential(
-          credential,
-          requireAccountRelay || nativeAccountRelay ? relayAuthorization : undefined,
-        );
+        setAccountRelayCredential(credential);
         accountSession = !!credential;
         accountExpiresAt = credential?.expiresAt ?? 0;
         accountRenewalRequired = false;

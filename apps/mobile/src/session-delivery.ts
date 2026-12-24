@@ -39,21 +39,6 @@ export function useSessionDelivery({
       refreshDraft();
   }, [composer, composer.sending, composer.deliveryUncertain, optimistic, refreshDraft]);
 
-  const items = session?.visibleItems;
-  useEffect(() => {
-    const ids = items?.flatMap((item) =>
-      item.type === "userMessage" && item.clientMessageId ? [item.clientMessageId] : [],
-    );
-    if (ids?.length && composer.recorded(new Set(ids))) refreshDraft();
-  }, [
-    composer,
-    composer.sending,
-    composer.deliveryUncertain,
-    composer.awaiting.length,
-    items,
-    refreshDraft,
-  ]);
-
   useEffect(() => {
     if (composer.reconcile(app, sessionId)) refreshDraft();
   }, [
