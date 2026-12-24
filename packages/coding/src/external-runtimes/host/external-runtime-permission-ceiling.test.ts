@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { permissionModes } from "../../../core/src/permission-mode.js";
-import { assertProfilePermissionCeiling } from "../../../core/src/profile/permission-ceiling.js";
+import { permissionModes } from "../../../../core/src/permission-mode.js";
+import { assertProfilePermissionCeiling } from "../../../../core/src/profile/permission-ceiling.js";
 import { assertExternalPermissionCeiling } from "./external-runtime-permission-ceiling.js";
 
 const refuses = (run: () => void) => {

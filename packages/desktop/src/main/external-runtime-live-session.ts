@@ -4,14 +4,16 @@ import type {
   ExternalRuntimeSession,
 } from "@cjhyy/code-shell-capability-coding/external-runtimes";
 import type { GoalConfig, StreamEvent, TerminalReason } from "@cjhyy/code-shell-core";
-import type { ExternalRuntimeProfileControl } from "./external-runtime-profile-control.js";
-import type { ExternalRuntimeAuthority } from "./external-runtime-authority.js";
+import type {
+  ExternalRuntimeProfileControl,
+  ExternalRuntimeAuthority,
+  ExternalRuntimeOperationRun,
+  startExternalRuntimeTrace,
+} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import type {
   ExternalRuntimeSessionRecorder,
   ExternalRuntimeTurnOutcome,
 } from "./external-runtime-state.js";
-import type { ExternalRuntimeOperationRun } from "./external-runtime-operations.js";
-import type { startExternalRuntimeTrace } from "./external-runtime-tracing.js";
 import type { ExternalRuntimeStartRequest } from "./external-runtime-lifecycle.js";
 import type { ExternalRuntimeQueuedTurn } from "./external-runtime-turn-queue.js";
 

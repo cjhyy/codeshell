@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { GoalAttentionState } from "../external-runtime-goal-attention.js";
+import type { GoalAttentionState } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import {
   createGoalNoticeReconciler,
   GOAL_NOTICE_MAX_AGE_MS,

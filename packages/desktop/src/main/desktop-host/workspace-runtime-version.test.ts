@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ExternalRuntimeDirectory } from "../../host/composition/external-runtime-directory.js";
-import { runtimeWorkspaceIdentity } from "../../host/composition/external-runtime-versions.js";
+import { runtimeWorkspaceIdentity } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import type { RendererConfigurationTarget } from "../../shared/renderer-configuration.js";
 import type { WorkspaceVersionChoice, WorkspaceVersionResult } from "../../shared/workspace-runtime-version.js";
 import type { HostRequestContext } from "./authority.js";

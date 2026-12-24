@@ -49,7 +49,7 @@ import {
  * dispatch via ChatSessionManager.
  */
 
-import type { ExternalWorkbenchMethod } from "../shared/external-runtime-rpc";
+import type { ExternalWorkbenchMethod } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { normalizeStreamEnvelope } from "../shared/stream-envelope";
 import { contextBridge, ipcRenderer, webFrame, webUtils, type IpcRendererEvent } from "electron";
 import {

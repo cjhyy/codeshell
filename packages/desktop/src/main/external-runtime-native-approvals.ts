@@ -2,20 +2,18 @@ import { questionOutcome, recordExternalQuestion } from "./external-runtime-ques
 import { askUserApprovalRequest } from "./external-runtime-approvals.js";
 import type { ExternalRuntimeServiceDeps } from "./external-runtime-service-deps.js";
 import type { startExternalRuntimeSession } from "@cjhyy/code-shell-capability-coding/external-runtimes";
-import type {
-  ExternalNativeRuntimePolicy,
-  NativeRuntimeOffer,
-  NativeRuntimeApprovalCard,
-} from "../shared/external-runtime-native-policy.js";
-import type { ExternalApprovalResult } from "../shared/external-runtime-port.js";
-import type { ToolContext } from "@cjhyy/code-shell-core/extension";
-import type { CaptureApproval, ExternalApprovalAttempt } from "./external-runtime-approval-turn.js";
 import {
+  type ExternalNativeRuntimePolicy,
+  type NativeRuntimeOffer,
+  type NativeRuntimeApprovalCard,
   answerCodexUserInput,
   codexNativeApprovalAnswer,
   codexNativeApprovalPresentation,
   codexNativeSessionGrantable,
-} from "./external-runtime-codex-approvals.js";
+} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
+import type { ExternalApprovalResult } from "../shared/external-runtime-port.js";
+import type { ToolContext } from "@cjhyy/code-shell-core/extension";
+import type { CaptureApproval, ExternalApprovalAttempt } from "./external-runtime-approval-turn.js";
 
 type Hooks = NonNullable<Parameters<typeof startExternalRuntimeSession>[0]["hooks"]>;
 

@@ -2,14 +2,14 @@ import type { ExternalRuntimeReceipt } from "../../main/external-runtime-receipt
 import type {
   NativeRuntimeApprovalCard,
   NativeRuntimeOffer,
-} from "../../shared/external-runtime-native-policy.js";
+  ExternalRuntimeMainAuthority,
+} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { ToolContext } from "@cjhyy/code-shell-core/extension";
 import { isAbsolute } from "node:path";
 import type { OutputHistoryFence } from "../../shared/output-history-fence.js";
 import type { ExternalProjectTrust } from "./external-project-trust.js";
 import { PrivateHostPeer, type PrivatePort } from "../native-peer.js";
-import type { ExternalRuntimeMainAuthority } from "../../main/external-runtime-authority.js";
 import type { ExternalMainToolDispatch } from "../../main/external-runtime-interactive-tools.js";
 import type { ExternalRuntimeMainCallbackPort } from "../../main/external-runtime-main-callbacks.js";
 import type { PetReportToMimiEvent } from "@cjhyy/code-shell-pet";

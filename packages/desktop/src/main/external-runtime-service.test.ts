@@ -65,7 +65,10 @@ import {
   type ToolVisibilityInputs,
 } from "@cjhyy/code-shell-core/extension";
 import { NotificationQueue } from "../../../core/src/tool-system/builtin/agent-notifications.js";
-import { ExternalRuntimeAuthorities } from "./external-runtime-authority.js";
+import {
+  ExternalRuntimeAuthorities,
+  createExternalRuntimeSourceContext,
+} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { ExternalRuntimeApprovals } from "./external-runtime-approvals.js";
 import {
   EXTERNAL_GOAL_TOOLS,
@@ -77,7 +80,6 @@ import { getProjectStore, ProjectStore } from "./project-store.js";
 import { mobileSessionCommandAuthority } from "./mobile-remote/output-recovery-authority.js";
 import { setProjectTrustWithRevocation } from "./project-trust-lifecycle.js";
 import { __setTrustFileForTest, setTrust } from "./trust-store.js";
-import { createExternalRuntimeSourceContext } from "./external-runtime-source-context.js";
 import { startMobileExternalRuntime } from "./mobile-remote/start-external-runtime.js";
 import { MobileExternalRuntimeCommands } from "./mobile-remote/external-runtime-commands.js";
 import {
@@ -1540,7 +1542,8 @@ describe("ExternalRuntimeService", () => {
       // its binding carries that persona's continuation evidence (a binding
       // without evidence may only continue a persona-free selection).
       const { writeExternalRuntimeBinding } = await import("./external-runtime-binding.js");
-      const { previewExternalRuntimeProfileBasis } = await import("./external-runtime-profile.js");
+      const { previewExternalRuntimeProfileBasis } =
+        await import("@cjhyy/code-shell-capability-coding/external-runtimes/host");
       writeExternalRuntimeBinding(sessionId, {
         kind,
         cwd,

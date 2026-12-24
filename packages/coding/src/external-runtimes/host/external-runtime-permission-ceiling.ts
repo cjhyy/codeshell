@@ -1,4 +1,4 @@
-import type { PermissionMode } from "@cjhyy/code-shell-core";
+import type { PermissionMode } from "@cjhyy/code-shell-core/extension";
 
 /**
  * Host-side copy of Core's profile/permission-ceiling.ts table (Core keeps it

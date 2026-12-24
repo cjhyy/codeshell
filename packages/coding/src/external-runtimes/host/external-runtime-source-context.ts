@@ -1,6 +1,9 @@
-import { SessionManager, SettingsManager, type SettingsScope } from "@cjhyy/code-shell-core";
-import type { ToolContext } from "@cjhyy/code-shell-core/extension";
-import { canonicalKey } from "@cjhyy/code-shell-core/internal";
+import {
+  SessionManager,
+  SettingsManager,
+  type ToolContext,
+} from "@cjhyy/code-shell-core/extension";
+import { type SettingsScope, canonicalKey } from "@cjhyy/code-shell-core/extension/host";
 import { resolveExternalRuntimeSessionProfile } from "./external-runtime-profile.js";
 
 export type ExternalRuntimeSourceContext = Pick<ToolContext, "workspaceProfileName"> &

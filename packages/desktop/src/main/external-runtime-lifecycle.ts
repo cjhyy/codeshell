@@ -6,7 +6,25 @@ import {
   EXTERNAL_RUNTIME_TARGET_CHANGED,
   EXTERNAL_RUNTIME_SUBMISSION_STOPPED,
   externalTargetChanged,
-} from "../shared/external-runtime-rpc.js";
+  goalReplyQuestionDigest,
+  ExternalRuntimeAuthorities,
+  type ExternalRuntimeAuthority,
+  type ExternalRuntimeOperationRun,
+  EXTERNAL_UNVERIFIED_WRITE_NOTICE,
+  createExternalRuntimeSourceContext,
+  bindExternalRuntimeProfileWithBasis,
+  externalRuntimeProfileInstructions,
+  liveExternalRuntimeProfileCurrent,
+  externalRuntimeProfileTarget,
+  persistedExternalRuntimeProfile,
+  readExternalRuntimeProfileOverrides,
+  requestedExternalRuntimeProfile,
+  requestedProfileChoice,
+  type ExternalNativeRuntimePolicy,
+  ExternalRuntimeWorkspaceGate,
+  assertExternalSubmission,
+  ExternalRunEnvelope,
+} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { deliverRunningGoalReply, runTurnExclusive } from "./external-runtime-turn.js";
 import {
   queueExternalRuntimeTurn,
@@ -20,7 +38,6 @@ import {
   externalRuntimeModelKeyFromProvider,
   localExternalRuntimeModelKey,
 } from "@cjhyy/code-shell-core/browser/session";
-import { goalReplyQuestionDigest } from "./external-runtime-goal-attention.js";
 import { externalApprovalCapture } from "./external-runtime-approval-turn.js";
 import type { ExternalRuntimeSessionView } from "./external-runtime-control.js";
 import { ExternalRuntimeViews, observedLifecycle } from "./external-runtime-views.js";
@@ -77,10 +94,6 @@ import {
   BackgroundContinuationController,
   type BackgroundResultDelivery,
 } from "@cjhyy/code-shell-core/internal";
-import {
-  ExternalRuntimeAuthorities,
-  type ExternalRuntimeAuthority,
-} from "./external-runtime-authority.js";
 import { dlog } from "./desktop-logger.js";
 import {
   scheduleBackgroundWake,
@@ -129,27 +142,9 @@ import {
   externalRuntimeConfigurationKey,
   externalRuntimeRoutingKey,
 } from "./external-runtime-configuration-key.js";
-import {
-  type ExternalRuntimeOperationRun,
-  EXTERNAL_UNVERIFIED_WRITE_NOTICE,
-} from "./external-runtime-operations.js";
-import { createExternalRuntimeSourceContext } from "./external-runtime-source-context.js";
 import { EXTERNAL_GOAL_TOOL_CATALOG, runExternalGoalTool } from "./external-runtime-goal-tools.js";
-import {
-  bindExternalRuntimeProfileWithBasis,
-  externalRuntimeProfileInstructions,
-  liveExternalRuntimeProfileCurrent,
-  externalRuntimeProfileTarget,
-  persistedExternalRuntimeProfile,
-  readExternalRuntimeProfileOverrides,
-  requestedExternalRuntimeProfile,
-} from "./external-runtime-profile.js";
-import { requestedProfileChoice } from "./external-runtime-profile-choice.js";
 import type { ExternalRuntimeLifecycleDeps } from "./external-runtime-service-deps.js";
-import type { ExternalNativeRuntimePolicy } from "../shared/external-runtime-native-policy.js";
 import { composeExternalRuntimeInstructions } from "./external-runtime-instructions.js";
-import { ExternalRuntimeWorkspaceGate } from "./external-runtime-workspace-gate.js";
-import { assertExternalSubmission, ExternalRunEnvelope } from "./external-runtime-run-envelope.js";
 
 export type {
   ExternalRuntimeBackgroundWorkDelivery,

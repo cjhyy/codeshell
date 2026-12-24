@@ -20,7 +20,10 @@ import {
 } from "@cjhyy/code-shell-core/extension";
 import { readOutputJournal } from "@cjhyy/code-shell-core/internal";
 import type { PetLongTask, PetReportToMimiEvent } from "@cjhyy/code-shell-pet";
-import { ExternalRunEnvelope, externalRunTrigger } from "../external-runtime-run-envelope.js";
+import {
+  ExternalRunEnvelope,
+  externalRunTrigger,
+} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import {
   ExternalRuntimeService,
   type ExternalRuntimeServiceDeps,

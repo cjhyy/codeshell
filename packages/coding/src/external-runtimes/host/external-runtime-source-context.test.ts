@@ -18,13 +18,13 @@ import {
   saveSourceDefinition,
   saveWorkspaceProfile,
 } from "@cjhyy/code-shell-core/internal";
-import { registerConnectorAdapter } from "../../../core/src/sources/adapter.js";
-import { mockAdapter } from "../../../core/src/sources/adapters/mock.js";
+import { registerConnectorAdapter } from "../../../../core/src/sources/adapter.js";
+import { mockAdapter } from "../../../../core/src/sources/adapters/mock.js";
 import {
   listSourcesTool,
   readSourceTool,
   registerBuiltinSourceAdapters,
-} from "../../../core/src/tool-system/builtin/sources.js";
+} from "../../../../core/src/tool-system/builtin/sources.js";
 import {
   bindExternalRuntimeProfile,
   readExternalRuntimeProfileOverrides,

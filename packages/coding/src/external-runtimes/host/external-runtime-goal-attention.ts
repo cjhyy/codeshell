@@ -1,4 +1,4 @@
-import type { SessionState } from "@cjhyy/code-shell-core";
+import type { SessionState } from "@cjhyy/code-shell-core/extension/host";
 import { createHash } from "node:crypto";
 import {
   replayedGoalQuestionDetail,

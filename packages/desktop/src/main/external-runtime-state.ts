@@ -1,6 +1,9 @@
 import {
   builtinExternalRuntimes,
   runtimeUsageAccounting,
+  textWithAttachmentReferences,
+  type ExternalRuntimeKind,
+  type ExternalRuntimeTurnInput,
 } from "@cjhyy/code-shell-capability-coding/external-runtimes";
 import {
   openExternalRuntimeSession,
@@ -36,19 +39,14 @@ import {
   isEphemeralSessionState,
   type HistoryAttachmentInput,
 } from "@cjhyy/code-shell-core/internal";
-import { boundedTerminalText } from "../shared/external-terminal-text.js";
-import type { ExternalMemorySnapshot } from "./external-runtime-memory.js";
-import { captureExternalRuntimeUsage } from "./external-runtime-usage.js";
 import {
+  boundedTerminalText,
+  captureExternalRuntimeUsage,
   announcesUserMessage,
   type ExternalRunEnvelope,
   type SessionRunTrigger,
-} from "./external-runtime-run-envelope.js";
-import {
-  textWithAttachmentReferences,
-  type ExternalRuntimeKind,
-  type ExternalRuntimeTurnInput,
-} from "@cjhyy/code-shell-capability-coding/external-runtimes";
+} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
+import type { ExternalMemorySnapshot } from "./external-runtime-memory.js";
 
 import {
   findExternalSubmissionReceipt,

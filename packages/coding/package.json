@@ -26,6 +26,10 @@
       "types": "./dist/external-runtimes/index.d.ts",
       "import": "./dist/external-runtimes/index.js"
     },
+    "./external-runtimes/host": {
+      "types": "./dist/external-runtimes/host/index.d.ts",
+      "import": "./dist/external-runtimes/host/index.js"
+    },
     "./external-runtimes/legacy-rooms": {
       "types": "./dist/external-runtimes/legacy-rooms/index.d.ts",
       "import": "./dist/external-runtimes/legacy-rooms/index.js"

@@ -1,6 +1,6 @@
 import type { DesktopExternalRuntimeTurnInput } from "./external-runtime-lifecycle.js";
 import { externalInputDigest } from "./external-runtime-receipt.js";
-import { assertExternalSubmission } from "./external-runtime-run-envelope.js";
+import { assertExternalSubmission } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import {
   findExternalSubmissionReceipt,
   type ExternalRuntimeTurnOutcome,

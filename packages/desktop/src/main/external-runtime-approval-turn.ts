@@ -2,8 +2,10 @@ import { randomUUID } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { runProofAutoApproves, type RunProof } from "@cjhyy/code-shell-host/session-v2";
 import type { ExternalRuntimeLiveSession } from "./external-runtime-live-session.js";
-import { assertExternalPermissionCeiling } from "./external-runtime-permission-ceiling.js";
-import { externalApprovalCeiling } from "./external-runtime-profile.js";
+import {
+  assertExternalPermissionCeiling,
+  externalApprovalCeiling,
+} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 
 const providerOrigin = new AsyncLocalStorage<symbol>();
 

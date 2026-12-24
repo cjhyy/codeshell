@@ -4,7 +4,7 @@ import type { RunAdmission } from "@cjhyy/code-shell-host/session-v2";
 import { prepareExternalRuntimeApprovals } from "./external-runtime-native-approvals.js";
 import { externalRuntimePermissionPolicy } from "./external-runtime-tool-profile.js";
 import { startExternalRendererSession } from "./external-runtime-renderer-start.js";
-import type { ExternalNativeRuntimePolicy } from "../shared/external-runtime-native-policy.js";
+import type { ExternalNativeRuntimePolicy } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import type { ExternalRuntimeControl } from "./external-runtime-control.js";
 import type { AdmitRun } from "./run-admission-client.js";
 

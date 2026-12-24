@@ -14,29 +14,27 @@ import { goalReplyKey } from "@cjhyy/code-shell-core/browser/session";
 import {
   externalTargetChanged,
   EXTERNAL_RUNTIME_SUBMISSION_STOPPED,
-} from "../shared/external-runtime-rpc.js";
-import { dlog } from "./desktop-logger.js";
-import type { ExternalRuntimeAuthority } from "./external-runtime-authority.js";
-import { goalReplyQuestionDigest } from "./external-runtime-goal-attention.js";
-import type { ExternalGoalRun, ExternalRuntimeGoals } from "./external-runtime-goals.js";
-import type { ExternalRuntimeLiveSession } from "./external-runtime-live-session.js";
-import {
+  type ExternalRuntimeAuthority,
+  goalReplyQuestionDigest,
   ExternalAccountingOwnershipError,
   ExternalRuntimeOperationRun,
-} from "./external-runtime-operations.js";
-import { ExternalRuntimeProfileControl } from "./external-runtime-profile-control.js";
+  ExternalRuntimeProfileControl,
+  announcesUserMessage,
+  externalRunTrigger,
+  type SessionRunTrigger,
+  createExternalRuntimeSourceContext,
+  startExternalRuntimeTrace,
+  persistedExternalRuntimeProfile,
+} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
+import { dlog } from "./desktop-logger.js";
+import type { ExternalGoalRun, ExternalRuntimeGoals } from "./external-runtime-goals.js";
+import type { ExternalRuntimeLiveSession } from "./external-runtime-live-session.js";
 import {
   externalInputDigest,
   runningGoalReplyDigest,
   type ExternalRuntimeTurnOutcome,
 } from "./external-runtime-receipt.js";
-import {
-  announcesUserMessage,
-  externalRunTrigger,
-  type SessionRunTrigger,
-} from "./external-runtime-run-envelope.js";
 import type { ExternalRuntimeLifecycleDeps } from "./external-runtime-service-deps.js";
-import { createExternalRuntimeSourceContext } from "./external-runtime-source-context.js";
 import {
   assertCurrentAcpBinding,
   persistConfirmedRuntimeBinding,
@@ -45,8 +43,6 @@ import { bindingTarget } from "./external-runtime-binding-identity.js";
 import type { ExternalRuntimeSubmissionHooks } from "./external-runtime-main-callbacks.js";
 import type { GoalReplyIntent, RecordedRunningGoalReply } from "./external-runtime-state.js";
 import type { ExternalRuntimeToolPresets } from "./external-runtime-tool-presets.js";
-import { startExternalRuntimeTrace } from "./external-runtime-tracing.js";
-import { persistedExternalRuntimeProfile } from "./external-runtime-profile.js";
 
 /** A running Goal may take its reply now or on the next provider turn.
  * Only a definite refusal can restore the reply for that same Goal. */

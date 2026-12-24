@@ -1,18 +1,16 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { sessionsRoot, type StreamEvent, type TerminalReason } from "@cjhyy/code-shell-core";
 import {
+  sessionsRoot,
   recordExternalModelTrace,
   recordModelTraceEvent,
   withModelTraceContext,
   ModelTraceStore,
   type ModelTraceEvent,
   type ModelTraceStatus,
-} from "@cjhyy/code-shell-core/internal";
-import type {
-  ExternalRuntimeKind,
-  ExternalRuntimeTurnInput,
-} from "@cjhyy/code-shell-capability-coding/external-runtimes";
+} from "@cjhyy/code-shell-core/extension/host";
+import { type StreamEvent, type TerminalReason } from "@cjhyy/code-shell-core/extension";
+import type { ExternalRuntimeKind, ExternalRuntimeTurnInput } from "../index.js";
 
 // Leave a value larger than Core's content cap so it preserves the truncated state.
 const MAX_OUTPUT = 128 * 1024;

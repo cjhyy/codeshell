@@ -11,7 +11,7 @@ import {
   writeExternalRuntimeConfirmation,
   type ExternalRuntimeBinding,
 } from "./external-runtime-binding.js";
-import { NO_PERSONA_PROFILE_BASIS } from "./external-runtime-profile-choice.js";
+import { NO_PERSONA_PROFILE_BASIS } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 
 export type BindingTarget = Pick<ExternalRuntimeBinding, "kind" | "cwd" | "model" | "runtimeId">;
 export type BindingSelection = BindingTarget &

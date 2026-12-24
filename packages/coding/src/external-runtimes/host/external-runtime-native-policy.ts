@@ -1,6 +1,5 @@
-import type { PermissionMode } from "@cjhyy/code-shell-core";
-import type { FeatureFlagOverrides } from "@cjhyy/code-shell-core/extension";
-import type { ExternalHostMcpServer } from "@cjhyy/code-shell-capability-coding/external-runtimes";
+import type { PermissionMode, FeatureFlagOverrides } from "@cjhyy/code-shell-core/extension";
+import type { ExternalHostMcpServer } from "../index.js";
 
 export interface NativeRuntimeOffer {
   servers: ExternalHostMcpServer[];

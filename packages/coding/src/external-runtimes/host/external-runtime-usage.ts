@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { UsageLedger, type TokenUsage, type TerminalReason } from "@cjhyy/code-shell-core";
+import { UsageLedger } from "@cjhyy/code-shell-core/extension/host";
+import { type TokenUsage, type TerminalReason } from "@cjhyy/code-shell-core/extension";
 
 /** A CLI submission can contain several models and API calls. */
 export const EXTERNAL_CLI_USAGE_MODEL = "cli-turn-aggregate";

@@ -1,6 +1,9 @@
 /** Wire validation, comparison keys and continuation evidence for an external Session's ProfileChoice. */
 import { createHash } from "node:crypto";
-import { WORKSPACE_PROFILE_NAME_RE, type SessionState } from "@cjhyy/code-shell-core";
+import {
+  WORKSPACE_PROFILE_NAME_RE,
+  type SessionState,
+} from "@cjhyy/code-shell-core/extension/host";
 
 type Choice = SessionState["profileChoice"];
 

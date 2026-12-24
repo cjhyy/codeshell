@@ -36,7 +36,13 @@ import type { AcpIsolationState, HostAcpExecution } from "./acp-seatbelt-executi
 import {
   fileRuntimeModelSnapshots,
   type RuntimeModelSnapshots,
-} from "../../main/external-runtime-model-snapshot.js";
+  ExternalRuntimeVersions,
+  probeRuntimeVersion,
+  runtimeAdmissionVersionKey,
+  runtimeWorkspaceIdentity,
+  type RuntimeWorkspaceIdentity,
+  VERSION_TIMEOUT_MS,
+} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import {
   ExternalRuntimeModelService,
   runtimeFileRevision,
@@ -51,14 +57,6 @@ import {
 
 import type { RuntimeAvailability } from "../../shared/runtime-settings.js";
 import type { WorkspaceVersionCheck, WorkspaceVersionChoice } from "../../shared/workspace-runtime-version.js";
-import {
-  ExternalRuntimeVersions,
-  probeRuntimeVersion,
-  runtimeAdmissionVersionKey,
-  runtimeWorkspaceIdentity,
-  type RuntimeWorkspaceIdentity,
-  VERSION_TIMEOUT_MS,
-} from "./external-runtime-versions.js";
 
 function presentationRevision(approval: Approval): string {
   return createHash("sha256").update(approval.nonce).digest("hex");

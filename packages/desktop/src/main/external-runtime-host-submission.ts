@@ -1,5 +1,11 @@
 import type { BrowserWindow } from "electron";
-import { EXTERNAL_RUNTIME_TARGET_CHANGED } from "../shared/external-runtime-rpc.js";
+import {
+  EXTERNAL_RUNTIME_TARGET_CHANGED,
+  parseExternalRuntimeProfileChoice,
+  persistedProfileChoice,
+  profileChoiceKey,
+  requestedProfileChoice,
+} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { SessionManager, type GoalConfig, type PermissionMode } from "@cjhyy/code-shell-core";
 import type { InputAttachmentMeta } from "@cjhyy/code-shell-server/storage";
 import { parseExternalRuntimeModelKey } from "@cjhyy/code-shell-core/browser/session";
@@ -15,12 +21,6 @@ import type {
 } from "./external-runtime-service.js";
 import { assertDesktopSessionId } from "./session-validation.js";
 import type { ExternalRuntimeToolPreset } from "./external-runtime-tool-presets.js";
-import {
-  parseExternalRuntimeProfileChoice,
-  persistedProfileChoice,
-  profileChoiceKey,
-  requestedProfileChoice,
-} from "./external-runtime-profile-choice.js";
 
 type PriorSubmission = NonNullable<Awaited<ReturnType<ExternalRuntimeControl["lookupSubmission"]>>>;
 

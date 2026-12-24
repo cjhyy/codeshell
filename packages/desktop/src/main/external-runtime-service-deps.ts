@@ -4,7 +4,7 @@ import type {
   ExternalRuntimeDescriptor,
   startExternalRuntimeSession,
 } from "@cjhyy/code-shell-capability-coding/external-runtimes";
-import type { ExternalRuntimeMainAuthority } from "./external-runtime-authority.js";
+import type { ExternalRuntimeMainAuthority } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import type { StreamEvent } from "@cjhyy/code-shell-core";
 import type { FeatureFlagOverrides, ToolContext } from "@cjhyy/code-shell-core/extension";
 import type { NotificationResultClaim } from "@cjhyy/code-shell-core/internal";

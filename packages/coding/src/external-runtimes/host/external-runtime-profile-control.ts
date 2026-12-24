@@ -1,5 +1,5 @@
-import type { TerminalReason, ToolResult } from "@cjhyy/code-shell-core";
-import type { ToolContext } from "@cjhyy/code-shell-core/extension";
+import type { TerminalReason, ToolContext } from "@cjhyy/code-shell-core/extension";
+import type { ToolResult } from "@cjhyy/code-shell-core/extension/host";
 
 /**
  * A call the control refused without running it. Callers turn it into an

@@ -18,12 +18,12 @@ import {
   resolveExecutionSelection,
   isSessionModelKey,
 } from "@cjhyy/code-shell-core/browser/session";
-import { assertExternalPermissionCeiling } from "../external-runtime-permission-ceiling.js";
 import {
+  assertExternalPermissionCeiling,
   parseExternalRuntimeProfileChoice,
   persistedProfileChoice,
   profileChoiceKey,
-} from "../external-runtime-profile-choice.js";
+} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import type { PetDelegatedEnginePermissionMode } from "../../shared/pet-settings.js";
 import { mapWithConcurrency } from "./map-with-concurrency.js";
 import type { PetAutoDelegation } from "./pet-dispatch-service.js";

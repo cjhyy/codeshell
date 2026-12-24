@@ -14,7 +14,7 @@ import { createExternalGoalRpcHandler } from "../external-runtime-goal-rpc.js";
 import {
   goalReplyQuestionDigest,
   type ExternalGoalAttention,
-} from "../external-runtime-goal-attention.js";
+} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import type { InputAttachmentMeta } from "@cjhyy/code-shell-server/storage";
 import type {
   ExternalApprovalDecision,

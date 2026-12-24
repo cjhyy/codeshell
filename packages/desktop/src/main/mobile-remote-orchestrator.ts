@@ -16,7 +16,7 @@ import type { MobileApprovalAccess } from "../shared/pending-approvals.js";
  * IPC broadcast, and desktop services (settings, workspaces, transcripts).
  */
 
-import { persistedGoalAttention } from "./external-runtime-goal-attention.js";
+import { persistedGoalAttention } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { getPersistedTrustSync, getTrustCachedSync } from "./trust-store.js";
 import { Methods } from "@cjhyy/code-shell-core";
 import type { SessionInputKey } from "@cjhyy/code-shell-core/session-v2";

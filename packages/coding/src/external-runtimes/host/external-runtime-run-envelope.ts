@@ -1,5 +1,8 @@
-import type { StreamEvent } from "@cjhyy/code-shell-core";
-import { createTurnOutcomeTracker, withOutcomeTrigger } from "@cjhyy/code-shell-core/internal";
+import type { StreamEvent } from "@cjhyy/code-shell-core/extension";
+import {
+  createTurnOutcomeTracker,
+  withOutcomeTrigger,
+} from "@cjhyy/code-shell-core/extension/host";
 
 /** Core's `SessionRunTrigger`: why a run started. */
 export type SessionRunTrigger = NonNullable<

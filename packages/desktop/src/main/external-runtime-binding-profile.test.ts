@@ -11,7 +11,7 @@ import {
   takeExternalProfileSwitch,
 } from "./external-runtime-binding-identity.js";
 import { persistConfirmedRuntimeBinding } from "./external-runtime-binding-commit.js";
-import { NO_PERSONA_PROFILE_BASIS } from "./external-runtime-profile-choice.js";
+import { NO_PERSONA_PROFILE_BASIS } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 
 const cwd = "/fixture";
 const jade = "a".repeat(64);

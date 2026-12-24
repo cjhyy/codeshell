@@ -1,7 +1,7 @@
 import type {
   ExternalNativeRuntimePolicy,
   NativeRuntimeOffer,
-} from "../../shared/external-runtime-native-policy.js";
+} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { PrivateHostPeer, type PrivatePort } from "../../host/native-peer.js";
 import {
   record,

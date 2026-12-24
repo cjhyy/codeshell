@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionManager, type StreamEvent } from "@cjhyy/code-shell-core";
-import { persistedGoalAttention } from "./external-runtime-goal-attention.js";
+import { persistedGoalAttention } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { ExternalRuntimeGoals, type ExternalGoalRun } from "./external-runtime-goals.js";
 
 let previousHome: string | undefined;

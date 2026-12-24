@@ -1,4 +1,4 @@
-import { EXTERNAL_RUNTIME_SUBMISSION_STOPPED } from "../shared/external-runtime-rpc.js";
+import { EXTERNAL_RUNTIME_SUBMISSION_STOPPED } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import type { ExternalRuntimeLiveSession } from "./external-runtime-live-session.js";
 import type { ExternalRuntimeTurnOutcome } from "./external-runtime-receipt.js";
 

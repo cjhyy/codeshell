@@ -7,7 +7,7 @@ import {
   type ExternalApprovalRequest,
   type ExternalPendingApproval,
 } from "../external-runtime-approvals.js";
-import { codexNativeApprovalPresentation } from "../external-runtime-codex-approvals.js";
+import { codexNativeApprovalPresentation } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import type { ApprovalLogVia, ApprovalLogViaSource } from "../../shared/approval-log.js";
 import type {
   ImDecision,

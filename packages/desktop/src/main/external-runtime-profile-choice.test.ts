@@ -15,11 +15,9 @@ import {
   previewExternalRuntimeProfileBasis,
   readExternalRuntimeProfileOverrides,
   requestedExternalRuntimeProfile,
-} from "./external-runtime-profile.js";
-import {
   NO_PERSONA_PROFILE_BASIS,
   parseExternalRuntimeProfileChoice,
-} from "./external-runtime-profile-choice.js";
+} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { startExternalRendererSession } from "./external-runtime-renderer-start.js";
 import { resolveExternalRuntimeContinuation } from "./external-runtime-continuation.js";
 

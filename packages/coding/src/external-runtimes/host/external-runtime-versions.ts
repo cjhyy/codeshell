@@ -3,10 +3,7 @@ import { createHash } from "node:crypto";
 import { lstatSync, realpathSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { promisify } from "node:util";
-import {
-  RUNTIME_VERSION,
-  type AcpHostInvocation,
-} from "@cjhyy/code-shell-capability-coding/external-runtimes";
+import { RUNTIME_VERSION, type AcpHostInvocation } from "../index.js";
 
 export const VERSION_TIMEOUT_MS = 5_000;
 const VERSION_TTL_MS = 30_000;

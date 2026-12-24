@@ -12,7 +12,7 @@ import {
 import {
   boundedTerminalText,
   EXTERNAL_TERMINAL_TEXT_MAX,
-} from "../../shared/external-terminal-text.js";
+} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 
 /** Where a CLI room's output came from: its own driver, or the CLI's transcript file. */
 export type RoomOutputChannel = "roomAgent" | "fileTracker";

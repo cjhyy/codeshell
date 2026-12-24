@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 /** The presentation lives beside the Codex runtime; DriveAgent's Codex worker reads it too. */
-export { codexNativeApprovalPresentation } from "@cjhyy/code-shell-capability-coding/external-runtimes";
+export { codexNativeApprovalPresentation } from "../index.js";
 
 /**
  * Whether "allow for this session" can be honored for a Codex native approval.

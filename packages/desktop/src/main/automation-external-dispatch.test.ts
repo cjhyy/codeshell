@@ -24,7 +24,7 @@ import {
   ExternalRuntimeToolPresets,
 } from "./external-runtime-tool-presets.js";
 import { prepareExternalRuntimeApprovals } from "./external-runtime-native-approvals.js";
-import type { ExternalNativeRuntimePolicy } from "../shared/external-runtime-native-policy.js";
+import type { ExternalNativeRuntimePolicy } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import {
   createExternalRuntimeToolSurface,
   externalRuntimePermissionPolicy,

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import type { RuntimeDiscoveredModel } from "@cjhyy/code-shell-capability-coding/external-runtimes";
+import type { RuntimeDiscoveredModel } from "../index.js";
 
 const MAX_BYTES = 256 * 1024;
 

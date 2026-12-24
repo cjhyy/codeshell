@@ -209,8 +209,8 @@ export interface ShellBusinessOperations
   "mimi/records": { input: import("./mimi-records.js").MimiRecordCall; result: unknown };
   "automation/command": { input: CronCommand; result: unknown };
   "external-runtime/session": {
-    input: import("./external-runtime-rpc.js").ExternalRuntimeRpc;
-    result: import("./external-runtime-rpc.js").ExternalRuntimeReply;
+    input: import("@cjhyy/code-shell-capability-coding/external-runtimes/host").ExternalRuntimeRpc;
+    result: import("@cjhyy/code-shell-capability-coding/external-runtimes/host").ExternalRuntimeReply;
   };
   "external-runtime/goal": ShellBusinessOperations["external-runtime/session"];
   "external-runtime/available": {

@@ -5,7 +5,7 @@ import { ExternalRuntimeApprovals, settleWindowDecision } from "./external-runti
 import type { CallShellBusiness } from "../shared/shell-business-contracts.js";
 import { createExternalRendererCommands } from "./external-runtime-renderer-commands.js";
 import type { ReadExternalRuntimeSessionContext } from "./external-runtime-session-context.js";
-import type { ExternalRendererMethod } from "../shared/external-runtime-rpc.js";
+import type { ExternalRendererMethod } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { admitRunThroughHost } from "./run-admission-client.js";
 export {
   MAX_EXTERNAL_RUNTIME_TEXT_CHARS,

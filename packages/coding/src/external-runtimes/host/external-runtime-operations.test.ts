@@ -34,7 +34,7 @@ syncBuiltinESMExports();
 expect(() => fetch("https://outside.invalid/probe")).toThrow("denied outbound");
 expect(() => https.get("https://outside.invalid/probe")).toThrow("denied outbound");
 
-const { installTestLinkProviders } = await import("../../../../tests/helpers/link-providers.js");
+const { installTestLinkProviders } = await import("../../../../../tests/helpers/link-providers.js");
 await installTestLinkProviders();
 const {
   SessionManager,
@@ -46,7 +46,7 @@ const {
 } = await import("@cjhyy/code-shell-core");
 // Desktop's tsconfig uses the built Core; the shared helper composes source Core.
 // Install the same reviewed provider specs into this Host's actual registry too.
-const { LOCAL_LINK_PROVIDERS } = await import("../../../core/src/links/providers.js");
+const { LOCAL_LINK_PROVIDERS } = await import("../../../../core/src/links/providers.js");
 registerLocalLinkProviders(
   LOCAL_LINK_PROVIDERS.filter((provider) => !getLocalLinkProvider(provider.id)),
 );

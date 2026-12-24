@@ -1,5 +1,5 @@
-import type { PermissionMode, SessionProjectBinding } from "@cjhyy/code-shell-core";
-import { canonicalKey } from "@cjhyy/code-shell-core/internal";
+import type { PermissionMode } from "@cjhyy/code-shell-core/extension";
+import { type SessionProjectBinding, canonicalKey } from "@cjhyy/code-shell-core/extension/host";
 
 /** The data Main supplies for the requested project root. */
 export interface ExternalRuntimeMainAuthority {

@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { getProjectStore } from "../../main/project-store.js";
 import { recentSessionIds } from "../../main/pet/pet-notice-goal-reconcile.js";
 import { isTopLevelWork } from "../../main/pet/pet-notice-external-sessions.js";
-import { persistedGoalAttention } from "../../main/external-runtime-goal-attention.js";
+import { persistedGoalAttention } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { SessionManager } from "@cjhyy/code-shell-core";
 import { goalGetPayload } from "@cjhyy/code-shell-core/internal";
 import type { StateStorage } from "@cjhyy/code-shell-core/internal/storage";

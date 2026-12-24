@@ -2,17 +2,17 @@
 import {
   SessionManager,
   SettingsManager,
-  WORKSPACE_PROFILE_NAME_RE,
   type PermissionMode,
+} from "@cjhyy/code-shell-core/extension";
+import {
+  WORKSPACE_PROFILE_NAME_RE,
   type SessionState,
   type SettingsScope,
-} from "@cjhyy/code-shell-core";
-import {
   profileOverridesFromDefinition,
   readWorkspaceProfile,
   resolveActiveWorkspaceProfileSelection,
   workspaceProfileDir,
-} from "@cjhyy/code-shell-core/internal";
+} from "@cjhyy/code-shell-core/extension/host";
 import {
   parseExternalRuntimeProfileChoice,
   persistedProfileChoice,

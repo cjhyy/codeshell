@@ -11,7 +11,7 @@ import {
   externalRuntimeRpcRoute,
   type CallExternalRuntime,
   type ExternalRuntimeReply,
-} from "../../shared/external-runtime-rpc.js";
+} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import type { HostedRuntimeBackground } from "../../main/external-runtime-control.js";
 import { record } from "../../shared/external-runtime-port.js";
 import type { HostedExternalRuntimeScopes } from "./external-runtime-scopes.js";

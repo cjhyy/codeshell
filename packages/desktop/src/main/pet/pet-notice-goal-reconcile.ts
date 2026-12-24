@@ -5,7 +5,7 @@ import {
   persistedGoalAttention,
   type ExternalGoalAttention,
   type GoalAttentionState,
-} from "../external-runtime-goal-attention.js";
+} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { mapWithConcurrency } from "./map-with-concurrency.js";
 import { NOTICE_DEDUPE_RETENTION_MS } from "./pet-notice-ledger.js";
 import { errorText } from "./pet-notice-types.js";

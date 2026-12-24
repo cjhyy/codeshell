@@ -2,7 +2,7 @@ import {
   externalRuntimeRpcRoute,
   type CallExternalRuntime,
   type ExternalRuntimeReply,
-} from "../../shared/external-runtime-rpc.js";
+} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import {
   isBackgroundWorkChange,
   reportBackgroundWorkChange,

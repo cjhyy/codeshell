@@ -1,15 +1,15 @@
 import { lstatSync } from "node:fs";
 import {
   SessionManager,
+  type TerminalReason,
+  type CreateSessionToolHostOptions,
+} from "@cjhyy/code-shell-core/extension";
+import {
   UsageLedger,
   sessionsRoot,
-  type TerminalReason,
-} from "@cjhyy/code-shell-core";
-import {
   createSessionOperationServices,
   readOperationSessionOwner,
-} from "@cjhyy/code-shell-core/internal";
-import type { CreateSessionToolHostOptions } from "@cjhyy/code-shell-core/extension";
+} from "@cjhyy/code-shell-core/extension/host";
 
 type RunContext = NonNullable<
   ReturnType<NonNullable<CreateSessionToolHostOptions["captureRunContext"]>>

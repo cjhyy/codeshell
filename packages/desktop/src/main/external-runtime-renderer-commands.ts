@@ -4,8 +4,10 @@ import type { ExternalRuntimeAttachment } from "@cjhyy/code-shell-capability-cod
 import type { SessionInputProgress } from "@cjhyy/code-shell-host/session-v2";
 import { requireRendererProjectEntryPath } from "./renderer-project-path.js";
 import { assertDesktopSessionId } from "./session-validation.js";
-import type { ExternalRendererMethod } from "../shared/external-runtime-rpc.js";
-import { EXTERNAL_RUNTIME_TARGET_CHANGED } from "../shared/external-runtime-rpc.js";
+import {
+  type ExternalRendererMethod,
+  EXTERNAL_RUNTIME_TARGET_CHANGED,
+} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 
 export const MAX_EXTERNAL_RUNTIME_TEXT_CHARS = 512 * 1024;
 export const MAX_EXTERNAL_RUNTIME_CONTEXT_CHARS = 512 * 1024;

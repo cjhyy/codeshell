@@ -7,7 +7,7 @@ import type {
   HostedRuntimeBackground,
 } from "../../main/external-runtime-control.js";
 import type { ExternalRuntimeSession } from "@cjhyy/code-shell-capability-coding/external-runtimes";
-import { ExternalRuntimeWorkspaceLeases } from "../../main/external-runtime-workspace-leases.js";
+import { ExternalRuntimeWorkspaceLeases } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { takeExternalProfileSwitch } from "../../main/external-runtime-binding-identity.js";
 
 /** Main holds the callbacks and workspace mutation. The lifecycle owner sees only data. */

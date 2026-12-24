@@ -430,7 +430,7 @@ function reportGitRoot(root: string) {
 const externalTrust = new ExternalProjectTrust(async (root) =>
   (await (await storage).request<"trusted" | "untrusted" | "unknown">("trust/readProjection", root)) ?? "unknown",
 );
-const callExternalRuntime: import("../../shared/external-runtime-rpc.js").CallExternalRuntime = (
+const callExternalRuntime: import("@cjhyy/code-shell-capability-coding/external-runtimes/host").CallExternalRuntime = (
   route,
   input,
   signal,
