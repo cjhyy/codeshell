@@ -109,6 +109,8 @@ export interface MobileExternalRuntimeCommandsDeps {
     Partial<Pick<ExternalRuntimeMirror, "isSessionRunning">>;
   isExternal: (sessionId: string) => boolean;
   exists: (sessionId: string) => boolean;
+  /** Files of a first message are still arriving for this device's new Session. */
+  uploading?: (device: string, sessionId: string) => boolean;
   attachmentPath: (path: string, cwd: string) => Promise<string>;
   modelKey?: (sessionId: string) => string | undefined;
   startRuntime?: (request: MobileRuntimeStart) => Promise<void>;
@@ -132,6 +134,12 @@ export class MobileExternalRuntimeCommands {
   // A retired external selection cannot become a native producer merely
   // because its state disappeared or was recreated under the same ID.
   private readonly externalRoutes = new Map<string, string>();
+  /**
+   * New Sessions whose tab went away while the files of their first message
+   * were arriving. Nothing is on disk yet, so only the same device can take
+   * its grant to the connection that continues the upload.
+   */
+  private readonly heldFresh = new Map<string, Pick<Selection, "deviceId" | "authority">>();
   /** Per-Session startup queue; a later preparation waits for the earlier one. */
   private readonly preparing = new Map<string, Promise<void>>();
   constructor(private readonly deps: MobileExternalRuntimeCommandsDeps) {}
@@ -344,6 +352,51 @@ export class MobileExternalRuntimeCommands {
       if (other !== viewer && held.sessionId === sessionId) this.revoke(other);
   }
 
+  /** The viewer's connection ended. */
+  left(viewer: string): void {
+    const selected = this.selections.get(viewer);
+    if (selected && this.continues(selected)) {
+      const { sessionId, deviceId, authority } = selected;
+      for (const [id, held] of this.heldFresh)
+        if (!this.deps.uploading!(held.deviceId, id)) this.heldFresh.delete(id);
+      this.heldFresh.set(sessionId, { deviceId, authority });
+    }
+    this.revoke(viewer, true);
+  }
+
+  private continues({ minted, fresh, deviceId, sessionId }: Selection): boolean {
+    return (
+      !!minted &&
+      !!fresh &&
+      !this.deps.exists(sessionId) &&
+      !!this.deps.uploading?.(deviceId, sessionId)
+    );
+  }
+
+  /** Move a new Session, and the upload of its first message, to the device's new connection. */
+  private continueFresh(viewer: string, device: string, sessionId: string): boolean {
+    if (this.deps.exists(sessionId) || !this.deps.uploading?.(device, sessionId)) return false;
+    // A renewed connection can be ready before the one it replaces has closed.
+    const previous = [...this.selections].find(
+      ([, selection]) =>
+        selection.sessionId === sessionId &&
+        selection.deviceId === device &&
+        this.continues(selection),
+    );
+    const held = this.heldFresh.get(sessionId);
+    const authority = previous?.[1].authority ?? (held?.deviceId === device && held.authority);
+    if (!authority) return false;
+    try {
+      this.created(viewer, device, sessionId, authority);
+    } catch {
+      return false;
+    }
+    if (this.selections.get(viewer)?.sessionId !== sessionId) return false;
+    this.heldFresh.delete(sessionId);
+    if (previous && previous[0] !== viewer) this.revoke(previous[0], true);
+    return true;
+  }
+
   revoke(viewer: string, releaseRoute = false): void {
     const selected = this.selections.get(viewer);
     if (selected?.consent) this.publishGoalConsent(viewer, selected, undefined);
@@ -354,6 +407,7 @@ export class MobileExternalRuntimeCommands {
 
   /** A checkpoint retires every tab's prior command route for this Session. */
   revokeSession(sessionId: string): void {
+    this.heldFresh.delete(sessionId);
     for (const [viewer, selection] of this.selections) {
       if (selection.sessionId === sessionId) this.revoke(viewer, true);
     }
@@ -486,6 +540,7 @@ export class MobileExternalRuntimeCommands {
     }
     this.revoke(viewer);
     if (!this.deps.authenticated(viewer, device)) return;
+    if (this.continueFresh(viewer, device, event.sessionId)) return;
     // Match the bounded recovery subscriptions; no unbounded per-socket state.
     if (this.selections.size >= 128) return;
     // Initial classification uses persisted producer identity. The command

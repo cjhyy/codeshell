@@ -290,31 +290,46 @@ async function stageImageBuffer(
   return meta;
 }
 
-/** Only the host upload service supplies the claimed spool path. */
+/**
+ * Stage a file the host upload service already received and verified. It is
+ * copied in small pieces and never held in memory, so the upload service's own
+ * limit applies here instead of `MAX_STAGED_FILE_BYTES`.
+ */
 export async function stageFileFromSpool(
   input: Omit<StageFileBytesInput, "bytes">,
-  sourceFile: string,
+  source: VerifiedSpool,
 ): Promise<InputAttachmentMeta> {
-  const bytes = await readAttachmentSpool(sourceFile, MAX_STAGED_FILE_BYTES);
-  return stageFileBytes({ ...input, bytes });
+  return stageFile(input, source);
 }
 
 /** Stage an untrusted non-image file inside the canonical attachment root. */
 export async function stageFileBytes(input: StageFileBytesInput): Promise<InputAttachmentMeta> {
-  assertAttachmentLabels(input);
-  const cwd = await resolveExistingDirectory(input.cwd, "cwd");
-  assertSafeSessionId(input.sessionId);
   const buffer = Buffer.from(input.bytes);
   if (buffer.byteLength > MAX_STAGED_FILE_BYTES) {
     throw new Error(`file attachment exceeds size limit (${formatBytes(MAX_STAGED_FILE_BYTES)})`);
   }
+  return stageFile(input, buffer);
+}
+
+async function stageFile(
+  input: Omit<StageFileBytesInput, "bytes">,
+  content: Buffer | VerifiedSpool,
+): Promise<InputAttachmentMeta> {
+  assertAttachmentLabels(input);
+  const cwd = await resolveExistingDirectory(input.cwd, "cwd");
+  assertSafeSessionId(input.sessionId);
 
   const attachmentsRoot = await ensureAttachmentsRoot(cwd);
   const sessionDir = await ensureSessionDir(attachmentsRoot, input.sessionId);
   const safeBase = safeSlug(input.name, "file");
   const rawExt = extname(basename(input.name ?? ""));
   const originalExt = /^\.[A-Za-z0-9]{1,15}$/.test(rawExt) ? rawExt : "";
-  const { id, absPath, sha256 } = await stageSessionFile(sessionDir, buffer, safeBase, originalExt);
+  const { id, absPath, sha256 } = await stageSessionFile(
+    sessionDir,
+    content,
+    safeBase,
+    originalExt,
+  );
 
   const relPath = normalizePath(relative(cwd, absPath));
   const createdAt = Date.now();
@@ -327,7 +342,7 @@ export async function stageFileBytes(input: StageFileBytesInput): Promise<InputA
     absPath,
     relPath,
     mime: normalizeMime(input.mime) || "application/octet-stream",
-    size: buffer.byteLength,
+    size: Buffer.isBuffer(content) ? content.byteLength : content.size,
     sha256,
     ...(input.name ? { originalName: basename(input.name) } : {}),
     createdAt,
@@ -697,9 +712,51 @@ function safeSlug(name: string | undefined, fallback: string): string {
 }
 
 // An exclusive copy can expose an incomplete file to both scans and competing uploads.
+/** A complete private file whose size and hash its receiver has checked. */
+export interface VerifiedSpool {
+  path: string;
+  size: number;
+  sha256: string;
+}
+
+/** Hash a file from its start in one pass, optionally copying what was read. */
+async function streamSha256(
+  from: Awaited<ReturnType<typeof open>>,
+  to?: Awaited<ReturnType<typeof open>>,
+): Promise<string> {
+  const hash = createHash("sha256");
+  const chunk = Buffer.allocUnsafe(1024 * 1024);
+  for (let position = 0; ; ) {
+    const { bytesRead } = await from.read(chunk, 0, chunk.length, position);
+    if (!bytesRead) return hash.digest("hex");
+    const bytes = chunk.subarray(0, bytesRead);
+    hash.update(bytes);
+    for (let written = 0; to && written < bytesRead; )
+      written += (await to.write(bytes, written, bytesRead - written, position + written))
+        .bytesWritten;
+    position += bytesRead;
+  }
+}
+
+/** The bytes that were copied are the verified ones, or the copy fails. */
+async function copyVerifiedSpool(
+  source: VerifiedSpool,
+  target: Awaited<ReturnType<typeof open>>,
+): Promise<void> {
+  const file = await open(source.path, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
+  try {
+    const info = await file.stat();
+    if (!info.isFile()) throw new Error("attachment source must be a regular file");
+    if (info.size !== source.size || (await streamSha256(file, target)) !== source.sha256)
+      throw new Error("attachment source changed after its upload");
+  } finally {
+    await file.close();
+  }
+}
+
 const pendingCopies = new Map<string, Promise<boolean>>();
 
-async function matchesAttachment(path: string, expected: Buffer): Promise<boolean> {
+async function matchesAttachment(path: string, expected: Buffer | VerifiedSpool): Promise<boolean> {
   const pending = pendingCopies.get(path);
   if (pending) await pending;
   const file = await open(
@@ -709,18 +766,20 @@ async function matchesAttachment(path: string, expected: Buffer): Promise<boolea
   try {
     const info = await file.stat();
     if (!info.isFile()) throw new Error("existing attachment must be a regular file");
-    if (info.size !== expected.length) return false;
-
-    const chunk = Buffer.allocUnsafe(Math.min(expected.length, 64 * 1024));
-    let offset = 0;
-    while (offset < expected.length) {
-      const length = Math.min(chunk.length, expected.length - offset);
-      const { bytesRead } = await file.read(chunk, 0, length, offset);
-      if (bytesRead === 0) return false;
-      const actual = chunk.subarray(0, bytesRead);
-      if (!actual.equals(expected.subarray(offset, offset + bytesRead))) return false;
-      offset += bytesRead;
-    }
+    if (Buffer.isBuffer(expected)) {
+      if (info.size !== expected.length) return false;
+      const chunk = Buffer.allocUnsafe(Math.min(expected.length, 64 * 1024));
+      let offset = 0;
+      while (offset < expected.length) {
+        const length = Math.min(chunk.length, expected.length - offset);
+        const { bytesRead } = await file.read(chunk, 0, length, offset);
+        if (bytesRead === 0) return false;
+        const actual = chunk.subarray(0, bytesRead);
+        if (!actual.equals(expected.subarray(offset, offset + bytesRead))) return false;
+        offset += bytesRead;
+      }
+    } else if (info.size !== expected.size || (await streamSha256(file)) !== expected.sha256)
+      return false;
     const current = await lstat(path);
     return (
       current.isFile() &&
@@ -763,12 +822,14 @@ async function publishAttachment(tmpPath: string, absPath: string): Promise<bool
 
 async function stageSessionFile(
   sessionDir: string,
-  bytes: Buffer,
+  content: Buffer | VerifiedSpool,
   base: string,
   ext: string,
   onPrefixMismatch: PrefixMismatchPolicy = "skip",
 ) {
-  const sha256 = createHash("sha256").update(bytes).digest("hex");
+  const sha256 = Buffer.isBuffer(content)
+    ? createHash("sha256").update(content).digest("hex")
+    : content.sha256;
   const sha16 = sha256.slice(0, 16);
   const id = `att_${sha16}_${randomUUID()}`;
   const candidates = (await readdir(sessionDir, { withFileTypes: true })).filter((entry) =>
@@ -780,7 +841,7 @@ async function stageSessionFile(
   }
 
   async function canReuse(absPath: string): Promise<boolean> {
-    const matches = await matchesAttachment(absPath, bytes);
+    const matches = await matchesAttachment(absPath, content);
     if (!matches && onPrefixMismatch === "reject") {
       throw new Error("existing attachment does not match staged content");
     }
@@ -801,7 +862,9 @@ async function stageSessionFile(
   const tmpPath = await safeJoin(sessionDir, `.${randomUUID()}.tmp`, sessionDir);
   const tmp = await open(tmpPath, "wx");
   try {
-    await tmp.writeFile(bytes).finally(() => tmp.close());
+    await (
+      Buffer.isBuffer(content) ? tmp.writeFile(content) : copyVerifiedSpool(content, tmp)
+    ).finally(() => tmp.close());
     for (let index = 0; ; index++) {
       const suffix = index === 0 ? "" : `-${index}`;
       const name = `${sha16}-${base}${suffix}${ext}`;

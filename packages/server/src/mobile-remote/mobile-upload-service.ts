@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { createWriteStream } from "node:fs";
 import { chmod, mkdir, readdir, rename, rm, stat } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { Transform } from "node:stream";
 import type { SessionInputKey } from "@cjhyy/code-shell-core/session-v2";
@@ -10,13 +10,30 @@ import type { MobileAttachment, MobileAttachmentSummary, MobileClientEvent } fro
 import {
   MAX_MOBILE_ATTACHMENTS,
   MAX_MOBILE_ATTACHMENT_TOTAL_BYTES,
+  MAX_MOBILE_LARGE_UPLOAD_BYTES,
   validMobileUpload,
   mobileUploadLimit,
 } from "./mobile-limits.js";
+import {
+  assertDiskSpace,
+  freeDiskBytes,
+  NO_UPLOAD_SPACE,
+  parseUploadRange,
+  ResumableSpool,
+  UploadRefusal,
+} from "./mobile-upload-transfer.js";
 export { MAX_MOBILE_IMAGE_BYTES } from "./mobile-limits.js";
 
 export const MOBILE_UPLOAD_TTL_MS = 5 * 60 * 1000;
+/** A resumable upload expires this long after its message last received a byte. */
+export const RESUMABLE_UPLOAD_IDLE_MS = 30 * 60 * 1000;
+/** No resumable upload lives longer than this, however steadily it progresses. */
+export const RESUMABLE_UPLOAD_MAX_MS = 12 * 60 * 60 * 1000;
+/** One chunk request without any new byte is given up after this. */
+const CHUNK_IDLE_MS = 60_000;
 export const MAX_MOBILE_UPLOAD_TICKETS_PER_DEVICE = 16;
+/** All files held for one device: unfinished, ready and queued. */
+export const MAX_MOBILE_UPLOAD_BYTES_PER_DEVICE = 512 * 1024 * 1024;
 /** Upper bound for an image waiting behind a long turn in the Host FIFO. */
 export const MOBILE_UPLOAD_QUEUE_RETENTION_MS = 12 * 60 * 60 * 1000;
 export const MAX_MOBILE_UPLOAD_CLAIM_ATTEMPTS = 3;
@@ -66,6 +83,17 @@ interface UploadRecord extends MobileAttachmentSummary {
   roomInput?: RoomInput;
   /** The Host's Session queue holds this input. See `holdQueued`. */
   queued?: boolean;
+  /** A room queue holds it. See `retain`. */
+  retained?: true;
+  /** Present when the phone sends this file in chunks and may resume it. */
+  spool?: ResumableSpool;
+}
+
+/** Whether two uploads belong to one message, whatever connection asked for them. */
+function sameMessage(a: UploadRecord, b: Pick<UploadRecord, "deviceId" | "owner" | "roomInput">) {
+  if (a.deviceId !== b.deviceId) return false;
+  if (a.owner && b.owner) return sameInput({ ...a.owner, viewerId: b.owner.viewerId }, b.owner);
+  return !a.owner && !b.owner && !!a.roomInput && matchesRoom(a, b.roomInput);
 }
 
 /** A queue entry belongs to the device, not to the connection that sent it. */
@@ -83,6 +111,8 @@ export interface MobileUploadServiceOptions {
   now?: () => number;
   cleanupIntervalMs?: number;
   uploadTtlMs?: number;
+  /** Free bytes at the spool, or undefined when unknown. */
+  freeBytes?: () => number | undefined;
 }
 
 export interface ClaimedMobileUpload extends MobileAttachmentSummary {
@@ -149,18 +179,24 @@ export class MobileUploadService {
     deviceId: string,
     metadata: MobileAttachmentSummary,
     roomInput?: RoomInput,
-  ): {
-    clientId: string;
-    uploadId: string;
-    putUrl: string;
-    expiresAt: number;
-  } {
+    resumable = false,
+  ) {
     if (this.disposed) throw new Error("upload service is shutting down");
     if (this.revokedDevices.has(deviceId)) throw new Error("upload device was revoked");
     void this.cleanupExpired().catch(() => undefined);
-    const normalized = this.validateMetadata(deviceId, metadata);
-    this.assertCapacity(deviceId, 1);
-    return this.issue(deviceId, normalized, undefined, roomInput);
+    const normalized = this.validateMetadata(deviceId, metadata, resumable);
+    // A phone that reconnected asks again for the same file of the same input.
+    const previous = [...this.uploads.values()].filter(
+      (record) =>
+        resumable &&
+        record.spool &&
+        sameMessage(record, { deviceId, roomInput }) &&
+        sameAttachment(record, normalized) &&
+        record.claimAttempts === 0 &&
+        !record.retained,
+    );
+    this.assertCapacity(deviceId, [normalized], previous, resumable);
+    return this.replace(deviceId, [normalized], previous, { roomInput, resumable })[0]!;
   }
 
   /** Issue the whole batch synchronously, after the caller has authorized the work selection. */
@@ -168,21 +204,26 @@ export class MobileUploadService {
     deviceId: string,
     owner: MobileWorkUploadOwner,
     uploads: MobileAttachmentSummary[],
+    resumable = false,
   ) {
     if (this.disposed) throw new Error("upload service is shutting down");
     if (this.revokedDevices.has(deviceId)) throw new Error("upload device was revoked");
     void this.cleanupExpired().catch(() => undefined);
     if (uploads.length === 0 || uploads.length > MAX_MOBILE_ATTACHMENTS)
       throw new Error("attachment upload batch size is invalid");
-    const metadata = uploads.map((item) => this.validateMetadata(deviceId, item));
-    if (metadata.reduce((total, item) => total + item.size, 0) > MAX_MOBILE_ATTACHMENT_TOTAL_BYTES)
-      throw new Error("Attachments exceed the 20 MiB message limit");
+    const metadata = uploads.map((item) => this.validateMetadata(deviceId, item, resumable));
+    const limit = resumable ? MAX_MOBILE_LARGE_UPLOAD_BYTES : MAX_MOBILE_ATTACHMENT_TOTAL_BYTES;
+    if (metadata.reduce((total, item) => total + item.size, 0) > limit)
+      throw new Error(`Attachments exceed the ${limit / 1024 / 1024} MiB message limit`);
     if (new Set(metadata.map(({ clientId }) => clientId)).size !== metadata.length)
       throw new Error("duplicate attachment clientId");
     // The phone may never have seen or used its first tickets. The same input
     // gets new ones for the same files until any of them has been claimed or queued.
+    // A resumable batch finds them from a new connection too, and keeps their bytes.
     const previous = [...this.uploads.values()].filter(
-      (record) => record.deviceId === deviceId && record.owner && sameInput(record.owner, owner),
+      (record) =>
+        sameMessage(record, { deviceId, owner }) &&
+        ((resumable && record.spool) || sameInput(record.owner!, owner)),
     );
     if (
       previous.length &&
@@ -196,51 +237,130 @@ export class MobileUploadService {
         ))
     )
       throw new Error("attachment uploads already exist for this input");
-    this.assertCapacity(deviceId, metadata.length - previous.length);
-    // Each old ticket stops working here; only its file cleanup finishes later.
-    for (const record of previous) void this.expire(record.uploadId, record);
-    const binding = { ...owner };
-    return metadata.map((item) => this.issue(deviceId, item, binding));
+    this.assertCapacity(deviceId, metadata, previous, resumable);
+    return this.replace(deviceId, metadata, previous, { owner: { ...owner }, resumable });
   }
 
-  private validateMetadata(deviceId: string, metadata: MobileAttachmentSummary) {
+  /** Whether a phone message to this Session still has files here. */
+  holdsInput(deviceId: string, sessionId: string): boolean {
+    return [...this.uploads.values()].some(
+      (record) =>
+        record.deviceId === deviceId &&
+        record.owner?.sessionId === sessionId &&
+        record.expiresAt > this.now(),
+    );
+  }
+
+  /** Each old ticket stops working here. A resumable file moves on to its new ticket. */
+  private replace(
+    deviceId: string,
+    metadata: MobileAttachmentSummary[],
+    previous: UploadRecord[],
+    binding: { owner?: MobileWorkUploadOwner; roomInput?: RoomInput; resumable: boolean },
+  ) {
+    const kept = new Map<string, ResumableSpool>();
+    for (const record of previous) {
+      if (!binding.resumable || !record.spool) {
+        void this.expire(record.uploadId, record);
+        continue;
+      }
+      kept.set(record.clientId, record.spool);
+      this.uploads.delete(record.uploadId);
+      this.activeTransfers.get(record.uploadId)?.controller.abort(new Error("upload moved on"));
+    }
+    return metadata.map((item) => this.issue(deviceId, item, binding, kept.get(item.clientId)));
+  }
+
+  private validateMetadata(
+    deviceId: string,
+    metadata: MobileAttachmentSummary,
+    resumable: boolean,
+  ) {
     const mime = normalizedContentType(metadata.mime);
     if (!deviceId.trim()) throw new Error("authenticated device is required");
     if (!metadata.clientId?.trim()) throw new Error("attachment clientId is required");
     if (!metadata.name?.trim()) throw new Error("attachment name is required");
-    if (!validMobileUpload(mime, metadata.size))
+    if (!validMobileUpload(mime, metadata.size, resumable))
       throw new Error("attachment MIME or size is outside the allowed range");
     return { clientId: metadata.clientId, name: metadata.name, mime, size: metadata.size };
   }
 
-  private assertCapacity(deviceId: string, count: number): void {
-    let deviceTickets = 0;
-    for (const upload of this.uploads.values()) {
-      if (upload.deviceId === deviceId) deviceTickets += 1;
-    }
-    if (deviceTickets + count > MAX_MOBILE_UPLOAD_TICKETS_PER_DEVICE)
+  private assertCapacity(
+    deviceId: string,
+    added: MobileAttachmentSummary[],
+    replaced: UploadRecord[],
+    resumable: boolean,
+  ): void {
+    const held = [...this.uploads.values()].filter(
+      (record) => record.deviceId === deviceId && !replaced.includes(record),
+    );
+    if (held.length + added.length > MAX_MOBILE_UPLOAD_TICKETS_PER_DEVICE)
       throw new Error("too many pending attachment uploads for this device");
+    if (!resumable) return;
+    const bytes = (files: MobileAttachmentSummary[]) =>
+      files.reduce((total, { size }) => total + size, 0);
+    if (bytes(held) + bytes(added) > MAX_MOBILE_UPLOAD_BYTES_PER_DEVICE)
+      throw new Error("files of earlier messages from this device still wait on the computer");
+    // Files that continue are already counted in what is outstanding.
+    const continued = new Set(replaced.flatMap(({ spool, clientId }) => (spool ? [clientId] : [])));
+    this.assertSpace(2 * bytes(added.filter(({ clientId }) => !continued.has(clientId))));
+  }
+
+  /** Room for what every resumable upload still sends, plus its later copy in the workspace. */
+  private assertSpace(added = 0): void {
+    let needed = added;
+    for (const { spool } of this.uploads.values())
+      if (spool) needed += 2 * spool.size - spool.received;
+    const free = this.opts.freeBytes ? this.opts.freeBytes() : freeDiskBytes(this.opts.rootDir);
+    assertDiskSpace(free, needed);
+  }
+
+  /** New bytes keep every file of the message alive, up to its hard limit. */
+  private touch(active: UploadRecord): void {
+    for (const record of this.uploads.values())
+      if (record.spool && (record === active || sameMessage(record, active)))
+        record.expiresAt = Math.max(
+          record.expiresAt,
+          Math.min(
+            this.now() + RESUMABLE_UPLOAD_IDLE_MS,
+            record.spool.createdAt + RESUMABLE_UPLOAD_MAX_MS,
+          ),
+        );
   }
 
   private issue(
     deviceId: string,
     metadata: MobileAttachmentSummary,
-    owner?: MobileWorkUploadOwner,
-    roomInput?: RoomInput,
+    {
+      owner,
+      roomInput,
+      resumable,
+    }: { owner?: MobileWorkUploadOwner; roomInput?: RoomInput; resumable: boolean },
+    kept?: ResumableSpool,
   ) {
     const uploadId = randomBytes(24).toString("base64url");
-    const expiresAt = this.now() + this.uploadTtlMs;
+    const now = this.now();
+    const partPath = kept?.partPath ?? join(this.opts.rootDir, `${uploadId}.part`);
+    const finalPath = kept?.finalPath ?? join(this.opts.rootDir, `${uploadId}.upload`);
+    const spool = resumable
+      ? (kept ?? new ResumableSpool(partPath, finalPath, metadata.size, now))
+      : undefined;
+    const expiresAt = spool
+      ? Math.min(now + RESUMABLE_UPLOAD_IDLE_MS, spool.createdAt + RESUMABLE_UPLOAD_MAX_MS)
+      : now + this.uploadTtlMs;
     // Only the server-generated ticket chooses filenames. Request IDs are lookup keys.
     this.uploads.set(uploadId, {
       ...metadata,
-      partPath: join(this.opts.rootDir, `${uploadId}.part`),
-      finalPath: join(this.opts.rootDir, `${uploadId}.upload`),
+      partPath,
+      finalPath,
+      spool,
+      sha256: spool?.sha256,
       owner,
       roomInput: roomInput && { ...roomInput },
       uploadId,
       deviceId,
       expiresAt,
-      status: "pending",
+      status: spool?.sha256 ? "ready" : "pending",
       claimAttempts: 0,
     });
     return {
@@ -248,6 +368,7 @@ export class MobileUploadService {
       uploadId,
       putUrl: `/api/mobile/uploads/${uploadId}`,
       expiresAt,
+      ...(spool && { receivedBytes: spool.received }),
     };
   }
 
@@ -263,11 +384,17 @@ export class MobileUploadService {
       return;
     }
     const record = this.uploads.get(uploadId);
-    if (!record || record.expiresAt <= this.now()) {
-      if (record) await this.expire(uploadId, record);
+    if (
+      !record ||
+      record.expiresAt <= this.now() ||
+      // Files kept for a device whose grant ran out wait unusable for its return.
+      this.revokedDevices.has(record.deviceId)
+    ) {
+      if (record && record.expiresAt <= this.now()) await this.expire(uploadId, record);
       reply(res, 404, "upload ticket not found or expired");
       return;
     }
+    if (record.spool) return this.acceptChunk(record, record.spool, req, res);
     if (req.method !== "PUT") {
       reply(res, 405, "method not allowed");
       return;
@@ -307,6 +434,102 @@ export class MobileUploadService {
     } finally {
       controller.signal.removeEventListener("abort", abortRequest);
       if (this.activeTransfers.get(uploadId)?.done === done) this.activeTransfers.delete(uploadId);
+    }
+  }
+
+  /**
+   * One request of a resumable upload: a chunk, the question what arrived
+   * (`bytes *`), the final check (the same with the file's hash) or DELETE
+   * to give the file up. Chunks can be repeated: a wrong position is answered
+   * with the confirmed one and changes nothing.
+   */
+  private async acceptChunk(
+    record: UploadRecord,
+    spool: ResumableSpool,
+    req: IncomingMessage,
+    res: ServerResponse,
+  ): Promise<void> {
+    const { uploadId } = record;
+    const refuse = (status: number, message: string) => {
+      reply(res, status, message);
+      req.resume();
+    };
+    const progress = (status: number) => {
+      if (!res.destroyed && !res.headersSent && !res.writableEnded) {
+        res.writeHead(status, { "content-type": "application/json" });
+        res.end(JSON.stringify({ received: spool.received, complete: !!spool.sha256 }));
+      }
+      req.resume();
+    };
+    if (req.method === "DELETE") {
+      if (record.status === "claimed" || record.queued || record.retained)
+        return refuse(409, "upload belongs to a sent message");
+      await this.expire(uploadId, record);
+      return refuse(204, "");
+    }
+    if (req.method !== "PUT") return refuse(405, "method not allowed");
+    if (normalizedContentType(req.headers["content-type"]) !== record.mime)
+      return refuse(415, "content type does not match ticket");
+    const range = parseUploadRange(req.headers["content-range"]);
+    if (!range || range.total !== spool.size) return refuse(400, "content range is invalid");
+    const { start, end } = range;
+    const declared = req.headers["content-length"];
+    if (start !== undefined && declared !== undefined && Number(declared) !== end! - start)
+      return refuse(400, "content length does not match the chunk");
+    const sha256 = req.headers["x-content-sha256"];
+
+    // A phone repeats a request only after giving up the earlier one.
+    this.activeTransfers.get(uploadId)?.controller.abort(new Error("upload request replaced"));
+    const controller = new AbortController();
+    controller.signal.addEventListener("abort", () => req.destroy(), { once: true });
+    const done = spool.run(async () => {
+      const usable = () =>
+        !controller.signal.aborted &&
+        this.uploads.get(uploadId) === record &&
+        !this.revokedDevices.has(record.deviceId);
+      if (!usable()) throw new UploadRefusal(404, "upload ticket was revoked or expired");
+      if (start !== undefined && !spool.sha256) {
+        await this.ensurePrivateRoot();
+        this.assertSpace();
+        let idle: ReturnType<typeof setTimeout> | undefined;
+        const arm = () => {
+          clearTimeout(idle);
+          idle = setTimeout(() => controller.abort(new Error("upload stalled")), CHUNK_IDLE_MS);
+          idle.unref?.();
+        };
+        arm();
+        try {
+          await spool.append(range, req.iterator({ destroyOnReturn: false }), () => {
+            arm();
+            this.touch(record);
+          });
+        } finally {
+          clearTimeout(idle);
+        }
+      } else if (typeof sha256 === "string") await spool.finish(sha256);
+      if (!usable()) throw new UploadRefusal(404, "upload ticket was revoked or expired");
+      if (spool.sha256 && record.status === "pending") {
+        record.status = "ready";
+        record.sha256 = spool.sha256;
+      }
+    });
+    const active = { controller, done: done.catch(() => undefined) };
+    this.activeTransfers.set(uploadId, active);
+    try {
+      await done;
+      progress(200);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      const status = error instanceof UploadRefusal ? error.status : undefined;
+      if (status === 422 && this.uploads.get(uploadId) === record) {
+        this.uploads.delete(uploadId);
+        await spool.remove().catch(() => undefined);
+      }
+      if (status === 409) progress(409);
+      else if (code === "ENOSPC" || code === "EDQUOT") refuse(507, NO_UPLOAD_SPACE);
+      else refuse(status ?? 500, status ? (error as Error).message : "upload failed");
+    } finally {
+      if (this.activeTransfers.get(uploadId) === active) this.activeTransfers.delete(uploadId);
     }
   }
 
@@ -471,6 +694,7 @@ export class MobileUploadService {
     if (!matchesRoom(record, roomInput)) throw new Error("upload belongs to another room input");
     if (record.status !== "ready") throw new Error("upload is already claimed or not ready");
     if (record.owner) throw new Error("upload belongs to a work input");
+    record.retained = true;
     const until = this.now() + Math.min(durationMs, MOBILE_UPLOAD_QUEUE_RETENTION_MS);
     if (until > record.expiresAt) record.expiresAt = until;
   }
@@ -510,7 +734,10 @@ export class MobileUploadService {
       if (uploads.get(record.uploadId) === record.owner!.inputId) this.keepQueued(record);
       else if (record.queued) {
         record.queued = false;
-        record.expiresAt = Math.min(record.expiresAt, this.now() + this.uploadTtlMs);
+        record.expiresAt = Math.min(
+          record.expiresAt,
+          this.now() + (record.spool ? RESUMABLE_UPLOAD_IDLE_MS : this.uploadTtlMs),
+        );
       }
     }
   }
@@ -595,17 +822,21 @@ export class MobileUploadService {
 
   /**
    * Fence new tickets immediately; retain only leases already owned by a request.
-   * `keepQueued`: the grant ran out while the phone was away. The Host still
-   * holds its queued messages, so their files wait, unusable, for its return.
+   * `returning`: the grant ran out while the phone was away. The Host still
+   * holds its queued messages, so their files wait, unusable, for its return,
+   * and so do uploads it can resume.
    */
-  revokeDevice(deviceId: string, keepQueued = false): Promise<void> {
+  revokeDevice(deviceId: string, returning = false): Promise<void> {
     const previous = this.revokedDevices.get(deviceId);
     const records = [...this.uploads].filter(
       ([, record]) =>
         record.deviceId === deviceId &&
         record.status !== "claimed" &&
-        !(keepQueued && record.queued),
+        !(returning && (record.queued || record.spool)),
     );
+    for (const [uploadId, record] of this.uploads)
+      if (returning && record.spool && record.deviceId === deviceId)
+        this.activeTransfers.get(uploadId)?.controller.abort(new Error("upload device is away"));
     if (previous && !records.length) return previous;
     const transfers = records.flatMap(([uploadId]) => {
       const transfer = this.activeTransfers.get(uploadId);
@@ -674,7 +905,9 @@ export class MobileUploadService {
   }
 
   private async cleanupRecordFiles(record: UploadRecord, strict = false): Promise<void> {
-    const removals = [rm(record.partPath, { force: true }), rm(record.finalPath, { force: true })];
+    const removals = record.spool
+      ? [record.spool.remove()]
+      : [rm(record.partPath, { force: true }), rm(record.finalPath, { force: true })];
     if (strict) await awaitCleanup(removals);
     else await Promise.allSettled(removals);
   }
@@ -687,11 +920,18 @@ export class MobileUploadService {
     }
     const entries = await readdir(this.opts.rootDir, { withFileTypes: true }).catch(() => []);
     const activeIds = new Set([...this.uploads.keys(), ...this.activeTransfers.keys()]);
+    // A resumed file keeps the name its first ticket gave it.
+    const kept = new Set(
+      [...this.uploads.values()].flatMap(({ partPath, finalPath }) => [
+        basename(partPath),
+        basename(finalPath),
+      ]),
+    );
     await Promise.allSettled(
       entries.map(async (entry) => {
         if (!entry.isFile()) return;
         const match = /^([A-Za-z0-9_-]+)\.(part|upload)$/.exec(entry.name);
-        if (!match || activeIds.has(match[1]!)) return;
+        if (!match || activeIds.has(match[1]!) || kept.has(entry.name)) return;
         const path = join(this.opts.rootDir, entry.name);
         if (!removeAll) {
           const info = await stat(path).catch(() => undefined);

@@ -8,6 +8,7 @@ import { PassThrough } from "node:stream";
 import {
   encodeSessionInputIntent,
   mobileInputAttachmentBatch,
+  mobileUploadNoSpace,
   type SessionInput,
   type SessionInputReceipt,
 } from "@cjhyy/code-shell-core/session-v2";
@@ -229,6 +230,10 @@ test("work preparation issues no tickets for unsupported media or retired author
   let external = true;
   let mints = 0;
   let released = 0;
+  let full = false;
+  const root = mkdtempSync(join(tmpdir(), "phone-uploads-full-"));
+  const fullDisk = new MobileUploadService({ rootDir: root, freeBytes: () => 0 });
+  const resumed: unknown[] = [];
   const deps: Parameters<typeof preparePhoneInputAttachments>[0] = {
     async capture() {
       if (!selected) throw Error("Viewer lost");
@@ -248,7 +253,9 @@ test("work preparation issues no tickets for unsupported media or retired author
     },
     imagesOnly: () => external,
     uploads: {
-      beginForInput(device, owner, batch) {
+      beginForInput(device, owner, batch, resumable) {
+        if (full) return fullDisk.beginForInput(device, owner, batch, resumable);
+        resumed.push(resumable);
         expect([device, owner, batch]).toEqual([
           viewer.deviceId,
           { ...key, viewerId: viewer.viewerId },
@@ -290,6 +297,14 @@ test("work preparation issues no tickets for unsupported media or retired author
     "result" in accepted && mobileInputAttachmentBatch.result.parse(accepted.result),
   ).toHaveLength(2);
   expect([mints, released]).toEqual([1, 3]);
+  await prepare({ ...params, resumable: true });
+  expect(resumed).toEqual([undefined, true]);
+  full = true;
+  expect(await prepare({ ...params, resumable: true })).toMatchObject({
+    error: { code: mobileUploadNoSpace },
+  });
+  await fullDisk.dispose();
+  rmSync(root, { recursive: true, force: true });
 });
 
 test("only the winning reservation with current authority and a durable rejection settles uploads", async () => {

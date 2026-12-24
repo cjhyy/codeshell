@@ -531,6 +531,57 @@ test("re-selecting the tab's own unpersisted new Session keeps its fresh grant",
   expect(() => f.commands.captureSelectedAuthority("tab", "phone", "external")).toThrow();
 });
 
+test("a new Session follows its device to the next connection only while its first files arrive", async () => {
+  const online = new Set(["old:phone"]);
+  const uploading = new Set<string>();
+  let exists = false;
+  const authority = nativeAuthority();
+  const commands = new MobileExternalRuntimeCommands({
+    authenticated: (viewer, device) => online.has(viewer + ":" + device),
+    authority: async () => nativeAuthority(),
+    owner: () => undefined,
+    control: () => null,
+    mirror: mirrorOf(undefined),
+    isExternal: () => false,
+    exists: () => exists,
+    uploading: (device, id) => uploading.has(device + ":" + id),
+    attachmentPath: async (path) => path,
+  });
+  const select = (viewerId: string, deviceId = "phone") => {
+    online.add(viewerId + ":" + deviceId);
+    return commands.observe({ type: "session.select", sessionId: "new", viewerId, deviceId });
+  };
+  const granted = (viewer: string, device = "phone") => {
+    try {
+      return commands.captureSelectedAuthority(viewer, device, "new").minted;
+    } catch {
+      return false;
+    }
+  };
+  commands.created("old", "phone", "new", authority);
+  await select("tab");
+  expect(granted("tab")).toBe(false);
+  uploading.add("phone:new");
+  // A renewed connection takes over before the old one closes, and only one holds the grant.
+  await select("renewed");
+  expect([granted("renewed"), granted("old")]).toEqual([true, false]);
+  // The connection is lost first, then the phone returns. Another device gets nothing.
+  commands.left("renewed");
+  uploading.add("stranger:new");
+  await select("thief", "stranger");
+  expect(granted("thief", "stranger")).toBe(false);
+  await select("back");
+  expect(granted("back")).toBe(true);
+  // A Session that exists by now, or a revoked project, is never granted this way.
+  commands.left("back");
+  authority.revoke();
+  await select("late");
+  expect(granted("late")).toBe(false);
+  exists = true;
+  await select("later");
+  expect(commands.captureSelectedAuthority("later", "phone", "new").fresh).toBe(false);
+});
+
 test("native authority cannot survive a selection change during its asynchronous project lookup", async () => {
   const f = harness();
   f.recreateNative();
