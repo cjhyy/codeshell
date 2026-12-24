@@ -242,13 +242,13 @@ async function backgroundQueueScenario(errors) {
   const running = feed.locator('article[data-turn-status="inProgress"]');
   const exact = (root, zh, en) =>
     root.getByText(zh, { exact: true }).or(root.getByText(en, { exact: true }));
-  // Only the task footer of a turn is a <footer role="status">. The whole page
+  // The Session lists its background work once, after its turns. The whole page
   // is checked when it must be absent, so a missing running turn cannot pass.
-  const footers = win.locator('[data-session-feed] footer[role="status"]');
+  const taskLists = win.locator("[data-background-tasks]");
   const anyTaskLabel = exact(win, "1 个子代理", "Subagents · 1");
-  const badge = exact(running.locator('footer[role="status"]'), "1 个子代理", "Subagents · 1");
+  const badge = exact(feed.locator("[data-background-tasks]"), "1 个子代理", "Subagents · 1");
   const noTaskShown = async (message) => {
-    assert((await footers.count()) === 0 && (await anyTaskLabel.count()) === 0, message);
+    assert((await taskLists.count()) === 0 && (await anyTaskLabel.count()) === 0, message);
   };
   const taskFrames = (rows, subscriptionId) =>
     rows.filter(
