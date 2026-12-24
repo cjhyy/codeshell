@@ -1,4 +1,3 @@
-import { workRuntimeInput } from "./work-input-fields.js";
 import { DesktopSessionRuntime, type RuntimeBindings } from "./session-runtime.js";
 import type { StreamEvent } from "@cjhyy/code-shell-core";
 import type { OutputPublication } from "./stored-output.js";
@@ -917,12 +916,12 @@ export class DesktopHostServer {
       )
         throw new InvalidParams();
       requested = sessionId;
-      // A reserved start may replace the same window's previous runtime.
-      // Only such submissions can cross its single Main-attributed release.
+      // A reserved start or a native turn may replace the same window's previous
+      // external runtime. Only such submissions can cross its single
+      // Main-attributed release; an input for the released runtime cannot.
       const replacing = method === "session-v2/sessions/submitInput" &&
-        ((params?.channel === "external" && !!(params.input as { startup?: unknown })?.startup) ||
-         (params?.channel === "work" && !!params.input &&
-          workRuntimeInput(params.input as Record<string, unknown>).channel === "external"));
+        (params?.channel === "native" || (params?.channel === "work" && !!params.input) ||
+          (params?.channel === "external" && !!(params.input as { startup?: unknown })?.startup));
       // A window watching another producer has read access only. Decide
       // before admission, never reinterpret a failed dispatch as unsent.
       const spectator = sessionId && this.runtime.isTurnControl(method, params) &&
