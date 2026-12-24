@@ -587,6 +587,8 @@ export class CloudAccountManager {
     if (loading) await loading;
     const preflight = this.deps.store.preflight();
     if (preflight) await preflight;
+    // A read repeated by resume() must settle before its account is replaced.
+    if (this.loading) await this.loading;
     if (this.disposed || !authorized()) throw new Error("云账号操作已取消。");
     this.invalidate();
     this.githubConnection = undefined;

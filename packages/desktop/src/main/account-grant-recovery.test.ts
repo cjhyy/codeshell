@@ -176,6 +176,48 @@ test("resume reads an account again after the first read failed, but not after a
   expect((await f.manager.resume()).state).toBe("signed-out");
 });
 
+test("signing in while the saved account is read again keeps the new sign-in", async () => {
+  const next = grant();
+  let locked = true;
+  let generation = 0;
+  let finishRead!: () => void;
+  let finishPreflight!: () => void;
+  const manager = new CloudAccountManager({
+    store: {
+      load: async () => {
+        if (locked) throw new Error("keyring locked");
+        const observed = generation;
+        await new Promise<void>((resolve) => (finishRead = resolve));
+        if (observed !== generation) throw new Error("changed");
+        return undefined;
+      },
+      preflight: () => new Promise<void>((resolve) => (finishPreflight = resolve)),
+      save: () => void generation++,
+      forget: () => void generation++,
+    },
+    request: async (input) => (input.path.endsWith("/login") ? next : { ok: true }),
+    openExternal: async () => {},
+    changed: () => {},
+  });
+  cleanups.push(() => manager.dispose());
+  await manager.resume();
+  expect(manager.status().state).toBe("storage-error");
+  const login = manager.signIn("login", {
+    origin,
+    username: "alice",
+    password: "correct horse battery",
+  });
+  await until(() => !!finishPreflight);
+  locked = false;
+  const resumed = manager.resume();
+  finishPreflight();
+  // Give an unguarded sign-in time to finish before the slower read does.
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  finishRead();
+  await Promise.all([login, resumed]);
+  expect(manager.status()).toMatchObject({ state: "signed-in", account: { id: next.account.id } });
+});
+
 function computer(root: string, shared: { saved?: RelayRegistration; full?: boolean }) {
   const identity = { origin, accountId: shared.saved?.accountId ?? randomUUID() };
   let active: any;
