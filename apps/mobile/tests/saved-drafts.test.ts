@@ -408,3 +408,47 @@ test("what is kept is bounded in size and age, newest first", async () => {
   await settle();
   expect(io.data.has(hostStorageKey(RELAY, "messageDrafts." + PHONE))).toBe(false);
 });
+
+test("a first message that gets its Session while it is leaving is written under it at once", async () => {
+  const io = disk();
+  const app = await start(io);
+  const draft = app.draft(PENDING, PENDING);
+  draft.edit("first message");
+  void draft.send(
+    () => new Promise<boolean>(() => {}),
+    undefined,
+    () => app.keeper.changed(),
+  );
+  await settle();
+  app.drafts.set(work("new"), draft);
+  app.drafts.delete(PENDING);
+  app.keeper.changed();
+  await settle();
+  // Under the old key a later new conversation would be asked, and never have it.
+  expect([...(await start(io)).drafts.keys()]).toEqual([work("new")]);
+});
+
+test("the same identity coming back in one run does not double its drafts", async () => {
+  const io = disk();
+  const app = await start(io);
+  app.draft(work("a")).edit("once");
+  app.close();
+  await settle();
+  app.keeper.open(LAN, PHONE);
+  await settle();
+  expect([app.draft(work("a")).text, app.draft(work("a")).unsent.length]).toEqual(["once", 0]);
+});
+
+test("text carried into a new conversation does not replace what was waiting there", async () => {
+  const io = disk();
+  const first = await start(io);
+  first.draft(PENDING, PENDING).edit("first idea");
+  first.draft(PENDING).addAttachments([photo("one.png")]);
+  await first.flush();
+  const draft = (await start(io)).draft(PENDING);
+  draft.carry("");
+  expect([draft.text, draft.lostFiles]).toEqual(["first idea", 1]);
+  draft.carry("from another conversation");
+  expect([draft.text, draft.lostFiles]).toEqual(["from another conversation", 0]);
+  expect(draft.unsent.map(({ text, lostFiles }) => [text, lostFiles])).toEqual([["first idea", 1]]);
+});

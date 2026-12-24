@@ -504,7 +504,7 @@ export function RemoteScreen({
       if (pendingDraft && pendingModel.current) {
         const carried = pendingModel.current;
         pendingModel.current = undefined;
-        pendingDraft.edit(carried.text);
+        pendingDraft.carry(carried.text);
         pendingDraft.model = modelChoice(carried.choice, carried.label);
       }
       setSelection({

@@ -204,7 +204,7 @@ export class DraftKeeper {
   private slot?: DraftSlot;
   private authority?: string;
   private timer?: ReturnType<typeof setTimeout>;
-  /** Keys of the messages that left, as last written. */
+  /** The messages that left, each with its conversation, as last written. */
   private left = "";
   private stamps = new Map<string, { at: number; json: string }>();
 
@@ -220,7 +220,11 @@ export class DraftKeeper {
     void slot.loaded.then((saved) => {
       if (this.opening !== slot) return;
       for (const { key, at, messages } of saved) {
-        this.stamps.set(key, { at, json: JSON.stringify(messages) });
+        const json = JSON.stringify(messages);
+        // Written by this run: the same identity is back, and its drafts are still here.
+        const held = this.stamps.get(key)?.json === json;
+        this.stamps.set(key, { at, json });
+        if (held) continue;
         let draft = this.drafts.get(key);
         if (!draft) {
           draft = new MobileMessageDraft(key.startsWith('["pending-work"') ? key : undefined);
@@ -238,7 +242,6 @@ export class DraftKeeper {
       this.flush();
       this.slot = this.opening = this.authority = undefined;
       this.left = "";
-      this.stamps.clear();
     };
   }
 
@@ -267,7 +270,9 @@ export class DraftKeeper {
 
   private sent(saved: Map<string, SavedMessage[]>): string {
     return JSON.stringify(
-      [...saved.values()].flat().flatMap(({ state, id }) => (state === "sent" ? [id] : [])),
+      [...saved].flatMap(([key, messages]) =>
+        messages.flatMap(({ state, id }) => (state === "sent" ? [[key, id]] : [])),
+      ),
     );
   }
 

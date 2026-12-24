@@ -284,27 +284,45 @@ export class MobileMessageDraft {
     for (const attachment of message.attachments) attachment.dispose?.();
   }
 
+  /** The composer's content as a message waiting beside it. */
+  private waiting(): Submitted[] {
+    if (this.empty) return [];
+    return [
+      {
+        id: this.retry?.id ?? newInputId(),
+        intent: this.retry?.intent ?? {},
+        unknown: false,
+        unsent: this.retry ? "missing" : "rejected",
+        text: this.text,
+        attachments: this.attachments,
+        lostFiles: this.lostFiles,
+        goalInput: this.goalInput,
+        command: this.command,
+        model: this.model?.kind === "turn" ? this.model : undefined,
+      },
+    ];
+  }
+
+  /** Text written elsewhere continues here. What was waiting here stays beside it. */
+  carry(text: string): void {
+    if (!text.trim()) return;
+    if (!this.locked && !this.empty) {
+      this.submitted.push(...this.waiting());
+      this.attachments = [];
+      this.lostFiles = 0;
+      this.goalInput = undefined;
+      this.command = undefined;
+      this.retry = undefined;
+    }
+    this.edit(text);
+  }
+
   /** Put an unsent message into the composer. What was being written takes its place. */
   restore(id: string): void {
     const message = this.submitted.find((entry) => entry.unsent && entry.id === id);
     if (!message || this.locked) return;
     const turnModel = this.model?.kind === "turn" ? this.model : undefined;
-    const current: Submitted[] = this.empty
-      ? []
-      : [
-          {
-            id: this.retry?.id ?? newInputId(),
-            intent: this.retry?.intent ?? {},
-            unknown: false,
-            unsent: this.retry ? "missing" : "rejected",
-            text: this.text,
-            attachments: this.attachments,
-            lostFiles: this.lostFiles,
-            goalInput: this.goalInput,
-            command: this.command,
-            model: turnModel,
-          },
-        ];
+    const current = this.waiting();
     this.submitted = this.submitted.flatMap((entry) => (entry === message ? current : [entry]));
     this.text = message.text;
     this.attachments = message.attachments;
