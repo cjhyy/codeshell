@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, hkdfSync, randomBytes } from "node:crypto";
 import type { IncomingMessage } from "node:http";
 import type { TrustedDeviceStore } from "./trusted-device-store.js";
 
@@ -104,13 +104,14 @@ export class AccountRelayAccessGate {
    * while the phone was away or the computer restarted: to the person it is the
    * same phone and the same sign-in. The credentials are still issued anew, and
    * only for a freshly redeemed handoff. An identity ended by a sign-out or a
-   * revocation is skipped for good.
+   * revocation is skipped for good. The key holds identifiers only,
+   * never a passcode or anything derived from one.
    */
   private deviceId(key: string): string {
     for (let turn = 0; ; turn++) {
-      const id = createHash("sha256")
-        .update(JSON.stringify(["codeshell account device", key, turn]))
-        .digest("base64url");
+      const id = Buffer.from(
+        hkdfSync("sha256", key, "", `codeshell account device ${turn}`, 32),
+      ).toString("base64url");
       if (!this.devices.hasEndedEphemeralDevice(id)) return id;
     }
   }

@@ -1355,6 +1355,26 @@ test("a permanently truncated preview tracks UTF-16 offsets and UTF-8 bytes afte
   await c.connect(w, "device");
   expect(s.state.items[0]).toEqual(preview);
 });
+test("a position read during an interrupted open survives into the page that lands", async () => {
+  const w = new Wire(),
+    c = await setup(w);
+  w.handlers["sessions/open"] = () => ({ ...opened, turns: [{ ...turn, items: [item] }] });
+  const s = await c.open("s");
+  w.receiver.disconnected();
+  const parked = deferred<unknown>();
+  const open = w.handlers["sessions/open"]!;
+  w.handlers["sessions/changes"] = () => ({ reset: true, watermark: 9 });
+  w.handlers["sessions/open"] = () => parked.promise;
+  const back = c.connect(w, "device").catch(() => {});
+  await tick();
+  s.setAnchor({ turnId: "t" });
+  w.receiver.disconnected();
+  parked.resolve(opened);
+  await back;
+  w.handlers["sessions/open"] = open;
+  await c.connect(w, "device");
+  expect(s.state).toMatchObject({ phase: "ready", syncing: false, anchor: { turnId: "t" } });
+});
 test("a disconnect and a replaced stream keep the shown turns until the next read lands", async () => {
   const w = new Wire(),
     c = await setup(w);
@@ -1373,6 +1393,9 @@ test("a disconnect and a replaced stream keep the shown turns until the next rea
   await tick();
   expect(s.state).toMatchObject({ phase: "ready", syncing: true });
   expect(s.state.items.map((i) => i.itemId)).toEqual(shown);
+  // The reader may scroll meanwhile.
+  s.setAnchor({ turnId: "t" });
+  expect(s.state.anchor).toEqual({ turnId: "t" });
   // The network drops once more before the answer. Still nothing is lost.
   w.receiver.disconnected();
   again.resolve(opened);
