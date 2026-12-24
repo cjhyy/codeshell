@@ -2,7 +2,7 @@ import { PetProactiveStateStore } from "./pet-proactive-state.js";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { focusOrganizeFromSettings } from "../../shared/focus-settings.js";
+import { focusOrganizeFromSettings } from "@cjhyy/code-shell-pet/browser";
 import type { PetProactive } from "./pet-proactive.js";
 import { wirePetProactive } from "./pet-proactive-wiring.js";
 import type { SystemScheduleNoticeRule } from "./pet-rule-store.js";

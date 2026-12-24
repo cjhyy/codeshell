@@ -14,7 +14,7 @@ import {
   type MimiReferenceStatus,
   type MimiSessionReference,
   type MimiSessionSelection,
-} from "../../shared/mimi-session-references.js";
+} from "@cjhyy/code-shell-pet/browser";
 
 function record(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value))

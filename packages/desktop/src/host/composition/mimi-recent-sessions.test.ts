@@ -1,4 +1,4 @@
-import { externalSessionsHidden } from "../../shared/external-session-visibility.js";
+import { externalSessionsHidden } from "@cjhyy/code-shell-pet/browser";
 import { describe, expect, spyOn, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

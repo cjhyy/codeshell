@@ -1,5 +1,5 @@
 import type { PetLongTask } from "@cjhyy/code-shell-pet";
-import type { MimiRecentExternalSession } from "../../shared/mimi-recent-sessions.js";
+import type { MimiRecentExternalSession } from "@cjhyy/code-shell-pet/browser";
 import type { FollowUpRule } from "./pet-follow-up-rules.js";
 import { noticeLine } from "./pet-notice-compose.js";
 import type { NoticeRecord } from "./pet-notice-ledger.js";

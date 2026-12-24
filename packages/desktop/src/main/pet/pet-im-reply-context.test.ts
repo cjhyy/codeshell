@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { MimiChatEntry } from "../../shared/mimi-chat.js";
+import type { MimiChatEntry } from "@cjhyy/code-shell-pet/browser";
 import { recentChatLines } from "./pet-im-reply-context.js";
 
 describe("recentChatLines", () => {

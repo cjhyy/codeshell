@@ -41,8 +41,8 @@ export interface DesktopBusinessReads
   "mimi/longTasks": {params:Record<string,never>;result:import("@cjhyy/code-shell-pet").PetLongTaskSnapshot};
   "mimi/workInbox": {params: Record<string, never>;result: ReturnType<import("./mimi-records.js").MimiRecords["inboxSnapshot"]>};
   "mimi/recentSessions": {
-    params: { sinceDays: import("./mimi-recent-sessions.js").MimiRecentRange };
-    result: import("./mimi-recent-sessions.js").MimiRecentSessionsSnapshot;
+    params: { sinceDays: import("@cjhyy/code-shell-pet/browser").MimiRecentRange };
+    result: import("@cjhyy/code-shell-pet/browser").MimiRecentSessionsSnapshot;
   };
   "mimi/segmentMessages": { params:{start:number;end:number};result: import("../preload/pet-api.js").PetSegmentMessage[] };
   "mimi/workMemory": {

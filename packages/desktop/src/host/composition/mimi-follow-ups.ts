@@ -2,7 +2,7 @@ import { basename, join } from "node:path";
 import { SessionManager, SettingsManager } from "@cjhyy/code-shell-core";
 import { assertSafeSessionId } from "@cjhyy/code-shell-server/storage";
 import type { ActivityHistoryWorker } from "../../main/activity-history-worker-client.js";
-import { resolveNoRepoCwd } from "../../main/no-repo-cwd.js";
+import { resolveNoRepoCwd } from "@cjhyy/code-shell-core/internal";
 import { allowNativePetAuxiliary } from "../../main/pet/pet-native-extraction-policy.js";
 import {
   createPetFollowUpService,

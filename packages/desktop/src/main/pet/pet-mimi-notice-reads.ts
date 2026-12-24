@@ -7,7 +7,7 @@ import type {
   PetNoticeChannel,
   PetNoticeRuleSummary,
   PetNotificationSettingsView,
-} from "../../shared/pet-notices.js";
+} from "@cjhyy/code-shell-pet/browser";
 import { actionHints, ordinalLabel } from "./pet-notice-action-codes.js";
 import { composeNoticeBody, noticeLine } from "./pet-notice-compose.js";
 import type { MimiNoticeLedger } from "../../shared/mimi-notice-ledger.js";

@@ -11,16 +11,17 @@ import {
   type ExternalSessionDiscoveryScope,
   type SessionTailEvent,
 } from "@cjhyy/code-shell-capability-coding/orchestration";
-import type {
-  ExternalSessionPageRequest,
-  ExternalSessionPage,
-  MimiRecentExternalSession,
-  MimiRecentRange,
-  MimiRecentSessionsSnapshot,
-  MimiRecentSource,
-  MimiRecentStatus,
-} from "../../shared/mimi-recent-sessions.js";
-import { MIMI_RECENT_RANGES, recentRangeStart } from "../../shared/mimi-recent-sessions.js";
+import {
+  type ExternalSessionPageRequest,
+  type ExternalSessionPage,
+  type MimiRecentExternalSession,
+  type MimiRecentRange,
+  type MimiRecentSessionsSnapshot,
+  type MimiRecentSource,
+  type MimiRecentStatus,
+  MIMI_RECENT_RANGES,
+  recentRangeStart,
+} from "@cjhyy/code-shell-pet/browser";
 
 /** Rows kept per source. CodeShell's own runs are excluded before this limit applies. */
 export const MIMI_RECENT_SESSION_LIMIT = 30;

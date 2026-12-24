@@ -3,7 +3,7 @@ import { SessionManager, type SessionState } from "@cjhyy/code-shell-core";
 import {
   creationMount,
   isQuickChatSessionId,
-  outputCoverageIncarnation,
+  outputCoverageIncarnation, resolveNoRepoCwd,
 } from "@cjhyy/code-shell-core/internal";
 import {
   unassignedSessionProject,
@@ -11,7 +11,6 @@ import {
 } from "@cjhyy/code-shell-core/session-v2";
 import type { RoomMeta } from "@cjhyy/code-shell-host/external-rooms";
 import type { SessionV2Directory, SessionV2Registration } from "@cjhyy/code-shell-host/session-v2";
-import { resolveNoRepoCwd } from "../no-repo-cwd.js";
 import { getProjectStore } from "../project-store.js";
 import {
   NativeCreationRetry,

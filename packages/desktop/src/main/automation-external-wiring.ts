@@ -6,7 +6,7 @@ import {
   type AutomationSessionMeta,
 } from "./automation-host.js";
 import { approvedAutomationRuntimes, readAutomationProfileView } from "./automation-target-run.js";
-import { resolveNoRepoCwd } from "./no-repo-cwd.js";
+import { resolveNoRepoCwd } from "@cjhyy/code-shell-core/internal";
 
 /**
  * Main's composition for scheduled tasks on external runtimes: one ownerless

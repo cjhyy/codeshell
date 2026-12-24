@@ -2,8 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { FocusLogStore } from "../../host/composition/focus-log-store.js";
-import type { FocusOrganizeResult } from "../../shared/focus-log.js";
-import { focusOrganizeFromSettings } from "../../shared/focus-settings.js";
+import { type FocusOrganizeResult, focusOrganizeFromSettings } from "@cjhyy/code-shell-pet/browser";
 import { createFocusOrganizer } from "../focus/focus-organize.js";
 import type { ReplyModel } from "./pet-notice-reply-interpreter.js";
 import {

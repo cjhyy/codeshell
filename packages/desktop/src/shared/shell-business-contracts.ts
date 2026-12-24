@@ -2,7 +2,7 @@ import type { CookieFileOperations } from "./cookie-files.js";
 import type { AgentDefinitionChanges } from "./agent-definitions.js";
 import type { GoalRecoveryOperations } from "./goal-recovery.js";
 import type { MimiReplyOperations } from "./mimi-gateway-turn.js";
-import type { MimiChatOperations } from "./mimi-chat.js";
+import type { MimiChatOperations } from "@cjhyy/code-shell-pet/browser";
 import type { ProjectMigrationOperations } from "./project-migration.js";
 import type { MimiAttentionOperations } from "./mimi-attention.js";
 import type { MimiProjectionOperations } from "./mimi-projection.js";
@@ -143,12 +143,12 @@ export interface ShellBusinessOperations
       | import("../main/file-history-service.js").TurnUndoResult[];
   };
   "focus/log": {
-    input: import("./focus-log.js").FocusLogCall;
-    result: import("./focus-log.js").FocusLogReply;
+    input: import("@cjhyy/code-shell-pet/browser").FocusLogCall;
+    result: import("@cjhyy/code-shell-pet/browser").FocusLogReply;
   };
   "focus/digests": {
-    input: import("./focus-log.js").FocusDigestRequest;
-    result: import("./focus-log.js").FocusDigests;
+    input: import("@cjhyy/code-shell-pet/browser").FocusDigestRequest;
+    result: import("@cjhyy/code-shell-pet/browser").FocusDigests;
   };
   "sessions/archive": { input: { sessionId: string; archivedAt?: number }; result: void };
   "sessions/deleteFiles": { input: { sessionId: string }; result: void };
@@ -182,8 +182,8 @@ export interface ShellBusinessOperations
   };
   "mimi/tasks": { input: import("./mimi-tasks.js").MimiTaskCommand; result: unknown };
   "mobile/externalSessionPage": {
-    input: import("./mimi-recent-sessions.js").ExternalSessionPageRequest;
-    result: import("./mimi-recent-sessions.js").ExternalSessionPage;
+    input: import("@cjhyy/code-shell-pet/browser").ExternalSessionPageRequest;
+    result: import("@cjhyy/code-shell-pet/browser").ExternalSessionPage;
   };
   "mimi/recentSessions": Operation<
     import("../main/activity-history-worker-client.js").ActivityHistoryWorker["mimiRecentSessions"]

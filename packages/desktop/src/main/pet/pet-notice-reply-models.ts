@@ -10,11 +10,11 @@ import {
   isPetChatModelKey,
   INVALID_PET_MODEL_KEY,
   petChatModelKeyFromSettings,
-} from "../../shared/pet-settings.js";
+} from "@cjhyy/code-shell-pet/browser";
 import { parseExternalRuntimeModelKey } from "@cjhyy/code-shell-core/browser/session";
 import type { ReplyModel } from "./pet-notice-reply-interpreter.js";
 import { SameModelSkipped } from "./pet-proactive-models.js";
-import { withDesktopSessionModelTrace } from "../auxiliary-model-tracing.js";
+import { withSessionHelperTrace } from "@cjhyy/code-shell-core/internal";
 
 type ReplyRequest = Parameters<ReplyModel>[0];
 type Settings = ReturnType<SettingsManager["get"]>;
@@ -148,7 +148,7 @@ export function createReplyModels(cwd: string, options: ReplyModelOptions = {}):
       const accounting = options.accounting;
       const sessionId = accounting?.sessionId();
       return accounting && sessionId
-        ? withDesktopSessionModelTrace(
+        ? withSessionHelperTrace(
             accounting.sessionsRootDir,
             sessionId,
             accounting.purpose,

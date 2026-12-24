@@ -7,7 +7,7 @@ import {
   watchExternalSessionProjects,
   touchesExternalSessionVisibility,
 } from "./external-session-visibility";
-import { externalSessionsHidden } from "../../shared/external-session-visibility";
+import { externalSessionsHidden } from "@cjhyy/code-shell-pet/browser";
 
 const off = { pet: { externalSessions: { visible: { codex: false, "claude-code": false } } } };
 

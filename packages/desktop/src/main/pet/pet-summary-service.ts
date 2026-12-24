@@ -25,7 +25,7 @@ import { join } from "node:path";
 import { readPetSummaryInput } from "./pet-summary-input.js";
 import type { PetSummaryStore } from "./pet-summary-store.js";
 import { dlog } from "../desktop-logger.js";
-import { withDesktopSessionModelTrace } from "../auxiliary-model-tracing.js";
+import { withSessionHelperTrace } from "@cjhyy/code-shell-core/internal";
 
 export interface PetSessionSummary {
   /** Non-empty. An empty summary is never returned — the session is skipped. */
@@ -162,11 +162,8 @@ export function createPetSummaryService(deps: {
 
     let raw: string;
     try {
-      raw = await withDesktopSessionModelTrace(
-        deps.sessionsRootDir,
-        sessionId,
-        "session_follow_up",
-        () => generate(closure, allowed),
+      raw = await withSessionHelperTrace(deps.sessionsRootDir, sessionId, "session_follow_up", () =>
+        generate(closure, allowed),
       );
     } catch (error) {
       // Do not persist on failure: a transient aux error should be retryable

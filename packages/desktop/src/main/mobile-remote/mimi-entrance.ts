@@ -1,4 +1,4 @@
-import { MIMI_CHAT_PAGE_MAX, type MimiChatReadInput } from "../../shared/mimi-chat.js";
+import { MIMI_CHAT_PAGE_MAX, type MimiChatReadInput } from "@cjhyy/code-shell-pet/browser";
 
 /** The phone app's Mimi entrance (see workbench.ts); kept free of Electron for tests. */
 export type MobileMimiChat = (

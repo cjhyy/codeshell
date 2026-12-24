@@ -4,7 +4,7 @@ import {
   type FocusDaysView,
   type FocusItemSummary,
   type FocusRecordView,
-} from "../../shared/focus-log.js";
+} from "@cjhyy/code-shell-pet/browser";
 import {
   focusMarkdownHeading,
   focusMarkdownParagraph,

@@ -21,12 +21,12 @@ import {
 import type { PetMemoryEntry } from "./pet-memory-store.js";
 import type { PetJournalEntry } from "./pet-journal-store.js";
 import { randomUUID } from "node:crypto";
-import type {
-  MimiChatImageInput,
-  MimiChatPage,
-  MimiChatReadInput,
-} from "../../shared/mimi-chat.js";
-import { isPetChatModelKey } from "../../shared/pet-settings.js";
+import {
+  type MimiChatImageInput,
+  type MimiChatPage,
+  type MimiChatReadInput,
+  isPetChatModelKey,
+} from "@cjhyy/code-shell-pet/browser";
 import type { PetFollowUpControlRequest } from "../../shared/pet-follow-up-control.js";
 import type { PetFollowUpSummaryRow } from "./pet-follow-up-service.js";
 import { registerPetNoticeIpc, type PetNoticeControls } from "./pet-notice-ipc.js";

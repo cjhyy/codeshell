@@ -1,4 +1,4 @@
-import type { MimiChatDeliveryUpdate } from "../../shared/mimi-chat.js";
+import type { MimiChatDeliveryUpdate } from "@cjhyy/code-shell-pet/browser";
 import { dlog } from "../desktop-logger.js";
 import type { NoticeActions } from "./pet-notice-action-codes.js";
 import {

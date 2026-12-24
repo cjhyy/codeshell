@@ -1,4 +1,4 @@
-import type { MimiChatPage } from "../../shared/mimi-chat.js";
+import type { MimiChatPage } from "@cjhyy/code-shell-pet/browser";
 import type { RecentLine, ReplyItem } from "./pet-notice-reply-interpreter.js";
 
 /**

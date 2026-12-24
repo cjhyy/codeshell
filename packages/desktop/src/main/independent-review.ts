@@ -13,7 +13,7 @@ import type {
   IndependentReviewFinding,
   IndependentReviewResult,
 } from "../shared/review.js";
-import { withDesktopSessionModelTrace } from "./auxiliary-model-tracing.js";
+import { withSessionHelperTrace } from "@cjhyy/code-shell-core/internal";
 
 const maxBatchChars = 20_000;
 const maxBatches = 6;
@@ -256,7 +256,7 @@ export async function independentReviewModel(
   assertCurrent();
   const client = await createLLMClient(config, { retryMaxAttempts: 1, timeout: 35_000 });
   return (text: string, signal: AbortSignal) =>
-    withDesktopSessionModelTrace(sessionsRoot(), sessionId, "code_review", async () => {
+    withSessionHelperTrace(sessionsRoot(), sessionId, "code_review", async () => {
       assertCurrent();
       signal.throwIfAborted();
       const result = await client.createMessage({

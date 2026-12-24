@@ -3,7 +3,7 @@ import type { StateStorage } from "@cjhyy/code-shell-core/internal/storage";
 import type { ActivityHistoryWorker } from "../../main/activity-history-worker-client.js";
 import { createPetSegmentClosureService } from "../../main/pet/pet-segment-closure-service.js";
 import { nativeExtractionAllowed } from "../../main/pet/pet-native-extraction-policy.js";
-import { resolveNoRepoCwd } from "../../main/no-repo-cwd.js";
+import { resolveNoRepoCwd } from "@cjhyy/code-shell-core/internal";
 import type { MimiRecordCall, MimiRecords, MimiRecordDomain } from "../../shared/mimi-records.js";
 import type { BusinessGrant, BusinessMethods } from "./business-calls.js";
 

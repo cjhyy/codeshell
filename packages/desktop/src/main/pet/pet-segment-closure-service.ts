@@ -34,7 +34,7 @@ import {
 import type { PetJournalStore } from "./pet-journal-store.js";
 import type { PetMemoryStore } from "./pet-memory-store.js";
 import { dlog } from "../desktop-logger.js";
-import { withDesktopSessionModelTrace } from "../auxiliary-model-tracing.js";
+import { withSessionHelperTrace } from "@cjhyy/code-shell-core/internal";
 
 export interface SegmentClosureInput {
   /** The segment that just closed (source of the journal entry + memory backlink). */
@@ -286,7 +286,7 @@ export function createPetSegmentClosureService(deps: {
         const promptInput = window.prompt;
         let extraction: ClosureExtraction | null = null;
         try {
-          extraction = await withDesktopSessionModelTrace(
+          extraction = await withSessionHelperTrace(
             deps.sessionsRootDir,
             deps.petSessionId,
             "aux_summary",

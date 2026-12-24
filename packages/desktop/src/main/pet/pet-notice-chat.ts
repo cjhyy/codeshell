@@ -2,7 +2,7 @@ import type {
   MimiChatDelivery,
   MimiChatDeliveryReason,
   MimiChatDeliveryUpdate,
-} from "../../shared/mimi-chat.js";
+} from "@cjhyy/code-shell-pet/browser";
 import type { NoticeOutboxOutcome, NoticeRefusalReason } from "./pet-notice-types.js";
 
 /**

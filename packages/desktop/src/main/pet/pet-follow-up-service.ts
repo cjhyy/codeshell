@@ -1,6 +1,6 @@
 import type { PetFollowUpItem, PetRegisteredFollowUpItem } from "@cjhyy/code-shell-pet";
 import { sessionSelectorId } from "@cjhyy/code-shell-pet/disclosure";
-import { petFollowUpStateId } from "../../shared/pet-work-item-id.js";
+import { petFollowUpStateId } from "@cjhyy/code-shell-pet/browser";
 import type { DesktopPetSession } from "./pet-state-aggregator.js";
 import { petFollowUpId } from "./pet-follow-up-id.js";
 import { mapWithConcurrency } from "./map-with-concurrency.js";

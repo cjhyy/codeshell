@@ -1,7 +1,7 @@
 import React from "react";
 import { ArrowUpRight, BellRing, Bot, Check, X } from "lucide-react";
 import type { PetSessionSummaryRow } from "../../preload/types";
-import { petFollowUpStateId } from "../../shared/pet-work-item-id";
+import { petFollowUpStateId } from "@cjhyy/code-shell-pet/browser";
 import { useT } from "../i18n";
 import { useOptionalPetState } from "./PetStateProvider";
 import type { PetFollowUpControlRequest } from "../../shared/pet-follow-up-control";

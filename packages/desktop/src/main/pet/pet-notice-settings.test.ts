@@ -8,7 +8,7 @@ import {
   PET_NOTIFICATION_MAX_PER_HOUR_RANGE,
   PET_NOTIFICATION_MERGE_WINDOW_SEC_RANGE,
   PET_NOTIFICATION_PRESENCE_IDLE_SEC_RANGE,
-} from "../../shared/pet-notices.js";
+} from "@cjhyy/code-shell-pet/browser";
 
 describe("parsePetNotificationSettings", () => {
   test("company notice links admit only registrable hostnames in the saved user list", () => {

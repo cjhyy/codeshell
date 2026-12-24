@@ -61,11 +61,9 @@ import {
 import {
   petMemoryAutoExtractFromSettings,
   petMemoryAutoExtractSettingsPatch,
-} from "../../shared/pet-settings.js";
-import {
   focusOrganizeSettingsPatch,
   type FocusOrganizeChange,
-} from "../../shared/focus-settings.js";
+} from "@cjhyy/code-shell-pet/browser";
 import { createFocusOrganizeSettings } from "../focus/focus-organize-settings.js";
 import {
   sessionModelKeyFromSettings,

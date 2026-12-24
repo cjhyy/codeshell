@@ -5,7 +5,7 @@ import type {
   FocusOrganizeStatus,
   FocusOverview,
   FocusRecordView,
-} from "../../../shared/focus-log";
+} from "@cjhyy/code-shell-pet/browser";
 import {
   focusDayGroups,
   focusDayMarkdown,

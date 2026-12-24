@@ -545,7 +545,9 @@ describe("architecture growth budgets", () => {
       // same tail preview Core's own list reads, without opening whole transcripts.
       // +2 internal statements for the indexed external receipt reader's file and SQLite primitives.
       // The v2 incarnation check joins the existing coverage-store statement.
-      "packages/core/src/index.internal.ts": 146,
+      // +3 for the helper trace, commit permit and project-less directory shared by
+      // Desktop and the pet/coding host services.
+      "packages/core/src/index.internal.ts": 149,
       // The Desktop utility reads verified attachment bytes through the Host entry.
       "packages/host/src/index.session-v2.ts": 2,
       "packages/coding/src/index.ts": 12,

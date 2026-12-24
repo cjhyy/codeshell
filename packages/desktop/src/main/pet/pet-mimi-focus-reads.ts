@@ -5,12 +5,10 @@ import {
   type FocusLogCall,
   type FocusLogResult,
   type FocusRecordView,
-} from "../../shared/focus-log.js";
-import {
   focusWeekdayName,
   focusWeekStartOf,
   type FocusWeekChoice,
-} from "../../shared/focus-week.js";
+} from "@cjhyy/code-shell-pet/browser";
 import { hostTimezoneOffsetMin } from "./pet-notice-policy.js";
 import { localIsoTime } from "./pet-notice-reply-interpreter.js";
 

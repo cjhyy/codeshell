@@ -1,4 +1,4 @@
-import { MIMI_CHAT_CHANGED_METHOD, type MimiChatChange } from "../../shared/mimi-chat.js";
+import { MIMI_CHAT_CHANGED_METHOD, type MimiChatChange } from "@cjhyy/code-shell-pet/browser";
 import { PET_CHAT_EVENT_CHANNEL } from "./pet-ipc.js";
 
 interface ChatWindow {

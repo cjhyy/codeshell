@@ -111,7 +111,7 @@ import {
 } from "@cjhyy/code-shell-core/browser/session";
 import { catalogModelOptions, type ModelInstance } from "./settings/textConnections";
 import type { QuickChatSessionRef } from "./quickChatSession";
-import { inheritedMimiModelKey, isPetChatModelKey } from "../shared/pet-settings";
+import { inheritedMimiModelKey, isPetChatModelKey } from "@cjhyy/code-shell-pet/browser";
 import type { SettingsModuleId } from "./settings/SettingsPage";
 import {
   agentPanelHostErrorResponse,

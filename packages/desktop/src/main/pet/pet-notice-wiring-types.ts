@@ -2,7 +2,7 @@ import type { ConversationSessionRoute, PetLongTask } from "@cjhyy/code-shell-pe
 import type { NoticeChannel, RuleEffect } from "@cjhyy/code-shell-pet/protocol";
 import type { DesktopNotificationInput } from "../desktop-notifier.js";
 import type { HostActionHandler } from "../host-action-dispatch.js";
-import type { PetNotificationSettingsView } from "../../shared/pet-notices.js";
+import type { PetNotificationSettingsView } from "@cjhyy/code-shell-pet/browser";
 import type { PetDeliveryResolver } from "./pet-delivery-plan.js";
 import type { PetHostActionExecutor } from "./pet-dispatch-service.js";
 import type {

@@ -7,7 +7,7 @@ import type {
   MimiGatewayResult,
   MimiReplyOperations,
 } from "../../shared/mimi-gateway-turn.js";
-import type { MimiChatAttachment } from "../../shared/mimi-chat.js";
+import type { MimiChatAttachment } from "@cjhyy/code-shell-pet/browser";
 import type { PetDispatchResult, PetDispatchService } from "../../main/pet/pet-dispatch-service.js";
 import type { HostedMimiChat } from "./mimi-chat.js";
 

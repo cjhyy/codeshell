@@ -6,7 +6,7 @@ import { ensureMiniDom, flushMicrotasks } from "../test-utils/renderHook";
 import { PetStateProvider, usePetState } from "./PetStateProvider";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { PetSessionSummaryRow } from "../../preload/types";
-import { petFollowUpStateId } from "../../shared/pet-work-item-id";
+import { petFollowUpStateId } from "@cjhyy/code-shell-pet/browser";
 import PetFollowUpSectionView, { PetFollowUpSection } from "./PetFollowUpSection";
 
 function row(overrides: Partial<PetSessionSummaryRow> = {}): PetSessionSummaryRow {

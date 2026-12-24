@@ -16,7 +16,7 @@ import {
   type MimiChatLine,
   type MimiChatPage,
   type MimiChatPatch,
-} from "../../shared/mimi-chat.js";
+} from "@cjhyy/code-shell-pet/browser";
 
 /** Tail bytes scanned once per Session for the ids and delivery keys it holds. */
 const INDEX_WINDOW_BYTES = 4 * 1024 * 1024;

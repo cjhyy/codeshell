@@ -24,7 +24,7 @@ import {
   persistedProfileChoice,
   profileChoiceKey,
 } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
-import type { PetDelegatedEnginePermissionMode } from "../../shared/pet-settings.js";
+import type { PetDelegatedEnginePermissionMode } from "@cjhyy/code-shell-pet/browser";
 import { mapWithConcurrency } from "./map-with-concurrency.js";
 import type { PetAutoDelegation } from "./pet-dispatch-service.js";
 

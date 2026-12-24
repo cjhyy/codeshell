@@ -5,7 +5,7 @@ import type {
   FocusItemView,
   FocusOverview,
   FocusRecordView,
-} from "../../../shared/focus-log";
+} from "@cjhyy/code-shell-pet/browser";
 import type { PetWorkItem } from "../petWorkMap";
 import type { FocusOpenTarget } from "./focusSessions";
 import { ensureMiniDom, flushMicrotasks } from "../../test-utils/renderHook";

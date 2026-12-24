@@ -3,7 +3,7 @@ import type { ListSessions } from "../../shared/disk-session-query.js";
 import type {
   MimiRecentSessionsSnapshot,
   MobileRecentActivitySnapshot,
-} from "../../shared/mimi-recent-sessions.js";
+} from "@cjhyy/code-shell-pet/browser";
 
 export async function readMobileRecentActivity(
   list: ListSessions,

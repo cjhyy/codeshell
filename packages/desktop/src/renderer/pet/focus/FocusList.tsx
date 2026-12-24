@@ -7,7 +7,7 @@ import {
   focusDay,
   type FocusItemSummary,
   type FocusOverview,
-} from "../../../shared/focus-log";
+} from "@cjhyy/code-shell-pet/browser";
 import { focusRelativeDay } from "./focusText";
 
 /** Open Focuses by latest activity, then 其他; the ended ones folded away; and a way to add one. */

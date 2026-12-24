@@ -4,8 +4,9 @@ import {
   NOTICE_EVENTS,
   parseNoticeEvents,
 } from "@cjhyy/code-shell-pet/protocol";
-import type { FocusOrganizeChange, FocusOrganizeSettings } from "../../shared/focus-settings.js";
 import type {
+  FocusOrganizeChange,
+  FocusOrganizeSettings,
   PetNoticeChannel,
   PetNoticeRuleAction,
   PetNoticeRuleUpdate,
@@ -15,7 +16,7 @@ import type {
   PetNoticeSystemRule,
   PetNoticeSystemRulePatch,
   PetSessionBellState,
-} from "../../shared/pet-notices.js";
+} from "@cjhyy/code-shell-pet/browser";
 import {
   readNoticeRuleSummaries,
   updateNoticeRule,

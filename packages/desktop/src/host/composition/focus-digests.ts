@@ -24,7 +24,7 @@ import {
   type FocusDigests,
   type FocusSegment,
   type FocusSegmentState,
-} from "../../shared/focus-log.js";
+} from "@cjhyy/code-shell-pet/browser";
 import {
   focusSegments,
   type FocusEntry,

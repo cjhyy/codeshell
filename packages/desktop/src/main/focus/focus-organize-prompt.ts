@@ -6,7 +6,7 @@ import {
   type FocusPlan,
   type FocusRecord,
   type FocusSegment,
-} from "../../shared/focus-log.js";
+} from "@cjhyy/code-shell-pet/browser";
 import { parseJsonObject } from "../pet/pet-proactive-models.js";
 
 /** How many open Focuses one question lists; the most recently active come first. */

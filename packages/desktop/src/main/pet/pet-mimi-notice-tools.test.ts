@@ -11,10 +11,7 @@ import {
   PET_NOTIFICATION_SETTINGS_QUERY_ACTION,
   PET_TRIGGERS_QUERY_ACTION,
 } from "@cjhyy/code-shell-pet/protocol";
-import {
-  focusOrganizeFromSettings,
-  type FocusOrganizeChange,
-} from "../../shared/focus-settings.js";
+import { focusOrganizeFromSettings, type FocusOrganizeChange } from "@cjhyy/code-shell-pet/browser";
 import type { HostActionHandler } from "../host-action-dispatch.js";
 import type { ImGatewayOwnerChannel } from "../im-gateway-service.js";
 import type { PetHostActionContext } from "./pet-dispatch-service.js";

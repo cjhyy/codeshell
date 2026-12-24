@@ -18,7 +18,7 @@ import {
   mimiChatRows,
   type MimiChatEntryInput,
   type MimiChatLine,
-} from "../../shared/mimi-chat";
+} from "@cjhyy/code-shell-pet/browser";
 import { MimiChatLog } from "./mimi-chat-log";
 
 const SESSION = "pet-test-session";

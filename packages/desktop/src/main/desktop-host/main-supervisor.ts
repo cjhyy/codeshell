@@ -66,7 +66,7 @@ export class DesktopHostSupervisor {
   >();
   /** Lines the Host has written to Mimi's chat, in write order. */
   readonly mimiChatListeners = new Set<
-    (change: import("../../shared/mimi-chat.js").MimiChatChange) => void
+    (change: import("@cjhyy/code-shell-pet/browser").MimiChatChange) => void
   >();
   readonly knownGitRoots = new Set<string>();
   readonly automationListeners = new Set<(notice: AutomationRunNotice) => void>();

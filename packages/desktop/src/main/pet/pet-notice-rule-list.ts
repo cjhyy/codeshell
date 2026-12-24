@@ -1,17 +1,18 @@
 import { createHash } from "node:crypto";
 import { isConversationSessionRouteExpired, type ConversationSessionRoute } from "@cjhyy/code-shell-pet";
-import type {
-  PetNoticeChannel,
-  PetNoticeRuleAction,
-  PetNoticeRuleSource,
-  PetNoticeRuleSummary,
-  PetNoticeRuleTarget,
-  PetNoticeRuleUpdate,
-  PetNoticeRuleUpdateResult,
-  PetNotificationSettingsView,
-} from "../../shared/pet-notices.js";
-import { PET_NOTICE_ENDED_RULES_LIMIT } from "../../shared/pet-notices.js";
-import type { FocusOrganizeChange, FocusOrganizeSettings } from "../../shared/focus-settings.js";
+import {
+  type PetNoticeChannel,
+  type PetNoticeRuleAction,
+  type PetNoticeRuleSource,
+  type PetNoticeRuleSummary,
+  type PetNoticeRuleTarget,
+  type PetNoticeRuleUpdate,
+  type PetNoticeRuleUpdateResult,
+  type PetNotificationSettingsView,
+  PET_NOTICE_ENDED_RULES_LIMIT,
+  type FocusOrganizeChange,
+  type FocusOrganizeSettings,
+} from "@cjhyy/code-shell-pet/browser";
 import { DEFAULT_ACTIVE_HOURS, DEFAULT_BRIEF_TIMES } from "./pet-notice-settings.js";
 import {
   isScheduleRule,

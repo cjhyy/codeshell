@@ -7,7 +7,7 @@ import type { DesktopBusinessReads } from "../../shared/desktop-business-contrac
 import type { ListSessions } from "../../shared/disk-session-query.js";
 import type { RendererConfigurationTarget } from "../../shared/renderer-configuration.js";
 import { isSessionModelKey } from "@cjhyy/code-shell-core/browser/session";
-import { resolveNoRepoCwd } from "../no-repo-cwd.js";
+import { resolveNoRepoCwd } from "@cjhyy/code-shell-core/internal";
 import {
   requireRendererProjectPath,
   requireRendererProjectPrimary,

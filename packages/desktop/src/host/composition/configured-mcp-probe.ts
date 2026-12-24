@@ -7,7 +7,7 @@ import {
 } from "../../main/mcp-probe-service.js";
 import { listMergedMcpServers } from "../../main/mcp-config-view.js";
 import { rendererOptionalConfigurationCwd } from "../../main/renderer-configuration-helpers.js";
-import { resolveNoRepoCwd } from "../../main/no-repo-cwd.js";
+import { resolveNoRepoCwd } from "@cjhyy/code-shell-core/internal";
 import { readSettings } from "../../main/settings-service.js";
 import type { BusinessMethods } from "./business-calls.js";
 

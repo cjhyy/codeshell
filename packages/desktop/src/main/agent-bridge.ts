@@ -9,7 +9,7 @@ import {
 } from "./desktop-host/main-renderer-ingress.js";
 import type { WorkbenchAdmission, HostWorkerRequest } from "./desktop-host/ingress-wire.js";
 import type { DesktopWorkerDriver } from "./desktop-host/worker-wire.js";
-import { isBackgroundWorkChange, type BackgroundWorkChange } from "@cjhyy/code-shell-core/internal";
+import { isBackgroundWorkChange, type BackgroundWorkChange, DESKTOP_OPERATION_BATCH_METHOD, dropBackgroundJobHistoryForSession, executeFigmaMcpLinkAction, isFigmaMcpCredential, McpLinkActionError, type McpLinkActionRequest, type DesktopOperationBatchAuthorityInput, type DesktopOperationBatchAuthorityResult, resolveNoRepoCwd, SessionOutputCoverageStore, linkExecutionFence, needsIndependentOutput, readOutputJournal } from "@cjhyy/code-shell-core/internal";
 import { WorkerCredentialInputs } from "./worker-credential-inputs.js";
 import { consumeWorkerPerfLine } from "./perf-debug/recorder-instance.js";
 /**
@@ -39,16 +39,6 @@ import {
   type ExternalSessionStreamListener,
   type OwnedExternalStreamEntry,
 } from "./owned-external-stream.js";
-import {
-  DESKTOP_OPERATION_BATCH_METHOD,
-  dropBackgroundJobHistoryForSession,
-  executeFigmaMcpLinkAction,
-  isFigmaMcpCredential,
-  McpLinkActionError,
-  type McpLinkActionRequest,
-  type DesktopOperationBatchAuthorityInput,
-  type DesktopOperationBatchAuthorityResult,
-} from "@cjhyy/code-shell-core/internal";
 import { createDesktopWorkerHost } from "./worker-host-runtime.js";
 import {
   linkAccountExecutionOptions,
@@ -63,8 +53,7 @@ import {
 } from "./main-output-publisher.js";
 import { WorkerSteerReadiness, type HostWorkerRequestOptions } from "./worker-steer-readiness.js";
 import { WorkerRunOwnership } from "./worker-run-ownership.js";
-import { resolveNoRepoCwd } from "./no-repo-cwd.js";
-export { resolveNoRepoCwd } from "./no-repo-cwd.js";
+export { resolveNoRepoCwd } from "@cjhyy/code-shell-core/internal";
 import { BrowserWindow, ipcMain } from "electron";
 import { buildDesktopWorkerEnvironment, desktopWorkerEntry } from "./desktop-worker-environment.js";
 import { dlog } from "./desktop-logger.js";
@@ -118,12 +107,6 @@ import {
   type SessionProjectBinding,
   type SessionWorkspace,
 } from "@cjhyy/code-shell-core";
-import {
-  SessionOutputCoverageStore,
-  linkExecutionFence,
-  needsIndependentOutput,
-  readOutputJournal,
-} from "@cjhyy/code-shell-core/internal";
 import type {
   WorkspaceContext,
   ModelRequestSigner,

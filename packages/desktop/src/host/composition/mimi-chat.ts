@@ -15,7 +15,7 @@ import type {
   MimiChatPage,
   MimiChatPatch,
   MimiChatReadInput,
-} from "../../shared/mimi-chat.js";
+} from "@cjhyy/code-shell-pet/browser";
 import type { MimiWorkCommand, MimiWorkSnapshot } from "../../shared/mimi-work-memory.js";
 import type { BusinessMethods } from "./business-calls.js";
 

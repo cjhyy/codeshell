@@ -3,7 +3,7 @@ import { hostRuntimePath } from "../runtime-path.js";
 import { isFeatureEnabled } from "@cjhyy/code-shell-core/extension";
 import { readUserFeatureFlags } from "../../main/capability-modules-env.js";
 import type { ExternalRuntimeDirectory } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
-import { resolveNoRepoCwd } from "../../main/no-repo-cwd.js";
+import { resolveNoRepoCwd } from "@cjhyy/code-shell-core/internal";
 import type { BusinessMethods } from "./business-calls.js";
 
 /** One discovery cache for Desktop, Quick Chat and mobile. The host resolves and

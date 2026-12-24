@@ -2,13 +2,12 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { SessionManager, UsageLedger, withUsageOwner } from "@cjhyy/code-shell-core";
-import {
-  ModelTraceStore,
-  recordModelTraceEvent,
-  withModelTraceContext,
-} from "@cjhyy/code-shell-core/internal";
-import { usageOwnerFor, withDesktopSessionModelTrace } from "./auxiliary-model-tracing.js";
+import { withUsageOwner } from "../cost-ledger/context.js";
+import { UsageLedger } from "../cost-ledger/store.js";
+import { SessionManager } from "../session/session-manager.js";
+import { recordModelTraceEvent, withModelTraceContext } from "./context.js";
+import { ModelTraceStore } from "./store.js";
+import { usageOwnerFor, withSessionHelperTrace } from "./helper-trace.js";
 
 const roots: string[] = [];
 afterEach(() => {
@@ -49,7 +48,7 @@ test("auxiliary session generation uses its source transcript's workspace and st
           ephemeral: true,
         },
         () =>
-          withDesktopSessionModelTrace(root, "source", "session_follow_up", async () => {
+          withSessionHelperTrace(root, "source", "session_follow_up", async () => {
             await Promise.resolve();
             return event();
           }),
@@ -71,15 +70,15 @@ test("temporary auxiliary sources obey the independent ephemeral switch; an unkn
   const { root, sessions, store } = fixture();
   store.setConfig({ includeEphemeral: false });
   sessions.create("/workspace/temporary", "fixture", "fixture", "qchat-helper");
-  const temporary = withDesktopSessionModelTrace(root, "qchat-helper", "fixture", event);
+  const temporary = withSessionHelperTrace(root, "qchat-helper", "fixture", event);
   expect(temporary.workspacePath).toBe("/workspace/temporary");
   expect(store.events(temporary.traceId)).toHaveLength(0);
   store.setConfig({ includeEphemeral: true });
-  const enabled = withDesktopSessionModelTrace(root, "qchat-helper", "fixture", event);
+  const enabled = withSessionHelperTrace(root, "qchat-helper", "fixture", event);
   expect(store.events(enabled.traceId)).toHaveLength(1);
   const unknown = withModelTraceContext(
     { workspacePath: "/workspace/active", runId: "active-run" },
-    () => withDesktopSessionModelTrace(root, "unknown-source", "fixture", event),
+    () => withSessionHelperTrace(root, "unknown-source", "fixture", event),
   );
   expect(unknown.workspacePath).toBeUndefined();
   expect(unknown.runId).toBeUndefined();
@@ -108,7 +107,5 @@ test("a source without a ledger reference keeps tracing and gets no owner", () =
   expect(
     usageOwnerFor(root, "plain-source", sessions.readSessionState("plain-source"), "pet_brief"),
   ).toBe(undefined);
-  expect(withDesktopSessionModelTrace(root, "plain-source", "pet_brief", () => "result")).toBe(
-    "result",
-  );
+  expect(withSessionHelperTrace(root, "plain-source", "pet_brief", () => "result")).toBe("result");
 });

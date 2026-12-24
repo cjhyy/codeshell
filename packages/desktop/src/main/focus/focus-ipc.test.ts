@@ -1,6 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import type { FocusLogCall, FocusOrganizeStatus } from "../../shared/focus-log.js";
-import type { FocusWeekChoice, FocusWeekStatus } from "../../shared/focus-week.js";
+import type {
+  FocusLogCall,
+  FocusOrganizeStatus,
+  FocusWeekChoice,
+  FocusWeekStatus,
+} from "@cjhyy/code-shell-pet/browser";
 import { createFocusActions } from "./focus-ipc.js";
 
 const ITEM = "aaaaaaaa-0000-4000-8000-000000000001";

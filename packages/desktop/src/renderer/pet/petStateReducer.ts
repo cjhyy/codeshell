@@ -11,7 +11,7 @@ import {
   type MimiReferenceStatus,
   type MimiSessionReference,
   type MimiSessionSelection,
-} from "../../shared/mimi-session-references";
+} from "@cjhyy/code-shell-pet/browser";
 
 export type PetOverviewFilter = "all" | "pending" | "running";
 export type PetProjectionStatus = "loading" | "ready" | "reconciling" | "error";

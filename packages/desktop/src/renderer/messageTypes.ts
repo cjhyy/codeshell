@@ -5,7 +5,7 @@ import type {
   TurnDiffSnapshot,
 } from "@cjhyy/code-shell-core";
 import type { TaskInfo } from "@cjhyy/code-shell-core/internal";
-import type { PetChatAttachment } from "../shared/pet-chat-attachments";
+import type { PetChatAttachment } from "@cjhyy/code-shell-pet/browser";
 import type { GoalQuestionDetail, GoalUserQuestion } from "@cjhyy/code-shell-core/browser/session";
 
 /** Mirrors Core's ToolResult.question; recorded beside the model-facing text. */

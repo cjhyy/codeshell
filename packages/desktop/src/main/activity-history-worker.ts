@@ -2,7 +2,7 @@ import { searchSessionTranscripts } from "@cjhyy/code-shell-pet/disclosure";
 import { MimiChatLog } from "./pet/mimi-chat-log.js";
 import { mimiTranscriptHasConversation, readMimiTurnProgress } from "./pet/mimi-turn-progress.js";
 import { MIMI_CHAT_HISTORY_NOTE } from "./pet/mimi-chat-turn-rows.js";
-import type { MimiChatWorkerOperations } from "../shared/mimi-chat.js";
+import type { MimiChatWorkerOperations } from "@cjhyy/code-shell-pet/browser";
 import { enrichPetChatReplyWithHostActions } from "./pet/host-action-reply.js";
 import type { MimiReplyOperations } from "../shared/mimi-gateway-turn.js";
 import { readPetSummaryInput } from "./pet/pet-summary-input.js";

@@ -1,9 +1,8 @@
 import { SettingsManager, sessionsRoot } from "@cjhyy/code-shell-core";
 import type { BrowserWindow } from "electron";
-import { FOCUS_QUESTION_PREFIX } from "../../shared/focus-log.js";
-import { focusOrganizeFromSettings } from "../../shared/focus-settings.js";
+import { FOCUS_QUESTION_PREFIX, focusOrganizeFromSettings } from "@cjhyy/code-shell-pet/browser";
 import type { CallShellBusiness } from "../../shared/shell-business-contracts.js";
-import { resolveNoRepoCwd } from "../no-repo-cwd.js";
+import { resolveNoRepoCwd } from "@cjhyy/code-shell-core/internal";
 import { dlog } from "../desktop-logger.js";
 import type { ExternalRuntimeControl } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { createPetExternalReplyModel } from "../pet/pet-external-reply-model.js";

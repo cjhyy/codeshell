@@ -1,14 +1,14 @@
-import type { FocusOrganizeResult } from "../../shared/focus-log.js";
-import type { FocusOrganizeRead } from "../../shared/focus-settings.js";
-import type { MimiProactiveAccess } from "../../shared/mimi-proactive-state.js";
-import type { PetRuleAccess } from "../../shared/mimi-rules.js";
-import type { PetLongTask } from "@cjhyy/code-shell-pet";
-import type { PetProactiveStatus } from "../../shared/pet-notices.js";
 import {
+  type FocusOrganizeResult,
+  type FocusOrganizeRead,
+  type PetProactiveStatus,
   MIMI_RECENT_RANGES,
   type MimiRecentExternalSession,
   type MimiRecentRange,
-} from "../../shared/mimi-recent-sessions.js";
+} from "@cjhyy/code-shell-pet/browser";
+import type { MimiProactiveAccess } from "../../shared/mimi-proactive-state.js";
+import type { PetRuleAccess } from "../../shared/mimi-rules.js";
+import type { PetLongTask } from "@cjhyy/code-shell-pet";
 import { isFollowUpRule } from "./pet-follow-up-rules.js";
 import type { NoticeRecord } from "./pet-notice-ledger.js";
 import { hostTimezoneOffsetMin, isInQuietHours, type RouteDecision } from "./pet-notice-policy.js";

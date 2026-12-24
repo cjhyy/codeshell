@@ -5,8 +5,8 @@ import { join } from "node:path";
 import {
   focusOrganizeFromSettings,
   type FocusOrganizeChange,
-} from "../../shared/focus-settings.js";
-import type { PetNotificationSettingsView } from "../../shared/pet-notices.js";
+  type PetNotificationSettingsView,
+} from "@cjhyy/code-shell-pet/browser";
 import { petNotificationSettingsView } from "./pet-notice-settings.js";
 import {
   noticeRuleSummaries,

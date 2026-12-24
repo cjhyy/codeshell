@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { sessionSelectorId } from "@cjhyy/code-shell-pet/disclosure";
-import { petFollowUpStateId } from "../../shared/pet-work-item-id.js";
+import { petFollowUpStateId } from "@cjhyy/code-shell-pet/browser";
 import type { DesktopPetSession } from "./pet-state-aggregator.js";
 import { createPetFollowUpService } from "./pet-follow-up-service.js";
 import { petFollowUpId } from "./pet-follow-up-id.js";

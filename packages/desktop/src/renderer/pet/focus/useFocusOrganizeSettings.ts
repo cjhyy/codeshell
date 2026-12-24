@@ -3,8 +3,8 @@ import { normalizeExternalRuntimeModelKey } from "@cjhyy/code-shell-core/browser
 import {
   focusOrganizeFromSettings,
   type FocusOrganizeSettings,
-} from "../../../shared/focus-settings";
-import { effectiveMimiModelKey } from "../../../shared/pet-settings";
+  effectiveMimiModelKey,
+} from "@cjhyy/code-shell-pet/browser";
 import {
   focusOrganizeSettingsApi,
   type FocusOrganizeSettingsApi,

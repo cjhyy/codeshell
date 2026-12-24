@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { runMimiGatewayTurn, type MimiGatewayTurnDeps } from "./mimi-gateway-turn.js";
 import type { MimiGatewayInput } from "../../shared/mimi-gateway-turn.js";
 import type { PetDispatchCommand, PetDispatchResult } from "../../main/pet/pet-dispatch-service.js";
-import type { MimiChatEntryInput } from "../../shared/mimi-chat.js";
+import type { MimiChatEntryInput } from "@cjhyy/code-shell-pet/browser";
 import type { MimiTurnEnd } from "./mimi-chat.js";
 
 const input: MimiGatewayInput = {

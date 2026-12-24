@@ -1,5 +1,5 @@
 import type { MimiReplyOperations } from "../shared/mimi-gateway-turn.js";
-import type { MimiChatWorkerOperations } from "../shared/mimi-chat.js";
+import type { MimiChatWorkerOperations } from "@cjhyy/code-shell-pet/browser";
 import type { SessionDirectoryReply } from "@cjhyy/code-shell-pet/disclosure";
 import type { MimiSessionDirectoryRead } from "../host/composition/mimi-session-directory.js";
 import type { ProfileWorkerReads } from "../shared/profile-library.js";
@@ -128,15 +128,15 @@ export class ActivityHistoryWorker {
     return this.request("mimiExternalActivity", input);
   }
   externalSessionPage(input: {
-    request: import("../shared/mimi-recent-sessions.js").ExternalSessionPageRequest;
+    request: import("@cjhyy/code-shell-pet/browser").ExternalSessionPageRequest;
     roots: string[];
-  }): Promise<import("../shared/mimi-recent-sessions.js").ExternalSessionPage> {
+  }): Promise<import("@cjhyy/code-shell-pet/browser").ExternalSessionPage> {
     return this.request("externalSessionPage", input);
   }
   /** On-demand Claude Code / Codex session read for the Mimi workbench. */
   mimiRecentSessions(input: {
-    sinceDays: import("../shared/mimi-recent-sessions.js").MimiRecentRange;
-  }): Promise<import("../shared/mimi-recent-sessions.js").MimiRecentSessionsSnapshot> {
+    sinceDays: import("@cjhyy/code-shell-pet/browser").MimiRecentRange;
+  }): Promise<import("@cjhyy/code-shell-pet/browser").MimiRecentSessionsSnapshot> {
     return this.request("mimiRecentSessions", input);
   }
   mimiSessionsDirectory(input: MimiSessionDirectoryRead): Promise<SessionDirectoryReply> {
@@ -146,7 +146,7 @@ export class ActivityHistoryWorker {
   focusDigests(
     input: import("../host/composition/mimi-external-activity.js").FocusDigestWork,
     permit?: Int32Array,
-  ): Promise<import("../shared/focus-log.js").FocusDigests> {
+  ): Promise<import("@cjhyy/code-shell-pet/browser").FocusDigests> {
     return this.request("focusDigests", input, permit);
   }
 

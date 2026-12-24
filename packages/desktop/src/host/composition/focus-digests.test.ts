@@ -17,7 +17,7 @@ import {
   focusLine,
   focusRunBody,
   type FocusDigests,
-} from "../../shared/focus-log.js";
+} from "@cjhyy/code-shell-pet/browser";
 import {
   FOCUS_PROMPT_MAX,
   FOCUS_REPLY_MAX,

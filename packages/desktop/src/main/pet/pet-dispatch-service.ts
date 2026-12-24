@@ -54,14 +54,12 @@ import {
   isPetChatModelKey,
   PET_MODEL_RESELECT,
   type PetPersonalization,
-} from "../../shared/pet-settings.js";
+  type PetChatAttachment,
+  type MimiReferenceStatus,
+  type MimiSessionSelection,
+} from "@cjhyy/code-shell-pet/browser";
 import { parseExternalRuntimeModelKey } from "@cjhyy/code-shell-core/browser/session";
 import type { PetSegmentClosed, PetSegmentTurnStart } from "./pet-segment-controller.js";
-import type { PetChatAttachment } from "../../shared/pet-chat-attachments.js";
-import type {
-  MimiReferenceStatus,
-  MimiSessionSelection,
-} from "../../shared/mimi-session-references.js";
 import { readMimiSessionReferences } from "./pet-session-reference-context.js";
 import { dlog } from "../desktop-logger.js";
 import { createPetTurnTimer } from "./pet-turn-timing.js";

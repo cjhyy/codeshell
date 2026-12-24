@@ -3,7 +3,7 @@ import type {
   MimiChatDelivery,
   MimiChatEntryInput,
   MimiChatWork,
-} from "../../shared/mimi-chat.js";
+} from "@cjhyy/code-shell-pet/browser";
 import type { PetLongTask } from "@cjhyy/code-shell-pet";
 import type { PetStartedDelegation } from "./pet-dispatch-service.js";
 

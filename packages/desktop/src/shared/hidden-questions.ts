@@ -1,4 +1,4 @@
-import { FOCUS_QUESTION_PREFIX } from "./focus-log.js";
+import { FOCUS_QUESTION_PREFIX } from "@cjhyy/code-shell-pet/browser";
 
 /**
  * Mimi asks an external runtime a hidden, tool-free question in a Session of

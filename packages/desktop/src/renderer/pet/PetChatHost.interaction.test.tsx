@@ -14,14 +14,15 @@ import { hostedMimiSessionDirectory } from "../../host/composition/mimi-session-
 import { connectMimiChatBroadcast } from "../../main/pet/mimi-chat-broadcast";
 import { PetDispatchService, type PetDispatchCommand } from "../../main/pet/pet-dispatch-service";
 import { registerPetIpc } from "../../main/pet/pet-ipc";
-import { mimiChatEntryFromAdd, normalizeMimiChatEntryInput } from "../../shared/mimi-chat";
+import {
+  mimiChatEntryFromAdd,
+  normalizeMimiChatEntryInput,
+  type MimiChatAddedEntry,
+  type MimiChatChange,
+  type MimiChatEntry,
+  type MimiChatLine,
+} from "@cjhyy/code-shell-pet/browser";
 import { projectDiskSessionState } from "../../../../server/src/disk-session-list";
-import type {
-  MimiChatAddedEntry,
-  MimiChatChange,
-  MimiChatEntry,
-  MimiChatLine,
-} from "../../shared/mimi-chat";
 import { ensureMiniDom, flushMicrotasks } from "../test-utils/renderHook";
 import { DialogProvider } from "../ui/DialogProvider";
 import { PetChatHost } from "./PetChatHost";

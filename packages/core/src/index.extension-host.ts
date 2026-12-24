@@ -31,6 +31,7 @@ export {
   recordModelTraceEvent,
   withModelTraceContext,
 } from "./model-traces/context.js";
+export { withSessionHelperTrace } from "./model-traces/helper-trace.js";
 export { ModelTraceStore } from "./model-traces/store.js";
 export { type ModelTraceEvent, type ModelTraceStatus } from "./model-traces/types.js";
 export { readOperationSessionOwner } from "./operations/session-owner.js";
@@ -47,6 +48,7 @@ export { type SessionDirectoryEntry, type SessionSettingChoices } from "./protoc
 export { ErrorCodes, USER_DECISION_TIMEOUT_MS } from "./protocol/types.js";
 export { recommendedAnswer } from "./protocol/user-decision-lifecycle.js";
 export { backgroundShellManager } from "./runtime/background-shell.js";
+export { claimBusinessCommit } from "./runtime/commit-permit.js";
 export { runDreamConsolidation } from "./services/dream-consolidation.js";
 export {
   MEMORY_CLOSURE_IDLE_MS,
@@ -65,6 +67,7 @@ export {
 export { withoutContextEvents } from "./session/context-messages.js";
 export { type GoalWriteCondition } from "./session/goal-write.js";
 export { type HistoryAttachmentInput } from "./session/history-attachments.js";
+export { resolveNoRepoCwd } from "./session/no-repo-cwd.js";
 export { OutputDeltaJournal, isStreamDelta } from "./session/output-delta-journal.js";
 export { outputHistoryEvents } from "./session/output-history-events.js";
 export {

@@ -10,8 +10,8 @@ import {
   type FocusEditReply,
   type FocusLogCall,
   type FocusRecord,
-} from "../../shared/focus-log.js";
-import { focusWeekdayName } from "../../shared/focus-week.js";
+  focusWeekdayName,
+} from "@cjhyy/code-shell-pet/browser";
 import type { FocusLog } from "../focus/focus-ipc.js";
 import type { HostActionHandler } from "../host-action-dispatch.js";
 import {

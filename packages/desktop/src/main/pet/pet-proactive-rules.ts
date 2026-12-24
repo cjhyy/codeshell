@@ -1,4 +1,4 @@
-import type { FocusOrganizeRead } from "../../shared/focus-settings.js";
+import type { FocusOrganizeRead } from "@cjhyy/code-shell-pet/browser";
 import type { PetRuleAccess } from "../../shared/mimi-rules.js";
 import { localMinuteOfDay } from "./pet-notice-policy.js";
 import type { PetNotificationSettings } from "./pet-notice-settings.js";

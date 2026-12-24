@@ -13,7 +13,7 @@ import { createOwnerReplyHandling } from "../pet/pet-notice-action-controls.js";
 import { createPetExternalReplyModel } from "../pet/pet-external-reply-model.js";
 import { dlog } from "../desktop-logger.js";
 import { approvalLogSink, type ApprovalLogCall } from "../../shared/approval-log.js";
-import type { MimiChatPage, MimiChatReadInput } from "../../shared/mimi-chat.js";
+import type { MimiChatPage, MimiChatReadInput } from "@cjhyy/code-shell-pet/browser";
 import { recentChatLines, RECENT_CHAT_READ } from "../pet/pet-im-reply-context.js";
 import type { MimiShellOptions, NativeMimiHost, MimiBoundTasks } from "./mimi-shell-types.js";
 export function startMimiDecisions({

@@ -1,4 +1,10 @@
-import { isPetChatModelKey } from "../../../shared/pet-settings";
+import {
+  isPetChatModelKey,
+  petPersonalizationFromSettings,
+  petPersonaSettingValue,
+  petPersonalizationSettingsPatch,
+  type PetPersonalization,
+} from "@cjhyy/code-shell-pet/browser";
 import { PersonaFields, pendingPersonaWrites } from "./PersonaFields";
 import type { PetPersonaEditorData } from "../../../preload/pet-api";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -14,12 +20,6 @@ import { onRemoteSettingsChange, writeSettings } from "../../settingsBus";
 import { useTargetedDebouncedSave } from "../../settings/useTargetedDebouncedSave";
 import { useToast } from "../../ui/ToastProvider";
 import { DelegatedPermissionCard } from "./DelegatedPermissionCard";
-import {
-  petPersonalizationFromSettings,
-  petPersonaSettingValue,
-  petPersonalizationSettingsPatch,
-  type PetPersonalization,
-} from "../../../shared/pet-settings";
 
 type PetPersonalizationDraft = Required<PetPersonalization>;
 

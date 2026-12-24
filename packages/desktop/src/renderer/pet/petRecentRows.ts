@@ -1,9 +1,9 @@
-import type {
-  MimiRecentExternalSession,
-  MimiRecentSessionsSnapshot,
-  MimiRecentSource,
-} from "../../shared/mimi-recent-sessions";
-import { recentRangeStart } from "../../shared/mimi-recent-sessions";
+import {
+  type MimiRecentExternalSession,
+  type MimiRecentSessionsSnapshot,
+  type MimiRecentSource,
+  recentRangeStart,
+} from "@cjhyy/code-shell-pet/browser";
 import type { PetWorkItem } from "./petWorkMap";
 
 export type RecentSource = "codeshell" | MimiRecentSource;

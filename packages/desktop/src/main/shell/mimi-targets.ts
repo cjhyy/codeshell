@@ -7,7 +7,7 @@ import {
   resolveActiveWorkspaceProfileSelection,
 } from "@cjhyy/code-shell-core/internal";
 import { defaultSessionModelKeyFromSettings } from "@cjhyy/code-shell-core/browser/session";
-import { resolvePetDelegatedPermissionMode } from "../../shared/pet-settings.js";
+import { resolvePetDelegatedPermissionMode } from "@cjhyy/code-shell-pet/browser";
 import { resolveExternalRuntimeStartWorkspace } from "../external-runtime-start-workspace.js";
 import { PetExecutionDirectory } from "../pet/pet-execution-directory.js";
 import { getTrustCachedSync } from "../trust-store.js";

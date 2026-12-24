@@ -1,5 +1,5 @@
 import { setSessionArchiveAuthority } from "./session-archive-authority.js";
-import { externalSessionVisibilityPrefix } from "../shared/external-session-visibility.js";
+import { externalSessionVisibilityPrefix } from "@cjhyy/code-shell-pet/browser";
 // Must stay first: wraps ipcMain.handle before any handler registers.
 import { registerPerfDebugIpc } from "./perf-debug/index.js";
 import { createMimiRuntimeShell } from "./shell/mimi-runtime.js";

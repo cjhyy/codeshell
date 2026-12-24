@@ -3,7 +3,7 @@ import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 import type { PetApi, SessionSnapshot, StreamEventEnvelope } from "../../preload/types";
 import type { PetChatEvent } from "../../preload/pet-api";
-import type { MimiChatEntry, MimiChatLine } from "../../shared/mimi-chat";
+import type { MimiChatEntry, MimiChatLine } from "@cjhyy/code-shell-pet/browser";
 import { ensureMiniDom, flushMicrotasks } from "../test-utils/renderHook";
 import { PetStateProvider, usePetState } from "./PetStateProvider";
 import { selectMimiChatRows } from "./mimiChatView";

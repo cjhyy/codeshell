@@ -1,12 +1,10 @@
 import { isAbsolute, join } from "node:path";
 import { lstatSync } from "node:fs";
-import {
-  SessionManager,
-  UsageLedger,
-  withUsageOwner,
-  type SessionState,
-} from "@cjhyy/code-shell-core";
-import { withModelTraceContext } from "@cjhyy/code-shell-core/internal";
+import { withUsageOwner } from "../cost-ledger/context.js";
+import { UsageLedger } from "../cost-ledger/store.js";
+import { SessionManager } from "../session/session-manager.js";
+import type { SessionState } from "../types.js";
+import { withModelTraceContext } from "./context.js";
 
 type UsageOwner = Parameters<typeof withUsageOwner>[0];
 
@@ -54,7 +52,7 @@ export function usageOwnerFor(
  * Trace a helper's model call and charge its usage to the source session.
  * A helper's settings cwd is not necessarily the workspace of its source transcript.
  */
-export function withDesktopSessionModelTrace<T>(
+export function withSessionHelperTrace<T>(
   sessionsRootDir: string,
   sessionId: string,
   purpose: string,

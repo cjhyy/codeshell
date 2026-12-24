@@ -5,15 +5,15 @@ import {
   type SettingsRecord,
 } from "../../main/pet/external-session-visibility.js";
 import type { DesktopPetSession } from "../../main/pet/pet-state-aggregator.js";
-import type {
-  ExternalSessionPageRequest,
-  MimiRecentRange,
-  MimiRecentSessionsSnapshot,
-} from "../../shared/mimi-recent-sessions.js";
-import type { FocusDigestRequest } from "../../shared/focus-log.js";
+import {
+  type ExternalSessionPageRequest,
+  type MimiRecentRange,
+  type MimiRecentSessionsSnapshot,
+  type FocusDigestRequest,
+  externalSessionsHidden,
+} from "@cjhyy/code-shell-pet/browser";
 import { readFocusDigests, type FocusDigestsRead, type FocusReadNote } from "./focus-digests.js";
 import type { FocusNativeSession } from "./focus-native-sessions.js";
-import { externalSessionsHidden } from "../../shared/external-session-visibility.js";
 import { externalSessionPage, readMimiRecentSessions } from "./mimi-recent-sessions.js";
 import {
   readMimiSessionDirectory,

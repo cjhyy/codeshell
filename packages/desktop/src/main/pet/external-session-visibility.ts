@@ -10,7 +10,7 @@ import {
   externalSessionVisibilityPrefix,
   settingsRecord as objectOf,
   type ExternalSessionSource,
-} from "../../shared/external-session-visibility.js";
+} from "@cjhyy/code-shell-pet/browser";
 
 export type ExternalCli = ExternalSessionSource;
 export type SettingsRecord = Record<string, unknown> | null | undefined;

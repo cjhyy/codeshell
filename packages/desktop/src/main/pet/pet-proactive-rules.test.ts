@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { focusOrganizeFromSettings } from "../../shared/focus-settings.js";
+import { focusOrganizeFromSettings } from "@cjhyy/code-shell-pet/browser";
 import { parsePetNotificationSettings } from "./pet-notice-settings.js";
 import {
   dailyCron,

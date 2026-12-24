@@ -1,5 +1,5 @@
 import { PetNotificationSettingsSchema } from "@cjhyy/code-shell-pet/settings";
-import type { PetNotificationSettingsView } from "../../shared/pet-notices.js";
+import type { PetNotificationSettingsView } from "@cjhyy/code-shell-pet/browser";
 import { DEFAULT_MAX_P0_PER_HOUR, DEFAULT_MAX_PER_HOUR } from "./pet-notice-policy.js";
 import { errorText, type NoticeRouterSettings } from "./pet-notice-types.js";
 import { DEFAULT_PRESENCE_IDLE_SEC } from "./pet-presence.js";

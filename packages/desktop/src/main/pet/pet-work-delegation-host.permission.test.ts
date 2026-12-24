@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { PetDelegatedEnginePermissionMode } from "../../shared/pet-settings";
+import type { PetDelegatedEnginePermissionMode } from "@cjhyy/code-shell-pet/browser";
 import { PetWorkDelegationHost } from "./pet-work-delegation-host";
 
 function acceptingBridge() {

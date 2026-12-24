@@ -11,7 +11,7 @@ import type {
   PetNoticeRuleUpdate,
   PetNoticeRuleUpdateResult,
   PetNotificationSettingsView,
-} from "../../shared/pet-notices.js";
+} from "@cjhyy/code-shell-pet/browser";
 import type { PetHostActionContext } from "./pet-dispatch-service.js";
 import { noticeLine } from "./pet-notice-compose.js";
 import { hostTimezoneOffsetMin } from "./pet-notice-policy.js";

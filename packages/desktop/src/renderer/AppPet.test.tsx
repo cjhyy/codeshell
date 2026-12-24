@@ -5,7 +5,7 @@ import {
   effectiveMimiModelKey,
   inheritedMimiModelKey,
   isPetChatModelKey,
-} from "../shared/pet-settings";
+} from "@cjhyy/code-shell-pet/browser";
 import { defaultSessionModelKeyFromSettingsLayers } from "@cjhyy/code-shell-core/browser/session";
 
 const rendererRoot = join(import.meta.dir);

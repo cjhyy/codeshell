@@ -20,7 +20,7 @@ import type {
   NoticeRefusalReason,
 } from "../pet-notice-types.js";
 import type { NoticeChatLog } from "../pet-notice-chat.js";
-import type { MimiChatDelivery } from "../../../shared/mimi-chat.js";
+import type { MimiChatDelivery } from "@cjhyy/code-shell-pet/browser";
 import {
   wirePetNotices,
   type PetNoticeWiring,

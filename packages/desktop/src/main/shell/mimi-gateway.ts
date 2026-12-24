@@ -12,7 +12,7 @@ import { resendMissedFirst } from "../pet/pet-notice-replay.js";
 import type { PetImDecisions } from "../pet/pet-im-decisions.js";
 import type { NativeMimiDispatch } from "../desktop-host/mimi-dispatch-client.js";
 import type { MimiDispatchService } from "../../shared/mimi-dispatch.js";
-import type { MimiChatEntryInput } from "../../shared/mimi-chat.js";
+import type { MimiChatEntryInput } from "@cjhyy/code-shell-pet/browser";
 import { mimiGatewayChannel, mimiGatewayMessageId } from "../pet/mimi-gateway-ids.js";
 
 interface MimiGatewayShellOptions {

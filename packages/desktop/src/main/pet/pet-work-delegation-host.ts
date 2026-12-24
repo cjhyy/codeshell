@@ -15,7 +15,7 @@ import {
   isSessionModelKey,
 } from "@cjhyy/code-shell-core/browser/session";
 import { nativeHostRunFields, type AdmitRun } from "../run-admission-client.js";
-import type { PetDelegatedEnginePermissionMode } from "../../shared/pet-settings.js";
+import type { PetDelegatedEnginePermissionMode } from "@cjhyy/code-shell-pet/browser";
 import { preparePetDelegationAttachments } from "./pet-delegation-attachments.js";
 import { delegatedRunText } from "./pet-delegation-brief.js";
 import type { PetAutoDelegation } from "./pet-dispatch-service.js";

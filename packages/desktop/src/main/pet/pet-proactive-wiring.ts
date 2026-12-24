@@ -1,6 +1,10 @@
 import type { PetLongTask } from "@cjhyy/code-shell-pet";
-import type { FocusOrganizeResult } from "../../shared/focus-log.js";
-import type { FocusOrganizeRead } from "../../shared/focus-settings.js";
+import type {
+  FocusOrganizeResult,
+  FocusOrganizeRead,
+  MimiRecentExternalSession,
+  MimiRecentRange,
+} from "@cjhyy/code-shell-pet/browser";
 import {
   createReplyModels,
   type ExternalReplyModel,
@@ -11,10 +15,6 @@ import { createPetProactive, type PetProactive } from "./pet-proactive.js";
 import type { MimiProactiveAccess } from "../../shared/mimi-proactive-state.js";
 import type { DesktopPetProjectionSnapshot } from "./pet-state-aggregator.js";
 import { createPetSummaryStore } from "./pet-summary-store.js";
-import type {
-  MimiRecentExternalSession,
-  MimiRecentRange,
-} from "../../shared/mimi-recent-sessions.js";
 
 /** A brief's write-up is longer than a reply reading. */
 const BRIEF_MAX_TOKENS = 2_000;

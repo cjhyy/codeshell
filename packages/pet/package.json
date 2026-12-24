@@ -29,6 +29,10 @@
     "./disclosure": {
       "types": "./dist/index.disclosure.d.ts",
       "import": "./dist/index.disclosure.js"
+    },
+    "./browser": {
+      "types": "./dist/browser/index.d.ts",
+      "import": "./dist/browser/index.js"
     }
   },
   "files": [

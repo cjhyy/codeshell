@@ -4,7 +4,7 @@ import {
   MAX_PET_WORK_ITEM_ID_LENGTH,
   isPetFollowUpStateId,
   isPetWorkItemId,
-} from "../../shared/pet-work-item-id.js";
+} from "@cjhyy/code-shell-pet/browser";
 
 // Re-export the shared id contract so existing importers of this module keep working;
 // the pattern/limits live in shared/pet-work-item-id.ts to stay in sync with the renderer.

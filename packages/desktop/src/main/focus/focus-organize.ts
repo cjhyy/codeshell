@@ -20,7 +20,7 @@ import {
   type FocusSegment,
   type FocusTrigger,
   type FocusUnread,
-} from "../../shared/focus-log.js";
+} from "@cjhyy/code-shell-pet/browser";
 import { ExternalReplyError } from "../pet/pet-external-reply-model.js";
 import type { ReplyModel } from "../pet/pet-notice-reply-interpreter.js";
 import { askModels, ModelTimeoutError, SameModelSkipped } from "../pet/pet-proactive-models.js";

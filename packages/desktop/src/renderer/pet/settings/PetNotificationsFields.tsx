@@ -22,7 +22,7 @@ import {
   type PetNoticesState,
   type PetNotificationSettingsView,
   type PetProactiveStatus,
-} from "../../../shared/pet-notices";
+} from "@cjhyy/code-shell-pet/browser";
 
 const HH_MM = /^(?:[01]\d|2[0-3]):[0-5]\d$/u;
 

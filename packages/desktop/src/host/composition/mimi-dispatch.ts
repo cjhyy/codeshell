@@ -24,7 +24,7 @@ import {
   petChatModelKeyFromSettings,
   petPersonalizationFromSettings,
   petPersonaSettingValue,
-} from "../../shared/pet-settings.js";
+} from "@cjhyy/code-shell-pet/browser";
 import {
   parseExternalRuntimeModelKey,
   defaultSessionModelKeyFromSettings,

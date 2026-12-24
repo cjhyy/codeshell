@@ -5,14 +5,12 @@ import {
   type FocusExternalFailure,
   type FocusLogCall,
   type FocusLogResult,
-} from "../../shared/focus-log.js";
-import {
   focusWeekStart,
   type FocusWeekChoice,
   type FocusWeekFailure,
   type FocusWeekResult,
   type FocusWeekStatus,
-} from "../../shared/focus-week.js";
+} from "@cjhyy/code-shell-pet/browser";
 import { ExternalReplyError } from "../pet/pet-external-reply-model.js";
 import type { ReplyModel } from "../pet/pet-notice-reply-interpreter.js";
 import { askModels, ModelTimeoutError, SameModelSkipped } from "../pet/pet-proactive-models.js";

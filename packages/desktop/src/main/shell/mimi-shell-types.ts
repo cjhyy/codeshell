@@ -7,7 +7,7 @@ import type { BrowserWindow } from "electron";
 import type { AppRendererNavigation } from "../app-renderer-navigation.js";
 import type { PetSegmentClosureService } from "../pet/pet-segment-closure-service.js";
 import type { MimiReplyRender } from "../../shared/mimi-gateway-turn.js";
-import type { MimiChatEntryInput, MimiChatPatch } from "../../shared/mimi-chat.js";
+import type { MimiChatEntryInput, MimiChatPatch } from "@cjhyy/code-shell-pet/browser";
 import type { nativeMimiRecords } from "../desktop-host/mimi-records-client.js";
 import type { createPetFollowUpRules } from "../pet/pet-follow-up-rules.js";
 import type { NativeMimiScheduler } from "../desktop-host/mimi-scheduler-client.js";

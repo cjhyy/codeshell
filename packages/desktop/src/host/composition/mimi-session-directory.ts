@@ -20,7 +20,7 @@ import {
   recentRangeStart,
   type MimiRecentRange,
   type MimiRecentSource,
-} from "../../shared/mimi-recent-sessions.js";
+} from "@cjhyy/code-shell-pet/browser";
 import {
   discoverMimiExternalSessions,
   mimiExternalEvents,

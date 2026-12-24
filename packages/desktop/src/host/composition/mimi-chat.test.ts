@@ -11,7 +11,7 @@ import {
   mimiChatRows,
   type MimiChatChange,
   type MimiChatDeliveryUpdate,
-} from "../../shared/mimi-chat.js";
+} from "@cjhyy/code-shell-pet/browser";
 import { HostedMimiChat, mimiSegmentDivider } from "./mimi-chat.js";
 
 const roots: string[] = [];
