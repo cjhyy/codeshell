@@ -1,4 +1,5 @@
-import type { ChatAttachment } from "./channel.js";
+import type { ChannelMessage, ChatAttachment, MissingChatAttachment } from "./channel.js";
+import { raceAbort } from "./lifecycle.js";
 import type { PetChatInputAttachment } from "./protocol.js";
 
 export const DEFAULT_MAX_CHAT_ATTACHMENTS = 4;
@@ -10,6 +11,54 @@ export interface MaterializeChatAttachmentsOptions {
   maxAttachmentBytes?: number;
   maxTotalBytes?: number;
   timeoutMs?: number;
+}
+
+const MISSING_KIND_LABEL: Record<ChatAttachment["kind"], string> = {
+  image: "图片",
+  file: "文件",
+  audio: "音频",
+  video: "视频",
+};
+const MISSING_REASON_LABEL: Record<MissingChatAttachment["reason"], string> = {
+  "download-failed": "下载失败",
+  "too-large": "超过大小限制",
+  "too-many": "附件数量过多",
+};
+const MAX_LISTED_MISSING = 10;
+
+/** Message text plus a note naming the attachments that never arrived. */
+export function textWithMissingAttachments(
+  message: Pick<ChannelMessage, "text" | "missingAttachments">,
+): string {
+  const missing = message.missingAttachments ?? [];
+  if (missing.length === 0) return message.text;
+  const listed = missing
+    .slice(0, MAX_LISTED_MISSING)
+    .map(
+      ({ kind, name, reason }) =>
+        `${MISSING_KIND_LABEL[kind]}${name ? `「${name}」` : ""}（${MISSING_REASON_LABEL[reason]}）`,
+    )
+    .join("、");
+  const note = `[系统提示] 这条消息有 ${missing.length} 个附件未能收到：${listed}${
+    missing.length > MAX_LISTED_MISSING ? "等" : ""
+  }。请告知用户，如仍需要请重新发送。`;
+  return message.text.trim() ? `${message.text}\n\n${note}` : note;
+}
+
+/** Load one attachment until `signal` aborts, even when its loader ignores the signal. */
+export async function loadChatAttachment(
+  attachment: ChatAttachment,
+  signal: AbortSignal,
+): Promise<Uint8Array> {
+  let bytes: Uint8Array | undefined;
+  await raceAbort(
+    attachment.load(signal).then((loaded) => {
+      bytes = loaded;
+    }),
+    signal,
+  );
+  if (!bytes) throw new Error("附件下载超时");
+  return bytes;
 }
 
 /** Fetch lazy channel media under bounded count, per-file, total, and time limits. */
@@ -42,7 +91,9 @@ export async function materializeChatAttachments(
     ) {
       throw new Error(`附件 ${attachment.name ?? attachment.id} 超过大小限制`);
     }
-    const bytes = new Uint8Array(await attachment.load(AbortSignal.timeout(timeoutMs)));
+    const bytes = new Uint8Array(
+      await loadChatAttachment(attachment, AbortSignal.timeout(timeoutMs)),
+    );
     if (bytes.byteLength > maxAttachmentBytes) {
       throw new Error(`附件 ${attachment.name ?? attachment.id} 超过大小限制`);
     }

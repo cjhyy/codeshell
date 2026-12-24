@@ -3,7 +3,7 @@ import type { ChannelRunLifecycle } from "./channel.js";
 import * as lark from "@larksuiteoapi/node-sdk";
 import type { ChannelAdapter, ChannelMessageHandler, OutgoingMessage } from "./channel.js";
 import { BUILTIN_CHANNEL_CAPABILITIES, NotDeliveredError } from "./channel.js";
-import { dispatchSafely, waitForAbort } from "./lifecycle.js";
+import { waitForAbort } from "./lifecycle.js";
 import { OutgoingDeliveryTracker, outgoingAttachments, safeAttachmentName } from "./media.js";
 
 export interface LarkAdapterConfig {
@@ -57,9 +57,9 @@ export class LarkAdapter implements ChannelAdapter {
           event.sender.sender_id?.user_id ??
           event.sender.sender_id?.union_id;
         if ((!text && !attachment) || !sender) return;
-        // dispatchSafely so a rejected delivery never escapes the Lark event
-        // dispatcher callback as an unhandled rejection.
-        await dispatchSafely(handler, {
+        // The SDK catches a rejection here and answers Lark with a failure code,
+        // so an unsaved message is sent again instead of being acknowledged.
+        await handler({
           channel: this.channel,
           target: event.message.chat_id,
           senderId: sender,

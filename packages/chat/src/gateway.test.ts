@@ -207,6 +207,35 @@ describe("CodeShell remote command integration", () => {
     expect(wechat.capabilities?.outbound.idempotentSend).toBe(true);
   });
 
+  test("tells Mimi which attachments never arrived, even for a message without text", async () => {
+    const adapter = fakeAdapter();
+    const gateway = new ChatGateway({ adapters: [adapter] });
+    const observed: any[] = [];
+    gateway.use(
+      createMimiPetChat({
+        desktop: {
+          petChat: async (input) => {
+            observed.push(input);
+            return { text: "ok", petSessionId: "pet-1" };
+          },
+        },
+      }),
+    );
+    const missingAttachments = [
+      { kind: "image", name: "shot.png", reason: "download-failed" },
+      { kind: "file", reason: "too-large" },
+    ] as const;
+    await gateway.dispatch(adapter, { ...message("帮我看看"), missingAttachments });
+    await gateway.dispatch(adapter, { ...message(""), missingAttachments });
+    expect(observed).toHaveLength(2);
+    expect(observed[0].message.startsWith("帮我看看\n\n")).toBe(true);
+    for (const { message: text, attachments } of observed) {
+      expect(text).toContain("图片「shot.png」（下载失败）");
+      expect(text).toContain("文件（超过大小限制）");
+      expect(attachments).toBeUndefined();
+    }
+  });
+
   test("routes ordinary text and lazily downloaded media to Mimi Pet", async () => {
     const adapter = fakeAdapter();
     const staleTelegram = {

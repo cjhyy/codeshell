@@ -153,6 +153,13 @@ export interface ChatAttachment {
   load(signal?: AbortSignal): Promise<Uint8Array>;
 }
 
+/** An inbound attachment whose bytes could not be kept when the message was accepted. */
+export interface MissingChatAttachment {
+  kind: ChatAttachmentKind;
+  name?: string;
+  reason: "download-failed" | "too-large" | "too-many";
+}
+
 export interface ChannelMessage {
   channel: string;
   target: string;
@@ -161,6 +168,11 @@ export interface ChannelMessage {
   isDirectMessage?: boolean;
   text: string;
   attachments?: readonly ChatAttachment[];
+  /**
+   * Set by the durable inbox. Fixed once at admission, so every delivery of one
+   * message carries the same content.
+   */
+  missingAttachments?: readonly MissingChatAttachment[];
   messageId?: string;
   threadId?: string;
   metadata?: Readonly<Record<string, unknown>>;
