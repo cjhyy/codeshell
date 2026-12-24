@@ -175,9 +175,10 @@ export function createNoticeActionControls(deps: NoticeActionControlsDeps): Noti
       if (runtime === "external") {
         const external = deps.external();
         if (!external) throw new Error("external runtime service is unavailable");
-        if (!deps.externalState.hasSession(sessionId)) {
-          // Only a connected runtime takes the control. An ordinary message restores
-          // the runtime and resumes its paused Goal (`ExternalRuntimeGoals.start`).
+        if (fromOwner || !deps.externalState.hasSession(sessionId)) {
+          // Only a connected runtime takes the control, and it keeps the settings it runs with.
+          // An ordinary message starts the runtime with the Session's settings and resumes its
+          // paused Goal (`ExternalRuntimeGoals.start`).
           const live = liveGoal(await external.getGoal(sessionId));
           if (live?.goalId !== expected.goalId || live.revision !== expected.revision) return false;
           await submitExternal({
