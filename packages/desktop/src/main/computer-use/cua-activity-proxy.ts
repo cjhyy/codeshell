@@ -47,7 +47,7 @@ import {
 import type { CompanionNotice } from "./cua-activity-server.js";
 import { CuaNativeCursorBridge } from "./cua-native-cursor.js";
 import { pacedTyping } from "./paced-typing.js";
-import { RequestLookahead } from "./request-lookahead.js";
+import { RequestQueue } from "./request-queue.js";
 import { SnapshotTargets } from "./snapshot-targets.js";
 import {
   applicationTarget,
@@ -394,6 +394,13 @@ export async function* cuaWireParts(
   if (size) yield { bytes: Buffer.concat(chunks, size), inspect: true, overflow: false };
 }
 
+type AuthorizationAnswer = Awaited<ReturnType<CuaActivityChannel["authorize"]>>;
+
+/** One request in the queue; `resumed` once a person has answered for it. */
+interface QueuedRequest extends WirePart {
+  resumed?: { id: string; answer: AuthorizationAnswer };
+}
+
 function parsed(bytes: Buffer): unknown {
   try {
     return JSON.parse(bytes.toString("utf8"));
@@ -711,17 +718,41 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
   let turnDone = Promise.resolve();
   let completeTurn: (() => void) | undefined;
   let appOperation: { id: string; stillAllowed(): boolean } | undefined;
-  const requests = new RequestLookahead(cuaWireParts(process.stdin));
+  /** Calls a person is being asked about: authorization id → the client's request. */
+  const asked = new Map<string, { requestId: string | number; withdrawn: boolean }>();
+  /** The call being prepared; its client may give up before it is sent. */
+  let current: { requestId: string | number; cancelled: boolean } | undefined;
+  const withdraw = (id: string, call: { withdrawn: boolean }): void => {
+    call.withdrawn = true;
+    channel.releaseApp(id);
+  };
+  // The client's cancellation or exit takes a waiting request, and its question, back.
+  const requests = new RequestQueue<QueuedRequest>(cuaWireParts(process.stdin), (part) => {
+    if (!part) {
+      for (const [id, call] of asked) withdraw(id, call);
+      return;
+    }
+    if (!part.inspect || !part.bytes.includes("notifications/cancelled")) return;
+    const notice = record(parsed(part.bytes));
+    const requestId = record(notice?.params)?.requestId;
+    if (notice?.method !== "notifications/cancelled" || requestId === undefined) return;
+    if (current?.requestId === requestId) current.cancelled = true;
+    for (const [id, call] of asked) if (call.requestId === requestId) withdraw(id, call);
+    const gone = requests.drop(
+      (waiting) => waiting.inspect && toolCall(parsed(waiting.bytes))?.id === requestId,
+    );
+    for (const { resumed } of gone) if (resumed) channel.releaseApp(resumed.id);
+  });
   /** Ask the host for one application. While a person decides, the client is
-   * told so, and its cancellation or exit takes the question back. */
+   * told so and the call is parked; it comes back through `requests`. */
   const authorize = async (
-    id: string,
+    message: unknown,
     call: ToolCall,
+    id: string,
     target: Parameters<CuaActivityChannel["authorize"]>[1],
     session: string,
-  ): Promise<Awaited<ReturnType<CuaActivityChannel["authorize"]>> | "withdrawn"> => {
-    let withdrawn = false;
-    let progress: ReturnType<typeof setInterval> | undefined;
+  ): Promise<AuthorizationAnswer | "parked"> => {
+    const parked = Promise.withResolvers<"parked">();
     const answer = channel.authorize(id, target, session, call.name, () => {
       let sent = 0;
       const tell = () =>
@@ -737,28 +768,32 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
             },
           }),
         ).catch(() => {});
+      let progress: ReturnType<typeof setInterval> | undefined;
       if (call.progressToken !== undefined) {
         tell();
         progress = setInterval(tell, WAITING_PROGRESS_MS);
       }
-      void requests
-        .watch(answer, (part) => {
-          const arrived = part?.inspect ? record(parsed(part.bytes)) : undefined;
-          const cancelled =
-            arrived?.method === "notifications/cancelled" &&
-            record(arrived.params)?.requestId === call.id;
-          if (part && !cancelled) return;
-          withdrawn = true;
-          channel.releaseApp(id);
-        })
-        .catch(() => {});
+      const waiting = { requestId: call.id, withdrawn: false };
+      asked.set(id, waiting);
+      if (current?.cancelled) withdraw(id, waiting);
+      requests.park(
+        session,
+        answer.then((result) => {
+          clearInterval(progress);
+          asked.delete(id);
+          // The client no longer waits for an answer to this request.
+          if (waiting.withdrawn) return undefined;
+          return {
+            bytes: line(message),
+            inspect: true,
+            overflow: false,
+            resumed: { id, answer: result },
+          };
+        }),
+      );
+      parked.resolve("parked");
     });
-    try {
-      const result = await answer;
-      return withdrawn ? "withdrawn" : result;
-    } finally {
-      clearInterval(progress);
-    }
+    return Promise.race([parked.promise, answer]);
   };
   const beforeInput = async (
     call: ToolCall,
@@ -771,9 +806,11 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
       ? decision.reason
       : appOperation && !appOperation.stillAllowed()
         ? "host-unavailable"
-        : !userYielded
-          ? "user-in-target"
-          : undefined;
+        : current?.cancelled
+          ? "turn-ended"
+          : !userYielded
+            ? "user-in-target"
+            : undefined;
     if (!reason) return;
     await channel.notice({ kind: "refused", reason, pid: target?.pid });
     return refusalResponse(call.id, { allow: false, lane: decision.lane, reason });
@@ -809,10 +846,12 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
   });
   const incoming = (async () => {
     let discarding = false;
-    for await (const part of requests) {
+    for (;;) {
       // The pinned child dispatches requests serially. Waiting here does not
       // delay real work, and it makes the gate check happen at dispatch time.
       await turnDone;
+      const part = await requests.next();
+      if (!part) break;
       const endsLine = part.bytes[part.bytes.length - 1] === 10;
       if (!part.inspect) {
         // Too large to classify. Forward only when no hold of any kind applies.
@@ -839,6 +878,9 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
         bytes = line(rewritten);
       }
       const call = toolCall(message);
+      const session = call?.sessionIds.at(-1);
+      if (session && !part.resumed && requests.hold(session, part)) continue;
+      current = call && { requestId: call.id, cancelled: false };
       const inputStartedAt = performance.now();
       let aimed: WindowTarget | undefined;
       // Only protocol traffic and classified calls may cross the app grant boundary.
@@ -899,6 +941,7 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
           aimed.windowId ??= tracker.elementWindowId(call.args);
         if (aimed && observing) windows.watch(aimed);
         if (aimed && !(await holdForUser(call, aimed))) {
+          if (part.resumed) channel.releaseApp(part.resumed.id);
           const refusal = {
             allow: false as const,
             lane: inputLane(call.name, call.args),
@@ -912,26 +955,24 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
         await holdForeground(call, aimed);
         const decision = gateDecision(channel.gate(), call);
         if (!decision.allow) {
+          if (part.resumed) channel.releaseApp(part.resumed.id);
           // The character shows refusals of real input, not of tools never offered.
           if (decision.reason !== "tool-withheld" && decision.reason !== "tool-not-offered")
             enqueue(() => channel.notice({ kind: "refused", reason: decision.reason }));
           await write(process.stdout, line(refusalResponse(call.id, decision)));
           continue;
         }
-        const current = channel.gate();
+        const gate = channel.gate();
         const target = applicationTarget(call.name, call.args);
-        if (target !== null && (requiresAppGrants || current?.appGrants || !current)) {
-          const id = randomUUID();
-          const session = call.sessionIds.at(-1);
+        if (target !== null && (requiresAppGrants || gate?.appGrants || !gate)) {
+          const id = part.resumed?.id ?? randomUUID();
           const answer = !target
             ? "target-unresolved"
-            : !current?.appGrants
+            : !gate?.appGrants
               ? "host-unavailable"
-              : session
-                ? await authorize(id, call, target, session)
-                : "turn-ended";
-          // The client no longer waits for an answer to this request.
-          if (answer === "withdrawn") continue;
+              : (part.resumed?.answer ??
+                (session ? await authorize(message, call, id, target, session) : "turn-ended"));
+          if (answer === "parked") continue;
           const latest = gateDecision(channel.gate(), call);
           const reason = !latest.allow
             ? latest.reason

@@ -122,17 +122,24 @@ test("the question joins the Host's one list of waiting requests", async () => {
 });
 
 /** The real proxy process, socket server, grants and approval router; only the driver is fake. */
-async function chain(options: { timeoutMs?: number; allowed?: Set<ProtectedAppId> } = {}) {
+async function chain(
+  options: {
+    timeoutMs?: number;
+    allowed?: Set<ProtectedAppId>;
+    apps?: Record<string, string>;
+    identifyMs?: number;
+  } = {},
+) {
   const folder = mkdtempSync(join(tmpdir(), "cs-protected-"));
   cleanups.push(() => rmSync(folder, { recursive: true, force: true }));
   const f = approvals(options.timeoutMs);
   const gate = new InputGate();
   const grants = new ApplicationGrants(
-    async () => ({
-      bundle: "com.apple.Terminal",
-      path: "/Applications/Terminal.app",
-      requirement: "x",
-    }),
+    async ({ value }) => {
+      if (options.identifyMs) await Bun.sleep(options.identifyMs);
+      const bundle = options.apps?.[value] ?? (value === "77" ? "com.apple.Terminal" : undefined);
+      return { bundle: bundle ?? "com.apple.calculator", path: `/${value}.app`, requirement: "x" };
+    },
     {
       allowed: (app) => !!options.allowed?.has(app),
       confirm: confirmProtectedApp(() => f.router),
@@ -166,15 +173,15 @@ async function chain(options: { timeoutMs?: number; allowed?: Set<ProtectedAppId
   const messages: any[] = [];
   createInterface({ input: child.stdout }).on("line", (line) => messages.push(JSON.parse(line)));
   const send = (value: unknown) => void child.stdin.write(`${JSON.stringify(value)}\n`);
-  const act = (id: number) =>
+  const act = (id: number, pid = 77, session = "live") =>
     send({
       jsonrpc: "2.0",
       id,
       method: "tools/call",
       params: {
         name: "press_key",
-        arguments: { pid: 77, key: "Return" },
-        _meta: { "codeshell/sessionIds": ["child", "live"], progressToken: id },
+        arguments: { pid, key: "Return" },
+        _meta: { "codeshell/sessionIds": ["child", session], progressToken: id },
       },
     });
   const response = async (id: number) => {
@@ -307,3 +314,68 @@ test("a card outlasts the time a plain authorization may take", async () => {
   expect(f.click(requestId, { approved: true })).toBe(true);
   expect(typeof (await answer)).toBe("function");
 });
+
+test("a waiting card holds back only its own Session, not others on the same connection", async () => {
+  const c = await chain();
+  c.grants.begin("other");
+  c.act(1);
+  const first = await c.card();
+  c.act(2, 78);
+  c.act(3, 79, "other");
+  c.act(4, 77, "other");
+  await c.response(3);
+  // The same application stays with the call that is being asked about.
+  expect(await c.reason(4)).toBe("app-busy");
+  expect(c.driven()).toEqual([3]);
+  c.click(first.requestId, { approved: true });
+  await c.response(2);
+  expect(c.driven()).toEqual([3, 1, 2]);
+  expect(c.requests()).toHaveLength(1);
+}, 20_000);
+
+test("two Sessions can be asked at once, and each answer runs its own call", async () => {
+  const c = await chain({ apps: { 80: "com.googlecode.iterm2" } });
+  c.grants.begin("other");
+  c.act(1);
+  const first = await c.card();
+  c.act(2, 80, "other");
+  const second = await c.card(1);
+  expect(second.sessionId).toBe("other");
+  c.click(second.requestId, { approved: true });
+  await c.response(2);
+  c.click(first.requestId, { approved: false });
+  expect(await c.reason(1)).toBe("protected-app-denied");
+  expect(c.driven()).toEqual([2]);
+}, 20_000);
+
+test("a call its caller gave up on while queued behind a card never runs", async () => {
+  const c = await chain();
+  c.act(1);
+  const { requestId } = await c.card();
+  c.act(2, 78);
+  c.act(3, 78);
+  c.send({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: 2 } });
+  await Bun.sleep(100);
+  c.click(requestId, { approved: false });
+  await c.response(3);
+  expect(c.driven()).toEqual([3]);
+}, 20_000);
+
+test("a call taken back while its application is looked up neither asks nor runs", async () => {
+  const c = await chain({ identifyMs: 250 });
+  c.act(9, 79);
+  await c.response(9);
+  for (const [id, pid] of [
+    [1, 77],
+    [2, 78],
+  ] as const) {
+    c.act(id, pid);
+    await Bun.sleep(100);
+    c.send({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: id } });
+    await Bun.sleep(400);
+    expect(c.router.pendingCount).toBe(0);
+  }
+  c.act(3, 79);
+  await c.response(3);
+  expect(c.driven()).toEqual([9, 3]);
+}, 20_000);

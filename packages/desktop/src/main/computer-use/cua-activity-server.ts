@@ -233,6 +233,12 @@ export interface CuaActivityServerOptions {
   onConnections?(count: number): void;
 }
 
+interface HostedOperation {
+  op: string;
+  withdrawn: AbortController;
+  asked?: boolean;
+}
+
 const OPEN_GATE: InputGateState = { version: 0, userActive: false, cancelledSessions: [] };
 
 /** Content-free local channel. Activity flows in for presentation; the input
@@ -264,7 +270,9 @@ export async function createCuaActivityServer(
   const server = createServer((socket) => {
     sockets.add(socket);
     const lifetime = new AbortController();
-    const operations = new Map<string, { op: string; withdrawn: AbortController }>();
+    // One at a time, except those a person was asked about: they may take
+    // minutes, and other Sessions share this connection.
+    const operations = new Map<string, HostedOperation>();
     const active = new Map<string, CompanionOperation>();
     let buffer = "";
     let queue = Promise.resolve();
@@ -333,13 +341,15 @@ export async function createCuaActivityServer(
             input.session.length > 160 ||
             (input.action !== undefined &&
               (typeof input.action !== "string" || !/^[a-z][a-z0-9_]{0,63}$/.test(input.action))) ||
-            operations.size ||
+            operations.size >= 64 ||
+            [...operations.values()].some(({ asked }) => !asked) ||
             lifetime.signal.aborted
           )
             return socket.destroy();
           const op = randomBytes(24).toString("hex");
           const withdrawn = new AbortController();
-          operations.set(id, { op, withdrawn });
+          const operation: HostedOperation = { op, withdrawn };
+          operations.set(id, operation);
           const authority = options.grants;
           void authority
             .authorize(
@@ -350,6 +360,7 @@ export async function createCuaActivityServer(
               {
                 ...(typeof input.action === "string" ? { action: input.action } : {}),
                 onWaiting: () => {
+                  operation.asked = true;
                   if (!socket.destroyed)
                     socket.write(JSON.stringify({ id, phase: "authorizeWaiting" }) + "\n");
                 },

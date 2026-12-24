@@ -75,7 +75,8 @@ phone, an IM reply and an automatic answer cannot. "Once" covers one call.
 "This session" is kept in memory until the Session is archived or deleted, or
 the app quits. The call waits up to ten minutes and tells its caller so with MCP
 progress messages; a stop, a cancelled call or a lost caller takes the card
-back. Settings has one switch per protected application, all off by default,
+back. Sessions of one project share a proxy: the asked call and the later calls
+of its own Session wait, other Sessions go on. Settings has one switch per protected application, all off by default,
 read again for every call. Allowing CodeShell itself lets the AI press its own
 approval buttons, so later cards no longer protect anything.
 
