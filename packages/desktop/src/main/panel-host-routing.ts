@@ -92,6 +92,17 @@ export class PanelHostWindowRoutes {
     return false;
   }
 
+  /**
+   * The window a worker's request for a person is sent to: its Session's owner.
+   * No other window can answer it. For an unowned Session the Desktop Host
+   * tells the windows showing it to read their own pending list.
+   */
+  recipients<T extends PanelHostWindowRoute>(sessionId: unknown, windows: Iterable<T>): T[] {
+    if (typeof sessionId !== "string") return [];
+    const { window } = this.resolve(sessionId, windows);
+    return window ? [window] : [];
+  }
+
   resolve<T extends PanelHostWindowRoute>(
     sessionId: string,
     windows: Iterable<T>,

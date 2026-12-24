@@ -1,7 +1,10 @@
-import type { DesktopHostIdentity } from "../../shared/desktop-host-protocol.js";
+import type {
+  DesktopHostIdentity,
+  DesktopHostRevocation,
+} from "../../shared/desktop-host-protocol.js";
 
 export class HostRevokedError extends Error {
-  constructor() {
+  constructor(readonly reason: DesktopHostRevocation = "access_denied") {
     super("Desktop Host authority was revoked");
   }
 }
@@ -83,6 +86,11 @@ export class HostSessionAuthority {
     return !!entry && entry.owner === webContentsId && !entry.deleting;
   }
 
+  /** Nobody owns this Session and no shared view exposes it to every window. */
+  viewersDecide(sessionId: string): boolean {
+    return this.isUnowned(sessionId) && !this.streamViews.has(sessionId);
+  }
+
   setStreamView(sessionId: string, enabled: boolean): void {
     if (this.streamViews.has(sessionId) === enabled) return;
     for (const candidate of this.admissions.get(sessionId) ?? []) candidate.current = false;
@@ -123,14 +131,15 @@ export class HostSessionAuthority {
   }
 
   captureSessionV2Read(sessionId: string, windowId: number) {
-    if (!this.allowsSessionV2Read(sessionId, windowId)) throw new HostRevokedError();
+    if (!this.allowsSessionV2Read(sessionId, windowId))
+      throw new HostRevokedError(this.refusal(sessionId));
     let group = this.sessionReads.get(sessionId);
     if (!group) this.sessionReads.set(sessionId, (group = new Set()));
     const read = { windowId, current: true };
     group.add(read);
     return {
       assertCurrent: () => {
-        if (!read.current) throw new HostRevokedError();
+        if (!read.current) throw new HostRevokedError("session_changed");
       },
       release: () => {
         read.current = false;
@@ -144,10 +153,10 @@ export class HostSessionAuthority {
     const view = this.streamViews.get(sessionId);
     if (!view) return this.grant(sessionId, webContentsId);
     const state = this.sessions.get(sessionId);
-    if (state?.deleting) throw new HostRevokedError();
+    if (state?.deleting) throw new HostRevokedError("session_deleting");
     return () => {
       if (this.streamViews.get(sessionId) !== view || this.sessions.get(sessionId) !== state)
-        throw new HostRevokedError();
+        throw new HostRevokedError("session_changed");
     };
   }
 
@@ -156,7 +165,7 @@ export class HostSessionAuthority {
     if (claimed) {
       const assertCurrent = this.grant(sessionId, webContentsId);
       if (!externalRelease) return { historical: false, assertCurrent };
-    } else if (this.streamViews.has(sessionId)) throw new HostRevokedError();
+    } else if (this.streamViews.has(sessionId)) throw new HostRevokedError("session_unowned");
     const candidate = { owner: webContentsId, claimed, current: true, externalRelease };
     let group = this.admissions.get(sessionId);
     if (!group) this.admissions.set(sessionId, (group = new Set()));
@@ -164,7 +173,7 @@ export class HostSessionAuthority {
     return {
       historical: !claimed,
       assertCurrent: () => {
-        if (!candidate.current) throw new HostRevokedError();
+        if (!candidate.current) throw new HostRevokedError("session_changed");
       },
       release: () => {
         candidate.current = false;
@@ -191,7 +200,7 @@ export class HostSessionAuthority {
    * decides this custody; ownership, deletion and view changes still end it.
    */
   captureUnownedRun(sessionId: string) {
-    if (this.sessions.has(sessionId)) throw new HostRevokedError();
+    if (this.sessions.has(sessionId)) throw new HostRevokedError(this.refusal(sessionId));
     return this.historicalLease(sessionId);
   }
 
@@ -203,7 +212,8 @@ export class HostSessionAuthority {
     return {
       historical: true,
       assertCurrent: () => {
-        if (released || this.historicalReads.get(sessionId) !== lease) throw new HostRevokedError();
+        if (released || this.historicalReads.get(sessionId) !== lease)
+          throw new HostRevokedError("session_changed");
       },
       release: () => {
         if (released) return;
@@ -217,11 +227,17 @@ export class HostSessionAuthority {
   grant(sessionId: string, webContentsId: number): () => void {
     const observed = this.sessions.get(sessionId);
     if (!observed || observed.owner !== webContentsId || observed.deleting) {
-      throw new HostRevokedError();
+      throw new HostRevokedError(this.refusal(sessionId));
     }
     return () => {
-      if (this.sessions.get(sessionId) !== observed) throw new HostRevokedError();
+      if (this.sessions.get(sessionId) !== observed) throw new HostRevokedError("session_changed");
     };
+  }
+
+  private refusal(sessionId: string) {
+    const entry = this.sessions.get(sessionId);
+    if (entry?.deleting) return "session_deleting";
+    return entry?.owner == null ? "session_unowned" : "other_owner";
   }
 }
 
@@ -317,7 +333,7 @@ export class HostPortAuthority {
         ? undefined
         : this.sessions.grant(sessionId, this.identity.webContentsId);
     const assertCurrent = () => {
-      if (this.lifetime.signal.aborted) throw new HostRevokedError();
+      if (this.lifetime.signal.aborted) throw new HostRevokedError("document_revoked");
       assertSession?.();
     };
     assertCurrent();

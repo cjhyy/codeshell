@@ -706,7 +706,12 @@ export function useHostSubscriptions({
       if (live.length > 1) return "ambiguous";
       return live.length === 1 ? live : [keyOf(undefined, env.requestId)];
     };
-    const retireApproval = (key: string, env: ApprovalResolvedEnvelope): void => {
+    /** `withdrawn`: no longer listed for this window, though it may still be waiting. */
+    const retireApproval = (
+      key: string,
+      env: ApprovalResolvedEnvelope,
+      withdrawn = false,
+    ): void => {
       const { sessionId, requestId } = approvalIdentityParts(key);
       const deadline = approvalDeadlines.get(key);
       if (deadline !== undefined) clearTimeout(deadline);
@@ -746,7 +751,10 @@ export function useHostSubscriptions({
           type: "ask_user_answered",
           bucket: questionBucket,
           requestId,
-          answer: env.answer ?? serverResolvedQuestionLabel(origin, env, t),
+          answer: withdrawn
+            ? t("msg.ask.withdrawn")
+            : (env.answer ?? serverResolvedQuestionLabel(origin, env, t)),
+          ...(withdrawn && { withdrawn }),
         });
       }
       pendingQuestionBuckets.delete(key);
@@ -775,6 +783,7 @@ export function useHostSubscriptions({
     const offApprovalResolved = window.codeshell.onApprovalResolved(handleApprovalResolved);
     // Subscribe first so a decision made while the read is in flight wins over
     // an older snapshot. Use the same routing and permission path as live events.
+    let announceRestored = false;
     const restoreApprovals = () => {
       const generation = ++restoreGeneration;
       resolvedDuringRestore.clear();
@@ -793,12 +802,14 @@ export function useHostSubscriptions({
             const pendingQuestions = new Set(questionsDuringRestore);
             const authoritative = new Set([...liveDuringRestore, ...pending.map(approvalKey)]);
             for (const key of [...pendingApprovalIdsRef.current]) {
-              if (!authoritative.has(key)) retireApproval(key, approvalIdentityParts(key));
+              if (!authoritative.has(key)) retireApproval(key, approvalIdentityParts(key), true);
             }
             for (const env of pending) {
               // A Core worker exit invalidates only its own snapshot entries.
               if (approvalRestoreActive || env.source === "external-runtime") {
+                const known = pendingApprovalIdsRef.current.has(approvalKey(env));
                 handleApproval(env, true);
+                if (announceRestored && !known) playThemeSound("approval", env.requestId);
                 if (
                   env.request.toolName === "__ask_user__" &&
                   !settledBy(resolvedDuringRestore, env.sessionId, env.requestId)
@@ -822,11 +833,16 @@ export function useHostSubscriptions({
           .finally(() => {
             if (restoreGeneration !== generation) return;
             restoringApprovals = false;
+            announceRestored = false;
             resolvedDuringRestore.clear();
           });
       } else restoringApprovals = false;
     };
     restoreApprovals();
+    const offApprovalsChanged = window.codeshell.onApprovalsChanged?.(({ requested }) => {
+      announceRestored ||= requested;
+      restoreApprovals();
+    });
     let previousHostStatus: string | undefined;
     const offHostReconnect = window.codeshell.onDesktopHostStatus?.((status) => {
       if (previousHostStatus && status !== previousHostStatus) {
@@ -915,6 +931,7 @@ export function useHostSubscriptions({
       offMobileSession();
       offPetDelegationSession();
       offApproval();
+      offApprovalsChanged?.();
       offApprovalResolved();
       offHostReconnect?.();
 

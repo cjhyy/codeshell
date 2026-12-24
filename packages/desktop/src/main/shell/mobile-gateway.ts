@@ -74,6 +74,7 @@ import { dlog } from "../desktop-logger.js";
 import type { GatewayControlEventInput } from "../im-gateway-control-server.js";
 import type { PanelAppBridge } from "../panel-app-bridge.js";
 import type { createDesktopHost } from "../desktop-host/main.js";
+import { logRevocation } from "../desktop-host/revocation-log.js";
 
 type WebService = Parameters<typeof createDesktopWebService>[0];
 type MobileShellOptions = Required<
@@ -233,7 +234,16 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
               );
               selection.assertCurrent();
               return reply;
-            } catch {
+            } catch (error) {
+              logRevocation({
+                source: "phone_queue",
+                method,
+                reason:
+                  lifetime.aborted || (error as { name?: unknown } | null)?.name === "AbortError"
+                    ? "document_revoked"
+                    : "access_denied",
+                sessionId: parsed.data.sessionId,
+              });
               return { error: { code: -32010, message: "Session write authority unavailable" } };
             }
           }

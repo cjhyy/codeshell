@@ -160,6 +160,7 @@ import {
   isRpcRequest,
   isRpcResponse,
 } from "../../shared/desktop-host-protocol.js";
+import { failedCommand } from "./revocation-log.js";
 import { DesktopSessionListVisibility } from "./session-list-visibility.js";
 import {
   DesktopHostServer,
@@ -411,7 +412,7 @@ try {
   console.error("[desktop-host] pending request recovery failed", error);
 }
 const approvals = new HostApprovalState(
-  (id, owner) => server?.allows(id, owner) ?? false,
+  (id, window) => server?.answers(id, window) ?? false,
   Date.now,
   liveDecisions,
   {
@@ -421,6 +422,7 @@ const approvals = new HostApprovalState(
       console.warn("[desktop-host] private approval no longer available");
     }),
   },
+  (id) => server?.approvalRequested(id),
 );
 const decisionLog = kernelDecisionLog(storage, (decision) => approvals.logEntry(decision));
 // Native lifecycle retains the verified roots across Host restarts for its periodic sweep.
@@ -1253,8 +1255,7 @@ parent.on("message", ({ data, ports }) => {
           contextForks(sessionReads, creation, sessionReadHostId),
           sessionReads.commands,
           sessionReads,
-          (sessionId, requestId) =>
-            liveDecisions.decisions.find(sessionId, requestId)?.kind === "question",
+          (id, window) => server!.answers(id, window),
         ),
         ["agent/pendingApprovals", approvals.method] as const,
         ...outputMethods(
@@ -1270,6 +1271,7 @@ parent.on("message", ({ data, ports }) => {
       runtimeBindings(sessionReadHostId, (options) => catalog.list(options), runtimeDirectory,
         externalRuntimeEnabled, id => runtimeControl?.view(id),
         (id, caller, input) => runtimeControl?.append(id, caller, input) ?? Promise.resolve("stale")),
+      (id) => approvals.waiting(id),
     );
     // The Host-owned no-repo root is the unassigned project's only grant. Make
     // it before reporting ready, so a first read waits for it instead of
@@ -1406,10 +1408,15 @@ parent.on("message", ({ data, ports }) => {
             error:
               error instanceof WorkerCommandError
                 ? error.rpcError
-                : {
-                    code: error instanceof InvalidParams ? -32602 : -32010,
-                    message: error instanceof Error ? error.message : "Command unavailable",
-                  },
+                : error instanceof InvalidParams
+                  ? { code: -32602, message: error.message }
+                  : failedCommand(error, {
+                      source: "legacy_host",
+                      method: isDesktopAgentMethod(method) ? method : "unknown",
+                      requestId: data.id,
+                      sessionId: (params as { sessionId?: unknown } | undefined)?.sessionId,
+                      ...(isDesktopHostIdentity(caller) && { identity: caller }),
+                    }),
           });
       },
     );

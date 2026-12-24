@@ -305,8 +305,14 @@ test("a replaced document and a failed dispatch keep the same distinction", asyn
   calls.get("agent/run:a")!.sent();
   bind(1, 2); // A reload replaces the document that owned these requests.
   await settle();
-  expect(old.reply(1)?.error?.data).toEqual({ delivery: "unknown" });
-  expect(old.reply(2)?.error?.data).toEqual({ delivery: "not_sent" });
+  expect(old.reply(1)?.error?.data).toEqual({
+    delivery: "unknown",
+    reason: "document_replaced",
+  });
+  expect(old.reply(2)?.error?.data).toEqual({
+    delivery: "not_sent",
+    reason: "document_replaced",
+  });
 
   const port = bind(1, 3);
   port.request(3, "agent/cancel", { sessionId: "a" });
@@ -328,7 +334,7 @@ test("a replaced document and a failed dispatch keep the same distinction", asyn
   expect(port.reply(5)?.error).toEqual({ code: -32602, message: "Nothing to unsteer" });
 });
 
-test("non-command reads and session v2 input keep their existing revocation reply", async () => {
+test("non-command reads and session v2 input report a revocation without a delivery state", async () => {
   const hold = { sessionId: () => "a", run: () => new Promise(() => {}) };
   const server = new DesktopHostServer(
     "test",
@@ -352,6 +358,7 @@ test("non-command reads and session v2 input keep their existing revocation repl
     expect(port.reply(id)?.error).toEqual({
       code: DesktopHostErrors.revoked,
       message: "Desktop Host authority was revoked",
+      data: { reason: "session_changed" },
     });
 });
 
@@ -411,10 +418,10 @@ test("a Session's run and steer reach the worker in order, and Stop overtakes a 
   expect(sent).toEqual(["agent/steer:b", "agent/cancel:a", "agent/steer:a"]);
 });
 
-test("a window answers a waiting question of a visible Session no window owns", async () => {
+test("only a window showing an unowned Session answers its request", async () => {
   // Mimi starts Work Sessions without a window; opening one does not claim it.
   const sessions = new HostSessionAuthority();
-  const kinds: Record<string, "question" | "approval"> = { ask: "question", tool: "approval" };
+  const showing = new Set([1]);
   const sent: string[] = [];
   const methods = ingressMethods(
     async (request, _current, beforeDispatch) => {
@@ -427,7 +434,7 @@ test("a window answers a waiting question of a visible Session no window owns", 
     undefined,
     undefined,
     undefined,
-    (_sessionId, requestId) => kinds[requestId] === "question",
+    (sessionId, windowId) => sessions.viewersDecide(sessionId) && showing.has(windowId),
   );
   const call = async (method: string, sessionId: string, requestId: string, windowId = 1) => {
     const port = new HostPortAuthority(
@@ -447,9 +454,8 @@ test("a window answers a waiting question of a visible Session no window owns", 
   const delivered = ["agent/approve:pet-work-1:ask", "agent/approvalKeepWaiting:pet-work-1:ask"];
   expect(sent).toEqual(delivered);
 
-  // Tool approvals, ended questions, hidden Sessions and other controls still need the owner.
-  await expect(call("agent/approve", "pet-work-1", "tool")).rejects.toThrow("revoked");
-  await expect(call("agent/approve", "pet-work-1", "gone")).rejects.toThrow("revoked");
+  // Other windows, hidden Sessions and other controls stay refused.
+  await expect(call("agent/approve", "pet-work-1", "ask", 3)).rejects.toThrow("revoked");
   await expect(call("agent/approve", "secret", "ask")).rejects.toThrow("revoked");
   await expect(call("agent/cancel", "pet-work-1", "ask")).rejects.toThrow("revoked");
   sessions.setOwner("pet-work-1", 2);
