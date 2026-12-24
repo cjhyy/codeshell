@@ -282,12 +282,12 @@ export function writeSessionMeta(
     const context = readContext(db, target.sessionId);
     const selection = team === undefined ? context.team : team;
     const source = modelSource === undefined ? context.modelSource : modelSource;
-    const contextChanged =
-      context.team?.id !== selection?.id ||
-      context.team?.role !== selection?.role ||
-      context.modelSource !== (source ?? undefined);
-    // A name or a pin does not change what a prepared turn runs with.
-    if (contextChanged || after.archivedAt !== before.archivedAt)
+    const teamChanged =
+      context.team?.id !== selection?.id || context.team?.role !== selection?.role;
+    const contextChanged = teamChanged || context.modelSource !== (source ?? undefined);
+    // A name, a pin or the label of where the model came from does not change what a
+    // prepared turn runs with. The model itself is a setting and moves the revision there.
+    if (teamChanged || after.archivedAt !== before.archivedAt)
       advanceSessionRevision(db, target.sessionId);
     if (contextChanged)
       db.run("INSERT OR REPLACE INTO session_meta_context VALUES (?,?,?,?)", [
