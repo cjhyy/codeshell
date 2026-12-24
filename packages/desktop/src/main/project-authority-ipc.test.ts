@@ -1,8 +1,18 @@
 import { describe, expect, test } from "bun:test";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createWorktree, lockWorktree } from "@cjhyy/code-shell-capability-coding/git";
+import { SessionManager } from "@cjhyy/code-shell-core";
 import {
   registerProjectAuthorityIpc,
   type ProjectAuthorityIpcDependencies,
 } from "./project-authority-ipc.js";
+import {
+  __setSessionWorkspaceServiceSessionManagerForTests,
+  switchSessionWorkspaceForUi,
+} from "./session-workspace-service.js";
 
 const expectedChannels = [
   "projectRegistry:list",
@@ -92,5 +102,45 @@ describe("project authority IPC registration", () => {
     expect(result).toBe(project);
     expect(sent).toEqual([{ channel: "projectRegistry:changed", payload: [project] }]);
     expect(mobileBroadcasts()).toBe(1);
+  });
+
+  test("a refused worktree deletion still tells the windows the Session moved to main", async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "cs-authority-ipc-")));
+    const repo = join(root, "repo");
+    mkdirSync(repo);
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: repo });
+    git("init", "-q");
+    git(
+      ...["-c", "user.name=t", "-c", "user.email=t@t.t"],
+      ...["commit", "-q", "--allow-empty", "-m", "init"],
+    );
+    const manager = new SessionManager(join(root, "sessions"));
+    __setSessionWorkspaceServiceSessionManagerForTests(manager);
+    try {
+      manager.create(repo, "m", "p", "locked-cleanup");
+      const wt = await createWorktree(repo, "locked", "locked-cleanup");
+      await switchSessionWorkspaceForUi("locked-cleanup", repo, wt.worktreePath);
+      lockWorktree(wt.worktreePath, "busy");
+      const { dependencies, handlers, sent } = harness();
+      registerProjectAuthorityIpc(dependencies);
+
+      await expect(
+        handlers.get("workspace:cleanup")!(
+          { sender: { id: 1 } },
+          ...["locked-cleanup", repo, wt.worktreePath, "discard"],
+        ),
+      ).rejects.toThrow(/locked/);
+
+      expect(manager.getSessionWorkspace("locked-cleanup")?.root).toBe(repo);
+      expect(sent).toEqual([
+        {
+          channel: "workspace:changed",
+          payload: { sessionId: "locked-cleanup", workspace: { root: repo, kind: "main" } },
+        },
+      ]);
+    } finally {
+      __setSessionWorkspaceServiceSessionManagerForTests(undefined);
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });
