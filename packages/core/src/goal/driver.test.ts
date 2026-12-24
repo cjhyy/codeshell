@@ -89,3 +89,16 @@ describe("Goal driver", () => {
     expect(isGoalCutOff(asking)).toBe(false);
   });
 });
+
+test("a clock set forward does not make this process look like one from before a reboot", () => {
+  const written = currentGoalDriver(true);
+  const later = written.atMs + 100 * 365 * 24 * 60 * 60_000;
+  const clock = spyOn(Date, "now").mockImplementation(() => later);
+  try {
+    expect(goalDriverAlive(decodeGoalDriver(JSON.parse(JSON.stringify(written))))).toBe(true);
+    // The same pid in a record this process never wrote is still from before the reboot.
+    expect(goalDriverAlive({ ...written, atMs: written.atMs - 1 })).toBe(false);
+  } finally {
+    clock.mockRestore();
+  }
+});

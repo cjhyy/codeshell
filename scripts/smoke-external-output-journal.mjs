@@ -119,6 +119,7 @@ function createService(onEvent = () => {}) {
     featureFlags: () => ({ external_agent_runtime: true, external_host_tools: true }),
     registerSession: () => {},
     releaseSession: () => {},
+    ownerAlive: (id) => windows.some((window) => window.webContents.id === id),
     readMainAuthority: () => ({ projectTrusted: true }),
     prepareCodexLaunch: async () => ({ command: join(bin, "codex"), env: process.env }),
     emit: (sessionId, event) => {
@@ -169,7 +170,7 @@ for (const kind of ["codex", "claude-code"]) {
   try {
     await start(service, id, kind);
     const before = turns();
-    await assert.rejects(service.send(id, "wrong window", 88), /another window/);
+    await assert.rejects(service.send(id, "closed window", 99), /window is closed/);
     assert.equal(turns(), before);
     const input = {
       text: "synthetic input",
