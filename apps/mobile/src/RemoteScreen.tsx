@@ -135,8 +135,8 @@ export function RemoteScreen({
   const [mode, chooseMode] = useDisplayPreference("grouping");
   // useRemoteApp needs the drawer source before this render can name its identity, so
   // the source comes from the identity confirmed by the previous commit (set below).
-  // Any change of identity passes through a render where it is not authorized, which
-  // resets this to undefined first: a new computer never sees another one's choices.
+  // It stays through a lost connection. After a change of identity `display` below
+  // ignores it until it matches: a new computer never sees another one's choices.
   const [pairedOwner, setPairedOwner] = useState<string>();
   const paired = usePairedDisplay(pairedOwner);
   // Without a verified identity the drawer keeps its choice for this connection only,
@@ -221,12 +221,14 @@ export function RemoteScreen({
     environmentId,
     authority,
   );
+  // A lost connection keeps the identity, and with it everything on the screen.
+  // Another device, a sign-out or a revocation ends it.
   const authorized =
-    app.status === "online" &&
+    (app.status === "online" || !!authority) &&
     !app.accountAccessRequired &&
     app.workSessionRead?.status !== "denied" &&
     app.workSessionRead?.status !== "upgrade";
-  // Replace the whole read scope on disconnect, even if the origin stays the same.
+  // Another identity gets its own read scope, even if the origin stays the same.
   const api = useMemo(
     () => workbenchApi(origin, new DisplayStore(authorized ? owner : undefined)),
     [origin, owner, authorized],
@@ -393,8 +395,8 @@ export function RemoteScreen({
     const previous = previousAuthority.current;
     previousAuthority.current = authority;
     if (!previous || authority === previous) return;
-    // A new pairing may reuse both session and project ids. A normal reconnect
-    // preserves draftAuthority and must leave pending input and selection alone.
+    // A new pairing may reuse both session and project ids. A lost connection
+    // and a reconnect preserve draftAuthority and must leave pending input and selection alone.
     pendingModel.current = undefined;
     setSelection(undefined);
     setPage({ kind: "home" });

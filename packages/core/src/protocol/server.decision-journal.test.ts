@@ -75,7 +75,10 @@ async function fixture(runId?: string) {
         .filter((event) =>
           ["approval_requested", "approval_resolved", "question_closed"].includes(event.type),
         ),
-    approval: (toolName = "Bash", options?: { origin?: { toolCallId?: string } }) =>
+    approval: (
+      toolName = "Bash",
+      options?: import("../tool-system/permission.js").ApprovalRequestOptions,
+    ) =>
       (server as any).requestApprovalFromClient(
         { ...request, toolName },
         router.current(sessionId)!,
@@ -201,6 +204,41 @@ test("stopping the Session ends a recorded approval once, as cancelled by the ho
     ["approval_requested", undefined, undefined],
     ["approval_resolved", "cancelled", { kind: "host" }],
   ]);
+});
+
+test("a background worker's prompt keeps its launching run and survives stopping another turn", async () => {
+  const f = await fixture("run-2");
+  const worker = new AbortController();
+  const background = f.approval("Claude Code Bash", {
+    signal: worker.signal,
+    origin: { runId: "run-1", detached: true },
+  });
+  const own = f.approval();
+  const [late, current] = f.requests();
+  expect(late).toMatchObject({ runId: "run-1", item: { turnId: "run-1" } });
+  expect(current).toMatchObject({ runId: "run-2" });
+  // The recorded text says what the command is, not only which tool asked.
+  expect(f.history()[0]!.action).toContain("placeholder");
+
+  (f.server as any).cancelSessionApprovals(f.session, { keepDetached: true });
+  expect(await own).toMatchObject({ approved: false, failure: "cancelled" });
+  expect([...f.session.pendingApprovals.keys()]).toEqual([late.requestId]);
+  await f.decide(late, { approved: true }, "desktop");
+  expect(await background).toMatchObject({ approved: true });
+
+  // Its worker ending withdraws it, and so does closing the Session.
+  const gone = f.approval("Claude Code Bash", {
+    signal: worker.signal,
+    origin: { detached: true },
+  });
+  worker.abort();
+  expect(await gone).toMatchObject({ approved: false, failure: "cancelled" });
+  const closing = f.approval("Claude Code Bash", {
+    signal: new AbortController().signal,
+    origin: { detached: true },
+  });
+  (f.server as any).cancelSessionApprovals(f.session, { failure: "session_closed" });
+  expect(await closing).toMatchObject({ approved: false, failure: "session_closed" });
 });
 
 test("a deadline is recorded as expired by timeout, and each end only once", () => {

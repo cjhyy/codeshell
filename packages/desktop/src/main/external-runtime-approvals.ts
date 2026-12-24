@@ -146,6 +146,8 @@ interface Pending {
   resolve: (decision: ExternalApprovalDecision) => void;
   timer: ReturnType<typeof setTimeout>;
   signal?: AbortSignal;
+  /** Asked by background work that outlives the turn. */
+  detached?: true;
   withdraw(): void;
 }
 
@@ -236,10 +238,12 @@ export class ExternalRuntimeApprovals {
     { reportFailure, ...request }: ExternalApprovalRequest,
     /**
      * `signal`: abort withdraws the prompt (its asker, a delegated worker, ended).
+     * `detached`: a background worker asks, so only `signal` or the Session's end does that.
      * `runtime`: the runtime start that asked, named in the approval log.
      */
     options?: {
       signal?: AbortSignal;
+      detached?: boolean;
       runtime?: ExternalApprovalRuntime;
       promptOrigin?: ExternalPromptOrigin;
     },
@@ -297,6 +301,7 @@ export class ExternalRuntimeApprovals {
         resolve,
         timer,
         signal,
+        ...(options?.detached && signal ? { detached: true as const } : {}),
         withdraw,
       });
       // Delivery and requested observers may synchronously settle or withdraw this prompt.
@@ -405,12 +410,14 @@ export class ExternalRuntimeApprovals {
   /**
    * Deny and clear every prompt for a session. Called when the session stops:
    * the runtime is gone, so nothing can consume the answer, and leaving the
-   * promises pending would hold the tool calls open indefinitely.
+   * promises pending would hold the tool calls open indefinitely. With
+   * `keepDetached` only a turn stopped: background workers still wait.
    */
-  cancelSession(sessionId: string): void {
+  cancelSession(sessionId: string, options?: { keepDetached?: boolean }): void {
     for (const entry of this.pending.snapshot()) {
       const { requestId } = entry;
       if (entry.sessionId !== sessionId) continue;
+      if (options?.keepDetached && entry.detached) continue;
       this.finish(
         requestId,
         { approved: false, reason: "session closed before the prompt was answered" },

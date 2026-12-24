@@ -37,6 +37,7 @@ export function useWorkbenchRecovery(
     Flags & { sessionId: string; hello: typeof hello; projectId: string | null }
   >();
   const [applying, setApplying] = useState<string>();
+  const failed = phase === "failed";
   useLayoutEffect(() => {
     if (!sessionId || !alias || !client || !hello) return;
     let current = true;
@@ -52,7 +53,11 @@ export function useWorkbenchRecovery(
     // Shares the read the feed waits on before its first open. A reset or a
     // recovery asks again rather than reusing an answer from before it.
     if (!window.codeshell.getSessionOutputRecoveryStatus) return stop;
-    void readWorkbenchRecoveryStatus(hello, sessionId, version > 0 || applying !== undefined)
+    void readWorkbenchRecoveryStatus(
+      hello,
+      sessionId,
+      version > 0 || applying !== undefined || failed,
+    )
       .then((flags) => {
         if (!flags || !current || client.hello !== hello || flags.projectId !== projectId) return;
         setCheck({
@@ -69,7 +74,7 @@ export function useWorkbenchRecovery(
       current = false;
       stop?.();
     };
-  }, [client, hello, projectId, sessionId, alias, version, applying]);
+  }, [client, hello, projectId, sessionId, alias, version, applying, failed]);
   if (!client || !sessionId || !hello) return IDLE;
   const flags =
     check?.sessionId === sessionId && check.hello === hello && check.projectId === projectId
@@ -77,7 +82,8 @@ export function useWorkbenchRecovery(
       : undefined;
   const pending = applying === sessionId;
   return {
-    historyFailed: !!flags?.incomplete || pending || phase === "failed",
+    // A failed read is not a damaged record: the chat says so and reads again.
+    historyFailed: !!flags?.incomplete || pending,
     historicalGap: !!flags?.historicalGap,
     outputRecoveryPending: pending || !!flags?.blocked,
     historyLoading: pending && phase === "loading",

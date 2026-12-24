@@ -760,7 +760,10 @@ test("MessagePort 首屏核对审批碰撞、同名子代理和仍在等待的�
     kind: "question",
     toolCallId: "missing",
   });
-  expect(await desktop(open, f.address)).toHaveProperty("error");
+  // 找不到条目的请求只少了自己：会话照常打开，其他请求仍可回答，目录计数保留它。
+  const partial = await get();
+  expect(partial.pending).toEqual(first.pending);
+  expect(partial.session).toMatchObject({ pendingQuestions: 3, pendingApprovals: 1 });
 });
 test("首写更换流身份，默认 25 轮，长转义信封及跨页排重", async () => {
   const f = await fixture();

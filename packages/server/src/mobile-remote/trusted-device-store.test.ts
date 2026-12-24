@@ -32,6 +32,7 @@ describe("TrustedDeviceStore", () => {
     const store = new TrustedDeviceStore(file);
     try {
       const first = store.addEphemeralDevice({
+        id: "account-device",
         name: "Account device",
         secretHash: "owned-short-lived-secret",
         expiresAt: now + 60_000,
@@ -62,6 +63,7 @@ describe("TrustedDeviceStore", () => {
     const file = join(dir, "devices.json");
     const store = new TrustedDeviceStore(file);
     const device = store.addEphemeralDevice({
+      id: "account-device",
       name: "Account device",
       secretHash: "short-lived-secret",
       expiresAt: Date.now() + 60_000,

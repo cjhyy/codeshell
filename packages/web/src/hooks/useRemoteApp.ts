@@ -589,6 +589,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     }
     setApprovals((prev) => {
       const existing = prev.find((p) => approvalRouteKey(p) === approvalRouteKey(a));
+      if (existing?.offline) return prev.map((p) => (p === existing ? a : p));
       if (!existing) return [...prev.filter((p) => p.requestId !== a.requestId), a];
       // The same request republished without a deadline (someone chose 一直等).
       if (existing.expiresAt === a.expiresAt && existing.keepWaitable === a.keepWaitable)
@@ -1484,6 +1485,31 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     onResyncNeeded: requestActiveResync,
   });
   useEffect(() => cancelPush, [socket.connectionGeneration, cancelPush]);
+  // Decides which cards kept through a disconnect still wait. `pending` is
+  // dropped with each connection, so a present one was read on the current one.
+  // Only the open Session is read; a card of any other cannot be confirmed.
+  const readSelection = workRead.selection;
+  const readSession = readSelection?.phase === "ready" ? readSelection.session : undefined;
+  const waiting = readSession?.syncing ? undefined : readSession?.pending;
+  const openSession =
+    readSelection?.phase === "ready" || readSelection?.phase === "loading"
+      ? readSelection.sessionId
+      : undefined;
+  useEffect(() => {
+    if (socket.status !== "online") return;
+    const ids =
+      waiting && new Set([...waiting.approvals, ...waiting.questions].map((p) => p.requestId));
+    setApprovals((prev) =>
+      prev.some((a) => a.offline)
+        ? prev.flatMap((a) => {
+            if (!a.offline) return [a];
+            if (!openSession || (a.sessionId && a.sessionId !== openSession)) return [];
+            if (!ids) return [a];
+            return ids.has(a.requestId) ? [{ ...a, offline: undefined }] : [];
+          })
+        : prev,
+    );
+  }, [socket.status, socket.connectionGeneration, waiting, openSession]);
   useEffect(() => {
     if (socket.connectionGeneration !== connectionGenerationRef.current) return;
     if (socket.status !== "online") {
@@ -1619,10 +1645,15 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     setLoadingKey("roomOpening", false);
     submittingAsyncApprovalsRef.current.clear();
     submittedApprovalsRef.current.clear();
-    // An offline tab may miss another device's resolution. Only the Host's
-    // pending replay can restore authority after this connection is replaced.
-    approvalsRef.current = [];
-    setApprovals([]);
+    // An offline tab may miss another device's resolution. Keep the open
+    // Session's cards on screen, but without authority: only the Host's replay
+    // or its list of waiting requests on the next connection restores that.
+    // A room replays its own cards when it is attached again.
+    const kept = approvalsRef.current
+      .filter((approval) => !approval.roomId)
+      .map((approval) => (approval.offline ? approval : { ...approval, offline: true }));
+    approvalsRef.current = kept;
+    setApprovals(kept);
     const error = new LocalInputError("mobile.notice.connectionLost");
     for (const upload of uploadAbortsRef.current) upload.abort(error);
     uploadAbortsRef.current.clear();
@@ -2121,7 +2152,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       // Dedup at the source: if this approval is already gone from the ref it was
       // already responded to (rapid double-tap before setApprovals flushes / the
       // card unmounts). Sending again would violate the approve-once invariant.
-      if (!a || retiredApprovalsRef.current.has(requestId)) return;
+      if (!a || a.offline || retiredApprovalsRef.current.has(requestId)) return;
       if (a.expiresAt !== undefined && a.expiresAt <= Date.now()) {
         clearApproval(requestId, a);
         return;
@@ -2148,7 +2179,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   const keepWaitingApproval = useCallback(
     (requestId: string): Promise<void> => {
       const a = approvalsRef.current.find((p) => p.requestId === requestId);
-      if (!a?.keepWaitable || a.expiresAt === undefined || a.expiresAt <= Date.now())
+      if (!a?.keepWaitable || a.offline || a.expiresAt === undefined || a.expiresAt <= Date.now())
         return Promise.resolve();
       return new Promise<void>((resolve, reject) => {
         const pending = keepWaitingRef.current;

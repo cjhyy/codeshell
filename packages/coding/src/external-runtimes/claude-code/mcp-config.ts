@@ -32,6 +32,14 @@ export const CLAUDE_MCP_SERVER_NAME = "codeshell_tools";
 /** `mcp__<server>__<tool>` — the only shape that may reach `--allowed-tools`. */
 const MCP_TOOL_NAME = /^mcp__[a-z0-9_]+__[A-Za-z0-9_]+$/;
 
+/**
+ * How long Claude Code may wait for one bridge call. Its default for an HTTP
+ * server is 60 seconds (measured on 2.1.358), which cuts off a permission
+ * prompt a person has not answered yet and any longer tool call. The bridge and
+ * the tools behind it own the real limits, so this only has to exceed them.
+ */
+export const CLAUDE_MCP_CALL_TIMEOUT_MS = 24 * 60 * 60_000;
+
 export interface ClaudeMcpConfigOptions {
   bridge: McpBridgeHandle;
   serverName?: string;
@@ -61,6 +69,7 @@ export function buildClaudeMcpConfig(options: ClaudeMcpConfigOptions): string {
         type: "http",
         url: options.bridge.url,
         headers: { Authorization: `Bearer ${options.bridge.token}` },
+        timeout: CLAUDE_MCP_CALL_TIMEOUT_MS,
       },
     },
   });

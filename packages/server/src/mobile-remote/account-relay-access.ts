@@ -95,7 +95,25 @@ export class AccountRelayAccessGate {
   constructor(
     private readonly devices: TrustedDeviceStore,
     private readonly onRevoke: (deviceId: string) => void,
+    /** The same authorization came back after its grant ran out. */
+    private readonly onRestore: (deviceId: string) => void = () => {},
   ) {}
+
+  /**
+   * One authorization keeps one device identity, also when a grant ran out
+   * while the phone was away or the computer restarted: to the person it is the
+   * same phone and the same sign-in. The credentials are still issued anew, and
+   * only for a freshly redeemed handoff. An identity ended by a sign-out or a
+   * revocation is skipped for good.
+   */
+  private deviceId(key: string): string {
+    for (let turn = 0; ; turn++) {
+      const id = createHash("sha256")
+        .update(JSON.stringify(["codeshell account device", key, turn]))
+        .digest("base64url");
+      if (!this.devices.hasEndedEphemeralDevice(id)) return id;
+    }
+  }
 
   setProvider(provider?: AccountRelayAccessProvider): void {
     this.clear();
@@ -128,6 +146,7 @@ export class AccountRelayAccessGate {
     let revoked = false;
     for (const principal of this.principals.values())
       if (principal.deviceId === deviceId) {
+        this.devices.endEphemeralDevice(deviceId);
         this.retirePrincipal(principal);
         revoked = true;
       }
@@ -263,6 +282,7 @@ export class AccountRelayAccessGate {
       if (!principal) {
         const secretHash = randomBytes(32).toString("base64url");
         const device = this.devices.addEphemeralDevice({
+          id: this.deviceId(key),
           name: "Account device session",
           secretHash,
           expiresAt,
@@ -278,6 +298,7 @@ export class AccountRelayAccessGate {
             binding.authorizationKind === "computer-passcode" ? binding.passcodeVersion : undefined,
         };
         this.principals.set(key, principal);
+        this.onRestore(device.id);
       } else {
         principal.expiresAt = Math.max(principal.expiresAt, expiresAt);
       }
@@ -356,8 +377,11 @@ export class AccountRelayAccessGate {
 
   revokeRequest(request: IncomingMessage, clientKind?: "native-app"): void {
     const token = requestToken(request);
-    if (token && this.capture(request, clientKind))
-      this.retirePrincipal(this.grants.get(token)!.principal);
+    if (token && this.capture(request, clientKind)) {
+      const { principal } = this.grants.get(token)!;
+      this.devices.endEphemeralDevice(principal.deviceId);
+      this.retirePrincipal(principal);
+    }
   }
 
   async projects(access: CapturedAccountRelayAccess) {

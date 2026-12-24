@@ -178,7 +178,7 @@ export function useWorkbenchFeed(controls: Controls) {
       (!state.pending.questions.length && !state.pending.approvals.length)
     )
       return [];
-    return state.items.flatMap((item) => {
+    const actions = state.items.flatMap((item) => {
       if (item.type !== "question" && item.type !== "approval") return [];
       const request = view.action(item);
       return request
@@ -192,6 +192,12 @@ export function useWorkbenchFeed(controls: Controls) {
           ]
         : [];
     });
+    // Background work asks in the turn that started it, which can be older than
+    // the loaded page. The Host still says the request can be answered.
+    for (const { requestId, itemId } of state.pending.approvals)
+      if (!state.items.some((item) => item.type === "approval" && item.requestId === requestId))
+        actions.push({ kind: "approval", requestId, toolCallId: undefined, itemId });
+    return actions;
   }
   // An item can arrive after its waiter or disappear before the next status.
   useSyncExternalStore(observe, () => JSON.stringify(liveActions()));
@@ -211,6 +217,18 @@ export function useWorkbenchFeed(controls: Controls) {
       return card ? [card] : [];
     });
   }
+  const failure = useSyncExternalStore(observe, () => {
+    const view = phase === "failed" ? client?.current : undefined;
+    const error = view?.state.error;
+    if (error === undefined) return "";
+    const { code } = error as { code?: unknown };
+    return JSON.stringify([code ?? null, error instanceof Error ? error.message : String(error)]);
+  });
+  useLayoutEffect(() => {
+    if (!failure || !sessionId) return;
+    const [code, message] = JSON.parse(failure) as [unknown, string];
+    window.codeshell.log?.("session.read_failed", { sessionId, code, message });
+  }, [failure, sessionId]);
   useLayoutEffect(() => {
     if (!client || !sessionId || pending || !projectId) return;
     let alive = true;
