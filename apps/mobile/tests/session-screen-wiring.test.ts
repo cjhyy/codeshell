@@ -184,6 +184,7 @@ async function longSession(steps = 183) {
   const later = (change: () => unknown) =>
     new Promise<any>((resolve) => waiting.push(() => resolve(change())));
   let sessionId = "s";
+  const latest: { current: (() => void) | null } = { current: null };
   const step = (index: number) => ({
     type: "commandExecution",
     itemId: "step-" + index,
@@ -215,6 +216,7 @@ async function longSession(steps = 183) {
       React.createElement(WorkSessionTranscript, {
         read: read as never,
         selection: { sessionId, phase: "ready", session: { ...state } } as never,
+        latest,
       }),
     );
   }
@@ -257,6 +259,7 @@ async function longSession(steps = 183) {
         sessionId = id;
         draw();
       }),
+    latest: () => act(async () => latest.current!()),
     drag: () => act(async () => transcriptList.props!.onScrollBeginDrag()),
     close: () => act(async () => root.unmount()),
   };
@@ -342,6 +345,32 @@ test("a late answer never moves a list the reader has scrolled, or another Sessi
     await ui.select("other");
     await ui.answer();
     expect(ui.moves).toEqual([]);
+  } finally {
+    await ui.close();
+  }
+});
+
+test("showing the newest message moves the real list and ends a held title; reading does not", async () => {
+  const ui = await longSession();
+  try {
+    await ui.at(350);
+    const before = ui.offset();
+    expect(before).toBeGreaterThan(0);
+    await ui.latest();
+    expect([ui.offset(), ui.moves]).toEqual([0, [0]]);
+    // A turn is still opening, so its title holds the list where the reader was.
+    await ui.at(before);
+    await ui.press(long);
+    await ui.latest();
+    await ui.answer();
+    expect(ui.offset()).toBe(0);
+    // Opening and closing a step while reading history never jumps to the end.
+    await ui.at(1500);
+    await ui.press("run 100.");
+    await ui.answer();
+    await ui.press("run 100.");
+    await ui.draw();
+    expect(ui.offset()).toBeGreaterThan(1000);
   } finally {
     await ui.close();
   }
@@ -446,25 +475,43 @@ async function deliveryScreen(turns: object[]) {
         return "unknown";
       }
     },
+    sendChat: async (input: Parameters<RemoteApp["sendChat"]>[0]) => {
+      try {
+        const scope = await reads.inputScope("s");
+        const receipt = await reads.submitInput(scope, input.clientMessageId!, {
+          text: input.text,
+        });
+        return receipt.status === "accepted";
+      } catch {
+        input.onUncertain?.(input.clientMessageId!);
+        return false;
+      }
+    },
   } as unknown as RemoteApp;
   let refresh = () => {};
+  let send!: () => Promise<void>;
   function Screen() {
+    const latest = React.useRef<(() => void) | null>(null);
     const [, bump] = React.useReducer((count: number) => count + 1, 0);
     refresh = bump;
     const view = React.useSyncExternalStore(reads.subscribe, reads.getSnapshot);
-    const inputs = useSessionDelivery({
+    const delivery = useSessionDelivery({
       app,
       sessionId: "s",
       selection: view.selection,
       composer: draft,
       refreshDraft: bump,
       online: reads.connected && view.selection?.phase === "ready",
+      latest,
     });
+    const { inputs } = delivery;
     verify = inputs.verify;
+    send = delivery.send;
     return React.createElement(WorkSessionTranscript, {
       read: {} as never,
       selection: view.selection,
       inputs,
+      latest,
     });
   }
   let verify: (() => void) | undefined;
@@ -479,22 +526,7 @@ async function deliveryScreen(turns: object[]) {
       text(container).split(phoneTranslate("zh", "workInputUnconfirmed")).length - 1,
     async send(host: V3Host) {
       await act(async () => {
-        void draft.send(
-          async (input) => {
-            try {
-              const scope = await reads.inputScope("s");
-              const receipt = await reads.submitInput(scope, input.clientMessageId!, {
-                text: input.text,
-              });
-              return receipt.status === "accepted";
-            } catch {
-              input.onUncertain?.(input.clientMessageId!);
-              return false;
-            }
-          },
-          "s",
-          () => refresh(),
-        );
+        void send();
         await host.drain(settle);
       });
     },
@@ -552,7 +584,10 @@ test.each([
       const before = await ui.connect((host) => delete host.answers[submitInput]);
       await ui.edit("first");
       ui.draft.addAttachments([photo]);
+      const moves: number[] = [];
+      transcriptList.scrollTo = (offset) => moves.push(offset);
       await ui.send(before);
+      expect(moves).toEqual([0]);
       expect(before.reads(submitInput)).toHaveLength(1);
       await ui.drop();
       expect([ui.unconfirmed(), ui.draft.text, ui.draft.unsent]).toEqual([1, "", []]);

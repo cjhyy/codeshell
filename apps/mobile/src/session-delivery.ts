@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect } from "react";
 import type { RemoteApp } from "@codeshell/web/hooks/useRemoteApp";
 import type { MobileMessageDraft } from "./message-draft";
 import { sessionQueueView } from "./room-queue-view";
-import type { PendingInputs } from "./WorkSessionTranscript";
+import type { PendingInputs, ShowLatest } from "./WorkSessionTranscript";
 
 type Selection = NonNullable<RemoteApp["workSessionRead"]["selection"]>;
 
@@ -18,6 +18,8 @@ export function useSessionDelivery({
   composer,
   refreshDraft,
   online,
+  draftKey,
+  latest,
 }: {
   app: RemoteApp;
   sessionId: string;
@@ -26,7 +28,9 @@ export function useSessionDelivery({
   refreshDraft: () => void;
   /** The Session is open on this connection and accepts input. */
   online: boolean;
-}): PendingInputs {
+  draftKey?: string;
+  latest?: ShowLatest;
+}): { inputs: PendingInputs; send(): Promise<void> } {
   const session = selection?.phase === "ready" ? selection.session : undefined;
   const lastTurn = session?.turns.at(-1);
   const optimistic = selection?.session?.optimistic;
@@ -67,7 +71,7 @@ export function useSessionDelivery({
   ]);
 
   const queued = sessionQueueView(app, sessionId)?.entries;
-  return {
+  const inputs: PendingInputs = {
     elsewhere: (id, status) =>
       composer.holds(id) ||
       (status === "unknown" && !!queued?.some((entry) => entry.clientMessageId === id)),
@@ -76,5 +80,20 @@ export function useSessionDelivery({
       composer.awaiting.length > 0 && {
         verify: () => void composer.verify(app.checkDelivery, "session", sessionId, refreshDraft),
       }),
+  };
+  return {
+    inputs,
+    send() {
+      // The person wants to see what they just sent, wherever they were reading.
+      latest?.current?.();
+      return composer.send(
+        app.sendChat,
+        sessionId,
+        refreshDraft,
+        app.permissionMode,
+        "session",
+        draftKey,
+      );
+    },
   };
 }

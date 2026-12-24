@@ -1,7 +1,7 @@
 import { useQuickChat } from "./QuickChatSheet";
 import { SessionSearch } from "./SessionSearch";
 import { SessionListRow } from "./SessionListRow";
-import { WorkSessionTranscript } from "./WorkSessionTranscript";
+import { WorkSessionTranscript, type ShowLatest } from "./WorkSessionTranscript";
 import { useSessionDelivery } from "./session-delivery";
 import { MobilePushSettings, useNotificationOpen } from "./MobilePushSettings";
 import Feather from "@expo/vector-icons/Feather";
@@ -58,7 +58,6 @@ import { forgetPairedDisplay, usePairedDisplay } from "./use-paired-display";
 import { PanelsTool } from "./PanelsTool";
 import { NativeTerminal, terminalInProject } from "./NativeTerminal";
 import { ChatImageScope } from "./ChatImage";
-import { type TranscriptRow } from "./ChatItemView";
 import { AccountScreen } from "./AccountScreen";
 import { ChatSettings, SessionGoal, modelRoute, NATIVE_PREFIX } from "./ChatSettings";
 import {
@@ -176,7 +175,7 @@ export function RemoteScreen({
     pendingAuthority?: string;
     project?: MobileProjectMeta | null;
   }>();
-  const chatList = useRef<FlatList<TranscriptRow>>(null);
+  const latestMessage: ShowLatest = useRef(null);
 
   const drafts = useRef(new Map<string, MobileMessageDraft>());
   useEffect(() => {
@@ -955,7 +954,7 @@ export function RemoteScreen({
                       app.historyLoadingEarlier
                     }
                     onPress={() => {
-                      chatList.current?.scrollToOffset({ offset: 0, animated: false });
+                      latestMessage.current?.();
                       app.reloadHistory?.();
                     }}
                   >
@@ -1037,7 +1036,7 @@ export function RemoteScreen({
             <ChatImageScope api={api} cwd={panelCwd} id={sessionId}>
               <ChatView
                 api={api}
-                list={chatList}
+                latest={latestMessage}
                 key={selection?.viewKey ?? selection?.id ?? sessionId}
                 app={app}
                 sessionId={sessionId}
@@ -1780,7 +1779,7 @@ function SessionList({
 
 function ChatView({
   api,
-  list,
+  latest,
   app,
   sessionId,
   draftKey,
@@ -1803,9 +1802,8 @@ function ChatView({
   onSettings: () => void;
   onPlugins: () => void;
   onGoal: () => void;
-  list: React.RefObject<FlatList<TranscriptRow> | null>;
+  latest: ShowLatest;
 }) {
-  // Offset zero is the live tail, even before variable-height Markdown rows are measured.
   const read = app.workSessionRead;
   const selectedRead = read?.selection?.sessionId === sessionId ? read.selection : undefined;
   // Only enrich selectable connections after a session-scoped catalog read.
@@ -1830,26 +1828,16 @@ function ChatView({
     (a) => !a.roomId && (!a.sessionId || a.sessionId === sessionId),
   );
 
-  const inputs = useSessionDelivery({
+  const { inputs, send } = useSessionDelivery({
     app,
     sessionId,
     selection: selectedRead,
     composer,
     refreshDraft,
     online,
+    draftKey,
+    latest,
   });
-
-  const send = () => {
-    list.current?.scrollToOffset({ offset: 0, animated: false });
-    return composer.send(
-      app.sendChat,
-      sessionId,
-      refreshDraft,
-      app.permissionMode,
-      "session",
-      draftKey,
-    );
-  };
 
   return (
     <KeyboardAvoidingBox style={{ flex: 1 }}>
@@ -1863,6 +1851,7 @@ function ChatView({
         read={read}
         selection={selectedRead}
         inputs={inputs}
+        latest={latest}
         openSubagent={
           app.subagents ? (item) => app.subagents?.open(sessionId, item.itemId) : undefined
         }
