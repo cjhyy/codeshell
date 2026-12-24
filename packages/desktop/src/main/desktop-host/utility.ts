@@ -118,7 +118,6 @@ import { configurationReads } from "./configuration-reads.js";
 import { isDesktopAgentMethod } from "../../shared/desktop-agent-methods.js";
 import { installCapabilityLogs } from "../capability-logs.js";
 import { existsSync } from "node:fs";
-import { lstat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { contextForks } from "./context-fork.js";
 import { ingressMethods } from "./ingress-methods.js";
@@ -161,7 +160,7 @@ import {
   isRpcResponse,
 } from "../../shared/desktop-host-protocol.js";
 import { failedCommand } from "./revocation-log.js";
-import { DesktopSessionListVisibility } from "./session-list-visibility.js";
+import { DesktopSessionListVisibility, unlistedSession } from "./session-list-visibility.js";
 import {
   DesktopHostServer,
   desktopHostMethods,
@@ -1243,13 +1242,7 @@ parent.on("message", ({ data, ports }) => {
           },
           async (id) => {
             if (await hostSessionVisible((options) => catalog.list(options), id)) return "visible";
-            try {
-              await lstat(join(sessionsRoot(), id));
-              return "hidden";
-            } catch (error) {
-              if ((error as NodeJS.ErrnoException).code === "ENOENT") return "absent";
-              throw error;
-            }
+            return unlistedSession(sessionsRoot(), id);
           },
           historyFence,
           contextForks(sessionReads, creation, sessionReadHostId),

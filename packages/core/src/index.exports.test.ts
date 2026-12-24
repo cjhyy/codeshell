@@ -287,6 +287,10 @@ const expectedRuntimeExportsByPartition = {
     "USER_DECISION_TIMEOUT_MS",
     "recommendedAnswer",
     "goalGetPayload",
+    "goalProgressSnapshot",
+    "isGoalCutOff",
+    "isGoalWaitAbandoned",
+    "releaseGoalDriver",
   ],
   llmHostExtensions: [
     "defaultCacheDir",

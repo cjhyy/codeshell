@@ -11,6 +11,7 @@ import type {
   CloudAccountStatus,
 } from "../../shared/cloud-account.js";
 import type { MaskedCredentialView } from "../credentials/types";
+import { savedCredentialRows, savedGitHubLink } from "./AccountSidebarEntry.fixture-data";
 import { ensureMiniDom, flushMicrotasks } from "../test-utils/renderHook";
 
 ensureMiniDom();
@@ -59,44 +60,6 @@ const deferred = <T = CloudAccountStatus,>() => {
   });
   return { promise, resolve, reject };
 };
-const savedGitHubLink: MaskedCredentialView = {
-  id: "saved-github-link",
-  type: "link",
-  label: "Saved GitHub Link",
-  storeScope: "user",
-  hasSecret: true,
-  meta: { linkProvider: "github", linkExecutionRuntime: "local" },
-};
-const savedCredentialRows = (): MaskedCredentialView[] => {
-  if (
-    scenario.startsWith("github-first-") ||
-    ["github-connect-unavailable", "github-connect-legacy"].includes(scenario)
-  ) {
-    if (scenario !== "github-first-unrelated") return [];
-    return [
-      { ...savedGitHubLink, type: "token" },
-      { ...savedGitHubLink, storeScope: "project" },
-      { ...savedGitHubLink, id: "figma-link", meta: { linkProvider: "figma" } },
-    ];
-  }
-  if (scenario === "github-existing-server")
-    return [
-      { ...savedGitHubLink, meta: { oauthProvider: "github", linkExecutionRuntime: "server" } },
-    ];
-  if (scenario === "github-existing-legacy")
-    return [{ ...savedGitHubLink, id: "github-oauth", type: "oauth", meta: undefined }];
-  const state = scenario.replace("github-existing-", "");
-  if (["expired", "invalid", "missing"].includes(state))
-    return [
-      {
-        ...savedGitHubLink,
-        type: "oauth",
-        hasSecret: state !== "missing",
-        oauthStatus: { state: state as "expired" | "invalid" | "missing" },
-      },
-    ];
-  return [savedGitHubLink];
-};
 const credentialListCalls: string[] = [];
 const credentialListRequests: ReturnType<typeof deferred<MaskedCredentialView[]>>[] = [];
 const listCredentials = (cwd: string) => {
@@ -111,7 +74,7 @@ const listCredentials = (cwd: string) => {
     credentialListRequests.push(request);
     return request.promise;
   }
-  return Promise.resolve(savedCredentialRows());
+  return Promise.resolve(savedCredentialRows(scenario));
 };
 const listeners = new Set<(status: CloudAccountStatus) => void>();
 const subscribed: Array<(status: CloudAccountStatus) => void> = [];
