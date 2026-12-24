@@ -50,6 +50,9 @@ export async function loadChatAttachment(
   attachment: ChatAttachment,
   signal: AbortSignal,
 ): Promise<Uint8Array> {
+  // raceAbort does not watch a loader started after the deadline, so its
+  // rejection would be unhandled and end the gateway process.
+  signal.throwIfAborted();
   let bytes: Uint8Array | undefined;
   await raceAbort(
     attachment.load(signal).then((loaded) => {

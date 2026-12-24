@@ -17,7 +17,7 @@ import type {
   ChatAttachment,
   OutgoingMessage,
 } from "./channel.js";
-import { BUILTIN_CHANNEL_CAPABILITIES } from "./channel.js";
+import { AttachmentTooLargeError, BUILTIN_CHANNEL_CAPABILITIES } from "./channel.js";
 import { dispatchSafely, waitForAbort } from "./lifecycle.js";
 import { OutgoingDeliveryTracker, outgoingAttachments, safeAttachmentName } from "./media.js";
 
@@ -191,7 +191,7 @@ export class WeComAdapter implements ChannelAdapter {
         if (signal?.aborted) throw signal.reason;
         const downloaded = await this.client.downloadFile(url, aesKey);
         if (downloaded.buffer.byteLength > 10 * 1024 * 1024) {
-          throw new Error("企业微信附件超过大小限制");
+          throw new AttachmentTooLargeError("企业微信附件超过大小限制");
         }
         return downloaded.buffer;
       },

@@ -4,6 +4,7 @@ import type {
   OutgoingAttachment,
   OutgoingMessage,
 } from "./channel.js";
+import { AttachmentTooLargeError } from "./channel.js";
 import { fetchMediaHop } from "./media-transport.js";
 
 export const MAX_CHANNEL_ATTACHMENTS = 4;
@@ -107,12 +108,12 @@ export async function downloadRemoteAttachment(
   const declared = Number(response.headers.get("content-length"));
   if (Number.isFinite(declared) && declared > maximum) {
     await response.body?.cancel();
-    throw new Error("附件超过大小限制");
+    throw new AttachmentTooLargeError();
   }
 
   if (!response.body) {
     const bytes = new Uint8Array(await response.arrayBuffer());
-    if (bytes.byteLength > maximum) throw new Error("附件超过大小限制");
+    if (bytes.byteLength > maximum) throw new AttachmentTooLargeError();
     return bytes;
   }
   const reader = response.body.getReader();
@@ -125,7 +126,7 @@ export async function downloadRemoteAttachment(
       total += value.byteLength;
       if (total > maximum) {
         await reader.cancel();
-        throw new Error("附件超过大小限制");
+        throw new AttachmentTooLargeError();
       }
       chunks.push(value);
     }

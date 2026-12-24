@@ -19,6 +19,8 @@ import {
   DeliveryQueue,
   UnroutableDeliveryError,
 } from "./delivery-queue.js";
+import { loadChatAttachment } from "./attachments.js";
+import { readBoundedWechatResponse } from "./wechat-media.js";
 import type { ChannelMessage } from "./channel.js";
 import { growPastLimitAfterStat } from "../../../tests/helpers/grow-open-file.js";
 import {
@@ -983,6 +985,46 @@ describe("attachment durability", () => {
     expect(pending.spooled).toHaveLength(1);
     expect(pending.message.missingAttachments).toBeUndefined();
     await queue.stop();
+  });
+
+  test("a file over the platform limit is reported as too large and not fetched again", async () => {
+    const path = inboxPath();
+    const message = withAttachment("m-huge", [1]);
+    let requests = 0;
+    message.attachments = [
+      {
+        id: "huge",
+        kind: "video",
+        name: "movie.mp4",
+        load: () => readBoundedWechatResponse((requests++, new Response("too many bytes")), 4),
+      },
+    ];
+    const queue = new DeliveryQueue(
+      { ...config(path), maxConcurrent: 0 },
+      async () => undefined,
+      () => undefined,
+    );
+    await queue.start();
+    await queue.enqueue("line:0", message);
+    expect(JSON.parse(readFileSync(path, "utf8")).pending[0].message.missingAttachments).toEqual([
+      { kind: "video", name: "movie.mp4", reason: "too-large" },
+    ]);
+    expect(requests).toBe(1);
+    await queue.stop();
+  });
+
+  test("a download retried after its deadline never starts", async () => {
+    // Its rejection would have no handler left and end the gateway process.
+    const deadline = new Error("deadline");
+    let loads = 0;
+    const load = async () => {
+      loads++;
+      throw new Error("late");
+    };
+    await expect(
+      loadChatAttachment({ id: "late", kind: "file", load }, AbortSignal.abort(deadline)),
+    ).rejects.toBe(deadline);
+    expect(loads).toBe(0);
   });
 
   test("a failed download is not acknowledged when its text cannot be saved", async () => {
