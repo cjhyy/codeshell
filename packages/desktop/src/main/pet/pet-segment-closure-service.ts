@@ -234,7 +234,11 @@ export function petSegmentTranscript(transcriptPath: string, read = defaultReadM
       const start = Math.max(0, range.start);
       const end = Math.min(messages.length, range.end);
       if (end <= start) return [];
-      return messages.slice(start, end).map(({ role, text }) => ({ role, text }));
+      // Steps that only call tools carry no text; `messageCount` leaves them out too.
+      return messages
+        .slice(start, end)
+        .filter((message) => message.text.trim())
+        .map(({ role, text }) => ({ role, text }));
     },
   };
 }

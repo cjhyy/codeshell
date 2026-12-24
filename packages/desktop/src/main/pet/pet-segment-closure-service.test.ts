@@ -210,6 +210,21 @@ describe("createPetSegmentClosureService", () => {
     });
   });
 
+  test("steps that only call tools are left out of the original, as they are of the count", async () => {
+    const read = async () => [
+      messages[0]!,
+      { role: "assistant" as const, text: "" },
+      { role: "assistant" as const, text: "\n" },
+      messages[1]!,
+      messages[2]!,
+    ];
+    // The range still counts every stored message, so it keeps pointing at the same ones.
+    expect(await petSegmentTranscript("/unused", read).read({ start: 0, end: 4 })).toEqual([
+      { role: "user", text: "帮我调试构建" },
+      { role: "assistant", text: "在看了" },
+    ]);
+  });
+
   test("backfill records only settled, unrecorded segments and never the active one", async () => {
     await withStores(async ({ journal, memory }) => {
       const closed: string[] = [];

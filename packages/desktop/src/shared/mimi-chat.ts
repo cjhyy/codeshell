@@ -149,6 +149,12 @@ export interface MimiChatReadInput {
   limit?: number;
 }
 
+/** One image of the row added at `seq`. The path only selects among that row's own images. */
+export interface MimiChatImageInput {
+  seq: number;
+  path: string;
+}
+
 export type MimiChatDeliveryUpdate = Pick<MimiChatDelivery, "state"> &
   Partial<Pick<MimiChatDelivery, "reason" | "detail" | "sentAt">>;
 

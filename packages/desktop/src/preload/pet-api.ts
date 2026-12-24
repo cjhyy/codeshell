@@ -15,7 +15,12 @@ import type {
 } from "@cjhyy/code-shell-pet";
 import type { PetChatAttachment } from "../shared/pet-chat-attachments";
 import type { MimiReferenceStatus, MimiSessionSelection } from "../shared/mimi-session-references";
-import type { MimiChatChange, MimiChatPage, MimiChatReadInput } from "../shared/mimi-chat";
+import type {
+  MimiChatChange,
+  MimiChatImageInput,
+  MimiChatPage,
+  MimiChatReadInput,
+} from "../shared/mimi-chat";
 import type {
   MimiBubbleOpenRequest,
   MimiPresencePatch,
@@ -387,6 +392,8 @@ export interface PetApi {
   onChatEvent?(listener: (event: PetChatEvent) => void): () => void;
   /** A page of Mimi's chat: the newest rows, or those before `beforeSeq`. */
   readChat?(input?: MimiChatReadInput): Promise<MimiChatPage>;
+  /** An image a row of Mimi's chat carries, as a data URL. Null when it is gone. */
+  readChatImage?(input: MimiChatImageInput): Promise<string | null>;
   getAttentionSnapshot(): Promise<PetAttentionSnapshot>;
   onAttentionEvent(listener: (event: PetAttentionEvent) => void): () => void;
   setActiveSession(sessionId: string | null): Promise<{ ok: true }>;
@@ -496,6 +503,8 @@ export function createPetApi(
     },
     readChat: (input) =>
       ipcRenderer.invoke("pet:chat-read", input ?? {}) as Promise<MimiChatPage>,
+    readChatImage: (input) =>
+      ipcRenderer.invoke("pet:chat-image", input) as Promise<string | null>,
     onProjectionEvent: (listener) => {
       const handler = (_event: unknown, payload: unknown): void =>
         listener(payload as PetProjectionEvent);

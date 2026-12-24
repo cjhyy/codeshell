@@ -20,6 +20,7 @@ describe("Pet preload contract", () => {
         if (channel === "pet:get-snapshot") return snapshot;
         if (channel === "pet:chat-read")
           return { petSessionId: "pet-one", entries: [], hasMore: false };
+        if (channel === "pet:chat-image") return null;
         if (channel === "pet:get-attention") return { surfaceablePendingCount: 2 };
         if (channel === "pet:set-active-session") return { ok: true };
         if (channel === "pet:attention-receipt") return { ok: true };
@@ -128,6 +129,11 @@ describe("Pet preload contract", () => {
       { channel: "pet:chat-read", payload: {} },
       { channel: "pet:chat-read", payload: { beforeSeq: 9 } },
     ]);
+    await api.readChatImage?.({ seq: 9, path: "/w/shot.png" });
+    expect(invoked.at(-1)).toEqual({
+      channel: "pet:chat-image",
+      payload: { seq: 9, path: "/w/shot.png" },
+    });
     expect(
       await api.openSession({ agentSessionId: "work-a", snapshotVersion: 1, generation: 0 }),
     ).toEqual({ status: "not-found" });

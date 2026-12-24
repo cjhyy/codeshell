@@ -214,6 +214,7 @@ describe("selectMimiChatRows", () => {
           mime: "image/png",
           cwd: "/w",
           sessionId: "s-1",
+          seq,
         },
       ],
       files: [{ path: "/w/notes.txt", name: "notes.txt" }],
