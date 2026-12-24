@@ -13,7 +13,7 @@ import type { SessionItem } from "@cjhyy/code-shell-core/session-v2";
  * this narrow.
  */
 import type { InputAttachmentMeta } from "../preload/types";
-import { requiresExternalRuntimeTurnStart } from "../shared/external-runtime-models.js";
+import { requiresExternalRuntimeTurnStart } from "@cjhyy/code-shell-core/browser/session";
 
 type ProfileChoice = import("@cjhyy/code-shell-core").SessionState["profileChoice"];
 

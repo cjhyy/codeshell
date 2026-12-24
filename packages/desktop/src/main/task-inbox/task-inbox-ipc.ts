@@ -1,5 +1,5 @@
 import type { BrowserWindow, IpcMain, IpcMainInvokeEvent } from "electron";
-import type { FocusTaskInboxRequest } from "../../shared/focus-log.js";
+import type { FocusTaskInboxRequest } from "@cjhyy/code-shell-pet/browser";
 import { createTaskInboxPages } from "./task-inbox-pages.js";
 import type {
   TaskInboxIntent,

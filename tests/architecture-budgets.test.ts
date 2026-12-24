@@ -52,7 +52,6 @@ const LEGACY_MAX_LINES: Record<string, number> = {
   "packages/core/src/protocol/server.ts": 4_500,
   "packages/desktop/src/main/panel-app-bridge.ts": 3_500,
   "packages/web/src/hooks/useRemoteApp.ts": 3_500,
-  "packages/desktop/src/main/pet/pet-dispatch-service.ts": 2_500,
   "packages/desktop/src/renderer/digital-humans/DigitalHumansView.tsx": 3_500,
   "packages/desktop/src/preload/types.d.ts": 3_500,
   "packages/desktop/src/renderer/App.tsx": 3_500,
@@ -64,7 +63,6 @@ const LEGACY_MAX_LINES: Record<string, number> = {
   "packages/desktop/src/renderer/i18n/ns/extensions.ts": 3_000,
   "packages/server/src/panels/runtime.ts": 3_000,
   "packages/core/src/session/session-manager.ts": 2_500,
-  "packages/desktop/src/main/external-runtime-lifecycle.ts": 2_500,
   "packages/tui/src/ui/App.tsx": 2_500,
   "packages/server/src/links/service.ts": 2_500,
   "packages/host/src/services/external-rooms/room-manager.ts": 2_500,
@@ -546,7 +544,9 @@ describe("architecture growth budgets", () => {
       // same tail preview Core's own list reads, without opening whole transcripts.
       // +2 internal statements for the indexed external receipt reader's file and SQLite primitives.
       // The v2 incarnation check joins the existing coverage-store statement.
-      "packages/core/src/index.internal.ts": 146,
+      // +4 for detached memory closure, helper trace, commit permit and project-less directory shared by
+      // Desktop and the pet/coding host services.
+      "packages/core/src/index.internal.ts": 150,
       // The Desktop utility reads verified attachment bytes through the Host entry.
       "packages/host/src/index.session-v2.ts": 2,
       "packages/coding/src/index.ts": 12,

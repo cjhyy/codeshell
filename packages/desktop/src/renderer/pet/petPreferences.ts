@@ -1,7 +1,7 @@
 import {
   petChatModelKeyFromSettings,
   petChatModelSettingsPatch,
-} from "../../shared/pet-settings";
+} from "@cjhyy/code-shell-pet/browser";
 
 export interface PetSettingsBridge {
   getSettings(scope: "user"): Promise<Record<string, unknown> | null>;

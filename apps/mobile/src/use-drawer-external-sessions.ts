@@ -6,7 +6,7 @@ import type {
   MimiRecentExternalSession,
   MimiRecentSource,
   MobileRecentActivitySnapshot,
-} from "../../../packages/desktop/src/shared/mimi-recent-sessions";
+} from "../../../packages/pet/src/browser/mimi-recent-sessions";
 import { HostAccessLost, WorkbenchCapabilityMissing } from "./display-state";
 import type { WorkbenchApi } from "./workbench-api";
 

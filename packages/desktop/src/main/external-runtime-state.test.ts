@@ -26,16 +26,16 @@ import {
   cleanupHistoryFixtures,
   hostItems,
 } from "../../../host/src/services/session-history-pages.fixture.js";
-import { ExternalRuntimeMemory } from "./external-runtime-memory.js";
-import { captureExternalRuntimeUsage } from "./external-runtime-usage.js";
-import { EXTERNAL_TERMINAL_TEXT_MAX } from "../shared/external-terminal-text.js";
 import {
+  ExternalRuntimeMemory,
+  captureExternalRuntimeUsage,
+  EXTERNAL_TERMINAL_TEXT_MAX,
   ExternalRuntimeSessionRecorder,
   bindExternalRuntimeOutput,
   readExternalRuntimeBinding,
   removeExternalRuntimeBinding,
   writeExternalRuntimeBinding,
-} from "./external-runtime-state.js";
+} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 
 let testHome = "";
 let previousHome: string | undefined;

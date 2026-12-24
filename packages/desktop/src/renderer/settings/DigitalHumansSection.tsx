@@ -4,7 +4,7 @@ import {
   externalSessionVisibilityKey,
   externalSessionVisibilityPatch,
   settingsRecord,
-} from "../../shared/external-session-visibility";
+} from "@cjhyy/code-shell-pet/browser";
 import React from "react";
 import { readScopedSettings } from "../settingsAuthority";
 import { Download, ExternalLink, Loader2, Pencil, Plus, RotateCcw, Upload } from "lucide-react";

@@ -1,13 +1,19 @@
-import { withExternalPrompt } from "../../main/external-runtime-approval-turn.js";
+import {
+  withExternalPrompt,
+  type ExternalRuntimeDirectory,
+  ExternalRuntimeLifecycle,
+  ExternalRuntimeMemory,
+  createExternalRuntimeBackgroundWork,
+} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { desktopClaudeWriters } from "./claude-session-writer.js";
 import { desktopCodexThreadWriter } from "./codex-thread-writer.js";
-import type { ExternalRuntimeDirectory } from "./external-runtime-directory.js";
 import { canonicalKey } from "@cjhyy/code-shell-core/internal";
 import type { FeatureFlagOverrides } from "@cjhyy/code-shell-core/extension";
-import { ExternalRuntimeLifecycle } from "../../main/external-runtime-lifecycle.js";
-import { ExternalRuntimeMemory } from "../../main/external-runtime-memory.js";
-import { createExternalRuntimeBackgroundWork } from "../../main/external-runtime-background-work.js";
 import { externalRuntimeWorkspaceForSession } from "../../main/external-runtime-tool-context.js";
+import type { PetReportToMimiEvent } from "@cjhyy/code-shell-pet";
+import { runProofAutoApproves } from "@cjhyy/code-shell-host/session-v2";
+import { desktopExternalRuntimeMimi } from "../../main/external-runtime-mimi-tools.js";
+import { createDesktopRuntimeLaunchResolver } from "../../main/runtime-launch-environment.js";
 import { getProjectStore } from "../../main/project-store.js";
 import type { HostOutput } from "../../main/desktop-host/host-output.js";
 import type { OutputHistoryFence } from "../../shared/output-history-fence.js";
@@ -24,20 +30,23 @@ export function createHostedExternalRuntime(
   history: OutputHistoryFence,
   featureFlags: () => FeatureFlagOverrides,
   readMemoryIndex: NonNullable<
-    import("../../main/external-runtime-service-deps.js").ExternalRuntimeServiceDeps["readMemoryIndex"]
+    import("@cjhyy/code-shell-capability-coding/external-runtimes/host").ExternalRuntimeServiceDeps["readMemoryIndex"]
   >,
   immediateDelegation?: import("@cjhyy/code-shell-pet/protocol").ImmediateDelegationRequest,
   runtimeDirectory?: ExternalRuntimeDirectory,
   legacyRoomProcesses?: string,
-  titles?: import("../../main/external-runtime-service-deps.js").ExternalRuntimeServiceDeps["titles"],
-  creation?: import("../../main/external-runtime-service-deps.js").ExternalRuntimeServiceDeps["creation"],
-  mimiSessionsRead?: import("../../main/external-runtime-tool-presets.js").ExternalMimiSessionsRead,
+  titles?: import("@cjhyy/code-shell-capability-coding/external-runtimes/host").ExternalRuntimeServiceDeps["titles"],
+  creation?: import("@cjhyy/code-shell-capability-coding/external-runtimes/host").ExternalRuntimeServiceDeps["creation"],
+  mimiSessionsRead?: import("@cjhyy/code-shell-capability-coding/external-runtimes/host").ExternalMimiSessionsRead,
   admitRun?: import("../../main/run-admission-client.js").AdmitRun,
 ) {
   const claude = desktopClaudeWriters(legacyRoomProcesses);
   return new ExternalRuntimeLifecycle(
     {
       admitRun,
+      mimi: desktopExternalRuntimeMimi,
+      prepareRuntimeLaunch: createDesktopRuntimeLaunchResolver(),
+      runProofAutoApproves,
       featureFlags,
       titles,
       creation,
@@ -119,7 +128,9 @@ export function createHostedExternalRuntime(
             upsertRule: (_id: string, args: Record<string, unknown>) =>
               port.currentTurn().upsertRule(args),
           }),
-          ...(capabilities.report && { report: (event) => port.currentTurn().report(event) }),
+          ...(capabilities.report && {
+            report: (event) => port.currentTurn().report(event as PetReportToMimiEvent),
+          }),
         };
       },
     },

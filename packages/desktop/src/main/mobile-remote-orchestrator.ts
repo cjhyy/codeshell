@@ -16,9 +16,13 @@ import type { MobileApprovalAccess } from "../shared/pending-approvals.js";
  * IPC broadcast, and desktop services (settings, workspaces, transcripts).
  */
 
-import { persistedGoalAttention } from "./external-runtime-goal-attention.js";
+import {
+  persistedGoalAttention,
+  ExternalRuntimeMirror,
+  type ExternalRuntimeControl,
+} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { getPersistedTrustSync, getTrustCachedSync } from "./trust-store.js";
-import { Methods } from "@cjhyy/code-shell-core";
+import { Methods, SessionManager } from "@cjhyy/code-shell-core";
 import type { SessionInputKey } from "@cjhyy/code-shell-core/session-v2";
 import { hasUnrestrictedComposerModes } from "./mobile-remote/native-model.js";
 import { workProposals } from "./mobile-remote/composer.js";
@@ -45,7 +49,6 @@ import {
   persistedExternalRuntimeModelKey,
   type MobileRuntimeStart,
 } from "./mobile-remote/external-runtime-commands.js";
-import { ExternalRuntimeMirror, type ExternalRuntimeControl } from "./external-runtime-control.js";
 import type {
   ExternalApprovalEvent,
   ExternalRuntimeApprovals,
@@ -53,8 +56,7 @@ import type {
 import {
   parseExternalRuntimeModelKey,
   type ExternalRuntimeModelEntry,
-} from "../shared/external-runtime-models.js";
-import { SessionManager } from "@cjhyy/code-shell-core";
+} from "@cjhyy/code-shell-core/browser/session";
 import { requireRendererProjectEntryPath } from "./renderer-project-path.js";
 import type { OwnedExternalStreamEntry } from "./owned-external-stream.js";
 import {
@@ -68,7 +70,7 @@ import {
   type RoomPublic,
 } from "@cjhyy/code-shell-server/mobile-remote";
 import type { AgentBridge } from "./agent-bridge.js";
-import { resolveNoRepoCwd } from "./no-repo-cwd.js";
+import { resolveNoRepoCwd } from "@cjhyy/code-shell-core/internal";
 import type { ApprovalBridge } from "./cc-room/approval-bridge.js";
 import { dlog } from "./desktop-logger.js";
 import {

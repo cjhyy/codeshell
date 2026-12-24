@@ -9,7 +9,7 @@ import type { AppRendererNavigation } from "../app-renderer-navigation.js";
 import type { createDesktopHost } from "../desktop-host/main.js";
 import type { createExternalRuntimeModule } from "../external-runtime-module.js";
 import type { TaskInboxSourcesDeps } from "../task-inbox/task-inbox-sources.js";
-import { readExternalRuntimeBinding } from "../external-runtime-binding.js";
+import { readExternalRuntimeBinding } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { taskInboxEnabled } from "../task-inbox/task-host-reads.js";
 import { dlog } from "../desktop-logger.js";
 import {

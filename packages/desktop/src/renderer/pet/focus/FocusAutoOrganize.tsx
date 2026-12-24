@@ -1,7 +1,7 @@
 import { Button } from "@/components/ui/button";
 import { useT, type TFunction } from "../../i18n";
 import type { ModelOption } from "../../chat/ModelPill";
-import { INVALID_PET_MODEL_KEY } from "../../../shared/pet-settings";
+import { INVALID_PET_MODEL_KEY } from "@cjhyy/code-shell-pet/browser";
 import type { FocusAutoSettings } from "./useFocusOrganizeSettings";
 
 /**

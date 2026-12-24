@@ -13,7 +13,8 @@ import { createSessionToolHost } from "@cjhyy/code-shell-core/extension";
 import {
   externalRuntimeApprovalOptions,
   externalAskUser,
-} from "../external-runtime-native-approvals.js";
+  withExternalPrompt,
+} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { randomUUID } from "node:crypto";
 import { parseWorkerLine } from "../worker-line.js";
 import {
@@ -25,7 +26,6 @@ import {
 } from "@cjhyy/code-shell-core";
 import { questionConfig } from "./session-history-native-question.fixture.js";
 import { HostApprovalState } from "./approval-state.js";
-import { withExternalPrompt } from "../external-runtime-approval-turn.js";
 import { externalDecisionMirror } from "../../shared/pending-approvals.js";
 import { historyPorts, hello, result, failure } from "./session-history-ports.fixture.js";
 

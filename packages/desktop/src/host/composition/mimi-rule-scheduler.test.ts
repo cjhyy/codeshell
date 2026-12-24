@@ -3,11 +3,13 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MessageChannel } from "node:worker_threads";
-import { StoredMimiRules } from "./mimi-rules.js";
-import { hostedMimiRuleScheduler } from "./mimi-rule-scheduler.js";
+import {
+  StoredMimiRules,
+  hostedMimiRuleScheduler,
+  ruleScheduleKey,
+} from "@cjhyy/code-shell-pet/host";
 import { HostScheduler } from "../automation/host-scheduler.js";
 import { CronPeer, nodeCronPort } from "../automation/peer.js";
-import { ruleScheduleKey } from "../../main/pet/pet-rule-schedule.js";
 
 test("the Host claims simultaneous scheduler wakes once before requesting one native notification", async () => {
   const directory = await mkdtemp(join(tmpdir(), "host-mimi-wake-"));

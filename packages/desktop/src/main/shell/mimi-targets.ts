@@ -6,12 +6,13 @@ import {
   listWorkspaceProfiles,
   resolveActiveWorkspaceProfileSelection,
 } from "@cjhyy/code-shell-core/internal";
-import { defaultSessionModelKeyFromSettings } from "../../shared/session-model-default.js";
-import { resolvePetDelegatedPermissionMode } from "../../shared/pet-settings.js";
+import { defaultSessionModelKeyFromSettings } from "@cjhyy/code-shell-core/browser/session";
+import { resolvePetDelegatedPermissionMode } from "@cjhyy/code-shell-pet/browser";
 import { resolveExternalRuntimeStartWorkspace } from "../external-runtime-start-workspace.js";
-import { PetExecutionDirectory } from "../pet/pet-execution-directory.js";
+import { PetExecutionDirectory } from "@cjhyy/code-shell-pet/host";
 import { getTrustCachedSync } from "../trust-store.js";
 import { readSettings } from "../settings-service.js";
+import { mimiProfileRules } from "./mimi-external-adapters.js";
 import type { NativeMimiHost } from "./mimi-shell-types.js";
 
 export async function mimiDelegatedPermission(cwd: string) {
@@ -28,6 +29,7 @@ export function mimiExecutionDirectory(
   noWorkspaceCwd: string,
 ) {
   return new PetExecutionDirectory({
+    profileRules: mimiProfileRules,
     projects,
     noWorkspaceCwd,
     state: (id) => sessions.readSessionState(id),

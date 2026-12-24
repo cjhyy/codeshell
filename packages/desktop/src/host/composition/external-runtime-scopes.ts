@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import type { ExternalRuntimeStartRequest } from "../../main/external-runtime-lifecycle.js";
+import type { ExternalRuntimeStartRequest } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import type {
   HostedExternalRuntimePort,
   HostedExternalRuntimePorts,

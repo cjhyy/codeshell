@@ -46,6 +46,14 @@
       "types": "./dist/panel-apps/runtime.d.ts",
       "import": "./dist/panel-apps/runtime.js"
     },
+    "./browser/session": {
+      "types": "./dist/index.browser-session.d.ts",
+      "import": "./dist/index.browser-session.js"
+    },
+    "./extension/host": {
+      "types": "./dist/index.extension-host.d.ts",
+      "import": "./dist/index.extension-host.js"
+    },
     "./extension": {
       "types": "./dist/index.extension.d.ts",
       "import": "./dist/index.extension.js"
@@ -92,7 +100,7 @@
     "zod": "^4.6.6"
   },
   "engines": {
-    "node": ">=20.10"
+    "node": ">=22.13"
   },
   "repository": {
     "type": "git",

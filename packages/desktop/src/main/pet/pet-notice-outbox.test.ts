@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import type { GatewayControlEventInput } from "../im-gateway-control-server.js";
-import { NOTICE_RESEND_WINDOW_MS } from "./pet-notice-ledger.js";
-import type { NoticeSubmission } from "./pet-notice-router.js";
-import type { NoticeOutboxState } from "./pet-notice-types.js";
+import {
+  NOTICE_RESEND_WINDOW_MS,
+  type NoticeSubmission,
+  type NoticeOutboxState,
+} from "@cjhyy/code-shell-pet/host";
 import {
   NOW,
   OWNER_DM,
@@ -15,7 +17,7 @@ import {
   settle,
   upsertArgs,
   type Harness,
-} from "./test-utils/notice-wiring-harness.js";
+} from "../../../../pet/src/host/__fixtures__/notice-wiring-harness.js";
 
 let current: Harness | undefined;
 

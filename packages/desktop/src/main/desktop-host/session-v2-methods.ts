@@ -1,6 +1,6 @@
 import { withQuickChat, type QuickChatEndpoints, type QuickChatOperation } from "./quick-chat-views.js";
 import type { QuickChatGrant } from "@cjhyy/code-shell-host/session-v2";
-import { externalPromptsReady } from "../external-runtime-approval-turn.js";
+import { externalPromptsReady } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { desktopDirectoryAuthority, type DesktopDirectory } from "./session-directory.js";
 import { DirectoryError, directoryMethods, isHostQuickChatId } from "@cjhyy/code-shell-host/session-v2";
 import { readLinkedText } from "../mobile-remote/workspace-preview.js";

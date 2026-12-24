@@ -5,7 +5,7 @@ import { app } from "electron";
 import { composeWorkerModuleEnv, readUserFeatureFlags } from "./capability-modules-env.js";
 import { hostMcpServersEnv } from "./computer-use/service.js";
 import { desktopManagedRuntimeRoot } from "./managed-runtime-service.js";
-import { resolveNoRepoCwd } from "./no-repo-cwd.js";
+import { resolveNoRepoCwd } from "@cjhyy/code-shell-core/internal";
 
 const require = createRequire(import.meta.url);
 export const desktopWorkerEntry = require.resolve("@cjhyy/code-shell-core/bin/agent-server-stdio");

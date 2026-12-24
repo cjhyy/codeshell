@@ -1,7 +1,7 @@
 import type { StateStorage } from "@cjhyy/code-shell-core/internal/storage";
 import { assertDesktopSessionId } from "../../main/session-validation.js";
 import { getSessionEvents } from "../../main/rawTranscript.js";
-import { buildExternalRuntimeHandoffFromEvents } from "../../main/external-runtime-handoff.js";
+import { buildExternalRuntimeHandoffFromEvents } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import type { ShellBusinessOperations } from "../../shared/shell-business-contracts.js";
 
 type Input = ShellBusinessOperations["transcripts/context"]["input"];

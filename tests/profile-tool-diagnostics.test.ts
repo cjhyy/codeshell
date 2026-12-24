@@ -53,7 +53,8 @@ test.skipIf(process.platform === "win32")(
   "actual Profile tool diagnostics in a private guarded Node process",
   async () => {
     const root = realpathSync(fileURLToPath(new URL("../", import.meta.url)));
-    const cache = join(root, "node_modules", ".cache", "profile-tool-diagnostics");
+    // The bundle keeps packages external, so it must resolve them as Desktop does.
+    const cache = join(root, "packages/desktop/node_modules/.cache/profile-tool-diagnostics");
     mkdirSync(cache, { recursive: true, mode: 0o700 });
     const directory = realpathSync(mkdtempSync(join(cache, "run-")));
     const bin = join(directory, "bin");

@@ -2,7 +2,7 @@ import { ToolRegistry } from "@cjhyy/code-shell-core";
 import type { RoomMeta } from "@cjhyy/code-shell-host/external-rooms";
 import type { CodexRoomLaunch } from "./codex-session-agent.js";
 import type { ClaudeRoomLaunch } from "./claude-session-agent.js";
-import { parseExternalRuntimeModelKey } from "../../shared/external-runtime-models.js";
+import { parseExternalRuntimeModelKey } from "@cjhyy/code-shell-core/browser/session";
 
 /** How the Host resolves a built-in runtime executable for external Sessions. */
 export type RoomExecutable = (

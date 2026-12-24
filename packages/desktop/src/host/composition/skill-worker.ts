@@ -1,3 +1,5 @@
+import { installExternalRuntimeLog } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
+import { dlog } from "../../main/desktop-logger.js";
 import { applyGitPathFromSettings } from "../../main/git-path-settings.js";
 import { realpathSync, statSync } from "node:fs";
 import { userHome } from "@cjhyy/code-shell-core";
@@ -24,6 +26,8 @@ import {
 import type { PluginPackageOperations } from "../../shared/plugin-library.js";
 import type { ProfilePackageOperations } from "../../shared/profile-library.js";
 import type { SkillOperations } from "../../shared/skill-operations.js";
+
+installExternalRuntimeLog(dlog);
 
 async function skillDestination(target: RendererConfigurationTarget | null) {
   const cwd = target ? await rendererConfigurationCwd(target) : undefined;

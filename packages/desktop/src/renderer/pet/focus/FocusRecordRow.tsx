@@ -8,7 +8,7 @@ import {
   type FocusEditInput,
   type FocusItemSummary,
   type FocusRecordView,
-} from "../../../shared/focus-log";
+} from "@cjhyy/code-shell-pet/browser";
 import type { PetWorkState } from "../petWorkMap";
 import { FocusPicker } from "./FocusPicker";
 import { focusOpenTarget, type FocusOpenTarget } from "./focusSessions";

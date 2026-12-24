@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import type { WorkerFrameMeta } from "@cjhyy/code-shell-server/worker";
 import type { AgentBridge } from "../agent-bridge.js";
-import { ExternalRuntimeMirror } from "../external-runtime-control.js";
+import { ExternalRuntimeMirror } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { prepareAgentRunMetadata } from "../agent-run-metadata.js";
 import type { SessionCwdIndexEntry } from "../session-cwd-index.js";
 import { MobileExternalRuntimeCommands } from "./external-runtime-commands.js";

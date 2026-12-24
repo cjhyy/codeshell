@@ -11,7 +11,7 @@ import {
   notificationQueue,
 } from "@cjhyy/code-shell-core/internal";
 import type { AgentBridge } from "./agent-bridge.js";
-import type { ExternalRuntimeControl } from "./external-runtime-control.js";
+import type { ExternalRuntimeControl } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import {
   acquireOutputHistoryRecovery,
   assertOutputHistoryWriteAvailable,

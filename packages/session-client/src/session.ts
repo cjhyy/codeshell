@@ -443,7 +443,7 @@ export class Session {
     }
   }
   private async open(c: Connection, gen: number, expanding?: string, retain = false) {
-    const old = this.history;
+    const old = this.history ?? this.held?.history;
     // An expired stream is not a fallback if the new open fails.
     if (!retain) this.history = undefined;
     this.pending = undefined;
@@ -791,7 +791,11 @@ export class Session {
   }
 
   setAnchor(anchor?: { turnId: string; itemId?: string }) {
-    this.checkpoint().h.anchor = anchor;
+    // The reading position belongs to what is shown, also while a reconnect or
+    // a replacement open is under way. The next open takes it over.
+    const h = this.history ?? this.held?.history;
+    check(!this.closed && h);
+    h.anchor = anchor;
   }
   async expand(turnId: string): Promise<SessionV3Result<"session-v2/items/list">> {
     this.checkpoint();

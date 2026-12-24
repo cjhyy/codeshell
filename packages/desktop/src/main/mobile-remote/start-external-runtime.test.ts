@@ -3,7 +3,7 @@ import type { BrowserWindow } from "electron";
 import type {
   ExternalRuntimeControl,
   ExternalRuntimeControlStartRequest,
-} from "../external-runtime-control.js";
+} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { startMobileExternalRuntime } from "./start-external-runtime.js";
 
 function harness() {

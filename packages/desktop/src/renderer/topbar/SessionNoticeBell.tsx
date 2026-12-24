@@ -3,7 +3,7 @@ import { Bell, BellRing } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { IconButton } from "../ui/IconButton";
 import { useT, type TFunction } from "../i18n";
-import type { PetSessionBellState } from "../../shared/pet-notices";
+import type { PetSessionBellState } from "@cjhyy/code-shell-pet/browser";
 import type { PetApi } from "../../preload/pet-api";
 
 type BellApi = Pick<PetApi, "getSessionBell" | "setSessionBell" | "onNoticesChanged">;

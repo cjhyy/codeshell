@@ -7,7 +7,7 @@ import Feather from "@expo/vector-icons/Feather";
 import type { MobileProjectMeta, MobileSessionMeta } from "@cjhyy/code-shell-core";
 import type { RemoteApp } from "@codeshell/web/hooks/useRemoteApp";
 import { projectForCwd } from "@codeshell/web/lib/format";
-import type { MimiRecentExternalSession } from "../../../packages/desktop/src/shared/mimi-recent-sessions";
+import type { MimiRecentExternalSession } from "../../../packages/pet/src/browser/mimi-recent-sessions";
 import { formatSessionListTime } from "./session-activity";
 import { RoomApprovalInbox } from "./RoomApprovalInbox";
 import { activityCaption } from "./work-activity";

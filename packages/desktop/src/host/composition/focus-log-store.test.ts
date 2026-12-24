@@ -15,17 +15,18 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { acquireLockOnPath } from "@cjhyy/code-shell-core/internal";
-import type {
-  FocusDaysView,
-  FocusEditReply,
-  FocusItemView,
-  FocusOverview,
-  FocusPlan,
-  FocusRunBody,
-  FocusWeekReply,
-  FocusWeekView,
-} from "../../shared/focus-log.js";
-import { FOCUS_LIMITS, focusLine } from "../../shared/focus-log.js";
+import {
+  type FocusDaysView,
+  type FocusEditReply,
+  type FocusItemView,
+  type FocusOverview,
+  type FocusPlan,
+  type FocusRunBody,
+  type FocusWeekReply,
+  type FocusWeekView,
+  FOCUS_LIMITS,
+  focusLine,
+} from "@cjhyy/code-shell-pet/browser";
 import { FocusLogStore } from "./focus-log-store.js";
 
 const roots: string[] = [];

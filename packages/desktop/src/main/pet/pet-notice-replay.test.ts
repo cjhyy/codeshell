@@ -1,8 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { EventEmitter } from "node:events";
 import type { ImGatewayOwnerChannel } from "../im-gateway-service.js";
-import type { PetNoticeWiringDeps } from "./pet-notice-wiring.js";
-import { resendMissedFirst } from "./pet-notice-replay.js";
+import { type PetNoticeWiringDeps, resendMissedFirst } from "@cjhyy/code-shell-pet/host";
 import {
   OWNER_DM,
   SID,
@@ -15,7 +14,7 @@ import {
   sourceFile,
   upsertArgs,
   type Harness,
-} from "./test-utils/notice-wiring-harness.js";
+} from "../../../../pet/src/host/__fixtures__/notice-wiring-harness.js";
 
 let current: Harness | undefined;
 

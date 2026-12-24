@@ -1,14 +1,17 @@
 import type { SessionManager } from "@cjhyy/code-shell-core";
-import { petRemoteMemoryContext } from "../pet/pet-memory-host.js";
+import {
+  petRemoteMemoryContext,
+  type PetNoticeWiring,
+  wireMimiNoticeTools,
+  archivePetSessionsBySelector,
+  parseNoticeMedia,
+  type SessionBridgeWiring,
+  createPetExternalRuntime,
+} from "@cjhyy/code-shell-pet/host";
 import { taskInboxEnabled } from "../task-inbox/task-host-reads.js";
 import { AgentBridge, resolveNoRepoCwd } from "../agent-bridge.js";
-import { parseExternalRuntimeModelKey } from "../../shared/external-runtime-models.js";
-import { type PetNoticeWiring } from "../pet/pet-notice-wiring.js";
-import { wireMimiNoticeTools } from "../pet/pet-mimi-notice-tools.js";
-import { archivePetSessionsBySelector } from "../pet/pet-session-archive.js";
-import { parseNoticeMedia } from "../pet/pet-notice-types.js";
-import { type SessionBridgeWiring } from "../pet/session-bridge-wiring.js";
-import { createPetExternalRuntime } from "../pet/pet-external-runtime.js";
+import { parseExternalRuntimeModelKey } from "@cjhyy/code-shell-core/browser/session";
+import { mimiExternalChatHost } from "./mimi-external-adapters.js";
 import { taskInboxPetView } from "../task-inbox/task-inbox-pet-view.js";
 import type {
   MimiShellOptions,
@@ -36,7 +39,7 @@ export function connectMimiDispatch({
   bridge: AgentBridge;
   options: MimiShellOptions;
   sessionStore: SessionManager;
-  listExecutionTargets: import("../pet/pet-dispatch-service.js").PetDispatchOptions["listExecutionTargets"];
+  listExecutionTargets: import("@cjhyy/code-shell-pet/host").PetDispatchOptions["listExecutionTargets"];
   segments: MimiSegments;
   followUpRuntime: MimiFollowUps;
   mimiNoticeTools: ReturnType<typeof wireMimiNoticeTools>;
@@ -66,6 +69,7 @@ export function connectMimiDispatch({
     hostCwd: resolveNoRepoCwd(),
     externalRuntime: createPetExternalRuntime({
       service: () => externalRuntime.control,
+      host: mimiExternalChatHost,
       supportsVision: async (key) => {
         const models = await desktopHost.callBusiness("external-runtime/models", {
           searchPath: process.env.PATH ?? "",

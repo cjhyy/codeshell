@@ -1,20 +1,23 @@
 import { shell } from "electron";
 import { sessionsRoot } from "@cjhyy/code-shell-core";
+import { injectMobileRunAndAwaitAcceptance } from "@cjhyy/code-shell-server/mobile-remote";
 import { AgentBridge, resolveNoRepoCwd } from "../agent-bridge.js";
 import { getSessionCwdIndex } from "../session-cwd-index.js";
-import { type PetNoticeWiring } from "../pet/pet-notice-wiring.js";
-import { withExternalDecisions } from "../pet/pet-notice-external-decisions.js";
 import {
+  type PetNoticeWiring,
+  withExternalDecisions,
   PetImDecisions,
   collectCurrentImDecisions,
   imDecisionWorkerActions,
-} from "../pet/pet-im-decisions.js";
-import { createOwnerReplyHandling } from "../pet/pet-notice-action-controls.js";
-import { createPetExternalReplyModel } from "../pet/pet-external-reply-model.js";
+  createOwnerReplyHandling,
+  createPetExternalReplyModel,
+  recentChatLines,
+  RECENT_CHAT_READ,
+} from "@cjhyy/code-shell-pet/host";
 import { dlog } from "../desktop-logger.js";
 import { approvalLogSink, type ApprovalLogCall } from "../../shared/approval-log.js";
-import type { MimiChatPage, MimiChatReadInput } from "../../shared/mimi-chat.js";
-import { recentChatLines, RECENT_CHAT_READ } from "../pet/pet-im-reply-context.js";
+import type { MimiChatPage, MimiChatReadInput } from "@cjhyy/code-shell-pet/browser";
+import { imDecisionLog } from "./im-decision-log.js";
 import type { MimiShellOptions, NativeMimiHost, MimiBoundTasks } from "./mimi-shell-types.js";
 export function startMimiDecisions({
   lastUserMessage,
@@ -67,8 +70,10 @@ export function startMimiDecisions({
           (method, params, timeoutMs, options) =>
             bridge.requestWorker(method, params, timeoutMs, options),
           (params) => mobileOrchestrator.broadcastApprovalResolved(params),
-          approvalLogSink(callBusiness, (error) =>
-            dlog("main", "pet.im-decision.log_failed", { error: String(error) }),
+          imDecisionLog(
+            approvalLogSink(callBusiness, (error) =>
+              dlog("main", "pet.im-decision.log_failed", { error: String(error) }),
+            ),
           ),
         ),
       },
@@ -104,6 +109,7 @@ export function startMimiDecisions({
         cwd: resolveNoRepoCwd(),
       }),
       worker: bridge,
+      injectRun: injectMobileRunAndAwaitAcceptance,
       external: () => externalRuntime.control ?? undefined,
       externalState: externalRuntime.mirror,
       sessions: () => aggregator.getSnapshot().sessions,

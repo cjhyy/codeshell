@@ -1,4 +1,4 @@
-import type { ExternalNativeRuntimePolicy } from "../shared/external-runtime-native-policy.js";
+import type { ExternalNativeRuntimePolicy } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 /**
  * Computer Use for external runtimes (Claude Code / Codex CLIs).
  *

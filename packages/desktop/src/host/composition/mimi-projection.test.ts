@@ -1,10 +1,12 @@
 import { expect, test } from "bun:test";
 import { parseWorkerLine } from "../../main/worker-line.js";
-import { HostedMimiProjection } from "./mimi-projection.js";
+import {
+  HostedMimiProjection,
+  type DesktopPetSession,
+  type MimiProjectionBaseline,
+} from "@cjhyy/code-shell-pet/host";
 import { NativeMimiProjection } from "../../main/desktop-host/mimi-projection-client.js";
 import type { CallShellBusiness } from "../../shared/shell-business-contracts.js";
-import type { DesktopPetSession } from "../../main/pet/pet-state-aggregator.js";
-import type { MimiProjectionBaseline } from "../../shared/mimi-projection.js";
 
 const row = (agentSessionId: string) =>
   ({ agentSessionId, external: { cli: "codex" } }) as DesktopPetSession;

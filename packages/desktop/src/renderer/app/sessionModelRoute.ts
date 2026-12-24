@@ -1,5 +1,5 @@
 import type { SessionDirectoryEntry } from "@cjhyy/code-shell-core/session-v2";
-import { normalizeExternalRuntimeModelKey } from "../../shared/external-runtime-models";
+import { normalizeExternalRuntimeModelKey } from "@cjhyy/code-shell-core/browser/session";
 import type { SessionSummary } from "../../shared/workbench-session";
 
 export const SESSION_MODEL_RESELECT = "";
@@ -75,7 +75,7 @@ export type WorkbenchModelRoute =
   | {
       key: string | null;
       /** Where a not-yet-run Session's model came from (session / profile / default). */
-      source?: import("../../shared/session-execution-model").ExecutionModelSource;
+      source?: import("@cjhyy/code-shell-core/browser/session").ExecutionModelSource;
       /** Explicit reasoning effort that must reach the run (profile preference). */
       effort?: string;
     }

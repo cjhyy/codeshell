@@ -4,7 +4,7 @@ import {
   assertProfileRuntimeReachable,
   type RuntimeDirectoryEntry,
 } from "../shared/profile-runtime-bases.js";
-import type { ProfileRuntimePreference } from "../shared/session-execution-model.js";
+import type { ProfileRuntimePreference } from "@cjhyy/code-shell-core/browser/session";
 
 export interface ProfileSaveHost {
   callBusiness(method: string, params: unknown, signal: AbortSignal): Promise<unknown>;

@@ -5,20 +5,23 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import type { SessionManager } from "@cjhyy/code-shell-core";
 import { createPetModule } from "@cjhyy/code-shell-pet/capability";
-import type { ExternalRuntimeControlStartRequest } from "../external-runtime-control.js";
-import { PetExecutionDirectory, type MimiDirectorySource } from "./pet-execution-directory.js";
-import { mimiWorkSubmission } from "./mimi-work-submission.js";
+import type { ExternalRuntimeControlStartRequest } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import {
+  PetExecutionDirectory,
+  type MimiDirectorySource,
   PetWorkDelegationHost,
   petDelegationTaskId,
   petDelegationClientMessageId,
-} from "./pet-work-delegation-host.js";
-import { PetLongTaskStore } from "./pet-long-task-store.js";
-import { PetLongTaskCoordinator } from "./pet-long-task-coordinator.js";
-import { PetHostActionReceiptStore } from "./pet-host-action-receipts.js";
-import { workspaceIdForPath } from "./pet-dispatch-helpers.js";
-import { PetDispatchService } from "./pet-dispatch-service.js";
-import { petProfileParams } from "./test-utils/pet-run-world.js";
+  PetLongTaskStore,
+  PetLongTaskCoordinator,
+  PetHostActionReceiptStore,
+  workspaceIdForPath,
+  PetDispatchService,
+} from "@cjhyy/code-shell-pet/host";
+import { mimiWorkSubmission } from "./mimi-work-submission.js";
+import { injectMobileRunAndAwaitAcceptance } from "@cjhyy/code-shell-server/mobile-remote";
+import { mimiAttachmentStore, mimiProfileRules } from "../shell/mimi-external-adapters.js";
+import { petProfileParams } from "../../../../pet/src/host/__fixtures__/pet-run-world.js";
 
 const roots: string[] = [];
 afterEach(() => {
@@ -81,6 +84,7 @@ function fixture(cwd = "/work") {
     },
   });
   const directory = new PetExecutionDirectory({
+    profileRules: mimiProfileRules,
     projects: async () => projects,
     noWorkspaceCwd: "/none",
     state: () => env.state,
@@ -144,6 +148,8 @@ function fixture(cwd = "/work") {
   });
   const listeners = new Set<(line: string) => void>();
   const launcher = new PetWorkDelegationHost({
+    injectRun: injectMobileRunAndAwaitAcceptance,
+    attachments: mimiAttachmentStore,
     directory,
     noWorkspaceCwd: "/none",
     external: {

@@ -8,7 +8,7 @@ import {
   petDelegatedPermissionFromSettings,
   petDelegatedPermissionSettingsPatch,
   type PetDelegatedPermissionSetting,
-} from "../../../shared/pet-settings";
+} from "@cjhyy/code-shell-pet/browser";
 
 export interface DelegatedPermissionApi {
   readUserSettings: () => Promise<unknown>;

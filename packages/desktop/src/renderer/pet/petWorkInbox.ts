@@ -2,7 +2,7 @@ import type { PetApi, PetWorkInboxSnapshot, PetWorkInboxUpdate } from "../../pre
 import {
   MAX_PET_WORK_INBOX_DISMISSED_ITEMS,
   isPetWorkItemId,
-} from "../../shared/pet-work-item-id";
+} from "@cjhyy/code-shell-pet/browser";
 
 const STORAGE_KEY = "codeshell.pet.work-inbox.dismissed.v1";
 

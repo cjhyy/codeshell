@@ -127,6 +127,14 @@ describe("Pet package public entry contracts", () => {
         types: "./dist/settings-schema.d.ts",
         import: "./dist/settings-schema.js",
       },
+      "./browser": {
+        types: "./dist/browser/index.d.ts",
+        import: "./dist/browser/index.js",
+      },
+      "./host": {
+        types: "./dist/host/index.d.ts",
+        import: "./dist/host/index.js",
+      },
     });
     expect(rootTsconfig.compilerOptions.paths["@cjhyy/code-shell-pet/capability"]).toEqual([
       "packages/pet/src/index.capability.ts",

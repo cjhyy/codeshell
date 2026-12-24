@@ -1,5 +1,5 @@
 import { ipcMain, type BrowserWindow } from "electron";
-import { isBuiltinRuntimeId } from "../shared/external-runtime-models.js";
+import { isBuiltinRuntimeId } from "@cjhyy/code-shell-core/browser/session";
 import type { CcRoomReads, HostCcRoomRead, ReadCcRoom } from "../shared/cc-room-reads.js";
 import type { MobileRemoteOrchestrator } from "./mobile-remote-orchestrator.js";
 import type { createDefaultUsageProviderService } from "./usage-provider-host.js";

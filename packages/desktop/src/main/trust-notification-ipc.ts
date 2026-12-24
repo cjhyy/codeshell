@@ -1,6 +1,6 @@
 import { app, ipcMain } from "electron";
 import { showSystemNotification } from "./system-notification.js";
-import type { ExternalRuntimeControl } from "./external-runtime-control.js";
+import type { ExternalRuntimeControl } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { setProjectTrustWithRevocation } from "./project-trust-lifecycle.js";
 import { requireRendererProjectPath } from "./renderer-project-path.js";
 import { loadRecents } from "./recents-store.js";

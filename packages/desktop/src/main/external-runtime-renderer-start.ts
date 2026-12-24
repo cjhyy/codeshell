@@ -1,14 +1,16 @@
 import { externalRuntimeSessionInstructions } from "../shared/external-runtime-session-instructions.js";
-import { assertWorkspaceProfileName } from "./external-runtime-profile.js";
-import { parseExternalRuntimeProfileChoice } from "./external-runtime-profile-choice.js";
-import { parseExternalRuntimeModelKey } from "../shared/external-runtime-models.js";
+import {
+  assertWorkspaceProfileName,
+  parseExternalRuntimeProfileChoice,
+  type ExternalRuntimeControl,
+} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
+import { parseExternalRuntimeModelKey } from "@cjhyy/code-shell-core/browser/session";
 import { resolveExternalRuntimeStartWorkspace } from "./external-runtime-start-workspace.js";
 import { assertDesktopSessionId } from "./session-validation.js";
 import {
   MAX_EXTERNAL_RUNTIME_CONTEXT_CHARS,
   MAX_EXTERNAL_RUNTIME_ID_CHARS,
 } from "./external-runtime-renderer-commands.js";
-import type { ExternalRuntimeControl } from "./external-runtime-control.js";
 import type { ReadExternalRuntimeSessionContext } from "./external-runtime-session-context.js";
 import type { AdmitRun } from "./run-admission-client.js";
 

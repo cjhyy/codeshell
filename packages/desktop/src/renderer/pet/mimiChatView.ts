@@ -4,12 +4,10 @@ import {
   type MimiChatEntry,
   type MimiChatView,
   type MimiChatWork,
-} from "../../shared/mimi-chat";
+  type MimiReferenceStatus,
+  type MimiSessionSelection,
+} from "@cjhyy/code-shell-pet/browser";
 import type { PetDelegationReceipt, PetDelegationReceiptGroup } from "../../preload/pet-api";
-import type {
-  MimiReferenceStatus,
-  MimiSessionSelection,
-} from "../../shared/mimi-session-references";
 import type { Message } from "../types";
 import { visiblePetAssistantText } from "./petChatRouting";
 import type { PetChatFailure, PetChatSubmission } from "./petChatSubmission";

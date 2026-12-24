@@ -1,4 +1,11 @@
-import { isPetChatModelKey } from "../../shared/pet-settings";
+import {
+  isPetChatModelKey,
+  applyMimiChatLines,
+  EMPTY_MIMI_CHAT_VIEW,
+  mergeMimiChatPage,
+  type MimiChatChange,
+  type MimiChatView,
+} from "@cjhyy/code-shell-pet/browser";
 import type {
   PetApi,
   PetAttentionEvent,
@@ -41,13 +48,6 @@ import {
   type PetChatFailure,
   type PetChatSubmission,
 } from "./petChatSubmission";
-import {
-  applyMimiChatLines,
-  EMPTY_MIMI_CHAT_VIEW,
-  mergeMimiChatPage,
-  type MimiChatChange,
-  type MimiChatView,
-} from "../../shared/mimi-chat";
 import {
   mimiDelegationGroups,
   petChatDraft,

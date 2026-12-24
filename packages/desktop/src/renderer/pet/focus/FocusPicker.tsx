@@ -1,7 +1,7 @@
 import React from "react";
 import { Button } from "@/components/ui/button";
 import { useT } from "../../i18n";
-import type { FocusItemSummary } from "../../../shared/focus-log";
+import type { FocusItemSummary } from "@cjhyy/code-shell-pet/browser";
 
 /** Choose an open Focus in place: the narrow pane has no room for a pop-up menu. */
 export function FocusPicker({

@@ -39,7 +39,28 @@ import {
   type OutboxRelayReport,
   type OutboxSettledDelivery,
 } from "./im-gateway-outbox-deliveries.js";
+import type {
+  MobileRemoteGatewayStatus,
+  GatewayControlEventInput,
+  GatewayControlEventAttachment,
+  PetChatControlAttachmentKind,
+  PetChatControlRequest,
+  PetChatControlResult,
+  SessionRouteControlRequest,
+} from "@cjhyy/code-shell-pet/host";
 
+export type {
+  MobileRemoteGatewayStatus,
+  GatewayControlEventInput,
+  GatewayControlEventAttachment,
+  PetChatControlAttachmentKind,
+  PetChatControlAttachment,
+  PetChatControlRequest,
+  PetChatControlGatewayChannel,
+  PetChatControlChannelCapabilities,
+  PetChatControlResult,
+  SessionRouteControlRequest,
+} from "@cjhyy/code-shell-pet/host";
 export type {
   OutboxDeliveryOutcome,
   OutboxDeliveryResult,
@@ -80,16 +101,6 @@ export interface MobileRemoteOpenResult {
   mode: "tunnel" | "lan" | "relay";
 }
 
-export interface MobileRemoteGatewayStatus {
-  running: boolean;
-  url?: string;
-  mode?: "tunnel" | "lan" | "relay";
-  tunnelRunning: boolean;
-  tunnelConnected: boolean;
-  passcodeSet: boolean;
-  onlineDeviceCount: number;
-}
-
 export interface GatewayControlServerOptions {
   descriptorPath: string;
   /** Migration guard for older desktops that only own the gateway lease. */
@@ -113,54 +124,6 @@ export interface GatewayControlServerOptions {
   projectEvent?: (event: GatewayControlEvent) => GatewayControlEvent | undefined;
   /** Test seam: the outbox clock (expiry, retry backoff). */
   now?: () => number;
-}
-
-export interface GatewayControlEventInput {
-  /** Opaque 256-bit key for resuming one durable notification across restarts. */
-  deliveryKey?: string;
-  type:
-    | "tunnel.connected"
-    | "tunnel.disconnected"
-    | "tunnel.error"
-    | "pet.task.completed"
-    | "pet.task.failed"
-    | "pet.task.cancelled"
-    | "pet.task.reported"
-    | "session.reply"
-    | "automation.completed"
-    | "automation.failed"
-    | "automation.stopped"
-    | "automation.cancelled"
-    | "automation.missed";
-  text: string;
-  title?: string;
-  button?: { text: string; url: string };
-  attachments?: GatewayControlEventAttachment[];
-  target?: { channel: string; target: string; accountId?: string; threadId?: string };
-  /** Epoch ms: never delivered at or after it; settled `expired` instead. */
-  expiresAt?: number;
-  /**
-   * Retry budget (1..20). Budgeted deliveries give up, and never resend a
-   * possibly delivered send on a channel without client ids (`unknown`).
-   * Absent: retried until delivered (the at-least-once events).
-   */
-  maxAttempts?: number;
-  /**
-   * One of Mimi's messages: refused because the conversation must be written
-   * to first (or the bot's login expired), it settles `failed` at once with
-   * that reason instead of retrying, and her notice queue resends it when
-   * the owner writes again.
-   */
-  waitsForOwner?: true;
-}
-
-export interface GatewayControlEventAttachment {
-  kind: PetChatControlAttachmentKind;
-  name: string;
-  mimeType: string;
-  size: number;
-  /** Validated local path consumed only by the owner-authenticated loopback gateway. */
-  path: string;
 }
 
 export interface GatewayControlEvent extends GatewayControlEventInput {
@@ -205,70 +168,6 @@ interface GatewayControlEventOutbox {
   events: GatewayControlEvent[];
   retries: GatewayControlEventRetry[];
   settled: Array<[string, OutboxSettledDelivery]>;
-}
-
-export type PetChatControlAttachmentKind = "image" | "file" | "audio" | "video";
-
-export interface PetChatControlAttachment {
-  id: string;
-  kind: PetChatControlAttachmentKind;
-  name?: string;
-  mimeType?: string;
-  size: number;
-  dataBase64: string;
-}
-
-export interface PetChatControlRequest {
-  typingRequestId?: string;
-  message: string;
-  attachments?: PetChatControlAttachment[];
-  origin?: {
-    accountId?: string;
-    threadId?: string;
-    channel: string;
-    target: string;
-    senderId: string;
-    isDirectMessage?: boolean;
-    messageId?: string;
-    capabilities: PetChatControlChannelCapabilities;
-    channels?: PetChatControlGatewayChannel[];
-  };
-}
-
-export interface PetChatControlGatewayChannel {
-  channel: string;
-  capabilities: PetChatControlChannelCapabilities;
-}
-
-export interface PetChatControlChannelCapabilities {
-  inbound: {
-    text: true;
-    attachments: PetChatControlAttachmentKind[];
-  };
-  outbound: {
-    text: true;
-    /** Owner-addressed send outside the current reply call. Optional for legacy Gateway clients. */
-    proactive?: boolean;
-    /** Fresh-adapter send support. Optional for legacy Gateway clients. */
-    direct?: boolean;
-    plainText?: boolean;
-    maxTextLength?: number;
-    button: "native" | "link";
-    attachments: PetChatControlAttachmentKind[];
-    maxAttachments?: number;
-    maxAttachmentBytes?: number;
-  };
-}
-
-export interface PetChatControlResult {
-  text: string;
-  petSessionId: string;
-  reason?: string;
-  /** This input joined an in-flight Mimi turn; no separate channel reply is due. */
-  suppressReply?: boolean;
-  button?: { text: string; url: string };
-  /** Host-produced reply attachments for attachment-capable channels. */
-  attachments?: GatewayControlEventAttachment[];
 }
 
 export interface DesktopControlDescriptor {
@@ -1645,16 +1544,6 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
 async function closeServer(server: Server): Promise<void> {
   server.closeAllConnections?.();
   await new Promise<void>((resolve) => server.close(() => resolve()));
-}
-
-export interface SessionRouteControlRequest {
-  channel: string;
-  target: string;
-  senderId: string;
-  messageId?: string;
-  text: string;
-  hasAttachments?: boolean;
-  isDirectMessage: boolean;
 }
 
 function boundedField(value: unknown, max: number): string {

@@ -4,7 +4,7 @@ import { act } from "react";
 import { ensureMiniDom, flushMicrotasks, renderHook } from "../test-utils/renderHook";
 import type { ActiveGoal } from "../types";
 import { NO_REPO_KEY } from "../transcripts";
-import { goalReplyKey } from "../../shared/goal-questions";
+import { goalReplyKey } from "@cjhyy/code-shell-core/browser/session";
 import { useRunController } from "./useRunController";
 import { installDesktopSessions } from "../session-connection";
 import { host, turnOf } from "../test-utils/v3Host.fixture";

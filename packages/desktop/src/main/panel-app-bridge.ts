@@ -30,7 +30,7 @@ import {
 } from "node:fs/promises";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { claimPanelHostOwnerForRun } from "./panel-host-routing.js";
-import { parseExternalRuntimeModelKey } from "../shared/external-runtime-models.js";
+import { parseExternalRuntimeModelKey } from "@cjhyy/code-shell-core/browser/session";
 import type { PanelAppProtocolResource } from "./panel-app-protocol.js";
 import {
   preparePanelApp,

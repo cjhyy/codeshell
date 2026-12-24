@@ -1,7 +1,9 @@
-import type { GoalConfig, RegisteredTool, ToolRegistry } from "@cjhyy/code-shell-core";
+import type { RegisteredTool, ToolRegistry } from "@cjhyy/code-shell-core";
 import type { BuiltinToolExposure } from "@cjhyy/code-shell-core/extension";
 import {
+  GATEWAY_REPLY_TOOL_NAME,
   NOTIFY_ME_TOOL_NAME,
+  PET_BEHAVIOR_PROFILE,
   REPORT_TO_MIMI_TOOL_NAME,
   REQUEST_MIMI_DELIVERY_TOOL_NAME,
   requestMimiDeliveryAvailability,
@@ -14,22 +16,15 @@ import {
   reportToMimiAvailability,
   reportToMimiTool,
   reportToMimiToolDef,
-  type PetReportToMimiEvent,
 } from "@cjhyy/code-shell-pet";
 import { PET_RULE_UPSERT_ACTION } from "@cjhyy/code-shell-pet/protocol";
+import { PET_MANAGER_TOOL_CATALOG } from "@cjhyy/code-shell-pet/capability";
+import type {
+  ExternalMimiToolBinding,
+  ExternalRuntimeMimi,
+  ExternalRuntimeMimiHost,
+} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import type { HostActionHandler } from "./host-action-dispatch.js";
-
-/**
- * Mimi's handlers in Desktop Main, called in-process for an external runtime
- * (there is no worker or protocol observer between them). Handlers are optional during startup.
- */
-export interface ExternalRuntimeMimiHost {
-  readNotice?: NoticeRuleHostRequester;
-  /** The NotifyMe host action (`PET_RULE_UPSERT_ACTION`, `PetNoticeWiring.upsertRule`). */
-  upsertRule?: HostActionHandler;
-  /** The one-way ReportToMimi event (`AgentBridge.publishPetReport`). */
-  report?: (event: PetReportToMimiEvent) => void;
-}
 
 /** Main's handlers that are available for this start. */
 export function externalRuntimeMimiHost(
@@ -92,16 +87,6 @@ export const EXTERNAL_MIMI_TOOL_CATALOG: readonly {
   mimiTool(requestMimiDeliveryToolDef, requestMimiDeliveryAvailability),
 ];
 
-export interface ExternalMimiToolBinding {
-  /** The Host-bound business Session; never taken from the tool call. */
-  sessionId: string;
-  host: ExternalRuntimeMimiHost;
-  /** This Session's persisted Goal (`ExternalRuntimeGoals.read`). */
-  readGoal(): GoalConfig | undefined;
-  /** Throws once this runtime has been replaced or stopped. */
-  assertActive(): void;
-}
-
 /**
  * Register the live executors for the handlers Main provides and return
  * their names (what the exposure, preset rules and instructions add).
@@ -154,7 +139,7 @@ function notifyMeExecutor(
 
 function reportExecutor(
   binding: ExternalMimiToolBinding,
-  report: (event: PetReportToMimiEvent) => void,
+  report: (event: unknown) => void,
   name: string,
 ): Executor {
   return async (args, ctx) => {
@@ -183,3 +168,17 @@ export function externalMimiToolInstructions(names: readonly string[]): string |
   ].filter((line): line is string => typeof line === "string");
   return lines.length > 0 ? lines.join(" ") : undefined;
 }
+
+/** What Desktop hands the external runtime host about Mimi. */
+export const desktopExternalRuntimeMimi: ExternalRuntimeMimi = {
+  work: {
+    catalog: EXTERNAL_MIMI_TOOL_CATALOG,
+    register: registerExternalMimiTools,
+    instructions: externalMimiToolInstructions,
+  },
+  manager: {
+    profile: PET_BEHAVIOR_PROFILE,
+    catalog: PET_MANAGER_TOOL_CATALOG,
+    replyToolName: GATEWAY_REPLY_TOOL_NAME,
+  },
+};

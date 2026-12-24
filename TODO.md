@@ -77,6 +77,7 @@
 - **R-4**　手机中继改消息级传输（12-10 定方向，方案未出）。
 - **R-5**　派发任务的工作树和分支回收。现在任务结束后工作树和分支都不回收，越积越多。任务结束且内容已进 main 时自动删除；一个任务不要同时建 `worktree/` 和 `codex/` 两个分支名。和 B-05、B-06、B-22 是同一块代码。
 - **R-6**　Mimi 可打断的语音控制（12-16 有设计稿，未进仓库）。
+- **R-7 已完成**　外部引擎编排移到 `packages/coding/src/external-runtimes/host`，Mimi 业务移到 `packages/pet/src/host`（12-24）。两个包仍只依赖 `core`，对其他包和桌面的依赖由装载方传入，lint 禁止它们引用 `packages/desktop` 和 Electron。协议、存储格式和行为不变。两者都有纯 Node 宿主的装载测试，见[去留、接口和规则](docs/host-ownership-extraction.md)。Hub 等其他 Host 正式开放外部引擎或 Mimi 是另一项功能，未做。
 
 ### 进行中的开发与核查
 

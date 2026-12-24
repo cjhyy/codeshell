@@ -24,13 +24,14 @@ import {
   type FocusDigests,
   type FocusSegment,
   type FocusSegmentState,
-} from "../../shared/focus-log.js";
+} from "@cjhyy/code-shell-pet/browser";
 import {
   focusSegments,
   type FocusEntry,
   type FocusSegmentSession,
 } from "./focus-digest-segments.js";
 import type { FocusNativeSession } from "./focus-native-sessions.js";
+import { externalSessionReaders } from "./external-session-readers.js";
 import {
   claudeLineEvents,
   claudeTitleText,
@@ -42,7 +43,7 @@ import {
   readTailLines,
   summarizeTail,
   type MimiRecentScopes,
-} from "./mimi-recent-sessions.js";
+} from "@cjhyy/code-shell-pet/host";
 
 /** How much of each session's end is read. */
 export const FOCUS_TAIL_BYTES = 1024 * 1024;
@@ -408,7 +409,7 @@ export async function readFocusDigests(options: FocusDigestOptions): Promise<Foc
         claudeHome,
         options.scopes.claude!,
       ),
-    claudeLineEvents,
+    (line) => claudeLineEvents(externalSessionReaders, line),
     (session) => withoutOpenValue(session.firstMessage, claudeTitleText(session.firstMessage)),
   );
   const codexHome = options.codexHome ?? join(homedir(), ".codex");
@@ -421,7 +422,7 @@ export async function readFocusDigests(options: FocusDigestOptions): Promise<Foc
         codexHome,
         options.scopes.codex!,
       ),
-    codexLineEvents,
+    (line) => codexLineEvents(externalSessionReaders, line),
     (session) =>
       (names ??= readCodexThreadNames(codexHome)).get(session.sessionId) ||
       withoutOpenValue(session.firstMessage, codexTitleText(session.firstMessage)),

@@ -1,4 +1,4 @@
-import { parseExternalRuntimeModelKey } from "../../shared/external-runtime-models.js";
+import { parseExternalRuntimeModelKey } from "@cjhyy/code-shell-core/browser/session";
 import { sessionGoalAction } from "@cjhyy/code-shell-core/session-v2";
 
 /** Fields an ordinary work-session input may carry through session-v2 submitInput. */

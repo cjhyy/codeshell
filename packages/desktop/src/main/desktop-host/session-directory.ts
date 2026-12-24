@@ -13,7 +13,7 @@ import {
   type DirectoryView,
   type SessionDirectoryService,
 } from "@cjhyy/code-shell-host/session-v2";
-import { parseExternalRuntimeModelKey } from "../../shared/external-runtime-models.js";
+import { parseExternalRuntimeModelKey } from "@cjhyy/code-shell-core/browser/session";
 import { releaseSessionWorkspaceForUi } from "../session-workspace-service.js";
 import { HostRevokedError, type HostRequestContext } from "./authority.js";
 import { settingsFileLayer } from "./session-run-admission.js";

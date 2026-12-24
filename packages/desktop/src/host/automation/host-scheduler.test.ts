@@ -11,9 +11,12 @@ import {
   sessionsRoot,
   setNativePluginHostCapability,
 } from "@cjhyy/code-shell-core";
-import { CronStore, installPluginFromPath } from "@cjhyy/code-shell-core/internal";
+import {
+  CronStore,
+  installPluginFromPath,
+  resolveNoRepoCwd,
+} from "@cjhyy/code-shell-core/internal";
 import { AUTOMATION_ARCHIVED_SESSION_REASON } from "../../main/automation-authority.js";
-import { resolveNoRepoCwd } from "../../main/no-repo-cwd.js";
 import { __resetProjectStoreForTest } from "../../main/project-store.js";
 import { HostScheduler } from "./host-scheduler.js";
 import { CronPeer, nodeCronPort } from "./peer.js";

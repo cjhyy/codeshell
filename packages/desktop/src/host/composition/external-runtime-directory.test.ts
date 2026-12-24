@@ -16,10 +16,14 @@ import { MessageChannel } from "node:worker_threads";
 import { readOutputJournal, SessionOutputJournal } from "@cjhyy/code-shell-core/internal";
 import { SessionManager, sessionsRoot, type StreamEvent } from "@cjhyy/code-shell-core";
 import { SessionCommandQueue } from "@cjhyy/code-shell-host/session-v2";
-import { ExternalRuntimeDirectory } from "./external-runtime-directory.js";
+import {
+  ExternalRuntimeDirectory,
+  createExternalRuntimeCommands,
+  readExternalRuntimeBinding,
+  ExternalRuntimeMirror,
+  createExternalRuntimeHostSubmission,
+} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { ExternalRuntimeService } from "../../main/external-runtime-service.js";
-import { createExternalRuntimeCommands } from "./external-runtime-commands.js";
-import { readExternalRuntimeBinding } from "../../main/external-runtime-binding.js";
 import {
   cleanupHistoryFixtures,
   home,
@@ -42,8 +46,6 @@ import { serveExternalRuntimeControl } from "./external-runtime-control-port.js"
 import { NativeExternalRuntimePorts } from "../../main/desktop-host/external-runtime-authority-port.js";
 import { ExternalProjectTrust } from "./external-project-trust.js";
 import { OutputHistoryFence } from "../../shared/output-history-fence.js";
-import { ExternalRuntimeMirror } from "../../main/external-runtime-control.js";
-import { createExternalRuntimeHostSubmission } from "../../main/external-runtime-host-submission.js";
 import { ExternalRuntimeApprovals } from "../../main/external-runtime-approvals.js";
 import { bindHostedExternalRuntime } from "../../main/shell/hosted-external-runtime.js";
 import { nodePrivatePort } from "../native-peer.js";

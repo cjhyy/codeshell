@@ -28,9 +28,11 @@ import {
 import type { SandboxChild, SeatbeltDependencies } from "./acp-seatbelt-execution.js";
 import { loadSeatbeltOnSyntheticHost, machO } from "./__fixtures__/acp-system-files.js";
 import { HostBusinessCalls } from "./business-calls.js";
-import { ExternalRuntimeDirectory } from "./external-runtime-directory.js";
+import {
+  ExternalRuntimeDirectory,
+  prepareExternalRuntimeProvider,
+} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { externalRuntimeSettingsOperation } from "./external-runtime-settings.js";
-import { prepareExternalRuntimeProvider } from "../../main/external-runtime-launch.js";
 import type {
   RuntimeSettingsRequest,
   RuntimeSettingsSnapshot,

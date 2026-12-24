@@ -1,4 +1,4 @@
-import { bindExternalPrompt } from "../external-runtime-approval-turn.js";
+import { bindExternalPrompt } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import type { BusinessMethods } from "../../host/composition/business-calls.js";
 import type { PendingApprovalOperations } from "../../shared/pending-approvals.js";
 import { randomUUID } from "node:crypto";

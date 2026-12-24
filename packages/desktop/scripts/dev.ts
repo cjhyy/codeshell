@@ -37,6 +37,7 @@ const repoRoot = resolve(root, "..", "..");
 const linkDir = resolve(repoRoot, "packages/link");
 const coreDir = resolve(repoRoot, "packages/core");
 const codingDir = resolve(repoRoot, "packages/coding");
+const petDir = resolve(repoRoot, "packages/pet");
 const browserDevtoolsDir = resolve(repoRoot, "packages/browser-devtools");
 
 const VITE_PORT = 5273;
@@ -118,6 +119,7 @@ async function shutdown(code: number): Promise<void> {
   killTree(coreWatchProc);
   killTree(linkWatchProc);
   killTree(codingWatchProc);
+  killTree(petWatchProc);
   killTree(browserDevtoolsWatchProc);
 
   // esbuild watch contexts and vite servers hold their own child procs / ports;
@@ -188,6 +190,7 @@ function spawnElectron(): void {
 let coreWatchProc: ChildProcess | null = null;
 let linkWatchProc: ChildProcess | null = null;
 let codingWatchProc: ChildProcess | null = null;
+let petWatchProc: ChildProcess | null = null;
 let browserDevtoolsWatchProc: ChildProcess | null = null;
 
 /**
@@ -231,6 +234,17 @@ function startCoreWatch(): void {
     process.exit(codingBuilt.status ?? 1);
   }
 
+  // Mimi's business code is bundled into main and the renderer from pet's dist.
+  console.log("[dev] building @cjhyy/code-shell-pet (once)…");
+  const petBuilt = spawnSync("bun", ["run", "build"], {
+    cwd: petDir,
+    stdio: "inherit",
+  });
+  if (petBuilt.status !== 0) {
+    console.error("[dev] pet build failed; aborting");
+    process.exit(petBuilt.status ?? 1);
+  }
+
   // browser-devtools is bundled into main and needs fresh dist.
   console.log("[dev] building @cjhyy/code-shell-browser-devtools (once)…");
   const browserDevtoolsBuilt = spawnSync("bun", ["run", "build"], {
@@ -257,6 +271,11 @@ function startCoreWatch(): void {
   });
   codingWatchProc = spawn("bun", ["run", "dev"], {
     cwd: codingDir,
+    stdio: "inherit",
+    detached: true,
+  });
+  petWatchProc = spawn("bun", ["run", "dev"], {
+    cwd: petDir,
     stdio: "inherit",
     detached: true,
   });
@@ -296,11 +315,11 @@ function startCoreWatch(): void {
     }, 150);
   });
 
-  // NOTE: browser-devtools deliberately gets no fs.watch here. Unlike
-  // core and coding (both `external` in main's bundle), this package is
-  // bundled INTO out/main — esbuild tracks its dist as a bundle input, so
-  // its tsc emits already trigger the main-rebuild plugin above,
-  // which restarts electron. Watching it here too would double-restart.
+  // NOTE: pet and browser-devtools deliberately get no fs.watch here. Unlike
+  // core and coding (both `external` in main's bundle), they are
+  // bundled INTO out/main — esbuild tracks their dist as bundle inputs, so
+  // their tsc emits already trigger the main-rebuild plugin above,
+  // which restarts electron. Watching them here too would double-restart.
 }
 
 async function buildAndWatch(): Promise<void> {

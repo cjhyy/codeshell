@@ -1,9 +1,9 @@
 import {
   createExternalRuntimeControl,
   type ExternalRuntimeControl,
-} from "../external-runtime-control.js";
-import { createExternalRuntimeCommands } from "../../host/composition/external-runtime-commands.js";
-import type { ExternalRuntimeMainCallbacks } from "../external-runtime-main-callbacks.js";
+  createExternalRuntimeCommands,
+  type ExternalRuntimeMainCallbacks,
+} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import type { ExternalRuntimeService as Service } from "../external-runtime-service.js";
 
 /** Same command surface when the in-process implementation owns the lifecycle. */

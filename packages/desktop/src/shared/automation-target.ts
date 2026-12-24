@@ -1,5 +1,8 @@
-import { isBuiltinRuntimeId } from "./external-runtime-models.js";
-import { executionRuntimeId, type ProfileRuntimePreference } from "./session-execution-model.js";
+import {
+  isBuiltinRuntimeId,
+  executionRuntimeId,
+  type ProfileRuntimePreference,
+} from "@cjhyy/code-shell-core/browser/session";
 
 /** What automation needs to know about a saved digital human. */
 export interface AutomationProfileView {

@@ -3,7 +3,7 @@ import { Loader2, MoreHorizontal, Sparkles } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useT } from "../../i18n";
 import { useToast } from "../../ui/ToastProvider";
-import { FOCUS_SESSION, focusDay, type FocusItemSummary } from "../../../shared/focus-log";
+import { FOCUS_SESSION, focusDay, type FocusItemSummary } from "@cjhyy/code-shell-pet/browser";
 import { FocusPicker } from "./FocusPicker";
 import { FocusReadFailed, FocusStatusLine } from "./FocusStatusLine";
 import { focusStatusView } from "./focusText";

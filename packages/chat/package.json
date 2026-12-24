@@ -87,7 +87,7 @@
     "directory": "packages/chat"
   },
   "engines": {
-    "node": ">=20.10"
+    "node": ">=22.13"
   },
   "keywords": [
     "chat",

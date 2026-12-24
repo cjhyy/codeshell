@@ -20,7 +20,7 @@ import {
   type FocusRecordView,
   type FocusRunBody,
   type FocusWeekView,
-} from "../../shared/focus-log.js";
+} from "@cjhyy/code-shell-pet/browser";
 
 /** Everything the log says, replayed in order. Only the storage thread holds one. */
 export interface FocusState {

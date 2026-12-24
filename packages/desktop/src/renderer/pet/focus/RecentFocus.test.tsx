@@ -1,7 +1,10 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import React from "react";
-import type { FocusDaysView, FocusOrganizeStatus } from "../../../shared/focus-log";
-import type { MimiRecentSessionsSnapshot } from "../../../shared/mimi-recent-sessions";
+import type {
+  FocusDaysView,
+  FocusOrganizeStatus,
+  MimiRecentSessionsSnapshot,
+} from "@cjhyy/code-shell-pet/browser";
 import type { PetWorkItem } from "../petWorkMap";
 import { ensureMiniDom } from "../../test-utils/renderHook";
 ensureMiniDom();

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { PetApi } from "../../../preload/pet-api";
-import type { PetNoticesState } from "../../../shared/pet-notices";
+import type { PetNoticesState } from "@cjhyy/code-shell-pet/browser";
 
 export type NoticesReadApi = Pick<PetApi, "getNoticesState" | "onNoticesChanged">;
 

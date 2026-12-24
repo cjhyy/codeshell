@@ -11,13 +11,13 @@ import {
   type FocusRecordView,
   type FocusUnread,
   type FocusWeekReport,
-} from "../../../shared/focus-log";
+  type FocusWeekResult,
+} from "@cjhyy/code-shell-pet/browser";
 import {
   focusMarkdownHeading,
   focusMarkdownParagraph,
   focusMarkdownText,
 } from "../../../shared/focus-markdown";
-import type { FocusWeekResult } from "../../../shared/focus-week";
 
 /** Electron's fixed wrapper around an error thrown in Main. */
 const IPC_PREFIX = /^Error invoking remote method '[^']+': (?:Error: )?/;

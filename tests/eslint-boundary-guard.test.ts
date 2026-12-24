@@ -217,6 +217,45 @@ describe("ESLint CodeShell package boundary guards", () => {
   );
 
   it(
+    "keeps extracted host services independent of Desktop and Electron",
+    () => {
+      const host = "@cjhyy/code-shell-core/extension/host";
+      const allowed = [
+        ["packages/coding/src/external-runtimes/host/__probe__.ts", host, "canonicalKey"],
+        ["packages/pet/src/host/__probe__.ts", host, "canonicalKey"],
+        ["packages/pet/src/browser/__probe__.ts", "@cjhyy/code-shell-core/browser/session", "x"],
+      ].map(([file, from, name]) => lintStdin(file!, `export { ${name} } from "${from}";\n`));
+      for (const result of allowed) {
+        expect(`${result.stdout}\n${result.stderr}`).toBe("\n");
+        expect(result.status).toBe(0);
+      }
+      const desktop = "must not import packages/desktop or Electron";
+      const denied = [
+        ["packages/coding/src/__probe__.ts", host, "must import core through"],
+        ["packages/pet/src/__probe__.ts", host, "must import core through"],
+        ["packages/coding/src/external-runtimes/host/__probe__.ts", "electron", desktop],
+        ["packages/pet/src/host/__probe__.test.ts", "electron", desktop],
+        ["packages/pet/src/host/__probe__.ts", "../../../desktop/src/main/index.js", desktop],
+        ["packages/pet/src/host/__probe__.test.ts", "../../../desktop/src/main/index.js", desktop],
+        [
+          "packages/pet/src/browser/__probe__.ts",
+          "node:path",
+          "pet/browser is loaded by renderers",
+        ],
+        ["packages/pet/src/browser/__probe__.ts", "../index.js", "pet/browser is loaded by"],
+      ].map(([file, from, message]) => ({
+        message: message!,
+        result: lintStdin(file!, `export { x } from "${from}";\n`),
+      }));
+      for (const { result, message } of denied) {
+        expect(result.status).not.toBe(0);
+        expect(result.stdout).toContain(message);
+      }
+    },
+    LINT_PROBE_TIMEOUT_MS * 3,
+  );
+
+  it(
     "allows the exact reviewed browser-safe core entry in the renderer",
     () => {
       const result = lintStdin(

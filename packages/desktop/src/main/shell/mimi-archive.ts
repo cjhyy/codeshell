@@ -1,4 +1,4 @@
-import { selectSessionsToArchive } from "../pet/pet-auto-archive.js";
+import { selectSessionsToArchive } from "@cjhyy/code-shell-pet/host";
 import { dlog } from "../desktop-logger.js";
 import type { MimiShellOptions } from "./mimi-shell-types.js";
 import type { NativeMimiProjection } from "../desktop-host/mimi-projection-client.js";

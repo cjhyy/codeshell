@@ -4,7 +4,7 @@ import type { RendererConfigurationTarget } from "../../shared/renderer-configur
 import { listMergedMcpServers } from "../mcp-config-view.js";
 import { checkSkillUpdateEntry } from "../skill-update-entry.js";
 import { listCapabilities } from "../capabilities-service.js";
-import { resolveNoRepoCwd } from "../no-repo-cwd.js";
+import { resolveNoRepoCwd } from "@cjhyy/code-shell-core/internal";
 import { expandPluginCommand, listPluginCommands } from "../plugin-command-service.js";
 import { listPlugins } from "../plugins-service.js";
 import {

@@ -3,14 +3,16 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionManager } from "@cjhyy/code-shell-core";
-import { ExternalRuntimeGoals } from "../external-runtime-goals.js";
-import type { ExternalRuntimeControl } from "../external-runtime-control.js";
-import { PetLongTaskCoordinator } from "./pet-long-task-coordinator.js";
-import { PetLongTaskStore } from "./pet-long-task-store.js";
 import {
+  ExternalRuntimeGoals,
+  type ExternalRuntimeControl,
+} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
+import {
+  PetLongTaskCoordinator,
+  PetLongTaskStore,
   createPetRuntimeControlWorker,
   type PetRuntimeControlWorker,
-} from "./pet-runtime-control-worker.js";
+} from "@cjhyy/code-shell-pet/host";
 
 const sessionId = "external-pet-control";
 const requestOptions = { meta: { origin: "host" as const, producer: "fixture-pet-control" } };

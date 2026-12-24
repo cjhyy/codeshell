@@ -20,10 +20,14 @@ import {
   type FocusSegment,
   type FocusTrigger,
   type FocusUnread,
-} from "../../shared/focus-log.js";
-import { ExternalReplyError } from "../pet/pet-external-reply-model.js";
-import type { ReplyModel } from "../pet/pet-notice-reply-interpreter.js";
-import { askModels, ModelTimeoutError, SameModelSkipped } from "../pet/pet-proactive-models.js";
+} from "@cjhyy/code-shell-pet/browser";
+import {
+  ExternalReplyError,
+  type ReplyModel,
+  askModels,
+  ModelTimeoutError,
+  SameModelSkipped,
+} from "@cjhyy/code-shell-pet/host";
 import {
   buildOrganizeBatch,
   ORGANIZE_SYSTEM_PROMPT,

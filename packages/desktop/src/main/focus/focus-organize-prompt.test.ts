@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { FOCUS_LIMITS, type FocusPlan, type FocusSegment } from "../../shared/focus-log.js";
+import { FOCUS_LIMITS, type FocusPlan, type FocusSegment } from "@cjhyy/code-shell-pet/browser";
 import {
   buildOrganizeBatch,
   ORGANIZE_ITEMS_MAX,

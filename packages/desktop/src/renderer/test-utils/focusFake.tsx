@@ -13,8 +13,9 @@ import type {
   FocusOrganizeStatus,
   FocusOverview,
   FocusViewQuery,
-} from "../../shared/focus-log";
-import type { FocusWeekRequest, FocusWeekStatus } from "../../shared/focus-week";
+  FocusWeekRequest,
+  FocusWeekStatus,
+} from "@cjhyy/code-shell-pet/browser";
 import { ToastProvider } from "../ui/ToastProvider";
 import { ensureMiniDom, flushMicrotasks, waitForRender } from "./renderHook";
 

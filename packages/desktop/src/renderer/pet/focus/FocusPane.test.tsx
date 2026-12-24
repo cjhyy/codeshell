@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import React, { act } from "react";
-import type { FocusItem, FocusOrganizeStatus } from "../../../shared/focus-log";
+import type { FocusItem, FocusOrganizeStatus } from "@cjhyy/code-shell-pet/browser";
 import type { ModelOption } from "../../chat/ModelPill";
 import { ensureMiniDom, flushMicrotasks } from "../../test-utils/renderHook";
 ensureMiniDom();

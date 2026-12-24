@@ -1,5 +1,5 @@
 import { setSessionArchiveAuthority } from "./session-archive-authority.js";
-import { externalSessionVisibilityPrefix } from "../shared/external-session-visibility.js";
+import { externalSessionVisibilityPrefix } from "@cjhyy/code-shell-pet/browser";
 // Must stay first: wraps ipcMain.handle before any handler registers.
 import { registerPerfDebugIpc } from "./perf-debug/index.js";
 import { createMimiRuntimeShell } from "./shell/mimi-runtime.js";
@@ -68,8 +68,7 @@ import { externalDecisionMirror } from "../shared/pending-approvals.js";
 import { nativeExternalGoals } from "./shell/external-goals.js";
 import { requireRendererProjectPath } from "./renderer-project-path.js";
 import { NativeMimiScheduler } from "./desktop-host/mimi-scheduler-client.js";
-import { isPetRuleScheduleJob } from "./pet/pet-rule-schedule.js";
-import { sessionRouteHandler } from "./pet/session-bridge-wiring.js";
+import { isPetRuleScheduleJob, sessionRouteHandler } from "@cjhyy/code-shell-pet/host";
 import { installedThemeToPack } from "./theme-pack-conversion.js";
 import { themeImportDialogOptions } from "./theme-import-dialog.js";
 import { SafeStorageCipher } from "./credential-cipher.js";
@@ -92,6 +91,7 @@ import { findNotificationWindow } from "./native-desktop-notification.js";
 import { registerNotificationFallback, showSystemNotification } from "./system-notification.js";
 import * as desktopNotifications from "./desktop-notification-routes.js";
 import type { CreateAutomationInput } from "./automation-service.js";
+import { installCapabilityLogs } from "./capability-logs.js";
 import { dlog } from "./desktop-logger.js";
 import {
   type GatewayControlEventAttachment,
@@ -248,6 +248,7 @@ const { ownsDesktopInstance, restoreMainWindow } = bindWorkbenchInstance(
   createWindow,
 );
 
+installCapabilityLogs();
 dlog("main", "boot", { argv: process.argv, execPath: process.execPath, cwd: process.cwd() });
 
 /**
