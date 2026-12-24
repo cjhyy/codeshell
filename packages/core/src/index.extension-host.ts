@@ -85,6 +85,7 @@ export {
   SessionOutputPublisher,
   needsIndependentOutput,
 } from "./session/output-publisher.js";
+export { outputFailureMessage } from "./session/output-journal-records.js";
 export { outputUserMessage } from "./session/output-user-message.js";
 export { WORKSPACE_PROFILE_NAME_RE } from "./session/profile-choice.js";
 export { openRegularSessionListFile } from "./session/session-list.js";
