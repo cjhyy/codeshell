@@ -3,8 +3,10 @@ import * as coding from "@cjhyy/code-shell-capability-coding/capability";
 import { BUILTIN_TOOLS } from "@cjhyy/code-shell-core";
 import * as threadOwnership from "../host/composition/codex-thread-writer.js";
 import { createCodingModule as createWorkerCodingModule } from "./coding-capability-module.js";
-import type { createExternalMainToolDispatch } from "./external-runtime-interactive-tools.js";
-import { createExternalRuntimeToolSurface } from "./external-runtime-tool-profile.js";
+import {
+  type createExternalMainToolDispatch,
+  createExternalRuntimeToolSurface,
+} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 
 afterEach(() => mock.restore());
 

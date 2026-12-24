@@ -13,30 +13,29 @@ import type {
   PetLongTaskControlResult,
   PetLongTaskSnapshot,
 } from "@cjhyy/code-shell-pet";
-import type { PetChatAttachment } from "../shared/pet-chat-attachments";
-import type { MimiReferenceStatus, MimiSessionSelection } from "../shared/mimi-session-references";
 import type {
+  PetChatAttachment,
+  MimiReferenceStatus,
+  MimiSessionSelection,
   MimiChatChange,
   MimiChatImageInput,
   MimiChatPage,
   MimiChatReadInput,
-} from "../shared/mimi-chat";
-import type {
-  MimiBubbleOpenRequest,
-  MimiPresencePatch,
-  MimiPresenceSnapshot,
-} from "../shared/mimi-presence";
-import type { MimiCompanionAttention } from "../shared/mimi-companion";
-import type {
   PetNoticeRuleUpdate,
   PetNoticeRuleUpdateResult,
   PetNoticesState,
   PetNoticeSystemRule,
   PetNoticeSystemRulePatch,
   PetSessionBellState,
-} from "../shared/pet-notices";
+} from "@cjhyy/code-shell-pet/browser";
+import type {
+  MimiBubbleOpenRequest,
+  MimiPresencePatch,
+  MimiPresenceSnapshot,
+} from "../shared/mimi-presence";
+import type { MimiCompanionAttention } from "../shared/mimi-companion";
 
-export type { PetChatAttachment } from "../shared/pet-chat-attachments";
+export type { PetChatAttachment } from "@cjhyy/code-shell-pet/browser";
 export type {
   PetNoticeChannel,
   PetNoticeRuleSummary,
@@ -47,7 +46,7 @@ export type {
   PetNoticeSystemRulePatch,
   PetNotificationSettingsView,
   PetSessionBellState,
-} from "../shared/pet-notices";
+} from "@cjhyy/code-shell-pet/browser";
 
 export type {
   PetLongTask,
@@ -425,8 +424,8 @@ export interface PetApi {
   archiveSession?(sessionId: string): Promise<{ ok: true }>;
   /** Claude Code / Codex sessions, read once per call (no watcher). */
   getRecentSessions?(params: {
-    sinceDays: import("../shared/mimi-recent-sessions.js").MimiRecentRange;
-  }): Promise<import("../shared/mimi-recent-sessions.js").MimiRecentSessionsSnapshot>;
+    sinceDays: import("@cjhyy/code-shell-pet/browser").MimiRecentRange;
+  }): Promise<import("@cjhyy/code-shell-pet/browser").MimiRecentSessionsSnapshot>;
   /** Bound IM channels, the "every Session" rule and `pet.notifications` (defaults applied). */
   getNoticesState?(): Promise<PetNoticesState>;
   /** `available: false` for Mimi's own, external and unknown Sessions (the bell is hidden there). */

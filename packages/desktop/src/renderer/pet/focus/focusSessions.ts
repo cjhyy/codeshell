@@ -1,5 +1,5 @@
 import type { PetOpenSessionRequest } from "../../../preload/types";
-import type { FocusRecordView } from "../../../shared/focus-log";
+import type { FocusRecordView } from "@cjhyy/code-shell-pet/browser";
 import type { PetWorkItem, PetWorkState } from "../petWorkMap";
 
 /** What opening a record's session needs besides the work map's snapshot. */

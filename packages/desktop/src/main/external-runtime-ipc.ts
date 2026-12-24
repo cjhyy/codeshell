@@ -1,11 +1,14 @@
 import { startExternalRendererSession } from "./external-runtime-renderer-start.js";
 import { BrowserWindow, ipcMain, type IpcMainInvokeEvent } from "electron";
-import type { ExternalRuntimeControl, ExternalRuntimeMirror } from "./external-runtime-control.js";
+import type {
+  ExternalRuntimeControl,
+  ExternalRuntimeMirror,
+  ExternalRendererMethod,
+} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { ExternalRuntimeApprovals, settleWindowDecision } from "./external-runtime-approvals.js";
 import type { CallShellBusiness } from "../shared/shell-business-contracts.js";
 import { createExternalRendererCommands } from "./external-runtime-renderer-commands.js";
 import type { ReadExternalRuntimeSessionContext } from "./external-runtime-session-context.js";
-import type { ExternalRendererMethod } from "../shared/external-runtime-rpc.js";
 import { admitRunThroughHost } from "./run-admission-client.js";
 export {
   MAX_EXTERNAL_RUNTIME_TEXT_CHARS,

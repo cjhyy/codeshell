@@ -13,7 +13,7 @@ import {
   type RoomAgentEvent,
   type RoomMeta,
 } from "@cjhyy/code-shell-host/external-rooms";
-import { connectExternalRuntimeProvider } from "../../main/external-runtime-launch.js";
+import { connectExternalRuntimeProvider } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { ClaudeSessionRoomAgent } from "../rooms/claude-session-agent.js";
 import { claudeProcessOwner, desktopClaudeWriters } from "./claude-session-writer.js";
 

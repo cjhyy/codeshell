@@ -6,7 +6,7 @@ import { useAttachmentDataUrl } from "../chat/useAttachmentDataUrl";
 import { isSystemReminderText } from "../contextSelection";
 import { useT } from "../i18n/I18nProvider";
 import type { UserMessage } from "../types";
-import type { PetChatAttachment } from "../../shared/pet-chat-attachments";
+import type { PetChatAttachment } from "@cjhyy/code-shell-pet/browser";
 import { AnnotationsBlock } from "./AnnotationsBlock";
 import { CollapsibleContent } from "./CollapsibleContent";
 import { SystemReminderTask } from "./SystemReminderTask";

@@ -1,5 +1,15 @@
-import { testAttention } from "./test-utils/test-attention.js";
-import { PetRuleStore } from "./pet-rule-store.js";
+import { testAttention } from "../../../../pet/src/host/__fixtures__/test-attention.js";
+import {
+  PetRuleStore,
+  type PetHostActionContext,
+  ownerTurnRefusal,
+  wireMimiNoticeTools,
+  PetNoticeLedger,
+  type NoticeRecordInput,
+  wirePetNotices,
+  type PetNoticeWiring,
+  type DesktopPetSession,
+} from "@cjhyy/code-shell-pet/host";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -11,18 +21,11 @@ import {
   PET_NOTIFICATION_SETTINGS_QUERY_ACTION,
   PET_TRIGGERS_QUERY_ACTION,
 } from "@cjhyy/code-shell-pet/protocol";
-import {
-  focusOrganizeFromSettings,
-  type FocusOrganizeChange,
-} from "../../shared/focus-settings.js";
+import { focusOrganizeFromSettings, type FocusOrganizeChange } from "@cjhyy/code-shell-pet/browser";
 import type { HostActionHandler } from "../host-action-dispatch.js";
 import type { ImGatewayOwnerChannel } from "../im-gateway-service.js";
-import type { PetHostActionContext } from "./pet-dispatch-service.js";
-import { ownerTurnRefusal, wireMimiNoticeTools } from "./pet-mimi-notice-tools.js";
 import { createPetNoticeControls, type PetNoticeControls } from "./pet-notice-ipc.js";
-import { PetNoticeLedger, type NoticeRecordInput } from "./pet-notice-ledger.js";
-import { wirePetNotices, type PetNoticeWiring } from "./pet-notice-wiring.js";
-import type { DesktopPetSession } from "./pet-state-aggregator.js";
+import { createPresenceDetector } from "./pet-presence.js";
 
 const SID = "s-work";
 const MIMI = "s-mimi";
@@ -94,7 +97,7 @@ function fixture() {
   ];
   const settings = { value: {} as Record<string, unknown> };
   const writes: Record<string, unknown>[] = [];
-  const projection: import("./pet-notice-types.js").PetAttentionOptions["source"] = {
+  const projection: import("@cjhyy/code-shell-pet/host").PetAttentionOptions["source"] = {
     getSnapshot: () => ({
       version: 1,
       generation: 1,
@@ -129,7 +132,11 @@ function fixture() {
     },
     notifyDesktop: async () => undefined,
     readSettings: () => settings.value,
-    presence: { getSystemIdleTimeSec: () => 0, hasFocusedWindow: () => true },
+    presence: {
+      getSystemIdleTimeSec: () => 0,
+      hasFocusedWindow: () => true,
+      createDetector: createPresenceDetector,
+    },
     isMimiSession: (id) => id === MIMI,
     now: () => clock,
     log: () => undefined,

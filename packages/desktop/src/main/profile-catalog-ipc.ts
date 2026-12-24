@@ -10,7 +10,7 @@ import {
 } from "electron";
 import { WORKSPACE_PROFILE_NAME_RE } from "@cjhyy/code-shell-core";
 import { assertDesktopSessionId } from "./session-validation.js";
-import { parseExternalRuntimeProfileChoice } from "./external-runtime-profile-choice.js";
+import { parseExternalRuntimeProfileChoice } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { type RendererConfigurationTarget } from "./renderer-configuration-authority.js";
 import { saveProfileThroughHost } from "./profile-save-runtime.js";
 import { rejectUnexpectedRendererKeys } from "./renderer-configuration-helpers.js";

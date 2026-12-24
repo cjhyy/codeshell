@@ -2,19 +2,20 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { GoalAttentionState } from "../external-runtime-goal-attention.js";
+import {
+  persistedGoalAttention,
+  type GoalAttentionState,
+} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import {
   createGoalNoticeReconciler,
   GOAL_NOTICE_MAX_AGE_MS,
   persistedBlockedOutcome,
   recentSessionIds,
-} from "./pet-notice-goal-reconcile.js";
-import { goalPauseDedupeKey } from "./pet-session-rule-watcher.js";
-import {
+  goalPauseDedupeKey,
   createExternalSessionCatalog,
   type ExternalRuntimeNoticeProbe,
   type PersistedExternalSessionState,
-} from "./pet-notice-external-sessions.js";
+} from "@cjhyy/code-shell-pet/host";
 
 function catalog(
   live: Record<string, ReturnType<ExternalRuntimeNoticeProbe["noticeProbe"]>> = {},
@@ -231,7 +232,7 @@ describe("persisted Goal notices", () => {
     const reconcile = createGoalNoticeReconciler({
       source: {
         recentSessions: async () => Object.keys(states),
-        readState: (id) => states[id],
+        readAttention: (id) => states[id] && { attention: persistedGoalAttention(states[id]) },
         isRunning: (id) => options.running?.includes(id) === true,
       },
       isExternalSession: (id) => !options.native?.includes(id),

@@ -7,7 +7,7 @@ import type {
   PetNoticeRuleUpdate,
   PetNoticeRuleUpdateResult,
   PetNoticesState,
-} from "../../../shared/pet-notices";
+} from "@cjhyy/code-shell-pet/browser";
 import type { ConfirmDialogOptions } from "../../ui/dialogState";
 
 ensureMiniDom();

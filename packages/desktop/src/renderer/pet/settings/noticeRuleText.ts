@@ -1,5 +1,5 @@
 import type { TFunction } from "../../i18n";
-import type { PetNoticeRuleSummary, PetProactiveStatus } from "../../../shared/pet-notices";
+import type { PetNoticeRuleSummary, PetProactiveStatus } from "@cjhyy/code-shell-pet/browser";
 
 /**
  * The rule list's wording, from each row's structured fields only. Titles

@@ -4,22 +4,24 @@
  * notice wiring and PetImDecisions, as main wires them.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { scriptedReplyModel } from "./test-utils/scripted-reply-model.js";
+import { scriptedReplyModel } from "../../../../pet/src/host/__fixtures__/scripted-reply-model.js";
 import {
   ExternalRuntimeApprovals,
-  type ExternalApprovalDecision,
   type ExternalApprovalEvent,
   type ExternalApprovalRequest,
 } from "../external-runtime-approvals.js";
-import { collectCurrentImDecisions, PetImDecisions, type ImDecision } from "./pet-im-decisions.js";
+import { mimiExternalApprovals } from "../shell/mimi-external-adapters.js";
+import { type ExternalApprovalDecision } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import {
+  collectCurrentImDecisions,
+  PetImDecisions,
+  type ImDecision,
   externalDecisionCode,
   externalDecisionRequest,
   withExternalDecisions,
-} from "./pet-notice-external-decisions.js";
-import type { ExternalNoticeSessionCatalog } from "./pet-notice-external-sessions.js";
-import type { PetNoticeWiringDeps } from "./pet-notice-wiring.js";
-import type { DesktopPendingDecision } from "./pet-state-aggregator.js";
+  type ExternalNoticeSessionCatalog,
+  type DesktopPendingDecision,
+} from "@cjhyy/code-shell-pet/host";
 import {
   cleanupNoticeEnv,
   env,
@@ -32,7 +34,8 @@ import {
   SID,
   upsertArgs,
   type Harness,
-} from "./test-utils/notice-wiring-harness.js";
+  type NoticeWiringOverrides,
+} from "../../../../pet/src/host/__fixtures__/notice-wiring-harness.js";
 
 /** A desktop Codex Session: the worker projection never lists it. */
 const XID = "s-codex";
@@ -61,7 +64,7 @@ afterEach(async () => {
 function setup(
   options: {
     timeoutMs?: number;
-    overrides?: Partial<PetNoticeWiringDeps>;
+    overrides?: NoticeWiringOverrides;
     relay?: Partial<ConstructorParameters<typeof PetImDecisions>[0]>;
   } = {},
 ) {
@@ -90,7 +93,10 @@ function setup(
   router.subscribe((event) => void (event.type === "resolved" && resolutions.push(event)));
   const h = harness({
     externalSessions: catalog,
-    externalApprovals: { approvals: () => router, subscribe: (l) => router.subscribe(l) },
+    externalApprovals: mimiExternalApprovals({
+      approvals: () => router,
+      subscribe: (l) => router.subscribe(l),
+    }),
     ...options.overrides,
   });
   current = h;
@@ -717,6 +723,13 @@ describe("reading both sources", () => {
 });
 
 describe("external decision requests as prompts read them", () => {
+  const { presentCodexApproval } = mimiExternalApprovals({
+    approvals: () => null,
+    subscribe: () => () => {},
+  });
+  const readRequest = (request: ExternalApprovalRequest) =>
+    externalDecisionRequest(request, presentCodexApproval);
+
   test("codes are bound to the Session and request, and differ from a worker request's", () => {
     expect(externalDecisionCode(XID, "external-approval-1")).toMatch(/^[0-9A-F]{12}$/u);
     expect(externalDecisionCode(XID, "external-approval-1")).not.toBe(
@@ -726,7 +739,7 @@ describe("external decision requests as prompts read them", () => {
 
   test("a Codex native approval without the service's presentation still reads", () => {
     expect(
-      externalDecisionRequest({
+      readRequest({
         toolName: "Codex native tool",
         method: "item/commandExecution/requestApproval",
         params: { threadId: "t", turnId: "u", itemId: "i", kind: "command", command: "npm test" },
@@ -740,7 +753,7 @@ describe("external decision requests as prompts read them", () => {
 
   test("a question is never skippable; Claude Code and host tools keep their args", () => {
     expect(
-      externalDecisionRequest({
+      readRequest({
         toolName: "__ask_user__",
         args: { question: "Q?", skippable: true, autoResolveMs: 5, options: [{ label: "A" }] },
         description: "Q?",
@@ -750,11 +763,11 @@ describe("external decision requests as prompts read them", () => {
       description: "Q?",
       args: { question: "Q?", options: [{ label: "A" }] },
     });
+    expect(readRequest({ toolName: "__ask_user__", description: "只有描述" }).args).toEqual({
+      question: "只有描述",
+    });
     expect(
-      externalDecisionRequest({ toolName: "__ask_user__", description: "只有描述" }).args,
-    ).toEqual({ question: "只有描述" });
-    expect(
-      externalDecisionRequest({
+      readRequest({
         toolName: "Claude Code Bash",
         args: { command: "ls" },
         description: "Claude Code wants to use its native Bash tool.",
@@ -764,7 +777,7 @@ describe("external decision requests as prompts read them", () => {
       description: "Claude Code wants to use its native Bash tool.",
       args: { command: "ls" },
     });
-    expect(externalDecisionRequest({ toolName: "Write" })).toEqual({ toolName: "Write", args: {} });
+    expect(readRequest({ toolName: "Write" })).toEqual({ toolName: "Write", args: {} });
   });
 
   test("an answer for a prompt that already settled throws instead of claiming success", async () => {

@@ -7,7 +7,7 @@ import type {
   FocusOrganizeStatus,
   FocusOverview,
   FocusViewQuery,
-} from "../../../shared/focus-log";
+} from "@cjhyy/code-shell-pet/browser";
 import { useT } from "../../i18n";
 import { useToast } from "../../ui/ToastProvider";
 import { focusErrorText, focusRefusalText } from "./focusText";

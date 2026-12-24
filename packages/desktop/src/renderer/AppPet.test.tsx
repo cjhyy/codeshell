@@ -5,8 +5,8 @@ import {
   effectiveMimiModelKey,
   inheritedMimiModelKey,
   isPetChatModelKey,
-} from "../shared/pet-settings";
-import { defaultSessionModelKeyFromSettingsLayers } from "../shared/session-model-default";
+} from "@cjhyy/code-shell-pet/browser";
+import { defaultSessionModelKeyFromSettingsLayers } from "@cjhyy/code-shell-core/browser/session";
 
 const rendererRoot = join(import.meta.dir);
 const appSource = readFileSync(join(rendererRoot, "App.tsx"), "utf8");

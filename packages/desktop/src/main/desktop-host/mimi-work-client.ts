@@ -3,12 +3,10 @@ import {
   mimiWorkView,
   type MimiWorkCommand,
   type MimiWorkSnapshot,
-} from "../../shared/mimi-work-memory.js";
-import type {
-  PetDelegationClosure,
-  PetSegmentClosed,
-  PetSegmentControllerOptions,
-} from "../pet/pet-segment-controller.js";
+  type PetDelegationClosure,
+  type PetSegmentClosed,
+  type PetSegmentControllerOptions,
+} from "@cjhyy/code-shell-pet/host";
 
 export function nativeMimiWorkMemory(business: CallShellBusiness) {
   let latest: MimiWorkSnapshot = { epoch: "", revision: 0, segments: [] };

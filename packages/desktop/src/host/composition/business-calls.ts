@@ -1,21 +1,15 @@
+import { claimBusinessCommit } from "@cjhyy/code-shell-core/internal";
+import type { BusinessGrant } from "@cjhyy/code-shell-pet/host";
 import type { ShellBusinessOperations } from "../../shared/shell-business-contracts.js";
 
-export interface BusinessGrant {
-  readonly requestId: string;
-  readonly permit: Int32Array;
-  readonly signal: AbortSignal;
-  assertCurrent(): void;
-}
+export { claimBusinessCommit };
+export type { BusinessGrant } from "@cjhyy/code-shell-pet/host";
+
 type Method<K extends keyof ShellBusinessOperations> = (
   input: ShellBusinessOperations[K]["input"],
   grant: BusinessGrant,
 ) => ShellBusinessOperations[K]["result"] | Promise<ShellBusinessOperations[K]["result"]>;
 export type BusinessMethods = { [K in keyof ShellBusinessOperations]: Method<K> };
-
-/** Called by the durable owner after acquiring its lock, before any effect. */
-export function claimBusinessCommit(permit: Int32Array): void {
-  if (Atomics.compareExchange(permit, 0, 0, 1) !== 0) throw new Error("Document write was revoked");
-}
 
 // A periodic read whose owner has stopped waiting must not consume all 512 slots.
 // Keep counting the actual work until it settles, including any in-flight commit.

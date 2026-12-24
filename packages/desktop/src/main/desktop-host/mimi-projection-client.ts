@@ -1,10 +1,11 @@
 import type { CallShellBusiness } from "../../shared/shell-business-contracts.js";
-import type { MimiProjectionBaseline, MimiProjectionUpdate } from "../../shared/mimi-projection.js";
 import type {
+  MimiProjectionBaseline,
+  MimiProjectionUpdate,
   DesktopPetProjectionEvent,
   DesktopPetProjectionSnapshot,
   PetNavigationRequest,
-} from "../pet/pet-state-aggregator.js";
+} from "@cjhyy/code-shell-pet/host";
 
 function empty(): DesktopPetProjectionSnapshot {
   return {

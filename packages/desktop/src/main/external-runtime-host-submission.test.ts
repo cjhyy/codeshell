@@ -6,16 +6,14 @@ import type { BrowserWindow } from "electron";
 import { SessionManager, type GoalConfig } from "@cjhyy/code-shell-core";
 import type { InputAttachmentMeta } from "@cjhyy/code-shell-server/storage";
 import { readTranscriptContext } from "../host/composition/transcript-context.js";
-import { createExternalRuntimeHostSubmission } from "./external-runtime-host-submission.js";
-import type {
-  DesktopExternalRuntimeTurnInput,
-  ExternalRuntimeSubmissionHooks,
-} from "./external-runtime-service.js";
-import type { ExternalRuntimeTurnOutcome } from "./external-runtime-state.js";
-import type {
-  ExternalRuntimeControl,
-  ExternalRuntimeControlStartRequest,
-} from "./external-runtime-control.js";
+import {
+  createExternalRuntimeHostSubmission,
+  type ExternalRuntimeTurnOutcome,
+  type ExternalRuntimeControl,
+  type ExternalRuntimeControlStartRequest,
+  type ExternalRuntimeSubmissionHooks,
+} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
+import type { DesktopExternalRuntimeTurnInput } from "./external-runtime-service.js";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;

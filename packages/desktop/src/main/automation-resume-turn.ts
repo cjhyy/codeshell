@@ -26,7 +26,7 @@ export interface AutomationResumeBridge {
 /** The part of the external host submission a scheduled read-only turn uses. */
 export interface AutomationExternalResume {
   runAutomation(
-    input: import("./external-runtime-host-submission.js").AutomationSubmission,
+    input: import("@cjhyy/code-shell-capability-coding/external-runtimes/host").AutomationSubmission,
   ): Promise<{ ok: boolean; message?: string; uncertain?: true; receipt?: unknown }>;
 }
 

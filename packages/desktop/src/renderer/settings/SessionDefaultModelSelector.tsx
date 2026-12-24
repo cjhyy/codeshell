@@ -11,12 +11,10 @@ import type { ModelOption } from "../chat/ModelPill";
 import {
   sessionModelKeyFromSettings,
   sessionModelSettingsPatch,
-} from "../../shared/session-model-default";
-import {
   isExternalRuntimeModelKey,
   normalizeExternalRuntimeModelKey,
   parseExternalRuntimeModelKey,
-} from "../../shared/external-runtime-models";
+} from "@cjhyy/code-shell-core/browser/session";
 
 interface Props {
   scope: "user" | "project";

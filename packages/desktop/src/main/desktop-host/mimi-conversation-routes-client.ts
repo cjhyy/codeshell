@@ -3,7 +3,7 @@ import type {
   MimiRouteCall,
   MimiConversationRoutes,
   MimiRouteMethod,
-} from "../../shared/mimi-conversation-routes.js";
+} from "@cjhyy/code-shell-pet/host";
 import { currentMimiRuleDocument } from "./mimi-rules-client.js";
 
 export function nativeMimiConversationRoutes(call: CallShellBusiness): MimiConversationRoutes {

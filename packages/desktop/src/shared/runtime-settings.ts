@@ -1,4 +1,7 @@
 import type { RuntimeProtocol } from "@cjhyy/code-shell-capability-coding/external-runtimes";
+import type { RuntimeAvailability } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
+
+export type { RuntimeAvailability };
 
 export const RUNTIME_SETTINGS_IPC = "settings:externalRuntimes";
 export const RUNTIME_SETTINGS_CHANGED = "externalRuntime:catalogChanged";
@@ -6,18 +9,6 @@ export const RUNTIME_SETTINGS_CHANGED = "externalRuntime:catalogChanged";
 export type RuntimeSettingsRequest =
   | { action: "list" | "refresh" }
   | { action: "approve" | "test" | "revoke"; token: string };
-
-export type RuntimeAvailability =
-  | "flag-off"
-  | "acp-isolation"
-  | "acp-version-probe"
-  | "acp-launch-unsupported"
-  | "credentials"
-  | "executable-missing"
-  | "version-unchecked"
-  | "version-unknown"
-  | "version-too-old"
-  | "eligible";
 
 export type RuntimeSettingsRow =
   | {

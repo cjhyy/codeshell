@@ -25,7 +25,7 @@ import {
   parseExternalRuntimeProfileChoice,
   persistedProfileChoice,
   profileChoiceKey,
-} from "./external-runtime-profile-choice.js";
+} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import {
   activateWorkspaceProfile,
   addHumanRepo,

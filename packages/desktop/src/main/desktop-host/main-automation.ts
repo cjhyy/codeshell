@@ -1,6 +1,6 @@
 import { AutomationBrowsers } from "../browser-runtime/automation-browser.js";
 import { bindNativePluginAutomations } from "../native-plugin-host-capabilities.js";
-import type { PetRuleSchedulerDeps } from "../pet/pet-rule-schedule.js";
+import type { PetRuleSchedulerDeps } from "@cjhyy/code-shell-pet/host";
 import { randomUUID } from "node:crypto";
 import type { CronJob, CronRunResult } from "@cjhyy/code-shell-core/internal";
 import type { PanelAutomationHost } from "@cjhyy/code-shell-server/panels";

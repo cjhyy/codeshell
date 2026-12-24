@@ -1,16 +1,17 @@
-import { parseExternalSessionPage } from "../../shared/mimi-recent-sessions.js";
+import {
+  parseExternalSessionPage,
+  type ExternalSessionPageRequest,
+  type ExternalSessionPage,
+  type MimiRecentSessionsSnapshot,
+  type MimiChatPage,
+  type MimiChatReadInput,
+} from "@cjhyy/code-shell-pet/browser";
 import type { BrowserWindow } from "electron";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DesktopWebRequestContext } from "@cjhyy/code-shell-server/desktop-web";
 import { listPlugins } from "../plugins-service.js";
 import type { ListSessions } from "../../shared/disk-session-query.js";
 import { readMobileRecentActivity } from "./recent-activity.js";
-import type {
-  ExternalSessionPageRequest,
-  ExternalSessionPage,
-  MimiRecentSessionsSnapshot,
-} from "../../shared/mimi-recent-sessions.js";
-import type { MimiChatPage, MimiChatReadInput } from "../../shared/mimi-chat.js";
 import {
   MOBILE_BACKGROUND_TASKS_PATH,
   respondMobileBackgroundTasks,

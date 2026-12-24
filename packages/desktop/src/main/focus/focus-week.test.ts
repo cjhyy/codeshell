@@ -8,9 +8,8 @@ import type {
   FocusLogCall,
   FocusRunBody,
   FocusWeekView,
-} from "../../shared/focus-log.js";
-import { ExternalReplyError } from "../pet/pet-external-reply-model.js";
-import { SameModelSkipped } from "../pet/pet-proactive-models.js";
+} from "@cjhyy/code-shell-pet/browser";
+import { ExternalReplyError, SameModelSkipped } from "@cjhyy/code-shell-pet/host";
 import { createFocusWeekly, type FocusWeekDeps, type FocusWeekEvent } from "./focus-week.js";
 import { WEEK_SYSTEM_PROMPT } from "./focus-week-prompt.js";
 

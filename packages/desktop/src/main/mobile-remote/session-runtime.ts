@@ -4,7 +4,7 @@ import { builtinExternalRuntimes } from "@cjhyy/code-shell-capability-coding/ext
 import type { AgentBridge } from "../agent-bridge.js";
 import type { OrchestratorCtx, injectAndAwaitResult } from "./handle-client-event.js";
 import { externalSessionCapabilities } from "../session-capabilities.js";
-import { parseExternalRuntimeModelKey } from "../../shared/external-runtime-models.js";
+import { parseExternalRuntimeModelKey } from "@cjhyy/code-shell-core/browser/session";
 
 // A viewer selection and its owner, never the phone's last rendered model,
 // select the actual producer. Admission still belongs to that producer.

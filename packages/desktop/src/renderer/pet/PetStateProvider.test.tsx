@@ -12,7 +12,7 @@ import {
   type MimiChatEntry,
   type MimiChatLine,
   type MimiChatPage,
-} from "../../shared/mimi-chat";
+} from "@cjhyy/code-shell-pet/browser";
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 import { ensureMiniDom, flushMicrotasks } from "../test-utils/renderHook";

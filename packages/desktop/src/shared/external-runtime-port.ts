@@ -1,6 +1,8 @@
 import type { StreamEvent } from "@cjhyy/code-shell-core";
-import type { ExternalMainToolRequest } from "../main/external-runtime-interactive-tools.js";
-import type { ExternalRuntimeServiceDeps } from "../main/external-runtime-service-deps.js";
+import type {
+  ExternalMainToolRequest,
+  ExternalRuntimeServiceDeps,
+} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 
 export type ExternalApprovalRequest = Parameters<
   NonNullable<ExternalRuntimeServiceDeps["requestApproval"]>

@@ -2,7 +2,7 @@ import React from "react";
 import { cn } from "@/lib/utils";
 import { useT } from "../i18n/I18nProvider";
 import type { GoalUserQuestion } from "../types";
-import { goalQuestionRecommended } from "../../shared/goal-questions";
+import { goalQuestionRecommended } from "@cjhyy/code-shell-core/browser/session";
 
 /** The option label chosen for each question id. Free-form answers use the main composer. */
 export type GoalReplyChoices = Record<string, string>;

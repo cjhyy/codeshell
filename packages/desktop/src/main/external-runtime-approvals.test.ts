@@ -6,7 +6,6 @@
 import { describe, expect, test } from "bun:test";
 import { approvalLogSink } from "../shared/approval-log.js";
 import {
-  askUserApprovalRequest,
   ExternalRuntimeApprovals,
   EXTERNAL_APPROVAL_ID_PREFIX,
   isExternalApprovalRequestId,
@@ -15,6 +14,7 @@ import {
   type ExternalApprovalEvent,
   type ExternalApprovalRequest,
 } from "./external-runtime-approvals.js";
+import { askUserApprovalRequest } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 
 interface FakeWindow {
   isDestroyed(): boolean;

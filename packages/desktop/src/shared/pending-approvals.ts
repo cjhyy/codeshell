@@ -1,4 +1,4 @@
-import type { ExternalPromptOrigin } from "../main/external-runtime-approval-turn.js";
+import type { ExternalPromptOrigin } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import type { PendingMobileApprovals } from "@cjhyy/code-shell-server/mobile-remote";
 import type { CallShellBusiness } from "./shell-business-contracts.js";
 import type { ExternalApprovalEvent } from "../main/external-runtime-approvals.js";

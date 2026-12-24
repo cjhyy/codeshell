@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import React, { act } from "react";
 import type { Root } from "react-dom/client";
 import { ensureMiniDom, flushMicrotasks } from "../../test-utils/renderHook";
-import type { PetNoticesState } from "../../../shared/pet-notices";
+import type { PetNoticesState } from "@cjhyy/code-shell-pet/browser";
 import type { MimiSettingsSection } from "./mimiSettingsSections";
 
 // Radix layout effects bind at import time: install the DOM before components load.

@@ -1,13 +1,17 @@
+import {
+  ExternalRuntimeToolPresets,
+  type ExternalRuntimeMimiHost,
+} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { describe, expect, test } from "bun:test";
 import { ToolRegistry, type GoalConfig } from "@cjhyy/code-shell-core";
 import type { ToolContext } from "@cjhyy/code-shell-core/extension";
 import type { PetReportToMimiEvent } from "@cjhyy/code-shell-pet";
 import { PET_RULE_UPSERT_ACTION } from "@cjhyy/code-shell-pet/protocol";
 import {
+  desktopExternalRuntimeMimi,
   externalMimiToolInstructions,
   externalRuntimeMimiHost,
   registerExternalMimiTools,
-  type ExternalRuntimeMimiHost,
 } from "./external-runtime-mimi-tools.js";
 
 const SID = "s-external";
@@ -169,4 +173,44 @@ describe("Main's Mimi handlers", () => {
     expect(externalMimiToolInstructions(["NotifyMe"])).toContain("call NotifyMe once");
     expect(externalMimiToolInstructions(["NotifyMe"])).not.toContain("ReportToMimi");
   });
+});
+
+test("the external Mimi Sessions tool reads through its live turn grant and rejects late results", async () => {
+  let expire = false;
+  const calls: unknown[] = [];
+  const presets = new ExternalRuntimeToolPresets(
+    undefined,
+    async (id, args) => {
+      calls.push({ id, args });
+      if (expire) presets.captureResult(id)?.();
+      return {
+        action: "list",
+        sessions: [
+          { source: "claude", sessionId: "fixture", updatedAt: 1, cwd: null, title: "合成" },
+        ],
+      };
+    },
+    desktopExternalRuntimeMimi.manager,
+  );
+  const preset = {
+    preset: "pet-manager",
+    profileParams: { sessionsDirectoryToken: "fixture-token" },
+  } as const;
+  presets.beginRun("mimi", preset);
+  const profile = presets.profile("mimi", preset)!;
+  const read = profile.catalog.find(({ definition }) => definition.name === "Sessions")!;
+  const execute = async () =>
+    String(
+      await read.execute({ action: "list" }, { runScopedServices: profile.services() } as never),
+    );
+  expect(JSON.parse(await execute()).sessions).toMatchObject([
+    { id: "cc:fixture", canContinue: false },
+  ]);
+  expect(calls).toEqual([
+    { id: "mimi", args: { token: "fixture-token", query: { action: "list" } } },
+  ]);
+  expire = true;
+  expect(await execute()).toContain("directory is unavailable");
+  expect(await execute()).toContain("directory is unavailable");
+  expect(calls).toHaveLength(2);
 });

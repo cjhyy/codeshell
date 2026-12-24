@@ -1,18 +1,20 @@
 import type { createDesktopTaskInbox } from "./task-inbox.js";
-import type { mimiTurnStores } from "../../shared/mimi-turn-storage.js";
+import type {
+  mimiTurnStores,
+  PetSegmentClosureService,
+  MimiReplyRender,
+  createPetFollowUpRules,
+  MimiDispatchService,
+} from "@cjhyy/code-shell-pet/host";
 import type { createMobileGatewayShell } from "./mobile-gateway.js";
 import type { createDesktopHost } from "../desktop-host/main.js";
 import type { createExternalRuntimeModule } from "../external-runtime-module.js";
 import type { BrowserWindow } from "electron";
 import type { AppRendererNavigation } from "../app-renderer-navigation.js";
-import type { PetSegmentClosureService } from "../pet/pet-segment-closure-service.js";
-import type { MimiReplyRender } from "../../shared/mimi-gateway-turn.js";
-import type { MimiChatEntryInput, MimiChatPatch } from "../../shared/mimi-chat.js";
+import type { MimiChatEntryInput, MimiChatPatch } from "@cjhyy/code-shell-pet/browser";
 import type { nativeMimiRecords } from "../desktop-host/mimi-records-client.js";
-import type { createPetFollowUpRules } from "../pet/pet-follow-up-rules.js";
 import type { NativeMimiScheduler } from "../desktop-host/mimi-scheduler-client.js";
 import type { nativeMimiWorkMemory } from "../desktop-host/mimi-work-client.js";
-import type { MimiDispatchService } from "../../shared/mimi-dispatch.js";
 import type { DesktopNotifier } from "../desktop-notifier.js";
 import type {
   GatewayControlEventAttachment,

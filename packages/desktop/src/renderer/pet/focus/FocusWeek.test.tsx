@@ -1,7 +1,11 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import React from "react";
-import type { FocusWeekReport, FocusWeekView } from "../../../shared/focus-log";
-import type { FocusWeekRequest, FocusWeekStatus } from "../../../shared/focus-week";
+import type {
+  FocusWeekReport,
+  FocusWeekView,
+  FocusWeekRequest,
+  FocusWeekStatus,
+} from "@cjhyy/code-shell-pet/browser";
 import { ensureMiniDom } from "../../test-utils/renderHook";
 ensureMiniDom();
 const kit = await import("../../test-utils/focusFake");

@@ -4,18 +4,20 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Transcript } from "@cjhyy/code-shell-core";
 import { sessionSelectorId } from "@cjhyy/code-shell-pet/disclosure";
-import { ConversationSessionRouteStore } from "./conversation-session-route-store.js";
-import { enrichPetChatReplyWithHostActions } from "./host-action-reply.js";
-import { PetDispatchService } from "./pet-dispatch-service.js";
-import { PetHostActionReceiptStore } from "./pet-host-action-receipts.js";
-import type { DesktopPetProjectionSnapshot } from "./pet-state-aggregator.js";
-import { createReusableSessionResolver } from "./reusable-session-resolver.js";
+import { injectMobileRunAndAwaitAcceptance } from "@cjhyy/code-shell-server/mobile-remote";
 import {
+  ConversationSessionRouteStore,
+  enrichPetChatReplyWithHostActions,
+  PetDispatchService,
+  PetHostActionReceiptStore,
+  type DesktopPetProjectionSnapshot,
+  createReusableSessionResolver,
   createBoundSessionHealth,
   createBoundSessionRunner,
   createSessionBridgeWiring,
-} from "./session-bridge-wiring.js";
-import { imConversationRouteKey } from "./session-turn-scheduler.js";
+  imConversationRouteKey,
+} from "@cjhyy/code-shell-pet/host";
+import { renderQrPng } from "../qr-png.js";
 
 const roots: string[] = [];
 const PET_SESSION_ID = "pet-feedback";
@@ -138,7 +140,8 @@ async function harness(options: { missingWorkspace?: boolean } = {}) {
   const wiring = createSessionBridgeWiring({
     routes: new ConversationSessionRouteStore(routesFilePath),
     resolveSelector: createReusableSessionResolver(sessionsRootDir),
-    createRunner: (onTurn) => createBoundSessionRunner(worker, aggregator, onTurn),
+    createRunner: (onTurn) =>
+      createBoundSessionRunner(worker, injectMobileRunAndAwaitAcceptance, aggregator, onTurn),
     health: createBoundSessionHealth(aggregator, sessionsRootDir),
     describeStatus: async (route) => `当前在「${route.sessionTitle}」。`,
     publish: async () => {
@@ -182,7 +185,7 @@ async function harness(options: { missingWorkspace?: boolean } = {}) {
     const enriched = await enrichPetChatReplyWithHostActions(
       (result.result as { text: string }).text,
       result.hostActions,
-      { qrDir: join(root, "qr"), attachmentKinds: [] },
+      { qrDir: join(root, "qr"), renderQrPng, attachmentKinds: [] },
     );
     expect(enriched.text).toBe(expectedMessage);
     expect(enriched.text).not.toContain("由宿主校验后给出结果");

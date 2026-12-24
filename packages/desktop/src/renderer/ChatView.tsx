@@ -29,7 +29,7 @@ import { RunPermissionProfileButton } from "./chat/RunPermissionProfileButton";
 import { GoalToggle } from "./chat/GoalToggle";
 import { GoalBar } from "./chat/GoalBar";
 import type { GoalActivity } from "./messages/session/background";
-import { goalReplyKey } from "../shared/goal-questions";
+import { goalReplyKey } from "@cjhyy/code-shell-core/browser/session";
 import { goalQuestionOf } from "./goalClock";
 import { ModelPill, type ModelOption } from "./chat/ModelPill";
 import { WorkspaceRuntimeVersionControls } from "./chat/WorkspaceRuntimeVersionControls";

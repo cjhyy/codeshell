@@ -11,8 +11,8 @@ import { quickChatStorage } from "../../host/composition/quick-chat-storage.js";
 import {
   isExternalRuntimeModelKey,
   isPersistedExternalRuntime,
-} from "../../shared/external-runtime-models.js";
-import { inspectExternalRuntimeBinding } from "../external-runtime-binding.js";
+} from "@cjhyy/code-shell-core/browser/session";
+import { inspectExternalRuntimeBinding } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { HostRevokedError } from "./authority.js";
 import type { bindHostWorker } from "./host-worker.js";
 import type { QuickChatEndpoints } from "./quick-chat-views.js";

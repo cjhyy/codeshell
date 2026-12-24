@@ -13,82 +13,85 @@ import { hydrateMimiWorkMemory } from "./mimi-work-context.js";
 import { connectMimiDispatch } from "./mimi-dispatch-adapters.js";
 import { startMimiDecisions } from "./mimi-owner-decisions.js";
 import { connectMimiTasks, subscribeMimiReports } from "./mimi-reports.js";
-import { mimiTurnStores } from "../../shared/mimi-turn-storage.js";
+import {
+  mimiTurnStores,
+  connectMimiChatBroadcast,
+  type MimiReplyRender,
+  PetWorkDelegationHost,
+  wirePetNotices,
+  type PetNoticeWiring,
+  createExternalSessionCatalog,
+  wireMimiNoticeTools,
+  createPetFollowUpRules,
+  judgeNoticeImportance,
+  createReplyModels,
+  wirePetProactive,
+  createSessionOutcomeFanout,
+  createSessionOutcomeTap,
+  feedSessionOutcomeTap,
+  SessionOutcomeDeriver,
+  PetImDecisions,
+  createReusableSessionResolver,
+  type MimiDispatchService,
+  createBoundSessionHealth,
+  createBoundSessionRunner,
+  createSessionBridgeWiring,
+  type SessionBridgeWiring,
+  createPetExternalReplyModel,
+  closePetTasksForArchivedSession,
+} from "@cjhyy/code-shell-pet/host";
 import { app, BrowserWindow, ipcMain, powerMonitor } from "electron";
 import { SettingsManager, SessionManager, sessionsRoot } from "@cjhyy/code-shell-core";
 import { AgentBridge, resolveNoRepoCwd } from "../agent-bridge.js";
 import { nativeMimiFollowUps } from "../desktop-host/mimi-follow-ups-client.js";
 import { registerPetIpc } from "../pet/pet-ipc.js";
-import { connectMimiChatBroadcast } from "../pet/mimi-chat-broadcast.js";
 import { dirname, join } from "node:path";
 import { readImageDataUrl } from "../image-read-service.js";
 import { nativeMimiNoticeLedger } from "../desktop-host/mimi-notice-ledger-client.js";
 import { currentMimiRuleDocument } from "../desktop-host/mimi-rules-client.js";
-import type { MimiReplyRender } from "../../shared/mimi-gateway-turn.js";
 import { nativeMimiRecords } from "../desktop-host/mimi-records-client.js";
-import { PetWorkDelegationHost } from "../pet/pet-work-delegation-host.js";
 import { getSessionCwdIndex } from "../session-cwd-index.js";
-import { wirePetNotices, type PetNoticeWiring } from "../pet/pet-notice-wiring.js";
-import { createExternalSessionCatalog } from "../pet/pet-notice-external-sessions.js";
 import { getProjectStore } from "../project-store.js";
 import {
   sendExternalSessionProjects,
   watchExternalSessionProjects,
 } from "../pet/external-session-visibility.js";
-import { hostedExternalGoalNoticeSource } from "../pet/pet-notice-goal-reconcile.js";
+import { createPresenceDetector } from "../pet/pet-presence.js";
 import { createPetNoticeControls, type PetNoticeControls } from "../pet/pet-notice-ipc.js";
-import { wireMimiNoticeTools } from "../pet/pet-mimi-notice-tools.js";
-import { createPetFollowUpRules } from "../pet/pet-follow-up-rules.js";
-import { judgeNoticeImportance } from "../pet/pet-notice-importance.js";
-import { createReplyModels } from "../pet/pet-notice-reply-models.js";
-import { wirePetProactive } from "../pet/pet-proactive-wiring.js";
 import { nativeMimiWorkMemory } from "../desktop-host/mimi-work-client.js";
-import {
-  createSessionOutcomeFanout,
-  createSessionOutcomeTap,
-  feedSessionOutcomeTap,
-  SessionOutcomeDeriver,
-} from "../pet/session-outcome.js";
-import { PetImDecisions } from "../pet/pet-im-decisions.js";
-import { createReusableSessionResolver } from "../pet/reusable-session-resolver.js";
-import type { MimiDispatchService } from "../../shared/mimi-dispatch.js";
-import {
-  createBoundSessionHealth,
-  createBoundSessionRunner,
-  createSessionBridgeWiring,
-  type SessionBridgeWiring,
-} from "../pet/session-bridge-wiring.js";
 import {
   petMemoryAutoExtractFromSettings,
   petMemoryAutoExtractSettingsPatch,
-} from "../../shared/pet-settings.js";
-import {
   focusOrganizeSettingsPatch,
   type FocusOrganizeChange,
-} from "../../shared/focus-settings.js";
+} from "@cjhyy/code-shell-pet/browser";
 import { createFocusOrganizeSettings } from "../focus/focus-organize-settings.js";
-import { sessionModelKeyFromSettings } from "../../shared/session-model-default.js";
+import {
+  sessionModelKeyFromSettings,
+  persistedWorkbenchModelKey,
+  parseExternalRuntimeModelKey,
+  isPersistedExternalRuntime,
+} from "@cjhyy/code-shell-core/browser/session";
 import { resolveExternalRuntimeStartWorkspace } from "../external-runtime-start-workspace.js";
 import { admitRunThroughHost } from "../run-admission-client.js";
 import { mimiWorkSubmission } from "../pet/mimi-work-submission.js";
 import { mimiDelegatedPermission, mimiExecutionDirectory } from "./mimi-targets.js";
+import { injectMobileRunAndAwaitAcceptance } from "@cjhyy/code-shell-server/mobile-remote";
 import {
-  persistedWorkbenchModelKey,
-  parseExternalRuntimeModelKey,
-  isPersistedExternalRuntime,
-} from "../../shared/external-runtime-models.js";
-import { createPetExternalReplyModel } from "../pet/pet-external-reply-model.js";
+  mimiAttachmentStore,
+  mimiExternalApprovals,
+  mimiExternalGoals,
+  mimiRunAdmission,
+} from "./mimi-external-adapters.js";
 import { dlog } from "../desktop-logger.js";
 import { readSettings } from "../settings-service.js";
 import { runPetAutoArchive } from "./mimi-archive.js";
-import { closePetTasksForArchivedSession } from "../pet/pet-session-archive.js";
 /** Native window, IM and worker adapters share one process-wide Mimi lifecycle. */
 export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
   let petStateAggregator: typeof desktopHost.mimiProjection | null = null;
   let reconcileExternalAdapters: (() => Promise<void>) | null = null;
   let petDispatchService: MimiDispatchService | null = null;
-  let petRuleScheduler: import("../pet/pet-follow-up-rules.js").RuleSchedulerLifecycle | null =
-    null;
+  let petRuleScheduler: import("@cjhyy/code-shell-pet/host").RuleSchedulerLifecycle | null = null;
   // The dispatcher exists before its worker and durable stores finish loading.
   // IM delivery shares the same completed initialization boundary as Pet IPC.
   let petRuntimeReady = false;
@@ -146,6 +149,8 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
       control: () => externalRuntime.control,
       mirror: externalRuntime.mirror,
       sessions: sessionStore,
+      resolveStartWorkspace: (sessionId, cwd) =>
+        resolveExternalRuntimeStartWorkspace(sessionId, cwd, { sessions: sessionStore }),
       ownerWindow: (sessionId) => {
         const owner = bridge.panelOwnerWebContentsId(sessionId);
         return trustedMimiWindows(mainWindows, appRendererNavigation).find(
@@ -155,7 +160,9 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
       },
     });
     const petWorkDelegationHost = new PetWorkDelegationHost({
-      admitRun,
+      admitRun: mimiRunAdmission(admitRun),
+      injectRun: injectMobileRunAndAwaitAcceptance,
+      attachments: mimiAttachmentStore,
       directory,
       bridge,
       noWorkspaceCwd: resolveNoRepoCwd(),
@@ -294,20 +301,21 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
       presence: {
         getSystemIdleTimeSec: () => powerMonitor.getSystemIdleTime(),
         hasFocusedWindow: () => BrowserWindow.getFocusedWindow() !== null,
+        createDetector: createPresenceDetector,
       },
       powerEvents: powerMonitor,
       focusEvents: app,
       hasLiveWorker: () => bridge?.hasLiveWorker() ?? false,
       externalSessions,
-      externalGoals: hostedExternalGoalNoticeSource({
+      externalGoals: mimiExternalGoals({
         call: desktopHost.callBusiness,
         isLive: (id) => externalSessions.isLive(id),
         isRunning: (id) => externalRuntime.mirror.isSessionRunning(id),
       }),
-      externalApprovals: {
+      externalApprovals: mimiExternalApprovals({
         approvals: () => externalRuntime.approvals,
         subscribe: (listener) => externalRuntime.subscribeApprovals(listener),
-      },
+      }),
       onWorkerLost: (keep) => sessionOutcomeDeriver.reset(keep),
       lastUserMessage,
       // Every IM notice is a row of Mimi's chat, and its delivery is written back there.
@@ -512,14 +520,21 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
       routes: nativeMimiConversationRoutes(desktopHost.callBusiness),
       resolveSelector: createReusableSessionResolver(petSessionsRootDir),
       createRunner: (onTurn) =>
-        createBoundSessionRunner(worker, aggregator, onTurn, sessionOutcomes, {
-          external: {
-            isExternal: imExternalSubmissions.isExternal,
-            isRunning: imExternalSubmissions.isRunning,
-            run: imExternalSubmissions.runBound,
-            stop: imExternalSubmissions.stop,
+        createBoundSessionRunner(
+          worker,
+          injectMobileRunAndAwaitAcceptance,
+          aggregator,
+          onTurn,
+          sessionOutcomes,
+          {
+            external: {
+              isExternal: imExternalSubmissions.isExternal,
+              isRunning: imExternalSubmissions.isRunning,
+              run: imExternalSubmissions.runBound,
+              stop: imExternalSubmissions.stop,
+            },
           },
-        }),
+        ),
       health: createBoundSessionHealth(aggregator, petSessionsRootDir),
       describeStatus: async (route) => `当前在「${route.sessionTitle}」中。发送 /mimi 可退出。`,
       publish: (event) => publishGatewayControlEvent(event),

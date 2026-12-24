@@ -1,4 +1,8 @@
-import type { PetRuleScheduler, PetRuleSchedulerDeps } from "../../main/pet/pet-rule-schedule.js";
+import {
+  type PetRuleScheduler,
+  type PetRuleSchedulerDeps,
+  isPetRuleScheduleJob,
+} from "@cjhyy/code-shell-pet/host";
 import type { CronNotice } from "./execution-receipts.js";
 import type { CronJob, CronRunResult } from "@cjhyy/code-shell-core/internal";
 import type { MessagePort } from "node:worker_threads";
@@ -7,7 +11,6 @@ import { readAutomationProfileView } from "../../main/automation-authority.js";
 import { refuseAutomationTarget } from "../../main/automation-target-run.js";
 import { planAutomationNewSession } from "../../shared/automation-dispatch.js";
 import type { AutomationProfileView } from "../../shared/automation-target.js";
-import { isPetRuleScheduleJob } from "../../main/pet/pet-rule-schedule.js";
 import type { HostAutomationRuns } from "../composition/automation-run.js";
 import { CronPeer, nodeCronPort, type CronPort } from "./peer.js";
 import type { CronCommand } from "./commands.js";

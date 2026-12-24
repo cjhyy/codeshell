@@ -4,7 +4,7 @@ import { isDesktopSessionId } from "../../shared/disk-session-query.js";
 import {
   externalRendererMethods,
   type ExternalRendererMethod,
-} from "../../shared/external-runtime-rpc.js";
+} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { InvalidParams, type DesktopHostMethod } from "../../main/desktop-host/server.js";
 import type { HostRequestContext } from "../../main/desktop-host/authority.js";
 import type { ExternalWorkbenchRequest } from "../../main/desktop-host/ingress-wire.js";

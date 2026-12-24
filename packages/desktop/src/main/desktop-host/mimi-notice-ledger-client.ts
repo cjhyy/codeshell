@@ -1,10 +1,11 @@
-import { PetNoticeLedgerError, type PetNoticeLedger } from "../pet/pet-notice-ledger.js";
+import {
+  PetNoticeLedgerError,
+  type PetNoticeLedger,
+  type NoticeLedgerMethod,
+  type NoticeLedgerCall,
+  type MimiNoticeLedger,
+} from "@cjhyy/code-shell-pet/host";
 import type { CallShellBusiness } from "../../shared/shell-business-contracts.js";
-import type {
-  NoticeLedgerMethod,
-  NoticeLedgerCall,
-  MimiNoticeLedger,
-} from "../../shared/mimi-notice-ledger.js";
 import { currentMimiRuleDocument } from "./mimi-rules-client.js";
 
 export function nativeMimiNoticeLedger(call: CallShellBusiness): MimiNoticeLedger {

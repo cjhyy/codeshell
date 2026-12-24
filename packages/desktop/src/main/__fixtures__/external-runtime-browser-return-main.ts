@@ -11,7 +11,7 @@ import {
   notificationQueue,
 } from "@cjhyy/code-shell-core/internal";
 import { NativeExternalRuntimePorts } from "../desktop-host/external-runtime-authority-port.js";
-import { createExternalMainToolDispatch } from "../external-runtime-interactive-tools.js";
+import { createExternalMainToolDispatch } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 
 const sessionId = process.env.Q06_SESSION_ID ?? "sess-1";
 const root = "/tmp/q06-project";

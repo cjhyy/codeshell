@@ -1,10 +1,12 @@
 import { expect, test } from "bun:test";
 import esbuild from "esbuild";
-import { mkdtemp, realpath, rm } from "node:fs/promises";
+import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { isBuiltin } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { desktopMainBuildOptions } from "./build-main.js";
+
+const desktop = resolve(import.meta.dir, "..");
 
 test("the shared main build delivers the worker Link and Cua proxy entries with their shared chunks", async () => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "desktop-main-link-build-")));
@@ -89,10 +91,24 @@ test("the shared main build delivers the worker Link and Cua proxy entries with 
     // the session recorder, journal writer or the lifecycle that owns them.
     expect(
       mainSources.filter((path) =>
-        /\/(?:main\/external-runtime-(?:state|lifecycle|service)|host\/composition\/external-runtime-lifecycle)\.ts$/.test(
+        /\/(?:main\/external-runtime-service|host\/composition\/external-runtime-lifecycle)\.ts$/.test(
           path,
         ),
       ),
+    ).toEqual([]);
+    // Coding's lifecycle and recorder stay outside the bundle, so look at Main's own code.
+    const constructsSessions = await Promise.all(
+      mainSources
+        .filter((path) => resolve(path).startsWith(join(desktop, "src")))
+        .map(async (path) => ({ path, text: await readFile(path, "utf8") })),
+    );
+    expect(constructsSessions.length).toBeGreaterThan(100);
+    expect(
+      constructsSessions
+        .filter(({ text }) =>
+          /\b(?:new|extends)\s+ExternalRuntime(?:Lifecycle|SessionRecorder)\b/.test(text),
+        )
+        .map(({ path }) => path),
     ).toEqual([]);
     const externalsOf = (path: string) => dependenciesOf(path).external;
 
@@ -143,6 +159,8 @@ test("the shared main build delivers the worker Link and Cua proxy entries with 
         (specifier) =>
           !isBuiltin(specifier) &&
           specifier !== "@cjhyy/code-shell-capability-coding/orchestration" &&
+          // Bindings, Profile choices and usage of external sessions.
+          specifier !== "@cjhyy/code-shell-capability-coding/external-runtimes/host" &&
           // Profile previews resolve bound Link sources, coding capabilities and worktrees.
           specifier !== "@cjhyy/code-shell-link" &&
           specifier !== "@cjhyy/code-shell-capability-coding/capability" &&

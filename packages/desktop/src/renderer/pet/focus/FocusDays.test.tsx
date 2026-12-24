@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import React from "react";
-import type { FocusDaysView, FocusRecordView } from "../../../shared/focus-log";
+import type { FocusDaysView, FocusRecordView } from "@cjhyy/code-shell-pet/browser";
 import type { FocusOpenTarget } from "./focusSessions";
 import { ensureMiniDom } from "../../test-utils/renderHook";
 ensureMiniDom();

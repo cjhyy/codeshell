@@ -64,7 +64,8 @@ mock.module("@cjhyy/code-shell-capability-coding/external-runtimes", () => ({
   },
 }));
 const { ExternalRuntimeService } = await import("./external-runtime-service.js");
-const { ExternalRuntimeMirror } = await import("./external-runtime-control.js");
+const { ExternalRuntimeMirror } =
+  await import("@cjhyy/code-shell-capability-coding/external-runtimes/host");
 let home: string, previousHome: string | undefined, cwd: string;
 let svc: InstanceType<typeof ExternalRuntimeService>;
 /** Main's mirror of `svc`, wired the way the module wires it. */
@@ -360,7 +361,7 @@ test("each terminal samples the user turns still queued behind it", async () => 
 });
 
 test("busy is what was queued at the terminal, even once the next turn has started", async () => {
-  const { createExternalSessionCatalog } = await import("./pet/pet-notice-external-sessions.js");
+  const { createExternalSessionCatalog } = await import("@cjhyy/code-shell-pet/host");
   const catalog = createExternalSessionCatalog({
     runtime: () => mirror,
     readState: () => undefined,

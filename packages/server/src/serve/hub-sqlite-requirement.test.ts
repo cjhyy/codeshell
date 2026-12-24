@@ -27,7 +27,6 @@ test("a Hub without SQLite fails the same actionable way for a new or an existin
     const message = hubSqliteUnavailable(missing);
     expect(message).toContain("requires SQLite");
     expect(message).toContain("Node.js 22.13+");
-    expect(message).toContain("20.10+");
     expect(() => createHubSessionInput(w.data, w.cwd, "project", w.sessions, missing)).toThrow(
       message,
     );

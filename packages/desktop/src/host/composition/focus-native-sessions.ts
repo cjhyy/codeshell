@@ -1,7 +1,7 @@
 import type { ListSessions } from "../../shared/disk-session-query.js";
 import type { ActivityHistoryWorker } from "../../main/activity-history-worker-client.js";
 import type { BusinessMethods } from "./business-calls.js";
-import { focusDigestRequest, type FocusDigestRequest } from "../../shared/focus-log.js";
+import { focusDigestRequest, type FocusDigestRequest } from "@cjhyy/code-shell-pet/browser";
 
 /** A CodeShell session the Host's index already decided is the owner's own work. */
 export interface FocusNativeSession {

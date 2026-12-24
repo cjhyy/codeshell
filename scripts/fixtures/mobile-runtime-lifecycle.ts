@@ -13,9 +13,9 @@ import {
 } from "@cjhyy/code-shell-server/mobile-remote";
 import { inProcessControl } from "../../packages/desktop/src/main/__fixtures__/in-process-external-runtime.js";
 import { ExternalRuntimeService } from "../../packages/desktop/src/main/external-runtime-service.js";
-import { ExternalRuntimeMirror } from "../../packages/desktop/src/main/external-runtime-control.js";
-import { ExternalRuntimeMainCallbacks } from "../../packages/desktop/src/main/external-runtime-main-callbacks.js";
-import { ExternalRuntimeModelService } from "../../packages/desktop/src/main/external-runtime-model-service.js";
+import { ExternalRuntimeMirror } from "../../packages/coding/src/external-runtimes/host/external-runtime-control.js";
+import { ExternalRuntimeMainCallbacks } from "../../packages/coding/src/external-runtimes/host/external-runtime-main-callbacks.js";
+import { ExternalRuntimeModelService } from "../../packages/coding/src/external-runtimes/host/external-runtime-model-service.js";
 import { ExternalRuntimeApprovals } from "../../packages/desktop/src/main/external-runtime-approvals.js";
 import { SessionSnapshotStore } from "../../packages/desktop/src/main/SessionSnapshotStore.js";
 import { publishOwnedExternalStream } from "../../packages/desktop/src/main/owned-external-stream.js";

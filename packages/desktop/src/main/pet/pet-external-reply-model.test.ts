@@ -1,12 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import { createPetExternalReplyModel, ExternalReplyError } from "./pet-external-reply-model.js";
-import { FOCUS_QUESTION_PREFIX } from "../../shared/focus-log.js";
+import { createPetExternalReplyModel, ExternalReplyError } from "@cjhyy/code-shell-pet/host";
+import { FOCUS_QUESTION_PREFIX } from "@cjhyy/code-shell-pet/browser";
 import type { DesktopExternalRuntimeTurnInput } from "../external-runtime-service.js";
 import type {
   ExternalRuntimeControl,
   ExternalRuntimeControlStartRequest,
-} from "../external-runtime-control.js";
-import type { ExternalRuntimeTurnOutcome } from "../external-runtime-state.js";
+  ExternalRuntimeTurnOutcome,
+} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;

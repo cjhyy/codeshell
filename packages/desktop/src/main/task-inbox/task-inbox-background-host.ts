@@ -2,7 +2,7 @@ import {
   cancelBackgroundWorkForUI,
   listBackgroundWorkForUI,
 } from "@cjhyy/code-shell-core/internal";
-import type { HostedRuntimeBackground } from "../external-runtime-control.js";
+import type { HostedRuntimeBackground } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import type { AgentBridge } from "../agent-bridge.js";
 import type { TaskInboxBackgroundEntry, TaskInboxSourcesDeps } from "./task-inbox-sources.js";
 

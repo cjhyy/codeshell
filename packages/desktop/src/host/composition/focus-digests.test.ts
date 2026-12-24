@@ -17,7 +17,7 @@ import {
   focusLine,
   focusRunBody,
   type FocusDigests,
-} from "../../shared/focus-log.js";
+} from "@cjhyy/code-shell-pet/browser";
 import {
   FOCUS_PROMPT_MAX,
   FOCUS_REPLY_MAX,
@@ -32,8 +32,9 @@ import {
   readFocusDigests,
   type FocusReadNote,
 } from "./focus-digests.js";
+import { externalSessionReaders } from "./external-session-readers.js";
 import { listFocusNativeSessions } from "./focus-native-sessions.js";
-import { createMimiExternalActivity } from "./mimi-external-activity.js";
+import { createMimiExternalActivity } from "@cjhyy/code-shell-pet/host";
 
 const roots: string[] = [];
 afterEach(() => {
@@ -1342,6 +1343,7 @@ describe("the organize read in the history worker", () => {
     const scopes: unknown[] = [];
     const digests: unknown[] = [];
     const activity = createMimiExternalActivity({
+      readers: externalSessionReaders,
       readRecent: async (options) => {
         scopes.push(options.scopes);
         return { sessions: [] } as never;
@@ -1368,6 +1370,7 @@ describe("the organize read in the history worker", () => {
   test("every organize read in the worker shares one set of read notes", async () => {
     const notes: unknown[] = [];
     const activity = createMimiExternalActivity({
+      readers: externalSessionReaders,
       readDigests: async (options) => {
         notes.push(options.readBefore);
         return {
@@ -1393,6 +1396,7 @@ describe("the organize read in the history worker", () => {
     const f = fixture();
     backlog(f);
     const activity = createMimiExternalActivity({
+      readers: externalSessionReaders,
       readDigests: (options) =>
         readFocusDigests({
           ...options,
@@ -1430,6 +1434,7 @@ describe("the organize read in the history worker", () => {
     const project = switchedOffProject();
     const gate = Promise.withResolvers<void>();
     const activity = createMimiExternalActivity({
+      readers: externalSessionReaders,
       readDigests: async () => {
         await gate.promise;
         return {
@@ -1458,6 +1463,7 @@ describe("the organize read in the history worker", () => {
     const permit = new Int32Array(new SharedArrayBuffer(4));
     const notes = new Map<string, FocusReadNote>();
     const activity = createMimiExternalActivity({
+      readers: externalSessionReaders,
       readSettings: () => ({ pet: { externalSessions: { visible: { "claude-code": true } } } }),
       readDigests: (options) => readFocusDigests({ ...options, ...f.paths, readBefore: notes }),
     });
@@ -1475,6 +1481,7 @@ describe("the organize read in the history worker", () => {
     const project = switchedOffProject();
     const scopes: unknown[] = [];
     const activity = createMimiExternalActivity({
+      readers: externalSessionReaders,
       readRecent: async (options) => {
         scopes.push(options.scopes);
         return { sessions: [] } as never;
@@ -1519,6 +1526,7 @@ describe("the organize read in the history worker", () => {
     f.native("s-own", NOW - HOUR, message("user", "本机会话", NOW - HOUR));
     const known: boolean[] = [];
     const activity = createMimiExternalActivity({
+      readers: externalSessionReaders,
       readRecent: async (options) => {
         known.push(options.projectScopeKnown === true);
         return { sessions: [] } as never;

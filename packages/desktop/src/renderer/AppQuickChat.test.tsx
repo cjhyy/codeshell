@@ -2,10 +2,14 @@ import { panelHost } from "./test-utils/quickChatHost.fixture";
 import * as connection from "./session-connection";
 import { workbenchDirectory as view } from "./workbenchDirectory";
 import { mockDirectoryModel, directoryRow } from "./test-utils/directory.fixture";
-import { persistedWorkbenchModelKey } from "../shared/external-runtime-models";
+import {
+  persistedWorkbenchModelKey,
+  type ExternalRuntimeModelEntry,
+  type ExternalRuntimeModelKind,
+} from "@cjhyy/code-shell-core/browser/session";
 let restoreModel: (() => void) | undefined;
 import { seedDirectory, directoryProject } from "./test-utils/directory.fixture";
-import { externalRuntimeModelEntries } from "../main/__fixtures__/external-runtime-models.js";
+import { externalRuntimeModelEntries } from "../../../coding/src/external-runtimes/host/__fixtures__/external-runtime-models.js";
 import { afterAll, afterEach, describe, expect, mock, test, spyOn } from "bun:test";
 import React, { act } from "react";
 import { ToastProvider } from "./ui/ToastProvider";
@@ -30,10 +34,6 @@ import {
   type TrackedProject,
 } from "./projects";
 import { compactSidebarSessions, sortSidebarSessions } from "./sidebarSessionVisibility";
-import {
-  type ExternalRuntimeModelEntry,
-  type ExternalRuntimeModelKind,
-} from "../shared/external-runtime-models";
 
 interface QuickChatPanelProps {
   sessionId: string;

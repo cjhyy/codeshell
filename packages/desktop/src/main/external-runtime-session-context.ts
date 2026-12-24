@@ -1,14 +1,14 @@
+import { externalRuntimeSessionInstructions } from "../shared/external-runtime-session-instructions.js";
 import { realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { canonicalKey } from "@cjhyy/code-shell-core/internal";
-import { externalRuntimeSessionInstructions } from "../shared/external-runtime-session-instructions.js";
+import { assertWorkspaceProfileName } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import {
   unassignedSessionProject,
   type SessionDirectoryEntry,
 } from "@cjhyy/code-shell-core/session-v2";
 import type { ProjectStore } from "./project-store.js";
-import { assertWorkspaceProfileName } from "./external-runtime-profile.js";
 import { MAX_EXTERNAL_RUNTIME_CONTEXT_CHARS } from "./external-runtime-renderer-commands.js";
 
 export function createExternalRuntimeSessionContext(

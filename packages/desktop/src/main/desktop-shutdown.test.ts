@@ -146,7 +146,7 @@ test("external runtime registration opens one Host control lazily and awaits its
             calls.push("stop");
             return stopped.promise;
           },
-        } as import("./external-runtime-control.js").ExternalRuntimeControl,
+        } as import("@cjhyy/code-shell-capability-coding/external-runtimes/host").ExternalRuntimeControl,
         close: () => {
           calls.push("close");
         },

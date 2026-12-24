@@ -20,24 +20,28 @@ import {
 } from "@cjhyy/code-shell-core/extension";
 import { readOutputJournal } from "@cjhyy/code-shell-core/internal";
 import type { PetLongTask, PetReportToMimiEvent } from "@cjhyy/code-shell-pet";
-import { ExternalRunEnvelope, externalRunTrigger } from "../external-runtime-run-envelope.js";
+import {
+  ExternalRunEnvelope,
+  externalRunTrigger,
+  ExternalRuntimeMirror,
+  persistedGoalAttention,
+} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import {
   ExternalRuntimeService,
   type ExternalRuntimeServiceDeps,
 } from "../external-runtime-service.js";
-import { ExternalRuntimeMirror } from "../external-runtime-control.js";
-import { createExternalSessionCatalog } from "./pet-notice-external-sessions.js";
-import { externalGoalNoticeSource } from "./pet-notice-goal-reconcile.js";
-import { PetLongTaskCoordinator } from "./pet-long-task-coordinator.js";
-import { PetLongTaskStore } from "./pet-long-task-store.js";
-import type { DesktopPetProjectionSnapshot } from "./pet-state-aggregator.js";
-import { petDelegationClientMessageId } from "./pet-work-delegation-host.js";
 import {
+  createExternalSessionCatalog,
+  externalGoalNoticeSource,
+  PetLongTaskCoordinator,
+  PetLongTaskStore,
+  type DesktopPetProjectionSnapshot,
+  petDelegationClientMessageId,
   feedSessionOutcomeTap,
   SessionOutcomeDeriver,
   type SessionOutcome,
   type SessionOutcomeSources,
-} from "./session-outcome.js";
+} from "@cjhyy/code-shell-pet/host";
 import {
   boundRoute,
   cleanupNoticeEnv,
@@ -48,7 +52,7 @@ import {
   settle,
   upsertArgs,
   type Harness,
-} from "./test-utils/notice-wiring-harness.js";
+} from "../../../../pet/src/host/__fixtures__/notice-wiring-harness.js";
 
 type StartArgs = Parameters<NonNullable<ExternalRuntimeServiceDeps["startSession"]>>[0];
 type ProviderTurn = (args: StartArgs, emit: (event: StreamEvent) => void) => Promise<void>;
@@ -174,7 +178,10 @@ function noticeHarness(readsPersistedGoals = false): Harness {
       ? {
           externalGoals: externalGoalNoticeSource({
             sessionsRootDir: sessionsRoot(),
-            readState: (id) => new SessionManager().readSessionState(id),
+            readAttention: (id) => {
+              const state = new SessionManager().readSessionState(id);
+              return state && { attention: persistedGoalAttention(state) };
+            },
             isRunning: (id) => mirror.isSessionRunning(id),
           }),
         }

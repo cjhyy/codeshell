@@ -18,7 +18,7 @@ import type {
   ToolJobScope,
 } from "@cjhyy/code-shell-server/panels";
 import type { AgentBridge } from "./agent-bridge.js";
-import type { ExternalRuntimeControl } from "./external-runtime-control.js";
+import type { ExternalRuntimeControl } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import type { PanelAppProtocolResource } from "./panel-app-protocol.js";
 import type { PanelMediaService } from "./media/panel-media-service.js";
 import type { PanelAppProcessService, PanelProcessOwner } from "./panel-app-process-service.js";

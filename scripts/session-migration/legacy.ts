@@ -8,8 +8,8 @@ import {
 } from "@cjhyy/code-shell-core/session-v2";
 import { sessionPermission } from "@cjhyy/code-shell-host/session-v2";
 import { validateMountedProjectRoot } from "../../packages/desktop/src/main/mounted-project-root.js";
-import { normalizeExternalRuntimeModelKey } from "../../packages/desktop/src/shared/external-runtime-models.js";
-import { isSessionModelKey } from "../../packages/desktop/src/shared/session-model-default.js";
+import { normalizeExternalRuntimeModelKey } from "../../packages/core/src/session/external-runtime-models.js";
+import { isSessionModelKey } from "../../packages/core/src/session/session-model-key.js";
 
 // Read snapshots only. Starting Desktop's stores can import old preferences,
 // rewrite a project registry or acquire locks next to the originals.
