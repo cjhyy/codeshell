@@ -8,6 +8,7 @@ import {
   MAX_MOTION_PROFILE_CHARS,
   type ComputerUsePreferences,
 } from "../../shared/computer-use.js";
+import { isProtectedAppId } from "../../shared/protected-apps.js";
 
 /** A JSON object of bounded size; its content is validated where it is used. */
 function motionProfileText(value: unknown): string | undefined {
@@ -24,13 +25,20 @@ function motionProfileText(value: unknown): string | undefined {
 export const COMPUTER_USE_PREFERENCES_FILE = "computer-use-preferences.json";
 
 export function parseComputerUsePreferences(raw: unknown): ComputerUsePreferences {
-  const preferences = { ...DEFAULT_COMPUTER_USE_PREFERENCES };
+  const preferences: ComputerUsePreferences = {
+    ...DEFAULT_COMPUTER_USE_PREFERENCES,
+    allowedProtectedApps: [],
+  };
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return preferences;
   const value = raw as Record<string, unknown>;
   if (typeof value.highlights === "boolean") preferences.highlights = value.highlights;
   if (typeof value.yieldToUser === "boolean") preferences.yieldToUser = value.yieldToUser;
   if ((COMPANION_MOTION_LEVELS as readonly unknown[]).includes(value.motion))
     preferences.motion = value.motion as ComputerUsePreferences["motion"];
+  if (Array.isArray(value.allowedProtectedApps))
+    preferences.allowedProtectedApps = [
+      ...new Set(value.allowedProtectedApps.filter(isProtectedAppId)),
+    ];
   const profile = motionProfileText(value.motionProfile);
   if (profile) preferences.motionProfile = profile;
   return preferences;

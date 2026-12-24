@@ -29,6 +29,11 @@ export interface ExternalHostMcpServer {
    * own environment (`env_vars`).
    */
   secretEnv?: Readonly<Record<string, string>>;
+  /**
+   * How long one call may take, when the Host asks a person during it. Codex
+   * gives up on a tool much sooner by default; Claude Code has no such limit.
+   */
+  toolTimeoutSeconds?: number;
 }
 
 /** Claude Code builds `mcp__<server>__<tool>`; ":" or "-" would not round-trip. */
@@ -57,6 +62,11 @@ export function validateExternalHostMcpServers(
     if (!server.command) throw new Error(`Host MCP server '${server.name}' has no command`);
     if (!server.args.every((arg) => typeof arg === "string"))
       throw new Error(`Host MCP server '${server.name}' has invalid arguments`);
+    if (
+      server.toolTimeoutSeconds !== undefined &&
+      !(Number.isSafeInteger(server.toolTimeoutSeconds) && server.toolTimeoutSeconds > 0)
+    )
+      throw new Error(`Host MCP server '${server.name}' has an invalid tool timeout`);
     assertEnv(server.name, server.env);
     assertEnv(server.name, server.secretEnv);
   }
@@ -101,6 +111,9 @@ export function codexHostMcpServerArgs(servers: readonly ExternalHostMcpServer[]
       "-c",
       `${key}.args=[${server.args.map(toml).join(",")}]`,
       ...(env.length ? ["-c", `${key}.env={${env.join(",")}}`] : []),
+      ...(server.toolTimeoutSeconds
+        ? ["-c", `${key}.tool_timeout_sec=${server.toolTimeoutSeconds}`]
+        : []),
       ...(secrets.length ? ["-c", `${key}.env_vars=[${secrets.map(toml).join(",")}]`] : []),
     ];
   });

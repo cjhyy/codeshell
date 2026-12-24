@@ -232,3 +232,61 @@ describe("ApprovalCard disclosure", () => {
     expect(textOf(container)).toContain("仅本次批准");
   });
 });
+
+describe("protected application card", () => {
+  const asking = (app: string) =>
+    ({
+      sessionId: "s1",
+      requestId: `protected-${app}`,
+      source: "external-runtime",
+      request: {
+        toolName: "Computer use",
+        args: {},
+        riskLevel: "high",
+        windowOnly: true,
+        protectedApp: { app, action: "click" },
+      },
+    }) as unknown as ApprovalRequestEnvelope;
+
+  test.each([
+    ["zh", "操控 Terminal", ["允许这一次", "本会话内都允许", "拒绝"], "任意命令"],
+    [
+      "en",
+      "Control Terminal",
+      ["Allow this once", "Allow for this session", "Deny"],
+      "any command",
+    ],
+  ] as const)("%s names the app and offers exactly three answers", async (...row) => {
+    const [locale, title, labels, risk] = row;
+    language = locale;
+    const decisions: unknown[][] = [];
+    await render(
+      <ApprovalCard
+        envelope={asking("com.apple.terminal")}
+        onDecide={(...decision) => void decisions.push(decision)}
+      />,
+    );
+    expect(textOf(container)).toContain(title);
+    expect(textOf(container)).toContain(risk);
+    const buttons = nodes(container).filter((node) => node.tagName === "BUTTON");
+    const answers = labels.map((label) => buttons.find((node) => textOf(node) === label));
+    expect(answers.every(Boolean)).toBe(true);
+    expect(textOf(container)).not.toContain(locale === "zh" ? "更多范围" : "More scopes");
+    await act(async () => props(answers[1]).onClick());
+    expect(decisions[0]?.[0]).toBe("approve");
+    expect(decisions[0]?.[2]).toBe("session");
+  });
+
+  test("CodeShell itself and system login dialogs carry the prominent warning", async () => {
+    for (const [app, text, prominent] of [
+      ["codeshell", "自己批准自己", true],
+      ["com.apple.securityagent", "密码、指纹", true],
+      ["com.apple.terminal", "任意命令", false],
+    ] as const) {
+      await render(<ApprovalCard envelope={asking(app)} onDecide={() => {}} />);
+      const note = nodes(container).find((node) => props(node)["data-protected-risk"]);
+      expect(textOf(note)).toContain(text);
+      expect(String(props(note).className).includes("border-status-err")).toBe(prominent);
+    }
+  });
+});

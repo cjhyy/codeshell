@@ -333,7 +333,12 @@ test("work preferences ride the companion channel, are validated and persisted",
   try {
     const file = join(folder, "desktop", "computer-use-preferences.json");
     const store = createComputerUsePreferences(file);
-    expect(store.get()).toEqual({ highlights: true, motion: "standard", yieldToUser: true });
+    expect(store.get()).toEqual({
+      highlights: true,
+      motion: "standard",
+      yieldToUser: true,
+      allowedProtectedApps: [],
+    });
     const seen: unknown[] = [];
     store.subscribe((next) => seen.push(next));
     const handlers = new Map<string, (event: any, value?: unknown) => any>();
@@ -366,7 +371,11 @@ test("work preferences ride the companion channel, are validated and persisted",
     });
     const set = (value: unknown) => handlers.get("computerUse:setCompanion")!(event, value);
     const status = await set({ motion: "rich", yieldToUser: false });
-    expect(status.preferences).toEqual({ highlights: true, motion: "rich", yieldToUser: false });
+    expect(status.preferences).toMatchObject({
+      highlights: true,
+      motion: "rich",
+      yieldToUser: false,
+    });
     expect(seen).toHaveLength(1);
     expect(JSON.parse(readFileSync(file, "utf8")).motion).toBe("rich");
     // Unknown values or keys mixed with preferences are refused, nothing saved.
@@ -374,13 +383,45 @@ test("work preferences ride the companion channel, are validated and persisted",
     expect(() => set({ highlights: false, size: 999 })).toThrow();
     expect(store.get().highlights).toBe(true);
     // A reopened store reads the file field by field; one bad field falls back alone.
-    writeFileSync(file, JSON.stringify({ highlights: false, motion: "loud", yieldToUser: false }));
+    writeFileSync(
+      file,
+      JSON.stringify({
+        highlights: false,
+        motion: "loud",
+        yieldToUser: false,
+        allowedProtectedApps: ["codeshell", "com.example.unknown", 7],
+      }),
+    );
     expect(createComputerUsePreferences(file).get()).toEqual({
       highlights: false,
       motion: "standard",
       yieldToUser: false,
+      allowedProtectedApps: ["codeshell"],
     });
     expect(parseComputerUsePreferences("nonsense").motion).toBe("standard");
+    // Protected applications have their own channel, open to the main window only.
+    expect(() => set({ allowedProtectedApps: ["codeshell"] })).toThrow();
+    const allow = (value: unknown, from: unknown = event) =>
+      handlers.get("computerUse:setProtectedApp")!(from, value);
+    expect((await allow({ app: "codeshell", allowed: true })).preferences).toMatchObject({
+      allowedProtectedApps: ["codeshell"],
+    });
+    await allow({ app: "com.apple.terminal", allowed: true });
+    expect(createComputerUsePreferences(file).get().allowedProtectedApps).toEqual([
+      "codeshell",
+      "com.apple.terminal",
+    ]);
+    await allow({ app: "codeshell", allowed: false });
+    expect(store.get().allowedProtectedApps).toEqual(["com.apple.terminal"]);
+    expect(() => allow({ app: "com.example.app", allowed: true })).toThrow();
+    expect(() => allow({ app: "codeshell", allowed: "yes" })).toThrow();
+    expect(() =>
+      allow(
+        { app: "codeshell", allowed: true },
+        { sender: { ...sender }, senderFrame: sender.mainFrame },
+      ),
+    ).toThrow("桌面主窗口");
+    expect(store.get().allowedProtectedApps).toEqual(["com.apple.terminal"]);
     // Edited motion rules: a bounded JSON object, saved as text; "" restores defaults.
     const rules = JSON.stringify({ rules: [{ segment: "perform", use: ["stomp"] }] });
     expect((await set({ motionProfile: rules })).preferences.motionProfile).toBe(rules);

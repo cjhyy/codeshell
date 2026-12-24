@@ -2,6 +2,7 @@ import { app, BrowserWindow, ipcMain, Menu, screen, shell } from "electron";
 import { join } from "node:path";
 import { codeShellHome } from "@cjhyy/code-shell-core";
 import type { AppRendererNavigation } from "../app-renderer-navigation.js";
+import type { ProtectedAppAuthority } from "../computer-use/app-grants.js";
 import { dlog } from "../desktop-logger.js";
 import {
   initializeDesktopComputerUse,
@@ -33,7 +34,7 @@ import type { MimiPresenceSnapshot } from "../../shared/mimi-presence.js";
 /** Owns all native Mimi surfaces and their window, input and presence lifecycle. */
 export function createMimiPresenceShell(deps: {
   mainDirectory: string;
-  pendingApproval(): Promise<boolean>;
+  confirmProtectedApp: ProtectedAppAuthority["confirm"];
   navigation: Pick<AppRendererNavigation, "bind">;
   mainWindows: Set<BrowserWindow>;
   petIpcReady: Promise<void>;
@@ -179,7 +180,7 @@ export function createMimiPresenceShell(deps: {
     // Register the opt-in host before the first worker receives its MCP environment.
     try {
       await initializeDesktopComputerUse({
-        pendingApproval: deps.pendingApproval,
+        confirmProtectedApp: deps.confirmProtectedApp,
         app,
         openCompanionChat: async (request, near) =>
           mimiBubble?.open("chat", near, request?.prompt, request?.send),

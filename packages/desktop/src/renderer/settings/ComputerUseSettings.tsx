@@ -7,6 +7,7 @@ import type {
   ComputerUseSettingsStatus,
 } from "../../shared/computer-use";
 import { useT } from "../i18n";
+import { ProtectedAppsSettings } from "./ProtectedAppsSettings";
 import {
   DEFAULT_MOTION_PROFILE,
   mergeProfile,
@@ -368,6 +369,17 @@ export function ComputerUseSettings({
                 {t("settingsX.computerUse.workYieldHint")}
               </p>
             </div>
+          )}
+          {status.preferences && (
+            <ProtectedAppsSettings
+              allowed={status.preferences.allowedProtectedApps}
+              busy={!!busy}
+              onChange={(app, allowed) =>
+                void perform("protected", () =>
+                  window.codeshell.computerUse.setProtectedApp(app, allowed),
+                )
+              }
+            />
           )}
           {/* Mimi has one switch; its moving mode is configured on the Mimi page. */}
           <div

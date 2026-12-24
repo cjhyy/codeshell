@@ -438,6 +438,8 @@ export class MobileRemoteOrchestrator {
   }
 
   mirrorExternalApproval(event: ExternalApprovalEvent): void {
+    // Only a window on this computer can answer it, so a phone is not offered it.
+    if (event.type === "requested" && event.request.windowOnly) return;
     void this.externalCommands.mirrorApproval(event);
   }
 
