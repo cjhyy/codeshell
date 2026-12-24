@@ -142,6 +142,56 @@ describe("asynchronous authority for background-result wakeups", () => {
     expect(f.notificationMailbox.hasWakeableResults("source")).toBe(true);
   });
 
+  test.each([
+    ["bypassPermissions", "bypassPermissions"],
+    ["bypassPermissions", "default"],
+    ["plan", "plan"],
+    [undefined, "default"],
+  ] as const)("a wake after a %s run runs with the Host's %s", async (last, decided) => {
+    const f = await fixture();
+    const sandbox = {
+      name: "configured",
+      managedOfflineShell: false,
+      requestedMode: "off",
+      effectiveMode: "off",
+      backend: "off",
+      requestedNetwork: "allow",
+      effectiveNetwork: "unrestricted",
+    };
+    const state = {
+      runId: "last",
+      runPermissionProfile: last && {
+        version: 1,
+        runId: "last",
+        permissionMode: last,
+        planMode: last === "plan",
+        sandbox,
+        eligibleTools: [],
+        eligibleToolCount: 0,
+      },
+    };
+    f.session.engine.getSessionManager = (() => ({
+      readSessionState: () => state,
+    })) as never;
+    const asked: string[] = [];
+    expect(
+      await wakeSessionForBackgroundResults({
+        ...f.options,
+        resolveWorkspace: async () => ({}),
+        admitBackground: async (_session, run) => {
+          asked.push(run);
+          return { permissionMode: decided };
+        },
+      }),
+    ).toBe(true);
+    // Without a record of the last run, the continuation asks.
+    expect(asked).toEqual([last ?? "default"]);
+    expect(f.runs[0]?.options).toMatchObject({
+      permissionMode: decided,
+      planMode: decided === "plan",
+    });
+  });
+
   test("a goal waiting for the user keeps results until the user resumes it", async () => {
     const f = await fixture();
     const original = f.notificationMailbox.getSnapshot("source")[0]!;

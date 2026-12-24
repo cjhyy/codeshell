@@ -102,10 +102,13 @@ export async function todoWriteTool(
   // item flips to completed, drop the list so the UI doesn't keep
   // showing a stale "all done" panel. The model can still see its
   // history in the transcript if it needs to reference what was done.
+  // The finished list goes along, so history can still show it.
   const allDone = todos.length > 0 && todos.every((t) => t.status === "completed");
-  const effective = allDone ? [] : todos;
-
-  emitTaskUpdate(ctx, toTaskInfos(effective));
+  const tasks = toTaskInfos(todos);
+  const cb = ctx?.streamCallback as StreamCallback | undefined;
+  cb?.(
+    allDone ? { type: "task_update", tasks: [], finished: tasks } : { type: "task_update", tasks },
+  );
 
   // Short, cc-style confirmation. The model already has the new snapshot
   // in its own input — no point echoing the full list back here.
@@ -134,11 +137,6 @@ function toTaskInfos(todos: TodoItem[]): TaskInfo[] {
     activeForm: t.activeForm,
     status: t.status,
   }));
-}
-
-function emitTaskUpdate(ctx: ToolContext | undefined, tasks: TaskInfo[]): void {
-  const cb = ctx?.streamCallback as StreamCallback | undefined;
-  cb?.({ type: "task_update", tasks });
 }
 
 // ─── Transcript replay (used by Engine on session resume) ────────

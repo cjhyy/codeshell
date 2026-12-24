@@ -700,6 +700,9 @@ export class OpenAIClient extends LLMClientBase {
                 type: "tool_use_start",
                 toolCall: { id: tool.id, toolName: tool.toolName },
               });
+              // The start carries no arguments; without these the Session's
+              // history would never say which command ran.
+              onChunk({ type: "tool_use_delta", toolCall: tool });
               onChunk({ type: "tool_use_end", toolCall: tool });
             }
             onChunk({ type: "stop", stopReason: result.stopReason });

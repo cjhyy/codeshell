@@ -1,4 +1,5 @@
 import {
+  continuationPermission,
   sessionPermissionModes,
   type SessionSettingChoices,
 } from "@cjhyy/code-shell-core/session-v2";
@@ -100,7 +101,8 @@ function requestedChoices(
  *
  * `hostMode` is a trusted caller's own mode for the turn (an unattended task,
  * a delegated job). It replaces whatever the layers resolved, so a project
- * default of full access never reaches such a turn.
+ * default of full access never reaches such a turn. With `continues` it is the
+ * mode of the run an automatic turn follows, held to the Session's own.
  *
  * Plan mode only narrows a turn, so the request's flag is always honoured.
  */
@@ -110,6 +112,7 @@ export function admitRunSettings(input: {
   requested: RunSettingsRequest;
   defaults: SessionSettingDefaults;
   hostMode?: RunPermissionMode;
+  continues?: true;
 }): RunAdmissionResult {
   const { session, defaults, hostMode } = input;
   const stored = session.state === "registered" ? session.settings : {};
@@ -128,10 +131,11 @@ export function admitRunSettings(input: {
   // A trusted caller's own mode does not depend on any permission default.
   const blocking = resolved.unresolved.filter((field) => !(hostMode && field === "permission"));
   if (blocking.length) return { kind: "unresolved", fields: blocking };
+  // An unreadable default counts as asking, so it never widens a continuation.
+  const own =
+    sessionPermissionModes.find((mode) => mode === resolved.effective.permission) ?? "default";
   const permission =
-    hostMode ??
-    sessionPermissionModes.find((mode) => mode === resolved.effective.permission) ??
-    "default";
+    hostMode && input.continues ? continuationPermission(hostMode, own) : (hostMode ?? own);
   const { model, effort } = resolved.effective;
   return {
     kind: "admitted",

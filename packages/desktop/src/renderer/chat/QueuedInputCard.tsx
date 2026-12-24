@@ -69,68 +69,87 @@ export function QueuedInputCard({
 }: Props) {
   const { t } = useT();
   if (items.length === 0) return null;
-  const paused = items.some(i => typeof i !== "string" && i.paused);
-  const shared = items.some(i => typeof i !== "string" && i.otherSender);
+  const paused = items.some((i) => typeof i !== "string" && i.paused);
+  const shared = items.some((i) => typeof i !== "string" && i.otherSender);
+  // One waiting message is one row; a heading appears once there is a list to act on.
+  const listed = items.length > 1 || paused;
+  const guide = !paused && !shared && busy && onGuide && (
+    <Button
+      type="button"
+      variant="ghost"
+      size="sm"
+      className="h-6 shrink-0 gap-1 rounded-md px-2 text-xs text-muted-foreground"
+      aria-label={t(listed ? "chat.queue.guideAllAria" : "chat.queue.guideAria")}
+      title={t(listed ? "chat.queue.guideAllTitle" : "chat.queue.guideTitle")}
+      onClick={onGuide}
+    >
+      <CornerDownRight size={12} />
+      <span>{t(listed ? "chat.queue.guideAll" : "chat.queue.guide")}</span>
+    </Button>
+  );
   return (
     <div
-      className="mb-2 rounded-2xl border border-border/80 bg-background/80 px-3 py-2 shadow-sm"
+      className="mb-2 overflow-hidden rounded-xl border border-border/60 bg-card text-sm"
       data-queued-input-card
     >
-      <div className="mb-1.5 flex items-center justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-2 text-sm font-medium text-muted-foreground">
-          <CornerDownRight size={14} />
-          <span>{t("chat.queue.heading")}</span>
-          <span className="text-xs font-normal tabular-nums">{items.length}</span>
+      {listed && (
+        <div className="flex min-h-8 items-center justify-between gap-2 border-b border-border/50 pl-3 pr-2 text-xs text-muted-foreground">
+          <span className="min-w-0 truncate tabular-nums">
+            {t(paused ? "chat.queue.pausedCount" : "chat.queue.count", { count: items.length })}
+          </span>
+          <div className="flex shrink-0 items-center gap-1">
+            {paused && onGuide && (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                className="h-6 rounded-md px-2 text-xs"
+                onClick={onGuide}
+              >
+                {t("chat.queue.resume")}
+              </Button>
+            )}
+            {guide}
+            {onClear && items.length > 1 && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="h-6 rounded-md px-2 text-xs text-muted-foreground"
+                aria-label={t("chat.queue.clearAria")}
+                title={t("chat.queue.clearTitle")}
+                onClick={onClear}
+              >
+                {t("chat.queue.clear")}
+              </Button>
+            )}
+          </div>
         </div>
-        <div className="flex shrink-0 items-center gap-1">
-          {paused && onGuide && (
-            <Button type="button" size="sm" variant="ghost" onClick={onGuide}>{t("chat.queue.resume")}</Button>
-          )}
-          {!paused && !shared && busy && onGuide && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              className="h-6 gap-1 rounded-full px-2 text-xs text-muted-foreground"
-              aria-label={t("chat.queue.guideAllAria")}
-              title={t("chat.queue.guideAllTitle")}
-              onClick={onGuide}
-            >
-              <CornerDownRight size={12} />
-              <span>{t("chat.queue.guideAll")}</span>
-            </Button>
-          )}
-          {onClear && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              className="size-6 rounded-full text-muted-foreground"
-              aria-label={t("chat.queue.clearAria")}
-              title={t("chat.queue.clearTitle")}
-              onClick={onClear}
-            >
-              <Trash2 size={14} />
-            </Button>
-          )}
-        </div>
-      </div>
-      <div className="flex flex-col gap-1">
+      )}
+      <div className="flex flex-col divide-y divide-border/40">
         {items.map((item, i) => {
           const preview = previewOf(item);
-          const needsReview = typeof item !== "string" && (item.unconfirmed === true || item.rejected === true);
+          const needsReview =
+            typeof item !== "string" && (item.unconfirmed === true || item.rejected === true);
           const hasAttachments = preview.attachments.length > 0 || preview.inlineImages.length > 0;
           return (
             <div
               key={i}
-              className="group/queued flex min-w-0 items-start gap-2 rounded-xl border border-border/70 bg-muted/30 px-3 py-2 text-sm text-foreground"
+              className="flex min-w-0 items-start gap-2 py-1.5 pl-3 pr-2 text-foreground"
             >
-              <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-                {typeof item !== "string" && item.otherSender && <span className="text-xs text-muted-foreground">{t("chat.queue.remote")}</span>}
+              <CornerDownRight
+                size={14}
+                className="mt-[5px] shrink-0 text-muted-foreground"
+                aria-hidden="true"
+              />
+              <div className="flex min-w-0 flex-1 flex-col gap-1 py-0.5">
                 {preview.text && (
                   <div className="line-clamp-2 min-w-0 whitespace-pre-wrap break-words">
                     {preview.text}
                   </div>
+                )}
+                {typeof item !== "string" && item.otherSender && (
+                  <span className="text-xs text-muted-foreground">{t("chat.queue.remote")}</span>
                 )}
                 {hasAttachments && (
                   <div className="flex min-w-0 flex-wrap gap-1.5" data-queued-attachments>
@@ -173,8 +192,13 @@ export function QueuedInputCard({
                     data-queued-rejected={item.rejected}
                     title={t(item.rejected ? "chat.queue.rejected" : "chat.queue.unconfirmedTitle")}
                   >
-                    {t(item.rejected ? "chat.queue.rejected" :
-                      item.removable ? "chat.queue.orphaned" : "chat.queue.unconfirmed")}
+                    {t(
+                      item.rejected
+                        ? "chat.queue.rejected"
+                        : item.removable
+                          ? "chat.queue.orphaned"
+                          : "chat.queue.unconfirmed",
+                    )}
                     {onResend && !item.otherSender && (!item.hostQueued || item.retryable) && (
                       <Button
                         type="button"
@@ -189,23 +213,33 @@ export function QueuedInputCard({
                   </span>
                 )}
               </div>
+              {!listed && guide}
               {i > 0 && typeof item !== "string" && item.moveUp && !needsReview && (
-                <Button type="button" size="icon" variant="ghost" className="size-6"
-                  aria-label={t("chat.queue.moveUp", { index: i + 1 })} onClick={item.moveUp}>↑</Button>
-              )}
-              {onRemove && (!needsReview || !item.hostQueued || item.rejected || item.removable) && (
                 <Button
                   type="button"
-                  variant="ghost"
                   size="icon"
-                  className="size-6 shrink-0 rounded-full text-muted-foreground hover:bg-background"
-                  aria-label={t("chat.queue.removeItemAria", { index: i + 1 })}
-                  title={t("chat.queue.removeItemTitle")}
-                  onClick={() => onRemove(i)}
+                  variant="ghost"
+                  className="size-6"
+                  aria-label={t("chat.queue.moveUp", { index: i + 1 })}
+                  onClick={item.moveUp}
                 >
-                  <Trash2 size={12} />
+                  ↑
                 </Button>
               )}
+              {onRemove &&
+                (!needsReview || !item.hostQueued || item.rejected || item.removable) && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    className="size-6 shrink-0 rounded-md text-muted-foreground"
+                    aria-label={t("chat.queue.removeItemAria", { index: i + 1 })}
+                    title={t("chat.queue.removeItemTitle")}
+                    onClick={() => onRemove(i)}
+                  >
+                    <Trash2 size={12} />
+                  </Button>
+                )}
             </div>
           );
         })}

@@ -195,7 +195,12 @@ export const chat = {
         pluginExpandStale: "已切换会话，插件命令的展开结果未写入；原命令仍保留在原会话的输入框中。",
       },
       queue: {
-        heading: "后续变更",
+        count: "{count} 条消息待发送",
+        pausedCount: "已暂停 · {count} 条消息待发送",
+        guide: "引导",
+        guideAria: "打断当前轮，立即发送这条消息",
+        guideTitle: "打断当前轮，立即发送这条消息",
+        clear: "全部取消",
         moveUp: "将第 {index} 条上移",
         resume: "继续发送",
         remote: "来自其他设备",
@@ -629,7 +634,12 @@ export const chat = {
           "The conversation changed, so the expanded plugin command was not inserted. The original command is still in that conversation's composer.",
       },
       queue: {
-        heading: "Follow-up changes",
+        count: "{count} messages waiting",
+        pausedCount: "Paused · {count} messages waiting",
+        guide: "Steer",
+        guideAria: "Interrupt this turn and send this message now",
+        guideTitle: "Interrupt this turn and send this message now",
+        clear: "Cancel all",
         moveUp: "Move item {index} up",
         resume: "Resume queue",
         remote: "From another device",
@@ -741,7 +751,8 @@ export const chat = {
         },
         stopTurnFailed: "the last turn failed",
         resumeFailed: "The goal could not start: {error}",
-        continueFailed: "The goal could not continue on its own. Resume it or send a message to retry",
+        continueFailed:
+          "The goal could not continue on its own. Resume it or send a message to retry",
         barPausedBusy: "Paused goal · this turn is not part of it",
         barPausedBusyHint:
           "The goal is still paused: the running turn only handles the message you sent. Resume the goal to keep it going.",

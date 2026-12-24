@@ -113,7 +113,9 @@ export function Disclosure({
   empty?: boolean;
 }) {
   const id = React.useId(),
-    [open, set] = useState(initial);
+    [choice, set] = useState<boolean>();
+  // Until the user chooses, the row follows its default as that changes.
+  const open = choice ?? initial;
   const anchor = useAnchoredLayoutChange();
   return (
     <div

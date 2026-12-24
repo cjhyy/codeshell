@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { HubApproval } from "../hub/approval-lease.js";
 import type { WorkerBridgeCore } from "../worker-bridge-core.js";
 import { SettingsManager } from "@cjhyy/code-shell-core";
+import { isPermissionMode } from "@cjhyy/code-shell-core/session-v2";
 import {
   admitRunSettings,
   settingDefaultsLayer,
@@ -49,7 +50,7 @@ export function hubRunSettings(
   fresh: (sessionId: string) => boolean,
   defaults: () => SessionSettingDefaults,
 ) {
-  return (sessionId: string, version: 3, hostMode?: RunPermissionMode) => {
+  return (sessionId: string, version: 3, hostMode?: RunPermissionMode, continues?: true) => {
     const row = record(sessionId);
     if (row?.meta.archivedAt !== undefined) return { rejection: "会话已归档，请恢复后再发送。" };
     const result = admitRunSettings({
@@ -63,6 +64,7 @@ export function hubRunSettings(
         : { state: fresh(sessionId) ? "created" : "unregistered" },
       version,
       hostMode,
+      continues,
       requested: {},
       defaults: defaults(),
     });
@@ -100,6 +102,7 @@ export function hubRunSettings(
 export type HubHostRun = (
   sessionId: string,
   mode: RunPermissionMode,
+  continues?: true,
 ) => {
   admission: RunAdmission;
   assertCurrent(): void;
@@ -115,12 +118,11 @@ export function answerHubBackground(
   const mode = (args as { permissionMode?: unknown })?.permissionMode;
   let answer: unknown;
   try {
-    if (!hostRun || (mode !== "default" && mode !== "plan" && mode !== "dontAsk"))
-      throw Error("Invalid wakeup");
-    const prepared = hostRun(approval.sessionId, mode);
+    if (!hostRun || !isPermissionMode(mode)) throw Error("Invalid wakeup");
+    const prepared = hostRun(approval.sessionId, mode, true);
     prepared.assertCurrent();
-    const { modelExplicit, model, effort } = prepared.admission;
-    answer = { ok: true, permissionMode: mode, ...(modelExplicit && { model, effort }) };
+    const { permissionMode, modelExplicit, model, effort } = prepared.admission;
+    answer = { ok: true, permissionMode, ...(modelExplicit && { model, effort }) };
   } catch {
     answer = { ok: false };
   }

@@ -86,6 +86,12 @@ describe("TodoWrite transcript replay", () => {
       { streamCallback: (event) => events.push(event) } as never,
     );
 
-    expect(events).toEqual([{ type: "task_update", tasks: [] }]);
+    expect(events).toEqual([
+      {
+        type: "task_update",
+        tasks: [],
+        finished: [{ id: "1", subject: "done", activeForm: "finishing", status: "completed" }],
+      },
+    ]);
   });
 });

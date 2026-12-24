@@ -14,6 +14,8 @@ import {
 export type { LocalSessionPort, LocalSessionInput, LocalSessionResult, LocalSessionGoals } from "./session-local.js";
 export type { MobileClientEvent, MobileServerEvent, MobileTurnQueueState } from "./mobile-remote-types.js";
 export { sessionRoomWire } from "./session-rooms.js";
+export { isPermissionMode } from "../permission-mode.js";
+export { continuationPermission } from "../profile/permission-ceiling.js";
 export * from "./session-v3.js";
 export * from "./session-v3-items.js";
 // The fold is pure and dependency-free, so the Host projector, the live layer

@@ -158,7 +158,9 @@ function TurnQueuePanel({
     <View style={styles.container}>
       <View style={styles.heading}>
         <Text accessibilityRole="header" style={ui.text}>
-          {t(app.moveQueuedTurn ? "sessionQueueCount" : "roomQueueOwnCount", { count: entries.length })}
+          {t(app.moveQueuedTurn ? "sessionQueueCount" : "roomQueueOwnCount", {
+            count: entries.length,
+          })}
         </Text>
         {canResume && app.resumeTurnQueue && (
           <Pressable
@@ -197,54 +199,74 @@ function TurnQueuePanel({
             expanded.entryId === entry.id;
           return (
             <View key={entry.id} style={styles.item}>
-              <Text accessibilityRole="header" style={ui.muted}>
-                {t("roomQueueItemState", { number: index + 1, state: t(status[entry.status]) })}
-              </Text>
-              {entry.text ? (
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={t(full ? "collapseMessage" : "showMessage")}
-                  accessibilityState={{ expanded: full }}
-                  onPress={() =>
-                    setExpanded(full ? undefined : { scope, epoch: state.epoch, entryId: entry.id })
-                  }
-                >
-                  <Text selectable={full} numberOfLines={full ? undefined : 2} style={ui.text}>
-                    {entry.text}
+              <View style={styles.body}>
+                {/* Waiting its turn is what the heading says; name only another state. */}
+                {entry.status !== "queued" && (
+                  <Text accessibilityRole="header" style={ui.muted}>
+                    {t("roomQueueItemState", { number: index + 1, state: t(status[entry.status]) })}
                   </Text>
-                </Pressable>
-              ) : null}
-              {entry.attachments.length > 0 && (
-                <Text style={ui.muted}>
-                  {t("roomQueueAttachments", { count: entry.attachments.length })}
-                </Text>
-              )}
-              {entry.message && <Text style={ui.muted}>{entry.message}</Text>}
-              {entry.removable && <Text style={ui.muted}>{t("sessionQueueOrphaned")}</Text>}
-              <View style={styles.actions}>
-                {app.moveQueuedTurn && !entry.ownDevice && <Text style={ui.muted}>{t("sessionQueueOther")}</Text>}
-                {app.moveQueuedTurn && index > 0 && entry.status === "queued" && entries[index - 1]?.status === "queued" && (
-                  <Pressable accessibilityRole="button" disabled={disabled} style={ui.ghostButton}
-                    accessibilityLabel={t("sessionQueueMoveUp", { number: index + 1 })}
-                    onPress={() => {
-                      if (frame.canRun() && app.turnQueue === state) app.moveQueuedTurn?.(entry.id, state.entries.indexOf(entry) - 1);
-                    }}>
-                    <Text style={ui.ghostText}>↑</Text>
-                  </Pressable>
                 )}
-                {app.cancelQueuedTurn && entry.status !== "dispatching" &&
-                  (app.moveQueuedTurn ? entry.status !== "uncertain" || entry.removable : entry.ownDevice) && (
+                {entry.text ? (
                   <Pressable
                     accessibilityRole="button"
-                    accessibilityLabel={t("roomQueueCancelItem", { number: index + 1 })}
-                    accessibilityState={{ disabled }}
-                    disabled={disabled}
-                    style={ui.ghostButton}
-                    onPress={() => perform("queue.cancel", entry.id)}
+                    accessibilityLabel={t(full ? "collapseMessage" : "showMessage")}
+                    accessibilityState={{ expanded: full }}
+                    onPress={() =>
+                      setExpanded(
+                        full ? undefined : { scope, epoch: state.epoch, entryId: entry.id },
+                      )
+                    }
                   >
-                    <Text style={ui.ghostText}>{t("roomQueueCancelOne")}</Text>
+                    <Text selectable={full} numberOfLines={full ? undefined : 2} style={ui.text}>
+                      {entry.text}
+                    </Text>
                   </Pressable>
+                ) : null}
+                {entry.attachments.length > 0 && (
+                  <Text style={ui.muted}>
+                    {t("roomQueueAttachments", { count: entry.attachments.length })}
+                  </Text>
                 )}
+                {entry.message && <Text style={ui.muted}>{entry.message}</Text>}
+                {entry.removable && <Text style={ui.muted}>{t("sessionQueueOrphaned")}</Text>}
+                {app.moveQueuedTurn && !entry.ownDevice && (
+                  <Text style={ui.muted}>{t("sessionQueueOther")}</Text>
+                )}
+              </View>
+              <View style={styles.actions}>
+                {app.moveQueuedTurn &&
+                  index > 0 &&
+                  entry.status === "queued" &&
+                  entries[index - 1]?.status === "queued" && (
+                    <Pressable
+                      accessibilityRole="button"
+                      disabled={disabled}
+                      style={ui.ghostButton}
+                      accessibilityLabel={t("sessionQueueMoveUp", { number: index + 1 })}
+                      onPress={() => {
+                        if (frame.canRun() && app.turnQueue === state)
+                          app.moveQueuedTurn?.(entry.id, state.entries.indexOf(entry) - 1);
+                      }}
+                    >
+                      <Text style={ui.ghostText}>↑</Text>
+                    </Pressable>
+                  )}
+                {app.cancelQueuedTurn &&
+                  entry.status !== "dispatching" &&
+                  (app.moveQueuedTurn
+                    ? entry.status !== "uncertain" || entry.removable
+                    : entry.ownDevice) && (
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={t("roomQueueCancelItem", { number: index + 1 })}
+                      accessibilityState={{ disabled }}
+                      disabled={disabled}
+                      style={ui.ghostButton}
+                      onPress={() => perform("queue.cancel", entry.id)}
+                    >
+                      <Text style={ui.ghostText}>{t("roomQueueCancelOne")}</Text>
+                    </Pressable>
+                  )}
                 {(entry.status === "draft" || entry.retryable) && app.retryQueuedTurn && (
                   <Pressable
                     accessibilityRole="button"
@@ -274,6 +296,7 @@ const styles = StyleSheet.create({
   },
   heading: { ...ui.row, justifyContent: "space-between", flexWrap: "wrap" },
   list: { maxHeight: 144, flexGrow: 0 },
-  item: { gap: 3, paddingVertical: 6 },
-  actions: { ...ui.row, gap: 8, flexWrap: "wrap" },
+  item: { flexDirection: "row", alignItems: "flex-start", gap: 8, paddingVertical: 6 },
+  body: { flex: 1, minWidth: 0, gap: 3 },
+  actions: { ...ui.row, gap: 8 },
 });
