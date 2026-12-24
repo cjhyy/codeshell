@@ -1329,9 +1329,11 @@ test("background agents expose live status by work id, then a UTF-8 bounded prev
       },
     }),
   );
-  for (const label of ["sample-cli", "reviewing", "checked", "权限拒绝 1", "沙箱拦截 2", "审批"])
+  for (const label of ["sample-cli", "checked", "权限拒绝 1", "沙箱拦截 2", "审批"])
     expect(f.text()).toContain(label);
   expect(f.text()).not.toContain("unrelated");
+  // The phase is an internal word, not a label.
+  expect(f.text()).not.toContain("reviewing");
   const final = project([
     ...frames,
     work("external", {
@@ -1341,7 +1343,7 @@ test("background agents expose live status by work id, then a UTF-8 bounded prev
     }),
   ]).open.turns[0]!.items!.find((i) => i.type === "subAgent");
   await act(async () => f.send("session-v2/item/completed", { item: final }));
-  expect(f.text()).not.toContain("reviewing");
+  expect(f.text()).not.toContain("checked");
   expect(f.text()).toContain("权限拒绝 2");
   expect(f.text().split("🌿")).toHaveLength(513);
   expect(f.text()).not.toContain("end");

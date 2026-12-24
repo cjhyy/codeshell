@@ -101,7 +101,7 @@ export function Work({ item, listed }: { item: Tool | Agent; listed?: boolean })
     work?.sandboxBlocked ?? ("sandboxBlocked" in item ? item.sandboxBlocked : undefined);
   const notes = [
     !listed && item.background && item.status === "inProgress" && t("sessionItems.background"),
-    work?.phase,
+    // `work.phase` is an internal word that changes with every step; the row says "Running".
     work?.waitingApproval && t("sessionItems.approval"),
     work?.lastActivity,
     denials && t("sessionItems.denials") + " " + denials,
