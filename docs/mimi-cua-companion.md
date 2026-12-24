@@ -278,7 +278,16 @@ renderer tests fail. A local package of `6e31a25ec` (app.asar `dba91c83…`,
 signed with the local identity) is queued to install when CodeShell quits.
 Cases 14–17 wait for that install.
 
-Still open:
+### Follow-up on pointer handling (2026-12-22)
+
+The moving window now samples the OS cursor in the main process and receives
+outline updates from the renderer. The focused chat bubble also controls the
+window level. The [proposed hover and display recovery design](todo/post-014-mimi-pointer.md)
+keeps edge hits stable during pose changes and binds each outline to a specific
+window layout. Its geometry checks are separate from physical hot-plug and
+native input acceptance.
+
+Open issues as recorded on 2026-12-03 follow for historical context.
 
 - **Hover latency.** Her window becomes clickable only after the renderer reports
   hover and main stops ignoring the mouse. A press right after the pointer

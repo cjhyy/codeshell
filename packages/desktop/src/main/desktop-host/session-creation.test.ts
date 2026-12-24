@@ -235,6 +235,9 @@ test("other Sessions and labels in the same project leave a prepared turn valid"
   // A name or a pin on the Session itself does not change what its turn runs with.
   meta(sessionId, "rename", { customTitle: "renamed", pinned: true });
   await queued.assertCurrent();
+  // The workbench labels where the model came from while its first turn starts.
+  meta(sessionId, "model-source", { modelSource: "session" });
+  await queued.assertCurrent();
   expect(f.record(sessionId)!.directoryVersion).toBeGreaterThan(before);
 });
 

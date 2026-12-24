@@ -1,6 +1,5 @@
 // Invoked in a fresh HOME by smoke-session-v3-live.mjs, never by the unit runner.
 import { spawnSync } from "node:child_process";
-import { channel } from "node:diagnostics_channel";
 import { randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync, writeSync } from "node:fs";
 import { join } from "node:path";
@@ -25,6 +24,7 @@ import { setTrust } from "../../packages/desktop/src/main/trust-store.js";
 import { claudeProcessOwner } from "../../packages/desktop/src/host/composition/claude-session-writer.js";
 import { ClaudeSessionRoomAgent } from "../../packages/desktop/src/host/rooms/claude-session-agent.js";
 import { RoomSessionJournal } from "../../packages/desktop/src/host/rooms/room-journal.js";
+import { smokeModelFetch } from "./session-v3-smoke-transport.js";
 import { openV3Host, v3Workers, open, itemsList } from "./mobile-v3-host.js";
 
 type Host = Awaited<ReturnType<typeof openV3Host>>;
@@ -32,7 +32,7 @@ const [, , kind, mode] = process.argv;
 const cwd = process.cwd();
 const sessionId = kind === "room" ? "room-smoke" : "smoke-" + kind;
 const clientMessageId = randomUUID();
-const task = "用工具读取当前目录的 sample.txt，只回答文件中的字符串。";
+const task = "用工具读 sample.txt，只答内容。";
 const answer = randomUUID().slice(0, 8);
 const stage = (name: string) => writeSync(3, name + "\n");
 function requireCheck(ok: unknown, name: string): asserts ok {
@@ -42,26 +42,21 @@ function requireCheck(ok: unknown, name: string): asserts ok {
   }
 }
 
-// Capture numeric HTTP failures only. Do not read headers, request bodies or SDK errors.
-let providerStatus: number | undefined;
+let engineError: string | undefined;
 async function native(host: Host, projectId: string) {
   stage("原生模型配置");
   const { defaults } = JSON.parse(readFileSync(join(codeShellHome(), "settings.json"), "utf8"));
   const { llm } = resolveConfiguredTextModel(cwd, defaults.text);
   const mount = getProjectStore().resolveExactRootSync(cwd);
   requireCheck(mount, "项目挂载");
-  if (mode === "--check") return;
   stage("原生引擎启动");
-  const responses = channel("undici:request:headers");
-  const record = (value: unknown) => {
-    const status = (value as { response?: { statusCode?: number } }).response?.statusCode;
-    if (status && Number.isInteger(status) && status >= 400 && status < 600)
-      providerStatus = status;
-  };
-  responses.subscribe(record);
   const engine = new Engine({
     cwd,
     llm,
+    clientDefaults: {
+      fetch: smokeModelFetch(llm, (value) => stage("诊断 " + value)),
+      retryMaxAttempts: 1,
+    },
     headless: true,
     settingsScope: "isolated",
     sessionStorageDir: sessionsRoot(),
@@ -79,6 +74,12 @@ async function native(host: Host, projectId: string) {
       },
     ],
   });
+  const matches = engine.getCurrentModel() === llm.model;
+  if (!matches || mode === "--check") {
+    await engine.dispose();
+    requireCheck(matches, "引擎替换了指定模型");
+    return;
+  }
   const [transport, peer] = createInProcessTransport();
   const server = new AgentServer({
     transport,
@@ -88,6 +89,7 @@ async function native(host: Host, projectId: string) {
   const client = createClient({ transport: peer });
   let observed = Promise.resolve();
   client.onStreamEvent(({ event }) => {
+    if (event.type === "error" && !event.agentId) engineError = event.error;
     observed = observed.then(() => host.observe(sessionId, event, projectId));
   });
   client.onApprovalRequest((id) => void client.approve(id, { approved: false }));
@@ -109,10 +111,9 @@ async function native(host: Host, projectId: string) {
     await observed;
     return result.reason;
   } finally {
-    responses.unsubscribe(record);
     await server.close();
     client.close();
-    engine.dispose();
+    await engine.dispose();
   }
 }
 
@@ -260,10 +261,15 @@ async function verify(host: Host) {
   if (!tools.length) problems.push("缺少工具条目");
   else if (!tools.some((i) => i.status === "completed" && !i.isError && !i.unfinished))
     problems.push("工具未完成");
-  if (!items.some((i) => i.type === "agentMessage" && i.text.text.includes(answer)))
-    problems.push("未读回文件内容");
+  if (reply?.type !== "agentMessage" || !reply.text.text.includes(answer))
+    problems.push("终答未读回文件内容");
+  const states = page.turns.map((t) => t.status).join(",");
+  const types = items.map((i) => i.type).join(",");
+  stage("诊断 " + states + " / " + types);
   if (problems.length) {
-    if (providerStatus) problems.push("HTTP " + providerStatus);
+    const notice = items.find((i) => i.type === "notice" && i.notice === "error");
+    if (notice?.type === "notice" && engineError && notice.text.text === engineError)
+      problems.push("notice 与引擎错误一致");
     if (
       turn?.reason &&
       [
@@ -276,9 +282,7 @@ async function verify(host: Host) {
       ].includes(turn.reason)
     )
       problems.push(turn.reason);
-    const states = page.turns.map((t) => t.status).join(",");
-    const types = items.map((i) => i.type).join(",");
-    requireCheck(false, [problems.join("、"), states, types].join(" / "));
+    requireCheck(false, problems.join("、"));
   }
 }
 

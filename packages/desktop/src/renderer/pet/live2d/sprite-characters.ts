@@ -1,3 +1,5 @@
+import ikunActions from "../../assets/ikun/actions.webp";
+import ikunAtlas from "../../assets/ikun/spritesheet-v2.webp";
 import mimiAtlas from "../../assets/mimi-papillon/spritesheet-v2.webp";
 import mimiPerformerAtlas from "../../assets/mimi-papillon/performer-v1.webp";
 import shiroAtlas from "../../assets/shiro/spritesheet-v2.webp";
@@ -32,7 +34,7 @@ import makiWink from "../../assets/maki/poses/wink.webp";
 import makiPout from "../../assets/maki/poses/pout.webp";
 import type { MimiAppearance } from "../../../shared/mimi-companion";
 import { BUNDLED_PACK } from "./bundled-pack";
-import type { CharacterPack } from "./character-pack";
+import { parseCharacterPack, type CharacterPack } from "./character-pack";
 import { parsePoseLibrary, type PoseLibrary } from "./pose-library";
 
 /**
@@ -49,6 +51,78 @@ export interface SpriteCharacter {
 }
 
 export const SPRITE_CHARACTERS = {
+  "ikun-sprite": {
+    name: "iKun",
+    atlas: ikunAtlas,
+    performer: {
+      atlas: ikunActions,
+      pack: parseCharacterPack({
+        version: 1,
+        atlas: "actions.webp",
+        columns: 4,
+        rows: 6,
+        cell: { width: 192, height: 208 },
+        moves: {
+          typing: {
+            row: 0,
+            frames: 4,
+            frameMs: 125,
+            loop: true,
+            feetY: 203,
+            scale: 1,
+            facing: "front",
+          },
+          kick: {
+            row: 1,
+            frames: 4,
+            frameMs: 120,
+            loop: false,
+            contact: 2,
+            feetY: 203,
+            scale: 1,
+            facing: "right",
+          },
+          poke: {
+            row: 2,
+            frames: 4,
+            frameMs: 120,
+            loop: false,
+            contact: 2,
+            feetY: 203,
+            scale: 1,
+            facing: "right",
+          },
+          scroll: {
+            row: 3,
+            frames: 4,
+            frameMs: 140,
+            loop: true,
+            feetY: 203,
+            scale: 1,
+            facing: "front",
+          },
+          drag: {
+            row: 4,
+            frames: 4,
+            frameMs: 150,
+            loop: true,
+            feetY: 203,
+            scale: 1,
+            facing: "right",
+          },
+          "lie-wait": {
+            row: 5,
+            frames: 4,
+            frameMs: 250,
+            loop: false,
+            feetY: 203,
+            scale: 1,
+            facing: "front",
+          },
+        },
+      }),
+    },
+  },
   "mimi-sprite": {
     name: "Mimi",
     atlas: mimiAtlas,

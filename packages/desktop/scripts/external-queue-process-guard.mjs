@@ -3,7 +3,7 @@ import "../../../scripts/runtime-cost-smoke-isolation.mjs";
 import assert from "node:assert/strict";
 import child from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFileSync, readFileSync, realpathSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, realpathSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { basename, join } from "node:path";
 
@@ -30,7 +30,7 @@ function verifyIdentity(command) {
 }
 for (const command of allowed) verifyIdentity(command);
 
-function requirePermit() {
+function permitted() {
   const { main, host } = JSON.parse(readFileSync(join(home, "queue-permit.json"), "utf8"));
   const ready = new Set(
     readFileSync(join(home, "queue-launches.jsonl"), "utf8")
@@ -38,10 +38,57 @@ function requirePermit() {
       .split("\n")
       .map((line) => JSON.parse(line).ready),
   );
-  assert(
-    main && main !== host && host === process.pid && ready.has(main) && ready.has(host),
-    "Missing Main or Host guard receipt",
-  );
+  assert(main && main !== host && ready.has(main) && ready.has(host), "Missing guard receipt");
+  return { main, host };
+}
+function requirePermit() {
+  assert(permitted().host === process.pid, "Missing Main or Host guard receipt");
+}
+
+// The Host resolves the pinned worktree of the synthetic project with exactly
+// this read. Nothing else from Git, PATH or the network is permitted.
+const project = join(home, "acceptance-project");
+const gitQuery = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
+const gitBinaries = [
+  "/usr/bin/git",
+  "/Applications/Xcode.app/Contents/Developer/usr/bin/git",
+  "/Library/Developer/CommandLineTools/usr/bin/git",
+];
+function isProjectGitQuery({ file, args, cwd, shell: viaShell }) {
+  if ((file !== "git" && file !== "/usr/bin/git") || viaShell) return false;
+  if (JSON.stringify(args) !== JSON.stringify([file, ...gitQuery])) return false;
+  try {
+    return typeof cwd === "string" && realpathSync(cwd) === project;
+  } catch {
+    return false;
+  }
+}
+function gitQuerySpawn(options) {
+  const { main, host } = permitted();
+  assert(process.pid === main || process.pid === host, "Git query outside Main or Host");
+  receipt({ query: "git-common-dir", caller: process.pid });
+  const sandbox = "/usr/bin/sandbox-exec";
+  const policy = [
+    "(version 1) (allow default) (deny network*) (deny file-write*)",
+    '(allow file-write-data (literal "/dev/null"))',
+    "(deny process-exec)",
+    `(allow process-exec ${gitBinaries.map((path) => `(literal ${JSON.stringify(path)})`).join(" ")})`,
+  ].join(" ");
+  return {
+    ...options,
+    file: sandbox,
+    args: [sandbox, "-p", policy, "/usr/bin/git", ...gitQuery],
+    envPairs: [
+      "HOME=" + home,
+      "PATH=/usr/bin:/bin",
+      "GIT_CONFIG_GLOBAL=/dev/null",
+      "GIT_CONFIG_NOSYSTEM=1",
+      "GIT_TERMINAL_PROMPT=0",
+      "GIT_CEILING_DIRECTORIES=" + home,
+      "GIT_OPTIONAL_LOCKS=0",
+      "LC_ALL=C",
+    ],
+  };
 }
 
 // roomProcessLauncher publishes the PID before permitting the exact executable.
@@ -62,6 +109,12 @@ function verify(file, args = []) {
 
 const spawn = child.ChildProcess.prototype.spawn;
 child.ChildProcess.prototype.spawn = function (options) {
+  if (
+    process.platform === "darwin" &&
+    isProjectGitQuery(options) &&
+    existsSync(join(home, "queue-permit.json"))
+  )
+    return spawn.call(this, gitQuerySpawn(options));
   const command = verify(options.file, options.args);
   if (process.platform === "darwin") {
     // Restrict the gate's exec as well. macOS implements /bin/sh via /bin/bash.
@@ -109,4 +162,16 @@ assert.throws(
   /unowned executable/,
 );
 assert.throws(() => verify("/bin/sh", ["/bin/sh", "-c", "claude"]));
+const query = { file: "git", args: ["git", ...gitQuery], cwd: project };
+for (const refused of [
+  { ...query, cwd: home },
+  { ...query, cwd: join(home, "missing") },
+  { ...query, shell: true },
+  { ...query, file: "/opt/homebrew/bin/git", args: ["/opt/homebrew/bin/git", ...gitQuery] },
+  { ...query, args: ["git", ...gitQuery, "HEAD"] },
+  { ...query, args: ["git", "rev-parse", "--git-common-dir"] },
+  { ...query, args: ["git", "status"] },
+])
+  assert.equal(isProjectGitQuery(refused), false);
+assert.throws(() => verify("git", query.args), /unowned executable/);
 receipt({ ready: process.pid });

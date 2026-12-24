@@ -1652,6 +1652,15 @@ export class ExternalRuntimeLifecycle {
     hooks?: ExternalRuntimeSubmissionHooks,
   ): Promise<ExternalRuntimeTurnOutcome> {
     const { turnInput, submissionTarget } = normalizeExternalSubmission(input);
+    // Someone's message (typed, or passed on by Mimi) must not wait out a Goal run.
+    if (!turnInput.injected && this.goals.running(sessionId)) {
+      try {
+        this.assertOwner(sessionId, callerWebContentsId);
+        this.yieldGoalToUser(sessionId);
+      } catch {
+        /* submit() reports the ownership failure. */
+      }
+    }
     if (expectedGoal) expectedGoal = { ...expectedGoal };
     if (turnInput.mobileGoalBase) turnInput.mobileGoalBase = { ...turnInput.mobileGoalBase };
     const base = turnInput.mobileGoalBase;
@@ -2064,8 +2073,17 @@ export class ExternalRuntimeLifecycle {
   /** Let queued user input in after the current provider turn; see `yieldAfterTurn`. */
   yieldGoal(sessionId: string, callerWebContentsId?: number): boolean {
     this.assertOwner(sessionId, callerWebContentsId);
+    return this.yieldGoalToUser(sessionId);
+  }
+
+  /** End a running Goal at its next turn boundary and ask the turn to get there now
+   *  (one turn can run for minutes); unsteerable, the next turn's input carries it. */
+  private yieldGoalToUser(sessionId: string): boolean {
     void this.releaseIdle(sessionId, true).catch(() => false);
-    return this.goals.yieldAfterTurn(sessionId);
+    if (!this.goals.yieldAfterTurn(sessionId)) return false;
+    const entry = this.sessions.get(sessionId);
+    if (entry?.providerTurn) this.goals.steerYieldNotice(sessionId, entry.session);
+    return true;
   }
 
   /** End a provider that finished its reply and only lingers; see `releaseIdle` on the session. */

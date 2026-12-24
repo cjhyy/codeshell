@@ -64,7 +64,11 @@ import {
 import { NotificationQueue } from "../../../core/src/tool-system/builtin/agent-notifications.js";
 import { ExternalRuntimeAuthorities } from "./external-runtime-authority.js";
 import { ExternalRuntimeApprovals } from "./external-runtime-approvals.js";
-import { EXTERNAL_GOAL_TOOLS, ExternalRuntimeGoals } from "./external-runtime-goals.js";
+import {
+  EXTERNAL_GOAL_TOOLS,
+  EXTERNAL_GOAL_YIELD_NOTICE,
+  ExternalRuntimeGoals,
+} from "./external-runtime-goals.js";
 import type { ExternalRuntimeServiceDeps } from "./external-runtime-service.js";
 import { getProjectStore, ProjectStore } from "./project-store.js";
 import { mobileSessionCommandAuthority } from "./mobile-remote/output-recovery-authority.js";
@@ -980,6 +984,7 @@ describe("ExternalRuntimeService", () => {
         expect(providerInputs).toHaveLength(1); // restore cannot trigger a retry loop
         await svc.start({ ...request, kind });
         await settleBackgroundWakeup();
+        console.log("INPUTS", JSON.stringify(providerInputs.map((i) => i.text.slice(0, 80))));
         expect(providerInputs).toHaveLength(2);
         expect(providerInputs[1]!.text).toContain("recoverable completion");
         expect(background.pending.has(request.sessionId)).toBe(false);
@@ -1124,6 +1129,7 @@ describe("ExternalRuntimeService", () => {
       ).toBe(false);
       providerSend = undefined;
       await svc.send(request.sessionId, "continue");
+      console.log("INPUTS", JSON.stringify(providerInputs.map((i) => i.text.slice(0, 80))));
       expect(providerInputs).toHaveLength(2);
       expect(providerInputs[1]!.text).toContain("successor completion");
       expect(providerInputs[1]!.text).not.toContain("closed completion");
@@ -1179,6 +1185,7 @@ describe("ExternalRuntimeService", () => {
         oldEvent({ type: "text_delta", text: "late first-turn output" });
         releaseSecond();
         await settleBackgroundWakeup();
+        console.log("INPUTS", JSON.stringify(providerInputs.map((i) => i.text.slice(0, 80))));
         expect(providerInputs).toHaveLength(2);
         expect(providerInputs[0]!.text).toContain("first completion");
         expect(providerInputs[0]!.text).not.toContain("second completion");
@@ -1225,6 +1232,7 @@ describe("ExternalRuntimeService", () => {
         goal: { objective: "test Goal", maxTurns: 2 },
       });
       await settleBackgroundWakeup();
+      console.log("INPUTS", JSON.stringify(providerInputs.map((i) => i.text.slice(0, 80))));
       expect(providerInputs).toHaveLength(2);
       expect(providerInputs[1]!.text).toContain("Goal round result");
       expect(
@@ -1328,6 +1336,7 @@ describe("ExternalRuntimeService", () => {
       release();
       await oldUser;
       await settleBackgroundWakeup();
+      console.log("INPUTS", JSON.stringify(providerInputs.map((i) => i.text.slice(0, 80))));
       expect(providerInputs).toHaveLength(2);
       expect(providerInputs[1]!.text).toContain("old retained result");
       expect(providerInputs[1]!.text).toContain("new queued result");
@@ -2307,6 +2316,7 @@ describe("ExternalRuntimeService", () => {
         finish();
         await ongoing;
       }
+      console.log("INPUTS", JSON.stringify(providerInputs.map((i) => i.text.slice(0, 80))));
       expect(providerInputs).toHaveLength(2);
       expect(providerInputs[1]!.injected).toBe(true);
       expect(providerInputs[1]!.text.includes(response)).toBe(
@@ -2499,6 +2509,66 @@ describe("ExternalRuntimeService", () => {
     await svc.stop(request.sessionId);
   });
 
+  test.each(["live steer", "steer failed", "no steer"] as const)(
+    "a message sent during a long Goal turn asks that turn to wrap up, then runs next (%s)",
+    async (delivery) => {
+      const svc = service({ external_agent_runtime: true, external_host_tools: true });
+      const session = await svc.start(request);
+      const steers: string[] = [];
+      if (delivery === "live steer")
+        session.steer = async (text) => {
+          steers.push(text);
+          finish();
+        };
+      else if (delivery === "steer failed")
+        session.steer = async () => {
+          throw new runtimeExports.ExternalRuntimeSteerRejected("turn closed");
+        };
+      else session.steer = undefined;
+      const { promise: entered, resolve: started } = Promise.withResolvers<void>();
+      const { promise: working, resolve: finish } = Promise.withResolvers<void>();
+      providerSend = async (args) => {
+        if (providerInputs.length !== 1) {
+          const goal = svc.getGoal(request.sessionId);
+          await (args.registry as ToolRegistry).executeTool("complete_goal", {
+            goalId: goal.goalId,
+            revision: goal.revision,
+          });
+          return;
+        }
+        started();
+        // The first Goal turn keeps working until something tells it to stop.
+        await working;
+      };
+      const goalRun = svc.send(request.sessionId, { text: "执行", goal: "一轮会跑很久的目标" });
+      await entered;
+      const message = svc.send(request.sessionId, {
+        text: "方向定下来了",
+        clientMessageId: "typed-during-goal",
+      });
+      await Bun.sleep(10);
+      if (delivery !== "live steer") finish();
+      await goalRun;
+      await message;
+      if (delivery === "live steer") {
+        expect(steers).toEqual([EXTERNAL_GOAL_YIELD_NOTICE]);
+      }
+      // The Goal run yielded after its first turn: no continuation round ran
+      // before the user's message, which is the very next provider input.
+      // The Goal stays active and carries on in the message's run.
+      expect(providerInputs).toHaveLength(2);
+      expect(providerInputs[1]!.text).toContain("方向定下来了");
+      expect(providerInputs[1]!.text).toContain("<codeshell_goal>");
+      expect(providerInputs[1]!.text).not.toContain(EXTERNAL_GOAL_YIELD_NOTICE);
+      expect(
+        streamEvents.some(
+          (event) => event.type === "goal_progress" && event.gaps?.includes("目标已暂停"),
+        ),
+      ).toBe(false);
+      await svc.stop(request.sessionId);
+    },
+  );
+
   test("interrupt failure pauses the edited revision and requires rebuilding the provider", async () => {
     let release!: () => void;
     let started!: () => void;
@@ -2678,6 +2748,7 @@ describe("ExternalRuntimeService", () => {
 
         await svc.send(request.sessionId, "Review the completed check", 77);
         await settleBackgroundWakeup();
+        console.log("INPUTS", JSON.stringify(providerInputs.map((i) => i.text.slice(0, 80))));
         expect(providerInputs).toHaveLength(2);
         expect(providerInputs[1]!.injected).not.toBe(true);
         expect(providerInputs[1]!.text).toContain("Review the completed check");
@@ -2713,6 +2784,7 @@ describe("ExternalRuntimeService", () => {
 
         background.complete(request.sessionId, "Background check completed normally");
         await settleBackgroundWakeup();
+        console.log("INPUTS", JSON.stringify(providerInputs.map((i) => i.text.slice(0, 80))));
         expect(providerInputs).toHaveLength(2);
         expect(providerInputs[1]).toMatchObject({ injected: true });
         expect(providerInputs[1]!.text).toContain("Background check completed normally");
@@ -2762,6 +2834,7 @@ describe("ExternalRuntimeService", () => {
 
       await svc.send(request.sessionId, "Continue after Stop", 77);
       await settleBackgroundWakeup();
+      console.log("INPUTS", JSON.stringify(providerInputs.map((i) => i.text.slice(0, 80))));
       expect(providerInputs).toHaveLength(2);
       expect(providerInputs[1]!.text).toContain("Result queued before Stop");
       expect(background.pending.size).toBe(0);
@@ -2808,6 +2881,7 @@ describe("ExternalRuntimeService", () => {
       // Repeat the completion signal to exercise the wake gate after both sends.
       background.complete(request.sessionId, "Retained result");
       await settleBackgroundWakeup();
+      console.log("INPUTS", JSON.stringify(providerInputs.map((i) => i.text.slice(0, 80))));
       expect(providerInputs).toHaveLength(2);
       expect(providerInputs[1]!.text).toBe("Unrelated reminder");
       expect(background.pending.get(request.sessionId)).toBe("Retained result");
@@ -2898,6 +2972,7 @@ describe("ExternalRuntimeService", () => {
         "Result before interrupted acceptance",
       );
       await svc.send(request.sessionId, "Continue for real", 77);
+      console.log("INPUTS", JSON.stringify(providerInputs.map((i) => i.text.slice(0, 80))));
       expect(providerInputs).toHaveLength(2);
       expect(providerInputs[1]!.text).toContain("Result before interrupted acceptance");
       expect(background.pending.size).toBe(0);
@@ -3000,6 +3075,7 @@ describe("ExternalRuntimeService", () => {
       await finished;
       await running;
       await new Promise((resolve) => setTimeout(resolve, 0));
+      console.log("INPUTS", JSON.stringify(providerInputs.map((i) => i.text.slice(0, 80))));
       expect(providerInputs).toHaveLength(2);
       expect(pending).toBeUndefined();
       expect(starts).toHaveLength(1);
@@ -3098,6 +3174,7 @@ describe("ExternalRuntimeService", () => {
         listener?.(request.sessionId, event);
         await finished;
         await new Promise((resolve) => setTimeout(resolve, 0));
+        console.log("INPUTS", JSON.stringify(providerInputs.map((i) => i.text.slice(0, 80))));
         expect(providerInputs).toHaveLength(2);
         expect(pending).toBeUndefined();
         expect(svc.getGoal(request.sessionId).goal).toBeNull();
@@ -3172,6 +3249,7 @@ describe("ExternalRuntimeService", () => {
         77,
       );
       await new Promise((resolve) => setTimeout(resolve, 0));
+      console.log("INPUTS", JSON.stringify(providerInputs.map((i) => i.text.slice(0, 80))));
       expect(providerInputs).toHaveLength(2);
       expect(pending).toBeUndefined();
     } finally {
@@ -3220,6 +3298,7 @@ describe("ExternalRuntimeService", () => {
           });
         };
         await svc.send(request.sessionId, { text: "安装面板", goal: "安装求职面板" });
+        console.log("INPUTS", JSON.stringify(providerInputs.map((i) => i.text.slice(0, 80))));
         expect(providerInputs).toHaveLength(2);
         expect(providerInputs[1]!.text).toContain("has not yet answered");
         expect(svc.getGoal(request.sessionId)).toMatchObject({
@@ -3262,6 +3341,7 @@ describe("ExternalRuntimeService", () => {
           enqueuedAt: Date.now(),
         });
         await new Promise((resolve) => setTimeout(resolve, 0));
+        console.log("INPUTS", JSON.stringify(providerInputs.map((i) => i.text.slice(0, 80))));
         expect(providerInputs).toHaveLength(2);
         expect(pending).toBe("后台检查已完成");
 
@@ -3294,6 +3374,7 @@ describe("ExternalRuntimeService", () => {
             goalReplyKey: goalReplyKey(target, "另一个问题？"),
           }),
         ).rejects.toThrow("no longer open");
+        console.log("INPUTS", JSON.stringify(providerInputs.map((i) => i.text.slice(0, 80))));
         expect(providerInputs).toHaveLength(2);
         expect(svc.getGoal(request.sessionId).waitingForUser).toBe(target.waitingForUser);
         await svc.send(request.sessionId, answer);
@@ -4660,6 +4741,7 @@ describe("ExternalRuntimeService", () => {
               phase: "paused",
               revision: revision + 1,
             });
+            console.log("INPUTS", JSON.stringify(providerInputs.map((i) => i.text.slice(0, 80))));
             expect(providerInputs).toHaveLength(2);
             return;
           }
@@ -5083,6 +5165,7 @@ describe("ExternalRuntimeService", () => {
           expect(
             answeringPhone.received.slice(offset).some((e) => e.type === "goal.consent.state"),
           ).toBe(false);
+          console.log("INPUTS", JSON.stringify(providerInputs.map((i) => i.text.slice(0, 80))));
           expect(providerInputs).toHaveLength(2);
           expect(
             streamEvents.some((e) => e.type === "session_user_message" && e.text === "Disagree"),
@@ -5306,6 +5389,7 @@ describe("ExternalRuntimeService", () => {
       };
       await svc.send(owner.sessionId, { text: "execute", goal: "read agent result" });
       expect(replies).toEqual([false, true, true, false, true]);
+      console.log("INPUTS", JSON.stringify(providerInputs.map((i) => i.text.slice(0, 80))));
       expect(providerInputs).toHaveLength(2);
       expect(streamEvents.filter((event) => event.type === "turn_complete")).toHaveLength(1);
       expect(
@@ -5352,6 +5436,7 @@ describe("ExternalRuntimeService", () => {
     try {
       await svc.send(request.sessionId, { text: "执行", goal: "没有后台任务" });
       expect(replies).toMatchObject([{ ok: false }]);
+      console.log("INPUTS", JSON.stringify(providerInputs.map((i) => i.text.slice(0, 80))));
       expect(providerInputs).toHaveLength(2);
       expect(providerInputs[1]!.text).not.toContain("<background_work>");
     } finally {

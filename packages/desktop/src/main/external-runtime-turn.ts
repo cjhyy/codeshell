@@ -1,7 +1,10 @@
 import { withExternalProviderTurn } from "./external-runtime-approval-turn.js";
 import { randomUUID } from "node:crypto";
 import type { StreamEvent, GoalConfig } from "@cjhyy/code-shell-core";
-import type { BackgroundResultDelivery, HistoryAttachmentInput } from "@cjhyy/code-shell-core/internal";
+import type {
+  BackgroundResultDelivery,
+  HistoryAttachmentInput,
+} from "@cjhyy/code-shell-core/internal";
 import {
   ExternalRuntimeSteerRejected,
   UnknownExternalRuntimeDelivery,
@@ -284,7 +287,9 @@ export async function runTurnExclusive({
   const digest = (input: DesktopExternalRuntimeTurnInput) =>
     externalInputDigest(input, entry.submissionConfiguration, expectedGoal);
   const registerAcceptedTask = (operationId: string) =>
-    entry.recorder.registerReady(deps.creation, operationId).catch((error) => deps.creation?.failed(error));
+    entry.recorder
+      .registerReady(deps.creation, operationId)
+      .catch((error) => deps.creation?.failed(error));
   const replaySubmission = () => {
     if (entry.recorder.stagedGoalOperation(turnInput.clientMessageId)?.sourceRunId) return;
     const receipt = entry.recorder.submissionReceipt(turnInput, digest(turnInput));
@@ -296,8 +301,11 @@ export async function runTurnExclusive({
   };
   const existing = replaySubmission();
   if (existing && !entry.recorder.stagedGoalOperation(turnInput.clientMessageId)) {
-    if (existing.receipt && existing.reason !== "replay_incomplete" &&
-        entry.recorder.creation?.occurrence === existing.receipt.operationId)
+    if (
+      existing.receipt &&
+      existing.reason !== "replay_incomplete" &&
+      entry.recorder.creation?.occurrence === existing.receipt.operationId
+    )
       await registerAcceptedTask(existing.receipt.operationId);
     return existing;
   }
@@ -753,6 +761,10 @@ export async function runTurnExclusive({
           if (entry.kind === "acp") {
             assertCurrentAcpBinding(sessionId, target, entry.session.runtimeSessionId);
           }
+          // A yield requested while no provider turn could be steered.
+          const yieldNotice = goalRun && goals.takeYieldNotice(goalRun);
+          if (yieldNotice)
+            nextInput = { ...nextInput, text: nextInput.text + "\n\n" + yieldNotice };
           entry.providerTurn = physicalTurn;
           const turn = await withExternalProviderTurn(physicalTurn, () =>
             entry.session.send(nextInput, onEvent),
@@ -934,9 +946,10 @@ export async function runTurnExclusive({
     }
   };
   const outcome = await runProviderRounds();
-  const result = entry.recorder.outputFailed || entry.recorder.isTurnFinished
-    ? entry.recorder.finishIfMissing()
-    : outcome;
+  const result =
+    entry.recorder.outputFailed || entry.recorder.isTurnFinished
+      ? entry.recorder.finishIfMissing()
+      : outcome;
   const runId = logicalRunId;
   if (
     deps.titles &&

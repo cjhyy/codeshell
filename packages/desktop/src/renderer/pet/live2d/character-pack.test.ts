@@ -42,6 +42,17 @@ function state(patch: Partial<MimiCompanionState>): MimiCompanionState {
 }
 
 describe("character pack", () => {
+  test("iKun uses dedicated actions without changing Mimi's floating gestures", () => {
+    const pack = spriteCharacter("ikun-sprite").performer!.pack;
+    for (const action of ["type", "key", "scroll", "drag"] as const) {
+      const current = state({ activity: { ...state({}).activity, action } });
+      expect(packMove(pack, current, true, null)).toBe(
+        action === "type" || action === "key" ? "typing" : action,
+      );
+      expect(packMove(pack, current, true, "left")).toBeUndefined();
+      expect(packMove(bundled, current, true, null)).toBeUndefined();
+    }
+  });
   test("the bundled pack parses and every move fits its atlas", () => {
     for (const move of Object.values(bundled.moves)) {
       expect(move.row).toBeLessThan(bundled.rows);
@@ -378,5 +389,6 @@ describe("pose library", () => {
       expect(CHARACTER_RENDERERS[appearance]?.id).toBe(appearance);
     }
     expect(spriteCharacter("maki-sprite").name).toBe("Maki");
+    expect(spriteCharacter("ikun-sprite").name).toBe("iKun");
   });
 });

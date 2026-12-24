@@ -1,5 +1,13 @@
 import { expect, test } from "bun:test";
 import {
+  sessionAccessRevoked,
+  sessionDirectoryChanged,
+  sessionItemLimits,
+  sessionStatus,
+} from "@cjhyy/code-shell-core/session-v2";
+import { DirectoryError } from "./session-directory-service.js";
+import type { LiveStatus } from "./session-live-read.js";
+import {
   SessionLiveConnection,
   SessionLiveSource,
   type LiveNotice,
@@ -343,3 +351,269 @@ test("pending remote offers are bounded per connection and retired with their ge
     other.close();
   }
 });
+
+function taskFixture(remote: boolean) {
+  const source = new SessionLiveSource();
+  const hash = "a".repeat(64);
+  const { sessionId } = params;
+  let identity: string | undefined;
+  let authorized = true;
+  const removed = Promise.withResolvers<void>();
+  const statuses: LiveStatus[] = [];
+  const publish = (event: object) => source.publish(sessionId, event);
+  const journal = (next = "journal") => {
+    identity = next;
+    publish({
+      type: "output_checkpoint",
+      outputCursor: Buffer.from(JSON.stringify({ identity, hash })).toString("base64url"),
+    });
+  };
+  const task = { id: "worker", kind: "subagent" } as const;
+  const tasks = (active = true) =>
+    publish({ type: "runtime_background_tasks", tasks: active ? [task] : [], waiting: active });
+  const pending = {
+    questions: [{ requestId: "q", itemId: "question", turnId: "t" }],
+    approvals: [],
+  };
+  const connect = () =>
+    new SessionLiveConnection({
+      source,
+      remote,
+      relay: remote,
+      async read(p) {
+        if (identity && p.incarnation === "empty")
+          throw new DirectoryError(sessionDirectoryChanged, "changed");
+        return {
+          ...batch(),
+          identity,
+          hash,
+          watermark: identity ? 2 : 0,
+          turns: [],
+          status: { sessionId: p.sessionId, runState: identity ? "running" : "idle", pending },
+          assertCurrent() {
+            if (!authorized) throw new DirectoryError(sessionAccessRevoked, "denied");
+          },
+        };
+      },
+      send(n) {
+        if (n.method === "session-v2/session/status")
+          statuses.push(sessionStatus.parse(n.params.status));
+        if (n.method === "session-v2/session/unsubscribed" && n.params.reason === "removed")
+          removed.resolve();
+        return true;
+      },
+    });
+  const offer = async (client: SessionLiveConnection, id = sessionId) => {
+    const result = await client.request(subscribe, {
+      ...params,
+      sessionId: id,
+      incarnation: identity ? "stream" : "empty",
+    });
+    if ("error" in result || !("subscriptionId" in result.result)) throw Error("No offer");
+    return { ...result, id: result.result.subscriptionId };
+  };
+  return {
+    source,
+    connect,
+    offer,
+    journal,
+    publish,
+    tasks,
+    task,
+    pending,
+    statuses,
+    removed: removed.promise,
+    deny() {
+      authorized = false;
+    },
+  };
+}
+
+const replacement = { id: "replacement", kind: "subagent" } as const;
+const settle = (remote: boolean) =>
+  (remote ? sessionItemLimits.relayDeltaMs : sessionItemLimits.localDeltaMs) * 2;
+function delta(type: "text_delta" | "thinking_delta" | "tool_use_args_delta", text: string) {
+  return type === "tool_use_args_delta"
+    ? { type, runId: "run", toolCallId: "call", args: { value: text } }
+    : { type, runId: "run", text };
+}
+/** Exceeds exactly one bound: 1 MiB of pending bytes or 4096 pending frames. */
+function overflow(
+  f: ReturnType<typeof taskFixture>,
+  type: Parameters<typeof delta>[0],
+  limit: "bytes" | "frames",
+) {
+  const text = limit === "bytes" ? "中".repeat(16 * 1024) : "x";
+  const size = Buffer.byteLength(JSON.stringify(delta(type, text)));
+  const count =
+    limit === "bytes"
+      ? Math.floor(sessionItemLimits.pageBytes / size) + 1
+      : sessionItemLimits.notificationBacklog + 1;
+  if (limit === "bytes") expect(count).toBeLessThan(sessionItemLimits.notificationBacklog);
+  else expect(size * count).toBeLessThan(sessionItemLimits.pageBytes);
+  for (let i = 0; i < count; i++) {
+    expect(f.source.tail(params.sessionId)?.lost).toBeUndefined();
+    f.publish(delta(type, text));
+  }
+}
+
+for (const remote of [false, true]) {
+  test("early tasks survive empty journal retirement, remote=" + remote, async () => {
+    const f = taskFixture(remote);
+    const client = f.connect();
+    try {
+      (await f.offer(client)).delivered();
+      f.journal();
+      f.tasks();
+      await f.removed;
+      expect(client.has(params.sessionId)).toBe(false);
+      (await f.offer(client)).delivered();
+      expect(f.statuses).toEqual([
+        { sessionId: params.sessionId, runState: "idle", pending: f.pending },
+        {
+          sessionId: params.sessionId,
+          runState: "running",
+          pending: f.pending,
+          backgroundTasks: [f.task],
+        },
+      ]);
+    } finally {
+      client.close();
+    }
+  });
+
+  test("only active tasks survive a listener gap, remote=" + remote, async () => {
+    const f = taskFixture(remote);
+    const a = f.connect(),
+      b = f.connect();
+    try {
+      f.journal();
+      f.tasks();
+      const first = await f.offer(a);
+      first.delivered();
+      (await f.offer(b)).delivered();
+      a.close();
+      f.publish({
+        type: "runtime_background_terminals",
+        terminals: [{ processId: "terminal", pid: 123 }],
+      });
+      f.publish({ type: "text_delta", text: "uncommitted" });
+      b.close();
+      expect(f.source.tail(params.sessionId)).toMatchObject({ events: [], lost: true });
+      const c = f.connect();
+      try {
+        (await f.offer(c)).cancel();
+        expect(f.statuses).toHaveLength(2);
+        const next = await f.offer(c);
+        next.delivered();
+        next.delivered();
+        expect(f.statuses).toHaveLength(3);
+        expect(f.statuses[2]).toEqual(f.statuses[0]);
+        expect(f.statuses[2]?.backgroundTasks).toEqual([f.task]);
+        await c.request("session-v2/sessions/unsubscribe", {
+          hostId: params.hostId,
+          subscriptionId: next.id,
+        });
+        (await f.offer(c)).delivered();
+        expect(f.statuses[3]?.backgroundTasks).toEqual([f.task]);
+      } finally {
+        c.close();
+      }
+    } finally {
+      a.close();
+      b.close();
+    }
+  });
+  for (const end of ["finished", "revoked", "exit", "replacement", "other", "denied", "unbound"]) {
+    test("task snapshot is unavailable after " + end + ", remote=" + remote, async () => {
+      const f = taskFixture(remote);
+      const client = f.connect();
+      try {
+        if (end !== "unbound") f.journal();
+        f.tasks();
+        if (end === "finished") f.tasks(false);
+        if (end === "revoked") f.source.revoke(params.sessionId);
+        if (end === "exit") f.source.workerExited();
+        if (end === "replacement") f.journal("other");
+        const reply = await f.offer(client, end === "other" ? "other" : params.sessionId);
+        if (end === "denied") f.deny();
+        reply.delivered();
+        if (end === "denied") expect(f.statuses).toEqual([]);
+        else {
+          expect(f.statuses).toHaveLength(1);
+          expect(f.statuses[0]?.backgroundTasks ?? []).toEqual([]);
+        }
+      } finally {
+        client.close();
+      }
+    });
+  }
+
+  for (const type of ["text_delta", "thinking_delta", "tool_use_args_delta"] as const)
+    for (const limit of ["bytes", "frames"] as const)
+      test(`a ${limit} overflow of ${type} keeps verified tasks, remote=${remote}`, async () => {
+        const f = taskFixture(remote);
+        const { sessionId } = params;
+        const a = f.connect(),
+          b = f.connect();
+        try {
+          f.journal();
+          // The producer deduplicates an unchanged snapshot, so this is its only copy.
+          f.tasks();
+          (await f.offer(a)).delivered();
+          overflow(f, type, limit);
+          expect(f.source.tail(sessionId)).toMatchObject({ events: [], bytes: 0, lost: true });
+          f.publish(delta(type, "after"));
+          expect(f.source.tail(sessionId)?.events).toEqual([]);
+          (await f.offer(b)).delivered();
+          await Bun.sleep(settle(remote));
+          // Both the subscription that saw the overflow and a new one hold the task.
+          expect(f.statuses).toHaveLength(2);
+          for (const status of f.statuses) expect(status.backgroundTasks).toEqual([f.task]);
+          a.close();
+          b.close();
+          const c = f.connect();
+          try {
+            (await f.offer(c)).delivered();
+            expect(f.statuses[2]?.backgroundTasks).toEqual([f.task]);
+            // The next cursor of the same journal ends the gap in speculative text.
+            f.journal();
+            expect(f.source.tail(sessionId)?.lost).toBeUndefined();
+            f.publish(delta(type, "resumed"));
+            expect(f.source.tail(sessionId)?.events).toHaveLength(1);
+            await Bun.sleep(settle(remote));
+            expect(f.statuses).toHaveLength(3);
+          } finally {
+            c.close();
+          }
+        } finally {
+          a.close();
+          b.close();
+        }
+      });
+
+  for (const end of ["finished", "changed", "revoked", "exit", "replacement", "gap"] as const)
+    test("after an overflow, " + end + " still updates tasks, remote=" + remote, async () => {
+      const f = taskFixture(remote);
+      const client = f.connect();
+      try {
+        f.journal();
+        f.tasks();
+        overflow(f, "text_delta", "bytes");
+        if (end === "finished") f.tasks(false);
+        if (end === "changed")
+          f.publish({ type: "runtime_background_tasks", tasks: [replacement], waiting: true });
+        if (end === "revoked") f.source.revoke(params.sessionId);
+        if (end === "exit") f.source.workerExited();
+        if (end === "replacement") f.journal("other");
+        if (end === "gap") f.publish({ type: "output_checkpoint", outputRecovery: "incomplete" });
+        (await f.offer(client)).delivered();
+        expect(f.statuses).toHaveLength(1);
+        expect(f.statuses[0]?.backgroundTasks ?? []).toEqual(
+          end === "changed" ? [replacement] : [],
+        );
+      } finally {
+        client.close();
+      }
+    });
+}

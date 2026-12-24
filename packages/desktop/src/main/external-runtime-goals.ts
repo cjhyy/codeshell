@@ -8,6 +8,7 @@ import {
   type GoalQuestion,
 } from "../shared/goal-questions.js";
 import { persistedGoalQuestion } from "./external-runtime-goal-attention.js";
+import { dlog } from "./desktop-logger.js";
 
 /**
  * Consecutive provider turns without progress (the same reply again, or a turn
@@ -112,6 +113,8 @@ export interface ExternalGoalRun {
   stopped: boolean;
   /** End after the current provider turn without pausing (the user has input queued). */
   yieldRequested?: boolean;
+  /** The provider was told to end its turn for the waiting input (`takeYieldNotice`). */
+  yieldNoticeSent?: boolean;
   unreadUserReply?: { question: string; answer: string };
   confirmUserReplyDelivery?: () => void;
   /** The model called wait_for_user this turn (at most one question per turn). */
@@ -153,6 +156,10 @@ function positiveInteger(value: unknown): value is number {
 function sameVersion(left: GoalConfig | undefined, right: GoalConfig): boolean {
   return !!left && left.goalId === right.goalId && left.revision === right.revision;
 }
+
+/** Sent into a running Goal turn while a user message waits behind it. */
+export const EXTERNAL_GOAL_YIELD_NOTICE =
+  "[CodeShell] The user has sent a new message. It is delivered as your next turn, once this turn ends. Do not start new work: finish or safely stop the step you are on, then end this turn now with a one-line status. The Goal stays active and continues after the user's message.";
 
 export function normalizeExternalGoalInput(raw: string | GoalConfig): GoalConfig {
   const value = typeof raw === "string" ? { objective: raw } : raw;
@@ -430,6 +437,33 @@ export class ExternalRuntimeGoals {
     if (!run || !this.isCurrent(run)) return false;
     run.yieldRequested = true;
     return true;
+  }
+
+  /**
+   * The provider-facing half of a yield. One provider turn can run for many
+   * minutes, so waiting for its boundary alone still starved the user's
+   * message: the running turn is asked to wrap up, once per run. Returns the
+   * notice to deliver, or undefined when none is due.
+   */
+  takeYieldNotice(run: ExternalGoalRun): string | undefined {
+    if (!run.yieldRequested || run.yieldNoticeSent || !this.isCurrent(run)) return undefined;
+    run.yieldNoticeSent = true;
+    return EXTERNAL_GOAL_YIELD_NOTICE;
+  }
+
+  /** Ask the running provider turn to wrap up. If it cannot be steered, the next turn carries the notice. */
+  steerYieldNotice(
+    sessionId: string,
+    session: { steer?: (text: string) => Promise<unknown> },
+  ): void {
+    const run = this.running(sessionId);
+    if (!run || !session.steer) return;
+    const notice = this.takeYieldNotice(run);
+    if (!notice) return;
+    void session.steer(notice).catch((error) => {
+      if (this.running(sessionId) === run) run.yieldNoticeSent = false;
+      dlog("external-runtime", "goal.yield_notice_failed", { sessionId, error: String(error) });
+    });
   }
 
   /**

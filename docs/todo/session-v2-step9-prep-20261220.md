@@ -88,9 +88,12 @@
 
 ## 手动试跑和验证边界
 
-构建后运行 `node scripts/smoke-session-v3-live.mjs --check` 检查配置、CLI 登录状态和隔离 Host。只在允许四次真实调用时使用 `--live`。可用 `CODESHELL_SMOKE_CONNECTION` 选择本机已有文本连接。每种会话独立创建系统临时 HOME，请求读取随机内容的 `sample.txt`，随后以版本 3 请求 `sessions/open` 和 `items/list`。断言一轮、正常结束、用户条目、非空终答、成功工具及文件内容。入口和执行代码见 `scripts/smoke-session-v3-live.mjs` 与 `scripts/fixtures/session-v3-live.ts`，不接 CI。日志留在工作树忽略的临时目录。
+构建后运行 `node scripts/smoke-session-v3-live.mjs --check` 检查原生引擎选模、CLI 登录状态和隔离 Host。获得付费授权后用 `--live` 跑四种会话，每种只发一轮，不自动重发。两种模式都可在末尾追加 `native`、`codex`、`claude-code` 或 `room` 限定单项。可用 `CODESHELL_SMOKE_CONNECTION` 选择本机已有文本连接。
+
+每种会话独立创建系统临时 HOME，请求读取随机内容的 `sample.txt`，随后以版本 3 请求 `sessions/open` 和 `items/list`。检查输入、输出是否同属唯一且正常结束的轮次，工具是否成功，以及 `finalAgentItemId` 指向的非空终答是否包含文件内容。入口和执行代码见 `scripts/smoke-session-v3-live.mjs` 与 `scripts/fixtures/session-v3-live.ts`，不接 CI。日志留在工作树忽略的临时目录。
 
 - 外部运行时在开始事件之前写用户输入，事件缺少已准入的 `runId`。修复在 `desktop/main/external-runtime-state.ts:515`，Codex 和 Claude Code 各有连续两轮回归，见同目录 `external-runtime-state.test.ts:197`。
 - CLI 房间结束事件缺终答标记。修复在 `desktop/host/rooms/room-journal.ts:88,262`，仅在正常结束时附上最后的顶层回复块，保留已写入的完整增量。`room-journal.test.ts:161,234,251` 和 `room-transcript-journal.test.ts:136,158` 覆盖驱动、文件观察、长文本、工具解说和中断。
-- 四种真实会话各跑一轮，不自动重发。修复后用本地模拟模型和 CLI 做四路离线对照。原生真实失败只确认有输入、通知和失败终态，没有可追溯的上游错误码，不能据此归因。离线对照不能替代真实复验。
+- 原生会话只留下用户输入和错误通知时，先核对模型请求。隔离引擎不加载磁盘连接，旧逻辑会按密钥前缀猜测服务商，再用默认模型覆盖传入的端点、模型和协议。`core/engine/engine.ts:913` 在隔离模式下保留显式配置。`engine.isolated-model.test.ts` 用合成凭据核对带工具的 Chat 和 Responses 请求。
+- `scripts/fixtures/session-v3-smoke-transport.ts` 在发送前核对 SDK 请求地址、协议和模型，禁止重定向。仅报告 HTTP 状态和白名单错误类型、错误码，错误通知与引擎事件在内存中比较。`tests/session-v3-smoke-transport.test.ts` 离线验证拦截和脱敏。仅凭轮结束无法证明实际请求了指定模型，离线对照也不能替代真实复验。
 - 另有桌面 preload 的既有文件行数超限。起点和当前 `desktop/preload/index.ts` 均为 2,001 行，上限 2,000。未改预算。完整仓库测试和 §13.10 的实机基线尚待联调验收。
