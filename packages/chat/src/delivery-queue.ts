@@ -3,7 +3,12 @@ import { constants, type Dirent } from "node:fs";
 import { chmod, lstat, mkdir, open, readdir, rm, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { loadChatAttachment } from "./attachments.js";
-import type { ChannelMessage, ChatAttachment, MissingChatAttachment } from "./channel.js";
+import {
+  AttachmentTooLargeError,
+  type ChannelMessage,
+  type ChatAttachment,
+  type MissingChatAttachment,
+} from "./channel.js";
 import { safeAttachmentName } from "./media.js";
 import { publishOwnerFile, readHandleTextWithin } from "./owner-file.js";
 
@@ -549,8 +554,8 @@ export class DeliveryQueue {
           continue;
         }
         const bytes = await this.loadAttachment(attachment);
-        if (!bytes || bytes.byteLength > limit) {
-          skip(attachment, bytes ? "too-large" : "download-failed");
+        if (typeof bytes === "string" || bytes.byteLength > limit) {
+          skip(attachment, typeof bytes === "string" ? bytes : "too-large");
           continue;
         }
         const file = `${recordId}.${index}`;
@@ -578,13 +583,17 @@ export class DeliveryQueue {
    * here, not to delivery: a message whose content changed between deliveries
    * would be refused as a conflict by the desktop.
    */
-  private async loadAttachment(attachment: ChatAttachment): Promise<Uint8Array | undefined> {
+  private async loadAttachment(
+    attachment: ChatAttachment,
+  ): Promise<Uint8Array | "too-large" | "download-failed"> {
     const signal = AbortSignal.timeout(ATTACHMENT_LOAD_TIMEOUT_MS);
     for (let attempt = 1; ; attempt++) {
       try {
         return await loadChatAttachment(attachment, signal);
-      } catch {
-        if (attempt >= ATTACHMENT_LOAD_ATTEMPTS || signal.aborted || this.stopped) return undefined;
+      } catch (error) {
+        if (error instanceof AttachmentTooLargeError) return "too-large";
+        if (attempt >= ATTACHMENT_LOAD_ATTEMPTS || signal.aborted || this.stopped)
+          return "download-failed";
         await new Promise((resolve) => setTimeout(resolve, this.config.retryBaseMs));
       }
     }

@@ -2,7 +2,11 @@ import { CHANNEL_MESSAGE_FORMATS, formatOutgoingMessage } from "./message-format
 import type { ChannelRunLifecycle } from "./channel.js";
 import * as lark from "@larksuiteoapi/node-sdk";
 import type { ChannelAdapter, ChannelMessageHandler, OutgoingMessage } from "./channel.js";
-import { BUILTIN_CHANNEL_CAPABILITIES, NotDeliveredError } from "./channel.js";
+import {
+  AttachmentTooLargeError,
+  BUILTIN_CHANNEL_CAPABILITIES,
+  NotDeliveredError,
+} from "./channel.js";
 import { waitForAbort } from "./lifecycle.js";
 import { OutgoingDeliveryTracker, outgoingAttachments, safeAttachmentName } from "./media.js";
 
@@ -166,7 +170,7 @@ export class LarkAdapter implements ChannelAdapter {
       if (signal?.aborted) throw signal.reason;
       const chunk = Buffer.isBuffer(raw) ? raw : Buffer.from(raw as Uint8Array);
       total += chunk.byteLength;
-      if (total > 10 * 1024 * 1024) throw new Error("飞书附件超过大小限制");
+      if (total > 10 * 1024 * 1024) throw new AttachmentTooLargeError("飞书附件超过大小限制");
       chunks.push(chunk);
     }
     return Buffer.concat(chunks, total);

@@ -153,6 +153,14 @@ export interface ChatAttachment {
   load(signal?: AbortSignal): Promise<Uint8Array>;
 }
 
+/** Thrown by a {@link ChatAttachment} loader for a file that no retry can bring under the limit. */
+export class AttachmentTooLargeError extends Error {
+  constructor(message = "附件超过大小限制") {
+    super(message);
+    this.name = "AttachmentTooLargeError";
+  }
+}
+
 /** An inbound attachment whose bytes could not be kept when the message was accepted. */
 export interface MissingChatAttachment {
   kind: ChatAttachmentKind;
