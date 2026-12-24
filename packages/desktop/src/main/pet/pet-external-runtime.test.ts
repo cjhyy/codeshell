@@ -237,7 +237,9 @@ describe("actual external Mimi runtime composition", () => {
           extensions: { externalManagerOutputRunId: first.ok ? first.result.runId : "" },
         });
         manager.updateSessionState(request.sessionId, { outputRecoveryIncomplete: true });
-        expect(await cold.run(request)).toMatchObject({ ok: false, reason: "replay_incomplete" });
+        const unknown = await cold.run(request);
+        expect(unknown).toMatchObject({ ok: false, reason: "replay_incomplete" });
+        expect(unknown).not.toHaveProperty("settled");
         expect(inputs).toHaveLength(1);
       }
     },
@@ -636,7 +638,7 @@ describe("actual external Mimi runtime composition", () => {
       throw new Error("Codex quota unavailable");
     };
     const failed = await adapter.run(params());
-    expect(failed).toEqual({ ok: false, message: "Codex quota unavailable" });
+    expect(failed).toEqual({ ok: false, settled: true, message: "Codex quota unavailable" });
     expect(await adapter.run(params())).toEqual(failed);
     expect(inputs).toHaveLength(1);
   });
@@ -698,6 +700,7 @@ describe("actual external Mimi runtime composition", () => {
       ];
       expect(await adapter.run(params())).toEqual({
         ok: false,
+        settled: true,
         message: "fixture provider unavailable",
       });
     });

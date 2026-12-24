@@ -33,7 +33,13 @@ import { stringifyBoundedPetWorld } from "./pet-dispatch-helpers.js";
 type Service = Pick<ExternalRuntimeControl, "ensure" | "send" | "stop">;
 type Response =
   | { ok: true; result: EngineResult }
-  | { ok: false; message: string; reason?: "replay_incomplete" };
+  | {
+      ok: false;
+      message: string;
+      reason?: "replay_incomplete";
+      /** The failure is recorded for this message id: sending it again only replays it. */
+      settled?: true;
+    };
 
 const unknownOutput = (): Response => ({
   ok: false,
@@ -203,7 +209,7 @@ export function createPetExternalRuntime(deps: {
         if (typeof failure === "string")
           return prior.reason === "replay_incomplete"
             ? unknownOutput()
-            : { ok: false, message: failure };
+            : { ok: false, settled: true, message: failure };
         if (prior.reason === "completed" && prior.text === "") {
           const runId = prior.extensions?.externalManagerOutputRunId;
           if (typeof runId === "string")
@@ -392,7 +398,8 @@ export function createPetExternalRuntime(deps: {
         throw new Error("外部聊天回复未能保存，请查看原会话；未重复执行。");
     }
     if (outcome.reason === "replay_incomplete") return unknownOutput();
-    if (failed) return { ok: false, message: failure };
+    if (failed)
+      return { ok: false, ...(clientMessageId && { settled: true as const }), message: failure };
     if (reference) return restoreOutput(result, reference);
     return { ok: true, result };
   }

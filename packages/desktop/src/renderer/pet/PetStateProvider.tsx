@@ -49,6 +49,7 @@ import {
   type MimiChatView,
 } from "../../shared/mimi-chat";
 import {
+  isPetSendPending,
   mimiDelegationGroups,
   petChatDraft,
   type PetChatDraft,
@@ -322,7 +323,7 @@ export function PetStateProvider({
         (send) =>
           (send.recentSessions &&
             send.recentSessions.petSessionId !== state.chatReferenceSessionId) ||
-          !chatView.entries.has(send.clientMessageId),
+          isPetSendPending(chatView, send),
       );
       return next.length === current.length ? current : next;
     });
