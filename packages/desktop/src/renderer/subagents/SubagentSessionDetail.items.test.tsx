@@ -316,13 +316,8 @@ test("D15 repeated descriptions cannot substitute a missing or revoked child lin
   const h = await subagentHost();
   h.links.set("a", undefined);
   const b = await bench();
-  await b.click("data-disclosure", "subAgent");
-  expect(b.find("data-open-child")).toHaveLength(0);
-  await act(async () => {
-    const n = b.find("data-disclosure", "subAgent")[1];
-    props(n).onClick({ currentTarget: n });
-  });
-  expect(b.find("data-open-child")).toHaveLength(1);
+  // Only the agent with a child Session of its own offers one.
+  expect(b.find("data-open-child").map((n) => props(n)["data-open-child"])).toEqual(["b"]);
   h.links.set("b", "different");
   const before = h.reads().length;
   await b.click("data-open-child");

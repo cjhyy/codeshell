@@ -9,9 +9,13 @@ import type { SessionItemOf } from "@cjhyy/code-shell-core/session-v2";
 import { PlainDiffBody } from "../../diff/DiffFileBody";
 import { parseUnifiedDiff } from "../../diff/parseUnifiedDiff";
 import { SandboxBadge } from "../../tool-cards/SandboxBadge";
-import { StatusDot } from "../../ui/StatusDot";
+import { StatusDot, type Status } from "../../ui/StatusDot";
+import { TaskLabel } from "../../ui/TaskLabel";
 import { useT } from "../../i18n/I18nProvider";
 import { stripMarkdownToPlain } from "../../markdown/stripMarkdown";
+import { DriveAgentLinkButton } from "../../cc-room/DriveAgentLinkButton";
+import { roomCliKind } from "../../cc-room/driveAgentLink";
+import { backgroundTasks } from "./background";
 import { Disclosure, linkClass, useScope } from "./scope";
 import { Arguments, Output, Field, span, duration } from "./Fields";
 
@@ -28,30 +32,50 @@ type Tool = SessionItemOf<keyof typeof icons>;
 type Agent = SessionItemOf<"subAgent">;
 type Changes = SessionItemOf<"fileChange">;
 
-export function State({ item }: { item: Tool | Agent }) {
-  const { t } = useT();
-  const key = item.cancelled
+/** A background command that ran and returned a nonzero code. The code may be its answer, not a fault. */
+export function exitedNonzero(item: Tool | Agent): boolean {
+  return (
+    item.type === "commandExecution" &&
+    item.background === true &&
+    item.status === "failed" &&
+    !item.cancelled &&
+    !item.signal &&
+    !!item.exitCode
+  );
+}
+
+function outcome(item: Tool | Agent) {
+  return item.cancelled
     ? "cancelled"
     : "unfinished" in item && item.unfinished
       ? "unfinished"
-      : item.status === "failed"
-        ? "error"
-        : item.status;
-  const label = t(`sessionItems.${key}`);
+      : exitedNonzero(item)
+        ? "exited"
+        : item.status === "failed"
+          ? "error"
+          : item.status;
+}
+function outcomeLabel(t: ReturnType<typeof useT>["t"], item: Tool | Agent) {
+  const code = item.type === "commandExecution" ? (item.exitCode ?? "?") : "?";
+  return t(`sessionItems.${outcome(item)}`, { code });
+}
+function dot(key: ReturnType<typeof outcome>): Status {
+  return key === "completed"
+    ? "ok"
+    : key === "inProgress"
+      ? "running"
+      : key === "error" || key === "declined"
+        ? "err"
+        : "warn";
+}
+
+export function State({ item }: { item: Tool | Agent }) {
+  const { t } = useT();
+  const key = outcome(item);
+  const label = outcomeLabel(t, item);
   return (
     <span className="inline-flex shrink-0 items-center gap-1 text-muted-foreground">
-      <StatusDot
-        title={label}
-        status={
-          key === "completed"
-            ? "ok"
-            : key === "inProgress"
-              ? "running"
-              : key === "error" || key === "declined"
-                ? "err"
-                : "warn"
-        }
-      />
+      <StatusDot title={label} status={dot(key)} />
       {/* The dot is enough for the ordinary outcome; say the others. */}
       <span className={key === "completed" ? "sr-only" : undefined}>{label}</span>{" "}
       <span className="tabular-nums">{duration(span(item))}</span>
@@ -59,7 +83,8 @@ export function State({ item }: { item: Tool | Agent }) {
   );
 }
 
-export function Work({ item }: { item: Tool | Agent }) {
+/** `listed` rows already sit under the "Background tasks" heading. */
+export function Work({ item, listed }: { item: Tool | Agent; listed?: boolean }) {
   const { t } = useT(),
     { status } = useScope();
   const work =
@@ -72,7 +97,7 @@ export function Work({ item }: { item: Tool | Agent }) {
   const blocked =
     work?.sandboxBlocked ?? ("sandboxBlocked" in item ? item.sandboxBlocked : undefined);
   const notes = [
-    item.background && item.status === "inProgress" && t("sessionItems.background"),
+    !listed && item.background && item.status === "inProgress" && t("sessionItems.background"),
     work?.phase,
     work?.waitingApproval && t("sessionItems.approval"),
     work?.lastActivity,
@@ -89,9 +114,70 @@ export function Work({ item }: { item: Tool | Agent }) {
   ) : null;
 }
 
-export function agentTitle(item: Agent, fallback: string) {
-  const who = [item.name, item.cli ?? item.agentType].filter(Boolean).join(" · ");
-  return [who || fallback, item.description].filter(Boolean).join(" · ");
+const cliNames: Record<string, string> = {
+  claude: "Claude Code",
+  "claude-code": "Claude Code",
+  codex: "Codex",
+};
+
+/** Background work and agents, wherever the conversation shows them. */
+export function WorkLabel({ item, elapsed }: { item: Tool | Agent; elapsed?: React.ReactNode }) {
+  const { t } = useT();
+  const key = outcome(item);
+  const agent = item.type === "subAgent" ? item : undefined;
+  const runner = agent?.cli ? (cliNames[agent.cli] ?? agent.cli) : agent?.agentType;
+  const who = [agent?.name, runner].filter(Boolean).join(" · ");
+  const kind = t(`sessionItems.${item.type}`);
+  return (
+    <TaskLabel
+      icon={item.type === "subAgent" ? Bot : icons[item.type]}
+      status={dot(key)}
+      title={(item.type === "subAgent" ? item.description : toolTitle(item)) || who || kind}
+      meta={[
+        who || kind,
+        outcomeLabel(t, item),
+        elapsed ?? duration(span(item)),
+        item.status === "inProgress" && agent?.lastActivity,
+      ]}
+    />
+  );
+}
+
+/** Opens what this agent is doing: its own Session, or its Claude Code / Codex task page. */
+export function OpenAgent({ item }: { item: Agent }) {
+  const { actions, identity, active } = useScope();
+  const { t } = useT();
+  if (!active()) return null;
+  const { childSessionId } = item;
+  if (item.agentKind === "native")
+    return childSessionId && actions.onChild ? (
+      <button
+        className={`${linkClass} shrink-0`}
+        type="button"
+        data-open-child={item.itemId}
+        onClick={() => {
+          if (active()) actions.onChild?.({ ...identity, item, childSessionId });
+        }}
+      >
+        {t("sessionItems.child")}
+      </button>
+    ) : null;
+  // Only background work is registered as a task with a page of its own.
+  const cliKind = roomCliKind(item.cli);
+  if (!cliKind || !item.background || !item.workId || !item.cwd) return null;
+  return (
+    <DriveAgentLinkButton
+      text={t("sessionItems.openTask")}
+      detail={{
+        jobId: item.workId,
+        title: item.description,
+        ...(item.externalSessionId ? { externalSessionId: item.externalSessionId } : {}),
+        cliKind,
+        cwd: item.cwd,
+        sourceSessionId: identity.sessionId,
+      }}
+    />
+  );
 }
 
 export function toolTitle(item: Tool) {
@@ -265,13 +351,17 @@ export function ToolCard({ item, nested }: { item: Tool; nested?: boolean }) {
   return (
     <div data-tool-card="" className="min-w-0 text-xs">
       {!details ? (
-        <div className="flex gap-2 p-2">{header}</div>
+        <>
+          <div className="flex gap-2 p-2">{header}</div>
+          <Work item={item} />
+        </>
       ) : (
         <Disclosure
           label={header}
           kind={item.type}
           tone={nested ? "row" : "card"}
           initial={item.type === "fileChange" && item.scope !== "tool"}
+          foot={<Work item={item} />}
         >
           {item.withheld ? (
             <p>{t("sessionItems.withheld")}</p>
@@ -313,7 +403,6 @@ export function ToolCard({ item, nested }: { item: Tool; nested?: boolean }) {
           )}
         </Disclosure>
       )}
-      <Work item={item} />
     </div>
   );
 }
@@ -326,23 +415,34 @@ function preview(text: string) {
 }
 
 export function SubAgent({ item, children }: { item: Agent; children: React.ReactNode }) {
-  const { actions, identity, active } = useScope(),
+  const { view } = useScope(),
     { t } = useT();
-  const { childSessionId } = item;
-  const header = (
-    <>
-      <Bot size={16} />
-      <span className="min-w-0 flex-1 truncate font-medium">
-        {agentTitle(item, t("sessionItems.subAgent"))}
-      </span>
-      <State item={item} />
-    </>
-  );
+  // The list under the last turn follows a running external task, so its launch
+  // stays one quiet line here instead of a second live card. A native agent
+  // keeps its card: its own steps open inside it.
+  if (
+    item.agentKind === "externalCli" &&
+    item.background &&
+    item.status === "inProgress" &&
+    !view.state.hasNewer &&
+    backgroundTasks(view.state).some((i) => i.turnId === item.turnId && i.itemId === item.itemId)
+  )
+    return (
+      <div
+        data-agent-launch={item.itemId}
+        className="flex w-fit max-w-full items-center gap-1.5 rounded-full border border-border/60 bg-card px-2.5 py-1 text-xs text-muted-foreground"
+      >
+        <Bot size={13} className="shrink-0 text-primary" />
+        <span className="shrink-0">{t("sessionItems.launched")}</span>
+        <span className="min-w-0 truncate text-foreground">{item.description}</span>
+      </div>
+    );
   return (
     <section className="min-w-0 text-xs">
       <Disclosure
-        label={header}
+        label={<WorkLabel item={item} />}
         kind="subAgent"
+        action={<OpenAgent item={item} />}
         preview={
           (item.error || item.result) && (
             <p className="line-clamp-3 break-words px-3 pb-2 text-muted-foreground">
@@ -350,32 +450,22 @@ export function SubAgent({ item, children }: { item: Agent; children: React.Reac
             </p>
           )
         }
+        foot={
+          <>
+            <Work item={item} />
+            {item.changedFileCount !== undefined && (
+              <p className="px-2 py-1 text-muted-foreground">
+                {t("msg.files.editedCount", { count: item.changedFileCount })}
+              </p>
+            )}
+          </>
+        }
       >
         <p className="whitespace-pre-wrap break-words">{item.description}</p>
         {item.agentKind === "native" && children}
         <Output item={item} field="result" value={item.result} />
         <Output item={item} field="error" value={item.error} />
-        {item.agentKind === "native" && childSessionId && actions.onChild && active() && (
-          <button
-            className={`${linkClass} min-h-9`}
-            type="button"
-            data-open-child={item.itemId}
-            onClick={() => {
-              if (active()) actions.onChild?.({ ...identity, item, childSessionId });
-            }}
-          >
-            {t("sessionItems.child")}
-          </button>
-        )}
       </Disclosure>
-      <Work item={item} />
-      {item.lastActivity && item.status === "inProgress" && (
-        <p className="truncate px-2 py-1">{item.lastActivity}</p>
-      )}
-
-      {item.changedFileCount !== undefined && (
-        <p>{t("msg.files.editedCount", { count: item.changedFileCount })}</p>
-      )}
     </section>
   );
 }

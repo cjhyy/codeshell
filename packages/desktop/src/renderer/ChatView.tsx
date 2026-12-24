@@ -879,9 +879,17 @@ export function ChatView({
     goalActive: !!(goalEnabled || (activeGoal && !activeGoal.paused)),
     permissionMode,
   });
-  const externalPolicyError = scoped && modelPolicy.error && (modelPolicy.error === "pending"
-    ? t(runtimeCapabilities === null ? "misc.app.reselectSessionModel" : "misc.app.readingSessionModel")
-    : t(`chat.model.${modelPolicy.error}`));
+  // A first read in flight is not an error: the send reads and checks the
+  // capabilities itself. Only a failed read or a known mismatch blocks here.
+  const externalPolicyError =
+    scoped &&
+    runtimeCapabilities !== undefined &&
+    modelPolicy.error &&
+    t(
+      modelPolicy.error === "pending"
+        ? "misc.app.reselectSessionModel"
+        : `chat.model.${modelPolicy.error}`,
+    );
   // Quick Chat inherits a model at dispatch. The Host validates its images.
   const activeSupportsVision = variant === "quickChat" || activeModel?.supportsVision === true;
   const slashCommands = useMemo<SlashCommandItem[]>(() => {
@@ -2640,11 +2648,11 @@ export function ChatView({
                       disabled={controlsDisabled || (scoped && !runtimeCapabilities)}
                     />
                   )}
-                  {localRuntime && variant === "main" && (!scoped || modelPolicy.supportsGoal) && (
+                  {localRuntime && variant === "main" && (!scoped || runtimeCapabilities === undefined || modelPolicy.supportsGoal) && (
                     <GoalToggle
                       enabled={goalEnabled}
                       onToggle={onGoalToggle}
-                      disabled={controlsDisabled}
+                      disabled={controlsDisabled || (scoped && !runtimeCapabilities)}
                     />
                   )}
                   {localRuntime && variant === "main" && engineSessionId && (

@@ -3,7 +3,21 @@ import type { SessionRuntimeCapabilities } from "@cjhyy/code-shell-core/session-
 import type { RendererConfigurationTarget } from "../../shared/renderer-configuration";
 import { workbenchClient } from "../session-connection";
 
-/** No dependency on the model inventory, its loading state or the selected row. */
+type Capabilities = SessionRuntimeCapabilities | null;
+// Last answer per connection owner, target and model. Revisiting a Session
+// shows it at once while the current answer is read; the Host still decides
+// every submission.
+const known = new WeakMap<object, Map<string, SessionRuntimeCapabilities>>();
+function knownFor(client: object) {
+  let map = known.get(client);
+  if (!map) known.set(client, (map = new Map()));
+  return map;
+}
+
+/**
+ * `undefined` means the first read has not answered yet, `null` that it failed.
+ * No dependency on the model inventory, its loading state or the selected row.
+ */
 export function useSessionCapabilities(
   target: RendererConfigurationTarget,
   model: string | null,
@@ -29,18 +43,27 @@ export function useSessionCapabilities(
     [target, model, enabled, hello, settingsRevision, revision, revoked]);
   const [answer, setAnswer] = useState<{
     binding: typeof binding;
-    value: SessionRuntimeCapabilities | null;
+    value: Capabilities;
   }>();
+  const key = JSON.stringify([hello?.hostId, target, model]);
+  useEffect(() => {
+    if (client && revoked) knownFor(client).delete(key);
+  }, [client, revoked, key]);
   useEffect(() => {
     if (!client || !binding.enabled || !binding.hello || binding.revoked) return;
     let current = true;
-    const save = (value: SessionRuntimeCapabilities | null) => {
-      if (current) setAnswer({ binding, value });
+    const save = (value: Capabilities) => {
+      if (!current) return;
+      if (value) knownFor(client).set(key, value);
+      // A failed refresh must not leave an older grant behind.
+      else knownFor(client).delete(key);
+      setAnswer({ binding, value });
     };
     void client.runtimeCapabilities({ target: binding.target, model: binding.model })
       .then(save, () => save(null));
     return () => { current = false; };
-  }, [binding, client]);
+  }, [binding, client, key]);
   if (revoked) return null;
-  return answer?.binding === binding ? answer.value : undefined;
+  if (answer?.binding === binding) return answer.value;
+  return client && enabled && hello ? knownFor(client).get(key) : undefined;
 }

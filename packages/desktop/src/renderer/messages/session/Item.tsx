@@ -2,7 +2,16 @@ import { GoalProgressView } from "../GoalProgressView";
 import { BrowserActivity } from "./BrowserActivity";
 import { browserStep, browserGroups } from "./browserGroups";
 import React from "react";
-import { Paperclip, ShieldQuestion, MessageCircleQuestion, Target, Archive } from "lucide-react";
+import {
+  Paperclip,
+  ShieldQuestion,
+  MessageCircleQuestion,
+  Target,
+  Archive,
+  ChevronRight,
+  CirclePause,
+  CirclePlay,
+} from "lucide-react";
 import type { SessionItem, SessionItemOf, ToolArguments } from "@cjhyy/code-shell-core/session-v2";
 import type { OptimisticInput } from "@cjhyy/code-shell-session-client";
 import { AssistantMessageView } from "../AssistantMessageView";
@@ -264,6 +273,73 @@ export function goalRound(item: SessionItem): item is GoalItem {
     !item.waitingOnBackground
   );
 }
+/**
+ * What a recorded goal change did. The record only says "updated", so compare
+ * it with the goal's previous record. When that one is not loaded, name the
+ * resulting state instead of claiming that the text was edited.
+ */
+function goalChange(item: GoalItem, items: readonly SessionItem[]) {
+  if (item.event !== "updated") return item.event;
+  const state = item.paused ? "goalPaused" : "goalResumed";
+  for (let i = items.indexOf(item) - 1; i >= 0; i--) {
+    const before = items[i]!;
+    if (before.type !== "goal" || before.goalId !== item.goalId || !before.objective) continue;
+    return before.objective.text === item.objective?.text &&
+      before.objective.totalLength === item.objective?.totalLength
+      ? state
+      : "updated";
+  }
+  return item.paused ? state : "goalActive";
+}
+
+const goalFrame =
+  "w-fit max-w-full rounded-lg border border-border/60 bg-card px-2.5 py-1 text-xs text-muted-foreground [overflow-wrap:anywhere]";
+
+/** One line per goal change; the objective stays one click away. */
+function GoalChange({ item, items }: { item: GoalItem; items: readonly SessionItem[] }) {
+  const { t } = useT();
+  const change = goalChange(item, items);
+  const Icon =
+    change === "goalPaused" ? CirclePause : change === "goalResumed" ? CirclePlay : Target;
+  // Pausing or resuming changes nothing in the text, so it is not repeated.
+  const objective =
+    change === "goalPaused" || change === "goalResumed" ? undefined : item.objective;
+  const heading = (
+    <>
+      <Icon size={12} className="shrink-0" />
+      <span className="shrink-0" data-goal-change="">
+        {t(`sessionItems.${change}`)}
+        {item.paused && change !== "goalPaused" && " · " + t("sessionItems.paused")}
+      </span>
+    </>
+  );
+  if (!objective)
+    return (
+      <div className="px-4 py-1">
+        <div className={goalFrame + " flex items-center gap-1.5"}>{heading}</div>
+      </div>
+    );
+  return (
+    <div className="px-4 py-1">
+      <details className={goalFrame + " group/goal"}>
+        <summary className="flex min-w-0 cursor-pointer list-none items-center gap-1.5 rounded-sm hover:text-foreground">
+          {heading}
+          <span className="min-w-0 truncate group-open/goal:hidden">— {objective.text}</span>
+          <ChevronRight
+            size={12}
+            className="shrink-0 transition-transform group-open/goal:rotate-90"
+          />
+        </summary>
+        <div className="mt-1 pl-[18px]">
+          <Field item={item} field="objective" value={objective}>
+            {(text) => <p className="whitespace-pre-wrap text-foreground/80">{text}</p>}
+          </Field>
+        </div>
+      </details>
+    </div>
+  );
+}
+
 function Goal({ item }: { item: GoalItem }) {
   const { t } = useT();
   const { actions, active, view, identity } = useScope();
@@ -320,13 +396,12 @@ function Goal({ item }: { item: GoalItem }) {
       row()
     );
   }
-  const label = item.progress ?? item.event;
-  const Icon = asked ? MessageCircleQuestion : Target;
+  if (!asked) return <GoalChange item={item} items={visibleItems} />;
   const details = item.waitingForUserDetail ?? item.openQuestionDetail;
   // An answered question leaves one line in the transcript; its text and
   // options stay one click away.
   const later = visibleItems.slice(visibleItems.indexOf(item) + 1);
-  const closed = !!asked && later.some((i) => i.type === "userMessage" || i.type === "goal");
+  const closed = later.some((i) => i.type === "userMessage" || i.type === "goal");
   const Shell = closed ? "details" : "div";
   const Heading = closed ? "summary" : "div";
   return (
@@ -337,11 +412,9 @@ function Goal({ item }: { item: GoalItem }) {
           (closed ? " cursor-pointer list-none rounded-sm hover:text-foreground" : "")
         }
       >
-        <Icon size={12} className="shrink-0" />
+        <MessageCircleQuestion size={12} className="shrink-0" />
         <span className="shrink-0" data-goal-round="">
-          {asked
-            ? t(closed ? "msg.goal.askedUser" : "msg.goal.waitingUser", { count: item.round ?? 0 })
-            : t(`sessionItems.${label}`)}
+          {t(closed ? "msg.goal.askedUser" : "msg.goal.waitingUser", { count: item.round ?? 0 })}
           {item.paused && " · " + t("sessionItems.paused")}
         </span>
         {closed && <span className="min-w-0 truncate">— {asked.text}</span>}

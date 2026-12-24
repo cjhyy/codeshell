@@ -86,6 +86,8 @@ export function Disclosure({
   plain = false,
   tone = "card",
   preview,
+  action,
+  foot,
 }: {
   /** A label may leave out what its open body already shows. */
   label: React.ReactNode | ((open: boolean) => React.ReactNode);
@@ -96,6 +98,10 @@ export function Disclosure({
   /** `group` and `row` sit inside the process card and stay visually quiet. */
   tone?: "card" | "group" | "row";
   preview?: React.ReactNode;
+  /** A control beside the label; a button cannot hold another one. */
+  action?: React.ReactNode;
+  /** Always visible inside the frame, open or closed. */
+  foot?: React.ReactNode;
 }) {
   const id = React.useId(),
     [open, set] = useState(initial);
@@ -115,23 +121,26 @@ export function Disclosure({
       }
     >
       {!plain && (
-        <button
-          className="flex min-h-8 w-full min-w-0 items-center gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring/60"
-          type="button"
-          aria-expanded={open}
-          aria-controls={id}
-          data-disclosure={kind}
-          onClick={(e) => {
-            anchor(e.currentTarget, () => set(!open));
-          }}
-        >
-          <ChevronRight
-            aria-hidden
-            size={12}
-            className={"shrink-0 text-muted-foreground" + (open ? " rotate-90" : "")}
-          />
-          {typeof label === "function" ? label(open) : label}
-        </button>
+        <div className="flex min-w-0 items-center">
+          <button
+            className="flex min-h-8 min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring/60"
+            type="button"
+            aria-expanded={open}
+            aria-controls={id}
+            data-disclosure={kind}
+            onClick={(e) => {
+              anchor(e.currentTarget, () => set(!open));
+            }}
+          >
+            <ChevronRight
+              aria-hidden
+              size={12}
+              className={"shrink-0 text-muted-foreground" + (open ? " rotate-90" : "")}
+            />
+            {typeof label === "function" ? label(open) : label}
+          </button>
+          {action && <span className="flex shrink-0 items-center pr-1">{action}</span>}
+        </div>
       )}
       <div
         id={id}
@@ -147,6 +156,7 @@ export function Disclosure({
         {(plain || open) && children}
       </div>
       {!open && preview}
+      {foot}
     </div>
   );
 }

@@ -100,6 +100,7 @@ import { loadGitPrefs } from "./gitPrefs";
 import { fromSettingsPermissionMode, type PermissionMode } from "./chat/PermissionPill";
 import { finishContextPackage, type ContextPackageCreatedOptions } from "./contextSelection";
 import { MAX_HANDOFF_CHARS } from "./externalRuntimeRun";
+import { useBackgroundSessions } from "./app/useBackgroundSessions";
 import { useSessionCapabilities } from "./app/useSessionCapabilities";
 import { composerModelPolicy } from "./chat/composerModelPolicy";
 import type { SessionRuntimeCapabilities } from "@cjhyy/code-shell-core/session-v2";
@@ -966,6 +967,7 @@ function App() {
     }
     return map;
   }, [approvalQueue, sessionIndices, busyKeys, unreadBuckets]);
+  const backgroundCounts = useBackgroundSessions(busyKeys);
 
   useEffect(() => {
     let cancelled = false;
@@ -2615,6 +2617,7 @@ function App() {
               sessionHistoryLoading={false}
               hasMoreSessionHistory={false}
               sessionStatuses={sessionStatusMap}
+              backgroundCounts={backgroundCounts}
               onSelectProject={setActiveProjectId}
               onSelectSession={(projectId, sessionId) =>
                 navigateFromSidebar(() => selectVisibleSession(projectId, sessionId))
