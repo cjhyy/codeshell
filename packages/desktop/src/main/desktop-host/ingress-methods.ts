@@ -84,6 +84,8 @@ export function ingressMethods(
   authorizeFork?: ReturnType<typeof contextForks>,
   commands = new SessionCommandQueue(),
   quickChats?: Pick<ReturnType<typeof import("./session-v2-methods.js").sessionV2Methods>, "withQuickChatAccess">,
+  /** The Host still holds this request as a question waiting for a person. */
+  waitingQuestion: (sessionId: string, requestId: string) => boolean = () => false,
 ) {
   /** Inputs of one Session reach their runtime in the order they were sent. */
   function inOrder(method: DesktopAgentMethod, command: DesktopHostMethod): DesktopHostMethod {
@@ -187,7 +189,14 @@ export function ingressMethods(
             });
           }
           if (id && ctx.historical) {
-            if (ownedOnly.has(method)) throw new HostRevokedError();
+            // Mimi starts Work Sessions without a window, and opening one does not
+            // claim it. Any window that can see it may answer its question; the
+            // worker port still accepts one answer. Everything else needs the owner.
+            const answering =
+              (method === "agent/approve" || method === "agent/approvalKeepWaiting") &&
+              typeof params?.requestId === "string" &&
+              waitingQuestion(id, params.requestId);
+            if (ownedOnly.has(method) && !answering) throw new HostRevokedError();
             const visibility = await cold(id);
             ctx.assertCurrent();
             const newSession =

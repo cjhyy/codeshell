@@ -1247,6 +1247,8 @@ parent.on("message", ({ data, ports }) => {
           contextForks(sessionReads, creation, sessionReadHostId),
           sessionReads.commands,
           sessionReads,
+          (sessionId, requestId) =>
+            liveDecisions.decisions.find(sessionId, requestId)?.kind === "question",
         ),
         ["agent/pendingApprovals", approvals.method] as const,
         ...outputMethods(
