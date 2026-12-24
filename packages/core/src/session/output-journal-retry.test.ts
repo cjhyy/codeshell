@@ -229,6 +229,42 @@ test("a tail left by a full disk is cut only behind the barrier, with the origin
   }
 });
 
+test("repairs refused by a disk that is still full leave nothing behind to fill it further", () => {
+  const f = fixture();
+  f.writer.append(text("old"));
+  const directory = join(f.root, "session");
+  const file = join(directory, "output-journal.jsonl");
+  fs.appendFileSync(file, '{"version":2,"cut');
+  new SessionManager(f.root).updateSessionState("session", {
+    status: "model_error",
+    outputRecoveryIncomplete: true,
+  });
+  const original = fs.readFileSync(file, "utf8");
+  const files = fs.readdirSync(directory).sort();
+  const write = fs.writeSync;
+  // Refuse the evidence copy, then the receipt written after a complete copy.
+  for (const refused of ['"cut', '"unpublished-final-tail"']) {
+    const hook = spyOn(fs, "writeSync").mockImplementation(((
+      fd: number,
+      data: Buffer,
+      ...r: any[]
+    ) => {
+      if (!data.includes(refused)) return (write as any)(fd, data, ...r);
+      (write as any)(fd, data, 0, 10, r[2]);
+      throw denied("ENOSPC");
+    }) as typeof fs.writeSync);
+    try {
+      expect(() => discardUnpublishedOutputTail(f.root, "session")).toThrow("ENOSPC");
+    } finally {
+      hook.mockRestore();
+    }
+    expect(fs.readFileSync(file, "utf8")).toBe(original);
+    expect(fs.readdirSync(directory).sort()).toEqual(files);
+  }
+  discardUnpublishedOutputTail(f.root, "session");
+  expect(verifyOutputJournalForRecovery(f.root, "session").ok).toBe(true);
+});
+
 test("damage before or after the published head is never cut away", () => {
   for (const damage of [
     (file: string) => fs.appendFileSync(file, "foreign bytes\n"),

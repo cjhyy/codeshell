@@ -243,3 +243,25 @@ test("a confirmed session-wide receipt is reported as a Stop, not as an input in
   expect(scoped).toEqual([]);
   expect(sessionWide).toEqual(["work"]);
 });
+
+test("a live run stays visible while a queued submission waits behind it and is then refused", () => {
+  const ownership = new WorkerRunOwnership();
+  const wake = { runId: "wake", clientMessageId: "wake-message" };
+  ownership.observeWorker("session", { type: "session_started", ...wake });
+  expect(ownership.hasStarted("session")).toBe(true);
+  // The submission is withdrawn from the queue: only its response ever arrives.
+  ownership.beginRun("session", "queued");
+  expect(ownership.hasStarted("session")).toBe(true);
+  ownership.observeWorker("session", { type: "turn_complete", ...wake });
+  expect(ownership.hasStarted("session")).toBe(false);
+});
+
+test("a wake that fails without naming its run does not haunt a later refused submission", () => {
+  const ownership = new WorkerRunOwnership();
+  ownership.observeWorker("session", { type: "session_started", runId: "wake" });
+  // The wake's own catch reports a bare error: no run or message identity.
+  ownership.observeWorker("session", { type: "error" });
+  expect(ownership.hasStarted("session")).toBe(false);
+  ownership.beginRun("session", "refused");
+  expect(ownership.hasStarted("session")).toBe(false);
+});
