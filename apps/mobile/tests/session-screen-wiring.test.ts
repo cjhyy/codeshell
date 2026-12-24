@@ -1,7 +1,17 @@
 import { expect, mock, test } from "bun:test";
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
+import type { RemoteApp } from "@codeshell/web/hooks/useRemoteApp";
+import { MobileSessionReads } from "@codeshell/web/hooks/mobileSessionReads";
 import { ensureMiniDom } from "../../../packages/web/src/test-utils/renderHook";
+import {
+  V3Host,
+  v3Error,
+  v3HostId,
+  v3Opened,
+  v3Row,
+} from "../../../packages/web/src/test-utils/sessionV3Host";
+import { MobileMessageDraft } from "../src/message-draft";
 import { phoneTranslate, type PhoneTranslate } from "../src/phone-messages";
 import { transcriptList } from "./react-native-fixture";
 
@@ -18,6 +28,7 @@ mock.module("../src/WorkspaceFilePreview", () => ({ WorkspaceFilePreview: () => 
 mock.module("../src/RoomApprovalInbox", () => ({ RoomApprovalInbox: () => null }));
 const { WorkSessionTranscript } = await import("../src/WorkSessionTranscript");
 const { SessionDrawer } = await import("../src/SessionDrawer");
+const { useSessionDelivery } = await import("../src/session-delivery");
 
 function findReload(node: Element): HTMLElement | undefined {
   if (
@@ -378,3 +389,204 @@ test("a message shown elsewhere has no transcript row; an unconfirmed row can on
     await act(async () => root.unmount());
   }
 });
+
+/** One Session screen over the real phone reader and Session client. */
+async function deliveryScreen(turns: object[]) {
+  ensureMiniDom();
+  const settle = async () => {
+    for (let round = 0; round < 8; round++) await new Promise((done) => setTimeout(done, 0));
+  };
+  const saved = new Map<string, string>();
+  const reads = new MobileSessionReads(() => ({
+    getItem: (key: string) => saved.get(key) ?? null,
+    setItem: (key: string, value: string) => void saved.set(key, value),
+    removeItem: (key: string) => void saved.delete(key),
+  }));
+  const connect = async (prepare: (host: V3Host) => void) => {
+    const sent: string[] = [];
+    const host = new V3Host({ sent, message: (event) => void reads.observe(event as never) });
+    host.rows = [v3Row("s")];
+    host.answers["session-v2/sessions/open"] = () => {
+      const { result } = v3Opened(host.rows[0]!);
+      return { result: { ...result, turns } };
+    };
+    prepare(host);
+    await act(async () => {
+      reads.connect(
+        {
+          type: "auth.ok",
+          device: { id: "phone", name: "Phone" },
+          sessionReadHostId: v3HostId,
+        } as never,
+        (event) => !!sent.push(JSON.stringify(event)),
+      );
+      await host.drain(settle);
+      void reads.select(
+        "s",
+        () => {},
+        () => true,
+      );
+      await host.drain(settle);
+    });
+    return host;
+  };
+  const draft = new MobileMessageDraft();
+  const app = {
+    activeSessionId: "s",
+    status: "online",
+    chat: {},
+    loading: {},
+    checkDelivery: async (_kind: string, id: string, inputId: string) => {
+      try {
+        const receipt = await reads.checkInput(id, inputId);
+        if (!receipt || receipt === "queued" || receipt.status === "unknown") return "unknown";
+        reads.forgetInput(inputId);
+        return receipt.status;
+      } catch {
+        return "unknown";
+      }
+    },
+  } as unknown as RemoteApp;
+  let refresh = () => {};
+  function Screen() {
+    const [, bump] = React.useReducer((count: number) => count + 1, 0);
+    refresh = bump;
+    const view = React.useSyncExternalStore(reads.subscribe, reads.getSnapshot);
+    const inputs = useSessionDelivery({
+      app,
+      sessionId: "s",
+      selection: view.selection,
+      composer: draft,
+      refreshDraft: bump,
+      online: reads.connected && view.selection?.phase === "ready",
+    });
+    verify = inputs.verify;
+    return React.createElement(WorkSessionTranscript, {
+      read: {} as never,
+      selection: view.selection,
+      inputs,
+    });
+  }
+  let verify: (() => void) | undefined;
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  await act(async () => root.render(React.createElement(Screen)));
+  return {
+    draft,
+    connect,
+    /** How often the transcript calls a message unconfirmed. */
+    unconfirmed: () =>
+      text(container).split(phoneTranslate("zh", "workInputUnconfirmed")).length - 1,
+    async send(host: V3Host) {
+      await act(async () => {
+        void draft.send(
+          async (input) => {
+            try {
+              const scope = await reads.inputScope("s");
+              const receipt = await reads.submitInput(scope, input.clientMessageId!, {
+                text: input.text,
+              });
+              return receipt.status === "accepted";
+            } catch {
+              input.onUncertain?.(input.clientMessageId!);
+              return false;
+            }
+          },
+          "s",
+          () => refresh(),
+        );
+        await host.drain(settle);
+      });
+    },
+    edit: (value: string) =>
+      act(async () => {
+        draft.edit(value);
+        refresh();
+      }),
+    drop: () =>
+      act(async () => {
+        reads.disconnect();
+        await settle();
+      }),
+    drain: (host: V3Host) => act(async () => host.drain(settle)),
+    verify: (host: V3Host) =>
+      act(async () => {
+        verify?.();
+        await host.drain(settle);
+      }),
+    async close() {
+      await act(async () => root.unmount());
+      reads.disconnect(true);
+    },
+  };
+}
+
+const oneTurn = (status: "inProgress" | "completed") => [
+  {
+    turnId: "turn",
+    ordinal: 1,
+    updatedOrdinal: 1,
+    status,
+    stats: { operations: 1, subAgents: 0, byType: {}, backgroundRunning: 0 },
+    itemsView: "summary",
+    items: [],
+  },
+];
+const submitInput = "session-v2/sessions/submitInput";
+const getReceipt = "session-v2/sessions/getInputReceipt";
+
+test.each([
+  ["before any turn", [], false],
+  ["while a turn runs", oneTurn("inProgress"), false],
+  ["after the last turn", oneTurn("completed"), false],
+  ["beside a newer draft", [], true],
+] as const)(
+  "a message refused while the phone was away comes back once and is never lost: %s",
+  async (_case, turns, newer) => {
+    const ui = await deliveryScreen([...turns]);
+    const photo = {
+      clientId: "photo",
+      file: new File([new Uint8Array([1])], "a.png", { type: "image/png" }),
+    };
+    try {
+      const before = await ui.connect((host) => delete host.answers[submitInput]);
+      await ui.edit("first");
+      ui.draft.addAttachments([photo]);
+      await ui.send(before);
+      expect(before.reads(submitInput)).toHaveLength(1);
+      await ui.drop();
+      expect([ui.unconfirmed(), ui.draft.text, ui.draft.unsent]).toEqual([1, "", []]);
+      if (newer) await ui.edit("second");
+
+      // The shared client learns of the refusal and drops its row; the composer's own
+      // read fails. Until it knows, the message is still on screen as unconfirmed.
+      const after = await ui.connect((host) => {
+        let lookups = 0;
+        host.answers[getReceipt] = (params) =>
+          ++lookups === 2
+            ? v3Error(-32603, "unavailable")
+            : { result: { ...params, status: "rejected", message: "refused" } };
+      });
+      expect(after.reads(getReceipt)).toHaveLength(2);
+      expect([ui.unconfirmed(), ui.draft.unsent]).toEqual([1, []]);
+
+      const place = () => [
+        ui.unconfirmed(),
+        ui.draft.text,
+        ui.draft.attachments,
+        ui.draft.unsent.map((message) => [message.text, message.attachments]),
+      ];
+      const back = newer ? [0, "second", [], [["first", [photo]]]] : [0, "first", [photo], []];
+      await ui.verify(after);
+      expect(place()).toEqual(back);
+      // Another connection finds nothing left to ask and makes no second copy.
+      await ui.drop();
+      const again = await ui.connect(() => {});
+      expect(place()).toEqual(back);
+      expect([again.reads(getReceipt), again.reads(submitInput)]).toEqual([[], []]);
+      expect(after.reads(submitInput)).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  },
+);

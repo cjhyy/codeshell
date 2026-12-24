@@ -23,6 +23,11 @@ type Row = { key: string; turn?: WorkTurnView; input?: Optimistic };
 export type PendingInputs = {
   /** Another part of the screen shows this message, so the transcript must not repeat it. */
   elsewhere(id: string, status: Optimistic["status"]): boolean;
+  /**
+   * Messages of this phone without a known answer. The transcript keeps showing
+   * them when the Session no longer does, until the composer takes them back.
+   */
+  awaiting?: readonly { id: string; text: string }[];
   /** Reads the receipts of unconfirmed messages again. Never sends anything. */
   verify?(): void;
 };
@@ -145,8 +150,17 @@ function Turns({
   const scroll = useInvertedChatScroll();
   const { anchor, holding, onLayout } = useTranscriptAnchor(list, selection.sessionId);
   const [older, setOlder] = useState<"loading" | "failed">();
+  const listed = new Set([
+    ...state.optimistic.map((input) => input.clientMessageId),
+    ...state.visibleItems.flatMap((item) =>
+      item.type === "userMessage" && item.clientMessageId ? [item.clientMessageId] : [],
+    ),
+  ]);
+  const awaiting = (inputs?.awaiting ?? []).flatMap(({ id, text }): Optimistic[] =>
+    listed.has(id) ? [] : [{ clientMessageId: id, input: { text }, status: "unknown" }],
+  );
   const rows: Row[] = [
-    ...state.optimistic
+    ...[...awaiting, ...state.optimistic]
       .filter(
         (input) =>
           (input.status !== "accepted" || !input.turnId) &&

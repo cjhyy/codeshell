@@ -107,8 +107,8 @@ export class MobileMessageDraft {
   }
 
   /** Messages in the transcript whose delivery only a read of the original receipt can settle. */
-  get awaitingReceipt(): boolean {
-    return this.submitted.some((message) => message.unknown && !message.unsent);
+  get awaiting(): readonly Submitted[] {
+    return this.submitted.filter((message) => message.unknown && !message.unsent);
   }
 
   /**
@@ -253,9 +253,7 @@ export class MobileMessageDraft {
     if (status === "unknown") return;
     if (this.uncertain !== original) {
       // Its transcript row appeared during the read and took it out of the composer.
-      const shown = this.submitted.find(
-        (message) => message.id === original.id && message.unknown && !message.unsent,
-      );
+      const shown = this.awaiting.find((message) => message.id === original.id);
       if (!shown) return;
       this.settle(shown, status);
       refresh();

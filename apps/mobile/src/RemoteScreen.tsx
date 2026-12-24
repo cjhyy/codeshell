@@ -1,8 +1,8 @@
 import { useQuickChat } from "./QuickChatSheet";
 import { SessionSearch } from "./SessionSearch";
 import { SessionListRow } from "./SessionListRow";
-import { WorkSessionTranscript, type PendingInputs } from "./WorkSessionTranscript";
-import { sessionQueueView } from "./room-queue-view";
+import { WorkSessionTranscript } from "./WorkSessionTranscript";
+import { useSessionDelivery } from "./session-delivery";
 import { MobilePushSettings, useNotificationOpen } from "./MobilePushSettings";
 import Feather from "@expo/vector-icons/Feather";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -1820,7 +1820,6 @@ function ChatView({
       app.nativeModelCatalog?.sessionId === sessionId &&
       app.nativeModelCatalog.connections.length > 0,
   );
-  const lastTurn = selectedRead?.phase === "ready" ? selectedRead.session?.turns.at(-1) : undefined;
   // Run state comes from the Session's structured status, never from text.
   const running = workRunning(selectedRead);
   const { t } = usePhoneLanguage();
@@ -1831,50 +1830,14 @@ function ChatView({
     (a) => !a.roomId && (!a.sessionId || a.sessionId === sessionId),
   );
 
-  const optimistic = selectedRead?.session?.optimistic;
-  useLayoutEffect(() => {
-    if (composer.project(new Set(optimistic?.map((input) => input.clientMessageId))))
-      refreshDraft();
-  }, [composer, composer.sending, composer.deliveryUncertain, optimistic, refreshDraft]);
-
-  useEffect(() => {
-    if (composer.reconcile(app, sessionId)) refreshDraft();
-  }, [
-    composer,
-    app.chat,
-    app.turnQueue,
-    app.activeSessionId,
+  const inputs = useSessionDelivery({
+    app,
     sessionId,
-    refreshDraft,
-    composer.sending,
-    composer.unsent.length,
-  ]);
-
-  useEffect(() => {
-    if (online && lastTurn && lastTurn.status !== "inProgress")
-      void composer.verify(app.checkDelivery, "session", sessionId, refreshDraft);
-  }, [
+    selection: selectedRead,
     composer,
-    composer.deliveryUncertain,
-    composer.awaitingReceipt,
+    refreshDraft,
     online,
-    lastTurn?.turnId,
-    lastTurn?.status,
-    sessionId,
-    app.checkDelivery,
-    refreshDraft,
-  ]);
-
-  const queued = sessionQueueView(app, sessionId)?.entries;
-  const inputs: PendingInputs = {
-    elsewhere: (id, status) =>
-      composer.holds(id) ||
-      (status === "unknown" && !!queued?.some((entry) => entry.clientMessageId === id)),
-    ...(online &&
-      composer.awaitingReceipt && {
-        verify: () => void composer.verify(app.checkDelivery, "session", sessionId, refreshDraft),
-      }),
-  };
+  });
 
   const send = () => {
     list.current?.scrollToOffset({ offset: 0, animated: false });
