@@ -53,3 +53,17 @@ it("keeps explicit rules and restricted modes for host-authorized tools", () => 
   expect(new PermissionClassifier([]).classify(tool, {})).toBe("ask");
   expect(new PermissionClassifier([]).classify(tool, {}, true)).toBe("allow");
 });
+
+it("rates a dangerous command high whichever tool runs it", async () => {
+  const risks: (string | undefined)[] = [];
+  const classifier = new PermissionClassifier([], "default", {
+    async requestApproval(req) {
+      risks.push(req.riskLevel);
+      return { approved: false };
+    },
+  });
+  await classifier.handleAsk("Claude Code Bash", { command: "rm -rf /" });
+  await classifier.handleAsk("Codex command", { command: "rm -rf /" });
+  await classifier.handleAsk("Claude Code Bash", { command: "git status" });
+  expect(risks).toEqual(["high", "high", "medium"]);
+});

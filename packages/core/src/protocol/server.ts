@@ -2398,7 +2398,8 @@ export class AgentServer {
       cancelRunStarts,
       cancelBackgroundPark: (sessionId, origin) =>
         this.backgroundPark?.revoke(sessionId, origin) ?? false,
-      cancelSessionApprovals: (session) => this.cancelSessionApprovals(session),
+      cancelSessionApprovals: (session) =>
+        this.cancelSessionApprovals(session, { keepDetached: true }),
       cancelLegacyRun: () => {
         if (!this.running || !this.abortController) return false;
         this.abortController.abort();
@@ -2895,7 +2896,10 @@ export class AgentServer {
       cancelRunStarts(this.chatManager, params.sessionId);
       const session = this.chatManager.get(params.sessionId);
       if (session) {
-        this.cancelSessionApprovals(session, "session closed", "cancelled", "session_closed");
+        this.cancelSessionApprovals(session, {
+          reason: "session closed",
+          failure: "session_closed",
+        });
       }
       this.approvalRouter.release(params.sessionId, this.connectionId, "session closed");
       await this.chatManager.close(params.sessionId);
@@ -3428,6 +3432,10 @@ export class AgentServer {
           },
           scope,
         );
+        if (options?.origin?.detached && signal) {
+          const entry = session.pendingApprovals.get(requestId);
+          if (entry) entry.detached = true;
+        }
       } else {
         this.pendingApprovals.set(requestId, (decision) => {
           this.pendingApprovalTargets.delete(requestId);
@@ -3465,7 +3473,9 @@ export class AgentServer {
 
       // Only a prompt a person must answer becomes history; the request's
       // executor names its tool call. Child identity comes from the parent binding.
-      const runId = scope ? scope.runId : session?.activeRunId;
+      // Work that outlives its turn names the run that launched it: by now the
+      // active run is another one, or none.
+      const runId = scope ? scope.runId : (options?.origin?.runId ?? session?.activeRunId);
       const recorded =
         !!session &&
         !internal &&
@@ -4106,7 +4116,10 @@ export class AgentServer {
       const managers = [this.baseChatManager, ...this.identityManagers.values()];
       for (const manager of managers) {
         manager.forEachSession((session) => {
-          this.cancelSessionApprovals(session, "server closing", "cancelled", "session_closed");
+          this.cancelSessionApprovals(session, {
+            reason: "server closing",
+            failure: "session_closed",
+          });
         });
         // Awaited below after synchronous cancellation/transport teardown.
       }
@@ -4307,9 +4320,18 @@ export class AgentServer {
    */
   private cancelSessionApprovals(
     session: import("./chat-session.js").ChatSession,
-    reason = "cancelled",
-    status = "cancelled",
-    failure: HostLoopbackFailure = "cancelled",
+    {
+      reason = "cancelled",
+      status = "cancelled",
+      failure = "cancelled",
+      keepDetached = false,
+    }: {
+      reason?: string;
+      status?: string;
+      failure?: HostLoopbackFailure;
+      /** Stopping a run: prompts of background work it did not own stay up. */
+      keepDetached?: boolean;
+    } = {},
   ): void {
     // Two kinds of entry share this map and they must NOT settle the same way.
     //
@@ -4335,7 +4357,9 @@ export class AgentServer {
     // that registers a fresh id every time from spinning forever.
     const settled = new Set<string>();
     for (let pass = 0; session.pendingApprovals.size > 0 && pass < 1000; pass += 1) {
-      const entries = [...session.pendingApprovals].filter(([id]) => !settled.has(id));
+      const entries = [...session.pendingApprovals].filter(
+        ([id, entry]) => !settled.has(id) && !(keepDetached && entry.detached),
+      );
       if (entries.length === 0) break;
       const ordered = [
         ...entries.filter(([, entry]) => entry.metadata.kind === "internal"),
@@ -4370,7 +4394,8 @@ export class AgentServer {
         }
       }
     }
-    session.pendingApprovals.clear();
+    for (const [id, entry] of session.pendingApprovals)
+      if (!keepDetached || !entry.detached) session.pendingApprovals.delete(id);
   }
 
   private failClosedApprovalTargets(targets: ApprovalRouteTarget[], reason: string): void {
@@ -4385,7 +4410,11 @@ export class AgentServer {
       }
       const session = this.chatManager?.get(target.sessionId);
       if (session) {
-        this.cancelSessionApprovals(session, reason, "owner-lost", "owner_lost");
+        this.cancelSessionApprovals(session, {
+          reason,
+          status: "owner-lost",
+          failure: "owner_lost",
+        });
         continue;
       }
       for (const [requestId, pending] of this.pendingApprovalTargets) {

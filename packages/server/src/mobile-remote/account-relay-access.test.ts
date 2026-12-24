@@ -241,7 +241,7 @@ test("logout revokes every execution token and captured capability of the same o
   }
 });
 
-test("expired or removed owner identities cannot be resurrected by a new handoff", async () => {
+test("an expired identity returns with new credentials; a removed one never does", async () => {
   let now = Date.now();
   const clock = spyOn(Date, "now").mockImplementation(() => now);
   const f = fixture(async () => directoryBinding(now + 60_000));
@@ -249,7 +249,11 @@ test("expired or removed owner identities cannot be resurrected by a new handoff
     const first = await f.gate.exchange("expired-owner");
     now = first.expiresAt;
     const next = await f.gate.exchange("new-owner-after-expiry");
-    expect(next.deviceId).not.toBe(first.deviceId);
+    // The same authorization is the same phone. Nothing it held before works again.
+    expect(next.deviceId).toBe(first.deviceId);
+    expect(next.secretHash).not.toBe(first.secretHash);
+    expect(f.gate.capture(f.request(first.hostAccessToken))).toBeUndefined();
+    expect(f.devices.authenticate(first.deviceId, first.secretHash)).toBeUndefined();
     f.devices.remove(next.deviceId);
     const third = await f.gate.exchange("new-owner-after-removal");
     expect(third.deviceId).not.toBe(next.deviceId);
@@ -280,6 +284,26 @@ test.each(["hostId", "environmentId", "accountId"])(
     expect(f.devices.listDevices()).toEqual([]);
   },
 );
+
+test("a restarted computer knows the same authorization; a signed-out one starts over", async () => {
+  const f = fixture();
+  const restarted = fixture();
+  try {
+    const first = await f.gate.exchange("before-restart");
+    const again = await restarted.gate.exchange("after-restart");
+    expect(again.deviceId).toBe(first.deviceId);
+    expect(again.secretHash).not.toBe(first.secretHash);
+    restarted.gate.revokeRequest(restarted.request(again.hostAccessToken));
+    const next = await restarted.gate.exchange("after-sign-out");
+    expect(next.deviceId).not.toBe(first.deviceId);
+    restarted.gate.revokeDevice(next.deviceId);
+    const last = await restarted.gate.exchange("after-revocation");
+    expect([first.deviceId, next.deviceId]).not.toContain(last.deviceId);
+  } finally {
+    f.gate.clear();
+    restarted.gate.clear();
+  }
+});
 
 test("concurrent replay and a redemption resolving after stop cannot create authority", async () => {
   let resolve!: (binding: AccountRelayBinding) => void;

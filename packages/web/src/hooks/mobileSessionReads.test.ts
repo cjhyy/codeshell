@@ -320,6 +320,29 @@ for (const push of [true, false]) {
       }
     });
 
+    test("a failed open recovers without a tap once the Host answers again", async () => {
+      const { reads, host, select, binds, retries } = await fixture(push);
+      try {
+        host.answers[dir + "open"] = () => fail(-32603, "Journal unavailable");
+        await select();
+        await settle();
+        expect(reads.getSnapshot().selection?.phase).toBe("error");
+        host.answers[dir + "open"] = (p) => ({ result: opened(p.sessionId) });
+        expect([...retries.values()]).toEqual([2000]);
+        const [again] = retries.keys();
+        retries.delete(again!);
+        again!();
+        await settle();
+        await settle();
+        expect(reads.getSnapshot().selection?.phase).toBe("ready");
+        expect(reads.getSnapshot().selection?.error).toBeUndefined();
+        expect(binds).toEqual([sessionId]);
+        expect(retries.size).toBe(0);
+      } finally {
+        reads.disconnect(true);
+      }
+    });
+
     test("a refused Session outside the directory is unregistered; a listed one is denied", async () => {
       const { reads, host, select, unregistered } = await fixture(push);
       try {
@@ -610,6 +633,37 @@ test("a busy refresh cannot follow the phone to a different selection", async ()
   } finally {
     reads.disconnect();
   }
+});
+
+test("a lost connection keeps the open Session, its content and its draft; a sign-out ends them", async () => {
+  const { reads, host, select } = await fixture(true);
+  await select();
+  reads.pinDraftTarget(sessionId, { projectId });
+  const before = reads.getSnapshot();
+  expect(before.draftAuthority).toBeDefined();
+  const seen: unknown[] = [];
+  const off = reads.subscribe(() => {
+    const { draftAuthority, draftTarget, selection, sessions } = reads.getSnapshot();
+    seen.push([
+      draftAuthority,
+      draftTarget?.key,
+      selection?.phase,
+      selection?.session?.turns.length,
+      sessions.length,
+    ]);
+  });
+  reads.disconnect();
+  // What is shown keeps its owner, but nothing may be written without a connection.
+  expect(reads.authorityKey()).toBeUndefined();
+  reads.connect(auth(), host.send);
+  await settle();
+  off();
+  const shown = [before.draftAuthority, before.draftTarget?.key, "ready", 1, 1];
+  expect(seen.length).toBeGreaterThan(1);
+  for (const state of seen) expect(state).toEqual(shown);
+  reads.disconnect(true);
+  expect(reads.getSnapshot().draftAuthority).toBeUndefined();
+  expect(reads.getSnapshot().draftTarget).toBeUndefined();
 });
 
 test("a draft belongs to one Host and device; another device drops it and the selection", async () => {

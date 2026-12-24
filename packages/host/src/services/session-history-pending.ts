@@ -3,6 +3,7 @@ import {
   parseFoldState,
   sessionItem,
   sessionPending,
+  type FoldState,
   type SessionDirectoryEntry,
   type SessionTurn,
 } from "@cjhyy/code-shell-core/session-v2";
@@ -96,9 +97,10 @@ export function matchesPending(
   waiters?: HistoryWaiter[],
   turns?: SessionTurn[],
 ) {
+  // The row counts every waiter. One without a readable item is not offered here.
   if (
-    session.pendingQuestions !== pending.questions.length ||
-    session.pendingApprovals !== pending.approvals.length
+    session.pendingQuestions < pending.questions.length ||
+    session.pendingApprovals < pending.approvals.length
   )
     return false;
   const addresses = new Set<string>();
@@ -106,15 +108,16 @@ export function matchesPending(
   for (const kind of ["question", "approval"] as const) {
     const group = waiters?.filter((d) => d.kind === kind);
     const entries = kind === "question" ? pending.questions : pending.approvals;
-    if (group && entries.length !== group.length) return false;
-    for (const [i, entry] of entries.entries()) {
-      const expected = group?.[i];
+    for (const entry of entries) {
+      const expected = group?.find((d) => d.requestId === entry.requestId);
+      if (group && !expected) return false;
       const turn = turns?.find((t) => t.turnId === entry.turnId);
       if (turn && !visibleDecision(turn, entry.itemId, kind, entry.requestId, expected))
         return false;
       const key = JSON.stringify([entry.turnId, entry.itemId]);
       if (
-        (expected && (entry.requestId !== expected.requestId || entry.turnId !== expected.runId)) ||
+        // An approval lies where the fold put it: its run may be long folded away.
+        (expected?.kind === "question" && entry.turnId !== expected.runId) ||
         addresses.has(key) ||
         requests.has(entry.requestId)
       )
@@ -123,11 +126,66 @@ export function matchesPending(
       addresses.add(key);
     }
   }
-  return !waiters || addresses.size === waiters.length;
+  return true;
+}
+
+function locateWaiter(
+  db: StorageDatabase,
+  state: FoldState,
+  sessionId: string,
+  { requestId, kind, runId, agentId, child, toolCallId, asynchronous, recorded }: HistoryWaiter,
+): SessionPending["approvals"][number] | undefined {
+  if (child !== !!agentId) return;
+  let turnId: string | undefined;
+  let itemId: string | undefined;
+  const sync = kind === "question" && !asynchronous;
+  if (kind === "approval") {
+    // Work that outlives its turn asks later. The fold knows which turn holds
+    // the request, whether or not the asker named a run.
+    const ref = recorded ? state.approvals[requestId] : undefined;
+    if (ref?.agentId !== agentId) return;
+    ({ turnId, itemId } = ref ?? {});
+  } else {
+    const agent = agentId ? state.agents[agentId] : undefined;
+    if (agentId && (!agent || agent.turnId !== runId || agent.done || agent.suppressed)) return;
+    if (!runId) return;
+    turnId = runId;
+    if (sync) {
+      const scope = agent ? agent.scope : state.turns[runId]?.scope;
+      const tool = toolCallId ? scope?.tools[toolCallId] : undefined;
+      if (!tool || tool.type !== "question" || tool.settled || tool.suppressed) return;
+      itemId = tool.itemId;
+    } else {
+      const ref = state.questions[requestId];
+      if (ref && ref.turnId !== runId) return;
+      itemId = ref?.itemId;
+    }
+  }
+  if (!turnId || !itemId) return;
+  const row = db.get("SELECT * FROM items WHERE sessionId=? AND turnId=? AND itemId=?", [
+    sessionId,
+    turnId,
+    itemId,
+  ]);
+  if (!row) return;
+  const item = sessionItem.parse(historyItemOf(row));
+  if (
+    item.source.agentId !== agentId ||
+    item.parentItemId !== agentId ||
+    item.type !== kind ||
+    item.status !== (sync ? "inProgress" : "waiting") ||
+    item.requestId !== (sync ? undefined : requestId) ||
+    (toolCallId && item.toolCallId !== toolCallId) ||
+    (item.type === "question" && !!item.asynchronous !== !!asynchronous)
+  )
+    return;
+  return { requestId, turnId, itemId };
 }
 
 /** Join the waiters to this exact verified checkpoint. A notification's item
- * is a hint only. In particular a synchronous question has no request id yet. */
+ * is a hint only. In particular a synchronous question has no request id yet.
+ * A waiter whose item cannot be found is left out; it never fails the whole read,
+ * and the next event of this Session looks it up again. */
 export function projectedPending(
   db: StorageDatabase,
   current: Extract<SessionHistoryProjection, { status: "ok" }>,
@@ -146,56 +204,10 @@ export function projectedPending(
     )
       return;
     const state = parseFoldState(checkpoint.foldState, sessionId);
-    for (const {
-      requestId,
-      kind,
-      runId,
-      agentId,
-      child,
-      toolCallId,
-      asynchronous,
-      recorded,
-    } of waiters) {
-      if (!runId || child !== !!agentId) return;
-      const agent = agentId ? state.agents[agentId] : undefined;
-      if (agentId && (!agent || agent.turnId !== runId || agent.done || agent.suppressed)) return;
-      const scope = agent ? agent.scope : state.turns[runId]?.scope;
-      const tool = toolCallId ? scope?.tools[toolCallId] : undefined;
-      const ref =
-        kind === "approval"
-          ? state.approvals[requestId]
-          : asynchronous
-            ? state.questions[requestId]
-            : undefined;
-      if (kind === "approval" && (!recorded || ref?.agentId !== agentId)) return;
-      if (ref && ref.turnId !== runId) return;
-      const sync = kind === "question" && !asynchronous;
-      if (sync && (!tool || tool.type !== "question" || tool.settled || tool.suppressed)) return;
-      const itemId = sync ? tool?.itemId : ref?.itemId;
-      if (!itemId) return;
-      const row = db.get("SELECT * FROM items WHERE sessionId=? AND turnId=? AND itemId=?", [
-        sessionId,
-        runId,
-        itemId,
-      ]);
-      if (!row) return;
-      const item = sessionItem.parse(historyItemOf(row));
-      if (
-        item.source.agentId !== agentId ||
-        item.parentItemId !== agent?.itemId ||
-        item.type !== kind ||
-        item.status !== (sync ? "inProgress" : "waiting")
-      )
-        return;
-      if (
-        item.requestId !== (sync ? undefined : requestId) ||
-        (toolCallId && item.toolCallId !== toolCallId)
-      )
-        return;
-      if (item.type === "question" && !!item.asynchronous !== !!asynchronous) return;
-      const address = { requestId, turnId: runId, itemId };
-      if (kind === "approval") pending.approvals.push(address);
-      else pending.questions.push(address);
+    for (const waiter of waiters) {
+      const address = locateWaiter(db, state, sessionId, waiter);
+      if (address)
+        (waiter.kind === "approval" ? pending.approvals : pending.questions).push(address);
     }
   }
   if (matchesPending(session, pending, waiters) && sessionPending.safeParse(pending).success)

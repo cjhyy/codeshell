@@ -431,7 +431,17 @@ export interface ToolContext {
      * or timed out): the prompt is withdrawn from every client.
      */
     signal?: AbortSignal;
-  }): Promise<{ approved: boolean; reason?: string }>;
+    /**
+     * The worker can outlive the turn that launched it, so stopping a turn does
+     * not withdraw this prompt. Requires `signal`: it alone ends the wait.
+     */
+    detached?: boolean;
+  }): Promise<{
+    approved: boolean;
+    reason?: string;
+    /** Why there was no approval, when nobody refused it (for example `cancelled`). */
+    failure?: Extract<import("../types.js").ApprovalResult, { approved: false }>["failure"];
+  }>;
   /** Executor-owned services for this bound invocation only; not inherited by nested calls. */
   boundToolServices?: ReadonlyMap<symbol, unknown>;
   /** Explicit root for project/global memory; portable profile storage stays separate. */

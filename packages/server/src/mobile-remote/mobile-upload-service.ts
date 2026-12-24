@@ -109,6 +109,7 @@ export class MobileUploadService {
   private readonly uploads = new Map<string, UploadRecord>();
   private readonly activeTransfers = new Map<string, ActiveTransfer>();
   private readonly revokedDevices = new Map<string, Promise<void>>();
+  private readonly restoredCleanups = new Set<Promise<void>>();
   private readonly now: () => number;
   private readonly uploadTtlMs: number;
   private readonly startupCleanup: Promise<void>;
@@ -544,6 +545,17 @@ export class MobileUploadService {
     return cleanup;
   }
 
+  /** The device was authorized again. Its earlier tickets stay deleted. */
+  restoreDevice(deviceId: string): void {
+    const cleanup = this.revokedDevices.get(deviceId);
+    if (!cleanup) return;
+    this.revokedDevices.delete(deviceId);
+    // Stop and dispose still wait for the files of the earlier tickets.
+    this.restoredCleanups.add(cleanup);
+    const settled = () => void this.restoredCleanups.delete(cleanup);
+    cleanup.then(settled, () => {});
+  }
+
   /** Abort all in-flight transfers and invalidate every outstanding ticket. */
   async cancelActiveTransfers(): Promise<void> {
     await this.ready();
@@ -555,6 +567,7 @@ export class MobileUploadService {
     await Promise.allSettled([...this.activeTransfers.values()].map((item) => item.done));
     await awaitCleanup([
       ...this.revokedDevices.values(),
+      ...this.restoredCleanups,
       ...records.map(([, record]) => this.cleanupRecordFiles(record)),
     ]);
   }

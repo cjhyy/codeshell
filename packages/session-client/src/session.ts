@@ -86,6 +86,11 @@ export function readSessionRow(c: Connection, sessionId: string): Promise<Opened
   });
 }
 
+/** Wait before a failed view reads again by itself. The last value repeats. */
+const RECOVERY_DELAYS = [2000, 5000, 15_000, 30_000];
+/** Asking again cannot help: access is gone, the request is invalid, or the page is too large. */
+const PERMANENT = [-32010, -32602, -32023];
+
 type Opening = { row?: Opened["session"]; written?: boolean };
 
 export class Session {
@@ -96,6 +101,10 @@ export class Session {
   private stop?: () => void;
   private cancel?: () => void;
   private overlay = new Overlay();
+  // What the last completed read showed. A reconnect, a renewed grant or a
+  // replaced stream keeps showing it until the next read takes its place.
+  // Display only: nothing here can be answered, paged or written to.
+  private held?: { history: History; overlay: Overlay };
   private pending?: Opened["pending"];
   private status?: Status;
   // A copied card is valid only for the waiter set that presented it.
@@ -106,6 +115,7 @@ export class Session {
   private polling = false;
   private limited = false;
   private restarts = 0;
+  private recoveries = 0;
   private expanded = new Set<string>();
   private repairing?: Promise<void>;
   private queue: Notice[] = [];
@@ -133,8 +143,9 @@ export class Session {
     this.owner.inputs?.observe(this.id, items, this.projectId);
   }
   get state(): SessionState {
-    const h = this.history;
-    const view = h?.view(this.overlay.batch, this.overlay.live) ?? emptyBatch();
+    const h = this.history ?? this.held?.history;
+    const overlay = this.held?.overlay ?? this.overlay;
+    const view = h?.view(overlay.batch, overlay.live) ?? emptyBatch();
     const pending = this.pending;
     if (pending)
       view.items = view.items.map((source) => {
@@ -175,7 +186,7 @@ export class Session {
       optimistic: this.closed
         ? []
         : (this.owner.inputs?.visible(this.id, view.items, this.projectId) ?? []),
-      suppressed: new Map(this.overlay.suppressed),
+      suppressed: new Map(overlay.suppressed),
     };
   }
   action(card: SessionItem) {
@@ -239,6 +250,8 @@ export class Session {
     this.stop = undefined;
     this.cancel?.();
     this.cancel = undefined;
+    if (this.history && !this.held && !this.inspectionProject)
+      this.held = { history: this.history, overlay: this.overlay };
     this.overlay = new Overlay();
     this.queue = [];
     this.repairing = undefined;
@@ -251,10 +264,12 @@ export class Session {
     this.retire();
     this.limited = false;
     this.restarts = 0;
+    this.recoveries = 0;
   }
   release() {
     this.retire();
     this.closed = true;
+    this.held = undefined;
     this.expanded.clear();
     const h = this.history;
     this.history = undefined;
@@ -296,9 +311,33 @@ export class Session {
     this.retire();
     if (code(err) === -32010) this.owner.revoke(this.id);
     else {
+      // The Host answered: a stream it no longer serves is not a fallback.
+      // A request that never got an answer says nothing about the content.
+      if (!this.history && code(err) !== undefined) this.held = undefined;
       this.error = err;
+      this.recoverLater(err);
       this.owner.changed();
     }
+  }
+  /** Most failures pass: the Host was busy or restarting. Read again without
+   * being asked, and keep showing the failure until a read succeeds. */
+  private recoverLater(err: unknown) {
+    if (
+      this.closed ||
+      this.inspectionProject ||
+      !this.owner.foreground() ||
+      PERMANENT.includes(code(err) as number)
+    )
+      return;
+    const delay = RECOVERY_DELAYS[Math.min(this.recoveries++, RECOVERY_DELAYS.length - 1)]!;
+    const gen = this.generation;
+    this.cancel = this.owner.options.clock.schedule(delay, () => {
+      if (!this.current(gen) || !this.owner.foreground()) return;
+      this.restarts = 0;
+      void this.start(false, undefined, undefined, true).catch(() => {
+        /* state exposes the failure */
+      });
+    });
   }
   private restart(reopen = false, fault = false) {
     if (this.closed) return;
@@ -315,9 +354,10 @@ export class Session {
   }
   refresh(options?: { reopen?: boolean; retryWhile?: () => boolean }) {
     this.restarts = 0;
+    this.recoveries = 0;
     return this.start(options?.reopen, undefined, options?.retryWhile);
   }
-  async start(reopen = false, expanding?: string, retryWhile?: () => boolean) {
+  async start(reopen = false, expanding?: string, retryWhile?: () => boolean, recovering = false) {
     check(!this.closed);
     const c = this.owner.connection();
     this.retire();
@@ -348,7 +388,7 @@ export class Session {
       }
     };
     this.busy = true;
-    this.error = undefined;
+    if (!recovering) this.error = undefined;
     this.owner.changed();
     try {
       const push = c.push() && !this.limited;
@@ -391,7 +431,10 @@ export class Session {
         // A gap in the same offer retires gen. Its initial barrier alone
         // cannot reset the retry budget.
         this.restarts = 0;
+        this.recoveries = 0;
+        this.error = undefined;
         this.busy = false;
+        this.held = undefined;
         this.owner.changed();
       }
     } catch (err) {
@@ -400,7 +443,7 @@ export class Session {
     }
   }
   private async open(c: Connection, gen: number, expanding?: string, retain = false) {
-    const old = this.history;
+    const old = this.history ?? this.held?.history;
     // An expired stream is not a fallback if the new open fails.
     if (!retain) this.history = undefined;
     this.pending = undefined;
@@ -748,7 +791,11 @@ export class Session {
   }
 
   setAnchor(anchor?: { turnId: string; itemId?: string }) {
-    this.checkpoint().h.anchor = anchor;
+    // The reading position belongs to what is shown, also while a reconnect or
+    // a replacement open is under way. The next open takes it over.
+    const h = this.history ?? this.held?.history;
+    check(!this.closed && h);
+    h.anchor = anchor;
   }
   async expand(turnId: string): Promise<SessionV3Result<"session-v2/items/list">> {
     this.checkpoint();

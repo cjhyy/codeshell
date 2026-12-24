@@ -97,6 +97,8 @@ export interface ExternalRuntimeServiceDeps {
     /** `signal`: abort withdraws the prompt from every client. */
     options?: {
       signal?: AbortSignal;
+      /** Asked by a background worker: stopping a turn leaves the prompt up. */
+      detached?: boolean;
       attempt?: import("./external-runtime-approval-turn.js").ExternalApprovalAttempt;
       promptOrigin?: import("./external-runtime-approval-turn.js").ExternalPromptOrigin;
     },
@@ -110,7 +112,7 @@ export interface ExternalRuntimeServiceDeps {
    */
   assertRunAdmissible?: (sessionId: string) => void;
   /** Drop any prompt still on screen for a session that is going away. */
-  cancelApprovals?: (sessionId: string) => void;
+  cancelApprovals?: (sessionId: string, options?: { keepDetached?: boolean }) => void;
   /** Mimi's work-session reporting and owner-turn notice handlers, bound at runtime start. */
   mimiTools?: () => ExternalRuntimeMimiHost | undefined;
   /** Enables real DriveAgent background delivery for external runtimes. */

@@ -789,6 +789,81 @@ describe("useRemoteApp session switching recovery", () => {
 
 });
 
+test("a dropped connection keeps the open Session's approvals until the Host says which still wait", async () => {
+  setupBrowser();
+  const hook = await renderHook(() => useRemoteApp());
+  const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+  const waits = (...ids: string[]) => ({
+    questions: [],
+    approvals: ids.map((id) => ({ requestId: id, turnId: "turn", itemId: id })),
+  });
+  const open = async (ws: FakeWebSocket, ...ids: string[]) => {
+    const host = new V3Host(ws);
+    host.rows = [v3Row("s1", { root: "/project" })];
+    const opened = host.answers["session-v2/sessions/open"]!;
+    host.answers["session-v2/sessions/open"] = (params, frame) => {
+      const reply = opened(params, frame) as { result: object };
+      return { result: { ...reply.result, pending: waits(...ids) } };
+    };
+    ws.open();
+    ws.message({
+      type: "auth.ok",
+      device: { id: "device-1", name: "Phone" },
+      sessionReadHostId: v3HostId,
+    });
+    await host.drain(settle);
+    return host;
+  };
+  const cards = () =>
+    hook.result.current.approvals.map((a) => [a.requestId, a.offline === true] as const);
+  try {
+    const first = FakeWebSocket.instances[0]!;
+    await act(async () => {
+      const host = await open(first, "answered-elsewhere", "waiting");
+      hook.result.current.selectSession("s1");
+      await host.drain(settle);
+      for (const requestId of ["answered-elsewhere", "waiting"])
+        first.message({
+          method: "agent/approvalRequest",
+          params: { sessionId: "s1", requestId, request: { toolName: "Bash", args: {} } },
+        });
+      await settle();
+    });
+    expect(cards()).toEqual([
+      ["answered-elsewhere", false],
+      ["waiting", false],
+    ]);
+    await act(async () => {
+      first.close();
+      await settle();
+    });
+    expect(hook.result.current.activeSessionId).toBe("s1");
+    expect(hook.result.current.workSessionRead.draftAuthority).toBeDefined();
+    expect(cards()).toEqual([
+      ["answered-elsewhere", true],
+      ["waiting", true],
+    ]);
+    await act(async () => {
+      window.dispatchEvent(new Event("online"));
+      await settle();
+    });
+    const next = FakeWebSocket.instances.at(-1)!;
+    await act(async () => {
+      await open(next, "waiting");
+    });
+    expect(cards()).toEqual([["waiting", false]]);
+    await act(async () => {
+      hook.result.current.respondApproval("waiting", "approve");
+      await settle();
+    });
+    expect(next.sent.map((line) => JSON.parse(line))).toContainEqual(
+      expect.objectContaining({ type: "approval.respond", approvalId: "waiting" }),
+    );
+  } finally {
+    await hook.unmount();
+  }
+});
+
 test("the initial active external session establishes viewer selection before its first send", async () => {
   setupBrowser();
   const hook = await renderHook(() => useRemoteApp());
@@ -3297,15 +3372,25 @@ describe("useRemoteApp approval replay", () => {
         window.dispatchEvent(new Event("online"));
         await flushMicrotasks();
       });
-      expect(hook.result.current.approvals).toEqual([]);
+      // The card stays readable, but answering it needs the Host again.
+      expect(hook.result.current.approvals).toMatchObject([
+        { requestId: "credential", offline: true, expiresAt },
+      ]);
       const next = FakeWebSocket.instances.at(-1)!;
       expect(next).not.toBe(first);
+      await act(async () => {
+        hook.result.current.respondApproval("credential", "approve", { answer: "Allow" });
+        await flushMicrotasks();
+      });
+      expect(hook.result.current.approvals).toHaveLength(1);
       await act(async () => {
         next.open();
         next.message({ type: "auth.ok", device: { id: "device-1", name: "Phone" } });
         next.message(question);
         await flushMicrotasks();
       });
+      expect(hook.result.current.approvals).toHaveLength(1);
+      expect(hook.result.current.approvals[0]?.offline).toBeUndefined();
       expect(hook.result.current.approvals[0]?.expiresAt).toBe(expiresAt);
       clock.mockReturnValue(expiresAt);
       await act(async () => {

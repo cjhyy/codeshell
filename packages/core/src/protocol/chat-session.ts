@@ -28,6 +28,8 @@ export interface PendingApprovalEntry {
   metadata: PendingApprovalMetadata;
   /** An asynchronous answer is validating/admitting; keep the question retryable. */
   submitting?: boolean;
+  /** Raised by work that outlives the active run; stopping that run keeps it. */
+  detached?: boolean;
   /** Cancel the auto-resolve deadline and republish the question without one. */
   keepWaiting?: () => void;
 }

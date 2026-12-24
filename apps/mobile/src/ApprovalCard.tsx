@@ -43,7 +43,7 @@ function RequestCard({
   const deadline = approval.expiresAt;
   const now = useNow(deadline);
   const remainingMs = deadline === undefined ? undefined : deadline - now;
-  const editable = online && (remainingMs === undefined || remainingMs > 0);
+  const editable = online && !approval.offline && (remainingMs === undefined || remainingMs > 0);
   const canKeepWaiting = approval.keepWaitable && !approval.roomId && keepWaiting;
   const oneTimeOnly = approval.purpose === "room-permission-mode";
   const canRemember = rememberScope && !approval.roomId && !oneTimeOnly;

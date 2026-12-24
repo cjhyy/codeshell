@@ -158,7 +158,7 @@ export interface RemoteHostManagerOptions {
    */
   mobileDevUrl?: string;
   /** One-time upload tickets. The route remains behind the tunnel passcode gate. */
-  uploads?: Pick<MobileUploadService, "acceptPut" | "cancelActiveTransfers" | "revokeDevice">;
+  uploads?: Pick<MobileUploadService, "acceptPut" | "cancelActiveTransfers" | "revokeDevice" | "restoreDevice">;
   /** Optional shared Web HTTP facade. Pairing, uploads, and /mobile retain their routes. */
   webApi?: DesktopWebHttpApi;
   /**
@@ -218,7 +218,11 @@ export class RemoteHostManager extends EventEmitter {
   constructor(private readonly opts: RemoteHostManagerOptions) {
     super();
     this.push = opts.pushGateway;
-    this.accountAccess = new AccountRelayAccessGate(opts.devices, (id) => this.revokeDevice(id));
+    this.accountAccess = new AccountRelayAccessGate(
+      opts.devices,
+      (id) => this.revokeDevice(id),
+      (id) => this.opts.uploads?.restoreDevice(id),
+    );
     // Bundled main is out/main/index.mjs → mobile app is the sibling out/mobile.
     const here = dirname(fileURLToPath(import.meta.url));
     this.mobileRootDir = opts.mobileRootDir ?? resolve(here, "../mobile");

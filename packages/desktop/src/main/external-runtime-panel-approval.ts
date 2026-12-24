@@ -11,7 +11,7 @@ export type PanelToolDeclarationLookup = (
 ) => Promise<PanelToolDeclarationRead>;
 
 type ApprovalRequest = { toolName: string; args?: unknown };
-type ApprovalOptions = { signal?: AbortSignal };
+type ApprovalOptions = { signal?: AbortSignal; detached?: boolean };
 /** Failures Main's external approval decision already carries. */
 type PanelRefusal = {
   approved: false;

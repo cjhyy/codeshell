@@ -244,7 +244,10 @@ export function serveExternalRuntimeAuthority(
         if (!card) throw Error("Invalid native approval presentation");
         return card;
       }
-      if (method === "approval/cancel") return services.cancelApprovals?.(sessionId);
+      // Stopping a turn. A background worker's prompts end with the worker or the
+      // Session: `release` aborts each worker, which withdraws them.
+      if (method === "approval/cancel")
+        return services.cancelApprovals?.(sessionId, { keepDetached: true });
       if (method === "approval/request" && record(input) && typeof input.toolName === "string") {
         if (!services.requestApproval) {
           return {
@@ -270,6 +273,7 @@ export function serveExternalRuntimeAuthority(
           },
           {
             signal,
+            ...(typeof envelope.worker === "string" ? { detached: true } : {}),
             ...(record(envelope.origin) &&
               typeof envelope.origin.runId === "string" &&
               typeof envelope.origin.generation === "number" &&

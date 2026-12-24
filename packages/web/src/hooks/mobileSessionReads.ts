@@ -105,6 +105,8 @@ const notSent = (error: unknown) =>
   error instanceof MobileSessionTransportError && error.delivery === "notSent";
 
 type Selected = {
+  /** The page could not be read, as opposed to an opening refused here. */
+  unread?: boolean;
   sessionId: string;
   onUnregistered: () => void;
   onRead: () => void | boolean;
@@ -227,6 +229,19 @@ export class MobileSessionReads {
       void this.refreshCatalog({ reconnected: true });
       if (selected) this.resume(selected, port);
     }
+    // The shared client reads a failed view again by itself. Once it holds the
+    // Session, finish the opening that failed here.
+    if (
+      port &&
+      selected?.phase === "error" &&
+      selected.unread &&
+      !selected.loading &&
+      link.selected === selected.sessionId &&
+      link.session?.session &&
+      !link.session.syncing &&
+      link.session.error === undefined
+    )
+      void this.load(selected);
     if (port && !this.catalog) this.updateBadges();
     if (!port && selected && (link.phase === "offline" || link.phase === "connecting")) {
       if (selected.phase === "loading" || selected.phase === "error")
@@ -374,7 +389,11 @@ export class MobileSessionReads {
 
   private draftFields(): Pick<WorkSessionSnapshot, "draftAuthority" | "draftTarget"> {
     const target = this.draftTarget;
-    const draftAuthority = this.authorityKey();
+    // A lost connection does not change whose content is on the screen. Only
+    // another device, a sign-out or a revocation does. Writes and reads still
+    // check authorityKey(), which needs a live authenticated connection.
+    const owner = this.auth ?? this.identity;
+    const draftAuthority = owner && JSON.stringify([owner.hostId, owner.deviceId]);
     const draftTarget =
       target && target.authority === draftAuthority
         ? {
@@ -510,6 +529,7 @@ export class MobileSessionReads {
     const original = this.draftTarget?.sessionId === sessionId ? this.draftTarget : undefined;
     selected.phase = "loading";
     selected.error = undefined;
+    selected.unread = false;
     selected.scope = undefined;
     const token = {};
     const run = (async () => {
@@ -559,6 +579,7 @@ export class MobileSessionReads {
           if (!listed) selected.onUnregistered();
         } else {
           selected.phase = "error";
+          selected.unread = this.link.getSnapshot().session?.phase === "failed";
           if (code !== undefined && error instanceof Error) selected.error = error.message;
         }
       } finally {

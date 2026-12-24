@@ -41,6 +41,8 @@ function secretHashEquals(a: string, b: string): boolean {
 export class TrustedDeviceStore {
   /** Account handoffs never create durable pairing credentials, even after a crash. */
   private readonly ephemeral = new Map<string, { device: TrustedDevice; expiresAt: number }>();
+  /** Account identities ended on purpose. Unlike an expired one, none is ever issued again. */
+  private readonly endedEphemeral = new Set<string>();
 
   private pushSnapshot?: {
     version: string;
@@ -49,6 +51,7 @@ export class TrustedDeviceStore {
   constructor(private readonly filePath: string) {}
 
   addEphemeralDevice(input: {
+    id: string;
     name: string;
     secretHash: string;
     expiresAt: number;
@@ -56,6 +59,8 @@ export class TrustedDeviceStore {
     const name = normalizeDeviceName(input.name);
     if (
       !name ||
+      !isBoundedOpaqueString(input.id, MAX_DEVICE_ID_LENGTH) ||
+      this.endedEphemeral.has(input.id) ||
       !isBoundedOpaqueString(input.secretHash, MAX_DEVICE_SECRET_LENGTH) ||
       !isTimestamp(input.expiresAt) ||
       input.expiresAt <= Date.now() ||
@@ -63,9 +68,10 @@ export class TrustedDeviceStore {
     )
       throw new Error("Invalid short-lived device grant");
     this.pruneEphemeral();
+    if (this.ephemeral.has(input.id)) throw new Error("Short-lived device is already in use");
     if (this.ephemeral.size >= 128) throw new Error("Short-lived device limit reached");
     const device: TrustedDevice = {
-      id: randomUUID(),
+      id: input.id,
       name,
       secretHash: input.secretHash,
       createdAt: Date.now(),
@@ -106,6 +112,16 @@ export class TrustedDeviceStore {
   /** Retiring an account grant must never acquire or mutate the durable pairing store. */
   removeEphemeralDevice(id: string): boolean {
     return this.ephemeral.delete(id);
+  }
+
+  /** A sign-out or revocation, as opposed to a grant that merely ran out. */
+  endEphemeralDevice(id: string): boolean {
+    this.endedEphemeral.add(id);
+    return this.ephemeral.delete(id);
+  }
+
+  hasEndedEphemeralDevice(id: string): boolean {
+    return this.endedEphemeral.has(id);
   }
 
   addDevice(input: { name: string; secretHash: string }): TrustedDevicePublic {
@@ -273,7 +289,7 @@ export class TrustedDeviceStore {
 
   revoke(id: string): boolean {
     if (!isBoundedOpaqueString(id, MAX_DEVICE_ID_LENGTH)) return false;
-    if (this.ephemeral.has(id)) return this.ephemeral.delete(id);
+    if (this.ephemeral.has(id)) return this.endEphemeralDevice(id);
     return this.mutate((devices) => {
       const device = devices.find((item) => item.id === id && !item.revokedAt);
       if (!device) return { result: false, changed: false };
@@ -288,7 +304,7 @@ export class TrustedDeviceStore {
   /** Hard-delete a device row entirely (no revoked zombie left behind). */
   remove(id: string): boolean {
     if (!isBoundedOpaqueString(id, MAX_DEVICE_ID_LENGTH)) return false;
-    if (this.ephemeral.has(id)) return this.ephemeral.delete(id);
+    if (this.ephemeral.has(id)) return this.endEphemeralDevice(id);
     return this.mutate((devices) => {
       const index = devices.findIndex((item) => item.id === id);
       if (index < 0) return { result: false, changed: false };
