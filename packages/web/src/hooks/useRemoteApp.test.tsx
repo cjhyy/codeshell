@@ -6,6 +6,7 @@ import {
 import { act } from "react";
 import { MobileMessageDraft } from "../../../../apps/mobile/src/message-draft";
 import { saveUILanguage, setRuntimeUILanguage } from "../lib/uiLanguage";
+import { translate } from "../i18n/translate.js";
 import { ensureMiniDom, flushMicrotasks, renderHook } from "../test-utils/renderHook";
 import { useRemoteApp } from "./useRemoteApp";
 import { useRemoteGoalControls } from "./useRemoteGoalControls";
@@ -534,6 +535,236 @@ describe("useRemoteApp session switching recovery", () => {
       await hook.unmount();
     }
   });
+
+  test.each([
+    "queue unreadable",
+    "request lost",
+    "reply lost",
+    "delivered before the check",
+    "busy check",
+  ])(
+    "a message sent to a busy session never locks the composer or is queued twice: %s",
+    async (scenario) => {
+      setupBrowser();
+      const hook = await renderHook(() => useRemoteApp());
+      const method = "session-v2/sessions/queue";
+      const submit = "session-v2/sessions/submitInput";
+      const receiptOf = "session-v2/sessions/getInputReceipt";
+      let ws = FakeWebSocket.instances[0]!;
+      let host = new V3Host(ws, true);
+      let version = 1;
+      let n = 0;
+      let unreadable = scenario === "queue unreadable";
+      let losing = scenario !== "queue unreadable";
+      let holdReceipt = false;
+      let holdHistory = false;
+      const deliveredFirst = scenario === "delivered before the check";
+      const recorded = scenario === "reply lost" || deliveredFirst;
+      // Until a test lets it, the busy computer gives no queued message its turn.
+      let paused = true;
+      // The computer's own records; they outlive every phone connection.
+      let items: Record<string, any>[] = [];
+      const taken: string[] = [];
+      const enqueued = new Set<string>();
+      const prepare = () => {
+        host.rows = [v3Row("work"), v3Row("other")];
+        host.answers[submit] = (params) => {
+          taken.push(params.inputId);
+          return {
+            result: { receipt: { ...V3Host.scope(params), status: "accepted", turnId: "t" } },
+          };
+        };
+        const history = host.answers["session-v2/sessions/changes"]!;
+        host.answers["session-v2/sessions/changes"] = (params, frame) =>
+          holdHistory ? undefined : history(params, frame);
+        host.answers[receiptOf] = (params) =>
+          holdReceipt
+            ? undefined
+            : {
+                result: {
+                  ...V3Host.scope(params),
+                  ...(taken.includes(params.inputId)
+                    ? { status: "accepted", turnId: "t" }
+                    : { status: "missing" }),
+                },
+              };
+        host.answers[method] = ({ sessionId, action }, frame) => {
+          if (unreadable) return v3Error(-32603, "unavailable");
+          if (action.kind === "enqueue") {
+            const first = !enqueued.has(frame.requestId);
+            enqueued.add(frame.requestId);
+            if (first && (!losing || recorded)) {
+              version++;
+              items.push({ ...action.item, createdAt: 2, mine: true, status: "queued" });
+            }
+            if (losing) return undefined;
+          } else if (action.kind !== "read") version++;
+          let token: string | undefined;
+          if (action.kind === "claim") {
+            token = "claim";
+            items[0]!.status = "unconfirmed";
+          }
+          if (action.kind === "resolve") items = items.filter((item) => item.id !== action.id);
+          return {
+            result: {
+              sessionId,
+              hostId: v3HostId,
+              generation: sessionId + "-v1",
+              version,
+              paused,
+              items: sessionId === "work" ? items.map((item) => ({ ...item })) : [],
+              ...(token && { token }),
+            },
+          };
+        };
+      };
+      const drain = () => act(async () => host.drain(settle));
+      const select = async (id: string) => {
+        await act(async () => {
+          hook.result.current.selectSession(id);
+          await host.drain(settle);
+        });
+      };
+      const connect = async () => {
+        prepare();
+        await act(async () => {
+          ws.open();
+          ws.message({
+            type: "auth.ok",
+            device: { id: "device-1" },
+            sessionReadHostId: v3HostId,
+            capabilities: {},
+          });
+          await host.drain(settle);
+        });
+        await select("work");
+      };
+      const change = async (runState: "running" | "idle") => {
+        await act(async () => {
+          host.notify("session-v2/session/status", {
+            subscriptionId: "body",
+            n: ++n,
+            status: { sessionId: "work", runState, pending: { questions: [], approvals: [] } },
+          });
+          host.notify("session-v2/synchronized", { subscriptionId: "body", n: ++n, watermark: 0 });
+          await host.drain(settle);
+        });
+        await drain();
+      };
+      const reconnect = async () => {
+        await act(async () => {
+          ws.close();
+          hook.result.current.reconnectNow();
+          await settle();
+        });
+        ws = FakeWebSocket.instances.at(-1)!;
+        host = new V3Host(ws, true);
+        n = 0;
+        losing = false;
+        await connect();
+      };
+      const draft = new MobileMessageDraft();
+      const picture = {
+        clientId: "picture",
+        file: new File([new Uint8Array([1])], "a.png", { type: "image/png" }),
+      };
+      const refresh = () => {};
+      const send = async () => {
+        let sent!: Promise<void>;
+        await act(async () => {
+          sent = draft.send(hook.result.current.sendChat, "work", refresh, "default");
+          await host.drain(settle);
+        });
+        return { sent };
+      };
+      const verify = () =>
+        act(async () => {
+          const read = draft.verify(hook.result.current.checkDelivery, "session", "work", refresh);
+          await host.drain(settle);
+          await read;
+          draft.reconcile(hook.result.current, "work");
+        });
+      const kept = () => [draft.text, draft.attachments.length, draft.locked];
+      try {
+        await connect();
+        await change("running");
+        draft.edit("while busy");
+        draft.addAttachments([picture]);
+        const { sent } = await send();
+        if (scenario === "queue unreadable") {
+          await sent;
+          // Nothing left the phone, so there is nothing to look up either.
+          expect([enqueued.size, kept(), hook.result.current.notice]).toEqual([
+            0,
+            ["while busy", 1, false],
+            translate("zh", "mobile.notice.queueUnread"),
+          ]);
+          expect(host.reads(receiptOf)).toEqual([]);
+          unreadable = false;
+          await (await send()).sent;
+        } else {
+          expect([enqueued.size, draft.locked]).toEqual([1, true]);
+          paused = !deliveredFirst;
+          holdHistory = deliveredFirst;
+          await reconnect();
+          if (deliveredFirst) {
+            // Claimed before the Session is open again, it could only end unconfirmed.
+            expect(items.map((item) => item.status)).toEqual(["queued"]);
+            holdHistory = false;
+            await drain();
+            await drain();
+          }
+          if (!deliveredFirst) await change("running");
+          await sent;
+          expect(draft.deliveryUncertain).toBe(true);
+          if (scenario === "busy check") {
+            // The check is still waiting when the reader leaves and comes back.
+            holdReceipt = true;
+            let first!: Promise<void>;
+            await act(async () => {
+              first = draft.verify(hook.result.current.checkDelivery, "session", "work", refresh);
+              await host.drain(settle);
+            });
+            await select("other");
+            await select("work");
+            await change("running");
+            let second!: Promise<void>;
+            await act(async () => {
+              second = draft.verify(hook.result.current.checkDelivery, "session", "work", refresh);
+              await host.drain(settle);
+            });
+            holdReceipt = false;
+            await drain();
+            await Promise.all([first, second]);
+          } else await verify();
+          if (deliveredFirst) {
+            expect([taken.length, items, kept()]).toEqual([1, [], ["", 0, false]]);
+            return;
+          }
+          if (scenario === "reply lost") {
+            // The queue has it: one row, nothing in the composer and nothing to resend.
+            expect([enqueued.size, items.length, kept()]).toEqual([1, 1, ["", 0, false]]);
+          } else {
+            expect([enqueued.size, items.length, kept()]).toEqual([1, 0, ["while busy", 1, false]]);
+            await (await send()).sent;
+            expect(enqueued.size).toBe(2);
+          }
+        }
+        await verify();
+        expect([items.length, kept()]).toEqual([1, ["", 0, false]]);
+        const key = items[0]!.inputId;
+        // Same key as the first attempt, and the queued message still runs exactly once.
+        paused = false;
+        version++;
+        await reconnect();
+        await change("idle");
+        expect([taken, items]).toEqual([[key], []]);
+        expect(hook.result.current.turnQueue!.entries).toEqual([]);
+      } finally {
+        await hook.unmount();
+      }
+    },
+  );
 
   test("a failed work open stays with the conversation while browsing Mimi activity and retrying", async () => {
     let mimi = false;

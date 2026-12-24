@@ -85,9 +85,9 @@ test("an unconfirmed message stays in the transcript, is only looked up by its k
   const first = sending(draft);
   first.show();
   await first.lose();
-  expect([draft.text, draft.awaitingReceipt, draft.deliveryUncertain, draft.locked]).toEqual([
+  expect([draft.text, draft.awaiting.length, draft.deliveryUncertain, draft.locked]).toEqual([
     "",
-    true,
+    1,
     false,
     false,
   ]);
@@ -98,12 +98,12 @@ test("an unconfirmed message stays in the transcript, is only looked up by its k
     return status.value;
   };
   await draft.verify(check, "session", "session", refresh);
-  expect(draft.awaitingReceipt).toBe(true);
+  expect(draft.awaiting).toHaveLength(1);
   expect(image.dispose).not.toHaveBeenCalled();
   status.value = "accepted";
   await draft.verify(check, "session", "session", refresh);
   expect(asked).toEqual([first.id, first.id]);
-  expect([draft.awaitingReceipt, draft.text]).toEqual([false, ""]);
+  expect([draft.awaiting.length, draft.text]).toEqual([0, ""]);
   expect(image.dispose).toHaveBeenCalledTimes(1);
   await draft.verify(check, "session", "session", refresh);
   expect(asked).toHaveLength(2);
@@ -116,7 +116,28 @@ test("an answer that arrives before the row is drawn still leaves one copy", asy
   await first.lose();
   expect([draft.deliveryUncertain, draft.holds(first.id)]).toEqual([true, true]);
   expect(first.show()).toBe(true);
-  expect([draft.text, draft.deliveryUncertain, draft.awaitingReceipt]).toEqual(["", false, true]);
+  expect([draft.text, draft.deliveryUncertain, draft.awaiting.length]).toEqual(["", false, 1]);
+});
+
+test("an answer read while the row appears still reaches the message, and a second request reads again", async () => {
+  const draft = new MobileMessageDraft();
+  draft.edit("first");
+  const first = sending(draft);
+  await first.lose();
+  const answers: Array<(status: "unknown" | "rejected") => void> = [];
+  const check = () => new Promise<"unknown" | "rejected">((resolve) => answers.push(resolve));
+  const reads = [draft.verify(check, "session", "session", refresh)];
+  // The reader left and came back, or its row was drawn, before the first read answered.
+  expect(first.show()).toBe(true);
+  reads.push(draft.verify(check, "session", "session", refresh));
+  expect(answers).toHaveLength(1);
+  answers[0]!("unknown");
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(answers).toHaveLength(2);
+  answers[1]!("rejected");
+  await Promise.all(reads);
+  expect([draft.text, draft.awaiting, draft.unsent]).toEqual(["first", [], []]);
 });
 
 test("a refused message comes back to an empty composer with its files and a new key", async () => {
@@ -310,9 +331,9 @@ test("a missing receipt offers the original for a manual resend under its key, n
   expect(asked).toBe(1);
   expect(draft.text).toBe("");
   draft.restore(first.id);
-  expect([draft.text, draft.awaitingReceipt, draft.holds(first.id), draft.unsent]).toEqual([
+  expect([draft.text, draft.awaiting.length, draft.holds(first.id), draft.unsent]).toEqual([
     "first",
-    false,
+    0,
     true,
     [],
   ]);

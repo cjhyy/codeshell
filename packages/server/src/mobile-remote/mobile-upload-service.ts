@@ -167,11 +167,25 @@ export class MobileUploadService {
       throw new Error("Attachments exceed the 20 MiB message limit");
     if (new Set(metadata.map(({ clientId }) => clientId)).size !== metadata.length)
       throw new Error("duplicate attachment clientId");
-    for (const record of this.uploads.values()) {
-      if (record.deviceId === deviceId && record.owner && sameInput(record.owner, owner))
-        throw new Error("attachment uploads already exist for this input");
-    }
-    this.assertCapacity(deviceId, metadata.length);
+    // The phone may never have seen or used its first tickets. The same input
+    // gets new ones for the same files until any of them has been claimed.
+    const previous = [...this.uploads.values()].filter(
+      (record) => record.deviceId === deviceId && record.owner && sameInput(record.owner, owner),
+    );
+    if (
+      previous.length &&
+      (previous.length !== metadata.length ||
+        previous.some(
+          (record) =>
+            record.status === "claimed" ||
+            record.claimAttempts > 0 ||
+            !metadata.some((item) => sameAttachment(record, item)),
+        ))
+    )
+      throw new Error("attachment uploads already exist for this input");
+    this.assertCapacity(deviceId, metadata.length - previous.length);
+    // Each old ticket stops working here; only its file cleanup finishes later.
+    for (const record of previous) void this.expire(record.uploadId, record);
     const binding = { ...owner };
     return metadata.map((item) => this.issue(deviceId, item, binding));
   }

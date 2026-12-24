@@ -1,8 +1,8 @@
 import { useQuickChat } from "./QuickChatSheet";
 import { SessionSearch } from "./SessionSearch";
 import { SessionListRow } from "./SessionListRow";
-import { WorkSessionTranscript, type PendingInputs } from "./WorkSessionTranscript";
-import { sessionQueueView } from "./room-queue-view";
+import { WorkSessionTranscript, type ShowLatest } from "./WorkSessionTranscript";
+import { useSessionDelivery } from "./session-delivery";
 import { MobilePushSettings, useNotificationOpen } from "./MobilePushSettings";
 import Feather from "@expo/vector-icons/Feather";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -58,7 +58,6 @@ import { forgetPairedDisplay, usePairedDisplay } from "./use-paired-display";
 import { PanelsTool } from "./PanelsTool";
 import { NativeTerminal, terminalInProject } from "./NativeTerminal";
 import { ChatImageScope } from "./ChatImage";
-import { type TranscriptRow } from "./ChatItemView";
 import { AccountScreen } from "./AccountScreen";
 import { ChatSettings, SessionGoal, modelRoute, NATIVE_PREFIX } from "./ChatSettings";
 import {
@@ -176,7 +175,7 @@ export function RemoteScreen({
     pendingAuthority?: string;
     project?: MobileProjectMeta | null;
   }>();
-  const chatList = useRef<FlatList<TranscriptRow>>(null);
+  const latestMessage: ShowLatest = useRef(null);
 
   const drafts = useRef(new Map<string, MobileMessageDraft>());
   useEffect(() => {
@@ -957,7 +956,7 @@ export function RemoteScreen({
                       app.historyLoadingEarlier
                     }
                     onPress={() => {
-                      chatList.current?.scrollToOffset({ offset: 0, animated: false });
+                      latestMessage.current?.();
                       app.reloadHistory?.();
                     }}
                   >
@@ -1039,7 +1038,7 @@ export function RemoteScreen({
             <ChatImageScope api={api} cwd={panelCwd} id={sessionId}>
               <ChatView
                 api={api}
-                list={chatList}
+                latest={latestMessage}
                 key={selection?.viewKey ?? selection?.id ?? sessionId}
                 app={app}
                 sessionId={sessionId}
@@ -1782,7 +1781,7 @@ function SessionList({
 
 function ChatView({
   api,
-  list,
+  latest,
   app,
   sessionId,
   draftKey,
@@ -1805,9 +1804,8 @@ function ChatView({
   onSettings: () => void;
   onPlugins: () => void;
   onGoal: () => void;
-  list: React.RefObject<FlatList<TranscriptRow> | null>;
+  latest: ShowLatest;
 }) {
-  // Offset zero is the live tail, even before variable-height Markdown rows are measured.
   const read = app.workSessionRead;
   const selectedRead = read?.selection?.sessionId === sessionId ? read.selection : undefined;
   // Only enrich selectable connections after a session-scoped catalog read.
@@ -1822,7 +1820,6 @@ function ChatView({
       app.nativeModelCatalog?.sessionId === sessionId &&
       app.nativeModelCatalog.connections.length > 0,
   );
-  const lastTurn = selectedRead?.phase === "ready" ? selectedRead.session?.turns.at(-1) : undefined;
   // Run state comes from the Session's structured status, never from text.
   const running = workRunning(selectedRead);
   const { t } = usePhoneLanguage();
@@ -1833,62 +1830,16 @@ function ChatView({
     (a) => !a.roomId && (!a.sessionId || a.sessionId === sessionId),
   );
 
-  const optimistic = selectedRead?.session?.optimistic;
-  useLayoutEffect(() => {
-    if (composer.project(new Set(optimistic?.map((input) => input.clientMessageId))))
-      refreshDraft();
-  }, [composer, composer.sending, composer.deliveryUncertain, optimistic, refreshDraft]);
-
-  useEffect(() => {
-    if (composer.reconcile(app, sessionId)) refreshDraft();
-  }, [
-    composer,
-    app.chat,
-    app.turnQueue,
-    app.activeSessionId,
+  const { inputs, send } = useSessionDelivery({
+    app,
     sessionId,
-    refreshDraft,
-    composer.sending,
-    composer.unsent.length,
-  ]);
-
-  useEffect(() => {
-    if (online && lastTurn && lastTurn.status !== "inProgress")
-      void composer.verify(app.checkDelivery, "session", sessionId, refreshDraft);
-  }, [
+    selection: selectedRead,
     composer,
-    composer.deliveryUncertain,
-    composer.awaitingReceipt,
+    refreshDraft,
     online,
-    lastTurn?.turnId,
-    lastTurn?.status,
-    sessionId,
-    app.checkDelivery,
-    refreshDraft,
-  ]);
-
-  const queued = sessionQueueView(app, sessionId)?.entries;
-  const inputs: PendingInputs = {
-    elsewhere: (id, status) =>
-      composer.holds(id) ||
-      (status === "unknown" && !!queued?.some((entry) => entry.clientMessageId === id)),
-    ...(online &&
-      composer.awaitingReceipt && {
-        verify: () => void composer.verify(app.checkDelivery, "session", sessionId, refreshDraft),
-      }),
-  };
-
-  const send = () => {
-    list.current?.scrollToOffset({ offset: 0, animated: false });
-    return composer.send(
-      app.sendChat,
-      sessionId,
-      refreshDraft,
-      app.permissionMode,
-      "session",
-      draftKey,
-    );
-  };
+    draftKey,
+    latest,
+  });
 
   return (
     <KeyboardAvoidingBox style={{ flex: 1 }}>
@@ -1902,6 +1853,7 @@ function ChatView({
         read={read}
         selection={selectedRead}
         inputs={inputs}
+        latest={latest}
         openSubagent={
           app.subagents ? (item) => app.subagents?.open(sessionId, item.itemId) : undefined
         }

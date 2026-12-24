@@ -42,6 +42,8 @@ type Submitted = Pick<
   unsent?: "rejected" | "missing";
 };
 
+type CheckDelivery = NonNullable<RemoteApp["checkDelivery"]>;
+
 const newInputId = () =>
   globalThis.crypto?.randomUUID?.() ??
   "mobile-input-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2);
@@ -71,7 +73,8 @@ export class MobileMessageDraft {
   private deliveryObserved = false;
   /** The composer holds a message the Host has no record of, to resend under its key. */
   private retry?: { id: string; intent: Intent };
-  private checking?: string;
+  /** Messages being looked up, with the newest request made while the read was out. */
+  private readonly checking = new Map<string, CheckDelivery | undefined>();
   private flight?: {
     id?: string;
     intent: Intent;
@@ -104,8 +107,8 @@ export class MobileMessageDraft {
   }
 
   /** Messages in the transcript whose delivery only a read of the original receipt can settle. */
-  get awaitingReceipt(): boolean {
-    return this.submitted.some((message) => message.unknown && !message.unsent);
+  get awaiting(): readonly Submitted[] {
+    return this.submitted.filter((message) => message.unknown && !message.unsent);
   }
 
   /**
@@ -208,6 +211,28 @@ export class MobileMessageDraft {
     this.forget(message);
   }
 
+  /**
+   * One read per message at a time. A request made meanwhile reads once more
+   * when the first answers nothing: that read can belong to a connection or a
+   * selection the reader has left since.
+   */
+  private async read(check: CheckDelivery, kind: "room" | "session", id: string, message: string) {
+    if (this.checking.has(message)) {
+      this.checking.set(message, check);
+      return "unknown";
+    }
+    try {
+      for (let next: CheckDelivery | undefined = check; next; next = this.checking.get(message)) {
+        this.checking.set(message, undefined);
+        const status = await next(kind, id, message);
+        if (status !== "unknown") return status;
+      }
+      return "unknown";
+    } finally {
+      this.checking.delete(message);
+    }
+  }
+
   /** Called on terminal output or reconnect. The transcript only triggers the read. */
   async verify(
     check: RemoteApp["checkDelivery"],
@@ -216,34 +241,31 @@ export class MobileMessageDraft {
     refresh: () => void,
   ) {
     for (const message of check ? this.submitted.filter((entry) => entry.unknown) : []) {
-      if (message.unsent || this.checking === message.id || this.flight?.shown === message)
-        continue;
-      this.checking = message.id;
-      try {
-        const status = await check!(kind, id, message.id);
-        if (status === "unknown" || !this.submitted.includes(message)) continue;
-        this.settle(message, status);
-        refresh();
-      } finally {
-        if (this.checking === message.id) this.checking = undefined;
-      }
+      if (message.unsent || this.flight?.shown === message) continue;
+      const status = await this.read(check!, kind, id, message.id);
+      if (status === "unknown" || !this.submitted.includes(message) || message.unsent) continue;
+      this.settle(message, status);
+      refresh();
     }
     const original = this.uncertain;
-    if (!check || !original || this.sending || this.checking === original.id) return;
-    this.checking = original.id;
-    try {
-      const status = await check(kind, id, original.id);
-      if (this.uncertain !== original || status === "unknown") return;
-      if (status === "accepted") this.clearDelivered();
-      else {
-        this.uncertain = undefined;
-        // Keep the idempotence key even if a delayed reservation races a negative lookup.
-        if (status === "missing") this.retry = original;
-      }
+    if (!check || !original || this.sending) return;
+    const status = await this.read(check, kind, id, original.id);
+    if (status === "unknown") return;
+    if (this.uncertain !== original) {
+      // Its transcript row appeared during the read and took it out of the composer.
+      const shown = this.awaiting.find((message) => message.id === original.id);
+      if (!shown) return;
+      this.settle(shown, status);
       refresh();
-    } finally {
-      if (this.checking === original.id) this.checking = undefined;
+      return;
     }
+    if (status === "accepted") this.clearDelivered();
+    else {
+      this.uncertain = undefined;
+      // Keep the idempotence key even if a delayed reservation races a negative lookup.
+      if (status === "missing") this.retry = original;
+    }
+    refresh();
   }
 
   get empty(): boolean {
@@ -341,8 +363,10 @@ export class MobileMessageDraft {
     // and no input receipt exists yet.
     const messageId = this.sending ? undefined : (this.uncertain?.id ?? this.retry?.id);
     const selectedId = kind === "room" ? app.activeRoomId : app.activeSessionId;
-    const missing = this.submitted.filter((message) => message.unsent === "missing");
-    if ((!messageId && !missing.length) || selectedId !== id) return false;
+    const open = this.submitted.filter(
+      (message) => message.unsent === "missing" || (message.unknown && !message.unsent),
+    );
+    if ((!messageId && !open.length) || selectedId !== id) return false;
     const target = app.turnQueue?.target;
     const targetId = target?.kind === "room" ? target.roomId : target?.sessionId;
     if (target?.kind !== kind || targetId !== id) return false;
@@ -355,7 +379,7 @@ export class MobileMessageDraft {
         entry.ownDevice && (shared || entry.status !== "uncertain") ? [entry.clientMessageId] : [],
       ),
     );
-    const queued = missing.filter((message) => listed.has(message.id));
+    const queued = open.filter((message) => listed.has(message.id));
     for (const message of queued) this.forget(message);
     if (!messageId || !listed.has(messageId)) return queued.length > 0;
     this.clearDelivered();

@@ -1,5 +1,6 @@
 import type { MobileTurnQueueState } from "@cjhyy/code-shell-core";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { MobileInputNotSent } from "./mobileSessionReads.js";
 import { SessionQueue, type QueueItem, type QueueSnapshot, type SessionClient } from "../session/client.js";
 
 type Delivery = "delivered" | "unconfirmed";
@@ -7,8 +8,13 @@ type Binding = { queue: SessionQueue; state: QueueSnapshot };
 type WorkQueue = {
   state?: QueueSnapshot;
   display?: MobileTurnQueueState;
-  /** `resend`: a person is sending a missing message again under its own key. */
-  enqueue(sessionId: string, key: string, text: string, input: object, resend?: boolean): Promise<boolean>;
+  /**
+   * Read the queue and return the one call that adds this message to it, or
+   * nothing when the Host has no queue. A rejection means nothing was sent.
+   * `resend`: a person is sending a missing message again under its own key.
+   */
+  prepare(sessionId: string, key: string, text: string, input: object, resend?: boolean):
+    Promise<(() => Promise<void>) | undefined>;
   edit(action: (queue: SessionQueue) => Promise<void>): void;
   clear(): void;
 };
@@ -84,17 +90,17 @@ export function useSessionQueue(
     return () => clearInterval(timer);
   }, [bound, sessionId, busy, revision, client, submitting]);
 
-  async function enqueue(id: string, key: string, text: string, input: object, resend = false) {
+  async function prepare(id: string, key: string, text: string, input: object, resend = false) {
     const queue = current.current;
     if (!queue || queue.sessionId !== id || latest.current.sessionId !== id)
-      throw Error("Session queue unavailable");
+      throw new MobileInputNotSent("mobile.notice.selectionChanged");
     if (!queue.state) await queue.refresh();
     if (queue !== current.current || queue.sessionId !== latest.current.sessionId)
-      throw Error("Selection changed");
-    if (queue.unsupported) return false;
-    await queue.enqueue(
-      { id: key, inputId: key, text, payload: JSON.parse(JSON.stringify(input)) }, undefined, resend);
-    return true;
+      throw new MobileInputNotSent("mobile.notice.selectionChanged");
+    if (queue.unsupported) return;
+    if (!queue.state) throw new MobileInputNotSent("mobile.notice.queueUnread");
+    const item = { id: key, inputId: key, text, payload: JSON.parse(JSON.stringify(input)) };
+    return () => queue.enqueue(item, undefined, resend);
   }
   function edit(action: (queue: SessionQueue) => Promise<void>) {
     if (!bound || bound.queue !== current.current || bound.state !== bound.queue.state) return failed();
@@ -105,5 +111,5 @@ export function useSessionQueue(
     const ids = bound?.state.items.filter(i => i.status !== "unconfirmed").map(i => i.id) ?? [];
     edit(async q => { for (const id of ids) await q.cancel(id); });
   }
-  return { state: bound?.state, display, enqueue, edit, clear };
+  return { state: bound?.state, display, prepare, edit, clear };
 }
