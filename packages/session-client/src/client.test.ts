@@ -1542,6 +1542,30 @@ test("a failed retry cannot erase a prior uncertain delivery; reconnect only ask
   expect(s.state.optimistic.map((i) => i.status)).toEqual(["accepted"]);
 });
 
+test.each([
+  ["missing", "not_sent", []],
+  ["unknown", undefined, ["unknown"]],
+  ["unreadable", undefined, ["unknown"]],
+] as const)(
+  "invalid parameters free the input only on the Host's own record (%s)",
+  async (record, delivery, left) => {
+    const w = new Wire(),
+      c = await setup(w),
+      s = await c.open("s");
+    w.handlers["sessions/submitInput"] = () => {
+      throw Object.assign(Error("invalid"), { code: -32602 });
+    };
+    w.handlers["sessions/getInputReceipt"] = () => {
+      if (record === "unreadable") throw Object.assign(Error("busy"), { code: -32603 });
+      return { ...key, status: record };
+    };
+    const error = await c.submitInput(input).catch((e) => e);
+    expect([error.code, error.delivery]).toEqual([-32602, delivery]);
+    expect(s.state.optimistic.map((i) => i.status)).toEqual([...left]);
+    expect(w.requests("sessions/submitInput")).toHaveLength(1);
+  },
+);
+
 test.each(["receipt", "history"])(
   "a late not_sent cannot remove earlier %s evidence",
   async (evidence) => {
@@ -2020,11 +2044,51 @@ test("only a posted operation with unknown delivery is checked on reconnect", as
   expect(c.retryInput(key)).toBeUndefined();
   expect(c.retryInput(other)).toEqual(other);
   c.revoke("other");
-  expect(c.localInputs("other", "p")).toEqual([]);
+  // Refused access must not swallow text that was never sent, nor send it.
+  expect(c.localInputs("other", "p").map((i) => i.status)).toEqual(["unsent"]);
   expect(() => c.stageInput(other)).toThrow();
   await c.connect(new Wire(), "new-access");
   expect(c.localInputs("s", "p")).toEqual([]);
 });
+
+test.each(["submit", "lookup", "notice"])(
+  "a Session refused by a %s keeps the unanswered message and drops the rest",
+  async (from) => {
+    const w = new Wire(),
+      c = await setup(w);
+    await c.open("s");
+    w.handlers["sessions/submitInput"] = (p) => ({
+      receipt: { ...accepted, inputId: p.inputId, operationId: p.operationId },
+    });
+    await c.submitInput({ ...input, inputId: "done", operationId: "done" });
+    const refuse = () => {
+      throw Object.assign(Error("refused"), { code: -32010 });
+    };
+    w.handlers["sessions/submitInput"] = refuse;
+    w.handlers["sessions/getInputReceipt"] = refuse;
+    if (from === "submit")
+      await expect(c.submitInput(input)).rejects.toMatchObject({ code: -32010 });
+    else {
+      const staged = c.stageInput(input);
+      staged.posted();
+      if (from === "notice") c.revoke("s");
+      staged.unknown();
+    }
+    await tick();
+    expect(c.isRevoked("s")).toBe(true);
+    expect(c.current).toBeUndefined();
+    const rows = () => c.localInputs("s", "p").map((i) => [i.clientMessageId, i.status]);
+    expect(rows()).toEqual([[input.inputId, "unknown"]]);
+    const submits = w.requests("sessions/submitInput").length;
+    // Asked again once access is back, and never sent again on its own.
+    const next = new Wire();
+    next.handlers["sessions/getInputReceipt"] = () => accepted;
+    await c.connect(next, "device");
+    expect(rows()).toEqual([[input.inputId, "accepted"]]);
+    expect(next.requests("sessions/submitInput")).toHaveLength(0);
+    expect(w.requests("sessions/submitInput")).toHaveLength(submits);
+  },
+);
 
 test("a narrower project scope drops open, cached and pending work without blocking a later grant", async () => {
   const w = new Wire(),

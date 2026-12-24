@@ -98,6 +98,8 @@ export class LocalInputError extends Error {
 }
 
 export class MobileInputNotSent extends LocalInputError {}
+/** The Host looked and has no record of this input: it can go again under its key. */
+export class MobileInputNotRegistered extends MobileInputNotSent {}
 
 const errorCode = (error: unknown) =>
   error && typeof error === "object" && "code" in error ? error.code : undefined;
@@ -834,6 +836,10 @@ export class MobileSessionReads {
       if (notSent(error)) {
         this.forgetInput(inputId);
         throw new MobileInputNotSent("mobile.notice.sendConnectionChanged");
+      }
+      if (code !== -32602 && (error as { delivery?: unknown } | null)?.delivery === "not_sent") {
+        this.forgetInput(inputId);
+        throw new MobileInputNotRegistered("mobile.notice.inputNotRegistered");
       }
       if (code === -32602 || code === sessionInputConflict) this.forgetInput(inputId);
       throw error;

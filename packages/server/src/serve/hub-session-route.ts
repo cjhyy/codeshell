@@ -58,7 +58,8 @@ export async function routeHubSessionInput(
     pending(1);
     const answered = receipt
       .then((receipt) => reply({ result: { receipt } }))
-      .catch(fail)
+      // The worker may have it: no code here may read as a refusal.
+      .catch(() => fail(undefined))
       .finally(() => pending(-1));
     await Promise.race([handedOff, answered]);
   } catch (error) {
