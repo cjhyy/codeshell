@@ -544,7 +544,9 @@ function CcModeDialog({
 export function DesktopApproval({ approval, app }: { approval: PendingApproval; app: RemoteApp }) {
   if (approval.roomId && approval.questions && approval.questions.length > 1)
     return <DesktopAskQuestions approval={approval} app={app} />;
-  return <DesktopApprovalCard approval={approval} app={app} />;
+  // Kept from before a disconnect: readable, but not answerable until confirmed.
+  const shown = approval.offline ? { ...app, status: "offline" as const } : app;
+  return <DesktopApprovalCard approval={approval} app={shown} />;
 }
 
 /** A model question's live countdown with 一直等; other requests show a fixed deadline. */

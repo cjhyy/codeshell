@@ -215,6 +215,18 @@ describe("MobileUploadService", () => {
     service.begin("device-b", photo);
   });
 
+  test("a device authorized again can upload; its earlier tickets stay gone", async () => {
+    const service = makeService();
+    await service.ready();
+    const photo = { clientId: "photo", name: "a.png", mime: "image/png", size: PNG.length };
+    const old = service.begin("device-a", photo);
+    await service.revokeDevice("device-a");
+    expect(() => service.begin("device-a", photo)).toThrow("revoked");
+    service.restoreDevice("device-a");
+    expect(() => service.claim("device-a", old.uploadId)).toThrow();
+    expect(service.begin("device-a", photo).uploadId).not.toBe(old.uploadId);
+  });
+
   test("revocation fences preparation immediately and waits until no late spool can be created", async () => {
     const service = makeService();
     await service.ready();

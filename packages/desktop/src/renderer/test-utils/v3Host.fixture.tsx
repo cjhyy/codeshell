@@ -162,7 +162,9 @@ export async function host(sessions: Record<string, Frame[]>, page?: number) {
     profile: "desktop",
     historyTurns: 80,
     clock: {
-      schedule() {
+      schedule(ms: number) {
+        // A failed view plans one spaced read of its own; anything sooner is polling.
+        if (ms > 1500) return () => {};
         throw Error("Unexpected polling");
       },
     },

@@ -21,6 +21,13 @@ breaking.
 
 ### Fixed
 
+- A background task that asks for approval after its turn ended no longer makes the whole session show "Session record needs recovery" and hides the buttons. The approval can be answered in the chat, and one request that cannot be located no longer affects the others.
+- Approvals of Claude Code tasks stay up until you answer them. Claude Code used to drop them after 60 seconds and ask again, over and over. The same limit also cut off CodeShell tools that ran longer than a minute in Claude Code sessions.
+- A background task whose approvals nobody answers stops after ten minutes in total, also when it asked several times. Stopping the current turn no longer withdraws approvals of background tasks or counts them as refused.
+- A session that failed to load tries again by itself. The recovery notice only appears when the record really is incomplete, and the reason of a failed load is written to the log.
+- Losing the connection no longer clears the phone. The open session, its messages, the text being written, the draft and waiting approvals stay on screen and are replaced once new content has arrived. Before, a dropped connection returned to the home page. Approvals can be answered again after the computer confirms them.
+- A phone signed in with the account stays the same device when its ten-minute access ran out in the background or the computer restarted. Signing out or revoking it still ends that identity.
+- Approval records show the command. Dangerous commands from Claude Code and Codex are rated high risk, like CodeShell's own.
 - Switching sessions no longer shows "Reading this session's model" or holds back your message while the runtime's options are read again.
 - Pausing or resuming a goal is recorded as such instead of "Goal updated". Goal records take one line; click to read the full goal.
 - Claude Code and Codex tasks in the conversation open their task page again. A running task shows its status once, in the background task list, instead of twice.

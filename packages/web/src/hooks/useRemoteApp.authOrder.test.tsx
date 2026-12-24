@@ -227,7 +227,11 @@ async function mount(
                 projectId,
                 directoryVersion: 1,
                 sessions: [
-                  { ...workRow(sessionId), pendingApprovals: hook.result.current.approvals.length },
+                  {
+                    ...workRow(sessionId),
+                    pendingApprovals: hook.result.current.approvals.filter((a) => !a.offline)
+                      .length,
+                  },
                 ],
               };
       await send(index, { type: "session.v2.reply", requestId: request.requestId, result });
@@ -325,7 +329,8 @@ describe("useRemoteApp when auth.ok arrives before the authenticating render's e
       expect(f.hook.result.current.approvals.map((a) => a.requestId)).toEqual(["old"]);
       const oldList = f.lists(0)[0];
       await f.reconnect();
-      expect(f.hook.result.current.approvals).toEqual([]);
+      // Still readable while offline, without any authority to answer it.
+      expect(f.hook.result.current.approvals).toMatchObject([{ requestId: "old", offline: true }]);
       await f.connect(1);
       // Late frames of the lost socket: an approval and the reply to its list request.
       await f.send(0, approval("sample-0", "late"), {

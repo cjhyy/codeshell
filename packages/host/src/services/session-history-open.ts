@@ -33,6 +33,8 @@ export async function openSessionHistory(options: {
   subagents?: SessionLiveSource["subagents"];
   context: SessionHistoryReadTrust;
   params: unknown;
+  /** Diagnostics only: requests waiting for an answer that this page cannot offer. */
+  log?(event: string, data: Record<string, unknown>): void;
   read(command: Command): Promise<SessionHistoryReadReply<Command>>;
 }) {
   const { authority, service, decisions, context, params } = options;
@@ -102,6 +104,10 @@ export async function openSessionHistory(options: {
     if (reply.status === "sourceFailed" && reply.cause === "busy") throw changed();
     const answer = sessionHistoryReply(command, reply);
     if ("result" in answer) {
+      const { pending } = answer.result;
+      const offered = pending.questions.length + pending.approvals.length;
+      if (offered < waiters.length)
+        options.log?.("pending.unlocated", { sessionId, waiting: waiters.length, offered });
       // History storage is never the authority for a running child.
       delete answer.result.pending.subagents;
       if (controls) answer.result.pending.subagents = controls;

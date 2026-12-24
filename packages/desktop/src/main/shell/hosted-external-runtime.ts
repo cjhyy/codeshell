@@ -127,7 +127,7 @@ export function bindHostedExternalRuntime(
                   }
                 },
               ),
-              cancelApprovals: (id) => approvals.cancelSession(id),
+              cancelApprovals: (id, options) => approvals.cancelSession(id, options),
             },
             nativePolicy: {
               ...nativeRuntimePolicy,

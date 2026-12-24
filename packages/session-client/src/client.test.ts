@@ -63,6 +63,7 @@ class Wire implements SessionTransport {
   calls: { method: string; params: any }[] = [];
   timers = new Set<() => void>();
   retries: number[] = [];
+  waits: number[] = [];
   clock = {
     schedule: (ms: number, f: () => void) => {
       if (ms < 1500) {
@@ -70,7 +71,7 @@ class Wire implements SessionTransport {
         queueMicrotask(f);
         return () => {};
       }
-      expect(ms).toBe(1500);
+      if (ms !== 1500) this.waits.push(ms);
       this.timers.add(f);
       return () => {
         this.timers.delete(f);
@@ -505,6 +506,42 @@ test("loading, unpublished, first publication, empty and failure are distinct", 
   await expect(s.refresh()).rejects.toThrow();
   expect(c.current).toBeUndefined();
   await expect(c.open("s")).rejects.toThrow();
+});
+test("a failed view reads again by itself, keeps showing the failure, and stops once it recovers", async () => {
+  const w = new Wire(),
+    c = await setup(w);
+  w.handlers["sessions/open"] = () => {
+    throw error(-32603);
+  };
+  await expect(c.open("s")).rejects.toThrow();
+  const s = c.current!;
+  const phases = new Set<string>();
+  c.observe(() => phases.add(s.state.phase));
+  for (let i = 0; i < 4; i++) {
+    w.fire();
+    await tick();
+  }
+  expect([...phases]).toEqual(["failed"]);
+  expect(w.waits).toEqual([2000, 5000, 15_000, 30_000, 30_000]);
+  delete w.handlers["sessions/open"];
+  w.fire();
+  await tick();
+  expect(s.state.phase).toBe("ready");
+  expect(s.state.error).toBeUndefined();
+  expect(s.state.pending).toBeDefined();
+  expect(w.timers.size).toBe(0);
+  c.dispose();
+});
+test("a failure that asking again cannot change is not repeated", async () => {
+  const w = new Wire(),
+    c = await setup(w);
+  w.handlers["sessions/open"] = () => {
+    throw error(-32023);
+  };
+  await expect(c.open("s")).rejects.toThrow();
+  expect(c.current?.state.phase).toBe("failed");
+  expect(w.timers.size).toBe(0);
+  c.dispose();
 });
 test("directory-only push polls once per foreground interval, never overlapping, and refreshes pending", async () => {
   const w = new Wire();
@@ -1312,8 +1349,44 @@ test("a permanently truncated preview tracks UTF-16 offsets and UTF-8 bytes afte
   expect(s.state.items[0]).toMatchObject({
     text: { text: "A", truncated: true, totalLength: 12, utf16Length: 8 },
   });
+  // A lost connection keeps the live text on screen; the next read replaces it.
   w.receiver.disconnected();
+  expect(s.state.items[0]).toMatchObject({ text: { utf16Length: 8 } });
+  await c.connect(w, "device");
   expect(s.state.items[0]).toEqual(preview);
+});
+test("a disconnect and a replaced stream keep the shown turns until the next read lands", async () => {
+  const w = new Wire(),
+    c = await setup(w);
+  w.handlers["sessions/open"] = () => ({ ...opened, turns: [{ ...turn, items: [item] }] });
+  const s = await c.open("s");
+  const shown = s.state.items.map((i) => i.itemId);
+  expect(shown.length).toBeGreaterThan(0);
+  w.receiver.disconnected();
+  expect(s.state).toMatchObject({ phase: "ready", pending: undefined });
+  expect(s.state.items.map((i) => i.itemId)).toEqual(shown);
+  // The Host no longer serves this stream: the page is opened again.
+  const again = deferred<unknown>();
+  w.handlers["sessions/changes"] = () => ({ reset: true, watermark: 9 });
+  w.handlers["sessions/open"] = () => again.promise;
+  const back = c.connect(w, "device");
+  await tick();
+  expect(s.state).toMatchObject({ phase: "ready", syncing: true });
+  expect(s.state.items.map((i) => i.itemId)).toEqual(shown);
+  // The network drops once more before the answer. Still nothing is lost.
+  w.receiver.disconnected();
+  again.resolve(opened);
+  await back.catch(() => {});
+  expect(s.state.items.map((i) => i.itemId)).toEqual(shown);
+  w.handlers["sessions/open"] = () => ({
+    ...opened,
+    incarnation: "next",
+    turns: [{ ...turn, items: [{ ...item, itemId: "new" }] }],
+  });
+  await c.connect(w, "device");
+  expect(s.state.items.map((i) => i.itemId)).toEqual(["new"]);
+  c.unbind();
+  expect(s.state.items).toEqual([]);
 });
 test("unchanged polls do not trigger renders or invalidate current authority", async () => {
   const w = new Wire();

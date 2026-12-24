@@ -30,8 +30,14 @@ export interface ApprovalRequestOptions {
    * as not approved with failure `cancelled`; one still queued is never shown.
    */
   signal?: AbortSignal;
-  /** The tool call asking, stamped by its executor; history links the prompt to it. */
-  origin?: { toolCallId?: string };
+  /** Who asks, stamped by the executor; history links the prompt to it. */
+  origin?: {
+    toolCallId?: string;
+    /** The run that started the asker, when it can outlive that run. */
+    runId?: string;
+    /** The asker does not belong to the active run: stopping a run leaves the prompt up. */
+    detached?: boolean;
+  };
 }
 
 /** The result of a request its asker withdrew. */
@@ -2232,7 +2238,9 @@ export class PermissionClassifier {
   }
 
   private assessRisk(toolName: string, args: Record<string, unknown>): "low" | "medium" | "high" {
-    if (toolName === "Bash" && this.isDangerousCommand(args)) return "high";
+    // Whatever the tool is called ("Claude Code Bash", "Codex command"), a
+    // command is judged by what it does.
+    if (typeof args.command === "string" && this.isDangerousCommand(args)) return "high";
     if (["Write", "Edit"].includes(toolName)) return "medium";
     if (toolName === "Bash") return "medium";
     if (toolName === "Panel") return args.action === "invoke" ? "medium" : "low";

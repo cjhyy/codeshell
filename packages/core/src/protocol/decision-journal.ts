@@ -25,6 +25,18 @@ export function decisionSurface(value: unknown): DecisionSurface | undefined {
   return SURFACES.find((surface) => surface === value);
 }
 
+/** Arguments that say what a call acts on, most telling first. */
+const TARGETS = ["command", "file_path", "path", "url", "pattern", "query"];
+
+/** The recorded text of a request: its description, and what it acts on if that is not in it. */
+function recordedAction({ description, args }: ApprovalRequest): string {
+  const target = TARGETS.map((key) => args?.[key]).find(
+    (value): value is string => typeof value === "string" && value.trim() !== "",
+  );
+  if (!target || description.includes(target)) return description;
+  return description ? `${target}\n\n${description}` : target;
+}
+
 /** What the asking tool call is, when its executor said so. */
 export type DecisionOrigin = { toolCallId?: string };
 
@@ -91,7 +103,7 @@ export class DecisionJournal {
       type: "approval_requested",
       requestId,
       toolName: request.toolName,
-      action: request.description,
+      action: recordedAction(request),
       risk: request.riskLevel,
       ...(link.agentId && { agentId: link.agentId }),
       ...(link.toolCallId ? { toolCallId: link.toolCallId } : {}),

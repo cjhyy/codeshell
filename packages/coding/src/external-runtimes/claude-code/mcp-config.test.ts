@@ -1,3 +1,4 @@
+import { DRIVE_APPROVAL_WAIT_LIMIT_MS } from "../../tools/drive-agent-permissions.js";
 import { afterEach, describe, expect, test } from "bun:test";
 import { readFileSync, statSync } from "node:fs";
 import { FIRST_PHASE_EXPOSURE } from "@cjhyy/code-shell-core/extension";
@@ -25,12 +26,18 @@ afterEach(() => {
 describe("claude-code MCP config", () => {
   test("declares an HTTP server with a bearer Authorization header", () => {
     const config = JSON.parse(buildClaudeMcpConfig({ bridge })) as {
-      mcpServers: Record<string, { type: string; url: string; headers: Record<string, string> }>;
+      mcpServers: Record<
+        string,
+        { type: string; url: string; headers: Record<string, string>; timeout: number }
+      >;
     };
     const server = config.mcpServers[CLAUDE_MCP_SERVER_NAME]!;
     expect(server.type).toBe("http");
     expect(server.url).toBe("http://127.0.0.1:4242/mcp");
     expect(server.headers.Authorization).toBe("Bearer TOKEN-VALUE");
+    // Claude Code drops an HTTP call after 60 s by default. A person may need
+    // longer to answer an approval than any limit CodeShell sets itself.
+    expect(server.timeout).toBeGreaterThan(DRIVE_APPROVAL_WAIT_LIMIT_MS);
   });
 
   test("points only at loopback", () => {

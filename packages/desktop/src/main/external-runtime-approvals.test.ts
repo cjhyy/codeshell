@@ -343,6 +343,22 @@ describe("ExternalRuntimeApprovals", () => {
     });
   });
 
+  test("stopping a turn keeps a background worker's prompt; ending the session does not", async () => {
+    const { window } = fakeWindow(1);
+    const approvals = router([window]);
+    const worker = approvals.request("sess-1", request, {
+      signal: new AbortController().signal,
+      detached: true,
+    });
+    const own = approvals.request("sess-1", request);
+    approvals.cancelSession("sess-1", { keepDetached: true });
+    await expect(own).resolves.toMatchObject({ approved: false });
+    expect(approvals.pendingCount).toBe(1);
+    approvals.cancelSession("sess-1");
+    await expect(worker).resolves.toMatchObject({ approved: false });
+    expect(approvals.pendingCount).toBe(0);
+  });
+
   test("reload recovery returns only the owning window's truly unresolved requests", async () => {
     const owner = fakeWindow(1);
     const other = fakeWindow(2);

@@ -69,6 +69,8 @@ describe("createDrivePermissionGate", () => {
         reason: "Requested by background task «Fix login test» (DriveAgent worker).",
         // Aborted when the ask stops being awaited, so its prompt is withdrawn.
         signal: expect.any(AbortSignal),
+        // Stopping the turn that launched it does not withdraw it.
+        detached: true,
       },
     ]);
     expect(gate.snapshot()).toEqual({});
@@ -133,6 +135,56 @@ describe("createDrivePermissionGate", () => {
     expect(blocked).toEqual(["an approval for WebFetch went unanswered for 1 min"]);
     expect(gate.snapshot()).toEqual({ permissionDenials: 1, blocked: "permission" });
     expect(changes).toBeGreaterThanOrEqual(2);
+  });
+
+  it("counts the wait across asks the worker dropped, until somebody answers", async () => {
+    let time = 0;
+    const blocked: string[] = [];
+    let answer: ((decision: { approved: boolean }) => void) | undefined;
+    const gate = createDrivePermissionGate({
+      title: "t",
+      mode: "default",
+      requestApproval: () => new Promise((resolve) => (answer = resolve)),
+      onBlocked: (reason) => blocked.push(reason),
+      approvalWaitLimitMs: 60_000,
+      now: () => time,
+    });
+    const dropped = async (ms: number) => {
+      const caller = new AbortController();
+      const ask = gate.decide(bash, caller.signal);
+      time += ms;
+      caller.abort();
+      expect((await ask).approved).toBe(false);
+    };
+    await dropped(50_000);
+    // An answer, whichever way, shows that somebody is there.
+    const answered = gate.decide(bash);
+    answer!({ approved: true });
+    expect(await answered).toEqual({ approved: true });
+    await dropped(50_000);
+    expect(blocked).toEqual([]);
+    await dropped(9_980);
+    expect(gate.denials()).toEqual([]);
+    // 20 ms are left of the minute.
+    expect((await gate.decide(bash)).approved).toBe(false);
+    expect(blocked).toEqual(["an approval for Bash went unanswered for 1 min"]);
+  });
+
+  it("does not take a cancelled prompt for a refusal by the user", async () => {
+    const gate = createDrivePermissionGate({
+      title: "t",
+      mode: "default",
+      requestApproval: async () => ({ approved: false, failure: "cancelled", reason: "cancelled" }),
+      onBlocked: () => {
+        throw new Error("must not block");
+      },
+    });
+    for (let i = 0; i < DRIVE_MAX_CONSECUTIVE_DENIALS + 1; i++)
+      expect(await gate.decide(bash)).toEqual({
+        approved: false,
+        reason: "The permission request was cancelled.",
+      });
+    expect(gate.denials()).toEqual([]);
   });
 
   it("fails closed when the approval path throws", async () => {

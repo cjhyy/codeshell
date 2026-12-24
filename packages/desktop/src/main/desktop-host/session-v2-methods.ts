@@ -451,6 +451,7 @@ export function sessionV2Methods(
               decisions: directory.decisions,
               subagents: liveSource?.subagents,
               read: (command) => storage.readHistory!(command),
+              log: (event, data) => console.warn("[Session history]", event, data),
             });
             guard = () => {
               local.checkDelivery();

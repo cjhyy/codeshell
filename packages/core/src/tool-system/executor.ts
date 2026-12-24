@@ -877,6 +877,7 @@ export class ToolExecutor {
     trace.onEffectiveInput(call.args);
     let result: ToolResult;
     const delegatedSessionId = this.toolCtx?.sessionId;
+    const delegatedRunId = this.toolCtx?.operations?.runId;
     try {
       result = await this.registry.executeTool(call.toolName, call.args, {
         signal: this.signal,
@@ -904,11 +905,21 @@ export class ToolExecutor {
                     ...(delegatedSessionId ? { sessionId: delegatedSessionId } : {}),
                     ...(request.signal ? { signal: request.signal } : {}),
                     ...(request.requireExplicitApproval ? { requireExplicitApproval: true } : {}),
+                    // No tool call id: refusing one operation of the worker does
+                    // not decline the call that launched it.
+                    origin: {
+                      ...(delegatedRunId ? { runId: delegatedRunId } : {}),
+                      ...(request.detached && request.signal ? { detached: true } : {}),
+                    },
                   },
                 );
                 return decision.approved
                   ? { approved: true }
-                  : { approved: false, ...(decision.reason ? { reason: decision.reason } : {}) };
+                  : {
+                      approved: false,
+                      ...(decision.reason ? { reason: decision.reason } : {}),
+                      ...(decision.failure ? { failure: decision.failure } : {}),
+                    };
               },
               executeBoundTool: async (nestedCall, options) => {
                 const honorsParentTraits = () => {

@@ -111,8 +111,9 @@ export interface DrivePermissionGate {
  *
  * `onBlocked` fires at most once, when the worker can evidently not proceed:
  * `maxConsecutiveDenials` refusals in a row, or one ask left unanswered past
- * `approvalWaitLimitMs`. The caller stops the worker; from then on every ask is
- * refused without consulting anyone.
+ * `approvalWaitLimitMs`. The limit spans asks: a worker that drops its request
+ * and asks again is still waiting for the same person. The caller stops the
+ * worker; from then on every ask is refused without consulting anyone.
  */
 export function createDrivePermissionGate(options: {
   title: string;
@@ -129,7 +130,13 @@ export function createDrivePermissionGate(options: {
   const waitLimit = options.approvalWaitLimitMs ?? DRIVE_APPROVAL_WAIT_LIMIT_MS;
   const now = options.now ?? Date.now;
   const denied: PermissionDenial[] = [];
-  const waiting = new Set<{ since: number; withdrawal: AbortController }>();
+  const waiting = new Set<{ since: number; carried: number; withdrawal: AbortController }>();
+  /** Waiting time of dropped asks since somebody last answered one. */
+  let unanswered = 0;
+  const answered = (): void => {
+    unanswered = 0;
+    for (const ask of waiting) ask.carried = 0;
+  };
   const withdrawPending = (): void => {
     for (const ask of waiting) ask.withdrawal.abort();
   };
@@ -200,12 +207,12 @@ export function createDrivePermissionGate(options: {
       // Aborted whenever this ask stops being awaited without an answer: the
       // host then retires the prompt on every client.
       const withdrawal = new AbortController();
-      const ask = { since: now(), withdrawal };
+      const ask = { since: now(), carried: Math.min(unanswered, waitLimit), withdrawal };
       waiting.add(ask);
       changed();
       let timer: ReturnType<typeof setTimeout> | undefined;
       let onAbort: (() => void) | undefined;
-      let outcome: { approved: boolean; reason?: string } | "timeout" | "cancelled";
+      let outcome: Awaited<ReturnType<DriveApprovalRequester>> | "timeout" | "cancelled";
       try {
         outcome = await Promise.race([
           options.requestApproval({
@@ -215,10 +222,20 @@ export function createDrivePermissionGate(options: {
             args: request.input,
             reason: `Requested by background task «${options.title}» (DriveAgent worker).`,
             signal: withdrawal.signal,
+            // The worker may outlive this turn; it withdraws its own asks.
+            detached: true,
           }),
           new Promise<"timeout">((resolve) => {
-            timer = setTimeout(() => resolve("timeout"), waitLimit);
-            (timer as { unref?: () => void }).unref?.();
+            const arm = (ms: number): void => {
+              const carried = ask.carried;
+              timer = setTimeout(() => {
+                // An answer to another ask since then restores the full limit.
+                if (carried > ask.carried) arm(carried - ask.carried);
+                else resolve("timeout");
+              }, ms);
+              (timer as { unref?: () => void }).unref?.();
+            };
+            arm(waitLimit - ask.carried);
           }),
           // The worker went away (cancelled or stopped): nobody awaits the answer.
           new Promise<"cancelled">((resolve) => {
@@ -241,8 +258,15 @@ export function createDrivePermissionGate(options: {
       // Timed out or cancelled with the prompt still up: take it down. After an
       // answer the prompt is already gone and this changes nothing.
       withdrawal.abort();
-      if (outcome === "cancelled" || signal?.aborted || withdrawn) {
-        // Not a refusal of the operation, so it is not counted as one.
+      if (
+        outcome === "cancelled" ||
+        signal?.aborted ||
+        withdrawn ||
+        (outcome !== "timeout" && !outcome.approved && outcome.failure === "cancelled")
+      ) {
+        // Not a refusal of the operation, so it is not counted as one. Nobody
+        // answered either, so the time counts towards the wait limit.
+        unanswered = Math.max(unanswered, ask.carried + now() - ask.since);
         changed();
         return { approved: false, reason: "The permission request was cancelled." };
       }
@@ -252,6 +276,7 @@ export function createDrivePermissionGate(options: {
         block(`an approval for ${toolName} went unanswered for ${minutes} min`);
         return refusal;
       }
+      answered();
       if (!outcome.approved) {
         return refuse(toolName, outcome.reason || "The CodeShell user denied this tool call.");
       }
@@ -373,9 +398,10 @@ export async function prepareDriveRunPermissions(options: {
 }): Promise<DriveRunPermissions> {
   const { mode } = options;
   const codex = options.cli === "codex";
-  const scope = options.requestApproval && mode !== "bypassPermissions"
-    ? await options.openApprovalScope?.(options.requestApproval)
-    : undefined;
+  const scope =
+    options.requestApproval && mode !== "bypassPermissions"
+      ? await options.openApprovalScope?.(options.requestApproval)
+      : undefined;
   const requestApproval = scope?.request ?? options.requestApproval;
   const gate =
     mode !== "bypassPermissions"
