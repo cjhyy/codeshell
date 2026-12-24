@@ -226,7 +226,12 @@ export function useHostSubscriptions({
         }
         return;
       }
-      if (event.type === "background_agent_completed" && !event.foreground) {
+      // Stopping a command is somebody's own action; only its record matters.
+      const stopped =
+        event.type === "background_agent_completed" &&
+        event.workKind === "shell" &&
+        event.status === "cancelled";
+      if (event.type === "background_agent_completed" && !event.foreground && !stopped) {
         toast({
           message: bgCompletionText(event),
           ...(env.sessionId ? { sessionId: env.sessionId } : {}),

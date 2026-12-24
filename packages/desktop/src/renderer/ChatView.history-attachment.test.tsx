@@ -640,3 +640,65 @@ test("确认写入后才过期的点击不再提示结果", async () => {
     expect(w.count("附件暂时无法读取")).toBe(0);
   }
 });
+
+test("靠近屏幕的图片显示缩略图：先不读，逐张读取，点开仍是原图；读不到就留文件名", async () => {
+  const seen: { node: unknown; hit(): void }[] = [];
+  const canvas = { width: 0, height: 0 };
+  const globals = globalThis as Record<string, any>;
+  const saved = ["IntersectionObserver", "createImageBitmap"].map((k) => [k, globals[k]] as const);
+  globals.IntersectionObserver = class {
+    constructor(private notify: (entries: unknown[]) => void) {}
+    observe(node: unknown) {
+      seen.push({ node, hit: () => this.notify([{ isIntersecting: true }]) });
+    }
+    disconnect() {}
+  };
+  globals.createImageBitmap = async () => ({ width: 2000, height: 1000, close() {} });
+  const create = document.createElement;
+  document.createElement = function (this: Document, tag: string, ...rest: []) {
+    if (tag !== "canvas") return create.call(this, tag, ...rest);
+    return Object.assign(canvas, {
+      getContext: () => ({ drawImage() {} }),
+      toDataURL: () => "data:image/webp;base64,c21hbGw=",
+    });
+  } as never;
+  cleanup.push(() => {
+    document.createElement = create;
+    for (const [k, v] of saved)
+      if (v) globals[k] = v;
+      else Reflect.deleteProperty(globals, k);
+  });
+  const w = await mount(() => pause);
+  const thumbs = () =>
+    all(w.container).filter((n) => n.nodeName === "IMG" && n.getAttribute("src")?.includes("webp"));
+  const tiles = () => all(w.container).filter((n) => n.getAttribute?.("data-attachment-tile"));
+  await until(() => tiles().length === 2 && seen.length >= 2);
+  expect(w.reads).toHaveLength(0);
+  await act(async () => {
+    for (const row of seen.slice(-2)) row.hit();
+    await settle();
+  });
+  // The second original waits for the first.
+  await until(() => w.reads.length === 1);
+  await w.reply(w.reads[0]!, okReply(files.a, A));
+  await until(() => thumbs().length === 1 && w.reads.length === 2);
+  expect(canvas).toMatchObject({ width: 448, height: 224 });
+  await w.reply(w.reads[1]!, { status: "missing" });
+  await until(() => tiles().length === 1);
+  expect(text(w.container)).toContain("另一张.png");
+  expect(w.dialog()).toBeUndefined();
+  const button = all(w.container).find(
+    (n) => n.nodeName === "BUTTON" && n.getAttribute("aria-label")?.includes("同名.png"),
+  );
+  await act(async () => {
+    props(button).onClick({ currentTarget: button, stopPropagation() {} });
+    await settle();
+  });
+  await until(() => w.reads.length === 3);
+  await w.reply(w.reads[2]!, okReply(files.a, A));
+  await until(() => !!w.dialog());
+  expect(w.image()).toBe(dataUrl("image/png", A));
+  // A revoked Session keeps neither the original nor its small copy.
+  await w.revoke("s-a");
+  await until(() => !w.dialog() && thumbs().length === 0);
+});

@@ -28,6 +28,8 @@ function samePath(left: string, right: string) {
 export interface DesktopDirectory {
   service: SessionDirectoryService;
   decisions?: import("@cjhyy/code-shell-host/session-v2").SessionLiveDecisions;
+  /** Appends one Host-written event to a Session's history. */
+  publish?(sessionId: string, event: Record<string, unknown>): boolean;
   releaseLiveWorkspace?(id: string): Promise<void>;
   reserve(ctx: HostRequestContext): { permit: Int32Array; release(): void };
   visibility(): number;

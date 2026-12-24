@@ -672,7 +672,7 @@ test.each([
       error: "DriveAgent job cc-1 cancelled by DriveAgentJobs.",
     },
     "failed",
-    ["DriveAgent", "已取消"],
+    ["DriveAgent", "已停止"],
   ],
 ] as const)(
   "a background completion without workKind shows its outcome on one card %#",

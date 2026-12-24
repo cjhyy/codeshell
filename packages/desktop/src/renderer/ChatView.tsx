@@ -2033,6 +2033,7 @@ export function ChatView({
                 }
               : undefined,
           onAttachment: historyAttachment.onAttachment,
+          thumbnail: historyAttachment.thumbnail,
           onApproval: pendingApproval
             ? ({ request }) => {
                 if (request.requestId !== pendingApproval.requestId) return;

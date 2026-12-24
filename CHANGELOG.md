@@ -25,6 +25,17 @@ breaking.
 - Pausing or resuming a goal is recorded as such instead of "Goal updated". Goal records take one line; click to read the full goal.
 - Claude Code and Codex tasks in the conversation open their task page again. A running task shows its status once, in the background task list, instead of twice.
 - A background command that ends with a nonzero exit code shows "Exited · code N" in amber instead of "Failed". Agents and other tasks that fail are still marked as failed.
+- The original text of an archived Mimi conversation no longer shows empty "Mimi:" lines for steps that only used tools.
+- A background command that was stopped, or whose process died with the app, no longer shows as running forever. It is marked as stopped, also in sessions from before this version.
+- Images in earlier messages show as thumbnails again. They load as you scroll near them; click to see the original.
+- Sessions Mimi starts for you now appear in the session list and open from her chat, also those without a project. The ones an earlier version left out are added when the app starts. If a session cannot be opened, a message says so.
+- The group for conversations without a project always stays in the sidebar, also when it is empty, and has its own button to start one.
+- Images Mimi sends from a work folder show in her chat on the computer instead of only their file name.
+- Command cards in a conversation line up with the cards around them.
+- Computer control no longer offers the model a whole-desktop target that CodeShell always refuses. The agent cursor moves inside one window, and your own pointer stays where it is.
+- The background task list folds to one line with its counts, and stays that way until you open it.
+- Opening a background command in the task list shows the command, its folder and its latest output, live while it runs. Tasks with nothing to show have no arrow.
+- A background command started after a restart no longer overwrites the log of an earlier one in the same session.
 - Sessions whose turn has ended but whose background tasks are still running have their own mark, with the number of tasks, in the session list.
 - Claude Code and Codex sessions started outside CodeShell show on the phone and in the Mimi workbench unless you turn them off. An update had renamed the switches and left them off for people who had them on.
 - A message the runtime refuses is shown as not sent, with the reason, instead of staying unconfirmed. This covers unsupported images, archived sessions and invalid models.

@@ -21,6 +21,7 @@ const source = `
   import React from "react";
   import { createRoot } from "react-dom/client";
   import { SessionMessages } from "./messages/session/SessionMessages";
+  import { shrink } from "./messages/session/useHistoryAttachment";
   import { I18nProvider } from "./i18n/I18nProvider";
   import { saveUILanguage } from "./uiLanguage";
   import { fixture, user, delta, done, tool, result } from "../../scripts/session-items-fixture";
@@ -76,8 +77,37 @@ const source = `
     { type: "background_agent_completed", agentId: "cc-2", workKind: "cc", description: "复核上一步的改动", status: "completed", finalText: "## 结论\\n通过，没有阻塞问题。", enqueuedAt: Date.now() },
     done("已交给 Claude Code 后台修复，完成后我会复审。", { durationMs: 90000, completionKind: "background_wait" }),
   ];
-  const scenes = { agents, goals, live, waiting, resumed: [...waiting, ...next] };
-  window.codeshell = {};
+  // Real pictures at real sizes: a phone screenshot, a wide one, and one that cannot be read.
+  const picture = (n, width, height) => ({ attachmentId: "att_" + String(n).padStart(16, "0") + "_0000000" + n + "-0000-4000-8000-000000000000", leaf: String(n).padStart(16, "0") + "-leaf", sha256: String(n).padStart(16, "0") + "e".repeat(48), name: "IMG_617" + n + ".jpg", mime: "image/jpeg", size: 138866, width, height });
+  const images = [
+    { ...user("为什么全是bug"), historyAttachments: { text: "为什么全是bug", files: [picture(1, 1170, 2532), picture(2, 2532, 1170), picture(3, 1170, 2532)] } },
+    done("我先看这几张截图。"),
+  ];
+  async function thumbnail({ attachment }, tile) {
+    if (attachment.name.includes("6173")) return;
+    const canvas = document.createElement("canvas");
+    Object.assign(canvas, { width: attachment.width, height: attachment.height });
+    const context = canvas.getContext("2d");
+    context.fillStyle = "#3b5bdb"; context.fillRect(0, 0, canvas.width, canvas.height);
+    context.fillStyle = "#ffd43b"; context.fillRect(canvas.width / 4, canvas.height / 4, canvas.width / 2, canvas.height / 2);
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg"));
+    return shrink("image/jpeg", new Uint8Array(await blob.arrayBuffer()), tile);
+  }
+  const scenes = { images, agents, goals, live, waiting, resumed: [...waiting, ...next] };
+  // A stopped command, and one still running with live output.
+  agents.splice(-1, 0,
+    tool("stopped", "commandExecution", { command: "gh pr checks 1 --watch", description: "跟踪原生构建和所有合并检查" }),
+    { type: "background_work_started", workId: "sh-2", toolCallId: "stopped", workKind: "shell", description: "", background: true, timestamp: Date.now() - 713000 },
+    { type: "background_agent_completed", agentId: "sh-2", workKind: "shell", description: "", status: "cancelled", enqueuedAt: Date.now() - 520000 },
+    tool("live", "commandExecution", { command: "cd /fixture && bun test ./src", description: "运行完整测试" }),
+    { type: "background_work_started", workId: "sh-3", toolCallId: "live", workKind: "shell", description: "", background: true, timestamp: Date.now() - 93000 },
+  );
+  window.codeshell = {
+    backgroundShellTail: async (_session, id) =>
+      id === "sh-3"
+        ? { text: Array.from({ length: 40 }, (_, i) => "(pass) case " + (i + 1)).join("\\n") + "\\n", truncated: true }
+        : { text: "tests\\tfail\\t2m\\nexit 6\\n", truncated: false },
+  };
   const root = createRoot(document.getElementById("root"));
   let generation = 0;
   window.renderFixture = async ({ scene, lang, dark }) => {
@@ -88,7 +118,7 @@ const source = `
       <I18nProvider key={++generation}>
         <main data-theme-surface="chat" data-chat-variant="main" className="fixed inset-0 flex min-h-0 flex-col text-foreground"
           style={{ background: "linear-gradient(120deg,#c4c8cc,#e9ddd2)" }}>
-          <SessionMessages client={f.client} />
+          <SessionMessages client={f.client} actions={{ onAttachment() {}, thumbnail }} />
         </main>
       </I18nProvider>,
     );
@@ -140,7 +170,7 @@ try {
   await page.addScriptTag({ content: bundle.outputFiles[0].text });
   for (const width of [920, 480])
     for (const lang of ["zh", "en"])
-      for (const scene of ["live", "waiting", "resumed", "goals", "agents"]) {
+      for (const scene of ["live", "waiting", "resumed", "goals", "images", "agents"]) {
         const dark = lang === "en";
         const name = [scene, lang, width].join("-");
         await page.setViewportSize({ width, height: 900 });
@@ -169,6 +199,21 @@ try {
             if (second && label.right > second.left + 1) found.push("overlapping process header");
             if (!first.width) found.push("collapsed process label");
           }
+          // Standalone cards share the left and right edge of the task list below.
+          const list = document
+            .querySelector("[data-background-tasks] > *")
+            ?.getBoundingClientRect();
+          for (const node of document.querySelectorAll(
+            '[data-turn-id] > [data-item-type="commandExecution"] > *, [data-turn-id] > [data-item-type="subAgent"] > section',
+          )) {
+            const box = node.getBoundingClientRect();
+            if (
+              list &&
+              box.width &&
+              (Math.abs(box.left - list.left) > 1 || Math.abs(box.right - list.right) > 1)
+            )
+              found.push("misaligned card: " + [box.left, box.right, list.left, list.right]);
+          }
           for (const node of document.querySelectorAll("[data-tool-card]")) {
             const feed = document.querySelector("[data-session-feed]").getBoundingClientRect();
             const box = node.getBoundingClientRect();
@@ -178,6 +223,37 @@ try {
           return [...new Set(found)];
         });
         failures.push(...problems.map((problem) => name + ": " + problem));
+        if (scene === "images") {
+          await page.locator('[data-attachment-tile="ready"]').nth(1).waitFor();
+          const sizes = await page
+            .locator("[data-attachment-tile] img")
+            .evaluateAll((nodes) =>
+              nodes.map((node) => [node.naturalWidth, node.naturalHeight, node.clientHeight]),
+            );
+          if (
+            sizes.length !== 2 ||
+            sizes.some(([w, h, shown]) => w > 500 || h > 500 || shown < 100)
+          )
+            failures.push(name + ": thumbnail sizes " + JSON.stringify(sizes));
+          await page.screenshot({ path: path.join(output, name + ".png") });
+        }
+        if (scene !== "agents") continue;
+        const rows = page.locator('[data-disclosure="backgroundTask"]');
+        await rows.filter({ hasText: "运行完整测试" }).click();
+        await rows.filter({ hasText: "等检查全部通过后再继续" }).click();
+        await page.locator("[data-shell-tail] pre").nth(1).waitFor();
+        const pinned = await page
+          .locator('[data-shell-tail="sh-3"] pre')
+          .evaluate((node) => node.scrollHeight - node.scrollTop - node.clientHeight < 2);
+        if (!pinned) failures.push(name + ": live output does not show its newest line");
+        await page.locator("[data-background-tasks]").screenshot({
+          path: path.join(output, name + "-open.png"),
+        });
+        await page.locator("[data-background-toggle]").click();
+        await page.locator("[data-background-tasks]").screenshot({
+          path: path.join(output, name + "-folded.png"),
+        });
+        await page.locator("[data-background-toggle]").click();
       }
   // Keyboard focus on the transcript is visible without drawing a bar across the chat.
   await page.locator("[data-session-feed]").focus();

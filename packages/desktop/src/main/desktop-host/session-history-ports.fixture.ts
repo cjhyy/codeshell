@@ -9,7 +9,11 @@ import {
   type MobileHostReadMethod,
   type MobileSessionReadReply,
 } from "@cjhyy/code-shell-core/session-v2";
-import { SessionLiveDecisions, SessionDirectoryService } from "@cjhyy/code-shell-host/session-v2";
+import {
+  decisionEventPublisher,
+  SessionLiveDecisions,
+  SessionDirectoryService,
+} from "@cjhyy/code-shell-host/session-v2";
 import type { SessionHistoryReadCommand } from "@cjhyy/code-shell-host/session-v2";
 import { createSessionIndex } from "@cjhyy/code-shell-server/storage";
 import type { RpcResponse } from "../../shared/desktop-host-protocol.js";
@@ -215,6 +219,7 @@ export function historyPorts() {
               reserve: (ctx) => server.reserveDocumentCommit(ctx.identity, ctx),
               visibility: (): number => server.sessionV2VisibilityRevision(),
               decisions,
+              publish: decisionEventPublisher(() => sessions),
               live: (id) => decisions.counts(id),
               external: async () => [],
             }

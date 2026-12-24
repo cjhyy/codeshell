@@ -3,7 +3,6 @@ import { BrowserActivity } from "./BrowserActivity";
 import { browserStep, browserGroups } from "./browserGroups";
 import React from "react";
 import {
-  Paperclip,
   ShieldQuestion,
   MessageCircleQuestion,
   Target,
@@ -20,6 +19,7 @@ import { CollapsibleContent } from "../CollapsibleContent";
 import { StreamingMarkdown } from "../StreamingMarkdown";
 import { useT } from "../../i18n/I18nProvider";
 import { Arguments, Field } from "./Fields";
+import { UserAttachmentView } from "./UserAttachment";
 import { ToolCard, SubAgent } from "./Tools";
 import { ItemPages, itemKey, useScope } from "./scope";
 
@@ -96,8 +96,7 @@ export function Optimistic({
   );
 }
 function UserBody({ item }: { item: User }) {
-  const { t } = useT(),
-    { identity, active, actions } = useScope();
+  const { t } = useT();
   if (
     !item.text.text &&
     !item.text.truncated &&
@@ -118,31 +117,13 @@ function UserBody({ item }: { item: User }) {
       <Field item={item} field="text" value={item.text}>
         {(text) => <CollapsibleContent>{text}</CollapsibleContent>}
       </Field>
-      {item.attachments?.map((attachment) => {
-        const { attachmentId, name, mime, size, width, height } = attachment;
-        const label = (
-          <span className="mt-1 flex flex-wrap items-center gap-2 rounded-md border bg-card px-2 py-1 text-xs">
-            <Paperclip size={14} />
-            {name}
-            <span className="text-muted-foreground">
-              {mime} · {size} B{width && height ? ` · ${width} × ${height}` : ""}
-            </span>
-          </span>
-        );
-        return actions.onAttachment && active() ? (
-          <button
-            type="button"
-            key={attachmentId}
-            onClick={() => {
-              if (active()) actions.onAttachment?.({ ...identity, item, attachment });
-            }}
-          >
-            {label}
-          </button>
-        ) : (
-          <span key={attachmentId}>{label}</span>
-        );
-      })}
+      {!!item.attachments?.length && (
+        <div className="mt-1 flex flex-wrap items-start gap-2">
+          {item.attachments.map((attachment) => (
+            <UserAttachmentView key={attachment.attachmentId} item={item} attachment={attachment} />
+          ))}
+        </div>
+      )}
       {item.attachmentsUnavailable && <p className="text-xs">{t("sessionItems.noAttachment")}</p>}
     </Bubble>
   );

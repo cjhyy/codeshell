@@ -54,7 +54,8 @@ import { cleanOutput } from "./output-clean.js";
 import { notificationQueue } from "../tool-system/builtin/agent-notifications.js";
 import { logger } from "../logging/logger.js";
 import type { SandboxBackend } from "../tool-system/sandbox/index.js";
-import { codeShellHome } from "../utils/paths.js";
+import { bgShellsRoot, shellIdTaken } from "./background-shell-record.js";
+export { endedShell, readShellTail } from "./background-shell-record.js";
 
 export type BgShellStatus = "starting" | "running" | "exited" | "killed" | "orphaned";
 /**
@@ -210,16 +211,21 @@ function isLiveStatus(status: BgShellStatus): boolean {
   return status === "running" || status === "starting" || status === "orphaned";
 }
 
-function nextShellId(): string {
+function nextShellId(sessionId: string): string {
+  let id: string;
+  // The counter restarts with the process. A reused id would overwrite the
+  // Session's earlier log and end up on that command's item.
+  do id = countedShellId();
+  while (shellIdTaken(sessionId, id));
+  return id;
+}
+
+function countedShellId(): string {
   shellCounter += 1;
   // Short, collision-resistant enough within a process: counter + base36 of
   // a monotonic-ish value. Avoids Date.now()/Math.random() (banned in some
   // contexts and unnecessary here).
   return `bg_${shellCounter.toString(36)}${((shellCounter * 2654435761) % 0xffffff).toString(36)}`;
-}
-
-function bgShellsRoot(): string {
-  return join(codeShellHome(), "bg-shells");
 }
 
 const PORT_REGEXES = [
@@ -257,7 +263,7 @@ export class BackgroundShellManager {
       MAX_SHELLS_PER_SESSION
     )
       return { ok: false, error: "Too many background shells for this session" };
-    const shellId = nextShellId();
+    const shellId = nextShellId(owner);
     const identity = { sessionId: owner, shellId, startedAt: Date.now() };
     const attempt = Object.freeze({
       ...identity,
@@ -432,7 +438,7 @@ export class BackgroundShellManager {
       return { ok: false, error: "Failed to spawn background shell: no pid" };
     }
 
-    const shellId = task?.attempt.shellId ?? nextShellId();
+    const shellId = task?.attempt.shellId ?? nextShellId(opts.sessionId);
     const pgid = child.pid; // detached ⇒ pgid == pid
     const dir = join(bgShellsRoot(), opts.sessionId);
     const pidfilePath = join(dir, `${shellId}.json`);
@@ -592,8 +598,15 @@ export class BackgroundShellManager {
     else if (sh.status === "killed") sh.waitOutcome = "cancelled";
     else sh.waitOutcome = sh.exitCode === 0 ? "completed" : "failed";
     reportBackgroundWorkChange("shell", sh.shellId, sh);
-    if (sh.observeOnly && !sh.suppressReceipt && sh.waitOutcome !== "unavailable")
-      this.enqueueExitNotification(sh, sh.taskRef ?? backgroundWaitRef("shell", sh.shellId, sh));
+    if (sh.waitOutcome === "unavailable") return;
+    // A stopped shell never wakes the model, but the Session must still record
+    // its end: without one every client shows it running forever.
+    if (sh.observeOnly || sh.status === "killed") this.recordObservedExit(sh);
+  }
+
+  private recordObservedExit(sh: InternalShell): void {
+    if (sh.suppressReceipt) return;
+    this.enqueueExitNotification(sh, sh.taskRef ?? backgroundWaitRef("shell", sh.shellId, sh));
   }
 
   private finalize(sh: InternalShell, code: number | null, sig: NodeJS.Signals | null): void {
@@ -886,6 +899,7 @@ export class BackgroundShellManager {
     if (expectSessionId !== undefined && sh.sessionId !== expectSessionId) {
       return { ok: false, error: `Unknown shell_id: ${shellId}` };
     }
+    const orphan = sh.status === "orphaned";
     const pending = sh.task?.reservation.done;
     if (sh.status === "exited" || sh.status === "killed" || sh.shellDelivery) {
       if (pending) await pending;
@@ -916,6 +930,8 @@ export class BackgroundShellManager {
     }
     sh.killSettled = true;
     this.settleWait(sh);
+    // An adopted shell has no child to observe; its own group is the proof.
+    if (orphan && !groupAlive(sh.pgid)) this.recordObservedExit(sh);
     return { ok: true, status: "killed" };
   }
 

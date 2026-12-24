@@ -1079,7 +1079,7 @@ test.each([
   [{ status: "failed", workKind: "shell", signal: "TERM", error: "stopped" }, "TERM"],
   [{ status: "failed", workKind: "shell", exitCode: 7, error: "failure" }, "退出码 7"],
   [{ status: "failed", workKind: "shell", error: "old failure" }, "old failure"],
-  [{ status: "cancelled", workKind: "video" }, "已取消"],
+  [{ status: "cancelled", workKind: "video" }, "已停止"],
   [{ status: "completed", workKind: "video", finalText: "clip.mp4" }, "clip.mp4"],
   [{ status: "failed", workKind: "video", error: "problem" }, "problem"],
 ] as const)("background completion preserves structured outcome %j", async (fields, label) => {
@@ -1387,6 +1387,13 @@ test("a finished background launch folds into the process, leaves its exit code 
   // The command ran and returned its code; only work that broke is called a failure.
   expect(f.text()).toContain("已退出 · 代码 1");
   expect(content(f.find("data-background-tasks")[0])).toContain("1 非正常退出");
+  // The whole list folds to its counts, and stays folded when the Session is shown again.
+  expect(f.find("data-disclosure", "backgroundTask")).toHaveLength(1);
+  await f.click("data-background-toggle");
+  expect(f.find("data-disclosure", "backgroundTask")).toHaveLength(0);
+  expect(content(f.find("data-background-tasks")[0])).toContain("1 非正常退出");
+  await f.click("data-background-toggle");
+  expect(f.find("data-disclosure", "backgroundTask")).toHaveLength(1);
   expect(f.text()).not.toContain("失败");
   expect(f.find("data-process-summary")).toHaveLength(0);
 });
@@ -1877,4 +1884,72 @@ test("background work stays listed after the last turn, with the turn's own time
   expect(f.text()).not.toContain("##");
   await f.click("data-disclosure", "backgroundTask");
   expect(content(f.find("data-background-tasks")[0])).toContain("通过");
+});
+
+test("an opened background command shows what it runs and its latest output, and follows it only while it runs", async () => {
+  const command = (id: string, extra: object = {}): Frame[] => [
+    {
+      ...tool(id, "commandExecution", { command: "watch-" + id, description: "看住 " + id }),
+      timestamp: 1000,
+    },
+    {
+      type: "background_work_started",
+      workId: "bg-" + id,
+      toolCallId: id,
+      workKind: "shell",
+      description: "watch-" + id,
+      background: true,
+      timestamp: 1000,
+      ...extra,
+    },
+  ];
+  const asked: string[] = [];
+  const host = window as unknown as { codeshell?: Record<string, unknown> };
+  const before = host.codeshell;
+  host.codeshell = {
+    ...before,
+    backgroundShellTail: async (sessionId: string, shellId: string) => {
+      asked.push(sessionId + ":" + shellId);
+      return shellId === "bg-old"
+        ? { text: "all green\n", truncated: false }
+        : { text: "", truncated: false };
+    },
+  };
+  try {
+    const f = await mount([
+      user("input"),
+      ...command("old"),
+      {
+        ...work("bg-old", { workKind: "shell", status: "cancelled", enqueuedAt: 62_000 }),
+        timestamp: 62_000,
+      },
+      ...command("new"),
+      {
+        type: "background_work_started",
+        workId: "cc",
+        toolCallId: "call-cc",
+        workKind: "cc",
+        description: "审查",
+        background: true,
+        cli: "codex",
+        timestamp: 1000,
+      },
+      done("reply", { completionKind: "background_wait" }),
+    ]);
+    const list = () => content(f.find("data-background-tasks")[0]);
+    expect(list()).toContain("看住 old运行命令 · 已停止 · 1m 1s");
+    expect(list()).toContain("2 运行中 · 1 已停止");
+    expect(asked).toEqual([]);
+    // A running agent has nothing to open yet, so its row offers no control.
+    expect(f.find("data-disclosure", "backgroundTask")).toHaveLength(2);
+    await f.click("data-disclosure", "backgroundTask");
+    expect(list()).toContain("watch-old");
+    expect(list()).toContain("all green");
+    expect(asked).toEqual(["s:bg-old"]);
+    await f.click("data-disclosure", "backgroundTask", 1);
+    expect(list()).toContain("watch-new");
+    expect(list()).toContain("还没有输出");
+  } finally {
+    host.codeshell = before;
+  }
 });

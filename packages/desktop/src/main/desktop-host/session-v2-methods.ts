@@ -46,6 +46,7 @@ import {
   openSessionHistory,
   recoverSessionHistory,
   SessionLiveSource,
+  EndedShells,
   readSessionLive,
   type LiveParams,
   type SessionHistoryReadCommand,
@@ -315,6 +316,14 @@ export function sessionV2Methods(
       ? new SessionLiveSource()
       : undefined;
   if (liveSource) directory?.decisions?.onChange((id) => liveSource.invalidate(id));
+  const endedShells =
+    liveSource && directory?.publish
+      ? new EndedShells({
+          publish: directory.publish,
+          advanced: (id) => liveSource.invalidate(id),
+          log: (event, data) => console.info("[Session live]", event, data),
+        })
+      : undefined;
   async function liveRead(ctx: SessionReadAuthority, params: LiveParams, refresh: boolean) {
     if (!directory?.decisions || !liveSource) throw new HostRevokedError();
     const decisions = directory.decisions;
@@ -326,7 +335,7 @@ export function sessionV2Methods(
       return await history.withRegisteredHistory(params, ctx, async (context, local) => {
         await local.assertCurrent();
         ready();
-        return readSessionLive(
+        const batch = await readSessionLive(
           params,
           {
             context,
@@ -342,6 +351,8 @@ export function sessionV2Methods(
           },
           refresh,
         );
+        endedShells?.observe(params.sessionId, batch.state);
+        return batch;
       });
     } catch (error) {
       if (error instanceof HostRevokedError) throw new DirectoryError(-32010, "会话访问已失效");

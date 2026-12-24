@@ -1184,6 +1184,11 @@ export interface CodeshellApi
     items: BackgroundWorkInfo[];
     shellDeliveries?: import("../shared/review").ShellDeliverySummary[];
   }>;
+  /** Latest output of a background command, running or finished; null when none was kept. */
+  backgroundShellTail(
+    sessionId: string,
+    shellId: string,
+  ): Promise<{ text: string; truncated: boolean } | null>;
   cancelBackgroundJob(
     sessionId: string,
     jobId: string,

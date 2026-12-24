@@ -61,6 +61,7 @@ import { HubInputDispatcher, type InputDispatch } from "./hub-input-dispatch.js"
 import { headlessWorkerEnv } from "../headless-worker-env.js";
 import { HostRuntime, interceptHostRequest } from "@cjhyy/code-shell-host";
 import {
+  EndedShells,
   isHostQuickChatId,
   SessionLiveSource,
   SessionLiveDecisions,
@@ -405,6 +406,13 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
     : undefined;
   liveDecisions?.onChange((id) => liveSource?.invalidate(id));
   liveDecisions?.recover();
+  const endedShells = hubAuth
+    ? new EndedShells({
+        publish: decisionEventPublisher(() => sessionRootDir),
+        advanced: (id) => liveSource?.invalidate(id),
+        log,
+      })
+    : undefined;
   const leases = new ApprovalLeases(
     (lease) => notify("serve/approvalLease", lease),
     undefined,
@@ -1150,6 +1158,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
         send: (line, drained) => connected() && outbound.send(ws, line, drained),
         backlogged: () => ws.bufferedAmount > 1024 * 1024,
         decisions: liveDecisions,
+        endedShells,
         live: (id) => ({
           running: isRunning(id) || isCompacting(id),
           ...(liveDecisions?.counts(id) ?? { pendingApprovals: 0, pendingQuestions: 0 }),

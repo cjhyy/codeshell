@@ -14,6 +14,7 @@ import {
   SessionDirectorySubscriptions,
   SessionLiveConnection,
   readSessionLive,
+  type EndedShells,
   type SessionLiveSource,
   type DirectoryAuthority,
   type DirectoryCandidate,
@@ -59,6 +60,8 @@ type Socket = {
   source?: SessionLiveSource;
   backlogged(): boolean;
   decisions?: import("@cjhyy/code-shell-host/session-v2").SessionLiveDecisions;
+  /** Closes background commands whose owner died without recording their end. */
+  endedShells?: Pick<EndedShells, "observe">;
   live(id: string): Pick<DirectoryView, "pendingQuestions" | "pendingApprovals" | "running">;
 };
 export function hubDirectory(options: Options) {
@@ -195,7 +198,7 @@ export function hubDirectory(options: Options) {
                   throw new DirectoryError(sessionAccessRevoked, "会话访问已失效");
               };
               assertCurrent();
-              return readSessionLive(
+              const batch = await readSessionLive(
                 params,
                 {
                   context: grant!.context,
@@ -208,6 +211,8 @@ export function hubDirectory(options: Options) {
                 },
                 refresh,
               );
+              socket.endedShells?.observe(params.sessionId, batch.state);
+              return batch;
             },
           })
         : undefined;

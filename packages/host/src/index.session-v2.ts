@@ -7,6 +7,7 @@ import {
   type LiveBatch,
 } from "./services/session-live-subscriptions.js";
 import { readSessionLive } from "./services/session-live-read.js";
+import { EndedShells } from "./services/session-ended-shells.js";
 import {
   SessionDirectoryService,
   DirectoryError,
@@ -138,6 +139,7 @@ export {
   type LiveParams,
   type LiveBatch,
   readSessionLive,
+  EndedShells,
   SessionDirectorySubscriptions,
   type DirectoryNotice,
   type DirectoryAnswer,
