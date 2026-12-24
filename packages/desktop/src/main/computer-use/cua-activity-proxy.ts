@@ -53,6 +53,7 @@ import {
   gateDecision,
   gateFullyOpen,
   INPUT_POLICY_NOTES,
+  WINDOW_TARGET_NOTE,
   inputLane,
   inputTarget,
   isWithheldTool,
@@ -464,6 +465,37 @@ export function pinSessionLineage(message: unknown, sessionId: string | undefine
   };
 }
 
+/** Every action belongs to one application, so the driver's whole-desktop
+ * target is always refused; do not offer it. Undefined when there is none. */
+function windowOnly(schema: JsonRecord | undefined): JsonRecord | undefined {
+  const properties = record(schema?.properties);
+  const scope = record(properties?.scope);
+  const target = record(properties?.target);
+  const parts = record(target?.properties);
+  const kind = record(parts?.kind);
+  const desktop = (part: JsonRecord | undefined) =>
+    Array.isArray(part?.enum) && part.enum.includes("desktop");
+  if (!schema || (!desktop(scope) && !desktop(kind))) return;
+  const { scope: _scope, target: _target, ...rest } = properties!;
+  const { display_id: _display, ...windowParts } = parts ?? {};
+  return {
+    ...schema,
+    properties: {
+      ...rest,
+      ...(scope && !desktop(scope) && { scope }),
+      ...(target && {
+        target: desktop(kind)
+          ? {
+              ...target,
+              description: 'The exact window: kind "window" with its pid and window_id.',
+              properties: { ...windowParts, kind: { ...kind, enum: ["window"] } },
+            }
+          : target,
+      }),
+    },
+  };
+}
+
 /** Drop withheld tools and append the CodeShell input strategy to the
  * model-facing tool descriptions. */
 export function annotateToolList(message: unknown): JsonRecord | undefined {
@@ -483,9 +515,11 @@ export function annotateToolList(message: unknown): JsonRecord | undefined {
     const base = typeof item.description === "string" ? item.description : name;
     if (base.includes(REFUSAL_POLICY_NOTE)) return item;
     changed = true;
-    const schema = record(item.inputSchema);
+    const windowed = windowOnly(record(item.inputSchema));
+    const schema = windowed ?? record(item.inputSchema);
     return {
       ...item,
+      ...(windowed && { inputSchema: windowed }),
       ...(name === "get_window_state" &&
         schema && {
           inputSchema: {
@@ -508,6 +542,7 @@ export function annotateToolList(message: unknown): JsonRecord | undefined {
               "",
             )
           : base,
+        windowed && WINDOW_TARGET_NOTE,
         note,
         REFUSAL_POLICY_NOTE,
       ]

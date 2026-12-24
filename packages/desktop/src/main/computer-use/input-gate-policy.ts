@@ -432,7 +432,7 @@ const GUIDANCE: Record<InputRefusalReason, string> = {
     'The user kept using the keyboard or mouse while CodeShell waited for them to pause, so input that brings an app forward or moves the real pointer was refused. Prefer background accessibility input (without delivery_mode:"foreground"). Otherwise continue with steps that do not need it and retry this action once a little later, or ask the user to let you take over.',
   "session-cancelled": "The user cancelled this task. Do not send any further computer input.",
   "target-unresolved":
-    "Nothing was sent: CodeShell cannot tell which application this call is for. This is not a permission problem. Read the window with get_window_state, then retry with its pid and window_id together with the new element_token. A run_steps batch must stay in one application: give the batch its pid and window_id, and call launch_app and the clipboard tools on their own. For launch_app pass either bundle_id or name.",
+    'Nothing was sent: CodeShell cannot tell which application this call is for. This is not a permission problem. Read the window with get_window_state, then retry with its pid and window_id together with the new element_token. A run_steps batch must stay in one application: give the batch its pid and window_id, and call launch_app and the clipboard tools on their own. For launch_app pass either bundle_id or name. A whole-desktop target (scope:"desktop" or target.kind:"desktop") is never accepted, even with a pid: leave it out of the call and of every step, and use coordinates from that window\'s own get_window_state screenshot.',
   "turn-ended":
     "The turn this call belongs to has ended or the user stopped it. Do not send further computer calls in it.",
   "app-busy":
@@ -484,6 +484,10 @@ export const INPUT_POLICY_NOTES: Readonly<Record<string, string>> = {
     "Start here for the user’s Chrome. Pick an existing window by its title, pid and window_id. Inspect its tab strip before navigating.",
   get_window_state:
     'For local Chrome, pass browser_tab_search with a relevant title fragment (empty to list). Reuse a matching tab and verify its page. For named controls, start with include_screenshot:false. Request pixels for canvas or other visually identified targets. Use since:"latest" when re-reading the same window after input. For known actions in this window, discover run_steps and include the final observation.',
+  get_desktop_state:
+    "CodeShell policy: for looking only. Its coordinates cannot be used to act; find the window with list_windows and read it with get_window_state first.",
+  move_cursor:
+    "CodeShell policy: this moves only the agent cursor, which Mimi follows. Always pass the window's pid and window_id.",
   set_value:
     "CodeShell policy: prefer this for text fields. Send the whole value at once (Unicode and indentation are preserved), then verify the field with get_window_state or a run_steps final observation. If it differs, report the difference.",
   type_text:
@@ -497,6 +501,10 @@ export const INPUT_POLICY_NOTES: Readonly<Record<string, string>> = {
   run_steps:
     "CodeShell policy: combine a known action and its verification, or several already-known actions, in one call. Use pid and window_id from list_windows to bind the batch. Pass observe:{} instead of a separate get_window_state; add include_screenshot only when you must see pixels. Leave foreground_fallback off unless a step was refused as background_unavailable, and tell the user before retrying in the foreground.",
 };
+
+/** Appended to every tool whose whole-desktop target is taken out of its schema. */
+export const WINDOW_TARGET_NOTE =
+  "CodeShell policy: act in one window, named by pid and window_id. The whole-desktop target described above is not available, so the user's real pointer never moves; coordinates come from that window's get_window_state screenshot.";
 
 export const REFUSAL_POLICY_NOTE =
   "If any computer tool returns computer_input_refused, follow its guidance; retry only when it says so.";

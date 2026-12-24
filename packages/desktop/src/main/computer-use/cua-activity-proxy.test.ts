@@ -222,6 +222,46 @@ describe("CUA activity proxy", () => {
     expect(annotateToolList(annotated)).toBeUndefined();
   });
 
+  test("a whole-desktop target is not offered, because every action is refused without a window", () => {
+    const target = {
+      type: "object",
+      description: "A window or the primary desktop.",
+      properties: {
+        kind: { type: "string", enum: ["window", "desktop"] },
+        display_id: { type: "string" },
+        pid: { type: "integer" },
+      },
+      required: ["kind"],
+    };
+    const properties = { x: { type: "number" }, scope: { enum: ["window", "desktop"] }, target };
+    const listed = {
+      jsonrpc: "2.0",
+      id: 4,
+      result: {
+        tools: [
+          {
+            name: "move_cursor",
+            description: "Move.",
+            inputSchema: { type: "object", properties },
+          },
+          { name: "get_desktop_state", description: "Look.", inputSchema: { type: "object" } },
+        ],
+      },
+    };
+    const annotated = annotateToolList(listed) as any;
+    const [move, look] = annotated.result.tools;
+    expect(JSON.stringify(move.inputSchema)).not.toContain("desktop");
+    expect(move.inputSchema.properties.target.properties).toEqual({
+      kind: { type: "string", enum: ["window"] },
+      pid: { type: "integer" },
+    });
+    expect(move.inputSchema.properties.x).toEqual({ type: "number" });
+    expect(move.description).toContain("moves only the agent cursor");
+    expect(look.inputSchema).toEqual({ type: "object" });
+    expect(look.description).toContain("for looking only");
+    expect(annotateToolList(annotated)).toBeUndefined();
+  });
+
   test("the driver's browser route never reaches the model's tool list", () => {
     const listed = {
       jsonrpc: "2.0",

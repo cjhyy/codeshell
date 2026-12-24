@@ -32,6 +32,7 @@ describe("input gate policy", () => {
       expect(text(reason)).not.toMatch(/Stop and|undefined/);
     }
     expect(text("target-unresolved")).toContain("pid");
+    expect(text("target-unresolved")).toContain('scope:"desktop"');
   });
 
   test("classifies reads, background input and foreground input; unknown fails closed", () => {

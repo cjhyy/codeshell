@@ -58,6 +58,11 @@ never rewritten, and the driver refuses a mismatch. Clipboard and whole-desktop
 reads belong to no application and need only the live turn. Clipboard text
 is returned as is, including what a password manager marked as confidential.
 
+Acting on the whole desktop (`scope: "desktop"` or a desktop `target`) belongs
+to no application, so it is refused, and the proxy takes that option out of the
+offered schemas. `move_cursor` therefore moves only the agent cursor, never the
+user's pointer.
+
 Each refusal has its own reason and says whether to retry:
 `target-unresolved`, `turn-ended`, `app-busy`, `app-unidentified`,
 `app-protected` and `approval-pending`.
