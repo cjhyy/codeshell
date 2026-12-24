@@ -23,6 +23,7 @@ const server = createServer((req, res) => {
 });
 async function respond(req, res) {
   let raw = "";
+  req.setEncoding("utf8"); // A character may arrive split between two chunks.
   for await (const part of req) raw += part;
   const body = JSON.parse(raw);
   assert.equal(req.url, "/v1/chat/completions");
