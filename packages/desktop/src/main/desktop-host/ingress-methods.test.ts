@@ -305,8 +305,14 @@ test("a replaced document and a failed dispatch keep the same distinction", asyn
   calls.get("agent/run:a")!.sent();
   bind(1, 2); // A reload replaces the document that owned these requests.
   await settle();
-  expect(old.reply(1)?.error?.data).toEqual({ delivery: "unknown" });
-  expect(old.reply(2)?.error?.data).toEqual({ delivery: "not_sent" });
+  expect(old.reply(1)?.error?.data).toEqual({
+    delivery: "unknown",
+    reason: "document_replaced",
+  });
+  expect(old.reply(2)?.error?.data).toEqual({
+    delivery: "not_sent",
+    reason: "document_replaced",
+  });
 
   const port = bind(1, 3);
   port.request(3, "agent/cancel", { sessionId: "a" });
@@ -328,7 +334,7 @@ test("a replaced document and a failed dispatch keep the same distinction", asyn
   expect(port.reply(5)?.error).toEqual({ code: -32602, message: "Nothing to unsteer" });
 });
 
-test("non-command reads and session v2 input keep their existing revocation reply", async () => {
+test("non-command reads and session v2 input report a revocation without a delivery state", async () => {
   const hold = { sessionId: () => "a", run: () => new Promise(() => {}) };
   const server = new DesktopHostServer(
     "test",
@@ -352,6 +358,7 @@ test("non-command reads and session v2 input keep their existing revocation repl
     expect(port.reply(id)?.error).toEqual({
       code: DesktopHostErrors.revoked,
       message: "Desktop Host authority was revoked",
+      data: { reason: "session_changed" },
     });
 });
 

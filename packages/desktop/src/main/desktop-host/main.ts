@@ -38,6 +38,7 @@ import { createSessionIndexChanges } from "./session-index-changes.js";
 import { DesktopHostIpc, runtimePathFlag } from "../../shared/desktop-host-protocol.js";
 import type { AppRendererNavigation } from "../app-renderer-navigation.js";
 import { dlog } from "../desktop-logger.js";
+import { failedCommand } from "./revocation-log.js";
 import { DesktopHostSupervisor } from "./main-supervisor.js";
 import { HostWorkbenchPorts } from "./main-workbenches.js";
 
@@ -430,11 +431,19 @@ export function createDesktopHost(
             })
             .catch((error) =>
               send({
-                error: {
-                  code: typeof error?.code === "number" ? error.code : -32010,
-                  ...(error?.data === undefined ? {} : { data: error.data }),
-                  message: error instanceof Error ? error.message : "Workbench unavailable",
-                },
+                error:
+                  typeof error?.code === "number"
+                    ? {
+                        code: error.code,
+                        ...(error.data === undefined ? {} : { data: error.data }),
+                        message: error instanceof Error ? error.message : "Workbench unavailable",
+                      }
+                    : failedCommand(error, {
+                        source: "legacy_ipc",
+                        method: isDesktopAgentMethod(method) ? method : "unknown",
+                        requestId: id,
+                        sessionId: params?.sessionId,
+                      }),
               }),
             );
           return true;

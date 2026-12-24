@@ -303,6 +303,10 @@ export function failure(reply: MobileSessionReadReply, code: number) {
     error: {
       code,
       message: expect.any(String),
+      // Desktop port replies name the cause; phone replies carry only the code.
+      ...(code === -32010 &&
+        "error" in reply &&
+        reply.error.data !== undefined && { data: { reason: expect.any(String) } }),
       ...(code === -32020 && { data: { supportedSessionVersions: [3] } }),
     },
   });

@@ -53,6 +53,7 @@ import {
   type SessionHistoryReadReply,
 } from "@cjhyy/code-shell-host/session-v2";
 import { HostRevokedError, type HostRequestContext } from "./authority.js";
+import { logRevocation } from "./revocation-log.js";
 import { InvalidParams, WorkerCommandError, type DesktopHostMethod } from "./server.js";
 import type { OutputHistoryFence } from "../../shared/output-history-fence.js";
 import { readCurrentWorkspace } from "./business-read.js";
@@ -1058,11 +1059,23 @@ export function sessionV2Methods(
       authority.assertCurrent();
       return { result };
     } catch (error) {
-      return { error: mobileError(error) };
+      return { error: mobileError(error, method, params) };
     }
   }
 
-  function mobileError(error: unknown) {
+  function mobileError(error: unknown, method: string, params: unknown) {
+    const code = error instanceof WorkerCommandError ? error.rpcError.code : undefined;
+    if (
+      error instanceof HostRevokedError ||
+      (error instanceof DirectoryError && error.code === sessionAccessRevoked) ||
+      code === sessionAccessRevoked
+    )
+      logRevocation({
+        source: "phone_session",
+        method,
+        reason: error instanceof HostRevokedError ? error.reason : "access_denied",
+        sessionId: (params as { sessionId?: unknown } | null | undefined)?.sessionId,
+      });
     if (error instanceof DirectoryError) return { code: error.code, message: error.message };
     if (error instanceof WorkerCommandError)
       return { code: error.rpcError.code, message: error.rpcError.message };
@@ -1143,7 +1156,7 @@ export function sessionV2Methods(
         },
       );
     } catch (error) {
-      return { error: mobileError(error) };
+      return { error: mobileError(error, "session-v2/sessions/submitInput", params) };
     }
   }
 

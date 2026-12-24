@@ -34,6 +34,7 @@ import {
   type DesktopHostDelivery,
   isRpcRequest,
   type DesktopHostIdentity,
+  type DesktopHostRevocation,
   type RpcRequest,
 } from "../../shared/desktop-host-protocol.js";
 import {
@@ -42,6 +43,7 @@ import {
   HostSessionAuthority,
   type HostRequestContext,
 } from "./authority.js";
+import { logRevocation } from "./revocation-log.js";
 
 interface HostPort {
   on(
@@ -95,6 +97,7 @@ function deliveryError(
 interface PendingRequest {
   method: string;
   startedAt: number;
+  sessionId?: string;
 }
 
 interface Connection {
@@ -189,8 +192,35 @@ function sendError(
   port.postMessage({ jsonrpc: "2.0", id, error });
 }
 
-function sendRevoked(port: HostPort, id: RpcRequest["id"], delivery?: CommandDelivery): void {
-  sendError(port, id, DesktopHostErrors.revoked, "Desktop Host authority was revoked", delivery);
+/** Every -32010 this port answers is recorded with its cause and sent with it. */
+function sendRevoked(
+  connection: Connection,
+  id: RpcRequest["id"],
+  { method, sessionId, delivery }: Pick<PendingRequest, "method" | "sessionId"> & {
+    delivery?: CommandDelivery;
+  },
+  reason: DesktopHostRevocation,
+  source: "port" | "port_refused" | "port_detached",
+  message = "Desktop Host authority was revoked",
+): void {
+  const { port, authority } = connection;
+  const error = delivery
+    ? deliveryError(delivery, DesktopHostErrors.revoked, message)
+    : { code: DesktopHostErrors.revoked, message, data: {} };
+  logRevocation({
+    source,
+    method,
+    reason,
+    requestId: id,
+    sessionId,
+    identity: authority.identity,
+    ...("delivery" in error.data && { delivery: error.data.delivery }),
+  });
+  port.postMessage({
+    jsonrpc: "2.0",
+    id,
+    error: { ...error, data: { ...error.data, reason } },
+  });
 }
 
 type MobileUserEvent = Extract<StreamEvent, { type: "session_user_message" }>;
@@ -290,7 +320,7 @@ export class DesktopHostServer {
       port.close();
       return;
     }
-    if (previous) this.detach(previous);
+    if (previous) this.detach(previous, "document_replaced");
     const connection: Connection = {
       port,
       authority: new HostPortAuthority(identity, this.sessions),
@@ -302,16 +332,16 @@ export class DesktopHostServer {
       nextPressureLogAt: 0,
     };
     this.windows.set(identity.webContentsId, connection);
-    port.on("close", () => this.detach(connection));
+    port.on("close", () => this.detach(connection, "port_closed"));
     port.on("message", (event) => {
       // Renderer requests never transfer ports. In particular these cannot
       // register another renderer or forward the window's authority.
       if (event.ports.length) {
         for (const unexpected of event.ports) unexpected.close();
-        this.detach(connection);
+        this.detach(connection, "protocol_violation");
         return;
       }
-      void this.receive(connection, event.data).catch(() => this.detach(connection));
+      void this.receive(connection, event.data).catch(() => this.detach(connection, "port_failed"));
     });
     port.start();
   }
@@ -324,7 +354,7 @@ export class DesktopHostServer {
       bound.frameGeneration === identity.frameGeneration &&
       bound.frameToken === identity.frameToken
     ) {
-      this.detach(connection);
+      this.detach(connection, "document_revoked");
     }
   }
 
@@ -532,7 +562,7 @@ export class DesktopHostServer {
       this.revokeMobileRuns(sessionId);
     this.sessions.setOwner(sessionId, owner, externalRelease);
     this.notifySessionV2Revocation(sessionId);
-    this.rejectRevoked();
+    this.rejectRevoked(externalRelease ? "external_released" : "session_changed");
   }
 
   setStreamView(sessionId: string, enabled: boolean): void {
@@ -546,7 +576,7 @@ export class DesktopHostServer {
     this.sessions.setDeleting(sessionId, deleting);
     if (deleting) this.sessionV2?.liveSource?.revoke(sessionId);
     this.notifySessionV2Revocation(sessionId);
-    this.rejectRevoked();
+    this.rejectRevoked(deleting ? "session_deleting" : "session_changed");
   }
 
   sessionV2WorkspaceChanged(sessionId?: string) {
@@ -660,7 +690,7 @@ export class DesktopHostServer {
     }
   }
 
-  private detach(connection: Connection): void {
+  private detach(connection: Connection, reason: DesktopHostRevocation = "port_failed"): void {
     const id = connection.authority.identity.webContentsId;
     if (this.windows.get(id) !== connection) return;
     this.windows.delete(id);
@@ -674,8 +704,8 @@ export class DesktopHostServer {
     }
     connection.commits.clear();
     try {
-      for (const [id, { delivery }] of connection.pending)
-        sendRevoked(connection.port, id, delivery);
+      for (const [id, request] of connection.pending)
+        sendRevoked(connection, id, request, reason, "port_detached");
     } catch {
       // The peer may already have closed this port.
     } finally {
@@ -685,7 +715,8 @@ export class DesktopHostServer {
     }
   }
 
-  private rejectRevoked(): void {
+  /** `change`: what just happened to a Session, for the requests it ended. */
+  private rejectRevoked(change: DesktopHostRevocation = "session_changed"): void {
     this.changed?.();
     for (const connection of this.windows.values()) {
       for (const [permit, { guard, abort }] of connection.commits) {
@@ -697,14 +728,22 @@ export class DesktopHostServer {
           abort?.();
         }
       }
-      for (const [id, { guard, delivery }] of connection.pending) {
+      for (const [id, request] of connection.pending) {
+        const { guard } = request;
         try {
           guard.assertCurrent();
-        } catch {
+        } catch (error) {
+          const reason = error instanceof HostRevokedError ? error.reason : change;
           connection.pending.delete(id);
           guard.release?.();
           try {
-            sendRevoked(connection.port, id, delivery);
+            sendRevoked(
+              connection,
+              id,
+              request,
+              reason === "session_changed" ? change : reason,
+              "port",
+            );
           } catch {
             this.detach(connection);
           }
@@ -781,7 +820,7 @@ export class DesktopHostServer {
     }
     const { id, method, params } = raw;
     if (pending.has(id)) {
-      this.detach(connection);
+      this.detach(connection, "protocol_violation");
       return;
     }
     const sessionInitialize =
@@ -864,6 +903,7 @@ export class DesktopHostServer {
       return;
     }
     let guard: HostRequestContext | undefined;
+    let requested: string | undefined;
     // Only the agent commands report where a failure happened. Session v2
     // input has its own durable receipt and keeps its replies unchanged.
     const delivery: CommandDelivery | undefined =
@@ -876,6 +916,7 @@ export class DesktopHostServer {
         (typeof sessionId !== "string" || !sessionId)
       )
         throw new InvalidParams();
+      requested = sessionId;
       // A reserved start may replace the same window's previous runtime.
       // Only such submissions can cross its single Main-attributed release.
       const replacing = method === "session-v2/sessions/submitInput" &&
@@ -900,7 +941,7 @@ export class DesktopHostServer {
                 handler.admission === true || claiming ? "admission" : handler.admission || handler.historyRead,
             )
           : authority.capture(sessionId);
-      pending.set(id, { guard, method, startedAt: performance.now(), delivery });
+      pending.set(id, { guard, method, startedAt: performance.now(), delivery, sessionId });
       const context: HostRequestContext = delivery
         ? Object.create(guard, {
             markSent: {
@@ -1022,11 +1063,31 @@ export class DesktopHostServer {
       // Revocation already delivered the error, and the peer may have reused
       // this id for a new request while the old handler finished its awaits.
       if (guard && pending.get(id)?.guard !== guard) return;
+      const request = { method, sessionId: requested, delivery };
       if (error instanceof HostRevokedError)
-        sendError(port, id, DesktopHostErrors.revoked, error.message, delivery);
+        sendRevoked(connection, id, request, error.reason, "port_refused", error.message);
+      else if (error instanceof DirectoryError && error.code === DesktopHostErrors.revoked)
+        sendRevoked(
+          connection,
+          id,
+          { method, sessionId: requested },
+          "access_denied",
+          "port_refused",
+          error.message,
+        );
       else if (error instanceof DirectoryError) sendError(port, id, error.code, error.message);
-      else if (error instanceof WorkerCommandError)
+      else if (error instanceof WorkerCommandError) {
+        if (error.rpcError.code === DesktopHostErrors.revoked)
+          logRevocation({
+            source: "port_refused",
+            method,
+            reason: "access_denied",
+            requestId: id,
+            sessionId: requested,
+            identity: authority.identity,
+          });
         port.postMessage({ jsonrpc: "2.0", id, error: error.rpcError });
+      }
       else if (error instanceof InvalidParams)
         sendError(port, id, -32602, error.message || "Invalid params");
       else sendError(port, id, -32603, "Desktop Host request failed", delivery);

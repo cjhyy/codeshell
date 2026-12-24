@@ -150,6 +150,7 @@ import {
   isRpcRequest,
   isRpcResponse,
 } from "../../shared/desktop-host-protocol.js";
+import { failedCommand } from "./revocation-log.js";
 import { DesktopSessionListVisibility } from "./session-list-visibility.js";
 import {
   DesktopHostServer,
@@ -1398,10 +1399,15 @@ parent.on("message", ({ data, ports }) => {
             error:
               error instanceof WorkerCommandError
                 ? error.rpcError
-                : {
-                    code: error instanceof InvalidParams ? -32602 : -32010,
-                    message: error instanceof Error ? error.message : "Command unavailable",
-                  },
+                : error instanceof InvalidParams
+                  ? { code: -32602, message: error.message }
+                  : failedCommand(error, {
+                      source: "legacy_host",
+                      method: isDesktopAgentMethod(method) ? method : "unknown",
+                      requestId: data.id,
+                      sessionId: (params as { sessionId?: unknown } | undefined)?.sessionId,
+                      ...(isDesktopHostIdentity(caller) && { identity: caller }),
+                    }),
           });
       },
     );
