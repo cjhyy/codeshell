@@ -2,14 +2,17 @@ import { randomUUID } from "node:crypto";
 import { constants, type Dirent } from "node:fs";
 import { chmod, lstat, mkdir, open, readdir, rm, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
-import { loadChatAttachment } from "./attachments.js";
+import {
+  DEFAULT_MAX_CHAT_ATTACHMENTS,
+  loadChatAttachment,
+  missingChatAttachment,
+} from "./attachments.js";
 import {
   AttachmentTooLargeError,
   type ChannelMessage,
   type ChatAttachment,
   type MissingChatAttachment,
 } from "./channel.js";
-import { safeAttachmentName } from "./media.js";
 import { publishOwnerFile, readHandleTextWithin } from "./owner-file.js";
 
 export interface DeliveryQueueConfig {
@@ -95,6 +98,7 @@ const MAX_DEAD_LETTERS = 256;
 const MAX_ARCHIVE_METADATA_BYTES = 8 * 1024 * 1024;
 const MAX_ARCHIVE_SPOOL_BYTES = 512 * 1024 * 1024;
 const MAX_COMPLETED_KEYS = 100_000;
+/** Most attachments fetched for one message, and most one saved by an earlier version may hold. */
 const MAX_SPOOLED_ATTACHMENTS = 32;
 const ATTACHMENT_LOAD_TIMEOUT_MS = 30_000;
 const ATTACHMENT_LOAD_ATTEMPTS = 2;
@@ -546,16 +550,17 @@ export class DeliveryQueue {
       await ensureRealDirectory(dir);
       const spooled: SpooledAttachment[] = [];
       const missing: MissingChatAttachment[] = [];
-      const skip = ({ kind, name }: ChatAttachment, reason: MissingChatAttachment["reason"]) =>
-        missing.push({ kind, ...(name ? { name: safeAttachmentName(name) } : {}), reason });
       for (const [index, attachment] of attachments.entries()) {
-        if (index >= MAX_SPOOLED_ATTACHMENTS) {
-          skip(attachment, "too-many");
+        const skip = (reason: MissingChatAttachment["reason"]) =>
+          missing.push(missingChatAttachment(attachment, index + 1, reason));
+        // Only files that arrived count, so a failed download leaves its place to the next one.
+        if (spooled.length >= DEFAULT_MAX_CHAT_ATTACHMENTS || index >= MAX_SPOOLED_ATTACHMENTS) {
+          skip("too-many");
           continue;
         }
         const bytes = await this.loadAttachment(attachment);
         if (typeof bytes === "string" || bytes.byteLength > limit) {
-          skip(attachment, typeof bytes === "string" ? bytes : "too-large");
+          skip(typeof bytes === "string" ? bytes : "too-large");
           continue;
         }
         const file = `${recordId}.${index}`;

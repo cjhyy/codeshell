@@ -165,6 +165,8 @@ export class AttachmentTooLargeError extends Error {
 export interface MissingChatAttachment {
   kind: ChatAttachmentKind;
   name?: string;
+  /** 1-based place in the original message; platforms often give every image the same name. */
+  position?: number;
   reason: "download-failed" | "too-large" | "too-many";
 }
 
@@ -177,8 +179,8 @@ export interface ChannelMessage {
   text: string;
   attachments?: readonly ChatAttachment[];
   /**
-   * Set by the durable inbox. Fixed once at admission, so every delivery of one
-   * message carries the same content.
+   * Set by the durable inbox and by the per-message attachment limit. Every
+   * delivery of one message carries the same content.
    */
   missingAttachments?: readonly MissingChatAttachment[];
   messageId?: string;
