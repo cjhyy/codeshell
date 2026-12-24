@@ -9,7 +9,7 @@ import {
   symlinkSync,
 } from "node:fs";
 import { rm } from "node:fs/promises";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
   buildSandboxEnv,
   defaultShellBinary,
@@ -67,32 +67,71 @@ function throwIfAborted(signal?: AbortSignal): void {
   signal?.throwIfAborted();
 }
 
+/** What one `createWorktree` call created. Its branch is the proof of ownership. */
+export type CreatedWorktree = Required<
+  Pick<WorktreeSession, "worktreePath" | "worktreeBranch" | "baseRef">
+>;
+
 /**
- * Best-effort rollback for an aborted `git worktree add`.
+ * Undo one `createWorktree` call, and nothing else. Call it only once that
+ * call created `worktreeBranch`: git refuses to create a branch twice, so a
+ * checkout registered on this branch at this path can only be ours. Any other
+ * directory or registration at the path belongs to someone else and stays.
  *
- * `allowRecursiveDelete` gates the `rm -rf` fallback. It must stay `false`
- * whenever the worktree path already existed before this call: a `git worktree
- * add` that fails with "already exists" never registered the path, so the
- * fallback would recursively delete a directory (and any uncommitted work in
- * it) that this call did not create. Only genuine partial-creation states —
- * where `worktree add` succeeded and a later step failed — may fall back to a
- * recursive delete.
+ * A checkout that already holds commits is kept too. Never runs `git worktree
+ * prune`, which would also drop unrelated worktrees whose directory is away.
+ *
+ * Returns why something was kept, or undefined when everything was undone.
  */
 export async function cleanupAbortedWorktree(
   gitRoot: string,
-  worktreePath: string,
-  branchName: string,
-  allowRecursiveDelete = true,
-): Promise<void> {
+  created: CreatedWorktree,
+): Promise<string | undefined> {
+  const { worktreePath, worktreeBranch, baseRef } = created;
+  const registered = async () => {
+    const entries = await listWorktreesFast(gitRoot);
+    // The main checkout is always listed; an empty list means git failed.
+    if (entries.length === 0) throw new Error("cannot list worktrees");
+    return entries.find((entry) => entry.branch === worktreeBranch);
+  };
+  const remove = () => execGit(gitRoot, ["worktree", "remove", worktreePath, "--force"], 30_000);
   try {
-    await execGit(gitRoot, ["worktree", "remove", worktreePath, "--force"], 30_000);
-  } catch {
-    if (allowRecursiveDelete) {
-      await rm(worktreePath, { recursive: true, force: true }).catch(() => {});
+    const entry = await registered();
+    if (entry) {
+      if (canonicalChild(entry.path) !== canonicalChild(worktreePath)) {
+        return `branch ${worktreeBranch} is checked out at ${entry.path}`;
+      }
+      if (!baseRef.startsWith(entry.head)) {
+        return `${worktreePath} (branch ${worktreeBranch}) was kept because it has new commits`;
+      }
+      try {
+        await remove();
+      } catch (error) {
+        // An interrupted `worktree add` may have unwound itself meanwhile, or
+        // left a checkout too incomplete for git to remove. A lock is someone
+        // else's claim, so git's refusal stands.
+        if (await registered()) {
+          if (await isWorktreeLocked(gitRoot, worktreePath)) throw error;
+          await rm(worktreePath, { recursive: true, force: true });
+          await remove();
+        }
+      }
     }
-    await execGit(gitRoot, ["worktree", "prune"], 10_000).catch(() => {});
+    // Compare-and-delete: a branch that moved since creation is kept.
+    await execGit(gitRoot, ["update-ref", "-d", `refs/heads/${worktreeBranch}`, baseRef], 10_000);
+    return undefined;
+  } catch (error) {
+    return `${worktreePath} or branch ${worktreeBranch} was kept: ${gitErrorMessage(error)}`;
   }
-  await execGit(gitRoot, ["branch", "-D", branchName], 10_000).catch(() => {});
+}
+
+/** Git records real paths; the last component may not exist any more. */
+function canonicalChild(path: string): string {
+  try {
+    return join(realpathSync(dirname(path)), basename(path));
+  } catch {
+    return resolve(path);
+  }
 }
 
 /**
@@ -174,9 +213,7 @@ async function createWorktreeLocked(
   if (await gitRefExists(gitRoot, `refs/heads/${branchName}`)) {
     throw new Error(`branch ${branchName} already exists`);
   }
-  // If a directory already sits at the worktree path, `git worktree add` will
-  // fail without registering it. Remember that so rollback never rm -rf's a
-  // pre-existing directory (and any uncommitted work in it) we did not create.
+  // `git worktree add` accepts an existing empty directory; a rollback puts it back.
   const worktreePathPreexisted = existsSync(worktreePath);
   if (opts.checkoutOnly || opts.lockReason) {
     const parent = lstatSync(dirname(worktreePath), { throwIfNoEntry: false });
@@ -196,6 +233,10 @@ async function createWorktreeLocked(
   );
   throwIfAborted(opts.signal);
 
+  // Create the branch on its own first. This fails if the branch exists, even
+  // when another process created it since the check above, so from here on the
+  // branch is ours and tells a rollback which checkout is ours.
+  await execGit(gitRoot, ["branch", "--no-track", branchName, resolvedBase.commit], 10_000);
   // The argv form keeps branchName/worktreePath as literal positional
   // arguments even if a future caller bypasses validateWorktreeSlug.
   try {
@@ -205,10 +246,8 @@ async function createWorktreeLocked(
         "worktree",
         "add",
         ...(opts.lockReason ? ["--lock", "--reason", opts.lockReason] : []),
-        "-b",
-        branchName,
         worktreePath,
-        resolvedBase.commit,
+        branchName,
       ],
       30_000,
       opts.signal,
@@ -253,9 +292,13 @@ async function createWorktreeLocked(
     if (opts.checkoutOnly) throw error;
     // A failed include copy is just as incomplete as an aborted checkout. Do
     // not leave a half-configured worktree/branch behind for an agent to use.
-    // But never recursively delete a directory that predated this call: if the
-    // path already existed, `git worktree add` failed without registering it.
-    await cleanupAbortedWorktree(gitRoot, worktreePath, branchName, !worktreePathPreexisted);
+    const kept = await cleanupAbortedWorktree(gitRoot, {
+      worktreePath,
+      worktreeBranch: branchName,
+      baseRef: resolvedBase.commit,
+    });
+    if (kept) throw new Error(`${gitErrorMessage(error)} (${kept})`, { cause: error });
+    if (worktreePathPreexisted) mkdirSync(worktreePath, { recursive: true });
     throw error;
   }
 }
@@ -511,7 +554,8 @@ export function inspectWorktreeChanges(
   baseRef?: string,
 ): WorktreeChangeState {
   const uncommitted =
-    execGitSync(worktreePath, ["--no-optional-locks", "status", "--porcelain"], 10_000).trim().length > 0;
+    execGitSync(worktreePath, ["--no-optional-locks", "status", "--porcelain"], 10_000).trim()
+      .length > 0;
   let commitsAhead = 0;
   if (baseRef) {
     const raw = execGitSync(
@@ -529,13 +573,22 @@ export function lockWorktree(worktreePath: string, reason: string): void {
   execGitSync(worktreePath, ["worktree", "lock", "--reason", reason, worktreePath], 10_000);
 }
 
-/** Unlock is idempotent for lifecycle cleanup/keep paths. */
-export function unlockWorktree(worktreePath: string): void {
-  const entries = execGitSync(worktreePath, ["worktree", "list", "--porcelain"], 10_000);
+function lockedInList(entries: string, worktreePath: string): boolean {
   const block = entries
     .split(/\r?\n\r?\n/)
     .find((entry) => entry.split(/\r?\n/)[0] === `worktree ${worktreePath}`);
-  if (!block || !/^locked(?: |$)/m.test(block)) return;
+  return block !== undefined && /^locked(?: |$)/m.test(block);
+}
+
+async function isWorktreeLocked(gitRoot: string, worktreePath: string): Promise<boolean> {
+  const entries = await execGit(gitRoot, ["worktree", "list", "--porcelain"], 10_000);
+  return lockedInList(entries, canonicalChild(worktreePath));
+}
+
+/** Unlock is idempotent for lifecycle cleanup/keep paths. */
+export function unlockWorktree(worktreePath: string): void {
+  const entries = execGitSync(worktreePath, ["worktree", "list", "--porcelain"], 10_000);
+  if (!lockedInList(entries, worktreePath)) return;
   execGitSync(worktreePath, ["worktree", "unlock", worktreePath], 10_000);
 }
 

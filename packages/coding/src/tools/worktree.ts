@@ -163,14 +163,7 @@ export async function enterWorktreeTool(
       signal: ctx?.signal,
     });
     if (ctx?.signal?.aborted) {
-      if (selected.created) {
-        await cleanupAbortedWorktree(
-          mainRoot,
-          selected.session.worktreePath,
-          selected.session.worktreeBranch,
-        );
-      }
-      throw new Error("Worktree creation aborted");
+      throw await abortedCreation(mainRoot, selected);
     }
 
     const workspace = toSessionWorkspace(selected, fromWorkspace);
@@ -178,14 +171,7 @@ export async function enterWorktreeTool(
       ? await runSetupIfConfigured(selected.session.worktreePath, mainRoot, ctx)
       : "";
     if (ctx?.signal?.aborted) {
-      if (selected.created) {
-        await cleanupAbortedWorktree(
-          mainRoot,
-          selected.session.worktreePath,
-          selected.session.worktreeBranch,
-        );
-      }
-      throw new Error("Worktree creation aborted");
+      throw await abortedCreation(mainRoot, selected);
     }
     persistSessionWorkspace(sessionManager, sessionId, workspace, ctx);
     sessionManager.recordWorkspaceHandoff(sessionId, fromWorkspace, workspace);
@@ -202,6 +188,16 @@ export async function enterWorktreeTool(
   } catch (err) {
     return `Error: switching worktree failed: ${(err as Error).message}`;
   }
+}
+
+/** Undo a worktree this call created; a worktree it only switched to is untouched. */
+async function abortedCreation(mainRoot: string, selected: ResolvedTarget): Promise<Error> {
+  const { worktreePath, worktreeBranch, baseRef } = selected.session;
+  const kept =
+    selected.created && baseRef
+      ? await cleanupAbortedWorktree(mainRoot, { worktreePath, worktreeBranch, baseRef })
+      : undefined;
+  return new Error(`Worktree creation aborted${kept ? ` (${kept})` : ""}`);
 }
 
 /** Keep setup output from bloating the tool result — head+tail-ish trim. */

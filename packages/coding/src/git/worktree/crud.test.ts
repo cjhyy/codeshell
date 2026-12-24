@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import {
   existsSync,
@@ -6,7 +6,9 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   realpathSync,
+  renameSync,
   rmSync,
   writeFileSync,
   symlinkSync,
@@ -14,6 +16,7 @@ import {
 import { createShellWorkspace } from "./background-shell.js";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, sep } from "node:path";
+import * as gitExec from "./git-exec.js";
 import { subAgentWorktree } from "./subagent.js";
 import {
   copyWorktreeIncludes,
@@ -283,6 +286,133 @@ printf 'token\\0/\\0'
     expect(existsSync(precious)).toBe(true);
     expect(readFileSync(precious, "utf-8")).toBe("do not delete me\n");
   });
+
+  test("a failed create keeps the registered worktree that already uses its path", async () => {
+    // Same session and slug under another branch prefix: same path, new branch.
+    const first = await createWorktree(repo, "same", "sess123456");
+    writeFileSync(join(first.worktreePath, "f.txt"), "edited\n");
+    writeFileSync(join(first.worktreePath, "draft.txt"), "draft\n");
+
+    await expect(createWorktree(repo, "same", "sess123456", { prefix: "other/" })).rejects.toThrow(
+      /already exists/,
+    );
+
+    expect(readFileSync(join(first.worktreePath, "f.txt"), "utf8")).toBe("edited\n");
+    expect(readFileSync(join(first.worktreePath, "draft.txt"), "utf8")).toBe("draft\n");
+    expect(git(first.worktreePath, ["branch", "--show-current"])).toBe(first.worktreeBranch);
+    expect(git(repo, ["branch", "--list", "other/*"])).toBe("");
+  });
+
+  test("a failed create keeps the registration of a worktree whose directory is away", async () => {
+    const first = await createWorktree(repo, "away", "sess123456");
+    const moved = join(root, "moved");
+    renameSync(first.worktreePath, moved);
+
+    await expect(
+      createWorktree(repo, "away", "sess123456", { prefix: "other/" }),
+    ).rejects.toThrow();
+
+    renameSync(moved, first.worktreePath);
+    expect(git(first.worktreePath, ["branch", "--show-current"])).toBe(first.worktreeBranch);
+    expect(git(repo, ["branch", "--list", "other/*"])).toBe("");
+  });
+
+  test("a failed create keeps a branch that already exists", async () => {
+    git(repo, ["branch", "worktree/taken-sess1234"]);
+    const before = git(repo, ["rev-parse", "worktree/taken-sess1234"]);
+    await expect(createWorktree(repo, "taken", "sess123456")).rejects.toThrow(/already exists/);
+    expect(git(repo, ["rev-parse", "worktree/taken-sess1234"])).toBe(before);
+    expect(existsSync(join(root, ".worktrees", "taken-sess1234"))).toBe(false);
+  });
+
+  test("a branch created by someone else after the precheck is not rolled back", async () => {
+    const taken = "worktree/late-sess1234";
+    const original = gitExec.execGit;
+    const execute = spyOn(gitExec, "execGit").mockImplementation((cwd, args, ...rest) => {
+      // The last read before anything is created.
+      if (args.includes("HEAD^{commit}")) git(repo, ["branch", taken]);
+      return original(cwd, args, ...rest);
+    });
+    try {
+      await expect(createWorktree(repo, "late", "sess123456")).rejects.toThrow(/already exists/);
+    } finally {
+      execute.mockRestore();
+    }
+    expect(git(repo, ["branch", "--list", taken])).toContain(taken);
+  });
+
+  test("a failed include copy undoes only this call's directory, registration and branch", async () => {
+    const other = await createWorktree(repo, "bystander", "sess123456");
+    const moved = join(root, "moved");
+    renameSync(other.worktreePath, moved);
+
+    await expect(
+      createWorktree(repo, "copy", "sess123456", { include: ["../escape"] }),
+    ).rejects.toThrow(/include pattern/);
+
+    expect(existsSync(join(root, ".worktrees", "copy-sess1234"))).toBe(false);
+    expect(git(repo, ["branch", "--list", "worktree/copy-*"])).toBe("");
+    const list = git(repo, ["worktree", "list", "--porcelain"]);
+    expect(list).not.toContain("copy-sess1234");
+    expect(list).toContain(other.worktreePath);
+  });
+
+  test("an empty directory that already existed is still there after a rollback", async () => {
+    const path = join(root, ".worktrees", "empty-sess1234");
+    mkdirSync(path, { recursive: true });
+    await expect(
+      createWorktree(repo, "empty", "sess123456", { include: ["../escape"] }),
+    ).rejects.toThrow(/include pattern/);
+    expect(readdirSync(path)).toEqual([]);
+    expect(git(repo, ["worktree", "list", "--porcelain"])).not.toContain("empty-sess1234");
+  });
+
+  for (const mode of ["abort", "failure"] as const) {
+    test.skipIf(process.platform === "win32")(
+      "a checkout stopped by post-checkout " + mode + " is undone completely",
+      async () => {
+        const marker = join(root, "hook-started");
+        writeFileSync(
+          join(repo, ".git", "hooks", "post-checkout"),
+          `#!/bin/sh\necho started > ../../hook-started\n${mode === "abort" ? "sleep 5" : "exit 1"}\n`,
+          { mode: 0o755 },
+        );
+        const controller = new AbortController();
+        const result = createWorktree(repo, "hook", "sess123456", {
+          signal: controller.signal,
+        }).then(
+          () => "created",
+          () => "stopped",
+        );
+        if (mode === "abort") {
+          for (let i = 0; i < 500 && !existsSync(marker); i++) await Bun.sleep(10);
+          controller.abort();
+        }
+        expect(await result).toBe("stopped");
+        expect(existsSync(marker)).toBe(true);
+        expect(existsSync(join(root, ".worktrees", "hook-sess1234"))).toBe(false);
+        expect(git(repo, ["branch", "--list", "worktree/hook-*"])).toBe("");
+        expect(git(repo, ["worktree", "list", "--porcelain"])).not.toContain("hook-sess1234");
+      },
+    );
+  }
+
+  test.skipIf(process.platform === "win32")(
+    "a rollback keeps a checkout that already holds a commit",
+    async () => {
+      writeFileSync(
+        join(repo, ".git", "hooks", "post-checkout"),
+        "#!/bin/sh\ngit commit -q --allow-empty -m kept\n",
+        { mode: 0o755 },
+      );
+      await expect(
+        createWorktree(repo, "commit", "sess123456", { include: ["../escape"] }),
+      ).rejects.toThrow(/include pattern.*kept/s);
+      const path = join(root, ".worktrees", "commit-sess1234");
+      expect(git(path, ["log", "-1", "--format=%s"])).toBe("kept");
+      expect(git(path, ["branch", "--show-current"])).toBe("worktree/commit-sess1234");
+    },
+  );
 
   test("a concurrent duplicate create never rolls back the winner's worktree, branch or files", async () => {
     // Two identical requests (e.g. a repeated Enter) race for the same path and

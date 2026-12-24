@@ -43,6 +43,7 @@ import {
 } from "../cc-orchestrator/external-agent-session-store.js";
 import {
   branchExists,
+  cleanupAbortedWorktree,
   createWorktree,
   findGitRoot,
   inspectWorktreeChanges,
@@ -370,7 +371,7 @@ async function prepareDriveWorktree(params: {
   try {
     lockWorktree(session.worktreePath, `CodeShell DriveAgent ${params.cli} run`);
   } catch (error) {
-    removeWorktree(session.worktreePath, true, { prefix: branchPrefix });
+    await cleanupAbortedWorktree(gitRoot, { ...session, baseRef: session.baseRef! });
     throw error;
   }
   return { session, cleanup: params.cleanup, branchPrefix };
