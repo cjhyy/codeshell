@@ -2146,6 +2146,26 @@ describe("PetDispatchService", () => {
     });
   });
 
+  test("tells a chat which failures are settled for its message id", async () => {
+    const run = async (response: { ok: false; message: string; settled?: true }) =>
+      new PetDispatchService({
+        metadata: { ensure: async () => ({ petSessionId: "pet-one" }) },
+        aggregator: {
+          getSnapshot: () => snapshot,
+          resolveNavigation: async () => ({ status: "not-found" }),
+        },
+        worker: { requestWorker: async () => response },
+        hostCwd: "/safe/pet",
+      }).dispatch({ type: "chat", message: "你好", clientMessageId: "pet-1" });
+    expect(await run({ ok: false, message: "额度不足", settled: true })).toEqual({
+      ok: false,
+      code: "worker-error",
+      message: "额度不足",
+      settled: true,
+    });
+    expect(await run({ ok: false, message: "offline" })).not.toHaveProperty("settled");
+  });
+
   test.each(["max_turns", "model_error", "worker-error", "throw"])(
     "uses the incomplete-model fallback when the launch receipt fails with %s",
     async (failure) => {

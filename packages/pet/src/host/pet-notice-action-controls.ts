@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { InjectMobileRun, MobileRunBridge } from "./host-contracts.js";
 import {
+  CONTINUE_TURN,
   createNoticeActionExecutor,
   type NoticeActionControls,
   type NoticeActionExecutor,
@@ -39,13 +40,9 @@ export interface NoticeExternalRuntime {
     sessionId: string,
     expected: { expectedGoalId: string; expectedRevision: number },
   ): { cleared: boolean } | Promise<{ cleared: boolean }>;
-  send(
-    sessionId: string,
-    input: { text: string; displayText: string; clientMessageId: string },
-  ): Promise<unknown>;
 }
 
-/** Synchronous external runtime state (Main's mirror). */
+/** Live external runtimes (Main's mirror). Says nothing about a Session that is not connected. */
 export interface NoticeExternalState {
   hasSession(sessionId: string): boolean;
   isSessionRunning(sessionId: string): boolean;
@@ -57,6 +54,18 @@ export interface NoticeActionControlsDeps {
   injectRun: InjectMobileRun;
   external: () => NoticeExternalRuntime | undefined;
   externalState: NoticeExternalState;
+  /**
+   * The stored external Session: undefined only when its record is confirmed
+   * absent (deleted); throws when the record cannot be read.
+   */
+  externalSession: (sessionId: string) => { archivedAt?: number } | undefined;
+  /** The host submission: restores a runtime that is not connected, then sends. */
+  externalSubmit(input: {
+    sessionId: string;
+    text: string;
+    displayText?: string;
+    clientMessageId: string;
+  }): Promise<{ started: boolean; reason?: string; uncertain?: true }>;
   /** The projection's Sessions (run state). */
   sessions: () => ReadonlyArray<{ agentSessionId: string; runState?: string }>;
   longTasks: {
@@ -101,6 +110,13 @@ export function createNoticeActionControls(deps: NoticeActionControlsDeps): Noti
     if (!outcome.ok) throw new Error(outcome.message);
     return outcome.result;
   };
+  const submitExternal = async (input: Parameters<typeof deps.externalSubmit>[0]) => {
+    const result = await deps.externalSubmit(input);
+    if (!result.started)
+      throw Object.assign(new Error(result.reason ?? "external submission failed"), {
+        uncertain: result.uncertain === true,
+      });
+  };
   return {
     async goal(sessionId, runtime) {
       if (runtime === "external") return liveGoal(await deps.external()?.getGoal(sessionId));
@@ -108,8 +124,16 @@ export function createNoticeActionControls(deps: NoticeActionControlsDeps): Noti
     },
     sessionState(sessionId, runtime) {
       if (runtime === "external") {
-        if (!deps.externalState.hasSession(sessionId)) return "missing";
-        return deps.externalState.isSessionRunning(sessionId) ? "running" : "idle";
+        if (deps.externalState.hasSession(sessionId))
+          return deps.externalState.isSessionRunning(sessionId) ? "running" : "idle";
+        // Not connected (a restart, an idle release) is not deleted: ask the stored Session.
+        try {
+          const stored = deps.externalSession(sessionId);
+          if (!stored) return "missing";
+          return stored.archivedAt === undefined ? "idle" : "archived";
+        } catch {
+          return "unknown";
+        }
       }
       const session = deps.sessions().find((entry) => entry.agentSessionId === sessionId);
       // A Session the catalog no longer lists was deleted (or archived away).
@@ -118,9 +142,7 @@ export function createNoticeActionControls(deps: NoticeActionControlsDeps): Noti
     },
     async send(sessionId, runtime, input) {
       if (runtime === "external") {
-        const external = deps.external();
-        if (!external) throw new Error("external runtime service is unavailable");
-        await external.send(sessionId, input);
+        await submitExternal({ sessionId, ...input });
         return;
       }
       const acceptance = await deps.injectRun(
@@ -144,6 +166,18 @@ export function createNoticeActionControls(deps: NoticeActionControlsDeps): Noti
       if (runtime === "external") {
         const external = deps.external();
         if (!external) throw new Error("external runtime service is unavailable");
+        if (!deps.externalState.hasSession(sessionId)) {
+          // Only a connected runtime takes the control. An ordinary message restores
+          // the runtime and resumes its paused Goal (`ExternalRuntimeGoals.start`).
+          const live = liveGoal(await external.getGoal(sessionId));
+          if (live?.goalId !== expected.goalId || live.revision !== expected.revision) return false;
+          await submitExternal({
+            sessionId,
+            ...CONTINUE_TURN,
+            clientMessageId: `pet-notice-goal-${expected.goalId}-${expected.revision}`,
+          });
+          return true;
+        }
         // It sends its own resume message: a new run, with fresh counters.
         return (await external.updateGoal(sessionId, { paused: false, ...cas })).updated === true;
       }

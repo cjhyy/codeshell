@@ -1,6 +1,13 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useRef, useState, type RefObject } from "react";
 import type { CharacterActorProps } from "./character-renderer";
-import { poseHitClipPath, poseBehavior, poseFacesLeft, poseLayout, posePick } from "./pose-library";
+import {
+  poseBehavior,
+  poseCovers,
+  poseFacesLeft,
+  poseHitClipPath,
+  poseLayout,
+  posePick,
+} from "./pose-library";
 import { spriteCharacter } from "./sprite-characters";
 import { SpriteActor } from "./SpriteActor";
 
@@ -17,8 +24,17 @@ const HOVER_DWELL_MS = 450;
  * The character's own behavior on top of the shared moments: an idle flourish
  * now and then while she stands at rest, and a reaction while the pointer
  * rests on her. Neither runs while she works, travels or with reduced motion.
+ *
+ * A pose change must not step out from under the pointer: that would end the
+ * hover, bring the old pose back, and start over. So while a human is on her she
+ * keeps the pose they arrived on (`base`), reacts only where the reaction is
+ * under the pointer too, and returns to `base` when the pointer leaves it.
  */
-function useBehaviorPose(props: CharacterActorProps, resting: boolean): string | undefined {
+function useBehaviorPose(
+  props: CharacterActorProps,
+  resting: boolean,
+  stage: RefObject<HTMLDivElement | null>,
+): { pose?: string; base?: string; hovering: boolean } {
   const { state, reducedMotion } = props;
   const library = spriteCharacter(state.appearance).poses?.library;
   const [idle, setIdle] = useState<string>();
@@ -48,17 +64,62 @@ function useBehaviorPose(props: CharacterActorProps, resting: boolean): string |
   }, [library, hasIdle, resting, reducedMotion]);
 
   const hovering = resting && Boolean(state.humanActive);
+  const arrivedOn = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (!hovering) arrivedOn.current = idle;
+  }, [hovering, idle]);
+  const base = hovering ? arrivedOn.current : idle;
+
+  const pointer = useRef<{ x: number; y: number } | undefined>(undefined);
+  /** An unknown pointer position is under no pose. */
+  const underPointer = (name = "stand"): boolean => {
+    const at = pointer.current;
+    const box = stage.current?.getBoundingClientRect();
+    const pose = library?.poses[name];
+    if (!at || !box || !library || !pose) return false;
+    const layout = poseLayout(library, pose, state, poseFacesLeft(state, null));
+    return poseCovers(pose, layout, state.size, { x: at.x - box.left, y: at.y - box.top });
+  };
+  const current = useRef({ underPointer, hover, base });
+  current.current = { underPointer, hover, base };
+  useEffect(() => {
+    // Electron forwards moves even while clicks pass through to the app below.
+    const move = (event: MouseEvent) => {
+      pointer.current = { x: event.clientX, y: event.clientY };
+      const { hover, underPointer } = current.current;
+      if (hover && !underPointer(hover)) setHover(undefined);
+    };
+    window.addEventListener("mousemove", move);
+    return () => window.removeEventListener("mousemove", move);
+  }, []);
   useEffect(() => {
     setHover(undefined);
     if (!library || !hasHover || !hovering || reducedMotion) return;
-    const timer = window.setTimeout(
-      () => setHover(poseBehavior(library, "hover", Math.random() * 1e6)),
-      HOVER_DWELL_MS,
-    );
+    const timer = window.setTimeout(() => {
+      const { underPointer, base } = current.current;
+      const reaction = poseBehavior(library, "hover", Math.random() * 1e6);
+      if (underPointer(base) && underPointer(reaction)) setHover(reaction);
+    }, HOVER_DWELL_MS);
     return () => window.clearTimeout(timer);
   }, [library, hasHover, hovering, reducedMotion]);
 
-  return hover ?? idle;
+  return { pose: hover ?? base, base, hovering };
+}
+
+/** The drawn figure as a pointer target over its image box. */
+function PoseOutline({ clipPath, active }: { clipPath: string; active: boolean }) {
+  return (
+    <span className="mimi-pose-hit" data-hit={active || undefined} style={{ clipPath }}>
+      <svg
+        aria-hidden="true"
+        viewBox="0 0 100 100"
+        preserveAspectRatio="none"
+        width="100%"
+        height="100%"
+        style={{ display: "block", pointerEvents: "none" }}
+      />
+    </span>
+  );
 }
 
 /**
@@ -87,13 +148,19 @@ export function PoseActor(props: CharacterActorProps) {
       ? props.pose
       : rule;
   // Her own flourishes replace only the plain standing pose.
-  const behavior = useBehaviorPose(
+  const stage = useRef<HTMLDivElement>(null);
+  const {
+    pose: behavior,
+    base,
+    hovering,
+  } = useBehaviorPose(
     props,
     state.visible &&
       Boolean(state.enabled || state.preview) &&
       !cueActive &&
       !moving &&
       picked === "stand",
+    stage,
   );
   const name = behavior ?? picked;
   const pose = name ? poses?.library.poses[name] : undefined;
@@ -149,15 +216,38 @@ export function PoseActor(props: CharacterActorProps) {
   const striking = cueActive && state.activity.action === "click";
   const layout = poseLayout(poses.library, pose, state, poseFacesLeft(state, moving), striking);
   const outline = poseHitClipPath(pose);
+  // The pose the pointer arrived on, without the arrival and breathing motion,
+  // so neither those nor her reaction can take the ground from under it.
+  const held = hovering ? poses.library.poses[base ?? "stand"] : undefined;
+  const heldOutline = held && poseHitClipPath(held);
+  const heldLayout =
+    held && poseLayout(poses.library, held, state, poseFacesLeft(state, moving), false);
   const typing =
     !moving && cueActive && (state.activity.action === "type" || state.activity.action === "key");
   return (
     <div
+      ref={stage}
       className="mimi-pose-stage"
       role="img"
       aria-label={`${character.name}，全身动画角色`}
       data-animation={name}
     >
+      {heldOutline && heldLayout && (
+        <div
+          className="mimi-pose-body"
+          style={
+            {
+              width: heldLayout.width,
+              height: heldLayout.height,
+              left: heldLayout.left,
+              bottom: heldLayout.bottom,
+              "--mimi-pose-flip": heldLayout.flip ? -1 : 1,
+            } as React.CSSProperties
+          }
+        >
+          <PoseOutline clipPath={heldOutline} active />
+        </div>
+      )}
       <div
         className={`mimi-pose-body${reducedMotion ? "" : ` mimi-pose-motion--${name}`}`}
         data-working={cueActive || undefined}
@@ -173,6 +263,8 @@ export function PoseActor(props: CharacterActorProps) {
             left: layout.left,
             bottom: layout.bottom,
             transformOrigin: layout.origin,
+            // Breathing would move her edge back and forth across the pointer.
+            animationPlayState: hovering ? "paused" : undefined,
             "--mimi-pose-flip": layout.flip ? -1 : 1,
           } as React.CSSProperties
         }
@@ -186,20 +278,7 @@ export function PoseActor(props: CharacterActorProps) {
           {outline && (
             // Share the image's arrival transform. A strike leaves the
             // control underneath the pose available to the pointer.
-            <span
-              className="mimi-pose-hit"
-              data-hit={!striking || undefined}
-              style={{ clipPath: outline }}
-            >
-              <svg
-                aria-hidden="true"
-                viewBox="0 0 100 100"
-                preserveAspectRatio="none"
-                width="100%"
-                height="100%"
-                style={{ display: "block", pointerEvents: "none" }}
-              />
-            </span>
+            <PoseOutline clipPath={outline} active={!striking} />
           )}
         </div>
       </div>
