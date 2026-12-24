@@ -1,5 +1,5 @@
 import type { CallShellBusiness } from "../../shared/shell-business-contracts.js";
-import type { PetFollowUpService, RegisteredFollowUps } from "../pet/pet-follow-up-service.js";
+import type { PetFollowUpService, RegisteredFollowUps } from "@cjhyy/code-shell-pet/host";
 
 export function nativeMimiFollowUps(
   call: CallShellBusiness,

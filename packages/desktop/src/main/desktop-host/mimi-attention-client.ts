@@ -1,5 +1,5 @@
 import type { CallShellBusiness } from "../../shared/shell-business-contracts.js";
-import type { PetAttentionEvent } from "../../shared/mimi-attention.js";
+import type { PetAttentionEvent } from "@cjhyy/code-shell-pet/host";
 
 /** Retains only the native foreground selection. Counts, peeks and receipt decisions come from Host. */
 export class NativeMimiAttention {

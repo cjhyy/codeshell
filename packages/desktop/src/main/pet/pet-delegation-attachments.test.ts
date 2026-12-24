@@ -21,7 +21,7 @@ import {
   type InputAttachmentMeta,
 } from "@cjhyy/code-shell-server/storage";
 import { buildInputAttachmentContext } from "../../../../core/src/engine/input-attachments.js";
-import { preparePetDelegationAttachments } from "./pet-delegation-attachments.js";
+import { preparePetDelegationAttachments } from "@cjhyy/code-shell-pet/host";
 import { mimiAttachmentStore } from "../shell/mimi-external-adapters.js";
 
 const png = Buffer.from(

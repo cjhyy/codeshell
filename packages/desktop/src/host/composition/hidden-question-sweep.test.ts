@@ -11,7 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { NOTICE_REPLY_QUESTION_PREFIX } from "../../shared/hidden-questions.js";
+import { NOTICE_REPLY_QUESTION_PREFIX } from "@cjhyy/code-shell-pet/host";
 import {
   LEFTOVER_QUESTION_AGE_MS,
   removeLeftoverHiddenQuestions,

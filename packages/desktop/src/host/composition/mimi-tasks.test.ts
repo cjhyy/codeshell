@@ -6,8 +6,7 @@ import { MessageChannel } from "node:worker_threads";
 import { NativeMimiTasks } from "../../main/desktop-host/mimi-task-client.js";
 import { mimiPrivatePeers, nodePrivatePort } from "../native-peer.js";
 import { HostBusinessCalls } from "./business-calls.js";
-import { HostedMimiTasks } from "./mimi-tasks.js";
-import { PetLongTaskStore } from "../../main/pet/pet-long-task-store.js";
+import { HostedMimiTasks, PetLongTaskStore } from "@cjhyy/code-shell-pet/host";
 
 test("only the Host owns the committed task ledger and a withdrawn native control cannot cancel a task", async () => {
   const directory = await mkdtemp(join(tmpdir(), "mimi-host-ledger-"));

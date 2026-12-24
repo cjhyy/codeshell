@@ -16,7 +16,29 @@ import { getPersistedTrustSync } from "../trust-store.js";
 import { sessionV2Projects } from "./session-v2-projects.js";
 import { sessionRunAdmissions } from "./session-run-admission.js";
 import { HostRevokedError } from "./authority.js";
-import type { PetDispatchOptions } from "../pet/pet-dispatch-service.js";
+import {
+  type PetDispatchOptions,
+  hostedMimiRuleScheduler,
+  type MimiRuleReply,
+  hostedMimiAttention,
+  HostedMimiProjection,
+  type MimiRecords,
+  hostedMimiFollowUps,
+  HostedMimiDispatch,
+  hostedMimiSessionDirectory,
+  HostedMimiChat,
+  mimiSegmentDivider,
+  mimiClosureRowId,
+  mimiCorrectedResult,
+  HostedMimiTasks,
+  parseMimiSegmentRange,
+  hostedMimiSegments,
+  mimiWorkView,
+  type MimiWorkSnapshot,
+  mimiRecordsOperations,
+  readMimiList,
+  parseMimiRecentSessionsParams,
+} from "@cjhyy/code-shell-pet/host";
 import { DeferredMemoryRecovery } from "../../host/composition/startup-memory-host.js";
 import { externalRuntimeWorkbench } from "../../host/composition/external-runtime-workbench.js";
 import { listBackgroundWorkForUI, cancelBackgroundWorkForUI, observeBackgroundWorkChange, isQuickChatSessionId, resolveNoRepoCwd } from "@cjhyy/code-shell-core/internal";
@@ -30,33 +52,18 @@ import { sessionFileOperations } from "../../host/composition/session-files.js";
 import { focusDigestOperation } from "../../host/composition/focus-native-sessions.js";
 import { type FocusLogReply, parseExternalSessionPage } from "@cjhyy/code-shell-pet/browser";
 import { goalRecoveryOperations } from "../../host/composition/goal-recovery.js";
-import { hostedMimiRuleScheduler } from "../../host/composition/mimi-rule-scheduler.js";
-import type { MimiRuleReply } from "../../shared/mimi-rules.js";
 import { HostDreamJobs } from "../../host/composition/dream-jobs.js";
 import { hostRuntimePath } from "../../host/runtime-path.js";
-import { hostedMimiAttention } from "../../host/composition/mimi-attention.js";
-import { HostedMimiProjection } from "../../host/composition/mimi-projection.js";
-import type { MimiRecords } from "../../shared/mimi-records.js";
-import { hostedMimiFollowUps } from "../../host/composition/mimi-follow-ups.js";
 import { gitOperations } from "../../host/composition/git.js";
-import { HostedMimiDispatch } from "../../host/composition/mimi-dispatch.js";
-import { hostedMimiSessionDirectory } from "../../host/composition/mimi-session-directory-host.js";
-import { HostedMimiChat, mimiSegmentDivider } from "../../host/composition/mimi-chat.js";
-import { mimiClosureRowId, mimiCorrectedResult } from "../pet/mimi-chat-turn-rows.js";
-import { randomUUID } from "node:crypto";
 import { labFiles } from "../../host/composition/optimization-lab.js";
 import {hostedMarketplace} from "../../host/composition/marketplace.js";
 import { agentDefinitionChanges } from "../../host/composition/agent-definitions.js";
 import { hostedProfileLibrary } from "../../host/composition/profile-library.js";
 import { configuredMcpProbe } from "../../host/composition/configured-mcp-probe.js";
-import { HostedMimiTasks } from "../../host/composition/mimi-tasks.js";
-import { parseMimiSegmentRange } from "../../shared/mimi-records.js";
 import { hostSessionVisible } from "../../shared/disk-session-query.js";
-import { hostedMimiSegments } from "../../host/composition/mimi-segments.js";
 import { hostedSkills } from "../../host/composition/skills.js";
 import { wechatLoginOperations } from "../../host/composition/wechat-login.js";
 import { electronPrivatePort, mimiPrivatePeers } from "../../host/native-peer.js";
-import { mimiWorkView, type MimiWorkSnapshot } from "../../shared/mimi-work-memory.js";
 import { ccRoomReads } from "../../host/composition/cc-room-reads.js";
 import { hostedMediaProtocol } from "../../host/composition/media-protocol.js";
 import { workbenchAttachments } from "./quick-chat-attachments.js";
@@ -76,9 +83,7 @@ import {
 } from "../../host/composition/codex-room-launch.js";
 import { bindRemoteTerminals } from "../../host/composition/remote-terminals.js";
 import { hostedTerminals } from "../../host/composition/terminals.js";
-import { mimiRecordsOperations, readMimiList } from "../../host/composition/mimi-records.js";
 import { getProjectStore } from "../project-store.js";
-import { parseMimiRecentSessionsParams } from "../../host/composition/mimi-recent-sessions.js";
 import { HostScheduler } from "../../host/automation/host-scheduler.js";
 import { installDefaultLinkProviders } from "@cjhyy/code-shell-server/links";
 import { workspaceReads } from "./workspace-reads.js";
@@ -97,6 +102,7 @@ import { HostBusinessCalls } from "../../host/composition/business-calls.js";
 import { catalogEdits } from "../../host/composition/catalog-edits.js";
 import { projectRegistryOperations } from "../../host/composition/project-registry.js";
 import { projectTrustOperations } from "../../host/composition/project-trust.js";
+import { mimiBusinessCalls } from "./mimi-business.js";
 import { businessRead, noBusinessArguments } from "./business-read.js";
 import { runtimeBindings, externalRuntimeModelRead } from "./external-runtime-model-read.js";
 import { workspaceRuntimeVersionMethod } from "./workspace-runtime-version.js";
@@ -342,21 +348,7 @@ const startupMemory = new DeferredMemoryRecovery(new URL("./startup-memory-worke
 const dreams = new HostDreamJobs(new URL("./dream-worker.mjs", import.meta.url));
 const skills=hostedSkills(new URL("./skill-worker.mjs",import.meta.url),pluginCommandsChanged);
 const marketplace=hostedMarketplace(new URL("./marketplace-worker.mjs",import.meta.url),jobs=>parent.postMessage({type:"plugin-jobs",jobs}),pluginCommandsChanged);
-async function mimiBusiness(
-  method: "mimi/tasks" | "mimi/records" | "mimi/turnStorage" | "mimi/rules" | "automation/command",
-  input: unknown,
-  signal?: AbortSignal,
-) {
-  signal?.throwIfAborted();
-  const id = `mimi:${randomUUID()}`;
-  const cancel = () => business.revoke(id);
-  signal?.addEventListener("abort", cancel, { once: true });
-  try {
-    return await business.run(id, method, input);
-  } finally {
-    signal?.removeEventListener("abort", cancel);
-  }
-}
+const mimiBusiness = mimiBusinessCalls((...call) => business.run(...call), (id) => business.revoke(id));
 const followUps = hostedMimiFollowUps({
   petDir: join(dirname(process.argv[2]), "pet"),
   sessionsDir: sessionsRoot(),
@@ -715,13 +707,13 @@ const business = new HostBusinessCalls({
     historyWorker.mimiRecentSessions(parseMimiRecentSessionsParams(input)),
   "mimi/proactiveState":async(call,grant)=>{
     const db=await storage;grant.assertCurrent();
-    const reply=await db.request<import("../../shared/mimi-proactive-state.js").MimiProactiveReply>("mimi/proactiveState",{call,permit:grant.permit});
+    const reply=await db.request<import("@cjhyy/code-shell-pet/host").MimiProactiveReply>("mimi/proactiveState",{call,permit:grant.permit});
     if(!reply)throw Error("Mimi heartbeat state unavailable");
     return reply;
   },
   "mimi/conversationRoutes":async(call,grant)=>{
     const db=await storage;grant.assertCurrent();
-    const reply=await db.request<import("../../shared/mimi-conversation-routes.js").MimiRouteReply>("mimi/conversationRoutes",{call,permit:grant.permit});
+    const reply=await db.request<import("@cjhyy/code-shell-pet/host").MimiRouteReply>("mimi/conversationRoutes",{call,permit:grant.permit});
     if(!reply)throw Error("Mimi conversation routes unavailable");
     if (
       (reply.value &&
@@ -733,7 +725,7 @@ const business = new HostBusinessCalls({
   },
   "mimi/noticeLedger":async(call,grant)=>{
     const db=await storage; grant.assertCurrent();
-    const row=await db.request<import("../../shared/mimi-notice-ledger.js").NoticeLedgerReply>("mimi/noticeLedger",{call,permit:grant.permit});
+    const row=await db.request<import("@cjhyy/code-shell-pet/host").NoticeLedgerReply>("mimi/noticeLedger",{call,permit:grant.permit});
     if(!row)throw Error("Mimi notice ledger unavailable");
     return row;
   },
@@ -741,7 +733,7 @@ const business = new HostBusinessCalls({
   "mimi/rules": async (call, grant) => {
     const db = await storage;
     grant.assertCurrent();
-    const reply = await db.request<import("../../shared/mimi-rules.js").MimiRuleReply>(
+    const reply = await db.request<import("@cjhyy/code-shell-pet/host").MimiRuleReply>(
       "mimi/rules",
       { call, permit: grant.permit },
     );

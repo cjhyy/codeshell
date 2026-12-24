@@ -1,15 +1,15 @@
 import assert from "node:assert/strict";
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { PetImmediateTurn } from "../../src/main/pet/pet-immediate-turn.js";
-import { PetLongTaskCoordinator } from "../../src/main/pet/pet-long-task-coordinator.js";
-import { PetLongTaskStore } from "../../src/main/pet/pet-long-task-store.js";
 import {
+  PetImmediateTurn,
+  PetLongTaskCoordinator,
+  PetLongTaskStore,
   petDelegationClientMessageId,
   petDelegationSessionId,
-} from "../../src/main/pet/pet-work-delegation-host.js";
-import { mimiTurnStores } from "../../src/shared/mimi-turn-storage.js";
-import { storedMimiTurns } from "../../src/host/composition/mimi-turn-storage.js";
+  mimiTurnStores,
+  storedMimiTurns,
+} from "@cjhyy/code-shell-pet/host";
 
 const [directory, boundary, mode] = process.argv.slice(2);
 assert.ok(directory && boundary && mode);

@@ -8,13 +8,16 @@ import {
 } from "@cjhyy/code-shell-server/storage";
 import type { PetChatControlRequest, PetChatControlResult } from "../im-gateway-control-server.js";
 import { resolveNoRepoCwd } from "../agent-bridge.js";
-import type { PetNoticeWiring } from "../pet/pet-notice-wiring.js";
-import { resendMissedFirst } from "../pet/pet-notice-replay.js";
-import type { PetImDecisions } from "../pet/pet-im-decisions.js";
+import {
+  type PetNoticeWiring,
+  resendMissedFirst,
+  type PetImDecisions,
+  type MimiDispatchService,
+  mimiGatewayChannel,
+  mimiGatewayMessageId,
+} from "@cjhyy/code-shell-pet/host";
 import type { NativeMimiDispatch } from "../desktop-host/mimi-dispatch-client.js";
-import type { MimiDispatchService } from "../../shared/mimi-dispatch.js";
 import type { MimiChatEntryInput } from "@cjhyy/code-shell-pet/browser";
-import { mimiGatewayChannel, mimiGatewayMessageId } from "../pet/mimi-gateway-ids.js";
 
 interface MimiGatewayShellOptions {
   host: Pick<NativeMimiDispatch, "gatewayTurn">;

@@ -1,22 +1,23 @@
 import { searchSessionTranscripts } from "@cjhyy/code-shell-pet/disclosure";
-import { MimiChatLog } from "./pet/mimi-chat-log.js";
-import { mimiTranscriptHasConversation, readMimiTurnProgress } from "./pet/mimi-turn-progress.js";
-import { MIMI_CHAT_HISTORY_NOTE } from "./pet/mimi-chat-turn-rows.js";
+import {
+  MimiChatLog,
+  mimiTranscriptHasConversation,
+  readMimiTurnProgress,
+  MIMI_CHAT_HISTORY_NOTE,
+  enrichPetChatReplyWithHostActions,
+  type MimiReplyOperations,
+  readPetSummaryInput,
+  petSegmentTranscript,
+  type SegmentClosureInput,
+  createMimiExternalActivity,
+} from "@cjhyy/code-shell-pet/host";
 import type { MimiChatWorkerOperations } from "@cjhyy/code-shell-pet/browser";
-import { enrichPetChatReplyWithHostActions } from "./pet/host-action-reply.js";
 import { renderQrPng } from "./qr-png.js";
-import type { MimiReplyOperations } from "../shared/mimi-gateway-turn.js";
-import { readPetSummaryInput } from "./pet/pet-summary-input.js";
 import { isProfileWorkerRead, type ProfileWorkerReads } from "../shared/profile-library.js";
 import { readAgentDefinitions } from "./hosted-agent-definitions.js";
 import type { AgentDefinitionReads } from "../shared/agent-definitions.js";
 import { readProfileLibrary } from "./hosted-profile-library.js";
 import { assertSafeSessionId } from "@cjhyy/code-shell-server/storage";
-import {
-  petSegmentTranscript,
-  type SegmentClosureInput,
-} from "./pet/pet-segment-closure-service.js";
-import { createMimiExternalActivity } from "../host/composition/mimi-external-activity.js";
 import { externalSessionReaders } from "../host/composition/external-session-readers.js";
 import { readFocusDigests } from "../host/composition/focus-digests.js";
 import { externalSessions } from "../host/composition/cc-room-history.js";

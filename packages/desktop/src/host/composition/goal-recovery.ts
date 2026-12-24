@@ -1,8 +1,7 @@
 import { lstatSync } from "node:fs";
 import { join } from "node:path";
 import { getProjectStore } from "../../main/project-store.js";
-import { recentSessionIds } from "../../main/pet/pet-notice-goal-reconcile.js";
-import { isTopLevelWork } from "../../main/pet/pet-notice-external-sessions.js";
+import { recentSessionIds, isTopLevelWork } from "@cjhyy/code-shell-pet/host";
 import {
   persistedGoalAttention,
   ExternalRuntimeGoals,

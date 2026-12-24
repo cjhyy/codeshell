@@ -39,7 +39,7 @@ export interface DesktopBusinessReads
   };
   "mimi/projection": {params:Record<string,never>;result:import("../preload/pet-api.js").PetProjectionSnapshot};
   "mimi/longTasks": {params:Record<string,never>;result:import("@cjhyy/code-shell-pet").PetLongTaskSnapshot};
-  "mimi/workInbox": {params: Record<string, never>;result: ReturnType<import("./mimi-records.js").MimiRecords["inboxSnapshot"]>};
+  "mimi/workInbox": {params: Record<string, never>;result: ReturnType<import("@cjhyy/code-shell-pet/host").MimiRecords["inboxSnapshot"]>};
   "mimi/recentSessions": {
     params: { sinceDays: import("@cjhyy/code-shell-pet/browser").MimiRecentRange };
     result: import("@cjhyy/code-shell-pet/browser").MimiRecentSessionsSnapshot;
@@ -47,15 +47,15 @@ export interface DesktopBusinessReads
   "mimi/segmentMessages": { params:{start:number;end:number};result: import("../preload/pet-api.js").PetSegmentMessage[] };
   "mimi/workMemory": {
     params: Record<string, never>;
-    result: ReturnType<typeof import("./mimi-work-memory.js").mimiWorkView>;
+    result: ReturnType<typeof import("@cjhyy/code-shell-pet/host").mimiWorkView>;
   };
   "mimi/memories": {
     params: Record<string, never>;
-    result: import("../main/pet/pet-memory-store.js").PetMemoryEntry[];
+    result: import("@cjhyy/code-shell-pet/host").PetMemoryEntry[];
   };
   "mimi/journal": {
     params: Record<string, never>;
-    result: import("../main/pet/pet-journal-store.js").PetJournalEntry[];
+    result: import("@cjhyy/code-shell-pet/host").PetJournalEntry[];
   };
   "models/catalog": {
     params: Record<string, never>;

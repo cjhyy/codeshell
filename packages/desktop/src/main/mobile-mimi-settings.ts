@@ -16,10 +16,7 @@ import type {
 import type { MimiPresenceOwner } from "./pet/mimi-presence-ipc.js";
 import { parseMimiPresencePatch } from "./pet/mimi-presence-ipc.js";
 import { MIMI_COMPANION_SIZE_OPTIONS } from "../shared/mimi-companion.js";
-import {
-  notificationsWriteProblem,
-  petNotificationSettingsView,
-} from "./pet/pet-notice-settings.js";
+import { notificationsWriteProblem, petNotificationSettingsView } from "@cjhyy/code-shell-pet/host";
 import type { PetNoticeControls } from "./pet/pet-notice-ipc.js";
 import type { NativeImGateway } from "./desktop-host/im-gateway-client.js";
 

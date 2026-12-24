@@ -4,7 +4,7 @@ import { externalSessionReaders } from "../../host/composition/external-session-
 import {
   resolveExternalDiscoveryScopes,
   resolveExternalSessionVisibility,
-} from "./external-session-scopes";
+} from "@cjhyy/code-shell-pet/host";
 import {
   sendExternalSessionProjects,
   watchExternalSessionProjects,

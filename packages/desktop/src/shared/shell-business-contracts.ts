@@ -1,13 +1,16 @@
 import type { CookieFileOperations } from "./cookie-files.js";
 import type { AgentDefinitionChanges } from "./agent-definitions.js";
 import type { GoalRecoveryOperations } from "./goal-recovery.js";
-import type { MimiReplyOperations } from "./mimi-gateway-turn.js";
+import type {
+  MimiReplyOperations,
+  MimiAttentionOperations,
+  MimiProjectionOperations,
+  MimiRecordOperations,
+  MimiSegmentOperations,
+  MimiFollowUpOperations,
+} from "@cjhyy/code-shell-pet/host";
 import type { MimiChatOperations } from "@cjhyy/code-shell-pet/browser";
 import type { ProjectMigrationOperations } from "./project-migration.js";
-import type { MimiAttentionOperations } from "./mimi-attention.js";
-import type { MimiProjectionOperations } from "./mimi-projection.js";
-import type { MimiRecordOperations, MimiSegmentOperations } from "./mimi-records.js";
-import type { MimiFollowUpOperations } from "./mimi-follow-ups.js";
 import type { GitOperations } from "./git-operations.js";
 import type { LabFileOperations } from "./optimization-lab-project.js";
 import type { PendingApprovalOperations } from "./pending-approvals.js";
@@ -163,23 +166,23 @@ export interface ShellBusinessOperations
   "startup/cleanupAttachments": { input: { sessionId?: string }; result: void };
   "terminal/command": { input: import("./pty.js").NativeTerminalCommand; result: unknown };
   "mimi/proactiveState": {
-    input: import("./mimi-proactive-state.js").MimiProactiveCommand;
-    result: import("./mimi-proactive-state.js").MimiProactiveReply;
+    input: import("@cjhyy/code-shell-pet/host").MimiProactiveCommand;
+    result: import("@cjhyy/code-shell-pet/host").MimiProactiveReply;
   };
   "mimi/conversationRoutes": {
-    input: import("./mimi-conversation-routes.js").MimiRouteCall;
-    result: import("./mimi-conversation-routes.js").MimiRouteReply;
+    input: import("@cjhyy/code-shell-pet/host").MimiRouteCall;
+    result: import("@cjhyy/code-shell-pet/host").MimiRouteReply;
   };
   "mimi/noticeLedger": {
-    input: import("./mimi-notice-ledger.js").NoticeLedgerCall;
-    result: import("./mimi-notice-ledger.js").NoticeLedgerReply;
+    input: import("@cjhyy/code-shell-pet/host").NoticeLedgerCall;
+    result: import("@cjhyy/code-shell-pet/host").NoticeLedgerReply;
   };
   "mimi/ruleScheduler": { input: "prepare" | "start" | "reconcile" | "stop"; result: void };
   "mimi/rules": {
-    input: import("./mimi-rules.js").MimiRuleCall;
-    result: import("./mimi-rules.js").MimiRuleReply;
+    input: import("@cjhyy/code-shell-pet/host").MimiRuleCall;
+    result: import("@cjhyy/code-shell-pet/host").MimiRuleReply;
   };
-  "mimi/tasks": { input: import("./mimi-tasks.js").MimiTaskCommand; result: unknown };
+  "mimi/tasks": { input: import("@cjhyy/code-shell-pet/host").MimiTaskCommand; result: unknown };
   "mobile/externalSessionPage": {
     input: import("@cjhyy/code-shell-pet/browser").ExternalSessionPageRequest;
     result: import("@cjhyy/code-shell-pet/browser").ExternalSessionPage;

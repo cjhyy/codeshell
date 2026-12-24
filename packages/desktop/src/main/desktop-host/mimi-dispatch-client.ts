@@ -3,16 +3,15 @@ import type {
   MimiGatewayInput,
   MimiGatewayNative,
   MimiGatewayResult,
-} from "../../shared/mimi-gateway-turn.js";
-import { randomUUID } from "node:crypto";
-import { PrivateHostPeer, type PrivatePort } from "../../host/native-peer.js";
-import type {
   DispatchConfiguration,
   MimiDispatchService,
   MimiNativeMethods,
   NativeMimiServices,
-} from "../../shared/mimi-dispatch.js";
-import type { PetDispatchCommand, PetHostActionExecutor } from "../pet/pet-dispatch-service.js";
+  PetDispatchCommand,
+  PetHostActionExecutor,
+} from "@cjhyy/code-shell-pet/host";
+import { randomUUID } from "node:crypto";
+import { PrivateHostPeer, type PrivatePort } from "../../host/native-peer.js";
 
 const workerControls = new Set([
   "agent/run",

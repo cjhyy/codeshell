@@ -9,8 +9,7 @@ import type {
   FocusRunBody,
   FocusWeekView,
 } from "@cjhyy/code-shell-pet/browser";
-import { ExternalReplyError } from "../pet/pet-external-reply-model.js";
-import { SameModelSkipped } from "../pet/pet-proactive-models.js";
+import { ExternalReplyError, SameModelSkipped } from "@cjhyy/code-shell-pet/host";
 import { createFocusWeekly, type FocusWeekDeps, type FocusWeekEvent } from "./focus-week.js";
 import { WEEK_SYSTEM_PROMPT } from "./focus-week-prompt.js";
 

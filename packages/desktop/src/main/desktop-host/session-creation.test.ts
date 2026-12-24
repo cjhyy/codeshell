@@ -30,7 +30,7 @@ import { observeRoomTurn } from "../../host/rooms/session-room-shared.js";
 import { SessionCreation, SessionCreationConflict, type Creation } from "./session-creation.js";
 import { backgroundHostAction } from "../run-admission-client.js";
 import { createAutomationResumeTurn } from "../automation-resume-turn.js";
-import { PetWorkDelegationHost } from "../pet/pet-work-delegation-host.js";
+import { PetWorkDelegationHost } from "@cjhyy/code-shell-pet/host";
 import { mimiAttachmentStore, mimiRunAdmission } from "../shell/mimi-external-adapters.js";
 import { injectMobileRunAndAwaitAcceptance } from "@cjhyy/code-shell-server/mobile-remote";
 import { startExternalRendererSession } from "../external-runtime-renderer-start.js";

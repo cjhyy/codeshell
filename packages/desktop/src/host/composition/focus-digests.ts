@@ -43,7 +43,7 @@ import {
   readTailLines,
   summarizeTail,
   type MimiRecentScopes,
-} from "./mimi-recent-sessions.js";
+} from "@cjhyy/code-shell-pet/host";
 
 /** How much of each session's end is read. */
 export const FOCUS_TAIL_BYTES = 1024 * 1024;

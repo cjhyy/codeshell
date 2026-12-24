@@ -16,8 +16,11 @@ import {
   type FocusPlan,
   type FocusSegment,
 } from "@cjhyy/code-shell-pet/browser";
-import { ExternalReplyError } from "../pet/pet-external-reply-model.js";
-import { createReplyModels, replyModelChannel } from "../pet/pet-notice-reply-models.js";
+import {
+  ExternalReplyError,
+  createReplyModels,
+  replyModelChannel,
+} from "@cjhyy/code-shell-pet/host";
 import {
   createFocusOrganizer,
   cutBatches,

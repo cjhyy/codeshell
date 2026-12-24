@@ -6,7 +6,7 @@ import {
   type BridgeWorkerLike,
   type BoundExternalSessionRunner,
   type BoundSessionTurnResult,
-} from "./session-bridge-wiring.js";
+} from "@cjhyy/code-shell-pet/host";
 
 /**
  * These drive the REAL runner rather than a fake one.

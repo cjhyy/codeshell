@@ -1,25 +1,26 @@
-import { parseMimiSegmentRange } from "../../shared/mimi-records.js";
+import {
+  parseMimiSegmentRange,
+  type DesktopPetProjectionEvent,
+  type DesktopPetProjectionSnapshot,
+  type PetNavigationRequest,
+  type PetNavigationResult,
+  type PetDispatchCommand,
+  type PetDispatchResult,
+  type PetIpcAttention,
+  isPetWorkItemId,
+  MAX_PET_WORK_INBOX_DISMISSED_ITEMS,
+  type PetWorkInboxSnapshot,
+  type PetMemoryEntry,
+  type PetJournalEntry,
+  type PetFollowUpSummaryRow,
+  parseMimiSessionSelection,
+} from "@cjhyy/code-shell-pet/host";
 import { dlog } from "../desktop-logger.js";
-import type {
-  DesktopPetProjectionEvent,
-  DesktopPetProjectionSnapshot,
-  PetNavigationRequest,
-  PetNavigationResult,
-} from "./pet-state-aggregator.js";
-import type { PetDispatchCommand, PetDispatchResult } from "./pet-dispatch-service.js";
-import type { PetIpcAttention } from "@cjhyy/code-shell-pet/host";
 import {
   type PetLongTaskControlRequest,
   type PetLongTaskControlResult,
   type PetLongTaskSnapshot,
 } from "@cjhyy/code-shell-pet";
-import {
-  isPetWorkItemId,
-  MAX_PET_WORK_INBOX_DISMISSED_ITEMS,
-  type PetWorkInboxSnapshot,
-} from "./pet-work-inbox-store.js";
-import type { PetMemoryEntry } from "./pet-memory-store.js";
-import type { PetJournalEntry } from "./pet-journal-store.js";
 import { randomUUID } from "node:crypto";
 import {
   type MimiChatImageInput,
@@ -28,12 +29,10 @@ import {
   isPetChatModelKey,
 } from "@cjhyy/code-shell-pet/browser";
 import type { PetFollowUpControlRequest } from "../../shared/pet-follow-up-control.js";
-import type { PetFollowUpSummaryRow } from "./pet-follow-up-service.js";
 import { registerPetNoticeIpc, type PetNoticeControls } from "./pet-notice-ipc.js";
-import { parseMimiSessionSelection } from "./pet-session-reference-context.js";
 
 export type { PetIpcAttention } from "@cjhyy/code-shell-pet/host";
-export { PET_CHAT_EVENT_CHANNEL } from "./mimi-chat-broadcast.js";
+export { PET_CHAT_EVENT_CHANNEL } from "@cjhyy/code-shell-pet/host";
 
 export const PET_SNAPSHOT_CHANNEL = "pet:get-snapshot";
 export const PET_WORK_MEMORY_CHANNEL = "pet:get-work-memory";

@@ -4,8 +4,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { assertSafeSessionId } from "@cjhyy/code-shell-server/storage";
 import { HostBusinessCalls } from "./business-calls.js";
-import { hostedMimiFollowUps } from "./mimi-follow-ups.js";
-import { PetWorkInboxStore } from "../../main/pet/pet-work-inbox-store.js";
+import { hostedMimiFollowUps, PetWorkInboxStore } from "@cjhyy/code-shell-pet/host";
 
 const input = {
   sessions: [

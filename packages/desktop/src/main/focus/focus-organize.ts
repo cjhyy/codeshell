@@ -21,9 +21,13 @@ import {
   type FocusTrigger,
   type FocusUnread,
 } from "@cjhyy/code-shell-pet/browser";
-import { ExternalReplyError } from "../pet/pet-external-reply-model.js";
-import type { ReplyModel } from "../pet/pet-notice-reply-interpreter.js";
-import { askModels, ModelTimeoutError, SameModelSkipped } from "../pet/pet-proactive-models.js";
+import {
+  ExternalReplyError,
+  type ReplyModel,
+  askModels,
+  ModelTimeoutError,
+  SameModelSkipped,
+} from "@cjhyy/code-shell-pet/host";
 import {
   buildOrganizeBatch,
   ORGANIZE_SYSTEM_PROMPT,

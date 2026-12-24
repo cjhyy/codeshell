@@ -19,15 +19,15 @@ import {
   isExternalApprovalRequestId,
   type ExternalRuntimeApprovals,
 } from "../external-runtime-approvals.js";
-import type { PetAttachmentStore } from "../pet/pet-delegation-attachments.js";
-import type { MimiProfileRules } from "../pet/pet-execution-directory.js";
-import type { PetExternalChatHost } from "../pet/pet-external-runtime.js";
-import type { ExternalDecisionSource } from "../pet/pet-notice-external-decisions.js";
 import {
+  type PetAttachmentStore,
+  type MimiProfileRules,
+  type PetExternalChatHost,
+  type ExternalDecisionSource,
   hostedExternalGoalNoticeSource,
   type ExternalGoalNoticeSource,
-} from "../pet/pet-notice-goal-reconcile.js";
-import type { AdmitPetRun } from "../pet/pet-work-delegation-host.js";
+  type AdmitPetRun,
+} from "@cjhyy/code-shell-pet/host";
 import { getSessionEvents } from "../rawTranscript.js";
 import { nativeHostRunFields, type AdmitRun } from "../run-admission-client.js";
 

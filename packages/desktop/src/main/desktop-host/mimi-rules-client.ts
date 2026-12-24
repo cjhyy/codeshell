@@ -1,7 +1,12 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import type { MimiRuleCall, MimiRuleMethod, PetRuleAccess } from "../../shared/mimi-rules.js";
+import {
+  type MimiRuleCall,
+  type MimiRuleMethod,
+  type PetRuleAccess,
+  PetRuleStoreError,
+  type PetRuleStore,
+} from "@cjhyy/code-shell-pet/host";
 import type { CallShellBusiness } from "../../shared/shell-business-contracts.js";
-import { PetRuleStoreError, type PetRuleStore } from "../pet/pet-rule-store.js";
 
 const documents = new AsyncLocalStorage<AbortSignal>();
 export const currentMimiRuleDocument = () => documents.getStore();

@@ -361,7 +361,7 @@ test("each terminal samples the user turns still queued behind it", async () => 
 });
 
 test("busy is what was queued at the terminal, even once the next turn has started", async () => {
-  const { createExternalSessionCatalog } = await import("./pet/pet-notice-external-sessions.js");
+  const { createExternalSessionCatalog } = await import("@cjhyy/code-shell-pet/host");
   const catalog = createExternalSessionCatalog({
     runtime: () => mirror,
     readState: () => undefined,

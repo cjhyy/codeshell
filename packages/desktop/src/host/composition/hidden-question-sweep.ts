@@ -2,10 +2,7 @@ import { lstat, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { sessionsRoot } from "@cjhyy/code-shell-core";
 import { deleteSessionDir } from "@cjhyy/code-shell-server/storage";
-import {
-  HIDDEN_QUESTION_PREFIXES,
-  type HiddenQuestionPrefix,
-} from "../../shared/hidden-questions.js";
+import { HIDDEN_QUESTION_PREFIXES, type HiddenQuestionPrefix } from "@cjhyy/code-shell-pet/host";
 
 /**
  * No hidden question runs this long, in this instance or another: an organize

@@ -1,5 +1,12 @@
-import { testAttention } from "./test-utils/test-attention.js";
-import { PetNoticeLedger } from "./pet-notice-ledger.js";
+import { testAttention } from "../../../../pet/src/host/__fixtures__/test-attention.js";
+import {
+  PetNoticeLedger,
+  wirePetNotices,
+  type PetNoticeWiring,
+  PetRuleStore,
+  PetRuleStoreError,
+  type DesktopPetSession,
+} from "@cjhyy/code-shell-pet/host";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -12,10 +19,7 @@ import {
   registerPetNoticeIpc,
   type PetNoticeControls,
 } from "./pet-notice-ipc.js";
-import { wirePetNotices, type PetNoticeWiring } from "./pet-notice-wiring.js";
 import { createPresenceDetector } from "./pet-presence.js";
-import { PetRuleStore, PetRuleStoreError } from "./pet-rule-store.js";
-import type { DesktopPetSession } from "./pet-state-aggregator.js";
 
 const SID = "s-work";
 const MIMI = "s-mimi";
@@ -55,7 +59,7 @@ function fixture(): Fixture {
   const tasks: PetLongTask[] = [];
   const goals = new Set<string>();
   const settings = { value: {} as unknown };
-  const projection: import("./pet-notice-types.js").PetAttentionOptions["source"] = {
+  const projection: import("@cjhyy/code-shell-pet/host").PetAttentionOptions["source"] = {
     // Mimi's own Session is never in the work-Session projection.
     getSnapshot: () => ({
       version: 1,

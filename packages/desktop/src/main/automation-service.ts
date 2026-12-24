@@ -27,7 +27,7 @@ import {
   type AutomationNewSessionPlan,
   type AutomationResumePlan,
 } from "../shared/automation-dispatch.js";
-import { isPetRuleScheduleJob } from "./pet/pet-rule-schedule.js";
+import { isPetRuleScheduleJob } from "@cjhyy/code-shell-pet/host";
 
 export interface AutomationSummary {
   id: string;

@@ -21,8 +21,8 @@ import {
   MIMI_FOCUS_DAY_RECORDS_MAX,
   MIMI_FOCUS_LIST_MAX,
   MIMI_FOCUS_RECORDS_MAX,
-} from "./pet-mimi-focus-reads.js";
-import { wireMimiNoticeTools } from "./pet-mimi-notice-tools.js";
+  wireMimiNoticeTools,
+} from "@cjhyy/code-shell-pet/host";
 
 /** Tuesday 2026-12-08, 12:00 at UTC+8. */
 const NOW = Date.UTC(2026, 11, 8, 4);

@@ -11,13 +11,11 @@ import {
   GOAL_NOTICE_MAX_AGE_MS,
   persistedBlockedOutcome,
   recentSessionIds,
-} from "./pet-notice-goal-reconcile.js";
-import { goalPauseDedupeKey } from "./pet-session-rule-watcher.js";
-import {
+  goalPauseDedupeKey,
   createExternalSessionCatalog,
   type ExternalRuntimeNoticeProbe,
   type PersistedExternalSessionState,
-} from "./pet-notice-external-sessions.js";
+} from "@cjhyy/code-shell-pet/host";
 
 function catalog(
   live: Record<string, ReturnType<ExternalRuntimeNoticeProbe["noticeProbe"]>> = {},

@@ -1,16 +1,16 @@
 import { AgentBridge } from "../agent-bridge.js";
-import type { PetHostActionExecution } from "../pet/pet-dispatch-service.js";
 import {
+  type PetHostActionExecution,
   mimiClosureRowId,
   mimiCorrectedResult,
   mimiReplyRow,
   mimiTaskWork,
-} from "../pet/mimi-chat-turn-rows.js";
-import { PetWorkDelegationHost } from "../pet/pet-work-delegation-host.js";
-import { type PetNoticeWiring } from "../pet/pet-notice-wiring.js";
-import { recordPetDelegationClosureBestEffort } from "../pet/pet-delegation-closure.js";
+  PetWorkDelegationHost,
+  type PetNoticeWiring,
+  recordPetDelegationClosureBestEffort,
+  createPetRuntimeControlWorker,
+} from "@cjhyy/code-shell-pet/host";
 import { createExternalRuntimeHostSubmission } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
-import { createPetRuntimeControlWorker } from "../pet/pet-runtime-control-worker.js";
 import { dlog } from "../desktop-logger.js";
 import type {
   MimiShellOptions,

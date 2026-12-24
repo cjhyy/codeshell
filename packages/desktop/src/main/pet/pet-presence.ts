@@ -1,5 +1,8 @@
-import { DEFAULT_PRESENCE_IDLE_SEC } from "./pet-notice-settings.js";
-import type { PresenceDetector, PresenceDetectorOptions } from "./pet-notice-wiring-types.js";
+import {
+  DEFAULT_PRESENCE_IDLE_SEC,
+  type PresenceDetector,
+  type PresenceDetectorOptions,
+} from "@cjhyy/code-shell-pet/host";
 
 /**
  * Presence for notice routing: recently active AND a focused CodeShell

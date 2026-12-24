@@ -5,19 +5,19 @@ import { join } from "node:path";
 import { Transcript } from "@cjhyy/code-shell-core";
 import { sessionSelectorId } from "@cjhyy/code-shell-pet/disclosure";
 import { injectMobileRunAndAwaitAcceptance } from "@cjhyy/code-shell-server/mobile-remote";
-import { ConversationSessionRouteStore } from "./conversation-session-route-store.js";
-import { enrichPetChatReplyWithHostActions } from "./host-action-reply.js";
-import { renderQrPng } from "../qr-png.js";
-import { PetDispatchService } from "./pet-dispatch-service.js";
-import { PetHostActionReceiptStore } from "./pet-host-action-receipts.js";
-import type { DesktopPetProjectionSnapshot } from "./pet-state-aggregator.js";
-import { createReusableSessionResolver } from "./reusable-session-resolver.js";
 import {
+  ConversationSessionRouteStore,
+  enrichPetChatReplyWithHostActions,
+  PetDispatchService,
+  PetHostActionReceiptStore,
+  type DesktopPetProjectionSnapshot,
+  createReusableSessionResolver,
   createBoundSessionHealth,
   createBoundSessionRunner,
   createSessionBridgeWiring,
-} from "./session-bridge-wiring.js";
-import { imConversationRouteKey } from "./session-turn-scheduler.js";
+  imConversationRouteKey,
+} from "@cjhyy/code-shell-pet/host";
+import { renderQrPng } from "../qr-png.js";
 
 const roots: string[] = [];
 const PET_SESSION_ID = "pet-feedback";

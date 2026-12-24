@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { PetDelegatedEnginePermissionMode } from "@cjhyy/code-shell-pet/browser";
-import { PetWorkDelegationHost } from "./pet-work-delegation-host";
+import { PetWorkDelegationHost } from "@cjhyy/code-shell-pet/host";
 import { injectMobileRunAndAwaitAcceptance } from "@cjhyy/code-shell-server/mobile-remote";
 import { mimiAttachmentStore } from "../shell/mimi-external-adapters.js";
 

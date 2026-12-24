@@ -7,12 +7,12 @@ import {
   ExternalRuntimeGoals,
   type ExternalRuntimeControl,
 } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
-import { PetLongTaskCoordinator } from "./pet-long-task-coordinator.js";
-import { PetLongTaskStore } from "./pet-long-task-store.js";
 import {
+  PetLongTaskCoordinator,
+  PetLongTaskStore,
   createPetRuntimeControlWorker,
   type PetRuntimeControlWorker,
-} from "./pet-runtime-control-worker.js";
+} from "@cjhyy/code-shell-pet/host";
 
 const sessionId = "external-pet-control";
 const requestOptions = { meta: { origin: "host" as const, producer: "fixture-pet-control" } };

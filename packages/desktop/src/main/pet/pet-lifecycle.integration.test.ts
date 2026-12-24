@@ -1,12 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import type { PetProjectionSnapshotResult } from "@cjhyy/code-shell-pet";
 import type { ListDiskSessionsResult } from "@cjhyy/code-shell-server/storage";
-import { MimiAttentionTracker } from "../../host/composition/mimi-attention-tracker.js";
 import {
+  MimiAttentionTracker,
   PetStateAggregator,
   type AgentBridgePetEvent,
   type PetStateBridge,
-} from "./pet-state-aggregator";
+} from "@cjhyy/code-shell-pet/host";
 
 class Bridge implements PetStateBridge {
   active = false;

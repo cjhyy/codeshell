@@ -8,9 +8,9 @@ import {
   createNoticeActionControls,
   createOwnerReplyHandling,
   type NoticeActionControlsDeps,
-} from "./pet-notice-action-controls.js";
+  type ReplyItem,
+} from "@cjhyy/code-shell-pet/host";
 import { lastUserMessageIn } from "../../host/composition/transcript-context.js";
-import type { ReplyItem } from "./pet-notice-reply-interpreter.js";
 
 function controls(
   options: { sessions?: Array<{ agentSessionId: string; runState?: string }> } = {},

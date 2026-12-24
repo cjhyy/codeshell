@@ -34,7 +34,7 @@ import {
 } from "./focus-digests.js";
 import { externalSessionReaders } from "./external-session-readers.js";
 import { listFocusNativeSessions } from "./focus-native-sessions.js";
-import { createMimiExternalActivity } from "./mimi-external-activity.js";
+import { createMimiExternalActivity } from "@cjhyy/code-shell-pet/host";
 
 const roots: string[] = [];
 afterEach(() => {

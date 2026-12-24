@@ -3,8 +3,8 @@ import {
   quarantineCorruptJson,
   readBoundedJson,
   writeOwnerJsonAtomic,
-} from "./pet/bounded-json-store.js";
-import type { DesktopNotificationInput } from "@cjhyy/code-shell-pet/host";
+  type DesktopNotificationInput,
+} from "@cjhyy/code-shell-pet/host";
 
 export type { DesktopNotificationInput } from "@cjhyy/code-shell-pet/host";
 

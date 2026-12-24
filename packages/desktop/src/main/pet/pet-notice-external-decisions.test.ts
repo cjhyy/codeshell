@@ -4,7 +4,7 @@
  * notice wiring and PetImDecisions, as main wires them.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { scriptedReplyModel } from "./test-utils/scripted-reply-model.js";
+import { scriptedReplyModel } from "../../../../pet/src/host/__fixtures__/scripted-reply-model.js";
 import {
   ExternalRuntimeApprovals,
   type ExternalApprovalEvent,
@@ -12,14 +12,16 @@ import {
 } from "../external-runtime-approvals.js";
 import { mimiExternalApprovals } from "../shell/mimi-external-adapters.js";
 import { type ExternalApprovalDecision } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
-import { collectCurrentImDecisions, PetImDecisions, type ImDecision } from "./pet-im-decisions.js";
 import {
+  collectCurrentImDecisions,
+  PetImDecisions,
+  type ImDecision,
   externalDecisionCode,
   externalDecisionRequest,
   withExternalDecisions,
-} from "./pet-notice-external-decisions.js";
-import type { ExternalNoticeSessionCatalog } from "./pet-notice-external-sessions.js";
-import type { DesktopPendingDecision } from "./pet-state-aggregator.js";
+  type ExternalNoticeSessionCatalog,
+  type DesktopPendingDecision,
+} from "@cjhyy/code-shell-pet/host";
 import {
   cleanupNoticeEnv,
   env,
@@ -33,7 +35,7 @@ import {
   upsertArgs,
   type Harness,
   type NoticeWiringOverrides,
-} from "./test-utils/notice-wiring-harness.js";
+} from "../../../../pet/src/host/__fixtures__/notice-wiring-harness.js";
 
 /** A desktop Codex Session: the worker projection never lists it. */
 const XID = "s-codex";

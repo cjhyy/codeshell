@@ -6,7 +6,7 @@ import {
   type ApprovalLogEntry,
   type ApprovalLogSink,
 } from "../../shared/approval-log.js";
-import type { ImDecisionLog } from "../pet/pet-im-decisions.js";
+import type { ImDecisionLog } from "@cjhyy/code-shell-pet/host";
 
 /** Desktop's approval log, as Mimi's IM decisions write to it. */
 export function imDecisionLog(sink: ApprovalLogSink): ImDecisionLog {

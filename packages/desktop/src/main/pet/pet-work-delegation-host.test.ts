@@ -4,12 +4,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { listRecentAttachments, stageImageBytes } from "@cjhyy/code-shell-server/storage";
 import { buildInputAttachmentContext } from "../../../../core/src/engine/input-attachments.js";
-import { buildDelegationBrief, MAX_DELEGATION_DISPLAY_TEXT_LENGTH } from "./pet-delegation-brief";
 import {
+  buildDelegationBrief,
+  MAX_DELEGATION_DISPLAY_TEXT_LENGTH,
   PetWorkDelegationHost,
   petDelegationClientMessageId,
   petDelegationSessionId,
-} from "./pet-work-delegation-host";
+} from "@cjhyy/code-shell-pet/host";
 import { injectMobileRunAndAwaitAcceptance } from "@cjhyy/code-shell-server/mobile-remote";
 import { mimiAttachmentStore, mimiRunAdmission } from "../shell/mimi-external-adapters.js";
 

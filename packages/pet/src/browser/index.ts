@@ -77,7 +77,6 @@ export {
 export {
   focusWeekRequest,
   focusWeekStart,
-  focusWeekStartOf,
   focusWeekdayName,
   type FocusWeekChoice,
   type FocusWeekFailure,
@@ -87,25 +86,15 @@ export {
 } from "./focus-week.js";
 export {
   EMPTY_MIMI_CHAT_VIEW,
-  MIMI_CHAT_CHANGED_METHOD,
-  MIMI_CHAT_DIR_NAME,
-  MIMI_CHAT_PAGE_DEFAULT,
   MIMI_CHAT_PAGE_MAX,
   applyMimiChatLines,
-  applyMimiChatPatch,
   mergeMimiChatPage,
   mimiChatEntryFromAdd,
   mimiChatRows,
-  normalizeMimiChatDelivery,
   normalizeMimiChatEntryInput,
-  normalizeMimiChatPatch,
-  parseMimiChatLine,
   type MimiChatAddedEntry,
-  type MimiChatAttachment,
   type MimiChatChange,
   type MimiChatDelivery,
-  type MimiChatDeliveryReason,
-  type MimiChatDeliveryUpdate,
   type MimiChatEntry,
   type MimiChatEntryInput,
   type MimiChatImageInput,
@@ -128,7 +117,6 @@ export {
   type MimiRecentRange,
   type MimiRecentSessionsSnapshot,
   type MimiRecentSource,
-  type MimiRecentStatus,
   type MobileRecentActivitySnapshot,
 } from "./mimi-recent-sessions.js";
 export {
@@ -140,7 +128,6 @@ export {
 } from "./mimi-session-references.js";
 export { type PetChatAttachment } from "./pet-chat-attachments.js";
 export {
-  PET_NOTICE_ENDED_RULES_LIMIT,
   PET_NOTIFICATION_DIGEST_SLOTS_MAX,
   PET_NOTIFICATION_MAX_P0_PER_HOUR_RANGE,
   PET_NOTIFICATION_MAX_PER_HOUR_RANGE,
@@ -149,9 +136,7 @@ export {
   type PetNoticeChannel,
   type PetNoticeChannelReadiness,
   type PetNoticeRuleAction,
-  type PetNoticeRuleSource,
   type PetNoticeRuleSummary,
-  type PetNoticeRuleTarget,
   type PetNoticeRuleUpdate,
   type PetNoticeRuleUpdateResult,
   type PetNoticeSystemRule,
@@ -164,7 +149,6 @@ export {
 export {
   INVALID_PET_MODEL_KEY,
   PET_DELEGATED_PERMISSION_MODES,
-  PET_MODEL_RESELECT,
   effectiveMimiModelKey,
   inheritedMimiModelKey,
   isPetChatModelKey,
@@ -184,7 +168,6 @@ export {
 } from "./pet-settings.js";
 export {
   MAX_PET_WORK_INBOX_DISMISSED_ITEMS,
-  MAX_PET_WORK_ITEM_ID_LENGTH,
   isPetFollowUpStateId,
   isPetWorkItemId,
   petFollowUpStateId,

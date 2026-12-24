@@ -21,11 +21,12 @@ import {
   type NoticeRuleUpdaterDeps,
   type NotificationSettingsWrite,
   type PetNoticeControls,
-} from "./pet-notice-rule-list.js";
-import type { PetNoticeWiring } from "./pet-notice-wiring.js";
-import { PetRuleStoreError, type NoticeRule } from "./pet-rule-store.js";
+  type PetNoticeWiring,
+  PetRuleStoreError,
+  type NoticeRule,
+} from "@cjhyy/code-shell-pet/host";
 
-export type { PetNoticeControls } from "./pet-notice-rule-list.js";
+export type { PetNoticeControls } from "@cjhyy/code-shell-pet/host";
 
 export const PET_NOTICES_GET_STATE_CHANNEL = "pet:notices:get-state";
 export const PET_NOTICES_SESSION_BELL_CHANNEL = "pet:notices:session-bell";

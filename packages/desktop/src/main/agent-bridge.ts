@@ -164,8 +164,12 @@ import { reloadAutomations } from "./automation-service.js";
 import { switchSessionWorkspaceForUi } from "./session-workspace-service.js";
 import { resolveSessionRunWorkspace } from "./session-run-workspace.js";
 import { requestStartupArchiveMarker, type StartupArchiveMarker } from "./startup-session-query.js";
-import { PetWorkerProjectionGeneration } from "./pet/pet-worker-generation.js";
-import type { AgentBridgePetEvent, PetStateBridge } from "./pet/pet-state-aggregator.js";
+import {
+  PetWorkerProjectionGeneration,
+  type AgentBridgePetEvent,
+  type PetStateBridge,
+  parsePetReportToMimiEvent,
+} from "@cjhyy/code-shell-pet/host";
 import {
   previewLine,
   WorkerBridgeCore,
@@ -178,7 +182,6 @@ import type {
   AgentPanelHostResult,
 } from "../shared/agent-panels.js";
 import type { PanelHostBridge } from "@cjhyy/code-shell-core/extension";
-import { parsePetReportToMimiEvent } from "./pet/pet-report-event.js";
 import {
   deliverPanelHostResponse,
   dispatchPanelHostRequest,

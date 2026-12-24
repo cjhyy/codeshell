@@ -27,16 +27,16 @@ import {
   ExternalRuntimeMainCallbacks,
   readExternalRuntimeBinding,
 } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
-import { PetDispatchService } from "./pet-dispatch-service.js";
-import { workspaceIdForPath } from "./pet-dispatch-helpers.js";
-import { storedMimiTurns } from "../../host/composition/mimi-turn-storage.js";
-import { mimiTurnStores } from "../../shared/mimi-turn-storage.js";
 import {
+  PetDispatchService,
+  workspaceIdForPath,
+  storedMimiTurns,
+  mimiTurnStores,
   petDelegationClientMessageId,
   petDelegationSessionId,
   petDelegationTaskId,
-} from "./pet-work-delegation-host.js";
-import { createPetExternalRuntime } from "./pet-external-runtime.js";
+  createPetExternalRuntime,
+} from "@cjhyy/code-shell-pet/host";
 import { mimiExternalChatHost } from "../shell/mimi-external-adapters.js";
 
 let root: string, cwd: string, previousHome: string | undefined;

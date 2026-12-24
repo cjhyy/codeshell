@@ -3,19 +3,17 @@ import {
   type PetLongTask,
   type PetLongTaskSnapshot,
 } from "@cjhyy/code-shell-pet";
-import type {
-  PetLongTaskCoordinatorOptions,
-  PetLongTaskWorker,
-} from "../pet/pet-long-task-coordinator.js";
-import { projectMimiTaskEvent } from "../../shared/mimi-task-event.js";
-import type { PetLongTaskCoordinator } from "../pet/pet-long-task-coordinator.js";
+import {
+  type PetLongTaskCoordinatorOptions,
+  type PetLongTaskWorker,
+  projectMimiTaskEvent,
+  type PetLongTaskCoordinator,
+  type DirectMimiTask,
+  type MimiTaskArgs,
+  type MimiTaskCommand,
+  type MimiTaskResult,
+} from "@cjhyy/code-shell-pet/host";
 import { PrivateHostPeer, type PrivatePort } from "../../host/native-peer.js";
-import type {
-  DirectMimiTask,
-  MimiTaskArgs,
-  MimiTaskCommand,
-  MimiTaskResult,
-} from "../../shared/mimi-tasks.js";
 
 type NativeServices = Omit<PetLongTaskCoordinatorOptions, "store" | "projection">;
 const workerMethods = new Set([

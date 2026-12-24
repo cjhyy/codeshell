@@ -5,12 +5,12 @@ import type { CallShellBusiness } from "../../shared/shell-business-contracts.js
 import { resolveNoRepoCwd } from "@cjhyy/code-shell-core/internal";
 import { dlog } from "../desktop-logger.js";
 import type { ExternalRuntimeControl } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
-import { createPetExternalReplyModel } from "../pet/pet-external-reply-model.js";
 import {
+  createPetExternalReplyModel,
   createReplyModels,
   replyModelChannel,
   type ReplyModelOptions,
-} from "../pet/pet-notice-reply-models.js";
+} from "@cjhyy/code-shell-pet/host";
 import { createFocusActions, type FocusLog } from "./focus-ipc.js";
 import { createFocusOrganizer } from "./focus-organize.js";
 import { createFocusWeekly } from "./focus-week.js";

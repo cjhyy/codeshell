@@ -7,7 +7,7 @@ import {
   type FocusRecord,
   type FocusSegment,
 } from "@cjhyy/code-shell-pet/browser";
-import { parseJsonObject } from "../pet/pet-proactive-models.js";
+import { parseJsonObject } from "@cjhyy/code-shell-pet/host";
 
 /** How many open Focuses one question lists; the most recently active come first. */
 export const ORGANIZE_ITEMS_MAX = 40;

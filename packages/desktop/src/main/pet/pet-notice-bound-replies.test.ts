@@ -1,14 +1,14 @@
-import { ConversationSessionRouteStore } from "./conversation-session-route-store.js";
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { join } from "node:path";
-import { injectMobileRunAndAwaitAcceptance } from "@cjhyy/code-shell-server/mobile-remote";
-import type { PetReusableSessionCandidate } from "./pet-dispatch-service.js";
 import {
+  ConversationSessionRouteStore,
+  type PetReusableSessionCandidate,
   createBoundSessionRunner,
   createSessionBridgeWiring,
   type SessionBridgeWiring,
-} from "./session-bridge-wiring.js";
-import type { SessionOutcomeListener } from "./session-outcome.js";
+  type SessionOutcomeListener,
+} from "@cjhyy/code-shell-pet/host";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { join } from "node:path";
+import { injectMobileRunAndAwaitAcceptance } from "@cjhyy/code-shell-server/mobile-remote";
 import {
   NOW,
   SID,
@@ -23,7 +23,7 @@ import {
   upsertArgs,
   type Harness,
   type NoticeWiringOverrides,
-} from "./test-utils/notice-wiring-harness.js";
+} from "../../../../pet/src/host/__fixtures__/notice-wiring-harness.js";
 
 let current: Harness | undefined;
 

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { createPetExternalReplyModel, ExternalReplyError } from "./pet-external-reply-model.js";
+import { createPetExternalReplyModel, ExternalReplyError } from "@cjhyy/code-shell-pet/host";
 import { FOCUS_QUESTION_PREFIX } from "@cjhyy/code-shell-pet/browser";
 import type { DesktopExternalRuntimeTurnInput } from "../external-runtime-service.js";
 import type {

@@ -7,7 +7,7 @@ import {
   parseCodexTranscriptLine,
   pathWithCommonBins,
 } from "@cjhyy/code-shell-capability-coding/orchestration";
-import type { ExternalSessionReaders } from "./mimi-external-readers.js";
+import type { ExternalSessionReaders } from "@cjhyy/code-shell-pet/host";
 
 /** The coding capability's session history, as Mimi's readers take it. */
 export const externalSessionReaders: ExternalSessionReaders = {

@@ -2,7 +2,7 @@ import {
   externalSessionVisibilityPrefix,
   settingsRecord as objectOf,
 } from "@cjhyy/code-shell-pet/browser";
-import type { SettingsRecord } from "./external-session-scopes.js";
+import type { SettingsRecord } from "@cjhyy/code-shell-pet/host";
 
 /** Only visibility writes need to rescan/stop the live external-session sources. */
 export function touchesExternalSessionVisibility(

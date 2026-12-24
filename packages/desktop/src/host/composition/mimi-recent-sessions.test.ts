@@ -6,13 +6,10 @@ import { join } from "node:path";
 import { encodeCwd } from "@cjhyy/code-shell-capability-coding/orchestration";
 import { PET_MANAGER_TOOL_CATALOG } from "@cjhyy/code-shell-pet/capability";
 import { sessionSelectorId } from "@cjhyy/code-shell-pet/disclosure";
-import { PetStateAggregator } from "../../main/pet/pet-state-aggregator.js";
-import type { ListSessions } from "../../shared/disk-session-query.js";
-import { externalSessionReaders } from "./external-session-readers.js";
-import { readFocusDigests } from "./focus-digests.js";
-import { hostedMimiSessionDirectory } from "./mimi-session-directory-host.js";
-import { createMimiExternalActivity } from "./mimi-external-activity.js";
 import {
+  PetStateAggregator,
+  hostedMimiSessionDirectory,
+  createMimiExternalActivity,
   claudeTitleText,
   codexTitleText,
   externalSessionPage,
@@ -20,7 +17,10 @@ import {
   parseMimiRecentSessionsParams,
   readMimiRecentSessions,
   type MimiRecentScopes,
-} from "./mimi-recent-sessions";
+} from "@cjhyy/code-shell-pet/host";
+import type { ListSessions } from "../../shared/disk-session-query.js";
+import { externalSessionReaders } from "./external-session-readers.js";
+import { readFocusDigests } from "./focus-digests.js";
 
 const NOW = Date.parse("2026-12-02T12:00:00Z");
 const everywhere = { includeUnregistered: true, projectRoots: [] };

@@ -4,12 +4,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { focusOrganizeFromSettings } from "@cjhyy/code-shell-pet/browser";
 import { FocusLogStore } from "../../host/composition/focus-log-store.js";
-import { PetNoticeLedger } from "../pet/pet-notice-ledger.js";
-import { parsePetNotificationSettings } from "../pet/pet-notice-settings.js";
-import { createPetProactive } from "../pet/pet-proactive.js";
-import { PetProactiveStateStore } from "../pet/pet-proactive-state.js";
-import { ruleScheduleKey } from "../pet/pet-rule-schedule.js";
-import { PetRuleStore, type SystemScheduleNoticeRule } from "../pet/pet-rule-store.js";
+import {
+  PetNoticeLedger,
+  parsePetNotificationSettings,
+  createPetProactive,
+  PetProactiveStateStore,
+  ruleScheduleKey,
+  PetRuleStore,
+  type SystemScheduleNoticeRule,
+} from "@cjhyy/code-shell-pet/host";
 import { createFocusOrganizer } from "./focus-organize.js";
 
 const HOUR = 60 * 60_000;
