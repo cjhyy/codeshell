@@ -1,4 +1,13 @@
-import { app, BrowserWindow, ipcMain, screen, session, type WebContents } from "electron";
+import {
+  app,
+  BrowserWindow,
+  ipcMain,
+  powerMonitor,
+  screen,
+  session,
+  systemPreferences,
+  type WebContents,
+} from "electron";
 import { join } from "node:path";
 import {
   companionSize,
@@ -25,6 +34,7 @@ import { petWidgetAlwaysOnTopLevel } from "../pet/pet-widget-geometry.js";
 import { movingAnchorForFeet, movingFeet } from "../pet/mimi-presence-state.js";
 import type { ComputerActivityBus } from "./computer-activity-bus.js";
 import type { InputGate } from "./input-gate.js";
+import { createMimiInputTrace } from "./mimi-input-trace.js";
 import type { MimiPresencePatch } from "../../shared/mimi-presence.js";
 
 /** A closed chat keeps foreground input held this long, in case it reopens. */
@@ -183,6 +193,52 @@ export async function createMimiCompanionHost(options: MimiCompanionHostOptions)
     publish,
   });
 
+  const trace = createMimiInputTrace({
+    log: options.log,
+    snapshot: () => {
+      const win = window;
+      if (!win || win.isDestroyed()) return {};
+      return {
+        electron: process.versions.electron,
+        appearance,
+        bounds: win.getContentBounds(),
+        visible: win.isVisible(),
+        alwaysOnTop: win.isAlwaysOnTop(),
+        transparentForCapture,
+        humanActive,
+        dragging,
+        chatting,
+        displays: displaySummary(),
+      };
+    },
+    // Tells a page that lost only its input from one that stopped altogether.
+    onLost: () => {
+      const contents = window?.webContents;
+      if (!contents) return;
+      const askedAt = Date.now();
+      void contents.executeJavaScript("document.visibilityState").then(
+        (visibility: unknown) =>
+          options.log("mimi_companion_input_lost_page", {
+            visibility,
+            answeredMs: Date.now() - askedAt,
+          }),
+        (failure: unknown) =>
+          options.log("mimi_companion_input_lost_page", { error: String(failure) }),
+      );
+    },
+  });
+  const displaySummary = () =>
+    screen
+      .getAllDisplays()
+      .map(({ id, bounds, scaleFactor }) => ({ id, ...bounds, scale: scaleFactor }));
+
+  function ignoreMouse(ignore: boolean) {
+    if (!window) return;
+    trace.note("ignore_mouse", { ignore });
+    if (ignore) window.setIgnoreMouseEvents(true, { forward: true });
+    else window.setIgnoreMouseEvents(false);
+  }
+
   function normalizeAnchor() {
     if (!anchor) return;
     display = screen.getDisplayNearestPoint({
@@ -313,11 +369,13 @@ export async function createMimiCompanionHost(options: MimiCompanionHostOptions)
     const shown = window.isVisible();
     if (presenting && ready && !error && choreographer.capturing && shown) {
       if (!transparentForCapture) {
+        trace.note("capture", { transparent: true });
         window.setOpacity(0);
         transparentForCapture = true;
       }
     } else if (presenting && next.visible && ready && !error) {
       if (transparentForCapture) {
+        trace.note("capture", { transparent: false });
         window.setOpacity(1);
         transparentForCapture = false;
       }
@@ -411,6 +469,20 @@ export async function createMimiCompanionHost(options: MimiCompanionHostOptions)
         skipTransformProcessType: true,
       });
       win.setHiddenInMissionControl(true);
+      trace.reset();
+      trace.event("window_created", {
+        electron: process.versions.electron,
+        windowId: win.id,
+        appearance,
+        displays: displaySummary(),
+      });
+      win.on("hide", () => trace.event("window_hidden"));
+      win.on("show", () => trace.event("window_shown"));
+      win.on("move", () => trace.note("window_moved", { ...win.getContentBounds() }));
+      win.on("resize", () => trace.note("window_resized", { ...win.getContentBounds() }));
+      win.webContents.on("input-event", (_event, input) => trace.sent(input.type));
+      win.webContents.on("unresponsive", () => trace.event("page_unresponsive"));
+      win.webContents.on("responsive", () => trace.event("page_responsive"));
       win.on("show", () => elevate(win));
       win.on("blur", () => elevate(win));
       win.on("always-on-top-changed", (_event, isAlwaysOnTop) => {
@@ -418,7 +490,8 @@ export async function createMimiCompanionHost(options: MimiCompanionHostOptions)
       });
       win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
       win.webContents.on("will-navigate", (event) => event.preventDefault());
-      win.webContents.on("render-process-gone", () => {
+      win.webContents.on("render-process-gone", (_event, details) => {
+        trace.event("page_gone", { reason: details?.reason, exitCode: details?.exitCode });
         const current = window === win;
         if (current) error = "角色显示进程已退出，可在 Mimi 设置里重试移动模式。";
         if (!win.isDestroyed()) win.destroy();
@@ -426,6 +499,7 @@ export async function createMimiCompanionHost(options: MimiCompanionHostOptions)
         if (current && presenting && !disposed) hooks.onFailure?.(error!);
       });
       win.on("closed", () => {
+        trace.event("window_closed", { current: window === win });
         if (window === win) {
           stopPointerSampling();
           window = undefined;
@@ -528,6 +602,10 @@ export async function createMimiCompanionHost(options: MimiCompanionHostOptions)
     if (!ownOverlay(event.sender, event.senderFrame)) throw new Error("Invalid companion surface");
     return state();
   });
+  const onInputReceived = (event: Electron.IpcMainEvent) => {
+    if (ownOverlay(event.sender, event.senderFrame)) trace.received();
+  };
+  ipcMain.on("mimiCompanion:inputReceived", onInputReceived);
   const onReady = (event: Electron.IpcMainEvent, result?: { error?: unknown }) => {
     if (!ownOverlay(event.sender, event.senderFrame)) return;
     error = typeof result?.error === "string" ? result.error.slice(0, 240) : undefined;
@@ -589,6 +667,7 @@ export async function createMimiCompanionHost(options: MimiCompanionHostOptions)
   app.on("browser-window-blur", onChatWindowFocus);
   function applyInteraction(phase: "hover" | "leave" | "begin" | "end") {
     if ((phase === "hover" && humanActive) || (phase === "leave" && !humanActive)) return;
+    if (phase === "begin" || phase === "end") trace.note(`gesture_${phase}`, { dragged });
     if (phase === "hover" || phase === "begin") {
       if (!anchor) {
         const current = state();
@@ -606,7 +685,7 @@ export async function createMimiCompanionHost(options: MimiCompanionHostOptions)
         pickedUpOn = appUnderFeet();
       }
       stopPresentation();
-      window?.setIgnoreMouseEvents(false);
+      ignoreMouse(false);
     } else {
       if (phase === "leave" && dragging) return;
       if (phase === "end") {
@@ -619,7 +698,7 @@ export async function createMimiCompanionHost(options: MimiCompanionHostOptions)
         return;
       }
       humanActive = false;
-      window?.setIgnoreMouseEvents(true, { forward: true });
+      ignoreMouse(true);
       window?.setFocusable(false);
     }
     publish();
@@ -732,7 +811,7 @@ export async function createMimiCompanionHost(options: MimiCompanionHostOptions)
     dragging = false;
     anchor = undefined;
     stopPresentation();
-    window?.setIgnoreMouseEvents(true, { forward: true });
+    ignoreMouse(true);
     window?.setFocusable(false);
     void persist().catch(() => {});
     publish();
@@ -769,6 +848,7 @@ export async function createMimiCompanionHost(options: MimiCompanionHostOptions)
   ipcMain.on("mimiCompanion:move", onMove);
   ipcMain.on("mimiCompanion:follow", onFollow);
   async function startChat(request?: { prompt: string; send?: boolean }) {
+    trace.note("chat_opened");
     // Where she stands before the chat changes anything.
     const near = characterRect();
     // Opening the chat is not a placement: only a drag pins the character.
@@ -781,7 +861,7 @@ export async function createMimiCompanionHost(options: MimiCompanionHostOptions)
     stopPresentation();
     humanActive = false;
     dragging = false;
-    window?.setIgnoreMouseEvents(true, { forward: true });
+    ignoreMouse(true);
     window?.setFocusable(false);
     await persist();
     try {
@@ -819,6 +899,36 @@ export async function createMimiCompanionHost(options: MimiCompanionHostOptions)
     window?.setBounds(display.bounds);
     publish();
   };
+  // Logged before the window is moved, and only while there is a window.
+  const observe =
+    (event: string, withDisplays = false) =>
+    () => {
+      if (window && !window.isDestroyed())
+        trace.event(event, withDisplays ? { displays: displaySummary() } : undefined);
+    };
+  const observedDisplay = {
+    "display-added": observe("display_added", true),
+    "display-removed": observe("display_removed", true),
+    "display-metrics-changed": observe("display_changed", true),
+  };
+  const observedPower = {
+    suspend: observe("system_suspend"),
+    resume: observe("system_resume"),
+    "lock-screen": observe("screen_locked"),
+    "unlock-screen": observe("screen_unlocked"),
+  };
+  for (const [name, listener] of Object.entries(observedDisplay))
+    screen.on(name as "display-added", listener);
+  for (const [name, listener] of Object.entries(observedPower))
+    powerMonitor.on(name as "suspend", listener);
+  // Switching Spaces can briefly cover the window without any window event.
+  const spaceObserver =
+    process.platform === "darwin"
+      ? systemPreferences.subscribeWorkspaceNotification(
+          "NSWorkspaceActiveSpaceDidChangeNotification",
+          observe("space_changed"),
+        )
+      : undefined;
   screen.on("display-metrics-changed", onDisplaysChanged);
   screen.on("display-removed", onDisplaysChanged);
 
@@ -1066,6 +1176,7 @@ export async function createMimiCompanionHost(options: MimiCompanionHostOptions)
       ipcMain.removeListener("mimiCompanion:resize", onResize);
       ipcMain.removeHandler("mimiCompanion:state");
       ipcMain.removeListener("mimiCompanion:ready", onReady);
+      ipcMain.removeListener("mimiCompanion:inputReceived", onInputReceived);
       ipcMain.removeListener("mimiCompanion:targetPainted", onTargetPainted);
       ipcMain.removeListener("mimiCompanion:interaction", onInteraction);
       ipcMain.removeListener("mimiCompanion:move", onMove);
@@ -1083,6 +1194,12 @@ export async function createMimiCompanionHost(options: MimiCompanionHostOptions)
       app.removeListener("browser-window-focus", onChatWindowFocus);
       app.removeListener("browser-window-blur", onChatWindowFocus);
       chatSurfaces.clear();
+      for (const [name, listener] of Object.entries(observedDisplay))
+        screen.removeListener(name as "display-added", listener);
+      for (const [name, listener] of Object.entries(observedPower))
+        powerMonitor.removeListener(name as "suspend", listener);
+      if (spaceObserver !== undefined)
+        systemPreferences.unsubscribeWorkspaceNotification(spaceObserver);
       screen.removeListener("display-metrics-changed", onDisplaysChanged);
       screen.removeListener("display-removed", onDisplaysChanged);
     },

@@ -7,6 +7,7 @@ const fixture = fileURLToPath(new URL("./mimi-companion-host.fixture.ts", import
 
 const scenarios = [
   "stationary-cursor-and-bubble-focus",
+  "logs-input-the-page-never-received",
   "withdraw-and-late-ready",
   "concurrent-load-failure",
   "close-cleans-listeners",

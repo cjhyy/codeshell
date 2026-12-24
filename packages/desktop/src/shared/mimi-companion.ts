@@ -150,6 +150,8 @@ export interface MimiCompanionApi {
   targetPainted(id: string): void;
   interaction(phase: "hover" | "leave" | "begin" | "end"): void;
   pointerRegions?(regions: import("./mimi-pointer-regions.js").MimiPointerRegions): void;
+  /** Pointer input reached the page; a diagnostic receipt, at most every 500 ms. */
+  inputReceived?(): void;
   move(position: { x: number; y: number }): void;
   openChat(): Promise<void>;
   /** Open the shared bubble on its work list (the badge was clicked). */
@@ -170,7 +172,12 @@ export interface MimiCompanionApi {
  * Which character plays the moving form. Sprite characters share the stage
  * model and the move set (see the character pack guideline).
  */
-export const MIMI_APPEARANCES = ["mimi-sprite", "shiro-sprite", "maki-sprite", "ikun-sprite"] as const;
+export const MIMI_APPEARANCES = [
+  "mimi-sprite",
+  "shiro-sprite",
+  "maki-sprite",
+  "ikun-sprite",
+] as const;
 export type MimiAppearance = (typeof MIMI_APPEARANCES)[number];
 export const MIMI_DEFAULT_APPEARANCE: MimiAppearance = "mimi-sprite";
 

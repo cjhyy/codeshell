@@ -15,6 +15,15 @@ const display = {
   bounds: { x: 0, y: 0, width: 1920, height: 1080 },
   workArea: { x: 0, y: 0, width: 1920, height: 1050 },
 };
+const powerMonitor = new EventEmitter();
+const workspaceObservers = new Map<number, () => void>();
+const systemPreferences = {
+  subscribeWorkspaceNotification(_name: string, listener: () => void) {
+    workspaceObservers.set(workspaceObservers.size + 1, listener);
+    return workspaceObservers.size;
+  },
+  unsubscribeWorkspaceNotification: (id: number) => workspaceObservers.delete(id),
+};
 const handlers = new Map<string, (...args: any[]) => any>();
 const ipcMain = Object.assign(new EventEmitter(), {
   handle(channel: string, handler: (...args: any[]) => any) {
@@ -42,6 +51,7 @@ class FakeContents extends EventEmitter {
     return 1;
   }
   setWindowOpenHandler() {}
+  executeJavaScript = async (_code: string): Promise<unknown> => "visible";
 }
 
 const windows: FakeWindow[] = [];
@@ -136,8 +146,10 @@ mock.module("electron", () => ({
   app,
   BrowserWindow: FakeWindow,
   ipcMain,
+  powerMonitor,
   screen,
   session: { fromPartition: () => isolated },
+  systemPreferences,
 }));
 
 // The window under the character's feet; set per scenario.
@@ -180,6 +192,7 @@ const chatCalls: Array<Rect | undefined> = [];
 const activityCalls: Array<Rect | undefined> = [];
 const moves: Rect[] = [];
 const requests: unknown[] = [];
+const logs: Array<{ event: string; data?: any }> = [];
 const host = await createMimiCompanionHost({
   appPath: "/fixture-app",
   isMainWindow: () => false,
@@ -200,7 +213,7 @@ const host = await createMimiCompanionHost({
   onMoved: (near) => moves.push(near),
   bus,
   gate: gate as any,
-  log() {},
+  log: (event, data) => logs.push({ event, data }),
 });
 const tick = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 const event = (win: FakeWindow) => ({
@@ -270,6 +283,49 @@ try {
       app.emit("browser-window-blur", {}, bubbleWindow);
       await new Promise((resolve) => setImmediate(resolve));
       assert.equal(win.topmost, true);
+      break;
+    }
+    case "logs-input-the-page-never-received": {
+      const win = await present();
+      const names = () => logs.map((entry) => entry.event);
+      assert(names().includes("mimi_companion_window_created"));
+      const realNow = Date.now;
+      let now = realNow();
+      Date.now = () => now;
+      const move = (count: number) => {
+        for (let i = 0; i < count; i++) {
+          now += 50;
+          win.webContents.emit("input-event", {}, { type: "mouseMove" });
+        }
+      };
+      ipcMain.emit("mimiCompanion:inputReceived", event(win));
+      win.emit("hide");
+      win.emit("show");
+      powerMonitor.emit("resume");
+      screen.emit("display-added");
+      ipcMain.emit("mimiCompanion:interaction", event(win), "begin");
+      ipcMain.emit("mimiCompanion:interaction", event(win), "end");
+      move(60);
+      await tick();
+      const lost = logs.filter((entry) => entry.event === "mimi_companion_input_lost");
+      assert.equal(lost.length, 1);
+      assert.equal(lost[0]!.data.visible, true);
+      assert.deepEqual(lost[0]!.data.recent.map((entry: any) => entry.event).slice(-7), [
+        "window_hidden",
+        "window_shown",
+        "system_resume",
+        "display_added",
+        "gesture_begin",
+        "ignore_mouse",
+        "gesture_end",
+      ]);
+      assert.equal(logs.at(-1)!.event, "mimi_companion_input_lost_page");
+      assert.equal(logs.at(-1)!.data.visibility, "visible");
+      ipcMain.emit("mimiCompanion:inputReceived", event(new FakeWindow({})));
+      assert(!names().includes("mimi_companion_input_restored"), "only her own page can answer");
+      ipcMain.emit("mimiCompanion:inputReceived", event(win));
+      assert.equal(names().at(-1), "mimi_companion_input_restored");
+      Date.now = realNow;
       break;
     }
     case "withdraw-and-late-ready": {
@@ -370,9 +426,9 @@ try {
       assert.equal(busSubscriptions, 1);
       assert.equal(gateListeners.size, 1);
       assert.equal(handlers.size, 5);
-      assert.equal(ipcMain.eventNames().length, 9);
+      assert.equal(ipcMain.eventNames().length, 10);
       assert.equal(ipcMain.listenerCount("mimiCompanion:targetPainted"), 1);
-      assert.equal(screen.listenerCount("display-removed"), 1);
+      assert.equal(screen.listenerCount("display-removed"), 2);
       assert.equal(app.listenerCount("browser-window-focus"), 1);
       await host.close();
       assert(win.destroyed);
@@ -381,6 +437,8 @@ try {
       assert.equal(handlers.size, 0);
       assert.deepEqual(ipcMain.eventNames(), []);
       assert.deepEqual(screen.eventNames(), []);
+      assert.deepEqual(powerMonitor.eventNames(), []);
+      assert.equal(workspaceObservers.size, 0);
       assert.deepEqual(app.eventNames(), []);
       ipcMain.emit("mimiCompanion:ready", event(win));
       screen.emit("display-removed");
