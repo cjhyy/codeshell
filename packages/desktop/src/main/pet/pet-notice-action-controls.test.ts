@@ -172,6 +172,44 @@ describe("notice item controls", () => {
     expect(used).toHaveLength(2);
   });
 
+  test("a Goal is unreadable, not over, while the external runtime service is starting", async () => {
+    const { deps } = controls();
+    const used: string[] = [];
+    const { actions } = createOwnerReplyHandling({
+      ...deps,
+      cwd: "/unused",
+      models: [],
+      externalState: { hasSession: () => false, isSessionRunning: () => false },
+      external: () => undefined,
+      router: {
+        openActionItems: () => [],
+        actionRecord: () => ({
+          recordId: "r",
+          kind: "session.blocked",
+          createdAt: Date.now(),
+          facts: {},
+          actions: {
+            code: "ABC",
+            family: "limit",
+            sessionId: "s1",
+            runtime: "external",
+            goalId: "g",
+            revision: 2,
+            expiresAt: Date.now() + 60_000,
+          },
+        }),
+        useAction: async (code) => {
+          used.push(code);
+          return undefined;
+        },
+      },
+      onError: () => {},
+    });
+    for (const action of ["stop", "continue"] as const)
+      expect(await actions.execute({ code: "ABC", action })).toContain("现在读不到这个 Goal");
+    expect(used).toEqual([]);
+  });
+
   test("a paused Goal resumes through its own control, fenced by id and revision", async () => {
     const { made, requests, external } = controls();
     expect(await made.resumeGoal("a", "native", { goalId: "g", revision: 2 })).toBe(true);
