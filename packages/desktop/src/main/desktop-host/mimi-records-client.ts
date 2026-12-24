@@ -1,7 +1,11 @@
 import type { CallShellBusiness } from "../../shared/shell-business-contracts.js";
-import type { MimiRecordCall, MimiRecordDomain, MimiRecords } from "../../shared/mimi-records.js";
-import type { PetMemoryStore } from "../pet/pet-memory-store.js";
-import type { PetJournalRecord } from "../pet/pet-journal-store.js";
+import type {
+  MimiRecordCall,
+  MimiRecordDomain,
+  MimiRecords,
+  PetMemoryStore,
+  PetJournalRecord,
+} from "@cjhyy/code-shell-pet/host";
 
 export function nativeMimiRecords(
   business: CallShellBusiness,

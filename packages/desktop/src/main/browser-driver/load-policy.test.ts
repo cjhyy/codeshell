@@ -7,7 +7,7 @@ import {
   loadBrowserAutomationPolicy,
 } from "./load-policy.js";
 import { readSettings, resolveSettingsPath, writeSettings } from "../settings-service.js";
-import { resolveNoRepoCwd } from "../no-repo-cwd.js";
+import { resolveNoRepoCwd } from "@cjhyy/code-shell-core/internal";
 import { isDomainAllowed } from "./policy.js";
 
 describe("browser automation policy loader", () => {

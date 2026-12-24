@@ -12,7 +12,7 @@ import { readSettings } from "../../main/settings-service.js";
 import {
   parseExternalRuntimeModelKey,
   type ExternalRuntimeModelEntry,
-} from "../../shared/external-runtime-models.js";
+} from "@cjhyy/code-shell-core/browser/session";
 export function createRoomModeAuthority(deps: {
   roomManager: RoomManager;
   approvalBridge: Pick<ApprovalBridge, "request" | "respond">;

@@ -6,7 +6,7 @@ import type {
   PetNoticesState,
   PetNoticeSystemRule,
   PetNoticeSystemRulePatch,
-} from "../../../shared/pet-notices";
+} from "@cjhyy/code-shell-pet/browser";
 import type { NotificationSettingKey, PetNotificationsController } from "./PetNotificationsFields";
 
 // Radix layout effects bind at import time: install the DOM before the card loads.

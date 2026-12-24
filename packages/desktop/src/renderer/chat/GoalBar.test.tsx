@@ -5,7 +5,7 @@ import { formatGoalElapsed, GoalBar } from "./GoalBar";
 import { goalChoicesAnswer, goalChoicesComplete } from "./GoalReplyChoices";
 import type { GoalActivity } from "../messages/session/background";
 import type { ActiveGoal, GoalUserQuestion } from "../types";
-import { goalQuestionsText } from "../../shared/goal-questions";
+import { goalQuestionsText } from "@cjhyy/code-shell-core/browser/session";
 
 const goal: ActiveGoal = {
   objective: "帮我看看设计工作台怎么优化能够对标 figma",

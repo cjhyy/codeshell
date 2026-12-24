@@ -12,7 +12,7 @@ npm install @cjhyy/code-shell-core
 bun add @cjhyy/code-shell-core
 ```
 
-Requires Node ≥ 20.10 and an ESM-capable runtime.
+Requires Node ≥ 22.13 and an ESM-capable runtime.
 
 ## Quickstart
 

@@ -4,7 +4,7 @@ import { forgetComputerUseSession } from "../computer-use/service.js";
 import { ipcMain, session } from "electron";
 import type { AgentBridge } from "../agent-bridge.js";
 import type { createDesktopHost } from "../desktop-host/main.js";
-import type { ExternalRuntimeControl } from "../external-runtime-control.js";
+import type { ExternalRuntimeControl } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import type { NativeMediaProtocol } from "../hosted-media-protocol.js";
 import type { RendererBrowserSessionAccess } from "../renderer-browser-session-access.js";
 import { partitionForSession } from "../browser-driver/active-guest.js";

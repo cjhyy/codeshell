@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { parseExternalRuntimeModelKey, isExternalRuntimeModelKey, isRuntimeModelPresentationCurrent, type ExternalRuntimeModelEntry } from "../../shared/external-runtime-models";
+import { parseExternalRuntimeModelKey, isExternalRuntimeModelKey, isRuntimeModelPresentationCurrent, type ExternalRuntimeModelEntry } from "@cjhyy/code-shell-core/browser/session";
 
 import type { RendererConfigurationTarget } from "../../shared/renderer-configuration";
 

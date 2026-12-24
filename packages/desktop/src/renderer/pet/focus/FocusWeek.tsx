@@ -5,12 +5,12 @@ import { Button } from "@/components/ui/button";
 import { useT } from "../../i18n";
 import { copyText } from "../../lib/clipboard";
 import { useToast } from "../../ui/ToastProvider";
-import type { FocusWeekView } from "../../../shared/focus-log";
 import {
+  type FocusWeekView,
   focusWeekStart,
   type FocusWeekChoice,
   type FocusWeekStatus,
-} from "../../../shared/focus-week";
+} from "@cjhyy/code-shell-pet/browser";
 import {
   focusErrorText,
   focusTime,

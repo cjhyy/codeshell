@@ -10,7 +10,7 @@ import {
   type DesktopHostMethod,
   type DesktopHostServer,
 } from "../../main/desktop-host/server.js";
-import { resolveNoRepoCwd } from "../../main/no-repo-cwd.js";
+import { resolveNoRepoCwd } from "@cjhyy/code-shell-core/internal";
 import { requireRendererProjectPath } from "../../main/renderer-project-path.js";
 import { requireRendererOrSessionPath } from "../../main/renderer-session-path.js";
 import { TerminalHistoryStore } from "../../main/terminal-history-store.js";

@@ -1,22 +1,19 @@
-import type { TaskInboxSnapshot, TaskStatus } from "./task-inbox-types.js";
+import type { TaskInboxPetView, TaskInboxPetViewOptions } from "@cjhyy/code-shell-pet/host";
+import type { TaskInboxSnapshot } from "./task-inbox-types.js";
 import {
   compareTaskInboxRecords,
   deduplicateTaskInboxRecords,
   isTaskInboxDefaultVisible,
 } from "./task-inbox-mappers.js";
 
-export interface TaskInboxPetViewOptions {
-  /** Keep only these statuses; applied before the cut so they cannot be crowded out. */
-  statuses?: readonly TaskStatus[];
-  now?: number;
-}
+export type { TaskInboxPetView, TaskInboxPetViewOptions } from "@cjhyy/code-shell-pet/host";
 
 /** Bounded disclosure only: registry payloads, commands, artifact URIs and errors stay in Main. */
 export function taskInboxPetView(
   snapshot: TaskInboxSnapshot,
   limit = 100,
   options: TaskInboxPetViewOptions = {},
-) {
+): TaskInboxPetView {
   const now = options.now ?? Date.now();
   const visible = deduplicateTaskInboxRecords(snapshot.records)
     .filter(
@@ -47,5 +44,3 @@ export function taskInboxPetView(
     })),
   };
 }
-
-export type TaskInboxPetView = ReturnType<typeof taskInboxPetView>;

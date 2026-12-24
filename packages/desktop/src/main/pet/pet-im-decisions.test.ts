@@ -1,26 +1,26 @@
 import { describe, expect, test } from "bun:test";
 import { approvalLogSink } from "../../shared/approval-log.js";
-import { scriptedReplyModel } from "./test-utils/scripted-reply-model.js";
+import { imDecisionLog } from "../shell/im-decision-log.js";
+import { scriptedReplyModel } from "../../../../pet/src/host/__fixtures__/scripted-reply-model.js";
 import { createPetLongTask, parsePetLongTask } from "../../../../pet/src/long-task.js";
-import type { DesktopPetProjectionSnapshot } from "./pet-state-aggregator.js";
-import type { PetChatControlRequest } from "../im-gateway-control-server.js";
-import { buildDeliveryPlan, type DeliveryPlanEntry } from "./pet-delivery-plan.js";
 import {
+  type DesktopPetProjectionSnapshot,
+  buildDeliveryPlan,
+  type DeliveryPlanEntry,
   collectImDecisions,
   imDecisionWorkerActions,
   PetImDecisions,
   type ImDecision,
   type ImDecisionDeliveryResolver,
-} from "./pet-im-decisions.js";
-import type { NoticeDeliveryStatus } from "./pet-notice-ledger.js";
-import { isPromptEnded } from "./pet-notice-ledger.js";
-import type { RouteDecision } from "./pet-notice-policy.js";
-import type {
-  DecisionPromptRecord,
-  NoticeDecisionPrompts,
-  NoticeSubmission,
-  NoticeSubmitResult,
-} from "./pet-notice-types.js";
+  type NoticeDeliveryStatus,
+  isPromptEnded,
+  type RouteDecision,
+  type DecisionPromptRecord,
+  type NoticeDecisionPrompts,
+  type NoticeSubmission,
+  type NoticeSubmitResult,
+} from "@cjhyy/code-shell-pet/host";
+import type { PetChatControlRequest } from "../im-gateway-control-server.js";
 
 /** The delivery plan with no notice rules: only a task started over IM has a target. */
 const taskOriginOnly: ImDecisionDeliveryResolver = (_sessionId, task) =>
@@ -1492,10 +1492,10 @@ describe("IM decisions in the approval log", () => {
         return outcome;
       },
       (params) => resolved.push(params),
-      {
+      imDecisionLog({
         append: log.append ?? ((value) => recorded.push(value)),
         failed: log.failed ?? ((error) => failures.push(error)),
-      },
+      }),
     );
     return { actions, sent, resolved, recorded, failures };
   }
@@ -1567,9 +1567,11 @@ describe("IM decisions in the approval log", () => {
     const actions = imDecisionWorkerActions(
       async () => accepted,
       () => {},
-      approvalLogSink(
-        async (method, input) => void writes.push([method, input]),
-        (error) => failures.push(error),
+      imDecisionLog(
+        approvalLogSink(
+          async (method, input) => void writes.push([method, input]),
+          (error) => failures.push(error),
+        ),
       ),
     );
     await actions.approve(bash, { approved: true }, wechat);

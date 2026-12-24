@@ -17,9 +17,11 @@ import { ExternalProjectTrust } from "../../host/composition/external-project-tr
 import { HostedExternalRuntimePorts } from "../../host/composition/external-runtime-port.js";
 import { OutputHistoryFence } from "../../shared/output-history-fence.js";
 import type { ForwardedBrowserResult } from "../../shared/external-runtime-port.js";
-import { createExternalRuntimeBackgroundWork } from "../external-runtime-background-work.js";
-import { ExternalRuntimeLifecycle } from "../external-runtime-lifecycle.js";
-import { ExternalRuntimeMainCallbacks } from "../external-runtime-main-callbacks.js";
+import {
+  createExternalRuntimeBackgroundWork,
+  ExternalRuntimeLifecycle,
+  ExternalRuntimeMainCallbacks,
+} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import {
   NativeExternalRuntimePorts,
   type ExternalRuntimePortBinding,

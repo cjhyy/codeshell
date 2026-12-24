@@ -1,4 +1,9 @@
-import { isPetChatModelKey } from "../../shared/pet-settings";
+import {
+  isPetChatModelKey,
+  type MimiChatDelivery,
+  MAX_MIMI_SESSION_REFERENCES,
+  mimiSessionReferenceKey,
+} from "@cjhyy/code-shell-pet/browser";
 import React from "react";
 import {
   AlertCircle,
@@ -27,11 +32,6 @@ import type {
   PetOpenSessionRequest,
   PetSessionProjection,
 } from "../../preload/types";
-import type { MimiChatDelivery } from "../../shared/mimi-chat";
-import {
-  MAX_MIMI_SESSION_REFERENCES,
-  mimiSessionReferenceKey,
-} from "../../shared/mimi-session-references";
 import { usePetSprite } from "../petSprite";
 import { Markdown } from "../Markdown";
 import { useT, type TFunction } from "../i18n";

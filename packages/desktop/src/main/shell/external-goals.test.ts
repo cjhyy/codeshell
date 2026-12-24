@@ -4,7 +4,7 @@ import type { BrowserWindow } from "electron";
 import type {
   ExternalRuntimeControl,
   ExternalRuntimeControlStartRequest,
-} from "../external-runtime-control.js";
+} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import type { CallShellBusiness } from "../../shared/shell-business-contracts.js";
 import { nativeExternalGoals } from "./external-goals.js";
 

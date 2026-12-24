@@ -3,7 +3,7 @@ import { Button } from "@/components/ui/button";
 import { Markdown, type MarkdownRootStatus } from "../Markdown";
 import { useT } from "../i18n/I18nProvider";
 import type { GoalQuestionDetail } from "../messageTypes";
-import { goalQuestionContext } from "../../shared/goal-questions";
+import { goalQuestionContext } from "@cjhyy/code-shell-core/browser/session";
 import {
   GoalReplyChoiceList,
   goalChoicesAnswer,

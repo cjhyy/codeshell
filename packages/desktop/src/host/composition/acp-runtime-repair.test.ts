@@ -19,14 +19,14 @@ import {
   outputHistoryRecoveryRevision,
 } from "../../main/session-output-history-lease.js";
 import { startExternalRendererSession } from "../../main/external-runtime-renderer-start.js";
-import { createExternalRuntimeCommands } from "./external-runtime-commands.js";
-import { ExternalRuntimeDirectory } from "./external-runtime-directory.js";
-import type { ExternalRuntimeServiceDeps } from "../../main/external-runtime-service.js";
-import { ExternalRuntimeService } from "../../main/external-runtime-service.js";
 import {
+  createExternalRuntimeCommands,
+  ExternalRuntimeDirectory,
   readExternalRuntimeBinding,
   writeExternalRuntimeBinding,
-} from "../../main/external-runtime-binding.js";
+} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
+import type { ExternalRuntimeServiceDeps } from "../../main/external-runtime-service.js";
+import { ExternalRuntimeService } from "../../main/external-runtime-service.js";
 
 type Server = { type: string; url: string; headers: { name: string; value: string }[] };
 type Counts = { opens: number; closed: number; new: number; load: number; prompt: number };

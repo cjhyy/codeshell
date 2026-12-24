@@ -2,22 +2,20 @@ import {
   externalRuntimeRpcRoute,
   type CallExternalRuntime,
   type ExternalRuntimeReply,
-} from "../../shared/external-runtime-rpc.js";
-import {
-  isBackgroundWorkChange,
-  reportBackgroundWorkChange,
-} from "@cjhyy/code-shell-core/internal";
-import type { ExternalRuntimeStartRequest } from "../external-runtime-lifecycle.js";
-import type { ExternalRuntimeMethods } from "../../host/composition/external-runtime-commands.js";
-import { PrivateHostPeer, type PrivatePort } from "../../host/native-peer.js";
-import { record } from "../../shared/external-runtime-port.js";
-import {
+  type ExternalRuntimeStartRequest,
+  type ExternalRuntimeMethods,
   createExternalRuntimeControl,
   type ExternalRuntimeMirror,
   type ExternalRuntimeControl,
   type ExternalRuntimeSessionView,
-} from "../external-runtime-control.js";
-import { ExternalRuntimeMainCallbacks } from "../external-runtime-main-callbacks.js";
+  ExternalRuntimeMainCallbacks,
+} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
+import {
+  isBackgroundWorkChange,
+  reportBackgroundWorkChange,
+} from "@cjhyy/code-shell-core/internal";
+import { PrivateHostPeer, type PrivatePort } from "../../host/native-peer.js";
+import { record } from "../../shared/external-runtime-port.js";
 
 /** Main retains authorization closures, the exact owner mirror and local workspace edits. */
 export function connectExternalRuntimeControl(

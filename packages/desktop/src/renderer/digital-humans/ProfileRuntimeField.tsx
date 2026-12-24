@@ -7,7 +7,7 @@ import type { RuntimeBase } from "../../shared/profile-runtime-bases";
 import {
   switchProfileRuntimeBase,
   type ProfileRuntimePreference,
-} from "../../shared/session-execution-model";
+} from "@cjhyy/code-shell-core/browser/session";
 
 interface Props {
   runtime: ProfileRuntimePreference | undefined;

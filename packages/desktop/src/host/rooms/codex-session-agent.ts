@@ -22,7 +22,7 @@ import {
   type StartRoomSession,
 } from "./session-room-shared.js";
 import type { ApprovalBridge } from "../../main/cc-room/approval-bridge.js";
-import { parseExternalRuntimeModelKey } from "../../shared/external-runtime-models.js";
+import { parseExternalRuntimeModelKey } from "@cjhyy/code-shell-core/browser/session";
 import type { RoomSessionJournal } from "./room-journal.js";
 
 type CodexLaunchOptions = Pick<

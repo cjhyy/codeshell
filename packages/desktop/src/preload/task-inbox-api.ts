@@ -5,8 +5,9 @@ import type {
   FocusOrganizeStatus,
   FocusTaskInboxRequest,
   FocusViewQuery,
-} from "../shared/focus-log.js";
-import type { FocusWeekRequest, FocusWeekStatus } from "../shared/focus-week.js";
+  FocusWeekRequest,
+  FocusWeekStatus,
+} from "@cjhyy/code-shell-pet/browser";
 import type { IpcRenderer, IpcRendererEvent } from "electron";
 import type {
   TaskInboxRecordV1,

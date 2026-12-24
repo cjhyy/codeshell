@@ -1,13 +1,6 @@
 import { Methods } from "@cjhyy/code-shell-core";
-import type { WorkerFrameMeta } from "@cjhyy/code-shell-server/worker";
 
-export interface HostWorkerRequestOptions {
-  settleOnExit?: boolean;
-  failFast?: boolean;
-  waitForRunCompletion?: boolean;
-  onSteerReady?: () => void;
-  meta: WorkerFrameMeta;
-}
+export type { HostWorkerRequestOptions } from "@cjhyy/code-shell-pet/host";
 
 /** A ready receipt belongs to a single live Main-initiated run request. */
 export class WorkerSteerReadiness {

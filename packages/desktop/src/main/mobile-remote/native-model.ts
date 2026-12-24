@@ -7,7 +7,7 @@ import {
   readConfiguredTextModelSource,
 } from "@cjhyy/code-shell-core/internal";
 import type { MobileExternalRuntimeCommands } from "./external-runtime-commands.js";
-import { isBuiltinRuntimeId } from "../../shared/external-runtime-models.js";
+import { isBuiltinRuntimeId } from "@cjhyy/code-shell-core/browser/session";
 
 type NativeAuthority = Awaited<ReturnType<MobileExternalRuntimeCommands["authorizeNative"]>>;
 

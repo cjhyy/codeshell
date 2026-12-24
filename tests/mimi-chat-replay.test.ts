@@ -31,9 +31,10 @@ import {
   PetDispatchService,
   type PetAutoDelegation,
   type PetDispatchResult,
-} from "../packages/desktop/src/main/pet/pet-dispatch-service.js";
-import { PetHostActionReceiptStore } from "../packages/desktop/src/main/pet/pet-host-action-receipts.js";
-import { enrichPetChatReplyWithHostActions } from "../packages/desktop/src/main/pet/host-action-reply.js";
+} from "../packages/pet/src/host/pet-dispatch-service.js";
+import { PetHostActionReceiptStore } from "../packages/pet/src/host/pet-host-action-receipts.js";
+import { enrichPetChatReplyWithHostActions } from "../packages/pet/src/host/host-action-reply.js";
+import { renderQrPng } from "../packages/desktop/src/main/qr-png.js";
 import {
   readHookReminderData,
   withoutContextEvents,
@@ -389,6 +390,7 @@ function createHarness(
             result.hostActions,
             {
               qrDir: join(dir, "qr"),
+              renderQrPng,
               authoritativeBaseText: Boolean(result.authoritativeReply),
               attachmentKinds: [],
             },

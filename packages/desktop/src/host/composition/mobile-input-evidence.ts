@@ -2,7 +2,7 @@ import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync } fr
 import { join } from "node:path";
 import type { SessionV2Directory } from "@cjhyy/code-shell-host/session-v2";
 import type { SessionInputKey } from "@cjhyy/code-shell-core/session-v2";
-import { readExternalSubmissionHistory } from "../../main/external-submission-history.js";
+import { readExternalSubmissionHistory } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import type { SessionState, SessionStatus } from "@cjhyy/code-shell-core";
 import { inspectPersistedMobileInput } from "../../main/mobile-remote/native-submissions.js";
 import { assertDesktopSessionId } from "../../main/session-validation.js";

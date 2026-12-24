@@ -11,12 +11,13 @@ import {
   buildSessionTitle,
   creationMount,
   outputCoverageIncarnation,
+  withSessionHelperTrace,
+  usageOwnerFor,
+  resolveNoRepoCwd,
 } from "@cjhyy/code-shell-core/internal";
 import type { SessionV2Directory } from "@cjhyy/code-shell-host/session-v2";
 import type { RoomMeta } from "@cjhyy/code-shell-host/external-rooms";
-import { withDesktopSessionModelTrace, usageOwnerFor } from "../auxiliary-model-tracing.js";
 import { getPersistedTrustSync } from "../trust-store.js";
-import { resolveNoRepoCwd } from "../no-repo-cwd.js";
 import { mountedProject } from "./session-creation.js";
 
 type TitleCommand = Parameters<SessionV2Directory["generatedTitle"]>[0];
@@ -142,7 +143,7 @@ export class SessionTitles {
       }
       const owner = usageOwnerFor(root, sessionId, current(), "title");
       if (!owner) return "failed";
-      const title = await withDesktopSessionModelTrace(root, sessionId, "title", () =>
+      const title = await withSessionHelperTrace(root, sessionId, "title", () =>
         buildSessionTitle(
           client,
           displayText,

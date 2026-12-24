@@ -5,17 +5,9 @@ import {
   parseHostActionLine,
   type ParsedHostAction,
 } from "./browser-driver/intercept.js";
+import type { HostActionHandler } from "@cjhyy/code-shell-pet/host";
 
-/**
- * Handles one `__host_action__` action for a live worker Session. Must resolve
- * to a JSON-serializable plain object (conventionally `{ ok: true, ... }`):
- * Core rejects any other reply shape as malformed. Throw to report failure;
- * the message becomes `{ ok: false, error }`.
- */
-export type HostActionHandler = (
-  sessionId: string,
-  args: Record<string, unknown>,
-) => Promise<unknown>;
+export type { HostActionHandler } from "@cjhyy/code-shell-pet/host";
 
 /**
  * Registry behind `AgentBridge.setHostActionHandler`. Kept free of Electron so

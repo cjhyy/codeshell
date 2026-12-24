@@ -19,7 +19,7 @@ import {
 } from "@cjhyy/code-shell-server/mobile-remote";
 import type { MobileAttachmentSummary, MobileRemotePermissionMode } from "@cjhyy/code-shell-core";
 import type { AgentBridge } from "../agent-bridge.js";
-import { parseExternalRuntimeModelKey } from "../../shared/external-runtime-models.js";
+import { parseExternalRuntimeModelKey } from "@cjhyy/code-shell-core/browser/session";
 import type { MobileExternalRuntimeCommands } from "./external-runtime-commands.js";
 import {
   persistMobileNativeModel,

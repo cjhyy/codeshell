@@ -1,5 +1,5 @@
+import { isExternalRuntimeModelKey } from "@cjhyy/code-shell-core/browser/session";
 import { isPermissionMode } from "@cjhyy/code-shell-core/session-v2";
-import { isExternalRuntimeModelKey } from "../shared/external-runtime-models.js";
 import type { RunAdmission } from "@cjhyy/code-shell-host/session-v2";
 import type { CallShellBusiness } from "../shared/shell-business-contracts.js";
 import type { RunAdmissionRequest } from "./desktop-host/session-run-admission.js";

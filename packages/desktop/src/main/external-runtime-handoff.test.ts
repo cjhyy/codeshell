@@ -9,7 +9,7 @@ import {
   contextPrivacySession,
 } from "../../../../tests/helpers/context-privacy.js";
 import type { RawTranscriptEvent } from "./rawTranscript";
-import { buildExternalRuntimeHandoffFromEvents } from "./external-runtime-handoff";
+import { buildExternalRuntimeHandoffFromEvents } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 
 function event(
   role: string,

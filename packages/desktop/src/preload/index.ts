@@ -49,7 +49,7 @@ import {
  * dispatch via ChatSessionManager.
  */
 
-import type { ExternalWorkbenchMethod } from "../shared/external-runtime-rpc";
+import type { ExternalWorkbenchMethod } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { normalizeStreamEnvelope } from "../shared/stream-envelope";
 import { contextBridge, ipcRenderer, webFrame, webUtils, type IpcRendererEvent } from "electron";
 import {
@@ -94,7 +94,7 @@ import type { MediaPreviewRequest, MediaPreviewResult } from "../shared/media-pr
 import type { InstalledThemePack, ThemeImportKind, ThemePickPreview } from "../shared/theme-packs";
 import type { WindowTitleBarOverlay } from "../shared/window-titlebar";
 import type { RendererConfigurationTarget } from "../shared/renderer-configuration";
-import type { ExternalRuntimeModelEntry } from "../shared/external-runtime-models";
+import type { ExternalRuntimeModelEntry } from "@cjhyy/code-shell-core/browser/session";
 import type { PanelAppWindowTarget } from "../shared/panel-apps";
 import type { GoalConfig, RunResult } from "@cjhyy/code-shell-core";
 import type {

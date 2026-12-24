@@ -9,7 +9,7 @@ import type { CallShellBusiness } from "../shared/shell-business-contracts.js";
 import { projectRegistryEdits } from "./hosted-project-registry.js";
 import type { LocalProject } from "./project-store.js";
 import type { AgentBridge } from "./agent-bridge.js";
-import type { ExternalRuntimeControl } from "./external-runtime-control.js";
+import type { ExternalRuntimeControl } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { createLegacyProjectMigrationService } from "./legacy-project-migration.js";
 import type { ProjectStore, ProjectResolveSource } from "./project-store.js";
 import { requireRendererProjectRoot } from "./renderer-project-path.js";

@@ -1,4 +1,4 @@
-import { withExternalPrompt } from "../external-runtime-approval-turn.js";
+import { withExternalPrompt } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { expect, test } from "bun:test";
 import { SessionLiveDecisions } from "@cjhyy/code-shell-host/session-v2";
 import type { ExternalApprovalEvent } from "../external-runtime-approvals.js";

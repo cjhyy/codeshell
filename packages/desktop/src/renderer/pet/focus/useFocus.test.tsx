@@ -7,7 +7,7 @@ import type {
   FocusItem,
   FocusOrganizeStatus,
   FocusOverview,
-} from "../../../shared/focus-log";
+} from "@cjhyy/code-shell-pet/browser";
 import { ensureMiniDom, flushMicrotasks, waitForRender } from "../../test-utils/renderHook";
 ensureMiniDom();
 const { ToastProvider } = await import("../../ui/ToastProvider");

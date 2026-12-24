@@ -1,4 +1,4 @@
-import type { PetRuleSchedulerDeps } from "../pet/pet-rule-schedule.js";
+import type { PetRuleSchedulerDeps } from "@cjhyy/code-shell-pet/host";
 import type { CallShellBusiness } from "../../shared/shell-business-contracts.js";
 
 /** Native power events and already-claimed notification effects. Occurrence ownership stays in Host. */

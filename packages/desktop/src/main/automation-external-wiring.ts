@@ -1,11 +1,12 @@
-import { createExternalRuntimeHostSubmission } from "./external-runtime-host-submission.js";
+import { resolveExternalRuntimeStartWorkspace } from "./external-runtime-start-workspace.js";
+import { createExternalRuntimeHostSubmission } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { createAutomationExternalRun } from "./automation-external-run.js";
 import {
   resolveDesktopAutomationWorkspace,
   type AutomationSessionMeta,
 } from "./automation-host.js";
 import { approvedAutomationRuntimes, readAutomationProfileView } from "./automation-target-run.js";
-import { resolveNoRepoCwd } from "./no-repo-cwd.js";
+import { resolveNoRepoCwd } from "@cjhyy/code-shell-core/internal";
 
 /**
  * Main's composition for scheduled tasks on external runtimes: one ownerless
@@ -26,6 +27,7 @@ export function createDesktopAutomationExternal(deps: {
     // Unattended: no window owns the turn, so nothing can prompt.
     ownerWindow: () => undefined,
     initialContext: deps.initialContext,
+    resolveStartWorkspace: resolveExternalRuntimeStartWorkspace,
   });
   const runNew = createAutomationExternalRun({
     external: () => external,

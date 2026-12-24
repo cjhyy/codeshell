@@ -24,15 +24,16 @@ import { PET_IMMEDIATE_DELEGATION } from "@cjhyy/code-shell-pet/protocol";
 import { ChatGateway } from "../packages/chat/src/chat-gateway.js";
 import { createMimiPetChat } from "../packages/chat/src/gateway.js";
 import { BUILTIN_CHANNEL_CAPABILITIES, type ChannelAdapter } from "../packages/chat/src/channel.js";
-import { workspaceIdForPath } from "../packages/desktop/src/main/pet/pet-dispatch-helpers.js";
+import { workspaceIdForPath } from "../packages/pet/src/host/pet-dispatch-helpers.js";
 import {
   petDelegationClientMessageId,
   petDelegationSessionId,
   petDelegationTaskId,
-} from "../packages/desktop/src/main/pet/pet-work-delegation-host.js";
-import { PetDispatchService } from "../packages/desktop/src/main/pet/pet-dispatch-service.js";
-import { PetHostActionReceiptStore } from "../packages/desktop/src/main/pet/pet-host-action-receipts.js";
-import { enrichPetChatReplyWithHostActions } from "../packages/desktop/src/main/pet/host-action-reply.js";
+} from "../packages/pet/src/host/pet-work-delegation-host.js";
+import { PetDispatchService } from "../packages/pet/src/host/pet-dispatch-service.js";
+import { PetHostActionReceiptStore } from "../packages/pet/src/host/pet-host-action-receipts.js";
+import { enrichPetChatReplyWithHostActions } from "../packages/pet/src/host/host-action-reply.js";
+import { renderQrPng } from "../packages/desktop/src/main/qr-png.js";
 
 // What the owner sees of an IM turn (the reply the host confirmed) is a row of
 // Mimi's chat log, never a line of her transcript. A reload (worker restart,
@@ -292,6 +293,7 @@ function createHarness(enableImmediate = false) {
             result.hostActions,
             {
               qrDir: join(dir, "qr"),
+              renderQrPng,
               authoritativeBaseText: Boolean(result.authoritativeReply),
               attachmentKinds: [],
             },

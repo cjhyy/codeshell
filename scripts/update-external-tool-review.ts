@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { BUILTIN_TOOLS } from "../packages/core/src/tool-system/builtin/index.js";
 import { createExternalToolReviewSnapshot } from "../packages/core/src/tool-system/external-tool-exposure.js";
 import { CODING_TOOLS } from "../packages/coding/src/index.capability.js";
-import { EXTERNAL_GOAL_TOOL_CATALOG } from "../packages/desktop/src/main/external-runtime-goal-tools.js";
+import { EXTERNAL_GOAL_TOOL_CATALOG } from "../packages/coding/src/external-runtimes/host/external-runtime-goal-tools.js";
 import { PET_MANAGER_TOOL_CATALOG } from "../packages/pet/src/index.capability.js";
 import { EXTERNAL_MIMI_TOOL_CATALOG } from "../packages/desktop/src/main/external-runtime-mimi-tools.js";
 

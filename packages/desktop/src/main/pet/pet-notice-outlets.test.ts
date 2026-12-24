@@ -11,7 +11,7 @@ import {
   sourceFile,
   upsertArgs,
   type Harness,
-} from "./test-utils/notice-wiring-harness.js";
+} from "../../../../pet/src/host/__fixtures__/notice-wiring-harness.js";
 
 let current: Harness | undefined;
 

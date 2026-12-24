@@ -4,7 +4,7 @@
  * worker/main handlers. Extracted from preload/index.ts and types.d.ts so the
  * declaration and implementation of one contract live together.
  */
-import type { GoalQuestionDetail } from "../shared/goal-questions";
+import type { GoalQuestionDetail } from "@cjhyy/code-shell-core/browser/session";
 import { rpcResult } from "./rpc-result";
 
 type Rpc = (method: string, params?: Record<string, unknown>) => Promise<unknown>;

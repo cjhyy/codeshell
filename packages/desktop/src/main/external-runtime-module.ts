@@ -2,7 +2,10 @@ import {
   ExternalRuntimeApprovals,
   type ExternalApprovalEvent,
 } from "./external-runtime-approvals.js";
-import { ExternalRuntimeMirror, type ExternalRuntimeControl } from "./external-runtime-control.js";
+import {
+  ExternalRuntimeMirror,
+  type ExternalRuntimeControl,
+} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { dlog } from "./desktop-logger.js";
 import type { DesktopModule } from "./desktop-shutdown.js";
 import { installBrowserHostHooks } from "./browser-runtime/host-hooks.js";

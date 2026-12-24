@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 import { ensureMiniDom, flushMicrotasks } from "../test-utils/renderHook";
-import type { MimiRecentSessionsSnapshot } from "../../shared/mimi-recent-sessions";
+import type { MimiRecentSessionsSnapshot } from "@cjhyy/code-shell-pet/browser";
 import { PetRecentSessions } from "./PetRecentSessions";
 import {
   codeshellRecentRows,

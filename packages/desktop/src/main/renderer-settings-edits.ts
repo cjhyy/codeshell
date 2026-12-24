@@ -1,6 +1,6 @@
 import { touchesExternalSessionVisibility } from "./pet/external-session-visibility.js";
 import type { SettingsScope } from "./settings-service.js";
-import { isPetChatModelKey } from "../shared/pet-settings.js";
+import { isPetChatModelKey } from "@cjhyy/code-shell-pet/browser";
 import type { SettingsChange } from "../shared/settings-change.js";
 
 /** Static guidance safe to return across the workbench's document-bound Host port. */

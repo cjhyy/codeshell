@@ -4,7 +4,7 @@ import { CODING_TOOLS } from "@cjhyy/code-shell-capability-coding/capability";
 import type { createDesktopHost } from "../desktop-host/main.js";
 import { connectExternalRuntimeControl } from "../desktop-host/external-runtime-control-client.js";
 import { nativeRuntimePolicy } from "../external-runtime-computer-use.js";
-import { createExternalMainToolDispatch } from "../external-runtime-interactive-tools.js";
+import { createExternalMainToolDispatch } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import type { ExternalRuntimeModuleOptions } from "../external-runtime-module.js";
 import { notifyRunInterrupted, notifyRunStopRequested } from "../run-stop-signals.js";
 import {
@@ -13,7 +13,7 @@ import {
 } from "../external-runtime-panel-approval.js";
 
 export type ExternalRuntimeNativeServices = Pick<
-  import("../external-runtime-service-deps.js").ExternalRuntimeServiceDeps,
+  import("@cjhyy/code-shell-capability-coding/external-runtimes/host").ExternalRuntimeServiceDeps,
   | "featureFlags"
   | "ownerAlive"
   | "registerSession"

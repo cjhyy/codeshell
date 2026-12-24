@@ -28,11 +28,11 @@ import {
 import { resolveAgentPanelHostRequest } from "../renderer/panels/AgentPanelHost";
 import { replacePanelApps } from "../renderer/panels/PanelRegistry";
 import type { AgentPanelHostRequest } from "../shared/agent-panels";
-import { externalRuntimeApprovalOptions } from "./external-runtime-native-approvals";
 import {
-  askWithCurrentPanelDeclaration,
+  externalRuntimeApprovalOptions,
   bindApprovedPanelTool,
-} from "./external-runtime-panel-approval";
+} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
+import { askWithCurrentPanelDeclaration } from "./external-runtime-panel-approval";
 import { createBunTestEnvironment } from "../../../../scripts/bun-test-completion.mjs";
 import { createPanelHostBridge, readPanelToolDeclaration } from "./panel-host-bridge";
 import {

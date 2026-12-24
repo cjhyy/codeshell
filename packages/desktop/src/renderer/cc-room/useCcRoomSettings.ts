@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { ExternalRuntimeModelEntry } from "../../shared/external-runtime-models";
+import type { ExternalRuntimeModelEntry } from "@cjhyy/code-shell-core/browser/session";
 import type { CcRoomSettingsState, MobilePermissionMode } from "../../shared/mobile-remote";
 
 const busyLabels = {

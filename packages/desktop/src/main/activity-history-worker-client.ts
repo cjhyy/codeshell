@@ -1,14 +1,14 @@
-import type { MimiReplyOperations } from "../shared/mimi-gateway-turn.js";
-import type { MimiChatWorkerOperations } from "../shared/mimi-chat.js";
+import type {
+  MimiReplyOperations,
+  MimiSessionDirectoryRead,
+  petSegmentTranscript,
+  SegmentClosureInput,
+} from "@cjhyy/code-shell-pet/host";
+import type { MimiChatWorkerOperations } from "@cjhyy/code-shell-pet/browser";
 import type { SessionDirectoryReply } from "@cjhyy/code-shell-pet/disclosure";
-import type { MimiSessionDirectoryRead } from "../host/composition/mimi-session-directory.js";
 import type { ProfileWorkerReads } from "../shared/profile-library.js";
 import type { AgentDefinitionReads } from "../shared/agent-definitions.js";
 type WorkerViews = ActivityReads & ProfileWorkerReads & AgentDefinitionReads;
-import type {
-  petSegmentTranscript,
-  SegmentClosureInput,
-} from "./pet/pet-segment-closure-service.js";
 import type { ShellBusinessOperations } from "../shared/shell-business-contracts.js";
 import type { CcRoomReads, CliList } from "../shared/cc-room-reads.js";
 import type { ActivityReads } from "../shared/activity-history-contracts.js";
@@ -87,7 +87,7 @@ export class ActivityHistoryWorker {
     ) => HistoryWorker = createActivityHistoryWorker,
   ) {}
 
-  externalMemoryIndex(input: import("./external-runtime-service-deps.js").ExternalMemoryIndexInput): Promise<string | null> {
+  externalMemoryIndex(input: import("@cjhyy/code-shell-capability-coding/external-runtimes/host").ExternalMemoryIndexInput): Promise<string | null> {
     return this.request("externalMemoryIndex", input);
   }
 
@@ -124,19 +124,19 @@ export class ActivityHistoryWorker {
   }
   mimiExternalActivity(input: {
     projectCwds?: string[];
-  }): Promise<import("./pet/pet-state-aggregator.js").DesktopPetSession[]> {
+  }): Promise<import("@cjhyy/code-shell-pet/host").DesktopPetSession[]> {
     return this.request("mimiExternalActivity", input);
   }
   externalSessionPage(input: {
-    request: import("../shared/mimi-recent-sessions.js").ExternalSessionPageRequest;
+    request: import("@cjhyy/code-shell-pet/browser").ExternalSessionPageRequest;
     roots: string[];
-  }): Promise<import("../shared/mimi-recent-sessions.js").ExternalSessionPage> {
+  }): Promise<import("@cjhyy/code-shell-pet/browser").ExternalSessionPage> {
     return this.request("externalSessionPage", input);
   }
   /** On-demand Claude Code / Codex session read for the Mimi workbench. */
   mimiRecentSessions(input: {
-    sinceDays: import("../shared/mimi-recent-sessions.js").MimiRecentRange;
-  }): Promise<import("../shared/mimi-recent-sessions.js").MimiRecentSessionsSnapshot> {
+    sinceDays: import("@cjhyy/code-shell-pet/browser").MimiRecentRange;
+  }): Promise<import("@cjhyy/code-shell-pet/browser").MimiRecentSessionsSnapshot> {
     return this.request("mimiRecentSessions", input);
   }
   mimiSessionsDirectory(input: MimiSessionDirectoryRead): Promise<SessionDirectoryReply> {
@@ -144,9 +144,11 @@ export class ActivityHistoryWorker {
   }
   /** On-demand session excerpts for one Focus organize run. */
   focusDigests(
-    input: import("../host/composition/mimi-external-activity.js").FocusDigestWork,
+    input: import("@cjhyy/code-shell-pet/host").FocusDigestWork<
+      import("../host/composition/focus-native-sessions.js").FocusNativeSession
+    >,
     permit?: Int32Array,
-  ): Promise<import("../shared/focus-log.js").FocusDigests> {
+  ): Promise<import("@cjhyy/code-shell-pet/browser").FocusDigests> {
     return this.request("focusDigests", input, permit);
   }
 

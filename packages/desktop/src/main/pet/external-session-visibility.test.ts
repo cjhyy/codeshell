@@ -1,13 +1,16 @@
 import { describe, expect, test } from "bun:test";
 import { externalSessionCwdEnabled } from "@cjhyy/code-shell-capability-coding/orchestration";
+import { externalSessionReaders } from "../../host/composition/external-session-readers.js";
 import {
   resolveExternalDiscoveryScopes,
   resolveExternalSessionVisibility,
+} from "@cjhyy/code-shell-pet/host";
+import {
   sendExternalSessionProjects,
   watchExternalSessionProjects,
   touchesExternalSessionVisibility,
 } from "./external-session-visibility";
-import { externalSessionsHidden } from "../../shared/external-session-visibility";
+import { externalSessionsHidden } from "@cjhyy/code-shell-pet/browser";
 
 const off = { pet: { externalSessions: { visible: { codex: false, "claude-code": false } } } };
 
@@ -63,11 +66,18 @@ describe("resolveExternalSessionVisibility", () => {
 
 describe("resolveExternalDiscoveryScopes", () => {
   test("settings that could not be read keep the source hidden", () => {
-    expect(resolveExternalDiscoveryScopes(externalSessionsHidden("user"), new Map())).toEqual({
+    expect(
+      resolveExternalDiscoveryScopes(
+        externalSessionReaders,
+        externalSessionsHidden("user"),
+        new Map(),
+      ),
+    ).toEqual({
       codex: null,
       claude: null,
     });
     const scopes = resolveExternalDiscoveryScopes(
+      externalSessionReaders,
       {},
       new Map([["/work/a", externalSessionsHidden("project")]]),
     );
@@ -76,7 +86,11 @@ describe("resolveExternalDiscoveryScopes", () => {
   });
 
   test("a source with every effective setting off is never read", () => {
-    const scopes = resolveExternalDiscoveryScopes(off, new Map([["/work/a", {}]]));
+    const scopes = resolveExternalDiscoveryScopes(
+      externalSessionReaders,
+      off,
+      new Map([["/work/a", {}]]),
+    );
     expect(scopes).toEqual({ codex: null, claude: null });
   });
 
@@ -84,6 +98,7 @@ describe("resolveExternalDiscoveryScopes", () => {
     const on = { capabilityOverrides: { pet: { "externalSessions.visible.codex": "on" } } };
     const hidden = { capabilityOverrides: { pet: { "externalSessions.visible.codex": "off" } } };
     const onlyA = resolveExternalDiscoveryScopes(
+      externalSessionReaders,
       off,
       new Map([
         ["/work/a/", on],
@@ -99,6 +114,7 @@ describe("resolveExternalDiscoveryScopes", () => {
     expect(externalSessionCwdEnabled("/elsewhere", onlyA.codex!)).toBe(false);
 
     const allButA = resolveExternalDiscoveryScopes(
+      externalSessionReaders,
       { pet: { externalSessions: { visible: { codex: true } } } },
       new Map([
         ["/work/a", hidden],
@@ -115,6 +131,7 @@ describe("resolveExternalDiscoveryScopes", () => {
       capabilityOverrides: { pet: { "externalSessions.visible.codex": value } },
     });
     const scopes = resolveExternalDiscoveryScopes(
+      externalSessionReaders,
       off,
       new Map([
         ["/work/repo/", override("off")],

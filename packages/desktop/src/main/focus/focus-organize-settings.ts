@@ -2,7 +2,7 @@ import {
   focusOrganizeFromSettings,
   type FocusOrganizeRead,
   type FocusOrganizeSettings,
-} from "../../shared/focus-settings.js";
+} from "@cjhyy/code-shell-pet/browser";
 
 /** As long as the notice settings are kept: enough for the reads one change fans out to. */
 const FOCUS_SETTINGS_TTL_MS = 5_000;

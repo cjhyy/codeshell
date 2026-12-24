@@ -4,12 +4,10 @@ import {
   type FocusLogCall,
   type FocusLogResult,
   type FocusOrganizeStatus,
-} from "../../shared/focus-log.js";
-import {
   focusWeekRequest,
   type FocusWeekChoice,
   type FocusWeekStatus,
-} from "../../shared/focus-week.js";
+} from "@cjhyy/code-shell-pet/browser";
 
 /** The log on the Host's storage thread, typed by call. */
 export type FocusLog = <C extends FocusLogCall>(call: C) => Promise<FocusLogResult<C>>;

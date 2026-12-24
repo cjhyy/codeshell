@@ -6,7 +6,7 @@ import {
   type FocusSegment,
   type FocusSegmentState,
   type FocusSource,
-} from "../../shared/focus-log.js";
+} from "@cjhyy/code-shell-pet/browser";
 
 export const FOCUS_PROMPT_MAX = 240;
 export const FOCUS_REPLY_MAX = 600;

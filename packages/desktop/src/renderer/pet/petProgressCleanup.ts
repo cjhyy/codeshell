@@ -1,5 +1,5 @@
 import type { PetLongTask } from "../../preload/types";
-import { petFollowUpStateId } from "../../shared/pet-work-item-id";
+import { petFollowUpStateId } from "@cjhyy/code-shell-pet/browser";
 import type { ProgressRow } from "./petProgress";
 
 /** 待推进 rows untouched for this long are offered for bulk cleanup. */

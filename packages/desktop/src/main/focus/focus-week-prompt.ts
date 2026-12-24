@@ -5,10 +5,10 @@ import {
   type FocusDaysView,
   type FocusItemSummary,
   type FocusRecordView,
-} from "../../shared/focus-log.js";
+  focusWeekdayName,
+} from "@cjhyy/code-shell-pet/browser";
 import { focusMarkdownHeading, focusMarkdownParagraph } from "../../shared/focus-markdown.js";
-import { focusWeekdayName } from "../../shared/focus-week.js";
-import { parseJsonObject } from "../pet/pet-proactive-models.js";
+import { parseJsonObject } from "@cjhyy/code-shell-pet/host";
 
 /** Focuses with a section of their own; records of the others go with the ones in no Focus. */
 export const WEEK_SECTIONS_MAX = 8;

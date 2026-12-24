@@ -15,7 +15,7 @@
 <p align="center">
   <a href="https://www.npmjs.com/package/%40cjhyy%2Fcode-shell"><img src="https://img.shields.io/npm/v/%40cjhyy%2Fcode-shell" alt="npm version" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT license" /></a>
-  <a href="package.json"><img src="https://img.shields.io/badge/node-%3E%3D20.10-339933" alt="Node.js >=20.10" /></a>
+  <a href="package.json"><img src="https://img.shields.io/badge/node-%3E%3D22.13-339933" alt="Node.js >=22.13" /></a>
   <a href="tsconfig.json"><img src="https://img.shields.io/badge/TypeScript-5.x-3178C6?logo=typescript&amp;logoColor=white" alt="TypeScript" /></a>
   <a href=".github/workflows/release.yml"><img src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-555" alt="macOS, Windows, and Linux" /></a>
 </p>
@@ -62,7 +62,7 @@ npx @cjhyy/code-shell run --preset general \
   "Create a long-running research plan and track it with tasks"
 ```
 
-Requires **Node.js >= 20.10**.
+Requires **Node.js >= 22.13**.
 
 ### Desktop app
 

@@ -26,7 +26,7 @@ import {
   focusLogCall,
   type FocusEvent,
   type FocusLogReply,
-} from "../../shared/focus-log.js";
+} from "@cjhyy/code-shell-pet/browser";
 import { claimBusinessCommit } from "./business-calls.js";
 import {
   applyFocusEvent,

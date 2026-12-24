@@ -17,25 +17,27 @@ import {
   rememberMobileInput,
 } from "../../host/composition/mobile-input-evidence.js";
 import { readTranscriptContext } from "../../host/composition/transcript-context.js";
-import { storedAttentionReceipts } from "../../host/composition/mimi-attention-receipts.js";
-import { storedMimiProactiveState } from "../../host/composition/mimi-proactive-state.js";
-import { StoredMimiConversationRoutes } from "../../host/composition/mimi-conversation-routes.js";
+import {
+  storedAttentionReceipts,
+  storedMimiProactiveState,
+  StoredMimiConversationRoutes,
+  StoredMimiNoticeLedger,
+  StoredMimiRules,
+  storedMimiTurns,
+  StoredMimiWorkMemory,
+  StoredMimiRecords,
+} from "@cjhyy/code-shell-pet/host";
 import { quickChatCommand, runQuickChatCommand } from "../../host/composition/quick-chat-storage.js";
 import { changeSessionFiles } from "../../host/composition/session-files.js";
-import { StoredMimiNoticeLedger } from "../../host/composition/mimi-notice-ledger.js";
 import { SessionManager } from "@cjhyy/code-shell-core";
 import { readStoredGoal } from "../../host/composition/goal-recovery.js";
-import { StoredMimiRules } from "../../host/composition/mimi-rules.js";
 import { isProjectMigrationCommand } from "../../shared/project-migration.js";
 import { writeHostedProjectMigration } from "../../host/composition/stored-project-migrations.js";
 import { changeAgentDefinition, type AgentDefinitionWork } from "../hosted-agent-definitions.js";
 import { isProfileLibraryChange } from "../../shared/profile-library.js";
 import { changeProfileLibrary } from "../hosted-profile-library.js";
 import { isMemoryCommand, writeHostedMemory } from "../hosted-memory.js";
-import { storedMimiTurns } from "../../host/composition/mimi-turn-storage.js";
-import { StoredMimiWorkMemory } from "../../host/composition/mimi-work-memory.js";
 import { dirname, join, isAbsolute } from "node:path";
-import { StoredMimiRecords } from "../../host/composition/mimi-records.js";
 import { attachCronStorage } from "../../host/automation/storage-owner.js";
 import { MessagePort, workerData } from "node:worker_threads";
 import { RunOperationStorage } from "../../host/composition/run-operation-storage.js";
@@ -60,10 +62,12 @@ import {
   type CredentialFileCommand,
 } from "@cjhyy/code-shell-core/internal/storage";
 import { serveSessionIndexWorker } from "@cjhyy/code-shell-server/storage";
+import { installCapabilityLogs } from "../capability-logs.js";
 import { isTaskSource, TASK_SOURCES } from "./task-inbox-types.js";
 import { createTaskInboxStorageHandlers } from "./task-projection-storage.js";
 import { usageIndexCommand } from "../usage-history-service.js";
 
+installCapabilityLogs();
 const port = workerData?.config?.schedulerPort;
 if (port instanceof MessagePort) attachCronStorage(port);
 const taskRefreshPort = workerData?.config?.taskRefreshPort;

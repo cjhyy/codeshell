@@ -2,7 +2,7 @@ import { useLayoutEffect, useMemo, useRef } from "react";
 import {
   isRuntimeModelPresentationCurrent,
   parseExternalRuntimeModelKey,
-} from "../../shared/external-runtime-models";
+} from "@cjhyy/code-shell-core/browser/session";
 import type { RendererConfigurationTarget } from "../../shared/renderer-configuration";
 import type { SessionRuntimeCapabilities } from "@cjhyy/code-shell-core/session-v2";
 import { workbenchClient } from "../session-connection";

@@ -1,4 +1,4 @@
-import { createExternalRuntimeHostSubmission } from "../external-runtime-host-submission.js";
+import { createExternalRuntimeHostSubmission } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 
 type Submission = Parameters<typeof createExternalRuntimeHostSubmission>[0];
 

@@ -3,17 +3,21 @@ import {
   markAttachmentsSent,
   stageFileBytes,
   stageImageBytes,
+  stablePromptHash,
   type InputAttachmentMeta,
 } from "@cjhyy/code-shell-server/storage";
 import type { PetChatControlRequest, PetChatControlResult } from "../im-gateway-control-server.js";
 import { resolveNoRepoCwd } from "../agent-bridge.js";
-import type { PetNoticeWiring } from "../pet/pet-notice-wiring.js";
-import { resendMissedFirst } from "../pet/pet-notice-replay.js";
-import type { PetImDecisions } from "../pet/pet-im-decisions.js";
+import {
+  type PetNoticeWiring,
+  resendMissedFirst,
+  type PetImDecisions,
+  type MimiDispatchService,
+  mimiGatewayChannel,
+  mimiGatewayMessageId,
+} from "@cjhyy/code-shell-pet/host";
 import type { NativeMimiDispatch } from "../desktop-host/mimi-dispatch-client.js";
-import type { MimiDispatchService } from "../../shared/mimi-dispatch.js";
-import type { MimiChatEntryInput } from "../../shared/mimi-chat.js";
-import { mimiGatewayChannel, mimiGatewayMessageId } from "../pet/mimi-gateway-ids.js";
+import type { MimiChatEntryInput } from "@cjhyy/code-shell-pet/browser";
 
 interface MimiGatewayShellOptions {
   host: Pick<NativeMimiDispatch, "gatewayTurn">;
@@ -37,7 +41,7 @@ async function recordDecisionReply(
     ? mobileApp.clientMessageId && PHONE_MESSAGE_ID.test(mobileApp.clientMessageId)
       ? mobileApp.clientMessageId
       : `mobile-${randomUUID()}`
-    : mimiGatewayMessageId(request.origin);
+    : mimiGatewayMessageId(request.origin, stablePromptHash);
   await options
     .chat([
       {

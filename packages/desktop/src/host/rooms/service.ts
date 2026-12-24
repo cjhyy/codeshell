@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { sessionsRoot } from "@cjhyy/code-shell-core";
 import type { ClaimedMobileUpload } from "@cjhyy/code-shell-server/mobile-remote";
 import type { AuthenticatedRoomPhoneEvent } from "./phone-contracts.js";
-import type { ExternalRuntimeModelEntry } from "../../shared/external-runtime-models.js";
+import type { ExternalRuntimeModelEntry } from "@cjhyy/code-shell-core/browser/session";
 import type { ReadCcRoom } from "../../shared/cc-room-reads.js";
 import type { DesktopHostIdentity } from "../../shared/desktop-host-protocol.js";
 import type { PrivateHostPeer } from "../native-peer.js";

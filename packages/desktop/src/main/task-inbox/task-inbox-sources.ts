@@ -9,10 +9,7 @@ import type {
 import type { SessionDirectoryEntry } from "@cjhyy/code-shell-core/session-v2";
 import type { AutomationSummary } from "../automation-service.js";
 import type { RunSummary } from "../runs-service.js";
-import type {
-  DesktopPetProjectionSnapshot,
-  DesktopPetSession,
-} from "../pet/pet-state-aggregator.js";
+import type { DesktopPetProjectionSnapshot, DesktopPetSession } from "@cjhyy/code-shell-pet/host";
 import type {
   TaskInboxActionAdapter,
   TaskExecutorContext as TaskInboxActionContext,

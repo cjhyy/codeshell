@@ -12,7 +12,7 @@ import {
 } from "../../../server/src/panels/execution-gate.js";
 import { PANEL_APP_API_VERSION } from "../shared/panel-apps.js";
 import { claimPanelHostOwnerForRun } from "./panel-host-routing.js";
-import { parseExternalRuntimeModelKey } from "../shared/external-runtime-models.js";
+import { parseExternalRuntimeModelKey } from "@cjhyy/code-shell-core/browser/session";
 
 // Run the actual bridge methods without Electron startup. Window identities,
 // protocol selection and worker transport are explicit adapters; the binding,

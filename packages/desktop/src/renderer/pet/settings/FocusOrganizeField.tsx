@@ -8,15 +8,16 @@ import { Switch } from "@/components/ui/switch";
 import { useT } from "../../i18n";
 import { useTargetedDebouncedSave } from "../../settings/useTargetedDebouncedSave";
 import type { ModelOption } from "../../chat/ModelPill";
-import { INVALID_PET_MODEL_KEY, isPetChatModelKey } from "../../../shared/pet-settings";
-import { isExternalRuntimeModelKey } from "../../../shared/external-runtime-models";
 import {
+  INVALID_PET_MODEL_KEY,
+  isPetChatModelKey,
   focusOrganizeFromSettings,
   focusOrganizeSettingsPatch,
   isFocusOrganizeTime,
   type FocusOrganizeChange,
   type FocusOrganizeSettings,
-} from "../../../shared/focus-settings";
+} from "@cjhyy/code-shell-pet/browser";
+import { isExternalRuntimeModelKey } from "@cjhyy/code-shell-core/browser/session";
 import {
   focusOrganizeSettingsApi,
   type FocusOrganizeSettingsApi,
