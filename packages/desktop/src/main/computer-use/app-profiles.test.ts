@@ -30,6 +30,10 @@ describe("app profiles", () => {
     // The address bar of an extension's new-tab page refuses element writes.
     expect(index.byId("chrome")?.notes).toContain("use ⌘L, type, then Return");
     expect(index.byId("chrome")?.notes).toContain("for links, the link element");
+    // Without the page tree only a screenshot shows where to scroll, and a file
+    // row's token comes only from reading the chooser's own window.
+    expect(index.byId("chrome")?.notes).toContain("take a screenshot, scroll one line");
+    expect(index.byId("chrome")?.notes).toContain("Read the new sheet, check the filename");
     expect(index.byId("chrome")?.stage).toEqual({
       perch: "title-bar",
       keepClear: ["text"],

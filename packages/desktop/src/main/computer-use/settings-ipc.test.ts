@@ -432,3 +432,26 @@ test("work preferences ride the companion channel, are validated and persisted",
     rmSync(folder, { recursive: true, force: true });
   }
 });
+
+test("a protected application opens only once saved, and closes even when saving fails", () => {
+  const folder = mkdtempSync(join(tmpdir(), "cs-prefs-"));
+  try {
+    const parent = join(folder, "desktop");
+    const store = createComputerUsePreferences(join(parent, "prefs.json"));
+    store.update({ allowedProtectedApps: ["com.apple.terminal"] });
+    const seen: unknown[] = [];
+    store.subscribe((value) => seen.push(value.allowedProtectedApps));
+    // The settings folder can no longer be written, as on a full disk.
+    rmSync(parent, { recursive: true });
+    writeFileSync(parent, "");
+    expect(() =>
+      store.update({ allowedProtectedApps: ["com.apple.terminal", "codeshell"] }),
+    ).toThrow();
+    expect(store.get().allowedProtectedApps).toEqual(["com.apple.terminal"]);
+    expect(() => store.update({ allowedProtectedApps: [] })).toThrow();
+    expect(store.get().allowedProtectedApps).toEqual([]);
+    expect(seen.at(-1)).toEqual([]);
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+});
