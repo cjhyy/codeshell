@@ -5,7 +5,7 @@ import type {
   PetSessionProjection,
 } from "../../preload/types";
 
-export const PET_WIDGET_RECEIPTS_KEY = "codeshell.pet.widget-work-receipts.v2";
+export const PET_WIDGET_RECEIPTS_KEY = "codeshell.pet.widget-work-receipts.v1";
 
 export interface PetWidgetReceiptState {
   baselineAt: number;
@@ -50,6 +50,11 @@ export interface PetWidgetActivity {
 function completionKey(session: PetSessionProjection): string | null {
   if (session.terminal?.status !== "completed" || session.external) return null;
   return `completed:${session.agentSessionId}:${session.terminal.runId ?? session.terminal.at}`;
+}
+
+/** Receipts saved before turns were named by their run used the completion time. */
+function completionSeen(session: PetSessionProjection, key: string, seen: Set<string>): boolean {
+  return seen.has(key) || seen.has(`completed:${session.agentSessionId}:${session.terminal!.at}`);
 }
 
 export function parsePetWidgetReceiptState(raw: string | null): PetWidgetReceiptState | null {
@@ -275,7 +280,7 @@ export function buildPetWidgetActivity(
       continue;
     }
     const key = completionKey(session);
-    if (key && session.terminal!.at > receipts.baselineAt && !seen.has(key)) {
+    if (key && session.terminal!.at > receipts.baselineAt && !completionSeen(session, key, seen)) {
       items.push({
         key,
         agentSessionId: session.agentSessionId,
