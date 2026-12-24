@@ -522,7 +522,7 @@ describe("ExternalRuntimeService workspace mutations", () => {
       await svc.ensure({ ...request, kind, cwd: nextRoot, mainRoot: request.cwd });
       expect(starts.at(-1)).toMatchObject({ cwd: nextRoot });
       expect(starts.at(-1)!.resumeRuntimeSessionId).toBeUndefined();
-      expect(mirrorOf(svc).getCwd(request.sessionId, 77)).toBe(nextRoot);
+      expect(mirrorOf(svc).getCwd(request.sessionId)).toBe(nextRoot);
       await svc.stopAll();
     },
   );
@@ -1787,8 +1787,6 @@ describe("ExternalRuntimeService", () => {
     expect(snapshots).toHaveLength(2);
     expect(() => snapshots[0]!.assertCurrent()).toThrow();
     expect(cancelled).toHaveLength(initialCancels + 2);
-    await expect(svc.interrupt(request.sessionId, 999)).rejects.toThrow();
-    expect(cancelled).toHaveLength(initialCancels + 2);
     await svc.stopAll();
     expect(disposed).toBe(true);
     expect(() => snapshots[1]!.assertCurrent()).toThrow();
@@ -2107,7 +2105,7 @@ describe("ExternalRuntimeService", () => {
       phase: "terminal",
       terminal: { reason: "completed" },
     });
-    expect(() => svc.getGoal(request.sessionId, 99)).toThrow(/owned by another/);
+    expect(svc.getGoal(request.sessionId, 99).goal).toBeNull();
   });
 
   test("turn bounds pause a recoverable Goal and disableGoal makes a single ordinary turn", async () => {
@@ -2279,7 +2277,6 @@ describe("ExternalRuntimeService", () => {
         await asked;
         const goal = svc.getGoal(request.sessionId);
         const key = goalReplyKey(goal, question)!;
-        expect(() => svc.answerRunningGoal(request.sessionId, key, response, 88)).toThrow();
         expect(() => svc.answerRunningGoal(request.sessionId, "other", response, 77)).toThrow();
         let handed = 0;
         const reserved = { token: "choice-token", handedOff: () => { handed++; } };
@@ -7072,29 +7069,47 @@ describe("ExternalRuntimeService", () => {
     expect(released).toEqual(["sess-1"]);
   });
 
-  test("another renderer window cannot replace or control an owned session", async () => {
+  test("another window sends, steers and stops without restarting a live session", async () => {
     const svc = service({ external_agent_runtime: true, external_host_tools: true });
     await svc.start(request);
-    await expect(svc.start({ ...request, ownerWebContentsId: 88 })).rejects.toThrow(
-      /owned by another window/i,
-    );
-    await expect(svc.send("sess-1", "hijack", 88)).rejects.toThrow(/owned by another window/i);
-    await expect(svc.interrupt("sess-1", 88)).rejects.toThrow(/owned by another window/i);
-    await expect(svc.stop("sess-1", 88)).rejects.toThrow(/owned by another window/i);
-    expect(liveSession(svc, "sess-1")).toBeDefined();
+    await svc.ensure({ ...request, ownerWebContentsId: 88 });
+    await expect(svc.send("sess-1", "from another window", 88)).resolves.toMatchObject({ ok: true });
+    await expect(svc.interrupt("sess-1", 88)).resolves.toBeUndefined();
+    expect(starts).toHaveLength(1);
     expect(closed).toEqual([]);
+    await svc.stop("sess-1", 88);
+    expect(closed).toEqual(["sess-1"]);
   });
 
-  test("rechecks stop ownership after an in-flight start becomes visible", async () => {
+  test("another window keeps a running turn while its next one is prepared", async () => {
+    const svc = service({ external_agent_runtime: true, external_host_tools: true });
+    await svc.start(request);
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    providerSend = async () => {
+      entered.resolve();
+      await release.promise;
+    };
+    const first = svc.send("sess-1", "first", 77);
+    await entered.promise;
+    await svc.ensure({ ...request, ownerWebContentsId: 88 });
+    const second = svc.send("sess-1", "second", 88);
+    expect(closed).toEqual([]);
+    release.resolve();
+    await expect(first).resolves.toMatchObject({ ok: true });
+    await expect(second).resolves.toMatchObject({ ok: true });
+    expect(starts).toHaveLength(1);
+    await svc.stopAll();
+  });
+
+  test("a stop queued during a start closes the runtime once it is visible", async () => {
     let queuedStop: Promise<void> | undefined;
     const svc: ExternalRuntimeService = service(
       { external_agent_runtime: true, external_host_tools: true },
       undefined,
       {
         registerSession: () => {
-          // Registration happens before the awaited provider start and before the
-          // live entry is published. This is the exact gap where the old call-time
-          // check saw no owner and allowed another window's stop into the queue.
+          // Before the live entry is published: the stop must wait for it.
           queuedStop = svc.stop("sess-1", 88);
         },
       },
@@ -7102,9 +7117,9 @@ describe("ExternalRuntimeService", () => {
 
     await svc.start(request);
     expect(queuedStop).toBeDefined();
-    await expect(queuedStop!).rejects.toThrow(/owned by another window/i);
-    expect(liveSession(svc, "sess-1")).toBeDefined();
-    expect(closed).toEqual([]);
+    await queuedStop!;
+    expect(liveSession(svc, "sess-1")).toBeUndefined();
+    expect(closed).toEqual(["sess-1"]);
   });
 
   test("the owning renderer and trusted main-process callers keep control", async () => {
@@ -7116,13 +7131,15 @@ describe("ExternalRuntimeService", () => {
     await expect(svc.stop("sess-1")).resolves.toBeUndefined();
   });
 
-  test("a renderer cannot claim an existing ownerless main-process session", async () => {
+  test("a window sends into a session Mimi started, without taking it over", async () => {
     const svc = service({ external_agent_runtime: true, external_host_tools: true });
     await svc.start({ ...request, ownerWebContentsId: undefined });
-
-    await expect(svc.send("sess-1", "hijack", 77)).rejects.toThrow(/owned by another window/i);
-    await expect(svc.stop("sess-1", 77)).rejects.toThrow(/owned by another window/i);
-    expect(liveSession(svc, "sess-1")).toBeDefined();
+    await svc.ensure({ ...request, ownerWebContentsId: 77 });
+    await expect(svc.send("sess-1", "from a window", 77)).resolves.toMatchObject({ ok: true });
+    expect(starts).toHaveLength(1);
+    expect(svc.view("sess-1")?.ownerWebContentsId).toBeUndefined();
+    await svc.stop("sess-1", 77);
+    expect(liveSession(svc, "sess-1")).toBeUndefined();
   });
 
   test("forwards translated events tagged with the session id", async () => {
@@ -7603,7 +7620,6 @@ describe("ExternalRuntimeService", () => {
       expect(liveSession(svc, request.sessionId)).toBeUndefined();
       expect(background.running.has(request.sessionId)).toBe(true);
       expect(background.dropped).toEqual([]);
-      await expect(svc.stop(request.sessionId, 99)).rejects.toThrow(/owned by another/);
       await svc.stopOwnedBy(77);
       expect(background.running.has(request.sessionId)).toBe(false);
       expect(background.dropped).toEqual([request.sessionId]);
@@ -8988,7 +9004,7 @@ describe("Main's mirror and control", () => {
       expect(mirror.hasSession(request.sessionId)).toBe(true);
       expect(mirror.isSessionRunning(request.sessionId)).toBe(false);
       expect(mirror.ownedSessionIds(77)).toEqual([request.sessionId]);
-      expect(mirror.getCwd(request.sessionId, 77)).toBe(request.cwd);
+      expect(mirror.getCwd(request.sessionId)).toBe(request.cwd);
       expect(ownedBy(mirror, 77)).toBe(true);
       expect(ownedBy(mirror, 78)).toBe(false);
 
@@ -9160,7 +9176,7 @@ describe("Main's mirror and control", () => {
       await rejects(
         host.renderer(
           "external/send",
-          { sessionId: request.sessionId, text: "foreign", ownerWebContentsId: 77 },
+          { sessionId: "not-running", text: "unknown", ownerWebContentsId: 77 },
           78,
           () => {},
         ),
@@ -9198,7 +9214,6 @@ describe("Main's mirror and control", () => {
         await rejects(client.control.ensureContinuation({ ...request, model: "different" }), {
           code: "EXTERNAL_RUNTIME_CONFIGURATION_LOCKED",
         });
-        await rejects(client.control.stop(request.sessionId, 78), /owner|window/i);
       } finally {
         allowProvider.resolve();
       }

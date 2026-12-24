@@ -1,3 +1,4 @@
+import { DecisionHandledError } from "../approvals/decisionHandled";
 import React, { memo, useEffect, useId, useRef, useState } from "react";
 import type { AskUserAnswerHandler, AskUserMessage } from "../types";
 import { questionAnswerTooLong } from "../../shared/structured-question-answer";
@@ -66,7 +67,7 @@ function AskUserMessageViewImpl({ message, onAnswer, onKeepWaiting, embedded = f
   const [picked, setPicked] = useState<Set<number>>(() => new Set());
   const [deferred, setDeferred] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const [submitFailed, setSubmitFailed] = useState(false);
+  const [submitFailed, setSubmitFailed] = useState<"failed" | "handled" | null>(null);
   const submittingRef = useRef(false);
   const composingRef = useRef(false);
   const questionId = useId();
@@ -131,7 +132,7 @@ function AskUserMessageViewImpl({ message, onAnswer, onKeepWaiting, embedded = f
     submittingRef.current = true;
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setSubmitting(true);
-    setSubmitFailed(false);
+    setSubmitFailed(null);
     void (async () => {
       try {
         const origin = message.engineSessionId
@@ -140,9 +141,9 @@ function AskUserMessageViewImpl({ message, onAnswer, onKeepWaiting, embedded = f
         await (skip
           ? onAnswer(message.requestId, t("msg.ask.skipped"), true, origin)
           : onAnswer(message.requestId, v, undefined, origin));
-      } catch {
+      } catch (error) {
         // Keep every draft/selection intact so a failed send is retryable.
-        setSubmitFailed(true);
+        setSubmitFailed(error instanceof DecisionHandledError ? "handled" : "failed");
       } finally {
         submittingRef.current = false;
         returnFocus.current = opener;
@@ -428,7 +429,7 @@ function AskUserMessageViewImpl({ message, onAnswer, onKeepWaiting, embedded = f
         )}
         {submitFailed && (
           <p role="alert" className="mt-2 text-xs text-status-err">
-            {t("msg.ask.submitFailed")}
+            {t(submitFailed === "handled" ? "activityApprovals.handled" : "msg.ask.submitFailed")}
           </p>
         )}
         {answerTooLong && message.maxAnswerLength !== undefined && (

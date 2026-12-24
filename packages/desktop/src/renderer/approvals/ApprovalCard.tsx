@@ -199,7 +199,9 @@ function ApprovalCardBody({ envelope, onDecide, allowScopes = true, expired = fa
           role="alert"
           className="mt-3 break-words text-xs text-status-err [overflow-wrap:anywhere]"
         >
-          {t("activityApprovals.failed")} {error}
+          {error === t("activityApprovals.handled")
+            ? error
+            : `${t("activityApprovals.failed")} ${error}`}
         </p>
       )}
       {submitting ? (

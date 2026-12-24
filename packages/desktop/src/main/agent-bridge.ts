@@ -465,7 +465,6 @@ export class AgentBridge implements PetStateBridge {
     onSessionPanelOwnerChanged?: (
       sessionId: string,
       webContentsId: number | null,
-      externalRelease?: boolean,
     ) => void,
     private readonly onSessionsChanged?: (ids: string[]) => void,
     private readonly onUserRunAccepted?: (id: string) => void,
@@ -1057,21 +1056,11 @@ export class AgentBridge implements PetStateBridge {
       (w) => !w.isDestroyed() && w.webContents.id === identity.webContentsId,
     );
     if (!window) throw new Error("Workbench window was closed");
-    const assertSessionOwner = () => {
-      assertCurrent();
-      for (const id of [params.sessionId, params.sourceSessionId, params.targetSessionId]) {
-        if (typeof id !== "string") continue;
-        const owner = this.panelOwnerWebContentsId(id);
-        if (owner !== undefined && owner !== window.webContents.id)
-          throw new Error("Session is owned by another window");
-      }
-    };
-    assertSessionOwner();
     return new Promise((resolve, reject) => {
       try {
         this.handleRendererCommand(window.webContents, line, {
           facts: {},
-          assertCurrent: assertSessionOwner,
+          assertCurrent,
           reply: resolve,
         }).catch(reject);
       } catch (error) {
@@ -2113,10 +2102,10 @@ export class AgentBridge implements PetStateBridge {
   }
 
   /** Release a runtime's authority without deleting its business Session output. */
-  private releaseSessionResources(sessionId: string, externalRelease = false): void {
+  private releaseSessionResources(sessionId: string): void {
     forgetHostSessionMaps(this.sessionCwd, this.hostReservations, sessionId);
     getSessionCwdIndex().forget(sessionId);
-    this.panelHostWindowRoutes.forgetSession(sessionId, externalRelease);
+    this.panelHostWindowRoutes.forgetSession(sessionId);
     browserRuntime.close(interactiveBrowserRuntimeOwner(sessionId));
     builtInBrowserHandoffGrants.clearSession(sessionId);
     forgetSessionBucket(sessionId);
@@ -2279,7 +2268,7 @@ export class AgentBridge implements PetStateBridge {
    * make the renderer discard new output as already applied.
    */
   releaseExternalSession(sessionId: string): void {
-    this.releaseSessionResources(sessionId, true);
+    this.releaseSessionResources(sessionId);
     for (const listener of this.externalSessionTaps) {
       try {
         listener.released(sessionId);

@@ -18,18 +18,15 @@ interface SessionState {
  * represents a new grant, including a round trip back to the same window. */
 export class HostSessionAuthority {
   private readonly sessions = new Map<string, SessionState>();
-  private readonly admissions = new Map<
-    string,
-    Set<{ owner: number; claimed: boolean; current: boolean; externalRelease: boolean }>
-  >();
   private readonly streamViews = new Map<string, object>();
-  private readonly sessionReads = new Map<string, Set<{ windowId: number; current: boolean }>>();
+  private readonly sessionReads = new Map<string, Set<{ current: boolean }>>();
   private visibilityRevision = 0;
   private readonly historicalReads = new Map<string, { readers: number }>();
+  private readonly inputs = new Map<string, { readers: number }>();
 
-  setOwner(sessionId: string, owner: number | null, externalRelease = false): void {
+  setOwner(sessionId: string, owner: number | null): void {
     const previous = this.sessions.get(sessionId);
-    this.setState(sessionId, owner, previous?.deleting ?? false, externalRelease);
+    this.setState(sessionId, owner, previous?.deleting ?? false);
   }
 
   setDeleting(sessionId: string, deleting: boolean): void {
@@ -37,36 +34,12 @@ export class HostSessionAuthority {
     this.setState(sessionId, previous?.owner ?? null, deleting);
   }
 
-  private setState(
-    sessionId: string,
-    owner: number | null,
-    deleting: boolean,
-    externalRelease = false,
-  ): void {
+  private setState(sessionId: string, owner: number | null, deleting: boolean): void {
     const previous = this.sessions.get(sessionId);
     if ((previous?.owner ?? null) === owner && (previous?.deleting ?? false) === deleting) return;
-    for (const candidate of this.admissions.get(sessionId) ?? []) {
-      // A renderer start can retire its own physical provider before registering the
-      // replacement. A stop retires it permanently. Only those calls may cross a
-      // single release explicitly attributed by Main to this same external owner.
-      if (
-        candidate.current &&
-        candidate.externalRelease &&
-        externalRelease &&
-        !deleting &&
-        owner === null &&
-        previous?.owner === candidate.owner
-      ) {
-        candidate.externalRelease = false;
-        candidate.claimed = false;
-        continue;
-      }
-      if (candidate.current && !candidate.claimed && !deleting && owner === candidate.owner)
-        candidate.claimed = true;
-      else candidate.current = false;
-    }
     // Invalidate even if the session returns to an unowned state before I/O finishes.
     this.historicalReads.delete(sessionId);
+    if (deleting) this.inputs.delete(sessionId);
     if (this.streamViews.has(sessionId)) this.streamViews.set(sessionId, {});
     if (owner === null && !deleting) this.sessions.delete(sessionId);
     else this.sessions.set(sessionId, { owner, deleting });
@@ -88,7 +61,7 @@ export class HostSessionAuthority {
 
   setStreamView(sessionId: string, enabled: boolean): void {
     if (this.streamViews.has(sessionId) === enabled) return;
-    for (const candidate of this.admissions.get(sessionId) ?? []) candidate.current = false;
+    this.inputs.delete(sessionId);
     if (enabled) this.streamViews.set(sessionId, {});
     else this.streamViews.delete(sessionId);
     this.historicalReads.delete(sessionId);
@@ -97,11 +70,9 @@ export class HostSessionAuthority {
 
   private sessionVisibilityChanged(sessionId: string) {
     this.visibilityRevision++;
-    // A pending v2 read follows the current grant while access is continuous.
-    // A competing owner, deletion, or loss of a shared view breaks that lease.
-    for (const read of this.sessionReads.get(sessionId) ?? []) {
-      if (!this.allowsSessionV2Read(sessionId, read.windowId)) read.current = false;
-    }
+    // Every window may read a visible Session. Only its deletion ends a pending read.
+    if (this.allowsSessionV2Read(sessionId)) return;
+    for (const read of this.sessionReads.get(sessionId) ?? []) read.current = false;
   }
 
   sessionV2WorkspaceChanged(sessionId?: string) {
@@ -117,20 +88,16 @@ export class HostSessionAuthority {
     return this.visibilityRevision;
   }
 
-  allowsSessionV2Read(sessionId: string, windowId: number) {
-    const entry = this.sessions.get(sessionId);
-    return (
-      !entry?.deleting &&
-      (entry?.owner == null || entry.owner === windowId || this.streamViews.has(sessionId))
-    );
+  /** The owner decides where panels and output go, not who may see the Session. */
+  allowsSessionV2Read(sessionId: string) {
+    return !this.sessions.get(sessionId)?.deleting;
   }
 
-  captureSessionV2Read(sessionId: string, windowId: number) {
-    if (!this.allowsSessionV2Read(sessionId, windowId))
-      throw new HostRevokedError(this.refusal(sessionId));
+  captureSessionV2Read(sessionId: string) {
+    if (!this.allowsSessionV2Read(sessionId)) throw new HostRevokedError(this.refusal(sessionId));
     let group = this.sessionReads.get(sessionId);
     if (!group) this.sessionReads.set(sessionId, (group = new Set()));
-    const read = { windowId, current: true };
+    const read = { current: true };
     group.add(read);
     return {
       assertCurrent: () => {
@@ -155,27 +122,17 @@ export class HostSessionAuthority {
     };
   }
 
-  captureAdmission(sessionId: string, webContentsId: number, externalRelease = false) {
-    const claimed = this.sessions.has(sessionId);
-    if (claimed) {
-      const assertCurrent = this.grant(sessionId, webContentsId);
-      if (!externalRelease) return { historical: false, assertCurrent };
-    } else if (this.streamViews.has(sessionId)) throw new HostRevokedError("session_unowned");
-    const candidate = { owner: webContentsId, claimed, current: true, externalRelease };
-    let group = this.admissions.get(sessionId);
-    if (!group) this.admissions.set(sessionId, (group = new Set()));
-    group.add(candidate);
-    return {
-      historical: !claimed,
-      assertCurrent: () => {
-        if (!candidate.current) throw new HostRevokedError("session_changed");
-      },
-      release: () => {
-        candidate.current = false;
-        group.delete(candidate);
-        if (!group.size) this.admissions.delete(sessionId);
-      },
-    };
+  /**
+   * A person sending, answering, approving or stopping. Any window may do it,
+   * and a change of owner does not withdraw it: the producer orders inputs and
+   * accepts one answer. Without ownership the caller must still check that the
+   * Session is visible. Mimi's own shared conversation is output only.
+   */
+  captureAdmission(sessionId: string, webContentsId: number) {
+    const owned = this.allows(sessionId, webContentsId);
+    if (this.sessions.get(sessionId)?.deleting || (!owned && this.streamViews.has(sessionId)))
+      throw new HostRevokedError(this.refusal(sessionId));
+    return { ...this.lease(this.inputs, sessionId), historical: !owned };
   }
 
   captureHistoryRead(sessionId: string, webContentsId: number, sharedOutput = true) {
@@ -200,21 +157,24 @@ export class HostSessionAuthority {
   }
 
   private historicalLease(sessionId: string) {
-    let lease = this.historicalReads.get(sessionId);
-    if (!lease) this.historicalReads.set(sessionId, (lease = { readers: 0 }));
+    return this.lease(this.historicalReads, sessionId);
+  }
+
+  private lease(leases: Map<string, { readers: number }>, sessionId: string) {
+    let lease = leases.get(sessionId);
+    if (!lease) leases.set(sessionId, (lease = { readers: 0 }));
     lease.readers++;
     let released = false;
     return {
       historical: true,
       assertCurrent: () => {
-        if (released || this.historicalReads.get(sessionId) !== lease)
+        if (released || leases.get(sessionId) !== lease)
           throw new HostRevokedError("session_changed");
       },
       release: () => {
         if (released) return;
         released = true;
-        if (--lease.readers === 0 && this.historicalReads.get(sessionId) === lease)
-          this.historicalReads.delete(sessionId);
+        if (--lease.readers === 0 && leases.get(sessionId) === lease) leases.delete(sessionId);
       },
     };
   }
@@ -240,8 +200,6 @@ export interface HostRequestContext {
   readonly documentSignal: AbortSignal;
   readonly identity: Readonly<DesktopHostIdentity>;
   readonly historical?: boolean;
-  /** Only a v3 read lease. Never pass this context to an executor. */
-  readonly readOnlyTurn?: true;
   /** The session protocol this port negotiated, on session requests only. */
   readonly sessionProtocol?: 3;
   /** 桌面端口按请求标识计算的成功信封字节数，未套用分页预留值。 */
@@ -294,18 +252,14 @@ export class HostPortAuthority {
   }
   captureHistoryRead(
     sessionId: string,
-    mode: "output" | "admission" | "operation" | "external-lifecycle" | "session-v2" = "output",
+    mode: "output" | "admission" | "operation" | "session-v2" = "output",
   ): HostRequestContext {
     const frame = this.capture();
     const lease =
       mode === "session-v2"
-        ? this.sessions.captureSessionV2Read(sessionId, this.identity.webContentsId)
-        : mode === "admission" || mode === "external-lifecycle"
-          ? this.sessions.captureAdmission(
-              sessionId,
-              this.identity.webContentsId,
-              mode === "external-lifecycle",
-            )
+        ? this.sessions.captureSessionV2Read(sessionId)
+        : mode === "admission"
+          ? this.sessions.captureAdmission(sessionId, this.identity.webContentsId)
           : this.sessions.captureHistoryRead(
               sessionId,
               this.identity.webContentsId,

@@ -183,7 +183,7 @@ for (const [change, revoke] of [
   );
 }
 
-test("同一会话的多次读取去重，失去共享访问权只通知失权端口，再读后可再次撤权", async () => {
+test("同一会话的多次读取去重，换主不影响任何窗口的读取，只有工作区变化或删除会话才撤权", async () => {
   const server = setup();
   const owner = await connect(server, 1);
   const viewer = await connect(server, 2);
@@ -194,15 +194,13 @@ test("同一会话的多次读取去重，失去共享访问权只通知失权�
   await viewer.success(items, "s");
   await viewer.success(read, "s");
   server.setStreamView("s", false);
+  server.setOwner("s", 3);
   expect(owner.notifications).toEqual([]);
-  expect(viewer.notifications).toEqual([revoked("s")]);
-  viewer.read(turns, "s");
-  await setImmediate();
-  expect(viewer.responses.pop()?.error?.code).toBe(-32010);
+  expect(viewer.notifications).toEqual([]);
+  await viewer.success(turns, "s");
   server.sessionV2WorkspaceChanged("s");
   expect(owner.notifications).toEqual([revoked("s")]);
   expect(viewer.notifications).toEqual([revoked("s")]);
-  server.setStreamView("s", true);
   await viewer.success(read, "s");
   server.setDeleting("s", true);
   expect(viewer.notifications).toEqual([revoked("s"), revoked("s")]);

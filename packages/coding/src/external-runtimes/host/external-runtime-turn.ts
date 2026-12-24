@@ -149,7 +149,7 @@ interface ExternalRuntimeTurnAdmission {
   toolPresets: ExternalRuntimeToolPresets;
   isCurrent(): boolean;
   assertWorkspaceAvailable(): void;
-  assertOwner(id: string, owner?: number): void;
+  assertWindow(id?: number): void;
   runtimeAdmissionCurrent(entry: ExternalRuntimeLiveSession): boolean;
   authorityStillCurrent(cwd: string, authority: ExternalRuntimeAuthority): boolean;
   stopRuntime(): Promise<void>;
@@ -187,7 +187,7 @@ export async function runTurnExclusive({
   toolPresets,
   isCurrent,
   assertWorkspaceAvailable,
-  assertOwner,
+  assertWindow,
   runtimeAdmissionCurrent,
   authorityStillCurrent,
   stopRuntime,
@@ -269,7 +269,7 @@ export async function runTurnExclusive({
   if (hooks) {
     await hooks.beforeInput();
     entry.admission?.signal?.throwIfAborted();
-    assertOwner(sessionId, callerWebContentsId);
+    assertWindow(callerWebContentsId);
     if (!isCurrent()) return resumeQueued();
     if (!entry.lifecycle.active || interrupted())
       throw Object.assign(new Error("External submission owner changed before input"), {
@@ -418,7 +418,7 @@ export async function runTurnExclusive({
     turnInput = { ...turnInput, clientMessageId: operationId };
   }
   const assertAdmissionCurrent = () => {
-    assertOwner(sessionId, callerWebContentsId);
+    assertWindow(callerWebContentsId);
     assertWorkspaceAvailable();
     deps.captureHistoryWrite(sessionId);
     entry.admission?.signal?.throwIfAborted();

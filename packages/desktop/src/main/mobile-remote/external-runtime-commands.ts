@@ -562,7 +562,7 @@ export class MobileExternalRuntimeCommands {
       (options?.bindFirstOwner && this.deps.ownerRevision?.(sessionId) !== ownerRevision) ||
       this.deps.control()?.epoch !== control.epoch ||
       this.deps.mirror.runtimeEpoch(sessionId) !== runtime ||
-      this.deps.mirror.getCwd(sessionId, owner) !== current.cwd
+      this.deps.mirror.getCwd(sessionId) !== current.cwd
     )
       throw new Error("External command authority changed");
     if (options?.bindFirstOwner) selection.owner = owner;
