@@ -1,5 +1,6 @@
 import type { ChannelMessage, ChatAttachment, MissingChatAttachment } from "./channel.js";
 import { raceAbort } from "./lifecycle.js";
+import { safeAttachmentName } from "./media.js";
 import type { PetChatInputAttachment } from "./protocol.js";
 
 export const DEFAULT_MAX_CHAT_ATTACHMENTS = 4;
@@ -22,26 +23,77 @@ const MISSING_KIND_LABEL: Record<ChatAttachment["kind"], string> = {
 const MISSING_REASON_LABEL: Record<MissingChatAttachment["reason"], string> = {
   "download-failed": "下载失败",
   "too-large": "超过大小限制",
-  "too-many": "附件数量过多",
+  "too-many": `超过单条消息 ${DEFAULT_MAX_CHAT_ATTACHMENTS} 个附件的上限`,
 };
-const MAX_LISTED_MISSING = 10;
+const MAX_LISTED_MISSING = 32;
 
-/** Message text plus a note naming the attachments that never arrived. */
-export function textWithMissingAttachments(
-  message: Pick<ChannelMessage, "text" | "missingAttachments">,
-): string {
-  const missing = message.missingAttachments ?? [];
-  if (missing.length === 0) return message.text;
+/** The gateway repeats these names itself, so `@everyone.pdf` must not notify anyone. */
+const MENTION_SAFE: Record<string, string> = { "@": "＠", "<": "＜", ">": "＞" };
+
+export function missingChatAttachment(
+  { kind, name }: ChatAttachment,
+  position: number | undefined,
+  reason: MissingChatAttachment["reason"],
+): MissingChatAttachment {
+  return {
+    kind,
+    ...(name ? { name: safeAttachmentName(name) } : {}),
+    ...(position ? { position } : {}),
+    reason,
+  };
+}
+
+/**
+ * Keep the first attachments one message may carry and record the rest as
+ * missing, without loading them. The durable inbox already limits new messages;
+ * this also covers a memory-only inbox and entries saved by earlier versions.
+ */
+export function limitChatAttachments(message: ChannelMessage): ChannelMessage {
+  const attachments = message.attachments ?? [];
+  const extra = attachments.slice(DEFAULT_MAX_CHAT_ATTACHMENTS);
+  if (extra.length === 0) return message;
+  // Once some were already lost, the remaining list no longer shows original places.
+  const known = !message.missingAttachments?.length;
+  return {
+    ...message,
+    attachments: attachments.slice(0, DEFAULT_MAX_CHAT_ATTACHMENTS),
+    missingAttachments: [
+      ...(message.missingAttachments ?? []),
+      ...extra.map((attachment, index) =>
+        missingChatAttachment(
+          attachment,
+          known ? DEFAULT_MAX_CHAT_ATTACHMENTS + index + 1 : undefined,
+          "too-many",
+        ),
+      ),
+    ],
+  };
+}
+
+/** What the sender is told about attachments that never arrived. */
+export function missingAttachmentsNotice(
+  missing: readonly MissingChatAttachment[] = [],
+): string | undefined {
+  if (missing.length === 0) return undefined;
   const listed = missing
     .slice(0, MAX_LISTED_MISSING)
     .map(
-      ({ kind, name, reason }) =>
-        `${MISSING_KIND_LABEL[kind]}${name ? `「${name}」` : ""}（${MISSING_REASON_LABEL[reason]}）`,
+      ({ kind, name, position, reason }) =>
+        `${position ? `第 ${position} 个：` : ""}${MISSING_KIND_LABEL[kind]}${name ? `「${name.replace(/[@<>]/gu, (mark) => MENTION_SAFE[mark]!)}」` : ""}（${MISSING_REASON_LABEL[reason]}）`,
     )
     .join("、");
-  const note = `[系统提示] 这条消息有 ${missing.length} 个附件未能收到：${listed}${
+  return `这条消息有 ${missing.length} 个附件未能收到：${listed}${
     missing.length > MAX_LISTED_MISSING ? "等" : ""
-  }。请告知用户，如仍需要请重新发送。`;
+  }。如仍需要，请重新发送。`;
+}
+
+/** Message text plus a note telling the model which attachments never arrived. */
+export function textWithMissingAttachments(
+  message: Pick<ChannelMessage, "text" | "missingAttachments">,
+): string {
+  const notice = missingAttachmentsNotice(message.missingAttachments);
+  if (!notice) return message.text;
+  const note = `[系统提示] ${notice}（以上内容会随回复自动告知用户，不必重复。）`;
   return message.text.trim() ? `${message.text}\n\n${note}` : note;
 }
 

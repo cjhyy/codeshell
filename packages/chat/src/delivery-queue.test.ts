@@ -21,7 +21,9 @@ import {
 } from "./delivery-queue.js";
 import { loadChatAttachment } from "./attachments.js";
 import { readBoundedWechatResponse } from "./wechat-media.js";
-import type { ChannelMessage } from "./channel.js";
+import { AttachmentTooLargeError, type ChannelAdapter, type ChannelMessage } from "./channel.js";
+import { ChatGateway } from "./chat-gateway.js";
+import { createMimiPetChat } from "./gateway.js";
 import { growPastLimitAfterStat } from "../../../tests/helpers/grow-open-file.js";
 import {
   stagedPath,
@@ -965,6 +967,104 @@ describe("attachment durability", () => {
     await second.stop();
   });
 
+  test("keeps the first four downloadable attachments and never fetches the rest", async () => {
+    const path = inboxPath();
+    const loaded: number[] = [];
+    const queue = new DeliveryQueue(
+      { ...config(path), maxConcurrent: 0 },
+      async () => undefined,
+      () => undefined,
+    );
+    await queue.start();
+    await queue.enqueue("wechat:0", {
+      ...incoming("m-many", "look at these"),
+      attachments: Array.from({ length: 7 }, (_, index) => ({
+        id: `att-${index + 1}`,
+        kind: "image" as const,
+        name: "wechat-image.jpg",
+        load: async () => {
+          loaded.push(index + 1);
+          // A file that never arrived does not use up one of the four places.
+          if (index === 1) throw new AttachmentTooLargeError();
+          return Uint8Array.from([index]);
+        },
+      })),
+    });
+    const [pending] = JSON.parse(readFileSync(path, "utf8")).pending;
+    expect(loaded).toEqual([1, 2, 3, 4, 5]);
+    expect(pending.message.text).toBe("look at these");
+    expect(pending.spooled.map(({ id }: { id: string }) => id)).toEqual([
+      "att-1",
+      "att-3",
+      "att-4",
+      "att-5",
+    ]);
+    expect(pending.message.missingAttachments).toEqual([
+      { kind: "image", name: "wechat-image.jpg", position: 2, reason: "too-large" },
+      { kind: "image", name: "wechat-image.jpg", position: 6, reason: "too-many" },
+      { kind: "image", name: "wechat-image.jpg", position: 7, reason: "too-many" },
+    ]);
+    await queue.stop();
+  });
+
+  test("an inbox entry saved with more than four attachments still reaches Mimi after a restart", async () => {
+    const path = inboxPath();
+    const first = new DeliveryQueue(
+      { ...config(path), maxConcurrent: 0 },
+      async () => undefined,
+      () => undefined,
+    );
+    await first.start();
+    await first.enqueue("line:0", withAttachment("m-legacy", [9]));
+    await first.stop();
+    // Earlier versions saved up to 32 attachments with one message.
+    const state = JSON.parse(readFileSync(path, "utf8"));
+    const [entry] = state.pending;
+    entry.spooled = Array.from({ length: 6 }, (_, index) => {
+      const file = `${entry.id}.${index}`;
+      writeFileSync(join(`${path}.attachments`, file), Uint8Array.from([index]));
+      return { ...entry.spooled[0], id: `att-${index + 1}`, name: `${index + 1}.png`, file };
+    });
+    writeFileSync(path, JSON.stringify(state));
+
+    const requests: any[] = [];
+    const replies: string[] = [];
+    const adapter: ChannelAdapter = {
+      channel: "line",
+      run: async () => undefined,
+      send: async (_target, reply) => void replies.push(reply.text),
+    };
+    const gateway = new ChatGateway({ adapters: [adapter] });
+    gateway.use(
+      createMimiPetChat({
+        desktop: {
+          petChat: async (input) => {
+            requests.push(input);
+            return { text: "ok", petSessionId: "pet-1" };
+          },
+        },
+      }),
+    );
+    const second = new DeliveryQueue(
+      config(path),
+      (_adapterId, restored) => gateway.dispatch(adapter, restored),
+      () => undefined,
+    );
+    await second.start();
+    await waitUntil(() => persistedPending(path) === 0);
+    expect(requests).toHaveLength(1);
+    expect(requests[0].attachments.map(({ id }: { id: string }) => id)).toEqual([
+      "att-1",
+      "att-2",
+      "att-3",
+      "att-4",
+    ]);
+    expect(requests[0].message).toContain("第 5 个：图片「5.png」");
+    expect(replies.join("\n")).toContain("第 6 个：图片「6.png」");
+    await waitUntil(() => readdirSync(`${path}.attachments`).length === 0);
+    await second.stop();
+  });
+
   test("a transient download failure is retried before the message is admitted", async () => {
     const path = inboxPath();
     const message = withAttachment("m-flaky", [6]);
@@ -1007,7 +1107,7 @@ describe("attachment durability", () => {
     await queue.start();
     await queue.enqueue("line:0", message);
     expect(JSON.parse(readFileSync(path, "utf8")).pending[0].message.missingAttachments).toEqual([
-      { kind: "video", name: "movie.mp4", reason: "too-large" },
+      { kind: "video", name: "movie.mp4", position: 1, reason: "too-large" },
     ]);
     expect(requests).toBe(1);
     await queue.stop();

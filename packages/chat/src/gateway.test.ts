@@ -236,6 +236,75 @@ describe("CodeShell remote command integration", () => {
     }
   });
 
+  test("tells the sender which attachments were left out, even without a Mimi reply", async () => {
+    const adapter = fakeAdapter();
+    const gateway = new ChatGateway({ adapters: [adapter] });
+    const loaded: string[] = [];
+    const observed: any[] = [];
+    gateway.use(
+      createMimiPetChat({
+        desktop: {
+          petChat: async (input) => {
+            observed.push(input);
+            return observed.length === 1
+              ? { text: "看到了", petSessionId: "pet-1" }
+              : { text: "", petSessionId: "pet-1", suppressReply: true };
+          },
+        },
+      }),
+    );
+    const many = {
+      ...message("帮我看看"),
+      attachments: ["1", "2", "3", "4", "5"].map((id) => ({
+        id,
+        kind: "file" as const,
+        name: `${id}.pdf`,
+        load: async () => {
+          loaded.push(id);
+          return Uint8Array.from([1]);
+        },
+      })),
+    };
+    await gateway.dispatch(adapter, many);
+    await gateway.dispatch(adapter, many);
+    expect(loaded).toEqual(["1", "2", "3", "4", "1", "2", "3", "4"]);
+    const left = "第 5 个：文件「5.pdf」（超过单条消息 4 个附件的上限）";
+    for (const { message: text, attachments } of observed) {
+      expect(text.startsWith("帮我看看\n\n")).toBe(true);
+      expect(text).toContain(left);
+      expect(attachments).toHaveLength(4);
+    }
+    const replies = adapter.replies.map((reply) => reply.message.text);
+    expect(replies).toHaveLength(2);
+    expect(replies[0]!.startsWith("看到了\n\n")).toBe(true);
+    for (const text of replies) expect(text).toContain(left);
+  });
+
+  test("a left-out file's name cannot mention anyone, and never gets a wrong position", async () => {
+    const adapter = fakeAdapter();
+    const gateway = new ChatGateway({ adapters: [adapter] });
+    gateway.use(
+      createMimiPetChat({
+        desktop: { petChat: async () => ({ text: "ok", petSessionId: "pet-1" }) },
+      }),
+    );
+    await gateway.dispatch(adapter, {
+      ...message("看看"),
+      attachments: ["1", "2", "3", "4", "@everyone <!channel>"].map((id) => ({
+        id,
+        kind: "file" as const,
+        name: `${id}.pdf`,
+        load: async () => Uint8Array.from([1]),
+      })),
+      // Already lost at admission, so the saved list no longer shows original places.
+      missingAttachments: [{ kind: "file", name: "lost.pdf", reason: "download-failed" }],
+    });
+    const text = adapter.replies.map((reply) => reply.message.text).join("\n");
+    expect(text).toContain("＠everyone ＜!channel＞.pdf");
+    expect(text).not.toMatch(/[@<>]/u);
+    expect(text).not.toContain("第 5 个");
+  });
+
   test("routes ordinary text and lazily downloaded media to Mimi Pet", async () => {
     const adapter = fakeAdapter();
     const staleTelegram = {

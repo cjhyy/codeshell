@@ -10,7 +10,12 @@ import {
   type OutgoingAttachment,
   type OutgoingMessage,
 } from "./channel.js";
-import { materializeChatAttachments, textWithMissingAttachments } from "./attachments.js";
+import {
+  limitChatAttachments,
+  materializeChatAttachments,
+  missingAttachmentsNotice,
+  textWithMissingAttachments,
+} from "./attachments.js";
 import {
   DesktopControlOperationError,
   DesktopControlUnavailableError,
@@ -247,11 +252,12 @@ export function createMimiPetChat(options: MimiPetChatOptions): ChatMiddleware {
 
 async function buildMimiOutgoingReplies(
   options: MimiPetChatOptions,
-  message: ChannelMessage,
+  inbound: ChannelMessage,
   capabilities: ChannelCapabilities,
   configuredChannels: readonly ChannelAdapter[],
   { accountId, typingRequestId }: { accountId?: string; typingRequestId?: string },
 ): Promise<OutgoingMessage[]> {
+  const message = limitChatAttachments(inbound);
   const attachments = await materializeChatAttachments(message.attachments);
   const result = await options.desktop.petChat({
     message: textWithMissingAttachments(message),
@@ -269,9 +275,13 @@ async function buildMimiOutgoingReplies(
       channels: gatewayChannelCatalog(message.channel, capabilities, configuredChannels),
     },
   });
-  if (result.suppressReply) return [];
+  const notice = missingAttachmentsNotice(message.missingAttachments);
+  if (result.suppressReply && !notice) return [];
+  const replyText = result.suppressReply
+    ? undefined
+    : result.text || "Mimi Pet 已处理，但没有返回文字内容。";
   const body = formatOutgoingMessage(
-    { text: result.text || "Mimi Pet 已处理，但没有返回文字内容。" },
+    { text: [replyText, notice].filter(Boolean).join("\n\n") },
     channelMessageFormat(message.channel, capabilities),
   );
   const outgoing = splitNotificationTextForChannel(body.text, message.channel, capabilities).map(
