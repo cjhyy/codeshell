@@ -129,7 +129,8 @@ export class WorkerRunOwnership {
   /** A run that announced itself. A mere submission may still be refused without any event. */
   hasStarted(sessionId: string): boolean {
     const run = this.running.get(sessionId);
-    return !!run && !run.pending;
+    // A queued submission replaces the bookkeeping of the run it waits behind.
+    return !!run && (!run.pending || this.observed.has(sessionId));
   }
 
   sessionIds(): string[] {

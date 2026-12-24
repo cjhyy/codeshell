@@ -1249,6 +1249,48 @@ describe("ExternalRuntimeService", () => {
     }
   });
 
+  test("a Goal round that fails before it writes output keeps the Session's record usable", async () => {
+    const background = backgroundDelivery();
+    let reservations = 0;
+    const svc = service({ external_agent_runtime: true, external_host_tools: true }, undefined, {
+      backgroundWork: {
+        ...background.delivery,
+        claimResults(sessionId) {
+          if (++reservations === 2) throw new Error("mailbox unavailable");
+          return background.delivery.claimResults(sessionId);
+        },
+      },
+    });
+    try {
+      await svc.start(request);
+      const outcome = await svc.send(request.sessionId, {
+        text: "run",
+        goal: { objective: "test Goal", maxTurns: 3 },
+      });
+      expect(reservations).toBe(2);
+      expect(providerInputs).toHaveLength(1);
+      expect(outcome).toMatchObject({ ok: false, reason: "model_error" });
+      const state = new SessionManager().readSessionState(request.sessionId)!;
+      expect(state.outputRecoveryIncomplete).not.toBe(true);
+      expect(state.status).toBe("model_error");
+      const events = readOutputJournal(sessionsRoot(), request.sessionId).frames.map(
+        ({ event }) => event,
+      );
+      expect(events.filter((event) => event?.type === "turn_complete")).toMatchObject([
+        { reason: "model_error" },
+      ]);
+      expect(events).toContainEqual(
+        expect.objectContaining({ type: "error", error: "mailbox unavailable" }),
+      );
+
+      await svc.start(request);
+      await svc.send(request.sessionId, { text: "again", disableGoal: true });
+      expect(providerInputs).toHaveLength(2);
+    } finally {
+      await svc.stopAll();
+    }
+  });
+
   test.each(["codex", "claude-code"] as const)(
     "%s rechecks completions arriving while an empty queued wake releases its slot",
     async (kind) => {

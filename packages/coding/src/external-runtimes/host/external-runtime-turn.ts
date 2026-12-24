@@ -541,9 +541,9 @@ export async function runTurnExclusive({
         const acceptingReply = providerRound === 0 && replyIntent !== undefined;
         entry.lifecycle.turnActive = !acceptingReply;
         let prepared = false;
-        // Refused before the run claims the journal, a first round wrote nothing:
-        // the sender hears why, and the Session's earlier output stays usable.
-        let writingOutput = providerRound > 0;
+        // A round refused before it touches the journal lost no output: the sender
+        // hears why, and what the Session already recorded stays usable.
+        let writingOutput = false;
         let endProviderTurn: (() => Promise<void>) | undefined;
         let trace: ReturnType<typeof startExternalRuntimeTrace>;
         let background = providerRound === 0 ? initialBackground?.() : undefined;
@@ -801,7 +801,7 @@ export async function runTurnExclusive({
         } catch (error) {
           if (error instanceof ExternalAccountingOwnershipError) onAccountingRejected();
           if (writingOutput) return entry.outputFailure("turn_setup", error);
-          if (!prepared) throw error;
+          if (!prepared && providerRound === 0) throw error;
           if (!entry.lifecycle.active || !isCurrent()) {
             return entry.recorder.finishIfMissing();
           }
@@ -810,6 +810,13 @@ export async function runTurnExclusive({
             return entry.recorder.finishIfMissing();
           }
           const detail = error instanceof Error ? error.message : String(error);
+          if (!prepared) {
+            // The recorder is still at the previous round's closed boundary. The
+            // submission ends there, as a failure, through `completeRun` below.
+            publishGoalOutput({ type: "error", error: detail });
+            finalOutcome = { ...finalOutcome!, ok: false, reason: "model_error", text: detail };
+            return finalOutcome;
+          }
           trace?.observe({ type: "error", error: detail });
           const reason =
             error instanceof UnknownExternalRuntimeDelivery ? "replay_incomplete" : "model_error";

@@ -10,6 +10,7 @@ import {
   openSync,
   readSync,
   readdirSync,
+  rmSync,
   writeSync,
 } from "node:fs";
 import { join } from "node:path";
@@ -77,6 +78,7 @@ export function repairUncommittedOutputTail(
     constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0);
   const digest = createHash("sha256");
   let target: number | undefined;
+  let truncating = false;
   try {
     target = openSync(join(directory, evidence), flags, 0o600);
     const buffer = Buffer.allocUnsafe(64 * 1024);
@@ -128,11 +130,20 @@ export function repairUncommittedOutputTail(
       named.ino !== before.ino
     )
       throw new Error("Output repair source was replaced");
+    truncating = true;
     ftruncateSync(journal, published.offset);
     fsyncSync(journal);
   } finally {
     if (target !== undefined) closeSync(target);
-    // Failed evidence remains private beside the intact source for diagnosis.
-    // No failure before the final truncate can discard original bytes.
+    // No failure before the truncate can discard original bytes, so the source
+    // still holds everything a partial copy does. Keeping one per attempt would
+    // refill a full disk and use up the evidence budget of the later repair.
+    if (!truncating)
+      for (const name of [evidence, receipt])
+        try {
+          rmSync(join(directory, name), { force: true });
+        } catch {
+          // The repair's own failure is the one to report.
+        }
   }
 }
