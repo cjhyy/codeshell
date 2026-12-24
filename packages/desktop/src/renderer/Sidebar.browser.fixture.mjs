@@ -35,7 +35,7 @@ const projects=config.empty?[]:[{id:'owned',name:config.language==='zh'?'很长�
 const statuses=Object.fromEntries(all.map((session,index)=>[bucketKey('owned',session.id),['running','asking','unread'][index%3]]));const background={"engine-4":2,"engine-5":1,"engine-7":1};
 return <div data-generation={config.id} className='fixed inset-0 flex flex-col overflow-hidden bg-background text-foreground'><header className='h-11 shrink-0 border-b border-border flex items-center gap-2 px-2'><button ref={trigger} aria-label='Toggle navigation' onClick={navigation.toggle}>☰</button><button aria-label='Outside focus'>Outside</button><span>CodeShell</span></header><div className='flex min-h-0 flex-1'><ResponsiveSidebar narrow={navigation.narrow} open={navigation.visible} onClose={navigation.close} onAfterClose={navigation.afterClose} toggleRef={trigger}><Sidebar projects={projects} sessions={config.empty?{}:{owned:{sessions:all,activeSessionId:active}}} activeProjectId='owned' activeSessionId={active} collapsedProjects={groups} sessionStatuses={statuses} backgroundCounts={background} petPendingCount={3} petRunningCount={2} petWidgetVisible={false} sessionHistoryLoading={false} hasMoreSessionHistory={!config.empty} viewMode='chat' activeProjectPath='/owned/project'
  onSelectProject={()=>{}} onSelectSession={(project,id)=>navigation.navigate(()=>{setActive(id);window.calls.push(['select',id])})} onToggleProject={id=>setGroups(old=>{const next=new Set(old);next.has(id)?next.delete(id):next.add(id);return next})}
- onAddProject={()=>window.calls.push('add')} onRemoveProject={()=>{}} onPinProject={()=>{}} onRenameProject={()=>{}} onArchiveAllSessions={()=>{}} onNewConversationForProject={()=>window.calls.push('new-project')} onNewConversation={()=>navigation.navigate(()=>window.calls.push('new'))} onOpenSearch={()=>navigation.navigate(()=>window.calls.push('search'))} onNavigate={mode=>navigation.navigate(()=>window.calls.push(mode))} onOpenProjectConfig={()=>{}} onOpenSettingsPage={()=>{}} onOpenAccountSettings={()=>navigation.navigate(()=>window.calls.push('account-settings'))} onOpenPetPage={()=>navigation.navigate(()=>window.calls.push('pet'))} onTogglePetWidget={()=>{}} onLoadMoreSessionHistory={()=>window.calls.push('load')} onRenameSession={()=>{}} onPinSession={()=>{}} onArchiveSession={()=>{}} onDeleteSession={()=>{}}/></ResponsiveSidebar><div className='flex-1 min-w-0'>Owned workspace</div></div></div>;
+ onAddProject={()=>window.calls.push('add')} onRemoveProject={()=>{}} onPinProject={()=>{}} onRenameProject={()=>{}} onArchiveAllSessions={()=>{}} onNewConversationForProject={id=>window.calls.push(id===null?'new-no-project':'new-project')} onNewConversation={()=>navigation.navigate(()=>window.calls.push('new'))} onOpenSearch={()=>navigation.navigate(()=>window.calls.push('search'))} onNavigate={mode=>navigation.navigate(()=>window.calls.push(mode))} onOpenProjectConfig={()=>{}} onOpenSettingsPage={()=>{}} onOpenAccountSettings={()=>navigation.navigate(()=>window.calls.push('account-settings'))} onOpenPetPage={()=>navigation.navigate(()=>window.calls.push('pet'))} onTogglePetWidget={()=>{}} onLoadMoreSessionHistory={()=>window.calls.push('load')} onRenameSession={()=>{}} onPinSession={()=>{}} onArchiveSession={()=>{}} onDeleteSession={()=>{}}/></ResponsiveSidebar><div className='flex-1 min-w-0'>Owned workspace</div></div></div>;
 }
 window.mountFixture=config=>{saveUILanguage(config.language);saveTheme(config.theme);applyTheme(config.theme);const id=++generation;root.render(<I18nProvider key={id}><ToastProvider><DialogProvider><Fixture config={{...config,id}}/></DialogProvider></ToastProvider></I18nProvider>);return id;};`;
 const built = await build({
@@ -314,6 +314,13 @@ try {
     }
     await setViewport({ width: 800, height: 600 });
     await mount({ language: "en", theme: "light" });
+    // Every Session here has a project, so this group is empty but still there.
+    const group = page.locator("[data-no-repo-section]");
+    assert.match(await group.innerText(), /No conversations yet/);
+    await group.getByRole("button", { name: "New chat without a project" }).click();
+    assert.equal(await page.evaluate(() => window.calls.at(-1)), "new-no-project");
+    await group.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: path.join(output, "sidebar-no-project-group.png") });
     const active = page.locator('aside li > button:has(span.truncate)[aria-current="page"]');
     await active.focus();
     await frames();

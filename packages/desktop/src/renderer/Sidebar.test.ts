@@ -3,6 +3,7 @@ import React, { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import {
   formatRelative,
+  NoRepoSection,
   ProjectGroup,
   sessionMainRootLabel,
   sessionHoverBranch,
@@ -272,6 +273,33 @@ describe("Sidebar project root trust", () => {
 });
 
 describe("Sidebar project session visibility", () => {
+  test("the project-less group stays when empty and starts a project-less chat", async () => {
+    ensureMiniDom();
+    const container = document.createElement("div") as unknown as HTMLElement;
+    root = createRoot(container);
+    let started = 0;
+    await act(async () => {
+      root?.render(
+        React.createElement(NoRepoSection, {
+          sessions: [],
+          onNewChat: () => started++,
+          activeSessionId: null,
+          statusFor: () => undefined,
+          onSelectSession: () => undefined,
+          onSessionContextMenu: () => undefined,
+          onPinSession: () => undefined,
+          onArchiveSession: () => undefined,
+        }),
+      );
+      await flushMicrotasks();
+    });
+    const text = (tag: string) =>
+      findElements(container, tag).map((node) => reactChildText(reactPropsOf(node).children));
+    expect([...text("SPAN"), ...text("P")]).toEqual(["对话", "还没有对话"]);
+    await act(async () => reactPropsOf(findElements(container, "BUTTON")[0]).onClick());
+    expect(started).toBe(1);
+  });
+
   test("renders an announced Session beyond the compact list while its chat is inactive", async () => {
     ensureMiniDom();
     Object.assign(window, {
