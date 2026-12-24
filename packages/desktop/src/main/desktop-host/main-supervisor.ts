@@ -57,16 +57,16 @@ export class DesktopHostSupervisor {
   private readonly readyWaiters = new Set<() => void>();
   taskRefreshDue?: () => void;
   mimiRulesChanged?: () => void;
-  mimiAttentionEvent?: (event: import('../../shared/mimi-attention.js').PetAttentionEvent) => void;
+  mimiAttentionEvent?: (event: import('@cjhyy/code-shell-pet/host').PetAttentionEvent) => void;
   mimiProjectionUpdate?: (
-    update: import("../../shared/mimi-projection.js").MimiProjectionUpdate,
+    update: import("@cjhyy/code-shell-pet/host").MimiProjectionUpdate,
   ) => void;
   readonly mimiRecordListeners = new Set<
-    (domain: import("../../shared/mimi-records.js").MimiRecordDomain) => void
+    (domain: import("@cjhyy/code-shell-pet/host").MimiRecordDomain) => void
   >();
   /** Lines the Host has written to Mimi's chat, in write order. */
   readonly mimiChatListeners = new Set<
-    (change: import("../../shared/mimi-chat.js").MimiChatChange) => void
+    (change: import("@cjhyy/code-shell-pet/browser").MimiChatChange) => void
   >();
   readonly knownGitRoots = new Set<string>();
   readonly automationListeners = new Set<(notice: AutomationRunNotice) => void>();

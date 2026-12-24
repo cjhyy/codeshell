@@ -2,7 +2,11 @@ import {
   externalSessionSources,
   externalSessionVisibility,
   externalSessionVisibilityKey,
-} from "../shared/external-session-visibility.js";
+  isPetChatModelKey,
+  petChatModelKeyFromSettings,
+  petDelegatedPermissionFromSettings,
+  petPersonalizationFromSettings,
+} from "@cjhyy/code-shell-pet/browser";
 import { SettingsManager } from "@cjhyy/code-shell-core";
 import type {
   MobileMimiField,
@@ -12,16 +16,7 @@ import type {
 import type { MimiPresenceOwner } from "./pet/mimi-presence-ipc.js";
 import { parseMimiPresencePatch } from "./pet/mimi-presence-ipc.js";
 import { MIMI_COMPANION_SIZE_OPTIONS } from "../shared/mimi-companion.js";
-import {
-  isPetChatModelKey,
-  petChatModelKeyFromSettings,
-  petDelegatedPermissionFromSettings,
-  petPersonalizationFromSettings,
-} from "../shared/pet-settings.js";
-import {
-  notificationsWriteProblem,
-  petNotificationSettingsView,
-} from "./pet/pet-notice-settings.js";
+import { notificationsWriteProblem, petNotificationSettingsView } from "@cjhyy/code-shell-pet/host";
 import type { PetNoticeControls } from "./pet/pet-notice-ipc.js";
 import type { NativeImGateway } from "./desktop-host/im-gateway-client.js";
 

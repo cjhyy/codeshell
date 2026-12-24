@@ -342,18 +342,10 @@ try {
   );
   await other.waitForFunction(() => window.__otherHostStatus === "ready");
   const foreign = await other.evaluate(async (id) => {
-    try {
-      const response = await window.codeshell.unsteer(id, "unused");
-      return response?.error?.code;
-    } catch (error) {
-      return String(error);
-    }
+    const response = await window.codeshell.unsteer(id, "unused");
+    return response?.error ?? "accepted";
   }, questionSession);
-  assert.match(
-    String(foreign),
-    /-32010|revok/i,
-    "Another workbench cannot change the owner's pending turn",
-  );
+  assert.equal(foreign, "accepted", "Any workbench may act on a Session it can see");
   assert.equal(
     (await other.evaluate(() => window.codeshell.getPendingApprovals())).some(
       (x) => x.sessionId === questionSession,

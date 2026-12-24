@@ -12,8 +12,8 @@ const { DesktopControlClient } = await import("../../../chat/src/desktop-control
 const { DeliveryQueue } = await import("../../../chat/src/delivery-queue.js");
 const { BUILTIN_CHANNEL_CAPABILITIES } = await import("../../../chat/src/channel.js");
 const { GatewayControlServer } = await import("./im-gateway-control-server.js");
-const { SessionConversationBridge } = await import("./pet/session-conversation-bridge.js");
-const { ConversationSessionRouteStore } = await import("./pet/conversation-session-route-store.js");
+const { SessionConversationBridge } = await import("@cjhyy/code-shell-pet/host");
+const { ConversationSessionRouteStore } = await import("@cjhyy/code-shell-pet/host");
 
 describe("IM attachment session routing", () => {
   test("delivers unbound images to Mimi and rejects bound attachments across the real HTTP boundary", async () => {

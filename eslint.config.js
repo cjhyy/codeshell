@@ -52,7 +52,18 @@ function isCodeShellPackage(specifier) {
   return specifier === "@cjhyy/code-shell" || specifier.startsWith("@cjhyy/code-shell-");
 }
 
+// Capability code a Host loads into its own process. Only these directories may use the
+// host-service core entry; `/extension` stays the contract for everything else.
+const hostedServiceRoots = [
+  packageRoot("packages", "coding", "src", "external-runtimes", "host"),
+  packageRoot("packages", "pet", "src", "host"),
+];
+const petBrowserRoot = packageRoot("packages", "pet", "src", "browser");
+const CORE_BROWSER_SESSION = "@cjhyy/code-shell-core/browser/session";
+
 const rendererBrowserSafeRuntimeImports = new Set([
+  CORE_BROWSER_SESSION,
+  "@cjhyy/code-shell-pet/browser",
   "@cjhyy/code-shell-core/browser/panel-app-runtime",
   "@cjhyy/code-shell-web",
   "@cjhyy/code-shell-session-client",
@@ -251,6 +262,10 @@ const codeshellBoundaryImportsRule = {
         "capability packages must import core through @cjhyy/code-shell-core/extension",
       capabilityToWorkspace:
         "capability packages must not depend on another CodeShell product or host package",
+      capabilityToDesktop:
+        "code owned by a capability package must not import packages/desktop or Electron; accept an interface from the loading Host",
+      browserEntryRuntime:
+        "pet/browser is loaded by renderers: runtime imports are limited to its own files and @cjhyy/code-shell-core/browser/session",
       rendererToCodeshell:
         "renderer must not import codeshell packages at runtime — talk to main via window.codeshell.* (type-only imports are allowed)",
       crossWorkspaceRelative:
@@ -327,6 +342,27 @@ const codeshellBoundaryImportsRule = {
         return;
       }
 
+      // Tests included: a moved service must stay testable without Desktop.
+      if (
+        capabilityPackage &&
+        (/^electron(?:\/|$)/.test(specifier) ||
+          matchesPackage(specifier, ["@cjhyy/code-shell-desktop"]) ||
+          resolvesInsideRoot(filename, specifier, desktopRoot))
+      ) {
+        context.report({ node, messageId: "capabilityToDesktop" });
+        return;
+      }
+      if (
+        !isTestFile &&
+        !isTypeOnly &&
+        isInsideRoot(filename, petBrowserRoot) &&
+        specifier !== CORE_BROWSER_SESSION &&
+        !resolvesInsideRoot(filename, specifier, petBrowserRoot)
+      ) {
+        context.report({ node, messageId: "browserEntryRuntime" });
+        return;
+      }
+
       if (capabilityPackage && !isTestFile) {
         const isCodingWorkerCompositionEntry =
           capabilityPackage.name === "coding" &&
@@ -336,6 +372,11 @@ const codeshellBoundaryImportsRule = {
           (specifier === "@cjhyy/code-shell-core" ||
             specifier.startsWith("@cjhyy/code-shell-core/")) &&
           specifier !== "@cjhyy/code-shell-core/extension" &&
+          specifier !== CORE_BROWSER_SESSION &&
+          !(
+            specifier === "@cjhyy/code-shell-core/extension/host" &&
+            hostedServiceRoots.some((root) => isInsideRoot(filename, root))
+          ) &&
           !isCodingWorkerCompositionEntry
         ) {
           context.report({ node, messageId: "capabilityToCoreEntry" });
@@ -583,7 +624,7 @@ export default [
         {
           patterns: [
             {
-              regex: "^@cjhyy/code-shell-core(?:$|/(?!browser/panel-app-runtime$).+)",
+              regex: "^@cjhyy/code-shell-core(?:$|/(?!browser/(?:panel-app-runtime|session)$).+)",
               allowTypeImports: true,
               message:
                 "renderer may runtime-import only reviewed core browser entry points; use window.codeShell.* for host capabilities",

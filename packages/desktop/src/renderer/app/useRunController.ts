@@ -48,7 +48,7 @@ import {
   type QueuedItem,
   type SerialTaskQueue,
 } from "../queuedInput";
-import { goalReplyKey } from "../../shared/goal-questions";
+import { goalReplyKey, parseExternalRuntimeModelKey } from "@cjhyy/code-shell-core/browser/session";
 import { steerWasNotSent } from "../../shared/agent-delivery";
 import { readRunDelivery, reconcileRunDelivery } from "./runDeliveryReconcile";
 import { goalQuestionOf } from "../goalClock";
@@ -72,7 +72,6 @@ import { approvalKey } from "../approvals/approvalRecords";
 import type { ApprovalRequestEnvelope, InputAttachmentMeta } from "../../preload/types";
 import { useToast } from "../ui/ToastProvider";
 import { useT } from "../i18n/I18nProvider";
-import { parseExternalRuntimeModelKey } from "../../shared/external-runtime-models";
 import {
   forgetExternalRuntimeSession,
   noteExternalRuntimeStopped,

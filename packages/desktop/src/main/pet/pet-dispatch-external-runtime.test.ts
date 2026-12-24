@@ -1,13 +1,14 @@
-import { petProfileParams } from "./test-utils/pet-run-world.js";
+import { petProfileParams } from "../../../../pet/src/host/__fixtures__/pet-run-world.js";
 import { describe, expect, test } from "bun:test";
 import type { PetLongTask, PetFollowUpWake } from "@cjhyy/code-shell-pet";
 import {
   PetDispatchService,
   type PetDispatchOptions,
   type PetDispatchCommand,
-} from "./pet-dispatch-service";
+  createPetExternalRuntime,
+} from "@cjhyy/code-shell-pet/host";
 
-import { createPetExternalRuntime } from "./pet-external-runtime";
+import { mimiExternalChatHost } from "../shell/mimi-external-adapters.js";
 
 type RunResponse = Awaited<ReturnType<PetDispatchOptions["worker"]["requestWorker"]>>;
 
@@ -104,7 +105,7 @@ describe("Mimi external manager execution", () => {
       const secret = "synthetic excerpt";
       const runtime = createPetExternalRuntime({
         cwd: "/synthetic",
-        history: async () => [],
+        host: { ...mimiExternalChatHost, history: async () => [] },
         manager: {
           exists: () => true,
           resume: () => ({

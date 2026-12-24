@@ -29,6 +29,14 @@
     "./disclosure": {
       "types": "./dist/index.disclosure.d.ts",
       "import": "./dist/index.disclosure.js"
+    },
+    "./browser": {
+      "types": "./dist/browser/index.d.ts",
+      "import": "./dist/browser/index.js"
+    },
+    "./host": {
+      "types": "./dist/host/index.d.ts",
+      "import": "./dist/host/index.js"
     }
   },
   "files": [
@@ -37,6 +45,7 @@
   "scripts": {
     "build": "bun run clean && tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
+    "dev": "tsc -p tsconfig.json --watch --preserveWatchOutput",
     "clean": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\""
   },
   "dependencies": {
@@ -45,7 +54,7 @@
     "zod": "^4.6.6"
   },
   "engines": {
-    "node": ">=20.10"
+    "node": ">=22.13"
   },
   "repository": {
     "type": "git",

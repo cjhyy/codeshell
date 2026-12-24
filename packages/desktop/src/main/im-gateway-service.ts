@@ -37,7 +37,6 @@ import {
   createRateLimitMiddleware,
   type AdapterRuntimeState,
   type ChannelAdapter,
-  type ChatAttachmentKind,
   type ChannelCapabilities,
   type ChannelMessage,
   type ChatCommandDefinition,
@@ -62,20 +61,19 @@ import {
   hasWechatStoredContextToken,
   loadGatewayConfig,
 } from "@cjhyy/code-shell-chat/codeshell";
+import type {
+  ImGatewayChannel,
+  ImGatewayOwnerTarget,
+  ImGatewayOwnerChannelReadiness,
+  ImGatewayOwnerChannel,
+} from "@cjhyy/code-shell-pet/host";
 
-export type ImGatewayChannel =
-  | "telegram"
-  | "discord"
-  | "slack"
-  | "lark"
-  | "dingtalk"
-  | "wecom"
-  | "wechat"
-  | "matrix"
-  | "mattermost"
-  | "line"
-  | "whatsapp"
-  | "teams";
+export type {
+  ImGatewayChannel,
+  ImGatewayOwnerTarget,
+  ImGatewayOwnerChannelReadiness,
+  ImGatewayOwnerChannel,
+} from "@cjhyy/code-shell-pet/host";
 
 export const IM_GATEWAY_CHANNELS: readonly ImGatewayChannel[] = [
   "telegram",
@@ -209,40 +207,6 @@ interface ActiveGateway {
   adapters: Map<ImGatewayChannel, ChannelAdapter>;
   startedAt: number;
   lease: GatewayInstanceLease;
-}
-
-export interface ImGatewayOwnerTarget {
-  id: string;
-  channel: ImGatewayChannel;
-  label: string;
-  maxTextLength: number;
-  attachments: readonly ChatAttachmentKind[];
-  maxAttachments: number;
-  maxAttachmentBytes: number;
-  /**
-   * "unknown" means a send is attempted but its platform prerequisite is not
-   * proven (WeChat without a stored inbound context token); the send reports
-   * the real outcome instead of the target being hidden.
-   */
-  proactiveReady: "ready" | "unknown";
-  /**
-   * The owner wrote from this target in a private chat (adapter-confirmed).
-   * Absent means unknown or a group: private content must not go there.
-   */
-  isDirect?: true;
-}
-
-export type ImGatewayOwnerChannelReadiness = "ready" | "unknown" | "unavailable";
-
-/** One bound channel (at least one allowlisted owner target) and how sendable it is now. */
-export interface ImGatewayOwnerChannel {
-  id: ImGatewayChannel;
-  label: string;
-  ready: ImGatewayOwnerChannelReadiness;
-  /** Owner target to use for this channel; absent while the channel is unavailable. */
-  targetId?: string;
-  /** `targetId` is a confirmed private chat (see {@link ImGatewayOwnerTarget.isDirect}). */
-  isDirect?: true;
 }
 
 export interface ImGatewayOwnerSendOptions {

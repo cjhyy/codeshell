@@ -11,8 +11,8 @@ import {
   type AgentBridgePetEvent,
   type DesktopPetProjectionEvent,
   type PetStateBridge,
-} from "./pet-state-aggregator";
-import { PetWorkerProjectionGeneration } from "./pet-worker-generation";
+  PetWorkerProjectionGeneration,
+} from "@cjhyy/code-shell-pet/host";
 
 function disk(id: string, overrides: Partial<DiskSessionMeta> = {}): DiskSessionMeta {
   return {

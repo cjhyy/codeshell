@@ -1,21 +1,25 @@
 import { searchSessionTranscripts } from "@cjhyy/code-shell-pet/disclosure";
-import { MimiChatLog } from "./pet/mimi-chat-log.js";
-import { mimiTranscriptHasConversation, readMimiTurnProgress } from "./pet/mimi-turn-progress.js";
-import { MIMI_CHAT_HISTORY_NOTE } from "./pet/mimi-chat-turn-rows.js";
-import type { MimiChatWorkerOperations } from "../shared/mimi-chat.js";
-import { enrichPetChatReplyWithHostActions } from "./pet/host-action-reply.js";
-import type { MimiReplyOperations } from "../shared/mimi-gateway-turn.js";
-import { readPetSummaryInput } from "./pet/pet-summary-input.js";
+import {
+  MimiChatLog,
+  mimiTranscriptHasConversation,
+  readMimiTurnProgress,
+  MIMI_CHAT_HISTORY_NOTE,
+  enrichPetChatReplyWithHostActions,
+  type MimiReplyOperations,
+  readPetSummaryInput,
+  petSegmentTranscript,
+  type SegmentClosureInput,
+  createMimiExternalActivity,
+} from "@cjhyy/code-shell-pet/host";
+import type { MimiChatWorkerOperations } from "@cjhyy/code-shell-pet/browser";
+import { renderQrPng } from "./qr-png.js";
 import { isProfileWorkerRead, type ProfileWorkerReads } from "../shared/profile-library.js";
 import { readAgentDefinitions } from "./hosted-agent-definitions.js";
 import type { AgentDefinitionReads } from "../shared/agent-definitions.js";
 import { readProfileLibrary } from "./hosted-profile-library.js";
 import { assertSafeSessionId } from "@cjhyy/code-shell-server/storage";
-import {
-  petSegmentTranscript,
-  type SegmentClosureInput,
-} from "./pet/pet-segment-closure-service.js";
-import { createMimiExternalActivity } from "../host/composition/mimi-external-activity.js";
+import { externalSessionReaders } from "../host/composition/external-session-readers.js";
+import { readFocusDigests } from "../host/composition/focus-digests.js";
 import { externalSessions } from "../host/composition/cc-room-history.js";
 import { redoTurn, turnUndoState, undoTurn } from "./file-history-service.js";
 import type { ShellBusinessOperations } from "../shared/shell-business-contracts.js";
@@ -26,8 +30,9 @@ import { listRunsForUi, getRunHistory } from "./run-history-service.js";
 import { parentPort, workerData } from "node:worker_threads";
 import { dirname, join } from "node:path";
 import { PromptComposer, SettingsManager } from "@cjhyy/code-shell-core";
-import type { ExternalMemoryIndexInput } from "./external-runtime-service-deps.js";
+import type { ExternalMemoryIndexInput } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { ModelTraceStore } from "@cjhyy/code-shell-core/internal";
+import { installCapabilityLogs } from "./capability-logs.js";
 import { createTraceHistoryService } from "./trace-history-service.js";
 import { readUsageHistory } from "./usage-history-service.js";
 import type {
@@ -38,10 +43,15 @@ import type {
 
 const port = parentPort;
 if (!port) throw new Error("activity history requires a worker thread");
+installCapabilityLogs();
 const options = workerData as ActivityHistoryWorkerOptions;
 const store = new ModelTraceStore({ storageDir: join(options.sessionsDir, ".model-traces") });
 const history = createTraceHistoryService({ storageDir: store.storageDir, store });
-const externalActivity = createMimiExternalActivity({ recentOptions: options.mimiHistoryHomes });
+const externalActivity = createMimiExternalActivity({
+  readers: externalSessionReaders,
+  readDigests: readFocusDigests,
+  recentOptions: options.mimiHistoryHomes,
+});
 let chat: MimiChatLog | undefined;
 let tail = Promise.resolve();
 
@@ -190,6 +200,7 @@ port.on("message", ({ id, method, input, permit }: ActivityHistoryWorkerRequest)
         value = await enrichPetChatReplyWithHostActions(row.baseText, row.executions, {
           ...row.options,
           qrDir: join(options.petDir, "qr"),
+          renderQrPng,
         });
       } else if (method === "mimiSummaryInput") {
         if (typeof input !== "string") throw Error("Invalid summary Session");

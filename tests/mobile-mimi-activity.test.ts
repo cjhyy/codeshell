@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import type { MobileSessionMeta } from "@cjhyy/code-shell-core";
 import { readMobileRecentActivity } from "../packages/desktop/src/main/mobile-remote/recent-activity";
-import type { MimiRecentSessionsSnapshot } from "../packages/desktop/src/shared/mimi-recent-sessions";
+import type { MimiRecentSessionsSnapshot } from "../packages/pet/src/browser/mimi-recent-sessions";
 
 const now = Date.UTC(2026, 11, 7);
 const session = (id: string, updatedAt: number): MobileSessionMeta => ({

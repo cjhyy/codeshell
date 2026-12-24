@@ -41,7 +41,7 @@
     "@cjhyy/code-shell-core": "workspace:*"
   },
   "engines": {
-    "node": ">=20.10"
+    "node": ">=22.13"
   },
   "repository": {
     "type": "git",

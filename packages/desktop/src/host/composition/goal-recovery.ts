@@ -1,21 +1,22 @@
 import { lstatSync } from "node:fs";
 import { join } from "node:path";
 import { getProjectStore } from "../../main/project-store.js";
-import { recentSessionIds } from "../../main/pet/pet-notice-goal-reconcile.js";
-import { isTopLevelWork } from "../../main/pet/pet-notice-external-sessions.js";
-import { persistedGoalAttention } from "../../main/external-runtime-goal-attention.js";
+import { recentSessionIds, isTopLevelWork } from "@cjhyy/code-shell-pet/host";
+import {
+  persistedGoalAttention,
+  ExternalRuntimeGoals,
+  buildExternalRuntimeHandoffFromEvents,
+} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { SessionManager } from "@cjhyy/code-shell-core";
 import { goalGetPayload } from "@cjhyy/code-shell-core/internal";
 import type { StateStorage } from "@cjhyy/code-shell-core/internal/storage";
 import { assertDesktopSessionId } from "../../main/session-validation.js";
-import { ExternalRuntimeGoals } from "../../main/external-runtime-goals.js";
 import { resolveExternalRuntimeStartWorkspace } from "../../main/external-runtime-start-workspace.js";
 import {
   isPersistedExternalRuntime,
   persistedExternalRuntimeModelKey,
 } from "../../main/mobile-remote/external-runtime-commands.js";
 import { getSessionEvents } from "../../main/rawTranscript.js";
-import { buildExternalRuntimeHandoffFromEvents } from "../../main/external-runtime-handoff.js";
 import type { GoalRecoveryOperations } from "../../shared/goal-recovery.js";
 import type { BusinessMethods } from "./business-calls.js";
 

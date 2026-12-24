@@ -555,8 +555,9 @@ test("Main's run admission refusal reaches the Host before an external run claim
 
 test("an interactive Main handler asks through its own Host turn, without forwarding a claimed address", async () => {
   const { createExternalMainToolDispatch, delegateExternalMainTools } =
-    await import("../../main/external-runtime-interactive-tools.js");
-  const { externalAskUser } = await import("../../main/external-runtime-native-approvals.js");
+    await import("@cjhyy/code-shell-capability-coding/external-runtimes/host");
+  const { externalAskUser } =
+    await import("@cjhyy/code-shell-capability-coding/external-runtimes/host");
   const { BUILTIN_TOOLS } = await import("@cjhyy/code-shell-core/extension");
   const original = BUILTIN_TOOLS.find((t) => t.definition.name === "Panel")!;
   const handler: typeof original = {

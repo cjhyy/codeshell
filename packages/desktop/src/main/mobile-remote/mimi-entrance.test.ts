@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { MIMI_CHAT_PAGE_MAX } from "../../shared/mimi-chat.js";
+import { MIMI_CHAT_PAGE_MAX } from "@cjhyy/code-shell-pet/browser";
 import {
   mimiChatPageRequest,
   sendMobileMimiMessage,

@@ -7,9 +7,11 @@ import {
 import type { ExternalRuntimeDescriptor } from "@cjhyy/code-shell-capability-coding/external-runtimes";
 import { isDesktopSessionId } from "../../shared/disk-session-query.js";
 import { isQuickChatAddress } from "../../shared/desktop-agent-methods.js";
-import { parseExternalRuntimeModelKey } from "../../shared/external-runtime-models.js";
-import { isSessionModelKey } from "../../shared/session-model-default.js";
-import type { ExternalRuntimeSessionView } from "../external-runtime-control.js";
+import {
+  parseExternalRuntimeModelKey,
+  isSessionModelKey,
+} from "@cjhyy/code-shell-core/browser/session";
+import type { ExternalRuntimeSessionView } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { HostRevokedError, type HostRequestContext } from "./authority.js";
 import { InvalidParams, type DesktopHostMethod } from "./server.js";
 

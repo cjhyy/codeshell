@@ -1,5 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { openExternalRuntimeSession } from "../external-runtime-session-setup.js";
+import {
+  openExternalRuntimeSession,
+  type ExternalRuntimeControl,
+} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { contextForks } from "./context-fork.js";
 import { ingressMethods } from "./ingress-methods.js";
 
@@ -27,9 +30,10 @@ import { observeRoomTurn } from "../../host/rooms/session-room-shared.js";
 import { SessionCreation, SessionCreationConflict, type Creation } from "./session-creation.js";
 import { backgroundHostAction } from "../run-admission-client.js";
 import { createAutomationResumeTurn } from "../automation-resume-turn.js";
-import { PetWorkDelegationHost } from "../pet/pet-work-delegation-host.js";
+import { PetWorkDelegationHost } from "@cjhyy/code-shell-pet/host";
+import { mimiAttachmentStore, mimiRunAdmission } from "../shell/mimi-external-adapters.js";
+import { injectMobileRunAndAwaitAcceptance } from "@cjhyy/code-shell-server/mobile-remote";
 import { startExternalRendererSession } from "../external-runtime-renderer-start.js";
-import type { ExternalRuntimeControl } from "../external-runtime-control.js";
 import type { AdmitRun } from "../run-admission-client.js";
 import { applyNativeRunAdmission, type PreparedAgentRunMetadata } from "../agent-run-metadata.js";
 import { admitWorkbenchRun, sessionRunAdmissions } from "./session-run-admission.js";
@@ -507,7 +511,9 @@ test("registration, a second window, task resume and Mimi share the same live di
   let reply: (line: string) => void;
   const mimi = new PetWorkDelegationHost({
     noWorkspaceCwd: f.noRepo,
-    admitRun,
+    admitRun: mimiRunAdmission(admitRun),
+    injectRun: injectMobileRunAndAwaitAcceptance,
+    attachments: mimiAttachmentStore,
     bridge: {
       hasKnownSession: () => true,
       reserveHostSession() {},

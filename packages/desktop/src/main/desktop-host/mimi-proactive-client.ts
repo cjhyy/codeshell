@@ -1,5 +1,5 @@
 import { currentMimiRuleDocument } from "./mimi-rules-client.js";
-import type { MimiProactiveAccess } from "../../shared/mimi-proactive-state.js";
+import type { MimiProactiveAccess } from "@cjhyy/code-shell-pet/host";
 import type { CallShellBusiness } from "../../shared/shell-business-contracts.js";
 export function nativeMimiProactiveState(call: CallShellBusiness): MimiProactiveAccess {
   return {

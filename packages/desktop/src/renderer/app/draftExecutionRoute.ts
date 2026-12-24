@@ -5,7 +5,7 @@ import {
   type ExecutionModelSource,
   resolveExecutionSelection,
   type ProfileRuntimePreference,
-} from "../../shared/session-execution-model";
+} from "@cjhyy/code-shell-core/browser/session";
 import type { SessionProfileChoice } from "../sessionProfileChoice";
 import { hasDesktopModelChoice, type WorkbenchModelRoute } from "./sessionModelRoute";
 

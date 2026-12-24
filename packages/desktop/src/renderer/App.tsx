@@ -107,11 +107,11 @@ import type { SessionRuntimeCapabilities } from "@cjhyy/code-shell-core/session-
 import type { ModelOption } from "./chat/ModelPill";
 import {
   normalizeExternalRuntimeModelKey,
-} from "../shared/external-runtime-models";
+  defaultSessionModelKeyFromSettingsLayers,
+} from "@cjhyy/code-shell-core/browser/session";
 import { catalogModelOptions, type ModelInstance } from "./settings/textConnections";
 import type { QuickChatSessionRef } from "./quickChatSession";
-import { inheritedMimiModelKey, isPetChatModelKey } from "../shared/pet-settings";
-import { defaultSessionModelKeyFromSettingsLayers } from "../shared/session-model-default";
+import { inheritedMimiModelKey, isPetChatModelKey } from "@cjhyy/code-shell-pet/browser";
 import type { SettingsModuleId } from "./settings/SettingsPage";
 import {
   agentPanelHostErrorResponse,

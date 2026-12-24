@@ -9,7 +9,7 @@ import {
   type ResumeSessionBinding,
 } from "../shared/automation-dispatch.js";
 import type { AutomationProfileView } from "../shared/automation-target.js";
-import { persistedExternalRuntimeModelKey } from "../shared/external-runtime-models.js";
+import { persistedExternalRuntimeModelKey } from "@cjhyy/code-shell-core/browser/session";
 import { readAutomationProfileView } from "./automation-target-run.js";
 
 interface PersistedBinding {

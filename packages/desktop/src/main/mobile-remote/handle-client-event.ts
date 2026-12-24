@@ -32,7 +32,7 @@ import {
   isSubagentEvent,
   type SubagentCommandDeps,
 } from "./subagent-commands.js";
-import type { ExternalRuntimeModelEntry } from "../../shared/external-runtime-models.js";
+import type { ExternalRuntimeModelEntry } from "@cjhyy/code-shell-core/browser/session";
 import type { mobileNewSessionAuthority } from "./output-recovery-authority.js";
 import { handleRoomEvent } from "../../host/rooms/phone-events.js";
 import {

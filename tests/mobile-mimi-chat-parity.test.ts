@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import * as phone from "../apps/mobile/src/mimi-chat";
-import * as desktop from "../packages/desktop/src/shared/mimi-chat";
+import * as desktop from "../packages/pet/src/browser/mimi-chat";
 
 // The phone app keeps its own copy of the chat log's reader (it cannot import
 // the desktop's). Every Mimi window and the phone must turn the same lines

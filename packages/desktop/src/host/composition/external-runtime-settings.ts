@@ -8,7 +8,7 @@ import {
 } from "../../shared/runtime-settings.js";
 import type { BusinessMethods } from "./business-calls.js";
 import { claimBusinessCommit } from "./business-calls.js";
-import type { ExternalRuntimeDirectory } from "./external-runtime-directory.js";
+import type { ExternalRuntimeDirectory } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 
 type Inspection = ReturnType<ExternalRuntimeDirectory["inspect"]>[number];
 

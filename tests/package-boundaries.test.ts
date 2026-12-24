@@ -452,7 +452,7 @@ describe("workspace package boundaries", () => {
     for (const definition of PUBLIC_RELEASE_PACKAGES) {
       const manifest = manifests.get(definition.name)!;
       expect(manifest.engines?.node, `${manifest.name} must declare its Node support`).toBe(
-        ">=20.10",
+        ">=22.13",
       );
       expect(manifest.repository?.type, `${manifest.name} must publish repository metadata`).toBe(
         "git",
@@ -644,12 +644,14 @@ it("keeps external runtime identities out of generic consumer decisions", () => 
     "packages/core/src/session/session-fork.ts",
     "packages/core/src/protocol/stream-event.ts",
     "packages/desktop/src/host/composition/external-runtime-catalog.ts",
-    "packages/desktop/src/host/composition/external-runtime-directory.ts",
-    "packages/desktop/src/main/external-runtime-launch.ts",
-    "packages/desktop/src/main/external-runtime-lifecycle.ts",
-    "packages/desktop/src/main/external-runtime-model-service.ts",
-    "packages/desktop/src/main/external-runtime-state.ts",
-    "packages/desktop/src/main/external-runtime-instructions.ts",
+    "packages/coding/src/external-runtimes/host/external-runtime-directory.ts",
+    "packages/coding/src/external-runtimes/host/external-runtime-launch.ts",
+    "packages/coding/src/external-runtimes/host/external-runtime-lifecycle.ts",
+    "packages/coding/src/external-runtimes/host/external-runtime-session-owner.ts",
+    "packages/coding/src/external-runtimes/host/external-runtime-startup.ts",
+    "packages/coding/src/external-runtimes/host/external-runtime-model-service.ts",
+    "packages/coding/src/external-runtimes/host/external-runtime-state.ts",
+    "packages/coding/src/external-runtimes/host/external-runtime-instructions.ts",
     "packages/desktop/src/main/external-runtime-renderer-start.ts",
     "packages/desktop/src/main/rooms-ipc.ts",
     "packages/desktop/src/renderer/app/sessionModelRoute.ts",

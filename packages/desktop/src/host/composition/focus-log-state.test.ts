@@ -6,7 +6,7 @@ import {
   type FocusEvent,
   type FocusRecord,
   type FocusRunBody,
-} from "../../shared/focus-log.js";
+} from "@cjhyy/code-shell-pet/browser";
 import {
   applyFocusEvent,
   checkFocusEdit,

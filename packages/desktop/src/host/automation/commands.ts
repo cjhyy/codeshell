@@ -1,4 +1,4 @@
-import type { CronJob, CreateJobOptions } from "@cjhyy/code-shell-core/internal";
+import type { MimiCronCalls } from "@cjhyy/code-shell-pet/host";
 import type {
   AutomationSummary,
   CreateAutomationInput,
@@ -16,7 +16,7 @@ export interface NativePluginAutomationRequest {
   operation: { method: "list" } | { method: "create"; input: PluginAutomationInput };
 }
 
-export interface CronCalls {
+export interface CronCalls extends MimiCronCalls {
   list: { input: undefined; result: AutomationSummary[] };
   get: { input: string; result: AutomationSummary | null };
   create: { input: CreateAutomationInput; result: AutomationSummary };
@@ -53,12 +53,6 @@ export interface CronCalls {
     };
     result: unknown;
   };
-  petList: { input: undefined; result: CronJob[] };
-  petCreate: {
-    input: { name: string; schedule: string; prompt: string; options: CreateJobOptions };
-    result: CronJob;
-  };
-  petDelete: { input: string; result: boolean };
 }
 
 export type CronCommand = {

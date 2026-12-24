@@ -3,20 +3,18 @@ import {
   externalSessionVisibility,
   externalSessionVisibilityPatch,
   type ExternalSessionSource,
-} from "../../shared/external-session-visibility";
+  type MimiRecentExternalSession,
+  type MimiRecentRange,
+  type MimiRecentSessionsSnapshot,
+  MIMI_RECENT_RANGES,
+  mimiSessionReferenceKey,
+} from "@cjhyy/code-shell-pet/browser";
 import React from "react";
 import { Archive, ExternalLink, RefreshCw, Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useT } from "../i18n";
 import { writeSettings } from "../settingsBus";
 import { useToast } from "../ui/ToastProvider";
-import type {
-  MimiRecentExternalSession,
-  MimiRecentRange,
-  MimiRecentSessionsSnapshot,
-} from "../../shared/mimi-recent-sessions";
-import { MIMI_RECENT_RANGES } from "../../shared/mimi-recent-sessions";
-import { mimiSessionReferenceKey } from "../../shared/mimi-session-references";
 import { RecentFocusMenu, RecentFocusOrganize, RecentFocusResult } from "./focus/RecentFocus";
 import { useFocus } from "./focus/useFocus";
 import { formatPetRelativeTime } from "./SessionStatusSection";

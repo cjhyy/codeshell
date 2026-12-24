@@ -6,7 +6,7 @@ import {
   type MimiChatLine,
   type MimiChatPatch,
   type MimiChatView,
-} from "../../shared/mimi-chat";
+} from "@cjhyy/code-shell-pet/browser";
 import type { Message } from "../types";
 import {
   mimiDelegationGroups,

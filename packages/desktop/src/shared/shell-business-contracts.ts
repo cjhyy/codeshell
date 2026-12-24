@@ -1,12 +1,16 @@
 import type { CookieFileOperations } from "./cookie-files.js";
 import type { AgentDefinitionChanges } from "./agent-definitions.js";
 import type { GoalRecoveryOperations } from "./goal-recovery.js";
-import type { MimiReplyOperations } from "./mimi-gateway-turn.js";
-import type { MimiChatOperations } from "./mimi-chat.js";
+import type {
+  MimiReplyOperations,
+  MimiAttentionOperations,
+  MimiProjectionOperations,
+  MimiRecordOperations,
+  MimiSegmentOperations,
+  MimiFollowUpOperations,
+} from "@cjhyy/code-shell-pet/host";
+import type { MimiChatOperations } from "@cjhyy/code-shell-pet/browser";
 import type { ProjectMigrationOperations } from "./project-migration.js";
-import type { MimiAttentionOperations } from "./mimi-attention.js";
-import type { MimiProjectionOperations } from "./mimi-projection.js";
-import type { MimiFollowUpOperations } from "./mimi-follow-ups.js";
 import type { GitOperations } from "./git-operations.js";
 import type { LabFileOperations } from "./optimization-lab-project.js";
 import type { PendingApprovalOperations } from "./pending-approvals.js";
@@ -26,7 +30,7 @@ import type { CronCommand } from "../host/automation/commands.js";
 import type {
   ExternalRuntimeModelEntry,
   ExternalRuntimeModelKind,
-} from "./external-runtime-models.js";
+} from "@cjhyy/code-shell-core/browser/session";
 import type { DesktopHostIdentity } from "./desktop-host-protocol.js";
 import type { CatalogEdits } from "./catalog-edits.js";
 import type { ProjectRegistryOperations } from "./project-registry-operations.js";
@@ -50,6 +54,8 @@ export interface ShellBusinessOperations
     MimiChatOperations,
     MimiProjectionOperations,
     MimiFollowUpOperations,
+    MimiRecordOperations,
+    MimiSegmentOperations,
     MarketplaceOperations,
     PluginPackageOperations,
     GitOperations,
@@ -143,12 +149,12 @@ export interface ShellBusinessOperations
       | import("../main/file-history-service.js").TurnUndoResult[];
   };
   "focus/log": {
-    input: import("./focus-log.js").FocusLogCall;
-    result: import("./focus-log.js").FocusLogReply;
+    input: import("@cjhyy/code-shell-pet/browser").FocusLogCall;
+    result: import("@cjhyy/code-shell-pet/browser").FocusLogReply;
   };
   "focus/digests": {
-    input: import("./focus-log.js").FocusDigestRequest;
-    result: import("./focus-log.js").FocusDigests;
+    input: import("@cjhyy/code-shell-pet/browser").FocusDigestRequest;
+    result: import("@cjhyy/code-shell-pet/browser").FocusDigests;
   };
   "sessions/archive": { input: { sessionId: string; archivedAt?: number }; result: void };
   "sessions/deleteFiles": { input: { sessionId: string }; result: void };
@@ -160,57 +166,34 @@ export interface ShellBusinessOperations
   "startup/cleanupAttachments": { input: { sessionId?: string }; result: void };
   "terminal/command": { input: import("./pty.js").NativeTerminalCommand; result: unknown };
   "mimi/proactiveState": {
-    input: import("./mimi-proactive-state.js").MimiProactiveCommand;
-    result: import("./mimi-proactive-state.js").MimiProactiveReply;
+    input: import("@cjhyy/code-shell-pet/host").MimiProactiveCommand;
+    result: import("@cjhyy/code-shell-pet/host").MimiProactiveReply;
   };
   "mimi/conversationRoutes": {
-    input: import("./mimi-conversation-routes.js").MimiRouteCall;
-    result: import("./mimi-conversation-routes.js").MimiRouteReply;
+    input: import("@cjhyy/code-shell-pet/host").MimiRouteCall;
+    result: import("@cjhyy/code-shell-pet/host").MimiRouteReply;
   };
   "mimi/noticeLedger": {
-    input: import("./mimi-notice-ledger.js").NoticeLedgerCall;
-    result: import("./mimi-notice-ledger.js").NoticeLedgerReply;
+    input: import("@cjhyy/code-shell-pet/host").NoticeLedgerCall;
+    result: import("@cjhyy/code-shell-pet/host").NoticeLedgerReply;
   };
   "mimi/ruleScheduler": { input: "prepare" | "start" | "reconcile" | "stop"; result: void };
   "mimi/rules": {
-    input: import("./mimi-rules.js").MimiRuleCall;
-    result: import("./mimi-rules.js").MimiRuleReply;
+    input: import("@cjhyy/code-shell-pet/host").MimiRuleCall;
+    result: import("@cjhyy/code-shell-pet/host").MimiRuleReply;
   };
-  "mimi/turnStorage": {
-    input: import("./mimi-turn-storage.js").MimiTurnStorageCommand;
-    result: unknown;
-  };
-  "mimi/tasks": { input: import("./mimi-tasks.js").MimiTaskCommand; result: unknown };
+  "mimi/tasks": { input: import("@cjhyy/code-shell-pet/host").MimiTaskCommand; result: unknown };
   "mobile/externalSessionPage": {
-    input: import("./mimi-recent-sessions.js").ExternalSessionPageRequest;
-    result: import("./mimi-recent-sessions.js").ExternalSessionPage;
+    input: import("@cjhyy/code-shell-pet/browser").ExternalSessionPageRequest;
+    result: import("@cjhyy/code-shell-pet/browser").ExternalSessionPage;
   };
   "mimi/recentSessions": Operation<
     import("../main/activity-history-worker-client.js").ActivityHistoryWorker["mimiRecentSessions"]
   >;
-  "mimi/extractionAllowed": { input: Record<string, never>; result: boolean };
-  "mimi/closeSegment": Operation<
-    import("../main/pet/pet-segment-closure-service.js").PetSegmentClosureService["close"]
-  >;
-  "mimi/backfillSegments": {
-    input: {
-      segments: readonly import("../main/pet/pet-segment-closure-service.js").ClosedSegmentDescriptor[];
-      now: number;
-    };
-    result: void;
-  };
-  "mimi/segmentMessages": Operation<
-    import("../main/pet/pet-segment-closure-service.js").PetSegmentClosureService["readSegmentMessages"]
-  >;
-  "mimi/workMemory": {
-    input: import("./mimi-work-memory.js").MimiWorkCommand;
-    result: import("./mimi-work-memory.js").MimiWorkSnapshot;
-  };
-  "mimi/records": { input: import("./mimi-records.js").MimiRecordCall; result: unknown };
   "automation/command": { input: CronCommand; result: unknown };
   "external-runtime/session": {
-    input: import("./external-runtime-rpc.js").ExternalRuntimeRpc;
-    result: import("./external-runtime-rpc.js").ExternalRuntimeReply;
+    input: import("@cjhyy/code-shell-capability-coding/external-runtimes/host").ExternalRuntimeRpc;
+    result: import("@cjhyy/code-shell-capability-coding/external-runtimes/host").ExternalRuntimeReply;
   };
   "external-runtime/goal": ShellBusinessOperations["external-runtime/session"];
   "external-runtime/available": {

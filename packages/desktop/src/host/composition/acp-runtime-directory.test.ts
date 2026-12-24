@@ -16,14 +16,16 @@ import { readOutputJournal } from "@cjhyy/code-shell-core/internal";
 import { sessionsRoot, type StreamEvent } from "@cjhyy/code-shell-core";
 import { spawnAcpStdio } from "../../../../coding/src/external-runtimes/acp/stdio.js";
 import type { AcpHostExecution } from "@cjhyy/code-shell-capability-coding/external-runtimes";
-import { createExternalRuntimeCommands } from "./external-runtime-commands.js";
-import { ExternalRuntimeDirectory } from "./external-runtime-directory.js";
+import {
+  createExternalRuntimeCommands,
+  ExternalRuntimeDirectory,
+  readExternalRuntimeBinding,
+} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { ExternalRuntimeService } from "../../main/external-runtime-service.js";
-import { readExternalRuntimeBinding } from "../../main/external-runtime-binding.js";
 import {
   parseExternalRuntimeModelKey,
   persistedWorkbenchModelKey,
-} from "../../shared/external-runtime-models.js";
+} from "@cjhyy/code-shell-core/browser/session";
 
 const fixtures: Array<() => Promise<void>> = [];
 afterEach(async () => {

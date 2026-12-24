@@ -12,7 +12,7 @@ import type {
   PetNoticeRuleAction,
   PetNoticeRuleSummary,
   PetProactiveStatus,
-} from "../../../shared/pet-notices";
+} from "@cjhyy/code-shell-pet/browser";
 import {
   heartbeatUsage,
   ruleCronTitle,

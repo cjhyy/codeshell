@@ -29,7 +29,7 @@ import {
 } from "./session-input-attempts";
 import { workbenchEditLabel, type WorkbenchEdits, type WorkbenchEdit } from "../shared/workbench-edits.js";
 import type { ShellBusinessOperations } from "../shared/shell-business-contracts";
-import type { ExternalWorkbenchMethod } from "../shared/external-runtime-rpc";
+import type { ExternalWorkbenchMethod } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import type { TerminalCommands, TerminalEvents } from "../shared/pty.js";
 import type { DesktopAgentMethod } from "../shared/desktop-agent-methods";
 import {

@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import { useT } from "../../i18n";
 import { copyText } from "../../lib/clipboard";
 import { useToast } from "../../ui/ToastProvider";
-import { focusRecordKey, type FocusOverview } from "../../../shared/focus-log";
+import { focusRecordKey, type FocusOverview } from "@cjhyy/code-shell-pet/browser";
 import type { PetWorkState } from "../petWorkMap";
 import { FocusOlder, useFocusPages } from "./FocusOlder";
 import { FocusRecordRow } from "./FocusRecordRow";

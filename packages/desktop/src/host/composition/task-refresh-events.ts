@@ -1,5 +1,5 @@
 import type { MessagePort } from "node:worker_threads";
-import type { MimiProjectionUpdate } from "../../shared/mimi-projection.js";
+import type { MimiProjectionUpdate } from "@cjhyy/code-shell-pet/host";
 import type { TaskSource } from "../../main/task-inbox/task-inbox-types.js";
 
 const sessionSources: TaskSource[] = ["session", "external-runtime", "subagent"];

@@ -1,18 +1,8 @@
-/** Default idle threshold: two minutes without input means the owner stepped away. */
-export const DEFAULT_PRESENCE_IDLE_SEC = 120;
-
-export interface PresenceDetectorOptions {
-  /** Seconds since the last system-wide input (Electron `powerMonitor.getSystemIdleTime`). */
-  getSystemIdleTimeSec: () => number;
-  /** True when a CodeShell window has focus (`BrowserWindow.getFocusedWindow() !== null`). */
-  hasFocusedWindow: () => boolean;
-  idleSec?: number;
-}
-
-export interface PresenceDetector {
-  /** The owner is at this computer and looking at CodeShell. */
-  isPresent(): boolean;
-}
+import {
+  DEFAULT_PRESENCE_IDLE_SEC,
+  type PresenceDetector,
+  type PresenceDetectorOptions,
+} from "@cjhyy/code-shell-pet/host";
 
 /**
  * Presence for notice routing: recently active AND a focused CodeShell

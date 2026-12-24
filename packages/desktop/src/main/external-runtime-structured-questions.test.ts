@@ -6,10 +6,10 @@ import { connectAcpSession } from "../../../coding/src/external-runtimes/acp/ses
 import {
   bindExternalRuntimeOutput,
   ExternalRuntimeSessionRecorder,
-} from "./external-runtime-state.js";
+  externalRuntimeApprovalOptions,
+} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { project } from "../../scripts/session-items-fixture";
 import { ExternalRuntimeApprovals } from "./external-runtime-approvals.js";
-import { externalRuntimeApprovalOptions } from "./external-runtime-native-approvals.js";
 
 const sessionId = "synthetic-desktop-session";
 const question = "What goes in the synthetic report?";

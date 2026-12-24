@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { WorkerBridgeCore } from "@cjhyy/code-shell-server/worker";
 import { WorkerSteerReadiness } from "../worker-steer-readiness";
-import { PetDispatchService } from "./pet-dispatch-service";
+import { PetDispatchService } from "@cjhyy/code-shell-pet/host";
 
 // Real stdio transport and child exits; only the model worker's behavior is
 // scripted. The dispatcher's options must propagate through to correlation.

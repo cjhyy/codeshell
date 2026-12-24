@@ -1,4 +1,7 @@
-import { petProfileParams, petRuntimeWorld } from "./test-utils/pet-run-world.js";
+import {
+  petProfileParams,
+  petRuntimeWorld,
+} from "../../../../pet/src/host/__fixtures__/pet-run-world.js";
 import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -8,8 +11,9 @@ import {
   PetDispatchService,
   type PetHostActionContext,
   type PetWorldContextInput,
-} from "./pet-dispatch-service.js";
-import { PetContextLinkStore, petContextOriginForSource } from "./pet-context-links.js";
+  PetContextLinkStore,
+  petContextOriginForSource,
+} from "@cjhyy/code-shell-pet/host";
 
 const roots: string[] = [];
 afterEach(async () => {

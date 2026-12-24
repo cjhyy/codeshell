@@ -27,7 +27,7 @@ import { isFeatureEnabled } from "@cjhyy/code-shell-core/extension";
 import { readUserFeatureFlags } from "../../main/capability-modules-env.js";
 import { createAutomationFromPluginTemplate } from "../../main/plugin-automation-service.js";
 import { createDesktopPanelAutomationHost } from "../../main/panel-automation-host.js";
-import { isPetRuleScheduleJob } from "../../main/pet/pet-rule-schedule.js";
+import { isPetRuleScheduleJob } from "@cjhyy/code-shell-pet/host";
 import { CronExecutionReceipts, type CronNotice } from "./execution-receipts.js";
 import { CronPeer, nodeCronPort } from "./peer.js";
 import type { CronCommand } from "./commands.js";

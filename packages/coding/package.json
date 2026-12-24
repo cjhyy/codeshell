@@ -26,6 +26,10 @@
       "types": "./dist/external-runtimes/index.d.ts",
       "import": "./dist/external-runtimes/index.js"
     },
+    "./external-runtimes/host": {
+      "types": "./dist/external-runtimes/host/index.d.ts",
+      "import": "./dist/external-runtimes/host/index.js"
+    },
     "./external-runtimes/legacy-rooms": {
       "types": "./dist/external-runtimes/legacy-rooms/index.d.ts",
       "import": "./dist/external-runtimes/legacy-rooms/index.js"
@@ -46,7 +50,7 @@
     "@cjhyy/code-shell-core": "workspace:*"
   },
   "engines": {
-    "node": ">=20.10"
+    "node": ">=22.13"
   },
   "repository": {
     "type": "git",

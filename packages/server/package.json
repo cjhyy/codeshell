@@ -76,7 +76,7 @@
     "@cjhyy/code-shell-host": "workspace:*"
   },
   "engines": {
-    "node": ">=20.10"
+    "node": ">=22.13"
   },
   "repository": {
     "type": "git",

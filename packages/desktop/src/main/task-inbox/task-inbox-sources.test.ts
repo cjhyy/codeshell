@@ -2,10 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { createPetLongTask, transitionPetLongTask } from "@cjhyy/code-shell-pet";
 import type { DiskSessionMeta } from "@cjhyy/code-shell-server/storage";
 import type { AutomationSummary } from "../automation-service.js";
-import type {
-  DesktopPetProjectionSnapshot,
-  DesktopPetSession,
-} from "../pet/pet-state-aggregator.js";
+import type { DesktopPetProjectionSnapshot, DesktopPetSession } from "@cjhyy/code-shell-pet/host";
 import {
   createTaskInboxSources,
   type TaskInboxSourcesDeps,

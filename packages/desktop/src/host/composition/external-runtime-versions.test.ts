@@ -13,9 +13,11 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HostBusinessCalls } from "./business-calls.js";
-import { ExternalRuntimeDirectory } from "./external-runtime-directory.js";
+import {
+  ExternalRuntimeDirectory,
+  findOnPath,
+} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { externalRuntimeSettingsOperation } from "./external-runtime-settings.js";
-import { findOnPath } from "../../main/external-runtime-availability.js";
 import type {
   RuntimeSettingsRequest,
   RuntimeSettingsSnapshot,

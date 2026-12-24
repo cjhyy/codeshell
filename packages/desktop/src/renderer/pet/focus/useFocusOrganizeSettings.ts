@@ -1,10 +1,10 @@
 import { useEffect, useState } from "react";
-import { normalizeExternalRuntimeModelKey } from "../../../shared/external-runtime-models";
+import { normalizeExternalRuntimeModelKey } from "@cjhyy/code-shell-core/browser/session";
 import {
   focusOrganizeFromSettings,
   type FocusOrganizeSettings,
-} from "../../../shared/focus-settings";
-import { effectiveMimiModelKey } from "../../../shared/pet-settings";
+  effectiveMimiModelKey,
+} from "@cjhyy/code-shell-pet/browser";
 import {
   focusOrganizeSettingsApi,
   type FocusOrganizeSettingsApi,

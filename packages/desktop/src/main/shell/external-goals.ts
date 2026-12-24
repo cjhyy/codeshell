@@ -1,6 +1,6 @@
 import type { BrowserWindow } from "electron";
 import type { CallShellBusiness } from "../../shared/shell-business-contracts.js";
-import { parseExternalRuntimeModelKey } from "../../shared/external-runtime-models.js";
+import { parseExternalRuntimeModelKey } from "@cjhyy/code-shell-core/browser/session";
 import { assertDesktopSessionId } from "../session-validation.js";
 import { externalPermissionMode } from "../external-runtime-renderer-start.js";
 import type { AdmitRun } from "../run-admission-client.js";
@@ -10,8 +10,9 @@ import {
   goalLeftAlone,
   isExternalGoalRequest,
   type ExternalGoalRpcHandler,
-} from "../external-runtime-goal-rpc.js";
-import type { ExternalRuntimeControl, ExternalRuntimeMirror } from "../external-runtime-control.js";
+  type ExternalRuntimeControl,
+  type ExternalRuntimeMirror,
+} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { assertOutputHistoryWriteAvailable } from "../session-output-history-lease.js";
 
 export function nativeExternalGoals(deps: {

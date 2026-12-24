@@ -3,11 +3,11 @@ import { getEventListeners } from "node:events";
 import type { BrowserWindow } from "electron";
 import type { ApprovalLogEntry } from "../shared/approval-log.js";
 import {
-  askUserApprovalRequest,
   ExternalRuntimeApprovals,
   settleWindowDecision,
   type ExternalApprovalRequest,
 } from "./external-runtime-approvals.js";
+import { askUserApprovalRequest } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 
 const question = {
   ...askUserApprovalRequest("Which in-memory option?"),

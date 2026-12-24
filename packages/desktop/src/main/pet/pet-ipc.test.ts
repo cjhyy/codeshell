@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type {
   DesktopPetProjectionEvent,
   DesktopPetProjectionSnapshot,
-} from "./pet-state-aggregator";
+} from "@cjhyy/code-shell-pet/host";
 import { registerPetIpc } from "./pet-ipc";
 
 function snapshot(): DesktopPetProjectionSnapshot {

@@ -111,7 +111,7 @@ import type { PluginMediaAvailability, PluginMediaDto } from "../shared/plugin-m
 import type { MediaPreviewRequest, MediaPreviewResult } from "../shared/media-preview";
 import type { InstalledThemePack, ThemeImportKind, ThemePickPreview } from "../shared/theme-packs";
 import type { RendererConfigurationTarget } from "../shared/renderer-configuration";
-import type { ExternalRuntimeModelEntry } from "../shared/external-runtime-models";
+import type { ExternalRuntimeModelEntry } from "@cjhyy/code-shell-core/browser/session";
 import type { ProjectAuthorityApi } from "./project-authority-types";
 import type { ProjectPanelVersionApi } from "./project-panel-version-types";
 import type {
@@ -1506,7 +1506,7 @@ export interface CodeshellApi
    *  returns the open ports (ascending). */
   /**
    * External Agent Runtimes (Codex / Claude Code), selected from the ordinary
-   * model dropdown as `codex/gpt-5.6-sol` — see shared/external-runtime-models.ts.
+   * model dropdown as `codex/gpt-5.6-sol` — see core session/external-runtime-models.ts.
    */
   runtimeSettings: import("../shared/runtime-settings.js").RuntimeSettingsApi;
   externalRuntime: Readonly<{

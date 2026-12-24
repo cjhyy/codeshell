@@ -1,6 +1,6 @@
 import type { BrowserWindow, IpcMain } from "electron";
 import type { AgentBridge } from "./agent-bridge.js";
-import type { ExternalRuntimeControl } from "./external-runtime-control.js";
+import type { ExternalRuntimeControl } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { registerActivityHistoryIpc } from "./activity-history-ipc.js";
 import { mobileSessionCommandAuthority } from "./mobile-remote/output-recovery-authority.js";
 import {

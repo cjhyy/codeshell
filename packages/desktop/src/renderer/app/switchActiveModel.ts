@@ -1,6 +1,6 @@
 import type { Dispatch, SetStateAction } from "react";
 
-import { isExternalRuntimeModelKey } from "../../shared/external-runtime-models";
+import { isExternalRuntimeModelKey } from "@cjhyy/code-shell-core/browser/session";
 import { forgetExternalRuntimeSession } from "../externalRuntimeRun";
 
 import { forgetDesktopModelChoice, noteDesktopModelChoice } from "./sessionModelRoute";

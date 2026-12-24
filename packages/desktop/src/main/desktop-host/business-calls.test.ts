@@ -7,9 +7,11 @@ import {
   claimBusinessCommit,
   type BusinessMethods,
 } from "../../host/composition/business-calls.js";
-import { storedMimiProactiveState } from "../../host/composition/mimi-proactive-state.js";
-import type { NoticeLedgerCall } from "../../shared/mimi-notice-ledger.js";
-import type { MimiProactiveChange } from "../../shared/mimi-proactive-state.js";
+import {
+  storedMimiProactiveState,
+  type NoticeLedgerCall,
+  type MimiProactiveChange,
+} from "@cjhyy/code-shell-pet/host";
 
 test("withdrawal fences a late commit but keeps acknowledged work", async () => {
   let committed = 0;

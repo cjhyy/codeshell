@@ -4,7 +4,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { useT } from "../../i18n";
-import { PET_NOTIFICATION_DIGEST_SLOTS_MAX } from "../../../shared/pet-notices";
+import { PET_NOTIFICATION_DIGEST_SLOTS_MAX } from "@cjhyy/code-shell-pet/browser";
 import { heartbeatUsage } from "./noticeRuleText";
 import {
   digestSlotsValid,

@@ -51,7 +51,7 @@ import { Label } from "@/components/ui/label";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { StarterBaseCards, type StarterBaseChoice } from "./StarterBaseCards";
 import type { RuntimeBase } from "../../shared/profile-runtime-bases";
-import type { ProfileRuntimePreference } from "../../shared/session-execution-model";
+import type { ProfileRuntimePreference } from "@cjhyy/code-shell-core/browser/session";
 import {
   DropdownMenu,
   DropdownMenuContent,

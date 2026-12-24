@@ -6,8 +6,10 @@ import type {
   PetWorkInboxUpdate,
 } from "../../preload/types";
 import React from "react";
-import { isPetFollowUpStateId } from "../../shared/pet-work-item-id";
-import type { MimiRecentExternalSession } from "../../shared/mimi-recent-sessions";
+import {
+  isPetFollowUpStateId,
+  type MimiRecentExternalSession,
+} from "@cjhyy/code-shell-pet/browser";
 import { Button } from "@/components/ui/button";
 import { useT } from "../i18n";
 import type { ModelOption } from "../chat/ModelPill";

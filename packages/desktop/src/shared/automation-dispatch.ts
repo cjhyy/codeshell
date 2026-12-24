@@ -1,7 +1,11 @@
 import type { CronJob } from "@cjhyy/code-shell-core/internal";
 import type { AutomationProfileView } from "./automation-target.js";
-import { executionRuntimeId, profileRuntimeModelKey } from "./session-execution-model.js";
-import { externalRuntimeModelKey, isBuiltinRuntimeId } from "./external-runtime-models.js";
+import {
+  executionRuntimeId,
+  profileRuntimeModelKey,
+  externalRuntimeModelKey,
+  isBuiltinRuntimeId,
+} from "@cjhyy/code-shell-core/browser/session";
 
 /**
  * Dispatch-time decision for a scheduled task's optional digital human / model.

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { PetDispatchService, type PetDispatchCommand } from "./pet-dispatch-service";
+import { PetDispatchService, type PetDispatchCommand } from "@cjhyy/code-shell-pet/host";
 import { registerPetIpc } from "./pet-ipc";
 import { PET_BEHAVIOR_PROFILE } from "@cjhyy/code-shell-pet";
 import { createPetApi } from "../../preload/pet-api";

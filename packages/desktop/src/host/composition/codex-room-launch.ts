@@ -1,13 +1,13 @@
 import {
-  createRuntimeLaunchResolver,
   prepareExternalRuntimeProvider,
-} from "../../main/external-runtime-launch.js";
+  type ExternalRuntimeDirectory,
+} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
+import { createDesktopRuntimeLaunchResolver } from "../../main/runtime-launch-environment.js";
 import {
   claudeRoomLaunch,
   codexRoomLaunch,
   type RoomExecutable,
 } from "../rooms/codex-room-launch.js";
-import type { ExternalRuntimeDirectory } from "./external-runtime-directory.js";
 
 /**
  * Rooms resolve the built-in Codex executable through the same runtime
@@ -18,7 +18,7 @@ function builtinRoomExecutable(
   kind: "codex" | "claude-code",
   directory: ExternalRuntimeDirectory,
 ): RoomExecutable {
-  const prepare = createRuntimeLaunchResolver();
+  const prepare = createDesktopRuntimeLaunchResolver();
   return async (room) => {
     const { options } = await prepareExternalRuntimeProvider(
       {

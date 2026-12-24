@@ -1,7 +1,7 @@
 import {
   createExternalMainToolDispatch,
   delegateExternalMainTools,
-} from "./external-runtime-interactive-tools.js";
+} from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 
 import { afterEach, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";

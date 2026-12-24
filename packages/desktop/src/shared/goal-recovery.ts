@@ -1,4 +1,4 @@
-import type { ExternalRuntimeGoals } from "../main/external-runtime-goals.js";
+import type { ExternalRuntimeGoals } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 
 export interface GoalRecoveryOperations {
   "goals/recent": { input: { sinceMs: number }; result: string[] };
@@ -7,7 +7,7 @@ export interface GoalRecoveryOperations {
     result: {
       topLevel: boolean;
       external: boolean;
-      attention?: import("../main/external-runtime-goal-attention.js").ExternalGoalAttention;
+      attention?: import("@cjhyy/code-shell-capability-coding/external-runtimes/host").ExternalGoalAttention;
     };
   };
   "goals/read": {

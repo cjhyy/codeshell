@@ -1,19 +1,19 @@
-import { petProfileParams, petRuntimeWorld } from "./test-utils/pet-run-world.js";
+import { petProfileParams, petRuntimeWorld } from "../../../../pet/src/host/__fixtures__/pet-run-world.js";
 import { describe, expect, test } from "bun:test";
 import { BUILTIN_CHANNEL_CAPABILITIES } from "@cjhyy/code-shell-chat";
 import { validatePetRunParams } from "@cjhyy/code-shell-pet";
 import { serializePetWorldJson } from "@cjhyy/code-shell-pet/protocol";
 import { PET_SESSIONS_READ_ACTION, sessionSelectorId } from "@cjhyy/code-shell-pet/disclosure";
 import { createPetModule, PET_MANAGER_TOOL_CATALOG } from "@cjhyy/code-shell-pet/capability";
-import type { DesktopPetProjectionSnapshot } from "./pet-state-aggregator";
 import {
+  type DesktopPetProjectionSnapshot,
   ARCHIVE_SUMMARY_MAX_LENGTH,
   boundedWorld,
   buildArchiveFallbackSummary,
   type PetDispatchOptions,
   PetDispatchService,
   stringifyBoundedPetWorld,
-} from "./pet-dispatch-service";
+} from "@cjhyy/code-shell-pet/host";
 import { taskInboxPetView } from "../task-inbox/task-inbox-pet-view";
 import { mapTaskInboxRecord } from "../task-inbox/task-inbox-mappers";
 
@@ -5063,8 +5063,10 @@ test("an admitted Mimi chat grants Sessions through the worker loopback only for
 });
 
 test("the Desktop Host and native Mimi client carry the Sessions grant over the private port", async () => {
-  const { HostedMimiDispatch } = await import("../../host/composition/mimi-dispatch.js");
+  const { HostedMimiDispatch } = await import("@cjhyy/code-shell-pet/host");
   const { NativeMimiDispatch } = await import("../desktop-host/mimi-dispatch-client.js");
+  const { mimiPrivatePeers } = await import("../../host/native-peer.js");
+  const { readSettings } = await import("../settings-service.js");
   const workerModule = createPetModule();
   const profile = workerModule.engine!.behaviorProfiles!.find(({ id }) => id === "pet")!;
   const sessions = PET_MANAGER_TOOL_CATALOG.find(
@@ -5091,6 +5093,8 @@ test("the Desktop Host and native Mimi client carry the Sessions grant over the 
     },
     async () => ({}),
     async () => [],
+    mimiPrivatePeers,
+    () => readSettings("user"),
     undefined,
     async (query) => {
       reads.push(query);

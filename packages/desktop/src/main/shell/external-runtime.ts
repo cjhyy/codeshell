@@ -11,7 +11,7 @@ import type { createDesktopHost } from "../desktop-host/main.js";
 import type { AgentBridge } from "../agent-bridge.js";
 import { getTrustCachedSync } from "../trust-store.js";
 import { getProjectStore } from "../project-store.js";
-import { resolveNoRepoCwd } from "../no-repo-cwd.js";
+import { resolveNoRepoCwd } from "@cjhyy/code-shell-core/internal";
 import {
   beginBrowserRunForSession,
   cancelBrowserRunForSession,

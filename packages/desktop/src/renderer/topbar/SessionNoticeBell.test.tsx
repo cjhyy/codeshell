@@ -3,7 +3,7 @@ import React, { act } from "react";
 import type { Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ensureMiniDom, flushMicrotasks } from "../test-utils/renderHook";
-import type { PetSessionBellState } from "../../shared/pet-notices";
+import type { PetSessionBellState } from "@cjhyy/code-shell-pet/browser";
 
 // Radix and friends bind layout effects at import time: install the DOM first.
 ensureMiniDom();

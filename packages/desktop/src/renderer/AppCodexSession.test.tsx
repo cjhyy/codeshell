@@ -7,7 +7,7 @@ import type { ModelOption } from "./chat/ModelPill";
 import type { SessionIndex } from "./transcripts";
 import { resetExternalRuntimeSessions } from "./externalRuntimeRun";
 import { compactSidebarSessions, sortSidebarSessions } from "./sidebarSessionVisibility";
-import { externalRuntimeModelEntries } from "../main/__fixtures__/external-runtime-models";
+import { externalRuntimeModelEntries } from "../../../coding/src/external-runtimes/host/__fixtures__/external-runtime-models.js";
 import { ensureMiniDom, flushMicrotasks } from "./test-utils/renderHook";
 import { stubPetSpriteAssets } from "./test-utils/stubPetSpriteAssets";
 

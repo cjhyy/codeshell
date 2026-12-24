@@ -21,7 +21,8 @@ import {
   type InputAttachmentMeta,
 } from "@cjhyy/code-shell-server/storage";
 import { buildInputAttachmentContext } from "../../../../core/src/engine/input-attachments.js";
-import { preparePetDelegationAttachments } from "./pet-delegation-attachments.js";
+import { preparePetDelegationAttachments } from "@cjhyy/code-shell-pet/host";
+import { mimiAttachmentStore } from "../shell/mimi-external-adapters.js";
 
 const png = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
@@ -55,6 +56,7 @@ describe("Mimi delegated image custody", () => {
 
   const prepare = (task: string, cwd: string, attachment: InputAttachmentMeta) =>
     preparePetDelegationAttachments({
+      store: mimiAttachmentStore,
       task,
       cwd,
       sessionId: "pet-work-target",
@@ -92,6 +94,7 @@ describe("Mimi delegated image custody", () => {
     const alias = join(root, "home-alias");
     await symlink(managerCwd, alias, "dir");
     const prepared = await preparePetDelegationAttachments({
+      store: mimiAttachmentStore,
       task: `Read ${image.path}`,
       cwd: workCwd,
       sessionId: "pet-work-target",
@@ -104,6 +107,7 @@ describe("Mimi delegated image custody", () => {
   test("leaves ordinary delegation independent of filesystem attachment storage", async () => {
     expect(
       await preparePetDelegationAttachments({
+        store: mimiAttachmentStore,
         task: "inspect code",
         cwd: "/absent",
         sessionId: "work",
@@ -113,6 +117,7 @@ describe("Mimi delegated image custody", () => {
 
   test("deduplicates the same selected image", async () => {
     const prepared = await preparePetDelegationAttachments({
+      store: mimiAttachmentStore,
       task: "inspect screenshot",
       cwd: workCwd,
       sessionId: "pet-work-target",

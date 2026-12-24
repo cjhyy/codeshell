@@ -73,9 +73,9 @@ const { ExternalRuntimeService } =
 const { inProcessControl } =
   await import("../../../packages/desktop/src/main/__fixtures__/in-process-external-runtime");
 const { ExternalRuntimeMainCallbacks } =
-  await import("../../../packages/desktop/src/main/external-runtime-main-callbacks");
+  await import("../../../packages/coding/src/external-runtimes/host/external-runtime-main-callbacks");
 const { ExternalRuntimeMirror } =
-  await import("../../../packages/desktop/src/main/external-runtime-control");
+  await import("../../../packages/coding/src/external-runtimes/host/external-runtime-control");
 const { Engine } = await import("../../../packages/core/src/engine/engine");
 const { ChatSession } = await import("../../../packages/core/src/protocol/chat-session");
 const { LLMClientBase } = await import("../../../packages/core/src/llm/client-base");

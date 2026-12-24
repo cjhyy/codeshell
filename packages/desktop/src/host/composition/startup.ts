@@ -10,7 +10,7 @@ import {
 } from "@cjhyy/code-shell-server/storage";
 import type { StateStorage } from "@cjhyy/code-shell-core/internal/storage";
 import { loadProjects } from "../../main/recents-store.js";
-import { resolveNoRepoCwd } from "../../main/no-repo-cwd.js";
+import { resolveNoRepoCwd } from "@cjhyy/code-shell-core/internal";
 import { assertDesktopSessionId } from "../../main/session-validation.js";
 import { removeLeftoverHiddenQuestions } from "./hidden-question-sweep.js";
 import { removeRetiredFocusSummary } from "./retired-focus-summary.js";

@@ -1,4 +1,11 @@
+import type {
+  BuiltinExternalRuntimeKind,
+  ExternalRuntimeKind,
+  RuntimeProtocol,
+} from "@cjhyy/code-shell-core/browser/session";
 import type { AcpProcessAdmission } from "../acp/host-execution.js";
+
+export type { BuiltinExternalRuntimeKind, ExternalRuntimeKind, RuntimeProtocol };
 
 export interface RuntimeDiscoveredModel {
   model: string;
@@ -7,16 +14,11 @@ export interface RuntimeDiscoveredModel {
   supportsImages?: boolean;
 }
 
-export type BuiltinExternalRuntimeKind = "codex" | "claude-code";
-export type ExternalRuntimeKind = BuiltinExternalRuntimeKind | "acp";
-
 export const RUNTIME_PROTOCOL_KIND = {
   "codex-app-server": "codex",
   "claude-stream-json": "claude-code",
   acp: "acp",
-} as const satisfies Record<string, ExternalRuntimeKind>;
-
-export type RuntimeProtocol = keyof typeof RUNTIME_PROTOCOL_KIND;
+} as const satisfies Record<RuntimeProtocol, ExternalRuntimeKind>;
 
 export const RUNTIME_CAPABILITIES = ["toolResultImages", "steer", "releaseIdle"] as const;
 export type RuntimeCapability = (typeof RUNTIME_CAPABILITIES)[number];

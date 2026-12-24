@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { PetDispatchService } from "../pet/pet-dispatch-service.js";
+import { PetDispatchService } from "@cjhyy/code-shell-pet/host";
 import { taskInboxPetView, type TaskInboxPetViewOptions } from "./task-inbox-pet-view.js";
 import type { TaskInboxRecordV1, TaskInboxSnapshot } from "./task-inbox-types.js";
 

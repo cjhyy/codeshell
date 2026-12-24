@@ -96,8 +96,7 @@ export function hubSqliteUnavailable(
     ". " +
     "Start the Hub with Node.js 22.13+ or 23.4+ (built-in node:sqlite" +
     (disabled ? "; remove --no-experimental-sqlite" : "") +
-    ") or with Bun. " +
-    "Other code-shell-serve modes and packages keep their Node.js 20.10+ support."
+    ") or with Bun."
   );
 }
 

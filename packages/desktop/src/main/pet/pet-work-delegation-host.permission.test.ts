@@ -1,6 +1,14 @@
 import { describe, expect, test } from "bun:test";
-import type { PetDelegatedEnginePermissionMode } from "../../shared/pet-settings";
-import { PetWorkDelegationHost } from "./pet-work-delegation-host";
+import type { PetDelegatedEnginePermissionMode } from "@cjhyy/code-shell-pet/browser";
+import { PetWorkDelegationHost } from "@cjhyy/code-shell-pet/host";
+import { injectMobileRunAndAwaitAcceptance } from "@cjhyy/code-shell-server/mobile-remote";
+import { mimiAttachmentStore } from "../shell/mimi-external-adapters.js";
+
+/** The Desktop services every host here is built with. */
+const hostServices = {
+  injectRun: injectMobileRunAndAwaitAcceptance,
+  attachments: mimiAttachmentStore,
+};
 
 function acceptingBridge() {
   const lines: string[] = [];
@@ -41,7 +49,11 @@ const request = (id: string) => ({
 describe("PetWorkDelegationHost permission mode", () => {
   test("defaults to ask (engine default) when no setting resolver is wired", async () => {
     const fake = acceptingBridge();
-    const host = new PetWorkDelegationHost({ bridge: fake.bridge, noWorkspaceCwd: "/unused" });
+    const host = new PetWorkDelegationHost({
+      ...hostServices,
+      bridge: fake.bridge,
+      noWorkspaceCwd: "/unused",
+    });
     await host.start(request("none"));
     expect(JSON.parse(fake.lines[0]!).params.permissionMode).toBe("default");
   });
@@ -55,6 +67,7 @@ describe("PetWorkDelegationHost permission mode", () => {
     const fake = acceptingBridge();
     const asked: unknown[] = [];
     const host = new PetWorkDelegationHost({
+      ...hostServices,
       bridge: fake.bridge,
       noWorkspaceCwd: "/unused",
       permissionMode: async (input) => {
@@ -76,6 +89,7 @@ describe("PetWorkDelegationHost permission mode", () => {
     const fake = acceptingBridge();
     const runs: Array<Record<string, unknown>> = [];
     const host = new PetWorkDelegationHost({
+      ...hostServices,
       bridge: fake.bridge,
       noWorkspaceCwd: "/unused",
       permissionMode: async () => mode,
@@ -96,6 +110,7 @@ describe("PetWorkDelegationHost permission mode", () => {
     const fake = acceptingBridge();
     let current: PetDelegatedEnginePermissionMode = "default";
     const host = new PetWorkDelegationHost({
+      ...hostServices,
       bridge: fake.bridge,
       noWorkspaceCwd: "/unused",
       permissionMode: async () => current,
