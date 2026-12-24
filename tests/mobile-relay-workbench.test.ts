@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { claimNativeRelay, resumeNativeRelay } from "../apps/mobile/src/relay-session";
+import { classifyReclaimFailure } from "../apps/mobile/src/remembered-reclaim";
 import { accountRelayBootstrap } from "../packages/web/src/lib/accountRelayBootstrap";
 
 const host = {
@@ -88,7 +89,7 @@ describe("native account workbench entry", () => {
       path === "/__relay/session/resume" ? granted() : other.request(path, init)) as typeof fetch;
     expect(await resumeNativeRelay(host, elsewhere, signal)).toBeUndefined();
     // A computer that is restarting must not cost the phone its identity.
-    for (const status of [429, 503])
+    for (const status of [408, 429, 503])
       await expect(
         resumeNativeRelay(
           host,
@@ -100,6 +101,12 @@ describe("native account workbench entry", () => {
       throw new TypeError("Network request failed");
     }) as unknown as typeof fetch;
     await expect(resumeNativeRelay(host, offline, signal)).rejects.toThrow();
+    // expo/fetch, which the phone uses, reports the same with an Error of its own.
+    const native = (async () => {
+      throw new Error("fetch failed: The network connection was lost.");
+    }) as unknown as typeof fetch;
+    const lost = await resumeNativeRelay(host, native, signal).catch((error) => error);
+    expect(classifyReclaimFailure(lost)).toMatchObject({ outcome: "transient" });
   });
 
   test("rejects another origin before sending a ticket", async () => {

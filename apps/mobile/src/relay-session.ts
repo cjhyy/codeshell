@@ -57,10 +57,16 @@ export async function resumeNativeRelay(
     return await exchange(host, await post("/__relay/session/resume", {}), post);
   } catch (error) {
     signal.throwIfAborted();
-    // fetch reports an unreachable network as a TypeError.
-    const status = error instanceof RelayClaimError ? (error.status ?? 0) : 0;
-    if (error instanceof TypeError || status === 429 || status >= 500) throw error;
-    return undefined;
+    // An answer that is no grant, or a definite refusal.
+    if (error instanceof SyntaxError) return undefined;
+    if (error instanceof RelayClaimError) {
+      const { status } = error;
+      if (status === undefined || (status < 500 && status !== 408 && status !== 429))
+        return undefined;
+      if (status !== 408) throw error;
+    }
+    // Each fetch names an unreachable network differently; status 0 means the same everywhere.
+    throw new RelayClaimError(phoneText("computerOpenFailed"), 0);
   }
 }
 
