@@ -134,8 +134,8 @@ test("real desktop input admission and reservations keep the original operation 
   expect(dispatched).toEqual(["native", "external"]);
 });
 
-test.each(["unowned", "shared-native", "shared-external"] as const)(
-  "%s: a spectator keeps the live read and can submit the queued input once after release",
+test.each(["unowned", "other-native", "other-external"] as const)(
+  "%s: a window reads, steers, stops and sends in a Session it does not own",
   async (kind) => {
     const { installDesktopSessions } = await import("../renderer/session-connection.js");
     const f = await fixture();
@@ -143,7 +143,7 @@ test.each(["unowned", "shared-native", "shared-external"] as const)(
     const runId = "other-run";
     const journal = f.turn(runId, "first", false);
     const dispatched: unknown[] = [];
-    let external = kind === "shared-external";
+    let external = kind === "other-external";
     const { server } = f.endpoints(
       {
         ...f.adapter,
@@ -170,10 +170,7 @@ test.each(["unowned", "shared-native", "shared-external"] as const)(
         append: async () => { dispatched.push("external append"); return "inserted"; },
       },
     );
-    if (kind !== "unowned") {
-      server.setStreamView(sessionId, true);
-      server.setOwner(sessionId, 9);
-    }
+    if (kind !== "unowned") server.setOwner(sessionId, 9);
     const host = new DesktopHostClient();
     cleanup.push(() => host.disconnect("unavailable"));
     const owner = installDesktopSessions(
@@ -191,24 +188,14 @@ test.each(["unowned", "shared-native", "shared-external"] as const)(
     const action = {
       kind: "append", inputId: "queued", id: "draft", expectedRunId: runId, text: "next",
     } as const;
-    expect(await client.control(sessionId, action)).toEqual({ kind: "queued", turnId: runId });
-    expect(await client.control(sessionId, { ...action, inputId: "late", expectedRunId: "old" }))
-      .toEqual({ kind: "stale" });
-    // Stop works from every window; interrupt-and-send needs the one that sends next.
-    expect(await client.control(sessionId, { kind: "stop", expectedRunId: runId }))
-      .toMatchObject({ kind: "completed", value: { stopped: true } });
-    if (kind !== "unowned") {
-      const redirect = { kind: "stop", expectedRunId: runId, keepGoal: true } as const;
-      const denial = await client.control(sessionId, redirect).catch(e => e);
-      expect(denial.code).toBe(-32010);
-    }
+    // Core takes the text into the running turn; this runtime has no append and queues it.
+    expect(await client.control(sessionId, action))
+      .toEqual({ kind: external ? "queued" : "pending", turnId: runId });
+    for (const keepGoal of [undefined, true])
+      expect(await client.control(sessionId, { kind: "stop", expectedRunId: runId, keepGoal }))
+        .toMatchObject({ kind: "completed", value: { stopped: true } });
     expect(await client.control(sessionId, { kind: "withdraw", id: action.id }))
-      .toEqual({ kind: "unsupported" });
-    if (kind !== "unowned") {
-      // A shared view grants neither Goal control nor a command fallback.
-      const denial = await client.control(sessionId, { kind: "goalGet" }).catch(e => e);
-      expect(denial.code).toBe(-32010);
-    }
+      .toMatchObject({ kind: external ? "unsupported" : "completed" });
     expect(client.isRevoked(sessionId)).toBe(false);
     expect((await view.listTurns()).data[0]?.turnId).toBe(runId);
     expect(dispatched).toEqual([]);
@@ -227,17 +214,6 @@ test.each(["unowned", "shared-native", "shared-external"] as const)(
     const queue = new SessionQueue(client, sessionId, () => {});
     cleanup.push(() => queue.close());
     await queue.enqueue({ id: action.id, inputId: action.inputId, text: action.text });
-    if (kind !== "unowned") {
-      // A shared window may see and arrange pending text. It must not take
-      // a delivery token that would immediately fail submission admission.
-      expect(await queue.claim(action.id, "send").catch(e => e)).toMatchObject({ code: -32010 });
-      await queue.refresh();
-      expect(queue.state?.items[0]?.status).toBe("queued");
-      expect(client.isRevoked(sessionId)).toBe(false);
-      expect(dispatched).toEqual([]);
-    }
-    server.setOwner(sessionId, null);
-    server.setStreamView(sessionId, false);
     const resolve = await queue.claim(action.id, "send");
     const next = {
       ...f.scope, operationId: "submit", inputId: action.inputId,
@@ -250,7 +226,7 @@ test.each(["unowned", "shared-native", "shared-external"] as const)(
     await resolve("delivered").catch(() => queue.refresh());
     expect(queue.state?.items).toEqual([]);
 
-    server.setOwner(sessionId, 9); // Another window owns it; this one keeps reading.
+    server.setOwner(sessionId, 7); // Yet another window sends next; this one keeps reading.
     expect((await view.listTurns()).data.length).toBeGreaterThan(0);
     expect(client.isRevoked(sessionId)).toBe(false);
     server.setDeleting(sessionId, true);
@@ -259,85 +235,6 @@ test.each(["unowned", "shared-native", "shared-external"] as const)(
     await expect(client.open(sessionId)).rejects.toThrow();
   },
 );
-
-test.each(["recovered", "busy", "revoked"] as const)(
-  "spectator append retries only the busy history read (%s)",
-  async (mode) => {
-    const f = await fixture();
-    const { sessionId } = f.scope;
-    f.turn("prior", "active", false);
-    let reads = 0;
-    const { server, desktop } = f.endpoints({
-      ...f.adapter,
-      async readHistory(command) {
-        if (command.read === "sessions/open") {
-          reads++;
-          if (mode === "revoked" && reads === 2) server.setStreamView(sessionId, false);
-          if (reads === 1 || mode === "busy")
-            return { status: "sourceFailed", cause: "busy" } as Awaited<
-              ReturnType<typeof f.adapter.readHistory<typeof command>>
-            >;
-        }
-        return f.adapter.readHistory(command);
-      },
-    }, true, true, undefined, undefined, {
-      hostId: f.adapter.hostId,
-      workspace: (_target, _ctx, read) => read(f.main),
-      descriptor: () => undefined,
-      view: () => undefined,
-    });
-    server.setOwner(sessionId, 9);
-    server.setStreamView(sessionId, true);
-    expect(await desktop("initialize", hello)).toHaveProperty("result");
-    const reply = await desktop("session-v2/sessions/control", {
-      ...f.address,
-      action: { kind: "append", expectedRunId: "prior", inputId: "m", id: "draft", text: "next" },
-    });
-    if (mode === "recovered") expect(reply).toEqual({ result: { kind: "queued", turnId: "prior" } });
-    else expect(reply).toMatchObject({ error: { code: mode === "busy" ? -32012 : -32010 } });
-    expect(reads).toBe(mode === "busy" ? 4 : 2);
-    expect(f.calls.legacy).toBe(0);
-  },
-);
-
-test("deleting the Session during an append check cannot return queued or acquire ownership", async () => {
-  const f = await fixture();
-  const { sessionId } = f.scope;
-  f.turn("prior", "active", false);
-  const entered = Promise.withResolvers<void>();
-  const release = Promise.withResolvers<void>();
-  const { server, desktop } = f.endpoints({
-    ...f.adapter,
-    async readHistory(command) {
-      entered.resolve();
-      await release.promise;
-      return f.adapter.readHistory(command);
-    },
-  }, true, true, undefined, undefined, {
-    hostId: f.adapter.hostId,
-    workspace: (_target, _ctx, read) => read(f.main),
-    descriptor: () => undefined,
-    view: () => undefined,
-  });
-  server.setOwner(sessionId, 9);
-  const method = "session-v2/sessions/control";
-  const params = {
-    ...f.address,
-    action: { kind: "append", expectedRunId: "prior", inputId: "m", id: "draft", text: "hello" },
-  };
-  expect(await desktop("initialize", hello)).toHaveProperty("result");
-  const pending = desktop(method, params);
-  try {
-    await entered.promise;
-    server.setDeleting(sessionId, true);
-    expect(await pending).toMatchObject({ error: { code: -32010 } });
-  } finally {
-    release.resolve();
-  }
-  server.setDeleting(sessionId, false);
-  expect(await desktop("session-v2/sessions/open", f.address)).toHaveProperty("result");
-  expect(f.calls.legacy).toBe(0);
-});
 
 test("the production Host drains a full ACK window and restores both watches on the same MessagePort", async () => {
   const { installDesktopSessions } = await import("../renderer/session-connection.js");

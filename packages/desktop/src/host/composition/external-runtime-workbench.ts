@@ -23,7 +23,7 @@ export function externalRuntimeWorkbench(
   const inOrder: typeof live = (method, params, ctx) => {
     const sessionId = params.sessionId as string;
     // Interrupt is fenced by the lifecycle only after it verifies the run.
-    if (!ctx.historical && method === "external/stop") commands.stop(sessionId);
+    if (method === "external/stop") commands.stop(sessionId);
     if (method !== "external/send" || ctx.progress) return live(method, params, ctx);
     const run = commands.run(sessionId, (slot) =>
       live(
@@ -49,12 +49,7 @@ export function externalRuntimeWorkbench(
     externalRendererMethods.map((method) => [
       method,
       {
-        admission:
-          method === "external/start" || method === "external/stop"
-            ? "external-lifecycle"
-            : method === "external/interrupt"
-              ? "control"
-              : true,
+        admission: true,
         sessionId(params) {
           if (!isDesktopSessionId(params?.sessionId))
             throw new InvalidParams("A valid sessionId is required");
@@ -62,7 +57,8 @@ export function externalRuntimeWorkbench(
         },
         async run(ctx, params) {
           ctx.assertCurrent();
-          if (method === "external/interrupt" && ctx.historical) {
+          // Start and `submitInput` prove a registered Session themselves; it may be new.
+          if (method !== "external/start" && !ctx.progress && ctx.historical) {
             if (!(await visible(params!.sessionId as string))) throw new HostRevokedError();
             ctx.assertCurrent();
           }

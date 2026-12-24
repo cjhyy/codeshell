@@ -340,7 +340,7 @@ export class ExternalRuntimeLifecycle {
     callerWebContentsId?: number,
     required?: { modelKey: string; permissionMode: string },
   ): boolean {
-    this.assertOwner(sessionId, callerWebContentsId);
+    this.assertWindow(callerWebContentsId);
     const entry = this.sessions.get(sessionId);
     return (
       !!entry &&
@@ -355,13 +355,13 @@ export class ExternalRuntimeLifecycle {
   }
 
   getGoal(sessionId: string, callerWebContentsId?: number) {
-    this.assertOwner(sessionId, callerWebContentsId);
+    this.assertWindow(callerWebContentsId);
     return this.goals.get(sessionId);
   }
 
   async updateGoal(sessionId: string, patch: ExternalGoalUpdate, callerWebContentsId?: number) {
     this.deps.captureHistoryWrite(sessionId);
-    this.assertOwner(sessionId, callerWebContentsId);
+    this.assertWindow(callerWebContentsId);
     const entry = this.sessions.get(sessionId);
     if (patch.paused === false && !this.canResumeGoal(sessionId, callerWebContentsId)) {
       throw new Error("Resume requires the owning external runtime to be started first");
@@ -415,7 +415,7 @@ export class ExternalRuntimeLifecycle {
     callerWebContentsId?: number,
   ) {
     this.deps.captureHistoryWrite(sessionId);
-    this.assertOwner(sessionId, callerWebContentsId);
+    this.assertWindow(callerWebContentsId);
     const run = this.goals.running(sessionId);
     const result = this.goals.delete(sessionId, expected);
     if (result.cleared && run) {
@@ -430,7 +430,7 @@ export class ExternalRuntimeLifecycle {
 
   extendGoal(sessionId: string, extension: ExternalGoalExtension, callerWebContentsId?: number) {
     this.deps.captureHistoryWrite(sessionId);
-    this.assertOwner(sessionId, callerWebContentsId);
+    this.assertWindow(callerWebContentsId);
     return this.goals.extend(sessionId, extension);
   }
 
@@ -443,7 +443,7 @@ export class ExternalRuntimeLifecycle {
   isCompatible(request: ExternalRuntimeStartRequest): boolean {
     if (this.ownerClosed(request)) return false;
     const ownerId = request.ownerWebContentsId;
-    this.assertOwner(request.sessionId, ownerId);
+    this.assertWindow(ownerId);
     const entry = this.sessions.get(request.sessionId);
     return (
       entry !== undefined &&
@@ -471,6 +471,13 @@ export class ExternalRuntimeLifecycle {
     return id !== undefined && this.deps.ownerAlive?.(id) === false;
   }
 
+  /** Any window may act on a Session it can see; the Host checks that. A closed one may not. */
+  private assertWindow(callerWebContentsId?: number): void {
+    if (callerWebContentsId !== undefined && this.deps.ownerAlive?.(callerWebContentsId) === false)
+      throw new Error("external runtime owner window is closed");
+  }
+
+  /** Moving its workspace or repairing its record stays with the window running it. */
   private assertOwner(sessionId: string, callerWebContentsId?: number): void {
     if (callerWebContentsId === undefined) return; // trusted main-process caller
     const entry = this.sessions.get(sessionId) ?? this.retainedBackgroundOwners.get(sessionId);
@@ -804,7 +811,7 @@ export class ExternalRuntimeLifecycle {
     const { turnInput } = normalizeExternalSubmission(input);
     if (!turnInput.clientMessageId) return undefined;
     await this.authorizeStart(request.startAuthority);
-    this.assertOwner(sessionId, ownerWebContentsId);
+    this.assertWindow(ownerWebContentsId);
     this.workspaceMutations.assertAvailable(sessionId);
     if (!this.isEnabled() || this.ownerClosed(request))
       throw new Error("External runtime authority is unavailable");
@@ -924,7 +931,7 @@ export class ExternalRuntimeLifecycle {
       throw new Error(`external runtime owner window is closed: ${request.sessionId}`);
     }
     const ownerId = request.ownerWebContentsId;
-    this.assertOwner(request.sessionId, ownerId);
+    this.assertWindow(ownerId);
     const entry = this.sessions.get(request.sessionId);
     // A faulted runtime is never reused: the caller has already been told its
     // turn failed and dropped its own binding expecting the next start to
@@ -993,7 +1000,7 @@ export class ExternalRuntimeLifecycle {
     }
 
     const ownerId = request.ownerWebContentsId;
-    this.assertOwner(request.sessionId, ownerId);
+    this.assertWindow(ownerId);
 
     let authority: ExternalRuntimeAuthority;
     try {
@@ -1655,7 +1662,7 @@ export class ExternalRuntimeLifecycle {
     // Someone's message (typed, or passed on by Mimi) must not wait out a Goal run.
     if (!turnInput.injected && this.goals.running(sessionId)) {
       try {
-        this.assertOwner(sessionId, callerWebContentsId);
+        this.assertWindow(callerWebContentsId);
         this.yieldGoalToUser(sessionId);
       } catch {
         /* submit() reports the ownership failure. */
@@ -1678,7 +1685,7 @@ export class ExternalRuntimeLifecycle {
         assertQueuedCurrent?.();
         this.workspaceMutations.assertAvailable(sessionId);
         this.deps.captureHistoryWrite(sessionId);
-        this.assertOwner(sessionId, callerWebContentsId);
+        this.assertWindow(callerWebContentsId);
         const current = this.sessions.get(sessionId);
         if (
           current?.submissionTarget !== submissionTarget ||
@@ -1755,7 +1762,7 @@ export class ExternalRuntimeLifecycle {
       await this.lifecycleTails.get(sessionId);
     this.workspaceMutations.assertAvailable(sessionId);
     this.deps.captureHistoryWrite(sessionId);
-    this.assertOwner(sessionId, callerWebContentsId);
+    this.assertWindow(callerWebContentsId);
     const entry = this.sessions.get(sessionId);
     if (expectedTarget !== undefined && entry?.submissionTarget !== expectedTarget)
       throw externalTargetChanged();
@@ -1823,7 +1830,7 @@ export class ExternalRuntimeLifecycle {
           toolPresets: this.toolPresets,
           isCurrent: () => this.sessions.get(sessionId) === entry,
           assertWorkspaceAvailable: () => this.workspaceMutations.assertAvailable(sessionId),
-          assertOwner: this.assertOwner.bind(this),
+          assertWindow: this.assertWindow.bind(this),
           runtimeAdmissionCurrent: this.runtimeAdmissionCurrent.bind(this),
           authorityStillCurrent: this.authorityStillCurrent.bind(this),
           stopRuntime: () => this.stop(sessionId),
@@ -1984,7 +1991,7 @@ export class ExternalRuntimeLifecycle {
     deviceId?: string,
     reservation?: { token: string; handedOff(): void },
   ): boolean {
-    this.assertOwner(sessionId, ownerId);
+    this.assertWindow(ownerId);
     this.workspaceMutations.assertAvailable(sessionId);
     this.deps.captureHistoryWrite(sessionId);
     const entry = this.sessions.get(sessionId);
@@ -2054,7 +2061,7 @@ export class ExternalRuntimeLifecycle {
   }
 
   async append(sessionId: string, owner: number, input: Parameters<NonNullable<ExternalRuntimeSession["append"]>>[0]) {
-    this.assertOwner(sessionId, owner);
+    this.assertWindow(owner);
     this.workspaceMutations.assertAvailable(sessionId);
     this.deps.captureHistoryWrite(sessionId);
     const entry = this.sessions.get(sessionId);
@@ -2072,7 +2079,7 @@ export class ExternalRuntimeLifecycle {
 
   /** Let queued user input in after the current provider turn; see `yieldAfterTurn`. */
   yieldGoal(sessionId: string, callerWebContentsId?: number): boolean {
-    this.assertOwner(sessionId, callerWebContentsId);
+    this.assertWindow(callerWebContentsId);
     return this.yieldGoalToUser(sessionId);
   }
 
@@ -2117,7 +2124,7 @@ export class ExternalRuntimeLifecycle {
     keepGoal: boolean,
     delegated = false,
   ): Promise<void> {
-    this.assertOwner(sessionId, callerWebContentsId);
+    this.assertWindow(callerWebContentsId);
     const entry = this.sessions.get(sessionId);
     if (
       expected &&
@@ -2134,7 +2141,7 @@ export class ExternalRuntimeLifecycle {
       const runId = entry?.recorder.outputRunId;
       const providerTurn = entry?.providerTurn;
       await interrupted;
-      this.assertOwner(sessionId, callerWebContentsId);
+      this.assertWindow(callerWebContentsId);
       if (
         this.sessions.get(sessionId) !== entry ||
         entry?.recorder.outputRunId !== runId ||
@@ -2264,11 +2271,7 @@ export class ExternalRuntimeLifecycle {
 
   async stop(sessionId: string, callerWebContentsId?: number): Promise<void> {
     await this.enqueueLifecycle(sessionId, () => {
-      // Ownership must be checked after earlier lifecycle work has settled. A
-      // renderer can enqueue stop() while start() is awaiting provider startup,
-      // before the new entry is visible in `sessions`; checking only at call
-      // time would let that queued request close another window's fresh runtime.
-      this.assertOwner(sessionId, callerWebContentsId);
+      this.assertWindow(callerWebContentsId);
       const entry = this.sessions.get(sessionId);
       if (entry) this.cancelQueuedTurns(sessionId, entry);
       return this.stopExclusive(sessionId);

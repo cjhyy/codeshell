@@ -123,21 +123,18 @@ export class ExternalRuntimeMirror {
       .map(([id]) => id);
   }
 
-  getCwd(sessionId: string, callerWebContentsId?: number): string | undefined {
-    this.assertOwner(sessionId, callerWebContentsId);
+  getCwd(sessionId: string): string | undefined {
     const view = this.views.get(sessionId);
     return view?.live ? view.cwd : undefined;
   }
 
-  canResumeGoal(sessionId: string, callerWebContentsId?: number): boolean {
-    this.assertOwner(sessionId, callerWebContentsId);
+  canResumeGoal(sessionId: string): boolean {
     const view = this.views.get(sessionId);
     return !!view?.live && view.active && !view.faulted && view.goalToolsAvailable;
   }
 
   /** The last Goal summary published for a session this process has seen. */
-  liveGoal(sessionId: string, callerWebContentsId?: number): unknown {
-    this.assertOwner(sessionId, callerWebContentsId);
+  liveGoal(sessionId: string): unknown {
     return this.views.get(sessionId)?.goal;
   }
 

@@ -1,4 +1,3 @@
-import { workRuntimeInput } from "./work-input-fields.js";
 import { DesktopSessionRuntime, type RuntimeBindings } from "./session-runtime.js";
 import type { StreamEvent } from "@cjhyy/code-shell-core";
 import type { OutputPublication } from "./stored-output.js";
@@ -57,8 +56,8 @@ interface HostPort {
 export interface DesktopHostMethod {
   /** Allows an unowned row only when run verifies current, visible disk history. */
   readonly historyRead?: "output" | "operation" | "session-v2";
-  /** `control`: a person answers or stops a Session, from any window that sees it. */
-  readonly admission?: boolean | "external-lifecycle" | "control";
+  /** A person acts on a Session, from any window that sees it. */
+  readonly admission?: boolean;
   /** A session-scoped method derives its scope from its validated arguments. */
   sessionId?(params: RpcRequest["params"]): string | undefined;
   /** Configuration views can be user/project-scoped or refer to a session. */
@@ -231,7 +230,7 @@ export class DesktopHostServer {
     },
     bindings?: RuntimeBindings,
   ) {
-    this.runtime = new DesktopSessionRuntime(methods, bindings, sessionV2);
+    this.runtime = new DesktopSessionRuntime(methods, bindings);
   }
 
   async dispatchSessionInput(
@@ -503,7 +502,7 @@ export class DesktopHostServer {
     const guard = sessionId
       ? connection.authority.captureHistoryRead(
           sessionId,
-          handler.admission === true ? "admission" : handler.admission || handler.historyRead,
+          handler.admission ? "admission" : handler.historyRead,
         )
       : connection.authority.capture();
     const request = { method, startedAt: performance.now() };
@@ -528,10 +527,10 @@ export class DesktopHostServer {
     }
   }
 
-  setOwner(sessionId: string, owner: number | null, externalRelease = false): void {
+  setOwner(sessionId: string, owner: number | null): void {
     if (owner !== null && owner !== this.sessions.owner(sessionId))
       this.revokeMobileRuns(sessionId);
-    this.sessions.setOwner(sessionId, owner, externalRelease);
+    this.sessions.setOwner(sessionId, owner);
     this.notifySessionV2Revocation(sessionId);
     this.rejectRevoked();
   }
@@ -868,10 +867,7 @@ export class DesktopHostServer {
     // Only the agent commands report where a failure happened. Session v2
     // input has its own durable receipt and keeps its replies unchanged.
     const delivery: CommandDelivery | undefined =
-      (handler.admission === true || handler.admission === "control") &&
-      isDesktopAgentMethod(method)
-        ? { sent: false }
-        : undefined;
+      handler.admission === true && isDesktopAgentMethod(method) ? { sent: false } : undefined;
     try {
       const sessionId = handler.sessionId?.(params) ?? handler.optionalSessionId?.(params);
       if (
@@ -880,29 +876,15 @@ export class DesktopHostServer {
         (typeof sessionId !== "string" || !sessionId)
       )
         throw new InvalidParams();
-      // A reserved start may replace the same window's previous runtime.
-      // Only such submissions can cross its single Main-attributed release.
-      const replacing = method === "session-v2/sessions/submitInput" &&
-        ((params?.channel === "external" && !!(params.input as { startup?: unknown })?.startup) ||
-         (params?.channel === "work" && !!params.input &&
-          workRuntimeInput(params.input as Record<string, unknown>).channel === "external"));
-      // A window watching another producer has read access only. Decide
-      // before admission, never reinterpret a failed dispatch as unsent.
-      const spectator = sessionId && this.runtime.isTurnControl(method, params) &&
-        !this.sessions.allows(sessionId, authority.identity.webContentsId);
-      // A shared view can arrange a draft or offer it to the current turn.
-      // Taking it for a new submission requires that window's admission.
+      // Taking a queued draft for submission is a command; arranging it is not.
       const queueAction = method === directoryMethods.queue
         ? params?.action as { kind?: string; mode?: string } : undefined;
       const claiming = queueAction?.kind === "claim" && queueAction.mode === "send";
-      guard = spectator
-        ? { ...authority.captureHistoryRead(sessionId, "session-v2"), readOnlyTurn: true }
-        : (handler.historyRead || handler.admission) && sessionId
+      guard =
+        (handler.historyRead || handler.admission) && sessionId
           ? authority.captureHistoryRead(
               sessionId,
-              replacing ? "external-lifecycle" :
-                this.runtime.isStop(method, params) ? "control" :
-                handler.admission === true || claiming ? "admission" : handler.admission || handler.historyRead,
+              handler.admission || claiming ? "admission" : handler.historyRead,
             )
           : authority.capture(sessionId);
       pending.set(id, { guard, method, startedAt: performance.now(), delivery });

@@ -87,7 +87,7 @@ export class DesktopHostSupervisor {
     }
   >();
   private readonly fileHistoryGuards = new Map<AbortController, string>();
-  private readonly goalGuards = new Map<AbortController, { id: string; ownerId: number }>();
+  private readonly goalGuards = new Map<AbortController, string>();
   private readonly reviewGuards = new Map<AbortController, string>();
   private readonly deleting = new Set<string>();
   private readonly streamViews = new Set<string>();
@@ -566,26 +566,18 @@ export class DesktopHostSupervisor {
     guards.set(guard, sessionId);
     return { signal: guard.signal, release: () => guards.delete(guard) };
   }
-  watchGoalOwner(id: string, ownerId: number) {
-    const owner = this.owners.get(id);
-    if (
-      !this.ready ||
-      this.stopped ||
-      this.deleting.has(id) ||
-      (owner !== undefined && owner !== ownerId) ||
-      this.goalGuards.size >= 128
-    )
-      throw Error("Goal owner unavailable");
+  /** Any window may change a Goal; only deletion or the Host's exit withdraws it. */
+  watchGoal(id: string) {
+    if (!this.ready || this.stopped || this.deleting.has(id) || this.goalGuards.size >= 128)
+      throw Error("Goal unavailable");
     const guard = new AbortController();
-    this.goalGuards.set(guard, { id, ownerId });
+    this.goalGuards.set(guard, id);
     return { signal: guard.signal, release: () => this.goalGuards.delete(guard) };
   }
 
-  private invalidateGoalOwners(id?: string, nextOwner?: number | null) {
-    for (const [guard, lease] of this.goalGuards) {
-      if (id !== undefined && lease.id !== id) continue;
-      // Starting a cold Goal legitimately claims the unowned Session for this caller.
-      if (id !== undefined && !this.owners.has(id) && nextOwner === lease.ownerId) continue;
+  private invalidateGoals(id?: string) {
+    for (const [guard, sessionId] of this.goalGuards) {
+      if (id !== undefined && sessionId !== id) continue;
       this.goalGuards.delete(guard);
       guard.abort();
     }
@@ -601,7 +593,7 @@ export class DesktopHostSupervisor {
   }
 
   private rejectReads(): void {
-    this.invalidateGoalOwners();
+    this.invalidateGoals();
     this.invalidateReviews();
     for (const read of this.reads.values()) {
       clearTimeout(read.timeout);
@@ -611,9 +603,8 @@ export class DesktopHostSupervisor {
     this.generation.abort();
   }
 
-  setOwner(sessionId: string, webContentsId: number | null, externalRelease = false): void {
+  setOwner(sessionId: string, webContentsId: number | null): void {
     if ((this.owners.get(sessionId) ?? null) === webContentsId) return;
-    this.invalidateGoalOwners(sessionId, webContentsId);
     this.invalidateReviews(sessionId);
     if (webContentsId === null) this.owners.delete(sessionId);
     else this.owners.set(sessionId, webContentsId);
@@ -621,7 +612,6 @@ export class DesktopHostSupervisor {
       type: "owner",
       sessionId,
       webContentsId,
-      ...(externalRelease && webContentsId === null ? { externalRelease: true as const } : {}),
     });
   }
 
@@ -634,7 +624,7 @@ export class DesktopHostSupervisor {
 
   setDeleting(sessionId: string, deleting: boolean): void {
     if (this.deleting.has(sessionId) === deleting) return;
-    this.invalidateGoalOwners(sessionId);
+    this.invalidateGoals(sessionId);
     this.invalidateReviews(sessionId);
     if (deleting) this.deleting.add(sessionId);
     else this.deleting.delete(sessionId);

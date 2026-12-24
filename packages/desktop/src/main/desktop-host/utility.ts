@@ -1474,7 +1474,7 @@ parent.on("message", ({ data, ports }) => {
       server.revoke(data.identity);
       break;
     case "owner":
-      server.setOwner(data.sessionId, data.webContentsId, data.externalRelease);
+      server.setOwner(data.sessionId, data.webContentsId);
       break;
     case "deleting":
       if (data.deleting) approvals.forgetSession(data.sessionId);

@@ -145,9 +145,9 @@ export function serveExternalRuntimeControl(
         owner.answerRunningGoal(id, key, answer, caller, messageId),
     }),
     externalRuntimeMirror: {
-      getCwd(id, caller) {
+      getCwd(id) {
         const view = owner.view(id);
-        return view?.live && view.ownerWebContentsId === caller ? view.cwd : undefined;
+        return view?.live ? view.cwd : undefined;
       },
       hasSession: (id) => owner.view(id)?.live === true,
       captureActiveRun(id) {
@@ -160,8 +160,8 @@ export function serveExternalRuntimeControl(
   });
   const goalHandler = createExternalGoalRpcHandler({
     isExternalSession: (id) => owner.view(id)?.live === true,
-    authorize: (id, caller) => {
-      if (owner.view(id)?.ownerWebContentsId !== caller) throw Error("External Goal owner changed");
+    authorize: (id) => {
+      if (!owner.view(id)?.live) throw Error("External Goal runtime changed");
     },
     prepareResume: async (id, caller) => {
       if (!owner.canResumeGoal(id, caller)) throw Error("External Goal runtime changed");

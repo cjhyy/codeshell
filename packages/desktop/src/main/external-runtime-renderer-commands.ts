@@ -92,7 +92,7 @@ export function createExternalRendererCommands(deps: {
         }
         // The service owns the canonical cwd; use the renderer payload only for
         // turn content, never to retarget an existing runtime.
-        const entryCwd = deps.externalRuntimeMirror.getCwd(sessionId, ownerId);
+        const entryCwd = deps.externalRuntimeMirror.getCwd(sessionId);
         if (!entryCwd) throw new Error("external runtime session has no authorized project");
         const attachments: ExternalRuntimeAttachment[] = await Promise.all(
           attachmentValues.map(async (value) => {
@@ -233,10 +233,9 @@ export function createExternalRendererCommands(deps: {
           expected = deps.externalRuntimeMirror.captureActiveRun(sessionId);
           if (!expected || expected.runId !== expectedRunId) return { handled: true, stopped: false };
         }
-        // Anyone who sees the Session may stop it. Interrupt-and-send belongs to
-        // the window whose message follows, so it still names its caller.
-        const keepGoal = payload.keepGoal === true;
-        await control.interrupt(sessionId, keepGoal ? ownerId : undefined, expected, { keepGoal });
+        await control.interrupt(sessionId, ownerId, expected, {
+          keepGoal: payload.keepGoal === true,
+        });
         return { handled: true };
       }
       case "external/yieldGoal": {

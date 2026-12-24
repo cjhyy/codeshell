@@ -164,7 +164,6 @@ test("a control uses the live owner and never switches producer after a refusal"
   const run = async (operation: SessionControl, owner = 3) => runtime.method(control)!.run({
     assertCurrent() {}, identity: { webContentsId: owner },
   } as HostRequestContext, { hostId: "host", sessionId: "s", action: operation });
-  await expect(run(action, 2)).rejects.toThrow();
   expect(await run({ ...action, expectedRunId: "stale" })).toEqual({ kind: "stale" });
   expect(await run(action)).toEqual({ kind: "queued", turnId: "original" });
   expect(await run(action)).toEqual({ kind: "queued", turnId: "original" });
@@ -173,9 +172,10 @@ test("a control uses the live owner and never switches producer after a refusal"
     kind: "completed", value: { stopped: false },
   });
   expect(seen).toEqual([{ sessionId: "s" }, { sessionId: "s", ifOwned: true, expectedRunId: "original" }]);
-  // Another window stops the same run; it still cannot send into it.
-  expect(await run({ kind: "stop", expectedRunId: "original" }, 2)).toMatchObject({ kind: "completed" });
-  await expect(run({ kind: "stop", expectedRunId: "original", keepGoal: true }, 2)).rejects.toThrow();
+  // Another window has the same controls.
+  expect(await run({ kind: "stop", expectedRunId: "original", keepGoal: true }, 2)).toMatchObject({
+    kind: "completed",
+  });
   seen.pop();
   unavailable = false;
   enabled = true;
@@ -184,4 +184,6 @@ test("a control uses the live owner and never switches producer after a refusal"
     { kind: "inserted", turnId: "original" }, { kind: "inserted", turnId: "original" },
   ]);
   expect(seen.slice(2)).toEqual([["s", 3, "next"]]);
+  expect(await run({ ...action, id: "other", inputId: "other" }, 2)).toMatchObject({ kind: "inserted" });
+  expect(seen.at(-1)).toEqual(["s", 2, "other"]);
 });

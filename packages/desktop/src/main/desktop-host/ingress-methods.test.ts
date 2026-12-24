@@ -53,62 +53,29 @@ test("Host rewrites workbench trust from native facts for this exact session and
   ).toThrow();
 });
 
-test("admission allows only the initial claim and rejects owner and deletion ABA", () => {
-  const sessions = new HostSessionAuthority();
-  const a = sessions.captureAdmission("new", 1);
-  const b = sessions.captureAdmission("new", 2);
-  sessions.setOwner("new", 1);
-  expect(() => a.assertCurrent()).not.toThrow();
-  expect(() => b.assertCurrent()).toThrow();
-  sessions.setOwner("new", null);
-  sessions.setOwner("new", 1);
-  expect(() => a.assertCurrent()).toThrow();
-  const current = sessions.captureAdmission("new", 1);
-  sessions.setDeleting("new", true);
-  sessions.setDeleting("new", false);
-  expect(() => current.assertCurrent()).toThrow();
-  a.release?.();
-  b.release?.();
-});
-
-test("only external lifecycle requests cross their own provider's single explicit release", () => {
+test("an admitted input survives owner changes and ends with deletion", () => {
   const sessions = new HostSessionAuthority();
   const id = "session";
+  const a = sessions.captureAdmission(id, 1);
   sessions.setOwner(id, 1);
-  const lifecycle = () => sessions.captureAdmission(id, 1, true);
-  const replacement = lifecycle();
-  const send = sessions.captureAdmission(id, 1);
-  expect(() => sessions.captureAdmission(id, 2, true)).toThrow();
-  sessions.setOwner(id, null, true);
-  sessions.setOwner(id, 1);
-  replacement.assertCurrent();
-  expect(() => send.assertCurrent()).toThrow();
-  sessions.setOwner(id, null, true);
-  expect(() => replacement.assertCurrent()).toThrow();
-  replacement.release?.();
-  sessions.setOwner(id, 1);
-
-  for (const revoke of [
-    () => sessions.setOwner(id, null),
-    () => {
-      sessions.setOwner(id, null, true);
-      sessions.setOwner(id, 2);
-    },
-    () => {
-      sessions.setDeleting(id, true);
-      sessions.setDeleting(id, false);
-    },
-    () => {
-      sessions.setStreamView(id, true);
-      sessions.setStreamView(id, false);
-    },
-  ]) {
-    const lease = lifecycle();
-    revoke();
-    sessions.setOwner(id, 1);
+  const b = sessions.captureAdmission(id, 2);
+  expect([a.historical, b.historical]).toEqual([true, true]);
+  expect(sessions.captureAdmission(id, 1).historical).toBe(false);
+  // Another window sends next, or a runtime is replaced: neither withdraws an input.
+  for (const owner of [2, null, 1]) sessions.setOwner(id, owner);
+  a.assertCurrent();
+  b.assertCurrent();
+  sessions.setDeleting(id, true);
+  expect(() => sessions.captureAdmission(id, 1)).toThrow();
+  sessions.setDeleting(id, false);
+  for (const lease of [a, b]) {
     expect(() => lease.assertCurrent()).toThrow();
-    lease.release?.();
+    lease.release();
   }
+  // Mimi's own shared conversation shows other windows its output only.
+  sessions.setStreamView(id, true);
+  expect(() => sessions.captureAdmission(id, 2)).toThrow();
+  sessions.captureAdmission(id, 1).assertCurrent();
 });
 
 test("unowned commands reach no hidden Session", async () => {
@@ -328,7 +295,7 @@ test("a replaced document and a failed dispatch keep the same distinction", asyn
   expect(port.reply(5)?.error).toEqual({ code: -32602, message: "Nothing to unsteer" });
 });
 
-test("non-command reads and session v2 input keep their existing revocation reply", async () => {
+test("an owner change ends an output read but not a submitted input; deletion ends both", async () => {
   const hold = { sessionId: () => "a", run: () => new Promise(() => {}) };
   const server = new DesktopHostServer(
     "test",
@@ -348,11 +315,14 @@ test("non-command reads and session v2 input keep their existing revocation repl
   port.request(2, "session-v2/sessions/submitInput", { sessionId: "a" });
   await settle();
   server.setOwner("a", 2);
-  for (const id of [1, 2])
-    expect(port.reply(id)?.error).toEqual({
-      code: DesktopHostErrors.revoked,
-      message: "Desktop Host authority was revoked",
-    });
+  const revoked = {
+    code: DesktopHostErrors.revoked,
+    message: "Desktop Host authority was revoked",
+  };
+  expect(port.reply(1)?.error).toEqual(revoked);
+  expect(port.reply(2)).toBeUndefined();
+  server.setDeleting("a", true);
+  expect(port.reply(2)?.error).toEqual(revoked);
 });
 
 test.each([
@@ -411,7 +381,7 @@ test("a Session's run and steer reach the worker in order, and Stop overtakes a 
   expect(sent).toEqual(["agent/steer:b", "agent/cancel:a", "agent/steer:a"]);
 });
 
-test("any window answers, approves and stops a Session it can see, whoever owns it", async () => {
+test("any window sends, answers, approves and stops in a Session it can see", async () => {
   const sessions = new HostSessionAuthority();
   const sent: string[] = [];
   const methods = ingressMethods(
@@ -435,7 +405,7 @@ test("any window answers, approves and stops a Session it can see, whoever owns 
     const handler = methods.get(method)!;
     const ctx = port.captureHistoryRead(
       sessionId,
-      handler.admission === true ? "admission" : (handler.admission as "control"),
+      handler.admission ? "admission" : undefined,
     );
     try {
       const reply = handler.run(ctx, { sessionId, requestId: "r" });
@@ -445,7 +415,14 @@ test("any window answers, approves and stops a Session it can see, whoever owns 
       ctx.release?.();
     }
   };
-  const controls = ["agent/approve", "agent/approvalKeepWaiting", "agent/cancel"];
+  const controls = [
+    "agent/run",
+    "agent/steer",
+    "agent/unsteer",
+    "agent/approve",
+    "agent/approvalKeepWaiting",
+    "agent/cancel",
+  ];
 
   // Mimi's Work Sessions have no window; others may belong to this one or another.
   for (const owner of [null, 1, 2]) {
@@ -471,7 +448,6 @@ test("any window answers, approves and stops a Session it can see, whoever owns 
     await expect(call(method)).rejects.toThrow("revoked");
     sessions.setDeleting("work", false);
   }
-  // Input still needs the window that holds the Session.
-  await expect(call("agent/steer")).rejects.toThrow("revoked");
+  await expect(call("agent/closeSession")).rejects.toThrow("revoked");
   expect(sent).toEqual([]);
 });

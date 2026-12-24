@@ -594,7 +594,7 @@ async function createWindow(): Promise<BrowserWindow> {
             senderFrame: w.webContents.mainFrame,
           }),
         ownsMimiDocument: (id, sessionId) => externalBridge.ownsMimiDocument(id, sessionId),
-        watchOwner: desktopHost.watchGoalOwner,
+        watchGoal: desktopHost.watchGoal,
         call: desktopHost.callBusiness,
         admitRun: admitRunThroughHost(desktopHost.callBusiness),
         runtime: () => externalRuntime.control,

@@ -24,7 +24,9 @@ export function externalRuntimeRoutingKey(
     permissionMode: request.permissionMode ?? "default",
     planMode: request.planMode === true,
     hostToolsEnabled,
-    ownerWebContentsId: request.ownerWebContentsId ?? null,
+    // Any window may continue a live runtime, so the caller is not part of its
+    // identity. The field stays: recorded submission receipts compare this text.
+    ownerWebContentsId: null,
   });
 }
 

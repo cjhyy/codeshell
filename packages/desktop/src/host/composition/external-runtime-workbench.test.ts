@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { HostPortAuthority, HostSessionAuthority } from "../../main/desktop-host/authority.js";
 import { externalRuntimeWorkbench } from "./external-runtime-workbench.js";
 
-test("any window interrupts an external Session it can see; closing its runtime needs the owner", async () => {
+test("any window sends to and stops an external Session it can see", async () => {
   const sessions = new HostSessionAuthority();
   const seen: string[] = [];
   const methods = externalRuntimeWorkbench(
@@ -17,18 +17,21 @@ test("any window interrupts an external Session it can see; closing its runtime 
   );
   const call = async (method: string, sessionId: string) => {
     const handler = methods.get(method)!;
-    const mode = handler.admission === true ? "admission" : handler.admission || undefined;
-    const ctx = port.captureHistoryRead(sessionId, mode);
+    const ctx = port.captureHistoryRead(sessionId, "admission");
     try {
       return await handler.run(ctx, { sessionId });
     } finally {
       ctx.release?.();
     }
   };
-  await call("external/interrupt", "work"); // Started by Mimi, without a window.
-  for (const id of ["work", "hidden"]) sessions.setOwner(id, 2);
-  await call("external/interrupt", "work");
-  await expect(call("external/interrupt", "hidden")).rejects.toThrow("revoked");
-  await expect(call("external/stop", "work")).rejects.toThrow("revoked");
-  expect(seen).toEqual(["external/interrupt:work", "external/interrupt:work"]);
+  const commands = ["external/send", "external/interrupt", "external/stop"];
+  // Started by Mimi without a window, then owned by another one.
+  for (const owner of [null, 2]) {
+    for (const id of ["work", "hidden"]) sessions.setOwner(id, owner);
+    for (const method of commands) {
+      await call(method, "work");
+      await expect(call(method, "hidden")).rejects.toThrow("revoked");
+    }
+  }
+  expect(seen).toEqual([1, 2].flatMap(() => commands.map((method) => method + ":work")));
 });

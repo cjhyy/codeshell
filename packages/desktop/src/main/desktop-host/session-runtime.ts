@@ -1,11 +1,10 @@
 import {
-  sessionV3, type SessionRuntimeCapabilities, type SessionControlResult, type SessionV3Params, type SessionV3Result,
+  sessionV3, type SessionRuntimeCapabilities, type SessionControlResult, type SessionV3Params,
 } from "@cjhyy/code-shell-core/session-v2";
 import {
   SessionRuntime, nativeSessionCapabilities, type SessionRuntimeAdapter,
 } from "@cjhyy/code-shell-host/session-v2";
 import type { ExternalRuntimeDescriptor } from "@cjhyy/code-shell-capability-coding/external-runtimes";
-import { withCurrentProjection } from "../../shared/current-projection.js";
 import { isDesktopSessionId } from "../../shared/disk-session-query.js";
 import { isQuickChatAddress } from "../../shared/desktop-agent-methods.js";
 import { parseExternalRuntimeModelKey } from "../../shared/external-runtime-models.js";
@@ -41,10 +40,6 @@ export class DesktopSessionRuntime {
   constructor(
     private readonly methods: ReadonlyMap<string, DesktopHostMethod>,
     private readonly bindings?: RuntimeBindings,
-    private readonly history?: {
-      reads: ReadonlyMap<string, DesktopHostMethod>;
-      checkDelivery?(result: unknown): void;
-    },
   ) {}
 
   finish(id: string, event: unknown) {
@@ -64,54 +59,6 @@ export class DesktopSessionRuntime {
   private async check(ctx: HostRequestContext, hostId: string) {
     if (!this.bindings || hostId !== await this.bindings.hostId()) throw new HostRevokedError();
     ctx.assertCurrent();
-  }
-
-  // Called after the handler has validated the full request and work ID.
-  isTurnControl(method: string, params?: Params) {
-    return method === control && isTurnAction(params?.action);
-  }
-
-  /** Stop works from any window. Interrupt-and-send is that window's next input. */
-  isStop(method: string, params?: Params) {
-    const action = params?.action as { kind?: unknown; keepGoal?: unknown } | undefined;
-    return method === control && action?.kind === "stop" && action.keepGoal !== true;
-  }
-
-  // Use the existing registered history grant, including its project,
-  // workspace and publication fences. No adapter command (even yieldGoal)
-  // is allowed from a spectator. Only the renderer holds the queued draft.
-  private async observeTurn(ctx: HostRequestContext, request: SessionV3Params<typeof control>) {
-    const { hostId, sessionId, action } = request;
-    if (action.kind !== "append") return { kind: "unsupported" } as const;
-    const open = "session-v2/sessions/open";
-    const reader = this.history?.reads.get(open);
-    const checkDelivery = this.history?.checkDelivery;
-    if (!reader || !checkDelivery || ctx.sessionProtocol !== 3) throw new HostRevokedError();
-    // Output can advance while the Host opens history. Refresh only the
-    // snapshot under the original lease, never the append decision below.
-    const snapshot = await withCurrentProjection(
-      () => ctx.assertCurrent(),
-      async () => await reader.run(ctx, {
-        hostId, sessionId, initialTurnsPage: { limit: 1, itemsView: "notLoaded" },
-      }) as SessionV3Result<typeof open>,
-    );
-    const current = (id: string) => {
-      ctx.assertCurrent();
-      checkDelivery(snapshot);
-      const turn = snapshot.turns.at(-1);
-      const view = this.bindings!.view(sessionId);
-      return snapshot.session.sessionId === sessionId && snapshot.session.archivedAt === undefined &&
-        turn?.turnId === id && turn.status === "inProgress" &&
-        (!view?.live || (view.runActive && view.runId === id));
-    };
-    if (!current(action.expectedRunId)) return { kind: "stale" } as const;
-    return this.service.control(sessionId, {
-      capabilities: { ...nativeSessionCapabilities(), append: false },
-      current,
-      append: async () => "unsupported",
-      queue() {},
-      control: async () => ({ kind: "unsupported" }),
-    }, action);
   }
 
   method(method: string): DesktopHostMethod | undefined {
@@ -144,10 +91,6 @@ export class DesktopSessionRuntime {
         await this.check(ctx, hostId);
         const view = this.bindings!.view(sessionId);
         const live = view?.live ? view : undefined;
-        const otherOwner = live && live.ownerWebContentsId !== ctx.identity.webContentsId;
-        if (ctx.readOnlyTurn || ((ctx.historical || otherOwner) && isTurnAction(action)))
-          return this.observeTurn(ctx, request);
-        if (otherOwner && !this.isStop(method, { action })) throw new HostRevokedError();
         const adapter = this.adapter(ctx, sessionId, live);
         return this.service.control(sessionId, adapter, action);
       },
@@ -251,11 +194,6 @@ export class DesktopSessionRuntime {
       },
     };
   }
-}
-
-function isTurnAction(action: unknown) {
-  const kind = (action as { kind?: unknown } | undefined)?.kind;
-  return kind === "append" || kind === "withdraw";
 }
 
 function workId(id: unknown) {

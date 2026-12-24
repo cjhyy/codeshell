@@ -16,18 +16,6 @@ import { HostRevokedError, type HostRequestContext } from "./authority.js";
 import { InvalidParams, type DesktopHostMethod } from "./server.js";
 import type { WorkbenchRequest } from "./ingress-wire.js";
 
-const ownedOnly = new Set<DesktopAgentMethod>([
-  "agent/steer",
-  "agent/unsteer",
-  "agent/closeSession",
-]);
-
-/** A person answering or stopping: any window that can see the Session. */
-const controls = new Set<DesktopAgentMethod>([
-  "agent/cancel",
-  "agent/approve",
-  "agent/approvalKeepWaiting",
-]);
 
 function scope(method: DesktopAgentMethod, p?: Record<string, unknown>): string | undefined {
   if (!p) throw new InvalidParams();
@@ -143,7 +131,7 @@ export function ingressMethods(
     desktopAgentMethods.map((method) => [
       method,
       inOrder(method, {
-        admission: controls.has(method) ? "control" : true,
+        admission: true,
         sessionId: (params) => scope(method, params),
         async run(ctx, params) {
           const id = scope(method, params);
@@ -195,7 +183,8 @@ export function ingressMethods(
             });
           }
           if (id && ctx.historical) {
-            if (ownedOnly.has(method)) throw new HostRevokedError();
+            // Closing a Session is its own window's housekeeping, not a person's command.
+            if (method === "agent/closeSession") throw new HostRevokedError();
             const visibility = await cold(id);
             ctx.assertCurrent();
             const newSession =
