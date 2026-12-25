@@ -31,7 +31,7 @@ function harness(
     { agentSessionId: "s-1", runState: "idle" },
   ],
   onTurn?: (turn: BoundSessionTurnResult) => void | Promise<void>,
-  options?: Parameters<typeof createBoundSessionRunner>[5],
+  options?: Partial<Parameters<typeof createBoundSessionRunner>[5]>,
 ) {
   const calls: Call[] = [];
   const turns: BoundSessionTurnResult[] = [];
@@ -79,7 +79,7 @@ function harness(
       return onTurn?.(turn);
     },
     undefined,
-    options,
+    { ownerRunFields: async () => ({}), ...options },
   );
   const emit = (sessionId: string, event: unknown) => {
     for (const tap of taps) tap("", { sessionId, event });
@@ -644,18 +644,22 @@ describe("the owner's own message", () => {
     expect(received).toEqual([{ ...input, fromOwner: true }, { ...input, fromOwner: true }, input]);
   });
 
-  test("starts a native turn with the Session's setting read for that send", async () => {
+  test("starts a native turn with the settings read for that send", async () => {
     let permissionMode: "bypassPermissions" | "plan" = "bypassPermissions";
     const { runner, calls } = harness(undefined, undefined, undefined, {
-      ownerRunFields: async () => ({ permissionMode }),
+      ownerRunFields: async (_sessionId, fromOwner) => ({
+        permissionMode: fromOwner ? permissionMode : "default",
+      }),
     });
     await runner.run({ ...input, fromOwner: true });
     permissionMode = "plan";
     await runner.queueNextTurn({ ...input, fromOwner: true });
     await runner.run(input);
     const runs = calls.filter((call) => call.method === "agent/run");
-    expect(runs[0]!.params.permissionMode).toBe("bypassPermissions");
-    expect(runs[1]!.params.permissionMode).toBe("plan");
-    expect(runs[2]!.params).not.toHaveProperty("permissionMode");
+    expect(runs.map((run) => run.params.permissionMode)).toEqual([
+      "bypassPermissions",
+      "plan",
+      "default",
+    ]);
   });
 });

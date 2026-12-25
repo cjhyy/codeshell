@@ -42,24 +42,19 @@ export async function admittedRunFields(admit: AdmitRun, request: RunAdmissionRe
 }
 
 /**
- * A native Session's own permission, for a message its verified owner wrote in
- * a chat. Read when the message is sent; one that cannot be read asks.
+ * A native Session's own settings, read as a message from a chat or a notice is
+ * sent. `hostMode` is the most the turn may have: whatever the Session allows
+ * for its owner, accepting edits for anyone else.
  */
 export function ownerRunFieldsThrough(admit: AdmitRun): OwnerRunFields {
-  return async (sessionId) => {
-    try {
-      const { admission } = await admit({
-        sessionId,
-        version: 3,
-        requested: {},
-        hostMode: "bypassPermissions",
-        continues: true,
-      });
-      return { permissionMode: admission.permissionMode };
-    } catch {
-      return { permissionMode: "default" };
-    }
-  };
+  return (sessionId, fromOwner) =>
+    admittedRunFields(admit, {
+      sessionId,
+      version: 3,
+      requested: {},
+      hostMode: fromOwner ? "bypassPermissions" : "acceptEdits",
+      continues: true,
+    });
 }
 
 /**

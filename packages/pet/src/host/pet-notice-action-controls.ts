@@ -21,6 +21,7 @@ import {
   type ReplyModelOptions,
 } from "./pet-notice-reply-models.js";
 import type { NoticeActionRecord } from "./pet-notice-types.js";
+import { submitSessionTurn } from "./session-turn.js";
 
 type WorkerRequest = (
   method: string,
@@ -67,8 +68,7 @@ export interface NoticeActionControlsDeps {
     clientMessageId: string;
     fromOwner?: true;
   }): Promise<{ started: boolean; reason?: string; uncertain?: true }>;
-  /** A native Session's own permission, for what the owner asked in their own chat. */
-  ownerRunFields?: OwnerRunFields;
+  ownerRunFields: OwnerRunFields;
   /** The projection's Sessions (run state). */
   sessions: () => ReadonlyArray<{ agentSessionId: string; runState?: string }>;
   longTasks: {
@@ -153,8 +153,8 @@ export function createNoticeActionControls(deps: NoticeActionControlsDeps): Noti
         await submitExternal({ sessionId, ...input });
         return;
       }
-      const acceptance = await deps.injectRun(
-        deps.worker,
+      const acceptance = await submitSessionTurn(
+        deps,
         {
           id: `pet-notice-action-${randomUUID()}`,
           params: {
@@ -163,12 +163,15 @@ export function createNoticeActionControls(deps: NoticeActionControlsDeps): Noti
             displayText: input.displayText,
             clientMessageId: input.clientMessageId,
             requireExisting: true,
-            ...(input.fromOwner && (await deps.ownerRunFields?.(sessionId))),
           },
         },
         META.meta,
+        input.fromOwner,
       );
-      if (!acceptance.ok) throw new Error(acceptance.message);
+      if (!acceptance.ok)
+        throw Object.assign(new Error(acceptance.message), {
+          uncertain: acceptance.uncertain === true,
+        });
     },
     async resumeGoal(sessionId, runtime, expected, fromOwner) {
       const cas = { expectedGoalId: expected.goalId, expectedRevision: expected.revision };

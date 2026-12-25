@@ -27,6 +27,7 @@ function controls(
       },
     },
     injectRun: injectMobileRunAndAwaitAcceptance,
+    ownerRunFields: async () => ({}),
     externalState: { hasSession: () => true, isSessionRunning: () => false },
     external: () => ({
       getGoal: () => ({ goal: "x", goalId: "g", revision: 2, paused: true }),
@@ -354,7 +355,9 @@ test("only the owner's own words from a chat carry the Session's permission", as
       external.push(input);
       return { started: true };
     },
-    ownerRunFields: async () => ({ permissionMode: "bypassPermissions" }),
+    ownerRunFields: async (_sessionId, fromOwner) => ({
+      permissionMode: fromOwner ? "bypassPermissions" : "default",
+    }),
     injectRun: async (_worker, request) => {
       native.push(request.params);
       return { ok: true };
@@ -401,5 +404,5 @@ test("only the owner's own words from a chat carry the Session's permission", as
   await actions.execute({ code: "ABC", action: "continue", fromOwner: true });
   await actions.execute({ code: "ABC", action: "continue" });
   expect(native[0]).toMatchObject({ permissionMode: "bypassPermissions" });
-  expect(native[1]).not.toHaveProperty("permissionMode");
+  expect(native[1]).toMatchObject({ permissionMode: "default" });
 });
