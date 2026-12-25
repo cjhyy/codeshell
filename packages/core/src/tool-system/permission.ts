@@ -15,7 +15,8 @@ import { SettingsManager } from "../settings/manager.js";
 import { randomUUID } from "node:crypto";
 import { logger as rootPermLogger } from "../logging/logger.js";
 import { READ_ONLY_TOOLS } from "./plan-mode-allowlist.js";
-import { DANGEROUS_PATTERNS, classifyBashCommand, scanShellCommand } from "./bash-safety.js";
+import { classifyBashCommand, isDangerousCommand } from "./bash-safety.js";
+import { readShellLine, type ShellCommand, type ShellLine } from "./bash-syntax.js";
 
 export { classifyBashCommand };
 
@@ -319,7 +320,7 @@ export class AutoApprovalBackend implements ApprovalBackend {
     // a naive startsWith() prefix match — the latter only inspects the first
     // token and is blind to command chaining (`&&`/`||`/`;`), substitution,
     // redirection, and pipe-to-shell, so `mkdir /tmp && rm -rf /` would slip
-    // through. classifyBashCommand/scanShellCommand handle all of those.
+    // through. classifyBashCommand handles all of those.
     if (toolName === "Bash") {
       const cmd = String(args.command ?? "");
       const level = classifyBashCommand(cmd);
@@ -781,6 +782,14 @@ function escapeRegex(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+/** The command of a line that holds exactly one, without redirections. */
+function onlyCommand({ statements, known }: ShellLine): ShellCommand | undefined {
+  const [statement, ...otherStatements] = statements;
+  const [command, ...otherStages] = statement?.commands ?? [];
+  if (known === "none" || otherStatements.length > 0 || otherStages.length > 0) return undefined;
+  return command?.redirected ? undefined : command;
+}
+
 /**
  * Does `rule` match this tool call? Shared by the {@link PermissionClassifier}
  * (project/user rules) and {@link InteractiveApprovalBackend}'s session cache
@@ -804,21 +813,7 @@ export function ruleMatches(
   // grants; a tool-wide `*`/no-pattern rule, or an explicit user `argsPattern`,
   // is the user's own choice and untouched.)
   if (toolName === "Bash" && rule.tool === "Bash" && rule.argsPattern.command) {
-    const cmd = String(args.command ?? "");
-    const scan = scanShellCommand(cmd);
-    // scanShellCommand flags `;`/`&&`/`||`/substitution/redirection (multi-segment
-    // or dangerous), but a single pipe stays IN-segment (it's per-segment data
-    // flow, not a statement boundary) — so `git log | sh` is one non-dangerous
-    // segment. A head grant must not cover a pipe either: reject any segment
-    // carrying an (unquoted-enough) pipe so pipe-to-shell can't ride the grant.
-    if (
-      scan.dangerous ||
-      scan.segments.length > 1 ||
-      scan.redirected.some(Boolean) ||
-      scan.segments.some((s) => s.includes("|"))
-    ) {
-      return false;
-    }
+    if (!onlyCommand(readShellLine(String(args.command ?? "")))) return false;
   }
   for (const [key, pattern] of Object.entries(rule.argsPattern)) {
     const argVal = String(args[key] ?? "");
@@ -1304,15 +1299,10 @@ export class PermissionClassifier {
     return ruleMatches(rule, toolName, args);
   }
 
-  private isDangerousCommand(args: Record<string, unknown>): boolean {
-    const command = String(args.command ?? "");
-    return DANGEROUS_PATTERNS.some((p) => p.test(command));
-  }
-
   private assessRisk(toolName: string, args: Record<string, unknown>): "low" | "medium" | "high" {
     // Whatever the tool is called ("Claude Code Bash", "Codex command"), a
     // command is judged by what it does.
-    if (typeof args.command === "string" && this.isDangerousCommand(args)) return "high";
+    if (typeof args.command === "string" && isDangerousCommand(args.command)) return "high";
     if (toolName === "browser_act" && args.action === "request_approval") return "high";
     if (["Write", "Edit"].includes(toolName)) return "medium";
     if (toolName === "Bash") return "medium";

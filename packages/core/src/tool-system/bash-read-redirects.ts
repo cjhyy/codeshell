@@ -20,6 +20,8 @@ export interface BenignRedirect {
   end: number;
   /** Number of trailing fd-number characters in the pending word buffer. */
   fdPrefixLength: number;
+  /** The file of an input redirection. */
+  input?: string;
 }
 
 const BARE_PLAIN_WORD = /^[\p{L}\p{N}_~./@%+,:=-]+$/u;
@@ -31,16 +33,16 @@ function isWordBoundary(ch: string | undefined): boolean {
 
 /**
  * True when `raw` is a single shell word that expands to itself: a bare word of
- * ordinary path characters, a single-quoted string, or a double-quoted string
- * with no expansion or escape syntax. Leading `~` (tilde expansion) is allowed,
- * as it is for ordinary read arguments.
+ * ordinary path characters, or a quoted string with no expansion or escape
+ * syntax (in fish a backslash also escapes inside single quotes). Leading `~`
+ * (tilde expansion) is allowed, as it is for ordinary read arguments.
  */
 export function isPlainShellWord(raw: string): boolean {
   if (raw.length >= 2 && raw.startsWith("'") && raw.endsWith("'")) {
-    return !raw.slice(1, -1).includes("'");
+    return !/['\\\p{Cc}]/u.test(raw.slice(1, -1));
   }
   if (raw.length >= 2 && raw.startsWith('"') && raw.endsWith('"')) {
-    return !/["$`\\!]/.test(raw.slice(1, -1));
+    return !/["$`\\!\p{Cc}]/u.test(raw.slice(1, -1));
   }
   return BARE_PLAIN_WORD.test(raw);
 }
@@ -101,9 +103,10 @@ export function matchBenignRedirect(
     // `<<` heredoc, `<<<` here-string, `<&` dup, `<>` read-write, `<(` process substitution.
     if ("<&>(".includes(input[op + 1] ?? "")) return null;
     const word = readPlainWord(input, op + 1);
+    const file = word && unquote(word.raw);
     // Bash itself opens a network socket for `< /dev/tcp/host/port`.
-    if (!word || /^\/+dev\/+(?:tcp|udp)\//.test(unquote(word.raw))) return null;
-    return { end: word.end, fdPrefixLength };
+    if (!word || !file || /^\/+dev\/+(?:tcp|udp)\//.test(file)) return null;
+    return { end: word.end, fdPrefixLength, input: file };
   }
 
   if (input[op] !== ">") return null;
