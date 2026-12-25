@@ -97,7 +97,7 @@ test("a clock set forward does not make this process look like one from before a
   try {
     expect(goalDriverAlive(decodeGoalDriver(JSON.parse(JSON.stringify(written))))).toBe(true);
     // The same pid in a record this process never wrote is still from before the reboot.
-    expect(goalDriverAlive({ ...written, atMs: written.atMs - 1 })).toBe(false);
+    expect(goalDriverAlive({ ...written, atMs: written.atMs - 0.5 })).toBe(false);
   } finally {
     clock.mockRestore();
   }
