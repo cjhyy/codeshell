@@ -11,3 +11,23 @@ export const CUA_DRIVER_ENV: Readonly<Record<string, string>> = {
 /** The driver version CodeShell pins (resources/cua-driver.lock.json). Native
  * contracts this code derives from the driver are verified against it. */
 export const PINNED_CUA_DRIVER_VERSION = "0.73.7";
+
+/** Arguments CodeShell itself puts into driver calls, besides the model's own.
+ * The driver refuses a call with an argument it does not know, so the build
+ * checks these against the driver it ships: an upgrade that drops one stops
+ * there instead of breaking computer use. */
+export const CUA_DRIVER_CONTRACT: Readonly<Record<string, readonly string[]>> = {
+  get_window_state: [
+    "pid",
+    "window_id",
+    "session",
+    "timeout_ms",
+    "include_screenshot",
+    "tree_format",
+    "query",
+    "max_depth",
+    "max_elements",
+  ],
+  run_steps: ["pid", "window_id", "steps", "observe", "delay_ms"],
+  type_text: ["pid", "window_id", "delay_ms"],
+};

@@ -60,8 +60,10 @@ is returned as is, including what a password manager marked as confidential.
 
 Acting on the whole desktop (`scope: "desktop"` or a desktop `target`) belongs
 to no application, so it is refused, and the proxy takes that option out of the
-offered schemas. `move_cursor` therefore moves only the agent cursor, never the
-user's pointer.
+offered schemas. `move_cursor` therefore never moves the user's pointer. The
+driver runs without its cursor overlay, where the call would fail and stop a
+batch, so the proxy keeps it back: the character goes there, and the answer says
+that the application saw no pointer movement.
 
 Each refusal has its own reason and says whether to retry:
 `target-unresolved`, `turn-ended`, `app-busy`, `app-unidentified`,
@@ -103,6 +105,14 @@ Packaged builds install the same bundle inside
 `code-shell.app/Contents/Library/CodeShell Computer Use.app`. The helper and driver
 must be executable and signed before sealing the outer application. The driver
 version and download checksum remain pinned in `resources/cua-driver.lock.json`.
+
+`CUA_DRIVER_CONTRACT` in `driver-env.ts` lists the arguments CodeShell itself
+sends. The build asks the pinned driver for its schemas (`cua-driver describe`)
+and fails with the name of the argument when one is gone, so an upgrade cannot
+break these calls unnoticed. At run time the pause between the steps of a batch
+is added only when the driver's own `tools/list` declares `delay_ms`. The
+character needs nothing else from the driver: her targets come from the requests
+and reads, her pace from how long finished calls took.
 
 The runtime resolves only these build-owned locations. A Homebrew installation,
 an unrelated `cua-driver` on `PATH`, or the former `CODESHELL_CUA_DRIVER_PATH`
