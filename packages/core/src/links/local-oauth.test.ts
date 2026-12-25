@@ -249,6 +249,63 @@ test("lost response and a restarted Host never replay a consumed refresh token",
   expect(calls).toBe(1);
 });
 
+const failure = (code: string) => Object.assign(new Error(code), { code });
+const refused = () => failure("ECONNREFUSED");
+for (const [name, unreached] of [
+  ["an unresolved name", failure("ENOTFOUND")],
+  ["a failed name lookup", failure("EAI_AGAIN")],
+  ["a refused connection", refused()],
+  ["every address refusing", new AggregateError([refused(), refused()])],
+  ["fetch reporting a refusal", new TypeError("fetch failed", { cause: refused() })],
+] as const)
+  test(`${name} leaves the connection usable for the next refresh`, async () => {
+    const f = fixture();
+    const u = upstream(f);
+    const run = (fetchImpl: typeof fetch) =>
+      executeLocalOAuthLinkAction(f.input, { store: f.store, now, fetchImpl });
+    await expect(run(asGlobalFetch(() => Promise.reject(unreached)))).rejects.toMatchObject({
+      code: "unavailable",
+    });
+    expect(f.store.resolve(f.input.id)).toEqual(f.credential);
+    await expect(run(u.fetchImpl)).resolves.toBeTruthy();
+    expect(u.counts).toEqual({ refresh: 1, account: 1, action: 1 });
+  });
+
+for (const [name, uncertain] of [
+  ["a reset connection", failure("ECONNRESET")],
+  ["a timeout", new DOMException("timed out", "TimeoutError")],
+  [
+    "one address refusing and one timing out",
+    new AggregateError([refused(), failure("ETIMEDOUT")]),
+  ],
+  ["an unexplained multi-address failure", new AggregateError([])],
+] as const)
+  test(`${name} during refresh requires reconnection`, async () => {
+    const f = fixture();
+    const u = upstream(f);
+    const run = (fetchImpl: typeof fetch) =>
+      executeLocalOAuthLinkAction(f.input, { store: f.store, now, fetchImpl });
+    await expect(run(asGlobalFetch(() => Promise.reject(uncertain)))).rejects.toMatchObject({
+      code: "reconnect",
+    });
+    expect(f.store.resolve(f.input.id)?.meta?.linkOAuthState).toBe("reconnect");
+    await expect(run(u.fetchImpl)).rejects.toMatchObject({ code: "reconnect" });
+    expect(u.counts.refresh).toBe(0);
+  });
+
+test("losing the connection after the token was exchanged requires reconnection", async () => {
+  const f = fixture();
+  const u = upstream(f);
+  const fetchImpl = asGlobalFetch((url, init) =>
+    String(url) === f.tokenEndpoint ? u.fetchImpl(url, init) : Promise.reject(refused()),
+  );
+  await expect(
+    executeLocalOAuthLinkAction(f.input, { store: f.store, now, fetchImpl }),
+  ).rejects.toMatchObject({ code: "reconnect" });
+  expect(u.counts).toEqual({ refresh: 1, account: 0, action: 0 });
+  expect(f.store.resolve(f.input.id)?.meta?.linkOAuthState).toBe("reconnect");
+});
+
 for (const mutation of ["disconnect", "replace-account", "revoke-action"])
   test(`CAS prevents ${mutation} from being overwritten during rotation`, async () => {
     const f = fixture();
