@@ -6,3 +6,8 @@ export class ProjectRegistryError extends Error {
     super(message);
   }
 }
+
+export function isDiskFull(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  return code === "ENOSPC" || code === "EDQUOT";
+}

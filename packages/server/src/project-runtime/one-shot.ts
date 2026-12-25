@@ -526,6 +526,7 @@ export class OneShotTasks {
   async close(): Promise<void> {
     this.closed = true;
     for (const task of this.active.values()) task.controller.abort();
-    await Promise.all([...this.active.values()].map((task) => task.result));
+    // A receipt that cannot be written is settled by the next start.
+    await Promise.allSettled([...this.active.values()].map((task) => task.result));
   }
 }

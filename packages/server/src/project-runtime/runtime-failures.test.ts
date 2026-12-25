@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import { createServer } from "node:http";
 import { once } from "node:events";
@@ -6,7 +6,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHubAuth } from "../hub/auth-http.js";
-import { startProjectControlServer } from "./control-server.js";
+import { startProjectControlServer, type ProjectControlServerOptions } from "./control-server.js";
 import { initializeManagedProjectAuth } from "./managed-entry.js";
 import type { ProjectRuntimeProvider } from "./types.js";
 
@@ -27,7 +27,7 @@ async function until(check: () => boolean | Promise<boolean>, timeout = 15_000) 
  * The real control server. Only Docker is replaced: each runtime is an in-process server that
  * prepares its login store on every start and answers sign-ins the way a project's container does.
  */
-async function fixture() {
+async function fixture(options: Partial<ProjectControlServerOptions> = {}) {
   const root = fs.mkdtempSync(join(tmpdir(), "cs-runtime-failures-"));
   const runtimes = new Map<string, { url: string; close(): Promise<void> }>();
   /** Runtimes the provider was asked to stop while they were still running. */
@@ -92,11 +92,13 @@ async function fixture() {
     },
     close: async () => {},
   };
+  const dataDir = join(root, "control");
   const server = await startProjectControlServer({
     host: "127.0.0.1",
     port: 0,
-    dataDir: join(root, "control"),
+    dataDir,
     provider,
+    ...options,
   });
   cleanups.push(async () => {
     unstoppable.clear();
@@ -142,7 +144,34 @@ async function fixture() {
       signOut: async () => (await request("/api/v1/auth/logout", "POST", {})).status,
     };
   };
-  return { root, server, runtimes, interrupted, refusesLogout, unstoppable, exit, signIn };
+  const registryFile = join(dataDir, "project-control", "registry.json");
+  return {
+    dataDir,
+    server,
+    provider,
+    runtimes,
+    interrupted,
+    refusesLogout,
+    unstoppable,
+    exit,
+    signIn,
+    registryFile,
+    /** The project as another process would find it on disk. */
+    saved: (id: string) =>
+      JSON.parse(fs.readFileSync(registryFile, "utf8")).projects.find((row: any) => row.id === id),
+  };
+}
+
+/** Files whose path starts with `prefix` cannot be opened until the returned call. */
+function breakOpen(prefix: string, code: string) {
+  const open = fs.openSync;
+  const spy = spyOn(fs, "openSync").mockImplementation(((path: string, ...rest: [never, never]) => {
+    if (String(path).startsWith(prefix))
+      throw Object.assign(new Error("simulated open failure"), { code });
+    return open(path, ...rest);
+  }) as typeof fs.openSync);
+  cleanups.push(() => spy.mockRestore());
+  return () => spy.mockRestore();
 }
 
 test("a project whose runtime exited by itself can be started again", async () => {
@@ -220,4 +249,89 @@ test("an unconfirmed stop is repeated for later sign-outs and before the next st
   expect(await phone.start(id)).toMatchObject({ http: 200, status: "running", generation: 2 });
   expect(await phone.use(id)).toBe(200);
   expect(await laptop.use(id)).toBe(401);
+});
+
+test("a full disk cannot keep a project running, and its status is saved once there is space", async () => {
+  const f = await fixture();
+  const laptop = await f.signIn("laptop");
+  const id = await laptop.create("Work");
+  await laptop.start(id);
+  const freeSpace = breakOpen(join(f.dataDir, "project-control", ".registry-"), "ENOSPC");
+
+  const stopped = await laptop.stop(id);
+  expect(stopped).toMatchObject({ http: 200, status: "stopped" });
+  expect(stopped.error).toContain("磁盘已满");
+  expect(f.runtimes.size).toBe(0);
+  expect(f.saved(id).status).toBe("running");
+  const refused = await laptop.start(id);
+  expect(refused).toMatchObject({ http: 507 });
+  expect(refused.error).toContain("磁盘已满");
+
+  freeSpace();
+  const listed = (await laptop.request("/api/v1/projects")).body.projects[0];
+  expect(listed.status).toBe("stopped");
+  expect(listed.error).toBeUndefined();
+  expect(f.saved(id).status).toBe("stopped");
+});
+
+test("a runtime that cannot end a device's login is stopped on a full disk as well", async () => {
+  const f = await fixture();
+  const laptop = await f.signIn("laptop");
+  const phone = await f.signIn("phone");
+  const id = await laptop.create("Work");
+  await laptop.start(id);
+  expect(await laptop.use(id)).toBe(200);
+  f.refusesLogout.add(id);
+  breakOpen(join(f.dataDir, "project-control", ".registry-"), "ENOSPC");
+  expect(await laptop.signOut()).toBe(200);
+  await until(() => f.runtimes.size === 0);
+  await until(async () => (await phone.project(id)).status === "stopped");
+});
+
+test("closing the control server stops every runtime when its records cannot be saved or read", async () => {
+  for (const damage of ["full", "replaced"]) {
+    const f = await fixture();
+    const laptop = await f.signIn("laptop");
+    for (const name of ["One", "Two"]) await laptop.start(await laptop.create(name));
+    if (damage === "full") breakOpen(join(f.dataDir, "project-control", ".registry-"), "ENOSPC");
+    else fs.writeFileSync(f.registryFile, "{}");
+    await f.server.close();
+    expect(f.runtimes.size).toBe(0);
+  }
+});
+
+test("closing waits for every project to stop when a task's last record cannot be written", async () => {
+  let created = false;
+  const f = await fixture({
+    oneShotTasks: {
+      image: `sha256:${"a".repeat(64)}`,
+      owners: ["alice"],
+      async command(args, signal) {
+        if (args[0] === "create") return "a".repeat(64);
+        if (args[0] !== "start") return "";
+        created = true;
+        return new Promise((_resolve, reject) =>
+          signal.addEventListener("abort", () => reject(signal.reason), { once: true }),
+        );
+      },
+    },
+  });
+  const laptop = await f.signIn("laptop");
+  await laptop.start(await laptop.create("Work"));
+  const task = await laptop.request(`/api/v1/one-shot-tasks/${crypto.randomUUID()}`, "POST", {
+    prompt: "work",
+  });
+  expect(task.status).toBe(202);
+  await until(() => created);
+  const receipts = join(f.dataDir, "one-shot-tasks");
+  const owner = join(receipts, fs.readdirSync(receipts)[0]!);
+  fs.rmSync(owner, { recursive: true });
+  fs.writeFileSync(owner, "");
+  const stop = f.provider.stop;
+  f.provider.stop = async (project) => {
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    await stop(project);
+  };
+  await f.server.close();
+  expect(f.runtimes.size).toBe(0);
 });

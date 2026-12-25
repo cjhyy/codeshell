@@ -9,6 +9,7 @@ import { createHubAuth } from "../hub/auth-http.js";
 import { createCloudAccountAuth } from "./cloud-account-auth.js";
 import { createCloudBrowserAuth } from "./cloud-browser-auth.js";
 import { legacyProjectAuthority, type CloudAccountAuthority } from "./control-authority.js";
+import { isDiskFull } from "./control-error.js";
 import { resolveSafe } from "../mobile-remote/mobile-static.js";
 import { contentTypeFor } from "../static-files.js";
 import { createDockerProjectProvider, resolveProjectRuntimeLimits } from "./docker-provider.js";
@@ -417,12 +418,13 @@ export async function startProjectControlServer(options: ProjectControlServerOpt
           response.destroy();
           return;
         }
-        json(response, error instanceof ProjectRegistryError ? error.status : 503, {
-          error:
-            error instanceof ProjectRegistryError
-              ? error.message
-              : "项目服务暂不可用，请稍后重试。",
-        });
+        const failure =
+          error instanceof ProjectRegistryError
+            ? error
+            : isDiskFull(error)
+              ? new ProjectRegistryError(507, "服务器磁盘已满，请清理空间后重试。")
+              : new ProjectRegistryError(503, "项目服务暂不可用，请稍后重试。");
+        json(response, failure.status, { error: failure.message });
       });
     });
     server.requestTimeout = 180000;
@@ -472,7 +474,14 @@ export async function startProjectControlServer(options: ProjectControlServerOpt
             // fallback; a real stop failure must still reject close().
             auth.close?.();
             await transport.close().catch(() => {});
-            await Promise.all([projects.close(), schedules?.close(), tasks?.close()]);
+            // Stopping needs the registry's lock, so release it only after all of them settled.
+            const results = await Promise.allSettled([
+              projects.close(),
+              schedules?.close(),
+              tasks?.close(),
+            ]);
+            const failure = results.find((result) => result.status === "rejected");
+            if (failure?.status === "rejected") throw failure.reason;
           } finally {
             listener.closeAllConnections();
             try {

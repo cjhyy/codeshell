@@ -2,7 +2,7 @@ import type { ProjectControlSession } from "./control-authority.js";
 import {
   ProjectRegistry,
   ProjectRegistryError,
-  projectView,
+  type ProjectStatus,
   type ProjectView,
   type StoredProject,
 } from "./registry.js";
@@ -89,9 +89,9 @@ export class ProjectManager {
       if (project.generation === 0) continue;
       try {
         await this.options.provider.stop(project);
-        this.options.registry.update(project.id, { status: "stopped" });
+        this.settle(project.id, { status: "stopped" });
       } catch {
-        this.options.registry.update(project.id, {
+        this.settle(project.id, {
           status: "error",
           error: "无法确认旧运行环境已停止。请检查 Docker 后重试停止项目。",
         });
@@ -108,7 +108,7 @@ export class ProjectManager {
 
   get(session: ProjectControlSession, id: string): ProjectView {
     this.authorize(session);
-    return projectView(this.ownedProject(session, id));
+    return this.options.registry.view(this.ownedProject(session, id));
   }
 
   create(session: ProjectControlSession, name: unknown): ProjectView {
@@ -123,7 +123,7 @@ export class ProjectManager {
         429,
         `每个账号最多创建 ${this.options.maxProjectsPerOwner ?? 16} 个项目。`,
       );
-    return projectView(
+    return this.options.registry.view(
       "kind" in session
         ? this.options.registry.createAccount(session.ownerId, name)
         : this.options.registry.create(session.username, name),
@@ -213,7 +213,7 @@ export class ProjectManager {
           throw new ProjectRegistryError(409, "项目启动已取消。");
         if (target.generation !== record.generation) throw new Error("Runtime generation mismatch");
         this.targets.set(id, target);
-        return projectView(this.options.registry.update(id, { status: "running" }));
+        return this.settle(id, { status: "running" });
       } catch (error) {
         this.statusChecks.delete(id);
         this.targets.delete(id);
@@ -225,7 +225,7 @@ export class ProjectManager {
         }
         const current = this.ownedProject(session, id);
         if (current.generation === record.generation && current.status === "starting") {
-          this.options.registry.update(id, {
+          this.settle(id, {
             status: stopped ? "stopped" : "error",
             error: "项目未能启动。请检查 Docker 和项目镜像后重试。",
           });
@@ -266,7 +266,7 @@ export class ProjectManager {
 
   private async stopProject(id: string): Promise<ProjectView> {
     this.statusChecks.delete(id);
-    const record = this.options.registry.update(id, { status: "stopping" });
+    const record = this.options.registry.observe(id, { status: "stopping" });
     this.targets.delete(id);
     // The proxy closes streams before trying the inner logout request. A failed
     // network logout must never prevent termination of the actual task runtime.
@@ -275,15 +275,18 @@ export class ProjectManager {
       await this.options.provider.stop(record);
       this.options.runtimeStopped?.(id, record.generation);
       await this.starts.get(id)?.catch(() => {});
-      return projectView(this.options.registry.update(id, { status: "stopped" }));
+      return this.settle(id, { status: "stopped" });
     } catch {
-      return projectView(
-        this.options.registry.update(id, {
-          status: "error",
-          error: UNCONFIRMED_STOP,
-        }),
-      );
+      return this.settle(id, { status: "error", error: UNCONFIRMED_STOP });
     }
+  }
+
+  /** The runtime decides its status. A disk that cannot record it must not undo or block it. */
+  private settle(id: string, patch: { status: ProjectStatus; error?: string }): ProjectView {
+    const { registry } = this.options;
+    const project = registry.observe(id, patch);
+    registry.save();
+    return registry.view(project);
   }
 
   async resolveTarget(
@@ -306,10 +309,7 @@ export class ProjectManager {
     if (state.state !== "running" || state.url !== target.url) {
       this.statusChecks.delete(id);
       this.targets.delete(id);
-      this.options.registry.update(id, {
-        status: "error",
-        error: RUNTIME_OFFLINE,
-      });
+      this.settle(id, { status: "error", error: RUNTIME_OFFLINE });
       throw new ProjectRegistryError(503, RUNTIME_OFFLINE);
     }
     return { ...target };
@@ -360,7 +360,7 @@ export class ProjectManager {
   async stopAll(): Promise<void> {
     const results = await Promise.allSettled(
       this.options.registry
-        .all()
+        .known()
         .filter((project) => project.generation > 0 && project.status !== "stopped")
         .map((project) => this.beginStop(project.id)),
     );
