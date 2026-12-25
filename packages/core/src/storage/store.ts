@@ -196,7 +196,10 @@ export async function openStateStorage(
     if (!waiter) return;
     pending.delete(message.id);
     if (message.unavailable && writerFile) disable();
-    if (message.error !== undefined) waiter.reject(new Error(message.error));
+    if (message.error !== undefined)
+      waiter.reject(
+        Object.assign(new Error(message.error), message.name && { name: message.name }),
+      );
     else waiter.resolve(message.value);
     if (!pending.size) worker.unref();
   });

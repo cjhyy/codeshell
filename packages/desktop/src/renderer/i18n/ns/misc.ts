@@ -129,6 +129,8 @@ export const misc = {
           "读取数字人配置失败，暂未发送。打开模型选择会重新读取；也可以直接选择模型，或选择不使用数字人。",
         effortUnsupported:
           "数字人指定了推理强度 {effort}，但这个外部运行时还不能接收推理强度。请在数字人里去掉推理强度或改用原生模型。",
+        settingsDamaged:
+          "设置文件已损坏：{file}。修好或移走它之前，里面的设置不会生效，新的设置也存不进去。",
         notifyDone: "{name} — 完成",
         notifyAgentDone: "agent 已完成",
         automationSeed:
@@ -297,6 +299,8 @@ export const misc = {
         readingSessionProfiles: "Reading digital human settings. You can send once they load.",
         sessionProfilesFailed:
           "Digital human settings could not be read, so nothing was sent. Opening the model picker reads them again; you can also pick a model or choose no digital human.",
+        settingsDamaged:
+          "This settings file is damaged: {file}. Until it is repaired or moved, its settings do not apply and new ones cannot be saved.",
         notifyDone: "{name} — done",
         notifyAgentDone: "Agent finished",
         automationSeed:

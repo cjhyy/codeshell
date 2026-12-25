@@ -21,6 +21,7 @@ interface ChatProps {
   activeModelKey?: string | null;
   sessionModelError?: string;
   onModelPickerOpenChange?: (open: boolean) => void;
+  modelOptions?: { key: string }[];
 }
 
 let chatProps: ChatProps | null = null;
@@ -195,6 +196,7 @@ async function renderApp(): Promise<void> {
 }
 
 const { App } = await import("./App");
+const { ToastProvider } = await import("./ui/ToastProvider");
 
 describe("App send draft overrides", () => {
   afterAll(() => {
@@ -328,6 +330,57 @@ describe("App send draft overrides", () => {
     });
     expect(typeof runCalls[0]!.opts.sessionId).toBe("string");
   });
+  test("a damaged settings file is named once, and a project's leaves the user's models usable", async () => {
+    localStorageMock.setItem("codeshell.activeRepoId", "repoA");
+    localStorageMock.setItem(
+      "codeshell.view",
+      JSON.stringify({ viewMode: "chat", sidebarCollapsed: true, inspectorCollapsed: false }),
+    );
+    const damaged = (file: string) => async () => {
+      throw new Error(`DamagedFileError: ${file} is damaged: not an object. Repair it. (-32603)`);
+    };
+    const bridge = window.codeshell as unknown as Record<string, unknown>;
+    bridge.getModelCatalog = async () => [
+      { id: "fixture-provider", displayName: "Fixture", modelPresets: [] },
+    ];
+    bridge.getConfigurationSettings = damaged("/tmp/repo-a/.code-shell/settings.json");
+    bridge.getSettings = async () => ({
+      defaults: { text: "user-default" },
+      modelConnections: [
+        { id: "user-default", catalogId: "fixture-provider", tag: "text", model: "user-default" },
+      ],
+    });
+    const notices: { message: string; detail: string }[] = [];
+    bridge.log = (name: string, notice: (typeof notices)[number]) => {
+      if (name === "ui.toast.error") notices.push(notice);
+    };
+    root = createRoot(document.createElement("div"));
+    await act(async () => {
+      root?.render(
+        <ToastProvider>
+          <App />
+        </ToastProvider>,
+      );
+      await flushMicrotasks();
+    });
+    const models = () => chatProps!.modelOptions!.map((option) => option.key);
+    expect(models()).toContain("user-default");
+    expect(notices).toHaveLength(1);
+    expect(notices[0]!.message).toContain("/tmp/repo-a/.code-shell/settings.json");
+
+    // Coming back to the window reads both files again.
+    bridge.getSettings = damaged("/home/.code-shell/settings.json");
+    for (let visit = 0; visit < 2; visit++)
+      await act(async () => {
+        window.dispatchEvent(new Event("focus"));
+        await flushMicrotasks();
+      });
+    expect(models()).not.toContain("user-default");
+    expect(notices).toHaveLength(2);
+    expect(notices[1]!.message).toContain("/home/.code-shell/settings.json");
+    expect(notices[1]!.detail).toContain("Repair it.");
+  });
+
   describe("a bound digital-human Session's effort", () => {
     const sessionId = "continued";
     const highWriter = {

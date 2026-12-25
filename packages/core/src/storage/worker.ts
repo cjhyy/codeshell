@@ -121,6 +121,7 @@ export async function serveStorageWorker(handlers: StorageWorkerHandlers = {}): 
           unavailable,
           id: message.id,
           error: error instanceof Error ? error.message : "Storage request failed",
+          name: error instanceof Error ? error.name : undefined,
         });
       }
     });
