@@ -389,6 +389,60 @@ async function sendScenario(win, modelKey, prompt, { expectedError } = {}) {
   assert(errors.length === 0, `Provider scenario failed: ${errors.join("; ")}`);
 }
 
+async function reportFirst(error) {
+  const show = (name, value) => console.log(`FIRST_EVIDENCE ${name}: ${value}`);
+  const { readdir, stat } = await import("node:fs/promises");
+  show("error", String(error?.message ?? error).split("\n")[0]);
+  show("requests", JSON.stringify(mock.requests.map(({ scenario, at }) => ({ scenario, at }))));
+  show("now", Date.now());
+  const page = () =>
+    win.evaluate(() => ({
+      main: document.querySelector("main")?.innerText.slice(-3000),
+      turns: [...document.querySelectorAll("[data-turn-status]")].map((node) => ({
+        status: node.getAttribute("data-turn-status"),
+        text: node.innerText.slice(0, 400),
+      })),
+      messages: [...document.querySelectorAll("[data-message-kind]")].map((node) => [
+        node.getAttribute("data-message-kind"),
+        node.getAttribute("data-message-state"),
+        node.innerText.slice(0, 200),
+      ]),
+      sidebar: document.querySelector("aside")?.innerText.slice(0, 1500),
+      buttons: [...document.querySelectorAll("main button")]
+        .map((node) => node.getAttribute("aria-label") || node.innerText)
+        .filter(Boolean)
+        .slice(-30),
+      url: location.href,
+      storage: Object.fromEntries(
+        Object.entries(localStorage).map(([key, value]) => [key, String(value).slice(0, 400)]),
+      ),
+    }));
+  show("page", JSON.stringify(await page().catch((failure) => String(failure)), null, 1));
+  const evidence = process.env.DIAGNOSE_FIRST;
+  if (evidence) await win.screenshot({ path: `${evidence}.png` }).catch(() => {});
+  const walk = async (directory, depth = 0) => {
+    for (const entry of await readdir(directory, { withFileTypes: true }).catch(() => [])) {
+      const path = join(directory, entry.name);
+      if (entry.isDirectory()) {
+        if (depth < 5 && !/^(plugins|runtimes|node_modules|skills)$/.test(entry.name))
+          await walk(path, depth + 1);
+        continue;
+      }
+      const size = (await stat(path).catch(() => undefined))?.size ?? -1;
+      show("file", `${path.slice(isolated.home.length)} ${size}`);
+      if (/(state\.json|\.log|output[^/]*\.jsonl|transcript\.jsonl|settings\.json)$/.test(entry.name))
+        console.log((await readFile(path, "utf8").catch(() => "")).slice(-12_000));
+    }
+  };
+  await walk(isolated.codeShellHome);
+  // Does it come back by itself, or after the page is loaded again?
+  await new Promise((done) => setTimeout(done, 15_000));
+  show("page-after-15s", JSON.stringify(await page().catch((failure) => String(failure)), null, 1));
+  await win.reload().catch(() => {});
+  await new Promise((done) => setTimeout(done, 8_000));
+  show("page-after-reload", JSON.stringify(await page().catch((failure) => String(failure)), null, 1));
+}
+
 async function openPanelDock(win) {
   const toggle = win.locator('[data-panel-action="toggle"]');
   if ((await toggle.getAttribute("aria-pressed")) !== "true") await toggle.click();
@@ -511,12 +565,23 @@ try {
       name: /^(在 smoke-project 中开始新对话|Start a new chat in smoke-project)$/,
     })
     .click();
-  await sendScenario(win, "mock-plain-text", "Run the plain provider smoke scenario.");
+  try {
+    await sendScenario(win, "mock-plain-text", "Run the plain provider smoke scenario.");
+  } catch (error) {
+    await reportFirst(error);
+    if (process.env.DIAGNOSE_FIRST) process.exit(3);
+    throw error;
+  }
   assert(
     (await win.locator('[data-message-kind="assistant"][data-message-state="done"]').count()) > 0,
     "L2 plain-text did not render a completed assistant block",
   );
   console.log("smoke L2: plain streaming assistant rendered");
+  if (process.env.DIAGNOSE_FIRST) {
+    console.log("FIRST_OK");
+    await app.close().catch(() => {});
+    process.exit(0);
+  }
 
   // The visible assistant block precedes fire-and-forget title completion.
   // Observe its actual durable callback before injecting failure so an already
