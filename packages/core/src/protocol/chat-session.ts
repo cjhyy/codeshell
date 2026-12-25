@@ -596,6 +596,11 @@ export class ChatSession {
     });
   }
 
+  /** The model the next turn will use, also while a requested switch waits for this one. */
+  get nextModelKey(): string | undefined {
+    return this.pendingModel?.key ?? this.engine.getConfig().llm.modelKey;
+  }
+
   /**
    * Switch this session's active model (per-session, not worker-global).
    * Applies immediately when idle; defers to the next run boundary when a

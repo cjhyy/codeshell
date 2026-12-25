@@ -83,6 +83,8 @@ export interface ChatSessionManagerOptions {
   sessionStorageDir?: string;
   maxSessions?: number; // default 16
   idleTtlMs?: number; // default 30 min
+  /** Sessions the idle sweep must not release, e.g. the one a terminal has on screen. */
+  keepResident?(sessionId: string): boolean;
   /** Host lifecycle generation attached to Pet projection snapshots/deltas. */
   projectionGeneration?: number;
   /**
@@ -792,11 +794,12 @@ export class ChatSessionManager {
     );
   }
 
-  sweepIdle(): void {
-    const cutoff = Date.now() - this.idleTtlMs;
+  /** Release Sessions idle for `idleMs`; 0 makes all the room there is. */
+  sweepIdle(idleMs = this.idleTtlMs): void {
+    const cutoff = Date.now() - idleMs;
     for (const [id, s] of [...this.sessions]) {
-      if (s.lastActivityAt >= cutoff && !this.baseOptions.isEngineOutdated?.(s.engine)) continue;
-      if (!this.canEvict(s)) continue;
+      if (s.lastActivityAt > cutoff && !this.baseOptions.isEngineOutdated?.(s.engine)) continue;
+      if (this.baseOptions.keepResident?.(id) || !this.canEvict(s)) continue;
       void this.closeSession(id, false).catch((error) => {
         logger.warn("chat_session.idle_eviction_failed", { sessionId: id, error: String(error) });
       });

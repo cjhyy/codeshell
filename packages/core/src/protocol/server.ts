@@ -2964,11 +2964,11 @@ export class AgentServer {
       const sid = params.sessionId;
       const s = this.chatManager.get(sid);
       if (!s) {
-        // Session not found (already cleaned by idle sweeper, or never created).
-        // Don't create one just for configure — let the subsequent run() do it
-        // with proper per-session config. Return OK since there's nothing to
-        // configure on a non-existent session.
-        this.transport.send(createResponse(req.id, { ok: true }));
+        // Never created, or released by the idle sweeper. The next run() builds
+        // it from the Host's own configuration, so this change is lost: say so.
+        this.transport.send(
+          createErrorResponse(req.id, ErrorCodes.SessionNotFound, `Session is not loaded: ${sid}`),
+        );
         return;
       }
       if (typeof params.planMode === "boolean") s.engine.setPlanMode(params.planMode);
