@@ -2602,6 +2602,8 @@ export class TurnLoop {
     return this.deps.model.createAttemptBudget?.(
       this.currentModelBudget(),
       this.sensitiveToolResultRedactions.size > 0,
+      // A Goal also pays for the requests that failed before the one that answered.
+      (tokens) => this.goalTracker && recordGoalUsage(this.goalTracker, tokens),
     );
   }
 

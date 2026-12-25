@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { markCurrentUsageAttemptNotSent } from "../cost-ledger/context.js";
+import type { TokenUsage } from "../types.js";
 
 /** Trusted per-run limits. Never copied back into a pooled client. */
 export interface RunModelBudget {
@@ -57,6 +58,8 @@ export class ModelAttemptBudget {
   private attempts: number;
   private readonly deadline: AbortSignal;
   private readonly expiresAt: number;
+  /** What the provider has counted so far for the latest request. */
+  private requestTokens = 0;
 
   get expired(): boolean {
     return this.deadline.aborted || this.remainingMs === 0;
@@ -71,6 +74,8 @@ export class ModelAttemptBudget {
     stepTimeoutMs: number,
     readonly attemptTimeoutMs?: number,
     runDeadlineAt = Infinity,
+    /** Receives the tokens of each request whose answer was not used. */
+    private readonly onLostTokens?: (tokens: number) => void,
   ) {
     this.attempts = maxAttempts;
     const now = Date.now();
@@ -128,6 +133,12 @@ export class ModelAttemptBudget {
   consumeAttempt(): void {
     this.assertCapacity();
     this.attempts -= 1;
+    if (this.requestTokens) this.onLostTokens?.(this.requestTokens);
+    this.requestTokens = 0;
+  }
+
+  noteUsage(usage: TokenUsage): void {
+    this.requestTokens = usage.promptTokens + usage.completionTokens;
   }
 }
 

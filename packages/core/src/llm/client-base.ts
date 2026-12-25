@@ -154,6 +154,7 @@ export abstract class LLMClientBase {
   }
 
   protected recordUsage(usage: TokenUsage, options?: CreateMessageOptions, reported = true): void {
+    currentModelAttemptBudget()?.noteUsage(usage);
     if (options?.requestVisible !== false) {
       this.usage.records.push(usage);
       this.usage.totalPromptTokens += usage.promptTokens;
@@ -182,6 +183,7 @@ export abstract class LLMClientBase {
 
   /** A streamed usage snapshot updates its receipt without incrementing foreground totals. */
   protected recordAttemptUsage(usage: TokenUsage, options?: CreateMessageOptions): void {
+    currentModelAttemptBudget()?.noteUsage(usage);
     if (options?.billingEnabled !== false) recordOwnedUsage(this.usageIdentity(), usage);
   }
 
@@ -348,8 +350,9 @@ export abstract class LLMClientBase {
         lastError = err as Error;
 
         if (err instanceof ContextLimitError || err instanceof LLMQuotaError) throw err;
-        if (opts?.shouldRetry?.(err) === false) throw err;
-        if (currentModelAttemptBudget()?.hasCapacity() === false) throw err;
+        const retryable =
+          opts?.shouldRetry?.(err) !== false &&
+          currentModelAttemptBudget()?.hasCapacity() !== false;
 
         // Distinguish a deadline tear-down from a user cancel. When the caller
         // did NOT abort but the request signal did, the per-request deadline
@@ -365,7 +368,7 @@ export abstract class LLMClientBase {
             attempt,
             of: attempts,
           });
-          if (attempt < attempts) {
+          if (retryable && attempt < attempts) {
             const backoff = Math.min(1000 * Math.pow(2, attempt - 1), 30_000);
             if (await abortableSleep(backoff, signal)) {
               throw new DOMException("Request cancelled during retry backoff", "AbortError");
@@ -377,6 +380,7 @@ export abstract class LLMClientBase {
             this.provider,
           );
         }
+        if (!retryable) throw err;
 
         // User pressed ESC / Stop, or the run's AbortSignal fired. The SDK
         // throws APIUserAbortError (no HTTP status, so isClientError below

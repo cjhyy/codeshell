@@ -401,7 +401,11 @@ export class ModelFacade {
     return response;
   }
 
-  createAttemptBudget(run?: RunModelBudget, singleAttempt = false): ModelAttemptBudget {
+  createAttemptBudget(
+    run?: RunModelBudget,
+    singleAttempt = false,
+    onLostTokens?: (tokens: number) => void,
+  ): ModelAttemptBudget {
     const { retryMaxAttempts, timeout, modelDeadlineAt } = this.client;
     const attempts = singleAttempt
       ? 1
@@ -426,7 +430,13 @@ export class ModelFacade {
       modelDeadlineAt ?? Infinity,
       (run?.deadlineAt ?? Infinity) - (run?.cleanupReserveMs ?? 0),
     );
-    return new ModelAttemptBudget(attempts, Math.min(2_147_483_647, stepMs), attemptMs, deadline);
+    return new ModelAttemptBudget(
+      attempts,
+      Math.min(2_147_483_647, stepMs),
+      attemptMs,
+      deadline,
+      onLostTokens,
+    );
   }
 
   /** Optional summarize function for tool use summaries. */

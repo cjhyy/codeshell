@@ -223,6 +223,17 @@ export class AnthropicClient extends LLMClientBase {
         "Explicitly disabled reasoning conflicts with extraBody.thinking; remove the conflicting override.",
         "anthropic",
       );
+    let emittedOutput = false;
+    const onChunk = options.onChunk;
+    const streamOptions: CreateMessageOptions = onChunk
+      ? {
+          ...options,
+          onChunk: (chunk) => {
+            if (chunk.type !== "stop") emittedOutput = true;
+            onChunk(chunk);
+          },
+        }
+      : options;
     return this.withRetry(
       async (requestSignal) => {
         const messages = anthropicMessages(
@@ -249,7 +260,7 @@ export class AnthropicClient extends LLMClientBase {
         try {
           const response =
             options.stream && options.onChunk
-              ? await this.streamMessage(options, messages, tools, requestSignal)
+              ? await this.streamMessage(streamOptions, messages, tools, requestSignal)
               : await this.nonStreamMessage(options, messages, tools, requestSignal);
           recordModelTraceAttemptResult(response);
           span.end({
@@ -266,7 +277,13 @@ export class AnthropicClient extends LLMClientBase {
           throw err;
         }
       },
-      { signal: options.signal, maxAttempts: options.maxAttempts },
+      // A second attempt in here would add a second reply to the one already on
+      // screen. The turn loop withdraws that one before it sends the request again.
+      {
+        signal: options.signal,
+        maxAttempts: options.maxAttempts,
+        shouldRetry: () => !emittedOutput,
+      },
     );
   }
 
