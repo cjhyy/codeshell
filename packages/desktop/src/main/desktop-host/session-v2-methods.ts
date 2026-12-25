@@ -334,7 +334,10 @@ export function sessionV2Methods(
     };
     try {
       return await history.withRegisteredHistory(params, ctx, async (context, local) => {
-        await local.assertCurrent();
+        // withRegisteredHistory has just bound the registration and rechecked
+        // the project. No await or I/O separates that check from this read.
+        // Storage checks the bound identity, and the outer scope revalidates
+        // registration and mount after the read. Keep the delivery fence below.
         ready();
         const batch = await readSessionLive(
           params,
