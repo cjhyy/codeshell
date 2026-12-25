@@ -1261,6 +1261,54 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
     },
   );
 
+  test.each([
+    ["was covered from the start", true, 1],
+    ["was in sight before the user switched away", false, 0],
+  ] as const)(
+    "asks for the front only when the window %s",
+    async (_name, coveredAtFirst, notes) => {
+      const host = await activityServer(true, OPEN);
+      const path = join(host.folder, "driver.sock");
+      const target = { pid: 10, window_id: 20 };
+      const bounds = { x: 20, y: 30, width: 300, height: 200 };
+      let covered: boolean = coveredAtFirst;
+      const side = createServer((socket) => {
+        socket.on("error", () => {});
+        socket.once("data", (data) => {
+          // The driver reports the user's switch before it answers the click.
+          if (data.toString().includes("switch-away")) {
+            covered = true;
+            return socket.end("ok");
+          }
+          const windows = [{ ...target, bounds, z_index: 1 }];
+          if (covered) windows.push({ pid: 30, window_id: 40, bounds, z_index: 2 });
+          socket.end(
+            JSON.stringify({ ok: true, result: { structuredContent: { windows } } }) + "\n",
+          );
+        });
+      });
+      await new Promise<void>((resolve) => side.listen(path, resolve));
+      cleanups.push(() => side.close());
+      const driver = `#!/usr/bin/env node
+const net = require("node:net");
+require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
+  const request = JSON.parse(line);
+  const reply = () => console.log(JSON.stringify({ jsonrpc: "2.0", id: request.id, result: { content: [{ type: "text", text: "done" }] } }));
+  if (request.params.name !== "click") return reply();
+  net.connect(${JSON.stringify(path)}).on("close", () => setTimeout(reply, 400)).on("data", () => {}).end("switch-away");
+});`;
+      const answers = await runProxy(
+        host,
+        [call(1, "get_window_state", target), call(2, "click", { ...target, x: 5, y: 5 })],
+        driver,
+        {},
+        path,
+      );
+      expect(host.notices.some((notice) => notice.visibility === "hidden")).toBe(true);
+      expect(JSON.stringify(answers).split("call bring_to_front once").length - 1).toBe(notes);
+    },
+  );
+
   test("a window can be covered while an input is waiting for its painted cue", async () => {
     const target = { pid: 10, window_id: 20 };
     const bounds = { x: 20, y: 30, width: 300, height: 200 };

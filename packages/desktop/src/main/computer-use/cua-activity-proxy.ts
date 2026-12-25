@@ -1291,11 +1291,15 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
       if (id !== undefined) sightRequests.delete(id);
       if (sight && !sightTold.has(sight.key)) {
         await windows.windows();
-        const covered = windows.visibility(sight.target)?.visibility === "hidden";
-        const told = covered && response ? hiddenWorkNote(record(outgoing) ?? response) : undefined;
-        if (told) {
+        const seen = windows.visibility(sight.target)?.visibility;
+        const told =
+          seen === "hidden" && response ? hiddenWorkNote(record(outgoing) ?? response) : undefined;
+        // Once in sight, a window out of sight is one the user left.
+        if (told || seen === "visible" || seen === "moved") {
           sightTold.add(sight.key);
           remember(sightTold, 512);
+        }
+        if (told) {
           outgoing = told;
           bytes = line(told);
         }
