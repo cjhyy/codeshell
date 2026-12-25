@@ -346,6 +346,12 @@ export class MobileMessageDraft {
     this.revision++;
   }
 
+  private takePaused() {
+    const { paused } = this;
+    this.paused = undefined;
+    return paused;
+  }
+
   /** The person gives an unsent message up. */
   discard(id: string): void {
     const message = this.submitted.find((entry) => entry.unsent && entry.id === id);
@@ -575,8 +581,8 @@ export class MobileMessageDraft {
     const resend = !this.uncertain && !!this.retry;
     // A message is named before it leaves, so its transcript copy can be
     // recognized and a restarted app still knows that it left.
-    const { paused, attachments } = this;
-    this.paused = undefined;
+    const { attachments } = this;
+    const paused = this.takePaused();
     const clientMessageId =
       this.uncertain?.id ??
       this.retry?.id ??
