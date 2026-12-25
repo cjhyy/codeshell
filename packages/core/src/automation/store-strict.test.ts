@@ -61,19 +61,24 @@ test("strict reads preserve corrupt bytes instead of silently dropping jobs on m
     "null",
     JSON.stringify({ jobs: [] }),
     JSON.stringify({ version: 2, jobs: [job] }),
-    JSON.stringify({ version: 1, jobs: [job, null] }),
-    JSON.stringify({ version: 1, jobs: [job, { ...job, id: "other" }] }),
-    JSON.stringify({ version: 1, jobs: [job, { ...job, creationKey: "other" }] }),
-    JSON.stringify({
-      version: 1,
-      jobs: [{ ...job, panelSource: { ...source, revision: "invalid" } }],
-    }),
   ];
   for (const bytes of invalid) {
     writeFileSync(f.file, bytes);
     expect(() => f.store.load()).toThrow();
     expect(() => f.store.mutate((jobs) => ({ jobs, result: null }))).toThrow();
     expect(readFileSync(f.file, "utf8")).toBe(bytes);
+  }
+  const unusable = [
+    null,
+    { ...job, id: "other" },
+    { ...job, creationKey: "other" },
+    { ...job, id: "other", creationKey: "other", panelSource: { ...source, revision: "invalid" } },
+  ];
+  for (const row of unusable) {
+    writeFileSync(f.file, JSON.stringify({ version: 1, jobs: [job, row] }));
+    expect(f.store.load()).toEqual([job]);
+    f.store.mutate((jobs) => ({ jobs, result: null }));
+    expect(JSON.parse(readFileSync(f.file, "utf8")).jobs).toEqual([job, row]);
   }
 });
 
@@ -97,7 +102,7 @@ test("strict save rejects duplicate creation keys while legacy storage remains c
   expect(new CronStore(f.file).load()).toHaveLength(2);
 });
 
-test("last-execution checkpoints survive edits and malformed receipts fail strict reads", () => {
+test("last-execution checkpoints survive edits and a malformed receipt sets its task aside", () => {
   const f = fixture();
   const job = f.scheduler.create("daily", "1d", "inspect");
   const receipt = {
@@ -117,9 +122,10 @@ test("last-execution checkpoints survive edits and malformed receipts fail stric
     { ...receipt, status: "running" },
     { ...receipt, detail: "x".repeat(2001) },
   ]) {
-    const bytes = JSON.stringify({ version: 1, jobs: [{ ...job, lastExecution }] });
-    writeFileSync(f.file, bytes);
-    expect(() => f.store.load()).toThrow(/lastExecution/);
-    expect(readFileSync(f.file, "utf8")).toBe(bytes);
+    const row = JSON.parse(JSON.stringify({ ...job, lastExecution }));
+    writeFileSync(f.file, JSON.stringify({ version: 1, jobs: [row] }));
+    expect(f.store.load()).toEqual([]);
+    f.store.mutate((jobs) => ({ jobs, result: null }));
+    expect(JSON.parse(readFileSync(f.file, "utf8")).jobs).toEqual([row]);
   }
 });

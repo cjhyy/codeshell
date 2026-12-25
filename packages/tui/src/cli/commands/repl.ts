@@ -306,6 +306,12 @@ export async function replCommand(options: ReplOptions): Promise<void> {
   });
 
   cronScheduler.startShared({ host: "tui", accepts: (job) => !job.cwd || job.cwd === cwd });
+  try {
+    cronScheduler.refreshShared();
+  } catch (error) {
+    // Only scheduled tasks wait: the scheduler keeps trying and starts them once it can.
+    console.error(chalk.yellow(`Scheduled tasks are unavailable: ${(error as Error).message}`));
+  }
 
   // Fixed sessionId — every user message in this REPL session routes to the
   // same engine. Use the --resume id when provided so conversation history
