@@ -2,6 +2,7 @@ import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { AppState } from "react-native";
 import type { MobileMessageDraft } from "./message-draft";
 import { DraftKeeper, type SavedDrafts } from "./saved-drafts";
+import { useScreenHold } from "./screen-hold";
 
 /**
  * The drafts of one connected computer. `authority` is the identity the
@@ -36,5 +37,7 @@ export function useMessageDrafts(
     bump();
     keeper?.changed();
   }, [keeper]);
+  // Progress redraws this screen, so it always knows whether an upload still moves.
+  useScreenHold([...drafts.current.values()].some((draft) => draft.uploadMoving));
   return { drafts, refreshDraft };
 }
