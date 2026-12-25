@@ -820,7 +820,7 @@ describe("SessionToolHost session-scoped approvals", () => {
   });
 
   test("a session grant for a shell command covers its head command only, as natively", async () => {
-    const { asked, call } = makeHost({ answers: [FOR_SESSION, ONCE, ONCE] });
+    const { asked, call } = makeHost({ answers: [FOR_SESSION, ONCE, ONCE, ONCE] });
     await call("Bash", { command: "git status" });
     await call("Bash", { command: "git log" });
     expect(asked).toHaveLength(1);
@@ -829,6 +829,9 @@ describe("SessionToolHost session-scoped approvals", () => {
     // A chained tail cannot ride the grant for its head.
     await call("Bash", { command: "git status && rm -rf build" });
     expect(asked).toHaveLength(3);
+    // Nor can what destroys work with the granted program.
+    await call("Bash", { command: "git reset --hard" });
+    expect(asked).toHaveLength(4);
   });
 
   test("a denied tool is not unlocked, and a deny rule is never asked about", async () => {

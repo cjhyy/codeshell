@@ -621,9 +621,41 @@ const REPOSITORY_QUERY =
 const PIPE_SHELL_COMMAND_RE =
   /^(sh|bash|zsh|dash|ksh|fish|python|python3|node|nodejs|ruby|perl|php)\b/;
 
-/** Commands that are shown as high risk. */
-export function isDangerousCommand(command: string): boolean {
-  return DANGEROUS_PATTERNS.some((pattern) => pattern.test(command));
+const DESTRUCTIVE_GIT_ARGUMENTS = new Map([
+  ["push", /^(?:-[^-]*[df]|--(?:for|de|m|pru)|[+:])/],
+  ["reset", /^--h/],
+  ["clean", /^(?:-[^-]*f|--f)/],
+]);
+
+/**
+ * DANGEROUS_PATTERNS sees one spelling. This one reads the arguments, which may
+ * come in any order, be bundled or be abbreviated, wherever the program stands
+ * (`sudo rm`, `xargs rm`, `/bin/rm`). To a read they are only data (`grep rm -r .`).
+ */
+function isDestructive(command: ShellCommand): boolean {
+  if (isSafeReadCommand(command)) return false;
+  const names = command.words.map(({ text }) => text);
+  const argumentsOf = (program: string) => {
+    const at = names.findIndex((name) => name.split("/").at(-1) === program);
+    return at < 0 ? [] : names.slice(at + 1);
+  };
+  if (argumentsOf("rm").some((arg) => /^(?:-[^-]*[Rr]|--r)/.test(arg))) return true;
+
+  const git = argumentsOf("git");
+  while (git[0]?.startsWith("-")) {
+    const takesValue = /^(?:-[Cc]|--(?:git-dir|work-tree|namespace|config-env))$/.test(git[0]);
+    git.splice(0, takesValue ? 2 : 1);
+  }
+  const destructive = DESTRUCTIVE_GIT_ARGUMENTS.get(git[0]);
+  return !!destructive && git.some((arg) => destructive.test(arg));
+}
+
+/** Commands that are shown as high risk and that no remembered approval covers. */
+export function isDangerousCommand(command: string, line = readShellLine(command)): boolean {
+  return (
+    DANGEROUS_PATTERNS.some((pattern) => pattern.test(command)) ||
+    line.statements.some(({ commands }) => commands.some(isDestructive))
+  );
 }
 
 function classifyStatement({ commands }: ShellStatement): BashSafetyLevel | "cd" {
@@ -659,7 +691,7 @@ function minSafety(a: BashSafetyLevel, b: BashSafetyLevel): BashSafetyLevel {
  */
 export function classifyBashCommand(command: string): BashSafetyLevel {
   const line = readShellLine(command);
-  if (isDangerousCommand(command) || line.known === "none") return "dangerous";
+  if (isDangerousCommand(command, line) || line.known === "none") return "dangerous";
   if (line.statements.length === 0) return "unsafe";
 
   // Every top-level statement must independently classify. The whole command's

@@ -158,6 +158,50 @@ describe("syntax that supported shells read differently, or that hides a command
   });
 });
 
+describe("the risk shown with a request", () => {
+  async function shownRisk(toolName: string, command: string) {
+    let shown: string | undefined;
+    const permission = new PermissionClassifier([], "default", {
+      requestApproval: async ({ riskLevel }) => {
+        shown = riskLevel;
+        return { approved: false };
+      },
+    });
+    await permission.handleAsk(toolName, { command });
+    return shown;
+  }
+
+  test.each([
+    "rm -r src",
+    "rm src -fR",
+    "sudo rm --recursive src",
+    "find . -name tmp | xargs rm -vr",
+    "if ls src; then /bin/rm -r src; fi",
+    "git push -f",
+    "git push --force-with-lease origin main",
+    "git push origin :old",
+    "git -c core.pager=cat -C . reset --hard",
+    "git clean -xdf",
+  ])("is high for %s", async (command) => {
+    expect(await shownRisk("Bash", command)).toBe("high");
+    expect(await shownRisk("Claude Code Bash", command)).toBe("high");
+  });
+
+  test.each([
+    "rm -f a.txt",
+    "docker run --rm -it image",
+    "git commit -m 'rm -r'",
+    "git push -u origin feature",
+    "git push --follow-tags --dry-run",
+    "git reset HEAD~1",
+    "git clean -n",
+    "git constructor -f",
+    "grep rm -r src",
+  ])("is not high for %s", async (command) => {
+    expect(await shownRisk("Bash", command)).toBe("medium");
+  });
+});
+
 /** The same sequence of values in [0, 1) on every run. */
 function seededRandom(seed: number): () => number {
   return () => {

@@ -509,9 +509,9 @@ export class InteractiveApprovalBackend implements ApprovalBackend {
     if (unavailable) return unavailable;
     const state = this.getSessionState(req.sessionId, true);
 
-    // One-off decisions cannot borrow a standing grant. Denials still win,
-    // including one recorded by a concurrent prompt.
-    const once = isOneOffApproval(req, options);
+    // A request that needs its own approval cannot borrow a standing grant.
+    // Denials still win, including one recorded by a concurrent prompt.
+    const once = options?.requireExplicitApproval || isBrowserOperationApproval(req);
     // Fast path: the operation may already be covered by a session rule.
     const cached = state ? this.checkSessionRules(req, state) : null;
     if (cached && (!once || !cached.approved)) return cached;
@@ -725,6 +725,13 @@ export function pathRuleArgsPattern(
   return { file_path: `^${escapeRegex(dir + "/")}` };
 }
 
+/** Marks a rule that an approval prompt recorded; one the user wrote has other words. */
+const PROMPT_GRANT_REASON = "Allowed via permission prompt";
+
+function isPromptGrant(rule: PermissionRule): boolean {
+  return rule.decision === "allow" && !!rule.reason?.startsWith(PROMPT_GRANT_REASON);
+}
+
 /** The command of a line that holds exactly one. */
 function onlyCommand({ statements, known }: ShellLine): ShellCommand | undefined {
   const commands = statements.flatMap((statement) => statement.commands);
@@ -733,7 +740,8 @@ function onlyCommand({ statements, known }: ShellLine): ShellCommand | undefined
 
 /**
  * Build a PermissionRule from a single approval. Bash narrows to the head
- * command (first whitespace token) so "git status" → allow all `git ...`.
+ * command (first whitespace token) so "git status" → allow all `git ...`
+ * that is not dangerous (see ruleMatches).
  *
  * File tools (Write/Edit) narrow to a PATH scope when `opts.pathScope` is
  * "file"/"dir": "allow Write src/foo.ts for this session" then means exactly
@@ -759,7 +767,7 @@ function buildProjectRule(
         command: wholeLine ? `^\\s*${escapeRegex(cmd)}\\s*$` : `^${escapeRegex(head)}(\\s|$)`,
       },
       decision: "allow",
-      reason: `Allowed via permission prompt: ${head}`,
+      reason: `${PROMPT_GRANT_REASON}: ${head}`,
     };
   }
 
@@ -775,7 +783,7 @@ function buildProjectRule(
           tool: toolName,
           argsPattern,
           decision: "allow",
-          reason: `Allowed via permission prompt: ${toolName} ${opts.pathScope === "dir" ? dirname(abs) + "/" : abs}`,
+          reason: `${PROMPT_GRANT_REASON}: ${toolName} ${opts.pathScope === "dir" ? dirname(abs) + "/" : abs}`,
         };
       }
     }
@@ -784,7 +792,7 @@ function buildProjectRule(
   return {
     tool: toolName,
     decision: "allow",
-    reason: "Allowed via permission prompt",
+    reason: PROMPT_GRANT_REASON,
   };
 }
 
@@ -814,7 +822,9 @@ function commandTexts(rule: PermissionRule, command: string, line: ShellLine): s
   // grant for `git status` would otherwise auto-allow the whole thing. It only
   // covers a SINGLE command without redirections, tried without its comments.
   const single = onlyCommand(line);
-  return single && !single.redirected ? [single.text] : [];
+  // Telling whether a remembered grant applies takes every argument.
+  const readable = line.known === "all" || !isPromptGrant(rule);
+  return single && !single.redirected && readable ? [single.text] : [];
 }
 
 function patternMatches(pattern: unknown, value: string): boolean {
@@ -841,11 +851,15 @@ export function ruleMatches(
   line = readBashCall(toolName, args),
 ): boolean {
   if (rule.tool !== toolName && rule.tool !== "*") return false;
-  return Object.entries(rule.argsPattern ?? {}).every(([key, pattern]) => {
+  const matches = Object.entries(rule.argsPattern ?? {}).every(([key, pattern]) => {
     const value = String(args[key] ?? "");
     const values = key === "command" && line ? commandTexts(rule, value, line) : [value];
     return values.some((text) => patternMatches(pattern, text));
   });
+  if (!matches || !isPromptGrant(rule) || typeof args.command !== "string") return matches;
+  // "Always allow" was a choice about the command on the card. It does not
+  // extend to deleting a tree or rewriting history with the same program.
+  return !isDangerousCommand(args.command, line);
 }
 
 /** Every command of the line could be read, down to the name of its program. */

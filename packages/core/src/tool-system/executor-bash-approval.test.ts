@@ -76,8 +76,11 @@ async function run(command: string, mode: PermissionMode, rules: PermissionRule[
   return { asked, result };
 }
 
-/** A session that remembers its user's answers; once they run out, the user refuses. */
-function session(answers: ApprovalResult[]) {
+/**
+ * A session that remembers its user's answers; once they run out, the user refuses.
+ * `unresolved` was started before a restart, and nobody knows how it ended.
+ */
+function session(answers: ApprovalResult[], unresolved: string[] = []) {
   const asked: string[] = [];
   const backend = new InteractiveApprovalBackend();
   backend.setPromptFn(async ({ args }) => {
@@ -89,6 +92,7 @@ function session(answers: ApprovalResult[]) {
     new ToolRegistry({ builtinTools: ["Bash"] }),
     new PermissionClassifier([], "default", backend),
     new HookRegistry(),
+    unresolved.map((command) => ({ id: "earlier", toolName: "Bash", args: { command } })),
   );
   executor.setContext({ cwd, sessionId: "session" } as never);
   const run = (command: string) =>
@@ -315,6 +319,74 @@ describe("a rule about a command", () => {
     await user.run("cd src && rm a.txt");
     await user.run("cd src && touch b.txt");
     expect(user.asked).toEqual(["cd src && rm a.txt", "cd src && touch b.txt"]);
+  });
+});
+
+describe("always allow", () => {
+  const FOR_SESSION: ApprovalResult = { approved: true, always: true, scope: "session" };
+
+  beforeEach(() => {
+    process.env.SHELL = "/bin/bash";
+    writeFileSync(join(cwd, "build.log"), "");
+    writeFileSync(join(cwd, "other.log"), "");
+  });
+
+  test.each([
+    [
+      "rm build.log",
+      "rm -f other.log",
+      ["rm -rf src", "rm -fr src", "rm -r src", "rm src -R", "rm --recursive src", "rm {-rf,src}"],
+    ],
+    [
+      "git commit -m a",
+      "git add .",
+      [
+        "git push --force",
+        "git push -uf origin main",
+        "git push origin +main",
+        "git push origin --delete old",
+        "git reset --hard",
+        "git -C . reset --hard HEAD~1",
+        "git clean -xdf",
+      ],
+    ],
+  ])("covers the same program, except what destroys: %s", async (allowed, alike, destructive) => {
+    const user = session([FOR_SESSION]);
+    await user.run(allowed);
+    await user.run(alike);
+    expect(user.asked).toEqual([allowed]);
+    for (const command of destructive) {
+      const user = session([FOR_SESSION]);
+      await user.run(allowed);
+      expect((await user.run(command)).isError).toBe(true);
+      expect(user.asked).toEqual([allowed, command]);
+    }
+    expect(existsSync(join(cwd, "src", "a.txt"))).toBe(true);
+  });
+
+  test("has the same limit in the rule it saves for the project", async () => {
+    await session([{ ...FOR_SESSION, scope: "project" }]).run("rm build.log");
+    const saved = readFileSync(join(cwd, ".code-shell", "settings.local.json"), "utf8");
+    const { rules } = JSON.parse(saved).permissions;
+    expect((await run("rm other.log", "default", rules)).asked).toBe(0);
+    expect((await run("rm -rf src", "default", rules)).asked).toBe(1);
+  });
+
+  test("does not answer for a command whose earlier outcome is unknown", async () => {
+    const user = session([FOR_SESSION], ["rm other.log"]);
+    await user.run("rm build.log");
+    await user.run("rm other.log");
+    expect(user.asked).toEqual(["rm build.log", "rm other.log"]);
+  });
+
+  test("a rule the user wrote has no such limit", async () => {
+    const own: PermissionRule = {
+      tool: "Bash",
+      argsPattern: { command: "^rm(\\s|$)" },
+      decision: "allow",
+    };
+    expect((await run("rm -rf src", "default", [own])).asked).toBe(0);
+    expect(existsSync(join(cwd, "src"))).toBe(false);
   });
 });
 
