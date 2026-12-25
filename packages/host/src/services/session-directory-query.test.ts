@@ -1279,7 +1279,7 @@ test("被失败通知误标为有缺失的会话，日志完整且本轮已结�
   expect(cut.outputCoverage?.unpaired).toBe(true);
 });
 
-test("磁盘写满留下的半条记录：空间腾出前保留标记并继续重试，腾出后下一次打开即恢复", async () => {
+test("磁盘写满留下的半条记录：什么都写不下时保留标记并继续重试，只是留不下证据时不再挡住会话", async () => {
   const f = fixture();
   f.register("full");
   f.start("full", "hello")({ type: "turn_complete", reason: "completed" });
@@ -1288,19 +1288,22 @@ test("磁盘写满留下的半条记录：空间腾出前保留标记并继续�
   appendFileSync(file, '{"version":2,"sequence":99,"cut');
   fence(f, "full", "model_error");
   const write = fs.writeSync;
+  let full = true;
   const hook = spyOn(fs, "writeSync").mockImplementation(((fd: number, ...rest: any[]) => {
-    if (Buffer.isBuffer(rest[0]) && rest[0].includes('"cut'))
+    if (full || (Buffer.isBuffer(rest[0]) && rest[0].includes('"cut')))
       throw Object.assign(new Error("no space left"), { code: "ENOSPC" });
     return (write as any)(fd, ...rest);
   }) as typeof fs.writeSync);
   try {
     await expect(f.open("full")).rejects.toMatchObject({ code: -32603 });
+    expect(f.manager.readSessionState("full")!.outputRecoveryIncomplete).toBe(true);
+    // Nothing about the Session changed; only the disk did. There is room for the short
+    // receipt of the repair now, but not for a copy of what it cuts.
+    full = false;
+    expect((await f.open("full")).session).toMatchObject({ sessionId: "full", runState: "idle" });
   } finally {
     hook.mockRestore();
   }
-  expect(f.manager.readSessionState("full")!.outputRecoveryIncomplete).toBe(true);
-  // Nothing about the Session changed; only the disk did.
-  expect((await f.open("full")).session).toMatchObject({ sessionId: "full", runState: "idle" });
   const state = f.manager.readSessionState("full")!;
   expect(state.outputRecoveryIncomplete).not.toBe(true);
   expect(state.status).toBe("completed");

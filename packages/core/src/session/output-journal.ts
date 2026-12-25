@@ -6,6 +6,7 @@ import {
   fchmodSync,
   fstatSync,
   fsyncSync,
+  ftruncateSync,
   lstatSync,
   openSync,
   readSync,
@@ -22,12 +23,14 @@ import {
   acknowledgeOutputCoverageAnchor,
   outputCoverageIncarnation,
 } from "./output-coverage-state.js";
+import { neverPublishedOutput } from "./output-journal-creation.js";
 import { repairUncommittedOutputTail, wasOutputTailCutAfter } from "./output-journal-repair.js";
 import {
   admitPersistentPublishedOutputHead,
   initializePublishedOutputHead,
   outputJournalHeadName,
   readPublishedOutputHead,
+  unadmittedOutputSequence,
   updatePublishedOutputHead,
   type PublishedOutputHead,
 } from "./output-journal-head.js";
@@ -324,17 +327,11 @@ function verifyLegacyPrefix(
   if (sha.digest("hex") !== base.sha256) invalid("Legacy base changed during recovery");
   assertFile(fstatSync(fd, { bigint: true }));
 }
-/** Best effort only, before taking the short state lock. Existing journals never rescan. */
+/** Best effort only, before taking the short state lock. Pinned journals never rescan. */
 function captureLegacyBase(location: ReturnType<typeof sessionLocation>, throughId?: string) {
   let fd: number | undefined;
   try {
     if (!throughId || throughId.length > 512 || location.state.outputJournalIdentity) return;
-    try {
-      lstatSync(location.file);
-      return;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") return;
-    }
     fd = openRegular(join(location.directory, "transcript.jsonl"), constants.O_RDONLY);
     assertLegacyLocation(location, fd);
     const before = fstatSync(fd, { bigint: true });
@@ -717,7 +714,14 @@ export function verifyOutputJournalForRecovery(
 ): OutputJournalRecoveryProof {
   let state: ReturnType<typeof sessionLocation>["state"];
   try {
-    state = sessionLocation(root, sessionId).state;
+    const location = sessionLocation(root, sessionId);
+    state = location.state;
+    // The Session's very first output failed: there is nothing to prove.
+    if (state.outputRecoveryIncomplete && neverPublishedOutput(location))
+      return {
+        ok: true,
+        coverageIdentity: outputCoverageIncarnation(root, sessionId, state.startedAt!, null),
+      };
   } catch (error) {
     return { ok: false, reason: String(error) };
   }
@@ -746,37 +750,47 @@ export function verifyOutputJournalForRecovery(
   };
 }
 
-/** Under the state lock: cut the file back to `through`, after keeping the original as evidence. */
-function repairTail(
+/**
+ * Under the state lock: prove everything up to the published head, then cut
+ * what follows. A cursor is issued only after the head moved, so a write that
+ * stopped before that (killed, or refused by a full disk) was never given to
+ * anyone, its whole records included. Nor was the fence of a first segment
+ * whose manifest was never admitted. A complete line that does not continue
+ * the chain is neither: a newer format may fence this one like that. Refused.
+ */
+function cutUnpublishedTail(
   output: OutputFile,
-  location: Pick<ReturnType<typeof sessionLocation>, "file" | "directory">,
-  identity: string,
-  through: Position,
-): void {
-  const { sequence, offset, hash } = through;
-  const published = { identity, sequence, offset, hash };
-  if (typeof output === "number")
-    return repairUncommittedOutputTail(output, location.file, location.directory, published);
-  const active = output.active();
-  try {
-    if (offset < active.start.offset) invalid("Output repair would cross a sealed segment");
-    repairUncommittedOutputTail(
-      active.fd,
-      join(location.directory, output.manifest.segments.at(-1)!.name),
-      location.directory,
-      { ...published, offset: offset - active.start.offset, logicalOffset: offset },
-    );
-  } finally {
-    closeSync(active.fd);
-  }
+  location: ReturnType<typeof sessionLocation>,
+  loaded: ReturnType<typeof readHeader>,
+  owned?: Position,
+): Position {
+  const pin = location.state.outputJournalHead!;
+  const head = readPublishedOutputHead(location.directory, pin);
+  // An inline head is only as recent as its state.json: a file claiming more wins.
+  if (pin.version === 1 && (unadmittedOutputSequence(location.directory) ?? 0) > head.sequence)
+    throw new JournalError("incomplete", "Published output watermark is newer than its Session");
+  const size = outputSize(output);
+  const fenced =
+    typeof output === "number" && isOutputStorageBarrier(output, head.offset, loaded.identity);
+  const verified = verifiedFile(output, location.file, loaded.start, fenced ? head.offset : size);
+  if (owned && (typeof output === "number" || owned.sequence >= output.floor.sequence))
+    verifyPosition(output, owned, verified, true);
+  const published = publishedHead(output, location, loaded, verified, head);
+  if (fileStamp(output) !== verified.stamp || outputSize(output) !== size)
+    invalid("Output journal changed during owner verification");
+  // The receipt tells whoever lifts a barrier that output was lost. Only a new
+  // owner, which no barrier holds back, can do without it on a full disk.
+  const receiptRequired = owned !== undefined || location.state.outputRecoveryIncomplete === true;
+  if (size > published.offset)
+    repairUncommittedOutputTail(output, location, loaded.identity, published, receiptRequired);
+  return published;
 }
 
 /**
  * Remove what a failed write (a full disk) left past the published head of a
- * Session behind the recovery barrier. No cursor was ever issued for those
- * bytes: their writer reported them as failed. The caller holds the Session
- * state lock, has a proof of `uncommitted_tail`, and must prove the journal
- * again afterwards. The complete original stays beside it as evidence.
+ * Session behind the recovery barrier. The caller holds the Session state
+ * lock, has a proof of `uncommitted_tail`, and must prove the journal again
+ * afterwards.
  */
 export function discardUnpublishedOutputTail(root: string, sessionId: string): void {
   const location = sessionLocation(root, sessionId);
@@ -795,11 +809,7 @@ export function discardUnpublishedOutputTail(root: string, sessionId: string): v
         location.state.outputJournalStorage,
         loaded.identity,
       );
-    const output = storage ?? fd;
-    const verified = verifiedFile(output, location.file, loaded.start, outputSize(output));
-    const published = publishedHead(output, location, loaded, verified);
-    if (outputSize(output) > published.offset)
-      repairTail(output, location, loaded.identity, published);
+    cutUnpublishedTail(storage ?? fd, location, loaded);
   } finally {
     releaseOutputResources(
       () => storage?.close(),
@@ -831,6 +841,8 @@ function readOutputJournalAttempt(
     pinned = location.state.outputJournalIdentity !== undefined;
     if (location.state.outputRecoveryIncomplete && !allowRecoveryBarrier)
       throw new JournalError("incomplete", "This Session recorded an output persistence failure");
+    if (neverPublishedOutput(location))
+      throw new JournalError("unavailable", "This Session has not published output");
     // Capture publication before file length. A concurrent append may advance
     // both; the earlier durable prefix is still a valid frozen recovery view.
     const capturedHead = location.state.outputJournalHead
@@ -1234,7 +1246,6 @@ export class SessionOutputJournal {
     let release: (() => void) | undefined;
     let fd: number | undefined;
     let storage: SegmentedOutputFile | undefined;
-    let created = false;
     try {
       release = lockSyncWithBoundedRetry(this.location.statePath, { realpath: false, retries: 0 });
       this.location.state = this.assertOwner(true).state;
@@ -1247,18 +1258,23 @@ export class SessionOutputJournal {
           expectedIncarnation
       )
         invalid("Output publisher Session was replaced before admission");
+      const unpublished = neverPublishedOutput(this.location);
+      const pinned = this.location.state.outputJournalIdentity !== undefined;
+      if (!pinned && !unpublished)
+        throw new JournalError("incomplete", "Unpinned output journal contains published records");
       try {
         fd = openRegular(
           this.location.file,
-          constants.O_RDWR |
-            (this.location.state.outputJournalIdentity ? 0 : constants.O_CREAT | constants.O_EXCL),
+          constants.O_RDWR | (pinned ? 0 : constants.O_CREAT | constants.O_EXCL),
         );
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
         fd = openRegular(this.location.file, constants.O_RDWR);
+        // An interrupted creation no state refers to: start over, with this run's base.
+        ftruncateSync(fd, 0);
       }
       if (!fstatSync(fd).size) {
-        if (this.location.state.outputJournalIdentity)
+        if (pinned)
           throw new JournalError("incomplete", "Pinned output journal was lost or truncated");
         let proof: Pick<Header, "legacyBaseEndOffset" | "legacyBaseSha256"> | undefined;
         if (base) {
@@ -1282,7 +1298,6 @@ export class SessionOutputJournal {
           ...proof,
         };
         this.write(fd, JSON.stringify(header) + "\n", 0);
-        created = true;
         fsyncSync(fd);
         // Make first materialization durable along with its directory entry.
         if (process.platform !== "win32") {
@@ -1313,19 +1328,18 @@ export class SessionOutputJournal {
           loaded.identity,
         );
       const output = storage ?? fd;
-      const scannedStamp = fileStamp(output);
-      const size = outputSize(output);
-      const verified = verifiedFile(output, this.location.file, loaded.start, size);
-      this.position = verified.head;
-      if (fileStamp(output) !== scannedStamp)
-        invalid("Output journal changed during owner verification");
-      if (!this.location.state.outputJournalIdentity) {
-        if (this.position.sequence > 0)
-          throw new JournalError(
-            "incomplete",
-            "Unpinned output journal contains published records",
-          );
-        this.persistPin(this.identityPin);
+      const head = this.location.state.outputJournalHead;
+      if (head) this.position = cutUnpublishedTail(output, this.location, loaded);
+      else {
+        const size = outputSize(output);
+        const verified = verifiedFile(output, this.location.file, loaded.start, size);
+        this.position = verified.head;
+        if (fileStamp(output) !== verified.stamp || outputSize(output) !== size)
+          invalid("Output journal changed during owner verification");
+        const needsHead = loaded.header.durableHead === 1 || verified.requiresHead;
+        if (!unpublished && (needsHead || this.position.offset !== size))
+          throw new JournalError("incomplete", "Output tail has no published watermark authority");
+        if (!pinned) this.persistPin(this.identityPin);
       }
       const prepareAdmission = () =>
         !this.location.state.outputJournalBinding
@@ -1351,29 +1365,9 @@ export class SessionOutputJournal {
             }
           : undefined;
       let admission: ReturnType<typeof prepareAdmission>;
-      if (this.location.state.outputJournalHead === undefined) {
-        if (
-          !created &&
-          (loaded.header.durableHead === 1 ||
-            verified.requiresHead ||
-            this.position.offset !== size)
-        )
-          throw new JournalError("incomplete", "Output tail has no published watermark authority");
+      if (!head || head.version === 1) {
         admission = prepareAdmission();
         this.persistHead(this.position, admission);
-      } else {
-        const published = publishedHead(output, this.location, loaded, verified);
-        if (published.offset !== this.position.offset || published.hash !== this.position.hash)
-          throw new JournalError("incomplete", "Unpublished complete output requires repair");
-        if (this.location.state.outputJournalHead.version === 1) {
-          admission = prepareAdmission();
-          this.persistHead(this.position, admission);
-        }
-      }
-      // Isolate only a non-newline tail or an unfinished final whole-event
-      // fragment group, including complete lines. Never skip interior damage.
-      if (this.position.offset !== outputSize(output)) {
-        repairTail(storage ?? fd, this.location, this.identity, this.position);
       }
       this.fileIdentity = fstatSync(fd, { bigint: true });
       this.verifiedStamp = fileStamp(output);
@@ -1652,17 +1646,10 @@ export class SessionOutputJournal {
         return this.publishBatch(events, values);
       } catch (error) {
         const retriable = isRetriableOutputFailure(error);
-        // Any other failure leaves the file as it is, for repair to judge.
+        // Any other failure is left for the next append or owner to judge.
         if (!retriable) this.failedAppend = false;
         if (!retriable || retried) throw error;
       }
-  }
-  /** Under the state lock: discard only what this writer left past its own head. */
-  private discardFailedAppend(storage: SegmentedOutputFile | undefined, fd: number): void {
-    if (this.observedHead?.sequence !== this.position.sequence)
-      throw new JournalError("incomplete", "A failed append may already be published");
-    if (outputSize(storage ?? fd) > this.position.offset)
-      repairTail(storage ?? fd, this.location, this.identity, this.position);
   }
   private publishBatch(
     events: readonly StreamEvent[],
@@ -1710,14 +1697,24 @@ export class SessionOutputJournal {
           loaded.identity,
           this.burst,
         );
+      const output = storage ?? fd;
       if (this.failedAppend) {
-        this.discardFailedAppend(storage, fd);
+        // Published in its place is that append itself, or what another writer went on with.
+        const [line] = lines(output, this.position.offset, this.observedHead!.offset);
+        const record = line && parseRecord(line, this.position).value;
+        if (record && isDeepStrictEqual(record.run?.id ?? record.producer, this.owner))
+          throw new JournalError("incomplete", "A failed append may already be published");
         this.failedAppend = false;
         // The stamp is ours to explain only after a full scan of the prefix.
         this.verifiedStamp = "";
       }
-      const output = storage ?? fd;
-      const size = cached && !storage ? Number(stat.size) : outputSize(output);
+      let size = cached && !storage ? Number(stat.size) : outputSize(output);
+      // Left by a write of ours that failed, or by a writer that died.
+      if (size > this.observedHead!.offset) {
+        this.position = cutUnpublishedTail(output, current, loaded, this.position);
+        this.verifiedStamp = fileStamp(output);
+        size = this.position.offset;
+      }
       // Record the exact stamps used to verify the prefix, before rotation
       // can replace the view, seal its last segment and move the floor.
       let prior = storage ? new Map<string, string>() : undefined;

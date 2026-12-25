@@ -357,7 +357,27 @@ test("failure after the durable format barrier keeps real historical algorithms 
   expect(frozen.status).toBe("ok");
   expect(frozen.frames).toEqual([]); // Only the independently proved pre-migration prefix.
   expect(frozen.complete).toBe(true);
-  expect(() => new SessionOutputJournal(f.root, f.id, f.runId)).toThrow();
+  // No state names the manifest, so nothing was published behind the fence: the
+  // next owner takes it down, starts over and leaves no orphan behind.
+  const cursor = new SessionOutputJournal(f.root, f.id, f.runId).append(huge);
+  expect(readOutputJournal(f.root, f.id, { after: cursor, through: cursor }).complete).toBe(true);
+  assertOldRejected(f);
+  const { outputJournalStorage } = JSON.parse(
+    fs.readFileSync(join(f.directory, "state.json"), "utf8"),
+  );
+  expect(outputJournalStorage).toBeDefined();
+  expect(
+    fs.readdirSync(f.directory).filter((name) => name.startsWith("output-segment-")),
+  ).toHaveLength(1);
+});
+test("a segment that holds bytes without an admitted manifest is refused, not discarded", () => {
+  const f = fixture();
+  const cursor = f.writer.append({ type: "text_delta", text: "published" });
+  const orphan = join(f.directory, "output-segment-00000000-0000-4000-8000-000000000000.jsonl");
+  fs.writeFileSync(orphan, "unexplained");
+  expect(() => f.writer.append(huge)).toThrow("without an admitted manifest");
+  expect(fs.readFileSync(orphan, "utf8")).toBe("unexplained");
+  expect(readOutputJournal(f.root, f.id)).toMatchObject({ status: "ok", through: cursor });
 });
 test("every first-migration flush failure preserves rejecting bytes or an unchanged unpublished prefix", () => {
   for (let step = 1; step <= 9; step++) {
