@@ -360,7 +360,9 @@ function tabPlacementLabel(tab: BrowserTab): string {
 // browser_act — interact with the page (action-dispatched)
 // ════════════════════════════════════════════════════════════════════════════
 
-const BROWSER_ACT_ACTIONS: readonly string[] = browserActions;
+const BROWSER_ACT_ACTIONS: readonly string[] = browserActions.flatMap((action) =>
+  action === "request_takeover" ? ["request_approval", action] : [action],
+);
 
 export const browserActToolDef: ToolDefinition = {
   name: "browser_act",

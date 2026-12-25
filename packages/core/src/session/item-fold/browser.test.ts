@@ -10,6 +10,7 @@ import {
   type FoldEvent,
 } from "./index.js";
 import { sessionItem } from "../../protocol/session-v3-items.js";
+import { browserOperation, browserOperations } from "./browser.js";
 
 const toolName = "browser_act",
   id = "call";
@@ -139,4 +140,10 @@ test("child and parent ids, approval denial, and late foreign results are indepe
   expect(rows.call.browser.takeover).toBeUndefined();
   expect(rows["child:call"]).toMatchObject({ parentItemId: "child", browser, status: "completed" });
   expect(rows.ask.decision).toBe("denied");
+});
+test("an operation approval is reported under a name every phone already knows", () => {
+  // Phones refuse a whole page over an operation outside this published list.
+  expect(browserOperations).not.toContain("request_approval" as never);
+  expect(browserOperation("browser_act", { action: "request_approval" })).toBe("act");
+  expect(browserOperation("browser_act", { action: "request_takeover" })).toBe("request_takeover");
 });
