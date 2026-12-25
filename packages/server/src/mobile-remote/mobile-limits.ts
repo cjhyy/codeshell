@@ -14,6 +14,8 @@ export const MOBILE_LARGE_UPLOADS = {
 };
 /** Left free for the computer itself, on top of what an upload still needs. */
 export const MOBILE_UPLOAD_DISK_RESERVE_BYTES = 1024 * 1024 * 1024;
+/** Left free instead when a message also fits the path without resume. Its workspace copy fits too. */
+export const MOBILE_UPLOAD_DISK_MARGIN_BYTES = 32 * 1024 * 1024;
 
 const IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
 

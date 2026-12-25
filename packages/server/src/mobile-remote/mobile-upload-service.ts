@@ -11,6 +11,7 @@ import {
   MAX_MOBILE_ATTACHMENTS,
   MAX_MOBILE_ATTACHMENT_TOTAL_BYTES,
   MAX_MOBILE_LARGE_UPLOAD_BYTES,
+  MOBILE_UPLOAD_DISK_MARGIN_BYTES,
   validMobileUpload,
   mobileUploadLimit,
 } from "./mobile-limits.js";
@@ -89,8 +90,13 @@ interface UploadRecord extends MobileAttachmentSummary {
   spool?: ResumableSpool;
 }
 
+type Message = Pick<UploadRecord, "deviceId" | "owner" | "roomInput">;
+
+const bytes = (files: MobileAttachmentSummary[]) =>
+  files.reduce((total, { size }) => total + size, 0);
+
 /** Whether two uploads belong to one message, whatever connection asked for them. */
-function sameMessage(a: UploadRecord, b: Pick<UploadRecord, "deviceId" | "owner" | "roomInput">) {
+function sameMessage(a: UploadRecord, b: Message) {
   if (a.deviceId !== b.deviceId) return false;
   if (a.owner && b.owner) return sameInput({ ...a.owner, viewerId: b.owner.viewerId }, b.owner);
   return !a.owner && !b.owner && !!a.roomInput && matchesRoom(a, b.roomInput);
@@ -195,7 +201,7 @@ export class MobileUploadService {
         record.claimAttempts === 0 &&
         !record.retained,
     );
-    this.assertCapacity(deviceId, [normalized], previous, resumable);
+    this.assertCapacity({ deviceId, roomInput }, [normalized], previous, resumable);
     return this.replace(deviceId, [normalized], previous, { roomInput, resumable })[0]!;
   }
 
@@ -237,7 +243,7 @@ export class MobileUploadService {
         ))
     )
       throw new Error("attachment uploads already exist for this input");
-    this.assertCapacity(deviceId, metadata, previous, resumable);
+    this.assertCapacity({ deviceId, owner }, metadata, previous, resumable);
     return this.replace(deviceId, metadata, previous, { owner: { ...owner }, resumable });
   }
 
@@ -286,33 +292,38 @@ export class MobileUploadService {
   }
 
   private assertCapacity(
-    deviceId: string,
+    message: Message,
     added: MobileAttachmentSummary[],
     replaced: UploadRecord[],
     resumable: boolean,
   ): void {
     const held = [...this.uploads.values()].filter(
-      (record) => record.deviceId === deviceId && !replaced.includes(record),
+      (record) => record.deviceId === message.deviceId && !replaced.includes(record),
     );
     if (held.length + added.length > MAX_MOBILE_UPLOAD_TICKETS_PER_DEVICE)
       throw new Error("too many pending attachment uploads for this device");
-    const bytes = (files: MobileAttachmentSummary[]) =>
-      files.reduce((total, { size }) => total + size, 0);
     if (bytes(held) + bytes(added) > MAX_MOBILE_UPLOAD_BYTES_PER_DEVICE)
       throw new Error("files of earlier messages from this device still wait on the computer");
     if (!resumable) return;
     // Files that continue are already counted in what is outstanding.
     const continued = new Set(replaced.flatMap(({ spool, clientId }) => (spool ? [clientId] : [])));
-    this.assertSpace(2 * bytes(added.filter(({ clientId }) => !continued.has(clientId))));
+    this.assertSpace(message, bytes(added.filter(({ clientId }) => !continued.has(clientId))));
   }
 
-  /** Room for what every resumable upload still sends, plus its later copy in the workspace. */
-  private assertSpace(added = 0): void {
-    let needed = added;
-    for (const { spool } of this.uploads.values())
-      if (spool) needed += 2 * spool.size - spool.received;
+  /**
+   * Room for what every resumable upload still sends, plus its later copy in
+   * the workspace. A message that also fits the path without resume needs room
+   * only for itself: a phone that cannot resume would not be refused it.
+   */
+  private assertSpace(message: Message | UploadRecord, added = 0): void {
     const free = this.opts.freeBytes ? this.opts.freeBytes() : freeDiskBytes(this.opts.rootDir);
-    assertDiskSpace(free, needed);
+    const spools = [...this.uploads.values()].filter(({ spool }) => spool);
+    const own = spools.filter((record) => record === message || sameMessage(record, message));
+    const missing = (records: UploadRecord[]) =>
+      records.reduce((total, { spool }) => total + spool!.size - spool!.received, 0);
+    if (bytes(own) + added <= MAX_MOBILE_ATTACHMENT_TOTAL_BYTES)
+      assertDiskSpace(free, missing(own) + added, MOBILE_UPLOAD_DISK_MARGIN_BYTES);
+    else assertDiskSpace(free, missing(spools) + bytes(spools) + 2 * added);
   }
 
   /** New bytes keep every file of the message alive, up to its hard limit. */
@@ -492,7 +503,7 @@ export class MobileUploadService {
       if (!usable()) throw new UploadRefusal(404, "upload ticket was revoked or expired");
       if (start !== undefined && !spool.sha256) {
         await this.ensurePrivateRoot();
-        this.assertSpace();
+        this.assertSpace(record);
         let idle: ReturnType<typeof setTimeout> | undefined;
         const arm = () => {
           clearTimeout(idle);

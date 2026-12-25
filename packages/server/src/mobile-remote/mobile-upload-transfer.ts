@@ -46,9 +46,12 @@ export function freeDiskBytes(path: string): number | undefined {
 }
 
 /** Refuse work that would leave the computer less than its reserve. */
-export function assertDiskSpace(free: number | undefined, needed: number): void {
-  if (free !== undefined && free < needed + MOBILE_UPLOAD_DISK_RESERVE_BYTES)
-    throw new UploadRefusal(507, NO_UPLOAD_SPACE);
+export function assertDiskSpace(
+  free: number | undefined,
+  needed: number,
+  reserve = MOBILE_UPLOAD_DISK_RESERVE_BYTES,
+): void {
+  if (free !== undefined && free < needed + reserve) throw new UploadRefusal(507, NO_UPLOAD_SPACE);
 }
 
 /**

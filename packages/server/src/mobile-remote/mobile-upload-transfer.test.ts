@@ -18,11 +18,15 @@ import { join } from "node:path";
 import { stageFileFromSpool } from "../attachment-service.js";
 import { materializeMobileAttachments } from "./mobile-attachments.js";
 import {
+  MAX_MOBILE_ATTACHMENT_TOTAL_BYTES,
   MAX_MOBILE_LARGE_UPLOAD_BYTES,
   MOBILE_UPLOAD_CHUNK_BYTES,
+  MOBILE_UPLOAD_DISK_MARGIN_BYTES,
   MOBILE_UPLOAD_DISK_RESERVE_BYTES,
 } from "./mobile-limits.js";
+import { parseMobileClientEvent } from "./mobile-client-event-validator.js";
 import {
+  MOBILE_UPLOAD_TTL_MS,
   MobileUploadService,
   RESUMABLE_UPLOAD_IDLE_MS,
   RESUMABLE_UPLOAD_MAX_MS,
@@ -303,19 +307,74 @@ test("cancel, revocation and restart delete the bytes; a lapsed grant only pause
 });
 
 test("disk space is checked with a reserve before accepting and while writing", async () => {
-  let free = MOBILE_UPLOAD_DISK_RESERVE_BYTES + 2000;
+  const size = MAX_MOBILE_ATTACHMENT_TOTAL_BYTES + 1;
+  let free = MOBILE_UPLOAD_DISK_RESERVE_BYTES + 2 * size;
   const f = await setup(() => free);
-  const bytes = content(1000);
+  const bytes = new Uint8Array(size);
   const begin = (size: number) => f.service.beginForInput(DEVICE, owner, [file(size)], true);
-  expect(() => begin(1001)).toThrow("free disk space");
-  const [ticket] = begin(1000);
+  expect(() => begin(size + 1)).toThrow("free disk space");
+  const [ticket] = begin(size);
   free -= 1;
   expect((await f.chunk(ticket!.uploadId, bytes, 0, 500)).status).toBe(507);
   free += 1;
   expect((await f.chunk(ticket!.uploadId, bytes, 0, 500)).status).toBe(200);
   // The bytes on disk already count, so continuing needs less.
   free -= 500;
-  expect(begin(1000)[0]!.receivedBytes).toBe(500);
+  expect(begin(size)[0]!.receivedBytes).toBe(500);
+});
+
+test("a message within 20 MiB needs only its own size and a margin, not the reserve", async () => {
+  const size = MAX_MOBILE_ATTACHMENT_TOTAL_BYTES;
+  let free = MOBILE_UPLOAD_DISK_MARGIN_BYTES + size;
+  const f = await setup(() => free);
+  const bytes = new Uint8Array(size);
+  // What other messages still send does not count against it.
+  free = Number.MAX_SAFE_INTEGER;
+  f.service.beginForInput(DEVICE, { ...owner, inputId: "big" }, [file(200 * MiB)], true);
+  free = MOBILE_UPLOAD_DISK_MARGIN_BYTES + size;
+  const begin = () => f.service.beginForInput(DEVICE, owner, [file(size)], true)[0]!;
+  const { uploadId } = begin();
+  expect((await f.chunk(uploadId, bytes, 0, 500)).status).toBe(200);
+  free -= 500;
+  expect(begin().receivedBytes).toBe(500);
+  free -= 1;
+  expect(begin).toThrow("free disk space");
+  free += 1;
+  // The files of a room message are asked for one by one and count together.
+  const room = { roomId: "room", inputId: "room-input" };
+  f.service.begin(DEVICE, file(MiB, "a"), room, true);
+  expect(() => f.service.begin(DEVICE, file(size, "b"), room, true)).toThrow("free disk space");
+});
+
+test("a phone that knows nothing of resumable uploads is served as before", async () => {
+  const f = await setup(() => 0); // It was never asked for free space either.
+  const bytes = content(5000);
+  const { clientId, ...rest } = file(bytes.length);
+  const roomInput = { roomId: "room", inputId: "input" };
+  const event = { type: "attachment.upload.begin", clientId, ...rest, roomInput };
+  expect(parseMobileClientEvent(event)).toEqual(event as never);
+  expect(parseMobileClientEvent({ ...event, size: 20 * MiB + 1 })).toBeUndefined();
+  const inRoom = f.service.begin(DEVICE, file(bytes.length), roomInput);
+  const [inSession] = f.service.beginForInput(DEVICE, owner, [file(bytes.length)]);
+  for (const ticket of [inRoom, inSession!]) {
+    expect(Object.keys(ticket).sort()).toEqual(["clientId", "expiresAt", "putUrl", "uploadId"]);
+    expect(ticket.expiresAt - f.clock.now).toBe(MOBILE_UPLOAD_TTL_MS);
+    const put = (body: Uint8Array<ArrayBuffer>) =>
+      fetch(`http://127.0.0.1:${f.port}/${ticket.uploadId}`, {
+        method: "PUT",
+        headers: { "content-type": "application/zip" },
+        body,
+      });
+    expect((await put(bytes.slice(1))).status).toBe(400);
+    const stored = await put(bytes);
+    expect([stored.status, await stored.text()]).toEqual([201, "uploaded"]);
+    expect((await put(bytes)).status).toBe(409);
+  }
+  for (const claim of [
+    f.service.claim(DEVICE, inRoom.uploadId, undefined, roomInput),
+    f.service.claim(DEVICE, inSession!.uploadId, owner),
+  ])
+    expect([claim.sha256, sha(readFileSync(claim.path))]).toEqual([sha(bytes), sha(bytes)]);
 });
 
 test("limits: 200 MiB per file and message, 512 MiB per device, and 20 MiB without resume", async () => {
