@@ -105,7 +105,7 @@ export class MobileMessageDraft {
   /** Files of the message being sent that still travel to the computer. */
   upload?: Parameters<NonNullable<Parameters<RemoteApp["sendChat"]>[0]["onUploadProgress"]>>[0];
   private uploading?: AbortController;
-  /** The key under which the computer still holds these files. Nothing was submitted under it. */
+  /** The composer's files arrived in part or whole under this key. Nothing was submitted under it. */
   private paused?: { id: string; attachments: PhoneAttachment[] };
   attachments: PhoneAttachment[] = [];
   /** Files an app restart took from this message. It is not sent until they are settled. */
@@ -157,7 +157,10 @@ export class MobileMessageDraft {
     const submitted = this.submitted.find((message) => message.id === id);
     if (submitted) return !!submitted.unsent;
     return (
-      this.uncertain?.id === id || this.retry?.id === id || (this.sending && this.flight?.id === id)
+      this.uncertain?.id === id ||
+      this.retry?.id === id ||
+      this.paused?.id === id ||
+      (this.sending && this.flight?.id === id)
     );
   }
 
@@ -572,9 +575,13 @@ export class MobileMessageDraft {
     const resend = !this.uncertain && !!this.retry;
     // A message is named before it leaves, so its transcript copy can be
     // recognized and a restarted app still knows that it left.
-    const paused = this.paused?.attachments === this.attachments ? this.paused.id : undefined;
+    const { paused, attachments } = this;
     this.paused = undefined;
-    const clientMessageId = this.uncertain?.id ?? this.retry?.id ?? paused ?? newInputId();
+    const clientMessageId =
+      this.uncertain?.id ??
+      this.retry?.id ??
+      (paused?.attachments === attachments ? paused.id : newInputId());
+    if (paused && paused.id !== clientMessageId) this.abandoned.add(paused.id);
     if (hasPreview) {
       this.sentPreviews.set(
         clientMessageId,
@@ -619,7 +626,7 @@ export class MobileMessageDraft {
         text,
         ...(kind === "room" ? { expectedRoomId: sessionId } : { expectedSessionId: sessionId }),
         ...(expectedDraftKey !== undefined ? { expectedDraftKey } : {}),
-        attachments: this.attachments,
+        attachments,
         clientMessageId,
         ...options,
         ...(this.uncertain && { checkOnly: true }),
@@ -632,7 +639,7 @@ export class MobileMessageDraft {
         },
         onUploadPaused: (id) => {
           // The key of a missing original stays with its own content. See `retry`.
-          if (!resend) this.paused = { id, attachments: this.attachments };
+          if (!resend) this.paused = { id, attachments };
         },
         onLateReceipt: (id, accepted) => {
           if (this.revision !== revision || this.uncertain?.id !== id) return;

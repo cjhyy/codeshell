@@ -18,6 +18,8 @@ type RoomInput = { roomId: string; inputId: string; sessionId?: string };
 export interface ResumableInputServices {
   current(): {
     online: boolean;
+    /** The person left this computer. Nothing here continues. */
+    closed?: boolean;
     largeUploads?: MobileLargeUploads;
     generation: number;
     revision: number;
@@ -90,19 +92,11 @@ export function resumableInput(
   let latest: { generation: number; scope?: Scope } | undefined;
   let selectedOn = started.generation;
   let lost = new AbortController();
-  /** Stay registered while waiting too: closing the computer ends the upload at any time. */
-  const attend = () => {
-    const { reason } = lost.signal as { reason?: unknown };
-    if (reason instanceof LocalInputError && reason.key === "mobile.notice.remoteClosed")
-      throw reason;
-    if (!lost.signal.aborted && uploads.has(lost)) return;
-    lost = new AbortController();
-    uploads.add(lost);
-  };
 
   /** Undefined while the connection or the selection is not ready again. */
   const open = async (): Promise<Scope | "room" | undefined> => {
     const now = current();
+    if (now.closed) throw new LocalInputError("mobile.notice.remoteClosed");
     if (
       now.revision !== started.revision ||
       now.roomId !== started.roomId ||
@@ -111,8 +105,8 @@ export function resumableInput(
       throw new LocalInputError("mobile.notice.selectionChanged");
     if (!now.online || !authority()) return;
     if (authority() !== started.authority) throw new LocalInputError("mobile.notice.verifyDevice");
-    // The computer changed its version while the phone was away.
-    if (!now.largeUploads) throw new MobileUploadError("tooLarge");
+    // The computer changed its version while the phone was away. A new send finds out what it takes.
+    if (!now.largeUploads) throw new MobileUploadError("connection");
     if (roomInput) return roomRecovery.enabled(now.generation) ? "room" : undefined;
     const phase = sessionReads.getSnapshot().selection?.phase;
     if (phase === "denied" || phase === "unregistered" || phase === "upgrade")
@@ -142,20 +136,17 @@ export function resumableInput(
       const deadline = Date.now() + MAX_WAIT_MS;
       let opened: Scope | "room" | undefined;
       let generation = current().generation;
-      attend();
-      while (
-        !(opened = await open()) ||
-        lost.signal.aborted ||
-        generation !== current().generation
-      ) {
+      while (!(opened = await open()) || generation !== current().generation) {
         if (input.cancel?.aborted) throw new MobileUploadError("cancelled");
         if (Date.now() > deadline) throw new MobileUploadError("connection");
         await new Promise((resolve) => setTimeout(resolve, POLL_MS));
-        attend();
         generation = current().generation;
       }
       const scope = opened === "room" ? undefined : opened;
       latest = { generation, scope };
+      uploads.delete(lost);
+      lost = new AbortController();
+      uploads.add(lost);
       const { signal } = lost;
       return {
         lost: signal,

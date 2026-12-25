@@ -278,7 +278,11 @@ function UploadProgress({ draft }: { draft: MobileMessageDraft }) {
       <Text accessibilityLiveRegion="polite" style={[ui.muted, styles.state, { flex: 1 }]}>
         {waiting
           ? t("uploadWaiting", { percent })
-          : t("uploadingFiles", { percent, sent: megabytes(sent), total: megabytes(total) })}
+          : t("uploadingFiles", {
+              percent,
+              sent: megabytes(sent),
+              total: Math.ceil(total / 1024 / 1024),
+            })}
       </Text>
       <Pressable
         accessibilityRole="button"

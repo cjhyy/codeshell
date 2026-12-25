@@ -78,7 +78,9 @@ export async function uploadResumable(
   const hashes = new Map<Item, Promise<string>>();
   let link: MobileUploadLink | undefined;
   let tickets: MobileUploadTicket[] = [];
-  let chunk = Math.min(MIN_CHUNK_BYTES, upload.chunkBytes);
+  const least = Math.min(MIN_CHUNK_BYTES, upload.chunkBytes);
+  let chunk = least;
+  const smaller = () => Math.max(Math.floor(chunk / 2), least);
   let confirmed = 0;
   let idleAttempts = 0;
 
@@ -175,11 +177,11 @@ export async function uploadResumable(
         bytes,
       );
       step(reply);
-      if (reply.status === 409 && ++realigned > 3)
-        throw new MobileUploadInterrupted("upload position keeps changing");
+      if (received[index]! <= start && ++realigned > 3)
+        throw new MobileUploadInterrupted("nothing new is confirmed");
       const took = Date.now() - began;
       if (took < FAST_CHUNK_MS) chunk = Math.min(chunk * 2, upload.chunkBytes);
-      else if (took > SLOW_CHUNK_MS) chunk = Math.max(chunk / 2, MIN_CHUNK_BYTES);
+      else if (took > SLOW_CHUNK_MS) chunk = smaller();
     }
     let hash = hashes.get(item);
     if (!hash) hashes.set(item, (hash = item.source.sha256()));
@@ -226,7 +228,7 @@ export async function uploadResumable(
           idleAttempts = 0;
         }
         if (++idleAttempts > MAX_IDLE_ATTEMPTS) throw new MobileUploadError("connection");
-        chunk = Math.max(Math.floor(chunk / 2), Math.min(MIN_CHUNK_BYTES, upload.chunkBytes));
+        chunk = smaller();
         report(true);
         await orCancelled(
           new Promise<void>((resolve) =>

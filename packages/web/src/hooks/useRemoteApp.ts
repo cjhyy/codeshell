@@ -430,8 +430,11 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     [],
   );
 
-  useEffect(
-    () => () => {
+  const closedRef = useRef(false);
+  useEffect(() => {
+    closedRef.current = false;
+    return () => {
+      closedRef.current = true;
       clearTimeout(pendingCreateRef.current?.timer);
       pendingCreateRef.current = null;
       for (const upload of uploadAbortsRef.current)
@@ -449,9 +452,8 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       messageAckWaitersRef.current.clear();
       preparedMessagesRef.current.clear();
       roomRecovery.close();
-    },
-    [roomRecovery],
-  );
+    };
+  }, [roomRecovery]);
   /** Which session id the chat view is bound to (for filtering live stream). */
   const boundSessionRef = useRef<string | undefined>(undefined);
   const ccHistorySessionRef = useRef<string | undefined>(undefined);
@@ -1817,6 +1819,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
             files: fileAttachmentsRef.current,
             nativeModels: nativeModelSelectionRef.current,
             online: socketOnlineRef.current,
+            closed: closedRef.current,
             largeUploads: largeUploadsRef.current,
             mode: permissionModeRef.current,
           }),

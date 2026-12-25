@@ -6,12 +6,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   MOBILE_UPLOAD_CHUNK_BYTES,
-  MOBILE_UPLOAD_DISK_RESERVE_BYTES,
   MAX_MOBILE_LARGE_UPLOAD_BYTES,
 } from "../packages/server/src/mobile-remote/mobile-limits";
 import { MobileUploadService } from "../packages/server/src/mobile-remote/mobile-upload-service";
 import { prepareMobileAttachments } from "../packages/web/src/lib/mobileAttachments";
 import {
+  MobileUploadError,
   MobileUploadInterrupted,
   type MobileUploadLink,
   type MobileUploadProgress,
@@ -195,11 +195,27 @@ test("a full disk and a changed file end the upload with their own reason", asyn
     f.send([{ name: "a.zip", bytes: content(1000), sha256: "0".repeat(64) }]),
   ).rejects.toMatchObject({ problem: "mismatch" });
   f.onChunk(() => {
-    f.disk.free = MOBILE_UPLOAD_DISK_RESERVE_BYTES;
+    f.disk.free = MiB;
   });
   await expect(f.send([{ name: "a.zip", bytes: content(MiB) }])).rejects.toMatchObject({
     problem: "noSpace",
   });
+});
+
+test("a line that confirms nothing new is not asked again and again", async () => {
+  const f = await setup();
+  withoutPauses();
+  let requests = 0;
+  const answer = globalThis.fetch;
+  globalThis.fetch = (async () => {
+    if (++requests > 200) throw new MobileUploadError("mismatch");
+    return Response.json({ received: 0, complete: false });
+  }) as unknown as typeof fetch;
+  cleanup.push(() => void (globalThis.fetch = answer));
+  await expect(f.send([{ name: "a.zip", bytes: content(10) }])).rejects.toMatchObject({
+    problem: "connection",
+  });
+  expect(requests).toBeLessThan(50);
 });
 
 test("a connection that never delivers a byte is given up, and too much is refused before it starts", async () => {
@@ -209,28 +225,22 @@ test("a connection that never delivers a byte is given up, and too much is refus
     f.send([{ name: "a.zip", bytes: { byteLength: over } as Uint8Array }]),
   ).rejects.toMatchObject({ problem: "tooLarge" });
   expect(f.state.viewer).toBe(0);
-  // Skip the pauses between attempts.
-  const timer = globalThis.setTimeout;
-  globalThis.setTimeout = ((run: () => void, ms?: number) =>
-    timer(run, ms && ms <= 8000 ? 0 : ms)) as typeof setTimeout;
-  try {
-    f.onChunk(() => {
-      throw new MobileUploadInterrupted("no route");
-    });
-    await expect(f.send([{ name: "a.zip", bytes: content(10) }])).rejects.toMatchObject({
-      problem: "connection",
-    });
-    expect(f.state.puts).toHaveLength(9);
-  } finally {
-    globalThis.setTimeout = timer;
-  }
+  withoutPauses();
+  f.onChunk(() => {
+    throw new MobileUploadInterrupted("no route");
+  });
+  await expect(f.send([{ name: "a.zip", bytes: content(10) }])).rejects.toMatchObject({
+    problem: "connection",
+  });
+  expect(f.state.puts).toHaveLength(9);
 });
 
-/** Run the pauses between attempts at once. */
+/** Run the pauses between attempts at once, and leave the server's own timers alone. */
 function withoutPauses() {
+  const pauses = new Set([500, 1000, 2000, 4000, 8000]);
   const timer = globalThis.setTimeout;
-  globalThis.setTimeout = ((run: () => void, ms?: number) =>
-    timer(run, ms && ms <= 8000 ? 0 : ms)) as typeof setTimeout;
+  globalThis.setTimeout = ((run: () => void, ms?: number, ...rest: []) =>
+    timer(run, ms && pauses.has(ms) ? 0 : ms, ...rest)) as typeof setTimeout;
   cleanup.push(() => void (globalThis.setTimeout = timer));
 }
 

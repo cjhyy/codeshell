@@ -489,12 +489,34 @@ test("a message whose upload was interrupted keeps its key until its files chang
   draft.edit("other words");
   const second = await interrupt();
   expect([second.id, second.input.resend]).toEqual([first.id, undefined]);
-  expect(draft.holds(first.id)).toBe(false);
+  // The composer shows it, so nothing else does.
+  expect(draft.holds(first.id)).toBe(true);
   draft.addAttachments([picture("two")]);
   const third = sending(draft);
   expect(third.id).not.toBe(first.id);
   await third.fail();
   expect(sending(draft).id).not.toBe(third.id);
+});
+
+test("an interrupted message that was on screen already comes back whole, under its key", async () => {
+  const draft = new MobileMessageDraft();
+  draft.edit("first");
+  draft.addAttachments([picture("one")]);
+  const first = sending(draft);
+  first.show();
+  first.input.onUploadPaused?.(first.id);
+  await first.fail();
+  expect([draft.text, draft.attachments.length, draft.holds(first.id)]).toEqual(["first", 1, true]);
+  const again = sending(draft);
+  expect(again.id).toBe(first.id);
+  again.show();
+  expect(draft.holds(first.id)).toBe(false);
+  // Another message written meanwhile never goes out under that key.
+  draft.edit("next");
+  again.input.onUploadPaused?.(first.id);
+  await again.fail();
+  const next = sending(draft);
+  expect(next.id).not.toBe(first.id);
 });
 
 test("closing the computer stops an upload", async () => {

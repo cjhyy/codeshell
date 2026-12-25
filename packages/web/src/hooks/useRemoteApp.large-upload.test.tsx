@@ -271,7 +271,13 @@ test("an older computer gets the whole file in one PUT, and nothing above 20 MiB
 }, 20_000);
 
 test("a new Session is selected again on each new connection, and another computer is refused", async () => {
-  const now = { online: true, largeUploads: LARGE, generation: 1, revision: 1, sessionId: "new" };
+  const now: ReturnType<ResumableInputServices["current"]> = {
+    online: true,
+    largeUploads: LARGE,
+    generation: 1,
+    revision: 1,
+    sessionId: "new",
+  };
   let authority: string | undefined = "host/phone";
   const selected: unknown[] = [];
   const upload = resumableInput(
@@ -297,6 +303,10 @@ test("a new Session is selected again on each new connection, and another comput
   expect(selected).toEqual([]);
   now.generation = 2;
   expect(first.current()).toBe(false);
+  // A computer that came back without this feature can still take a small file on a new send.
+  now.largeUploads = undefined;
+  await expect(upload.connect()).rejects.toMatchObject({ problem: "connection" });
+  now.largeUploads = LARGE;
   await upload.connect();
   expect(selected).toEqual([["new", 2]]);
   expect(upload.latest?.generation).toBe(2);
