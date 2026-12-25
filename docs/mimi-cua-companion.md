@@ -92,6 +92,13 @@ batch on stage" below.
   nobody is watching. The first read or input of a window the user cannot see
   carries one note saying so, once per Session and application. The model
   decides; the proxy never raises a window itself.
+- **Opening an application.** The driver starts an application in the background
+  and takes the focus back at once. An editor that waits to be active before its
+  first window then shows none, and `bring_to_front` needs a window. So the
+  proxy opens the running copy once more, as a click in the Dock does, waits up
+  to 3 s for its window and answers with it (`launched-app.ts`); she runs to that
+  window. `background: true`, an option of CodeShell's own, keeps it behind.
+  While the user is typing it waits up to 5 s, then stays in the background.
 - **Work behind another window.** Nothing is drawn on the window in front, and
   no input waits. She runs about near where she stood, at most every 2.6 s, does
   each step there and says that she works in the background. Covered on her way,

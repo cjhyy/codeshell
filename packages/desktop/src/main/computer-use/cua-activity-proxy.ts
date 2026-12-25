@@ -14,7 +14,7 @@
  * known target gives the character a bounded opportunity to show that target.
  *
  * Build as a separate Node entry; it owns only the MCP client, never the daemon. */
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { createConnection, type Socket } from "node:net";
 import type { Readable, Writable } from "node:stream";
@@ -56,6 +56,13 @@ import {
   withoutCursorSteps,
 } from "./batch-request.js";
 import { hiddenWorkNote } from "./hidden-work-note.js";
+import {
+  launchRequest,
+  launchSchema,
+  showLaunchedApp,
+  type AppWindow,
+  type Launch,
+} from "./launched-app.js";
 import { pacedTyping } from "./paced-typing.js";
 import { PERFORM_TOOL, performAnswer, performTool, requestedActs } from "./perform-tool.js";
 import { RequestQueue } from "./request-queue.js";
@@ -87,6 +94,8 @@ const ACK_TIMEOUT_MS = 180;
 const GATE_WAIT_MS = 1_000;
 /** The host resolves an application within this, unless it says it is asking a person. */
 const AUTHORIZE_TIMEOUT_MS = 60_000;
+/** How long opening an application in front waits for the user to pause. */
+const LAUNCH_HOLD_MS = 5_000;
 const RECONNECT_MS = 250;
 const MAX_HOST_LINE_BYTES = 64 * 1024;
 const MAX_INSPECT_BYTES = 16 * 1024 * 1024;
@@ -567,6 +576,7 @@ export function annotateToolList(message: unknown): JsonRecord | undefined {
     return {
       ...item,
       ...(windowed && { inputSchema: windowed }),
+      ...(name === "launch_app" && schema && { inputSchema: launchSchema(schema) }),
       ...(name === "get_window_state" &&
         schema && {
           inputSchema: {
@@ -637,6 +647,7 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
   // Session and app, so a window the user covers later is not brought back.
   const sightRequests = new Map<string | number, { key: string; target: WindowTarget }>();
   const sightTold = new Set<string>();
+  const launches = new Map<string | number, { launch: Launch; call: ToolCall }>();
   // One turn is in flight at a time, so at most one private re-read is too.
   const rereads = new Map<string | number, Record<string, unknown>>();
   // Reads this proxy widened to carry element frames (see withGeometry).
@@ -741,6 +752,69 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
       limitMs: holdLimit,
       notice: (notice) => enqueue(() => channel.notice(notice)),
     });
+  };
+  const showApp = async (
+    { launch, call }: { launch: Launch; call: ToolCall },
+    answer: JsonRecord,
+  ) => {
+    let background = launch.background;
+    if (!background) {
+      // The user may be typing elsewhere: wait for a pause, but not for long.
+      const idle = await holdWhileUserActive({
+        sessionIds: call.sessionIds,
+        gate: () => channel.gate(),
+        limitMs: LAUNCH_HOLD_MS,
+        notice: (notice) => enqueue(() => channel.notice(notice)),
+      });
+      const allowed = gateDecision(channel.gate(), { ...call, name: "bring_to_front" }).allow;
+      background = !idle || !allowed;
+    }
+    const shown = await showLaunchedApp(
+      answer,
+      { ...launch, background },
+      {
+        executable: (pid) =>
+          new Promise((done) =>
+            execFile("/bin/ps", ["-o", "comm=", "-p", String(pid)], { timeout: 2_000 }, (_e, out) =>
+              done(out?.trim() || undefined),
+            ),
+          ),
+        open: (args) =>
+          new Promise<void>((done) => {
+            if (process.platform !== "darwin") return done();
+            execFile("/usr/bin/open", args, { timeout: 5_000 }, () => done());
+          }),
+        list: async (query) => {
+          const listed = await callDriverSide(socket, cursor.session, "list_windows", query);
+          const rows = record(listed)?.windows;
+          return Array.isArray(rows) ? (rows as AppWindow[]) : undefined;
+        },
+      },
+    );
+    const window = shown?.window;
+    if (window) {
+      windows.watch({ pid: window.pid, windowId: window.window_id });
+      if (!background) sightTold.add(`${call.sessionIds.at(-1) ?? ""}\u0000${window.pid}`);
+      // Something to go to before the first control is known.
+      const visit = {
+        id: randomUUID(),
+        action: "working" as const,
+        capture: false,
+        lane: "background" as const,
+        ...(call.sessionIds.length && { sessionId: call.sessionIds.at(-1) }),
+      };
+      enqueue(async () => {
+        await channel.post({
+          ...visit,
+          phase: "start",
+          pid: window.pid,
+          windowId: window.window_id,
+          ...(window.bounds && { window: window.bounds }),
+        });
+        await channel.post({ ...visit, phase: "end" });
+      });
+    }
+    return shown?.response;
   };
   const delivered = new Set<string>();
   const toolLists = new Set<string | number>();
@@ -1053,6 +1127,13 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
           }
           appOperation = { id, stillAllowed: answer };
         }
+        if (call.name === "launch_app") {
+          const { args, launch } = launchRequest(call.args);
+          launches.set(call.id, { launch, call });
+          remember(launches, 256);
+          const request = record(call.stripped ?? message)!;
+          call.stripped = { ...request, params: { ...record(request.params), arguments: args } };
+        }
         if (call.stripped) bytes = line(call.stripped);
         const tabs = browserTabRequest(call.stripped ?? message);
         if (tabs) {
@@ -1279,6 +1360,13 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
           outgoing = noteful;
           bytes = line(noteful);
         }
+      }
+      const launched = id !== undefined ? launches.get(id) : undefined;
+      if (id !== undefined) launches.delete(id);
+      const opened = launched && response && (await showApp(launched, record(outgoing)!));
+      if (opened) {
+        outgoing = opened;
+        bytes = line(opened);
       }
       const moves = id !== undefined ? cursorMoves.get(id) : undefined;
       if (id !== undefined) cursorMoves.delete(id);

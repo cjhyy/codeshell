@@ -12,11 +12,14 @@ export const COMPUTER_USE_DRIVER_USAGE =
   "get_window_state(pid, window_id, browser_tab_search), using a title fragment or an empty string. " +
   "Follow selection_hint for an inactive match, verify the selected page, and open any needed new tab in that same regular window. " +
   "Read the window with get_window_state before acting and " +
-  "confirm the result with a final observation. The user likes to watch the work: before the first " +
-  "input to a window, call bring_to_front once with its pid and window_id. Work in the background " +
-  "instead when the user asks for that, or when nobody is watching, as in a scheduled task. If the user " +
+  "confirm the result with a final observation. The user likes to watch the work. launch_app opens an " +
+  "application in front and returns its windows; go on with those instead of listing them again. Before the first " +
+  "input to a window that was already open, call bring_to_front once with its pid and window_id. Work in the background " +
+  "instead (launch_app with background:true, no bring_to_front) when the user asks for that, or when nobody is watching, as in a scheduled task. If the user " +
   "switches to another window afterwards, continue in the background and do not bring yours back, unless " +
   "they ask or an action works only in front. Leave the finished window where it is. " +
+  "While the user watches, work the visible controls as a person would: click the button, menu or field, and keep " +
+  "shortcuts for what has no control in the window. " +
   "Use run_steps with observe:{} to combine " +
   "known actions and their window read. Address controls by element even in front, which " +
   "leaves the user's pointer alone. Use set_value to replace a web field. For visible typing " +
