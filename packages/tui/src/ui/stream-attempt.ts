@@ -32,4 +32,16 @@ export class StreamAttempt {
     this.clear();
     return remaining;
   }
+
+  /** Remove one call the current request proposed but that will not run. */
+  revokeTool(toolCallId: string, entries: ChatEntry[]): ChatEntry[] {
+    if (this.messageId === undefined) return entries;
+    return entries.filter(
+      (entry) =>
+        this.previousIds.has(entry.id) ||
+        (entry.type !== "tool_start" && entry.type !== "tool_running") ||
+        entry.agentId !== undefined ||
+        entry.toolCallId !== toolCallId,
+    );
+  }
 }

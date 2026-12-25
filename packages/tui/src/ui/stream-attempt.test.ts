@@ -36,3 +36,24 @@ test("late or unrelated tombstones cannot remove the current or completed reques
   attempt.clear();
   expect(attempt.revoke("current", entries)).toBeNull();
 });
+
+test("one call that will not run goes alone, and only from the request that proposed it", () => {
+  const earlier: ChatEntry[] = [
+    { id: "ran", type: "tool_start", toolName: "Read", args: {}, toolCallId: "call-0" },
+  ];
+  const rest: ChatEntry[] = [
+    ...earlier,
+    { id: "partial", type: "assistant_text", text: "partial answer", streaming: true },
+    { id: "other", type: "tool_start", toolName: "Read", args: {}, toolCallId: "call-1" },
+  ];
+  const shown: ChatEntry[] = [
+    ...rest,
+    { id: "start", type: "tool_start", toolName: "Write", args: {}, toolCallId: "call-0" },
+    { id: "running", type: "tool_running", toolName: "Write", toolCallId: "call-0" },
+  ];
+  const attempt = new StreamAttempt();
+  expect(attempt.revokeTool("call-0", shown)).toEqual(shown);
+  attempt.begin("model-1", earlier);
+  expect(attempt.revokeTool("call-0", shown)).toEqual(rest);
+  expect(attempt.revoke("model-1", rest)).toEqual(earlier);
+});
