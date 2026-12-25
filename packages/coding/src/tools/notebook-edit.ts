@@ -3,6 +3,7 @@
  */
 
 import {
+  decodeUserText,
   followFileLink,
   writeUserFile,
   type ToolContext,
@@ -128,7 +129,7 @@ export async function notebookEditTool(
 }
 
 function readNotebook(filePath: string): Notebook {
-  return JSON.parse(readFileSync(filePath, "utf-8"));
+  return JSON.parse(decodeUserText(filePath, readFileSync(filePath)));
 }
 
 function writeNotebook(filePath: string, nb: Notebook): void {

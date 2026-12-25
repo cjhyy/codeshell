@@ -4,15 +4,10 @@
  * The last line of the output is the result.
  */
 import { readFileSync } from "node:fs";
-import { CODING_TOOLS } from "../../packages/coding/src/index.js";
 import { registerFileHistoryHook } from "../../packages/core/src/engine/file-history-hook.js";
 import { HookRegistry } from "../../packages/core/src/hooks/registry.js";
 import { FileHistory } from "../../packages/core/src/session/file-history.js";
-import { BUILTIN_TOOLS } from "../../packages/core/src/tool-system/builtin/index.js";
-import type { ToolContext } from "../../packages/core/src/tool-system/context.js";
-import { ToolExecutor } from "../../packages/core/src/tool-system/executor.js";
-import { PermissionClassifier } from "../../packages/core/src/tool-system/permission.js";
-import { ToolRegistry } from "../../packages/core/src/tool-system/registry.js";
+import { fileTools } from "./file-tools.js";
 
 // Without a listener of our own, the lock library ends the process on this signal.
 process.on("SIGXFSZ", () => {});
@@ -26,11 +21,5 @@ if (toolName === "undo") {
 } else {
   const hooks = new HookRegistry();
   registerFileHistoryHook({ hooks, cwd, sessionDir, getTurnSeq: () => 1 });
-  const executor = new ToolExecutor(
-    new ToolRegistry({ toolCatalog: [...BUILTIN_TOOLS, ...CODING_TOOLS] }),
-    new PermissionClassifier([], "bypassPermissions"),
-    hooks,
-  );
-  executor.setContext({ cwd } as ToolContext);
-  console.log(JSON.stringify(await executor.executeSingle({ id: "limited", toolName, args })));
+  console.log(JSON.stringify(await fileTools({ cwd }, hooks)(toolName, args)));
 }

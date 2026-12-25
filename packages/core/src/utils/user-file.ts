@@ -7,6 +7,7 @@
  * gets its previous content back when that fails.
  */
 
+import { isUtf8 } from "node:buffer";
 import { randomUUID } from "node:crypto";
 import {
   type BigIntStats,
@@ -59,6 +60,19 @@ export function followFileLink(path: string): string {
   } catch {
     return path; // Nothing there yet, or a link that leads nowhere.
   }
+}
+
+/**
+ * The text of a user's file that a tool is about to change. Refuses a file that
+ * is not UTF-8: decoding replaces every character it cannot read, and writing
+ * the result back would lose them all over the file.
+ */
+export function decodeUserText(path: string, bytes: Buffer): string {
+  if (isUtf8(bytes)) return bytes.toString("utf8");
+  throw new Error(
+    `${path} is not UTF-8 text, and saving it would damage the characters that cannot be read. ` +
+      "It was left unchanged. Convert it to UTF-8 first, or use a script that keeps its encoding.",
+  );
 }
 
 /** The writable regular file at `path`, or undefined when there is none. */

@@ -168,7 +168,8 @@ export type {
   InstructionScope,
 } from "./skills/instruction-bindings.js";
 export { acquireLockOnPath, mutateJsonFile } from "./utils/file-mutex.js";
-export { followFileLink, writeUserFile } from "./utils/user-file.js";
+export { decodeUserText, followFileLink, writeUserFile } from "./utils/user-file.js";
+export { editText, toLf, type TextEdit } from "./tool-system/builtin/eol.js";
 export { resolveLLMConfigForTag } from "./engine/resolve-llm-config.js";
 export { invalidateFileCache } from "./tool-system/builtin/file-cache.js";
 export { notificationQueue } from "./tool-system/builtin/agent-notifications.js";

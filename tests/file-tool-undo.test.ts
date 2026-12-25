@@ -13,21 +13,15 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CODING_TOOLS } from "../packages/coding/src/index.js";
 import { createCodingModule } from "../packages/coding/src/index.capability.js";
 import { registerFileHistoryHook } from "../packages/core/src/engine/file-history-hook.js";
 import { HookRegistry } from "../packages/core/src/hooks/registry.js";
 import { FileHistory } from "../packages/core/src/session/file-history.js";
-import { BUILTIN_TOOLS } from "../packages/core/src/tool-system/builtin/index.js";
-import type { ToolContext } from "../packages/core/src/tool-system/context.js";
-import { ToolExecutor } from "../packages/core/src/tool-system/executor.js";
-import { PermissionClassifier } from "../packages/core/src/tool-system/permission.js";
-import { ToolRegistry } from "../packages/core/src/tool-system/registry.js";
+import { fileTools, patch } from "./fixtures/file-tools.js";
 
 let root: string;
 let cwd: string;
 let sessionDir: string;
-let calls = 0;
 
 beforeEach(() => {
   root = realpathSync(mkdtempSync(join(tmpdir(), "file-tool-undo-")));
@@ -38,7 +32,7 @@ beforeEach(() => {
 });
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 
-/** One conversation turn with the real tools, executor and backup hook. */
+/** One conversation turn, with the backup hook that the engine registers. */
 function startTurn(turnSeq = 1, workspace = cwd) {
   const hooks = new HookRegistry();
   registerFileHistoryHook({
@@ -48,19 +42,8 @@ function startTurn(turnSeq = 1, workspace = cwd) {
     getTurnSeq: () => turnSeq,
     contributions: createCodingModule().engine!.fileHistory,
   });
-  const executor = new ToolExecutor(
-    new ToolRegistry({ toolCatalog: [...BUILTIN_TOOLS, ...CODING_TOOLS] }),
-    new PermissionClassifier([], "bypassPermissions"),
-    hooks,
-  );
-  executor.setContext({ cwd: workspace } as ToolContext);
-  return (toolName: string, args: Record<string, unknown>) =>
-    executor.executeSingle({ id: `call-${++calls}`, toolName, args });
+  return fileTools({ cwd: workspace }, hooks);
 }
-
-const patch = (...lines: string[]) => ({
-  patch: `*** Begin Patch\n${lines.join("\n")}\n*** End Patch\n`,
-});
 
 function undo(): void {
   const history = FileHistory.loadFromDir(sessionDir);
@@ -79,7 +62,8 @@ function files(): Record<string, string> {
   );
 }
 
-const write = (name: string, content: string) => writeFileSync(join(cwd, name), content);
+const write = (name: string, content: string | Uint8Array) =>
+  writeFileSync(join(cwd, name), content);
 
 describe("undoing what the file tools did", () => {
   test("takes back everything one patch did", async () => {
@@ -119,18 +103,19 @@ describe("undoing what the file tools did", () => {
   });
 
   test("brings back a file that a move replaced", async () => {
+    const image = Uint8Array.from([0x89, 0x50, 0xff, 0x00]);
     write("source.txt", "source\n");
-    write("target.txt", "content that was here first\n");
-    const original = files();
+    write("target.png", image);
 
     await startTurn()(
       "ApplyPatch",
-      patch("*** Update File: source.txt", "*** Move to: target.txt", "-source", "+moved"),
+      patch("*** Update File: source.txt", "*** Move to: target.png", "-source", "+moved"),
     );
 
-    expect(files()).toEqual({ "target.txt": "moved\n" });
+    expect(files()).toEqual({ "target.png": "moved\n" });
     undo();
-    expect(files()).toEqual(original);
+    expect(readFileSync(join(cwd, "source.txt"), "utf8")).toBe("source\n");
+    expect(Uint8Array.from(readFileSync(join(cwd, "target.png")))).toEqual(image);
   });
 
   test("brings back a file that was deleted and created again in one turn", async () => {

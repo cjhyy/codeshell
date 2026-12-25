@@ -13,10 +13,9 @@
 import { chmod, mkdir, open, unlink } from "node:fs/promises";
 import { existsSync, realpathSync, statSync } from "node:fs";
 import { dirname, isAbsolute, resolve, sep } from "node:path";
-import { writeUserFile } from "@cjhyy/code-shell-core/extension";
+import { decodeUserText, editText, toLf, writeUserFile } from "@cjhyy/code-shell-core/extension";
 import { Hunk, PlannedFileChange, UpdateFileChunk } from "./types.js";
 import { seekSequence } from "./seek-sequence.js";
-import { detectEol, toLf, applyEol } from "./eol.js";
 
 export interface ApplyPatchOptions {
   /** Working directory for resolving relative paths in the patch. */
@@ -144,15 +143,10 @@ async function planHunks(
     if (!snapshot) {
       throw new Error(`Failed to update file: ${sourcePath} does not exist`);
     }
-    const originalRaw = snapshot.content.toString("utf-8");
-    // CRLF handling: patch context lines are LF (the model emits LF). Match in
-    // LF space, then write back in the file's original EOL so a CRLF file isn't
-    // silently converted to LF (which would diff the whole file). originalText
-    // (LF) is what we compare; the undecoded snapshot is preserved for rollback
-    // so a restore writes back the exact bytes. See eol.ts.
-    const eol = detectEol(originalRaw);
-    const originalText = toLf(originalRaw);
-    const newText = applyEol(applyChunksToText(originalText, hunk.chunks, sourcePath), eol);
+    // The undecoded snapshot is preserved for rollback, so that a restore writes
+    // back the exact bytes.
+    const originalText = decodeUserText(sourcePath, snapshot.content);
+    const newText = applyChunksToText(originalText, hunk.chunks, sourcePath);
 
     if (hunk.movePath !== undefined) {
       const dest = resolveAgainst(hunk.movePath, cwd, workspaceRoots);
@@ -180,12 +174,17 @@ function applyChunksToText(
   chunks: UpdateFileChunk[],
   pathForError: string,
 ): string {
+  // The model writes LF, so lines are matched in LF form. The changes are then
+  // made in the original text, which keeps the rest of the file as it is.
+  const text = toLf(original);
   // split('\n') leaves an empty trailing element when the file ends with \n;
-  // drop it so line indices match standard diff semantics. We re-add the
-  // trailing newline at the end.
-  const lines = original.split("\n");
-  if (lines.length > 0 && lines[lines.length - 1] === "") {
+  // drop it so line indices match standard diff semantics.
+  const lines = text.split("\n");
+  if (lines[lines.length - 1] === "") {
     lines.pop();
+  } else {
+    // Always end with a trailing newline.
+    original = editText(original, [{ start: text.length, end: text.length, text: "\n" }]);
   }
 
   // Each replacement: [startIndex, oldLen, newLines]
@@ -235,19 +234,23 @@ function applyChunksToText(
     lineIndex = found + pattern.length;
   }
 
-  // Apply in descending start-index order so indices stay valid.
-  replacements.sort((a, b) => a[0] - b[0]);
-  const working = lines.slice();
-  for (let i = replacements.length - 1; i >= 0; i--) {
-    const [start, oldLen, newSeg] = replacements[i];
-    working.splice(start, oldLen, ...newSeg);
-  }
+  // Where each line starts, and where the last one ends.
+  const offsets = [0];
+  for (const line of lines) offsets.push(offsets[offsets.length - 1] + line.length + 1);
 
-  // Always end with a trailing newline.
-  if (working.length === 0 || working[working.length - 1] !== "") {
-    working.push("");
-  }
-  return working.join("\n");
+  replacements.sort((a, b) => a[0] - b[0]);
+  let done = 0;
+  const edits = replacements.map(([start, oldLen, newLines]) => {
+    if (start < done && oldLen > 0) {
+      throw new Error(`Two chunks change the same lines in ${pathForError}`);
+    }
+    // An addition goes before a blank last line, unless a chunk replaced that line.
+    const first = Math.max(start, done);
+    done = first + oldLen;
+    const text = newLines.map((line) => line + "\n").join("");
+    return { start: offsets[first], end: offsets[done], text };
+  });
+  return editText(original, edits);
 }
 
 // ─── Phase 2: commit ──────────────────────────────────────────────
