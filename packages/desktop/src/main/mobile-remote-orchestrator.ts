@@ -53,10 +53,7 @@ import type {
   ExternalApprovalEvent,
   ExternalRuntimeApprovals,
 } from "./external-runtime-approvals.js";
-import {
-  parseExternalRuntimeModelKey,
-  type ExternalRuntimeModelEntry,
-} from "@cjhyy/code-shell-core/browser/session";
+import { type ExternalRuntimeModelEntry } from "@cjhyy/code-shell-core/browser/session";
 import { requireRendererProjectEntryPath } from "./renderer-project-path.js";
 import type { OwnedExternalStreamEntry } from "./owned-external-stream.js";
 import {
@@ -181,6 +178,7 @@ export class MobileRemoteOrchestrator {
         externalMirror.hasSession(id) ||
         isPersistedExternalRuntime(new SessionManager().readSessionState(id)),
       exists: (id) => !!new SessionManager().readSessionState(id),
+      uploading: (device, id) => deps.uploads.holdsInput(device, id),
       attachmentPath: requireRendererProjectEntryPath,
       modelKey: (id) => persistedExternalRuntimeModelKey(new SessionManager().readSessionState(id)),
       startRuntime: deps.startMobileRuntime,
@@ -352,7 +350,7 @@ export class MobileRemoteOrchestrator {
   releaseViewer(viewerId: string): void {
     workProposals(this.deps.remote).revoke(viewerId);
     this.deps.hostedRooms?.left(viewerId);
-    this.externalCommands.revoke(viewerId, true);
+    this.externalCommands.left(viewerId);
     // A disconnected tab cannot keep a mode-change card alive. A room that is
     // already running legitimately is not touched.
     this.deps.roomModes?.cancelRequester(mobileRoomModeRequesterKey(viewerId));
@@ -869,20 +867,6 @@ export class MobileRemoteOrchestrator {
       admission.release();
       throw error;
     }
-  }
-
-  workInputImagesOnly(
-    viewerId: string,
-    sessionId: string,
-    modelKey?: string,
-    nativeConnectionId?: string,
-  ): boolean {
-    if (modelKey) {
-      if (nativeConnectionId || !parseExternalRuntimeModelKey(modelKey))
-        throw new Error("请选择有效的外部运行时模型。");
-      return true;
-    }
-    return !nativeConnectionId && this.externalCommands.isExternal(sessionId, viewerId);
   }
 
   async submitSessionInput(

@@ -8,6 +8,7 @@ import { PassThrough } from "node:stream";
 import {
   encodeSessionInputIntent,
   mobileInputAttachmentBatch,
+  mobileUploadNoSpace,
   type SessionInput,
   type SessionInputReceipt,
 } from "@cjhyy/code-shell-core/session-v2";
@@ -218,7 +219,7 @@ test.each([
   expect(h.calls).toEqual([]);
 });
 
-test("work preparation issues no tickets for unsupported media or retired authority", async () => {
+test("work preparation issues no tickets for an invalid model or retired authority", async () => {
   const uploads = [
     { clientId: "png", name: "sample.png", mime: "image/png", size: 310_000 },
     { clientId: "pdf", name: "sample.pdf", mime: "application/pdf", size: 410 },
@@ -226,9 +227,12 @@ test("work preparation issues no tickets for unsupported media or retired author
   const params = { ...key, uploads };
   let granted = true;
   let selected = true;
-  let external = true;
   let mints = 0;
   let released = 0;
+  let full = false;
+  const root = mkdtempSync(join(tmpdir(), "phone-uploads-full-"));
+  const fullDisk = new MobileUploadService({ rootDir: root, freeBytes: () => 0 });
+  const resumed: unknown[] = [];
   const deps: Parameters<typeof preparePhoneInputAttachments>[0] = {
     async capture() {
       if (!selected) throw Error("Viewer lost");
@@ -246,9 +250,10 @@ test("work preparation issues no tickets for unsupported media or retired author
     async lookup() {
       return { result: { ...key, status: "missing" } };
     },
-    imagesOnly: () => external,
     uploads: {
-      beginForInput(device, owner, batch) {
+      beginForInput(device, owner, batch, resumable) {
+        if (full) return fullDisk.beginForInput(device, owner, batch, resumable);
+        resumed.push(resumable);
         expect([device, owner, batch]).toEqual([
           viewer.deviceId,
           { ...key, viewerId: viewer.viewerId },
@@ -267,9 +272,8 @@ test("work preparation issues no tickets for unsupported media or retired author
   };
   const prepare = (value: unknown = params) =>
     preparePhoneInputAttachments(deps, { ...viewer, params: value }, signal);
-  expect(await prepare()).toMatchObject({
-    error: { code: -32602, message: expect.stringContaining("PNG") },
-  });
+  for (const model of [{ modelKey: "gpt-6" }, { modelKey: "codex/gpt-6", nativeConnectionId: "n" }])
+    expect(await prepare({ ...params, ...model })).toMatchObject({ error: { code: -32602 } });
   expect(await prepare({ ...params, viewerId: "spoofed" })).toMatchObject({
     error: { code: -32602 },
   });
@@ -284,12 +288,20 @@ test("work preparation issues no tickets for unsupported media or retired author
   expect(await prepare()).toMatchObject({ error: { code: -32010 } });
   expect(mints).toBe(0);
   granted = true;
-  external = false;
-  const accepted = await prepare();
+  // An external model takes any file, like a native one.
+  const accepted = await prepare({ ...params, modelKey: "codex/gpt-6" });
   expect(
     "result" in accepted && mobileInputAttachmentBatch.result.parse(accepted.result),
   ).toHaveLength(2);
-  expect([mints, released]).toEqual([1, 3]);
+  expect([mints, released]).toEqual([1, 4]);
+  await prepare({ ...params, resumable: true });
+  expect(resumed).toEqual([undefined, true]);
+  full = true;
+  expect(await prepare({ ...params, resumable: true })).toMatchObject({
+    error: { code: mobileUploadNoSpace },
+  });
+  await fullDisk.dispose();
+  rmSync(root, { recursive: true, force: true });
 });
 
 test("only the winning reservation with current authority and a durable rejection settles uploads", async () => {

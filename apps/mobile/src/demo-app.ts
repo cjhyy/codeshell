@@ -61,6 +61,7 @@ export type PhoneApp = Pick<
       | "runtimeModelsLoading"
       | "runtimeModelsError"
       | "nativeModelSelection"
+      | "largeUploads"
       | "nativeModelCatalog"
       | "refreshRuntimeModels"
       | "permissionMode"
