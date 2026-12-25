@@ -84,17 +84,25 @@ export class PanelMediaService {
     });
     this.documents = new MediaDocumentStore(options.rootDirectory);
     this.recording = new MediaRecordingIngest({ ...options, library: this.library });
+    this.registerImport();
   }
   private authorize(scope: MediaScope): void {
     if (!this.options.isScopeAuthorized(scope))
       throw new Error("Media app or workspace authorization was revoked");
   }
+  /** A failed start is not remembered: the next use tries again. */
   initialize(): Promise<void> {
     if (this.closing) return Promise.reject(new Error("Media service is closed"));
-    this.ready ??= this.setup();
+    this.ready ??= Promise.all([this.recording.initialize(), this.jobs.initialize()]).then(
+      () => {},
+      (error) => {
+        this.ready = undefined;
+        throw error;
+      },
+    );
     return this.ready;
   }
-  private async setup(): Promise<void> {
+  private registerImport(): void {
     this.jobs.registerProcessor("import", {
       recovery: "restart",
       run: async (raw, context) => {
@@ -135,8 +143,6 @@ export class PanelMediaService {
         return { assets };
       },
     });
-
-    await Promise.all([this.recording.initialize(), this.jobs.initialize()]);
   }
   private analysisDirectory(scope: MediaScope): Promise<string> {
     return mediaDirectory(this.options.rootDirectory, ["scopes", mediaScopeKey(scope), "analysis"]);
