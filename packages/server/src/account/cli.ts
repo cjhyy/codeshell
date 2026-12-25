@@ -1,3 +1,6 @@
+import { homedir, hostname } from "node:os";
+import { join } from "node:path";
+import { deviceIdentityFile } from "./device.js";
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline/promises";
 import { Writable } from "node:stream";
@@ -171,6 +174,15 @@ export async function runAccountCli(
             : new NativeAccountStore(options.origin),
         openExternal: navigate,
         changed() {},
+        // A session kept only in memory leaves nothing on disk, its device included.
+        ...(options.memory || options.action === "register"
+          ? {}
+          : {
+              device: deviceIdentityFile(
+                join(homedir(), ".code-shell", "accounts", "device.json"),
+                () => ({ kind: "cli" as const, name: hostname().slice(0, 100) || "CodeShell" }),
+              ),
+            }),
       });
     const register = async () => {
       const capabilities = await manager.capabilities(options.origin);

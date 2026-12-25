@@ -3,6 +3,7 @@ import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { useT } from "../i18n/I18nProvider";
 import { useToast } from "../ui/ToastProvider";
+import { CloudAccountDevices } from "./CloudAccountDevices";
 import { CloudAccountLinks } from "./CloudAccountLinks";
 import { CloudAccountProfile } from "./CloudAccountProfile";
 import { AccountRemoteAccessSettings } from "./AccountRemoteAccessSettings";
@@ -424,6 +425,14 @@ export function CloudAccountSettings({
                 {t("settingsX.cloudAccount.linkGitHub")}
               </Button>
             </div>
+          )}
+          {status.state === "signed-in" && status.origin && (
+            <CloudAccountDevices
+              key={`devices:${authorityGeneration}`}
+              identity={{ origin: status.origin, accountId: status.account.id }}
+              pending={pending}
+              current={() => authorityGenerationRef.current === authorityGeneration}
+            />
           )}
           {status.state === "signed-in" && status.origin && (
             <CloudAccountLinks

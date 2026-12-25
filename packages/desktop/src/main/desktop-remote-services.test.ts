@@ -75,7 +75,7 @@ test("remote composition scopes IPC and reads the computer directory without loc
     // main-frame-owned account computer operations, fixed browser registration,
     // public feature snapshot and refresh.
     // Includes the two main-window account routes for browser sign-in and fixed management pages.
-    expect(handlers.size).toBe(32);
+    expect(handlers.size).toBe(33);
     expect(handlers.has("mobileRemote:computerPasscode")).toBe(true);
     expect(handlers.has("cloudAccount:browser")).toBe(true);
     expect(handlers.has("cloudAccount:openManagement")).toBe(true);
