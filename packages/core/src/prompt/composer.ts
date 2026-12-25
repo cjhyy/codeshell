@@ -37,6 +37,7 @@ import {
 } from "../workspace/workspace-context.js";
 
 export interface ComposerOptions {
+  fullAccess?: boolean;
   cwd: string;
   /** Run workspace; omitted by legacy callers that only provide cwd. */
   workspace?: WorkspaceContext;
@@ -469,6 +470,7 @@ export class PromptComposer {
         const behavior = buildPresetSystemPromptWithSections(preset, {
           activeToolNames,
           platform: process.platform,
+          fullAccess: this.options.fullAccess,
           promptSections: this.options.capabilityPromptSections,
           toolCatalog: this.options.toolCatalog,
         });

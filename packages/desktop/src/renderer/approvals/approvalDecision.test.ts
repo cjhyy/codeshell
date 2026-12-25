@@ -79,6 +79,14 @@ describe("offeredApproveOptions", () => {
   const envelope = (source: "external-runtime" | undefined, extra: Record<string, unknown> = {}) =>
     ({ ...(source ? { source } : {}), request: { toolName: "browser_act", ...extra } }) as const;
 
+  test.each([undefined, "external-runtime"] as const)(
+    "a specific browser decision offers only one-time approval (%s)",
+    (source) => {
+      const request = envelope(source, { args: { action: "request_approval" } });
+      expect(offeredApproveOptions(all, request, true).map((o) => o.scope)).toEqual(["once"]);
+    },
+  );
+
   test("a native session keeps every scope", () => {
     expect(offeredApproveOptions(all, envelope(undefined), true)).toEqual(all);
   });
