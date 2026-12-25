@@ -78,7 +78,7 @@ const PAUSE_MS: Record<LifeMood, readonly [number, number]> = {
   puzzled: [500, 1_100],
   waiting: [900, 2_200],
   greeting: [1_200, 2_400],
-  resting: [12_000, 28_000],
+  resting: [5_000, 12_000],
   asleep: [300, 300],
 };
 

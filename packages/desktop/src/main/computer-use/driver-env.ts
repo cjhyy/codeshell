@@ -28,6 +28,7 @@ export const CUA_DRIVER_CONTRACT: Readonly<Record<string, readonly string[]>> = 
     "max_depth",
     "max_elements",
   ],
+  list_windows: ["on_screen_only"],
   run_steps: ["pid", "window_id", "steps", "observe", "delay_ms"],
   type_text: ["pid", "window_id", "delay_ms"],
 };

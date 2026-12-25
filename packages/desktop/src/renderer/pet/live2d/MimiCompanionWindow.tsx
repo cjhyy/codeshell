@@ -84,7 +84,9 @@ export function MimiCompanionWindow() {
   const visible = Boolean(state && (state.enabled || state.preview) && state.visible);
   const inputStopped = state?.control?.stopped === true;
   const failedCue = state?.activity.phase === "end" && state.activity.failed === true;
-  const workPaused = Boolean(state?.work?.visibility || state?.work?.held);
+  // Behind another window the work goes on, and so does she, where she stands:
+  // most people keep something else in front while the model works.
+  const workPaused = Boolean(state?.work?.held || state?.work?.visibility === "closed");
   const {
     hovered,
     held,
@@ -358,6 +360,15 @@ export function MimiCompanionWindow() {
     highlights
       ? state.stage?.element
       : undefined;
+  // Behind another window she has no way to go: the time it would take is part
+  // of the gesture she does where she stands.
+  const { arriveMs = 0, contactMs = 0, performMs } = state.activity.tempo ?? {};
+  const tempo = !state.work?.visibility
+    ? motion.tempo
+    : state.activity.tempo && {
+        contactMs: arriveMs + contactMs,
+        ...(performMs === undefined ? {} : { performMs: arriveMs + performMs }),
+      };
   const width = companionWidth(state.size);
   const seatX = state.position.x + width / 2;
   const fieldEdge = field && (seatX < field.x ? field.x : field.x + field.width);
@@ -462,7 +473,7 @@ export function MimiCompanionWindow() {
                 reducedMotion={reducedMotion}
                 moving={moving ?? motion.facing}
                 trip={moving ? undefined : motion.trip}
-                tempo={motion.tempo}
+                tempo={tempo}
                 approaching={cueActive && approaching}
                 cueActive={gestureActive && !typingFinished}
                 pose={motion.pose}

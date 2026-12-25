@@ -291,11 +291,11 @@ describe("between operations", () => {
 
   test("at rest she stirs now and then, and sleeps when nothing happens for long", async () => {
     await show({ state: idle });
-    await pass(11_000);
+    await pass(4_500);
     expect(names()).toEqual(["stand"]);
-    await pass(110_000);
-    expect(names().length).toBeGreaterThanOrEqual(3);
-    await pass(200_000);
+    await pass(60_000);
+    expect(names().length).toBeGreaterThanOrEqual(4);
+    await pass(250_000);
     expect(look().name).toBe("nap");
     await show({ state: { ...idle, glance: "read-2" } });
     expect(look().name).toBe("read");

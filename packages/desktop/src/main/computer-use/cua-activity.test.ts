@@ -1063,6 +1063,53 @@ describe("CompanionWindowTracker", () => {
     }
   });
 
+  test("only a window missing from the screen needs the slow list of all windows", async () => {
+    const [form, other] = [
+      { pid: 10, windowId: 1 },
+      { pid: 20, windowId: 2 },
+    ];
+    const rows = {
+      form: row(1, 1, [0, 0, 100, 100]),
+      other: row(2, 2, [300, 0, 100, 100]),
+      minimized: row(1, 1, [0, 0, 100, 100], { is_on_screen: false }),
+    };
+    let screen: DriverWindow[] | undefined = parseDriverWindows([rows.form, rows.other]);
+    let all: DriverWindow[] | undefined;
+    const reads: string[] = [];
+    const tracker = new CompanionWindowTracker({
+      query: async (scope) => (reads.push(scope), scope === "screen" ? screen : all),
+      onChange() {},
+    });
+    const seen = async () => {
+      reads.length = 0;
+      const verdicts = [];
+      for (const target of [form, other])
+        verdicts.push((await tracker.inputVisibility(target))?.visibility);
+      return verdicts;
+    };
+    try {
+      tracker.watch(form);
+      tracker.watch(other);
+      expect(await seen()).toEqual(["visible", "visible"]);
+      expect(reads).toEqual(["screen", "screen"]);
+      // Off the screen, and no word in time on whether it still exists.
+      screen = parseDriverWindows([rows.other]);
+      expect(await seen()).toEqual(["hidden", "visible"]);
+      expect(reads).toEqual(["screen", "all", "screen", "all"]);
+      all = parseDriverWindows([rows.minimized, rows.other]);
+      expect(await seen()).toEqual(["hidden", "visible"]);
+      all = parseDriverWindows([rows.other]);
+      expect(await seen()).toEqual(["closed", "visible"]);
+      // A window that is gone is not asked about again.
+      expect(reads).toEqual(["screen", "all", "screen"]);
+      all = undefined;
+      expect(await seen()).toEqual(["closed", "visible"]);
+      expect(reads).toEqual(["screen", "screen"]);
+    } finally {
+      tracker.close();
+    }
+  });
+
   test("only a fresh window sample taken during the same input saves a second read", async () => {
     const target = { pid: 10, windowId: 1 };
     let clock = 10;

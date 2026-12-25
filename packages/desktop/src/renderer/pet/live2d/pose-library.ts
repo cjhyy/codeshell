@@ -200,7 +200,9 @@ export function posePick(
   switch (state.activity.action) {
     case "type":
     case "key":
-      return ledge ? (has("sit-ledge") ?? has("stand")) : (has("point") ?? has("stand"));
+      return ledge || state.work?.visibility
+        ? (has("sit-ledge") ?? has("stand"))
+        : (has("point") ?? has("stand"));
     case "click":
       // Point into the field from its rim, then sit down when typing starts.
       if (state.perch === "on-field") return has("point") ?? has("sit-ledge") ?? has("stand");

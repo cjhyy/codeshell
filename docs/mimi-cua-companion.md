@@ -79,9 +79,14 @@ batch on stage" below.
 - **Window tracker** (`companion-window-tracker.ts`, in the proxy). While
   input flows it reads `list_windows` over the side connection every 200 ms and
   reports each watched window as visible / moved / hidden (covered ≥ 60 %,
-  minimized, other Space) / closed. A target in a hidden or closed window is not
-  drawn on: the character stays where she is and says she works in the
-  background.
+  minimized, other Space) / closed. It asks for the windows on the screen, which
+  takes the driver a few milliseconds. The list of all windows takes a fresh
+  driver a second, so it is read only when a watched window is missing.
+- **Work behind another window.** Nothing is drawn on the window in front, and
+  no input waits. She does every step where she stands and says that she works
+  in the background. Covered on her way, she finishes the trip. When the window
+  is back in sight she runs to the current control and goes on there. A closed
+  window ends her gesture.
 - **Yield to the user (D4).** When the user has typed or clicked in the last
   2 s and the frontmost window is the call's target, the proxy holds that input
   (`held` notice) and forwards it once they pause or switch away (`released`).
@@ -128,8 +133,8 @@ batch on stage" below.
   them; `sprite-act.ts` stretches or shortens an act to the time there is.
 - The work-state layer highlights the target control during input. A held
   action shows a steady amber window outline and a short waiting message.
-  A covered window has a background card. Routine input does not animate
-  the window border or display an ordinal for each tool operation.
+  Routine input does not animate the window border or display an ordinal for
+  each tool operation.
 - **Settings → Computer Use**: show highlights, animation intensity
   (light/standard/rich), pause while you use the target window, and motion
   rules (advanced, JSON diff with check / save and preview / restore).
@@ -153,8 +158,10 @@ so the character follows the request itself.
   the remaining steps, and on a failure she turns back to the step that failed.
 - `StepPace` corrects the durations. The driver takes about 190 ms per step on a
   page that changes at once, 350 ms in a native window and 700 ms where nothing
-  changes. Every finished call adjusts the estimate for that application, so
-  only the first batch in an application can be visibly out of step.
+  changes. Every finished call adjusts the estimate for that application. Being
+  early looks right and being late does not, so a quick call is believed at once
+  and a slow one when the next is slow as well. Half a second of the first call
+  counts as waking the application up.
 
 What it costs:
 
@@ -170,10 +177,12 @@ movement.
 
 Checks on 2026-12-25, with the stock 0.73.7 driver, a disposable web form and
 the character rendered offscreen: 20 of 20 inputs found her at the control
-playing the matching act. Her act began a median of 81 ms from the moment the
-page received the input. The largest difference was 0.61 s in the first batch,
-0.27 s in the second and 0.14 s from the third call on. Not yet checked: a live
-model on the installed application with other windows in front.
+playing the matching act. In the first batch she was up to 0.68 s early, for the
+page receives its first focus late. From the second call on her act began at
+most 0.11 s from the moment the page received the input. With the form behind
+another window all 11 inputs had their act and she stayed where she was; when
+the form came back halfway, she left for its control 0.4 s later. Not yet
+checked: a live model on the installed application.
 
 ## Local trial
 

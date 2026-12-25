@@ -67,8 +67,6 @@ export interface Segment {
 export interface DirectorOptions {
   now: () => number;
   position: Point;
-  /** Background parking spot (default: bottom-right of the overlay). */
-  dock?: Point;
 }
 
 const IDLE_TICK_MS = 4_000;
@@ -104,8 +102,6 @@ export class CompanionDirector {
     slack: number;
   };
   private visible = true;
-  /** Where she stood when the target window was hidden. */
-  private home?: Point;
   private resumed = false;
 
   constructor(
@@ -164,19 +160,18 @@ export class CompanionDirector {
         if (input.visible === this.visible) break;
         this.visible = input.visible;
         const here = this.positionAt(now);
-        if (!input.visible) {
-          this.home = here;
-          const dock = this.options.dock ?? { x: here.x, y: here.y };
-          this.main = this.make("background", now, this.travelMs(here, dock), here, dock, {
-            stage: "enter",
-          });
-        } else {
-          const back =
-            this.op && !this.op.ended ? (this.op.start.target ?? this.anchor) : this.anchor;
-          this.main = this.make("background", now, this.travelMs(here, back), here, back, {
-            stage: "return",
-          });
+        if (input.visible && this.op && !this.op.ended) {
+          // With work going on in it she goes there as to any other control.
+          this.plan({ ...this.op.start, from: here }, now);
+          break;
         }
+        // Covered on her way she finishes the trip: she never stops in mid-air.
+        const to = input.visible ? this.anchor : this.main.to;
+        const interrupted = this.underWay(now);
+        this.main = this.make("background", now, this.travelMs(here, to), here, to, {
+          stage: input.visible ? "return" : "enter",
+        });
+        if (interrupted) this.main.interrupted = true;
         break;
       }
       case "hold":
@@ -252,7 +247,12 @@ export class CompanionDirector {
 
   /** Where she belongs while visible: the current or last operation's target. */
   private get anchor(): Point {
-    return this.op?.start.target ?? this.home ?? this.main.to;
+    return this.op?.start.target ?? this.main.to;
+  }
+
+  private underWay(now: number): boolean {
+    const { startedAt, durationMs, from, to } = this.main;
+    return (from.x !== to.x || from.y !== to.y) && now < startedAt + (durationMs ?? 0);
   }
 
   private start(input: OperationStart, now: number) {
@@ -283,12 +283,11 @@ export class CompanionDirector {
 
   /** Travel to the operation's point (or perform in place when already there). */
   private plan(input: OperationStart, now: number, travelDurationMs?: number) {
-    if (!this.visible) return; // stays parked; returning flies to this target
+    if (!this.visible) return; // stays where she is; once back in sight she goes there
     now = this.frozeAt ?? now; // while frozen, the new plan waits at the freeze point
     const from = input.from ?? this.positionAt(now);
     const to = input.target ?? from;
-    const interrupted =
-      this.main.kind === "travel" && now < this.main.startedAt + (this.main.durationMs ?? 0);
+    const interrupted = this.underWay(now);
     const distance = Math.hypot(to.x - from.x, to.y - from.y);
     const usual = this.travelMs(from, to);
     const arriveMs =

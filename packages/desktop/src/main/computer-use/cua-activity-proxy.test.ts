@@ -894,8 +894,10 @@ require("node:readline").createInterface({input:process.stdin}).on("line", l=>{
   test("the first background input waits for the host and yields to the active window", async () => {
     const host = await activityServer(true, { ...OPEN, userActive: true }, 150);
     const path = join(host.folder, "driver.sock");
+    const asked: unknown[] = [];
     const side = createServer((socket) => {
-      socket.once("data", () => {
+      socket.once("data", (request) => {
+        asked.push(JSON.parse(String(request)).args);
         const window = {
           pid: 77,
           window_id: 5,
@@ -929,6 +931,8 @@ require("node:readline").createInterface({input:process.stdin}).on("line", l=>{
     );
     expect(response.result.structuredContent?.reason).toBe("user-stop");
     expect(host.notices.map((notice) => notice.kind)).toContain("held");
+    // All windows take a fresh driver a second to list, too long to wait for.
+    expect(asked[0]).toEqual({ on_screen_only: true });
   }, 5000);
 
   test("a held gate refuses input locally while observation still reaches the driver", async () => {

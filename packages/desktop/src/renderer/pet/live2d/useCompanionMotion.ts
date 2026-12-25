@@ -471,29 +471,29 @@ export function useCompanionMotion(options: {
         const followingDrag = segment.context.action === "drag" && segment.opId === performingId;
         if (segment.kind === "travel" && !followingDrag) performingId = undefined;
         if (segment.kind === "perform") performingId = segment.opId;
+        // Her window may go out of sight, or come back, while she is between
+        // two places; her legs move whenever she does.
+        const walks =
+          segment.kind === "travel"
+            ? !followingDrag
+            : segment.kind === "background" && Math.hypot(dx, dy) >= 4;
         setView({
           segment: segment.kind,
           operationId: performingId,
           travelingTo: segment.kind === "travel" ? segment.opId : undefined,
           pose: composition.pose?.spec.kind === "pose" ? composition.pose.spec.pose : undefined,
-          facing:
-            segment.kind === "travel" && !followingDrag && Math.abs(dx) > 4
-              ? dx < 0
-                ? "left"
-                : "right"
-              : null,
-          trip:
-            segment.kind === "travel" && !followingDrag
-              ? {
-                  id: segment.id,
-                  ...(curve && curve !== "hermite" ? { curve } : {}),
-                  ms: segment.durationMs ?? 0,
-                  distance: Math.hypot(dx, dy),
-                  // Straight up or down, her face stays with the control.
-                  toLeft: Math.abs(dx) > 4 ? dx < 0 : targetOnLeft(state),
-                  vertical: Math.abs(dx) * 2 < Math.abs(dy),
-                }
-              : undefined,
+          facing: walks && Math.abs(dx) > 4 ? (dx < 0 ? "left" : "right") : null,
+          trip: walks
+            ? {
+                id: segment.id,
+                ...(curve && curve !== "hermite" ? { curve } : {}),
+                ms: segment.durationMs ?? 0,
+                distance: Math.hypot(dx, dy),
+                // Straight up or down, her face stays with the control.
+                toLeft: Math.abs(dx) > 4 ? dx < 0 : targetOnLeft(state),
+                vertical: Math.abs(dx) * 2 < Math.abs(dy),
+              }
+            : undefined,
           tempo: segment.kind === "perform" ? d.gestureTempo(now) : undefined,
           overlays: overlaysOf(composition, state),
         });

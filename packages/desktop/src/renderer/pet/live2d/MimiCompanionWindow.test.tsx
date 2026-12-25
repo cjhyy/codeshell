@@ -465,7 +465,6 @@ describe("pointer on the character", () => {
 });
 
 describe("work state overlays", () => {
-  const label = (key: string) => key;
   const win = { x: 10, y: 20, width: 400, height: 300 };
   const field = { x: 50, y: 60, width: 120, height: 24 };
   const base = {
@@ -475,10 +474,10 @@ describe("work state overlays", () => {
     activity: { id: "a1", action: "type", phase: "start", startedAt: 0 },
   } as const;
   const kinds = (state: Parameters<typeof baseWorkOverlays>[0], highlights?: boolean) =>
-    baseWorkOverlays(state, label, { highlights }).map((overlay) => overlay.kind);
+    baseWorkOverlays(state, "waiting", { highlights }).map((overlay) => overlay.kind);
 
   test("typing highlights only the field across consecutive actions", () => {
-    const overlays = baseWorkOverlays(base, label);
+    const overlays = baseWorkOverlays(base, "waiting");
     expect(overlays.map((o) => o.kind)).toEqual(["lock-on", "focus-glow"]);
     expect(overlays[0]!.rect).toEqual(field);
   });
@@ -490,18 +489,16 @@ describe("work state overlays", () => {
   });
 
   test("waiting for the user keeps only the amber outline and its pill", () => {
-    const overlays = baseWorkOverlays({ ...base, work: { held: true } }, label);
-    expect(overlays.map((o) => [o.kind, o.tone])).toEqual([
-      ["outline", "wait"],
-      ["pill", "wait"],
+    const overlays = baseWorkOverlays({ ...base, work: { held: true } }, "waiting");
+    expect(overlays.map((o) => [o.kind, o.tone, o.text])).toEqual([
+      ["outline", "wait", undefined],
+      ["pill", "wait", "waiting"],
     ]);
   });
 
-  test("a window out of sight shows only the background card", () => {
-    expect(kinds({ ...base, work: { visibility: "hidden" } })).toEqual(["card"]);
-    expect(baseWorkOverlays({ ...base, work: { visibility: "closed" } }, label)[0]!.text).toBe(
-      "background",
-    );
+  test("nothing is drawn on whatever is in front of a window out of sight", () => {
+    expect(kinds({ ...base, work: { visibility: "hidden" } })).toEqual([]);
+    expect(kinds({ ...base, work: { visibility: "closed" } })).toEqual([]);
   });
 
   test("idle and highlights-off draw nothing", () => {
@@ -511,28 +508,119 @@ describe("work state overlays", () => {
   });
 });
 
-test("a covered edit resumes its keyboard only while the same edit is active", async () => {
+test("a gesture that stopped for the user resumes only while its operation is active", async () => {
   await mount();
   const edit: MimiCompanionState = {
     ...state,
     activity: { id: "edit", action: "type", phase: "start", startedAt: Date.now() },
   };
-  const covered: MimiCompanionState = { ...edit, work: { visibility: "hidden" } };
+  const waiting: MimiCompanionState = { ...edit, work: { held: true } };
   const hasKeyboard = () =>
     elements(container).some((node) => props(node).className?.startsWith("mimi-keyboard"));
 
   await act(async () => receiveState(edit));
   expect(hasKeyboard()).toBe(true);
-  await act(async () => receiveState(covered));
+  await act(async () => receiveState(waiting));
   expect(hasKeyboard()).toBe(false);
   await act(async () => receiveState(edit));
   expect(hasKeyboard()).toBe(true);
 
-  await act(async () => receiveState(covered));
+  await act(async () => receiveState(waiting));
   await act(async () => receiveState({ ...edit, activity: { ...edit.activity, phase: "end" } }));
   expect(hasKeyboard()).toBe(false);
   await act(async () => receiveState({ ...edit, activity: { ...edit.activity, id: "next-edit" } }));
   expect(hasKeyboard()).toBe(true);
+});
+
+describe("work behind another window", () => {
+  const behind = (
+    id: string,
+    action: MimiCompanionState["activity"]["action"],
+    visibility: "hidden" | "closed" = "hidden",
+  ): MimiCompanionState => ({
+    ...state,
+    appearance: "ikun-sprite",
+    activity: { id, action, phase: "start", startedAt: Date.now() },
+    work: { visibility },
+  });
+  const shownBy = async (next: MimiCompanionState, shown: string[], pass: (ms: number) => void) => {
+    shown.length = 0;
+    await act(async () => receiveState(next));
+    await pass(400);
+    return new Set(shown);
+  };
+
+  test("she does every step of it where she stands", async () => {
+    const { pass, shown, at, painted } = stageClock();
+    await mount();
+    const clicks = await shownBy(behind("batch", "click"), shown, pass);
+    expect([...clicks].some((name) => ["kick", "press", "shoot"].includes(name))).toBe(true);
+    expect(await shownBy(behind("batch#1", "type"), shown, pass)).toContain("typing");
+    expect(await shownBy(behind("batch#2", "scroll"), shown, pass)).toContain("balance");
+    expect(at()).toEqual(state.position);
+    // Nothing is pointed out on the window in front, and no input waits for her.
+    const names = elements(container).map((node) => props(node).className ?? "");
+    expect(names.filter((name) => /mimi-target|lock-on|ripple/.test(name))).toEqual([]);
+    expect(painted).toEqual([]);
+    // She says it once, herself.
+    const notices = elements(container).filter((node) => props(node)["data-notice"] === "true");
+    expect(notices.length).toBe(1);
+    expect(names.filter((name) => name.startsWith("mimi-work"))).toEqual([]);
+  });
+
+  test("each step gets its share of the batch's time, though she has no way to go", async () => {
+    const { pass, shown } = stageClock();
+    await mount();
+    const step = behind("batch#1", "click");
+    const tempo = { arriveMs: 120, contactMs: 100, performMs: 180 };
+    await act(async () => receiveState({ ...step, activity: { ...step.activity, tempo } }));
+    await pass(250);
+    const press = ["kick", "press", "shoot"];
+    expect(press).toContain(shown.at(-1)!);
+    await pass(80);
+    expect(press).not.toContain(shown.at(-1)!);
+  });
+
+  test("covered on her way, she runs on to where she was going", async () => {
+    const { pass, shown, at } = stageClock();
+    await mount();
+    const step = { ...acrossTheWindow("batch", "click"), appearance: "ikun-sprite" as const };
+    await act(async () => receiveState(step));
+    await pass(130);
+    shown.length = 0;
+    const { target: _, stage: __, ...covered } = step;
+    await act(async () => receiveState({ ...covered, work: { visibility: "hidden" } }));
+    const strides: number[] = [];
+    for (let i = 0; i < 6; i++) {
+      const { x } = at();
+      await pass(16);
+      strides.push(at().x - x);
+    }
+    expect(Math.min(...strides)).toBeGreaterThan(4);
+    expect(shown.filter((name) => name !== "run-right" && name !== "leap")).toEqual([]);
+    await pass(700);
+    expect(at()).toEqual(step.position);
+  });
+
+  test("when it is back in sight she runs to the control and works there", async () => {
+    const { pass, shown, at } = stageClock();
+    await mount();
+    expect(await shownBy(behind("batch#1", "type"), shown, pass)).toContain("typing");
+    const step = { ...acrossTheWindow("batch#1", "type"), appearance: "ikun-sprite" as const };
+    shown.length = 0;
+    await act(async () => receiveState(step));
+    await pass(120);
+    expect(["run-right", "leap"]).toContain(shown.at(-1)!);
+    await pass(600);
+    expect(shown.at(-1)).toBe("typing");
+    expect(at()).toEqual(step.position);
+  });
+
+  test("she stops when the window is gone", async () => {
+    const { pass, shown } = stageClock();
+    await mount();
+    expect(await shownBy(behind("batch", "type", "closed"), shown, pass)).not.toContain("typing");
+  });
 });
 
 test.each([

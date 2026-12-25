@@ -14,8 +14,7 @@ export type WorkOverlayKind =
   | "scan"
   | "scroll-trail"
   | "check"
-  | "shake-red"
-  | "card";
+  | "shake-red";
 
 export interface WorkOverlay {
   id: string;
@@ -23,7 +22,7 @@ export interface WorkOverlay {
   rect?: MimiCompanionRect;
   point?: { x: number; y: number };
   tone?: "work" | "wait" | "done" | "error";
-  /** Pill/card text, already localized. Never UI content of the target app. */
+  /** Pill text, already localized. Never UI content of the target app. */
   text?: string;
 }
 
@@ -31,27 +30,17 @@ const ELEMENT_ACTIONS = new Set(["click", "type", "key", "scroll", "drag"]);
 
 /** The base work state every character shows (design §8, D2/D3): pure, so it
  * is tested without a DOM. Element-level effects only while their operation
- * is current; a steady window cue while input is held; nothing on a window out of
- * sight, where a background card takes over. */
+ * is current; a steady window cue while input is held; nothing on a window out
+ * of sight, where she says herself that the work goes on. */
 export function baseWorkOverlays(
   state: Pick<MimiCompanionState, "stage" | "work" | "activity" | "target" | "visible">,
-  label: (key: "held" | "background") => string,
+  heldText: string,
   options: { highlights?: boolean; approaching?: boolean } = {},
 ): WorkOverlay[] {
   const work = state.work;
   const { activity } = state;
   const running = activity.action !== "idle" || !!work?.held;
-  if (work?.visibility) {
-    return [
-      {
-        id: "card",
-        kind: "card",
-        tone: "work",
-        text: label("background"),
-      },
-    ];
-  }
-  if (options.highlights === false || !running) return [];
+  if (work?.visibility || options.highlights === false || !running) return [];
   const overlays: WorkOverlay[] = [];
   const tone = work?.held
     ? "wait"
@@ -64,7 +53,7 @@ export function baseWorkOverlays(
   if (work?.held) {
     if (frame) {
       overlays.push({ id: "outline", kind: "outline", rect: frame, tone });
-      overlays.push({ id: "held", kind: "pill", rect: frame, tone, text: label("held") });
+      overlays.push({ id: "held", kind: "pill", rect: frame, tone, text: heldText });
     }
     return overlays;
   }
@@ -98,10 +87,8 @@ export function WorkStateLayer(props: {
   approaching?: boolean;
 }) {
   const { t } = useT();
-  const label = (key: "held" | "background") =>
-    t(key === "held" ? "pet.companion.heldForUser" : "pet.companion.windowOutOfSight");
   const overlays = [
-    ...baseWorkOverlays(props.state, label, {
+    ...baseWorkOverlays(props.state, t("pet.companion.heldForUser"), {
       highlights: props.highlights,
       approaching: props.approaching,
     }),

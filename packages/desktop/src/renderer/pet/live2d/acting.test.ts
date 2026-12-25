@@ -108,12 +108,15 @@ describe("living between the steps", () => {
     expect(script.next("puzzled").name).toBe("oops");
   });
 
-  test("at rest she only stirs now and then", () => {
-    const script = new LifeScript(style, random);
-    const [stand, wave] = [script.next("resting"), script.next("resting")];
-    expect(stand.name).toBe("stand");
-    expect(stand.ms).toBeGreaterThanOrEqual(12_000);
-    expect(wave.name).toBe("wave");
+  test("at rest she stirs every few seconds, neither frozen nor fidgeting", () => {
+    for (const luck of [0, 0.999]) {
+      const script = new LifeScript(style, () => luck);
+      const [stand, wave] = [script.next("resting"), script.next("resting")];
+      expect(stand.name).toBe("stand");
+      expect(stand.ms).toBeGreaterThanOrEqual(5_000);
+      expect(stand.ms).toBeLessThanOrEqual(12_000);
+      expect(wave.name).toBe("wave");
+    }
     // A mood the character has nothing for is spent standing.
     const quiet = new LifeScript({ ...style, life: {} }, random);
     expect([quiet.next("between").name, quiet.next("between").name]).toEqual(["stand", "stand"]);
@@ -136,7 +139,7 @@ describe("living between the steps", () => {
     expect([dwell!.name, dwell!.ms]).toEqual(["stand", 450]);
     expect(wave!.name).toBe("wave");
     expect(after!.name).toBe("stand");
-    expect(after!.ms).toBeGreaterThanOrEqual(12_000);
+    expect(after!.ms).toBeGreaterThanOrEqual(5_000);
   });
 
   test("the situation decides the mood", () => {

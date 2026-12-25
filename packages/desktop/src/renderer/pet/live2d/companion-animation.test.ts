@@ -377,7 +377,6 @@ describe("director timeline", () => {
     const director = new CompanionDirector(P, {
       now: () => now,
       position: { x: 0, y: 0 },
-      dock: { x: 900, y: 900 },
     });
     return {
       director,
@@ -592,8 +591,8 @@ describe("director timeline", () => {
     expect(next.context.step).toBe(1);
   });
 
-  test("hidden goes to the background and back; finale lasts finaleMs", () => {
-    const { send, at, director } = setup();
+  test("hidden she works on where she is, and goes to the work once it is back", () => {
+    const { send, at } = setup();
     send(click("a", 400));
     at(2_000);
     const enter = send({ type: "visibility", visible: false });
@@ -602,12 +601,38 @@ describe("director timeline", () => {
       "enter",
       "background",
     ]);
-    expect(enter.to).toEqual({ x: 900, y: 900 });
+    expect([enter.to.x, enter.interrupted]).toEqual([400, undefined]);
     expect(at(10_000).context.stage).toBe("during");
     expect(send(click("b", 600)).kind).toBe("background");
     const back = send({ type: "visibility", visible: true });
-    expect([back.context.stage, back.to.x]).toEqual(["return", 600]);
-    expect(at(back.startedAt + back.durationMs!).kind).toBe("ready");
+    expect([back.kind, back.opId, back.from.x, back.to.x]).toEqual(["travel", "b", 400, 600]);
+    expect(at(back.startedAt + back.durationMs!).kind).toBe("perform");
+    // With nothing left to do there she just stays.
+    send({ type: "visibility", visible: false });
+    send({ type: "op-end", id: "b" });
+    const idle = send({ type: "visibility", visible: true });
+    expect([idle.kind, idle.context.stage, idle.to.x]).toEqual(["background", "return", 600]);
+    expect(at(idle.startedAt + idle.durationMs!).kind).toBe("ready");
+  });
+
+  test("covered on her way, she finishes the trip instead of stopping in mid-air", () => {
+    const { send, at, director } = setup();
+    send(click("a", 400));
+    at(1_120);
+    const { x } = director.positionAt();
+    const enter = send({ type: "visibility", visible: false });
+    expect([enter.kind, enter.from.x, enter.to.x, enter.interrupted]).toEqual([
+      "background",
+      x,
+      400,
+      true,
+    ]);
+    expect(at(enter.startedAt + enter.durationMs!).to.x).toBe(400);
+  });
+
+  test("the finale lasts finaleMs", () => {
+    const { send, at, director } = setup();
+    send(click("a", 400));
     at(20_000);
     const finale = send({ type: "outcome", outcome: "error" });
     expect([finale.kind, finale.durationMs]).toEqual(["finale", P.timing.finaleMs.error]);

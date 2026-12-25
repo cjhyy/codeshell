@@ -670,8 +670,15 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
   const windows = new CompanionWindowTracker({
     // The cursor bootstrap may be unavailable without the overlay; the read
     // then goes without a transport identity, and fails closed to "unknown".
-    query: async () =>
-      parseDriverWindows(await callDriverSide(socket, cursor.session, "list_windows", {})),
+    query: async (scope) =>
+      parseDriverWindows(
+        await callDriverSide(
+          socket,
+          cursor.session,
+          "list_windows",
+          scope === "screen" ? { on_screen_only: true } : {},
+        ),
+      ),
     onChange: (change) =>
       enqueue(() =>
         channel.notice({

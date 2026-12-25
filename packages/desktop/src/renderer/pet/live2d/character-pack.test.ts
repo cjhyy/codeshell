@@ -263,6 +263,11 @@ describe("pose library", () => {
     expect(posePick(maki, act("click", { perch: "on-field", element: "text" }), true, null)).toBe(
       "point",
     );
+    // Behind another window there is nothing to point at.
+    expect(posePick(maki, act("type"), true, null)).toBe("point");
+    expect(posePick(maki, act("type", { work: { visibility: "hidden" } }), true, null)).toBe(
+      "sit-ledge",
+    );
     expect(posePick(maki, act("type", { perch: "on-field", element: "text" }), true, null)).toBe(
       "sit-ledge",
     );
