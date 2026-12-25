@@ -395,8 +395,21 @@ test("limits: 200 MiB per file and message, 512 MiB per device, and 20 MiB witho
   expect(old).not.toHaveProperty("receivedBytes");
   const legacy = await f.call(old!.uploadId, "", new Uint8Array(5));
   expect(legacy.status).toBe(201);
-  service.beginForInput(DEVICE, input("one"), [file(max)], true);
-  service.beginForInput(DEVICE, input("two"), [file(max)], true);
+  // Uploads that move are not paused, so nothing makes room for a third one.
+  for (const name of ["one", "two"]) {
+    const [ticket] = service.beginForInput(DEVICE, input(name), [file(max)], true);
+    const req = httpRequest({
+      port: f.port,
+      path: "/" + ticket!.uploadId,
+      method: "PUT",
+      headers: { "content-type": "application/zip", "content-range": `bytes 0-999/${max}` },
+    });
+    req.on("error", () => {});
+    req.write(new Uint8Array(10));
+    cleanup.push(() => req.destroy());
+  }
+  for (let i = 0; i < 200 && readdirSync(f.rootDir).length < 3; i++)
+    await new Promise((resolve) => setTimeout(resolve, 10));
   expect(() => service.beginForInput(DEVICE, input("three"), [file(max)], true)).toThrow("wait");
   service.beginForInput("other", input("three"), [file(max)], true);
   // Tickets without resume use up the same allowance: 400 of 512 MiB are held.
@@ -454,3 +467,58 @@ test("a 200 MiB file is staged by streaming, reused when identical and refused w
     [first.absPath.split("/").pop()!, "manifest.jsonl"].sort(),
   );
 }, 60_000);
+
+test("a new upload releases the longest paused message, whole, and nothing that was sent", async () => {
+  const f = await setup();
+  const { service } = f;
+  const input = (inputId: string) => ({ ...owner, inputId, operationId: inputId });
+  const bytes = content(1000);
+  const upload = async (name: string, ids: string[], size = bytes.length, complete = false) => {
+    f.clock.now += 1000;
+    const tickets = service.beginForInput(
+      DEVICE,
+      input(name),
+      ids.map((id) => file(size, id)),
+      true,
+    );
+    for (const { uploadId } of tickets) {
+      const end = complete ? size : 500;
+      await f.call(uploadId, `bytes 0-${end - 1}/${size}`, bytes.slice(0, end));
+      if (complete) await f.finish(uploadId, size, sha(bytes));
+    }
+    return tickets.map(({ uploadId }) => uploadId);
+  };
+  const alive = async (id: string, size = bytes.length) =>
+    (await f.call(id, `bytes */${size}`)).status === 200;
+
+  const queued = await upload("queued", ["q"], undefined, true);
+  service.holdQueued(DEVICE, owner, new Map([[queued[0]!, "queued"]]));
+  const submitting = await upload("submitting", ["s"], undefined, true);
+  const oldest = await upload("oldest", ["a", "b"], (200 * MiB) / 2);
+  const newer = await upload("newer", ["c"], 200 * MiB);
+  // 400 MiB are paused. The next one fits once the oldest message is gone.
+  const next = await upload("next", ["d"], 200 * MiB);
+  expect(await Promise.all(oldest.map((id) => alive(id, 100 * MiB)))).toEqual([false, false]);
+  expect(await alive(newer[0]!, 200 * MiB)).toBe(true);
+  expect(await alive(next[0]!, 200 * MiB)).toBe(true);
+  expect([await alive(queued[0]!), await alive(submitting[0]!)]).toEqual([true, true]);
+  // The released message starts again, and its own files never make room for it.
+  const again = service.beginForInput(DEVICE, input("oldest"), [file(MiB, "a")], true);
+  expect(again[0]!.receivedBytes).toBe(0);
+
+  // The ticket limit works the same way: 5 are held here, and 13 more are asked for.
+  for (let i = 0; i < 13; i++)
+    service.begin(DEVICE, file(10, "r" + i), { roomId: "room", inputId: "r" + i });
+  expect(await alive(newer[0]!, 200 * MiB)).toBe(false);
+  expect(await alive(next[0]!, 200 * MiB)).toBe(false);
+  expect([await alive(queued[0]!), await alive(submitting[0]!)]).toEqual([true, true]);
+  // What arrived whole can be on its way as a message. After a while it is paused too.
+  f.clock.now += 3 * 60 * 1000;
+  service.begin(DEVICE, file(10, "x"), { roomId: "room", inputId: "x" });
+  service.begin(DEVICE, file(10, "y"), { roomId: "room", inputId: "y" });
+  expect([await alive(queued[0]!), await alive(submitting[0]!)]).toEqual([true, false]);
+  // Nothing paused is left, so the limit holds.
+  expect(() => service.begin(DEVICE, file(10, "z"), { roomId: "room", inputId: "z" })).toThrow(
+    "too many",
+  );
+});

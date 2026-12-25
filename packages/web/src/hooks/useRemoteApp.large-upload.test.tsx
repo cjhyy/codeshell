@@ -95,7 +95,7 @@ async function phone(largeUploads: object | null = LARGE) {
   const connect = async () => {
     const ws = Socket.all.at(-1)!;
     const host = new V3Host(ws);
-    host.rows = [v3Row("work")];
+    host.rows = [v3Row("work"), v3Row("other")];
     host.answers[mobilePrepareInputAttachments] = (params: any) => {
       prepares.push(params);
       const uploadId = String(prepares.length).repeat(32);
@@ -209,13 +209,14 @@ test("a file continues on the next connection, and its message is submitted exac
   }
 }, 20_000);
 
-test("cancelling or leaving the conversation ends the upload without a message", async () => {
+test("cancelling ends the upload without a message, leaving the conversation pauses it", async () => {
   for (const leave of [false, true]) {
     const f = await phone();
     try {
       const cancel = new AbortController();
       let reason: string | undefined;
       let result: boolean | undefined;
+      const paused: string[] = [];
       f.onChunk((count) => {
         if (count !== 2) return;
         if (leave) f.hook.result.current.selectSession("work");
@@ -227,7 +228,9 @@ test("cancelling or leaving the conversation ends the upload without a message",
             text: "",
             expectedSessionId: "work",
             attachments: [f.file()],
+            clientMessageId: "input-1",
             cancelUpload: cancel.signal,
+            onUploadPaused: (id) => void paused.push(id),
             onRejected: (text) => (reason = text),
           })
           .then((sent) => (result = sent));
@@ -237,7 +240,8 @@ test("cancelling or leaving the conversation ends the upload without a message",
       expect(result).toBe(false);
       expect(reason).toMatch(leave ? /session|会话/i : /cancel|取消/i);
       expect(f.submits()).toEqual([]);
-      expect(f.requests.at(-1)?.method).toBe("DELETE");
+      expect(f.requests.at(-1)?.method).toBe(leave ? "PUT" : "DELETE");
+      expect(paused).toEqual(leave ? ["input-1"] : []);
     } finally {
       await f.hook.unmount();
     }
@@ -314,7 +318,11 @@ test("a new Session is selected again on each new connection, and another comput
   await expect(upload.connect()).rejects.toMatchObject({ key: "mobile.notice.verifyDevice" });
   authority = "host/phone";
   now.revision = 2;
-  await expect(upload.connect()).rejects.toMatchObject({ key: "mobile.notice.selectionChanged" });
+  await expect(upload.connect()).rejects.toMatchObject({ problem: "left" });
+  // Another computer never counts as a pause, whatever else changed.
+  authority = "other/phone";
+  await expect(upload.connect()).rejects.toMatchObject({ key: "mobile.notice.verifyDevice" });
+  upload.close();
 });
 
 test("a room waits for its receipts, asks for each file and names a full disk", async () => {
@@ -441,6 +449,71 @@ test("a permission tightened during the upload applies to its message", async ()
     await f.until(() => result !== undefined);
     expect(result).toBe(true);
     expect(f.submits().at(-1)!.params.input.permissionMode).toBe("default");
+  } finally {
+    await f.hook.unmount();
+  }
+}, 20_000);
+
+test("an upload left for another Session stands still, and the next send there continues it once", async () => {
+  const f = await phone();
+  try {
+    const select = (id: string) =>
+      act(async () => {
+        expect(f.hook.result.current.selectSession(id)).toBe(true);
+        await f.hosts[0]!.drain(settle);
+      });
+    const parts: Array<{ id: string; sent?: number; total?: number; release?(): void }> = [];
+    let result: boolean | undefined;
+    const send = () =>
+      act(async () => {
+        result = undefined;
+        void f.hook.result.current
+          .sendChat({
+            text: "read this",
+            clientMessageId: "input-1",
+            expectedSessionId: "work",
+            attachments: [f.file()],
+            onUploadPaused: (id, part) => void parts.push({ id, ...part }),
+          })
+          .then((sent) => (result = sent));
+        await f.hosts[0]!.drain(settle);
+      });
+    let leaving = false;
+    f.onChunk((count) => (leaving ||= count === 2));
+    await send();
+    await f.until(() => leaving);
+    await select("other");
+    await f.until(() => result !== undefined);
+    expect(result).toBe(false);
+    expect(parts).toMatchObject([{ id: "input-1", total: SIZE }]);
+    expect(parts[0]!.sent).toBeGreaterThan(0);
+    const before = f.requests.length;
+    const confirmed = f.requests
+      .flatMap(({ range }) => /-(\d+)\//.exec(range ?? "")?.[1] ?? [])
+      .map((end) => Number(end) + 1);
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    await select("work");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    // Neither leaving nor coming back sends anything.
+    expect(f.requests).toHaveLength(before);
+    expect(f.submits()).toEqual([]);
+
+    await send();
+    await f.until(() => result !== undefined);
+    expect(result).toBe(true);
+    expect(f.prepares.map(({ inputId }) => inputId)).toEqual(["input-1", "input-1"]);
+    const start = Number(/^bytes (\d+)-/.exec(f.requests[before]!.range!)![1]);
+    expect(confirmed).toContain(start);
+    expect(f.requests.some(({ method }) => method === "DELETE")).toBe(false);
+    expect(f.submits().map(({ params }) => params.sessionId ?? params.input.sessionId)).toEqual([
+      "work",
+    ]);
+    parts[0]!.release!();
+    await settle();
+    expect(f.requests.at(-1)).toMatchObject({
+      method: "DELETE",
+      url: "/api/mobile/uploads/" + "1".repeat(32),
+    });
   } finally {
     await f.hook.unmount();
   }

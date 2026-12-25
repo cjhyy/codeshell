@@ -53,14 +53,21 @@ async function setup() {
   let line = new AbortController();
   /** Runs before each chunk; the tests break the connection here. */
   let before: (put: number) => void | Promise<void> = () => {};
-  const cancel = new AbortController();
+  /** Runs once the computer issued tickets, before the phone hears of them. */
+  let prepared: () => void | Promise<void> = () => {};
+  let cancel = new AbortController();
   return {
     root,
     disk,
     service,
     state,
-    cancel,
+    get cancel() {
+      return cancel;
+    },
+    /** The next send has its own way to stop. */
+    again: () => (cancel = new AbortController()),
     onChunk: (run: typeof before) => (before = run),
+    onPrepared: (run: typeof prepared) => (prepared = run),
     drop: () => line.abort(),
     owner: () => ({ ...key, viewerId: "viewer-" + state.viewer }),
     send(files: Array<{ name: string; bytes: Uint8Array; sha256?: string }>) {
@@ -104,7 +111,14 @@ async function setup() {
                 lost: mine.signal,
                 current: () => !mine.signal.aborted,
                 async prepare(metadata) {
-                  return service.beginForInput("phone", { ...key, viewerId }, metadata, true);
+                  const tickets = service.beginForInput(
+                    "phone",
+                    { ...key, viewerId },
+                    metadata,
+                    true,
+                  );
+                  await prepared();
+                  return tickets;
                 },
                 async fetch(url, init) {
                   if (init?.method === "PUT") {
@@ -279,3 +293,64 @@ test("progress after the computer restarted counts as progress", async () => {
   const claim = f.service.claim("phone", descriptor.uploadId, f.owner());
   expect(sha(readFileSync(claim.path))).toBe(sha(bytes));
 }, 30_000);
+
+test("an upload the person left keeps its part until it continues or is released", async () => {
+  for (const goOn of [true, false]) {
+    const f = await setup();
+    const files = [{ name: "a.zip", bytes: content(3 * MiB) }];
+    f.onChunk((put) => {
+      if (put === 3) f.cancel.abort(new MobileUploadError("left"));
+    });
+    const error: MobileUploadError = await f.send(files).then(
+      () => undefined as never,
+      (reason) => reason,
+    );
+    expect(error).toMatchObject({ problem: "left", part: { total: 3 * MiB } });
+    expect(error.part!.sent).toBe(768 * 1024);
+    expect(f.state.puts).toHaveLength(3);
+    expect(readdirSync(f.root)).toHaveLength(1);
+    if (goOn) {
+      const [ticket] = f.service.beginForInput(
+        "phone",
+        f.owner(),
+        [{ clientId: "a.zip", name: "a.zip", mime: "application/zip", size: 3 * MiB }],
+        true,
+      );
+      expect(ticket!.receivedBytes).toBeGreaterThanOrEqual(error.part!.sent);
+    } else {
+      error.part!.release();
+      for (let i = 0; i < 100 && readdirSync(f.root).length; i++)
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(readdirSync(f.root)).toEqual([]);
+    }
+  }
+}, 20_000);
+
+test("a part whose next tickets were still on their way is released with them", async () => {
+  const f = await setup();
+  const files = [{ name: "a.zip", bytes: content(3 * MiB) }];
+  const left = () => f.cancel.abort(new MobileUploadError("left"));
+  const pause = () =>
+    f.send(files).then(
+      () => undefined as never,
+      (reason: MobileUploadError) => reason,
+    );
+  f.onChunk((put) => put === 3 && left());
+  const before = Date.now();
+  const first = await pause();
+  expect(first.part!.at).toBeGreaterThanOrEqual(before);
+  // The person comes back, sends, and leaves again before the computer answers.
+  f.again();
+  let answer = () => {};
+  f.onPrepared(() => {
+    left();
+    return new Promise<void>((resolve) => (answer = resolve));
+  });
+  const second = await pause();
+  expect(second).toMatchObject({ problem: "left", part: { at: undefined } });
+  second.part!.release();
+  answer();
+  for (let i = 0; i < 100 && readdirSync(f.root).length; i++)
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(readdirSync(f.root)).toEqual([]);
+}, 20_000);

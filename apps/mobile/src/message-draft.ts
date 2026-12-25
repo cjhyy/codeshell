@@ -7,6 +7,10 @@ import {
 import { newRequestId } from "@codeshell/web/lib/platform";
 import type { RemoteApp } from "@codeshell/web/hooks/useRemoteApp";
 
+type UploadPaused = NonNullable<Parameters<RemoteApp["sendChat"]>[0]["onUploadPaused"]>;
+/** The computer deletes a part after this silence. The message then starts again from zero. */
+const PART_LIFETIME_MS = 30 * 60 * 1000;
+
 type SendOptions = Pick<
   Parameters<RemoteApp["sendChat"]>[0],
   "goalInput" | "turnModel" | "command" | "modelKey" | "nativeConnectionId" | "permissionMode"
@@ -102,8 +106,14 @@ export class MobileMessageDraft {
   /** Files of the message being sent that still travel to the computer. */
   upload?: Parameters<NonNullable<Parameters<RemoteApp["sendChat"]>[0]["onUploadProgress"]>>[0];
   private uploading?: AbortController;
-  /** The composer's files arrived in part or whole under this key. Nothing was submitted under it. */
-  private paused?: { id: string; attachments: PhoneAttachment[] };
+  /** These files arrived in part or whole under this key. Nothing was submitted under it. */
+  private paused?: {
+    id: string;
+    text: string;
+    intent: Intent;
+    attachments: PhoneAttachment[];
+    part?: Parameters<UploadPaused>[1];
+  };
   attachments: PhoneAttachment[] = [];
   /** Files an app restart took from this message. It is not sent until they are settled. */
   lostFiles = 0;
@@ -144,8 +154,44 @@ export class MobileMessageDraft {
   private readonly abandoned = new Set<string>();
 
   private abandonRetry(): void {
-    if (this.retry) this.abandoned.add(this.retry.id);
+    if (this.retry) {
+      this.abandoned.add(this.retry.id);
+      if (this.paused?.id === this.retry.id) this.releasePaused();
+    }
     this.retry = undefined;
+  }
+
+  /** An upload is moving right now, not waiting for a connection. */
+  get uploadMoving(): boolean {
+    return !!this.upload && !this.upload.waiting;
+  }
+
+  /** Set while sending the composer's message would continue an upload. */
+  get pausedUpload(): { sent: number; total: number } | undefined {
+    if (this.sending || this.uncertain || !this.continuesPaused()) return;
+    const { part } = this.paused!;
+    return part?.at && Date.now() - part.at < PART_LIFETIME_MS ? part : undefined;
+  }
+
+  private continuesPaused(): boolean {
+    const { paused } = this;
+    return (
+      paused?.attachments === this.attachments &&
+      paused.text === this.text.trim() &&
+      JSON.stringify(paused.intent) === JSON.stringify(messageIntent(this))
+    );
+  }
+
+  /** The part will not be continued, so it does not take up the computer until it expires. */
+  private releasePaused(): void {
+    const { paused } = this;
+    if (!paused) return;
+    const { id } = paused;
+    this.paused = undefined;
+    // A resend and a message on its way still use their key.
+    if (![this.retry, this.flight, ...this.submitted].some((message) => message?.id === id))
+      this.abandoned.add(id);
+    paused.part?.release();
   }
 
   /** Whether this message is in or beside the composer, so nothing else should show it. */
@@ -343,17 +389,12 @@ export class MobileMessageDraft {
     this.revision++;
   }
 
-  private takePaused() {
-    const { paused } = this;
-    this.paused = undefined;
-    return paused;
-  }
-
   /** The person gives an unsent message up. */
   discard(id: string): void {
     const message = this.submitted.find((entry) => entry.unsent && entry.id === id);
     if (!message) return;
     if (message.unsent !== "rejected") this.abandoned.add(id);
+    if (this.paused?.attachments === message.attachments) this.releasePaused();
     this.forget(message);
   }
 
@@ -455,14 +496,19 @@ export class MobileMessageDraft {
       throw new Error(t("attachmentLimit", { size: megabytes(maxBytes) }));
     }
     this.abandonRetry();
+    if (this.paused?.attachments === this.attachments) this.releasePaused();
     this.attachments = all;
     this.lostFiles = Math.max(0, this.lostFiles - files.length);
     this.revision++;
   }
 
-  /** The person stops an upload. The message was not submitted yet and stays in the composer. */
+  /**
+   * The person stops an upload, also a paused one. The message was not
+   * submitted yet and stays in the composer, and the computer deletes its part.
+   */
   cancelUpload(): void {
     this.uploading?.abort();
+    this.releasePaused();
   }
 
   /** The person sends the message without the files a restart took. */
@@ -477,6 +523,7 @@ export class MobileMessageDraft {
     if (this.locked) return;
     const found = this.attachments.find((attachment) => attachment.clientId === id);
     if (!found) return;
+    if (this.paused?.attachments === this.attachments) this.releasePaused();
     this.attachments = this.attachments.filter((attachment) => attachment !== found);
     this.abandonRetry();
     found.dispose?.();
@@ -500,6 +547,7 @@ export class MobileMessageDraft {
 
   /** A confirmed history repair preserves the draft for a new manual send. */
   retireDeliveryIdentity(): void {
+    if (this.retry && this.paused?.id === this.retry.id) this.releasePaused();
     this.uncertain = undefined;
     this.retry = undefined;
     this.revision++;
@@ -579,12 +627,16 @@ export class MobileMessageDraft {
     // A message is named before it leaves, so its transcript copy can be
     // recognized and a restarted app still knows that it left.
     const { attachments } = this;
-    const paused = this.takePaused();
+    // Changed content is another message, unless the paused one waits beside the composer.
+    if (
+      !this.continuesPaused() &&
+      !this.submitted.some((message) => message.attachments === this.paused?.attachments)
+    )
+      this.releasePaused();
     const clientMessageId =
       this.uncertain?.id ??
       this.retry?.id ??
-      (paused?.attachments === attachments ? paused.id : newRequestId());
-    if (paused && paused.id !== clientMessageId) this.abandoned.add(paused.id);
+      (this.continuesPaused() ? this.paused!.id : newRequestId());
     if (hasPreview) {
       this.sentPreviews.set(
         clientMessageId,
@@ -637,12 +689,23 @@ export class MobileMessageDraft {
         cancelUpload: uploading.signal,
         onUploadProgress: (progress) => {
           if (this.uploading !== uploading) return;
+          // Once the computer answered, this attempt decides what remains.
+          if (!progress.waiting && this.paused?.id === clientMessageId) this.paused = undefined;
           this.upload = progress.waiting || progress.sent < progress.total ? progress : undefined;
           refresh();
         },
-        onUploadPaused: (id) => {
-          // The key of a missing original stays with its own content. See `retry`.
-          if (!resend) this.paused = { id, attachments };
+        onUploadPaused: (id, part) => {
+          if (uploading.signal.aborted) return part?.release();
+          const earlier = this.paused?.id === id ? this.paused : undefined;
+          if (!earlier) this.releasePaused();
+          const known = earlier?.part;
+          // An attempt without an answer leaves the earlier part as it was. The
+          // computer may hold it under the tickets of either one.
+          const kept =
+            part && known && !part.at
+              ? { ...known, release: () => [known, part].forEach((held) => held.release()) }
+              : (part ?? known);
+          this.paused = { id, text, intent, attachments, part: kept };
         },
         onLateReceipt: (id, accepted) => {
           if (this.revision !== revision || this.uncertain?.id !== id) return;
@@ -672,6 +735,7 @@ export class MobileMessageDraft {
         },
         onRetired: () => {
           answer = "rejected";
+          if (this.paused?.id === clientMessageId) this.paused = undefined;
           if (!flight.shown && revision === this.revision) {
             this.uncertain = undefined;
             this.retry = undefined;
@@ -704,6 +768,9 @@ export class MobileMessageDraft {
       this.flight = undefined;
       this.upload = undefined;
       this.uploading = undefined;
+      // The Host has the message, or can have it: its files are no longer this phone's to manage.
+      if (this.paused?.id === flight.id && (answer === "accepted" || answer === "unknown"))
+        this.paused = undefined;
       // Its content is back in or beside the composer. The transcript's copy goes.
       if (answer === "rejected" && this.paused?.id !== flight.id) this.abandoned.add(flight.id);
       if (flight.shown) {
@@ -722,6 +789,8 @@ export function moveUnusedWorkDraft(
 ) {
   const draft = drafts.get(from);
   if (!draft?.canMoveToReplacement || drafts.has(to)) return;
+  // A paused part belongs to the Session it was uploaded for.
+  draft.cancelUpload();
   draft.command = undefined;
   draft.goalInput = undefined;
   if (draft.model?.kind === "turn") draft.model = undefined;
