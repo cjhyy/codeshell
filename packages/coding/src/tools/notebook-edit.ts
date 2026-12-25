@@ -3,11 +3,12 @@
  */
 
 import {
+  followFileLink,
   writeUserFile,
   type ToolContext,
   type ToolDefinition,
 } from "@cjhyy/code-shell-core/extension";
-import { readFileSync, realpathSync, existsSync } from "node:fs";
+import { readFileSync, existsSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
 
 export const notebookEditToolDef: ToolDefinition = {
@@ -131,8 +132,7 @@ function readNotebook(filePath: string): Notebook {
 }
 
 function writeNotebook(filePath: string, nb: Notebook): void {
-  const target = existsSync(filePath) ? realpathSync(filePath) : filePath;
-  writeUserFile(target, JSON.stringify(nb, null, 1) + "\n");
+  writeUserFile(followFileLink(filePath), JSON.stringify(nb, null, 1) + "\n");
 }
 
 function createEmptyNotebook(): Notebook {

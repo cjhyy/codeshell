@@ -20,6 +20,7 @@ import {
   lstatSync,
   openSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeSync,
 } from "node:fs";
@@ -49,6 +50,15 @@ export function writeUserFile(
   const before = statWritable(path);
   if (!before) createFile(path, data, mode);
   else if (!replaceFile(path, data, before, mode)) overwriteInPlace(path, data, before, mode);
+}
+
+/** The file that a write to `path` changes: a symbolic link leads to the one behind it. */
+export function followFileLink(path: string): string {
+  try {
+    return lstatSync(path).isSymbolicLink() ? realpathSync(path) : path;
+  } catch {
+    return path; // Nothing there yet, or a link that leads nowhere.
+  }
 }
 
 /** The writable regular file at `path`, or undefined when there is none. */

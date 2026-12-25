@@ -165,12 +165,13 @@ export class FileHistory {
 
   private captureSnapshot(filePath: string, turnSeq?: number): FileSnapshot {
     if (turnSeq !== undefined && !isFiniteTurn(turnSeq)) throw new Error("invalid turn");
-    const absPath = resolve(filePath);
-    const sourceInfo = lstatSync(absPath);
+    const source = resolve(filePath);
+    const sourceInfo = lstatSync(source);
     if (sourceInfo.isSymbolicLink()) throw new Error("a symbolic link");
     if (!sourceInfo.isFile()) throw new Error("not a regular file");
-    const realPath = realpathSync(absPath);
-    const content = readFileSync(absPath);
+    const realPath = realpathSync(source);
+    const absPath = this.recordedName(source, realPath);
+    const content = readFileSync(source);
     const hash = createHash("md5").update(content).digest("hex");
 
     // Check if we already have this exact (path, content) for this turn. Dedup
@@ -199,7 +200,7 @@ export class FileHistory {
 
     const recorded = this.snapshots;
     try {
-      copyFileSync(absPath, backupPath);
+      copyFileSync(source, backupPath);
       if (process.platform !== "win32") chmodSync(backupPath, 0o600);
 
       const snapshot: FileSnapshot = {
@@ -287,10 +288,13 @@ export class FileHistory {
       const recorded = this.created;
       this.created = [...recorded];
       for (const marker of markers) {
-        const known = this.created.some(
-          (entry) => entry.filePath === marker.filePath && entry.turnSeq === marker.turnSeq,
-        );
-        if (!known) this.created.push({ ...marker });
+        const filePath = this.recordedName(marker.filePath, marker.realPath);
+        const sameTurn = (entry: FileSnapshot | CreatedMarker) =>
+          entry.filePath === filePath && entry.turnSeq === marker.turnSeq;
+        if (this.created.some(sameTurn)) continue;
+        // Deleted earlier in this turn: undo has to bring that content back.
+        if (this.snapshots.some((entry) => sameTurn(entry) && !entry.undone)) continue;
+        this.created.push({ ...marker, filePath });
       }
       if (this.created.length === recorded.length) return;
       try {
@@ -874,6 +878,20 @@ export class FileHistory {
     } catch {
       return false;
     }
+  }
+
+  /**
+   * A file keeps the name it was first recorded under while that still leads to
+   * it, whichever one a tool used now. As two entries, undo would restore it
+   * twice and could end on a state from the middle of the turn.
+   */
+  private recordedName(absPath: string, realPath: string | undefined): string {
+    if (!realPath) return absPath;
+    const known = [...this.snapshots, ...this.created].find(
+      (entry) =>
+        entry.realPath === realPath && this.matchesRecordedLocation(entry.filePath, realPath),
+    );
+    return known?.filePath ?? absPath;
   }
 
   private canonicalizeNewPath(filePath: string): string | undefined {

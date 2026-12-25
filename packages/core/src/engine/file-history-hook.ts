@@ -1,6 +1,7 @@
 import type { HookRegistry } from "../hooks/registry.js";
 import type { HookHandler } from "../hooks/registry.js";
 import { FileHistory, type CreatedMarker } from "../session/file-history.js";
+import { followFileLink } from "../utils/user-file.js";
 import type { RunScopedDisposer } from "./run-types.js";
 import type { CapabilityFileHistoryContribution } from "../capabilities/index.js";
 import { resolve } from "node:path";
@@ -77,7 +78,7 @@ export function registerFileHistoryHook(
     const created: CreatedMarker[] = [];
     const missed: string[] = [];
     const changing = directPath
-      ? [directPath]
+      ? [followFileLink(directPath)]
       : (contribution?.resolveTargets(args, options.cwd) ?? []);
     for (const path of changing) {
       try {

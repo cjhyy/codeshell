@@ -3,6 +3,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -97,7 +98,7 @@ describe("registerFileHistoryHook", () => {
     }
   });
 
-  it("commits create markers only after success and never marks an existing symlink", async () => {
+  it("commits create markers only after success and backs up the file behind a symlink", async () => {
     if (process.platform === "win32") return;
     const root = mkdtempSync(join(tmpdir(), "file-history-hook-failure-"));
     const cwd = join(root, "workspace");
@@ -137,8 +138,11 @@ describe("registerFileHistoryHook", () => {
         isError: true,
       });
 
-      const indexPath = join(sessionDir, "file-history", "index.json");
-      expect(() => readFileSync(indexPath, "utf8")).toThrow();
+      const index = JSON.parse(
+        readFileSync(join(sessionDir, "file-history", "index.json"), "utf8"),
+      ) as { snapshots: Array<{ filePath: string }>; created: unknown[] };
+      expect(index.created).toEqual([]);
+      expect(index.snapshots.map((snapshot) => snapshot.filePath)).toEqual([realpathSync(outside)]);
       expect(readFileSync(outside, "utf8")).toBe("keep");
     } finally {
       disposer.dispose();

@@ -573,6 +573,7 @@ const extensionRuntimeContract = [
   "runIsolatedInstruction",
   "acquireLockOnPath",
   "mutateJsonFile",
+  "followFileLink",
   "writeUserFile",
   "resolveLLMConfigForTag",
 ] as const;

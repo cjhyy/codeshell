@@ -30,7 +30,7 @@ export const applyPatchToolDef: ToolDefinition = {
     "If any hunk fails to apply, the entire patch is rejected and no files are modified. " +
     "Patch envelope:\n" +
     "  *** Begin Patch\n" +
-    "  *** Add File: <path>\n" +
+    "  *** Add File: <path>      # must not exist yet\n" +
     "  +<line>\n" +
     "  *** Update File: <path>\n" +
     "  *** Move to: <new path>   # optional rename\n" +

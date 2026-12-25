@@ -121,8 +121,12 @@ async function planHunks(
     const sourcePath = source.entry;
 
     if (hunk.kind === "add") {
-      const existed = await readSnapshotIfExists(sourcePath);
-      schedule(source, { newContent: hunk.contents, original: existed });
+      if (existsSync(sourcePath)) {
+        throw new Error(
+          `Failed to add file: ${sourcePath} already exists. Change it with "*** Update File".`,
+        );
+      }
+      schedule(source, { newContent: hunk.contents, original: null });
       set.added.push(original);
       continue;
     }
@@ -304,6 +308,9 @@ async function writeChange(change: PlannedChangeWithSnapshot): Promise<void> {
   if (change.newContent === null) {
     if (existsSync(change.path)) await unlink(change.path);
     return;
+  }
+  if (change.original === null && existsSync(change.path)) {
+    throw new Error(`${change.path} was created while the patch was being applied`);
   }
   const parent = dirname(change.path);
   if (!existsSync(parent)) {

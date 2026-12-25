@@ -104,15 +104,15 @@ describe("applyPatch file bytes and permissions", () => {
     expectMode(path, 0o751);
   });
 
-  test("rollback restores binary bytes overwritten by Add File", async () => {
+  test("Add File refuses an existing file and keeps its bytes and permissions", async () => {
     const path = join(dir, "binary.dat");
     const bytes = Buffer.from([0x00, 0xfe, 0xff, 0x80]);
     writeFileSync(path, bytes);
     chmodSync(path, 0o640);
 
-    await expect(
-      apply("*** Add File: binary.dat\n+replacement\n" + blockLaterWrite()),
-    ).rejects.toThrow();
+    await expect(apply("*** Add File: binary.dat\n+replacement\n")).rejects.toThrow(
+      "already exists",
+    );
 
     expect(readFileSync(path)).toEqual(bytes);
     expectMode(path, 0o640);
