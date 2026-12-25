@@ -192,7 +192,7 @@ describe("stock native trial field verification", () => {
         };
       };
       actorState = () => ({
-        activity: { action: "type", valueWrite: true },
+        activity: { action: "type" },
         windowOrigin: { x: -1200, y: 0 },
         target: {
           x: active.frame.x + 1200 + active.frame.w / 2 + (outcome === "misaligned" ? 2 : 0),

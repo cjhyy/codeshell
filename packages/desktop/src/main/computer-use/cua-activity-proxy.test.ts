@@ -256,7 +256,9 @@ describe("CUA activity proxy", () => {
       pid: { type: "integer" },
     });
     expect(move.inputSchema.properties.x).toEqual({ type: "number" });
-    expect(move.description).toContain("moves only the agent cursor");
+    // The driver takes no bare pid and window_id here; the note must not ask for them.
+    expect(move.description).toContain('target {kind:"window", pid, window_id}');
+    expect(move.description).toContain("receives no pointer movement");
     expect(look.inputSchema).toEqual({ type: "object" });
     expect(look.description).toContain("for looking only");
     expect(annotateToolList(annotated)).toBeUndefined();
@@ -417,6 +419,94 @@ describe("CUA activity proxy", () => {
       { tool: "type_text", text: "fox", delay_ms: 5 },
     ]);
     expect(args[5]).toEqual({ pid: 7, key: "a" });
+  }, 10_000);
+
+  test("a batch gets a pause only while the character performs it and the driver takes one", async () => {
+    const steps = [
+      { click: { element_token: "s00000001:1" } },
+      { click: { element_token: "s00000001:2" } },
+    ];
+    const sent = async (gate: InputGateState, properties: object = { delay_ms: {} }) => {
+      const server = await activityServer(true, gate);
+      const tools = JSON.stringify([{ name: "run_steps", inputSchema: { properties } }]);
+      // The first input waits for the gate, which says whether anyone is on stage.
+      const responses = await runProxy(
+        server,
+        [
+          { jsonrpc: "2.0", id: 0, method: "tools/list" },
+          call(1, "press_key", { pid: 7, key: "a" }),
+          call(2, "run_steps", { pid: 7, window_id: 8, steps }),
+        ],
+        `#!/usr/bin/env node\nrequire('node:readline').createInterface({input:process.stdin}).on('line',line=>{const r=JSON.parse(line);if(r.id===undefined)return;const result=r.method==='tools/list'?{tools:${tools}}:{content:[{type:'text',text:JSON.stringify({request:r})}]};process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:r.id,result})+'\\n')});\n`,
+      );
+      return {
+        delay: echoed(responses.find(({ id }) => id === 2)).params.arguments.delay_ms,
+        start: server.events.find((event) => event.batch),
+      };
+    };
+    const [watched, unseen, renamed] = await Promise.all([
+      sent({ ...OPEN, companion: true }),
+      sent(OPEN),
+      sent({ ...OPEN, companion: true }, { step_pause: {} }),
+    ]);
+    expect(watched.delay).toBe(300);
+    expect(watched.start).toMatchObject({ stepDelayMs: 300, steps: [{ index: 0 }, { index: 1 }] });
+    for (const { delay, start } of [unseen, renamed]) {
+      expect(delay).toBeUndefined();
+      expect(start.stepDelayMs).toBeUndefined();
+    }
+  }, 10_000);
+
+  test("cursor moves stay with the character and never fail a batch", async () => {
+    const server = await activityServer();
+    const click = { click: { element_token: "s00000001:1" } };
+    const move = { move_cursor: { x: 5, y: 6 } };
+    const responses = await runProxy(server, [
+      call(1, "run_steps", { pid: 7, window_id: 8, steps: [click, move, click, move] }),
+      call(2, "move_cursor", { pid: 7, window_id: 8, x: 5, y: 6 }),
+      call(3, "run_steps", { pid: 7, window_id: 8, steps: [move, move] }),
+    ]);
+    expect(echoed(responses[0]).params.arguments.steps).toEqual([
+      click,
+      { get_window_state: {} },
+      click,
+    ]);
+    expect(responses[0].result.content[1].text).toMatch(/steps 2, 4 .*received no pointer/);
+    for (const [index, id] of [
+      [1, 2],
+      [2, 3],
+    ] as const) {
+      // Answered here, without error and without an echo from the driver.
+      expect(responses[index]).toMatchObject({ id });
+      expect(responses[index].result.isError).toBeUndefined();
+      expect(responses[index].result.content[0].text).toMatch(/received no pointer/);
+    }
+    const phases = server.events.map((event) => [event.id.split(":")[1], event.phase]);
+    expect(phases).toEqual([
+      ["1", "start"],
+      ["1", "end"],
+      ["2", "start"],
+      ["2", "end"],
+      ["3", "start"],
+      ["3", "end"],
+    ]);
+    // The show still has every step, with the numbers the caller gave them.
+    expect(server.events[0].steps.map(({ index, action }: any) => [index, action])).toEqual([
+      [0, "click"],
+      [1, "working"],
+      [2, "click"],
+      [3, "working"],
+    ]);
+  }, 10_000);
+
+  test("a cursor move is input: a stop refuses it like any other", async () => {
+    const server = await activityServer(true, { ...OPEN, holdAll: "user-stop" });
+    const [refused] = await runProxy(server, [call(1, "move_cursor", { pid: 7, x: 5, y: 6 })]);
+    expect(refused.result).toMatchObject({
+      isError: true,
+      structuredContent: { reason: "user-stop" },
+    });
+    expect(server.events).toEqual([]);
   }, 10_000);
 
   test("native worker lineage is checked by the main process and ends on turn completion", async () => {
@@ -711,6 +801,7 @@ require("node:readline").createInterface({input:process.stdin}).on("line", l=>{
               properties: { pid: { type: "integer" }, browser_tab_search: { type: "string" } },
             },
           },
+          { name: "perform" },
         ],
       },
     });
@@ -804,8 +895,10 @@ require("node:readline").createInterface({input:process.stdin}).on("line", l=>{
   test("the first background input waits for the host and yields to the active window", async () => {
     const host = await activityServer(true, { ...OPEN, userActive: true }, 150);
     const path = join(host.folder, "driver.sock");
+    const asked: unknown[] = [];
     const side = createServer((socket) => {
-      socket.once("data", () => {
+      socket.once("data", (request) => {
+        asked.push(JSON.parse(String(request)).args);
         const window = {
           pid: 77,
           window_id: 5,
@@ -839,7 +932,59 @@ require("node:readline").createInterface({input:process.stdin}).on("line", l=>{
     );
     expect(response.result.structuredContent?.reason).toBe("user-stop");
     expect(host.notices.map((notice) => notice.kind)).toContain("held");
+    // All windows take a fresh driver a second to list, too long to wait for.
+    expect(asked[0]).toEqual({ on_screen_only: true });
   }, 5000);
+
+  test("the model learns once that the user cannot see the window, and not after showing it", async () => {
+    const host = await activityServer(true, OPEN);
+    const path = join(host.folder, "driver.sock");
+    const at = { layer: 0, is_on_screen: true, on_current_space: true };
+    const windows = [
+      { ...at, pid: 77, window_id: 5, bounds: { x: 0, y: 0, width: 100, height: 100 }, z_index: 1 },
+      { ...at, pid: 78, window_id: 6, bounds: { x: 0, y: 0, width: 100, height: 100 }, z_index: 2 },
+      { ...at, pid: 1, window_id: 1, bounds: { x: 0, y: 0, width: 200, height: 200 }, z_index: 9 },
+    ];
+    const side = createServer((socket) => {
+      socket.once("data", () =>
+        socket.end(JSON.stringify({ ok: true, result: { structuredContent: { windows } } }) + "\n"),
+      );
+    });
+    await new Promise<void>((resolve) => side.listen(path, resolve));
+    cleanups.push(() => side.close());
+    const responses = await runProxy(
+      host,
+      [
+        call(1, "get_window_state", { pid: 77, window_id: 5, max_depth: 2 }),
+        call(2, "click", { pid: 77, window_id: 5 }),
+        call(3, "bring_to_front", { pid: 78, window_id: 6 }),
+        call(4, "click", { pid: 78, window_id: 6 }),
+        call(5, "click", { pid: 1, window_id: 1 }),
+      ],
+      ECHO_DRIVER,
+      {},
+      path,
+    );
+    expect(responses.map((response) => JSON.stringify(response).includes("cannot see"))).toEqual([
+      true,
+      false,
+      false,
+      false,
+      false,
+    ]);
+  }, 10_000);
+
+  test("a show reaches the character and not the driver", async () => {
+    const show = call(1, "perform", { acts: ["dance"] });
+    const shown = await activityServer(true, { ...OPEN, companion: true });
+    const [answer] = await runProxy(shown, [show]);
+    expect(answer.result.content[0].text).toContain("has begun: dance");
+    expect(shown.notices).toEqual([{ kind: "show", acts: ["dance"] }]);
+    const away = await activityServer(true, OPEN);
+    const [refused] = await runProxy(away, [show]);
+    expect(refused.result.content[0].text).toContain("not on screen");
+    expect(away.notices).toEqual([]);
+  }, 10_000);
 
   test("a held gate refuses input locally while observation still reaches the driver", async () => {
     const server = await activityServer(true, { ...OPEN, holdAll: "user-stop" });
@@ -1217,7 +1362,6 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
       expect(edit.result.structuredContent.edits).toEqual([args]);
       const start = server.events.find((event) => event.action === "type");
       expect(start?.targetSource).toBe("element");
-      expect(start?.valueWrite).toBe(tool === "set_value" ? true : undefined);
       expect(JSON.stringify(server.events)).not.toContain(value);
       expect(
         server.events.filter((event) => event.action === "type").map((event) => event.phase),

@@ -19,7 +19,7 @@ import { randomUUID } from "node:crypto";
 import { createConnection, type Socket } from "node:net";
 import type { Readable, Writable } from "node:stream";
 import { describedApp, loadAppProfiles, withAppNotes } from "./app-profiles.js";
-import { translatedPoint, windowTranslation } from "./companion-layout.js";
+import { translatedPoint, translatedSteps, windowTranslation } from "./companion-layout.js";
 import { CUA_DRIVER_ENV } from "./driver-env.js";
 import {
   browserTabRequest,
@@ -33,6 +33,7 @@ import {
 import {
   CuaActivityTracker,
   hasInputTargetCue,
+  MAX_ACTIVITY_LINE_BYTES,
   targetCueTimeoutMs,
   type CuaActivityEvent,
 } from "./cua-activity.js";
@@ -46,7 +47,17 @@ import {
 } from "./companion-window-tracker.js";
 import type { CompanionNotice } from "./cua-activity-server.js";
 import { CuaNativeCursorBridge } from "./cua-native-cursor.js";
+import {
+  cursorAnswer,
+  isCursorMove,
+  declaredStepPause,
+  pacedBatch,
+  withCursorNote,
+  withoutCursorSteps,
+} from "./batch-request.js";
+import { hiddenWorkNote } from "./hidden-work-note.js";
 import { pacedTyping } from "./paced-typing.js";
+import { PERFORM_TOOL, performAnswer, performTool, requestedActs } from "./perform-tool.js";
 import { RequestQueue } from "./request-queue.js";
 import { SnapshotTargets } from "./snapshot-targets.js";
 import {
@@ -62,6 +73,7 @@ import {
   parseSessionLineage,
   PINNED_SESSION_ENV,
   pinnedSessionId,
+  readTarget,
   REFUSAL_POLICY_NOTE,
   REQUIRE_APPLICATION_GRANTS,
   refusalResponse,
@@ -76,7 +88,6 @@ const GATE_WAIT_MS = 1_000;
 /** The host resolves an application within this, unless it says it is asking a person. */
 const AUTHORIZE_TIMEOUT_MS = 60_000;
 const RECONNECT_MS = 250;
-const MAX_ACTIVITY_BYTES = 2_048;
 const MAX_HOST_LINE_BYTES = 64 * 1024;
 const MAX_INSPECT_BYTES = 16 * 1024 * 1024;
 const MAX_ACKS = 256;
@@ -147,7 +158,7 @@ export class CuaActivityChannel {
   async notice(notice: CompanionNotice): Promise<void> {
     if (this.closed || !this.usable()) return;
     const line = `${JSON.stringify({ token: this.token, type: "notice", notice })}\n`;
-    if (Buffer.byteLength(line) > MAX_ACTIVITY_BYTES) return;
+    if (Buffer.byteLength(line) > MAX_ACTIVITY_LINE_BYTES) return;
     const socket = await this.connect();
     if (socket && !socket.destroyed) socket.write(line);
   }
@@ -245,7 +256,7 @@ export class CuaActivityChannel {
   private line(event: CuaActivityEvent): string | undefined {
     if (this.closed || !this.usable()) return;
     const line = `${JSON.stringify({ token: this.token, ...event })}\n`;
-    return Buffer.byteLength(line) > MAX_ACTIVITY_BYTES ? undefined : line;
+    return Buffer.byteLength(line) > MAX_ACTIVITY_LINE_BYTES ? undefined : line;
   }
 
   connect(): Promise<Socket | undefined> {
@@ -586,6 +597,10 @@ export function annotateToolList(message: unknown): JsonRecord | undefined {
         .join("\n\n"),
     };
   });
+  if (result.tools.some((tool) => record(tool)?.name === "get_window_state")) {
+    tools.push(performTool);
+    changed = true;
+  }
   return changed ? { ...response, result: { ...result, tools } } : undefined;
 }
 
@@ -618,10 +633,18 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
   const noteRequests = new Map<string | number, string>();
   const appByPid = new Map<number, string>();
   const noted = new Set<string>();
+  // Calls whose answer may say that the user cannot see the window: once per
+  // Session and app, so a window the user covers later is not brought back.
+  const sightRequests = new Map<string | number, { key: string; target: WindowTarget }>();
+  const sightTold = new Set<string>();
   // One turn is in flight at a time, so at most one private re-read is too.
   const rereads = new Map<string | number, Record<string, unknown>>();
   // Reads this proxy widened to carry element frames (see withGeometry).
   const geometryPaths = new Map<string | number, GeometryPath>();
+  /** Between the steps of a batch, once the driver said that it takes one. */
+  let stepPauseMs = 0;
+  // Steps of a batch that only the character makes (see withoutCursorSteps).
+  const cursorMoves = new Map<string | number, number[]>();
   // Native Sessions put structuredContent into the model's context next to the
   // text; external CLIs may read only one of them, so they get the original.
   const dedupeTree = pinnedSession === undefined;
@@ -658,8 +681,15 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
   const windows = new CompanionWindowTracker({
     // The cursor bootstrap may be unavailable without the overlay; the read
     // then goes without a transport identity, and fails closed to "unknown".
-    query: async () =>
-      parseDriverWindows(await callDriverSide(socket, cursor.session, "list_windows", {})),
+    query: async (scope) =>
+      parseDriverWindows(
+        await callDriverSide(
+          socket,
+          cursor.session,
+          "list_windows",
+          scope === "screen" ? { on_screen_only: true } : {},
+        ),
+      ),
     onChange: (change) =>
       enqueue(() =>
         channel.notice({
@@ -686,6 +716,7 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
       const delta = windowTranslation(event.window, change.frame);
       event.target = translatedPoint(event.target, delta);
       event.avoidRect = translatedPoint(event.avoidRect, delta);
+      if (event.steps) event.steps = translatedSteps(event.steps, delta);
       event.window = change.frame;
     }
   };
@@ -872,7 +903,10 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
       // Before anything looks at the target: authorization, the wait for the
       // user and the driver must all be about the same window.
       const bound = snapshots.bind(message);
-      const rewritten = pacedTyping(bound ?? message) ?? bound;
+      const typed = pacedTyping(bound ?? message) ?? bound;
+      // Time to follow the steps of a batch, while someone performs them.
+      const watched = channel.gate()?.companion === true;
+      const rewritten = pacedBatch(typed ?? message, watched ? stepPauseMs : 0) ?? typed;
       if (rewritten) {
         message = rewritten;
         bytes = line(rewritten);
@@ -883,6 +917,8 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
       current = call && { requestId: call.id, cancelled: false };
       const inputStartedAt = performance.now();
       let aimed: WindowTarget | undefined;
+      /** Nothing in this call is for the driver. */
+      let cursorOnly = false;
       // Only protocol traffic and classified calls may cross the app grant boundary.
       if (!call) {
         const frame = record(message);
@@ -908,6 +944,14 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
             );
           continue;
         }
+      }
+      if (call?.name === PERFORM_TOOL) {
+        const acts = requestedActs(call.args);
+        if (!channel.gate()) await channel.waitForGate();
+        const onStage = channel.gate()?.companion === true;
+        if (acts && onStage) await channel.notice({ kind: "show", acts });
+        await write(process.stdout, line(performAnswer(call.id, acts, onStage)));
+        continue;
       }
       if (call) {
         if (
@@ -940,6 +984,18 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
         if (aimed && call.name !== "run_steps")
           aimed.windowId ??= tracker.elementWindowId(call.args);
         if (aimed && observing) windows.watch(aimed);
+        const seen = aimed ?? readTarget(call.name, call.args);
+        if (seen) {
+          const key = `${session ?? ""}\u0000${seen.pid}`;
+          if (call.name === "bring_to_front") {
+            sightTold.add(key);
+            remember(sightTold, 512);
+          } else if (observing && !sightTold.has(key)) {
+            windows.watch(seen);
+            sightRequests.set(call.id, { key, target: seen });
+            remember(sightRequests, 256);
+          }
+        }
         if (aimed && !(await holdForUser(call, aimed))) {
           if (part.resumed) channel.releaseApp(part.resumed.id);
           const refusal = {
@@ -1004,7 +1060,15 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
           message = browserTabRequest(message) ?? message;
           bytes = line(tabs);
         }
-        const base = tabs ?? call.stripped ?? message;
+        const whole = tabs ?? call.stripped ?? message;
+        const reshaped = withoutCursorSteps(whole);
+        cursorOnly = isCursorMove(call.name, call.args) || (!!reshaped && !reshaped.request);
+        if (reshaped?.request) {
+          bytes = line(reshaped.request);
+          cursorMoves.set(call.id, reshaped.moves);
+          remember(cursorMoves, 256);
+        }
+        const base = reshaped?.request ?? whole;
         const shaped = withGeometry(base);
         const budgeted = withReadBudget(shaped?.request ?? base);
         const forwarded = budgeted ?? shaped?.request;
@@ -1073,15 +1137,23 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
         // Recheck after any asynchronous window read, approval or presentation
         // wait. A newly covered window may no longer have a cue to acknowledge.
         const refusal = await beforeInput(call, aimed);
-        if (refusal) {
+        const answer = refusal ?? (cursorOnly ? cursorAnswer(call.id) : undefined);
+        if (answer) {
+          if (event && !refusal && !delivered.has(event.id)) {
+            delivered.add(event.id);
+            await emitting;
+            await channel.post(event);
+          }
           releaseTurn();
-          const end = tracker.finish(refusal);
+          const end = tracker.finish(answer);
           if (end && delivered.delete(end.id)) await channel.post(end);
           tabSearches.delete(call.id);
           geometryPaths.delete(call.id);
           noteRequests.delete(call.id);
+          cursorMoves.delete(call.id);
           rereads.delete(call.id);
-          await write(process.stdout, line(refusal));
+          sightRequests.delete(call.id);
+          await write(process.stdout, line(answer));
           continue;
         }
       }
@@ -1103,10 +1175,8 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
             delivered.add(started.id);
             enqueue(() => channel.post(started));
           }
-          if (started.action === "drag" && call) {
-            const drop = tracker.dispatchedDrag(call.id);
-            if (drop) enqueue(() => channel.post(drop));
-          }
+          const drop = call && tracker.dispatched(call.id);
+          if (drop) enqueue(() => channel.post(drop));
           cursor.track(started, message);
         }
         void cursor.observeForwarded(message);
@@ -1175,6 +1245,7 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
       // The object the model will see; `message` stays whole for the observer.
       let outgoing: unknown = message;
       if (id !== undefined && toolLists.delete(id)) {
+        stepPauseMs = declaredStepPause(message) ?? stepPauseMs;
         const annotated = annotateToolList(message);
         if (annotated) {
           outgoing = annotated;
@@ -1207,6 +1278,26 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
           remember(noted, 512);
           outgoing = noteful;
           bytes = line(noteful);
+        }
+      }
+      const moves = id !== undefined ? cursorMoves.get(id) : undefined;
+      if (id !== undefined) cursorMoves.delete(id);
+      const explained = moves && withCursorNote(outgoing, moves);
+      if (explained) {
+        outgoing = explained;
+        bytes = line(explained);
+      }
+      const sight = id !== undefined ? sightRequests.get(id) : undefined;
+      if (id !== undefined) sightRequests.delete(id);
+      if (sight && !sightTold.has(sight.key)) {
+        await windows.windows();
+        const covered = windows.visibility(sight.target)?.visibility === "hidden";
+        const told = covered && response ? hiddenWorkNote(record(outgoing) ?? response) : undefined;
+        if (told) {
+          sightTold.add(sight.key);
+          remember(sightTold, 512);
+          outgoing = told;
+          bytes = line(told);
         }
       }
       const geometryPath = id !== undefined ? geometryPaths.get(id) : undefined;

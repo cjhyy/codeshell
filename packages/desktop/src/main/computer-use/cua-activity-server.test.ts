@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { createConnection } from "node:net";
 import { CuaActivityTracker } from "./cua-activity.js";
+import { CuaActivityChannel } from "./cua-activity-proxy.js";
 import {
   createCuaActivityServer,
   parseCompanionNotice,
@@ -372,6 +373,97 @@ test("start events carry window id, pixel source, batch size and hidden visibili
     window,
     targetSource: "pixel",
   });
+});
+
+const step = {
+  index: 0,
+  action: "click",
+  element: "button",
+  target: { x: 130.25, y: -210 },
+  targetSource: "element",
+  avoidRect: { x: 100, y: 200, width: 60, height: 20 },
+  ms: 330,
+};
+
+test("a batch start carries its steps, each reduced to gesture, place and pace", () => {
+  const start = { id: "b", action: "click", phase: "start", capture: false };
+  const steps = [
+    { ...step, text: "private", clickVariant: "double" },
+    { index: 2, action: "type", waitMs: 250, ms: 900, value: "private" },
+    { index: 3, action: "scroll", scrollDirection: "down", ms: 300, clickVariant: "double" },
+    {
+      index: 4,
+      action: "drag",
+      target: { x: 1, y: 2 },
+      drop: { x: 3, y: 4 },
+      dropMs: 500,
+      ms: 800,
+    },
+    { index: 5, action: "click", elsewhere: true, ms: 330 },
+  ];
+  const parsed = parseCompanionOperation({ ...start, steps, stepDelayMs: 300 });
+  expect(parsed?.steps).toEqual([
+    { ...step, clickVariant: "double" },
+    { index: 2, action: "type", waitMs: 250, ms: 900 },
+    { index: 3, action: "scroll", scrollDirection: "down", ms: 300 },
+    {
+      index: 4,
+      action: "drag",
+      target: { x: 1, y: 2 },
+      drop: { x: 3, y: 4 },
+      dropMs: 500,
+      ms: 800,
+    },
+    { index: 5, action: "click", elsewhere: true, ms: 330 },
+  ] as never);
+  expect(parsed?.stepDelayMs).toBe(300);
+  expect(parseCompanionOperation({ ...start, phase: "end", steps })?.steps).toBeUndefined();
+  // A plan that cannot be read costs the show, never the connection's gate.
+  for (const bad of [
+    "steps",
+    [],
+    [{ ...step, action: "execute" }],
+    [{ ...step, index: 64 }],
+    [{ ...step, ms: -1 }],
+    [{ ...step, ms: 60_001 }],
+    [{ ...step, target: { x: Infinity, y: 0 } }],
+    [{ ...step, avoidRect: { x: 0, y: 0, width: 0, height: 1 } }],
+    [step, { ...step, index: 0 }],
+    Array.from({ length: 65 }, (_, index) => ({ ...step, index })),
+  ]) {
+    const value = parseCompanionOperation({ ...start, steps: bad });
+    expect(value).toMatchObject({ id: "b" });
+    expect(value?.steps).toBeUndefined();
+  }
+});
+
+test("a full batch crosses the channel, and its end says which step failed", async () => {
+  const events: CompanionOperation[] = [];
+  const server = await createCuaActivityServer((event) => {
+    events.push(event);
+  });
+  const channel = new CuaActivityChannel(server.socketPath, server.token);
+  try {
+    const place = 12345.123456789;
+    const steps = Array.from({ length: 64 }, (_, index) => ({
+      ...step,
+      index,
+      clickVariant: "context" as const,
+      target: { x: place, y: -place },
+      avoidRect: { x: place, y: -place, width: place, height: place },
+      waitMs: 250,
+    }));
+    const event = { id: "full", action: "click", capture: false, steps, stepDelayMs: 2_000 };
+    expect(await channel.send({ ...event, phase: "start" } as never, 2_000)).toBe(true);
+    expect(events[0]?.steps).toHaveLength(64);
+    const end = { id: "full", action: "click", capture: false, phase: "end", failed: true };
+    expect(await channel.send({ ...end, failedStep: 63 } as never, 2_000)).toBe(true);
+    expect(events[1]).toMatchObject({ phase: "end", failed: true, failedStep: 63 });
+    expect(parseCompanionOperation({ ...end, failedStep: 64 })?.failedStep).toBeUndefined();
+  } finally {
+    channel.close();
+    await server.close();
+  }
 });
 
 test("notices are bounded, need authentication and reach onNotice", async () => {

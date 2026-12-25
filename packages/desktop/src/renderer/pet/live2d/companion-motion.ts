@@ -28,7 +28,11 @@ export interface PathSample {
   progress: number;
 }
 
-const easeInOut = (s: number) => (s < 0.5 ? 4 * s * s * s : 1 - (-2 * s + 2) ** 3 / 2);
+/** Gentle at both ends, and at most about half again as fast in between: over
+ * a short trip a stronger ease reads as a jump. */
+const easeInOut = (s: number) => (1 - Math.cos(Math.PI * s)) / 2;
+/** Off quickly, but not at full speed from the first frame; a long slowing down. */
+const dashOut = (s: number) => 1 - (1 - s ** 1.5) ** 2.3;
 const lerp = (a: Point, b: Point, e: number): Point => ({
   x: a.x + (b.x - a.x) * e,
   y: a.y + (b.y - a.y) * e,
@@ -65,7 +69,7 @@ function positionAt(plan: PathPlan, s: number): Point {
       return { x: p.x, y: p.y - 4 * lift * s * (1 - s) };
     }
     case "dash":
-      return lerp(from, to, 1 - (1 - s) ** 3);
+      return lerp(from, to, dashOut(s));
     case "float": {
       const p = lerp(from, to, easeInOut(s));
       const wobble = 6 * Math.sin(Math.PI * s) * Math.sin(6 * Math.PI * s) * sign;
