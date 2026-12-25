@@ -45,17 +45,23 @@ export async function openPhonePanelEntry(
   return { uri: entry.href };
 }
 
+/**
+ * What a WebView with Panels may open: its own page, and in frames the files of
+ * a Panel. Android asks only about the page itself and leaves `topFrame` out.
+ */
 export function allowPhonePanelNavigation(
   requested: string,
   entry: string,
-  topFrame: boolean,
+  topFrame: boolean | undefined,
 ): boolean {
   try {
     const url = new URL(requested);
     const expected = new URL(entry);
     if (url.origin !== expected.origin || url.username || url.password) return false;
     if (url.pathname.startsWith("/api/v1/panel-assets/")) return true;
-    return topFrame && url.pathname === expected.pathname && url.search === expected.search;
+    return (
+      topFrame !== false && url.pathname === expected.pathname && url.search === expected.search
+    );
   } catch {
     return false;
   }
