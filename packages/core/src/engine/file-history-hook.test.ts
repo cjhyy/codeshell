@@ -90,6 +90,7 @@ describe("registerFileHistoryHook", () => {
       disposer.dispose();
       expect(hooks.hasHooks("on_tool_start")).toBe(false);
       expect(hooks.hasHooks("on_tool_end")).toBe(false);
+      expect(hooks.hasHooks("post_tool_use")).toBe(false);
       disposer.dispose();
     } finally {
       rmSync(root, { recursive: true, force: true });

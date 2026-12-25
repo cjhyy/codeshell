@@ -142,45 +142,63 @@ export class FileHistory {
    * latestTurnUndoTargets). Omit it for callers without turn context.
    */
   saveSnapshot(filePath: string, turnSeq?: number): FileSnapshot | null {
-    return this.withCurrentIndex(() => this.saveSnapshotUnlocked(filePath, turnSeq));
+    return this.withCurrentIndex(() => {
+      try {
+        return this.captureSnapshot(filePath, turnSeq);
+      } catch {
+        return null;
+      }
+    });
   }
 
-  private saveSnapshotUnlocked(filePath: string, turnSeq?: number): FileSnapshot | null {
-    if (turnSeq !== undefined && !isFiniteTurn(turnSeq)) return null;
+  /**
+   * Make a coming change to a file undoable: back up its content, or return a
+   * marker for a file that does not exist yet, to be committed once the tool
+   * has created it. Throws the reason when the change could not be undone.
+   */
+  prepareChange(filePath: string, turnSeq?: number): CreatedMarker | undefined {
+    const marker = turnSeq === undefined ? null : this.prepareCreated(filePath, turnSeq);
+    if (marker) return marker;
+    this.withCurrentIndex(() => this.captureSnapshot(filePath, turnSeq));
+    return undefined;
+  }
+
+  private captureSnapshot(filePath: string, turnSeq?: number): FileSnapshot {
+    if (turnSeq !== undefined && !isFiniteTurn(turnSeq)) throw new Error("invalid turn");
     const absPath = resolve(filePath);
-    if (!existsSync(absPath)) return null;
+    const sourceInfo = lstatSync(absPath);
+    if (sourceInfo.isSymbolicLink()) throw new Error("a symbolic link");
+    if (!sourceInfo.isFile()) throw new Error("not a regular file");
+    const realPath = realpathSync(absPath);
+    const content = readFileSync(absPath);
+    const hash = createHash("md5").update(content).digest("hex");
 
+    // Check if we already have this exact (path, content) for this turn. Dedup
+    // is per-turn: the same content re-snapshotted in a later turn is a real
+    // new pre-turn baseline and must be recorded, or turn-level undo would
+    // miss it. Within a turn, re-snapshotting unchanged content is a no-op.
+    const existing = this.snapshots.find(
+      (s) => s.filePath === absPath && s.hash === hash && s.turnSeq === turnSeq,
+    );
+    if (existing) return { ...existing };
+
+    // Create backup. The filename must uniquely identify (path, content): a
+    // bare 100-char tail of the path can collide for two different files
+    // whose tails coincide, and with the same ms timestamp the second
+    // copyFileSync would silently overwrite the first backup while both
+    // index entries point to it (restore would then return the wrong file's
+    // content). Fold a full-path hash and the content hash into the name so
+    // distinct (path, content) pairs never share a backup file.
+    const timestamp = Date.now();
+    const pathHash = createHash("md5").update(absPath).digest("hex").slice(0, 8);
+    const safeName = absPath.replace(/[/\\:]/g, "_").slice(-80);
+    const backupPath = join(
+      this.historyDir,
+      `${timestamp}_${pathHash}_${hash.slice(0, 8)}_${safeName}`,
+    );
+
+    const recorded = this.snapshots;
     try {
-      const sourceInfo = lstatSync(absPath);
-      if (!sourceInfo.isFile() || sourceInfo.isSymbolicLink()) return null;
-      const realPath = realpathSync(absPath);
-      const content = readFileSync(absPath);
-      const hash = createHash("md5").update(content).digest("hex");
-
-      // Check if we already have this exact (path, content) for this turn. Dedup
-      // is per-turn: the same content re-snapshotted in a later turn is a real
-      // new pre-turn baseline and must be recorded, or turn-level undo would
-      // miss it. Within a turn, re-snapshotting unchanged content is a no-op.
-      const existing = this.snapshots.find(
-        (s) => s.filePath === absPath && s.hash === hash && s.turnSeq === turnSeq,
-      );
-      if (existing) return { ...existing };
-
-      // Create backup. The filename must uniquely identify (path, content): a
-      // bare 100-char tail of the path can collide for two different files
-      // whose tails coincide, and with the same ms timestamp the second
-      // copyFileSync would silently overwrite the first backup while both
-      // index entries point to it (restore would then return the wrong file's
-      // content). Fold a full-path hash and the content hash into the name so
-      // distinct (path, content) pairs never share a backup file.
-      const timestamp = Date.now();
-      const pathHash = createHash("md5").update(absPath).digest("hex").slice(0, 8);
-      const safeName = absPath.replace(/[/\\:]/g, "_").slice(-80);
-      const backupPath = join(
-        this.historyDir,
-        `${timestamp}_${pathHash}_${hash.slice(0, 8)}_${safeName}`,
-      );
-
       copyFileSync(absPath, backupPath);
       if (process.platform !== "win32") chmodSync(backupPath, 0o600);
 
@@ -194,22 +212,17 @@ export class FileHistory {
         realPath,
         ...(turnSeq === undefined ? {} : { turnSeq }),
       };
-
-      this.snapshots.push(snapshot);
-
-      if (!this.saveIndex()) {
-        this.snapshots.pop();
-        try {
-          rmSync(backupPath, { force: true });
-        } catch {
-          // The unreferenced private backup is harmless; preserve the write failure result.
-        }
-        return null;
-      }
-
+      this.snapshots = [...recorded, snapshot];
+      this.writeIndex();
       return { ...snapshot };
-    } catch {
-      return null;
+    } catch (error) {
+      this.snapshots = recorded;
+      try {
+        rmSync(backupPath, { force: true });
+      } catch {
+        // The unreferenced private backup is harmless; report the original failure.
+      }
+      throw error;
     }
   }
 
@@ -265,20 +278,28 @@ export class FileHistory {
     };
   }
 
-  /** Persist a marker previously returned by prepareCreated after tool success. */
-  commitCreated(marker: CreatedMarker): void {
-    this.withCurrentIndex(() => this.commitCreatedUnlocked(marker));
-  }
-
-  private commitCreatedUnlocked(marker: CreatedMarker): void {
-    if (!isCreatedMarker(marker)) return;
-    const existing = this.created.find(
-      (candidate) =>
-        candidate.filePath === marker.filePath && candidate.turnSeq === marker.turnSeq,
-    );
-    if (existing) return;
-    this.created.push({ ...marker, undone: undefined });
-    if (!this.saveIndex()) this.created.pop();
+  /**
+   * Persist the markers prepareChange returned for one tool call, after its
+   * success. Throws the reason when they could not be recorded.
+   */
+  commitCreated(markers: readonly CreatedMarker[]): void {
+    this.withCurrentIndex(() => {
+      const recorded = this.created;
+      this.created = [...recorded];
+      for (const marker of markers) {
+        const known = this.created.some(
+          (entry) => entry.filePath === marker.filePath && entry.turnSeq === marker.turnSeq,
+        );
+        if (!known) this.created.push({ ...marker });
+      }
+      if (this.created.length === recorded.length) return;
+      try {
+        this.writeIndex();
+      } catch (error) {
+        this.created = recorded;
+        throw error;
+      }
+    });
   }
 
   /** Redo material captured by past undos (see RedoRecord). Returns a copy. */
@@ -755,15 +776,19 @@ export class FileHistory {
     return this.snapshots.map((snapshot) => ({ ...snapshot }));
   }
 
+  private writeIndex(): void {
+    const indexPath = join(this.historyDir, "index.json");
+    const index: HistoryIndex = {
+      snapshots: this.snapshots,
+      redoRecords: this.redoRecords,
+      created: this.created,
+    };
+    writeFileAtomic(indexPath, `${JSON.stringify(index, null, 2)}\n`, 0o600);
+  }
+
   private saveIndex(): boolean {
     try {
-      const indexPath = join(this.historyDir, "index.json");
-      const index: HistoryIndex = {
-        snapshots: this.snapshots,
-        redoRecords: this.redoRecords,
-        created: this.created,
-      };
-      writeFileAtomic(indexPath, `${JSON.stringify(index, null, 2)}\n`, 0o600);
+      this.writeIndex();
       return true;
     } catch {
       return false;
