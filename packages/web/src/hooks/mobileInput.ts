@@ -166,7 +166,8 @@ export async function sendMobileInput(
     return false;
   }
   if (current().changing) return rejectLocal("mobile.notice.permissionPending");
-  const permissionMode = input.permissionMode ?? current().mode;
+  const shownMode = current().mode;
+  let permissionMode = input.permissionMode ?? shownMode;
   const text = input.text.trim();
   if (!text && input.attachments.length === 0) return rejectLocal("mobile.notice.emptyMessage");
   if (socket.status !== "online") return rejectLocal("mobile.notice.sendOffline");
@@ -399,9 +400,14 @@ export async function sendMobileInput(
     if (resumable?.latest) {
       workScope = resumable.latest.scope;
       connectionGeneration = resumable.latest.generation;
+      // An upload can take long. The message goes out with the mode shown when it does.
+      if (permissionMode === shownMode) permissionMode = current().mode;
     }
   } catch (error) {
-    if (error instanceof MobileUploadError) return rejectLocal(UPLOAD_PROBLEMS[error.problem]);
+    if (error instanceof MobileUploadError) {
+      if (error.problem === "connection") input.onUploadPaused?.(clientMessageId);
+      return rejectLocal(UPLOAD_PROBLEMS[error.problem]);
+    }
     if (error instanceof LocalInputError) {
       const { key } = error;
       return rejectLocal("mobile.notice.attachmentSendFailed", (language) => ({
@@ -462,7 +468,11 @@ export async function sendMobileInput(
     } catch (error) {
       const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
       if (error instanceof MobileInputNotRegistered) input.onRetryable?.(clientMessageId);
-      if (error instanceof MobileInputNotSent) return rejectLocal(error.key);
+      if (error instanceof MobileInputNotSent) {
+        if (resumable?.latest && !(error instanceof MobileInputNotRegistered))
+          input.onUploadPaused?.(clientMessageId);
+        return rejectLocal(error.key);
+      }
       if (code === sessionInputConflict && input.resend) {
         // The key is taken: the original can have arrived after all. Read what became of it.
         try {
@@ -519,6 +529,7 @@ export async function sendMobileInput(
     if (!prepared) messages.delete(clientMessageId);
     settleMessageAck(clientMessageId, new Error(t("mobile.notice.sendConnectionChanged")));
     await acknowledged.catch(() => undefined);
+    if (resumable?.latest) input.onUploadPaused?.(clientMessageId);
     return rejectLocal("mobile.notice.sendConnectionChanged");
   }
   let admission: "queued" | undefined;

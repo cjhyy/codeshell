@@ -223,6 +223,21 @@ async function browserAttachment(
   }
 }
 
+const OWNED_FILE = "codeshell-file-";
+let sweptOwnedFiles = false;
+
+/** Files of an earlier start of the app: no draft can use them again. */
+function sweepOwnedFiles(): void {
+  if (sweptOwnedFiles) return;
+  sweptOwnedFiles = true;
+  try {
+    for (const entry of Paths.cache.list())
+      if (entry instanceof LocalFile && entry.name.startsWith(OWNED_FILE)) removeCachedFile(entry);
+  } catch {
+    // The OS clears the cache too.
+  }
+}
+
 async function nativeFile(
   asset: PickedAsset,
   maxBytes: number,
@@ -233,7 +248,7 @@ async function nativeFile(
     throw new Error(t("fileSize", { size: megabytes(maxBytes) }));
   const type = asset.mimeType || source.type || "application/octet-stream";
   const id = randomUUID();
-  const owned = new LocalFile(Paths.cache, `codeshell-file-${id}`);
+  const owned = new LocalFile(Paths.cache, OWNED_FILE + id);
   try {
     // The picker already made a private copy. Take that one over instead of a second.
     await source.move(owned);
@@ -274,6 +289,7 @@ export async function pickPhoneAttachments(
   /** What the connected computer accepts for one file. */
   maxBytes = MOBILE_MAX_ATTACHMENT_TOTAL_BYTES,
 ): Promise<PhoneAttachment[]> {
+  if (Platform.OS !== "web") sweepOwnedFiles();
   if (kind === "camera" && Platform.OS !== "web") {
     const permission = await ImagePicker.requestCameraPermissionsAsync();
     if (!permission.granted) throw new Error(t("photoCameraDenied"));
@@ -329,6 +345,9 @@ export async function pickPhoneAttachments(
     if (Platform.OS === "web") {
       for (const asset of result.assets)
         if (asset.uri.startsWith("blob:")) URL.revokeObjectURL(asset.uri);
+    } else if (kind === "files") {
+      // What was not taken over, such as a file that is too large, is only a copy.
+      for (const asset of result.assets) removeCachedFile(new LocalFile(asset.uri));
     }
   }
 }

@@ -213,6 +213,8 @@ export async function uploadResumable(
         )
           throw new Error("Invalid work attachment tickets");
         tickets.forEach(({ receivedBytes }, index) => (received[index] = receivedBytes!));
+        // A computer that restarted begins again. What it takes from here on is progress.
+        confirmed = Math.min(confirmed, sent());
         report(false);
         for (const index of items.keys()) await transfer(over, index);
         // Tickets belong to the connection that asked for them.
@@ -234,7 +236,9 @@ export async function uploadResumable(
       }
     }
   } catch (error) {
-    if (link) discard(link, tickets);
+    // After a lost connection the same input can still continue. Its files expire otherwise.
+    const paused = error instanceof MobileUploadError && error.problem === "connection";
+    if (link && !paused) discard(link, tickets);
     throw error;
   } finally {
     cancel?.removeEventListener("abort", stop);

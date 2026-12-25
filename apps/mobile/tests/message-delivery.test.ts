@@ -473,3 +473,34 @@ test("a queued message being submitted is on screen once: as its transcript row,
   ]);
   expect(ids(view([]))).toEqual(["leaving", "next"]);
 });
+
+test("a message whose upload was interrupted keeps its key until its files change", async () => {
+  const draft = new MobileMessageDraft();
+  draft.edit("first");
+  draft.addAttachments([picture("one")]);
+  const interrupt = async () => {
+    const first = sending(draft);
+    first.input.onUploadPaused?.(first.id);
+    await first.fail();
+    return first;
+  };
+  const first = await interrupt();
+  // Nothing was submitted, so other words may go under the same key.
+  draft.edit("other words");
+  const second = await interrupt();
+  expect([second.id, second.input.resend]).toEqual([first.id, undefined]);
+  expect(draft.holds(first.id)).toBe(false);
+  draft.addAttachments([picture("two")]);
+  const third = sending(draft);
+  expect(third.id).not.toBe(first.id);
+  await third.fail();
+  expect(sending(draft).id).not.toBe(third.id);
+});
+
+test("closing the computer stops an upload", async () => {
+  const draft = new MobileMessageDraft();
+  draft.edit("first");
+  const { input } = sending(draft);
+  draft.dispose();
+  expect(input.cancelUpload?.aborted).toBe(true);
+});

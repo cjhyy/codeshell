@@ -105,6 +105,8 @@ export class MobileMessageDraft {
   /** Files of the message being sent that still travel to the computer. */
   upload?: Parameters<NonNullable<Parameters<RemoteApp["sendChat"]>[0]["onUploadProgress"]>>[0];
   private uploading?: AbortController;
+  /** The key under which the computer still holds these files. Nothing was submitted under it. */
+  private paused?: { id: string; attachments: PhoneAttachment[] };
   attachments: PhoneAttachment[] = [];
   /** Files an app restart took from this message. It is not sent until they are settled. */
   lostFiles = 0;
@@ -476,6 +478,7 @@ export class MobileMessageDraft {
   }
 
   dispose(): void {
+    this.cancelUpload();
     this.sentPreviews.clear();
     this.clearAttachments();
     for (const { attachments } of this.submitted)
@@ -569,7 +572,9 @@ export class MobileMessageDraft {
     const resend = !this.uncertain && !!this.retry;
     // A message is named before it leaves, so its transcript copy can be
     // recognized and a restarted app still knows that it left.
-    const clientMessageId = this.uncertain?.id ?? this.retry?.id ?? newInputId();
+    const paused = this.paused?.attachments === this.attachments ? this.paused.id : undefined;
+    this.paused = undefined;
+    const clientMessageId = this.uncertain?.id ?? this.retry?.id ?? paused ?? newInputId();
     if (hasPreview) {
       this.sentPreviews.set(
         clientMessageId,
@@ -624,6 +629,10 @@ export class MobileMessageDraft {
           if (this.uploading !== uploading) return;
           this.upload = progress.waiting || progress.sent < progress.total ? progress : undefined;
           refresh();
+        },
+        onUploadPaused: (id) => {
+          // The key of a missing original stays with its own content. See `retry`.
+          if (!resend) this.paused = { id, attachments: this.attachments };
         },
         onLateReceipt: (id, accepted) => {
           if (this.revision !== revision || this.uncertain?.id !== id) return;
@@ -686,7 +695,7 @@ export class MobileMessageDraft {
       this.upload = undefined;
       this.uploading = undefined;
       // Its content is back in or beside the composer. The transcript's copy goes.
-      if (answer === "rejected") this.abandoned.add(flight.id);
+      if (answer === "rejected" && this.paused?.id !== flight.id) this.abandoned.add(flight.id);
       if (flight.shown) {
         flight.shown.unknown = true;
         if (answer !== "unknown") this.settle(flight.shown, answer);

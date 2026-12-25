@@ -225,3 +225,47 @@ test("a connection that never delivers a byte is given up, and too much is refus
     globalThis.setTimeout = timer;
   }
 });
+
+/** Run the pauses between attempts at once. */
+function withoutPauses() {
+  const timer = globalThis.setTimeout;
+  globalThis.setTimeout = ((run: () => void, ms?: number) =>
+    timer(run, ms && ms <= 8000 ? 0 : ms)) as typeof setTimeout;
+  cleanup.push(() => void (globalThis.setTimeout = timer));
+}
+
+test("an upload given up for its connection keeps what arrived for the same input", async () => {
+  const f = await setup();
+  withoutPauses();
+  const files = [{ name: "a.zip", bytes: content(3 * MiB) }];
+  let broken = true;
+  f.onChunk((put) => {
+    if (broken && put > 2) throw new MobileUploadInterrupted("no route");
+  });
+  await expect(f.send(files)).rejects.toMatchObject({ problem: "connection" });
+  const before = f.state.puts.length;
+  broken = false;
+  const [descriptor] = await f.send(files);
+  expect(f.state.puts.slice(before)[0]).toMatch(/^bytes 786432-/);
+  if (descriptor?.transport !== "upload") throw new Error("expected an upload");
+  const claim = f.service.claim("phone", descriptor.uploadId, f.owner());
+  expect(sha(readFileSync(claim.path))).toBe(sha(files[0]!.bytes));
+}, 20_000);
+
+test("progress after the computer restarted counts as progress", async () => {
+  const f = await setup();
+  withoutPauses();
+  const bytes = content(6 * MiB);
+  let restarted = false;
+  f.onChunk(async (put) => {
+    if (!restarted && put === 7) {
+      restarted = true;
+      await f.service.cancelActiveTransfers();
+      f.drop();
+    } else if (restarted && put % 2) f.drop();
+  });
+  const [descriptor] = await f.send([{ name: "a.zip", bytes }]);
+  if (descriptor?.transport !== "upload") throw new Error("expected an upload");
+  const claim = f.service.claim("phone", descriptor.uploadId, f.owner());
+  expect(sha(readFileSync(claim.path))).toBe(sha(bytes));
+}, 30_000);

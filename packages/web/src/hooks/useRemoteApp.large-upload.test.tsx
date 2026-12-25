@@ -338,3 +338,100 @@ test("a room waits for its receipts, asks for each file and names a full disk", 
   failures.push(Object.assign(new Error("full"), { code: mobileUploadNoSpace }));
   await expect(link.prepare([file])).rejects.toMatchObject({ problem: "noSpace" });
 });
+
+test("closing the computer while an upload waits for it ends the upload", async () => {
+  const f = await phone();
+  let result: boolean | undefined;
+  f.onChunk((count) => {
+    if (count === 2) Socket.all[0]!.close();
+  });
+  let waiting = false;
+  await act(async () => {
+    void f.hook.result.current
+      .sendChat({
+        text: "",
+        expectedSessionId: "work",
+        attachments: [f.file()],
+        onUploadProgress: (value) => void (waiting ||= value.waiting),
+      })
+      .then((sent) => (result = sent));
+    await f.hosts[0]!.drain(settle);
+  });
+  await f.until(() => waiting);
+  // Past the pause after the interruption: it now waits for a connection.
+  await new Promise((resolve) => setTimeout(resolve, 800));
+  await f.hook.unmount();
+  await new Promise((resolve) => setTimeout(resolve, 700));
+  expect(result).toBe(false);
+}, 20_000);
+
+test("files that arrived before the connection was lost can be submitted under the same key", async () => {
+  const f = await phone();
+  try {
+    const paused: string[] = [];
+    let result: boolean | undefined;
+    // The last question of an upload is its check. The line breaks before the message leaves.
+    const submit = f.hosts[0]!;
+    submit.answers["session-v2/sessions/submitInput"] = () => undefined;
+    const send = Socket.all[0]!.send.bind(Socket.all[0]);
+    Socket.all[0]!.send = (payload: string) => {
+      if (payload.includes("submitInput")) throw new Error("socket is closing");
+      send(payload);
+    };
+    await act(async () => {
+      void f.hook.result.current
+        .sendChat({
+          text: "read this",
+          clientMessageId: "input-1",
+          expectedSessionId: "work",
+          attachments: [f.file()],
+          onUploadPaused: (id) => void paused.push(id),
+        })
+        .then((sent) => (result = sent));
+    });
+    await f.until(() => result !== undefined);
+    expect([result, paused]).toEqual([false, ["input-1"]]);
+    expect(f.requests.some(({ method }) => method === "DELETE")).toBe(false);
+  } finally {
+    await f.hook.unmount();
+  }
+}, 20_000);
+
+test("a permission tightened during the upload applies to its message", async () => {
+  const f = await phone();
+  try {
+    let result: boolean | undefined;
+    f.onChunk((count) => {
+      if (count === 2)
+        Socket.all[0]!.message({
+          type: "permission.mode",
+          sessionId: "work",
+          mode: "default",
+        });
+    });
+    await act(async () => {
+      Socket.all[0]!.message({
+        type: "permission.mode",
+        sessionId: "work",
+        mode: "acceptEdits",
+      });
+      await settle();
+    });
+    expect(f.hook.result.current.permissionMode).toBe("acceptEdits");
+    await act(async () => {
+      void f.hook.result.current
+        .sendChat({
+          text: "",
+          expectedSessionId: "work",
+          permissionMode: f.hook.result.current.permissionMode,
+          attachments: [f.file()],
+        })
+        .then((sent) => (result = sent));
+    });
+    await f.until(() => result !== undefined);
+    expect(result).toBe(true);
+    expect(f.submits().at(-1)!.params.input.permissionMode).toBe("default");
+  } finally {
+    await f.hook.unmount();
+  }
+}, 20_000);

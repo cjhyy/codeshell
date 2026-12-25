@@ -90,13 +90,19 @@ export function resumableInput(
   let latest: { generation: number; scope?: Scope } | undefined;
   let selectedOn = started.generation;
   let lost = new AbortController();
+  /** Stay registered while waiting too: closing the computer ends the upload at any time. */
+  const attend = () => {
+    const { reason } = lost.signal as { reason?: unknown };
+    if (reason instanceof LocalInputError && reason.key === "mobile.notice.remoteClosed")
+      throw reason;
+    if (!lost.signal.aborted && uploads.has(lost)) return;
+    lost = new AbortController();
+    uploads.add(lost);
+  };
 
   /** Undefined while the connection or the selection is not ready again. */
   const open = async (): Promise<Scope | "room" | undefined> => {
     const now = current();
-    const { reason } = lost.signal as { reason?: unknown };
-    if (reason instanceof LocalInputError && reason.key === "mobile.notice.remoteClosed")
-      throw reason;
     if (
       now.revision !== started.revision ||
       now.roomId !== started.roomId ||
@@ -136,17 +142,20 @@ export function resumableInput(
       const deadline = Date.now() + MAX_WAIT_MS;
       let opened: Scope | "room" | undefined;
       let generation = current().generation;
-      while (!(opened = await open()) || generation !== current().generation) {
+      attend();
+      while (
+        !(opened = await open()) ||
+        lost.signal.aborted ||
+        generation !== current().generation
+      ) {
         if (input.cancel?.aborted) throw new MobileUploadError("cancelled");
         if (Date.now() > deadline) throw new MobileUploadError("connection");
         await new Promise((resolve) => setTimeout(resolve, POLL_MS));
+        attend();
         generation = current().generation;
       }
       const scope = opened === "room" ? undefined : opened;
       latest = { generation, scope };
-      uploads.delete(lost);
-      lost = new AbortController();
-      uploads.add(lost);
       const { signal } = lost;
       return {
         lost: signal,

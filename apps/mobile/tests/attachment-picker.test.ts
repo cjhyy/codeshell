@@ -49,6 +49,9 @@ class FixtureFile {
     cache.delete(from);
     this.uri = target.uri;
   }
+  get name() {
+    return this.uri.split("/").at(-1)!;
+  }
   get type() {
     return "";
   }
@@ -78,7 +81,12 @@ const reads: number[] = [];
 mock.module("expo-file-system", () => ({
   File: FixtureFile,
   FileMode: { ReadOnly: "r" },
-  Paths: { cache: "cache" },
+  Paths: {
+    cache: {
+      toString: () => "cache",
+      list: () => [...cache.keys()].map((uri) => new FixtureFile(uri)),
+    },
+  },
 }));
 mock.module("expo-crypto", () => ({
   randomUUID: () => "fixture-id",
@@ -128,6 +136,20 @@ const jpeg = Buffer.from(
 );
 const comment = Buffer.alloc(65537);
 comment.set([0xff, 0xfe, 0xff, 0xff]);
+test("files an earlier start of the app left behind are removed once", async () => {
+  cache.set("cache/codeshell-file-old", Uint8Array.of(1));
+  cache.set("cache/other", Uint8Array.of(1));
+  cameraCanceled = true;
+  await pickPhoneAttachments("camera", 1, (key) => key);
+  expect([...cache.keys()]).toEqual(["cache/other"]);
+  // From here on they belong to drafts of this run.
+  cache.set("cache/codeshell-file-new", Uint8Array.of(1));
+  await pickPhoneAttachments("camera", 1, (key) => key);
+  expect(cache.has("cache/codeshell-file-new")).toBe(true);
+  cameraCanceled = false;
+  cache.clear();
+});
+
 for (const { caption, name, mime, bytes } of [
   {
     caption: "",
@@ -230,6 +252,8 @@ test("the connected computer decides how large a picked document may be", async 
     return picked;
   };
   await expect(pick()).rejects.toThrow("fileSize 20");
+  // The picker's copy of a refused file would otherwise fill the phone.
+  expect(cache.has(asset.uri)).toBe(false);
   const files = await pick(200 * MiB);
   expect(files[0]!.file.size).toBe(21 * MiB);
   const draft = new MobileMessageDraft();
