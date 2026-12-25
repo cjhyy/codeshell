@@ -2,6 +2,13 @@ import { panelExecutionGate, type PanelExecutionScope } from "./execution-gate.j
 import { createHash, randomUUID } from "node:crypto";
 import { opendir } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
+import { killProcessGroup } from "@cjhyy/code-shell-core/extension";
+import {
+  parseProcessMark,
+  processMarkStatus,
+  type ProcessMark,
+} from "@cjhyy/code-shell-core/internal";
+import { groupStatus } from "./background-service-store.js";
 import { ToolJobStorage, toolJobJson } from "./tool-jobs-storage.js";
 
 export const toolJobLimits = Object.freeze({
@@ -107,6 +114,8 @@ export interface ToolJobContext {
   workDir: string;
   signal: AbortSignal;
   reportProgress(progress: ToolJobProgress): Promise<void>;
+  /** Save which native process runs this job before letting it start work. */
+  recordProcess(process: ProcessMark): Promise<void>;
 }
 export interface PanelToolJobServiceOptions {
   rootDir: string;
@@ -129,6 +138,8 @@ interface StoredJob extends ToolJob {
   version: 1;
   requestKey?: string;
   requestDigest: string;
+  /** The native process of the current attempt, until its exit is confirmed. */
+  process?: ProcessMark;
 }
 type PreparationOutcome = { job: ToolJob } | { error: unknown };
 
@@ -220,7 +231,7 @@ function progressValue(progress: ToolJobProgress): ToolJobProgress {
   );
 }
 function publicJob(job: StoredJob): ToolJob {
-  const { version: _version, requestDigest: _requestDigest, ...value } = job;
+  const { version: _version, requestDigest: _requestDigest, process: _process, ...value } = job;
   return toolJobJson(value, toolJobLimits.maxRecordBytes);
 }
 function packageValue(value: ToolJobPackage): ToolJobPackage {
@@ -262,6 +273,10 @@ function storedValue(raw: unknown): StoredJob {
   job.input = toolJobJson(job.input, toolJobLimits.maxInputBytes);
   if (job.result !== undefined) job.result = toolJobJson(job.result, toolJobLimits.maxResultBytes);
   if (job.progress) job.progress = progressValue(job.progress);
+  if (job.process !== undefined) {
+    job.process = parseProcessMark(job.process);
+    if (!job.process) throw new Error("invalid tool job process");
+  }
   if (
     job.error &&
     (typeof job.error.code !== "string" ||
@@ -272,6 +287,23 @@ function storedValue(raw: unknown): StoredJob {
   )
     throw new Error("invalid tool job error");
   return job;
+}
+
+/** End a program that outlived the Host which started it. False: its exit is not proven. */
+async function endLeftoverProcess(mark: ProcessMark): Promise<boolean> {
+  const status = processMarkStatus(mark);
+  if (status === "unknown" || (status === "alive" && !mark.start)) return false;
+  if (status === "alive") await killProcessGroup(mark.pid);
+  // Someone else has the pid now. It is only reused once the whole old group is gone.
+  else if (processMarkStatus({ pid: mark.pid, at: Date.now() }) !== "dead") return true;
+  return groupStatus(mark.pid) === "dead";
+}
+function unconfirmedProcess(job: StoredJob): NonNullable<ToolJob["error"]> {
+  return {
+    code: "PROCESS_UNCONFIRMED",
+    message: `上次启动的程序（进程 ${job.process!.pid}）可能还在运行。请在它结束或重启电脑后，再重试此任务。`,
+    retryable: job.recovery === "retry",
+  };
 }
 
 /** Durable generic orchestration. Native entry verification and execution are Host-injected. */
@@ -296,6 +328,12 @@ export class PanelToolJobService {
   private stopping = false;
   private pumping = false;
   private shutdownPromise?: Promise<void>;
+  /** Jobs whose latest state is only in memory because storage refused it. */
+  private readonly unsaved = new Set<string>();
+  /** Queued jobs whose start storage refused; they wait for the next retry. */
+  private readonly deferred = new Set<string>();
+  private retryDelay = 0;
+  private retryTimer?: NodeJS.Timeout;
 
   private readonly unregisterExecution: () => void;
 
@@ -378,8 +416,16 @@ export class PanelToolJobService {
       job.scope.revision !== scope.revision || (!!this.options.describePackage && !job.package)
     );
   }
+  /** A failed open is not remembered: the next use tries again. */
   initialize(): Promise<void> {
-    return (this.ready ??= this.load());
+    if (!this.ready) {
+      if (this.stopping) return Promise.reject(new Error("tool job service is shutting down"));
+      this.ready = this.load().catch((error) => {
+        this.ready = undefined;
+        throw error;
+      });
+    }
+    return this.ready;
   }
   private async load(): Promise<void> {
     await this.storage.initialize();
@@ -411,29 +457,75 @@ export class PanelToolJobService {
         }
         if (this.jobs.size >= toolJobLimits.maxJobs)
           throw new Error("tool job record limit exceeded");
-        if (!TERMINAL.has(job.status)) {
-          job.status = "interrupted";
-          job.updatedAt = job.completedAt = this.now();
-          job.sequence++;
-          job.error = {
-            code: "HOST_INTERRUPTED",
-            message: "The previous Host stopped before this task completed.",
-            retryable: job.recovery === "retry",
-          };
-          await this.storage.write(job.id, job, toolJobLimits.maxRecordBytes);
-        }
         this.jobs.set(job.id, job);
       }
+      await Promise.all([...this.jobs.values()].map((job) => this.recover(job)));
     } catch (error) {
-      await this.storage.close();
+      this.jobs.clear();
+      this.queues.clear();
+      await this.storage.close().catch(() => {});
       throw error;
     }
   }
+  /** The Host that ran this job is gone; its program may not be. */
+  private async recover(job: StoredJob): Promise<void> {
+    if (TERMINAL.has(job.status) && !job.process) return;
+    if (job.process && (await endLeftoverProcess(job.process))) delete job.process;
+    if (!TERMINAL.has(job.status)) job.completedAt = this.now();
+    job.status = "interrupted";
+    job.updatedAt = this.now();
+    job.sequence++;
+    job.error = job.process
+      ? unconfirmedProcess(job)
+      : {
+          code: "HOST_INTERRUPTED",
+          message: "The previous Host stopped before this task completed.",
+          retryable: job.recovery === "retry",
+        };
+    await this.save(job);
+  }
+  private async write(job: StoredJob): Promise<void> {
+    await this.storage.write(job.id, job, toolJobLimits.maxRecordBytes);
+    this.unsaved.delete(job.id);
+  }
+  /** Move to a state that must be on disk before anything acts on it. */
   private async commit(job: StoredJob): Promise<void> {
     job.updatedAt = this.now();
     job.sequence++;
-    await this.storage.write(job.id, job, toolJobLimits.maxRecordBytes);
+    await this.write(job);
     this.publish(job);
+  }
+  /** Show a state that holds whether or not storage accepts it. Follow with save(). */
+  private announce(job: StoredJob): void {
+    job.updatedAt = this.now();
+    job.sequence++;
+    this.publish(job);
+  }
+  private async save(job: StoredJob): Promise<void> {
+    try {
+      await this.write(job);
+    } catch {
+      this.unsaved.add(job.id);
+      this.retryLater();
+    }
+  }
+  /** Storage refused a write. Try everything it held up again, less and less often. */
+  private retryLater(): void {
+    if (this.retryTimer || this.stopping) return;
+    this.retryDelay = Math.min(Math.max(this.retryDelay * 2, 1_000), 30_000);
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = undefined;
+      this.deferred.clear();
+      void this.exclusive(async () => {
+        for (const id of [...this.unsaved]) {
+          const job = this.jobs.get(id);
+          if (job) await this.save(job);
+          else this.unsaved.delete(id);
+        }
+      });
+      this.schedule();
+    }, this.retryDelay);
+    this.retryTimer.unref();
   }
   /** Make a job state visible to readers and subscribers. */
   private publish(job: StoredJob): void {
@@ -546,7 +638,7 @@ export class PanelToolJobService {
     return result;
   }
   private runnable(job: StoredJob): boolean {
-    if (job.status !== "queued") return false;
+    if (job.status !== "queued" || this.deferred.has(job.id)) return false;
     const queue = this.queueFor(job.scope);
     if (queue.paused) return false;
     let active = 0;
@@ -625,7 +717,7 @@ export class PanelToolJobService {
       }
       while (this.jobs.size + this.preparing.size >= toolJobLimits.maxJobs) {
         const oldest = [...this.jobs.values()]
-          .filter((job) => TERMINAL.has(job.status) && !this.active.has(job.id))
+          .filter((job) => TERMINAL.has(job.status) && !this.active.has(job.id) && !job.process)
           .sort((a, b) => (a.completedAt ?? a.updatedAt) - (b.completedAt ?? b.updatedAt))[0];
         if (!oldest) throw new Error("tool job capacity reached with unfinished tasks");
         await this.storage.remove(oldest.id);
@@ -707,7 +799,8 @@ export class PanelToolJobService {
             message: "Task was cancelled before execution.",
             retryable: job.recovery === "retry",
           };
-          await this.commit(job);
+          this.announce(job);
+          await this.save(job);
           controller!.signal.throwIfAborted();
         }
       });
@@ -766,11 +859,22 @@ export class PanelToolJobService {
         const done = new Promise<void>((resolve) => {
           finish = resolve;
         });
-        await this.commit(job);
+        try {
+          await this.commit(job);
+        } catch {
+          // It cannot start without a record, but the rest of the queue can go on.
+          this.deferred.add(job.id);
+          this.retryLater();
+          return null;
+        }
         this.active.set(job.id, { controller, done });
         return { job, controller, finish };
       });
-      if (!selected) return;
+      if (selected === undefined) {
+        if (!this.unsaved.size && !this.deferred.size) this.retryDelay = 0;
+        return;
+      }
+      if (!selected) continue;
       void this.run(selected.job, selected.controller)
         .finally(() => {
           this.active.delete(selected.job.id);
@@ -800,9 +904,17 @@ export class PanelToolJobService {
               if (current.status !== "running" || controller.signal.aborted) return;
               const next = structuredClone(current);
               next.progress = { ...next.progress, ...value };
-              await this.commit(next);
+              this.announce(next);
+              await this.save(next);
             });
           },
+          recordProcess: (mark) =>
+            this.exclusive(async () => {
+              const next = structuredClone(this.jobs.get(job.id)!);
+              next.process = mark;
+              await this.write(next);
+              this.jobs.set(next.id, next);
+            }),
         })) ?? null,
         toolJobLimits.maxResultBytes,
       );
@@ -812,6 +924,7 @@ export class PanelToolJobService {
     await this.exclusive(async () => {
       const next = structuredClone(this.jobs.get(job.id)!);
       next.completedAt = this.now();
+      delete next.process;
       if (this.stopping || controller.signal.aborted) {
         next.status = this.stopping ? "interrupted" : "cancelled";
         if (next.error?.code !== "APP_REVOKED")
@@ -838,18 +951,22 @@ export class PanelToolJobService {
       } catch (error) {
         // The executor has exited; a job that stays "running" in memory would
         // count as active forever and hide the outcome. Publish an explicit
-        // failure for this Host session instead (keeping any result), while
-        // the stale disk record is recovered as interrupted by a later Host.
-        const outcome = next.error ? `${next.status} (${next.error.message})` : next.status;
-        next.status = "failed";
-        next.error = {
-          code: "TOOL_JOB_STORAGE_FAILED",
-          message: `Task ${outcome} but its final state could not be saved: ${
-            error instanceof Error ? error.message : String(error)
-          }`.slice(0, 2000),
-          retryable: next.recovery === "retry",
-        };
+        // failure instead, keeping any result, and save that once storage works
+        // again. A stopped task has no outcome to lose and stays stopped.
+        if (next.status === "succeeded" || next.status === "failed") {
+          const outcome = next.error ? `${next.status} (${next.error.message})` : next.status;
+          next.status = "failed";
+          next.error = {
+            code: "TOOL_JOB_STORAGE_FAILED",
+            message: `Task ${outcome} but its final state could not be saved: ${
+              error instanceof Error ? error.message : String(error)
+            }`.slice(0, 2000),
+            retryable: next.recovery === "retry",
+          };
+        }
         this.publish(next);
+        this.unsaved.add(next.id);
+        this.retryLater();
       }
     });
   }
@@ -872,8 +989,10 @@ export class PanelToolJobService {
           retryable: next.recovery === "retry",
         };
       }
-      await this.commit(next);
+      // Stop first. A full disk must not keep a program running.
+      this.announce(next);
       active?.controller.abort();
+      await this.save(next);
     });
     await active?.done;
     return publicJob(this.lookup(scope, id, true));
@@ -896,6 +1015,11 @@ export class PanelToolJobService {
         throw new Error("too many queued tool jobs for this workspace");
       await this.verifyPackage(current);
       const next = structuredClone(current);
+      if (next.process && !(await endLeftoverProcess(next.process))) {
+        const { message, ...details } = unconfirmedProcess(next);
+        throw Object.assign(new Error(message), details);
+      }
+      delete next.process;
       next.status = "queued";
       delete next.error;
       delete next.completedAt;
@@ -907,8 +1031,15 @@ export class PanelToolJobService {
     this.schedule();
     return job;
   }
+  /** Nothing is running here from a store this Host cannot open. */
+  private opened(): Promise<boolean> {
+    return this.initialize().then(
+      () => true,
+      () => false,
+    );
+  }
   async cancelProject(projectPath: string, appId?: string): Promise<void> {
-    await this.initialize();
+    if (!(await this.opened())) return;
     const project = resolve(projectPath);
     const ids = appId
       ? [appId]
@@ -925,7 +1056,7 @@ export class PanelToolJobService {
     await Promise.all(ids.map((id) => this.cancelApp(id, project)));
   }
   async cancelApp(appId: string, projectPath?: string): Promise<void> {
-    await this.initialize();
+    if (!(await this.opened())) return;
     const matches = (scope: ToolJobScope) =>
       scope.appId === appId && (!projectPath || scope.projectPath === resolve(projectPath));
     for (const item of this.preparing.values()) if (matches(item.scope)) item.controller.abort();
@@ -934,6 +1065,7 @@ export class PanelToolJobService {
     );
     // Revocation bypasses the now-revoked caller grant but still waits for real exits.
     await this.exclusive(async () => {
+      const revoked: StoredJob[] = [];
       for (const current of matching) {
         const job = structuredClone(this.jobs.get(current.id)!);
         if (TERMINAL.has(job.status)) continue;
@@ -947,9 +1079,11 @@ export class PanelToolJobService {
         if (!active) {
           job.completedAt = this.now();
         }
-        await this.commit(job);
+        this.announce(job);
         active?.controller.abort();
+        revoked.push(job);
       }
+      for (const job of revoked) await this.save(job);
     });
     await Promise.all(matching.flatMap((job) => this.active.get(job.id)?.done ?? []));
   }
@@ -958,7 +1092,9 @@ export class PanelToolJobService {
   }
   private async stop(): Promise<void> {
     this.stopping = true;
-    await this.initialize();
+    clearTimeout(this.retryTimer);
+    // A store that was never opened, or cannot be, has nothing to stop.
+    await this.ready?.catch(() => {});
     // Flush admissions that were already persisting when shutdown began.
     await this.exclusive(async () => {});
     for (const item of this.preparing.values()) item.controller.abort();
@@ -967,7 +1103,10 @@ export class PanelToolJobService {
     await Promise.all([...this.active.values()].map((item) => item.done));
     await this.exclusive(async () => {
       for (const current of this.jobs.values()) {
-        if (TERMINAL.has(current.status)) continue;
+        if (TERMINAL.has(current.status)) {
+          if (this.unsaved.has(current.id)) await this.save(current);
+          continue;
+        }
         const job = structuredClone(current);
         job.status = "interrupted";
         job.completedAt = this.now();
@@ -976,11 +1115,15 @@ export class PanelToolJobService {
           message: "Host stopped before this task completed.",
           retryable: job.recovery === "retry",
         };
-        await this.commit(job);
+        this.announce(job);
+        await this.save(job);
       }
     });
     this.listeners.clear();
-    await this.storage.close();
-    this.unregisterExecution();
+    try {
+      await this.storage.close();
+    } finally {
+      this.unregisterExecution();
+    }
   }
 }
