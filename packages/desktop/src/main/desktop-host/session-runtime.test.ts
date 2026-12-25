@@ -58,7 +58,8 @@ test.each(["disabled", "inserted", "unsupported", "lost", "malformed", "replaced
         : mode === "inserted" || mode === "pending" ? mode : "queued";
       expect(both.map(v => v.kind)).toEqual([expected, expected]);
       expect(await send()).toEqual(both[0]!);
-      expect(await send({ ...action, text: "changed" })).toEqual({ kind: "stale" });
+      // The first text under this key may have arrived: that is no refusal.
+      expect(await send({ ...action, text: "changed" })).toEqual({ kind: "unknown" });
       turn = "later";
       host.finish("session", "original");
       expect(await send()).toEqual({ kind: "stale" });

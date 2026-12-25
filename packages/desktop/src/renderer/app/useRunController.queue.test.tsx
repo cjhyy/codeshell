@@ -54,6 +54,7 @@ test.each(scenarios)(
     });
     const runs: Array<{ task: string; sessionId?: string; clientMessageId?: string }> = [];
     const noop = () => {};
+    const toasts: unknown[] = [];
     Object.assign(window, {
       codeshell: {
         log: noop,
@@ -77,7 +78,7 @@ test.each(scenarios)(
     const B = `${NO_REPO_KEY}::B`;
     const busyKeys = new Set(work === "compaction" ? [] : [A]);
     const params: Parameters<typeof useRunController>[0] = {
-      shell: { t: ((key: string) => key) as any, lang: "en", toast: noop, setView: noop },
+      shell: { t: ((key: string) => key) as any, lang: "en", toast: (note) => toasts.push(note), setView: noop },
       session: {
         activeProjectId: null,
         // The user queued a follow-up in A while it ran, then switched to B.
@@ -218,7 +219,7 @@ test.each(scenarios)(
       });
       await hook.rerender();
       expect(controls.map(c => c.kind)).toEqual(kind === "pending" ? ["append", "withdraw"] : ["append"]);
-      if (kind === "unknown" || kind === "stale") {
+      if (kind === "unknown") {
         expect(params.runtime.queuedInputs[A]).toMatchObject([{ clientMessageId: "m1", unconfirmed: true }]);
         expect(runs).toEqual([]);
       } else {
@@ -227,6 +228,8 @@ test.each(scenarios)(
           { task: "then step two", sessionId: "A", clientMessageId: "m1" },
         ]);
       }
+      // The turn being over is no failure: the message is simply the next one.
+      expect(toasts).toEqual([]);
       return;
     }
     if (work === "lost completion") {
