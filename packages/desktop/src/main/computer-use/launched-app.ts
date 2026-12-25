@@ -4,6 +4,8 @@
  * at once. An editor that waits to be active before it offers its first window
  * then has none, or one below everything else. Opening the application once
  * more, as a click in the Dock does, brings both. */
+import type { InputGateDecision } from "./input-gate-policy.js";
+
 type JsonRecord = Record<string, unknown>;
 
 export interface Launch {
@@ -45,6 +47,13 @@ const record = (value: unknown): JsonRecord | undefined =>
 
 const usable = (window: AppWindow) =>
   (window.layer ?? 0) === 0 && window.is_on_screen !== false && window.on_current_space !== false;
+
+/** Where the application may still open after the user had a turn at the
+ * keyboard; nowhere once the work was stopped. */
+export function launchPlace(decision: InputGateDecision): "front" | "background" | undefined {
+  if (decision.allow) return "front";
+  if (decision.reason === "user-active" || decision.reason === "chat-open") return "background";
+}
 
 /** Takes CodeShell's own option out of the driver's arguments. */
 export function launchRequest(args: JsonRecord): { args: JsonRecord; launch: Launch } {

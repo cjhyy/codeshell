@@ -351,6 +351,7 @@ export function applicationTarget(
 export function inputLane(name: string, args: Record<string, unknown>): InputLane {
   if (READ_TOOLS.has(name)) return "read";
   if (name === "run_steps") return batchLane(args);
+  if (name === "launch_app" && args.background === true) return "background";
   if (!BACKGROUND_TOOLS.has(name)) return "foreground";
   if (args.delivery_mode === "foreground") return "foreground";
   // Desktop scope drives the real OS pointer rather than a window.

@@ -1,5 +1,12 @@
 import { expect, test } from "bun:test";
-import { launchSchema, launchRequest, showLaunchedApp, type AppWindow } from "./launched-app.js";
+import { inputLane } from "./input-gate-policy.js";
+import {
+  launchPlace,
+  launchSchema,
+  launchRequest,
+  showLaunchedApp,
+  type AppWindow,
+} from "./launched-app.js";
 
 const window = (pid: number, extra: Partial<AppWindow> = {}): AppWindow => ({
   pid,
@@ -92,6 +99,17 @@ test("the running copy is opened by its own path when that is known", async () =
   app.executable = async () => "/Apps/My Editor.app/Contents/MacOS/Editor";
   await showLaunchedApp(answer(), { background: false, newInstance: false }, app);
   expect(app.opened).toEqual([["/Apps/My Editor.app"]]);
+});
+
+test("only a user who is busy sends the launch to the background; a stop ends it", () => {
+  const refused = (reason: "user-active" | "chat-open" | "user-stop" | "session-cancelled") =>
+    launchPlace({ allow: false, lane: "foreground", reason });
+  expect(launchPlace({ allow: true, lane: "foreground" })).toBe("front");
+  expect([refused("user-active"), refused("chat-open")]).toEqual(["background", "background"]);
+  expect([refused("user-stop"), refused("session-cancelled")]).toEqual([undefined, undefined]);
+  // Asked for behind the user's windows, it need not wait until they stop typing.
+  expect(inputLane("launch_app", { background: true })).toBe("background");
+  expect(inputLane("launch_app", {})).toBe("foreground");
 });
 
 test("a failed launch and an unusable answer are left alone", async () => {

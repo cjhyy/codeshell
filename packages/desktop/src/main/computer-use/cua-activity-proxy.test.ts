@@ -974,8 +974,7 @@ require("node:readline").createInterface({input:process.stdin}).on("line", l=>{
     ]);
   }, 10_000);
 
-  test("a launched application answers with its window, and the character goes there", async () => {
-    const host = await activityServer(true, OPEN);
+  async function editor(host: Awaited<ReturnType<typeof activityServer>>) {
     const path = join(host.folder, "driver.sock");
     const asked: any[] = [];
     const row = {
@@ -1000,7 +999,13 @@ require("node:readline").createInterface({input:process.stdin}).on("line", l=>{
     await new Promise<void>((resolve) => side.listen(path, resolve));
     cleanups.push(() => side.close());
     // No application has this id, so the real `open` finds nothing to open.
-    const launched = `#!/usr/bin/env node\nrequire('node:readline').createInterface({input:process.stdin}).on('line',line=>{const r=JSON.parse(line);if(r.id===undefined)return;process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:r.id,result:{content:[{type:'text',text:'in background'}],structuredContent:{request:r.params.arguments,bundle_id:'invalid.codeshell.test.none',name:'Editor',pid:7,windows:[]}}})+'\\n')});\n`;
+    const launched = `#!/usr/bin/env node\nrequire('node:readline').createInterface({input:process.stdin}).on('line',line=>{const r=JSON.parse(line);if(r.id===undefined)return;setTimeout(()=>process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:r.id,result:{content:[{type:'text',text:'in background'}],structuredContent:{request:r.params.arguments,bundle_id:'invalid.codeshell.test.none',name:'Editor',pid:7,windows:[]}}})+'\\n'),300)});\n`;
+    return { path, asked, launched };
+  }
+
+  test("a launched application answers with its window, and the character goes there", async () => {
+    const host = await activityServer(true, OPEN);
+    const { path, asked, launched } = await editor(host);
     const [answer] = await runProxy(
       host,
       [call(1, "launch_app", { bundle_id: "invalid.codeshell.test.none", background: true })],
@@ -1022,6 +1027,36 @@ require("node:readline").createInterface({input:process.stdin}).on("line", l=>{
         window: { x: 10, y: 20, width: 300, height: 200 },
       }),
     );
+  }, 10_000);
+
+  test("a stop while the launch waits for the user opens nothing more", async () => {
+    const push = (socket: Socket, gate: InputGateState) =>
+      socket.write(JSON.stringify({ type: "gate", gate }) + "\n");
+    // The user starts typing once the launch is under way, then stops the work.
+    const host = await activityServer(
+      (event, socket) => {
+        socket.write(JSON.stringify({ id: event.id, phase: event.phase, ok: true }) + "\n");
+        if (event.phase === "start") push(socket, { ...OPEN, version: 2, userActive: true });
+      },
+      OPEN,
+      0,
+      (notice, socket) => {
+        if (notice.kind === "held") push(socket, { ...OPEN, version: 3, holdAll: "user-stop" });
+      },
+    );
+    const { path, asked, launched } = await editor(host);
+    const [answer] = await runProxy(
+      host,
+      [call(1, "launch_app", { bundle_id: "invalid.codeshell.test.none" })],
+      launched,
+      {},
+      path,
+    );
+    expect(host.notices[0]).toMatchObject({ kind: "held" });
+    expect(answer.result.content[0].text).toBe("in background");
+    expect(answer.result.structuredContent.windows).toEqual([]);
+    // It was not opened again: nobody looked for its window either.
+    expect(asked).not.toContainEqual({ pid: 7 });
   }, 10_000);
 
   test("a show reaches the character and not the driver", async () => {

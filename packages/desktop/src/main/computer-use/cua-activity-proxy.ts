@@ -57,6 +57,7 @@ import {
 } from "./batch-request.js";
 import { hiddenWorkNote } from "./hidden-work-note.js";
 import {
+  launchPlace,
   launchRequest,
   launchSchema,
   showLaunchedApp,
@@ -757,18 +758,17 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
     { launch, call }: { launch: Launch; call: ToolCall },
     answer: JsonRecord,
   ) => {
-    let background = launch.background;
-    if (!background) {
-      // The user may be typing elsewhere: wait for a pause, but not for long.
-      const idle = await holdWhileUserActive({
+    // The user may be typing elsewhere: wait for a pause, but not for long.
+    if (!launch.background)
+      await holdWhileUserActive({
         sessionIds: call.sessionIds,
         gate: () => channel.gate(),
         limitMs: LAUNCH_HOLD_MS,
         notice: (notice) => enqueue(() => channel.notice(notice)),
       });
-      const allowed = gateDecision(channel.gate(), { ...call, name: "bring_to_front" }).allow;
-      background = !idle || !allowed;
-    }
+    const place = launchPlace(gateDecision(channel.gate(), call));
+    if (!place) return;
+    const background = launch.background || place === "background";
     const shown = await showLaunchedApp(
       answer,
       { ...launch, background },
