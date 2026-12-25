@@ -13,6 +13,7 @@
  * browser scenarios without starting the independent Goal and worker scenarios.
  * --input-priority, --codex-input-priority and --native-input-priority run the
  * focused guest input and global stop checks through the selected runtime.
+ * --codex-interactions covers handoff, questions, shell exits and Chrome recovery.
  */
 /* global document, window */
 import { createServer } from "node:http";
@@ -34,6 +35,7 @@ import {
   waitForAsyncFunction,
 } from "./electron-harness.mjs";
 import { nativeBrowserInputFixture } from "./native-browser-input-fixture.mjs";
+import { installComputerUseStandIn } from "./computer-use-stand-in.mjs";
 import { installExternalCliFixture } from "./external-cli-fixture.mjs";
 import { prepareConfinedElectronFixture } from "./confined-electron-fixture.mjs";
 
@@ -41,19 +43,20 @@ process.env[ACCEPTANCE_MOCK_KEYCHAIN_ENV] = "1";
 
 const appDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const isolated = await makeIsolatedElectronHome("codeshell-external-acceptance-");
-const screenshotDir = process.env.CODESHELL_ACCEPTANCE_SCREENSHOT_DIR;
+const screenshotDir = process.env.CODESHELL_ACCEPTANCE_SCREENSHOT_DIR ?? process.argv.find(arg => arg.startsWith("--screenshots="))?.slice("--screenshots=".length);
 const projectPath = join(isolated.home, "acceptance-project");
 const partitions = join(isolated.userDataDir, "Partitions");
 const orphan = "browser%3Ap%3Aexternal-runtime%3Aacceptance-orphan";
 const kept = ["browser%3Ap%3Aacceptance-kept-project", "acceptance-unrelated"];
-const codexPriority = process.argv.includes("--codex-input-priority");
+const interactions = process.argv.includes("--codex-interactions");
+const codexPriority = process.argv.includes("--codex-input-priority") || interactions;
 const nativePriority = process.argv.includes("--native-input-priority");
 const backgroundQueue = process.argv.includes("--background-queue");
 const inputPriority = process.argv.includes("--input-priority") || codexPriority || nativePriority;
 const modelKey = nativePriority
   ? "local-mock"
   : codexPriority ? "codex/gpt-5.6-sol" : "claude-code/sonnet";
-let app, win, cli, page, identityProvider, native;
+let app, win, cli, page, identityProvider, native, computer;
 
 async function screenshot(name) {
   if (!screenshotDir) return;
@@ -87,6 +90,7 @@ async function launch() {
       // A real login shell can prepend installed runtimes ahead of the fixtures.
       ...cli.environment,
       CODE_SHELL_EXTERNAL_CLI_DIR: cli.bin,
+      ...(computer && { CODESHELL_E2E_COMPUTER_USE_BUNDLE: computer.bundle }),
       ...(inputPriority && {CODESHELL_E2E_STOP_SHORTCUT:"virtual"}),
     },
   });
@@ -469,7 +473,151 @@ async function backgroundQueueScenario(errors) {
   );
 }
 
+async function codexInteractions(errors) {
+  const target = { pid: 1, window_id: 5569, delivery_mode: "background" };
+  const read = {
+    name: "get_window_state",
+    arguments: { pid: 1, window_id: 5569, browser_tab_search: "Fixture" },
+  };
+  async function waitForReply(text) {
+    await win
+      .locator('article[data-turn-status="completed"]')
+      .getByText(text, { exact: true })
+      .first()
+      .waitFor({ timeout: 12_000 });
+    await win
+      .getByRole("button", { name: /^(发送|Send)$/ })
+      .last()
+      .waitFor({ timeout: 8_000 });
+  }
+  const url = `http://127.0.0.1:${page.address().port}/`;
+  await cli.script([
+    {
+      tools: [
+        { name: "browser_navigate", arguments: { url, show: "hidden" } },
+        { name: "browser_act", arguments: { action: "request_takeover", reason: "other" } },
+        { name: "browser_act", arguments: { action: "list_tabs" } },
+      ],
+      text: "Please finish in the browser.",
+    },
+    { text: "Browser returned once." },
+    {
+      questions: [{ title: "Pick a fixture color", options: ["Indigo", "Amber"] }],
+      text: "Independent check complete.",
+    },
+    { text: "Received fixture answer." },
+    {
+      tools: [
+        {
+          name: "Bash",
+          arguments: {
+            command: "exit 1",
+            run_in_background: true,
+            background_behavior: "continue",
+          },
+        },
+        { name: "BashOutput", arguments: {}, shellFrom: 0 },
+      ],
+      text: "Handled exit code.",
+    },
+    {
+      text: "Final marker.",
+      computer: [
+        read,
+        {
+          name: "run_steps",
+          arguments: {
+            ...target,
+            steps: [{ tool: "click", args: { element_token: "s12345678:1" } }],
+          },
+        },
+        read,
+        { name: "invoke_menu", arguments: { ...target, path: ["Tab"] } },
+        { name: "invoke_menu", arguments: { ...target, path: ["Tab", "Fixture"] } },
+        read,
+      ],
+    },
+  ]);
+  await send("Hand me the local fixture page");
+  const first = await waitForTurns(1);
+  assert(first.tools[1].body.includes("Browser handoff:"), "No real browser receipt");
+  assert(
+    first.tools[2].body.includes("Tab inventory is unavailable") &&
+      !first.tools[2].body.includes("no open browser tabs"),
+    "Handoff masqueraded as no tabs",
+  );
+  const card = win.locator('[data-browser-handoff="waiting"]');
+  await card.waitFor({ timeout: 10_000 });
+  await screenshot("01-browser-handoff.png");
+  await card.getByRole("button", { name: /完成，交还|Done, return control/ }).click();
+  await card.waitFor({ state: "detached" });
+  const resume = await waitForTurns(2);
+  assert(resume.prompt.includes("The user returned the browser"), "Wrong return continuation");
+  await waitForReply("Browser returned once.");
+  console.log("acceptance: actual handoff, withheld tabs and one return");
+  await send("Ask me for a color");
+  await waitForTurns(3);
+  const question = win.locator("[data-question-request]");
+  await question.getByRole("button", { name: "Amber" }).waitFor({ timeout: 10_000 });
+  assert((await question.count()) === 1, "Replayed question produced two prompts");
+  assert(
+    (await win.getByText("question text fallback", { exact: true }).count()) === 0 &&
+      (await win.getByText("Amber ·", { exact: true }).count()) === 0,
+    "Async input leaked its fallback message or a missing option description",
+  );
+  await screenshot("02-async-question.png");
+  await question.getByRole("button", { name: "Amber" }).click();
+  await question.getByRole("button", { name: /发送回答|Send answer/ }).click();
+  const reply = await waitForTurns(4);
+  assert(reply.prompt.includes("Amber") && !reply.prompt.includes("Indigo"), "Wrong answer sent");
+  await question.waitFor({ state: "detached" });
+  await waitForReply("Received fixture answer.");
+  console.log("acceptance: one structured question, answer delivered after provider completion");
+  await send("Read the failed command");
+  const handled = await waitForTurns(5);
+  assert(handled.tools[1].body.includes("exit=1"), "Failed shell was not read");
+  await waitForReply("Handled exit code.");
+  await send("End interactions fixture");
+  const last = await waitForTurns(6);
+  assert(
+    last.prompt.includes("End interactions fixture") &&
+      !last.prompt.includes("background-agents-completed"),
+    "Already observed exit produced another wake or was folded into the next prompt",
+  );
+  console.log("acceptance: handled exit did not trigger another turn");
+  const [initial, refused, recovered, menu, , verified] = last.computer.map(
+    (call) => call.result?.structuredContent,
+  );
+  assert(initial?.tabs?.[0]?.element_token === "s12345678:1", "Missing original tab");
+  assert(
+    refused?.recovery_hint?.includes("invoke_menu") &&
+      recovered?.selection_hint?.includes("invoke_menu") &&
+      !recovered.tabs[0].element_token,
+    "Unsafe tab token after refusal",
+  );
+  assert(
+    menu?.items?.length === 1 && verified?.tabs[0].selected,
+    "Selection was not verified after recovery",
+  );
+  const calls = await computer.driverCalls();
+  assert(
+    calls.filter((call) => call.driver === "run_steps").length === 1 &&
+      calls.every((call) => call.arguments.window_id === 5569),
+    "Retried a click or delivered to a different window",
+  );
+  await waitForReply("Final marker.");
+  await screenshot("03-recovery.png");
+  assert(
+    (await cli.invocations()).length === 6 && !errors.length,
+    "Unexpected wake or renderer error in Codex interactions",
+  );
+  console.log(
+    "acceptance: covered Chrome refused one click, menu selection verified on the same window",
+  );
+}
+
 async function runScenarios() {
+  if (interactions) computer = await installComputerUseStandIn(join(isolated.home, "computer"));
   const fixture = await installExternalCliFixture(join(isolated.home, "external-cli"));
   cli = codexPriority ? {
     ...fixture,
@@ -484,7 +632,7 @@ async function runScenarios() {
   await mkdir(isolated.codeShellHome, { recursive: true });
   await writeFile(
     join(isolated.codeShellHome, "settings.json"),
-    JSON.stringify({ autoUpdates:false,featureFlags:{computer_use_cua_global:false},
+    JSON.stringify({ autoUpdates:false,featureFlags:{computer_use_cua_global:interactions},
       ...(nativePriority && {
         credentials:[{id:"local-mock",catalogId:"deepseek",apiKey:"synthetic",baseUrl:native.model.baseUrl}],
         modelConnections:[{id:"local-mock",catalogId:"deepseek",tag:"text",model:"deepseek-v4-flash",credentialId:"local-mock"}],
@@ -543,7 +691,7 @@ async function runScenarios() {
   await once(page, "listening");
 
   // The queue scenario starts from a fresh no-repo workbench; others keep their setup.
-  if (backgroundQueue) await seedViewOnlyWorkbench(isolated);
+  if (backgroundQueue || interactions) await seedViewOnlyWorkbench(isolated);
   const errors = await launch();
   const downloads = join(isolated.home, "Downloads");
   await mkdir(downloads, { recursive: true });
@@ -567,6 +715,7 @@ async function runScenarios() {
   await screenshot("01-project-registered.png");
   await selectModel();
 
+  if (interactions) return codexInteractions(errors);
   if (backgroundQueue) {
     await backgroundQueueScenario(errors);
     return;

@@ -17,9 +17,10 @@ stage:
 
 ## Chromium browsers (Chrome, Edge)
 
-- For the user's browser or sign-in, start with `list_windows`. Use `get_window_state` with the observed `pid`, `window_id` and `browser_tab_search` (title fragment, or empty to list). Reuse the selected match. For an inactive one, follow selection_hint: click its element_token in the background, then verify. A partial read may miss tabs. Open new tabs in that window. If an extension owns the new tab, address bar writes are refused: use ⌘L, type, then Return. Separate profile only on request.
-- Without a browser preference, use CodeShell's built-in `browser_navigate`, `browser_observe` and `browser_act` for reading or testing.
+- For the user's Chrome, list_windows first. Read get_window_state with pid, window_id and browser_tab_search (title fragment or empty). Reuse the matching tab. Follow selection_hint for inactive tabs and verify. Partial results can miss tabs. Keep new tabs in that window. Use separate profiles only on request.
+- For URL navigation, including extension new tabs, use ⌘L, type, then Return in the verified background window. Check address bar focus before typing. Follow recovery_hint on refusal. Never guess among duplicate titles.
+- By default use CodeShell's `browser_navigate`, `browser_observe` and `browser_act` for reading or testing.
 - A covered Chrome page can go stale. If its web area is missing, take a screenshot, scroll one line down and back at the page centre and read again. If still missing, ask the user to show it.
-- Use background `set_value` for replacement. For visible typing or live search, send one background `type_text` with the field token, full string and positive `delay_ms`. Verify the page response. Click observed tokens; for links, the link element. Use screenshot coordinates for canvas, video or custom controls.
-- For uploads, compare windows before and after opening the chooser. Read the new sheet, check the filename and verify the attachment. List view (⌘2) shows file rows but may bring the sheet forward. Leave the chooser to the user if unclear or it would interrupt them.
+- Use background `set_value` for replacement. For visible typing or live search, use one `type_text` with the field token, full string and positive `delay_ms`. Verify the page response. Click observed tokens; for links, the link element. Use screenshot coordinates for canvas, video or custom controls.
+- Uploads: Read the new sheet, check the filename and verify the attachment. List view (⌘2) may raise the sheet. Defer to the user if unclear or disruptive.
 - Submit, send or purchase only when requested.

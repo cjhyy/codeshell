@@ -57,8 +57,10 @@ export async function bashOutputTool(
   const shellId = args.shell_id as string;
   if (!shellId) return "Error: shell_id is required";
   const mode = args.mode === "all" ? "all" : "incremental";
-  const res = managerFor(ctx).readOutput(shellId, mode, ctx?.sessionId);
+  const manager = managerFor(ctx);
+  const res = manager.readOutput(shellId, mode, ctx?.sessionId);
   if (!res.ok) return `Error: ${res.error}`;
+  if (ctx?.sessionId && !ctx.signal?.aborted) manager.acknowledgeExitRead(shellId, ctx.sessionId);
   const body = res.text.length > 0 ? res.text : "(no new output)";
   return `${res.header}\n${body}`;
 }

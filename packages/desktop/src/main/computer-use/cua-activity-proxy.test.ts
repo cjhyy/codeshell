@@ -625,6 +625,60 @@ describe("CUA activity proxy", () => {
     expect(click).toMatchObject({ pid: 77, appId: "slack" });
   }, 10_000);
 
+  test("Chrome ownership failure changes only that window's next inventory, without replaying input", async () => {
+    const server = await activityServer(true, OPEN);
+    const driver = `#!/usr/bin/env node
+let dispatched = 0;
+require("node:readline").createInterface({input:process.stdin}).on("line", line=>{
+ const r=JSON.parse(line), a=r.params.arguments;
+ const target={pid:a.pid, window_id:a.window_id};
+ const read=r.params.name==="get_window_state";
+ const snapshot_id="s0000000"+r.id;
+ const state=read?{...target,app_name:"Google Chrome",snapshot_id,elements:[
+   {role:"AXRadioButton",subrole:"AXTabButton",element_index:1,element_token:snapshot_id+":1",title:"Example"}
+ ]}:r.params.name==="bring_to_front"?{...target,code:"bring_to_front_exact_window_unverified",activated:false}:
+ {ok:false,code:"tool_invocation_failed",failed_step:0,executed:1,steps:[
+   {ok:false,phase:"action",index:0,tool:"click",code:"element_outside_target_window",target:{window:target}}
+ ]};
+ if(!read) dispatched++;
+ console.log(JSON.stringify({jsonrpc:"2.0", id:r.id,result:{isError:!read,dispatched,structuredContent:state,content:[{type:"text",text:"original"}]}}));
+});
+`;
+    const read = (id: number, win: number) =>
+      call(id, "get_window_state", { pid: 77, window_id: win, browser_tab_search: "Example" });
+    const results = await runProxy(
+      server,
+      [
+        read(1, 5),
+        call(2, "run_steps", {
+          pid: 77,
+          delivery_mode: "background",
+          steps: [{ tool: "click", args: { element_token: "s00000001:1" } }],
+        }),
+        read(3, 5),
+        read(4, 6),
+        call(5, "bring_to_front", { pid: 77, window_id: 6 }),
+        read(6, 6),
+      ],
+      driver,
+      {
+        CODE_SHELL_CUA_APP_PROFILES: join(import.meta.dir, "../../../resources/computer-use/apps"),
+      },
+    );
+    expect(results).toHaveLength(6);
+    const [before, failure, refused, other, focus, covered] = results.map((r) => r.result);
+    expect(before.structuredContent.tabs[0].element_token).toBe("s00000001:1");
+    expect(failure.structuredContent.steps[0].target.window.window_id).toBe(5);
+    expect(failure.isError).toBe(true);
+    expect(failure.structuredContent.recovery_hint).toContain("Cmd+L");
+    expect(refused.structuredContent.selection_hint).toContain("invoke_menu");
+    expect(refused.structuredContent.tabs[0]).not.toHaveProperty("element_token");
+    expect(other.structuredContent.tabs[0].element_token).toBe("s00000004:1");
+    expect(focus.structuredContent.recovery_hint).toContain("Do not retry");
+    expect(covered.structuredContent.tabs[0]).not.toHaveProperty("element_token");
+    expect(covered.dispatched).toBe(2);
+  }, 10000);
+
   test("a scoped Chrome title search returns only native matching tabs, independently of app notes", async () => {
     const server = await activityServer(true, OPEN);
     const row = { role: "AXRadioButton", subrole: "AXTabButton" };

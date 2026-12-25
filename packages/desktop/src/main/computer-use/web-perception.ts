@@ -105,6 +105,7 @@ export function browserTabResponse(
   message: JsonRecord,
   search: string,
   chromium: boolean,
+  useMenu = false,
 ): JsonRecord {
   const result = record(message.result);
   if (!result || result.isError === true) return message;
@@ -150,12 +151,13 @@ export function browserTabResponse(
     tabs: tabs.slice(0, 40).map(({ title, selected, element_token }) => ({
       title: title.slice(0, 300),
       selected,
-      element_token,
+      ...(!useMenu && { element_token }),
     })),
     ...(tabs.length && !tabs.some((tab) => tab.selected)
       ? {
-          selection_hint:
-            "Select the matching tab with a background click on its element_token in your next call (the token expires when this window is read again), then verify the selected tab. If the token is stale, search again. Use invoke_menu on Chrome's tab menu only when a click left the tab unselected.",
+          selection_hint: useMenu
+            ? "Chrome could not verify native controls in this window. Do not click a tab token or raise the window. Read Chrome's Tab menu with invoke_menu for this pid and window_id. Select only a uniquely matching entry in the same window, then read the tab strip again to verify. If ambiguous, ask the user to select the tab."
+            : "Select the matching tab with a background click on its element_token in your next call (the token expires when this window is read again), then verify the selected tab. If the token is stale, search again. Use invoke_menu on Chrome's tab menu only when a click left the tab unselected.",
         }
       : {}),
     partial:

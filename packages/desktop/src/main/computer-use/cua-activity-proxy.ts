@@ -49,6 +49,7 @@ import { CuaNativeCursorBridge } from "./cua-native-cursor.js";
 import { pacedTyping } from "./paced-typing.js";
 import { RequestQueue } from "./request-queue.js";
 import { SnapshotTargets } from "./snapshot-targets.js";
+import { ChromeWindowRecovery } from "./chrome-window-recovery.js";
 import {
   applicationTarget,
   gateDecision,
@@ -613,6 +614,7 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
   );
   const tabSearches = new Map<string | number, string>();
   const snapshots = new SnapshotTargets();
+  const chromeRecovery = new ChromeWindowRecovery();
   // App notes reach the model once per Session root and app, on the result of
   // the call that first describes that app. Bounded; content-free keys only.
   const noteRequests = new Map<string | number, string>();
@@ -1095,6 +1097,7 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
           completeTurn = resolve;
         });
       }
+      chromeRecovery.sent(call, appByPid);
       await write(child.stdin, bytes);
       if (observing) {
         if (event && !event.capture) {
@@ -1174,6 +1177,11 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
       let bytes = replaced ?? part.bytes;
       // The object the model will see; `message` stays whole for the observer.
       let outgoing: unknown = message;
+      const recovery = response && chromeRecovery.received(response);
+      if (recovery) {
+        outgoing = recovery;
+        bytes = line(recovery);
+      }
       if (id !== undefined && toolLists.delete(id)) {
         const annotated = annotateToolList(message);
         if (annotated) {
@@ -1194,7 +1202,12 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
         }
         const view =
           search !== undefined
-            ? browserTabResponse(response, search, profile?.id === "chrome")
+            ? browserTabResponse(
+                response,
+                search,
+                profile?.id === "chrome",
+                chromeRecovery.useMenu(root ?? "", response),
+              )
             : response;
         if (view !== response) {
           outgoing = view;

@@ -5,6 +5,7 @@ import type { ExternalRuntimeDescriptor } from "../index.js";
 export const CONTROL_SURFACE_GUIDANCE =
   "Use browser_navigate, browser_observe and browser_act for CodeShell's built-in browser. " +
   "Find a tab in the user's panel with list_tabs and select its tabId. " +
+  "For a manual step use browser_act request_takeover. While the handoff is waiting, make no built-in browser calls, even list_tabs or resume_control. The user returns or cancels it above the conversation input. Wait for that event before using the tab. " +
   loadSection("control-surfaces");
 
 /** Stable Host guidance shared by every external runtime session. */

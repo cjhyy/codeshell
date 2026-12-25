@@ -891,6 +891,118 @@ setOnLine((m) => {
     ]);
   });
 
+  function asyncInputRuntime(hooks: CodexRuntimeHooks, finish: boolean) {
+    const file = fakeServerScript(`
+      const threadId = "t", turn = { id: "u", status: "completed" };
+      const done = () => send({method:"turn/completed", params:{threadId,turn}});
+      setOnLine((m) => {
+        if (m.method === "initialize") return send({ id: m.id, result: {} });
+        if (m.method === "thread/start") return send({ id: m.id, result: { thread: { id: threadId } } });
+        if (m.method === "turn/start") {
+          send({id:m.id, result:{turn}});
+          send({method:"turn/started", params:{threadId,turn}});
+          const ask = (id, turnId, options) => send({method:"item/completed", params:{
+            threadId, turnId, item:{type:"agentMessage", id, text:"fallback " + id, delivery:"async",
+              questions:[{title:"Color?",options},{title:"Why?",options:null}]}
+          }});
+          ask("old", "earlier", ["A"]);
+          ask("bad", "u", [42]);
+          ask("q", "u", ["A","B"]);
+          ask("q", "u", ["A","B"]);
+          if (${finish}) done();
+        }
+        if (m.method === "turn/steer") {
+          send({id:m.id,result:{}});
+          send({method:"item/agentMessage/delta",params:{threadId,turnId:"u",itemId:"reply",delta:m.params.input[0].text}});
+          done();
+        }
+      });
+    `);
+    const runtime = new CodexRuntime(
+      {
+        cwd: process.cwd(),
+        businessSessionId: "sess-async",
+        bridge,
+        client: { command: process.execPath, args: [file] },
+        experimentalApi: false,
+      },
+      hooks,
+    );
+    runtimes.push(runtime);
+    return runtime;
+  }
+
+  test("only valid live async questions steer the provider, once per item", async () => {
+    const text: string[] = [],
+      asked: unknown[] = [],
+      queued: string[] = [];
+    const runtime = asyncInputRuntime(
+      {
+        onUserInput(request) {
+          asked.push(request.params);
+          return { answers: { "1": { answers: ["B"] }, "2": { answers: ["because"] } } };
+        },
+        onDeferredUserInput: (line) => queued.push(line),
+        onEvent(event) {
+          if (event.type === "text_delta") text.push(event.text);
+        },
+      },
+      false,
+    );
+    await runtime.start();
+    await (
+      await runtime.send({ text: "ask" })
+    ).done;
+    expect(asked).toEqual([
+      {
+        threadId: "t",
+        turnId: "u",
+        itemId: "q",
+        questions: [
+          {
+            id: "1",
+            question: "Color?",
+            options: [
+              { label: "A", description: "" },
+              { label: "B", description: "" },
+            ],
+          },
+          { id: "2", question: "Why?", options: undefined },
+        ],
+      },
+    ]);
+    expect(text).toEqual(["fallback bad", "User replies to your questions:\n1. B\n2. because"]);
+    expect(queued).toEqual([]);
+  });
+
+  for (const action of ["answer", "skip", "stop"] as const) {
+    test(`async question after provider completion: ${action}`, async () => {
+      const started = Promise.withResolvers<void>();
+      const response = Promise.withResolvers<unknown>();
+      const queued: string[] = [];
+      const runtime = asyncInputRuntime(
+        {
+          onUserInput() {
+            started.resolve();
+            return response.promise;
+          },
+          onDeferredUserInput: (line) => queued.push(line),
+        },
+        true,
+      );
+      await runtime.start();
+      const turn = await runtime.send({ text: "ask" });
+      await started.promise;
+      if (action === "stop") {
+        await runtime.interrupt();
+        await turn.done;
+      }
+      response.resolve({ answers: action === "skip" ? {} : { "1": { answers: ["B"] } } });
+      await turn.done;
+      expect(queued).toEqual(action === "answer" ? ["User replies to your questions:\n1. B"] : []);
+    });
+  }
+
   test("routes request_user_input through the owning host hook", async () => {
     const file = fakeServerScript(`
       let answer = null;

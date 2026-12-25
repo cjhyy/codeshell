@@ -89,6 +89,7 @@ export interface CodexCommandOutputChunk {
 }
 
 export interface CodexEventTranslatorOptions {
+  onAsyncQuestions?: (turnId: string, itemId: string, questions: unknown) => boolean;
   /** The ONE Codex thread this translator serves. */
   threadId: string;
   /** CodeShell business session id, for correlating logs. */
@@ -227,11 +228,13 @@ export class CodexEventTranslator {
    */
   private readonly settledTools = new Set<string>();
   private readonly onCommandOutput?: (chunk: CodexCommandOutputChunk) => void;
+  private readonly onAsyncQuestions?: CodexEventTranslatorOptions["onAsyncQuestions"];
 
   constructor(options: CodexEventTranslatorOptions) {
     this.threadId = options.threadId;
     this.codeshellServer = options.codeshellServerName ?? CODESHELL_MCP_SERVER;
     this.onCommandOutput = options.onCommandOutput;
+    this.onAsyncQuestions = options.onAsyncQuestions;
   }
 
   /**
@@ -622,7 +625,21 @@ export class CodexEventTranslator {
     const id = str(item?.id);
     const type = str(item?.type);
     if (!item || !id || !type) return [];
-    if (type === "agentMessage") return this.onAgentMessageCompleted(item, id);
+    if (type === "agentMessage") {
+      if (
+        params.threadId === this.threadId &&
+        typeof params.turnId === "string" &&
+        params.turnId === this.activeTurnId &&
+        !this.settledMessages.has(id) &&
+        item.delivery === "async" &&
+        this.onAsyncQuestions?.(params.turnId, id, item.questions)
+      ) {
+        this.settledMessages.add(id);
+        this.agentText.delete(id);
+        return [];
+      }
+      return this.onAgentMessageCompleted(item, id);
+    }
     if (!TOOL_ITEM_TYPES.has(type)) return [];
     if (this.isCodeshellHostTool(item)) return [];
     if (type === "commandExecution") this.commandStreams.delete(id);
