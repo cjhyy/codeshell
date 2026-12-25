@@ -81,7 +81,10 @@ try {
   await once("是否发布？");
   assert.deepEqual(await evaluate("reads"), []);
   console.log("completion", await evaluate("advance", 1));
+  // A question that was answered folds into one line.
+  const folded = page.locator('[data-item-type="goal"] details:not([open]) > summary');
   async function verify() {
+    while (await folded.count()) await folded.first().click();
     for (const text of [
       "选择direct？",
       "选择later？",

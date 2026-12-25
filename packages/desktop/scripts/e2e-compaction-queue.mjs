@@ -77,7 +77,9 @@ try {
     transcript.appendMessage("user", `FE13 seed ${i}: ` + "Previous discussion. ".repeat(50));
     transcript.appendMessage("assistant", `FE13 seed answer ${i}.`);
   }
-  await registerFixtureSessions(isolated.codeShellHome, [{ id: state.sessionId }]);
+  // The page shows the recorded turn; the summary is made from the transcript above.
+  const turn = { user: "FE13 seed 17", assistant: "FE13 seed answer 17." };
+  await registerFixtureSessions(isolated.codeShellHome, [{ id: state.sessionId, turn }]);
   app = await launchCodeShellElectron({
     appDir,
     ...isolated,
