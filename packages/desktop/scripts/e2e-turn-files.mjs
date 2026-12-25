@@ -1,12 +1,16 @@
-/** Isolated browser-only fixture. Pass the evidence directory, §9.1 capture and browser executable. */
+/** Isolated browser-only fixture. An evidence directory and a Chromium executable may be given. */
 import { execFileSync } from "node:child_process";
 import assert from "node:assert/strict";
-import { readFileSync, readdirSync, mkdirSync } from "node:fs";
+import { readFileSync, readdirSync, mkdirSync, mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium } from "playwright";
 import { build } from "esbuild";
 
-const [out, executablePath] = process.argv.slice(2);
+const [
+  out = mkdtempSync(join(tmpdir(), "codeshell-session-evidence-")),
+  executablePath = process.env.CODESHELL_TEST_CHROMIUM,
+] = process.argv.slice(2);
 mkdirSync(out, { recursive: true });
 const desktop = join(import.meta.dirname, "..");
 const capture = join(out, "host.json");

@@ -1,14 +1,18 @@
-/** Isolated browser-only fixture. Pass a fresh evidence directory and the pinned Chromium executable. */
+/** Isolated browser-only fixture. An evidence directory and a Chromium executable may be given. */
 import { createInterface } from "node:readline";
 import { once } from "node:events";
 import { spawn } from "node:child_process";
 import assert from "node:assert/strict";
-import { writeFileSync, readdirSync, mkdirSync } from "node:fs";
+import { writeFileSync, readdirSync, mkdirSync, mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium } from "playwright";
 import { build } from "esbuild";
 
-const [out, executablePath] = process.argv.slice(2);
+const [
+  out = mkdtempSync(join(tmpdir(), "codeshell-session-evidence-")),
+  executablePath = process.env.CODESHELL_TEST_CHROMIUM,
+] = process.argv.slice(2);
 mkdirSync(out, { recursive: true });
 const desktop = join(import.meta.dirname, "..");
 const script = await build({

@@ -15,7 +15,7 @@ import {
   type MobileComposerAttachment,
   type MobileUploadTicket,
 } from "../lib/mobileAttachments.js";
-import { remotePlatform } from "../lib/platform.js";
+import { newRequestId, remotePlatform } from "../lib/platform.js";
 import { t, translate, type WebTranslationKey } from "../i18n/translate.js";
 import { notifyLocal, type NoticeParams } from "./useRemoteNotice.js";
 import type { RemoteApp } from "./remoteAppTypes.js";
@@ -204,10 +204,7 @@ export async function sendMobileInput(
   const sessionId =
     (input.clientMessageId ? sessionPins.get(input.clientMessageId) : undefined) ??
     current().sessionId;
-  const clientMessageId =
-    input.clientMessageId ??
-    globalThis.crypto?.randomUUID?.() ??
-    `mobile-message-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  const clientMessageId = input.clientMessageId ?? newRequestId();
   const signature = JSON.stringify([
     text,
     roomId,

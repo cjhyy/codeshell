@@ -77,7 +77,9 @@ try {
     transcript.appendMessage("user", `FE13 seed ${i}: ` + "Previous discussion. ".repeat(50));
     transcript.appendMessage("assistant", `FE13 seed answer ${i}.`);
   }
-  await registerFixtureSessions(isolated.codeShellHome, [{ id: state.sessionId }]);
+  // The page shows the recorded turn; the summary is made from the transcript above.
+  const turn = { user: "FE13 seed 17", assistant: "FE13 seed answer 17." };
+  await registerFixtureSessions(isolated.codeShellHome, [{ id: state.sessionId, turn }]);
   app = await launchCodeShellElectron({
     appDir,
     ...isolated,
@@ -111,16 +113,16 @@ try {
   assert.equal(await input.inputValue(), "");
   assert.equal(delivered, 0);
   assert.ok(await status.isVisible());
-  const boundary = page.getByText(/^(上下文已压缩|Context compacted)$/);
-  assert.equal(await boundary.count(), 0);
+  const outcome = page.getByText(/^(已压缩：|Context compacted: )/);
+  assert.equal(await outcome.count(), 0);
   release.resolve();
+  await outcome.waitFor();
+  assert.equal(await outcome.count(), 1);
   await status.waitFor({ state: "hidden" });
   for (let i = 0; delivered === 0 && i < 300; i++) await delay(50);
   assert.equal(delivered, 1);
   await page.getByText("Follow-up completed in the fixture.", { exact: true }).first().waitFor();
   assert.equal(delivered, 1);
-  await boundary.waitFor();
-  assert.equal(await boundary.count(), 1);
   const saved = new SessionManager(join(isolated.codeShellHome, "sessions")).resume(
     state.sessionId,
   );
