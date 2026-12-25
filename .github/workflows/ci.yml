@@ -97,6 +97,9 @@ jobs:
         run: node scripts/run-isolated-node-smoke.mjs --test $(git ls-files 'scripts/*.test.mjs')
       - name: engine-bypass guard
         run: bash scripts/check-no-engine-bypass.sh
+      # One Session system: a new sender of Session control requests must be registered.
+      - name: Session entry points
+        run: bun run lint:session-entries
       - name: lint
         run: bun run lint
       # Ratchet: 0 errors always, and the warning count may fall but never rise.
