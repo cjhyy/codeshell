@@ -145,6 +145,11 @@ export function workload(name: string, args: JsonRecord): Workload | undefined {
 
 /** The driver's work between the last step and its answer. */
 const ANSWER_MS = 150;
+/** What the first call in an app may take once: a browser needs this long to
+ * hand the focus to a field of a page. */
+const WAKING_MS = 500;
+/** Typing alone does not tell how long the app takes to react to a click. */
+const TELLING_MS = 200;
 const FASTEST = 0.5;
 const SLOWEST = 2.5;
 const MAX_APPS = 64;
@@ -152,24 +157,31 @@ const MAX_APPS = 64;
 /** The driver waits after each input for the app to react: about 190 ms on a
  * page that changes at once, 350 in a native window, 700 where nothing happens.
  * It reports nothing during a batch, so each finished call tells what to expect
- * of the next one in that app, whichever driver version is running. */
+ * of the next one in that app, whichever driver version is running.
+ *
+ * Being early looks right (she touches the control and the app follows), being
+ * late never does. So a quick call is believed at once and a slow one, which
+ * may only have loaded a page, when the next one is slow as well. */
 export class StepPace {
-  private readonly factors = new Map<number, number>();
+  private readonly apps = new Map<number, { factor: number; slower?: boolean }>();
 
   /** About how long the driver takes for this step in this app. */
   ms({ usualMs, ownMs }: Workload, pid: number | undefined): number {
-    const factor = (pid !== undefined && this.factors.get(pid)) || 1;
+    const factor = (pid !== undefined && this.apps.get(pid)?.factor) || 1;
     return Math.min(MAX_STEP_MS, Math.round(usualMs * factor + ownMs));
   }
 
   learn(pid: number | undefined, { usualMs, ownMs }: Workload, tookMs: number): void {
-    if (pid === undefined) return;
-    const seen = (tookMs - ownMs - ANSWER_MS) / usualMs;
-    const factor = Math.max(FASTEST, Math.min(SLOWEST, seen));
-    const known = this.factors.get(pid);
-    this.factors.delete(pid);
-    this.factors.set(pid, known === undefined ? factor : known * 0.3 + factor * 0.7);
-    while (this.factors.size > MAX_APPS) this.factors.delete(this.factors.keys().next().value!);
+    if (pid === undefined || usualMs < TELLING_MS) return;
+    const known = this.apps.get(pid);
+    const reactedMs = tookMs - ownMs - ANSWER_MS - (known ? 0 : WAKING_MS);
+    const seen = Math.max(FASTEST, Math.min(SLOWEST, reactedMs / usualMs));
+    const before = known?.factor ?? 1;
+    const slower = seen > before;
+    const trust = slower && !known?.slower ? 0.3 : 0.7;
+    this.apps.delete(pid);
+    this.apps.set(pid, { factor: before + (seen - before) * trust, slower });
+    while (this.apps.size > MAX_APPS) this.apps.delete(this.apps.keys().next().value!);
   }
 }
 

@@ -292,17 +292,33 @@ describe("the pace of a batch follows the app", () => {
   }
   const usual = [330, 148, 330];
 
-  test("one answer is enough to expect the same of the next steps, in that app only", () => {
+  test("what the first call takes to wake the app up is not expected again", () => {
     const { took, next } = clocked();
     expect(next()).toEqual(usual);
-    // Nothing changed on the page, and the driver waited for it.
+    // The first click in a field of a web page: half a second went into the focus.
+    took(850, "click", { x: 1, y: 1 });
+    expect(next()[0]).toBeLessThan(330);
+    // Later ones are as quick as they look.
+    took(340, "click", { x: 1, y: 1 });
+    expect(next()[0]).toBeLessThan(240);
+  });
+
+  test("slow once may be a page that loads, slow twice is the app's pace, and only that app's", () => {
+    const { took, next } = clocked();
+    took(500, "click", { x: 1, y: 1 });
+    const [known] = next();
     took(890, "click", { x: 1, y: 1 });
-    const [slow, typing] = next();
-    expect(slow).toBeGreaterThan(690);
-    expect(slow).toBeLessThan(790);
+    const [once] = next();
+    expect(once! - known!).toBeLessThan(200);
+    took(890, "click", { x: 1, y: 1 });
+    const [twice, typing] = next();
+    expect(twice).toBeGreaterThan(560);
     // The keys themselves are not slower, only the driver's work around them.
-    expect(typing).toBeLessThan(260);
+    expect(typing).toBeLessThan(230);
     expect(next(99)).toEqual(usual);
+    // One quick answer is enough to believe it is quick again.
+    took(340, "click", { x: 1, y: 1 });
+    expect(next()[0]).toBeLessThan(360);
   });
 
   test("a batch teaches without its own pauses and typing", () => {
