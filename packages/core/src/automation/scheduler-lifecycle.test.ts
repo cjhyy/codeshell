@@ -53,10 +53,10 @@ test("one-shot deletion I/O failure still releases public abort waiters", async 
       .fire(job, () => {}, true)
       .then(
         () => "completed",
-        (e: any) => e.code,
+        (e: Error) => e.message,
       );
     renameSync(file, `${file}.backup`);
-    mkdirSync(file); // Real rename/EISDIR error, no mocked persistence code.
+    mkdirSync(file); // A real I/O error, no mocked persistence code.
     const abort = scheduler.abort(job.id);
     const fireOutcome = await fire;
     const abortOutcome = await Promise.race([
@@ -64,7 +64,7 @@ test("one-shot deletion I/O failure still releases public abort waiters", async 
       delay(80).then(() => "still pending"),
     ]);
     expect(executorFinished).toBe(true);
-    expect(fireOutcome).toBe("EISDIR");
+    expect(fireOutcome).toContain("not a regular file");
     expect(abortOutcome).toBe("resolved");
   } finally {
     scheduler.stopAll();

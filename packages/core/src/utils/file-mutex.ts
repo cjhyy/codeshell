@@ -261,8 +261,9 @@ function publishStagedFile(
  * read the file earlier (before contending for the lock) would otherwise write
  * back a stale snapshot and drop a concurrent writer's change.
  *
- * `parse` receives `undefined` when the file is missing or unreadable, so each
- * caller decides what "empty" means. Returning `undefined` from `mutation`
+ * `parse` receives `undefined` only when the file is missing; every other read
+ * failure throws before it runs. Content `parse` cannot use must throw too, or
+ * the write that follows replaces it. Returning `undefined` from `mutation`
  * skips the write entirely (no-op mutations should not rewrite the file).
  */
 export function mutateJsonFile<T, R = void>(

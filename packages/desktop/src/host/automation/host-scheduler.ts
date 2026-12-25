@@ -101,16 +101,19 @@ export class HostScheduler {
         if (this.native === native) this.native = undefined;
       });
   }
-  /** A contended store lock or an unreadable receipt file at startup is usually brief.
-   * Storage start is idempotent; all attempts fit inside Main's startup wait. */
+  /** A contended store lock or an unreadable file at startup is usually brief. Storage
+   * start is idempotent; all attempts fit inside Main's startup wait. Tasks that still
+   * cannot be loaded do not hold up the Host: each command then reports the reason. */
   private async start() {
     for (const delay of [...this.startRetryDelays, undefined]) {
       try {
-        return await this.storage.call("start", undefined);
+        const loaded = await this.storage.call<boolean>("start", undefined);
+        if (loaded || delay === undefined) return;
+        if (this.closing) throw Error("Automation scheduler is closed");
       } catch (error) {
         if (delay === undefined || this.closing) throw error;
-        await new Promise((resolve) => setTimeout(resolve, delay));
       }
+      await new Promise((resolve) => setTimeout(resolve, delay));
     }
   }
   async command(cmd: CronCommand, permit: Int32Array, signal: AbortSignal) {

@@ -141,6 +141,7 @@ import { useNewProjectDialog } from "./projects/NewProjectDialog";
 import { useNotificationSessionNavigation } from "./app/useNotificationSessionNavigation";
 import { useSessionHistorySync } from "./app/useSessionHistorySync";
 import { recentRead } from "./app/composerGlobalReads";
+import { useDamagedSettingsNotice } from "./app/useDamagedSettingsNotice";
 import {
   profileRoutingForBucket,
   useSessionWorkspaceProfiles,
@@ -1705,6 +1706,7 @@ function App() {
     }),
     [settingsRevision, composerFocusRevision],
   );
+  const reportDamagedSettings = useDamagedSettingsNotice();
   // Refresh model list + active selection + permission from settings.
   useEffect(() => {
     let cancelled = false;
@@ -1723,9 +1725,13 @@ function App() {
       }
       try {
         const projectS =
-          (await window.codeshell.getConfigurationSettings(
-            sessionUiAuthority.configurationTarget,
-          )) ?? {};
+          (await window.codeshell
+            .getConfigurationSettings(sessionUiAuthority.configurationTarget)
+            .catch((error: unknown) => {
+              // The engine also runs without a damaged project layer.
+              if (!reportDamagedSettings(error)) throw error;
+              return null;
+            })) ?? {};
         if (cancelled) return;
         const [settings, catalog] = await Promise.all([
           composerGlobals.settings(),
@@ -1795,7 +1801,8 @@ function App() {
             }),
           );
         }
-      } catch {
+      } catch (error) {
+        reportDamagedSettings(error);
         clear();
       }
     };

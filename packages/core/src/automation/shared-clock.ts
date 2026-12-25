@@ -17,6 +17,7 @@ export class SharedCronClock {
   private readonly preferred?: CronStoreOwner;
   private readonly higher: CronStoreOwner[] = [];
   private revision?: string;
+  private reported?: string;
   private timer?: NodeJS.Timeout;
   private closed = false;
   constructor(
@@ -43,18 +44,26 @@ export class SharedCronClock {
     }
     this.owner.close();
   }
+  /** Keeps asking every second, so a store that cannot be read yet is picked up later. */
   start() {
-    this.tick();
-    this.timer = setInterval(() => {
-      try {
-        this.tick();
-      } catch (error) {
-        logger.warn("cron_scheduler.refresh_failed", { error: String(error) });
-      }
-    }, 1000);
+    this.timer = setInterval(() => this.poll(), 1000);
     this.timer.unref();
+    this.poll();
   }
-  private tick() {
+  private poll() {
+    let failure: string | undefined;
+    try {
+      this.refresh();
+    } catch (error) {
+      failure = String(error);
+      // A file can stay unreadable for hours; report each distinct failure once.
+      if (failure !== this.reported)
+        logger.warn("cron_scheduler.refresh_failed", { error: failure });
+    }
+    this.reported = failure;
+  }
+  /** Throws while the definitions cannot be loaded. */
+  refresh() {
     if (this.closed) return;
     if (
       this.higher.some((role) => role.present()) ||
@@ -72,9 +81,13 @@ export class SharedCronClock {
       this.reconcile(first);
       this.revision = revision;
     } catch (error) {
-      this.active = false;
-      this.revoke(true);
-      this.owner.close();
+      // Definitions that cannot be read were not deleted. An active clock keeps its
+      // timers and running jobs; every fire still re-reads the store before it starts.
+      if (first) {
+        this.active = false;
+        this.revoke(false);
+        this.owner.close();
+      }
       throw error;
     }
   }

@@ -546,7 +546,9 @@ describe("architecture growth budgets", () => {
       // The v2 incarnation check joins the existing coverage-store statement.
       // +4 for detached memory closure, helper trace, commit permit and project-less directory shared by
       // Desktop and the pet/coding host services.
-      "packages/core/src/index.internal.ts": 150,
+      // +1 the damaged-file error and its copy, so Desktop and the TUI refuse to overwrite a file
+      // they cannot use the same way Core does.
+      "packages/core/src/index.internal.ts": 151,
       // The Desktop utility reads verified attachment bytes through the Host entry.
       "packages/host/src/index.session-v2.ts": 2,
       "packages/coding/src/index.ts": 12,

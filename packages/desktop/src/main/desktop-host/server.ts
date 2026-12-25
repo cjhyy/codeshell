@@ -1077,6 +1077,9 @@ export class DesktopHostServer {
       }
       else if (error instanceof InvalidParams)
         sendError(port, id, -32602, error.message || "Invalid params");
+      else if (error instanceof Error && error.name === "DamagedFileError")
+        // Only the person at this window can repair the file. The text names it, never its content.
+        sendError(port, id, -32603, String(error), delivery);
       else sendError(port, id, -32603, "Desktop Host request failed", delivery);
     } finally {
       liveReply?.cancel();

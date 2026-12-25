@@ -18,10 +18,8 @@ import {
 
 /**
  * Regression (review-2026-06-17):
- *   - readSettings used to rethrow a SyntaxError on a corrupt settings.json,
- *     which rejected settings:get and broke the whole settings page (and every
- *     subsequent settings:set, since writeSettings reads first). It must
- *     degrade to null and back up the bad file.
+ *   - A corrupt settings.json must neither look like missing settings nor be
+ *     replaced: reads and writes name the file and leave it in place.
  *   - writeSettings was an unlocked read-modify-write with a fixed `.tmp` path,
  *     so concurrent settings:set calls lost updates / interleaved temp files.
  *     Concurrent writes to different keys must all survive.
@@ -47,55 +45,61 @@ describe("settings-service", () => {
     });
   });
 
-  it("degrades a corrupt settings.json to null and backs it up", async () => {
-    await withCwd(async (cwd) => {
-      const p = resolveSettingsPath("project", cwd);
-      await mkdir(join(cwd, ".code-shell"), { recursive: true });
-      await writeFile(p, "{ this is not json", "utf8");
-
-      // Must NOT throw — returns null so the UI renders defaults.
-      expect(await readSettings("project", cwd)).toBeNull();
-
-      // The corrupt file was backed up (renamed to *.corrupt-*).
-      const files = await readdir(join(cwd, ".code-shell"));
-      expect(files.some((f) => f.startsWith("settings.json.corrupt-"))).toBe(true);
-
-      // And a subsequent write succeeds (the bad file no longer blocks it).
-      await writeSettings("project", { model: { name: "x" } }, cwd);
-      expect(await readSettings("project", cwd)).toEqual({ model: { name: "x" } });
-    });
-  });
-
-  it("quarantines a syntactically valid non-object settings root", async () => {
-    await withCwd(async (cwd) => {
-      const p = resolveSettingsPath("project", cwd);
-      await mkdir(join(cwd, ".code-shell"), { recursive: true });
-      await writeFile(p, "[]\n", "utf8");
-
-      expect(await readSettings("project", cwd)).toBeNull();
-      expect(
-        (await readdir(join(cwd, ".code-shell"))).some((name) => name.includes(".corrupt-")),
-      ).toBe(true);
-    });
-  });
-
-  it("direct writes quarantine corrupt or non-object settings before replacing them", async () => {
-    for (const raw of ["{ broken", "[]\n"]) {
+  it("reports a damaged settings.json without moving it, and refuses to write over it", async () => {
+    for (const raw of ["{ broken", "", "[]\n", '{"model":{"name":"saved"},']) {
       await withCwd(async (cwd) => {
         const file = resolveSettingsPath("project", cwd);
         const directory = join(cwd, ".code-shell");
         await mkdir(directory, { recursive: true });
         await writeFile(file, raw, "utf8");
-        await writeSettings("project", { recovered: true }, cwd);
-        expect(await readSettings("project", cwd)).toEqual({ recovered: true });
-        const backups = (await readdir(directory)).filter((name) =>
-          name.startsWith("settings.json.corrupt-"),
+
+        // The project directory belongs to the user: looking at it changes nothing.
+        await expect(readSettings("project", cwd)).rejects.toThrow(/settings\.json is damaged/);
+        expect(await readdir(directory)).toEqual(["settings.json"]);
+
+        const change = () => writeSettings("project", { theme: "dark" }, cwd);
+        const refusal = await change().catch((error: Error) => error.message);
+        await expect(change()).rejects.toThrow(/settings\.json is damaged/);
+        expect(await readFile(file, "utf8")).toBe(raw);
+        const [copy, ...others] = (await readdir(directory)).filter(
+          (name) => name !== "settings.json",
         );
-        expect(backups).toHaveLength(1);
-        expect(await readFile(join(directory, backups[0]!), "utf8")).toBe(raw);
+        expect(others).toEqual([]);
+        expect(refusal).toContain(join(directory, copy!));
+        expect(await readFile(join(directory, copy!), "utf8")).toBe(raw);
+
+        await writeFile(file, '{"model":{"name":"saved"}}', "utf8");
+        await change();
+        expect(await readSettings("project", cwd)).toEqual({
+          model: { name: "saved" },
+          theme: "dark",
+        });
       });
     }
   });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "keeps every setting while settings.json cannot be opened",
+    async () => {
+      await withCwd(async (cwd) => {
+        const file = resolveSettingsPath("project", cwd);
+        await writeSettings("project", { model: { name: "saved" } }, cwd);
+        await chmod(file, 0o000);
+        try {
+          await expect(readSettings("project", cwd)).rejects.toThrow(/EACCES/);
+          await expect(writeSettings("project", { theme: "dark" }, cwd)).rejects.toThrow(/EACCES/);
+        } finally {
+          await chmod(file, 0o600);
+        }
+        await writeSettings("project", { theme: "dark" }, cwd);
+        expect(await readSettings("project", cwd)).toEqual({
+          model: { name: "saved" },
+          theme: "dark",
+        });
+        expect(await readdir(join(cwd, ".code-shell"))).toEqual(["settings.json"]);
+      });
+    },
+  );
 
   it("drops dangerous legacy keys and rejects them in new patches", async () => {
     await withCwd(async (cwd) => {

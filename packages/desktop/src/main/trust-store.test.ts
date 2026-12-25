@@ -3,11 +3,13 @@ import {
   chmod,
   mkdir,
   mkdtemp,
+  readdir,
   readFile,
   realpath,
   rm,
   stat,
   symlink,
+  utimes,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -15,6 +17,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   __setTrustFileForTest,
+  getPersistedTrustSync,
   getTrust,
   getTrustCachedSync,
   setTrust,
@@ -35,6 +38,9 @@ describe("trust-store", () => {
     __setTrustFileForTest(null);
     await rm(root, { recursive: true, force: true });
   });
+
+  const damagedCopies = async () =>
+    (await readdir(join(root, "desktop"))).filter((name) => name.startsWith("trust.json.corrupt-"));
 
   test("serializes concurrent writes, persists privately, and tightens rewrites", async () => {
     const paths = Array.from({ length: 32 }, (_, index) => join(root, `project-${index}`));
@@ -148,6 +154,83 @@ describe("trust-store", () => {
     expect(getTrustCachedSync(stale)).toBe("unknown");
     expect(getTrustCachedSync(current)).toBe("untrusted");
     expect(JSON.parse(await readFile(file, "utf8"))).toEqual({ [current]: "untrusted" });
+    const [copy] = await damagedCopies();
+    expect(await readFile(join(root, "desktop", copy!), "utf8")).toBe("{");
+  });
+
+  test("a damaged registry is not replaced while its bytes cannot be kept", async () => {
+    await setTrust(join(root, "saved"), "trusted");
+    await writeFile(file, "{", "utf8");
+    await utimes(file, 1, 1);
+    await mkdir(`${file}.corrupt-1000`);
+
+    await expect(setTrust(join(root, "other"), "trusted")).rejects.toThrow(
+      /trust\.json is damaged: .* no copy could be made \(EISDIR\)/,
+    );
+    expect(await readFile(file, "utf8")).toBe("{");
+  });
+
+  test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "refuses a change while the registry cannot be read, and keeps every decision",
+    async () => {
+      const [trusted, refused, added] = ["trusted", "refused", "added"].map((name) =>
+        join(root, name),
+      ) as [string, string, string];
+      await setTrust(trusted, "trusted");
+      await setTrust(refused, "untrusted");
+      await chmod(file, 0o000);
+      try {
+        await expect(setTrust(added, "trusted")).rejects.toThrow(/EACCES/);
+        // Reads stay closed instead of trusting a decision that cannot be checked.
+        expect(await getTrust(trusted)).toBe("unknown");
+        expect(getPersistedTrustSync(trusted)).toBe("unknown");
+      } finally {
+        await chmod(file, 0o600);
+      }
+      await setTrust(added, "trusted");
+      expect(JSON.parse(await readFile(file, "utf8"))).toEqual({
+        [trusted]: "trusted",
+        [refused]: "untrusted",
+        [added]: "trusted",
+      });
+      expect(await damagedCopies()).toEqual([]);
+    },
+  );
+
+  test("refuses to replace something that is not a registry file or is too large", async () => {
+    await mkdir(file, { recursive: true });
+    await expect(setTrust(join(root, "a"), "trusted")).rejects.toThrow();
+    expect((await stat(file)).isDirectory()).toBe(true);
+    await rm(file, { recursive: true });
+    const oversized = JSON.stringify({ padding: "x".repeat(4 * 1024 * 1024) });
+    await writeFile(file, oversized);
+    await expect(setTrust(join(root, "a"), "trusted")).rejects.toThrow(/bounded regular file/);
+    expect(await readFile(file, "utf8")).toBe(oversized);
+  });
+
+  test("a decision this version cannot read asks again and survives other changes", async () => {
+    const [known, later, other] = ["known", "later", "other"].map((name) => join(root, name)) as [
+      string,
+      string,
+      string,
+    ];
+    await setTrust(known, "trusted");
+    await writeFile(
+      file,
+      JSON.stringify({ [known]: "trusted", [later]: "limited", relative: "trusted" }),
+    );
+    expect(await getTrust(known)).toBe("trusted");
+    expect(await getTrust(later)).toBe("unknown");
+    await setTrust(other, "untrusted");
+    expect(JSON.parse(await readFile(file, "utf8"))).toEqual({
+      [known]: "trusted",
+      [other]: "untrusted",
+      [later]: "limited",
+      relative: "trusted",
+    });
+    // Answering the question again replaces the entry instead of sitting beside it.
+    await setTrust(later, "untrusted");
+    expect(await getTrust(later)).toBe("untrusted");
   });
 
   test("uses one canonical trust decision for real and symlink paths", async () => {

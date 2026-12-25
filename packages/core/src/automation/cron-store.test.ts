@@ -72,11 +72,6 @@ describe("CronStore", () => {
     expect(new CronStore(file).load()).toEqual([]);
   });
 
-  test("load tolerates a corrupt file instead of throwing", () => {
-    writeFileSync(file, "{ not json", "utf-8");
-    expect(new CronStore(file).load()).toEqual([]);
-  });
-
   test("isolates malformed persisted jobs instead of discarding valid siblings", () => {
     writeFileSync(
       file,
@@ -137,10 +132,9 @@ describe("CronStore", () => {
     new CronStore(file).save([job()]);
     const limit = 32 * 1024 * 1024;
     const isStore = (path: string) => path === file;
-    // Legacy callers keep their tolerant result for an oversized snapshot.
-    expect(
-      await growPastLimitAfterStat(isStore, limit + 1, 1, () => new CronStore(file).load()),
-    ).toEqual([]);
+    await expect(
+      growPastLimitAfterStat(isStore, limit + 1, 1, () => new CronStore(file).load()),
+    ).rejects.toThrow(/oversized cron store file/);
     writeFileSync(file, readFileSync(file, "utf-8").trimEnd());
     expect(new CronStore(file).load().map((entry) => entry.id)).toEqual(["1"]);
     // Strict hosts already read the open descriptor to the limit plus one byte.
