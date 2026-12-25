@@ -344,6 +344,16 @@ describe("attachment-service", () => {
     `);
   });
 
+  test("a long name cut inside an emoji still names the file on disk", () => {
+    // Only Node reads half an emoji back as another path; Bun would hide this.
+    runWithLinkError(`
+      const name = "a".repeat(79) + String.fromCodePoint(0x1f600) + ".pdf";
+      const staged = await stageFileBytes({ ...input, name, bytes: Buffer.from("x") });
+      assert.equal(staged.absPath, await fs.realpath(staged.absPath));
+      assert.ok(staged.absPath.endsWith("-" + "a".repeat(79) + ".pdf"));
+    `);
+  });
+
   test("hard link permission and disk errors propagate and leave no temporary files", () => {
     runWithLinkError(`
       for (code of ["EACCES", "EPERM", "ENOSPC"]) {
