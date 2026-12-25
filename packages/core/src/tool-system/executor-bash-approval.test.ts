@@ -11,9 +11,9 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { HookRegistry } from "../hooks/registry.js";
-import type { PermissionMode, PermissionRule } from "../types.js";
+import type { ApprovalResult, PermissionMode, PermissionRule } from "../types.js";
 import { ToolExecutor } from "./executor.js";
-import { PermissionClassifier } from "./permission.js";
+import { InteractiveApprovalBackend, PermissionClassifier } from "./permission.js";
 import { ToolRegistry } from "./registry.js";
 
 /**
@@ -74,6 +74,26 @@ async function run(command: string, mode: PermissionMode, rules: PermissionRule[
     args: { command },
   });
   return { asked, result };
+}
+
+/** A session that remembers its user's answers; once they run out, the user refuses. */
+function session(answers: ApprovalResult[]) {
+  const asked: string[] = [];
+  const backend = new InteractiveApprovalBackend();
+  backend.setPromptFn(async ({ args }) => {
+    asked.push(String(args.command));
+    return answers.shift() ?? { approved: false };
+  });
+  backend.setSessionContext("session", { cwd, onProjectRules: () => {} });
+  const executor = new ToolExecutor(
+    new ToolRegistry({ builtinTools: ["Bash"] }),
+    new PermissionClassifier([], "default", backend),
+    new HookRegistry(),
+  );
+  executor.setContext({ cwd, sessionId: "session" } as never);
+  const run = (command: string) =>
+    executor.executeSingle({ id: "call", toolName: "Bash", args: { command } });
+  return { asked, run };
 }
 
 /** Each line changes keep.txt when one of `shells` runs it. */
@@ -187,6 +207,115 @@ test.each(MORE_THAN_READING)("asks before a program does more than read: %s", as
   const planning = await run(command, "plan");
   expect([byDefault.asked, planning.asked]).toEqual([1, 0]);
   expect([byDefault.result.isError, planning.result.isError]).toEqual([true, true]);
+});
+
+describe("a rule about a command", () => {
+  const SECRET = "TOKEN=not-a-real-one";
+  const DENY: PermissionRule = {
+    tool: "Bash",
+    argsPattern: { command: "^cat\\s+\\.env$" },
+    decision: "deny",
+  };
+  const ALLOW_ALL: PermissionRule = { tool: "Bash", decision: "allow" };
+
+  beforeEach(() => {
+    process.env.SHELL = "/bin/bash";
+    writeFileSync(join(cwd, ".env"), SECRET);
+  });
+
+  test.each([
+    "cat .env",
+    "cat .env | head -20",
+    "ls | cat .env",
+    "pwd && cat .env",
+    "ls; cat .env",
+    "ls\ncat .env",
+    "cat .env 2>/dev/null",
+    "cat < .env",
+    "cat .env # just a look",
+    "cat   '.env'",
+    'cat ".e"nv',
+    "LC_ALL=C cat .env",
+    "list[0]=1 cat .env",
+    "time -p cat .env",
+    "exec -a name cat .env",
+    "(cat .env)",
+    "echo $(cat .env)",
+    "if true; then cat .env; fi",
+    "cat <<<text\ncat .env",
+  ])("denies it wherever it stands in the line: %s", async (command) => {
+    const { asked, result } = await run(command, "default", [DENY, ALLOW_ALL]);
+    expect(asked).toBe(0);
+    expect(result.error).toContain("Permission denied");
+  });
+
+  test.each(["git log | cat", "pwd; git log", "git log 2>/dev/null"])(
+    "asks for it wherever it stands in the line: %s",
+    async (command) => {
+      const ask: PermissionRule = {
+        ...DENY,
+        argsPattern: { command: "^git log$" },
+        decision: "ask",
+      };
+      expect((await run(command, "default", [ask])).asked).toBe(1);
+      expect((await run(command, "default", [ask, ALLOW_ALL])).asked).toBe(1);
+    },
+  );
+
+  test("a part that cannot be read is asked about, whatever a later rule allows", async () => {
+    for (const command of [
+      "cat $'.env'",
+      "cat {.env,x}",
+      'echo "$(cat .env)"',
+      "cat \\x2eenv",
+      "program=cat; $program .env",
+    ]) {
+      expect([command, (await run(command, "default", [DENY, ALLOW_ALL])).asked]).toEqual([
+        command,
+        1,
+      ]);
+    }
+    // Nothing to ask where no such rule exists, or an earlier one decides.
+    const unreadable = "echo $'a'";
+    expect((await run(unreadable, "default", [ALLOW_ALL])).asked).toBe(0);
+    expect((await run(unreadable, "default", [ALLOW_ALL, DENY])).asked).toBe(0);
+  });
+
+  test("other commands are not affected", async () => {
+    for (const command of ["cat package.json | head -5", "ls -a && cat keep.txt # .env"]) {
+      const { asked, result } = await run(command, "default", [DENY]);
+      expect([command, asked, result.error]).toEqual([command, 0, undefined]);
+    }
+    const condition = "[ -f package.json ] && cat $HOME/missing";
+    expect((await run(condition, "default", [DENY, ALLOW_ALL])).asked).toBe(0);
+  });
+
+  test("an allowed command is the one that runs, not one a comment mentions", async () => {
+    const allow: PermissionRule = {
+      tool: "Bash",
+      argsPattern: { command: "touch new.txt" },
+      decision: "allow",
+    };
+    expect((await run("touch new.txt # as agreed", "default", [allow])).asked).toBe(0);
+    expect((await run("rm keep.txt # touch new.txt", "default", [allow])).asked).toBe(1);
+    expect(kept()).toBe(true);
+  });
+
+  test("a denial for the session holds in a longer line", async () => {
+    const user = session([{ approved: false, always: true, scope: "session" }]);
+    await user.run("rm keep.txt 2>/dev/null");
+    await user.run("ls && rm keep.txt");
+    expect(user.asked).toEqual(["rm keep.txt 2>/dev/null"]);
+    expect(kept()).toBe(true);
+  });
+
+  test("refusing a line of several commands does not refuse each of them", async () => {
+    const user = session([{ approved: false, always: true, scope: "session" }]);
+    await user.run("cd src && rm a.txt");
+    await user.run("cd src && rm a.txt");
+    await user.run("cd src && touch b.txt");
+    expect(user.asked).toEqual(["cd src && rm a.txt", "cd src && touch b.txt"]);
+  });
 });
 
 // csh ends a double-quoted string at the quote that other shells take as escaped.

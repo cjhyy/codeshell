@@ -16,7 +16,7 @@ import { randomUUID } from "node:crypto";
 import { logger as rootPermLogger } from "../logging/logger.js";
 import { READ_ONLY_TOOLS } from "./plan-mode-allowlist.js";
 import { classifyBashCommand, isDangerousCommand } from "./bash-safety.js";
-import { readShellLine, type ShellCommand, type ShellLine } from "./bash-syntax.js";
+import { programWords, readShellLine, type ShellCommand, type ShellLine } from "./bash-syntax.js";
 
 export { classifyBashCommand };
 
@@ -557,13 +557,10 @@ export class InteractiveApprovalBackend implements ApprovalBackend {
     req: ApprovalRequest,
     state: InteractiveApprovalSessionState,
   ): ApprovalResult | null {
-    if (state.denyRules.some((r) => ruleMatches(r, req.toolName, req.args))) {
-      return { approved: false };
-    }
-    if (state.allowRules.some((r) => ruleMatches(r, req.toolName, req.args))) {
-      return { approved: true };
-    }
-    return null;
+    const rules = [...state.denyRules, ...state.allowRules];
+    const decision = decideByRules(rules, req.toolName, req.args);
+    if (decision === "deny") return { approved: false };
+    return decision === "allow" ? { approved: true } : null;
   }
 
   /** The actual interactive ask + rule recording (runs inside the prompt turn). */
@@ -608,7 +605,7 @@ export class InteractiveApprovalBackend implements ApprovalBackend {
     // non-file tools / when absent.
     const ruleOpts = result.approved
       ? { pathScope: result.pathScope, cwd: context?.cwd ?? undefined }
-      : undefined;
+      : { denied: true };
 
     if (scope === "session" && result.always) {
       if (!activeState) {
@@ -695,7 +692,9 @@ function isBrowserOperationApproval(req: ApprovalRequest) {
 function isOneOffApproval(req: ApprovalRequest, options?: ApprovalRequestOptions) {
   return (
     isBrowserOperationApproval(req) ||
-    (options?.requireExplicitApproval && req.toolName === "Bash" && req.args.isolation === "worktree")
+    (options?.requireExplicitApproval &&
+      req.toolName === "Bash" &&
+      req.args.isolation === "worktree")
   );
 }
 
@@ -726,6 +725,12 @@ export function pathRuleArgsPattern(
   return { file_path: `^${escapeRegex(dir + "/")}` };
 }
 
+/** The command of a line that holds exactly one. */
+function onlyCommand({ statements, known }: ShellLine): ShellCommand | undefined {
+  const commands = statements.flatMap((statement) => statement.commands);
+  return known !== "none" && commands.length === 1 ? commands[0] : undefined;
+}
+
 /**
  * Build a PermissionRule from a single approval. Bash narrows to the head
  * command (first whitespace token) so "git status" → allow all `git ...`.
@@ -739,15 +744,20 @@ export function pathRuleArgsPattern(
 function buildProjectRule(
   toolName: string,
   args: Record<string, unknown>,
-  opts?: { pathScope?: "file" | "dir" | "tool"; cwd?: string },
+  opts?: { pathScope?: "file" | "dir" | "tool"; cwd?: string; denied?: boolean },
 ): PermissionRule | null {
   if (toolName === "Bash") {
     const cmd = String(args.command ?? "").trim();
     const head = cmd.split(/\s+/)[0];
     if (!head) return null;
+    // Which of several commands was refused is unknown, so refuse that line only:
+    // its head (`cd`) would also stop unrelated ones.
+    const wholeLine = opts?.denied && !onlyCommand(readShellLine(cmd));
     return {
       tool: "Bash",
-      argsPattern: { command: `^${escapeRegex(head)}(\\s|$)` },
+      argsPattern: {
+        command: wholeLine ? `^\\s*${escapeRegex(cmd)}\\s*$` : `^${escapeRegex(head)}(\\s|$)`,
+      },
       decision: "allow",
       reason: `Allowed via permission prompt: ${head}`,
     };
@@ -782,60 +792,94 @@ function escapeRegex(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-/** The command of a line that holds exactly one, without redirections. */
-function onlyCommand({ statements, known }: ShellLine): ShellCommand | undefined {
-  const [statement, ...otherStatements] = statements;
-  const [command, ...otherStages] = statement?.commands ?? [];
-  if (known === "none" || otherStatements.length > 0 || otherStages.length > 0) return undefined;
-  return command?.redirected ? undefined : command;
+/** The texts a rule's `command` pattern is tried on; any of them can match. */
+function commandTexts(rule: PermissionRule, command: string, line: ShellLine): string[] {
+  if (rule.decision !== "allow") {
+    // A denial or a question holds wherever the command stands in the line and
+    // however it is quoted.
+    const parts = line.statements.flatMap(({ text, commands }) => [
+      text,
+      ...commands.flatMap((part) => [
+        part.text,
+        [...programWords(part).map((word) => word.text), ...part.inputs].join(" "),
+      ]),
+    ]);
+    return [command, ...parts];
+  }
+  // A tool-wide `*` rule is the user's own choice and untouched.
+  if (rule.tool !== "Bash") return [command];
+  // A Bash allow-rule is narrowed to a HEAD command (e.g. `^git(\s|$)`), but a
+  // raw regex test would let a chained command smuggle a dangerous tail past a
+  // grant for its head: `git status && rm -rf /` starts with `git `, so the
+  // grant for `git status` would otherwise auto-allow the whole thing. It only
+  // covers a SINGLE command without redirections, tried without its comments.
+  const single = onlyCommand(line);
+  return single && !single.redirected ? [single.text] : [];
 }
 
-/**
- * Does `rule` match this tool call? Shared by the {@link PermissionClassifier}
- * (project/user rules) and {@link InteractiveApprovalBackend}'s session cache
- * so the two never diverge on what "the same operation" means. Handles the
- * JSON round-trip where a persisted RegExp comes back as a string.
- */
+function patternMatches(pattern: unknown, value: string): boolean {
+  if (pattern instanceof RegExp) return pattern.test(value);
+  if (typeof pattern !== "string") return true;
+  // A RegExp comes back from settings JSON as a string.
+  if (!/[\\^$.*+?()[\]|{}]/.test(pattern)) return value.includes(pattern);
+  try {
+    return new RegExp(pattern).test(value);
+  } catch {
+    return value.includes(pattern);
+  }
+}
+
+function readBashCall(toolName: string, args: Record<string, unknown>): ShellLine | undefined {
+  return toolName === "Bash" ? readShellLine(String(args.command ?? "")) : undefined;
+}
+
+/** Does `rule` match this tool call? */
 export function ruleMatches(
   rule: PermissionRule,
   toolName: string,
   args: Record<string, unknown>,
+  line = readBashCall(toolName, args),
 ): boolean {
   if (rule.tool !== toolName && rule.tool !== "*") return false;
-  if (!rule.argsPattern) return true;
-  // A Bash allow-rule is narrowed to a HEAD command (e.g. `^git(\s|$)`), but a
-  // raw regex test would let a chained command smuggle a dangerous tail past a
-  // grant for its head: `git status && rm -rf /` starts with `git `, so the
-  // grant for `git status` would otherwise auto-allow the whole thing. A
-  // head-narrowed grant must only cover a SINGLE, non-dangerous command — if the
-  // candidate chains (`&&`/`||`/`;`), pipes (`| sh`), or uses substitution/
-  // redirection, refuse the match so it re-prompts. (We only gate narrowed Bash
-  // grants; a tool-wide `*`/no-pattern rule, or an explicit user `argsPattern`,
-  // is the user's own choice and untouched.)
-  if (toolName === "Bash" && rule.tool === "Bash" && rule.argsPattern.command) {
-    if (!onlyCommand(readShellLine(String(args.command ?? "")))) return false;
-  }
-  for (const [key, pattern] of Object.entries(rule.argsPattern)) {
-    const argVal = String(args[key] ?? "");
-    if (pattern instanceof RegExp) {
-      if (!pattern.test(argVal)) return false;
-    } else if (typeof pattern === "string") {
-      const looksLikeRegex = /[\\^$.*+?()[\]|{}]/.test(pattern);
-      if (looksLikeRegex) {
-        let re: RegExp;
-        try {
-          re = new RegExp(pattern);
-        } catch {
-          if (!argVal.includes(pattern)) return false;
-          continue;
-        }
-        if (!re.test(argVal)) return false;
-      } else if (!argVal.includes(pattern)) {
-        return false;
-      }
+  return Object.entries(rule.argsPattern ?? {}).every(([key, pattern]) => {
+    const value = String(args[key] ?? "");
+    const values = key === "command" && line ? commandTexts(rule, value, line) : [value];
+    return values.some((text) => patternMatches(pattern, text));
+  });
+}
+
+/** Every command of the line could be read, down to the name of its program. */
+function isLineRead({ statements, known }: ShellLine): boolean {
+  const programs = statements.flatMap(({ commands }) =>
+    commands.flatMap((command) => programWords(command).slice(0, 1)),
+  );
+  return known === "all" && programs.every((word) => !word.variable && word.expandsAt < 0);
+}
+
+/**
+ * The decision of the first rule that matches this call, if any. Shared by the
+ * {@link PermissionClassifier} (project/user rules) and
+ * {@link InteractiveApprovalBackend}'s session cache so the two never diverge on
+ * what "the same operation" means.
+ */
+function decideByRules(
+  rules: readonly PermissionRule[],
+  toolName: string,
+  args: Record<string, unknown>,
+): PermissionDecision | undefined {
+  const line = readBashCall(toolName, args);
+  const unread = !!line && !isLineRead(line);
+  let mayApply = false;
+  for (const rule of rules) {
+    if (ruleMatches(rule, toolName, args, line)) {
+      return mayApply ? strictestDecision("ask", rule.decision) : rule.decision;
+    }
+    // Part of the command could not be read, and this rule may be about that part.
+    if (unread && rule.decision !== "allow" && ["Bash", "*"].includes(rule.tool)) {
+      mayApply ||= rule.argsPattern?.command !== undefined;
     }
   }
-  return true;
+  return mayApply ? "ask" : undefined;
 }
 
 /**
@@ -1090,11 +1134,8 @@ export class PermissionClassifier {
     if (mode === "bypassPermissions" && !onceOnly) return "allow";
 
     // Check explicit rules (ordered by specificity)
-    for (const rule of this.rules) {
-      if (this.matchesRule(rule, toolName, args)) {
-        return rule.decision;
-      }
-    }
+    const explicit = this.ruleDecision(toolName, args);
+    if (explicit) return explicit;
 
     if (hostApproval && ["default", "auto", "acceptEdits"].includes(mode)) return "allow";
 
@@ -1130,7 +1171,7 @@ export class PermissionClassifier {
 
   /** The decision of the first explicit rule matching this call, if any. */
   ruleDecision(toolName: string, args: Record<string, unknown>): PermissionDecision | undefined {
-    return this.rules.find((rule) => this.matchesRule(rule, toolName, args))?.decision;
+    return decideByRules(this.rules, toolName, args);
   }
 
   async handleAsk(
@@ -1286,17 +1327,6 @@ export class PermissionClassifier {
       return this.denialTracker.getWarningMessage(toolName);
     }
     return undefined;
-  }
-
-  private matchesRule(
-    rule: PermissionRule,
-    toolName: string,
-    args: Record<string, unknown>,
-  ): boolean {
-    // Delegate to the shared matcher so the classifier and the session cache
-    // agree on rule semantics (the JSON-string-vs-RegExp handling, the head-
-    // command narrowing for Bash, etc.).
-    return ruleMatches(rule, toolName, args);
   }
 
   private assessRisk(toolName: string, args: Record<string, unknown>): "low" | "medium" | "high" {

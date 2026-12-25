@@ -852,6 +852,30 @@ describe("SessionToolHost session-scoped approvals", () => {
     expect(ruled.record).toEqual(["ActA:"]);
   });
 
+  test("a deny or ask rule about a shell command holds in a longer line, as natively", async () => {
+    const about = (command: string, decision: "deny" | "ask") => ({
+      tool: "Bash",
+      argsPattern: { command },
+      decision,
+    });
+    const { asked, call, record } = makeHost({
+      answers: [{ approved: false }],
+      rules: [
+        about("^cat \\.env$", "deny"),
+        about("^git push", "ask"),
+        { tool: "Bash", decision: "allow" as const },
+      ],
+    });
+    for (const command of ["cat .env | head", "pwd && cat .env", "cat .env 2>/dev/null"]) {
+      expect((await call("Bash", { command })).isError).toBe(true);
+    }
+    expect(asked).toEqual([]);
+    expect((await call("Bash", { command: "git add . && git push" })).isError).toBe(true);
+    expect(asked.map(({ args }) => args.command)).toEqual(["git add . && git push"]);
+    await call("Bash", { command: "ls | head" });
+    expect(record).toEqual(["Bash:ls | head"]);
+  });
+
   test("a new session, and a session reopened after it ended, start clean", async () => {
     const asked: ApprovalRequest[] = [];
     const first = makeHost({ sessionId: "sess-one", answers: [FOR_SESSION], asked });
