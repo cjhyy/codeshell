@@ -357,6 +357,12 @@ including `form.submit()` calls, cannot navigate or send form data to a server.
 This does not grant same-origin access, popups or top-level navigation. A submit
 handler still needs `preventDefault()` when it performs a local application action.
 
+The workbench page itself carries `frame-src 'self' blob: data:` from every Host
+that serves it, because a framed page's own CSP does not cover where its frame
+goes next. A Web Panel can reload, use hash routes and offer Blob/data exports,
+but links, redirects, scripts and forms cannot take its frame to another address.
+The workbench says so and offers Reload. Open web pages with `external.open`.
+
 ## Validation and release status
 
 The API 14 implementation is complete in the published 0.9.11 release. Local

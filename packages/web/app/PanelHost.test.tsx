@@ -1049,6 +1049,20 @@ test("a confirmation with unreadable sections is never offered for approval", as
   }
 });
 
+test("the page says why the browser stopped a Panel from opening another address", async () => {
+  const view = await fixture();
+  await view.ready();
+  const violation = (effectiveDirective: string) =>
+    act(async () => {
+      document.dispatchEvent({ type: "securitypolicyviolation", effectiveDirective } as never);
+      await flushMicrotasks();
+    });
+  await violation("img-src");
+  expect(text(view.tree)).not.toContain("已拦下");
+  await violation("frame-src");
+  expect(text(view.tree)).toContain("面板想打开其他网址，已拦下");
+});
+
 test("failed host confirmation can be retried and cancelling explicitly denies the server request", async () => {
   let failing = true;
   const view = await fixture({

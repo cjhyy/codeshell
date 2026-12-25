@@ -58,6 +58,10 @@ const messages = {
     "Reconnect the workbench before sending a panel task.",
   ],
   panelReadOnly: ["当前对话为只读，无法发送面板任务。", "This conversation is read-only."],
+  panelAddressRefused: [
+    "面板想打开其他网址，已拦下。如果面板没有显示，请点「重新加载」。",
+    "The Panel tried to open another address and was stopped. If it is no longer shown, choose Reload.",
+  ],
   panelConfirmOperation: ["确认面板操作", "Confirm a Panel operation"],
   panelConfirmRun: ["确认执行", "Approve"],
   panelConfirming: ["正在确认…", "Confirming…"],

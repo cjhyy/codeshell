@@ -1085,6 +1085,17 @@ export function PanelHost({
     );
   }, [busy, prepared, panelLocale, theme]);
 
+  // This page's frame policy keeps a Panel on its own files. Some browsers then
+  // leave their own error page in the frame, so say what happened.
+  React.useEffect(() => {
+    const refused = (event: SecurityPolicyViolationEvent) => {
+      if (event.effectiveDirective === "frame-src")
+        setNotice(workbenchText(panelLanguage, "panelAddressRefused"));
+    };
+    document.addEventListener("securitypolicyviolation", refused);
+    return () => document.removeEventListener("securitypolicyviolation", refused);
+  }, [panelLanguage]);
+
   return (
     <section
       className={`panel-host${confirmation?.directory ? " panel-host-picking" : ""}${
