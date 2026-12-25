@@ -26,8 +26,10 @@ const WITHIN: Record<PermissionMode, readonly PermissionMode[]> = {
 export function continuationPermission(run: PermissionMode, session: PermissionMode) {
   if (WITHIN[session].includes(run)) return run;
   if (WITHIN[run].includes(session)) return session;
-  // Neither contains the other: keep a mode that never asks for more, else ask.
-  return [run, session].find((mode) => mode === "dontAsk" || mode === "plan") ?? "default";
+  // Neither contains the other: keep a mode that never asks for more, plan mode first, else ask.
+  return (
+    (["plan", "dontAsk"] as const).find((mode) => mode === run || mode === session) ?? "default"
+  );
 }
 
 export class ProfilePermissionCeilingError extends Error {

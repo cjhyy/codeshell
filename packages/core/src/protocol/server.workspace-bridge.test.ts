@@ -355,7 +355,7 @@ describe("AgentServer workspace bridge", () => {
     const engine = createFakeEngine({
       // Preserve the optional-capability fallbacks exercised by this fixture.
       dispose: undefined,
-      getPermissionMode: undefined,
+      getConfig: undefined,
       getSessionManager: undefined,
 
       isHeadless: () => false,
@@ -533,7 +533,7 @@ describe("AgentServer workspace bridge", () => {
   test("agent/migrateSessionMainRoot reports a resident owner error as failed", async () => {
     const engine = createFakeEngine({
       // Preserve the optional-capability fallbacks exercised by this fixture.
-      getPermissionMode: undefined,
+      getConfig: undefined,
       getSessionManager: undefined,
 
       isHeadless: () => false,

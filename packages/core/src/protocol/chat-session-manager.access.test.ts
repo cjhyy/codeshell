@@ -19,7 +19,7 @@ function fixture(dispose?: () => Promise<void>) {
     engineFactory() {
       const engine = createFakeEngine({
         // Preserve the optional-capability fallbacks exercised by this fixture.
-        getPermissionMode: undefined,
+        getConfig: undefined,
         getSessionManager: undefined,
         prepareSessionCloseFinalization: undefined,
         restoreSessionModel: undefined,
