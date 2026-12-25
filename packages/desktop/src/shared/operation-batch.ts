@@ -13,4 +13,8 @@ export interface OperationBatchInput {
 export interface OperationBatchOptions {
   connections: { id: string; label: string }[];
 }
-export type OperationBatchResult = { status: "cancelled" } | { status: "started"; count: number };
+/** `unsupported`: the Session is in a mode that never asks, so no item could be approved. */
+export type OperationBatchResult =
+  | { status: "cancelled" }
+  | { status: "unsupported" }
+  | { status: "started"; count: number };

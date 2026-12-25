@@ -12,7 +12,13 @@ import {
 } from "../../../server/src/panels/execution-gate.js";
 import { PANEL_APP_API_VERSION } from "../shared/panel-apps.js";
 import { claimPanelHostOwnerForRun } from "./panel-host-routing.js";
-import { parseExternalRuntimeModelKey } from "@cjhyy/code-shell-core/browser/session";
+import { admittedRunFields, type AdmitRun } from "./run-admission-client.js";
+import {
+  isExternalRuntimeModelKey,
+  parseExternalRuntimeModelKey,
+} from "@cjhyy/code-shell-core/browser/session";
+import { externalPermissionMode } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
+import { admitRunSettings } from "@cjhyy/code-shell-host/session-v2";
 
 // Run the actual bridge methods without Electron startup. Window identities,
 // protocol selection and worker transport are explicit adapters; the binding,
@@ -131,7 +137,10 @@ async function fixture() {
     structuredClone,
     isDeepStrictEqual,
     randomUUID,
+    isExternalRuntimeModelKey,
     parseExternalRuntimeModelKey,
+    externalPermissionMode,
+    admittedRunFields,
     claimPanelHostOwnerForRun,
     panelExecutionGate: gate,
     panelExecutionProject,
@@ -142,6 +151,13 @@ async function fixture() {
     isWorkspaceTrusted: () => true,
     isPanelAppBound: () => bound,
     getAgentBridge: () => agent,
+    // A new Session: it runs with what its window shows.
+    admitRun: (async ({ version, requested }) => {
+      const session = { state: "created" as const };
+      const decided = admitRunSettings({ session, version, requested, defaults: { user: {} } });
+      if (decided.kind !== "admitted") throw new Error(decided.kind);
+      return { admission: decided.admission, assertCurrent: async () => {} };
+    }) satisfies AdmitRun,
   };
   bridge.guests = new Map();
   bridge.windowSourceListeners = new Map();
@@ -362,6 +378,7 @@ describe("Panel App standalone window authority", () => {
     expect(await f.bridge.submitPrompt(derived, { prompt: "run" })).toMatchObject({
       accepted: true,
     });
+    await new Promise((resolve) => setTimeout(resolve, 0));
     expect(f.claims).toEqual([["session-1", f.main.webContents.id]]);
     expect(f.runs[0]![1]).toMatchObject({ sessionId: "session-1", model: "updated-model" });
     await expect(
@@ -423,7 +440,6 @@ describe("Panel App standalone window authority", () => {
       ...f.input,
       modelKey: "codex/gpt-5.6-sol",
       permissionMode: "acceptEdits",
-      planMode: true,
     });
     await f.bridge.bindWindowGuest(f.detached.id, f.dock.id);
     const derived = f.bridge.guests.get(f.detached.id);
@@ -436,7 +452,7 @@ describe("Panel App standalone window authority", () => {
     expect(ensured[0]).toMatchObject({
       sessionId: "session-1",
       permissionMode: "acceptEdits",
-      planMode: true,
+      planMode: false,
       modelKey: "codex/gpt-5.6-sol",
       cwd: "/project/worktree",
       mainRoot: "/project",

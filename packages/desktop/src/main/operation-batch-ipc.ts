@@ -18,6 +18,7 @@ import {
   type DesktopOperationBatchAuthorityResult,
 } from "@cjhyy/code-shell-core/internal";
 import type { ResolvedRendererConfigurationTarget } from "./renderer-configuration-authority.js";
+import { nativeHostRunFields, type AdmitRun } from "./run-admission-client.js";
 import type { OperationBatchResult } from "../shared/operation-batch.js";
 
 interface BatchBridge {
@@ -51,6 +52,7 @@ interface Deps {
   trustedSync(cwd: string): boolean;
   authorityRevision(): string;
   isSessionRunning(sessionId: string): boolean;
+  admitRun: AdmitRun;
   withCaller?<T>(event: IpcMainInvokeEvent, work: () => T): T;
   captureClient(): OperationClient;
   connections(cwd: string): CredentialMetadata[] | Promise<CredentialMetadata[]>;
@@ -302,6 +304,16 @@ export function registerOperationBatchIpc(deps: Deps): () => Promise<void> {
         )
           throw new Error("Batch project, owner, Profile or account authority changed");
       };
+      // Every item asks, however much the Session allows. One that never asks has no batch.
+      const settings = await deps.admitRun({
+        sessionId,
+        version: 3,
+        requested: {},
+        hostMode: "default",
+        continues: true,
+      });
+      const fields = nativeHostRunFields(settings.admission);
+      if (fields.permissionMode !== "default") return { status: "unsupported" };
       assertCurrent();
       const response = await deps.confirm(window, {
         type: "warning",
@@ -322,6 +334,7 @@ export function registerOperationBatchIpc(deps: Deps): () => Promise<void> {
         throw new Error("Session started while Native confirmation was open");
       assertCurrent();
       await refresh();
+      await settings.assertCurrent();
       assertCurrent();
       const token = randomUUID(),
         origin = randomUUID();
@@ -374,6 +387,7 @@ export function registerOperationBatchIpc(deps: Deps): () => Promise<void> {
             disableGoal: true,
             task: `执行用户在 Native 确认的固定 GitHub Issue 清单。按顺序通过 LinkAction 创建，每项 verified 后再下一项；错误或未知立即停止。不得修改参数、替换连接或增加项。connectionId=${connection.id}\n${JSON.stringify(items)}`,
             displayText: `已批准创建 ${items.length} 项 GitHub Issue（固定清单）`,
+            ...fields,
           },
           token,
           () => {
