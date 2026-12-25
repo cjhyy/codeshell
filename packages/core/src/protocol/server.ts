@@ -158,6 +158,7 @@ import {
   settleObjectHostReply,
   type HostLoopbackFailure,
 } from "./host-loopback-result.js";
+import { browserActionBridge, type BrowserActionRequest } from "./browser-action.js";
 import { CLIENT_TOOLS_CLOSED, type ClientToolGrant } from "./client-tool-contract.js";
 import { ServerClientTools, type PreparedClientTools } from "./client-tools-server.js";
 import {
@@ -3717,56 +3718,15 @@ export class AgentServer {
     sessionId: string,
     scope?: ChildHostScope,
   ): import("../tool-system/browser-bridge.js").BrowserBridge {
-    const bridge = (
-      activityId?: string,
-    ): import("../tool-system/browser-bridge.js").BrowserBridge => {
-      const call = (action: string, payload: Record<string, unknown>): Promise<any> =>
-        this.requestBrowserActionForSession(
-          session,
-          sessionId,
-          action,
-          { ...payload, activityId },
-          scope,
-        );
-      return {
-        forActivity: bridge,
-        requestHumanTakeover: (takeoverId, reason) =>
-          call("requestTakeover", { takeoverId, reason }),
-        takeoverStatus: (takeoverId, timeoutMs, cancelTakeover) =>
-          call("takeoverStatus", { takeoverId, timeoutMs, cancelTakeover }),
-        resumeControl: () => call("resumeControl", {}),
-        inspect: (inspect) => call("inspect", { inspect }),
-        snapshot: () => call("snapshot", {}),
-        click: (ref, downloadId) => call("click", { ref, downloadId }),
-        type: (ref, text) => call("type", { ref, text }),
-        navigate: (url, options) => call("navigate", { url, show: options?.show }),
-        scroll: (dir, amount) => call("scroll", { dir, amount }),
-        readContent: (options) => call("readContent", { ...(options ?? {}) }),
-        extractLinks: () => call("extractLinks", {}),
-        waitForLoad: (timeoutMs, condition) => call("waitForLoad", { timeoutMs, condition }),
-        hover: (ref) => call("hover", { ref }),
-        selectOption: (ref, value) => call("selectOption", { ref, value }),
-        upload: (ref) => call("upload", { ref }),
-        download: (ref, downloadId) => call("download", { ref, downloadId }),
-        downloadStatus: (downloadId, timeoutMs, cancelDownload) =>
-          call("downloadStatus", { downloadId, timeoutMs, cancelDownload }),
-        insertText: (ref, text) => call("insertText", { ref, text }),
-        respondToDialog: (ref, accept, text) => call("respondToDialog", { ref, accept, text }),
-        pressKey: (key, ref) => call("pressKey", { key, ref }),
-        fetchImages: (refs) => call("fetchImages", { refs }),
-        screenshot: (ref) => call("screenshot", { ref }),
-        listTabs: () => call("listTabs", {}),
-        switchTab: (tabId) => call("switchTab", { tabId }),
-      };
-    };
-    return bridge();
+    return browserActionBridge((request) =>
+      this.requestBrowserActionForSession(session, sessionId, request, scope),
+    );
   }
 
   private requestBrowserActionForSession(
     session: import("./chat-session.js").ChatSession,
     sessionId: string,
-    action: string,
-    payload: Record<string, unknown>,
+    request: BrowserActionRequest,
     scope?: ChildHostScope,
   ): Promise<any> {
     const failure = scope?.failure();
@@ -3803,8 +3763,8 @@ export class AgentServer {
           : {}),
         request: {
           toolName: "__browser_action__",
-          args: { action, ...payload },
-          description: `browser:${action}`,
+          args: request,
+          description: `browser:${request.action}`,
           riskLevel: "low" as const,
         },
       });

@@ -1216,6 +1216,12 @@ export class AgentBridge implements PetStateBridge {
             ok: false,
             detail: "browser action missing sessionId",
           });
+        } else if (!parsed.request) {
+          resultJson = JSON.stringify({
+            ok: false,
+            code: "INVALID_ARGS",
+            detail: `invalid browser request: ${parsed.invalid}`,
+          });
         } else {
           resultJson = await dispatchInteractiveBrowserRuntimeAction(
             parsed.sessionId,

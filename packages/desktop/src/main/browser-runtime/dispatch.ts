@@ -10,9 +10,9 @@ import { isSessionWideStop } from "../run-stop-signals.js";
 
 import { browserTakeovers } from "./takeover.js";
 import { openTakeoverTarget } from "./takeover-target.js";
-import { browserActionBridge } from "../../shared/browser-action-bridge.js";
 import type { ChildBrowserHost } from "../browser-driver/intercept.js";
 import type { BrowserBridge, BrowserTab } from "@cjhyy/code-shell-core";
+import { browserActionBridge } from "@cjhyy/code-shell-core/internal";
 import {
   dispatchBrowserBridgeAction,
   type BrowserActionRequest,
