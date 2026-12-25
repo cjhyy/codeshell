@@ -1,7 +1,7 @@
 import { describe, it, expect } from "bun:test";
 import { classifyBashCommand } from "../permission.js";
 
-// Regression: an unclosed quote made scanShellCommand stop recognizing
+// Regression: an unclosed quote made the classifier stop recognizing
 // separators/metacharacters partway through, so a command with a dangling
 // quote could be misclassified as safe. We now flag unbalanced quotes as
 // dangerous.

@@ -67,7 +67,6 @@ const LEGACY_MAX_LINES: Record<string, number> = {
   "packages/server/src/links/service.ts": 2_500,
   "packages/host/src/services/external-rooms/room-manager.ts": 2_500,
   "packages/desktop/src/renderer/settings/AdvancedSections.tsx": 2_500,
-  "packages/core/src/tool-system/permission.ts": 2_500,
   "packages/tui/src/render/ink.tsx": 2_500,
   "packages/core/src/tool-system/mcp-manager.ts": 2_500,
   "packages/desktop/src/renderer/settings/McpSection.tsx": 2_500,

@@ -820,7 +820,7 @@ describe("SessionToolHost session-scoped approvals", () => {
   });
 
   test("a session grant for a shell command covers its head command only, as natively", async () => {
-    const { asked, call } = makeHost({ answers: [FOR_SESSION, ONCE, ONCE] });
+    const { asked, call } = makeHost({ answers: [FOR_SESSION, ONCE, ONCE, ONCE] });
     await call("Bash", { command: "git status" });
     await call("Bash", { command: "git log" });
     expect(asked).toHaveLength(1);
@@ -829,6 +829,9 @@ describe("SessionToolHost session-scoped approvals", () => {
     // A chained tail cannot ride the grant for its head.
     await call("Bash", { command: "git status && rm -rf build" });
     expect(asked).toHaveLength(3);
+    // Nor can what destroys work with the granted program.
+    await call("Bash", { command: "git reset --hard" });
+    expect(asked).toHaveLength(4);
   });
 
   test("a denied tool is not unlocked, and a deny rule is never asked about", async () => {
@@ -850,6 +853,30 @@ describe("SessionToolHost session-scoped approvals", () => {
     expect((await ruled.call("ActB")).isError).toBe(true);
     expect(ruled.asked.map((request) => request.toolName)).toEqual(["ActA"]);
     expect(ruled.record).toEqual(["ActA:"]);
+  });
+
+  test("a deny or ask rule about a shell command holds in a longer line, as natively", async () => {
+    const about = (command: string, decision: "deny" | "ask") => ({
+      tool: "Bash",
+      argsPattern: { command },
+      decision,
+    });
+    const { asked, call, record } = makeHost({
+      answers: [{ approved: false }],
+      rules: [
+        about("^cat \\.env$", "deny"),
+        about("^git push", "ask"),
+        { tool: "Bash", decision: "allow" as const },
+      ],
+    });
+    for (const command of ["cat .env | head", "pwd && cat .env", "cat .env 2>/dev/null"]) {
+      expect((await call("Bash", { command })).isError).toBe(true);
+    }
+    expect(asked).toEqual([]);
+    expect((await call("Bash", { command: "git add . && git push" })).isError).toBe(true);
+    expect(asked.map(({ args }) => args.command)).toEqual(["git add . && git push"]);
+    await call("Bash", { command: "ls | head" });
+    expect(record).toEqual(["Bash:ls | head"]);
   });
 
   test("a new session, and a session reopened after it ended, start clean", async () => {

@@ -18,6 +18,8 @@ breaking.
 
 - Desktop, paired phones and Hub share a persistent queue for each work session. You can see pending messages after reconnecting. Messages with an unknown outcome stay on hold until you check them.
 - Desktop, phone and Hub submit messages the same way. A message is confirmed as soon as the session accepts it, and messages to one session arrive in the order they were sent.
+- In the modes that ask before shell commands, a command runs without a question only when CodeShell understands all of it and it only reads. Anything else asks, and is refused in plan mode. That now includes package manager queries such as `npm view` and `pnpm list`, because they follow the settings of the project you are in. Reading commands with comments or on several lines no longer ask.
+- "Always allow" on a shell command covers the same program but not its dangerous uses. After allowing `rm build.log` or `git commit`, deleting a folder, a forced push or a hard reset still asks. Rules you wrote yourself are not limited.
 
 ### Fixed
 
@@ -67,6 +69,7 @@ breaking.
 - Computer use can now control password managers and read what they copy to the clipboard. That content may be sent to the model provider. Terminals, system security prompts, and CodeShell while it waits for an approval stay off limits.
 - When computer use does refuse a call, the reason now says what happened and whether to retry, so the agent continues instead of stopping to ask about settings.
 - Computer use no longer loses text it types into Chrome while another application is in front.
+- Your deny and ask rules for shell commands also apply when the command stands in a longer line: after `&&`, in a pipe or with its output redirected. When part of a line cannot be read, such a rule makes CodeShell ask.
 
 ### Changed
 

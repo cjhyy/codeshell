@@ -21,6 +21,14 @@ const nonReadCommands = [
   "pnpm audit --fix=true",
   "yarn audit --fix",
   "yarn audit --fix=true",
+  // Even a query follows the repository's registry settings and runs its hooks.
+  "npm audit",
+  "npm audit --json",
+  "npm audit --audit-level=high",
+  "npm audit --omit dev",
+  "pnpm audit --json",
+  "yarn audit --json",
+  "npm ls --depth=0 --json",
 ];
 
 describe("Bash search and audit argument gating", () => {
@@ -42,13 +50,6 @@ describe("Bash search and audit argument gating", () => {
     "rg -e 'one|two' README.md",
     "ls | rg needle",
     "grep -nE 'one|two' README.md",
-    "npm audit",
-    "npm audit --json",
-    "npm audit --audit-level=high",
-    "npm audit --omit dev",
-    "pnpm audit --json",
-    "yarn audit --json",
-    "npm ls --depth=0 --json",
   ])("preserves a read-only invocation: %s", (command) => {
     expect(classifyBashCommand(command)).toBe("safe-read");
     expect(new PermissionClassifier([], "default").classify("Bash", { command })).toBe("allow");
