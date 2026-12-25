@@ -16,8 +16,13 @@ export const NOTICE_TOOL_KINDS: ReadonlySet<string> = new Set([
 export interface PetNoticeTurnGate {
   /** Whether an IM conversation is one of the owner's allowlisted targets. */
   isOwnerConversation(channel: string, target: string): boolean | Promise<boolean>;
-  /** A Mimi turn starts in `sessionId`; `owner`: it is the owner's. */
-  begin(sessionId: string, owner: boolean, current?: () => Promise<boolean>): void | Promise<void>;
+  /** A Mimi turn starts in `sessionId`; `owner`: it is the owner's, `chat`: written in an IM chat. */
+  begin(
+    sessionId: string,
+    owner: boolean,
+    current?: () => Promise<boolean>,
+    chat?: boolean,
+  ): void | Promise<void>;
   /** That turn ended (however it ended). */
   end(sessionId: string): void | Promise<void>;
 }
@@ -58,9 +63,9 @@ export async function isNoticeOwnerTurn(
  */
 export async function withNoticeTurn<T>(
   gate: PetNoticeTurnGate | undefined,
+  command: ChatCommand,
   params: Record<string, unknown>,
   run: () => Promise<T>,
-  current?: () => Promise<boolean>,
 ): Promise<T> {
   const sessionId = typeof params.sessionId === "string" ? params.sessionId : undefined;
   if (!gate || !sessionId) return run();
@@ -70,7 +75,8 @@ export async function withNoticeTurn<T>(
     await gate.begin(
       sessionId,
       kinds.some((kind) => NOTICE_TOOL_KINDS.has(kind as string)),
-      current,
+      () => isNoticeOwnerTurn(command, gate),
+      command.source?.kind === "im-gateway",
     );
     return await run();
   } finally {

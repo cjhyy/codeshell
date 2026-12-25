@@ -859,7 +859,7 @@ export const workbenchMessages = {
   mimiUnauthorized: ["没有发送权限", "No permission to send"],
   mimiRejected: ["对方拒收", "Recipient refused"],
   mimiExpired: ["等待太久，已放弃", "Delivery timed out"],
-  mimiRevoked: ["已被撤回", "Recalled"],
+  mimiRevoked: ["已取消发送", "Sending was cancelled"],
   mimiUnconfirmed: ["没能确认送达", "Delivery unconfirmed"],
   mimiUnknownReason: ["原因不明", "Unknown reason"],
   mimiResent: ["已补发到{channel} · {time}", "Resent to {channel} · {time}"],

@@ -1,6 +1,7 @@
 import { isExternalRuntimeModelKey } from "@cjhyy/code-shell-core/browser/session";
 import { isPermissionMode } from "@cjhyy/code-shell-core/session-v2";
 import type { RunAdmission } from "@cjhyy/code-shell-host/session-v2";
+import type { OwnerRunFields } from "@cjhyy/code-shell-pet/host";
 import type { CallShellBusiness } from "../shared/shell-business-contracts.js";
 import type { RunAdmissionRequest } from "./desktop-host/session-run-admission.js";
 
@@ -29,6 +30,27 @@ export function nativeHostRunFields(admission: RunAdmission, pin?: string) {
     planMode: admission.planMode,
     ...(model && { model }),
     ...(admission.effort && { effort: admission.effort }),
+  };
+}
+
+/**
+ * A native Session's own permission, for a message its verified owner wrote in
+ * a chat. Read when the message is sent; one that cannot be read asks.
+ */
+export function ownerRunFieldsThrough(admit: AdmitRun): OwnerRunFields {
+  return async (sessionId) => {
+    try {
+      const { admission } = await admit({
+        sessionId,
+        version: 3,
+        requested: {},
+        hostMode: "bypassPermissions",
+        continues: true,
+      });
+      return { permissionMode: admission.permissionMode };
+    } catch {
+      return { permissionMode: "default" };
+    }
   };
 }
 

@@ -13,8 +13,13 @@ export interface GoalDriver {
   continues?: true;
 }
 
+/** When this process wrote its own records, so a clock change cannot disown them. */
+const writtenHere = new Set<number>();
+
 export function currentGoalDriver(continues = false): GoalDriver {
-  return { pid: process.pid, atMs: Date.now(), ...(continues ? { continues } : {}) };
+  const atMs = Date.now();
+  writtenHere.add(atMs);
+  return { pid: process.pid, atMs, ...(continues ? { continues } : {}) };
 }
 
 export function decodeGoalDriver(value: unknown): GoalDriver | undefined {
@@ -28,6 +33,7 @@ export function decodeGoalDriver(value: unknown): GoalDriver | undefined {
 /** False only when the process is proven gone: a missing record, a reboot or a dead pid. */
 export function goalDriverAlive(driver: GoalDriver | undefined): boolean {
   if (!driver) return false;
+  if (driver.pid === process.pid && writtenHere.has(driver.atMs)) return true;
   // After a reboot the pid may belong to an unrelated process.
   if (driver.atMs < Date.now() - uptime() * 1_000 - 5_000) return false;
   try {

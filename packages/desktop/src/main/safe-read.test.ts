@@ -110,6 +110,21 @@ describe("assertCodeShellMarkdownPath", () => {
     expect(() => assertCodeShellMarkdownPath(linkedFile)).not.toThrow();
   });
 
+  test("accepts an .agents/skills symlink that resolves into .claude/skills (skills shared with Claude Code)", () => {
+    seedFile("proj", ".claude", "skills", "s", "SKILL.md");
+    mkdirSync(path.join(root, "proj", ".agents", "skills"), { recursive: true });
+    symlinkSync("../../.claude/skills/s", path.join(root, "proj", ".agents", "skills", "s"), "dir");
+    const linkedFile = path.join(root, "proj", ".agents", "skills", "s", "SKILL.md");
+    expect(() => assertCodeShellMarkdownPath(linkedFile)).toThrow("unlisted");
+    rememberCodeShellMarkdownPath(linkedFile);
+    expect(() => assertCodeShellMarkdownPath(linkedFile)).not.toThrow();
+  });
+
+  test("rejects .claude files outside its skills dir", () => {
+    const other = seedFile("proj", ".claude", "projects", "memory.md");
+    expect(() => rememberCodeShellMarkdownPath(other)).toThrow("outside .code-shell");
+  });
+
   test("rejects a .code-shell symlink that resolves outside both roots", () => {
     const outside = path.join(root, "outside");
     mkdirSync(outside, { recursive: true });
@@ -117,8 +132,6 @@ describe("assertCodeShellMarkdownPath", () => {
     const linkParent = path.join(root, "home", ".code-shell", "skills");
     mkdirSync(linkParent, { recursive: true });
     symlinkSync(outside, path.join(linkParent, "s"), "dir");
-    expect(() =>
-      assertCodeShellMarkdownPath(path.join(linkParent, "s", "SKILL.md")),
-    ).toThrow();
+    expect(() => assertCodeShellMarkdownPath(path.join(linkParent, "s", "SKILL.md"))).toThrow();
   });
 });

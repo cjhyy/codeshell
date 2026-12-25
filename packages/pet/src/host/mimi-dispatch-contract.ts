@@ -68,6 +68,7 @@ export interface MimiNativeMethods {
     sessionId: string,
     allowed: boolean,
     token: string,
+    chat?: boolean,
   ): ReturnType<NativeMimiServices["noticeTurns"]["begin"]>;
   gateEnd(
     sessionId: string,

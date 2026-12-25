@@ -39,7 +39,9 @@ interface Calls {
   revealed: string[];
 }
 
-function harness(options: { imAccepted?: boolean } = {}) {
+function harness(
+  options: { imAccepted?: boolean; enqueue?: () => Promise<void>; withdrawn?: string[] } = {},
+) {
   const clock = { now: NOON };
   const ledger = new PetNoticeLedger({ path: join(dir, "notices.json"), now: () => clock.now });
   const im: Array<{ body: string; nonDirect?: string }> = [];
@@ -57,10 +59,15 @@ function harness(options: { imAccepted?: boolean } = {}) {
       desktop: (_notice, body) => desktop.push(body),
       im: async (_channel, _target, body, _key, payload): Promise<NoticeImSendResult> => {
         im.push({ body, ...(payload.nonDirectBody ? { nonDirect: payload.nonDirectBody } : {}) });
+        if (options.enqueue) {
+          await options.enqueue();
+          return { accepted: true, enqueued: true };
+        }
         return options.imAccepted === false
           ? { accepted: false, error: "offline" }
           : { accepted: true };
       },
+      revoke: async (key) => void options.withdrawn?.push(key),
     },
     log: () => {},
   });
@@ -119,11 +126,11 @@ function harness(options: { imAccepted?: boolean } = {}) {
     actions: Partial<NoticeActionsInput> & Pick<NoticeActionsInput, "family">,
     patch: Partial<NoticeSubmission> = {},
   ): Promise<string> {
-    seq += 1;
+    const dedupeKey = `notice-${++seq}`;
     await router.submit({
       kind: actions.family === "open" ? "session.done" : "session.blocked",
       priority: "P0",
-      dedupeKey: `notice-${seq}`,
+      dedupeKey,
       sessionId: "work-1",
       ruleIds: ["rule-1"],
       facts: { title: "登录页", question: "用哪个方案？" },
@@ -134,7 +141,7 @@ function harness(options: { imAccepted?: boolean } = {}) {
       ...patch,
     });
     await ledger.load();
-    return ledger.byDedupeKey(`notice-${seq}`)!.actions!.code;
+    return ledger.byDedupeKey(dedupeKey)!.actions!.code;
   }
   return { clock, ledger, router, im, desktop, calls, state, run, notify };
 }
@@ -217,6 +224,38 @@ describe("arming a notice", () => {
     h.clock.now += 2 * HOUR;
     expect(await h.router.openActionItems("wechat")).toEqual([]);
     expect(await h.run(result, "open")).toContain("已过期");
+  });
+
+  test("a result still being sent is delivered when another notice about its Session follows", async () => {
+    // 2026-12-24: a task's rewritten closure was recorded 10 ms after the result
+    // of a later run, and withdrew that newer result before WeChat got it.
+    const gate = Promise.withResolvers<void>();
+    const withdrawn: string[] = [];
+    const h = harness({ enqueue: () => gate.promise, withdrawn });
+    const first = h.notify({ family: "open" }, { body: "补充核查" });
+    while (h.im.length < 1) await new Promise((resolve) => setTimeout(resolve, 1));
+    const second = h.notify({ family: "open" }, { body: "主任务" });
+    while (h.im.length < 2) await new Promise((resolve) => setTimeout(resolve, 1));
+    gate.resolve();
+    const [older, newer] = await Promise.all([first, second]);
+    expect(withdrawn).toEqual([]);
+    expect(h.ledger.byActionCode(older)!.delivery!.status).toBe("enqueued");
+    expect(h.ledger.byActionCode(newer)!.delivery!.status).toBe("enqueued");
+    // Only the newest one is still what a plain reply opens.
+    expect(h.ledger.byActionCode(older)!.actions!.closedAt).toBe(NOON);
+    expect(h.ledger.byActionCode(newer)!.actions!.closedAt).toBeUndefined();
+  });
+
+  test("a failure still waiting in the outbox is withdrawn once its Session has a newer notice", async () => {
+    const withdrawn: string[] = [];
+    const h = harness({ enqueue: async () => {}, withdrawn });
+    const failure = await h.notify({ family: "failure", retry: true }, { kind: "session.failed" });
+    await h.notify({ family: "open" });
+    expect(withdrawn).toHaveLength(1);
+    expect(h.ledger.byActionCode(failure)!.delivery).toMatchObject({
+      status: "revoked",
+      error: "superseded",
+    });
   });
 
   test("an item not delivered yet is not open in any chat", async () => {

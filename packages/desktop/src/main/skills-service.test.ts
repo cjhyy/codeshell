@@ -4,7 +4,12 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { invalidateSkillCache } from "@cjhyy/code-shell-core";
-import { listSkills, uninstallListedSkill, uninstallSkill } from "./skills-service.js";
+import {
+  listSkills,
+  readSkillBody,
+  uninstallListedSkill,
+  uninstallSkill,
+} from "./skills-service.js";
 
 function writeSkill(root: string, name: string): void {
   const dir = join(root, ".code-shell", "skills", name);
@@ -60,6 +65,36 @@ describe("skills-service listSkills", () => {
         listSkills(cwd, { includeDisabled: true }).map((skill) => [skill.name, skill.enabled]),
       ),
     ).toEqual({ alpha: true, beta: false });
+  });
+
+  test("a skill linked outside the readable roots is skipped without hiding the others", async () => {
+    const outside = mkdtempSync(join(tmpdir(), "cs-desktop-skills-elsewhere-"));
+    try {
+      writeFileSync(join(outside, "SKILL.md"), "---\nname: linked\n---\nbody\n", "utf8");
+      const linked = join(cwd, ".code-shell", "skills", "linked");
+      symlinkSync(outside, linked);
+      invalidateSkillCache();
+
+      expect(
+        listSkills(cwd, { includeDisabled: true })
+          .map((s) => s.name)
+          .sort(),
+      ).toEqual(["alpha", "beta"]);
+      await expect(readSkillBody(join(linked, "SKILL.md"))).rejects.toThrow("refusing to read");
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  test("a SKILL.md that cannot be read as a file does not hide the others", () => {
+    mkdirSync(join(cwd, ".code-shell", "skills", "broken", "SKILL.md"), { recursive: true });
+    invalidateSkillCache();
+
+    expect(
+      listSkills(cwd)
+        .map((s) => s.name)
+        .sort(),
+    ).toEqual(["alpha", "beta"]);
   });
 
   test("honors project capabilityOverrides when filtering for mentions", () => {

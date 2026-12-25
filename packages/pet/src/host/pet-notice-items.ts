@@ -100,7 +100,9 @@ export class NoticeItems {
   /**
    * After a notice is recorded: a later copy of a prompt (the owner left)
    * puts the prompt in that conversation, and a newer notice about a
-   * Session closes its older items (the Session moved on).
+   * Session closes its older items (the Session moved on). An older result
+   * still goes out: it is news of its own, and the notice recorded last may
+   * be about an earlier run (a task's closure is rewritten before it is sent).
    */
   async recorded(
     notice: NoticeSubmission,
@@ -179,6 +181,7 @@ export class NoticeItems {
         this.deps.log("pet.notice.action_update_failed", { error: errorText(error) });
         continue;
       }
+      if (reason === "superseded" && record.actions?.family === "open") continue;
       await this.deps.revoke((other) => other.id === record.id, reason);
     }
   }

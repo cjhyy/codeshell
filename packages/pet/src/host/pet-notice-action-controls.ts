@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { InjectMobileRun, MobileRunBridge } from "./host-contracts.js";
+import type { InjectMobileRun, MobileRunBridge, OwnerRunFields } from "./host-contracts.js";
 import {
   CONTINUE_TURN,
   createNoticeActionExecutor,
@@ -65,7 +65,10 @@ export interface NoticeActionControlsDeps {
     text: string;
     displayText?: string;
     clientMessageId: string;
+    fromOwner?: true;
   }): Promise<{ started: boolean; reason?: string; uncertain?: true }>;
+  /** A native Session's own permission, for what the owner asked in their own chat. */
+  ownerRunFields?: OwnerRunFields;
   /** The projection's Sessions (run state). */
   sessions: () => ReadonlyArray<{ agentSessionId: string; runState?: string }>;
   longTasks: {
@@ -160,26 +163,29 @@ export function createNoticeActionControls(deps: NoticeActionControlsDeps): Noti
             displayText: input.displayText,
             clientMessageId: input.clientMessageId,
             requireExisting: true,
+            ...(input.fromOwner && (await deps.ownerRunFields?.(sessionId))),
           },
         },
         META.meta,
       );
       if (!acceptance.ok) throw new Error(acceptance.message);
     },
-    async resumeGoal(sessionId, runtime, expected) {
+    async resumeGoal(sessionId, runtime, expected, fromOwner) {
       const cas = { expectedGoalId: expected.goalId, expectedRevision: expected.revision };
       if (runtime === "external") {
         const external = deps.external();
         if (!external) throw new Error("external runtime service is unavailable");
-        if (!deps.externalState.hasSession(sessionId)) {
-          // Only a connected runtime takes the control. An ordinary message restores
-          // the runtime and resumes its paused Goal (`ExternalRuntimeGoals.start`).
+        if (fromOwner || !deps.externalState.hasSession(sessionId)) {
+          // Only a connected runtime takes the control, and it keeps the settings it runs with.
+          // An ordinary message starts the runtime with the Session's settings and resumes its
+          // paused Goal (`ExternalRuntimeGoals.start`).
           const live = liveGoal(await external.getGoal(sessionId));
           if (live?.goalId !== expected.goalId || live.revision !== expected.revision) return false;
           await submitExternal({
             sessionId,
             ...CONTINUE_TURN,
             clientMessageId: `pet-notice-goal-${expected.goalId}-${expected.revision}`,
+            ...(fromOwner && { fromOwner }),
           });
           return true;
         }
