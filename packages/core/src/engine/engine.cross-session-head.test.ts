@@ -110,7 +110,7 @@ test("a resumed Session uses the current permission mode for action confirmation
     expect((await value.run("continue", { sessionId })).reason).toBe("completed");
     const prompt = requests.at(-1)!.systemPrompt;
     expect(prompt).toContain("browser_tab_search");
-    expect(prompt.includes("Hand the control to the user")).toBe(mode !== "bypassPermissions");
+    expect(prompt.includes("request_approval")).toBe(mode !== "bypassPermissions");
   }
 });
 

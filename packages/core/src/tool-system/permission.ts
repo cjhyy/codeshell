@@ -211,7 +211,7 @@ export class HeadlessApprovalBackend implements ApprovalBackend {
     req: ApprovalRequest,
     options?: ApprovalRequestOptions,
   ): Promise<ApprovalResult> {
-    if (options?.requireExplicitApproval)
+    if (options?.requireExplicitApproval || isBrowserOperationApproval(req))
       return {
         approved: false,
         failure: "unavailable",
@@ -683,11 +683,14 @@ export class InteractiveApprovalBackend implements ApprovalBackend {
   }
 }
 
+function isBrowserOperationApproval(req: ApprovalRequest) {
+  return req.toolName === "browser_act" && req.args.action === "request_approval";
+}
+
 function isOneOffApproval(req: ApprovalRequest, options?: ApprovalRequestOptions) {
   return (
-    options?.requireExplicitApproval &&
-    ((req.toolName === "Bash" && req.args.isolation === "worktree") ||
-      (req.toolName === "browser_act" && req.args.action === "request_approval"))
+    isBrowserOperationApproval(req) ||
+    (options?.requireExplicitApproval && req.toolName === "Bash" && req.args.isolation === "worktree")
   );
 }
 

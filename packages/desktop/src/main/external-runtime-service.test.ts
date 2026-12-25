@@ -5945,12 +5945,14 @@ describe("ExternalRuntimeService", () => {
         await svc.ensure(full);
         const guidance = starts.at(-1)!.developerInstructions;
         expect(guidance).toContain("browser_tab_search");
-        expect(guidance).toContain("request_approval");
+        expect(guidance).not.toContain("request_approval");
+        expect(guidance).toContain("Full access is active");
         expect(guidance).toContain("but it never authorizes one");
         expect(guidance).not.toContain("Hand the control to the user");
         expect(guidance).not.toContain("Ask at the point of commitment");
         await svc.ensure({ ...full, permissionMode: "default" });
         expect(starts.at(-1)!.developerInstructions).toContain(loadSection("control-surfaces"));
+        expect(starts.at(-1)!.developerInstructions).toContain("request_approval");
         await svc.ensure({ ...full, planMode: true });
         const plan = starts.at(-1)!;
         if ((plan.exposure as { toolNames: Set<string> }).toolNames.has("browser_navigate"))
@@ -6418,6 +6420,48 @@ describe("ExternalRuntimeService", () => {
           }
         } finally {
           approvals.mockRestore();
+          await host.dispose();
+          await svc.stopAll();
+        }
+      },
+    );
+
+    test.each([
+      { kind: "codex", permissionMode: "default", prompts: 1 },
+      { kind: "codex", permissionMode: "bypassPermissions", prompts: 0 },
+      { kind: "claude-code", permissionMode: "default", prompts: 1 },
+      { kind: "claude-code", permissionMode: "bypassPermissions", prompts: 0 },
+    ] as const)(
+      "$kind routes sensitive browser requests through the live $permissionMode grant",
+      async ({ kind, permissionMode, prompts }) => {
+        const asked: string[] = [];
+        const svc = service(
+          flags,
+          async (_, card) => {
+            asked.push(card.toolName);
+            return { approved: false };
+          },
+          { toolContextOverrides: () => ({ browser: {} }) },
+        );
+        await svc.start({ ...request, kind, permissionMode });
+        const { hooks: _runtimeHooks, ...options } = starts[0]!;
+        const host = createSessionToolHost(
+          options as unknown as Parameters<typeof createSessionToolHost>[0],
+        );
+        try {
+          const results: boolean[] = [];
+          providerSend = async () => {
+            const result = await host.execute({
+              id: "browser-decision",
+              name: "browser_act",
+              input: { action: "request_approval", summary: "Submit registration to example.org" },
+            });
+            results.push(!!result.isError);
+          };
+          await run(svc);
+          expect(asked).toEqual(prompts ? ["browser_act"] : []);
+          expect(results).toEqual([prompts === 1]);
+        } finally {
           await host.dispose();
           await svc.stopAll();
         }

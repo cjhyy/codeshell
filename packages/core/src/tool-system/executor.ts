@@ -671,9 +671,12 @@ export class ToolExecutor {
         };
       }
     }
-    const explicit = interrupted || isolatedShell || actionApproval;
+    // Even an allowlisted browser tool goes through the live Session policy
+    // for sensitive operations. Only a full-access grant can skip the card.
+    // Explicit recovery and isolation decisions still require a person.
+    const explicit = interrupted || isolatedShell;
     const classifierDecision =
-      (clientHosted || explicit) && classified === "allow" ? "ask" : classified;
+      (clientHosted || explicit || actionApproval) && classified === "allow" ? "ask" : classified;
     this.log.info("permission.classify", {
       cat: "permission",
       tool: call.toolName,
@@ -775,7 +778,7 @@ export class ToolExecutor {
             sessionId: this.toolCtx?.sessionId,
             origin: { toolCallId: call.id },
             ...(explicit ? { requireExplicitApproval: true } : {}),
-            ...(constraint || clientHosted || explicit
+            ...(constraint || clientHosted || explicit || actionApproval
               ? { signal: this.signal ?? this.toolCtx?.signal }
               : {}),
             ...(clientHosted

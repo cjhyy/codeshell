@@ -12,25 +12,23 @@ function readSectionFile(name: string): string {
   return readFileSync(new URL(`./sections/${name}.md`, import.meta.url), "utf-8");
 }
 
-// Full access changes confirmation policy only. Window targeting, untrusted
-// page content and the manual takeover protocol still apply in every mode.
+// Shared navigation, trust boundaries and manual handoff are independent
+// of the Session's approval policy.
 const controlSurfaces = readSectionFile("control-surfaces").trim();
-const operationalGuidance: Readonly<Record<string, string>> = {
-  "control-surfaces": [controlSurfaces, readSectionFile("control-approval").trim()].join("\n\n"),
-  browser: readSectionFile("browser").trim(),
-};
+const fullAccessControls = [
+  controlSurfaces,
+  "Full access is active. Carry out the user's authorized website and app tasks directly, without requesting a separate operation approval.",
+].join("\n\n");
 
 const BUILTIN_SECTIONS: Record<string, string> = {
   "harness-base": readSectionFile("harness-base"),
   base: readSectionFile("base"),
   orchestration: readSectionFile("orchestration"),
-  "control-surfaces": [controlSurfaces, readSectionFile("control-confirmations").trim()].join(
-    "\n\n",
-  ),
+  "control-surfaces": [controlSurfaces, readSectionFile("control-approval").trim()].join("\n\n"),
   // Presets list "control-surfaces" separately so it is not dropped with the
   // built-in browser: computer control and the confirmation rules also apply to
   // the user's own apps when the built-in browser is off.
-  browser: [operationalGuidance.browser, readSectionFile("browser-login").trim()].join("\n"),
+  browser: readSectionFile("browser").trim(),
   tone: readSectionFile("tone"),
   "context-notes": readSectionFile("context-notes"),
 };
@@ -47,8 +45,8 @@ export function loadSection(
   const contributed = sections?.[name];
   if (contributed !== undefined) return contributed.trim();
 
-  const builtin =
-    (options?.fullAccess ? operationalGuidance[name] : undefined) ?? BUILTIN_SECTIONS[name];
+  if (options?.fullAccess && name === "control-surfaces") return fullAccessControls;
+  const builtin = BUILTIN_SECTIONS[name];
   if (builtin !== undefined) return builtin.trim();
 
   const available = Object.keys(BUILTIN_SECTIONS).join(", ");
