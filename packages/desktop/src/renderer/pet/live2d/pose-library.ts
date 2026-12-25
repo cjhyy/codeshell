@@ -2,9 +2,10 @@ import {
   companionFeetOffset,
   companionWidth,
   type MimiCompanionState,
+  type MimiPerformance,
 } from "../../../shared/mimi-companion";
 import { hitsMimiRegion } from "../../../shared/mimi-pointer-regions";
-import { packFacesLeft } from "./character-pack";
+import { targetOnLeft } from "./acting";
 
 /**
  * Key poses: one large illustration per moment, held and swapped every few
@@ -168,6 +169,14 @@ export function poseSeed(value: string): number {
   return hash;
 }
 
+/** Requested acts with a pose of their own; the others are hers to choose. */
+const PERFORMED: Partial<Record<MimiPerformance, PoseName>> = {
+  kick: "kick",
+  cheer: "cheer",
+  think: "look",
+  sleep: "lie-ledge",
+};
+
 /** The pose for this moment, or undefined when the library has none for it. */
 export function posePick(
   library: PoseLibrary,
@@ -197,10 +206,18 @@ export function posePick(
     if (state.perch === "on-field") return has("sit-ledge") ?? has("stand");
     return has("stand");
   }
+  const { act } = state.activity;
+  if (act) {
+    const shared = PERFORMED[act];
+    const own = poseBehavior(library, "idle", poseSeed(state.activity.id));
+    return (shared && has(shared)) ?? own ?? has("cheer") ?? has("stand");
+  }
   switch (state.activity.action) {
     case "type":
     case "key":
-      return ledge ? (has("sit-ledge") ?? has("stand")) : (has("point") ?? has("stand"));
+      return ledge || state.work?.visibility
+        ? (has("sit-ledge") ?? has("stand"))
+        : (has("point") ?? has("stand"));
     case "click":
       // Point into the field from its rim, then sit down when typing starts.
       if (state.perch === "on-field") return has("point") ?? has("sit-ledge") ?? has("stand");
@@ -225,7 +242,7 @@ export function posePick(
 
 /** Faces the target, or the direction of travel while moving. */
 export function poseFacesLeft(state: MimiCompanionState, moving: "left" | "right" | null): boolean {
-  return moving ? moving === "left" : packFacesLeft(state);
+  return moving ? moving === "left" : targetOnLeft(state);
 }
 
 /**

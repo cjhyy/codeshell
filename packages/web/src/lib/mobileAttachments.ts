@@ -3,6 +3,14 @@ import type {
   MobileAttachmentSummary,
   MobileImageMime,
 } from "@cjhyy/code-shell-core";
+import {
+  MobileUploadError,
+  uploadResumable,
+  type MobileChunkSource,
+  type MobileResumableUpload,
+  type MobileUploadFetch,
+  type MobileUploadTicket,
+} from "./mobileChunkUpload.js";
 
 export const MOBILE_INLINE_IMAGE_BYTES = 256 * 1024;
 export const MOBILE_INLINE_TOTAL_BYTES = 512 * 1024;
@@ -23,7 +31,10 @@ export interface MobileNativeImage {
   name: string;
   type: MobileImageMime;
   size: number;
+  /** The whole content. Only for what is sent in one piece. */
   arrayBuffer(): Promise<ArrayBuffer>;
+  /** Present when it can be sent to a computer that takes resumable uploads. */
+  chunks?: MobileChunkSource;
 }
 
 export interface MobileNativeFile extends Omit<MobileNativeImage, "kind" | "type"> {
@@ -44,12 +55,7 @@ function nativeInput(file: MobileInput): file is MobileNativeImage | MobileNativ
   return "kind" in file;
 }
 
-export interface MobileUploadTicket {
-  clientId: string;
-  uploadId: string;
-  putUrl: string;
-  expiresAt: number;
-}
+export type { MobileUploadTicket };
 
 interface PrepareOptions {
   beginUpload: (metadata: MobileAttachmentSummary) => Promise<MobileUploadTicket>;
@@ -57,7 +63,9 @@ interface PrepareOptions {
   prepareUploads?: (
     uploads: MobileAttachmentSummary[],
   ) => Promise<MobileUploadTicket[]> | undefined;
-  fetch: (...args: Parameters<typeof fetch>) => ReturnType<typeof fetch>;
+  fetch: MobileUploadFetch;
+  /** Set only while the computer advertises resumable uploads. */
+  resumable?: MobileResumableUpload;
   /** Aborts an upload already in flight, e.g. when its connection is lost. */
   signal?: AbortSignal;
 }
@@ -168,9 +176,17 @@ export async function prepareMobileAttachments(
     total += file.size;
     normalized.push({ clientId: attachment.clientId, file, mime, isImage });
   }
-  if (total > MOBILE_MAX_ATTACHMENT_TOTAL_BYTES) {
-    throw new Error("Attachments exceed the 20 MiB message limit");
-  }
+  // Browser files have no chunk reader and keep the ordinary path and limit.
+  const chunkSource = (file: MobileInput) => (nativeInput(file) ? file.chunks : undefined);
+  const resumable = normalized.every(({ file }) => chunkSource(file))
+    ? options.resumable
+    : undefined;
+  const limit = resumable?.maxBytes ?? MOBILE_MAX_ATTACHMENT_TOTAL_BYTES;
+  if (total > limit)
+    throw new MobileUploadError(
+      "tooLarge",
+      `Attachments exceed the ${Math.floor(limit / 1024 / 1024)} MiB message limit`,
+    );
 
   let inlineBytes = 0;
   const plan = normalized.map(({ clientId, file, mime, isImage }) => {
@@ -187,7 +203,17 @@ export async function prepareMobileAttachments(
     };
   });
   const uploads = plan.filter(({ inline }) => !inline).map(({ metadata }) => metadata);
-  const tickets = uploads.length ? await options.prepareUploads?.(uploads) : undefined;
+  const complete =
+    resumable && uploads.length
+      ? await uploadResumable(
+          plan.flatMap(({ inline, file, metadata }) =>
+            inline ? [] : [{ metadata, source: chunkSource(file)! }],
+          ),
+          resumable,
+        )
+      : undefined;
+  const tickets =
+    complete ?? (uploads.length ? await options.prepareUploads?.(uploads) : undefined);
   if (
     tickets &&
     (tickets.length !== uploads.length ||
@@ -202,7 +228,7 @@ export async function prepareMobileAttachments(
   const descriptors: MobileAttachment[] = [];
   let ticketIndex = 0;
   for (const { file, isImage, inline, metadata: base } of plan) {
-    options.signal?.throwIfAborted();
+    if (!complete) options.signal?.throwIfAborted();
     const mime = base.mime;
     if (inline) {
       descriptors.push({
@@ -214,6 +240,10 @@ export async function prepareMobileAttachments(
       continue;
     }
     const ticket = tickets ? tickets[ticketIndex++]! : await options.beginUpload(base);
+    if (complete) {
+      descriptors.push({ ...base, transport: "upload", uploadId: ticket.uploadId });
+      continue;
+    }
     const response = await options.fetch(ticket.putUrl, {
       method: "PUT",
       headers: { "Content-Type": mime },

@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState, type RefObject } from "react";
+import { LIFE_PACE } from "./acting";
 import type { CharacterActorProps } from "./character-renderer";
 import {
   poseBehavior,
@@ -14,8 +15,8 @@ import { SpriteActor } from "./SpriteActor";
 /** Contact lands a beat after the pose appears, like a hit frame. */
 const CONTACT_MS = 140;
 const SFX_MS = 650;
-/** At rest, a behavior pose every 12–28 s, held this long. */
-const IDLE_GAP_MS = [12_000, 28_000] as const;
+/** At rest, a behavior pose this often, held for `IDLE_HOLD_MS`. */
+const IDLE_GAP_MS = [5_000, 12_000] as const;
 const IDLE_HOLD_MS = 3_600;
 /** The pointer has to rest on her this long before she reacts. */
 const HOVER_DWELL_MS = 450;
@@ -41,6 +42,7 @@ function useBehaviorPose(
   const [hover, setHover] = useState<string>();
   const hasIdle = Boolean(library?.behaviors?.idle?.length);
   const hasHover = Boolean(library?.behaviors?.hover?.length);
+  const pace = LIFE_PACE[state.preferences?.motion ?? "standard"];
 
   useEffect(() => {
     setIdle(undefined);
@@ -56,12 +58,12 @@ function useBehaviorPose(
             schedule();
           }, IDLE_HOLD_MS);
         },
-        min + Math.random() * (max - min),
+        (min + Math.random() * (max - min)) * pace,
       );
     };
     schedule();
     return () => window.clearTimeout(timer);
-  }, [library, hasIdle, resting, reducedMotion]);
+  }, [library, hasIdle, resting, reducedMotion, pace]);
 
   const hovering = resting && Boolean(state.humanActive);
   const arrivedOn = useRef<string | undefined>(undefined);
@@ -169,6 +171,8 @@ export function PoseActor(props: CharacterActorProps) {
   callbacks.current = { onReady, onError, onContact };
   // A new pose, or the same pose for a new action, is a new beat.
   const beat = `${name ?? "sprite"}:${cueActive ? state.activity.id : "rest"}`;
+  const owner = useRef(state.activity.id);
+  owner.current = state.activity.id;
 
   useEffect(() => {
     if (!poses) return;
@@ -178,6 +182,8 @@ export function PoseActor(props: CharacterActorProps) {
     const images = urls.map((url) => {
       const image = new Image();
       image.onload = () => {
+        // Else it is decoded at its first appearance, in the middle of a move.
+        void image.decode?.().catch(() => {});
         if (--pending === 0 && !failed) callbacks.current.onReady();
       };
       image.onerror = () => {
@@ -200,7 +206,7 @@ export function PoseActor(props: CharacterActorProps) {
     const id = beat;
     const contact = window.setTimeout(
       () => {
-        callbacks.current.onContact?.();
+        callbacks.current.onContact?.(owner.current);
         setSfx({ id, text });
       },
       reducedMotion ? 0 : CONTACT_MS,

@@ -1,12 +1,16 @@
-/** Isolated browser-only fixture. Pass a fresh evidence directory and the pinned Chromium executable. */
+/** Isolated browser-only fixture. An evidence directory and a Chromium executable may be given. */
 import { execFileSync } from "node:child_process";
 import assert from "node:assert/strict";
-import { readFileSync, readdirSync, mkdirSync } from "node:fs";
+import { readFileSync, readdirSync, mkdirSync, mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium } from "playwright";
 import { build } from "esbuild";
 
-const [out, executablePath] = process.argv.slice(2);
+const [
+  out = mkdtempSync(join(tmpdir(), "codeshell-session-evidence-")),
+  executablePath = process.env.CODESHELL_TEST_CHROMIUM,
+] = process.argv.slice(2);
 mkdirSync(out, { recursive: true });
 const desktop = join(import.meta.dirname, "..");
 const capture = join(out, "host.json");
@@ -77,7 +81,10 @@ try {
   await once("是否发布？");
   assert.deepEqual(await evaluate("reads"), []);
   console.log("completion", await evaluate("advance", 1));
+  // A question that was answered folds into one line.
+  const folded = page.locator('[data-item-type="goal"] details:not([open]) > summary');
   async function verify() {
+    while (await folded.count()) await folded.first().click();
     for (const text of [
       "选择direct？",
       "选择later？",

@@ -1457,8 +1457,61 @@ function queuedSession(sessionId: string) {
   };
   const add = async (id: string, auth?: DirectoryAuthority) =>
     request({ kind: "enqueue", generation: (await read(auth)).generation, item: { id, inputId: id, text: id } }, auth);
-  return { ...f, address, read, edit, add, reopen: f.reopen };
+  return Object.assign(f, { address, read, edit, add, request });
 }
+
+test.each(["active", "waiting"] as const)(
+  "ordinary queued work waits for an explicit Goal answer (%s)", async (phase) => {
+    const f = queuedSession("goal-queue");
+    const { sessionId } = f.address;
+    const state = f.manager.readSessionState(sessionId)!;
+    const goal = { objective: "prepare", goalId: "goal", revision: 1 };
+    expect(f.manager.saveActiveGoal(state, goal)).toBe(true);
+    await f.add("follow-up");
+    const question = { text: "Proceed?", detail: { level: "consent" } };
+    expect(phase === "active" ? f.manager.setGoalQuestion(state, goal, { question }) :
+      f.manager.markGoalWaiting(state, goal, "user", { question })).toBe(true);
+    f.reopen();
+    const send = { kind: "claim", mode: "send", id: "follow-up" };
+    await expect(f.edit(send)).rejects.toMatchObject({ code: -32012 });
+    expect((await f.read()).items).toMatchObject([{ id: "follow-up", status: "queued" }]);
+    const { generation } = await f.read();
+    await f.request({ kind: "enqueue", generation, priority: "goal", item: {
+      id: "answer", inputId: "answer", text: "yes",
+    } });
+    const claim = await f.edit({ ...send, id: "answer" });
+    expect(claim.token).toBeDefined();
+    await f.request({ kind: "resolve", id: "answer", generation, token: claim.token, outcome: "delivered" });
+    await expect(f.edit(send)).rejects.toMatchObject({ code: -32012 });
+    expect(f.manager.setGoalQuestion(state, goal, {})).toBe(true);
+    expect((await f.edit(send)).token).toBeDefined();
+    await expect(f.edit(send)).rejects.toBeDefined();
+  },
+);
+
+test.each(["early", "late"])("an abandoned reservation does not block new work (%s receipt)", async timing => {
+  const f = queuedSession("abandoned");
+  await f.add("old");
+  const { token, generation } = await f.edit({ kind: "claim", mode: "send", id: "old" });
+  const key = { ...f.address, projectId: "a", operationId: "old", inputId: "old" };
+  const reserve = () => f.store.inputReservation(key, ["r"], f.auth.principal, "digest");
+  let lease = timing === "early" ? reserve() : undefined;
+  await f.add("next");
+  expect((await f.read()).items[0]?.id).toBe("old");
+  await f.request({ kind: "resolve", id: "old", generation, token, outcome: "unconfirmed" });
+  // A late reservation leaves the same stored order as the old desktop.
+  if (timing === "late") lease = reserve();
+  if (lease?.kind !== "reserved") throw Error("missing reservation");
+  f.reopen();
+  const { items } = await f.read();
+  expect(items.map(i => i.id)).toEqual(["next", "old"]);
+  expect(items[1]).toMatchObject({ status: "unconfirmed", removable: true });
+  expect(items[1]?.retryable).toBeUndefined();
+  await expect(f.edit({ kind: "retry", id: "old" })).rejects.toBeDefined();
+  expect((await f.edit({ kind: "claim", mode: "send", id: "next" })).token).toBeDefined();
+  f.store.rememberInput(key, lease.token, "late");
+  expect((await f.read()).items.map(i => i.id)).toEqual(["next"]);
+});
 
 test("only rejected rows remain after a paused queue drains", async () => {
   const f = queuedSession("paused-failure");

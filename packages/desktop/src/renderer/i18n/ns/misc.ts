@@ -121,6 +121,7 @@ export const misc = {
       },
       app: {
         requestRejected: "本轮请求被拒绝",
+        queueChangeFailed: "排队消息没有更新成功，请再试一次。",
         stopUnconfirmed: "未能确认停止，本轮可能仍在运行。请检查会话状态后重试。",
         readingSessionModel: "正在读取此会话的模型，请稍候。",
         reselectSessionModel: "无法确定此会话的模型。请重新选择模型后发送。",
@@ -290,6 +291,7 @@ export const misc = {
       },
       app: {
         requestRejected: "This request was rejected",
+        queueChangeFailed: "The queued message was not updated. Please try again.",
         stopUnconfirmed: "Stop was not confirmed. Check whether this turn is still running before retrying.",
         readingSessionModel: "Reading this session’s model. Please wait.",
         effortUnsupported:

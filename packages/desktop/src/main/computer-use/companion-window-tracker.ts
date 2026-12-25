@@ -177,8 +177,9 @@ export interface WindowChange {
 }
 
 export interface CompanionWindowTrackerOptions {
-  /** One read of every layer-0 window; undefined when the driver did not answer. */
-  query(): Promise<DriverWindow[] | undefined>;
+  /** One read of the layer-0 windows on the screen, or of all of them;
+   * undefined when the driver did not answer in time. */
+  query(scope: "screen" | "all"): Promise<DriverWindow[] | undefined>;
   onChange(change: WindowChange): void;
   intervalMs?: number;
   /** Polling stops this long after the last watched input. */
@@ -274,15 +275,14 @@ export class CompanionWindowTracker {
   private read(): Promise<DriverWindow[] | undefined> {
     if (this.inFlight) return this.inFlight;
     const startedAt = this.now();
-    const pending = this.options
-      .query()
+    const pending = this.list()
       .catch(() => undefined)
-      .then((windows) => {
-        if (windows && !this.closed) {
-          this.latest = { at: this.now(), startedAt, windows };
-          this.report(windows);
+      .then((listed) => {
+        if (listed && !this.closed) {
+          this.latest = { at: this.now(), startedAt, windows: listed.windows };
+          this.report(listed.windows, listed.all);
         }
-        return windows;
+        return listed?.windows;
       })
       .finally(() => {
         if (this.inFlight === pending) this.inFlight = undefined;
@@ -291,10 +291,29 @@ export class CompanionWindowTracker {
     return pending;
   }
 
-  private report(windows: DriverWindow[]): void {
+  /** What is on the screen settles what is covered and what is in front, and
+   * takes the driver a few milliseconds. Listing every window takes it up to a
+   * second the first time, so that is only for a window missing here: it may
+   * be minimized or on another Space, or gone. */
+  private async list(): Promise<{ windows: DriverWindow[]; all?: true } | undefined> {
+    const windows = await this.options.query("screen");
+    if (!windows) return undefined;
+    const missing = [...this.watched].some(
+      ([key, { pid, windowId }]) =>
+        this.reported.get(key)?.visibility !== "closed" &&
+        !windows.some((window) => window.pid === pid && window.windowId === windowId),
+    );
+    const all = missing ? await this.options.query("all").catch(() => undefined) : undefined;
+    return all ? { windows: all, all: true } : { windows };
+  }
+
+  private report(windows: DriverWindow[], all?: true): void {
     for (const [key, target] of this.watched) {
       const before = this.reported.get(key);
       const next = windowVisibility(windows, target, before?.frame);
+      // Not on the screen, and no word on whether it still exists.
+      if (next.visibility === "closed" && !all && before?.visibility !== "closed")
+        next.visibility = "hidden";
       // "moved" is a transition; afterwards the window is visible at its new frame.
       const settled = (v?: WindowVisibility) => (v === "moved" ? "visible" : v);
       if (

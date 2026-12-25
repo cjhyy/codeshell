@@ -1070,6 +1070,7 @@ export function RemoteScreen({
                 />
               )}
               <PhoneComposer
+                maxUploadBytes={app.largeUploads?.maxBytes}
                 draft={draft}
                 online={app.status === "online" && !creationFailed}
                 onChange={refreshDraft}
@@ -1883,6 +1884,7 @@ function ChatView({
         />
       )}
       <PhoneComposer
+        maxUploadBytes={app.largeUploads?.maxBytes}
         commands={
           app.composerCatalog?.commands && composer.model?.kind !== "external"
             ? { target: app.composerCatalog.target, commands: app.composerCatalog.commands }

@@ -20,7 +20,8 @@ const hasPending = (entries: Entry[]) => entries.some(e => e.status !== "rejecte
 // principal can get execution parameters. Never broadcast a claim token.
 export function sessionQueue(
   db: StorageDatabase, request: Request, incarnation: string, principal: string,
-  now: number, busy: boolean, ownership?: { owner: string; active: string[] }, permit?: Int32Array,
+  now: number, canSend: (goalReply: boolean) => boolean,
+  ownership?: { owner: string; active: string[] }, permit?: Int32Array,
 ): DirectoryAnswer {
   const { sessionId, hostId, action } = request;
   const generation = createHash("sha256").update(JSON.stringify([hostId, sessionId, incarnation])).digest("hex");
@@ -47,14 +48,25 @@ export function sessionQueue(
     "SELECT turnId, principal, rejection FROM session_inputs WHERE sessionId=? AND incarnation=? AND inputId=?",
     [...key, inputId],
   );
-  // A process can die after acceptance but before acknowledging the queue.
-  // Reconcile from the same database. Absence is never evidence of non-delivery.
-  const save = () => {
+  // An abandoned, reserved input cannot be retried. Keep its identity and
+  // uncertainty visible for late receipts without blocking unrelated work.
+  // Live claims, unanswered Goal replies and unreserved claims keep their order.
+  const order = () => {
+    if (entries.length < 2) return false;
+    const deferred = new Set(entries.filter(e => e.status === "rejected" ||
+      (e.status === "unconfirmed" && !e.token && !e.goal &&
+        receipt(e.relayInput ?? e.inputId)?.principal === e.principal)));
+    const first = entries.findIndex(e => deferred.has(e));
+    if (first < 0 || entries.slice(first).every(e => deferred.has(e))) return false;
+    entries.sort((a, b) => Number(deferred.has(a)) - Number(deferred.has(b)));
+    return true;
+  };
+  const save = (changed = true) => {
+    const reordered = order();
+    if (!changed && !reordered) return;
     // An explicit pause can precede an enqueue. Only draining a queue
     // clears the pause that belonged to its previous contents.
     if (action.kind !== "pause" && !hasPending(entries)) paused = false;
-    // Failures remain visible, behind the dispatchable prefix.
-    entries.sort((a, b) => Number(a.status === "rejected") - Number(b.status === "rejected"));
     db.run("INSERT OR REPLACE INTO session_turn_queue VALUES (?, ?, ?, ?, ?)",
       [...key, ++version, Number(paused), JSON.stringify(entries)]);
   };
@@ -83,7 +95,8 @@ export function sessionQueue(
     return changed;
   };
   if (action.kind === "read") {
-    if (reconcile()) save();
+    // Also repair the order of queues saved by earlier versions.
+    save(reconcile());
     return result();
   }
   if (action.generation !== generation) return { kind: "conflict" };
@@ -150,7 +163,7 @@ export function sessionQueue(
     case "claim":
       if (!current || current.principal !== principal || current.status !== "queued" ||
           paused || receipt(current.inputId)) return { kind: "conflict" };
-      if (action.mode === "send" && (busy || index !== 0)) return { kind: "busy" };
+      if (action.mode === "send" && (index !== 0 || !canSend(!!current.goal))) return { kind: "busy" };
       // Commit the fence BEFORE an adapter or a submit transport can run.
       if (!ownership) return { kind: "denied" };
       issued = randomUUID();

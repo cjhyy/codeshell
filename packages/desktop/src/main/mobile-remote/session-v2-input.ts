@@ -11,18 +11,15 @@ import {
   type SessionV3Result,
 } from "@cjhyy/code-shell-core/session-v2";
 import {
-  isMobileImage,
+  mobileUploadErrorCode,
   parseMobileWorkSessionInput,
   type MobileUploadService,
   type MobileSessionInputFields,
 } from "@cjhyy/code-shell-server/mobile-remote";
+import { parseExternalRuntimeModelKey } from "@cjhyy/code-shell-core/browser/session";
 import { submitSessionInput } from "@cjhyy/code-shell-host/session-v2";
 import type { MobileInputAdmission } from "../desktop-host/session-v2-methods.js";
-import {
-  externalInputImageOnlyMessage,
-  type SelectedSessionInput,
-  type SessionInputDispatchResult,
-} from "./dispatch-session-input.js";
+import type { SelectedSessionInput, SessionInputDispatchResult } from "./dispatch-session-input.js";
 
 type WorkUploads = Pick<MobileUploadService, "beginForInput" | "retireRejectedInput">;
 /** Bounds the Host-only bookkeeping that outlives a phone connection. */
@@ -77,12 +74,6 @@ interface PhoneSessionInputCommands {
 export async function preparePhoneInputAttachments(
   deps: Pick<PhoneSessionInputCommands, "capture"> & {
     uploads: WorkUploads;
-    imagesOnly(
-      viewerId: string,
-      sessionId: string,
-      modelKey?: string,
-      nativeConnectionId?: string,
-    ): boolean;
     lookup(
       deviceId: string,
       key: SessionInputKey,
@@ -95,7 +86,7 @@ export async function preparePhoneInputAttachments(
 ): Promise<MobileSessionReadReply> {
   const parsed = mobileInputAttachmentBatch.params.safeParse(request.params);
   if (!parsed.success) return { error: { code: -32602, message: "Invalid work attachment batch" } };
-  const { modelKey, nativeConnectionId, uploads, ...key } = parsed.data;
+  const { modelKey, nativeConnectionId, uploads, resumable, ...key } = parsed.data;
   const { viewerId, deviceId } = request;
   let authority: SelectedSessionInput;
   try {
@@ -117,17 +108,19 @@ export async function preparePhoneInputAttachments(
     } catch {
       return { error: { code: sessionAccessRevoked, message: "Session selection is unavailable" } };
     }
-    if (
-      deps.imagesOnly(viewerId, key.sessionId, modelKey, nativeConnectionId) &&
-      uploads.some(({ mime }) => !isMobileImage(mime))
-    )
-      return { error: { code: -32602, message: externalInputImageOnlyMessage } };
-    const tickets = deps.uploads.beginForInput(deviceId, { ...key, viewerId }, uploads);
+    if (modelKey && (nativeConnectionId || !parseExternalRuntimeModelKey(modelKey)))
+      return { error: { code: -32602, message: "请选择有效的外部运行时模型。" } };
+    const tickets = deps.uploads.beginForInput(
+      deviceId,
+      { ...key, viewerId },
+      uploads,
+      resumable,
+    );
     return { result: tickets };
   } catch (error) {
     return {
       error: {
-        code: -32602,
+        code: mobileUploadErrorCode(error) ?? -32602,
         message: error instanceof Error ? error.message : "Upload unavailable",
       },
     };

@@ -241,6 +241,7 @@ export function PhoneConversation({
       {roomId && <RoomTurnQueue app={app} roomId={roomId} />}
       {!roomId && <SessionTurnQueue app={app} sessionId={sessionId} />}
       <PhoneComposer
+        maxUploadBytes={app.largeUploads?.maxBytes}
         commands={
           app.composerCatalog?.commands && composer.model?.kind !== "external"
             ? { target: app.composerCatalog.target, commands: app.composerCatalog.commands }

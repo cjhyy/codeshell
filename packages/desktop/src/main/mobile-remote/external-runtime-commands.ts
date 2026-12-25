@@ -1,4 +1,5 @@
 import {
+  EXTERNAL_RUNTIME_GOAL_QUESTION_OPEN,
   type ExternalApprovalDecision,
   goalReplyQuestionDigest,
   type ExternalGoalAttention,
@@ -6,7 +7,8 @@ import {
   type ExternalRuntimeMirror,
   createExternalGoalRpcHandler,
 } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
-import { historyAttachmentInput } from "@cjhyy/code-shell-core/internal";
+import type { ExternalRuntimeAttachment } from "@cjhyy/code-shell-capability-coding/external-runtimes";
+import { formatAttachmentReferences, historyAttachmentInput } from "@cjhyy/code-shell-core/internal";
 import type { SessionState } from "@cjhyy/code-shell-core";
 import { randomUUID } from "node:crypto";
 import { posix } from "node:path";
@@ -109,6 +111,8 @@ export interface MobileExternalRuntimeCommandsDeps {
     Partial<Pick<ExternalRuntimeMirror, "isSessionRunning">>;
   isExternal: (sessionId: string) => boolean;
   exists: (sessionId: string) => boolean;
+  /** Files of a first message are still arriving for this device's new Session. */
+  uploading?: (device: string, sessionId: string) => boolean;
   attachmentPath: (path: string, cwd: string) => Promise<string>;
   modelKey?: (sessionId: string) => string | undefined;
   startRuntime?: (request: MobileRuntimeStart) => Promise<void>;
@@ -126,12 +130,30 @@ export interface MobileExternalRuntimeCommandsDeps {
   goalConsentEvent?: (viewer: string, event: GoalConsentEvent) => void;
 }
 
+/** Staging put this exact file into the Session's own attachment folder. */
+function stagedForSession(meta: InputAttachmentMeta, sessionId: string): boolean {
+  const relPath = meta.relPath ?? meta.path;
+  const folder = `.code-shell/attachments/${sessionId}/`;
+  return (
+    meta.sessionId === sessionId &&
+    relPath.startsWith(folder) &&
+    /^[^/\\]+$/.test(relPath.slice(folder.length)) &&
+    meta.absPath.replace(/\\/g, "/").endsWith(`/${relPath}`)
+  );
+}
+
 /** Independent command authority from the paired socket, never a recovery/read grant. */
 export class MobileExternalRuntimeCommands {
   private readonly selections = new Map<string, Selection>();
   // A retired external selection cannot become a native producer merely
   // because its state disappeared or was recreated under the same ID.
   private readonly externalRoutes = new Map<string, string>();
+  /**
+   * New Sessions whose tab went away while the files of their first message
+   * were arriving. Nothing is on disk yet, so only the same device can take
+   * its grant to the connection that continues the upload.
+   */
+  private readonly heldFresh = new Map<string, Pick<Selection, "deviceId" | "authority">>();
   /** Per-Session startup queue; a later preparation waits for the earlier one. */
   private readonly preparing = new Map<string, Promise<void>>();
   constructor(private readonly deps: MobileExternalRuntimeCommandsDeps) {}
@@ -344,6 +366,51 @@ export class MobileExternalRuntimeCommands {
       if (other !== viewer && held.sessionId === sessionId) this.revoke(other);
   }
 
+  /** The viewer's connection ended. */
+  left(viewer: string): void {
+    const selected = this.selections.get(viewer);
+    if (selected && this.continues(selected)) {
+      const { sessionId, deviceId, authority } = selected;
+      for (const [id, held] of this.heldFresh)
+        if (!this.deps.uploading!(held.deviceId, id)) this.heldFresh.delete(id);
+      this.heldFresh.set(sessionId, { deviceId, authority });
+    }
+    this.revoke(viewer, true);
+  }
+
+  private continues({ minted, fresh, deviceId, sessionId }: Selection): boolean {
+    return (
+      !!minted &&
+      !!fresh &&
+      !this.deps.exists(sessionId) &&
+      !!this.deps.uploading?.(deviceId, sessionId)
+    );
+  }
+
+  /** Move a new Session, and the upload of its first message, to the device's new connection. */
+  private continueFresh(viewer: string, device: string, sessionId: string): boolean {
+    if (this.deps.exists(sessionId) || !this.deps.uploading?.(device, sessionId)) return false;
+    // A renewed connection can be ready before the one it replaces has closed.
+    const previous = [...this.selections].find(
+      ([, selection]) =>
+        selection.sessionId === sessionId &&
+        selection.deviceId === device &&
+        this.continues(selection),
+    );
+    const held = this.heldFresh.get(sessionId);
+    const authority = previous?.[1].authority ?? (held?.deviceId === device && held.authority);
+    if (!authority) return false;
+    try {
+      this.created(viewer, device, sessionId, authority);
+    } catch {
+      return false;
+    }
+    if (this.selections.get(viewer)?.sessionId !== sessionId) return false;
+    this.heldFresh.delete(sessionId);
+    if (previous && previous[0] !== viewer) this.revoke(previous[0], true);
+    return true;
+  }
+
   revoke(viewer: string, releaseRoute = false): void {
     const selected = this.selections.get(viewer);
     if (selected?.consent) this.publishGoalConsent(viewer, selected, undefined);
@@ -354,6 +421,7 @@ export class MobileExternalRuntimeCommands {
 
   /** A checkpoint retires every tab's prior command route for this Session. */
   revokeSession(sessionId: string): void {
+    this.heldFresh.delete(sessionId);
     for (const [viewer, selection] of this.selections) {
       if (selection.sessionId === sessionId) this.revoke(viewer, true);
     }
@@ -486,6 +554,7 @@ export class MobileExternalRuntimeCommands {
     }
     this.revoke(viewer);
     if (!this.deps.authenticated(viewer, device)) return;
+    if (this.continueFresh(viewer, device, event.sessionId)) return;
     // Match the bounded recovery subscriptions; no unbounded per-socket state.
     if (this.selections.size >= 128) return;
     // Initial classification uses persisted producer identity. The command
@@ -651,34 +720,44 @@ export class MobileExternalRuntimeCommands {
         typeof request.params.sessionInputToken === "string"
           ? request.params.sessionInputToken
           : undefined;
+      const names = metas.map(({ originalName }) =>
+        posix.basename((originalName ?? "").replace(/\\/g, "/")).replace(/[\x00-\x1f\x7f]/g, ""),
+      );
+      // A file history cannot offer again (over its size limit) is only marked
+      // unavailable there. Ownership comes from the staged location instead.
       const historyAttachments = sessionInputToken
         ? historyAttachmentInput(
-            metas.map((meta) => ({
-              ...meta,
-              originalName: meta.originalName
-                ? posix
-                    .basename(meta.originalName.replace(/\\/g, "/"))
-                    .replace(/[\x00-\x1f\x7f]/g, "")
-                : undefined,
-            })),
+            metas.map((meta, index) => ({ ...meta, originalName: names[index] })),
             sessionId,
             text,
           )
         : undefined;
-      if (
-        sessionInputToken &&
-        metas.length &&
-        (!historyAttachments || historyAttachments.unavailable)
-      )
-        throw new Error("External input attachment has no canonical Session ownership");
-      const attachments = await Promise.all(
-        metas.map(async (meta) => {
-          const path = await this.deps.attachmentPath(meta.absPath, captured.authority.cwd);
-          if (historyAttachments && path !== meta.absPath)
-            throw new Error("External input attachment changed before staging was recorded");
-          return { path, kind: "image" as const, mime: meta.mime };
-        }),
-      );
+      let attachments: ExternalRuntimeAttachment[];
+      try {
+        attachments = await Promise.all(
+          metas.map(async (meta, index) => {
+            const path = await this.deps.attachmentPath(meta.absPath, captured.authority.cwd);
+            if (sessionInputToken && (path !== meta.absPath || !stagedForSession(meta, sessionId)))
+              throw new Error("External input attachment is not a staged file of this Session");
+            const image = meta.kind === "image";
+            return {
+              path,
+              kind: meta.kind,
+              // An image type makes engines read pixels; other files go by path.
+              ...(image && { mime: meta.mime }),
+              ...(names[index] && { name: names[index] }),
+              size: meta.size,
+            };
+          }),
+        );
+      } catch {
+        return {
+          ok: false,
+          answered: true,
+          message: "附件已改变或不属于这个会话，这条消息没有发送，请重新添加附件后重试。",
+        };
+      }
+      const images = attachments.filter(({ kind }) => kind === "image");
       let expired = false;
       // The runtime may write this input only after the synchronous check below.
       // Until it has passed, a refusal proves that nothing was sent.
@@ -723,7 +802,7 @@ export class MobileExternalRuntimeCommands {
               ? { modelTraceSource: request.params.modelTraceSource }
               : {}),
             // The actual canonical input is published with its journal cursor, including attachments-only.
-            displayText: text || "图片",
+            displayText: text || (images.length === attachments.length ? "图片" : "附件"),
             clientMessageId: String(request.params.clientMessageId),
             ...(sessionInputToken ? { sessionInputToken } : {}),
             attachments,
@@ -731,7 +810,16 @@ export class MobileExternalRuntimeCommands {
               ? { historyAttachments, transcriptContent: text }
               : attachments.length
                 ? {
-                    transcriptContent: `${text}\n\n<attached-image-paths>\n${attachments.map((item) => item.path).join("\n")}\n</attached-image-paths>`,
+                    transcriptContent:
+                      formatAttachmentReferences(
+                        text,
+                        attachments.flatMap(({ kind, ...file }) =>
+                          kind && kind !== "image" ? [{ kind, ...file }] : [],
+                        ),
+                      ) +
+                      (images.length
+                        ? `\n\n<attached-image-paths>\n${images.map((item) => item.path).join("\n")}\n</attached-image-paths>`
+                        : ""),
                   }
                 : {}),
           },
@@ -804,7 +892,8 @@ export class MobileExternalRuntimeCommands {
           (error: unknown) =>
             finish(
               sessionInputToken && error instanceof Error &&
-              "code" in error && error.code === "SESSION_COMMAND_STOPPED"
+              "code" in error && (error.code === "SESSION_COMMAND_STOPPED" ||
+                error.code === EXTERNAL_RUNTIME_GOAL_QUESTION_OPEN)
                 ? { ok: false, answered: true, message: error.message }
                 : refused && !admitted
                 ? { ok: false, answered: true, message: "会话或授权已改变，这条消息没有发送，请重新打开会话后重试。" }

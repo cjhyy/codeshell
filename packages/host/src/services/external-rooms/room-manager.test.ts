@@ -17,6 +17,7 @@ import {
   buildAskUserUpdatedInput,
   isValidRoomId,
   roomTurnText,
+  stripRoomAttachmentBlock,
   type LinkedSessionTarget,
   type RoomAgent,
 } from "./room-manager.js";
@@ -1169,4 +1170,16 @@ describe("RoomManager roomId path-traversal guard", () => {
       rmSync(outside, { recursive: true, force: true });
     }
   });
+});
+
+test("a CLI room is told name and size of a file, never its content, and images read as before", () => {
+  const image = { path: "a.png", mime: "image/png", size: 3 };
+  expect(roomTurnText("look", [image])).toContain("following images are");
+  expect(roomTurnText("look", [image])).toContain("- a.png (image/png)\n");
+  const text = roomTurnText("look", [
+    { path: "x/ab-data.zip", mime: "application/zip", size: 209715200, originalName: "data.zip" },
+  ]);
+  expect(text).toContain("following files are");
+  expect(text).toContain('- x/ab-data.zip ("data.zip", application/zip, 209715200 bytes)');
+  expect(stripRoomAttachmentBlock(text)).toBe("look");
 });

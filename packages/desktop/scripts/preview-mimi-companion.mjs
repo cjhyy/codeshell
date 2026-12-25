@@ -42,11 +42,9 @@ window.mimiCompanion = {
   onState: (listener) => { listeners.add(listener); return () => listeners.delete(listener); },
   ready: (result) => window.previewReceipts.push(result || { ready: true }),
   targetPainted: (id) => {
-    const outline = document.querySelector(".mimi-work__lock-on");
     const actor = document.querySelector(".mimi-companion");
     window.previewCues.push({
       id,
-      outline: outline?.getAttribute("data-activity-id") === id,
       gesture: actor?.getAttribute("data-gesture-id") === id,
     });
   },
@@ -131,10 +129,12 @@ if (!process.argv.includes("--serve")) {
       if (!requestUrl.startsWith(new URL(url).origin + "/")) return route.abort();
       return route.continue();
     });
+    // Her other atlas waits on stage as a hidden dot.
+    const actor = page.locator(".mimi-companion__sprite[role=img]");
     await page.goto(url);
     await page.waitForFunction(() => window.previewReceipts.length === 1);
     await page.getByRole("button", { name: "观察", exact: true }).click();
-    await page.waitForFunction(() => document.querySelector('[data-animation="review"]'));
+    await page.waitForFunction(() => document.querySelector('[data-animation="read"]'));
     await page.screenshot({ path: resolve(out, "mimi-observe.png") });
     await page.getByRole("button", { name: "输入", exact: true }).click();
     await page.waitForSelector(".mimi-keyboard");
@@ -149,11 +149,11 @@ if (!process.argv.includes("--serve")) {
       1,
       "typing stays visible beyond the old 800ms cap",
     );
-    assert.equal(await page.locator('[data-animation="typing"]').count(), 1);
-    const typingFrame = await page.locator(".mimi-companion__sprite").getAttribute("style");
+    assert.equal(await page.locator('[data-animation="sit-type"]').count(), 1);
+    const typingFrame = await actor.getAttribute("style");
     await page.waitForTimeout(300);
     assert.notEqual(
-      await page.locator(".mimi-companion__sprite").getAttribute("style"),
+      await actor.getAttribute("style"),
       typingFrame,
       "typing paw rhythm continues after its first cycle",
     );
@@ -192,7 +192,7 @@ if (!process.argv.includes("--serve")) {
       "none",
       "the last key is released as soon as text entry ends",
     );
-    assert.equal(await page.locator('[data-animation="typing"]').count(), 0);
+    assert.equal(await page.locator('[data-animation="sit-type"]').count(), 0);
     await page.waitForTimeout(600);
     assert.equal(await page.locator(".mimi-keyboard").count(), 1, "completion has a readable tail");
     await page.evaluate(
@@ -267,7 +267,7 @@ if (!process.argv.includes("--serve")) {
     await page.getByRole("button", { name: "点击", exact: true }).click();
     await page.waitForSelector(".mimi-target--click");
     await page.screenshot({ path: resolve(out, "mimi-click.png") });
-    await page.waitForSelector('[data-animation="idle"]');
+    await page.waitForSelector('[data-animation="stand"]');
     assert.equal(
       await page.locator(".mimi-target").count(),
       0,
@@ -282,14 +282,13 @@ if (!process.argv.includes("--serve")) {
       0,
       "click end does not replay its one-shot cue",
     );
-    const idleStyle = await page.locator(".mimi-companion__sprite").getAttribute("style");
-    await page.waitForTimeout(260);
-    assert.equal(
-      await page.locator(".mimi-companion__sprite").getAttribute("style"),
-      idleStyle,
-      "idle stays on frame zero",
-    );
-    await page.screenshot({ path: resolve(out, "mimi-idle.png") });
+    const drawings = new Set();
+    for (let look = 0; look < 12; look++) {
+      drawings.add(await actor.getAttribute("style"));
+      await page.waitForTimeout(150);
+    }
+    assert.ok(drawings.size > 3, "she keeps moving while the run thinks about its next step");
+    await page.screenshot({ path: resolve(out, "mimi-between.png") });
     await page.evaluate(() =>
       window.preview({
         humanActive: true,
@@ -297,7 +296,7 @@ if (!process.argv.includes("--serve")) {
       }),
     );
     assert.equal(await page.locator(".mimi-keyboard").count(), 0);
-    assert.equal(await page.locator('[data-animation="idle"]').count(), 1);
+    assert.equal(await page.locator('[data-animation="sit-type"]').count(), 0);
     await page.evaluate(() => window.preview({ humanActive: false }));
     await page.waitForTimeout(100);
     assert.equal(
@@ -329,9 +328,9 @@ if (!process.argv.includes("--serve")) {
     await page.mouse.move(x, y);
     await page.mouse.down();
     await page.mouse.move(x - 70, y - 35, { steps: 4 });
-    await page.waitForSelector('[data-animation="left"]');
+    await page.waitForSelector('[data-animation="run-left"]');
     await page.mouse.up();
-    await page.waitForSelector('[data-animation="idle"]');
+    await page.waitForSelector('[data-animation="run-left"]', { state: "detached" });
     assert.equal(await page.evaluate(() => window.previewChats), 2, "drag must not open chat");
     assert.deepEqual(
       await page.evaluate(() => window.previewMoves.at(-1)),
@@ -395,13 +394,9 @@ if (!process.argv.includes("--serve")) {
     await page.mouse.move(20, 80);
     await page.emulateMedia({ reducedMotion: "reduce" });
     await page.waitForSelector(".mimi-scene--still");
-    const first = await page.locator(".mimi-companion__sprite").getAttribute("style");
+    const first = await actor.getAttribute("style");
     await page.waitForTimeout(260);
-    assert.equal(
-      await page.locator(".mimi-companion__sprite").getAttribute("style"),
-      first,
-      "reduced motion pauses sprite frames",
-    );
+    assert.equal(await actor.getAttribute("style"), first, "reduced motion pauses sprite frames");
     await page.evaluate(() => window.preview({ enabled: false, visible: true, preview: true }));
     assert.equal(
       await page.locator(".mimi-scene").evaluate((element) => getComputedStyle(element).visibility),
@@ -430,16 +425,13 @@ if (!process.argv.includes("--serve")) {
           }),
         { id, x: reducedMotion === "reduce" ? 650 : 100 },
       );
-      await page.waitForFunction(
-        (id) => window.previewCues.some((event) => event.id === id),
-        id,
-      );
+      await page.waitForFunction((id) => window.previewCues.some((event) => event.id === id), id);
       const cues = await page.evaluate(
         (id) => window.previewCues.filter((event) => event.id === id),
         id,
       );
       assert.equal(cues.length, 1);
-      assert.ok(cues[0].outline || cues[0].gesture, "a visible click cue releases input");
+      assert.ok(cues[0].gesture, "the input waits until she is there to click");
       await page.waitForFunction(
         (id) => document.querySelector(".mimi-companion")?.getAttribute("data-gesture-id") === id,
         id,
@@ -447,7 +439,7 @@ if (!process.argv.includes("--serve")) {
     }
     assert.deepEqual(errors, []);
     console.log(
-      "PASS: one-shot cues, static idle, human priority, click/drag separation, global drag coordinates, keyboard/menu, reduced motion, hide.",
+      "PASS: one-shot cues, life between operations, human priority, click/drag separation, global drag coordinates, keyboard/menu, reduced motion, hide.",
     );
     console.log(`Screenshots: ${out}`);
   } finally {
