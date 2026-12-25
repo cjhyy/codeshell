@@ -18,6 +18,8 @@ export interface ProjectManagerOptions {
   publicOrigin(): string;
   isSessionActive(session: ProjectControlSession): boolean;
   revokeProject(id: string): Promise<void>;
+  /** Called once the provider has confirmed that this generation no longer runs. */
+  runtimeStopped?(id: string, generation: number): void;
   revalidateSession?(session: ProjectControlSession): Promise<void>;
   maxRunning?: number;
   maxRunningPerOwner?: number;
@@ -25,6 +27,9 @@ export interface ProjectManagerOptions {
   /** Clock seam for Docker observations; authorization is never cached. */
   now?: () => number;
 }
+
+const UNCONFIRMED_STOP = "项目尚未确认停止，请检查 Docker 后重试。";
+const RUNTIME_OFFLINE = "运行环境已离线，请重新启动项目。";
 
 /** Lifecycle and ownership live outside the project; all actual work runs inside it. */
 export class ProjectManager {
@@ -136,8 +141,13 @@ export class ProjectManager {
     };
     if (this.options.revalidateSession) await this.authorizeContinuous(session);
     authorizeStart();
-    const stopping = this.stops.get(id);
-    if (stopping) await stopping;
+    // In "error" the last runtime may still be running with logins that could not be ended.
+    // Only its confirmed stop ends them, so a new generation always waits for that.
+    const stopping =
+      this.stops.get(id) ??
+      (this.ownedProject(session, id).status === "error" ? this.beginStop(id) : undefined);
+    if (stopping && (await stopping).status !== "stopped")
+      throw new ProjectRegistryError(503, UNCONFIRMED_STOP);
     if (this.options.revalidateSession) await this.authorizeContinuous(session);
     authorizeStart();
     const existing = this.starts.get(id);
@@ -188,7 +198,7 @@ export class ProjectManager {
     });
     const operation = (async () => {
       try {
-        await this.options.revokeProject(id);
+        await this.options.revokeProject(id).catch(() => {});
         if (this.options.revalidateSession) await this.authorizeContinuous(session);
         authorizeStart();
         if (this.ownedProject(session, id).status !== "starting")
@@ -263,13 +273,14 @@ export class ProjectManager {
     await this.options.revokeProject(id).catch(() => {});
     try {
       await this.options.provider.stop(record);
+      this.options.runtimeStopped?.(id, record.generation);
       await this.starts.get(id)?.catch(() => {});
       return projectView(this.options.registry.update(id, { status: "stopped" }));
     } catch {
       return projectView(
         this.options.registry.update(id, {
           status: "error",
-          error: "项目尚未确认停止，请检查 Docker 后重试。",
+          error: UNCONFIRMED_STOP,
         }),
       );
     }
@@ -297,9 +308,9 @@ export class ProjectManager {
       this.targets.delete(id);
       this.options.registry.update(id, {
         status: "error",
-        error: "运行环境已离线，请停止后重新启动。",
+        error: RUNTIME_OFFLINE,
       });
-      throw new ProjectRegistryError(503, "运行环境已离线，请停止后重新启动。");
+      throw new ProjectRegistryError(503, RUNTIME_OFFLINE);
     }
     return { ...target };
   }
@@ -345,7 +356,7 @@ export class ProjectManager {
       throw new ProjectRegistryError(503, "项目尚未确认停止，请检查 Docker。");
   }
 
-  /** Emergency fallback when an outer owner's affected projects are unavailable. */
+  /** Stop every runtime; rejects unless all of them are confirmed to have stopped. */
   async stopAll(): Promise<void> {
     const results = await Promise.allSettled(
       this.options.registry
@@ -355,21 +366,6 @@ export class ProjectManager {
     );
     if (results.some((result) => result.status === "rejected" || result.value.status !== "stopped"))
       throw new ProjectRegistryError(503, "部分项目尚未确认停止，请检查 Docker。");
-  }
-
-  /** Revocation fallback for one Account; never interrupts another owner's runtimes. */
-  async stopOwner(ownerId: string): Promise<void> {
-    this.options.registry.listAccount(ownerId); // Require an actual Account owner.
-    const projects = this.options.registry.all().filter((project) => project.ownerId === ownerId);
-    for (const project of projects)
-      this.stopRevisions.set(project.id, (this.stopRevisions.get(project.id) ?? 0) + 1);
-    const results = await Promise.allSettled(
-      projects
-        .filter((project) => project.generation > 0 && project.status !== "stopped")
-        .map((project) => this.beginStop(project.id)),
-    );
-    if (results.some((result) => result.status === "rejected" || result.value.status !== "stopped"))
-      throw new ProjectRegistryError(503, "部分账号项目尚未确认停止，请检查 Docker。");
   }
 
   close(): Promise<void> {

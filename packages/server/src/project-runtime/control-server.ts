@@ -141,22 +141,12 @@ export async function startProjectControlServer(options: ProjectControlServerOpt
       );
       await tasks.recover();
     }
-    const onRevoke = (sessionId: string, ownerId?: string) => {
+    const onRevoke = (sessionId: string) => {
       if (shuttingDown) return;
       tasks?.revokeSession(sessionId);
-      void proxy?.revokeOwner(sessionId).catch(async () => {
-        if (shuttingDown) return;
-        // Transports are already closed. If inner revocation fails, terminate
-        // only this Account owner's runtimes; legacy keeps its single-owner fallback.
-        try {
-          if (options.accountMode === "multi-account" && ownerId) await manager?.stopOwner(ownerId);
-          else await manager?.stopAll();
-        } catch {
-          console.error(
-            "[project-control] could not confirm project termination after session revocation.",
-          );
-        }
-      });
+      // Closes the transports at once. A runtime that cannot end this login is stopped
+      // through onRevocationFailure below, and only that one.
+      void proxy?.revokeOwner(sessionId).catch(() => {});
     };
     const binding = registry.accountBinding;
     const multiAccount = registry.multiAccount;
@@ -220,6 +210,7 @@ export async function startProjectControlServer(options: ProjectControlServerOpt
       revokeProject: async (id) => {
         await proxy?.revokeProject(id);
       },
+      runtimeStopped: (id, generation) => proxy?.runtimeStopped(id, generation),
     });
     const projects = manager;
     proxy = createProjectRuntimeProxy({
