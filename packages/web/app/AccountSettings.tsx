@@ -12,6 +12,7 @@ import {
 } from "./account-api.js";
 import type { WebsiteRoute } from "./website-routes.js";
 import { useAccountFeature, accountFeatureMessage } from "./useAccountFeature.js";
+import { AccountDevices } from "./AccountDevices.js";
 import { PasskeySettings } from "./PasskeySettings.js";
 
 function useAccountData<T>(path: string | null) {
@@ -56,8 +57,6 @@ function Notice({ error, status }: { error?: string; status?: string }) {
     </>
   );
 }
-const date = (value: number) =>
-  Number.isSafeInteger(value) && value >= 0 ? new Date(value).toLocaleString() : "—";
 const uuid = (value: unknown): value is string =>
   typeof value === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value);
 
@@ -125,9 +124,7 @@ export function AccountSettings({
                         className="website-button"
                         onClick={() => go({ kind: "account", section: "sessions" })}
                       >
-                        {en
-                          ? `View active sessions (${overview.stats.activeSessions})`
-                          : `查看有效会话（${overview.stats.activeSessions}）`}
+                        {en ? "My devices" : "我的设备"}
                       </button>
                     )}
                   </div>
@@ -138,7 +135,7 @@ export function AccountSettings({
           {route.section === "profile" && <AccountPreferencesSettings />}
           {route.section === "security" ? <SecuritySettings overview={overview} /> : null}
           {route.section === "sessions" ? (
-            <SessionSettings enabled={overview.capabilities.sessions} />
+            <AccountDevices canChangePassword={overview.capabilities.passwordChange} go={go} />
           ) : null}
           {route.section === "connections" ? (
             <ConnectionSettings overview={overview} reload={data.reload} />
@@ -371,128 +368,6 @@ function SecuritySettings({ overview }: { overview: AccountOverview }) {
         )}
         <Notice error={error} status={status} />
       </div>
-    </>
-  );
-}
-
-interface LoginSession {
-  id: string;
-  deviceName: string;
-  kind: string;
-  createdAt: number;
-  expiresAt: number;
-  current: boolean;
-}
-function SessionSettings({ enabled }: { enabled: boolean }) {
-  const account = useAccountSession();
-  const data = useAccountData<{ sessions: LoginSession[]; total: number; hasMore: boolean }>(
-    enabled ? "/sessions" : null,
-  );
-  const [busy, setBusy] = React.useState(false);
-  const [error, setError] = React.useState("");
-  const alive = React.useRef(true);
-  React.useEffect(() => {
-    alive.current = true;
-    return () => {
-      alive.current = false;
-    };
-  }, []);
-  const revoke = async (item?: LoginSession) => {
-    if (
-      busy ||
-      !window.confirm(
-        item?.current
-          ? "退出当前登录？未发送内容会被清除。"
-          : item
-            ? "退出此登录会话？其派生设备授权也会撤销。"
-            : "退出其他所有登录会话及其设备授权？",
-      )
-    )
-      return;
-    setBusy(true);
-    setError("");
-    try {
-      await account.request(
-        item ? `/sessions/${item.id}` : "/sessions/revoke-others",
-        item ? "DELETE" : "POST",
-        item ? undefined : {},
-      );
-      if (item?.current) await account.restore();
-      else if (alive.current) data.reload();
-    } catch (cause) {
-      if (alive.current) setError((cause as Error).message);
-    } finally {
-      if (alive.current) setBusy(false);
-    }
-  };
-  const valid =
-    data.value &&
-    Array.isArray(data.value.sessions) &&
-    data.value.sessions.length <= 64 &&
-    data.value.sessions.every(
-      (item) =>
-        uuid(item.id) &&
-        typeof item.deviceName === "string" &&
-        typeof item.current === "boolean" &&
-        Number.isSafeInteger(item.expiresAt),
-    );
-  return (
-    <>
-      <SettingsHeading
-        title="登录会话"
-        description="查看账号的有效登录，退出不再使用的设备或浏览器。"
-      />
-      {!enabled ? (
-        <p>当前服务尚未开放登录会话管理。</p>
-      ) : (
-        <>
-          <div className="website-action-row">
-            <button className="website-button" disabled={busy} onClick={data.reload}>
-              刷新
-            </button>
-            <button className="website-button" disabled={busy} onClick={() => void revoke()}>
-              退出其他会话
-            </button>
-          </div>
-          <Notice
-            error={
-              error ||
-              data.error ||
-              (data.value && !valid ? "会话列表数据无效，请刷新后重试。" : "")
-            }
-          />
-          {data.loading ? <p role="status">正在读取登录会话…</p> : null}
-          {valid ? (
-            <>
-              <p className="website-hint">
-                {data.value!.hasMore
-                  ? `显示最近 ${data.value!.sessions.length} 个登录会话，共 ${data.value!.total} 个。`
-                  : `共 ${data.value!.total ?? data.value!.sessions.length} 个有效登录。`}
-              </p>
-              <div className="website-list">
-                {data.value!.sessions.map((item) => (
-                  <article key={item.id}>
-                    <div>
-                      <strong>{item.deviceName}</strong>
-                      {item.current ? <span className="website-tag">当前登录</span> : null}
-                      <p>
-                        创建于 {date(item.createdAt)} · 有效期至 {date(item.expiresAt)}
-                      </p>
-                    </div>
-                    <button
-                      className="website-button"
-                      disabled={busy}
-                      onClick={() => void revoke(item)}
-                    >
-                      退出
-                    </button>
-                  </article>
-                ))}
-              </div>
-            </>
-          ) : null}
-        </>
-      )}
     </>
   );
 }

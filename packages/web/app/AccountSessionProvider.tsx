@@ -1,4 +1,5 @@
 import { useAccountPreferences } from "./useAccountPreferences.js";
+import { browserDevice } from "./account-devices.js";
 import React from "react";
 import { readAccountFeatures, resolveAccountFeatures } from "../src/account/features.js";
 import { AccountFeaturesContext } from "./useAccountFeature.js";
@@ -90,6 +91,7 @@ export function AccountSessionProvider({ children }: { children: React.ReactNode
   const pending = React.useRef<OAuthFlow | null>(null);
   const revision = React.useRef(0);
   const mounted = React.useRef(false);
+  const identified = React.useRef<string | undefined>(undefined);
   const refreshLoginCapabilities = React.useCallback(async () => {
     capabilityRequest.current?.abort();
     const controller = new AbortController();
@@ -153,6 +155,15 @@ export function AccountSessionProvider({ children }: { children: React.ReactNode
   };
   const report = (cause: unknown) =>
     setError(cause instanceof Error ? cause.message : "请求失败，请稍后重试。");
+  /** Best effort: a browser that could not say its name is listed as an older sign-in. */
+  const identify = async (root: string) => {
+    identified.current = root;
+    try {
+      await api.request("/device", "POST", browserDevice());
+    } catch {
+      if (identified.current === root) identified.current = undefined;
+    }
+  };
   const accept = (value: unknown) => {
     const next = parseAccountSession(value);
     api.setSession(next);
@@ -160,6 +171,8 @@ export function AccountSessionProvider({ children }: { children: React.ReactNode
     sessionRef.current = next;
     setAccountReachable(true);
     setReady(true);
+    const root = next.session?.id;
+    if (root && identified.current !== root) void identify(root);
   };
   const clearDisplayedAccount = () => {
     const cleared: AccountWebSession = {
