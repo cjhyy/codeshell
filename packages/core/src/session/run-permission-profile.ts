@@ -1,6 +1,7 @@
 import { z } from "zod";
-import { permissionModes } from "../permission-mode.js";
+import { newSessionPermission, permissionModes, type PermissionMode } from "../permission-mode.js";
 import type { SessionState } from "../types.js";
+import type { SessionManager } from "./session-manager.js";
 
 const sandboxMode = z.enum(["off", "auto", "seatbelt", "bwrap"]);
 export const RUN_PROFILE_TOOL_NAME = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/;
@@ -42,4 +43,19 @@ export function readRunPermissionProfile(
   )
     return null;
   return parsed.data;
+}
+
+/** The permission a Session's last run had. No record of it means asking. */
+export function recordedRunPermission(state: SessionState | undefined): PermissionMode {
+  return (state && readRunPermissionProfile(state)?.permissionMode) ?? "default";
+}
+
+/** The same for a Session by id; one that does not exist yet has the built-in default. */
+export function sessionRunPermission(
+  sessions: Pick<SessionManager, "exists" | "readSessionState"> | undefined,
+  sessionId: string | undefined,
+): PermissionMode {
+  return sessionId && sessions?.exists(sessionId)
+    ? recordedRunPermission(sessions.readSessionState(sessionId))
+    : newSessionPermission;
 }

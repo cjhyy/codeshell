@@ -209,7 +209,14 @@ async function harness() {
     routes: new ConversationSessionRouteStore(join(dir, "routes.json")),
     resolveSelector: createReusableSessionResolver(sessionsRootDir),
     createRunner: (onTurn) =>
-      createBoundSessionRunner(worker, injectMobileRunAndAwaitAcceptance, aggregator, onTurn),
+      createBoundSessionRunner(
+        worker,
+        injectMobileRunAndAwaitAcceptance,
+        aggregator,
+        onTurn,
+        undefined,
+        { ownerRunFields: async () => ({}) },
+      ),
     health: createBoundSessionHealth(aggregator, sessionsRootDir),
     describeStatus: async (route) => `当前在「${route.sessionTitle}」。`,
     publish: async (event) => {

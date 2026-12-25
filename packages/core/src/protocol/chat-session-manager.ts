@@ -376,7 +376,8 @@ export class ChatSessionManager {
     let committed = false;
     try {
       const previousSlice = this.sessionSlices.get(sessionId) ?? ({} as EngineConfigSlice);
-      const permissionMode = previous.getPermissionMode?.() ?? previousSlice.permissionMode;
+      // Carry over only a permission somebody chose, never the Engine's built-in default.
+      const permissionMode = previous.getConfig?.().permissionMode ?? previousSlice.permissionMode;
       const nextSlice = {
         ...previousSlice,
         cwd: target.mainRoot,

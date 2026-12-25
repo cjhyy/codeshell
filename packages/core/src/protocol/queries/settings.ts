@@ -19,7 +19,8 @@ export async function queryConfig(
   const { engine } = context;
   const configEngine = await context.resolveEngine(req, params.sessionId, engine, "config");
   if (!configEngine) return;
-  context.send(createResponse(req.id, { type: "config", data: configQueryData(configEngine) }));
+  const data = configQueryData(configEngine, params.sessionId);
+  context.send(createResponse(req.id, { type: "config", data }));
   return;
 }
 

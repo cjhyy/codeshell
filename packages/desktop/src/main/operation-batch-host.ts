@@ -8,6 +8,7 @@ import { registerOperationBatchIpc } from "./operation-batch-ipc.js";
 import { resolveRendererConfigurationTarget } from "./renderer-configuration-authority.js";
 import { getTrust, getTrustCachedSync } from "./trust-store.js";
 import type { AgentBridge } from "./agent-bridge.js";
+import type { AdmitRun } from "./run-admission-client.js";
 export function registerOperationBatchHost(deps: {
   host: {
     captureOperationClient(): OperationClient;
@@ -16,6 +17,7 @@ export function registerOperationBatchHost(deps: {
   windows(): BrowserWindow[];
   enabled(): boolean;
   isSessionRunning(sessionId: string): boolean;
+  admitRun: AdmitRun;
   bridge(): AgentBridge | undefined;
 }) {
   return registerOperationBatchIpc({

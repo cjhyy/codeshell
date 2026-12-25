@@ -50,7 +50,10 @@ export interface CreateServerOptions {
   llm: LLMConfig;
   /** Working directory the Engine treats as the project root. */
   cwd?: string;
-  /** Permission mode for the Engine. Defaults to "default". */
+  /**
+   * Permission mode for the Engine. Without one, a new Session accepts edits
+   * and an existing one keeps its last run's permission, up to that.
+   */
   permissionMode?: EngineConfig["permissionMode"];
   /**
    * Escape hatch for embedders who need to set EngineConfig fields the

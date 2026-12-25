@@ -30,7 +30,12 @@ import {
 } from "node:fs/promises";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { claimPanelHostOwnerForRun } from "./panel-host-routing.js";
-import { parseExternalRuntimeModelKey } from "@cjhyy/code-shell-core/browser/session";
+import {
+  isExternalRuntimeModelKey,
+  parseExternalRuntimeModelKey,
+} from "@cjhyy/code-shell-core/browser/session";
+import { externalPermissionMode } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
+import { admittedRunFields } from "./run-admission-client.js";
 import type { PanelAppProtocolResource } from "./panel-app-protocol.js";
 import {
   preparePanelApp,
@@ -2592,6 +2597,8 @@ export class PanelAppBridge {
     }
     const bridge = this.options.getAgentBridge();
     if (!bridge) throw new Error("agent worker is unavailable");
+    const { admitRun } = this.options;
+    if (!admitRun) throw new Error("Session settings are unavailable");
     const output = bridge.captureExternalOutputSource(sessionId);
 
     const appLabel = binding.resource.descriptor.title.trim();
@@ -2621,20 +2628,35 @@ export class PanelAppBridge {
     const execution = { ...binding.execution };
     const bucket = binding.bucket;
     const workspaceHint = binding.cwd ?? execution.cwd;
-    const parsedRuntime = execution.modelKey
-      ? parseExternalRuntimeModelKey(execution.modelKey)
-      : null;
-    const dispatch = parsedRuntime
+    // The Host runs a Session with the settings it keeps for it. What the
+    // window shows counts only while there are none, on a new Session; its
+    // plan mode always does, because it only narrows the turn.
+    const request = (mainRoot: string) => ({
+      sessionId,
+      version: 3 as const,
+      requested: {
+        permission: execution.planMode ? "plan" : execution.permissionMode,
+        model: execution.modelKey,
+        planMode: execution.planMode,
+      },
+      created: { mainRoot },
+    });
+    const dispatch = isExternalRuntimeModelKey(execution.modelKey)
       ? async (): Promise<{ ok: boolean; message?: string; failureStreamed: boolean }> => {
           const service = this.options.getExternalRuntimeControl?.();
           if (!service) throw new Error("external runtime service is unavailable");
-          if (parsedRuntime.runtimeId) throw new Error("Select this runtime from the Desktop workbench");
           if (!owner || owner.isDestroyed()) throw new Error("owner window is unavailable");
           const workspace = await this.options.externalRuntimeStartContext?.(
             sessionId,
             workspaceHint,
           );
           if (!workspace) throw new Error("external runtime Session authority is unavailable");
+          const settings = await admitRun(request(workspace.mainRoot));
+          const { model: modelKey = "", permissionMode, planMode } = settings.admission;
+          const parsedRuntime = parseExternalRuntimeModelKey(modelKey);
+          if (!parsedRuntime) throw new Error("会话模型已改变，请重新确认执行目标。");
+          if (parsedRuntime.runtimeId)
+            throw new Error("Select this runtime from the Desktop workbench");
           const authorize = () => {
             this.assertSessionBinding(binding);
             workspace.assertStartAuthority();
@@ -2646,19 +2668,25 @@ export class PanelAppBridge {
             cwd: workspace.cwd,
             mainRoot: workspace.mainRoot,
             workspaceProfile: workspace.workspaceProfile,
-            modelKey: execution.modelKey!,
-            permissionMode: execution.permissionMode,
-            planMode: execution.planMode,
+            modelKey,
+            permissionMode: externalPermissionMode(permissionMode),
+            planMode,
             hasGoal: execution.hasGoal,
             ...(parsedRuntime.model ? { model: parsedRuntime.model } : {}),
             ownerWebContentsId: owner.webContents.id,
           };
-          if (!(await service.isCompatible(startRequest))) {
+          if (await service.isCompatible(startRequest)) {
+            await settings.assertCurrent();
+          } else {
             const initialContext = await this.options.externalRuntimeInitialContext?.(sessionId);
             authorize();
             await service.ensure({
               ...startRequest,
-              authorize,
+              // Not after the start: switching the provider changes the Session itself.
+              authorize: async () => {
+                authorize();
+                await settings.assertCurrent();
+              },
               developerInstructions: workspace.developerInstructions,
               ...(initialContext ? { initialContext } : {}),
             });
@@ -2679,6 +2707,7 @@ export class PanelAppBridge {
           };
         }
       : async (): Promise<{ ok: boolean; message?: string; failureStreamed: boolean }> => {
+          const fields = await admittedRunFields(admitRun, request(workspaceHint));
           this.assertSessionBinding(binding);
           const result = await bridge.requestWorker(
             "agent/run",
@@ -2690,7 +2719,7 @@ export class PanelAppBridge {
               sessionId,
               cwd,
               bucket,
-              ...(execution.modelKey ? { model: execution.modelKey } : {}),
+              ...fields,
             },
             PANEL_AGENT_RUN_TIMEOUT_MS,
             // This RPC is a fire-and-forget backstop, not the completion signal —

@@ -50,6 +50,9 @@ describe("automatic continuation permission", () => {
     ["acceptEdits", "plan", "plan"],
     ["acceptEdits", "default", "default"],
     ["auto", "acceptEdits", "default"],
+    // Plan mode on either side stays plan mode.
+    ["dontAsk", "plan", "plan"],
+    ["plan", "dontAsk", "plan"],
   ] as const)("run %s in a %s Session continues with %s", (run, session, expected) => {
     expect(continuationPermission(run, session)).toBe(expected);
   });

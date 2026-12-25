@@ -376,7 +376,7 @@ describe("bound Session replies", () => {
           { getSnapshot: () => ({ sessions: [] }), refreshCatalog: async () => undefined },
           onTurn,
           sessions,
-          { ignores: externalSessions.isLive },
+          { ownerRunFields: async () => ({}), ignores: externalSessions.isLive },
         ),
       health: { check: async () => ({ ok: true }) },
       describeStatus: async () => "",
