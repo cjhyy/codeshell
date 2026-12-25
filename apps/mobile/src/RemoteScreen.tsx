@@ -5,6 +5,7 @@ import { WorkSessionTranscript, type ShowLatest } from "./WorkSessionTranscript"
 import { useSessionDelivery } from "./session-delivery";
 import { messageDrafts } from "./message-draft-storage";
 import { useMessageDrafts } from "./use-message-drafts";
+import { registerPhoneAddress } from "./mobile-account";
 import { MobilePushSettings, useNotificationOpen } from "./MobilePushSettings";
 import Feather from "@expo/vector-icons/Feather";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -770,6 +771,14 @@ export function RemoteScreen({
   const showingRoom = !!((roomRoute || tab === "mimi") && roomId && roomDraft);
   // Generic reminders wait for confirmation on this computer.
   useNotificationOpen(app.reauthenticate ?? app.reconnectNow, activity.reminder, (kind) => {
+    if (kind === "newDevice") {
+      activity.dismiss();
+      setPlace("computer");
+      setCloudOpened(false);
+      selectTab("settings");
+      setSettingsSection("account");
+      return;
+    }
     if (kind !== "mimiReply" && kind !== "mimiFailed") return;
     activity.dismiss();
     setMimiSettings(false);
@@ -865,6 +874,7 @@ export function RemoteScreen({
         )}
         <MobilePushSettings
           push={app.mobilePush}
+          onAddress={registerPhoneAddress}
           online={app.status === "online"}
           visible={place === "computer" && tab === "settings" && settingsSection === "phone"}
           origin={origin}

@@ -4,7 +4,8 @@ import {
   websiteComputerClaim,
   type WebsiteComputer,
 } from "@codeshell/account-ui/website-devices";
-import { ACCOUNT_ORIGIN, mobileAccountClient } from "./account-client";
+import { ACCOUNT_ORIGIN } from "./account-client";
+import { mobileAccount } from "./mobile-account";
 import { claimNativeRelay } from "./relay-session";
 import { readRememberedComputers } from "./remembered-computer";
 import { reclaimRememberedComputer, rememberedForTarget } from "./remembered-reclaim";
@@ -44,14 +45,17 @@ export function rememberedComputerRecovery(
 ): ((signal: AbortSignal) => Promise<AccountRelayRecovery>) | undefined {
   if (!target.relay && !target.accountRelay) return;
   return async (signal) => {
-    const api = mobileAccountClient();
+    const api = mobileAccount.client;
     const result = await reclaimRememberedComputer(
       target,
       {
         async accountId() {
-          const session = await api.restoreSession();
-          api.setSession(session);
-          return session.authenticated ? session.account?.id : undefined;
+          // The first sign that this phone was removed is often its relay ending.
+          await mobileAccount.check();
+          const { state } = mobileAccount;
+          if (state.kind !== "signedIn") return undefined;
+          if (!state.online) throw new Error("account service unavailable");
+          return state.session.account!.id;
         },
         readRemembered: async (accountId) =>
           (await readRememberedComputers(ACCOUNT_ORIGIN, accountId)).find((item) =>

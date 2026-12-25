@@ -7,6 +7,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { DemoScreen } from "./src/DemoScreen";
 import { ConnectScreen, DirectComputers } from "./src/ConnectScreen";
 import { AccountScreen } from "./src/AccountScreen";
+import { startMobileAccount, useMobileAccount } from "./src/mobile-account";
 import { RemoteScreen } from "./src/RemoteScreen";
 import { forgetLastHost, installHostPlatform, loadLastHost } from "./src/platform";
 import type { HostTarget } from "./src/host-target";
@@ -105,6 +106,8 @@ function AppContent() {
     }
   };
   useEffect(() => {
+    // The account is read before the first screen, so a signed-in phone never shows the login page.
+    void startMobileAccount();
     void Promise.all([loadLastHost(), AsyncStorage.getItem("app.lastConnection")])
       .then(([target, mode]) => {
         setLastOrigin(target && !target.accountRelay ? target.origin : undefined);
@@ -112,6 +115,19 @@ function AppContent() {
       })
       .catch(() => setPhase({ kind: "account" }));
   }, []);
+  // Removed from the account: a computer reached through it closes at once.
+  // A directly paired computer is separate and stays open.
+  const account = useMobileAccount();
+  const phoneRemoved = account.kind === "signedOut" && account.reason === "device_revoked";
+  useEffect(() => {
+    if (!phoneRemoved) return;
+    setPicker(undefined);
+    setPhase((now) =>
+      now.kind === "remote" && !now.target.relay && !now.target.accountRelay
+        ? now
+        : { kind: "account" },
+    );
+  }, [phoneRemoved]);
   const chooseAccount = () => {
     setPicker(undefined);
     setPhase({ kind: "account" });

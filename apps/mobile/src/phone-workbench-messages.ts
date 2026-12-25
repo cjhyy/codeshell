@@ -43,6 +43,47 @@ export const workbenchMessages = {
   cloudSignInTitle: ["登录云端工作区", "Sign in to the cloud workspace"],
   selfDeletionUnavailable: ["自助注销暂未开放。", "Self-service deletion is unavailable."],
   signOut: ["退出账号", "Sign out"],
+  myDevices: ["我的设备", "My devices"],
+  devicesHint: [
+    "登录了这个账号的手机、浏览器和电脑。不认识的设备可以踢下线。",
+    "Phones, browsers and computers signed in to this account. Remove any you do not recognise.",
+  ],
+  devicePhone: ["手机 App", "Phone app"],
+  deviceBrowser: ["浏览器", "Browser"],
+  deviceDesktop: ["桌面 App", "Desktop app"],
+  deviceCli: ["命令行", "Command line"],
+  deviceLegacy: ["旧版登录", "Older app"],
+  deviceCurrent: ["本机", "This phone"],
+  deviceLastSeen: ["最后活跃 {time}", "Last active {time}"],
+  deviceUsing: ["正在使用 {names}", "Using {names}"],
+  deviceRename: ["改名", "Rename"],
+  deviceRemove: ["踢下线", "Remove"],
+  deviceCancel: ["取消", "Cancel"],
+  deviceRemoveTitle: ["将“{name}”踢下线？", "Remove “{name}”?"],
+  deviceRemoveComputer: [
+    "它会立即退出账号，远程访问也会停止，需要在那台电脑上重新登录才能恢复。知道密码的人仍可再次登录。",
+    "It is signed out at once and its remote access stops until someone signs in there again. Anyone who knows the password can still sign in.",
+  ],
+  deviceRemoveOther: [
+    "它会立即退出账号，正在运行的任务不受影响。扫码建立的局域网配对需要在电脑上单独移除。知道密码的人仍可再次登录。",
+    "It is signed out at once; running tasks continue. Local network pairings must be removed on the computer. Anyone who knows the password can still sign in.",
+  ],
+  deviceRemoved: [
+    "“{name}”已退出账号。如果是陌生人登录的，请在网页版的账号设置里修改密码。",
+    "“{name}” was signed out. If you do not recognise it, change your password in account settings on the web.",
+  ],
+  phoneRemoved: [
+    "这台手机已被踢下线，本机的草稿和已记住的口令已清除。",
+    "This phone was removed. Its drafts and saved passcodes were cleared.",
+  ],
+  accountStorageLocked: [
+    "手机暂时读不到登录信息，请解锁后重新打开。",
+    "Your sign-in could not be read. Unlock the phone and open the app again.",
+  ],
+  accountOffline: [
+    "网络未连接，正在重试。登录仍然有效。",
+    "Offline, retrying. You are still signed in.",
+  ],
   accountRelay: ["账号中继 ·", "Account relay ·"],
   computersOffline: [
     "还没有登记在线电脑。打开电脑端的「允许远程访问这台电脑」，或返回「我的电脑」扫码配对。",

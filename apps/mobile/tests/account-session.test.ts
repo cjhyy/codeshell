@@ -1,0 +1,203 @@
+import { expect, test } from "bun:test";
+import { AccountSession } from "../src/account-session";
+
+const accountId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const sessionId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+const deviceId = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+const profile = { id: accountId, username: "alice", displayName: "Alice", role: "member" };
+const token = (char: string) => char.repeat(43);
+type Call = { path: string; headers: Headers; body: any; credentials?: string };
+
+/** One phone (its keychain survives `reopen`) against a scripted account service. */
+function phone() {
+  const vault = new Map<string, string>();
+  const calls: Call[] = [];
+  const cleaned: string[] = [];
+  const service = {
+    offline: false,
+    vaultFails: false,
+    vaultLocked: false,
+    ended: undefined as string | undefined,
+    generation: 0,
+    dropRefreshAnswer: false,
+    access: "",
+  };
+  const grant = () => {
+    service.generation++;
+    service.access = token(String.fromCharCode(64 + service.generation));
+    return {
+      accessToken: service.access,
+      refreshToken: token(String.fromCharCode(96 + service.generation)),
+      accessTokenExpiresAt: Date.now() + 900_000,
+      refreshTokenExpiresAt: Date.now() + 86_400_000,
+      sessionId,
+      account: profile,
+    };
+  };
+  const answer = (path: string, call: Call) => {
+    const refused = (error: string) => Response.json({ error }, { status: 401 });
+    if (path === "/api/v1/account/refresh") {
+      if (service.ended) return refused(service.ended);
+      const value = grant();
+      if (service.dropRefreshAnswer) {
+        service.dropRefreshAnswer = false;
+        throw new TypeError("network lost");
+      }
+      return Response.json(value);
+    }
+    if (path === "/api/v1/account/logout") return Response.json({ ok: true });
+    if (service.ended || call.headers.get("Authorization") !== "Bearer " + service.access)
+      return refused("authentication_required");
+    if (path === "/api/v1/account/web/device")
+      return Response.json({
+        device: { id: deviceId },
+        ...(call.body.id ? {} : { secret: token("s") }),
+      });
+    if (path === "/api/v1/account/web/session")
+      return Response.json({
+        authenticated: true,
+        csrfToken: token("c"),
+        account: profile,
+        session: { id: sessionId, expiresAt: Date.now() + 900_000 },
+        cloudTarget: { enabled: false },
+        overview: {
+          account: profile,
+          features: {},
+          security: { hasPassword: true, githubLinked: false },
+          capabilities: { sessions: true, passwordChange: true, admin: false, links: false },
+          stats: { activeSessions: 1, loginMethods: 1 },
+        },
+      });
+    return Response.json({ path });
+  };
+  const open = () =>
+    new AccountSession({
+      vault: {
+        async read(key) {
+          if (service.vaultLocked) throw new Error("locked");
+          return vault.get(key) ?? null;
+        },
+        async write(key, value) {
+          if (service.vaultFails) throw new Error("keychain");
+          if (value === null) vault.delete(key);
+          else vault.set(key, value);
+        },
+      },
+      fetch: (async (path: string, init?: RequestInit) => {
+        if (service.offline) throw new TypeError("offline");
+        const call = {
+          path,
+          headers: new Headers(init?.headers),
+          body: init?.body ? JSON.parse(String(init.body)) : undefined,
+          credentials: init?.credentials,
+        };
+        calls.push(call);
+        return answer(path, call);
+      }) as typeof fetch,
+      describe: () => ({ kind: "phone", name: "iPhone" }),
+      cleanup: async (id, reason) => void cleaned.push(id + ":" + reason),
+    });
+  return { vault, calls, cleaned, service, grant, open };
+}
+const refreshes = (calls: Call[]) => calls.filter((c) => c.path.endsWith("/refresh"));
+
+test("a phone opened without network stays signed in and connects when it returns", async () => {
+  const p = phone();
+  await p.open().adopt(p.grant());
+  p.service.offline = true;
+  const app = p.open();
+  const seen: string[] = [];
+  app.subscribe(() => seen.push(app.state.kind));
+  await app.start();
+  expect(app.state).toMatchObject({ kind: "signedIn", online: false });
+  expect((app.state as any).session.account.username).toBe("alice");
+  expect(seen).not.toContain("signedOut");
+  p.service.offline = false;
+  await app.check();
+  expect(app.state).toMatchObject({ kind: "signedIn", online: true });
+});
+
+test("tokens stay out of cookies and only the renewal token is stored", async () => {
+  const p = phone();
+  const app = p.open();
+  await app.adopt(p.grant());
+  expect([...p.vault.values()].join()).not.toContain(p.service.access);
+  expect(p.calls.every((call) => call.credentials === "omit")).toBe(true);
+  expect(await app.client.request("/remote-hosts")).toEqual({
+    path: "/api/v1/account/web/remote-hosts",
+  });
+});
+
+test("concurrent requests share one renewal, also after the service forgets the token", async () => {
+  const p = phone();
+  await p.open().adopt(p.grant());
+  const app = p.open();
+  await app.start();
+  expect(refreshes(p.calls)).toHaveLength(1);
+  p.service.access = "";
+  const before = refreshes(p.calls).length;
+  await Promise.all(["/profile", "/remote-hosts", "/overview"].map((x) => app.client.request(x)));
+  expect(refreshes(p.calls)).toHaveLength(before + 1);
+  expect(refreshes(p.calls).at(-1)!.body.device).toEqual({ id: deviceId, secret: token("s") });
+});
+
+test("a lost renewal answer and a refused keychain write keep the sign-in", async () => {
+  const p = phone();
+  await p.open().adopt(p.grant());
+  p.service.dropRefreshAnswer = true;
+  const app = p.open();
+  await app.start();
+  expect(app.state).toMatchObject({ kind: "signedIn", online: false });
+  p.service.vaultFails = true;
+  await app.check();
+  expect(app.state).toMatchObject({ kind: "signedIn", online: true });
+  p.service.vaultFails = false;
+  await app.check();
+  expect(JSON.parse(p.vault.get("account.session")!).refreshToken).toBe(
+    token(String.fromCharCode(96 + p.service.generation)),
+  );
+});
+
+test("a removed phone clears everything; an expired one keeps its text and identity", async () => {
+  for (const [code, reason, cleaned] of [
+    ["device_revoked", "device_revoked", [accountId + ":device_revoked"]],
+    ["invalid_refresh_token", "expired", []],
+  ] as const) {
+    const p = phone();
+    const app = p.open();
+    await app.adopt(p.grant());
+    p.service.ended = code;
+    await app.check();
+    expect(app.state).toEqual({ kind: "signedOut", reason });
+    expect(p.cleaned).toEqual([...cleaned]);
+    expect(p.vault.has("account.session")).toBe(false);
+    expect(p.vault.has("account.device." + accountId)).toBe(reason === "expired");
+  }
+});
+
+test("a locked keychain is not a sign-out", async () => {
+  const p = phone();
+  await p.open().adopt(p.grant());
+  p.service.vaultLocked = true;
+  const app = p.open();
+  await app.start();
+  expect(app.state).toEqual({ kind: "signedOut", reason: "storage" });
+  p.service.vaultLocked = false;
+  await app.start();
+  expect(app.state).toMatchObject({ kind: "signedIn", online: true });
+});
+
+test("signing out offline is refused; signing back in is the same device", async () => {
+  const p = phone();
+  const app = p.open();
+  await app.adopt(p.grant());
+  p.service.offline = true;
+  await expect(app.signOut()).rejects.toThrow();
+  expect(app.state.kind).toBe("signedIn");
+  p.service.offline = false;
+  await app.signOut();
+  expect(app.state).toEqual({ kind: "signedOut", reason: "requested" });
+  expect(p.cleaned).toEqual([accountId + ":requested"]);
+  await app.adopt(p.grant());
+  expect(p.calls.filter((c) => c.path.endsWith("/device")).at(-1)!.body.id).toBe(deviceId);
+});

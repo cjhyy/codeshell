@@ -17,8 +17,14 @@ type PushError =
   | "pushSettingsFailed";
 
 /** The fixed kind the account service attaches; the text itself never says more. */
-export type PushNoticeKind = "approval" | "reminder" | "mimiReply" | "mimiFailed";
-const NOTICE_KINDS = new Set<string>(["approval", "reminder", "mimiReply", "mimiFailed"]);
+export type PushNoticeKind = "approval" | "reminder" | "mimiReply" | "mimiFailed" | "newDevice";
+const NOTICE_KINDS = new Set<string>([
+  "approval",
+  "reminder",
+  "mimiReply",
+  "mimiFailed",
+  "newDevice",
+]);
 
 const reminders = new ReminderOpens();
 
@@ -65,11 +71,13 @@ export function MobilePushSettings({
   online,
   visible,
   origin,
+  onAddress,
 }: {
   push: RemoteApp["mobilePush"];
   online: boolean;
   visible: boolean;
   origin: string;
+  onAddress?: (platform: "ios" | "android", token: string) => void;
 }) {
   const { t } = usePhoneLanguage();
   const [busy, setBusy] = useState(false);
@@ -100,7 +108,11 @@ export function MobilePushSettings({
       ) {
         latest = undefined;
         setError("pushUpdateFailed");
+        return;
       }
+      // The same address under this phone's own sign-in: new-device notices reach
+      // it, and removing the phone ends it.
+      onAddress?.(value.type, value.data);
     }
     async function refresh() {
       try {
@@ -127,7 +139,7 @@ export function MobilePushSettings({
       tokens.remove();
       states.remove();
     };
-  }, [enabled, update, origin]);
+  }, [enabled, update, origin, onAddress]);
 
   async function change() {
     if (!push || busy) return;

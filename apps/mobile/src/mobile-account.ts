@@ -1,0 +1,96 @@
+import { useSyncExternalStore } from "react";
+import { AppState, Platform } from "react-native";
+import AsyncStorage from "@react-native-async-storage/async-storage";
+import * as Device from "expo-device";
+import * as SecureStore from "expo-secure-store";
+import app from "../app.json";
+import { ACCOUNT_ORIGIN, accountFetch, retireCookieSession } from "./account-client";
+import { AccountSession, type AccountVault } from "./account-session";
+import { hostStorageKey } from "./host-target";
+import { forgetAllMessageDrafts } from "./message-draft-storage";
+import { updateRememberedComputers } from "./remembered-computer";
+import { forgetAllPairedDisplay } from "./use-paired-display";
+
+const INSTALLED = "app.accountInstalled";
+const options = { keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY };
+const secureKey = (key: string) => hostStorageKey(ACCOUNT_ORIGIN, key);
+
+/** The iOS keychain outlives the app: a reinstalled app must not open signed in. */
+let installed: Promise<void> | undefined;
+async function prepareInstall() {
+  if (await AsyncStorage.getItem(INSTALLED)) return;
+  await SecureStore.deleteItemAsync(secureKey("account.session"), options);
+  await AsyncStorage.setItem(INSTALLED, "1");
+}
+const keychain: AccountVault = {
+  async read(key) {
+    installed ??= prepareInstall();
+    await installed.catch((error) => {
+      installed = undefined;
+      throw error;
+    });
+    return SecureStore.getItemAsync(secureKey(key), options);
+  },
+  write: (key, value) =>
+    value === null
+      ? SecureStore.deleteItemAsync(secureKey(key), options)
+      : SecureStore.setItemAsync(secureKey(key), value, options),
+};
+/** Expo's browser preview has no private storage; it signs in for one run only. */
+const memory = new Map<string, string>();
+const preview: AccountVault = {
+  read: async (key) => memory.get(key) ?? null,
+  write: async (key, value) => void (value === null ? memory.delete(key) : memory.set(key, value)),
+};
+
+export const mobileAccount = new AccountSession({
+  vault: Platform.OS === "web" ? preview : keychain,
+  fetch: accountFetch,
+  describe: () => ({
+    kind: "phone",
+    name: (Device.deviceName || Device.modelName || "CodeShell 手机").slice(0, 100),
+    ...(Device.modelName ? { model: Device.modelName.slice(0, 100) } : {}),
+    appVersion: app.expo.version,
+  }),
+  async cleanup(accountId) {
+    // Signed out or removed: nothing of this account stays on the phone.
+    await Promise.allSettled([
+      forgetAllPairedDisplay(),
+      forgetAllMessageDrafts(),
+      updateRememberedComputers(ACCOUNT_ORIGIN, accountId, "clear"),
+    ]);
+  },
+});
+
+let started: Promise<void> | undefined;
+/** Called once by the app; every later foreground confirms the sign-in again. */
+export function startMobileAccount(): Promise<void> {
+  if (started) return started;
+  AppState.addEventListener("change", (state) => {
+    if (state !== "active") return;
+    // A keychain that was still locked at launch is read again.
+    if (mobileAccount.state.kind === "signedOut" && mobileAccount.state.reason === "storage")
+      void mobileAccount.start();
+    else void mobileAccount.check();
+  });
+  return (started = mobileAccount.start());
+}
+/** Adopt a completed login, then end the cookie sign-in older versions kept. */
+export async function signInMobileAccount(grant: unknown) {
+  await mobileAccount.adopt(grant);
+  void retireCookieSession();
+}
+export function useMobileAccount() {
+  return useSyncExternalStore(mobileAccount.subscribe, mobileAccount.snapshot);
+}
+/** Best effort: without it only new-device notices are missing. */
+export function registerPhoneAddress(platform: "ios" | "android", token: string) {
+  if (mobileAccount.state.kind !== "signedIn") return;
+  void mobileAccount
+    .fetch("/api/v1/account/push/subscriptions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ platform, token }),
+    })
+    .catch(() => {});
+}
