@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -16,7 +17,7 @@ import {
   setDefaultCredentialCipher,
   type EncryptionCipher,
 } from "@cjhyy/code-shell-core";
-import { migrateCredentialStore } from "./credential-migration.js";
+import { migrateCredentialStore, migrateKnownCredentialStores } from "./credential-migration.js";
 import { buildCredentialSnapshot } from "./credential-access-service.js";
 
 class FakeSafeCipher implements EncryptionCipher {
@@ -226,5 +227,58 @@ describe("credential migration", () => {
 
     await expect(migrateCredentialStore()).rejects.toThrow(/bounded regular file/);
     expect(JSON.parse(readFileSync(outside, "utf8")).credentials[0].secret).toBe("bare");
+  });
+
+  function projectFile(folder: string, content: string): string {
+    mkdirSync(join(folder, ".code-shell"), { recursive: true });
+    const path = join(folder, ".code-shell", "credentials.json");
+    writeFileSync(path, content);
+    return path;
+  }
+  const plaintext = JSON.stringify({
+    version: 1,
+    credentials: [{ id: "legacy", type: "token", label: "Legacy", secret: "bare-secret" }],
+  });
+
+  test("a project that cannot be read does not leave the next one in plaintext", async () => {
+    setDefaultCredentialCipher(new FakeSafeCipher());
+    const damaged = join(cwd, "damaged");
+    const next = join(cwd, "next");
+    const damagedFile = projectFile(damaged, "<<<<<<< ours");
+    const nextFile = projectFile(next, plaintext);
+
+    expect((await migrateKnownCredentialStores([damaged, next])).credentials).toBe(1);
+    expect(readFileSync(nextFile, "utf8")).not.toContain("bare-secret");
+    expect(readFileSync(damagedFile, "utf8")).toBe("<<<<<<< ours");
+  });
+
+  test("a store that cannot be re-encrypted is left as it is for the read that follows", async () => {
+    const legacy = new FakeSafeCipher();
+    setDefaultCredentialCipher(
+      Object.assign(legacy, {
+        asynchronous: {
+          storagePrefix: "enc:safeStorage:",
+          decrypt: async (value: string) => legacy.decrypt(value),
+          encrypt: async () => {
+            throw new Error("keychain is locked");
+          },
+        },
+      }),
+    );
+    const path = projectFile(cwd, plaintext);
+    expect((await migrateCredentialStore(cwd)).credentials).toBe(0);
+    expect(readFileSync(path, "utf8")).toBe(plaintext);
+
+    if (process.platform === "win32" || process.getuid?.() === 0) return;
+    setDefaultCredentialCipher(new FakeSafeCipher());
+    chmodSync(join(cwd, ".code-shell"), 0o555);
+    chmodSync(cwd, 0o555);
+    try {
+      expect((await migrateCredentialStore(cwd)).credentials).toBe(0);
+      expect(readFileSync(path, "utf8")).toBe(plaintext);
+    } finally {
+      chmodSync(cwd, 0o755);
+      chmodSync(join(cwd, ".code-shell"), 0o755);
+    }
   });
 });

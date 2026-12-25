@@ -3,7 +3,7 @@ import { installTestLinkProviders } from "../../../../tests/helpers/link-provide
 installHostFixture(installTestLinkProviders);
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { createServer } from "node:http";
-import { mkdtempSync, rmSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CredentialStore } from "../credentials/store.js";
@@ -291,6 +291,25 @@ test("scope and connection selection do not fall back to another account", async
     code: "changed",
   });
   expect(requests).toHaveLength(count);
+});
+test("a project store that cannot be read makes the caller name the connection it means", async () => {
+  await connect();
+  mkdirSync(join(root, ".code-shell"));
+  writeFileSync(join(root, ".code-shell", "credentials.json"), "<<<<<<< ours");
+  const run = async (selection = {}) =>
+    JSON.parse(
+      await linkActionTool({ provider: "github", action: "list_repositories", ...selection }, {
+        cwd: root,
+        settingsScope: "full",
+      } as ToolContext),
+    );
+  const sent = requests.length;
+  expect(await run()).toMatchObject({
+    kind: "connection_required",
+    connections: [{ id: "remote-github" }],
+  });
+  expect(requests).toHaveLength(sent);
+  expect((await run({ connectionId: "remote-github" })).kind).toBe("action_result");
 });
 test("mismatched callbacks and insecure issuers are rejected before any request", async () => {
   expect(() =>

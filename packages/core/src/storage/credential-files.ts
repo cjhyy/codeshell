@@ -45,15 +45,15 @@ function revisionOf(raw: string | undefined): string {
     .update(raw === undefined ? "missing" : "file:" + raw)
     .digest("hex");
 }
-function parseFile(raw: string | undefined): CredentialStoreFile {
+function parseFile(raw: string | undefined, path: string): CredentialStoreFile {
   try {
     return raw === undefined ? { version: 1, credentials: [] } : checkedFile(JSON.parse(raw));
   } catch {
-    throw new Error("Invalid credential store");
+    throw new Error(`Invalid credential store: ${path}`);
   }
 }
-function image(raw: string | undefined): CredentialFileSnapshot {
-  return { file: parseFile(raw), revision: revisionOf(raw) };
+function image(raw: string | undefined, path: string): CredentialFileSnapshot {
+  return { file: parseFile(raw, path), revision: revisionOf(raw) };
 }
 function assertPermit(value: unknown): void {
   if (
@@ -67,7 +67,8 @@ function assertPermit(value: unknown): void {
 }
 
 /** Trusted storage-worker domain. A scope selects one fixed file, never a
- * renderer-controlled filename. The write lock covers only CAS and rename. */
+ * renderer-controlled filename. The write lock covers only CAS and rename;
+ * reads take none, so a folder this user cannot write is still readable. */
 export function credentialFileCommand(
   userDir: string | undefined,
   command: CredentialFileCommand,
@@ -91,22 +92,14 @@ export function credentialFileCommand(
     throw new Error("Invalid credential request");
   const base = credentialDirectory(userDir, counting ? { scope: "user" } : p);
   const path = join(base, "credentials.json");
-  function read(raw: string | undefined) {
-    const result = counting ? retirementCount(parseFile(raw).credentials) : image(raw);
+  if (counting || command === "credentials/read") {
+    const raw = checkCredentialDirectory(base) ? readBoundedJsonFile(path, maxBytes) : undefined;
+    const result = counting ? retirementCount(parseFile(raw, path).credentials) : image(raw, path);
     assertPermit(permit);
     return result;
   }
-  const readOnly = counting || command === "credentials/read";
-  if (readOnly && !checkCredentialDirectory(base)) return read(undefined);
   mkdirSync(base, { recursive: true, mode: 0o700 });
   checkCredentialDirectory(base);
-  if (readOnly)
-    return mutateJsonFile<string | undefined, number | CredentialFileSnapshot>(path, {
-      maxBytes,
-      parse: (raw) => raw,
-      serialize: (raw) => raw!,
-      mutation: (raw) => ({ result: read(raw) }),
-    })!;
   if (
     command !== "credentials/commit" ||
     typeof p.expectedRevision !== "string" ||
@@ -162,7 +155,7 @@ export function credentialFileCommand(
     parse: (raw) => raw,
     serialize: (raw) => raw!,
     mutation: (raw) => {
-      if (image(raw).revision !== p.expectedRevision) return { result: false };
+      if (image(raw, path).revision !== p.expectedRevision) return { result: false };
       assertPermit(permit);
       return { value: serialized, result: true };
     },
@@ -189,7 +182,7 @@ function credentialDirectory(
 function checkCredentialDirectory(base: string) {
   const parent = lstatSync(base, { bigint: true, throwIfNoEntry: false });
   if (parent && (parent.isSymbolicLink() || !parent.isDirectory()))
-    throw Error("Credential parent must be a real directory");
+    throw Error(`Credential parent must be a real directory: ${base}`);
   return parent;
 }
 
