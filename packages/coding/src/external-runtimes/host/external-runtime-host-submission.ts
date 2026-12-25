@@ -22,6 +22,7 @@ import type {
   DesktopExternalRuntimeTurnInput,
   ExternalRuntimeStartRequest,
 } from "./external-runtime-lifecycle.js";
+import { externalPermissionMode } from "./external-runtime-start-request.js";
 import type { ExternalRuntimeToolPreset } from "./external-runtime-tool-presets.js";
 
 type PriorSubmission = NonNullable<Awaited<ReturnType<ExternalRuntimeControl["lookupSubmission"]>>>;
@@ -77,6 +78,10 @@ export interface AutomationSubmission {
 /** Main-only options; never read from a caller's params. */
 interface SubmissionOptions {
   newOccurrence?: string;
+  /** Never run wider than the Session's own permission. */
+  withinSession?: true;
+  /** The verified owner's own message: exactly the Session's own permission. */
+  fromOwner?: true;
   /** Start-level restriction the runtime must be (re)started with for this turn. */
   toolProfile?: ExternalRuntimeToolPreset;
   /** Settle with the turn's own result instead of at durable acceptance. */
@@ -178,17 +183,21 @@ export function createExternalRuntimeHostSubmission(deps: {
         return current;
       };
       assertCurrent();
-      const hostMode =
-        params.permissionMode === "dontAsk" ||
-        params.permissionMode === "acceptEdits" ||
-        params.permissionMode === "bypassPermissions" ||
-        params.permissionMode === "plan"
+      // Held to the Session's own setting, full access is that setting. One that
+      // cannot be read counts as asking.
+      const hostMode = options.fromOwner
+        ? "bypassPermissions"
+        : params.permissionMode === "dontAsk" ||
+            params.permissionMode === "acceptEdits" ||
+            params.permissionMode === "bypassPermissions" ||
+            params.permissionMode === "plan"
           ? params.permissionMode
           : "default";
       const settings = await deps.admitRun?.({
         sessionId,
         version: 3,
         hostMode,
+        ...(options.withinSession && { continues: true as const }),
         requested: { model: modelKey, planMode: params.planMode },
         ...((!state || options.newOccurrence) && { created: { mainRoot: workspace.mainRoot } }),
       });
@@ -218,7 +227,13 @@ export function createExternalRuntimeHostSubmission(deps: {
           ? { permissionMode: params.permissionMode as PermissionMode }
           : {}),
         ...(typeof params.planMode === "boolean" ? { planMode: params.planMode } : {}),
-        ...(admitted && { permissionMode: admitted.permissionMode, planMode: admitted.planMode }),
+        ...(admitted && {
+          // The same request a window makes, so its live runtime is kept.
+          permissionMode: options.fromOwner
+            ? externalPermissionMode(admitted.permissionMode)
+            : admitted.permissionMode,
+          planMode: admitted.planMode,
+        }),
         ...profileRequest,
         ...(options.toolProfile ? { toolProfile: options.toolProfile } : {}),
         ...(ownerWindow ? { ownerWebContentsId: ownerWindow.webContents.id } : {}),
@@ -370,13 +385,26 @@ export function createExternalRuntimeHostSubmission(deps: {
       return state ? isPersistedExternalRuntime(state) : deps.mirror.hasSession(sessionId);
     },
     isRunning: (sessionId: string) => deps.mirror.isSessionRunning(sessionId),
-    async runBound(input: { sessionId: string; text: string; clientMessageId: string }) {
-      const result = await run({
-        ...input,
-        task: input.text,
-        displayText: input.text,
-        requireExisting: true,
-      });
+    async runBound({
+      fromOwner,
+      ...input
+    }: {
+      sessionId: string;
+      text: string;
+      displayText?: string;
+      clientMessageId: string;
+      /** The verified owner wrote this; anything else keeps asking for every step. */
+      fromOwner?: true;
+    }) {
+      const result = await run(
+        {
+          ...input,
+          task: input.text,
+          displayText: input.displayText ?? input.text,
+          requireExisting: true,
+        },
+        { withinSession: true, ...(fromOwner && { fromOwner }) },
+      );
       return {
         started: result.ok,
         ...(result.message ? { reason: result.message } : {}),

@@ -8,7 +8,7 @@ import {
   buildExternalRuntimeHandoffFromEvents,
 } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { SessionManager } from "@cjhyy/code-shell-core";
-import { goalGetPayload } from "@cjhyy/code-shell-core/internal";
+import { goalGetPayload, isGoalCutOff } from "@cjhyy/code-shell-core/internal";
 import type { StateStorage } from "@cjhyy/code-shell-core/internal/storage";
 import { assertDesktopSessionId } from "../../main/session-validation.js";
 import { resolveExternalRuntimeStartWorkspace } from "../../main/external-runtime-start-workspace.js";
@@ -56,7 +56,11 @@ export async function readStoredGoal(
     const goal = external
       ? new ExternalRuntimeGoals(() => {}, Date.now, sessions).get(sessionId)
       : goalGetPayload(sessions.readActiveGoal(sessionId), sessions.readGoalProgress(sessionId));
-    return { external, goal };
+    return {
+      external,
+      goal,
+      ...(!external && isGoalCutOff(state?.goalLifecycle) ? { cutOff: true as const } : {}),
+    };
   }
   if (!("includeContext" in input) || typeof input.includeContext !== "boolean")
     throw Error("Invalid goal resume read");

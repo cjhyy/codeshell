@@ -43,6 +43,7 @@ import {
 } from "../cc-orchestrator/external-agent-session-store.js";
 import {
   branchExists,
+  cleanupAbortedWorktree,
   createWorktree,
   findGitRoot,
   inspectWorktreeChanges,
@@ -370,7 +371,7 @@ async function prepareDriveWorktree(params: {
   try {
     lockWorktree(session.worktreePath, `CodeShell DriveAgent ${params.cli} run`);
   } catch (error) {
-    removeWorktree(session.worktreePath, true, { prefix: branchPrefix });
+    await cleanupAbortedWorktree(gitRoot, { ...session, baseRef: session.baseRef! });
     throw error;
   }
   return { session, cleanup: params.cleanup, branchPrefix };
@@ -380,7 +381,7 @@ function finalizeDriveWorktree(managed: ManagedDriveWorktree): WorktreeLifecycle
   const { session } = managed;
   let state: ReturnType<typeof inspectWorktreeChanges>;
   try {
-    state = inspectWorktreeChanges(session.worktreePath, session.baseRef);
+    state = inspectWorktreeChanges(session.worktreePath, session.baseRef, session.worktreeBranch);
   } catch (error) {
     try {
       unlockWorktree(session.worktreePath);
@@ -398,13 +399,17 @@ function finalizeDriveWorktree(managed: ManagedDriveWorktree): WorktreeLifecycle
   let action = managed.cleanup;
   let safetyNote = "";
   if (action === "auto") action = state.hasChanges ? "keep" : "discard";
-  if (action === "detach" && state.uncommitted) {
+  if (action === "detach" && (state.uncommitted || state.detachedHead)) {
     action = "keep";
-    safetyNote = " Requested detach was changed to keep because uncommitted changes are present.";
+    safetyNote =
+      " Requested detach was changed to keep because " +
+      (state.uncommitted
+        ? "uncommitted changes are present."
+        : "HEAD is on no branch, so its commits would be lost.");
   }
 
   unlockWorktree(session.worktreePath);
-  const summary = `uncommitted=${state.uncommitted}, commitsAhead=${state.commitsAhead}`;
+  const summary = `uncommitted=${state.uncommitted}, commitsAhead=${state.commitsAhead ?? "unknown"}`;
   if (action === "keep") {
     return {
       action: "kept",
@@ -415,7 +420,7 @@ function finalizeDriveWorktree(managed: ManagedDriveWorktree): WorktreeLifecycle
     };
   }
   if (action === "detach") {
-    removeWorktree(session.worktreePath, false);
+    removeWorktree(session.worktreePath);
     return {
       action: "detached",
       note:
@@ -424,7 +429,12 @@ function finalizeDriveWorktree(managed: ManagedDriveWorktree): WorktreeLifecycle
     };
   }
 
-  const removal = removeWorktree(session.worktreePath, true, { prefix: managed.branchPrefix });
+  const removal = removeWorktree(session.worktreePath, true, {
+    prefix: managed.branchPrefix,
+    branch: session.worktreeBranch,
+    // "auto" discards only what was just proven unchanged, and only if it still is.
+    ...(managed.cleanup === "discard" ? { force: true } : { expectedHead: state.head }),
+  });
   if (removal.branchDeleted === false) {
     return {
       action: "detached",

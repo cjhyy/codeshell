@@ -519,7 +519,7 @@ describe("CUA activity proxy", () => {
         path: "/Applications/Fixture.app",
         requirement: "fixture",
       }),
-      async () => false,
+      { allowed: () => false, confirm: async () => "denied" },
     );
     const server = await createCuaActivityServer({ grants, gate, onOperation: () => {} });
     const context = { gate, bus, grants };
@@ -563,7 +563,7 @@ describe("CUA activity proxy", () => {
           requirement: "fixture",
         };
       },
-      async () => false,
+      { allowed: () => false, confirm: async () => "denied" },
     );
     grants.begin("live");
     const server = await createCuaActivityServer({
@@ -636,8 +636,6 @@ describe("CUA activity proxy", () => {
       },
     });
     expect(reasonOf(failing.responses[0])).toBe("app-unidentified");
-    const terminal = await granted([click], { bundle: "com.apple.Terminal" });
-    expect(reasonOf(terminal.responses[0])).toBe("app-protected");
     const other = await granted([
       call(1, "click", { pid: 77 }, { "codeshell/sessionIds": ["ended"] }),
       call(2, "clipboard_write", { text: "x" }, { "codeshell/sessionIds": ["ended"] }),

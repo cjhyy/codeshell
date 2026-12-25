@@ -1,5 +1,5 @@
 /** Git worktree diff support owned by the coding capability. */
-import { execGit, gitErrorMessage, gitOutput } from "./git-exec.js";
+import { execGit, gitErrorMessage, WORKTREE_STATUS_ARGS } from "./git-exec.js";
 
 export interface WorktreeDiffSummary {
   /** Best-effort base used for the branch comparison, usually main/master. */
@@ -8,7 +8,7 @@ export interface WorktreeDiffSummary {
   changedFiles: number;
   /** Commits reachable from HEAD but not from baseRef. */
   aheadCommits: number;
-  /** True when `git status --porcelain` reports local changes. */
+  /** True when `git status` reports local changes, untracked files included. */
   hasUncommittedChanges: boolean;
 }
 
@@ -20,33 +20,33 @@ export async function getWorktreeDiff(
   return diffSummary(worktreePath, comparisonBase);
 }
 
+/** Rejects when git cannot tell: an unknown state is not a clean one. */
 export async function worktreeHasUncommittedChanges(worktreePath: string): Promise<boolean> {
-  const out = await gitOutput(worktreePath, ["--no-optional-locks", "status", "--porcelain"], 10000);
-  return (out?.trim().length ?? 0) > 0;
+  return (await execGit(worktreePath, WORKTREE_STATUS_ARGS)).length > 0;
 }
 
+/**
+ * Whether the worktree holds anything beyond its base: uncommitted changes,
+ * new commits, or a HEAD that is on no branch, whose commits would go with the
+ * directory. Rejects when git cannot tell.
+ */
 export async function worktreeHasUncommittedOrAheadChanges(
   worktreePath: string,
   baseRef?: string,
 ): Promise<boolean> {
   if (await worktreeHasUncommittedChanges(worktreePath)) return true;
-  const comparisonBase =
-    baseRef && (await commitRefExists(worktreePath, baseRef))
-      ? baseRef
-      : await findComparisonBaseRef(worktreePath);
-  return comparisonBase ? (await aheadCommitCount(worktreePath, comparisonBase)) > 0 : false;
-}
-
-export async function findComparisonBaseRef(cwd: string): Promise<string | undefined> {
-  for (const ref of ["main", "master", "origin/main", "origin/master"]) {
-    if (await commitRefExists(cwd, ref)) return ref;
-  }
-  return undefined;
-}
-
-async function commitRefExists(cwd: string, ref: string): Promise<boolean> {
-  const out = await gitOutput(cwd, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], 5000);
-  return out !== undefined;
+  const branch = (await execGit(worktreePath, ["branch", "--show-current"])).trim();
+  if (!branch) return true;
+  const base = await findSummaryComparisonBase(worktreePath, baseRef);
+  // Without a base, the commits that matter are those no other branch has.
+  return (
+    (await readCommitCount(
+      worktreePath,
+      base
+        ? [`${base}..HEAD`]
+        : ["HEAD", "--not", `--exclude=${branch}`, "--branches", "--remotes"],
+    )) > 0
+  );
 }
 
 async function findSummaryComparisonBase(
@@ -54,7 +54,9 @@ async function findSummaryComparisonBase(
   baseRef?: string,
 ): Promise<string | undefined> {
   const candidates = new Set([
-    ...(baseRef ? [baseRef] : []),
+    // Recorded when the main checkout was on no branch. Inside the worktree it
+    // names the worktree's own HEAD, so every comparison would look clean.
+    ...(baseRef && baseRef !== "HEAD" ? [baseRef] : []),
     "main",
     "master",
     "origin/main",
@@ -77,7 +79,7 @@ async function diffSummary(cwd: string, baseRef: string | undefined): Promise<Wo
   const [dirtyFiles, committedFiles, aheadCommits] = await Promise.all([
     statusFileSet(cwd),
     baseRef ? changedFilesSinceBase(cwd, baseRef) : Promise.resolve(new Set<string>()),
-    baseRef ? readAheadCommitCount(cwd, baseRef) : Promise.resolve(0),
+    baseRef ? readCommitCount(cwd, [`${baseRef}..HEAD`]) : Promise.resolve(0),
   ]);
   const changedFiles = new Set([...dirtyFiles, ...committedFiles]);
   return {
@@ -101,8 +103,8 @@ async function changedFilesSinceBase(cwd: string, baseRef: string): Promise<Set<
   return new Set(raw.split("\0").filter(Boolean));
 }
 
-async function readAheadCommitCount(cwd: string, baseRef: string): Promise<number> {
-  const out = await execGit(cwd, ["rev-list", "--count", `${baseRef}..HEAD`]);
+async function readCommitCount(cwd: string, revisions: string[]): Promise<number> {
+  const out = await execGit(cwd, ["rev-list", "--count", ...revisions]);
   const count = Number(out.trim());
   if (!Number.isSafeInteger(count) || count < 0) {
     throw new Error("Git returned an invalid ahead commit count");
@@ -110,16 +112,10 @@ async function readAheadCommitCount(cwd: string, baseRef: string): Promise<numbe
   return count;
 }
 
-async function aheadCommitCount(cwd: string, baseRef: string): Promise<number> {
-  const out = await gitOutput(cwd, ["rev-list", "--count", `${baseRef}..HEAD`]);
-  const n = Number.parseInt(out?.trim() ?? "0", 10);
-  return Number.isFinite(n) ? n : 0;
-}
-
 async function statusFileSet(cwd: string): Promise<Set<string>> {
   // Background summaries must not contend with a foreground Git operation for
   // the optional index refresh lock. NUL records preserve arbitrary file names.
-  const raw = await execGit(cwd, ["--no-optional-locks", "status", "--porcelain=v1", "-z"]);
+  const raw = await execGit(cwd, WORKTREE_STATUS_ARGS);
   const files = new Set<string>();
   const records = raw.split("\0");
   for (let i = 0; i < records.length; i += 1) {

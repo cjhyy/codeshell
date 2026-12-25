@@ -110,7 +110,18 @@ export function registerExternalRuntimeIpc(deps: ExternalRuntimeIpcDeps) {
     (event, payload: { requestId?: unknown; approved?: unknown; [key: string]: unknown }) =>
       settleWindowDecision(deps.externalRuntimeApprovals(), payload, event.sender.id)
         ? { ok: true }
-        : { ok: false, error: { message: "This prompt is no longer pending in this window." } },
+        : {
+            ok: false,
+            error: {
+              message: "The prompt could not take this answer.",
+              ...(!deps
+                .externalRuntimeApprovals()
+                ?.pendingAll()
+                .some((entry) => entry.requestId === payload?.requestId) && {
+                data: { failure: "not_pending" },
+              }),
+            },
+          },
   );
 
   return { externalRuntimeModelService, runWorkbench };

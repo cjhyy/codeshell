@@ -50,6 +50,10 @@ export const mobile = {
           stale: "记录或连接已变化，请重新核对恢复方案。",
           confirmation_required: "请先查看核对结果，再确认恢复。",
           storage_error: "原始记录未能完整保存，恢复未完成。请检查主机存储后重试。",
+          disk_full:
+            "电脑磁盘空间不足，暂时无法保存和核对记录。请清理空间后重新核对，原始记录已保留。",
+          damaged_record:
+            "这个会话的输出记录已损坏，无法证明完整，所以不能在原会话里继续。原始记录已保留，可以新建对话继续。",
         },
       },
       app: {
@@ -191,9 +195,13 @@ export const mobile = {
         goalUnsupported: "当前会话不支持此目标操作，请重新选择。",
         commandUnsupported: "此会话不支持该指令，请重新选择。",
         turnModelUnsupported: "此会话不支持单轮模型和推理强度，请重新选择。",
+        queueUnread: "未能读取电脑上的排队消息，这条消息还没有发出。内容已保留，请重试。",
+        queueRemoved:
+          "这条消息已从电脑的排队中移除，没有执行。内容已保留，再次发送会作为新消息排队。",
         selectionChanged: "发送前所选会话已改变，请核对当前会话后再发送。",
         sendUnauthorized: "会话尚未获得发送授权。",
         sendConnectionChanged: "发送前与电脑的连接已改变，请重新连接后再发送。",
+        inputNotRegistered: "电脑没能登记这条消息，消息没有发送，请重试。",
         permissionTimeout: "电脑尚未确认批准方式，请重新核对。",
         permissionUnconfirmed: "电脑未确认所选的批准方式。",
         permissionConnectionChanged: "连接已改变，未能提交批准方式。",
@@ -354,6 +362,10 @@ export const mobile = {
           confirmation_required: "Review the result before confirming recovery.",
           storage_error:
             "Original records could not be fully preserved. Check host storage before retrying.",
+          disk_full:
+            "The computer is out of disk space, so records cannot be saved or verified. Free some space, then review again. Original records are retained.",
+          damaged_record:
+            "This conversation's output record is damaged and cannot be proven complete, so work cannot continue here. Original records are retained; you can continue in a new conversation.",
         },
       },
       app: {
@@ -424,8 +436,7 @@ export const mobile = {
         tooManyImages: "Up to 4 images can be sent per message",
         unsupportedImage: "This image format is not supported",
         sendFailed: "Could not send images; try again",
-        sendUncertain:
-          "Delivery is unconfirmed. Check the receipt before sending again.",
+        sendUncertain: "Delivery is unconfirmed. Check the receipt before sending again.",
       },
       connection: {
         connectingTitle: "Connecting…",
@@ -510,9 +521,15 @@ export const mobile = {
         commandUnsupported: "This session does not support that command. Choose another session.",
         turnModelUnsupported:
           "This session does not support per-turn model and reasoning settings. Choose another session.",
+        queueUnread:
+          "Could not read the queued messages on your computer, so this message was not sent. Your draft is saved. Try again.",
+        queueRemoved:
+          "This message was removed from the queue on your computer and did not run. Your draft is saved. Send it again to queue it as a new message.",
         selectionChanged: "The selected session changed. Check the current session before sending.",
         sendUnauthorized: "This session is not yet authorized to send messages.",
         sendConnectionChanged: "The connection to your computer changed. Reconnect before sending.",
+        inputNotRegistered:
+          "Your computer could not register this message, so it was not sent. Try again.",
         permissionTimeout: "Your computer has not confirmed the approval mode. Check it again.",
         permissionUnconfirmed: "Your computer did not confirm the selected approval mode.",
         permissionConnectionChanged:

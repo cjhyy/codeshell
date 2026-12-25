@@ -3,7 +3,11 @@ import type { SessionBundle, SessionManager } from "../session/session-manager.j
 import { randomUUID } from "node:crypto";
 import type { StreamCallback, StreamEvent, TaskInfo, TranscriptEvent } from "../types.js";
 import { outputJournalCutover, SessionOutputJournal } from "../session/output-journal.js";
-import { isRetriableOutputFailure } from "../session/output-journal-records.js";
+import {
+  isDiskFullError,
+  isRetriableOutputFailure,
+  outputFailureMessage,
+} from "../session/output-journal-records.js";
 import { outputCoverageIncarnation } from "../session/output-coverage-state.js";
 import { outputUserMessage } from "./run-output-user-message.js";
 import { stampStreamEvent } from "../session/stream-timing.js";
@@ -115,6 +119,7 @@ export function buildWrappedOnStream(args: {
   let childJournal: SessionOutputJournal | undefined;
   let childIncarnation: string | undefined;
   let failed = false;
+  let diskFull: unknown;
   let streamingClosed = false;
   const appendInput = (input: TranscriptEvent, runId: string) => {
     const { sessionId, cwd } = getSession().state;
@@ -132,8 +137,9 @@ export function buildWrappedOnStream(args: {
       return false;
     }
   };
-  const failure = (independent = false) => {
+  const failure = (cause: unknown, independent = false) => {
     failed = true;
+    if (isDiskFullError(cause)) diskFull ??= cause;
     try {
       if (independent && args.outputJournal?.onIndependentFailure) {
         if (childIncarnation) args.outputJournal.onIndependentFailure(childIncarnation);
@@ -151,7 +157,7 @@ export function buildWrappedOnStream(args: {
       try {
         return journal!.appendBatch(events);
       } catch (cause) {
-        if (!(retried && isRetriableOutputFailure(cause))) failure();
+        if (!(retried && isRetriableOutputFailure(cause))) failure(cause);
         throw cause;
       }
     },
@@ -163,7 +169,7 @@ export function buildWrappedOnStream(args: {
       try {
         return childJournal!.appendBatch(events);
       } catch (cause) {
-        if (!(retried && isRetriableOutputFailure(cause))) failure(true);
+        if (!(retried && isRetriableOutputFailure(cause))) failure(cause, true);
         throw cause;
       }
     },
@@ -226,7 +232,7 @@ export function buildWrappedOnStream(args: {
             failed = true;
             throw error;
           }
-          failure(true);
+          failure(error, true);
           throw error;
         }
         if (isStreamDelta(event)) return childOutput.push(event);
@@ -256,6 +262,10 @@ export function buildWrappedOnStream(args: {
           if (ownerSuperseded()) return;
           return userOnStream?.({
             ...event,
+            // The user can act on a full disk, not on "recovery is incomplete".
+            ...(diskFull && event.type === "error"
+              ? { error: outputFailureMessage(diskFull) }
+              : {}),
             outputRecovery: "incomplete",
             outputCursor: undefined,
           });
@@ -301,7 +311,7 @@ export function buildWrappedOnStream(args: {
           failed = true;
           throw error;
         }
-        failure();
+        failure(error);
         throw error;
       }
       if (isStreamDelta(event)) return parentOutput.push(event);
@@ -344,7 +354,7 @@ export function buildWrappedOnStream(args: {
             (e) => e.type === "run_input_admitted" && e.data.inputEventId === runId,
           )
         )
-          failure();
+          failure(error);
         throw error;
       }
       if (echo && typeof input.data.displayText === "string") {

@@ -1,4 +1,12 @@
-import { app, BrowserWindow, ipcMain, screen, session, type WebContents } from "electron";
+import {
+  app,
+  BrowserWindow,
+  ipcMain,
+  powerMonitor,
+  screen,
+  session,
+  type WebContents,
+} from "electron";
 import { join } from "node:path";
 import {
   companionSize,
@@ -25,6 +33,7 @@ import { petWidgetAlwaysOnTopLevel } from "../pet/pet-widget-geometry.js";
 import { movingAnchorForFeet, movingFeet } from "../pet/mimi-presence-state.js";
 import type { ComputerActivityBus } from "./computer-activity-bus.js";
 import type { InputGate } from "./input-gate.js";
+import { createMimiPointerDiagnostics, type MimiLayoutReason } from "./mimi-pointer-diagnostics.js";
 import type { MimiPresencePatch } from "../../shared/mimi-presence.js";
 
 /** A closed chat keeps foreground input held this long, in case it reopens. */
@@ -107,6 +116,24 @@ export async function createMimiCompanionHost(options: MimiCompanionHostOptions)
     pointerTimer = undefined;
     regions = undefined;
   }
+  /** The window origin the page last laid her out with. */
+  let publishedOrigin: { x: number; y: number } | undefined;
+  const pointerDiagnostics = createMimiPointerDiagnostics({
+    log: options.log,
+    read: () => ({
+      visible: Boolean(window && !window.isDestroyed() && window.isVisible()),
+      ...(window && !window.isDestroyed() ? { origin: originOf(window) } : {}),
+      scale: display.scaleFactor,
+      outlines: regions?.length ?? 0,
+      humanActive,
+      dragging,
+      passthrough: !humanActive,
+    }),
+  });
+  const originOf = (win: BrowserWindow) => {
+    const { x, y } = win.getContentBounds();
+    return { x, y };
+  };
   let chatting = false;
   const chatSurfaces = new Set<WebContents>();
   let dragging = false;
@@ -309,6 +336,7 @@ export async function createMimiCompanionHost(options: MimiCompanionHostOptions)
     // A previously rendered frame can arrive after a gate or visibility
     // transition. Release the wait before it can acknowledge the old surface.
     if (pendingTarget && !canPaintTarget(next, pendingTarget.id)) pendingTarget.finish();
+    publishedOrigin = next.windowOrigin;
     window.webContents.send("mimiCompanion:state", next);
     // The only place this window becomes visible: only while presented. A
     // capture turns a shown window transparent rather than hiding it, so it
@@ -649,10 +677,17 @@ export async function createMimiCompanionHost(options: MimiCompanionHostOptions)
     if (dragging) return true;
     try {
       const at = screen.getCursorScreenPoint();
-      const origin = window.getContentBounds();
+      const origin = originOf(window);
+      // The system can move the window without a display event. Her position is
+      // global, so the page has to lay her out again from the new origin.
+      if (publishedOrigin && (origin.x !== publishedOrigin.x || origin.y !== publishedOrigin.y)) {
+        pointerDiagnostics.changed("window-moved");
+        publish();
+      }
       const zoom = window.webContents.getZoomFactor();
       const hit = hitsMimiRegion(regions, (at.x - origin.x) / zoom, (at.y - origin.y) / zoom);
       applyInteraction(hit ? "hover" : "leave");
+      if (hit) pointerDiagnostics.hit();
       return true;
     } catch {
       // Some compositors cannot expose a global cursor. Forwarded events still work there.
@@ -662,7 +697,10 @@ export async function createMimiCompanionHost(options: MimiCompanionHostOptions)
   const onInteraction = (event: Electron.IpcMainEvent, phase: unknown, value?: unknown) => {
     if (!ownOverlay(event.sender, event.senderFrame)) return;
     if (phase === "regions") {
-      if (!nativePointer || !validPointerRegions(value)) return;
+      if (!nativePointer) return;
+      const accepted = validPointerRegions(value);
+      pointerDiagnostics.outlines(accepted);
+      if (!accepted) return;
       regions = value;
       if (value.length && !pointerTimer) pointerTimer = setInterval(samplePointer, 100).unref();
       if (!value.length) {
@@ -673,8 +711,9 @@ export async function createMimiCompanionHost(options: MimiCompanionHostOptions)
       return;
     }
     if (phase !== "hover" && phase !== "leave" && phase !== "begin" && phase !== "end") return;
-    if ((phase === "hover" || phase === "leave") && samplePointer()) return;
-    applyInteraction(phase);
+    const sampled = (phase === "hover" || phase === "leave") && samplePointer();
+    if (phase === "hover") pointerDiagnostics.pageHover(!sampled || humanActive);
+    if (!sampled) applyInteraction(phase);
   };
   const onMove = (event: Electron.IpcMainEvent, point: unknown) => {
     if (!ownOverlay(event.sender, event.senderFrame) || !dragging || !validPoint(point)) return;
@@ -821,15 +860,24 @@ export async function createMimiCompanionHost(options: MimiCompanionHostOptions)
     if (accept && offered)
       await startChat({ prompt: `请看看我屏幕上的「${offered.app}」窗口。`, send: true });
   });
-  const onDisplaysChanged = () => {
+  const onDisplaysChanged = (reason: MimiLayoutReason) => {
+    if (presenting) pointerDiagnostics.changed(reason);
     normalizeAnchor();
     const point = anchor ?? target ?? screen.getCursorScreenPoint();
     display = screen.getDisplayNearestPoint({ x: Math.round(point.x), y: Math.round(point.y) });
     window?.setBounds(display.bounds);
     publish();
   };
-  screen.on("display-metrics-changed", onDisplaysChanged);
-  screen.on("display-removed", onDisplaysChanged);
+  // A reconnected display can take over the origin the others are placed from,
+  // and changes made while asleep are only certain to be over on resume.
+  const onDisplayAdded = () => onDisplaysChanged("display-added");
+  const onDisplayRemoved = () => onDisplaysChanged("display-removed");
+  const onDisplayMetrics = () => onDisplaysChanged("display-metrics-changed");
+  const onResume = () => onDisplaysChanged("resume");
+  screen.on("display-added", onDisplayAdded);
+  screen.on("display-removed", onDisplayRemoved);
+  screen.on("display-metrics-changed", onDisplayMetrics);
+  powerMonitor.on("resume", onResume);
 
   /** Mark wanted, then create/load and wait for the renderer's ready signal. */
   async function present(isCurrent: () => boolean = () => true): Promise<void> {
@@ -856,6 +904,8 @@ export async function createMimiCompanionHost(options: MimiCompanionHostOptions)
   /** Synchronously hide and drop the window. Execution activity keeps flowing. */
   function withdraw(): void {
     stopPointerSampling();
+    pointerDiagnostics.stop();
+    publishedOrigin = undefined;
     presenting = false;
     pendingTarget?.finish();
     creationEpoch++;
@@ -1066,6 +1116,7 @@ export async function createMimiCompanionHost(options: MimiCompanionHostOptions)
       syncStage();
       pendingTarget?.finish();
       stopPointerSampling();
+      pointerDiagnostics.stop();
       presenting = false;
       cancelPreview();
       syncCapture();
@@ -1094,8 +1145,10 @@ export async function createMimiCompanionHost(options: MimiCompanionHostOptions)
       app.removeListener("browser-window-focus", onChatWindowFocus);
       app.removeListener("browser-window-blur", onChatWindowFocus);
       chatSurfaces.clear();
-      screen.removeListener("display-metrics-changed", onDisplaysChanged);
-      screen.removeListener("display-removed", onDisplaysChanged);
+      screen.removeListener("display-added", onDisplayAdded);
+      screen.removeListener("display-removed", onDisplayRemoved);
+      screen.removeListener("display-metrics-changed", onDisplayMetrics);
+      powerMonitor.removeListener("resume", onResume);
     },
   };
 }

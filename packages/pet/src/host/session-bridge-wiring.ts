@@ -19,6 +19,7 @@ import { parseBoundSessionCommand, type ConversationSessionRoute } from "../inde
 import type {
   InjectMobileRun,
   MobileRunBridge,
+  OwnerRunFields,
   SessionRouteControlRequest,
 } from "./host-contracts.js";
 import type { MimiConversationRoutes } from "./mimi-conversation-routes-contract.js";
@@ -28,6 +29,7 @@ import {
   type BoundSessionDisposition,
   type BoundSessionHealth,
   type BoundSessionInbound,
+  type BoundSessionInput,
   type BoundSessionRunner,
 } from "./session-conversation-bridge.js";
 import { createSessionBindHostAction, type BindActionContext } from "./session-bind-host-action.js";
@@ -58,6 +60,8 @@ export interface SessionBridgeWiringDeps {
   health: BoundSessionHealth;
   /** Human-readable status for /session, without waking a model. */
   describeStatus(route: ConversationSessionRoute): Promise<string>;
+  /** Whether a private chat is one of the owner's (`BoundSessionInput.fromOwner`). */
+  isOwnerConversation?(channel: string, target: string): boolean | Promise<boolean>;
   /** Durable outbound publish, already deduplicated by deliveryKey. */
   publish(event: {
     deliveryKey: string;
@@ -176,6 +180,7 @@ export function createSessionBridgeWiring(deps: SessionBridgeWiringDeps): Sessio
     runner,
     health: deps.health,
     describeStatus: deps.describeStatus,
+    isOwnerConversation: deps.isOwnerConversation,
   });
   const bindAction = createSessionBindHostAction({
     routes,
@@ -290,11 +295,7 @@ export interface BoundExternalSessionRunner {
   isExternal(sessionId: string): boolean;
   isRunning(sessionId: string): boolean;
   /** Resolve on durable admission, while completion continues on the Session stream. */
-  run(input: {
-    sessionId: string;
-    text: string;
-    clientMessageId: string;
-  }): Promise<{ started: boolean; reason?: string }>;
+  run(input: BoundSessionInput): Promise<{ started: boolean; reason?: string }>;
   stop?(sessionId: string): Promise<unknown>;
 }
 
@@ -326,6 +327,8 @@ export function createBoundSessionRunner(
   ),
   options: {
     external?: BoundExternalSessionRunner;
+    /** A native Session's own permission, for the owner's own message. */
+    ownerRunFields?: OwnerRunFields;
     /**
      * Optional Host-owned stream exclusions. External Sessions this runner
      * drives must remain on the shared stream for completion and reply delivery.
@@ -439,15 +442,10 @@ export function createBoundSessionRunner(
     }
   });
 
-  async function submitRun({
-    sessionId,
-    text,
-    clientMessageId,
-  }: {
-    sessionId: string;
-    text: string;
-    clientMessageId: string;
-  }): Promise<{ started: boolean; reason?: string }> {
+  async function submitRun(
+    input: BoundSessionInput,
+  ): Promise<{ started: boolean; reason?: string }> {
+    const { sessionId, text, clientMessageId, fromOwner } = input;
     // Resolve identity before reserving a run, so a failed identity read neither
     // dispatches natively nor leaves a synthetic run permanently active.
     const external = options.external?.isExternal(sessionId) ? options.external : undefined;
@@ -458,7 +456,7 @@ export function createBoundSessionRunner(
     // API request as an implicit replacement.
     if (external) {
       try {
-        const acceptance = await external.run({ sessionId, text, clientMessageId });
+        const acceptance = await external.run(input);
         if (!acceptance.started && !existing) endRun(sessionId, entry);
         return acceptance;
       } catch (error) {
@@ -469,6 +467,7 @@ export function createBoundSessionRunner(
         };
       }
     }
+    const ownFields = fromOwner && (await options.ownerRunFields?.(sessionId));
     const acceptance = await injectRun(
       worker,
       {
@@ -484,6 +483,7 @@ export function createBoundSessionRunner(
           displayText: text,
           clientMessageId,
           requireExisting: true,
+          ...ownFields,
         },
       },
       META.meta,

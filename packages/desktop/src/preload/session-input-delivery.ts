@@ -109,6 +109,13 @@ export async function deliverSessionInput(
       if (ownsClaim) await retire();
       throw failure(error, ownsClaim ? "not_sent" : "unknown");
     }
+    // The Host looked: it has no record of this input. That says nothing about
+    // an earlier post of the same input, whose claim therefore stays.
+    const data = error && typeof error === "object" && "data" in error ? error.data : undefined;
+    if (ownsClaim && (data as { delivery?: unknown } | undefined)?.delivery === "not_sent") {
+      await retire();
+      throw failure(error, "not_sent");
+    }
     // Never read a replacement connection to settle the original operation.
     const recovered = await (async () => {
       assertCurrent();
@@ -116,7 +123,10 @@ export async function deliverSessionInput(
     })().catch(() => undefined);
     if (recovered?.status === "accepted" || recovered?.status === "rejected")
       return settle({ receipt: recovered });
-    if (ownsClaim && code === -32602 && recovered?.status === "missing") await retire();
+    if (ownsClaim && code === -32602 && recovered?.status === "missing") {
+      await retire();
+      throw failure(error, "not_sent");
+    }
     throw failure(error, "unknown");
   }
   return settle(result);

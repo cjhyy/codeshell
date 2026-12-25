@@ -19,7 +19,11 @@ import {
   DeliveryQueue,
   UnroutableDeliveryError,
 } from "./delivery-queue.js";
-import type { ChannelMessage } from "./channel.js";
+import { loadChatAttachment } from "./attachments.js";
+import { readBoundedWechatResponse } from "./wechat-media.js";
+import { AttachmentTooLargeError, type ChannelAdapter, type ChannelMessage } from "./channel.js";
+import { ChatGateway } from "./chat-gateway.js";
+import { createMimiPetChat } from "./gateway.js";
 import { growPastLimitAfterStat } from "../../../tests/helpers/grow-open-file.js";
 import {
   stagedPath,
@@ -589,8 +593,13 @@ describe("attachment durability", () => {
       nextAttemptAt: 0,
       failedAt: Date.now(),
       reason: "attempts-exhausted",
-      dedupeKey: [legacyAccount, message.channel, message.target, message.senderId, message.messageId]
-        .join("\0"),
+      dedupeKey: [
+        legacyAccount,
+        message.channel,
+        message.target,
+        message.senderId,
+        message.messageId,
+      ].join("\0"),
     };
     writeFileSync(
       path,
@@ -895,7 +904,7 @@ describe("attachment durability", () => {
     queue.stop();
   });
 
-  test("an oversized attachment falls back to memory rather than filling the disk", async () => {
+  test("an oversized attachment is reported missing while its text stays durable", async () => {
     const path = inboxPath();
     const queue = new DeliveryQueue(
       { ...config(path), maxConcurrent: 0, maxSpooledAttachmentBytes: 2 },
@@ -904,14 +913,239 @@ describe("attachment durability", () => {
     );
     await queue.start();
     await queue.enqueue("line:0", withAttachment("m-big", [1, 2, 3, 4, 5]));
-    // Not persisted — the pre-existing behaviour, kept deliberately for payloads
-    // too large to spool. With nothing persistable the state file is never even
-    // written, so treat a missing file as "zero pending".
-    const pending = existsSync(path)
-      ? (JSON.parse(readFileSync(path, "utf-8")) as { pending: unknown[] }).pending
-      : [];
-    expect(pending).toHaveLength(0);
-    queue.stop();
+    // The bytes never reach the disk, but the accepted message does.
+    const [pending] = JSON.parse(readFileSync(path, "utf-8")).pending;
+    expect(pending.message).toMatchObject({
+      text: "look at this",
+      missingAttachments: [{ kind: "image", name: "shot.png", reason: "too-large" }],
+    });
+    expect(readdirSync(`${path}.attachments`)).toEqual([]);
+    await queue.stop();
+  });
+
+  test("text survives a restart when one of its attachments cannot be downloaded", async () => {
+    const path = inboxPath();
+    const message = withAttachment("m-partial", [4, 2]);
+    let loads = 0;
+    message.attachments = [
+      ...message.attachments!,
+      {
+        id: "att-2",
+        kind: "file",
+        name: "report.pdf",
+        load: async () => {
+          loads++;
+          throw new Error("https://example.invalid/?token=private");
+        },
+      },
+    ];
+    const first = new DeliveryQueue(
+      { ...config(path), maxConcurrent: 0 },
+      async () => undefined,
+      () => undefined,
+    );
+    await first.start();
+    expect(await first.enqueue("line:0", message)).toBe("queued");
+    await first.stop();
+    expect(loads).toBe(2);
+    expect(readFileSync(path, "utf8")).not.toContain("private");
+
+    const delivered: ChannelMessage[] = [];
+    const second = new DeliveryQueue(
+      config(path),
+      async (_adapter, restored) => void delivered.push(restored),
+      () => undefined,
+    );
+    await second.start();
+    await waitUntil(() => delivered.length === 1);
+    expect(delivered[0]).toMatchObject({
+      text: "look at this",
+      missingAttachments: [{ kind: "file", name: "report.pdf", reason: "download-failed" }],
+    });
+    expect(delivered[0]!.attachments?.map(({ id }) => id)).toEqual(["att-1"]);
+    await waitUntil(() => persistedPending(path) === 0);
+    await second.stop();
+  });
+
+  test("keeps the first four downloadable attachments and never fetches the rest", async () => {
+    const path = inboxPath();
+    const loaded: number[] = [];
+    const queue = new DeliveryQueue(
+      { ...config(path), maxConcurrent: 0 },
+      async () => undefined,
+      () => undefined,
+    );
+    await queue.start();
+    await queue.enqueue("wechat:0", {
+      ...incoming("m-many", "look at these"),
+      attachments: Array.from({ length: 7 }, (_, index) => ({
+        id: `att-${index + 1}`,
+        kind: "image" as const,
+        name: "wechat-image.jpg",
+        load: async () => {
+          loaded.push(index + 1);
+          // A file that never arrived does not use up one of the four places.
+          if (index === 1) throw new AttachmentTooLargeError();
+          return Uint8Array.from([index]);
+        },
+      })),
+    });
+    const [pending] = JSON.parse(readFileSync(path, "utf8")).pending;
+    expect(loaded).toEqual([1, 2, 3, 4, 5]);
+    expect(pending.message.text).toBe("look at these");
+    expect(pending.spooled.map(({ id }: { id: string }) => id)).toEqual([
+      "att-1",
+      "att-3",
+      "att-4",
+      "att-5",
+    ]);
+    expect(pending.message.missingAttachments).toEqual([
+      { kind: "image", name: "wechat-image.jpg", position: 2, reason: "too-large" },
+      { kind: "image", name: "wechat-image.jpg", position: 6, reason: "too-many" },
+      { kind: "image", name: "wechat-image.jpg", position: 7, reason: "too-many" },
+    ]);
+    await queue.stop();
+  });
+
+  test("an inbox entry saved with more than four attachments still reaches Mimi after a restart", async () => {
+    const path = inboxPath();
+    const first = new DeliveryQueue(
+      { ...config(path), maxConcurrent: 0 },
+      async () => undefined,
+      () => undefined,
+    );
+    await first.start();
+    await first.enqueue("line:0", withAttachment("m-legacy", [9]));
+    await first.stop();
+    // Earlier versions saved up to 32 attachments with one message.
+    const state = JSON.parse(readFileSync(path, "utf8"));
+    const [entry] = state.pending;
+    entry.spooled = Array.from({ length: 6 }, (_, index) => {
+      const file = `${entry.id}.${index}`;
+      writeFileSync(join(`${path}.attachments`, file), Uint8Array.from([index]));
+      return { ...entry.spooled[0], id: `att-${index + 1}`, name: `${index + 1}.png`, file };
+    });
+    writeFileSync(path, JSON.stringify(state));
+
+    const requests: any[] = [];
+    const replies: string[] = [];
+    const adapter: ChannelAdapter = {
+      channel: "line",
+      run: async () => undefined,
+      send: async (_target, reply) => void replies.push(reply.text),
+    };
+    const gateway = new ChatGateway({ adapters: [adapter] });
+    gateway.use(
+      createMimiPetChat({
+        desktop: {
+          petChat: async (input) => {
+            requests.push(input);
+            return { text: "ok", petSessionId: "pet-1" };
+          },
+        },
+      }),
+    );
+    const second = new DeliveryQueue(
+      config(path),
+      (_adapterId, restored) => gateway.dispatch(adapter, restored),
+      () => undefined,
+    );
+    await second.start();
+    await waitUntil(() => persistedPending(path) === 0);
+    expect(requests).toHaveLength(1);
+    expect(requests[0].attachments.map(({ id }: { id: string }) => id)).toEqual([
+      "att-1",
+      "att-2",
+      "att-3",
+      "att-4",
+    ]);
+    expect(requests[0].message).toContain("第 5 个：图片「5.png」");
+    expect(replies.join("\n")).toContain("第 6 个：图片「6.png」");
+    await waitUntil(() => readdirSync(`${path}.attachments`).length === 0);
+    await second.stop();
+  });
+
+  test("a transient download failure is retried before the message is admitted", async () => {
+    const path = inboxPath();
+    const message = withAttachment("m-flaky", [6]);
+    const load = message.attachments![0]!.load;
+    let loads = 0;
+    message.attachments![0]!.load = async () => {
+      if (++loads === 1) throw new Error("temporary");
+      return load();
+    };
+    const queue = new DeliveryQueue(
+      { ...config(path), maxConcurrent: 0 },
+      async () => undefined,
+      () => undefined,
+    );
+    await queue.start();
+    await queue.enqueue("line:0", message);
+    const [pending] = JSON.parse(readFileSync(path, "utf8")).pending;
+    expect(pending.spooled).toHaveLength(1);
+    expect(pending.message.missingAttachments).toBeUndefined();
+    await queue.stop();
+  });
+
+  test("a file over the platform limit is reported as too large and not fetched again", async () => {
+    const path = inboxPath();
+    const message = withAttachment("m-huge", [1]);
+    let requests = 0;
+    message.attachments = [
+      {
+        id: "huge",
+        kind: "video",
+        name: "movie.mp4",
+        load: () => readBoundedWechatResponse((requests++, new Response("too many bytes")), 4),
+      },
+    ];
+    const queue = new DeliveryQueue(
+      { ...config(path), maxConcurrent: 0 },
+      async () => undefined,
+      () => undefined,
+    );
+    await queue.start();
+    await queue.enqueue("line:0", message);
+    expect(JSON.parse(readFileSync(path, "utf8")).pending[0].message.missingAttachments).toEqual([
+      { kind: "video", name: "movie.mp4", position: 1, reason: "too-large" },
+    ]);
+    expect(requests).toBe(1);
+    await queue.stop();
+  });
+
+  test("a download retried after its deadline never starts", async () => {
+    // Its rejection would have no handler left and end the gateway process.
+    const deadline = new Error("deadline");
+    let loads = 0;
+    const load = async () => {
+      loads++;
+      throw new Error("late");
+    };
+    await expect(
+      loadChatAttachment({ id: "late", kind: "file", load }, AbortSignal.abort(deadline)),
+    ).rejects.toBe(deadline);
+    expect(loads).toBe(0);
+  });
+
+  test("a failed download is not acknowledged when its text cannot be saved", async () => {
+    const path = inboxPath();
+    const failing = withAttachment("m-unsaved", [1]);
+    failing.attachments![0]!.load = async () => {
+      throw new Error("offline");
+    };
+    const queue = new DeliveryQueue(
+      { ...config(path), maxConcurrent: 0 },
+      async () => undefined,
+      () => undefined,
+    );
+    await queue.start();
+    mkdirSync(path, { recursive: true });
+    await expect(queue.enqueue("line:0", failing)).rejects.toThrow();
+    expect(queue.status().pending).toBe(0);
+    rmSync(path, { recursive: true });
+    expect(await queue.enqueue("line:0", failing)).toBe("queued");
+    expect(persistedPending(path)).toBe(1);
+    await queue.stop();
   });
 
   test("refuses a message whose small attachment cannot be written to the spool", async () => {
@@ -940,8 +1174,7 @@ describe("attachment durability", () => {
 
   test("orphaned spool files are reclaimed on startup", async () => {
     // discardSpool covers the normal path, but bytes can still be orphaned: a
-    // crash between writing them and persisting the record, or the
-    // oversized-attachment fallback that abandons what it already wrote.
+    // crash between writing them and persisting the record.
     // Nothing else ever looks in that directory, so without a sweep it only grows.
     const path = inboxPath();
     const spoolDir = `${path}.attachments`;

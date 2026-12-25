@@ -42,7 +42,7 @@ interface BackgroundResultWakeOptions {
 }
 
 /** The permission the Session's last turn ran with. No record of it means asking. */
-function lastRunPermission(session: ChatSession, sessionId: string): PermissionMode {
+export function lastRunPermission(session: ChatSession, sessionId: string): PermissionMode {
   const state = session.engine.getSessionManager?.().readSessionState(sessionId);
   return (state && readRunPermissionProfile(state)?.permissionMode) ?? "default";
 }

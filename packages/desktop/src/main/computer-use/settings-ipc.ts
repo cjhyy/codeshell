@@ -11,6 +11,7 @@ import type {
   ComputerUsePreferences,
   ComputerUseSettingsStatus,
 } from "../../shared/computer-use.js";
+import { isProtectedAppId } from "../../shared/protected-apps.js";
 import { parsePreferencesPatch } from "./computer-use-preferences.js";
 
 export function computerUseConsent(flags: Readonly<Record<string, unknown>>) {
@@ -182,6 +183,18 @@ export function registerComputerUseSettingsIpc(deps: ComputerUseSettingsDependen
       await deps.companion.update(input as { enabled?: boolean; size?: number });
       return status();
     });
+  });
+  // The one place a protected application is opened for good. Its value never
+  // travels with the other preferences, so no other caller can change it.
+  deps.ipcMain.handle("computerUse:setProtectedApp", (event, raw: unknown) => {
+    owner(event);
+    const { app, allowed } = (raw ?? {}) as { app?: unknown; allowed?: unknown };
+    if (!isProtectedAppId(app) || typeof allowed !== "boolean")
+      throw new Error("无效的受保护应用设置。");
+    if (!deps.preferences) throw new Error("当前平台不支持这些设置。");
+    const others = deps.preferences.get().allowedProtectedApps.filter((id) => id !== app);
+    deps.preferences.update({ allowedProtectedApps: allowed ? [...others, app] : others });
+    return status();
   });
   // Stop is deliberately outside `mutate`: it must work while anything else is pending.
   deps.ipcMain.handle("computerUse:input", async (event, action: unknown) => {

@@ -14,9 +14,11 @@ import {
   isSameGoalVersion,
   type GoalConfig,
   type GoalExtension,
+  type GoalLifecycleV1,
   type PersistedGoalTerminationReason,
 } from "../goal/lifecycle.js";
 import type { HookHandler } from "../hooks/registry.js";
+import { logger } from "../logging/logger.js";
 import type { SessionBundle, SessionManager } from "../session/session-manager.js";
 import type { SessionState } from "../types.js";
 import {
@@ -68,6 +70,23 @@ export class LiveGoalControl {
   persistedRunGoal: GoalConfig | null = null;
 
   constructor(private readonly host: LiveGoalHost) {}
+
+  /** The process is exiting: a run it cuts off stays recorded as driven by it. */
+  exiting = false;
+
+  /** Commit who drives the session's goal; best effort, a goal without one never resumes itself. */
+  changeDriver(sessionId: string, change: (goal: GoalLifecycleV1) => GoalLifecycleV1): void {
+    try {
+      const sessions = this.host.sessionManager();
+      const live = this.host.liveSession();
+      const state =
+        live?.state.sessionId === sessionId ? live.state : sessions.readSessionState(sessionId);
+      if (state?.goalLifecycle)
+        sessions.recordGoalProgress(state, state.goalLifecycle.goalId, {}, change);
+    } catch (error) {
+      logger.warn("goal.driver_persist_failed", { sessionId, error: String(error) });
+    }
+  }
 
   /** Accessors handed to resolveRunGoal/armRunGoalHook while a run is built. */
   slots(): GoalRunSlots {

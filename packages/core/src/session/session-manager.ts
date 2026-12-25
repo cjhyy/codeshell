@@ -87,6 +87,7 @@ import {
   withGoalPauseRun,
   withGoalWaitDetail,
   type GoalConfig,
+  type GoalLifecycleV1,
   type GoalPauseReason,
   type GoalProgressSnapshot,
   type GoalWaitDetail,
@@ -2012,14 +2013,15 @@ export class SessionManager {
    * that is still persisted under `goalId`. Revision is intentionally not
    * fenced: an edit or pause during the run keeps the same goal, and the
    * delta still belongs to it. A replaced goal (other id) drops the delta.
-   * Does not bump the goal revision — this is accounting, not a control.
+   * `after` commits who drives the goal in the same write. Does not bump the
+   * goal revision — this is accounting, not a control.
    */
   recordGoalProgress(
     state: SessionState,
     goalId: string,
     delta: { rounds?: number; activeMs?: number },
+    after: (lifecycle: GoalLifecycleV1) => GoalLifecycleV1 = (lifecycle) => lifecycle,
   ): boolean {
-    if (!(delta.rounds ?? 0) && !(delta.activeMs ?? 0)) return true;
     for (let attempt = 0; attempt <= SESSION_STATE_LOCK_RETRY_DELAYS_MS.length; attempt++) {
       let latest: SessionState;
       try {
@@ -2032,7 +2034,9 @@ export class SessionManager {
         rebaseLiveState(state, latest);
         return false;
       }
-      latest.goalLifecycle = addGoalProgress(lifecycle, delta);
+      const next = after(addGoalProgress(lifecycle, delta));
+      if (next === lifecycle) return true;
+      latest.goalLifecycle = next;
       hydrateGoalLifecycle(latest);
       const result = this.saveStateAttempt(latest);
       if (result.ok) {
@@ -2062,23 +2066,17 @@ export class SessionManager {
 
   /** Drop a matching active goal only when its terminal identity is durable. */
   clearTerminatedActiveGoal(state: SessionState, goal: GoalConfig): boolean {
-    for (let attempt = 0; attempt <= SESSION_STATE_LOCK_RETRY_DELAYS_MS.length; attempt++) {
-      const latest = this.readPersistedState(state.sessionId);
-      const expectedGoalId = goal.goalId ?? deriveLegacyGoalId(state.sessionId, goal);
-      const lifecycle = latest.goalLifecycle;
-      if (
-        !lifecycle ||
-        lifecycle.goalId !== expectedGoalId ||
-        lifecycle.revision !== Math.max(1, Math.floor(goal.revision ?? 1))
-      ) {
-        rebaseLiveState(state, latest);
-        return true;
-      }
-      if (lifecycle.phase !== "terminal") return false;
-      rebaseLiveState(state, latest);
-      return true;
-    }
-    return false;
+    const latest = this.readPersistedState(state.sessionId);
+    const expectedGoalId = goal.goalId ?? deriveLegacyGoalId(state.sessionId, goal);
+    const lifecycle = latest.goalLifecycle;
+    if (
+      lifecycle?.goalId === expectedGoalId &&
+      lifecycle.revision === Math.max(1, Math.floor(goal.revision ?? 1)) &&
+      lifecycle.phase !== "terminal"
+    )
+      return false;
+    rebaseLiveState(state, latest);
+    return true;
   }
 
   /**

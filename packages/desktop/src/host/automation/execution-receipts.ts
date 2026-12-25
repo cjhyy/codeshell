@@ -173,9 +173,12 @@ export class CronExecutionReceipts {
         result: rows.filter((row) => row.state === "pending"),
       };
     });
-    if (receipts.length)
+    // A job may owe several notices: a missed occurrence beside an interrupted
+    // run must not hide that the interruption stops the job.
+    const settled = receipts.filter((row) => row.once || row.interrupted);
+    if (settled.length)
       this.store.mutate((jobs) => {
-        const pending = new Map(receipts.map((row) => [row.notice.job.id, row]));
+        const pending = new Map(settled.map((row) => [row.notice.job.id, row]));
         return {
           jobs: jobs
             .filter((job) => {

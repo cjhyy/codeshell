@@ -50,6 +50,8 @@ export type WorkSelection = {
   phase: WorkSelectionPhase;
   projectId?: string;
   cwd?: string;
+  /** Open on the current connection. A `ready` one still shows its content without it. */
+  bound?: true;
   /** The shared client's state of this Session, cached data included. */
   session?: SessionState;
   /** The Host's message for `error`; local failures carry none. */
@@ -98,6 +100,8 @@ export class LocalInputError extends Error {
 }
 
 export class MobileInputNotSent extends LocalInputError {}
+/** The Host looked and has no record of this input: it can go again under its key. */
+export class MobileInputNotRegistered extends MobileInputNotSent {}
 
 const errorCode = (error: unknown) =>
   error && typeof error === "object" && "code" in error ? error.code : undefined;
@@ -131,6 +135,11 @@ export class MobileSessionReads {
   private readonly link: MobileSessionLink;
   private creation?: { id: string; done: Promise<string | undefined>; finish(id?: string): void };
   private readonly inputs = new Map<string, SessionInputKey>();
+  /**
+   * Inputs above that left only as a queue entry and got no answer. The Host's
+   * queue is their record, so they are not kept in storage.
+   */
+  private readonly enqueued = new Set<string>();
   private readonly listeners = new Set<() => void>();
   private snapshot: WorkSessionSnapshot = EMPTY_WORK_DIRECTORY;
   private auth?: { hostId: string; deviceId: string; uploads: boolean; files: boolean };
@@ -190,6 +199,7 @@ export class MobileSessionReads {
       selection = {
         sessionId: selected.sessionId,
         phase: selected.phase,
+        ...(selected.bound && selected.bound === this.link.connection && { bound: true }),
         ...(projectId && { projectId }),
         ...((row?.workspace?.root ?? draft?.cwd) && { cwd: row?.workspace?.root ?? draft?.cwd }),
         ...(session && selected.phase === "ready" && { session }),
@@ -727,22 +737,77 @@ export class MobileSessionReads {
       );
   }
 
+  /** What became of an input that left this phone; `undefined` when none did under this key. */
   async recoverInput(sessionId: string, inputId: string) {
     const key = this.inputs.get(inputId);
     if (!key) return;
     if (key.sessionId !== sessionId || key.hostId !== this.auth?.hostId)
       throw new Error("Reconnect to the same Host and Session to check the input receipt");
+    return this.lookupInput(key, this.enqueued.has(inputId));
+  }
+
+  /**
+   * The same read for a message the caller still holds. The key can be gone
+   * already, for example because the queue delivered the message meanwhile.
+   */
+  checkInput(sessionId: string, inputId: string) {
+    const projectId = this.snapshot.selection?.projectId;
+    const hostId = this.auth?.hostId;
+    if (this.inputs.has(inputId) || !hostId || !projectId || !this.isBound(sessionId))
+      return this.recoverInput(sessionId, inputId);
+    return this.lookupInput({ hostId, projectId, sessionId, operationId: inputId, inputId }, true);
+  }
+
+  /**
+   * A queue entry leaves the queue only for a receipt, so the queue is read
+   * first. A missing receipt counts only when the queue was read and does not
+   * list the input. Nothing here sends it again.
+   */
+  private async lookupInput(key: SessionInputKey, queued: boolean) {
+    let unread: unknown;
+    if (queued)
+      try {
+        const { items } = await this.link.client.queue(key.sessionId, { kind: "read" });
+        if (items.some((item) => item.mine && item.inputId === key.inputId)) return "queued";
+      } catch (error) {
+        // This Host has no queue, so it cannot hold the input.
+        if (errorCode(error) !== -32601) unread = error ?? new Error("Session queue unavailable");
+      }
     const receipt = await this.link.client.getInputReceipt(key);
-    if (receipt.status === "accepted") this.accepted(sessionId);
+    if (receipt.status === "missing" && unread) throw unread;
+    if (receipt.status === "accepted") this.accepted(key.sessionId);
     return receipt;
   }
 
-  /** Read an input's receipt again although its last answer had settled the question. */
-  async recheckInput(scope: Scope, inputId: string) {
+  /** Read an input again although its last answer had settled the question. */
+  async recheckInput(scope: Scope, inputId: string, queued: boolean) {
     this.assertInputScope(scope);
     this.inputs.set(inputId, { ...scope, operationId: inputId, inputId });
+    if (queued) this.enqueued.add(inputId);
     this.saveInputs();
     return (await this.recoverInput(scope.sessionId, inputId))!;
+  }
+
+  /**
+   * Hand one input to the Host's queue. Its key is known before `post` can
+   * write anything, so a lost answer is looked up like any other input.
+   */
+  async enqueueInput(scope: Scope, inputId: string, post: () => Promise<void>) {
+    this.assertInputScope(scope);
+    if (!this.inputs.has(inputId) && this.inputs.size >= MAX_INPUTS)
+      throw new Error("Too many Session inputs await confirmation");
+    this.inputs.set(inputId, { ...scope, operationId: inputId, inputId });
+    this.enqueued.add(inputId);
+    try {
+      await post();
+      this.forgetInput(inputId);
+    } catch (error) {
+      const code = errorCode(error);
+      if (notSent(error) || code === -32602 || code === sessionInputConflict)
+        this.forgetInput(inputId);
+      if (notSent(error)) throw new MobileInputNotSent("mobile.notice.sendConnectionChanged");
+      throw error;
+    }
   }
 
   async submitInput(
@@ -752,7 +817,8 @@ export class MobileSessionReads {
     resend = false,
   ) {
     this.assertInputScope(scope);
-    const prior = this.inputs.get(inputId);
+    // The queue delivers what an unanswered enqueue put there: a first post.
+    const prior = this.enqueued.delete(inputId) ? undefined : this.inputs.get(inputId);
     if (prior && (prior.hostId !== scope.hostId || prior.sessionId !== scope.sessionId ||
         prior.projectId !== scope.projectId || prior.operationId !== inputId))
       throw new Error("Input identity conflict");
@@ -774,6 +840,10 @@ export class MobileSessionReads {
         this.forgetInput(inputId);
         throw new MobileInputNotSent("mobile.notice.sendConnectionChanged");
       }
+      if (code !== -32602 && (error as { delivery?: unknown } | null)?.delivery === "not_sent") {
+        this.forgetInput(inputId);
+        throw new MobileInputNotRegistered("mobile.notice.inputNotRegistered");
+      }
       if (code === -32602 || code === sessionInputConflict) this.forgetInput(inputId);
       throw error;
     }
@@ -790,6 +860,7 @@ export class MobileSessionReads {
   }
 
   forgetInput(inputId: string) {
+    this.enqueued.delete(inputId);
     if (this.inputs.delete(inputId)) this.saveInputs();
   }
 
@@ -799,6 +870,7 @@ export class MobileSessionReads {
 
   private loadInputs(hostId: string, deviceId: string) {
     this.inputs.clear();
+    this.enqueued.clear();
     try {
       const rows: unknown = JSON.parse(
         this.storage()?.getItem(this.inputStorageKey(hostId, deviceId)) ?? "[]",
@@ -822,7 +894,7 @@ export class MobileSessionReads {
     try {
       this.storage()?.setItem(
         this.inputStorageKey(auth.hostId, auth.deviceId),
-        JSON.stringify([...this.inputs.values()]),
+        JSON.stringify([...this.inputs.values()].filter((key) => !this.enqueued.has(key.inputId))),
       );
     } catch {
       // The live connection still retains these keys for read-only recovery.

@@ -3,6 +3,7 @@ import {
   companionWidth,
   type MimiCompanionState,
 } from "../../../shared/mimi-companion";
+import { hitsMimiRegion } from "../../../shared/mimi-pointer-regions";
 import { targetOnLeft } from "./acting";
 
 /**
@@ -261,4 +262,27 @@ export function poseLayout(
     /** The pinned pixel inside the drawn image, for scaling about it. */
     origin: `${(pinX / pose.width) * 100}% ${(pin.y / pose.height) * 100}%`,
   };
+}
+
+/**
+ * Whether `at`, relative to the character box, and the pixel all around it lie
+ * inside the drawn figure. The margin only decides which pose she may take; the
+ * pointer itself can hold her by the very edge of her outline.
+ */
+export function poseCovers(
+  pose: Pose,
+  layout: ReturnType<typeof poseLayout>,
+  size: number,
+  at: { x: number; y: number },
+): boolean {
+  const { hit } = pose;
+  if (!hit) return false;
+  const top = size - layout.bottom - layout.height;
+  return [-1, 0, 1].every((dx) =>
+    [-1, 0, 1].every((dy) => {
+      const x = ((at.x + dx - layout.left) / layout.width) * pose.width;
+      const y = ((at.y + dy - top) / layout.height) * pose.height;
+      return hitsMimiRegion([hit], layout.flip ? pose.width - x : x, y);
+    }),
+  );
 }

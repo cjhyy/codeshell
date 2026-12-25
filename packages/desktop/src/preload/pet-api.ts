@@ -217,6 +217,8 @@ export type PetDispatchResult =
       ok: false;
       code: "unsupported-in-phase-1" | "invalid-command" | "worker-error";
       message?: string;
+      /** The turn of this message id is recorded as failed; the same id only replays it. */
+      settled?: true;
       referenceStatus?: MimiReferenceStatus;
     }
   | {

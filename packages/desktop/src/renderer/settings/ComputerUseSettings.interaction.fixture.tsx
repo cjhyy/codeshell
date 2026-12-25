@@ -3,6 +3,8 @@ import { mock } from "bun:test";
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 import type { ComputerUseSettingsStatus } from "../../shared/computer-use";
+import { DEFAULT_COMPUTER_USE_PREFERENCES } from "../../shared/computer-use";
+import { PROTECTED_APPS } from "../../shared/protected-apps";
 import { ensureMiniDom, flushMicrotasks } from "../test-utils/renderHook";
 
 ensureMiniDom();
@@ -54,6 +56,9 @@ if (scenario === "companion") {
   current.enabled = false;
   current.companion = { enabled: false, size: 200, available: true, appearance: "mimi-sprite" };
 }
+if (scenario === "protected-apps")
+  current.preferences = structuredClone(DEFAULT_COMPUTER_USE_PREFERENCES);
+const protectedWrites: unknown[] = [];
 const companionWrites: Array<{ enabled?: boolean; size?: number }> = [];
 let companionPreviews = 0;
 let mimiSettingsOpens = 0;
@@ -96,6 +101,12 @@ Object.assign(window, {
       setCompanion: async (value: { enabled?: boolean; size?: number }) => {
         companionWrites.push(value);
         current.companion = { ...current.companion!, ...value };
+        return structuredClone(current);
+      },
+      setProtectedApp: async (app: string, allowed: boolean) => {
+        protectedWrites.push([app, allowed]);
+        const rest = current.preferences!.allowedProtectedApps.filter((id) => id !== app);
+        current.preferences!.allowedProtectedApps = (allowed ? [...rest, app] : rest) as never;
         return structuredClone(current);
       },
       previewCompanion: async () => {
@@ -173,6 +184,39 @@ try {
     assert.deepEqual(requests, [], "Opening System Settings does not request permission");
     assert.deepEqual(writes, [], "Opening System Settings does not enable computer use");
     assert.equal(restarts, 0);
+  } else if (scenario === "protected-apps") {
+    const switches = () => nodes(container).filter((n) => props(n)["data-protected-app"]);
+    const one = (id: string) => switches().find((n) => props(n)["data-protected-app"] === id);
+    assert.deepEqual(
+      new Set(switches().map((n) => props(n)["data-protected-app"])),
+      new Set(PROTECTED_APPS.map(({ id }) => id)),
+      "Every protected application has its own switch",
+    );
+    assert.ok(
+      switches().every((n) => props(n)["aria-checked"] === false),
+      "All off by default",
+    );
+    const risks = nodes(container).filter((n) => props(n)["data-protected-risk"]);
+    assert.deepEqual(
+      risks.map((n) => props(n)["data-protected-risk"]),
+      ["self", "system-auth", "terminal"],
+    );
+    assert.ok(textOf(risks[0]).includes("自己批准自己"));
+    assert.ok(textOf(risks[1]).includes("密码、指纹"));
+    const [self, auth, terminal] = risks.map((n) => String(props(n).className));
+    assert.ok(self!.includes("border-status-err") && auth!.includes("border-status-err"));
+    assert.ok(!terminal!.includes("border-status-err"), "Terminals stand out less");
+    const flip = (id: string) =>
+      update(() => props(one(id)).onClick({ defaultPrevented: false, stopPropagation() {} }));
+    await flip("codeshell");
+    assert.equal(props(one("codeshell"))["aria-checked"], true);
+    assert.ok(textOf(container).includes("已允许 1 个"));
+    await flip("codeshell");
+    assert.deepEqual(protectedWrites, [
+      ["codeshell", true],
+      ["codeshell", false],
+    ]);
+    assert.deepEqual(companionWrites, [], "Never mixed with other preferences");
   } else if (scenario === "upgrade") {
     assert.equal(props(toggle())["aria-checked"], false);
     assert.ok(textOf(container).includes("你曾允许 CodeShell 操作个别应用"));

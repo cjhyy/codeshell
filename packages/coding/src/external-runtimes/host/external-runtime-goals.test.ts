@@ -293,6 +293,42 @@ describe("external Goal lifecycle", () => {
     }
   });
 
+  test("a wait whose runtime is gone settles then, and resuming it says the work was lost", () => {
+    const clock = spyOn(Date, "now").mockImplementation(() => now);
+    const probe = spyOn(process, "kill").mockImplementation(() => true);
+    try {
+      now = 2_000_000_000_000;
+      const run = goals.start(sessionId, { objective: "等待渲染" })!;
+      expect(goals.waitForBackgroundWork(run)).toBe(true);
+      now += 30_000;
+      goals.releaseWait(sessionId);
+      // The app stays closed for two days.
+      now += 48 * 3_600_000;
+      const reopened = new ExternalRuntimeGoals(
+        () => {},
+        () => now,
+      );
+      const read = reopened.get(sessionId);
+      expect(read).toMatchObject({ paused: false, progress: { activeMs: 30_000 } });
+      expect(read.progress).not.toHaveProperty("runningSinceMs");
+      const resumed = reopened.update(sessionId, {
+        paused: false,
+        expectedGoalId: run.goal.goalId!,
+        expectedRevision: run.goal.revision!,
+      });
+      expect(resumed).toMatchObject({ updated: true });
+      expect(manager.readSessionState(sessionId)?.goalLifecycle).toMatchObject({
+        phase: "active",
+        progress: { activeMs: 30_000 },
+      });
+      expect(reopened.resumeTask(sessionId)).toContain("不会再返回结果");
+      expect(reopened.resumeTask(sessionId)).toBe("继续执行已保存的目标。");
+    } finally {
+      probe.mockRestore();
+      clock.mockRestore();
+    }
+  });
+
   test("stale or failed background waiting never publishes a waiting transition", () => {
     const run = goals.start(sessionId, "后台任务")!;
     const waiting = spyOn(SessionManager.prototype, "markGoalWaiting").mockReturnValue(false);

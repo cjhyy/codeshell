@@ -378,7 +378,7 @@ export class MobileRemoteOrchestrator {
       caller.deviceId,
       sessionId,
     );
-    const authority = await mobileSessionCommandAuthority(sessionId);
+    const authority = await mobileSessionCommandAuthority(sessionId, false, false, true);
     const owner = bridge.panelOwnerWebContentsId(sessionId);
     const assertCurrent = () => {
       selected.assertCurrent();
@@ -440,6 +440,8 @@ export class MobileRemoteOrchestrator {
   }
 
   mirrorExternalApproval(event: ExternalApprovalEvent): void {
+    // Only a window on this computer can answer it, so a phone is not offered it.
+    if (event.type === "requested" && event.request.windowOnly) return;
     void this.externalCommands.mirrorApproval(event);
   }
 

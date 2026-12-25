@@ -281,6 +281,150 @@ test("objective-only live edit must preserve previously extended token and time 
   }
 });
 
+for (const end of ["user stop", "process exit"] as const)
+  test(`a Goal run ended by a ${end} records whether a later process may continue it`, async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "engine-goal-driver-"));
+    const saved = new Map(PROVIDER_REGISTRY);
+    const entered = deferred();
+    class HangingProvider extends LLMClientBase {
+      protected initClient() {}
+      async createMessage(request: any): Promise<any> {
+        entered.resolve();
+        await new Promise<void>((_resolve, reject) => {
+          const abort = () =>
+            reject(Object.assign(new Error("fixture request aborted"), { name: "AbortError" }));
+          if (request.signal?.aborted) abort();
+          else request.signal?.addEventListener("abort", abort, { once: true });
+        });
+      }
+    }
+    PROVIDER_REGISTRY.clear();
+    registerProvider("openai", HangingProvider);
+    const sessionStorageDir = join(cwd, "sessions");
+    const manager = new ChatSessionManager({
+      runtime: {} as never,
+      sessionStorageDir,
+      engineFactory: (slice) =>
+        new Engine({
+          ...slice,
+          cwd,
+          sessionStorageDir,
+          llm: {
+            provider: "openai",
+            providerKind: "openai",
+            model: "fixture",
+            apiKey: "fixture",
+            enableStreaming: false,
+          },
+          enabledBuiltinTools: [],
+          headless: false,
+          maxTurns: 1,
+          permissionMode: "bypassPermissions",
+        }),
+    });
+    let running: Promise<unknown> | undefined;
+    try {
+      const session = await manager.getOrCreate("driven", {
+        cwd,
+        permissionMode: "bypassPermissions" as const,
+      });
+      const sessions = session.engine.getSessionManager();
+      sessions.create(cwd, "fixture", "openai", "driven");
+      const driver = () => sessions.readSessionState("driven")?.goalLifecycle?.driver;
+      running = session.enqueueTurn("work", { cwd, goal: { objective: "render" } });
+      void running.catch(() => {});
+      await entered.promise;
+      expect(driver()).toMatchObject({ pid: process.pid, continues: true });
+      if (end === "user stop") {
+        session.cancel();
+        await running;
+        await session.settled;
+        expect(driver()).toBeUndefined();
+      }
+      await manager.closeAllAsync();
+      expect(sessions.readSessionState("driven")?.goalLifecycle?.phase).toBe("active");
+      if (end === "user stop") expect(driver()).toBeUndefined();
+      else expect(driver()).toMatchObject({ pid: process.pid, continues: true });
+    } finally {
+      await manager.closeAllAsync().catch(() => {});
+      await running?.catch(() => {});
+      PROVIDER_REGISTRY.clear();
+      for (const [key, provider] of saved) PROVIDER_REGISTRY.set(key, provider);
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+test("a Goal the user stopped while its run was still starting never continues by itself", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "engine-goal-startup-stop-"));
+  const saved = new Map(PROVIDER_REGISTRY);
+  const starting = deferred();
+  const release = deferred();
+  let calls = 0;
+  class UnusedProvider extends LLMClientBase {
+    protected initClient() {}
+    async createMessage(): Promise<any> {
+      calls++;
+      throw new Error("The stopped run reached the model");
+    }
+  }
+  PROVIDER_REGISTRY.clear();
+  registerProvider("openai", UnusedProvider);
+  const engine = new Engine({
+    cwd,
+    sessionStorageDir: join(cwd, "sessions"),
+    llm: {
+      provider: "openai",
+      providerKind: "openai",
+      model: "fixture",
+      apiKey: "fixture",
+      enableStreaming: false,
+    },
+    enabledBuiltinTools: [],
+    headless: false,
+    maxTurns: 1,
+    permissionMode: "bypassPermissions",
+    hooks: [
+      {
+        event: "on_agent_start",
+        async handler() {
+          starting.resolve();
+          await release.promise;
+          return {};
+        },
+      },
+    ],
+  });
+  let running: Promise<unknown> | undefined;
+  try {
+    const sessions = engine.getSessionManager();
+    const { state } = sessions.create(cwd, "fixture", "openai", "startup-stop");
+    sessions.saveActiveGoal(state, { objective: "render", goalId: "g", revision: 1 });
+    const stop = new AbortController();
+    // An injected turn is admitted only after its Goal was prepared.
+    running = engine.run("continue", {
+      sessionId: "startup-stop",
+      injected: true,
+      signal: stop.signal,
+    });
+    await starting.promise;
+    engine.releaseGoalDriver("startup-stop");
+    stop.abort();
+    release.resolve();
+    expect(await running).toMatchObject({ reason: "aborted_streaming" });
+    expect(calls).toBe(0);
+    const goal = sessions.readSessionState("startup-stop")!.goalLifecycle!;
+    expect(goal.phase).toBe("active");
+    expect(goal.driver).toBeUndefined();
+  } finally {
+    release.resolve();
+    await running?.catch(() => {});
+    await engine.dispose();
+    PROVIDER_REGISTRY.clear();
+    for (const [key, provider] of saved) PROVIDER_REGISTRY.set(key, provider);
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
 async function until(condition: () => boolean, label: string) {
   const deadline = Date.now() + 5_000;
   while (!condition()) {

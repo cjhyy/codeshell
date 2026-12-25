@@ -5,7 +5,7 @@ export const settingsNs = {
       computerUse: {
         title: "电脑操作（试用）",
         description:
-          "启用后，模型可以直接读取和操控你的应用，不再逐个应用询问。终端、系统登录与授权窗口，以及 CodeShell 自己的审批界面始终不可操控；密码管理器也可以操控，其中显示或复制的内容可能会发送给模型服务商；你可以随时停止操控。",
+          "启用后，模型可以直接读取和操控你的应用，不再逐个应用询问。终端、系统登录与授权窗口，以及 CodeShell 自己默认受保护，需要你确认或在下方允许；密码管理器也可以操控，其中显示或复制的内容可能会发送给模型服务商；你可以随时停止操控。",
         permissionOwner:
           "请为 CodeShell Computer Use 开启辅助功能和屏幕录制权限。此前授予 code-shell 的权限不会自动转移。",
         upgradeConsent:
@@ -62,6 +62,10 @@ export const settingsNs = {
         workRulesInvalid: "不是有效的 JSON 对象",
         workYield: "你操作目标窗口时暂停",
         workYieldHint: "你在 Mimi 正在操作的窗口里打字或点击时，她先等你停手 2 秒再继续。",
+        protectedTitle: "允许操控的受保护应用",
+        protectedHint:
+          "默认全部关闭：AI 要操控时会先弹出确认卡片。打开后不再询问，改动立即生效；关掉后立即重新拦截。",
+        protectedOpen: "已允许 {count} 个",
         inputTitle: "电脑输入控制",
         inputRunning:
           "AI 可以发送键盘和鼠标输入。你正在操作时，会前置应用或移动指针的输入会自动等待。",
@@ -85,6 +89,8 @@ export const settingsNs = {
         remoteAccessToggle: "允许远程访问这台电脑",
         remoteAccessSyncing: "正在同步这台电脑，联网后会自动完成。",
         remoteAccessOff: "远程访问已关闭。你仍可以访问账号下其他已开启远程访问的电脑。",
+        remoteAccessNeedsConsent:
+          "这台电脑已重新登记，需要你重新允许远程访问。打开上面的开关后，手机才能再次连接。",
         remoteAccessOn: "已允许远程访问这台电脑。",
         remoteAccessRetry: "重试连接",
         manageRemoteAccess: "在账号设置中管理远程访问",
@@ -134,6 +140,7 @@ export const settingsNs = {
         signedIn: "CodeShell 云账号",
         signingIn: "正在登录…",
         storageError: "账号存储不可用",
+        storageRetry: "重新读取账号",
         unavailable: "暂时无法读取账号状态",
         checking: "正在检查可用登录方式…",
         enterOrigin: "请输入完整的 HTTPS 云服务地址。",
@@ -1276,7 +1283,7 @@ export const settingsNs = {
       computerUse: {
         title: "Computer use (preview)",
         description:
-          "Once enabled, the model reads and controls your apps directly, with no per-app prompt. Terminals, system login and authorization prompts, and CodeShell's own approval screens can never be controlled. Password managers can be, and what they show or copy may be sent to the model provider; you can stop control at any time.",
+          "Once enabled, the model reads and controls your apps directly, with no per-app prompt. Terminals, system login and authorization prompts, and CodeShell itself are protected by default: you confirm each use or allow them below. Password managers can be, and what they show or copy may be sent to the model provider; you can stop control at any time.",
         permissionOwner:
           "Grant Accessibility and Screen Recording to CodeShell Computer Use. Existing code-shell permissions do not transfer to this component.",
         upgradeConsent:
@@ -1339,6 +1346,10 @@ export const settingsNs = {
         workYield: "Pause while you use the target window",
         workYieldHint:
           "When you type or click in the window Mimi is working in, she waits until you stop for 2 seconds.",
+        protectedTitle: "Protected apps the AI may control",
+        protectedHint:
+          "All off by default: the AI asks you on a confirmation card first. Turn one on to stop asking. Changes apply immediately, and turning one off protects it again at once.",
+        protectedOpen: "{count} allowed",
         inputTitle: "Computer input control",
         inputRunning:
           "The AI may send keyboard and mouse input. While you are using the computer, input that brings an app forward or moves the pointer waits.",
@@ -1366,6 +1377,8 @@ export const settingsNs = {
         remoteAccessSyncing: "Syncing this computer. This will finish automatically when online.",
         remoteAccessOff:
           "Remote access is off. You can still access your other available computers.",
+        remoteAccessNeedsConsent:
+          "This computer was registered again, so remote access needs your permission again. Turn on the switch above to let your phone reconnect.",
         remoteAccessOn: "Remote access to this computer is allowed.",
         remoteAccessRetry: "Retry connection",
         manageRemoteAccess: "Manage remote access in account settings",
@@ -1421,6 +1434,7 @@ export const settingsNs = {
         signedIn: "CodeShell cloud account",
         signingIn: "Signing in…",
         storageError: "Account storage unavailable",
+        storageRetry: "Read account again",
         unavailable: "Account status is temporarily unavailable",
         checking: "Checking available sign-in methods…",
         enterOrigin: "Enter the complete HTTPS cloud service address.",

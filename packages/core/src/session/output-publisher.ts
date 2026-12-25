@@ -13,9 +13,11 @@ export {
   restoreOutputJournalBackup,
   inspectOutputJournalRepair,
 } from "./output-journal-manual-repair.js";
+export { isRetriableOutputFailure, outputFailureMessage } from "./output-journal-records.js";
 export { clearOutputRecoveryBarrier } from "./output-recovery-barrier.js";
 export {
   readOutputJournal,
+  discardUnpublishedOutputTail,
   verifyOutputJournalForRecovery,
   type OutputJournalRecoveryProof,
   readOutputJournalLegacyBase,

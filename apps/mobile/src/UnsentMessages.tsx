@@ -17,15 +17,18 @@ export function UnsentMessages({
     action();
     onChange();
   };
-  return draft.unsent.map(({ id, text, attachments }) => (
+  return draft.unsent.map(({ id, text, attachments, lostFiles, unsent }) => (
     <View key={id} style={[ui.row, styles.row]}>
       <Text style={[ui.muted, styles.text]} numberOfLines={2}>
-        {t("unsentMessage", {
-          text: text.trim() || attachments.map((item) => item.file.name).join(", "),
-        })}
-        {text.trim() && attachments.length > 0
-          ? " · " + t("unsentFiles", { count: attachments.length })
-          : ""}
+        {[
+          t(unsent === "unproven" ? "unprovenMessage" : "unsentMessage", {
+            text: text.trim() || attachments.map((item) => item.file.name).join(", "),
+          }),
+          text.trim() && attachments.length > 0 && t("unsentFiles", { count: attachments.length }),
+          lostFiles > 0 && t("lostFiles", { count: lostFiles }),
+        ]
+          .filter(Boolean)
+          .join(" · ")}
       </Text>
       <Pressable
         accessibilityRole="button"
@@ -48,6 +51,36 @@ export function UnsentMessages({
       </Pressable>
     </View>
   ));
+}
+
+/** What a restart of the app could not keep. The message waits until this is settled. */
+export function LostFiles({
+  draft,
+  onChange,
+}: {
+  draft: MobileMessageDraft;
+  onChange: () => void;
+}) {
+  const { t } = usePhoneLanguage();
+  if (!draft.lostFiles) return null;
+  return (
+    <View accessibilityLiveRegion="polite" style={[ui.row, styles.row]}>
+      <Text style={[ui.muted, styles.text]}>{t("lostFiles", { count: draft.lostFiles })}</Text>
+      <Pressable
+        accessibilityRole="button"
+        disabled={draft.locked}
+        style={styles.button}
+        onPress={() => {
+          draft.dropLostFiles();
+          onChange();
+        }}
+      >
+        <Text style={{ color: draft.locked ? colors.muted : colors.chatAccent }}>
+          {t("dropLostFiles")}
+        </Text>
+      </Pressable>
+    </View>
+  );
 }
 
 const styles = StyleSheet.create({

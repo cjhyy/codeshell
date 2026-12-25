@@ -8,6 +8,7 @@ import {
   type LiveParams,
 } from "@cjhyy/code-shell-host/session-v2";
 import { PrivateHostPeer, type PrivatePort } from "../../host/native-peer.js";
+import { logRevocation } from "./revocation-log.js";
 
 type Accepted = Extract<LiveAnswer, { result: unknown }>;
 type Answer = Pick<Accepted, "result"> | Exclude<LiveAnswer, Accepted>;
@@ -53,6 +54,12 @@ export function bindMobileLive(
         return { result: answer.result };
       } catch {
         answer.cancel();
+        logRevocation({
+          source: "phone_live",
+          method,
+          reason: "session_changed",
+          sessionId: (input as { sessionId?: unknown } | undefined)?.sessionId,
+        });
         return { error: { code: -32010, message: "会话访问已失效" } };
       }
     },

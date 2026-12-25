@@ -100,7 +100,7 @@ describe("ExitWorktree cleanup actions", () => {
     expect(existsSync(active.path)).toBe(true);
     expect(git(repo, ["branch", "--list", active.branch])).toContain(active.branch);
     expect(sm.getSessionWorkspace("keep123456")).toEqual({ root: repo, kind: "main" });
-    removeWorktree(active.path, true);
+    removeWorktree(active.path, true, { force: true });
   });
 
   test("detach removes the directory and keeps the branch", async () => {
@@ -156,7 +156,7 @@ describe("ExitWorktree cleanup actions", () => {
     expect(out).toContain("discard");
     expect(existsSync(active.path)).toBe(true);
     expect(sm.getSessionWorkspace("dirty123456")).toEqual(before);
-    removeWorktree(active.path, true);
+    removeWorktree(active.path, true, { force: true });
   });
 
   test("omitted action refuses to auto-detach a clean tree with new commits", async () => {
@@ -175,7 +175,7 @@ describe("ExitWorktree cleanup actions", () => {
     expect(out).toContain("discard");
     expect(existsSync(active.path)).toBe(true);
     expect(sm.getSessionWorkspace("ahead123456")).toEqual(before);
-    removeWorktree(active.path, true);
+    removeWorktree(active.path, true, { force: true });
   });
 
   test("detach refuses to drop uncommitted changes", async () => {
@@ -192,7 +192,73 @@ describe("ExitWorktree cleanup actions", () => {
     expect(out).toContain("discard");
     expect(existsSync(active.path)).toBe(true);
     expect(sm.getSessionWorkspace("dirtydt123456")).toEqual(before);
-    removeWorktree(active.path, true);
+    removeWorktree(active.path, true, { force: true });
+  });
+
+  test("no exit but discard removes a file that status.showUntrackedFiles=no hides", async () => {
+    git(repo, ["config", "status.showUntrackedFiles", "no"]);
+    const toolCtx = ctx("hidden123456");
+    await enterWorktreeTool({ target: "hidden" }, toolCtx);
+    const before = sm.getSessionWorkspace("hidden123456")!;
+    const file = join(before.root, "draft.txt");
+    writeFileSync(file, "draft\n");
+
+    for (const args of [{}, { action: "detach" }]) {
+      expect(await exitWorktreeTool(args, toolCtx)).toContain("Error");
+      expect(readFileSync(file, "utf8")).toBe("draft\n");
+      expect(sm.getSessionWorkspace("hidden123456")).toEqual(before);
+    }
+    expect(await exitWorktreeTool({ action: "discard" }, toolCtx)).toContain("deleted");
+    expect(existsSync(before.root)).toBe(false);
+  });
+
+  test("an unreadable status blocks automatic exit and detach but not discard", async () => {
+    const toolCtx = ctx("unknown123456");
+    await enterWorktreeTool({ target: "unknown" }, toolCtx);
+    const before = sm.getSessionWorkspace("unknown123456")!;
+    writeFileSync(join(before.root, "draft.txt"), "draft\n");
+    writeFileSync(git(before.root, ["rev-parse", "--absolute-git-dir"]) + "/index", "broken");
+
+    for (const args of [{}, { action: "detach" }]) {
+      const out = await exitWorktreeTool(args, toolCtx);
+      expect(out).toContain("could not be checked");
+      expect(existsSync(join(before.root, "draft.txt"))).toBe(true);
+      expect(sm.getSessionWorkspace("unknown123456")).toEqual(before);
+    }
+    expect(await exitWorktreeTool({ action: "discard" }, toolCtx)).toContain("deleted");
+    expect(existsSync(before.root)).toBe(false);
+  });
+
+  test("a commit on a detached HEAD blocks detach; discard still removes the worktree", async () => {
+    const toolCtx = ctx("headless123456");
+    await enterWorktreeTool({ target: "headless" }, toolCtx);
+    const active = sm.getSessionWorkspace("headless123456")!.worktree!;
+    git(active.path, ["checkout", "-q", "--detach"]);
+    git(active.path, ["commit", "-q", "--allow-empty", "-m", "on no branch"]);
+    for (const args of [{}, { action: "detach" }]) {
+      expect(await exitWorktreeTool(args, toolCtx)).toContain("Error");
+      expect(existsSync(active.path)).toBe(true);
+    }
+    expect(await exitWorktreeTool({ action: "discard" }, toolCtx)).toContain("deleted");
+    expect(existsSync(active.path)).toBe(false);
+    expect(git(repo, ["branch", "--list", active.branch])).toBe("");
+  });
+
+  test("detach keeps work that appears after the clean check", async () => {
+    git(repo, ["config", "status.showUntrackedFiles", "no"]);
+    const toolCtx = ctx("late123456");
+    await enterWorktreeTool({ target: "late" }, toolCtx);
+    const before = sm.getSessionWorkspace("late123456")!;
+    const file = join(before.root, "late.txt");
+    // The session lookup for other owners runs between the check and the removal.
+    const list = sm.list.bind(sm);
+    sm.list = (...args) => {
+      writeFileSync(file, "late\n");
+      return list(...args);
+    };
+    expect(await exitWorktreeTool({}, toolCtx)).toContain("Error");
+    expect(readFileSync(file, "utf8")).toBe("late\n");
+    expect(sm.getSessionWorkspace("late123456")).toEqual(before);
   });
 
   test("enter A then exit keep then enter B succeeds with A still on disk", async () => {
@@ -208,8 +274,8 @@ describe("ExitWorktree cleanup actions", () => {
     expect(existsSync(a.path)).toBe(true);
     expect(existsSync(b.path)).toBe(true);
     expect(a.path).not.toBe(b.path);
-    removeWorktree(a.path, true);
-    removeWorktree(b.path, true);
+    removeWorktree(a.path, true, { force: true });
+    removeWorktree(b.path, true, { force: true });
   });
 
   test("two sessions can switch to the same existing worktree directory", async () => {
@@ -224,7 +290,7 @@ describe("ExitWorktree cleanup actions", () => {
     expect(sm.getSessionWorkspace("shared111111")!.root).toBe(shared.path);
     expect(sm.getSessionWorkspace("shared222222")!.root).toBe(shared.path);
     expect(sm.getSessionWorkspace("shared222222")!.worktree!.branch).toBe(shared.branch);
-    removeWorktree(shared.path, true);
+    removeWorktree(shared.path, true, { force: true });
   });
 
   test("model-supplied __sessionId cannot retarget another session's workspace", async () => {
@@ -242,7 +308,7 @@ describe("ExitWorktree cleanup actions", () => {
     expect(sm.getSessionWorkspace("trusted123456")).toEqual({ root: repo, kind: "main" });
     expect(sm.getSessionWorkspace("other123456")).toEqual(otherBefore);
     expect(existsSync(otherBefore.worktree!.path)).toBe(true);
-    removeWorktree(otherBefore.worktree!.path, true);
+    removeWorktree(otherBefore.worktree!.path, true, { force: true });
   });
 
   test("deprecated slug alias passes schema validation and enters a worktree", async () => {
@@ -259,7 +325,7 @@ describe("ExitWorktree cleanup actions", () => {
 
     expect(out).toContain("Worktree created and switched");
     expect(active.branch).toContain("legacy");
-    removeWorktree(active.path, true);
+    removeWorktree(active.path, true, { force: true });
   });
 
   test("abort after worktree creation compensates without switching the session binding", async () => {
@@ -298,7 +364,7 @@ describe("ExitWorktree cleanup actions", () => {
     expect(existsSync(shared.path)).toBe(true);
     expect(sm.getSessionWorkspace("guard111111")).toEqual({ root: repo, kind: "main" });
     expect(sm.getSessionWorkspace("guard222222")!.root).toBe(shared.path);
-    removeWorktree(shared.path, true);
+    removeWorktree(shared.path, true, { force: true });
   });
 
   test("enter persists a breadcrumb but keeps the current turn cwd on the old root", async () => {
@@ -317,7 +383,7 @@ describe("ExitWorktree cleanup actions", () => {
     expect(toolCtx.cwd).toBe(repo);
     expect(lastMeta.data.workspace.root).toBe(ws.root);
     expect(lastMeta.data.handoffFrom).toBe(repo);
-    removeWorktree(ws.worktree!.path, true);
+    removeWorktree(ws.worktree!.path, true, { force: true });
   });
 
   test("remove failure returns an error and leaves the session pointed at the worktree", async () => {
@@ -368,7 +434,7 @@ describe("ExitWorktree cleanup actions", () => {
     expect(existsSync(active.path)).toBe(true);
     expect(sm.getSessionWorkspace("dirfail123456")).toEqual(before);
     git(repo, ["worktree", "unlock", active.path]);
-    removeWorktree(active.path, true);
+    removeWorktree(active.path, true, { force: true });
   });
 
   test("newly-created worktree setup resolves sandbox and shell env for the new worktree", async () => {
@@ -403,7 +469,7 @@ describe("ExitWorktree cleanup actions", () => {
     expect(setupSandboxCwds).toEqual([workspace.root]);
     expect(setupEnvCwds).toEqual([workspace.root]);
     expect(readFileSync(join(workspace.root, "setup-cwd.txt"), "utf-8")).toBe(workspace.root);
-    removeWorktree(workspace.root, true);
+    removeWorktree(workspace.root, true, { force: true });
   });
 });
 

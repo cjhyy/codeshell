@@ -119,6 +119,11 @@ export function forgetComputerUseSession(sessionId: string): void {
   control?.grants?.forget(sessionId);
 }
 
+/** An archived Session keeps nothing it was allowed to do to a protected application. */
+export function endComputerUseSessionGrants(sessionId: string): void {
+  control?.grants?.endSessionGrants(sessionId);
+}
+
 /** Registered by Desktop setup; undefined when the execution gate is absent. */
 export function setComputerUseControl(
   value: { gate: InputGate; bus: ComputerActivityBus; grants?: ApplicationGrants } | undefined,

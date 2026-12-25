@@ -4,8 +4,8 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import {
   ApplicationGrants,
-  isControlHostApplication,
   parseApplicationIdentity,
+  type ProtectedAppAuthority,
 } from "./app-grants.js";
 import { globalShortcut, powerMonitor, type App } from "electron";
 import { showSystemNotification } from "../system-notification.js";
@@ -104,7 +104,7 @@ function inputControl(current: DesktopInputControl | undefined) {
 
 /** Compose the opt-in daemon and its desktop-only setup authority after app readiness. */
 export async function initializeDesktopComputerUse(options: {
-  pendingApproval(): Promise<boolean>;
+  confirmProtectedApp: ProtectedAppAuthority["confirm"];
   app: Pick<App, "isPackaged" | "getAppPath" | "getPath" | "relaunch" | "quit">;
   ipcMain: ComputerUseSettingsDependencies["ipcMain"];
   isMainWindow: ComputerUseSettingsDependencies["isMainWindow"];
@@ -153,6 +153,9 @@ export async function initializeDesktopComputerUse(options: {
     },
   });
   installBrowserInputControl(input);
+  preferences ??= createComputerUsePreferences(
+    join(codeShellHome(), "desktop", COMPUTER_USE_PREFERENCES_FILE),
+  );
   disposePanelPointer = installPanelPointerPresentation(input.bus);
   if (options.platform === "darwin") {
     const helper = resolveComputerUseBundle({
@@ -175,7 +178,10 @@ export async function initializeDesktopComputerUse(options: {
         );
         return parseApplicationIdentity(target, stdout);
       },
-      async (app) => isControlHostApplication(app.bundle) && (await options.pendingApproval()),
+      {
+        allowed: (app) => preferences!.get().allowedProtectedApps.includes(app),
+        confirm: options.confirmProtectedApp,
+      },
     );
     control = await createComputerUseControl(
       {
@@ -221,9 +227,6 @@ export async function initializeDesktopComputerUse(options: {
       return undefined;
     });
   }
-  preferences ??= createComputerUsePreferences(
-    join(codeShellHome(), "desktop", COMPUTER_USE_PREFERENCES_FILE),
-  );
   const applyPreferences = () => {
     const current = preferences!.get();
     input?.gate.setYieldToUser(current.yieldToUser);
@@ -235,7 +238,14 @@ export async function initializeDesktopComputerUse(options: {
   };
   applyPreferences();
   unsubscribePreferences?.();
-  unsubscribePreferences = preferences.subscribe(applyPreferences);
+  let allowedApps = preferences.get().allowedProtectedApps;
+  unsubscribePreferences = preferences.subscribe((current) => {
+    // Turning an application off also ends what running Sessions were allowed.
+    for (const app of allowedApps)
+      if (!current.allowedProtectedApps.includes(app)) control?.grants?.revoke(app);
+    allowedApps = current.allowedProtectedApps;
+    applyPreferences();
+  });
   const decision = initCuaComputerUse({
     flags: readUserFeatureFlags(options.cwd()),
     platform: options.platform,

@@ -1735,9 +1735,11 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
         const generation = connectionGenerationRef.current;
         const revision = conversationRevisionRef.current;
         const authority = sessionReads.authorityKey();
-        const receipt = await sessionReads.recoverInput(id, inputId);
+        const receipt = await sessionReads.checkInput(id, inputId);
         if (
           !receipt ||
+          // Listed in the queue, whose row now shows it. No runtime has taken it yet.
+          receipt === "queued" ||
           !authority ||
           authority !== sessionReads.authorityKey() ||
           generation !== connectionGenerationRef.current ||
@@ -1767,7 +1769,9 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     workRead.selection.sessionId === activeSessionId ? activeSessionId : undefined;
   const workQueue = useSessionQueue(sessionReads.queueClient, workId,
     workSelectionRunning(workRead.selection, workId) || !workRead.selection?.session ||
-      workRead.selection.session.status?.runState === "unknown" || socket.status !== "online",
+      workRead.selection.session.status?.runState === "unknown" || socket.status !== "online" ||
+      // A claim made before this socket shows the Session could not be delivered.
+      (!!workId && !sessionReads.isBound(workId)),
     async entry => {
       if (!workId || !entry.payload || boundSessionRef.current !== workId) return "unconfirmed";
       const scope = await sessionReads.inputScope(workId);
@@ -1817,8 +1821,8 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
             const queue = workQueueRef.current;
             const snapshot = queue.state;
             if (!workSelectionRunning(sessionReads.getSnapshot().selection, id) &&
-                !(snapshot?.sessionId === id && (snapshot.paused || snapshot.items.some(i => i.status !== "rejected")))) return false;
-            return queue.enqueue(id, key, text, payload, resend);
+                !(snapshot?.sessionId === id && (snapshot.paused || snapshot.items.some(i => i.status !== "rejected")))) return;
+            return queue.prepare(id, key, text, payload, resend);
           },
           socket,
           setNotice,

@@ -83,7 +83,7 @@ function harness(
   };
   const state: {
     goal: NoticeLiveGoal | null | Error;
-    session: "idle" | "running" | "missing";
+    session: ReturnType<NoticeActionControls["sessionState"]>;
     tasks: Record<string, string>;
     lastUser?: string;
     workspace?: string;
@@ -318,6 +318,12 @@ describe("recheck before acting", () => {
     expect(await h.run(code, "reply", { text: "好" })).toBe("会话已经又在跑了，没有动它。");
     h.state.session = "missing";
     expect(await h.run(code, "reply", { text: "好" })).toContain("这个会话不在了");
+    h.state.session = "archived";
+    expect(await h.run(code, "reply", { text: "好" })).toContain("已归档");
+    h.state.session = "unknown";
+    h.state.goal = null;
+    for (const action of ["reply", "stop"] as const)
+      expect(await h.run(code, action, { text: "好" })).toContain("读不到这个会话的状态");
     expect(h.calls.sent).toHaveLength(0);
   });
 

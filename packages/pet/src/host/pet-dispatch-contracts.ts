@@ -265,6 +265,8 @@ export type PetDispatchResult =
       ok: false;
       code: "unsupported-in-phase-1" | "invalid-command" | "worker-error";
       message?: string;
+      /** The turn of this message id is recorded as failed; the same id only replays it. */
+      settled?: true;
       referenceStatus?: MimiReferenceStatus;
     }
   | {
@@ -338,7 +340,9 @@ export interface PetDispatchOptions {
       method: string,
       params: Record<string, unknown>,
       options: HostWorkerRequestOptions,
-    ): Promise<{ ok: true; result: unknown } | { ok: false; message: string; code?: number }>;
+    ): Promise<
+      { ok: true; result: unknown } | { ok: false; message: string; code?: number; settled?: true }
+    >;
     /** Optional live stream tap used to confirm that a queued steer was actually consumed. */
     subscribeOutbound?(
       listener: (line: string, snapshotEntry?: { sessionId: string; event: unknown }) => void,
@@ -348,7 +352,9 @@ export interface PetDispatchOptions {
   externalRuntime?: {
     run(
       params: Record<string, unknown>,
-    ): Promise<{ ok: true; result: unknown } | { ok: false; message: string; code?: number }>;
+    ): Promise<
+      { ok: true; result: unknown } | { ok: false; message: string; code?: number; settled?: true }
+    >;
     stop(sessionId: string): Promise<unknown>;
     resetContext?(sessionId: string): Promise<void>;
   };

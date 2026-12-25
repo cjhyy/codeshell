@@ -1,5 +1,14 @@
 import { WorkspaceFilePreview, type FileRequest, type OpenFile } from "./WorkspaceFilePreview";
-import { memo, useCallback, useMemo, useRef, useState, type ComponentRef } from "react";
+import {
+  memo,
+  useCallback,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+  type ComponentRef,
+  type RefObject,
+} from "react";
 import Feather from "@expo/vector-icons/Feather";
 import { ActivityIndicator, StyleSheet, FlatList, Pressable, Text, View } from "react-native";
 import type { RemoteApp } from "@codeshell/web/hooks/useRemoteApp";
@@ -23,10 +32,17 @@ type Row = { key: string; turn?: WorkTurnView; input?: Optimistic };
 export type PendingInputs = {
   /** Another part of the screen shows this message, so the transcript must not repeat it. */
   elsewhere(id: string, status: Optimistic["status"]): boolean;
+  /**
+   * Messages of this phone without a known answer. The transcript keeps showing
+   * them when the Session no longer does, until the composer takes them back.
+   */
+  awaiting?: readonly { id: string; text: string }[];
   /** Reads the receipts of unconfirmed messages again. Never sends anything. */
   verify?(): void;
 };
 type OpenSubagent = WorkItemProps["openSubagent"];
+/** Shows the newest message of the mounted transcript. Null while there is no list. */
+export type ShowLatest = RefObject<(() => void) | null>;
 
 /**
  * One work Session as folded turns (§13.11). The first screen and live
@@ -39,11 +55,13 @@ export function WorkSessionTranscript({
   selection,
   openSubagent,
   inputs,
+  latest,
 }: {
   read: Read;
   selection?: Selection;
   openSubagent?: OpenSubagent;
   inputs?: PendingInputs;
+  latest?: ShowLatest;
 }) {
   const [file, setFile] = useState<FileRequest>();
   const cwd = selection?.cwd;
@@ -62,6 +80,7 @@ export function WorkSessionTranscript({
           openFile={openFile}
           openSubagent={openSubagent}
           inputs={inputs}
+          latest={latest}
         />
       </View>
       {file && file.detail.sessionId === selection?.sessionId && (
@@ -93,12 +112,14 @@ function SessionBody({
   openFile,
   openSubagent,
   inputs,
+  latest,
 }: {
   read: Read;
   selection?: Selection;
   openFile: OpenFile;
   openSubagent?: OpenSubagent;
   inputs?: PendingInputs;
+  latest?: ShowLatest;
 }) {
   const { t } = usePhoneLanguage();
   const screen = workScreen(selection);
@@ -121,6 +142,7 @@ function SessionBody({
       openFile={openFile}
       openSubagent={openSubagent}
       inputs={inputs}
+      latest={latest}
     />
   );
 }
@@ -132,6 +154,7 @@ function Turns({
   openFile,
   openSubagent,
   inputs,
+  latest,
 }: {
   read: Read;
   state: State;
@@ -139,14 +162,30 @@ function Turns({
   openFile: OpenFile;
   openSubagent?: OpenSubagent;
   inputs?: PendingInputs;
+  latest?: ShowLatest;
 }) {
   const { t } = usePhoneLanguage();
   const list = useRef<FlatList<Row>>(null);
   const scroll = useInvertedChatScroll();
   const { anchor, holding, onLayout } = useTranscriptAnchor(list, selection.sessionId);
   const [older, setOlder] = useState<"loading" | "failed">();
+  useImperativeHandle(latest, () => () => {
+    // A held title or row would pull the list back to where the reader was.
+    anchor.release();
+    scroll.reset();
+    list.current?.scrollToOffset({ offset: 0, animated: false });
+  }, [anchor, scroll.reset]);
+  const listed = new Set([
+    ...state.optimistic.map((input) => input.clientMessageId),
+    ...state.visibleItems.flatMap((item) =>
+      item.type === "userMessage" && item.clientMessageId ? [item.clientMessageId] : [],
+    ),
+  ]);
+  const awaiting = (inputs?.awaiting ?? []).flatMap(({ id, text }): Optimistic[] =>
+    listed.has(id) ? [] : [{ clientMessageId: id, input: { text }, status: "unknown" }],
+  );
   const rows: Row[] = [
-    ...state.optimistic
+    ...[...awaiting, ...state.optimistic]
       .filter(
         (input) =>
           (input.status !== "accepted" || !input.turnId) &&

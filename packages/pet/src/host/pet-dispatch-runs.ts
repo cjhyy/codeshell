@@ -66,11 +66,8 @@ export abstract class PetDispatchRuns {
     params: Record<string, unknown>,
   ) {
     return this.turns.runChat(command.clientMessageId, (turn) =>
-      noticeGate.withNoticeTurn(
-        this.options.noticeTurns,
-        params,
-        () => this.requestRoutedRun(params, "pet-dispatch", turn),
-        () => noticeGate.isNoticeOwnerTurn(command, this.options.noticeTurns),
+      noticeGate.withNoticeTurn(this.options.noticeTurns, command, params, () =>
+        this.requestRoutedRun(params, "pet-dispatch", turn),
       ),
     );
   }

@@ -848,6 +848,8 @@ contextBridge.exposeInMainWorld("codeshell", {
       return ipcRenderer
         .invoke("externalRuntime:approvalDecision", externalDecisionPayload(submission))
         .then((result) => {
+          // A context bridge drops error fields; an answered prompt is a reply.
+          if (result?.error?.data?.failure === "not_pending") return { error: result.error };
           if (!result?.ok)
             throw new Error(result?.error?.message || "The prompt is no longer pending.");
           externalApprovalIds.delete(requestId);

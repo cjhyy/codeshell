@@ -1,4 +1,5 @@
 import type { MimiCompanionSettings } from "./mimi-companion.js";
+import type { ProtectedAppId } from "./protected-apps.js";
 
 export type ComputerUsePermissionKind = "accessibility" | "screenRecording";
 export type ComputerUsePermissionState = "granted" | "denied" | "unknown" | "unsupported";
@@ -35,6 +36,8 @@ export interface ComputerUsePreferences {
   motion: CompanionMotionLevel;
   /** Hold input to the window the user is working in until they pause. */
   yieldToUser: boolean;
+  /** Protected applications the user opened for good. */
+  allowedProtectedApps: ProtectedAppId[];
   /** Edited motion rules: JSON of a MotionProfile diff over the defaults. */
   motionProfile?: string;
 }
@@ -46,6 +49,7 @@ export const DEFAULT_COMPUTER_USE_PREFERENCES: ComputerUsePreferences = {
   highlights: true,
   motion: "standard",
   yieldToUser: true,
+  allowedProtectedApps: [],
 };
 
 export interface ComputerUseSettingsStatus {
@@ -68,9 +72,13 @@ export interface ComputerUseSettingsApi {
   openSettings(kind: ComputerUsePermissionKind): Promise<void>;
   restart(): Promise<void>;
   setCompanion(
-    value: { enabled?: boolean; size?: number } | Partial<ComputerUsePreferences>,
+    value:
+      | { enabled?: boolean; size?: number }
+      | Partial<Omit<ComputerUsePreferences, "allowedProtectedApps">>,
   ): Promise<ComputerUseSettingsStatus>;
   previewCompanion(): Promise<ComputerUseSettingsStatus>;
+  /** Open or close one protected application; applies to the next call. */
+  setProtectedApp(app: ProtectedAppId, allowed: boolean): Promise<ComputerUseSettingsStatus>;
   /** Stop or resume computer input; `forceStop` also ends the shared driver. */
   controlInput?(action: "stop" | "resume" | "forceStop"): Promise<ComputerUseSettingsStatus>;
   setCompanionChatActive?(active: boolean): Promise<void>;

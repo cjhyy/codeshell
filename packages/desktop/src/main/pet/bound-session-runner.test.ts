@@ -622,3 +622,40 @@ describe("external runtimes", () => {
     expect(turns).toEqual([{ sessionId: "s-1", turnId: "n-run", text: "好了" }]);
   });
 });
+
+describe("the owner's own message", () => {
+  const input = { sessionId: "s-1", text: "继续", clientMessageId: "c" };
+
+  test("reaches an external runtime marked as the owner's, and nobody else's does", async () => {
+    const received: unknown[] = [];
+    const { runner } = harness(undefined, undefined, undefined, {
+      external: {
+        isExternal: () => true,
+        isRunning: () => false,
+        run: async (value) => {
+          received.push(value);
+          return { started: true };
+        },
+      },
+    });
+    await runner.run({ ...input, fromOwner: true });
+    await runner.queueNextTurn({ ...input, fromOwner: true });
+    await runner.run(input);
+    expect(received).toEqual([{ ...input, fromOwner: true }, { ...input, fromOwner: true }, input]);
+  });
+
+  test("starts a native turn with the Session's setting read for that send", async () => {
+    let permissionMode: "bypassPermissions" | "plan" = "bypassPermissions";
+    const { runner, calls } = harness(undefined, undefined, undefined, {
+      ownerRunFields: async () => ({ permissionMode }),
+    });
+    await runner.run({ ...input, fromOwner: true });
+    permissionMode = "plan";
+    await runner.queueNextTurn({ ...input, fromOwner: true });
+    await runner.run(input);
+    const runs = calls.filter((call) => call.method === "agent/run");
+    expect(runs[0]!.params.permissionMode).toBe("bypassPermissions");
+    expect(runs[1]!.params.permissionMode).toBe("plan");
+    expect(runs[2]!.params).not.toHaveProperty("permissionMode");
+  });
+});

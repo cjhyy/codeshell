@@ -82,6 +82,14 @@ describe("Host MCP servers for external runtimes", () => {
 
   test("no servers means no arguments and no environment", () => {
     expect(codexHostMcpServerArgs([])).toEqual([]);
+    const slow = { ...server, toolTimeoutSeconds: 660 };
+    expect(codexHostMcpServerArgs([slow])).toContain(
+      `mcp_servers.${server.name}.tool_timeout_sec=660`,
+    );
+    expect(codexHostMcpServerArgs([server]).join(" ")).not.toContain("tool_timeout_sec");
+    expect(() =>
+      validateExternalHostMcpServers([{ ...server, toolTimeoutSeconds: 0 }], "bridge"),
+    ).toThrow("tool timeout");
     expect(hostMcpSecretEnv([])).toEqual({});
     expect(claudeHostMcpServerEntries([])).toEqual({});
   });

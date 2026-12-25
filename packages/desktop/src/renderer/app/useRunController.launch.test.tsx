@@ -643,6 +643,7 @@ test("workbench waits for registration, fences a late page and keeps history rea
     }),
   );
   expect(client.current).toBeUndefined();
-  expect(client.localInputs("a", "p")).toEqual([]);
+  // The history goes; the person's own unsent message does not.
+  expect(client.localInputs("a", "p").map((input) => input.status)).toEqual(["unsent"]);
   expect(client.retryInput(key)).toBeUndefined();
 });

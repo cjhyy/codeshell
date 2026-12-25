@@ -248,11 +248,11 @@ export class SessionClient {
     this.unbind();
     this.listeners.clear();
   }
-  private invalidate(id: string) {
-    this.inputs.clear(id);
+  private invalidate(id: string, keepUnanswered = false) {
+    this.inputs.clear(id, keepUnanswered);
     for (const [token, sessionId] of this.writes) if (sessionId === id) this.writes.delete(token);
   }
-  private forget(id: string) {
+  private forget(id: string, keepUnanswered = false) {
     this.quickChats.forget(id);
     for (const reader of this.readers)
       if (reader.id === id) {
@@ -263,11 +263,12 @@ export class SessionClient {
     this.sessions.delete(id);
     if (this.selected === id) this.selected = undefined;
     this.cache.delete(id);
-    this.invalidate(id);
+    this.invalidate(id, keepUnanswered);
   }
+  /** The history goes. A message without an answer stays, or it would just vanish. */
   revoke(id: string) {
     this.blocked.add(id);
-    this.forget(id);
+    this.forget(id, true);
     for (const d of this.directories) d.drop(id);
     this.changed();
   }
@@ -679,7 +680,8 @@ export class SessionClient {
     return this.inputs.visible(sessionId, [], projectId);
   }
   retryInput(key: SessionInputKey): SessionInput | undefined {
-    if (this.hello?.hostId === key.hostId) return this.inputs.retry(key);
+    if (this.hello?.hostId === key.hostId && !this.blocked.has(key.sessionId))
+      return this.inputs.retry(key);
   }
   stageInput(p: SessionInput) {
     this.inScope(p.projectId);

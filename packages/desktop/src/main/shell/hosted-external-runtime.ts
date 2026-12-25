@@ -74,7 +74,6 @@ export function bindHostedExternalRuntime(
             service.ownerAlive?.(ownerWebContentsId) === false
           )
             throw Error("External runtime owner window closed");
-          mirror.assertOwner(sessionId, ownerWebContentsId);
           const current = service.readMainAuthority(mainRoot);
           if (
             admitted.projectTrusted !== current.projectTrusted ||

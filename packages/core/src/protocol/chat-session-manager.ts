@@ -670,6 +670,10 @@ export class ChatSessionManager {
         );
       this.evictedStops.add(sessionId);
     }
+    // Closing a running session stops its goal; only the process exiting cuts it off.
+    if (!this.shuttingDown && s.isBusy()) s.engine.releaseGoalDriver?.(sessionId);
+    else if (this.shuttingDown && !s.wasCancelledSinceLastTurn())
+      s.engine.prepareGoalForExit?.(sessionId);
     const sessionManager = this.engineSessionManager(s.engine);
     const generation = this.sessionGeneration.get(sessionId) ?? 0;
     const invalidated = sessionManager?.incrementSessionGeneration(sessionId) ?? generation + 1;

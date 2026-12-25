@@ -89,8 +89,9 @@ const REASONS = new Set<InputRefusalReason>([
   "turn-ended",
   "app-busy",
   "app-unidentified",
-  "app-protected",
-  "approval-pending",
+  "protected-app-denied",
+  "protected-app-timed-out",
+  "protected-app-unanswered",
 ]);
 const positiveId = (value: unknown): value is number =>
   typeof value === "number" && Number.isSafeInteger(value) && value > 0 && value < 2 ** 53;
@@ -298,6 +299,12 @@ export interface CuaActivityServerOptions {
   onConnections?(count: number): void;
 }
 
+interface HostedOperation {
+  op: string;
+  withdrawn: AbortController;
+  asked?: boolean;
+}
+
 const OPEN_GATE: InputGateState = { version: 0, userActive: false, cancelledSessions: [] };
 
 /** Content-free local channel. Activity flows in for presentation; the input
@@ -329,7 +336,9 @@ export async function createCuaActivityServer(
   const server = createServer((socket) => {
     sockets.add(socket);
     const lifetime = new AbortController();
-    const operations = new Map<string, string>();
+    // One at a time, except those a person was asked about: they may take
+    // minutes, and other Sessions share this connection.
+    const operations = new Map<string, HostedOperation>();
     const active = new Map<string, CompanionOperation>();
     let buffer = "";
     let queue = Promise.resolve();
@@ -379,8 +388,10 @@ export async function createCuaActivityServer(
             return socket.destroy();
           const id = input.id;
           if (input.type === "releaseApp") {
-            const op = operations.get(id);
-            if (op) options.grants.release(op);
+            const current = operations.get(id);
+            // A caller that gave up while a person was being asked takes the question back.
+            current?.withdrawn.abort();
+            if (current) options.grants.release(current.op);
             operations.delete(id);
             continue;
           }
@@ -394,21 +405,39 @@ export async function createCuaActivityServer(
             typeof input.session !== "string" ||
             !input.session ||
             input.session.length > 160 ||
-            operations.size ||
+            (input.action !== undefined &&
+              (typeof input.action !== "string" || !/^[a-z][a-z0-9_]{0,63}$/.test(input.action))) ||
+            operations.size >= 64 ||
+            [...operations.values()].some(({ asked }) => !asked) ||
             lifetime.signal.aborted
           )
             return socket.destroy();
           const op = randomBytes(24).toString("hex");
-          operations.set(id, op);
+          const withdrawn = new AbortController();
+          const operation: HostedOperation = { op, withdrawn };
+          operations.set(id, operation);
           const authority = options.grants;
           void authority
-            .authorize(target as ApplicationTarget | undefined, input.session, op, lifetime.signal)
+            .authorize(
+              target as ApplicationTarget | undefined,
+              input.session,
+              op,
+              AbortSignal.any([lifetime.signal, withdrawn.signal]),
+              {
+                ...(typeof input.action === "string" ? { action: input.action } : {}),
+                onWaiting: () => {
+                  operation.asked = true;
+                  if (!socket.destroyed)
+                    socket.write(JSON.stringify({ id, phase: "authorizeWaiting" }) + "\n");
+                },
+              },
+            )
             .catch(() => "app-unidentified" as const)
             .then((result) => {
-              const ok = !socket.destroyed && operations.get(id) === op && result === "allowed";
+              const ok = !socket.destroyed && operations.get(id)?.op === op && result === "allowed";
               if (!ok) {
                 authority.release(op);
-                operations.delete(id);
+                if (operations.get(id)?.op === op) operations.delete(id);
               }
               if (!socket.destroyed)
                 socket.write(
@@ -473,7 +502,7 @@ export async function createCuaActivityServer(
     });
     socket.on("close", () => {
       lifetime.abort();
-      for (const op of operations.values()) options.grants?.release(op);
+      for (const { op } of operations.values()) options.grants?.release(op);
       operations.clear();
       sockets.delete(socket);
       if (authenticated.delete(socket)) connectionsChanged();

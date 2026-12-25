@@ -92,11 +92,11 @@ export function wireMimiNoticeTools(deps: MimiNoticeToolsDeps) {
   });
   const changes = createMimiNoticeChanges({ ...deps, controls: ruleControls });
   /** Mimi Sessions whose running turn is the owner's (set by the dispatcher per turn). */
-  const ownerTurns = new Map<string, () => Promise<boolean>>();
+  const ownerTurns = new Map<string, { current(): Promise<boolean>; chat: boolean }>();
   const turnGate: PetNoticeTurnGate = {
     isOwnerConversation: (channel, target) => deps.isOwnerConversation(channel, target),
-    begin: (sessionId, owner, current = async () => true) => {
-      if (owner) ownerTurns.set(sessionId, current);
+    begin: (sessionId, owner, current = async () => true, chat = false) => {
+      if (owner) ownerTurns.set(sessionId, { current, chat });
       else ownerTurns.delete(sessionId);
     },
     end: (sessionId) => {
@@ -113,7 +113,7 @@ export function wireMimiNoticeTools(deps: MimiNoticeToolsDeps) {
       // Tool availability is stable across turns; the host enforces current ownership here.
       const turn = ownerTurns.get(sessionId);
       const assertOwner = async () => {
-        if (!turn || !(await turn()) || ownerTurns.get(sessionId) !== turn)
+        if (!turn || !(await turn.current()) || ownerTurns.get(sessionId) !== turn)
           throw new Error(refusals.turn);
       };
       await assertOwner();
@@ -126,7 +126,7 @@ export function wireMimiNoticeTools(deps: MimiNoticeToolsDeps) {
   const act: HostActionHandler = async (sessionId, args) => {
     if (!deps.isMimiSession(sessionId)) throw new Error("only Mimi's Session may act on notices");
     const turn = ownerTurns.get(sessionId);
-    if (!turn || !(await turn()) || ownerTurns.get(sessionId) !== turn)
+    if (!turn || !(await turn.current()) || ownerTurns.get(sessionId) !== turn)
       throw new Error("notices can be acted on only in the owner's turn");
     const call = parsePetNoticeAct(args);
     if (!call) throw new Error("invalid notice action");
@@ -141,6 +141,7 @@ export function wireMimiNoticeTools(deps: MimiNoticeToolsDeps) {
       action,
       ...(text !== undefined ? { text } : {}),
       ...(index !== undefined ? { index } : {}),
+      ...(turn.chat ? { fromOwner: true as const } : {}),
     });
     if (action === "confirm") askedIn.delete(ref);
     return { result };

@@ -227,6 +227,72 @@ describe("MobileUploadService", () => {
     expect(service.begin("device-a", photo).uploadId).not.toBe(old.uploadId);
   });
 
+  test("the same input can ask again for uploads that nobody claimed, and only the newest tickets work", async () => {
+    let now = Date.now();
+    const service = makeService(() => now);
+    await service.ready();
+    const owner = {
+      viewerId: "viewer",
+      hostId: "host",
+      projectId: "project",
+      sessionId: "session",
+      inputId: "input",
+      operationId: "input",
+    };
+    const manifest = ["a", "b"].map((clientId) => ({
+      clientId,
+      name: clientId + ".png",
+      mime: "image/png",
+      size: PNG.length,
+    }));
+    const put = async (uploadId: string) => {
+      const sent = fakePut(service, uploadId, "image/png", PNG.length);
+      sent.request.end(PNG);
+      await sent.done;
+      return sent.response.status;
+    };
+    const issue = (scope = owner, uploads = manifest, device = "device-a") =>
+      service.beginForInput(device, scope, uploads).map(({ uploadId }) => uploadId);
+    // Fill the quota, so any ticket a reissue adds instead of replacing would be refused.
+    for (let i = 0; i < MAX_MOBILE_UPLOAD_TICKETS_PER_DEVICE - 2; i++)
+      service.begin("device-a", manifest[0]!);
+
+    const first = issue();
+    // One arrived, one is on its way: neither has been claimed.
+    expect(await put(first[0]!)).toBe(201);
+    const moving = fakePut(service, first[1]!, "image/png", PNG.length);
+    moving.request.write(PNG.subarray(0, 4));
+    for (const change of [{ name: "x.png" }, { size: PNG.length + 1 }, { clientId: "c" }])
+      expect(() => issue(owner, [manifest[0]!, { ...manifest[1]!, ...change }])).toThrow(
+        "already exist",
+      );
+    expect(() => issue(owner, [manifest[0]!])).toThrow("already exist");
+    const second = issue();
+    await moving.done;
+    expect(moving.response.status).not.toBe(201);
+    expect(second.some((id) => first.includes(id))).toBe(false);
+    expect(await Promise.all(first.map(put))).toEqual([404, 404]);
+    expect(() => service.claim("device-a", first[0]!, owner)).toThrow("no longer exists");
+    expect(() => service.begin("device-a", manifest[0]!)).toThrow("too many pending");
+    // Replacing does not wait for the old files to be removed.
+    for (let wait = 0; wait < 200 && readdirSync(roots.at(-1)!).length; wait++)
+      await new Promise((done) => setTimeout(done, 10));
+    expect(readdirSync(roots.at(-1)!)).toEqual([]);
+
+    // Another device or connection never replaces them.
+    issue(owner, manifest, "device-b");
+    expect(() => issue({ ...owner, viewerId: "later connection" })).toThrow("too many pending");
+    expect(await Promise.all(second.map(put))).toEqual([201, 201]);
+
+    // Once claimed they are spent, also after the claim was given back.
+    const claim = service.claim("device-a", second[0]!, owner);
+    expect(() => issue()).toThrow("already exist");
+    await service.release("device-a", second[0]!, claim.claimId);
+    expect(() => issue()).toThrow("already exist");
+    now += 299_999;
+    expect(() => issue()).toThrow("already exist");
+  });
+
   test("revocation fences preparation immediately and waits until no late spool can be created", async () => {
     const service = makeService();
     await service.ready();

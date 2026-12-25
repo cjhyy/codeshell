@@ -68,7 +68,10 @@ export function createBoundSessionChat(options: BoundSessionChatOptions): ChatMi
   const isDirectMessage =
     options.isDirectMessage ?? ((message) => message.isDirectMessage === true);
   return async ({ message, reply }, next) => {
-    if (!message.text.trim() && !message.attachments?.length) return next();
+    const hasAttachments = Boolean(
+      message.attachments?.length || message.missingAttachments?.length,
+    );
+    if (!message.text.trim() && !hasAttachments) return next();
     if (!isAddressable(message)) return next();
 
     // A transport timeout is ambiguous: the Work Session may already have
@@ -80,7 +83,7 @@ export function createBoundSessionChat(options: BoundSessionChatOptions): ChatMi
       senderId: message.senderId,
       ...(message.messageId ? { messageId: message.messageId } : {}),
       text: message.text,
-      ...(message.attachments?.length ? { hasAttachments: true } : {}),
+      ...(hasAttachments ? { hasAttachments: true } : {}),
       isDirectMessage: isDirectMessage(message),
     });
 

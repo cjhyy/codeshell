@@ -1,11 +1,10 @@
 import {
-  sessionV3, type SessionRuntimeCapabilities, type SessionControlResult, type SessionV3Params, type SessionV3Result,
+  sessionV3, type SessionRuntimeCapabilities, type SessionControlResult, type SessionV3Params,
 } from "@cjhyy/code-shell-core/session-v2";
 import {
   SessionRuntime, nativeSessionCapabilities, type SessionRuntimeAdapter,
 } from "@cjhyy/code-shell-host/session-v2";
 import type { ExternalRuntimeDescriptor } from "@cjhyy/code-shell-capability-coding/external-runtimes";
-import { withCurrentProjection } from "../../shared/current-projection.js";
 import { isDesktopSessionId } from "../../shared/disk-session-query.js";
 import { isQuickChatAddress } from "../../shared/desktop-agent-methods.js";
 import {
@@ -26,6 +25,7 @@ export interface RuntimeBindings {
   workspace<T>(target: Target, ctx: HostRequestContext, read: (cwd: string) => Promise<T>): Promise<T>;
   descriptor(key: string, cwd?: string): ExternalRuntimeDescriptor | undefined;
   view(id: string): ExternalRuntimeSessionView | undefined;
+  visibility?(id: string): Promise<"visible" | "absent" | "hidden">;
   append?(id: string, owner: number, input: Parameters<Adapter["append"]>[0]): ReturnType<Adapter["append"]>;
 }
 
@@ -43,10 +43,6 @@ export class DesktopSessionRuntime {
   constructor(
     private readonly methods: ReadonlyMap<string, DesktopHostMethod>,
     private readonly bindings?: RuntimeBindings,
-    private readonly history?: {
-      reads: ReadonlyMap<string, DesktopHostMethod>;
-      checkDelivery?(result: unknown): void;
-    },
   ) {}
 
   finish(id: string, event: unknown) {
@@ -68,46 +64,12 @@ export class DesktopSessionRuntime {
     ctx.assertCurrent();
   }
 
-  // Called after the handler has validated the full request and work ID.
-  isTurnControl(method: string, params?: Params) {
-    return method === control && isTurnAction(params?.action);
-  }
-
-  // Use the existing registered history grant, including its project,
-  // workspace and publication fences. No adapter command (even yieldGoal)
-  // is allowed from a spectator. Only the renderer holds the queued draft.
-  private async observeTurn(ctx: HostRequestContext, request: SessionV3Params<typeof control>) {
-    const { hostId, sessionId, action } = request;
-    if (action.kind !== "append") return { kind: "unsupported" } as const;
-    const open = "session-v2/sessions/open";
-    const reader = this.history?.reads.get(open);
-    const checkDelivery = this.history?.checkDelivery;
-    if (!reader || !checkDelivery || ctx.sessionProtocol !== 3) throw new HostRevokedError();
-    // Output can advance while the Host opens history. Refresh only the
-    // snapshot under the original lease, never the append decision below.
-    const snapshot = await withCurrentProjection(
-      () => ctx.assertCurrent(),
-      async () => await reader.run(ctx, {
-        hostId, sessionId, initialTurnsPage: { limit: 1, itemsView: "notLoaded" },
-      }) as SessionV3Result<typeof open>,
-    );
-    const current = (id: string) => {
-      ctx.assertCurrent();
-      checkDelivery(snapshot);
-      const turn = snapshot.turns.at(-1);
-      const view = this.bindings!.view(sessionId);
-      return snapshot.session.sessionId === sessionId && snapshot.session.archivedAt === undefined &&
-        turn?.turnId === id && turn.status === "inProgress" &&
-        (!view?.live || (view.runActive && view.runId === id));
-    };
-    if (!current(action.expectedRunId)) return { kind: "stale" } as const;
-    return this.service.control(sessionId, {
-      capabilities: { ...nativeSessionCapabilities(), append: false },
-      current,
-      append: async () => "unsupported",
-      queue() {},
-      control: async () => ({ kind: "unsupported" }),
-    }, action);
+  /** Any window may act on a Session it can open. Native methods check their own;
+   * this runs before an external start, which may be what creates the Session. */
+  private async checkExternal(ctx: HostRequestContext, sessionId: string) {
+    if (!ctx.historical) return;
+    if (await this.bindings?.visibility?.(sessionId) === "hidden") throw new HostRevokedError();
+    ctx.assertCurrent();
   }
 
   method(method: string): DesktopHostMethod | undefined {
@@ -140,10 +102,7 @@ export class DesktopSessionRuntime {
         await this.check(ctx, hostId);
         const view = this.bindings!.view(sessionId);
         const live = view?.live ? view : undefined;
-        const otherOwner = live && live.ownerWebContentsId !== ctx.identity.webContentsId;
-        if (ctx.readOnlyTurn || ((ctx.historical || otherOwner) && isTurnAction(action)))
-          return this.observeTurn(ctx, request);
-        if (otherOwner) throw new HostRevokedError();
+        if (live) await this.checkExternal(ctx, sessionId);
         const adapter = this.adapter(ctx, sessionId, live);
         return this.service.control(sessionId, adapter, action);
       },
@@ -152,6 +111,7 @@ export class DesktopSessionRuntime {
 
   async send(channel: "native" | "external", params: Params, ctx: HostRequestContext) {
     const sessionId = workId(params.sessionId);
+    if (channel === "external") await this.checkExternal(ctx, sessionId);
     const startup = params.startup as Params | undefined;
     const choice = startup ?? params;
     const view = this.bindings?.view(sessionId);
@@ -184,10 +144,10 @@ export class DesktopSessionRuntime {
       const view = this.bindings?.view(sessionId);
       // Native checks expectedRunId atomically with enqueue in Core.
       return !external ? !view?.live : !!view?.runActive && view.runtimeEpoch === live?.runtimeEpoch &&
-        view.ownerWebContentsId === ctx.identity.webContentsId && view.runId === turnId;
+        view.runId === turnId;
     };
     // Stop and withdrawal must remain available when a previously approved
-    // descriptor disappears. Ownership and the turn are still checked above.
+    // descriptor disappears. Access and the turn are still checked above.
     const capabilitiesForTurn = () => {
       if (selected) return selected;
       const defaults = nativeSessionCapabilities();
@@ -247,11 +207,6 @@ export class DesktopSessionRuntime {
       },
     };
   }
-}
-
-function isTurnAction(action: unknown) {
-  const kind = (action as { kind?: unknown } | undefined)?.kind;
-  return kind === "append" || kind === "stop" || kind === "withdraw";
 }
 
 function workId(id: unknown) {

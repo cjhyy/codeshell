@@ -1,4 +1,5 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
+import * as fs from "node:fs";
 import {
   appendFileSync,
   mkdtempSync,
@@ -1146,6 +1147,15 @@ test("Goal 状态不进入全局目录，只有单会话读取提供未回答的
     })?.waitingForUser,
   ).toBeUndefined();
   expect(activeGoalStatus(undefined)).toBeNull();
+  // A wait on background work ticks, and is live, only while its process holds it.
+  const { question: _question, ...rest } = lifecycle;
+  const parked = { ...rest, waitKind: "background" as const, progress: { rounds: 2, activeMs: 5 } };
+  expect(
+    activeGoalStatus({ ...parked, driver: { pid: process.pid, atMs: Date.now() } }),
+  ).toMatchObject({ progress: { rounds: 2, activeMs: 5, runningSinceMs: 3 } });
+  const left = activeGoalStatus(parked);
+  expect(left).toMatchObject({ interrupted: true });
+  expect(left?.progress).not.toHaveProperty("runningSinceMs");
   // Every stop reaches the client: a status without its Goal leaves the old one shown.
   for (const pauseReason of ["user", "user_stop", "start_failed", "no_progress"] as const) {
     const status = activeGoalStatus({ ...lifecycle, phase: "paused", pauseReason } as never);
@@ -1267,6 +1277,33 @@ test("被失败通知误标为有缺失的会话，日志完整且本轮已结�
   expect(cut.outputRecoveryIncomplete).not.toBe(true);
   expect(cut.status).toBe("aborted_streaming");
   expect(cut.outputCoverage?.unpaired).toBe(true);
+});
+
+test("磁盘写满留下的半条记录：空间腾出前保留标记并继续重试，腾出后下一次打开即恢复", async () => {
+  const f = fixture();
+  f.register("full");
+  f.start("full", "hello")({ type: "turn_complete", reason: "completed" });
+  f.project("full");
+  const file = join(f.sessions, "full", "output-journal.jsonl");
+  appendFileSync(file, '{"version":2,"sequence":99,"cut');
+  fence(f, "full", "model_error");
+  const write = fs.writeSync;
+  const hook = spyOn(fs, "writeSync").mockImplementation(((fd: number, ...rest: any[]) => {
+    if (Buffer.isBuffer(rest[0]) && rest[0].includes('"cut'))
+      throw Object.assign(new Error("no space left"), { code: "ENOSPC" });
+    return (write as any)(fd, ...rest);
+  }) as typeof fs.writeSync);
+  try {
+    await expect(f.open("full")).rejects.toMatchObject({ code: -32603 });
+  } finally {
+    hook.mockRestore();
+  }
+  expect(f.manager.readSessionState("full")!.outputRecoveryIncomplete).toBe(true);
+  // Nothing about the Session changed; only the disk did.
+  expect((await f.open("full")).session).toMatchObject({ sessionId: "full", runState: "idle" });
+  const state = f.manager.readSessionState("full")!;
+  expect(state.outputRecoveryIncomplete).not.toBe(true);
+  expect(state.status).toBe("completed");
 });
 
 test("日志尾部损坏的恢复未完成会话保留标记、留在列表里标为失败，打开返回明确的读取失败而非忙", async () => {

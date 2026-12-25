@@ -26,6 +26,7 @@ import type { PermissionMode } from "@cjhyy/code-shell-core";
 import type { ExternalHostMcpServer } from "@cjhyy/code-shell-capability-coding/external-runtimes";
 import type { CuaDriverHost } from "./computer-use/cua-driver-host.js";
 import { PINNED_SESSION_ENV, pinnedSessionId } from "./computer-use/input-gate-policy.js";
+import { APPROVAL_TIMEOUT_MS } from "./external-runtime-approvals.js";
 import { getCuaDriverHost } from "./computer-use/service.js";
 import { COMPUTER_USE_DRIVER_TOOLS, COMPUTER_USE_DRIVER_USAGE } from "./computer-use/guidance.js";
 import {
@@ -121,6 +122,8 @@ export function externalComputerUseFor(
         args: [...declaration.args],
         env: { ...env, [PINNED_SESSION_ENV]: inputs.sessionId },
         secretEnv: { [ACTIVITY_TOKEN_ENV]: token },
+        // A protected application's question waits for a person this long.
+        toolTimeoutSeconds: APPROVAL_TIMEOUT_MS / 1_000 + 60,
       },
     ],
     instructions: EXTERNAL_COMPUTER_USE_INSTRUCTIONS,
