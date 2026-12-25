@@ -1,6 +1,7 @@
-import type { MimiCompanionElement } from "../../../shared/mimi-companion";
+import type { MimiCompanionElement, MimiStepTempo } from "../../../shared/mimi-companion";
 import type { Beat, SegmentContext } from "./companion-composer";
 import type { Point } from "./companion-motion";
+import type { ActTempo } from "./sprite-act";
 import type {
   Direction,
   MotionAction,
@@ -31,6 +32,10 @@ export interface OperationStart {
   /** Where the character actually is now (from the compositor); else estimated. */
   from?: Point;
   runId?: string;
+  /** A batch step has its place in the batch's pace. */
+  tempo?: MimiStepTempo;
+  /** The way there is the point of it, and takes this long. */
+  travelMs?: number;
 }
 export type DirectorInput =
   | OperationStart
@@ -64,12 +69,20 @@ export interface Segment {
 export interface DirectorOptions {
   now: () => number;
   position: Point;
-  /** Background parking spot (default: bottom-right of the overlay). */
-  dock?: Point;
 }
 
 const IDLE_TICK_MS = 4_000;
 const REPEAT_RADIUS = 48;
+/** A trip may take this share of its usual time to keep a batch's pace. */
+const FASTEST_TRIP = 0.5;
+const SLOWEST_TRIP = 1.6;
+/** An input waits until she is there, so she hurries. */
+const WAITED_FOR: ReadonlySet<string> = new Set(["click", "type", "key", "drag"]);
+const WAITED_TRIP = 0.8;
+const LONGEST_WAITED_TRIP_MS = 480;
+const SHORTEST_CONTACT_MS = 40;
+const SHORTEST_FOLLOW_THROUGH_MS = 60;
+const CONTACT_SHARE = 0.35;
 const easeInOut = (s: number) => (s < 0.5 ? 4 * s * s * s : 1 - (-2 * s + 2) ** 3 / 2);
 
 export class CompanionDirector {
@@ -86,10 +99,11 @@ export class CompanionDirector {
     sustained: boolean;
     repeat: number;
     crossWindow: boolean;
+    startedAt: number;
+    /** Time left over (or missing) at the step because of how long the way took. */
+    slack: number;
   };
   private visible = true;
-  /** Where she stood when the target window was hidden. */
-  private home?: Point;
   private resumed = false;
 
   constructor(
@@ -148,19 +162,18 @@ export class CompanionDirector {
         if (input.visible === this.visible) break;
         this.visible = input.visible;
         const here = this.positionAt(now);
-        if (!input.visible) {
-          this.home = here;
-          const dock = this.options.dock ?? { x: here.x, y: here.y };
-          this.main = this.make("background", now, this.travelMs(here, dock), here, dock, {
-            stage: "enter",
-          });
-        } else {
-          const back =
-            this.op && !this.op.ended ? (this.op.start.target ?? this.anchor) : this.anchor;
-          this.main = this.make("background", now, this.travelMs(here, back), here, back, {
-            stage: "return",
-          });
+        if (input.visible && this.op && !this.op.ended) {
+          // With work going on in it she goes there as to any other control.
+          this.plan({ ...this.op.start, from: here }, now);
+          break;
         }
+        // Covered on her way she finishes the trip: she never stops in mid-air.
+        const to = input.visible ? this.anchor : this.main.to;
+        const interrupted = this.underWay(now);
+        this.main = this.make("background", now, this.travelMs(here, to), here, to, {
+          stage: input.visible ? "return" : "enter",
+        });
+        if (interrupted) this.main.interrupted = true;
         break;
       }
       case "hold":
@@ -236,7 +249,12 @@ export class CompanionDirector {
 
   /** Where she belongs while visible: the current or last operation's target. */
   private get anchor(): Point {
-    return this.op?.start.target ?? this.home ?? this.main.to;
+    return this.op?.start.target ?? this.main.to;
+  }
+
+  private underWay(now: number): boolean {
+    const { startedAt, durationMs, from, to } = this.main;
+    return (from.x !== to.x || from.y !== to.y) && now < startedAt + (durationMs ?? 0);
   }
 
   private start(input: OperationStart, now: number) {
@@ -258,6 +276,8 @@ export class CompanionDirector {
         previous?.windowId !== undefined &&
         input.windowId !== undefined &&
         previous.windowId !== input.windowId,
+      startedAt: now,
+      slack: 0,
     };
     this.resumed = false;
     this.plan(input, now);
@@ -265,22 +285,44 @@ export class CompanionDirector {
 
   /** Travel to the operation's point (or perform in place when already there). */
   private plan(input: OperationStart, now: number, travelDurationMs?: number) {
-    if (!this.visible) return; // stays parked; returning flies to this target
     now = this.frozeAt ?? now; // while frozen, the new plan waits at the freeze point
+    if (!this.visible) {
+      // Out of sight there is no control to go to; she may still run about.
+      const from = input.from ?? this.positionAt(now);
+      const to = input.target ?? from;
+      if (Math.hypot(to.x - from.x, to.y - from.y) >= 4)
+        this.main = this.make("background", now, this.travelMs(from, to), from, to, {
+          stage: "enter",
+        });
+      return;
+    }
     const from = input.from ?? this.positionAt(now);
     const to = input.target ?? from;
-    const interrupted =
-      this.main.kind === "travel" && now < this.main.startedAt + (this.main.durationMs ?? 0);
+    const interrupted = this.underWay(now);
     const distance = Math.hypot(to.x - from.x, to.y - from.y);
+    const usual = this.travelMs(from, to);
+    const arriveMs =
+      input.tempo?.arriveMs === undefined
+        ? undefined
+        : input.tempo.arriveMs - (this.op ? now - this.op.startedAt : 0);
     if (distance < 4 || travelDurationMs === 0) {
+      if (this.op) this.op.slack = arriveMs ?? 0;
       this.main = this.perform(now, to);
       return;
     }
+    const paced =
+      arriveMs !== undefined
+        ? Math.min(usual * SLOWEST_TRIP, Math.max(usual * FASTEST_TRIP, arriveMs))
+        : input.tempo || WAITED_FOR.has(input.action)
+          ? Math.min(LONGEST_WAITED_TRIP_MS, usual * WAITED_TRIP)
+          : usual;
+    const tripMs = travelDurationMs ?? input.travelMs ?? Math.round(paced);
+    if (this.op) this.op.slack = arriveMs === undefined ? 0 : arriveMs - tripMs;
     const dx = to.x - from.x;
     const dy = to.y - from.y;
     const direction: Direction =
       Math.abs(dx) >= Math.abs(dy) ? (dx < 0 ? "left" : "right") : dy < 0 ? "up" : "down";
-    this.main = this.make("travel", now, travelDurationMs ?? this.travelMs(from, to), from, to, {
+    this.main = this.make("travel", now, tripMs, from, to, {
       ...this.opFeatures(),
       distance: Math.round(distance),
       direction,
@@ -306,9 +348,17 @@ export class CompanionDirector {
     // A value write or scroll can finish during the trip. Settle at the
     // target without replaying work that has already ended.
     if (!op || (op.sustained && op.ended)) return this.ready(at);
-    const t = this.profile.timing;
-    const duration = op.sustained ? null : t.performMs;
-    const seg = this.make("perform", at, duration, where, where, this.opFeatures());
+    const { contactMs, performMs } = this.pace();
+    const usual = Math.max(this.profile.timing.performMs, contactMs + SHORTEST_FOLLOW_THROUGH_MS);
+    const duration = Math.min(usual, performMs ?? Infinity);
+    const seg = this.make(
+      "perform",
+      at,
+      op.sustained ? null : duration,
+      where,
+      where,
+      this.opFeatures(),
+    );
     seg.opId = op.start.id;
     seg.beats = op.sustained
       ? [
@@ -317,10 +367,35 @@ export class CompanionDirector {
         ]
       : [
           { name: "arrive", atMs: 0 },
-          { name: "contact", atMs: Math.round(t.performMs * 0.35) },
-          { name: "release", atMs: t.performMs },
+          { name: "contact", atMs: contactMs },
+          { name: "release", atMs: duration },
         ];
     return seg;
+  }
+
+  /** From being at the control to touching it, and all the time there is. */
+  private pace(): ActTempo {
+    const tempo = this.op?.start.tempo;
+    if (!tempo) return { contactMs: Math.round(this.profile.timing.performMs * CONTACT_SHARE) };
+    const { slack } = this.op!;
+    const contactMs = Math.max(SHORTEST_CONTACT_MS, tempo.contactMs + slack);
+    if (tempo.performMs === undefined) return { contactMs };
+    const least = contactMs + SHORTEST_FOLLOW_THROUGH_MS;
+    return { contactMs, performMs: Math.max(least, tempo.performMs + slack) };
+  }
+
+  /** The same for a one-shot gesture beginning at `now`, a little before she
+   * has quite arrived or in the middle of it. */
+  gestureTempo(now = this.options.now()): ActTempo | undefined {
+    const { kind, startedAt, durationMs } = this.main;
+    if (!this.op || this.op.sustained || (kind !== "perform" && kind !== "travel")) return;
+    const arrival = kind === "travel" ? startedAt + (durationMs ?? 0) : startedAt;
+    const { contactMs, performMs } = this.pace();
+    const early = arrival - now;
+    return {
+      contactMs: Math.max(0, contactMs + early),
+      ...(performMs === undefined ? {} : { performMs: Math.max(0, performMs + early) }),
+    };
   }
 
   private ready(at: number, to = this.main.to): Segment {

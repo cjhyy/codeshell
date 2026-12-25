@@ -48,6 +48,8 @@ export const externalRendererMethods = [
   "external/yieldGoal",
   "external/stop",
 ] as const;
+// A reserved ordinary input was refused before the recorder or provider took it.
+export const EXTERNAL_RUNTIME_GOAL_QUESTION_OPEN = "EXTERNAL_RUNTIME_GOAL_QUESTION_OPEN";
 export const EXTERNAL_RUNTIME_TARGET_CHANGED = "EXTERNAL_RUNTIME_TARGET_CHANGED";
 export const EXTERNAL_RUNTIME_SUBMISSION_STOPPED = "EXTERNAL_RUNTIME_SUBMISSION_STOPPED";
 

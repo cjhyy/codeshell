@@ -239,8 +239,7 @@ export function createMimiNativeTrial(options: {
           if (
             !presentation?.target ||
             !presentation.windowOrigin ||
-            presentation.activity.action !== "type" ||
-            !presentation.activity.valueWrite
+            presentation.activity.action !== "type"
           )
             throw new Error(`未观察到对应的整段写入落点：${label}`);
           const actual = {

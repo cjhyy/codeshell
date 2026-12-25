@@ -1,5 +1,7 @@
 // Data shared by the native producer and the journal fold. No page data, URLs,
 // input values, file names or provider-supplied display hints belong here.
+// Phones check these names strictly and refuse a whole page over an unknown one:
+// a new browser_act action is reported as "act" until every client knows it.
 export const browserActions = [
   "click",
   "download",

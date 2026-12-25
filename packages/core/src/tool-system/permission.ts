@@ -211,7 +211,7 @@ export class HeadlessApprovalBackend implements ApprovalBackend {
     req: ApprovalRequest,
     options?: ApprovalRequestOptions,
   ): Promise<ApprovalResult> {
-    if (options?.requireExplicitApproval)
+    if (options?.requireExplicitApproval || isBrowserOperationApproval(req))
       return {
         approved: false,
         failure: "unavailable",
@@ -504,12 +504,12 @@ export class InteractiveApprovalBackend implements ApprovalBackend {
     if (unavailable) return unavailable;
     const state = this.getSessionState(req.sessionId, true);
 
-    // Never borrow a standing Bash allow for a new checkout. Session
-    // denials still win, including one recorded by a concurrent prompt.
-    const checkout = isShellCheckoutApproval(req, options);
+    // One-off decisions cannot borrow a standing grant. Denials still win,
+    // including one recorded by a concurrent prompt.
+    const once = isOneOffApproval(req, options);
     // Fast path: the operation may already be covered by a session rule.
     const cached = state ? this.checkSessionRules(req, state) : null;
-    if (cached && (!checkout || !cached.approved)) return cached;
+    if (cached && (!once || !cached.approved)) return cached;
 
     if (!this.promptFn && !this.approvalRouter.hasConnections()) {
       return {
@@ -537,7 +537,7 @@ export class InteractiveApprovalBackend implements ApprovalBackend {
       if (unavailable) return unavailable;
       const activeState = this.isActiveSessionState(req.sessionId, state) ? state : null;
       const nowCached = activeState ? this.checkSessionRules(req, activeState) : null;
-      if (nowCached && (!checkout || !nowCached.approved)) return nowCached;
+      if (nowCached && (!once || !nowCached.approved)) return nowCached;
       // Withdrawn while it waited behind another prompt: never shown.
       if (options?.signal?.aborted) return withdrawnApproval();
       return await this.promptAndRecord(req, activeState, options);
@@ -592,8 +592,8 @@ export class InteractiveApprovalBackend implements ApprovalBackend {
     }
     const unavailable = this.requestGuard?.(req);
     if (unavailable) return unavailable;
-    // A one-off checkout decision cannot create a standing Bash grant.
-    if (isShellCheckoutApproval(req, options)) return result;
+    // Never turn one specific approval into permission for the whole tool.
+    if (isOneOffApproval(req, options)) return result;
     const scope = result.scope ?? (result.always ? "session" : "once");
     const activeState = this.isActiveSessionState(req.sessionId, state) ? state : null;
     const context = activeState ?? (!req.sessionId ? this.legacyContext : null);
@@ -683,9 +683,14 @@ export class InteractiveApprovalBackend implements ApprovalBackend {
   }
 }
 
-function isShellCheckoutApproval(req: ApprovalRequest, options?: ApprovalRequestOptions) {
+function isBrowserOperationApproval(req: ApprovalRequest) {
+  return req.toolName === "browser_act" && req.args.action === "request_approval";
+}
+
+function isOneOffApproval(req: ApprovalRequest, options?: ApprovalRequestOptions) {
   return (
-    options?.requireExplicitApproval && req.toolName === "Bash" && req.args.isolation === "worktree"
+    isBrowserOperationApproval(req) ||
+    (options?.requireExplicitApproval && req.toolName === "Bash" && req.args.isolation === "worktree")
   );
 }
 
@@ -2241,6 +2246,7 @@ export class PermissionClassifier {
     // Whatever the tool is called ("Claude Code Bash", "Codex command"), a
     // command is judged by what it does.
     if (typeof args.command === "string" && this.isDangerousCommand(args)) return "high";
+    if (toolName === "browser_act" && args.action === "request_approval") return "high";
     if (["Write", "Edit"].includes(toolName)) return "medium";
     if (toolName === "Bash") return "medium";
     if (toolName === "Panel") return args.action === "invoke" ? "medium" : "low";
@@ -2260,6 +2266,8 @@ export class PermissionClassifier {
    */
   private describeToolCall(toolName: string, args: Record<string, unknown>): string {
     switch (toolName) {
+      case "browser_act":
+        return args.action === "request_approval" ? String(args.summary) : toolName;
       case "Bash":
         return String(args.description ?? "Run shell command");
       case "Write":

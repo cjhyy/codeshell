@@ -13,6 +13,7 @@ import {
 } from "../index.js";
 import { goalReplyKey } from "@cjhyy/code-shell-core/browser/session";
 import {
+  EXTERNAL_RUNTIME_GOAL_QUESTION_OPEN,
   externalTargetChanged,
   EXTERNAL_RUNTIME_SUBMISSION_STOPPED,
 } from "./external-runtime-rpc.js";
@@ -355,7 +356,9 @@ export async function runTurnExclusive({
     const openReplyKey = goalReplyKey(inheritedGoal, goals.pendingQuestion(sessionId));
     const replyKey = !turnInput.injected ? openReplyKey : undefined;
     if (turnInput.sessionInputToken && replyKey && !turnInput.goalReplyKey)
-      throw new Error("Answer the current Goal question explicitly.");
+      throw Object.assign(new Error("Answer the current Goal question explicitly."), {
+        code: EXTERNAL_RUNTIME_GOAL_QUESTION_OPEN,
+      });
     if (turnInput.goalReplyKey !== undefined && turnInput.goalReplyKey !== replyKey)
       throw new Error("This Goal question is no longer open.");
     return { inheritedGoal, openReplyKey, replyKey };

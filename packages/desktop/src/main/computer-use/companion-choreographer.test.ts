@@ -23,6 +23,9 @@ function fixture() {
     clearTimer: (handle) => timers.delete(handle as number),
     suppressed: () => suppressed,
     place: (point, reserved) => placed.push([point, reserved]),
+    // She goes there, but nothing is marked as the target.
+    stand: () => placed.push([undefined, undefined]),
+    roam: () => {},
     beginGesture: () => log.push("begin"),
     hideForCapture: () =>
       new Promise<void>((resolve) => {

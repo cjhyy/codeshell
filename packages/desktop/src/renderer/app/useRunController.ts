@@ -377,7 +377,7 @@ export function useRunController({
   // Queued ids that already asked a running external Goal to yield.
   const offering = useRef(new Map<string, Promise<unknown>>());
   const [offerRevision, refreshOffers] = useState(0);
-  const queueError = () => toast({ message: t("misc.app.requestRejected"), variant: "error" });
+  const queueError = () => toast({ message: t("misc.app.queueChangeFailed"), variant: "error" });
   const workQueue = useWorkQueue(activeBucket, queuedInputs, {
     set: setQueuedInputs, injected: injectedSteerIdsRef.current,
     failed: queueError, wake: () => refreshOffers(v => v + 1),
@@ -1756,9 +1756,9 @@ export function useRunController({
             else if (kind === "inserted") {
               injectedSteerIdsRef.current.add(id);
               setQueuedInputs(prev => removeQueuedInputById(prev, bucket, id));
-            } else if (kind !== "queued") {
+            } else if (kind !== "queued" && kind !== "stale") {
+              // `stale`: the turn ended first, so this becomes the next one.
               setQueuedInputs(prev => setQueuedInputUnconfirmed(prev, bucket, id, true));
-              if (kind === "stale") toast({ message: t("misc.app.requestRejected"), variant: "error" });
             }
           }).finally(() => {
             offering.current.delete(id);

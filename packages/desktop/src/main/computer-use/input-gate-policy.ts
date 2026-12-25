@@ -33,6 +33,8 @@ export interface InputGateState {
   cancelledSessions: string[];
   /** The user turned off "pause while I work in the target window". */
   noYield?: true;
+  /** The moving character is on screen and performs every step of a batch. */
+  companion?: true;
 }
 
 export type InputGateDecision =
@@ -159,7 +161,7 @@ function object(value: unknown): Record<string, unknown> | undefined {
 }
 
 /** Most steps one `run_steps` batch may carry (the driver's own limit). */
-const MAX_BATCH_STEPS = 64;
+export const MAX_BATCH_STEPS = 64;
 
 /** The `{tool, args}` calls of a `run_steps` batch, in the driver's three step
  * spellings: `{tool, args}`, `{tool, ...args}` and `{<tool>: args}`. A step that
@@ -216,6 +218,15 @@ function windowOf(args: Record<string, unknown>): { pid?: number; windowId?: num
   const id = (value: unknown) =>
     typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : undefined;
   return { pid: id(source.pid), windowId: id(source.window_id) };
+}
+
+/** The window a read is about; input usually follows there. */
+export function readTarget(
+  name: string,
+  args: Record<string, unknown>,
+): { pid: number; windowId: number } | undefined {
+  const { pid, windowId } = windowOf(args);
+  return name === "get_window_state" && pid && windowId ? { pid, windowId } : undefined;
 }
 
 /** The app window an input call acts in: its pid, and its window when named.
@@ -423,6 +434,7 @@ export function parseInputGateState(value: unknown): InputGateState | undefined 
     ...(state.holdAll ? { holdAll: "user-stop" as const } : {}),
     ...(state.holdForeground ? { holdForeground: "chat-open" as const } : {}),
     ...(state.noYield === true ? { noYield: true as const } : {}),
+    ...(state.companion === true ? { companion: true as const } : {}),
   };
 }
 
@@ -492,7 +504,7 @@ export const INPUT_POLICY_NOTES: Readonly<Record<string, string>> = {
   get_desktop_state:
     "CodeShell policy: for looking only. Its coordinates cannot be used to act; find the window with list_windows and read it with get_window_state first.",
   move_cursor:
-    "CodeShell policy: this moves only the agent cursor, which Mimi follows. Always pass the window's pid and window_id.",
+    'CodeShell policy: this only sends CodeShell\'s on-screen character to a point, to show the user where you are looking. The app receives no pointer movement, so nothing hovers or opens; it is never needed before a click. Name the window with target {kind:"window", pid, window_id}; x and y are pixels of its get_window_state screenshot.',
   set_value:
     "CodeShell policy: prefer this for text fields. Send the whole value at once (Unicode and indentation are preserved), then verify the field with get_window_state or a run_steps final observation. If it differs, report the difference.",
   type_text:

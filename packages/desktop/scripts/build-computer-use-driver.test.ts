@@ -4,6 +4,7 @@ import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
+import { CUA_DRIVER_CONTRACT } from "../src/main/computer-use/driver-env";
 import { buildComputerUseDriver, type CuaDriverLock } from "./build-computer-use-driver";
 
 const directories: string[] = [];
@@ -14,7 +15,7 @@ afterEach(async () => {
 });
 
 const hash = (bytes: Buffer | string) => createHash("sha256").update(bytes).digest("hex");
-type CheckFailure = "architecture" | "signature" | "version" | "executable";
+type CheckFailure = "architecture" | "signature" | "version" | "executable" | "contract";
 
 async function fixture(failure?: CheckFailure) {
   const directory = await mkdtemp(join(tmpdir(), "codeshell-cua-supply-"));
@@ -64,6 +65,15 @@ async function fixture(failure?: CheckFailure) {
       }
       if (basename(command) === "cua-driver" && args.join(" ") === "--version") {
         return { stdout: failure === "version" ? "cua-driver 0.0.1\n" : "cua-driver 0.34.1\n" };
+      }
+      if (basename(command) === "cua-driver" && args[0] === "describe") {
+        const fields = CUA_DRIVER_CONTRACT[args[1]!]!.filter(
+          (name) => failure !== "contract" || name !== "delay_ms",
+        );
+        const schema = { properties: Object.fromEntries(fields.map((name) => [name, {}])) };
+        return {
+          stdout: `name: ${args[1]}\n\ndescription:\nA fixture.\n\ninput_schema:\n${JSON.stringify(schema, null, 2)}\n`,
+        };
       }
       throw new Error(`Unexpected native command: ${command}`);
     },
@@ -139,6 +149,7 @@ describe("Cua Driver build supply", () => {
       "lipo",
       "codesign",
       "cua-driver",
+      ...Object.keys(CUA_DRIVER_CONTRACT).map(() => "cua-driver"),
     ]);
     expect(h.calls[2]!.args.slice(0, 2)).toEqual(["--verify", "--strict"]);
     expect(await readFile(join(h.options.outputDirectory, "cua-driver"))).toEqual(h.binaryBytes);
@@ -194,6 +205,7 @@ describe("Cua Driver build supply", () => {
     ["signature", "fixture invalid signature"],
     ["version", "version does not match release lock"],
     ["executable", "no regular executable"],
+    ["contract", "no longer takes run_steps.delay_ms"],
   ] as const)("%s verification failure cannot publish the CLI", async (failure, message) => {
     const h = await fixture(failure);
     await h.cache();

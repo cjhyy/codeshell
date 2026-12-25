@@ -82,6 +82,67 @@ function makeRuntime(
 }
 
 describe("CodexRuntime", () => {
+  // Codex stores a thread's provider ID for good and refuses to resume with
+  // another one, so a private ID locks out `codex exec`, a terminal and other
+  // clients.
+  test.each([[false], [true]])(
+    "a new thread keeps the user's own Codex provider (manager: %s)",
+    async (disableNativeTools) => {
+      const runtime = makeRuntime(
+        `
+setOnLine((m) => {
+  if (m.method === "initialize") return send({ id: m.id, result: { userAgent: "codeshell/0.177.3 (test)" } });
+  if (m.method === "config/read") return send({ id: m.id, result: { config: { model_providers: {}, mcp_servers: { codeshell_tools: {} } } } });
+  if (m.method === "thread/start") {
+    if ("modelProvider" in m.params || JSON.stringify(m.params).includes("model_providers"))
+      return send({ id: m.id, error: { code: -32600, message: "unexpected provider override" } });
+    return send({ id: m.id, result: { thread: { id: "t" } } });
+  }
+});`,
+        undefined,
+        { disableNativeTools },
+      );
+      await runtime.start();
+      expect(runtime.runtimeSessionId).toBe("t");
+    },
+  );
+
+  // Threads that an earlier build bound to "codeshell-openai" resume only with
+  // its definition, whatever became of the settings read.
+  test.each([
+    ["is registered", { result: { config: { model_providers: { other: {} } } } }, true],
+    [
+      "is registered when settings cannot be read",
+      { error: { code: -32601, message: "no" } },
+      true,
+    ],
+    ["is registered without any provider table", { result: { config: {} } }, true],
+    [
+      "stays the user's own",
+      { result: { config: { model_providers: { "codeshell-openai": { name: "User-owned" } } } } },
+      false,
+    ],
+  ] as const)("on resume the provider of earlier threads %s", async (_name, answer, registered) => {
+    const runtime = makeRuntime(
+      `
+setOnLine((m) => {
+  if (m.method === "initialize") return send({ id: m.id, result: { userAgent: "codeshell/0.177.3" } });
+  if (m.method === "config/read") return send({ id: m.id, ...${JSON.stringify(answer)} });
+  if (m.method === "thread/resume") {
+    const entry = m.params.config?.["model_providers.codeshell-openai"];
+    const right = ${registered} ? entry?.requires_openai_auth === true && !("base_url" in entry) : !entry;
+    if (!right || "modelProvider" in m.params)
+      return send({ id: m.id, error: { code: -32600, message: "modelProviderNotConfigured" } });
+    return send({ id: m.id, result: { thread: { id: "t" } } });
+  }
+});`,
+      undefined,
+      { resumeRuntimeSessionId: "t" },
+    );
+    await runtime.start();
+    expect(runtime.runtimeSessionId).toBe("t");
+  });
+
   test("binds a confirmed new thread before publishing it and checks each turn", async () => {
     const trace: string[] = [];
     let bound: string | undefined;
@@ -111,16 +172,20 @@ describe("CodexRuntime", () => {
     );
     await runtime.start();
     expect(trace).toEqual(["bound:thread-fake-1", "published:thread-fake-1"]);
-    await (await runtime.send({ text: "first" })).done;
+    await (
+      await runtime.send({ text: "first" })
+    ).done;
     valid = false;
     await expect(runtime.send({ text: "must not be sent" })).rejects.toThrow("writer retired");
   });
 
-  test.each(["before spawn", "before thread"])("a changed launch fence prevents requests %s", async (phase) => {
-    const dir = mkdtempSync(join(tmpdir(), "codeshell-start-fence-"));
-    dirs.push(dir);
-    const events = join(dir, "methods");
-    const runtime = makeRuntime(`
+  test.each(["before spawn", "before thread"])(
+    "a changed launch fence prevents requests %s",
+    async (phase) => {
+      const dir = mkdtempSync(join(tmpdir(), "codeshell-start-fence-"));
+      dirs.push(dir);
+      const events = join(dir, "methods");
+      const runtime = makeRuntime(`
 import { appendFileSync } from "node:fs";
 const events = ${JSON.stringify(events)};
 appendFileSync(events, "spawn\\n");
@@ -128,14 +193,18 @@ setOnLine((m) => {
   appendFileSync(events, m.method + "\\n");
   if (m.method === "initialize") send({ id: m.id, result: {} });
 });`);
-    await expect(runtime.start(() => {
-      if (phase === "before spawn" || existsSync(events)) throw new Error("Version below minimum");
-    })).rejects.toThrow("Version below minimum");
-    await runtime.close();
-    expect(runtime.runtimeSessionId).toBeUndefined();
-    if (phase === "before spawn") expect(existsSync(events)).toBe(false);
-    else expect(readFileSync(events, "utf8").trim().split("\n")).toEqual(["spawn", "initialize"]);
-  });
+      await expect(
+        runtime.start(() => {
+          if (phase === "before spawn" || existsSync(events))
+            throw new Error("Version below minimum");
+        }),
+      ).rejects.toThrow("Version below minimum");
+      await runtime.close();
+      expect(runtime.runtimeSessionId).toBeUndefined();
+      if (phase === "before spawn") expect(existsSync(events)).toBe(false);
+      else expect(readFileSync(events, "utf8").trim().split("\n")).toEqual(["spawn", "initialize"]);
+    },
+  );
 
   test.each([
     ["send({ id: m.id, error: { code: -32602, message: 'unknown thread' } })", "REFUSED"],

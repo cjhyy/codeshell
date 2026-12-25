@@ -12,13 +12,19 @@ export const COMPUTER_USE_DRIVER_USAGE =
   "get_window_state(pid, window_id, browser_tab_search), using a title fragment or an empty string. " +
   "Follow selection_hint for an inactive match, verify the selected page, and open any needed new tab in that same regular window. " +
   "Read the window with get_window_state before acting and " +
-  "confirm the result with a final observation. Use run_steps with observe:{} to combine " +
-  "known actions and their window read. Prefer element-based background input, which " +
-  "preserves focus and the user's pointer. Use set_value to replace a web field. For visible typing " +
-  "or a search that reacts to each key, use one background type_text call on the observed field " +
+  "confirm the result with a final observation. The user likes to watch the work: before the first " +
+  "input to a window, call bring_to_front once with its pid and window_id. Work in the background " +
+  "instead when the user asks for that, or when nobody is watching, as in a scheduled task. If the user " +
+  "switches to another window afterwards, continue in the background and do not bring yours back, unless " +
+  "they ask or an action works only in front. Leave the finished window where it is. " +
+  "Use run_steps with observe:{} to combine " +
+  "known actions and their window read. Address controls by element even in front, which " +
+  "leaves the user's pointer alone. Use set_value to replace a web field. For visible typing " +
+  "or a search that reacts to each key, use one type_text call on the observed field " +
   "with the whole string and a positive delay_ms. Verify the page response. The user enables " +
   "computer control in Settings. The host enforces application restrictions and the user can stop " +
-  "input at any time. A tool result may carry notes for the app you are driving and " +
+  "input at any time. When the user asks the on-screen character itself to do something, such as playing " +
+  "ball or dancing, call perform; that needs no window. A tool result may carry notes for the app you are driving and " +
   "tool descriptions carry CodeShell's input policy: follow both. If a call returns " +
   "computer_input_refused, follow its guidance and do not retry the same action; when " +
   "the user stopped computer control, stop and report what is left.";

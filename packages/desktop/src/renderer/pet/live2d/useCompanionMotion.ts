@@ -1,9 +1,12 @@
-import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import {
+  COMPANION_CELL,
   companionWidth,
   type MimiCompanionRect,
   type MimiCompanionState,
 } from "../../../shared/mimi-companion";
+import { targetOnLeft } from "./acting";
+import type { CharacterTrip } from "./character-renderer";
 import { compose, type Composition, type LastPicks } from "./companion-composer";
 import {
   applyComposition,
@@ -26,6 +29,8 @@ import {
   type MotionAction,
   type MotionProfile,
 } from "./motion-profile";
+import { ballAt, type ActTempo, type BallFlight } from "./sprite-act";
+import { spriteCharacter } from "./sprite-characters";
 
 /** The defaults with the user's edited rules (Settings), validated; unreadable
  * parts are skipped, so a bad edit can never leave her without a pose. */
@@ -41,6 +46,8 @@ export function editedProfile(text: string | undefined): MotionProfile {
 import type { WorkOverlay, WorkOverlayKind } from "./WorkStateLayer";
 
 type Point = { x: number; y: number };
+/** Running for its own sake is no dash to a control. */
+const RUN_ACT_MS = 1_300;
 const ACTIONS = new Set<string>(["click", "type", "key", "scroll", "drag", "observe", "working"]);
 /** Overlays the base work-state layer already draws from state. */
 const BASE_OVERLAYS = new Set(["outline", "pill", "lock-on", "focus-glow", "ripple", "check"]);
@@ -70,6 +77,9 @@ export interface CompanionMotion {
   pose?: string;
   /** Travel direction while flying, for facing. */
   facing: "left" | "right" | null;
+  trip?: CharacterTrip;
+  /** The gesture's beat, counted from when it was announced. */
+  tempo?: ActTempo;
   overlays: WorkOverlay[];
 }
 
@@ -156,6 +166,48 @@ function drawEffects(layer: HTMLElement, frame: Frame, state: MimiCompanionState
     }
 }
 
+interface ThrownBall {
+  flight: BallFlight;
+  startedAt: number;
+  node?: HTMLElement;
+}
+
+/** Draw the ball where it is now. False: it is back in her hands, or gone. */
+function drawBall(
+  layer: HTMLElement,
+  ball: ThrownBall,
+  now: number,
+  root: Point,
+  state: MimiCompanionState,
+): boolean {
+  const drawn = spriteCharacter(state.appearance).acting.ball;
+  const width = companionWidth(state.size);
+  const hands = { x: root.x + width * 0.75, y: root.y + state.size * 0.62 };
+  const at = drawn && ballAt(ball.flight, now - ball.startedAt, hands);
+  if (!at) {
+    ball.node?.remove();
+    return false;
+  }
+  const unit = width / COMPANION_CELL.width;
+  const size = drawn.size * unit;
+  if (!ball.node) {
+    const { width: cellWidth, height: cellHeight } = COMPANION_CELL;
+    const { columns, rows } = spriteCharacter(state.appearance).acting.base;
+    const left = (drawn.column * cellWidth + drawn.x - drawn.size / 2) * unit;
+    const top = (drawn.row * cellHeight + drawn.y - drawn.size / 2) * unit;
+    const node = document.createElement("i");
+    node.className = "mimi-ball";
+    node.style.width = node.style.height = `${size}px`;
+    node.style.backgroundImage = `url(${spriteCharacter(state.appearance).atlas})`;
+    node.style.backgroundSize = `${columns * cellWidth * unit}px ${rows * cellHeight * unit}px`;
+    node.style.backgroundPosition = `${-left}px ${-top}px`;
+    layer.appendChild(node);
+    ball.node = node;
+  }
+  ball.node.style.transform = `translate3d(${at.x - size / 2}px, ${at.y - size / 2}px, 0) rotate(${at.turn}deg)`;
+  return true;
+}
+
 function overlaysOf(composition: Composition, state: MimiCompanionState): WorkOverlay[] {
   const out: WorkOverlay[] = [];
   for (const atom of composition.overlays) {
@@ -189,10 +241,9 @@ export function useCompanionMotion(options: {
   reducedMotion: boolean;
   dragging: boolean;
   root: RefObject<HTMLDivElement | null>;
-  lock: RefObject<HTMLDivElement | null>;
   pose: RefObject<HTMLDivElement | null>;
   effects: RefObject<HTMLDivElement | null>;
-}): CompanionMotion & { position(): Point | undefined } {
+}): CompanionMotion & { position(): Point | undefined; throwBall(flight: BallFlight): void } {
   const { state } = options;
   const live = useRef(options);
   live.current = options;
@@ -204,6 +255,7 @@ export function useCompanionMotion(options: {
   const segmentId = useRef<number>(-1);
   const frameLoop = useRef<CompositorLoop | null>(null);
   const cueOnLastFrame = useRef<string | undefined>(undefined);
+  const ball = useRef<ThrownBall | undefined>(undefined);
   // A window move or resize can put the same operation's outline somewhere
   // else between animation frames. Acknowledge the newly committed geometry
   // only after it has had a frame to paint there.
@@ -286,10 +338,12 @@ export function useCompanionMotion(options: {
       windowFrame.height === previousWindow.height &&
       (windowFrame.x !== previousWindow.x || windowFrame.y !== previousWindow.y);
     // If she is covering the field, free it on the next frame. Otherwise
-    // the normal trip to its rim stays visible.
+    // the normal trip to its rim stays visible. A batch step leaves her the
+    // time to walk away before its input.
     const coveringField =
       here &&
       state.avoidInput &&
+      !activity.tempo &&
       (!field ||
         (here.x < field.x + field.width &&
           here.x + companionWidth(state.size) > field.x &&
@@ -308,6 +362,8 @@ export function useCompanionMotion(options: {
           target: state.position,
           ...(state.element ? { element: state.element } : {}),
           ...(from ? { from } : {}),
+          ...(activity.tempo ? { tempo: activity.tempo } : {}),
+          ...(activity.act === "run" ? { travelMs: RUN_ACT_MS } : {}),
           runId: activity.id.split(":")[0],
         });
       else if (activity.action === "complete" || activity.action === "error")
@@ -373,7 +429,7 @@ export function useCompanionMotion(options: {
     let painted: string | undefined;
     let performingId: string | undefined;
     const loop = new CompositorLoop((now) => {
-      const { state, visible, reducedMotion, humanActive, dragging, root, lock, pose, effects } =
+      const { state, visible, reducedMotion, humanActive, dragging, root, pose, effects } =
         live.current;
       const d = director.current;
       if (!state || !d) return;
@@ -412,17 +468,36 @@ export function useCompanionMotion(options: {
             : undefined,
         );
         const dx = segment.to.x - segment.from.x;
+        const dy = segment.to.y - segment.from.y;
+        const curve = motion.current?.plan.curve;
         // Once the drag gesture is visible, keep it while following the same drag.
         const followingDrag = segment.context.action === "drag" && segment.opId === performingId;
         if (segment.kind === "travel" && !followingDrag) performingId = undefined;
         if (segment.kind === "perform") performingId = segment.opId;
+        // Her window may go out of sight, or come back, while she is between
+        // two places; her legs move whenever she does.
+        const walks =
+          segment.kind === "travel"
+            ? !followingDrag
+            : segment.kind === "background" && Math.hypot(dx, dy) >= 4;
         setView({
           segment: segment.kind,
           operationId: performingId,
           travelingTo: segment.kind === "travel" ? segment.opId : undefined,
           pose: composition.pose?.spec.kind === "pose" ? composition.pose.spec.pose : undefined,
-          facing:
-            segment.kind === "travel" && Math.abs(dx) > 4 ? (dx < 0 ? "left" : "right") : null,
+          facing: walks && Math.abs(dx) > 4 ? (dx < 0 ? "left" : "right") : null,
+          trip: walks
+            ? {
+                id: segment.id,
+                ...(curve && curve !== "hermite" ? { curve } : {}),
+                ms: segment.durationMs ?? 0,
+                distance: Math.hypot(dx, dy),
+                // Straight up or down, her face stays with the control.
+                toLeft: Math.abs(dx) > 4 ? dx < 0 : targetOnLeft(state),
+                vertical: Math.abs(dx) * 2 < Math.abs(dy),
+              }
+            : undefined,
+          tempo: segment.kind === "perform" ? d.gestureTempo(now) : undefined,
           overlays: overlaysOf(composition, state),
         });
       }
@@ -463,15 +538,18 @@ export function useCompanionMotion(options: {
       // settle. Keep the existing path and velocity instead of snapping.
       if (cueEligible && nearTarget && !scroll && performingId !== activity.id) {
         performingId = activity.id;
-        setView((current) => ({ ...current, operationId: activity.id, facing: null }));
+        setView((current) => ({
+          ...current,
+          operationId: activity.id,
+          facing: null,
+          trip: undefined,
+          tempo: d.gestureTempo(now),
+        }));
       }
-      // An observed control can show a click or whole-field replacement
-      // before arrival. Keystrokes and drags wait for their own gesture.
-      const targetOutlined =
-        (activity.action === "click" || activity.valueWrite === true) &&
-        lock.current?.getAttribute("data-activity-id") === activity.id;
+      // The input waits until she is there: the app changes when she touches
+      // it, not while she is still on her way.
       const gesture = nearTarget && root.current?.getAttribute("data-gesture-id") === activity.id;
-      const cueReady = cueEligible && (targetOutlined || gesture);
+      const cueReady = cueEligible && gesture;
       if (cueReady && cueOnLastFrame.current === activity.id) {
         window.mimiCompanion.targetPainted(activity.id);
         painted = activity.id;
@@ -486,6 +564,12 @@ export function useCompanionMotion(options: {
             : next,
           state,
         );
+      const inTheWay = humanActive || state.control?.stopped || state.work?.visibility;
+      if (ball.current && effects.current) {
+        if (inTheWay) ball.current.node?.remove();
+        if (inTheWay || !drawBall(effects.current, ball.current, now, next.root, state))
+          ball.current = undefined;
+      }
       // A reduced-motion performance contains only poses and static overlays.
       // Keep ticking until any pending cue has painted; without a target or
       // highlights there is no acknowledgement to wait for. State changes wake
@@ -498,7 +582,9 @@ export function useCompanionMotion(options: {
         segment.durationMs === null &&
         instances.current.every((i) => i.startAt <= now && instanceEnd(i) === Infinity);
       const resting =
-        segment.kind === "rest" && instances.current.every((i) => i.atom.spec.kind === "pose");
+        segment.kind === "rest" &&
+        !ball.current &&
+        instances.current.every((i) => i.atom.spec.kind === "pose");
       if (staticPerformance || resting) loop.stop();
     });
     frameLoop.current = loop;
@@ -516,5 +602,15 @@ export function useCompanionMotion(options: {
     }
   }, [state, options.visible, options.reducedMotion, options.humanActive, options.dragging]);
 
-  return { ...view, position: () => (state?.pinned ? state.position : frame.current?.root) };
+  const throwBall = useCallback((flight: BallFlight) => {
+    ball.current?.node?.remove();
+    ball.current = { flight, startedAt: performance.now() };
+    frameLoop.current?.start();
+  }, []);
+
+  return {
+    ...view,
+    position: () => (state?.pinned ? state.position : frame.current?.root),
+    throwBall,
+  };
 }

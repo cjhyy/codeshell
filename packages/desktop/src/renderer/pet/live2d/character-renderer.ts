@@ -1,5 +1,18 @@
 import type { ComponentType } from "react";
 import type { MimiCompanionAction, MimiCompanionState } from "../../../shared/mimi-companion";
+import type { PathCurve } from "./companion-motion";
+import type { ActTempo, BallFlight } from "./sprite-act";
+
+/** The way to the next place of work. */
+export interface CharacterTrip {
+  id: number;
+  curve?: PathCurve;
+  ms: number;
+  distance: number;
+  toLeft: boolean;
+  /** Mostly up or down. */
+  vertical: boolean;
+}
 
 /** One presentation contract for every character renderer. */
 export interface CharacterActorProps {
@@ -7,10 +20,17 @@ export interface CharacterActorProps {
   reducedMotion: boolean;
   moving: "left" | "right" | null;
   cueActive: boolean;
+  /** An operation has begun, and she is about to set off for it. */
+  approaching?: boolean;
+  trip?: CharacterTrip;
+  /** When the gesture touches its target, and how long there is for it. */
+  tempo?: ActTempo;
   onReady(): void;
   onError(message: string): void;
   /** A one-shot move reached its contact frame (the paw meets the target). */
-  onContact?(): void;
+  onContact?(activityId: string): void;
+  /** The ball leaves for the target; whoever listens draws it in the air. */
+  onThrow?(flight: BallFlight): void;
   /** The motion composer's pick among equivalent gestures (kick / stomp / point). */
   pose?: string;
 }
