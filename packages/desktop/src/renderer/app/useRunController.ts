@@ -20,7 +20,7 @@ import { captureWorkbenchPort, workbenchClient } from "../session-connection";
 import { playThemeSound } from "../theme-audio";
 import type { Dispatch, MutableRefObject, SetStateAction } from "react";
 
-import { compactOutcomeMessage, compactWasNoop } from "../chat/compactFeedback";
+import { compactOutcomeMessage } from "../chat/compactFeedback";
 import {
   holdsWorkbenchRoute,
   pendingDesktopModelChoice,
@@ -1828,17 +1828,10 @@ export function useRunController({
     setCompactingForKey(bucket, true);
     void window.codeshell
       .compactSession(engineSessionId)
-      .then((result) => {
-        const data = result.data;
-        if (compactWasNoop(data)) {
-          toast({
-            message: compactOutcomeMessage(data, t, lang),
-            variant: "success",
-          });
-          return;
-        }
-        // Host lowers the live context reading from the compaction's own event.
-      })
+      .then(({ data }) =>
+        // Nothing in the conversation marks a compaction started by hand.
+        toast({ message: compactOutcomeMessage(data, t, lang), variant: "success" }),
+      )
       .catch((e) => {
         toast({
           message: t("chat.compact.failed", {
