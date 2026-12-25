@@ -9,12 +9,25 @@ import {
   sessionsRoot,
   createSessionOperationServices,
   readOperationSessionOwner,
+  type OperationLedgerTransport,
 } from "@cjhyy/code-shell-core/extension/host";
 
 type RunContext = NonNullable<
   ReturnType<NonNullable<CreateSessionToolHostOptions["captureRunContext"]>>
 >;
 type SourceContext = Pick<RunContext, "workspaceProfileName" | "isSourceProfileCurrent">;
+/** Host custody of the operation ledger, whose key never enters the process running the CLI. */
+export interface ExternalOperationLedger {
+  open(
+    sessionId: string,
+    runId: string,
+    isCurrent: () => boolean,
+  ): {
+    run: OperationLedgerTransport;
+    /** Sealing freezes whatever the settled Run left open. */
+    close(options: { seal: true }): void;
+  };
+}
 type OperationRunInput = {
   sessionId: string;
   runId: string;
@@ -22,6 +35,8 @@ type OperationRunInput = {
   isCurrent(): boolean;
   sourceContext?: SourceContext;
   root?: string;
+  /** Absent when this process may open the ledger itself. */
+  ledger?: ExternalOperationLedger;
 };
 
 export const EXTERNAL_UNVERIFIED_WRITE_NOTICE =
@@ -48,6 +63,9 @@ export class ExternalRuntimeOperationRun {
   private readonly workspace: string;
   private closed = false;
   private sealed: boolean | undefined;
+  /** Host custody, taken on first use so that an ordinary turn never asks for it. */
+  private custody?: ReturnType<ExternalOperationLedger["open"]>;
+  private owedEarlier = false;
   private readonly root: string;
   private readonly input: Readonly<OperationRunInput>;
 
@@ -89,6 +107,7 @@ export class ExternalRuntimeOperationRun {
       input.runId,
       this.usage,
       () => this.assertCurrent(),
+      input.ledger && (async (request) => this.takeCustody().run(request)),
     );
     this.controller = operations.controller;
     this.context = Object.freeze({
@@ -103,8 +122,7 @@ export class ExternalRuntimeOperationRun {
               return { kind: "single" as const };
             },
             onToolFailure: async () => {
-              if (!this.ownsRun()) return;
-              if (this.controller.ledger.hasUnverifiedWrites(input.sessionId))
+              if (this.hasUnverifiedWrites())
                 this.abort.abort("An external write requires independent verification");
             },
           }
@@ -148,11 +166,45 @@ export class ExternalRuntimeOperationRun {
     }
   }
 
+  private takeCustody() {
+    if (this.closed) throw new Error("External tool submission is no longer current");
+    const { ledger, sessionId, runId, isCurrent } = this.input;
+    return (this.custody ??= ledger!.open(sessionId, runId, () => !this.closed && isCurrent()));
+  }
+
+  /**
+   * Ask the Host once, before the provider starts, whether an earlier write still awaits
+   * verification. Undefined when no Session has one, so that an ordinary turn never waits.
+   */
+  checkEarlierWrites(): Promise<void> | undefined {
+    const { controller, input } = this;
+    if (!input.ledger || controller.ledger.unresolvedReceipts()?.length === 0) return;
+    return controller.hasUnverifiedWrites(input.sessionId).then((owed) => {
+      this.owedEarlier = owed;
+    });
+  }
+
   hasUnverifiedWrites(): boolean {
     return (
       this.sealed ??
-      (this.ownsRun() && this.controller.ledger.hasUnverifiedWrites(this.input.sessionId) === true)
+      (this.ownsRun() &&
+        this.owes(() => this.controller.ledger.hasUnverifiedWrites(this.input.sessionId)))
     );
+  }
+
+  /**
+   * Events are published synchronously, so this cannot ask the Host again. A ledger that cannot
+   * be opened must not fail the turn either; it only ever stops new writes.
+   */
+  private owes(readLocal: () => boolean): boolean {
+    const { ledger, attempts } = this.controller;
+    if (this.input.ledger)
+      return attempts.pending || (this.owedEarlier && ledger.unresolvedReceipts()?.length !== 0);
+    try {
+      return readLocal();
+    } catch (error) {
+      return this.controller.mayOweVerification(this.input.sessionId, error);
+    }
   }
 
   /** Close intake before terminal publication or cancellation, and freeze pending sends. */
@@ -164,7 +216,8 @@ export class ExternalRuntimeOperationRun {
     // A superseded lease cannot seal the newer run's receipts. Its own pending
     // receipt still prevents the next controller from sending another write.
     this.sealed =
-      owned && this.controller.ledger.sealForFinalization(this.input.sessionId) === true;
+      owned && this.owes(() => this.controller.ledger.sealForFinalization(this.input.sessionId));
+    this.custody?.close({ seal: true });
     return this.sealed;
   }
 

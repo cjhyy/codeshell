@@ -1608,8 +1608,8 @@ contextBridge.exposeInMainWorld("codeshell", {
   },
   credentials: {
     list: (cwd: string) => ipcRenderer.invoke("credentials:list", cwd),
-    save: (cwd: string, scope: "user" | "project", cred: unknown) =>
-      ipcRenderer.invoke("credentials:save", cwd, scope, cred),
+    save: (cwd: string, scope: "user" | "project", cred: unknown, options?: unknown) =>
+      ipcRenderer.invoke("credentials:save", cwd, scope, cred, options),
     remove: (cwd: string, scope: "user" | "project", id: string) =>
       ipcRenderer.invoke("credentials:remove", cwd, scope, id),
     /** 只改元数据(label/autoUseByAI/meta),保留 secret —— 编辑/AI 开关用。 */

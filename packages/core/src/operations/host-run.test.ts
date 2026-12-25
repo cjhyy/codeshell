@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { PlaintextCipher } from "../credentials/cipher.js";
 import { GITHUB_OPERATION_CONFLICT_SCOPE } from "../links/operation-recovery.js";
 import { ScopedRunLedger } from "./host-run.js";
+import { isOperationLedgerRequest } from "./host-transport.js";
 import type { OperationPlan } from "./ledger.js";
 
 const roots: string[] = [];
@@ -86,4 +87,12 @@ test("a process-local ephemeral run has no directory and still commits", () => {
   const ledger = f.ledger();
   f.write({ sessionId: "panel-task-local", ephemeral: false, startedAt: 1 });
   expect(() => f.prepare(ledger, "later")).toThrow("Operation Session is durable");
+});
+
+test("a request may name another Session as its parent and nothing else", () => {
+  const request = { sessionId: "child", runId: "run-1", method: "prepare", args: [] };
+  expect(isOperationLedgerRequest(request)).toBe(true);
+  expect(isOperationLedgerRequest({ ...request, parentSessionId: "parent" })).toBe(true);
+  for (const parentSessionId of ["child", "", "..", "a/b", 1, null])
+    expect(isOperationLedgerRequest({ ...request, parentSessionId })).toBe(false);
 });

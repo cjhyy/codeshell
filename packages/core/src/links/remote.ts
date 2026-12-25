@@ -6,7 +6,7 @@ import { isCredentialSecretAvailable } from "../credentials/types.js";
 import { parseOAuthCredentialSecret } from "../credentials/oauth.js";
 import { logger } from "../logging/logger.js";
 import { asRecord, asArray, LinkProviderResponseTooLargeError } from "./http.js";
-import { requestOnce } from "./request-once.js";
+import { requestNeverSent, requestOnce } from "./request-once.js";
 import {
   FIGMA_RESPONSE_BYTES,
   FIGMA_RESPONSE_TOO_LARGE,
@@ -67,6 +67,7 @@ type DiagnosticReason =
   | "invalid_connection"
   | "expired_after_refresh"
   | "orphaned_refresh"
+  | "not_sent"
   | "cas_mismatch"
   | "state_write_failed";
 export interface RemoteLinkExecutionDiagnostic {
@@ -390,7 +391,11 @@ async function request(
     const failure =
       error instanceof RemoteLinkError
         ? error
-        : new RemoteLinkError("unavailable", { httpStatus, brokerErrorCode });
+        : new RemoteLinkError("unavailable", {
+            httpStatus,
+            brokerErrorCode,
+            reason: requestNeverSent(error) ? "not_sent" : undefined,
+          });
     execution?.report({
       stage: execution.stage,
       outcome: "failed",
@@ -907,22 +912,25 @@ export async function executeRemoteLinkAction(
             writeState(marked, "connected", updated);
           } catch (error) {
             if (error instanceof RemoteLinkError && error.code === "changed") throw error;
-            // A definite rejection before consumption leaves the same refresh
-            // token usable after the configuration is corrected. Every other
-            // unsuccessful rotation stays durably non-replayable, including a
-            // successful response whose replacement could not be validated.
-            const code =
-              error instanceof RemoteLinkError && error.code === "configuration_error"
-                ? "configuration_error"
-                : error instanceof RemoteLinkError &&
-                    error.code === "reconnect" &&
-                    (error.httpStatus === 400 || error.httpStatus === 401) &&
-                    ["invalid_grant", "grant_revoked", "connection_revoked"].includes(
-                      error.brokerErrorCode ?? "",
-                    )
-                  ? "reconnect"
-                  : "refresh_outcome_unknown";
-            if (code === "configuration_error") writeState(marked, "connected", original);
+            // A request that was never sent, or was definitely rejected before
+            // consumption, leaves the same refresh token usable once the service
+            // or the configuration is back in order. Every other unsuccessful
+            // rotation stays durably non-replayable, including a successful
+            // response whose replacement could not be validated.
+            const unspent =
+              error instanceof RemoteLinkError &&
+              (error.code === "configuration_error" || error.reason === "not_sent");
+            const code = unspent
+              ? error.code
+              : error instanceof RemoteLinkError &&
+                  error.code === "reconnect" &&
+                  (error.httpStatus === 400 || error.httpStatus === 401) &&
+                  ["invalid_grant", "grant_revoked", "connection_revoked"].includes(
+                    error.brokerErrorCode ?? "",
+                  )
+                ? "reconnect"
+                : "refresh_outcome_unknown";
+            if (unspent) writeState(marked, "connected", original);
             else writeState(marked, "reconnect");
             const diagnostic =
               error instanceof RemoteLinkError

@@ -19,11 +19,12 @@ export class HostRunOperations {
     for (const scope of this.live) if (scope.sessionId === sessionId) return true;
     return false;
   }
-  open(sessionId: string, runId: string, isCurrent: () => boolean) {
+  /** A sub-agent's Run opens under its parent Session, whose Host authority it borrows. */
+  open(sessionId: string, runId: string, isCurrent: () => boolean, parentSessionId?: string) {
     if (this.live.size >= 128) throw new Error("Too many active operation Runs");
     const token = randomUUID();
     const permits = new Set<Int32Array>();
-    const guard = this.capture(sessionId);
+    const guard = this.capture(parentSessionId ?? sessionId);
     let key: PreparedOperationKey | null = null;
     let closed = false;
     let finalizing = false;
@@ -31,7 +32,8 @@ export class HostRunOperations {
       if (closed || !isCurrent()) throw new Error("Operation executor changed");
       guard.assertCurrent();
     };
-    const close = () => {
+    /** `seal` is for an executor that settles its Run without waiting for the Host to do it. */
+    const close = ({ seal }: { seal?: true } = {}) => {
       if (closed) return;
       closed = true;
       for (const permit of permits) Atomics.compareExchange(permit, 0, 0, -1);
@@ -40,7 +42,9 @@ export class HostRunOperations {
       guard.release?.();
       key = null;
       if (usedStorage)
-        void this.storage.then((db) => db.request("operations/endRun", { token })).catch(() => {});
+        void this.storage
+          .then((db) => db.request("operations/endRun", { token, seal }))
+          .catch(() => {});
     };
     let usedStorage = false;
     const scope = {
@@ -60,6 +64,7 @@ export class HostRunOperations {
         if (
           !isOperationLedgerRequest(request) ||
           request.sessionId !== sessionId ||
+          request.parentSessionId !== parentSessionId ||
           request.runId !== runId ||
           permits.size >= 32
         )

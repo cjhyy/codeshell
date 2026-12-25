@@ -5,6 +5,7 @@ import {
   type AsyncEncryptionCipher,
 } from "@cjhyy/code-shell-core";
 import { credentialFiles } from "./credential-file-client.js";
+import { dlog } from "./desktop-logger.js";
 import type { CredentialFileAddress } from "@cjhyy/code-shell-core/internal/storage";
 
 export interface CredentialMigrationResult {
@@ -36,8 +37,12 @@ export async function migrateKnownCredentialStores(
   for (const cwd of cwds) {
     if (!cwd || seen.has(cwd)) continue;
     seen.add(cwd);
-    result.credentials += await rewriteScope("project", cwd);
-    result.stores += 1;
+    try {
+      result.credentials += await rewriteScope("project", cwd);
+      result.stores += 1;
+    } catch (error) {
+      dlog("credentials", "migration.project_failed", { error: String(error) });
+    }
   }
   return result;
 }
@@ -62,6 +67,8 @@ function enqueueForFile<T>(filePath: string, work: () => T | Promise<T>): Promis
   return current;
 }
 
+/** Callers read the store next, so only a store that cannot be read is a failure here. One that
+ * cannot be re-encrypted now (locked keychain, folder this user cannot write) keeps what it has. */
 async function rewriteCredentialFile(address: CredentialFileAddress): Promise<number> {
   const sync = getDefaultCredentialCipher();
   const cipher: EncryptionCipher | AsyncEncryptionCipher = sync.asynchronous ?? sync;
@@ -88,22 +95,28 @@ async function rewriteCredentialFile(address: CredentialFileAddress): Promise<nu
         credentials.push(record);
         continue;
       }
-      let plaintext: string;
+      let secret: string;
       try {
         if (cipher.canDecrypt && !(await cipher.canDecrypt(value))) {
           credentials.push(record);
           continue;
         }
-        plaintext = await cipher.decrypt(value);
+        secret = await cipher.encrypt(await cipher.decrypt(value));
       } catch {
         credentials.push(record);
         continue;
       }
-      credentials.push({ ...record, secret: await cipher.encrypt(plaintext) });
+      credentials.push({ ...record, secret });
       count++;
     }
-    if (!count || (await files.commit(address, before.revision, { ...before.file, credentials })))
-      return count;
+    if (!count) return 0;
+    try {
+      if (await files.commit(address, before.revision, { ...before.file, credentials }))
+        return count;
+    } catch (error) {
+      dlog("credentials", "migration.not_written", { error: String(error) });
+      return 0;
+    }
   }
   throw new Error("Credential store changed repeatedly during migration");
 }

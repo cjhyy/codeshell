@@ -3,7 +3,7 @@ import { installTestLinkProviders } from "../../../../tests/helpers/link-provide
 installHostFixture(installTestLinkProviders);
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { createServer } from "node:http";
-import { mkdtempSync, rmSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CredentialStore } from "../credentials/store.js";
@@ -230,6 +230,31 @@ test("uncertain rotation persists reconnect status and never resends the old ref
   });
   expect(requests.filter((request) => request.body.grant_type === "refresh_token")).toHaveLength(1);
 });
+test("a refresh that could not connect leaves the saved connection usable", async () => {
+  const { store } = await connect();
+  clock += 16 * 60_000;
+  const saved = store.resolve("remote-github");
+  await new Promise<void>((done) => server.close(() => done()));
+  const reported: RemoteLinkExecutionDiagnostic[] = [];
+  await expect(
+    executeRemoteLinkAction(input(), {
+      now: () => clock,
+      onDiagnostic: (event) => reported.push(event),
+    }),
+  ).rejects.toMatchObject({ code: "unavailable" });
+  expect(store.resolve("remote-github")).toEqual(saved);
+  expect(reported.at(-1)).toEqual({
+    stage: "token_refresh",
+    outcome: "failed",
+    code: "unavailable",
+    reason: "not_sent",
+  });
+  await new Promise<void>((done) => server.listen(Number(new URL(issuer).port), "127.0.0.1", done));
+  await expect(executeRemoteLinkAction(input(), { now: () => clock })).resolves.toHaveProperty(
+    "repositories",
+  );
+  expect(requests.filter((request) => request.body.grant_type === "refresh_token")).toHaveLength(1);
+});
 test("disconnect during refresh cannot revive a credential and an orphaned refresh is never replayed", async () => {
   const { store, credential } = await connect();
   clock += 16 * 60_000;
@@ -291,6 +316,25 @@ test("scope and connection selection do not fall back to another account", async
     code: "changed",
   });
   expect(requests).toHaveLength(count);
+});
+test("a project store that cannot be read makes the caller name the connection it means", async () => {
+  await connect();
+  mkdirSync(join(root, ".code-shell"));
+  writeFileSync(join(root, ".code-shell", "credentials.json"), "<<<<<<< ours");
+  const run = async (selection = {}) =>
+    JSON.parse(
+      await linkActionTool({ provider: "github", action: "list_repositories", ...selection }, {
+        cwd: root,
+        settingsScope: "full",
+      } as ToolContext),
+    );
+  const sent = requests.length;
+  expect(await run()).toMatchObject({
+    kind: "connection_required",
+    connections: [{ id: "remote-github" }],
+  });
+  expect(requests).toHaveLength(sent);
+  expect((await run({ connectionId: "remote-github" })).kind).toBe("action_result");
 });
 test("mismatched callbacks and insecure issuers are rejected before any request", async () => {
   expect(() =>

@@ -300,16 +300,22 @@ async function executeLinkAction(
       kind: "error",
       error: "connectionId must identify a saved connection.",
     });
-  const saved = getCredentialAccess()
-    .listMasked(ctx?.cwd ?? process.cwd(), credentialAccessScope(ctx?.settingsScope))
-    .filter(
-      (credential) =>
-        credential.meta?.linkProvider === providerId &&
-        (linkConnectionMetadata(credential.meta).linkExecutionRuntime === "local" ||
-          isRemoteLinkCredential(credential)) &&
-        (providerId !== "figma" || isFigmaMcpCredential(credential) === wantsFigmaMcp),
-    );
-  if (args.connectionId === undefined && saved.length > 1)
+  const cwd = ctx?.cwd ?? process.cwd();
+  const scope = credentialAccessScope(ctx?.settingsScope);
+  const access = getCredentialAccess();
+  const { credentials, readable } = access.listMaskedWithStatus?.(cwd, scope) ?? {
+    credentials: access.listMasked(cwd, scope),
+    readable: true,
+  };
+  const saved = credentials.filter(
+    (credential) =>
+      credential.meta?.linkProvider === providerId &&
+      (linkConnectionMetadata(credential.meta).linkExecutionRuntime === "local" ||
+        isRemoteLinkCredential(credential)) &&
+      (providerId !== "figma" || isFigmaMcpCredential(credential) === wantsFigmaMcp),
+  );
+  // With part of the store unreadable, the only connection left may not be the one meant here.
+  if (args.connectionId === undefined && saved.length > (readable ? 1 : 0))
     return JSON.stringify({
       kind: "connection_required",
       provider: providerId,
@@ -320,7 +326,11 @@ async function executeLinkAction(
         runtime: linkConnectionMetadata(credential.meta).linkExecutionRuntime,
         available: links.some((item) => item.credential.id === credential.id),
       })),
-      error: "Select a connectionId explicitly before running this action.",
+      error:
+        (readable
+          ? ""
+          : "Some saved credentials for this folder could not be read, so a connection may be missing here. ") +
+        "Select a connectionId explicitly before running this action.",
     });
   const candidates = links.filter(
     (candidate) =>
@@ -513,9 +523,6 @@ async function executeLinkAction(
     }
   }
 
-  const cwd = ctx?.cwd ?? process.cwd();
-  const scope = credentialAccessScope(ctx?.settingsScope);
-  const access = getCredentialAccess();
   // Token rotation is a transition within the same grant, not a disconnect.
   const activeAuthority = (credential: CredentialMetadata) =>
     linkAuthoritySnapshot(

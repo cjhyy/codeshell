@@ -9,7 +9,7 @@ import {
   type OperationReference,
   type OperationConflictScopeResolver,
 } from "./ledger.js";
-import { digest } from "./schema.js";
+import { digest, linkWriteActions } from "./schema.js";
 import { readOperationSessionOwner } from "./session-owner.js";
 import type { OperationLedgerRequest } from "./host-transport.js";
 
@@ -49,6 +49,7 @@ export class ScopedRunLedger {
   private readonly ids = new Set<string>();
   private readonly ledger: OperationLedger;
   private commit?: () => void;
+  private ended = false;
   constructor(
     root: string,
     private readonly sessionId: string,
@@ -57,13 +58,18 @@ export class ScopedRunLedger {
     initialKey: string | undefined,
     resolver: OperationConflictScopeResolver,
     private readonly ephemeral = false,
+    private readonly parentSessionId?: string,
   ) {
     // A persisted Quick Chat keeps the in-memory ledger. Bind it to the
     // incarnation seen first so a replaced or durable Session is refused.
     const incarnation = ephemeral ? ephemeralIncarnation(root, sessionId) : undefined;
     const read = () => {
       const owner = readOperationSessionOwner(root, sessionId);
-      if (owner.state.runId !== runId || owner.state.status !== "active")
+      if (
+        owner.state.runId !== runId ||
+        (owner.state.status !== "active" && !this.ended) ||
+        (parentSessionId !== undefined && owner.state.parentSessionId !== parentSessionId)
+      )
         throw new Error("Operation Run changed");
       return owner;
     };
@@ -85,11 +91,25 @@ export class ScopedRunLedger {
     );
     this.ledger.setConflictScopeResolver("github", resolver);
   }
+  /**
+   * Seal for an executor that settles its Run without waiting for the Host. Its terminal may
+   * already be on disk; a Run that has replaced it seals these receipts itself instead.
+   */
+  end() {
+    this.ended = true;
+    this.commit = () => {};
+    try {
+      this.ledger.sealForFinalization(this.sessionId);
+    } finally {
+      this.commit = undefined;
+    }
+  }
   run(request: OperationLedgerRequest, commit: () => void) {
     const { method, args } = request;
     if (
       request.runId !== this.runId ||
       request.sessionId !== this.sessionId ||
+      request.parentSessionId !== this.parentSessionId ||
       !!request.ephemeral !== this.ephemeral
     )
       throw new Error("Operation Run changed");
@@ -99,9 +119,8 @@ export class ScopedRunLedger {
       if (
         !p ||
         p.sessionId !== this.sessionId ||
-        p.service !== "github" ||
-        !["local-link", "remote-link"].includes(p.channel) ||
-        !["create_issue", "set_starred", "update_issue"].includes(p.action)
+        !(p.channel === "local-link" || (p.channel === "remote-link" && p.service === "github")) ||
+        !linkWriteActions.has(`${p.service}.${p.action}`)
       )
         throw new Error("Invalid Link operation");
       return p;

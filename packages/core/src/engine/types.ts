@@ -59,6 +59,8 @@ export interface EngineConfig {
   /** Native Host reverse-RPC custody; never loaded from Settings or tool arguments. */
   /** Trusted Host injection. The public Agent protocol never accepts a ledger transport. */
   operationLedger?: import("../operations/host-transport.js").OperationLedgerTransport;
+  /** The parent Run's external writes, set in memory by the spawner so a child's count there too. */
+  operationAttempts?: import("../operations/controller.js").OperationAttempts;
   operationBatchAuthority?: (
     input: import("../operations/desktop-batch-authority-client.js").DesktopOperationBatchAuthorityInput,
     options: { signal?: AbortSignal },

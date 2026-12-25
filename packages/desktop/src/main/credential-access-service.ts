@@ -7,6 +7,7 @@ import type {
 } from "../shared/profile-switch-authority.js";
 import { materializeDesktopCookie } from "./desktop-cookie-lease.js";
 import { credentialFiles, runDesktopCredentialOperation } from "./credential-file-client.js";
+import { dlog } from "./desktop-logger.js";
 import { linkConnectionMetadata } from "@cjhyy/code-shell-link";
 import {
   CredentialStore,
@@ -54,18 +55,40 @@ export function buildCredentialSnapshot(
   hosted?: true,
 ): CredentialSnapshot | Promise<CredentialSnapshot> {
   const roots = [...new Set([undefined, ...cwds.map((cwd) => cwd || undefined)])];
-  if (hosted)
+  if (hosted) {
+    const user = readCredentialSnapshotEntry(undefined);
     return Promise.all(
       roots.map((cwd) =>
-        runDesktopCredentialOperation(cwd, ["user", "project"], undefined, (store) =>
-          buildCredentialSnapshotEntry(cwd, store),
-        ),
+        cwd
+          ? readCredentialSnapshotEntry(cwd).catch(async (error) => {
+              const entry = withoutProjectLayer(cwd, await user);
+              dlog("bridge", "credential_snapshot.project_unreadable", { error: String(error) });
+              return entry;
+            })
+          : user,
       ),
     ).then((entries) => ({ revision, entries }));
+  }
   return {
     revision,
     entries: roots.map((cwd) => buildCredentialSnapshotEntry(cwd, new CredentialStore(cwd))),
   };
+}
+/** Fails when either layer of this directory cannot be read, naming the file at fault. */
+export function readCredentialSnapshotEntry(
+  cwd: string | undefined,
+): Promise<CredentialSnapshotEntry> {
+  return runDesktopCredentialOperation(cwd, ["user", "project"], undefined, (store) =>
+    buildCredentialSnapshotEntry(cwd, store),
+  );
+}
+/**
+ * A project file that cannot be read may define any of the user's ids and
+ * variables again. Its Sessions still see what the user has, marked incomplete,
+ * but no variable: the user's value could stand in for the project's own.
+ */
+function withoutProjectLayer(cwd: string, user: CredentialSnapshotEntry): CredentialSnapshotEntry {
+  return { ...user, cwd, readableFull: false, readableProject: false, envFull: {} };
 }
 export function resolveCredentialValueForWorker(req: CredentialResolveRequest): { value: string };
 export function resolveCredentialValueForWorker(

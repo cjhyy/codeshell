@@ -50,6 +50,8 @@ export interface ExternalMemoryIndexInput {
 
 export interface ExternalRuntimeServiceDeps {
   admitRun?: AdmitExternalRun;
+  /** Required where another process holds the operation ledger's key. */
+  operationLedger?: import("./external-runtime-operations.js").ExternalOperationLedger;
   titles?: ExternalSessionTitles;
   creation?: ExternalSessionCreation;
   immediateDelegation?: ExternalImmediateDelegation;

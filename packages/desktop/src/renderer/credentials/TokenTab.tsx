@@ -51,14 +51,37 @@ export function TokenTab({ cwd }: { cwd: string }) {
       toast({ message: t("ext.token.idRequired"), variant: "error" });
       return;
     }
+    if (!secret.trim()) {
+      toast({ message: t("ext.token.valueRequired"), variant: "error" });
+      return;
+    }
     await run(async () => {
-      await window.codeshell.credentials.save(cwd, "user", {
+      const token = {
         id: id.trim(),
-        type: "token",
+        type: "token" as const,
         label: label.trim(),
-        secret: secret || undefined,
+        secret,
         exposeAsEnv: exposeAsEnv.trim() || undefined,
-      });
+      };
+      let current = await window.codeshell.credentials.save(cwd, "user", token);
+      if (current?.type === "token") {
+        const replace = await confirm({
+          message: t("ext.token.replaceConfirm", { id: token.id, label: current.label }),
+          confirmLabel: t("ext.token.replace"),
+          destructive: true,
+        });
+        if (!replace) return;
+        current = await window.codeshell.credentials.save(cwd, "user", token, {
+          replaceToken: true,
+        });
+      }
+      if (current) {
+        toast({
+          message: t("ext.token.idTaken", { id: token.id, label: current.label }),
+          variant: "error",
+        });
+        return;
+      }
       toast({ message: t("ext.token.saved") });
       setId("");
       setLabel("");

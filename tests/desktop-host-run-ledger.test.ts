@@ -35,6 +35,13 @@ function fixture() {
   };
   const save = () => writeFileSync(join(root, sid, "state.json"), JSON.stringify(state));
   save();
+  /** Another Session on disk with an active Run of its own. */
+  const saveSession = (sessionId: string, parentSessionId?: string) => {
+    mkdirSync(join(root, sessionId));
+    const costState = usage.sessionState(sessionId, root);
+    const own = { ...state, sessionId, runId: "own-run", costState, parentSessionId };
+    writeFileSync(join(root, sessionId, "state.json"), JSON.stringify(own));
+  };
   let pause: (() => Promise<void>) | undefined;
   const data = new RunOperationStorage(root);
   const file = join(root, ".operations", "ledger.json");
@@ -42,7 +49,10 @@ function fixture() {
   const host = new HostRunOperations(
     Promise.resolve({
       async request<T>(cmd: string, input?: unknown) {
-        if (cmd === "operations/endRun") return data.end((input as { token: string }).token) as T;
+        if (cmd === "operations/endRun") {
+          const { token, seal } = input as { token: string; seal?: true };
+          return data.end(token, seal) as T;
+        }
         if (cmd !== "operations/run") throw new Error(cmd);
         await pause?.();
         return data.run(input as Parameters<typeof data.run>[0]) as T;
@@ -100,6 +110,8 @@ function fixture() {
     sid,
     state,
     save,
+    saveSession,
+    records: () => Object.values<any>(JSON.parse(readFileSync(file, "utf8")).records),
     frame,
     stageKey: (next: typeof key) => {
       stagedKey = next;
@@ -275,4 +287,120 @@ test("a sub-agent finishing on its parent's stream does not end the parent's Run
   await expect(Promise.resolve(f.ledger().hasUnverifiedWrites(f.sid))).rejects.toThrow(
     "Operation Run unavailable",
   );
+});
+
+test("a sub-agent writes through its parent's worker, even after the parent's Run ends", async () => {
+  const f = fixture();
+  f.start();
+  f.saveSession("child", f.sid);
+  const child = remoteRunLedger(
+    "child",
+    "own-run",
+    (req) => f.runs.run(req, () => true),
+    false,
+    f.sid,
+  );
+  const plan = { ...f.plan, sessionId: "child" };
+  const receipt = await child.prepare(plan);
+  f.runs.observe({
+    method: "agent/streamEvent",
+    params: { sessionId: f.sid, event: { type: "turn_complete", runId: "first" } },
+  });
+  const { attemptId } = (await child.claim(receipt.id)).receipt;
+  await child.settle(receipt.id, attemptId, "succeeded", { reference: { id: "123" } });
+  await child.settle(receipt.id, attemptId, "verified", {});
+  expect(await child.sealForFinalization("child")).toBe(false);
+  expect(f.records()).toMatchObject([{ state: "verified" }]);
+  // Sealing ends the sub-agent's Run: nothing it kept can be used again.
+  await expect(
+    Promise.resolve(child.settle(receipt.id, attemptId, "verified", {})),
+  ).rejects.toThrow("Operation Run unavailable");
+  expect(f.host.isRunning("child")).toBe(false);
+});
+
+test.each([
+  ["a parent another worker runs", "elsewhere", "elsewhere"],
+  ["a Session that is not this parent's child", "fixture", "elsewhere"],
+  ["a Session without a parent", "fixture", undefined],
+])("a sub-agent request is refused for %s", async (_name, claimed, actual) => {
+  const f = fixture();
+  f.start();
+  f.saveSession("child", actual);
+  const child = remoteRunLedger(
+    "child",
+    "own-run",
+    (req) => f.runs.run(req, () => true),
+    false,
+    claimed,
+  );
+  await expect(Promise.resolve(child.prepare({ ...f.plan, sessionId: "child" }))).rejects.toThrow();
+  expect(existsSync(f.file) ? f.records() : []).toEqual([]);
+});
+
+test("a restarted worker takes no sub-agent request until it runs the parent itself", async () => {
+  const f = fixture();
+  f.start();
+  f.saveSession("child", f.sid);
+  const child = remoteRunLedger(
+    "child",
+    "own-run",
+    (req) => f.runs.run(req, () => true),
+    false,
+    f.sid,
+  );
+  const plan = { ...f.plan, sessionId: "child" };
+  f.runs.close();
+  await expect(Promise.resolve(child.prepare(plan))).rejects.toThrow("Operation Run unavailable");
+  f.start();
+  expect((await child.prepare(plan)).state).toBe("planned");
+});
+
+test("a Run that settles without waiting still has its open writes sealed", async () => {
+  const f = fixture();
+  const custody = f.host.open(f.sid, "first", () => true);
+  const ledger = remoteRunLedger(f.sid, "first", custody.run);
+  const sent = await ledger.prepare(f.plan);
+  await ledger.claim(sent.id);
+  await ledger.prepare({ ...f.plan, intentId: "never-sent" });
+  // The executor publishes its terminal at once; the Host hears of the end afterwards.
+  f.state.status = "completed";
+  f.save();
+  custody.close({ seal: true });
+  expect(f.host.isRunning(f.sid)).toBe(false);
+  await Bun.sleep(0);
+  expect(f.records().map((receipt) => receipt.state)).toEqual(["unknown", "blocked"]);
+  await expect(Promise.resolve(ledger.sealPending(sent.id))).rejects.toThrow();
+});
+
+test("a settled Run never seals the writes of the Run that replaced it", async () => {
+  const f = fixture();
+  const custody = f.host.open(f.sid, "first", () => true);
+  await remoteRunLedger(f.sid, "first", custody.run).prepare(f.plan);
+  f.state.runId = "next";
+  f.save();
+  custody.close({ seal: true });
+  await Bun.sleep(0);
+  expect(f.records().map((receipt) => receipt.state)).toEqual(["planned"]);
+});
+
+test("the Host registers every reviewed provider write and no other", async () => {
+  const f = fixture();
+  f.start();
+  const ledger = f.ledger();
+  const plan = (service: string, action: string, channel = "local-link") => ({
+    ...f.plan,
+    service,
+    action,
+    channel,
+    intentId: `${service}.${action}.${channel}`,
+  });
+  expect((await ledger.prepare(plan("feishu", "append_row"))).service).toBe("feishu");
+  expect((await ledger.prepare(plan("feishu", "update_cell"))).state).toBe("planned");
+  for (const unsupported of [
+    plan("feishu", "append_row", "remote-link"),
+    plan("feishu", "create_issue"),
+    plan("github", "append_row"),
+    plan("notion", "create_issue"),
+  ])
+    await expect(Promise.resolve(ledger.prepare(unsupported))).rejects.toThrow("Invalid Link");
 });

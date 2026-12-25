@@ -337,9 +337,10 @@ await serveSessionIndexWorker({
       return writeHostedSettings(payload as Parameters<typeof writeHostedSettings>[0]);
     if (command === "operations/run" || command === "operations/endRun") {
       runLedger ??= new RunOperationStorage(ctx.sessionsRoot);
-      return command === "operations/endRun"
-        ? runLedger.end((payload as { token: string }).token)
-        : runLedger.run(payload as Parameters<RunOperationStorage["run"]>[0]);
+      if (command === "operations/run")
+        return runLedger.run(payload as Parameters<RunOperationStorage["run"]>[0]);
+      const { token, seal } = payload as { token: string; seal?: true };
+      return runLedger.end(token, seal);
     }
     if (isBatchCommand(command)) {
       batches ??= new OperationBatches(ctx.sessionsRoot);
