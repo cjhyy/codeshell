@@ -93,6 +93,7 @@ import {
   applyPendingToolArgs,
   canExecuteCommandWhileRunning,
   classifyError,
+  compactBoundaryText,
   dispatchSlashCommandSafely,
   findLastIndex,
   formatCommandError,
@@ -1100,12 +1101,9 @@ export function App({
 
         case "context_compact": {
           const ev = event as Extract<StreamEvent, { type: "context_compact" }>;
-          const dropped = ev.before - ev.after;
-          const pct = ev.before > 0 ? Math.round((dropped / ev.before) * 100) : 0;
-          const text = `── context compacted (${ev.strategy}, ${formatTokens(ev.before)} → ${formatTokens(ev.after)}, -${pct}%) ──`;
           chatStore.update((prev) => [
             ...prev,
-            entry({ type: "system", subtype: "compact_boundary", text }),
+            entry({ type: "system", subtype: "compact_boundary", text: compactBoundaryText(ev) }),
           ]);
           // Reset the displayed base so the live ctx bar reflects the new (smaller) prompt.
           uiLog.info("debug.ctx.set", { from: "context_compact", value: ev.after });

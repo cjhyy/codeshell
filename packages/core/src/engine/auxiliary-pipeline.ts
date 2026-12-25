@@ -80,6 +80,8 @@ export function buildSummarizeFn(
       usagePurpose: purpose,
       reasoning: { mode: "off" },
       signal,
+      // The whole bound: without one, the SDK also retries within each attempt.
+      maxAttempts: 3,
     });
     if (response.usage) recordCumulativeUsage?.(response.usage);
     // Summaries replace real history; a truncated one silently loses context.

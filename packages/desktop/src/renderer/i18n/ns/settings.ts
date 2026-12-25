@@ -545,9 +545,10 @@ export const settingsNs = {
         microTitle: "Microcompact 下限",
         microDesc: "低于这个比例不清理旧工具结果,尽量保住 prompt cache 前缀。",
         compactTitle: "开始压缩",
-        compactDesc: "达到这个比例后开始压缩历史,先尝试更轻的摘要 / 裁剪策略。",
+        compactDesc: "达到这个比例后用摘要压缩较早的历史;摘要没写成就保留原文。",
         summarizeTitle: "紧急压缩",
-        summarizeDesc: "达到这个比例后使用更激进的窗口压缩,给下一轮留空间。",
+        summarizeDesc:
+          "历史超过模型上限、又写不成摘要时,删掉较早的内容直到低于这个比例,给下一轮留空间。",
         orderHint:
           "保存时会保持 Microcompact 下限 ≤ 开始压缩 ≤ 紧急压缩。默认值为 70% / 85% / 92%。",
         save: "保存上下文设置",
@@ -1874,10 +1875,10 @@ export const settingsNs = {
         microDesc: "Below this ratio, old tool output is kept to preserve the prompt-cache prefix.",
         compactTitle: "Start compaction",
         compactDesc:
-          "At this ratio, history compaction begins with lighter summary / snip strategies.",
+          "At this ratio, older history is summarized. It is kept as is when no summary can be written.",
         summarizeTitle: "Emergency compaction",
         summarizeDesc:
-          "At this ratio, a more aggressive window compaction leaves room for the next turn.",
+          "When history exceeds the model limit and cannot be summarized, earlier messages are removed until it is below this ratio, leaving room for the next turn.",
         orderHint:
           "Save keeps Microcompact floor ≤ Start compaction ≤ Emergency compaction. Defaults are 70% / 85% / 92%.",
         save: "Save context settings",

@@ -554,6 +554,8 @@ export const workbenchMessages = {
   workApproval: ["审批", "Approval"],
   workApprovalWaiting: ["等待审批", "Awaiting approval"],
   workError: ["错误", "Error"],
+  workCompacted: ["上下文已压缩", "Context compacted"],
+  workRemoved: ["已从上下文删掉较早的内容", "Earlier messages removed from context"],
   workInputSending: ["发送中", "Sending"],
   workInputUnconfirmed: ["等待电脑确认", "Waiting for the computer to confirm"],
   workInputRejected: ["未被接收", "Not accepted"],

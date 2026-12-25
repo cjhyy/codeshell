@@ -59,6 +59,7 @@ const messages = {
   answered: ["已回答", "Answered"],
   steer: ["插话", "Steer"],
   compaction: ["上下文已压缩", "Context compacted"],
+  removed: ["已从上下文删掉较早的内容", "Earlier messages removed from context"],
   transfer: ["上下文已转移", "Context transferred"],
   goal: ["目标", "Goal"],
 } as const;

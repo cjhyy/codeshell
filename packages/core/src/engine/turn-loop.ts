@@ -79,6 +79,7 @@ import {
 } from "../session/context-messages.js";
 import { notePromptPrefixRewrite, notePromptRequest } from "../utils/prompt-prefix-events.js";
 import { usesExplicitCacheMarkers } from "../llm/providers/openai-cache-content.js";
+import { recoverFromContextLimit, type ContextLimitRecovery } from "./context-limit-recovery.js";
 import { persistContextReminder, RUN_LIMIT_REMINDERS } from "./context-reminders.js";
 import {
   persistRemindersBeforeCheckpoint,
@@ -804,18 +805,40 @@ export class TurnLoop {
         this.noteReminderIssued = true;
       }
     }
+    return this.compactMessages(messages);
+  }
+
+  private async compactMessages(messages: Message[]): Promise<Message[]> {
     const managed = await this.deps.contextManager.manageAsync(messages, this.config.signal, {
-      preferNotes: notes !== undefined,
+      preferNotes: this.deps.contextNotes !== undefined,
       externalRewrite: this.planImageBatch,
+      runStartMessage: this.config.runStartMessage,
     });
     return this.restoreRunContextReminder(managed);
   }
 
-  private manageContextMessagesSync(messages: Message[]): Message[] {
-    const managed = this.deps.contextManager.manage(messages, {
-      externalRewrite: this.planImageBatch,
+  private recoverFromContextLimit(
+    messages: Message[],
+    assistantMessageId: string,
+    refusal: ContextLimitError,
+  ): Promise<ContextLimitRecovery> {
+    return recoverFromContextLimit({
+      messages,
+      refusal,
+      contextManager: this.deps.contextManager,
+      runStartMessage: this.config.runStartMessage,
+      signal: this.config.signal,
+      mayContinue: () => !this.config.signal?.aborted && !this.goalControlStopRequested,
+      prepare: async (shortened) => {
+        const prepared = this.restoreRunContextReminder(shortened);
+        notePromptPrefixRewrite(this.deps.sessionId, "context_limit_recovery");
+        this.deps.runToolSurface?.rebase();
+        await this.refreshModelToolPrefix();
+        this.config.syncRunContext?.(prepared);
+        return prepared;
+      },
+      callModel: (prepared) => this.callModelWithFallback(prepared, assistantMessageId),
     });
-    return this.restoreRunContextReminder(managed);
   }
 
   /** Summary and window compaction may drop the current run's status. */
@@ -1347,78 +1370,53 @@ export class TurnLoop {
           this.deps.onModelStep?.();
           response = await this.callModelWithFallback(messages, assistantMessageId);
         } catch (err) {
-          if (this.goalDeadlineReached(err)) {
-            this.finalizeModelTurn();
-            return {
-              text: finalText,
-              reason: "goal_budget_exhausted",
-              messages,
-              goalTermination: "time_budget_exhausted",
-              goalTerminationRound: this.stopBlockCount,
-            };
+          let failure: unknown = err;
+          let recovered: LLMResponse | undefined;
+          const tooLong = err instanceof ContextLimitError && !hasPendingSensitiveToolResults;
+          if (tooLong) {
+            const recovery = await this.recoverFromContextLimit(messages, assistantMessageId, err);
+            ({ messages, response: recovered, error: failure } = recovery);
           }
-          if (err instanceof ContextLimitError && !hasPendingSensitiveToolResults) {
-            if (this.goalControlStopRequested) {
+          if (!recovered) {
+            if (this.goalDeadlineReached(failure)) {
+              this.finalizeModelTurn();
+              return {
+                text: finalText,
+                reason: "goal_budget_exhausted",
+                messages,
+                goalTermination: "time_budget_exhausted",
+                goalTerminationRound: this.stopBlockCount,
+              };
+            }
+            const stopped = isAbortError(failure) || this.config.signal?.aborted;
+            if (!stopped && tooLong && this.goalControlStopRequested) {
               messages = this.redactConsumedSensitiveToolResults(messages);
               return { text: finalText, reason: "completed", messages };
             }
-            // Progressive recovery: drop oldest API rounds, up to 3 retries
-            const { dropOldestRounds } = await import("../context/compaction.js");
-            let recovered: LLMResponse | undefined;
-            for (let retry = 1; retry <= 3; retry++) {
-              if (this.goalControlStopRequested) {
-                messages = this.redactConsumedSensitiveToolResults(messages);
-                return { text: finalText, reason: "completed", messages };
-              }
-              tlog.warn("turn.ptl_recovery", { cat: "turn", retry, roundsToDrop: retry });
-              const previousMessageCount = messages.length;
-              messages = dropOldestRounds(messages, retry);
-              if (messages.length < previousMessageCount) {
-                notePromptPrefixRewrite(this.deps.sessionId, "context_limit_recovery");
-                this.deps.runToolSurface?.rebase();
-                await this.refreshModelToolPrefix();
-                // The dropped rounds may have held the run's context.
-                this.config.syncRunContext?.(messages);
-              }
-              try {
-                recovered = await this.callModelWithFallback(messages, assistantMessageId);
-                break;
-              } catch (retryErr) {
-                if (!(retryErr instanceof ContextLimitError)) {
-                  this.config.onStream?.({ type: "error", error: formatFriendlyError(retryErr) });
-                  messages = this.redactConsumedSensitiveToolResults(messages);
-                  return { text: finalText, reason: "model_error", messages };
-                }
-              }
-            }
-            if (!recovered) {
-              this.patchOrphanedToolUses(messages);
-              this.config.onStream?.({
-                type: "error",
-                error: "Context limit exceeded after 3 recovery attempts",
-              });
-              messages = this.redactConsumedSensitiveToolResults(messages);
-              return { text: finalText, reason: "prompt_too_long", messages };
-            }
-            response = recovered;
-          } else if (isAbortError(err) || this.config.signal?.aborted) {
-            // User pressed Stop: the in-flight model call rejected with an
-            // AbortError. This is NOT a failure — the UI already shows the
-            // "你在 Ns 后停止了" line, so emitting an error event would stack a
-            // spurious red "Error:" block on top of an intentional stop.
-            // Persist a turn_stopped marker so a resume can rebuild that line
-            // (the renderer's turn_end is in-memory only; without this the
-            // interrupted turn folds behind the process-card header on reload).
             this.patchOrphanedToolUses(messages);
-            this.markStopped();
             messages = this.redactConsumedSensitiveToolResults(messages);
-            return { text: finalText, reason: "aborted_streaming", messages };
-          } else {
-            this.patchOrphanedToolUses(messages);
-            this.config.onStream?.({ type: "error", error: formatFriendlyError(err) });
-            messages = this.redactConsumedSensitiveToolResults(messages);
-            return { text: finalText, reason: "model_error", messages };
+            if (stopped) {
+              // User pressed Stop: the in-flight model call rejected with an
+              // AbortError. This is NOT a failure — the UI already shows the
+              // "你在 Ns 后停止了" line, so emitting an error event would stack a
+              // spurious red "Error:" block on top of an intentional stop.
+              // Persist a turn_stopped marker so a resume can rebuild that line
+              // (the renderer's turn_end is in-memory only; without this the
+              // interrupted turn folds behind the process-card header on reload).
+              this.markStopped();
+              return { text: finalText, reason: "aborted_streaming", messages };
+            }
+            const unrecovered = tooLong && failure instanceof ContextLimitError;
+            this.config.onStream?.({
+              type: "error",
+              error: unrecovered
+                ? "Context limit exceeded after 3 recovery attempts"
+                : formatFriendlyError(failure),
+            });
+            const reason = unrecovered ? "prompt_too_long" : "model_error";
+            return { text: finalText, reason, messages };
           }
+          response = recovered;
         }
 
         this.lastCompletedModelTurn = this.turnCount;
@@ -2436,7 +2434,11 @@ export class TurnLoop {
         phase: "max_turns_summary",
       });
     } else {
-      messages = this.manageContextMessagesSync(messages);
+      messages = await this.compactMessages(messages);
+      if (this.config.signal?.aborted) {
+        this.markStopped();
+        return { text: finalText, reason: "aborted_streaming", messages };
+      }
     }
     this.config.syncRunContext?.(messages);
     if (this.goalControlStopRequested) {

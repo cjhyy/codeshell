@@ -1,4 +1,5 @@
 import React, { memo } from "react";
+import { removesHistory } from "@cjhyy/code-shell-core/browser/session";
 import { Archive, ChevronDown, Forward, Link2 } from "lucide-react";
 import type { ContextBoundaryMessage } from "../types";
 import { compactBoundaryDetail } from "../chat/compactFeedback";
@@ -102,7 +103,13 @@ function ContextBoundaryViewImpl({
     <div className="my-3 flex min-w-0 items-center justify-center gap-2 px-4 text-xs text-muted-foreground">
       <span aria-hidden="true" className="h-px min-w-3 flex-1 bg-border" />
       <Archive size={13} className="shrink-0" aria-hidden="true" />
-      <span className="shrink-0">{t("chat.compact.boundaryTitle")}</span>
+      <span className="shrink-0">
+        {t(
+          removesHistory(message.strategy)
+            ? "chat.compact.boundaryRemoved"
+            : "chat.compact.boundaryTitle",
+        )}
+      </span>
       <span className="min-w-0 truncate tabular-nums" title={detail}>
         {detail}
       </span>

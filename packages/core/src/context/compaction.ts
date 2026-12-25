@@ -230,9 +230,9 @@ export function isBase64ImageBlock(block: ContentBlock): boolean {
 /**
  * Reconcile user-supplied compaction ratios into a safe ordering.
  *
- * The three tiers must satisfy `floor < compact < summarize` or the manager
- * fires them in the wrong order (e.g. an emergency window-compact before the
- * cheaper summary). Users edit these freely in settings.json, so we clamp
+ * The three ratios must satisfy `floor < compact < summarize`: a cut that
+ * stops at `summarize` would otherwise remove more than a compaction asks for.
+ * Users edit these freely in settings.json, so we clamp
  * rather than trust: summarize is pulled up to at least compact, floor is
  * pushed down to at most compact. Absent fields are left undefined so the
  * ContextManager keeps its own default for them.
@@ -349,12 +349,51 @@ function adjustPrefixEndToPreserveAPIInvariants(messages: Message[], endIndex: n
   }
 }
 
+/** What a positional cut carries over, and where the model can read the rest. */
+export interface CutOptions {
+  /** Messages the cut must not lose, mapped to the form they keep (history-cut.ts). */
+  keep?: ReadonlyMap<Message, Message>;
+  transcriptPath?: string;
+}
+
+/** Replace messages[start, end) with a note, except for the ones the cut must keep. */
+function removeSpan(
+  messages: Message[],
+  start: number,
+  end: number,
+  { keep, transcriptPath }: CutOptions,
+): Message[] {
+  const note: Message = {
+    role: "user",
+    content:
+      "<system-reminder>[Earlier messages were removed here to fit the context window." +
+      (transcriptPath ? ` Read the full transcript if you need them: ${transcriptPath}` : "") +
+      "]</system-reminder>",
+  };
+  const keptForm = (message: Message): Message => keep?.get(message) ?? message;
+  const span = messages.slice(start, end);
+  // An earlier cut's note is not content: replacing it alone changes nothing.
+  const removes = span.some((message) => !keep?.has(message) && message.content !== note.content);
+  if (!removes && messages.every((message) => keptForm(message) === message)) return messages;
+  return [
+    ...messages.slice(0, start).map(keptForm),
+    ...(removes ? [note] : []),
+    ...span.filter((message) => !removes || keep?.has(message)).map(keptForm),
+    ...messages.slice(end).map(keptForm),
+  ];
+}
+
 /**
  * Snip strategy: keep first N + last M messages, replace middle with a marker.
  * Less aggressive than windowCompact — preserves initial context AND recent history.
  * Protects tool pairs on both boundaries (tail start and kept-prefix end).
  */
-export function snipCompact(messages: Message[], keepFirstN = 3, keepLastM = 8): Message[] {
+export function snipCompact(
+  messages: Message[],
+  keepFirstN = 3,
+  keepLastM = 8,
+  options: CutOptions = {},
+): Message[] {
   if (messages.length <= keepFirstN + keepLastM + 1) return messages;
 
   // Adjust last-M boundary to preserve tool pairs
@@ -366,22 +405,19 @@ export function snipCompact(messages: Message[], keepFirstN = 3, keepLastM = 8):
 
   // A prefix tool call must not lose its result to the snipped middle.
   const firstEnd = adjustPrefixEndToPreserveAPIInvariants(messages, keepFirstN);
-  const snippedCount = lastStart - firstEnd;
-  const snipMarker: Message = {
-    role: "user",
-    content:
-      `<system-reminder>[${snippedCount} messages snipped to save context. ` +
-      `Use the transcript file to review details if needed.]</system-reminder>`,
-  };
-
-  return [...messages.slice(0, firstEnd), snipMarker, ...messages.slice(lastStart)];
+  return removeSpan(messages, firstEnd, lastStart, options);
 }
 
 /**
  * Window strategy: keep first message + last N messages.
  * Uses adjustIndexToPreserveAPIInvariants to avoid splitting tool pairs.
+ * With `options`, what must survive stays and a note marks the gap.
  */
-export function windowCompact(messages: Message[], keepLastN: number): Message[] {
+export function windowCompact(
+  messages: Message[],
+  keepLastN: number,
+  options?: CutOptions,
+): Message[] {
   if (messages.length <= keepLastN + 1) return messages;
 
   let startIndex = messages.length - keepLastN;
@@ -389,7 +425,9 @@ export function windowCompact(messages: Message[], keepLastN: number): Message[]
 
   // Always keep first message (system context / user's initial prompt)
   if (startIndex <= 1) return messages;
-  return [messages[0], ...messages.slice(startIndex)];
+  return options
+    ? removeSpan(messages, 1, startIndex, options)
+    : [messages[0], ...messages.slice(startIndex)];
 }
 
 /**
@@ -862,9 +900,9 @@ const SUMMARY_SECTION_LIST =
 export function buildSummarizationPrompt(
   messagesToSummarize: Message[],
   priorSummary?: string,
-  options: { maxTextChars?: number } = {},
+  options: { maxTextChars?: number; maxInputTokens?: number } = {},
 ): string {
-  const parts: string[] = [];
+  let parts: string[] = [];
   const maxTextChars = options.maxTextChars ?? 3_000;
 
   for (const msg of messagesToSummarize) {
@@ -882,6 +920,9 @@ export function buildSummarizationPrompt(
         }
       }
     }
+  }
+  if (options.maxInputTokens !== undefined) {
+    parts = fitSummaryEntries(parts, options.maxInputTokens - promptTokens(priorSummary ?? ""));
   }
 
   if (priorSummary) {
@@ -911,6 +952,27 @@ export function buildSummarizationPrompt(
     "\nConversation:\n\n" +
     parts.join("\n")
   );
+}
+
+const promptTokens = (text: string): number => estimateTokens([{ role: "user", content: text }]);
+
+/** Bound a summary request: keep how the work began and, mostly, where it stands now. */
+function fitSummaryEntries(entries: string[], maxTokens: number): string[] {
+  const sizes = entries.map(promptTokens);
+  let left = maxTokens - sizes.reduce((total, size) => total + size, 0);
+  if (left >= 0) return entries;
+  let start = 0;
+  for (let used = 0; start < entries.length; start++) {
+    used += sizes[start]!;
+    if (used > maxTokens / 4) break;
+  }
+  let end = start;
+  while (end < entries.length && left < 0) left += sizes[end++]!;
+  return [
+    ...entries.slice(0, start),
+    `[${end - start} entries left out to fit this request]`,
+    ...entries.slice(end),
+  ];
 }
 
 /** Text of a scalar or structured tool result, with media named rather than dropped. */
@@ -1133,6 +1195,10 @@ export function buildContextPackagePrompt(
 const ANCHORED_OPEN = "<anchored-summary>";
 const ANCHORED_CLOSE = "</anchored-summary>";
 
+export function isAnchoredSummary(message: Message): boolean {
+  return extractAnchoredSummary([message]) !== undefined;
+}
+
 export function extractAnchoredSummary(messages: Message[]): string | undefined {
   for (let i = messages.length - 1; i >= 0; i--) {
     const msg = messages[i];
@@ -1248,36 +1314,21 @@ export function groupMessagesByApiRound(messages: Message[]): Message[][] {
 }
 
 /**
- * Drop the oldest API rounds from messages, preserving tool pairs.
- * Used for progressive prompt-too-long recovery.
+ * Drop the oldest `share` of the API rounds, for progressive prompt-too-long
+ * recovery. What precedes the first model reply (instructions, run context) and
+ * the last round always stay.
  */
-export function dropOldestRounds(messages: Message[], roundsToDrop: number): Message[] {
+export function dropOldestRounds(
+  messages: Message[],
+  share: number,
+  options: CutOptions = {},
+): Message[] {
   const groups = groupMessagesByApiRound(messages);
-  if (groups.length <= roundsToDrop + 1) {
-    // Can't drop that many — keep at least the last group
-    return groups[groups.length - 1];
-  }
-
-  const kept = groups.slice(roundsToDrop).flat();
-
-  // Ensure tool pair safety
-  const safeStart = adjustIndexToPreserveAPIInvariants(
-    kept,
-    0, // already sliced, just validate from start
-  );
-
-  const result = kept.slice(safeStart);
-
-  // If first message is assistant, prepend synthetic user message
-  if (result.length > 0 && result[0].role === "assistant") {
-    result.unshift({
-      role: "user",
-      content:
-        "<system-reminder>Earlier conversation context was removed to fit within the context window. Continue from the assistant's response below.</system-reminder>",
-    });
-  }
-
-  return result;
+  const preamble = groups[0]?.[0]?.role === "assistant" ? 0 : 1;
+  const dropped = Math.ceil(Math.max(0, groups.length - preamble - 1) * share);
+  const start = groups.slice(0, preamble).flat().length;
+  const end = start + groups.slice(preamble, preamble + dropped).flat().length;
+  return removeSpan(messages, start, adjustIndexToPreserveAPIInvariants(messages, end), options);
 }
 
 // ─── Post-Compaction: Lightweight File Path Extraction ──────────────

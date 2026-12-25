@@ -1,3 +1,4 @@
+import { removesHistory } from "@cjhyy/code-shell-core/session-v2";
 import type { SessionItem, SessionTurn } from "@cjhyy/code-shell-core/session-v2";
 import type { PhoneMessageKey, PhoneTranslate } from "./phone-messages";
 import type { WorkSelection } from "./work-session-state";
@@ -83,6 +84,8 @@ const labels: Partial<Record<SessionItem["type"], PhoneMessageKey>> = {
 
 /** One line per item: its kind and the name the protocol gives it. */
 export function itemTitle(item: SessionItem, t: PhoneTranslate) {
+  if (item.type === "contextCompaction" && item.boundary === "compact")
+    return t(removesHistory(item.strategy) ? "workRemoved" : "workCompacted");
   const label = labels[item.type];
   const name =
     item.type === "commandExecution"
