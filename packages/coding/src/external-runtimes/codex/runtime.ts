@@ -41,11 +41,13 @@ import {
 
 /** A thread/start or turn/start that hangs is worse than one that fails. */
 const CRITICAL_RPC_TIMEOUT_MS = 60_000;
-// Only the Responses transport can distinguish a silent socket from a long
-// tool, approval or reasoning turn. Codex retries that request within the
-// accepted turn; never replay turn/start on a timer.
-const STREAM_IDLE_TIMEOUT_MS = 60_000;
-const STREAM_PROVIDER = "codeshell-openai";
+/**
+ * Provider ID an earlier build bound its new threads to. Codex saves the ID
+ * with the thread and refuses to resume without a definition of it, so those
+ * threads still need one. Never start a thread with a private ID: `codex exec`,
+ * a terminal and other Codex clients cannot open it.
+ */
+const EARLIER_THREAD_PROVIDER = "codeshell-openai";
 /** Interrupt is a fail-safe; an unbounded wait silently defeats it. */
 const INTERRUPT_TIMEOUT_MS = 10_000;
 /**
@@ -439,7 +441,7 @@ export class CodexRuntime {
             : undefined,
       };
     }
-    const { config, modelProvider } = await this.threadConfig(initialized);
+    const config = await this.threadConfig(initialized);
 
     assertLaunchCurrent?.();
     const resumeId = this.options.resumeRuntimeSessionId;
@@ -457,7 +459,6 @@ export class CodexRuntime {
           ...(this.options.sandbox ? { sandbox: this.options.sandbox } : {}),
           ...(this.options.approvalPolicy ? { approvalPolicy: this.options.approvalPolicy } : {}),
           ...(config ? { config } : {}),
-          ...(modelProvider ? { modelProvider } : {}),
           ...(this.options.disableNativeTools && !resumeId ? { environments: [] } : {}),
           ...(this.options.developerInstructions
             ? { developerInstructions: this.options.developerInstructions }
@@ -536,10 +537,7 @@ export class CodexRuntime {
     });
   }
 
-  private async threadConfig(initialized: unknown): Promise<{
-    config?: Record<string, unknown>;
-    modelProvider?: string;
-  }> {
+  private async threadConfig(initialized: unknown): Promise<Record<string, unknown> | undefined> {
     const userAgent = objectOf(initialized)?.userAgent;
     // initialize reports the CLI build version after its originator prefix,
     // independently of the clientInfo version supplied by CodeShell.
@@ -557,9 +555,9 @@ export class CodexRuntime {
       );
     }
 
-    // 0.177 supports thread-scoped provider configuration and pins the
-    // provider ID on resume. Leave older and unidentified servers alone.
-    if (!manager && !supports(177)) return {};
+    // Those threads come from 0.177 or newer, which pins the provider ID.
+    const registers = !!this.options.resumeRuntimeSessionId && !!version && supports(177);
+    if (!manager && !registers) return undefined;
     let config: Record<string, unknown> | undefined;
     try {
       const response = await this.client.request(
@@ -569,45 +567,27 @@ export class CodexRuntime {
       );
       config = objectOf(objectOf(response)?.config);
     } catch {
-      // Optional for transport tuning. Manager isolation still fails closed below.
+      // The registration below does not depend on it. Manager isolation still
+      // fails closed.
     }
     const overrides = manager ? this.nativeToolsDisabledConfig(config) : undefined;
     const providers = objectOf(config?.model_providers);
-    const env = this.options.client?.env ?? process.env;
-    const resume = !!this.options.resumeRuntimeSessionId;
-    if (
-      !version ||
-      !supports(177) ||
-      !providers ||
-      Object.hasOwn(providers, STREAM_PROVIDER) ||
-      (!resume &&
-        ((config?.model_provider != null && config.model_provider !== "openai") ||
-          config?.profile != null ||
-          config?.openai_base_url != null ||
-          env.OPENAI_BASE_URL))
-    ) {
-      return { config: overrides };
-    }
-    // The CLI rejects overrides of the reserved "openai" ID. Supply a
-    // separate entry for this thread only. Omit base_url and credentials:
-    // Codex selects the endpoint for the signed-in account itself. Never
-    // copy values from config/read (it can contain tokens). On resume only
-    // register the entry: the saved ID wins, including for legacy threads.
+    if (!registers || (providers && Object.hasOwn(providers, EARLIER_THREAD_PROVIDER)))
+      return overrides;
+    // Register the entry only: the saved ID decides which threads use it. Omit
+    // base_url and credentials: Codex selects the endpoint for the signed-in
+    // account itself. Never copy values from config/read (it can contain tokens).
     return {
-      ...(!resume && { modelProvider: STREAM_PROVIDER }),
-      config: {
-        ...overrides,
-        [`model_providers.${STREAM_PROVIDER}`]: {
-          name: "OpenAI",
-          wire_api: "responses",
-          requires_openai_auth: true,
-          supports_websockets: true,
-          http_headers: { version: version.slice(1).join(".") },
-          env_http_headers: {
-            "OpenAI-Organization": "OPENAI_ORGANIZATION",
-            "OpenAI-Project": "OPENAI_PROJECT",
-          },
-          stream_idle_timeout_ms: STREAM_IDLE_TIMEOUT_MS,
+      ...overrides,
+      [`model_providers.${EARLIER_THREAD_PROVIDER}`]: {
+        name: "OpenAI",
+        wire_api: "responses",
+        requires_openai_auth: true,
+        supports_websockets: true,
+        http_headers: { version: version.slice(1).join(".") },
+        env_http_headers: {
+          "OpenAI-Organization": "OPENAI_ORGANIZATION",
+          "OpenAI-Project": "OPENAI_PROJECT",
         },
       },
     };
