@@ -12,17 +12,25 @@ function readSectionFile(name: string): string {
   return readFileSync(new URL(`./sections/${name}.md`, import.meta.url), "utf-8");
 }
 
-const controlSurfaces = readSectionFile("control-surfaces").trim();
+// Full access changes confirmation policy only. Window targeting, untrusted
+// page content and the manual takeover protocol still apply in every mode.
+const operationalGuidance: Readonly<Record<string, string>> = {
+  "control-surfaces": readSectionFile("control-surfaces").trim(),
+  browser: readSectionFile("browser").trim(),
+};
 
 const BUILTIN_SECTIONS: Record<string, string> = {
   "harness-base": readSectionFile("harness-base"),
   base: readSectionFile("base"),
   orchestration: readSectionFile("orchestration"),
-  "control-surfaces": controlSurfaces,
+  "control-surfaces": [
+    operationalGuidance["control-surfaces"],
+    readSectionFile("control-confirmations").trim(),
+  ].join("\n\n"),
   // Presets list "control-surfaces" separately so it is not dropped with the
   // built-in browser: computer control and the confirmation rules also apply to
   // the user's own apps when the built-in browser is off.
-  browser: readSectionFile("browser").trim(),
+  browser: [operationalGuidance.browser, readSectionFile("browser-login").trim()].join("\n"),
   tone: readSectionFile("tone"),
   "context-notes": readSectionFile("context-notes"),
 };
@@ -31,11 +39,16 @@ const BUILTIN_SECTIONS: Record<string, string> = {
  * Read a named prompt section. Returns the trimmed markdown content.
  * Contributed (module) sections win over built-ins; throws on unknown names.
  */
-export function loadSection(name: string, sections?: Readonly<Record<string, string>>): string {
+export function loadSection(
+  name: string,
+  sections?: Readonly<Record<string, string>>,
+  options?: { fullAccess?: boolean },
+): string {
   const contributed = sections?.[name];
   if (contributed !== undefined) return contributed.trim();
 
-  const builtin = BUILTIN_SECTIONS[name];
+  const builtin =
+    (options?.fullAccess ? operationalGuidance[name] : undefined) ?? BUILTIN_SECTIONS[name];
   if (builtin !== undefined) return builtin.trim();
 
   const available = Object.keys(BUILTIN_SECTIONS).join(", ");

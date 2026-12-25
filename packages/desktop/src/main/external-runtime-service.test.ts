@@ -5918,6 +5918,30 @@ describe("ExternalRuntimeService", () => {
     expect(session.listTools()).toEqual([]);
   });
 
+  test.each(["codex", "claude-code"] as const)(
+    "%s uses the effective access mode for browser confirmations across restarts",
+    async (kind) => {
+      const svc = service({ external_agent_runtime: true, external_host_tools: true });
+      try {
+        const full = { ...request, kind, permissionMode: "bypassPermissions" as const };
+        await svc.ensure(full);
+        const guidance = starts.at(-1)!.developerInstructions;
+        expect(guidance).toContain("browser_tab_search");
+        expect(guidance).toContain("but it never authorizes one");
+        expect(guidance).not.toContain("Hand the control to the user");
+        expect(guidance).not.toContain("Ask at the point of commitment");
+        await svc.ensure({ ...full, permissionMode: "default" });
+        expect(starts.at(-1)!.developerInstructions).toContain(loadSection("control-surfaces"));
+        await svc.ensure({ ...full, planMode: true });
+        const plan = starts.at(-1)!;
+        if ((plan.exposure as { toolNames: Set<string> }).toolNames.has("browser_navigate"))
+          expect(plan.developerInstructions).toContain(loadSection("control-surfaces"));
+      } finally {
+        await svc.stopAll();
+      }
+    },
+  );
+
   test("uses the reviewed allowlist when host tools are enabled", async () => {
     const svc = service({ external_agent_runtime: true, external_host_tools: true });
     await svc.start(request);

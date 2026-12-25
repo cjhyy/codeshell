@@ -237,6 +237,7 @@ export function resolveAgentPreset(name?: string): AgentPreset {
 const TOOL_GATED_SECTIONS = deriveToolGatedPromptSections();
 
 export interface BuildPresetSystemPromptOptions {
+  fullAccess?: boolean;
   activeToolNames?: readonly string[];
   platform?: NodeJS.Platform;
   promptSections?: Readonly<Record<string, string>>;
@@ -295,7 +296,7 @@ export function buildPresetSystemPromptWithSections(
   }
   const parts = sections.map((name) => ({
     name: `preset:${name}`,
-    text: loadSection(name, options.promptSections),
+    text: loadSection(name, options.promptSections, options),
   }));
   const shell = platformShellGuidance(options.platform ?? process.platform);
   // Empty configured parts still occupy their original separator positions.

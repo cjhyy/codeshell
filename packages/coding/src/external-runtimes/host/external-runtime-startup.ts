@@ -545,6 +545,7 @@ export abstract class ExternalRuntimeStartup extends ExternalRuntimeSessionOwner
             .catch(() => null)
         : null;
     const developerInstructions = composeExternalRuntimeInstructions({
+      fullAccess,
       runtime: descriptor,
       tools: exposure.toolNames,
       mimiInstructions: this.deps.mimi?.work.instructions(mimiTools),

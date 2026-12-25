@@ -102,6 +102,18 @@ function text(request: HeadRequest): string {
   return JSON.stringify(request.messages);
 }
 
+test("a resumed Session uses the current permission mode for action confirmations", async () => {
+  const value = engine(workspace());
+  const sessionId = "access-switch";
+  for (const mode of ["default", "bypassPermissions", "acceptEdits"] as const) {
+    value.setPermissionMode(mode);
+    expect((await value.run("continue", { sessionId })).reason).toBe("completed");
+    const prompt = requests.at(-1)!.systemPrompt;
+    expect(prompt).toContain("browser_tab_search");
+    expect(prompt.includes("Hand the control to the user")).toBe(mode !== "bypassPermissions");
+  }
+});
+
 test("new Sessions of one preset send an identical head and cache key whatever their task text", async () => {
   const root = workspace();
   const value = engine(root);
