@@ -181,7 +181,11 @@ so the character follows the request itself.
 What it costs:
 
 - A batch whose caller set no `delay_ms` gets 300 ms between its steps, and only
-  while she is on stage. A `delay_ms` from the model is never changed.
+  while she is on stage. The pauses of one batch add up to at most 3 s, because
+  the driver ends a batch after 60 s. A `delay_ms` from the model is never
+  changed.
+- A stop ends what has not been sent yet. A batch already with the driver runs
+  to its end, pauses included.
 - The first step of a batch, or a single action, waits until she is there. Such
   a trip takes at most 0.48 s, and the wait ends after 0.9 s in any case.
 

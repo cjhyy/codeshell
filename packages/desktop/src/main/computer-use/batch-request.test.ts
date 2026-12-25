@@ -34,6 +34,14 @@ describe("a batch on its way to the driver", () => {
     expect(pacedBatch(single, 300)).toBeUndefined();
   });
 
+  test("a long batch shares a bounded pause: the driver ends a batch after 60 s", () => {
+    const pause = (count: number) =>
+      (pacedBatch(batch({ steps: Array(count).fill(click) }), 300) as any).params.arguments
+        .delay_ms;
+    expect(pause(11)).toBe(300);
+    expect(pause(64)).toBe(47);
+  });
+
   test("gets only a pause the driver says it can make: it refuses arguments it does not know", () => {
     const listed = (properties: object, name = "run_steps") => ({
       jsonrpc: "2.0",

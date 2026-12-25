@@ -7,6 +7,9 @@ type JsonRecord = Record<string, unknown>;
 /** Between two actions of a batch whose caller set no pause of its own: time
  * to follow each of them. */
 const STEP_PAUSE_MS = 300;
+/** All pauses of one batch together. The driver ends a batch after 60 s, and a
+ * stop reaches only what was not sent yet, so a long batch pauses less. */
+const BATCH_PAUSE_MS = 3_000;
 const NO_POINTER =
   "were performed by CodeShell's on-screen character only: the app received no pointer movement, so nothing was hovered or pressed";
 
@@ -47,8 +50,10 @@ export function declaredStepPause(toolList: unknown): number | undefined {
 export function pacedBatch(request: unknown, pauseMs: number): JsonRecord | undefined {
   const batch = pauseMs > 0 ? batchOf(request) : undefined;
   if (!batch || batch.args.delay_ms !== undefined) return;
-  if ((batchSteps(batch.args)?.length ?? 0) < 2) return;
-  return batch.withArguments({ ...batch.args, delay_ms: pauseMs });
+  const count = batchSteps(batch.args)?.length ?? 0;
+  if (count < 2) return;
+  const delay_ms = Math.min(pauseMs, Math.floor(BATCH_PAUSE_MS / (count - 1)));
+  return batch.withArguments({ ...batch.args, delay_ms });
 }
 
 /** A move of the agent's own cursor. A desktop target is the user's pointer. */
