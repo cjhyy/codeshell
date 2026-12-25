@@ -479,9 +479,16 @@ describe("SessionOutcomeDeriver", () => {
       "done",
     );
     expect(text(said("working on it"), complete({ text: "  " }))).toBeUndefined();
-    expect(text(complete({ reason: "model_error", text: undefined }))).toBe(
-      "这个 Session 本轮执行失败，请在桌面端查看详情后重试。",
+    const failed = "这个 Session 本轮执行失败，请在桌面端查看详情后重试。";
+    expect(text(complete({ reason: "model_error", text: undefined }))).toBe(failed);
+    // A reply that broke off never passes for the whole answer.
+    expect(text(complete({ reason: "model_error", text: "改到一半" }))).toBe(
+      `改到一半\n\n${failed}`,
     );
+    expect(text(complete({ reason: "aborted_streaming", text: "改到一半" }))).toBe(
+      "改到一半\n\n这个 Session 本轮已停止。你可以发送新消息继续。",
+    );
+    expect(text(complete({ reason: "max_turns", text: "改了三处" }))).toBe("改了三处");
     expect(forwardedReplyText({ reason: "completed", text: " 改好了 " }, "earlier")).toBe("改好了");
   });
 
