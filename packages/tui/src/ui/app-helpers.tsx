@@ -206,6 +206,9 @@ export function friendlyReason(reason: string): string {
 export function friendlyError(msg: string): string {
   const m = msg.toLowerCase();
   if (m.includes("aborted") || m.includes("abort")) return "已中断";
+  if (m.includes("ran past its time limit")) {
+    return "这次回复太长,没能在时限内写完 — 可以让它接着写,或要求写短一些";
+  }
   if (m.includes("401") || m.includes("unauthorized") || m.includes("invalid api key")) {
     return "API key 无效或已过期 — 检查 /providers";
   }

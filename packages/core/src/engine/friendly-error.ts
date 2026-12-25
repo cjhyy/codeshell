@@ -23,6 +23,10 @@ interface Rule {
 
 const RULES: Rule[] = [
   {
+    test: /^The reply ran past its time limit\.$/,
+    suggestion: "Ask it to continue from where it stopped, or ask for a shorter reply.",
+  },
+  {
     test: /^Model request boundary validation failed \(custody\)$/,
     message: () =>
       "The Host could not securely sign this Session. This attempt was stopped before sending.",

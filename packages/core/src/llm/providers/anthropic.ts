@@ -17,6 +17,8 @@ import { logger } from "../../logging/logger.js";
 import { countTokens } from "../token-counter.js";
 import { capabilitiesForConfig, type Capability } from "../capabilities/index.js";
 import { resolveApiKey, resolveHeaders } from "../provider-auth.js";
+import { noteInterruption } from "../request-timing.js";
+import { idleLimitedFetch, StreamIdleTimeoutError } from "../stream-watchdog.js";
 import { stripVisionFromHistory } from "../strip-vision.js";
 import {
   anthropicMessagesEndpoint,
@@ -98,7 +100,7 @@ export class AnthropicClient extends LLMClientBase {
           ? { baseURL: endpoint?.baseURL ?? this.config.baseUrl }
           : {}),
         ...(Object.keys(headers).length > 0 ? { defaultHeaders: headers } : {}),
-        ...(this.fetch ? { fetch: this.fetch } : {}),
+        ...(this.fetch ? { fetch: idleLimitedFetch(this.fetch) } : {}),
         timeout: this.timeout,
       });
     }
@@ -235,7 +237,7 @@ export class AnthropicClient extends LLMClientBase {
         }
       : options;
     return this.withRetry(
-      async (requestSignal) => {
+      async (requestSignal, replyStarted) => {
         const messages = anthropicMessages(
           stripVisionFromHistory(options.messages, this.capability.supportsVision),
           options.promptCache,
@@ -260,7 +262,13 @@ export class AnthropicClient extends LLMClientBase {
         try {
           const response =
             options.stream && options.onChunk
-              ? await this.streamMessage(streamOptions, messages, tools, requestSignal)
+              ? await this.streamMessage(
+                  streamOptions,
+                  messages,
+                  tools,
+                  requestSignal,
+                  replyStarted,
+                )
               : await this.nonStreamMessage(options, messages, tools, requestSignal);
           recordModelTraceAttemptResult(response);
           span.end({
@@ -339,6 +347,7 @@ export class AnthropicClient extends LLMClientBase {
     messages: Anthropic.MessageParam[],
     tools?: Anthropic.Tool[],
     requestSignal?: AbortSignal,
+    replyStarted?: () => void,
   ): Promise<LLMResponse> {
     try {
       const reasoning = options.reasoning ?? this.config.reasoning;
@@ -373,6 +382,7 @@ export class AnthropicClient extends LLMClientBase {
       let currentToolName = "";
       let currentToolId = "";
       stream.on("streamEvent", (_event, snapshot) => {
+        replyStarted?.();
         this.recordAttemptUsage(tokenUsageFromAnthropic(snapshot.usage), options);
       });
 
@@ -452,6 +462,11 @@ export class AnthropicClient extends LLMClientBase {
 
       return this.processResponse(finalMessage, usage);
     } catch (err) {
+      const cause = err instanceof Error ? err.cause : undefined;
+      if (cause instanceof StreamIdleTimeoutError) {
+        noteInterruption("idle");
+        throw cause;
+      }
       this.handleApiError(err);
       throw err;
     }

@@ -463,7 +463,7 @@ export class OpenAIClient extends LLMClientBase {
         }
       : options;
     return this.withRetry(
-      async (requestSignal) => {
+      async (requestSignal, replyStarted) => {
         // requestSignal = caller's cancel signal composed with a per-request
         // hard deadline (withRetry). Hand it to the SDK so a wedged socket is
         // torn down instead of hanging for tens of minutes.
@@ -532,7 +532,14 @@ export class OpenAIClient extends LLMClientBase {
         try {
           const response =
             options.stream && options.onChunk
-              ? await this.streamMessage(streamOptions, messages, tools, reasoning, requestSignal)
+              ? await this.streamMessage(
+                  streamOptions,
+                  messages,
+                  tools,
+                  reasoning,
+                  requestSignal,
+                  replyStarted,
+                )
               : await this.nonStreamMessage(options, messages, tools, reasoning, requestSignal);
           if (cachePlan && !requestSignal?.aborted && (response.usage?.promptTokens ?? 0) > 0) {
             history.commit(cachePlan);
@@ -628,7 +635,7 @@ export class OpenAIClient extends LLMClientBase {
     };
     let emitted = false;
     return this.withRetry(
-      async (signal) => {
+      async (signal, replyStarted) => {
         try {
           const invoke = { logicalCallId: options.requestBoundaryId };
           const requestOptions = {
@@ -649,6 +656,7 @@ export class OpenAIClient extends LLMClientBase {
             await runStreamWithWatchdog<ResponseStreamEvent>(stream, {
               signal,
               onChunk: (event) => {
+                replyStarted?.();
                 if ("sequence_number" in event && typeof event.sequence_number === "number") {
                   if (event.sequence_number <= sequence) return "";
                   sequence = event.sequence_number;
@@ -958,6 +966,7 @@ export class OpenAIClient extends LLMClientBase {
     tools?: OpenAI.ChatCompletionTool[],
     reasoning?: ReasoningSetting,
     requestSignal?: AbortSignal,
+    replyStarted?: () => void,
   ): Promise<LLMResponse> {
     const sdkSignal = requestSignal ?? options.signal;
     try {
@@ -1003,6 +1012,7 @@ export class OpenAIClient extends LLMClientBase {
 
       const requestId = (stream as any).request_id;
       const handleChunk = (chunk: any): string => {
+        replyStarted?.();
         // Capture usage from the final chunk
         if ((chunk as any).usage) {
           streamUsage = (chunk as any).usage;
@@ -1133,8 +1143,8 @@ export class OpenAIClient extends LLMClientBase {
       await runStreamWithWatchdog(stream, {
         // Idle watchdog is now ON by default (see STREAM_WATCHDOG_CONFIG) — it
         // catches a stream that connects then stalls mid-generation; the
-        // per-request deadline (sdkSignal) catches connect/first-byte hangs.
-        idleTimeoutMs: STREAM_WATCHDOG_CONFIG.idleTimeoutMs,
+        // per-request deadline (sdkSignal) catches connect/first-byte hangs,
+        // and with the watchdog off bounds the whole reply.
         requestId,
         onChunk: handleChunk,
         signal: sdkSignal,

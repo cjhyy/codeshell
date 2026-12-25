@@ -221,7 +221,7 @@ Opt out at startup with `CODESHELL_FULLSCREEN=0|false|off`, or toggle at runtime
 
 ### Stream idle watchdog (on by default)
 
-The OpenAI-compatible provider aborts any LLM stream idle for `CODESHELL_STREAM_IDLE_TIMEOUT_MS` ms (default `90000`) without a chunk, then retries via the existing `withRetry` policy, capped by `CODESHELL_STREAM_WATCHDOG_RETRIES` (default `2`). This bounds upstream hangs at ~90 s instead of indefinitely. Set `CODESHELL_ENABLE_STREAM_WATCHDOG=0` to opt out. User-initiated aborts (Esc / Ctrl+C) are never retried.
+Every provider aborts an LLM stream that stays idle for `CODESHELL_STREAM_IDLE_TIMEOUT_MS` ms (default `90000`), then retries via the existing `withRetry` policy, capped by `CODESHELL_STREAM_WATCHDOG_RETRIES` (default `2`). This bounds upstream hangs at ~90 s instead of indefinitely. A reply that keeps arriving is never cut for being long. Set `CODESHELL_ENABLE_STREAM_WATCHDOG=0` to opt out; a request then has a fixed limit for its whole reply (4 minutes by default). User-initiated aborts (Esc / Ctrl+C) are never retried.
 
 ---
 
