@@ -139,7 +139,7 @@ describe("usePendingNotices", () => {
     await hook.unmount();
   });
 
-  test("a Panel row keeps nothing of the login, and opening it only asks Main by id", async () => {
+  test("a Panel row keeps nothing of the login or the file, and opening it only asks Main by id", async () => {
     main.state.panels = [
       {
         id: "p1",
@@ -151,10 +151,12 @@ describe("usePendingNotices", () => {
         presented: false,
       },
       { id: "p2", kind: "approve-everything", appTitle: "Bad" },
+      { id: "p3", kind: "open-file", appTitle: "Docs", path: "/repo/setup.sh", presented: false },
     ];
     const hook = await renderHook(() => usePendingNotices());
     expect(hook.result.current.panelConfirmations).toEqual([
       { id: "p1", kind: "saved-login", appTitle: "Mimi", presented: false },
+      { id: "p3", kind: "open-file", appTitle: "Docs", presented: false },
     ]);
     await act(async () => {
       hook.result.current.revealPanelConfirmation("p1");

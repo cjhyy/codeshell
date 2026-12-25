@@ -184,7 +184,7 @@ for implementation and validation details.
 | `agent.submitPrompt`      | Immediately queues work in the bound, idle session and renders `displayText` (or `prompt`) as an app-attributed user message; requires `context.session`.                                                                                                            |
 | `agent.task`              | Starts, lists, reads, and cancels bounded AI Tasks owned by this app and project. Each Task uses a fresh process-local Session with no current-chat history; results return to the Panel instead of the conversation.                                                |
 | `workspace.info`          | Reads safe workspace metadata and the current Git branch.                                                                                                                                                                                                            |
-| `workspace.read`          | Lists and reads allowlisted repository text/data files; requires `context.workspace`.                                                                                                                                                                                |
+| `workspace.read`          | Lists and reads allowlisted repository text/data files, and opens a project file with its default app or shows it in its folder; requires `context.workspace`.                                                                                                       |
 | `workspace.write`         | Atomically writes allowlisted repository text/data files and can export the Panel's print view to a project-local PDF, with optimistic concurrency; requires `context.workspace`.                                                                                    |
 | `resources`               | Scoped immutable binary resources, bounded upload/read and verified materialize/capture. Requires `context.workspace` and a trusted project; direct tool hand-off also requires `process`.                                                                           |
 | `credentials.connections` | Public configured connection metadata and readiness; selected secrets are sealed to an approved process or task, never returned to the Guest. Requires `context.workspace`; hand-off also requires `process`.                                                        |
@@ -200,6 +200,11 @@ binary files, invalid UTF-8, control characters, Windows device names, and path
 segments ending in a dot or space. Existing-file writes require the revision or
 modification timestamp returned by the preceding read; blind overwrites are
 rejected.
+
+On Desktop, `workspace.openPath` opens plain documents, pictures, audio and video
+at once. Any other type, such as a script, a program, a web page or an SVG, opens
+only after the person agrees in a dialog that names the file. The call returns
+`false` when they decline, and `methodLimits` leaves 30 minutes for the answer.
 
 CodeShell 0.9.36+ holds a cross-process lock from the revision check through
 publication for Desktop and Server workspace writes, including Desktop PDF
