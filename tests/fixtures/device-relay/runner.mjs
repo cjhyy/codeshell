@@ -3,6 +3,7 @@ import { authRefusalAcceptance } from "./auth-refusal.mjs";
 import { pairingAcceptance } from "./pairing.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { readFile, writeFile, mkdir } from "node:fs/promises";
 import { Agent, createServer, request } from "node:http";
@@ -235,12 +236,61 @@ try {
   host.revokeDevice(paired.device.id);
   await firstClosed;
   assert.equal((await exchange(second, { type: "room.projects" })).type, "test.dispatched");
+  // A large file crosses the relay in chunks and survives the loss of the connection.
+  const largeFile = randomBytes(3 * 1024 * 1024 + 17);
+  const beginLarge = (viewerId) => {
+    const key = { hostId: "h", projectId: "p", sessionId: "s", inputId: "i", operationId: "i" };
+    const file = { clientId: "large", name: "large.zip", mime: "application/zip" };
+    const [begun] = uploads.beginForInput(
+      pairedTwo.device.id,
+      { ...key, viewerId },
+      [{ ...file, size: largeFile.length }],
+      true,
+    );
+    return begun;
+  };
+  const putLarge = async (putUrl, range, body = Buffer.alloc(0), headers = {}) => {
+    const response = await http(putUrl, {
+      method: "PUT",
+      headers: {
+        Cookie: cookie,
+        "Content-Type": "application/zip",
+        "Content-Length": String(body.length),
+        "Content-Range": `bytes ${range}/${largeFile.length}`,
+        ...headers,
+      },
+      body,
+    });
+    const { status } = response;
+    return { status, ...(status === 200 && JSON.parse(response.body.toString())) };
+  };
+  const chunkBytes = 1024 * 1024;
+  const beforeLoss = beginLarge("before");
+  // Commands are answered while a chunk is on its way.
+  const [firstChunk, during] = await Promise.all([
+    putLarge(beforeLoss.putUrl, `0-${chunkBytes - 1}`, largeFile.subarray(0, chunkBytes)),
+    exchange(second, { type: "room.projects" }),
+  ]);
+  assert.equal(during.type, "test.dispatched");
+  assert.deepEqual(firstChunk, { status: 200, received: chunkBytes, complete: false });
   const secondClosed = once(second, "close");
   const records = relay.records.length;
   relay.current.ws.terminate();
   await secondClosed;
   await until(() => relay.records.length > records && relay.current.ready);
-  assert.equal(dispatched, 3); // Reconnect did not replay any phone action.
+  const afterLoss = beginLarge("after");
+  assert.equal(afterLoss.receivedBytes, chunkBytes);
+  assert.equal((await putLarge(beforeLoss.putUrl, "*")).status, 404);
+  for (let start = chunkBytes; start < largeFile.length; start += chunkBytes) {
+    const part = largeFile.subarray(start, start + chunkBytes);
+    const range = `${start}-${start + part.length - 1}`;
+    assert.equal((await putLarge(afterLoss.putUrl, range, part)).received, start + part.length);
+  }
+  const verified = await putLarge(afterLoss.putUrl, "*", undefined, {
+    "X-Content-SHA256": createHash("sha256").update(largeFile).digest("hex"),
+  });
+  assert.deepEqual(verified, { status: 200, received: largeFile.length, complete: true });
+  assert.equal(dispatched, 4); // Reconnect did not replay any phone action.
   const rotating = await phone({ Cookie: cookie });
   await once(rotating, "open");
   assert.equal(
@@ -263,7 +313,7 @@ try {
   );
   host.broadcastRaw(JSON.stringify({ type: "fixture.forbidden-output" }));
   assert.equal((await rotationClosed)[0], 4407);
-  assert.equal(dispatched, 3);
+  assert.equal(dispatched, 4);
   assert.deepEqual(lateOutput, []);
   assert.equal((await http("/health", { headers: { Cookie: cookie } })).status, 401);
   const revalidated = await http("/health", {
@@ -283,7 +333,7 @@ try {
     "auth.ok",
   );
   assert.equal((await exchange(fresh, { type: "room.projects" })).type, "test.dispatched");
-  assert.equal(dispatched, 4);
+  assert.equal(dispatched, 5);
   fresh.close();
   // Stop the actual Host without manually closing the connector, then reuse
   // the exact port for a different service. Revoked authority must not survive.

@@ -473,3 +473,56 @@ test("a queued message being submitted is on screen once: as its transcript row,
   ]);
   expect(ids(view([]))).toEqual(["leaving", "next"]);
 });
+
+test("a message whose upload was interrupted keeps its key until its files change", async () => {
+  const draft = new MobileMessageDraft();
+  draft.edit("first");
+  draft.addAttachments([picture("one")]);
+  const interrupt = async () => {
+    const first = sending(draft);
+    first.input.onUploadPaused?.(first.id);
+    await first.fail();
+    return first;
+  };
+  const first = await interrupt();
+  // Nothing was submitted, so other words may go under the same key.
+  draft.edit("other words");
+  const second = await interrupt();
+  expect([second.id, second.input.resend]).toEqual([first.id, undefined]);
+  // The composer shows it, so nothing else does.
+  expect(draft.holds(first.id)).toBe(true);
+  draft.addAttachments([picture("two")]);
+  const third = sending(draft);
+  expect(third.id).not.toBe(first.id);
+  await third.fail();
+  expect(sending(draft).id).not.toBe(third.id);
+});
+
+test("an interrupted message that was on screen already comes back whole, under its key", async () => {
+  const draft = new MobileMessageDraft();
+  draft.edit("first");
+  draft.addAttachments([picture("one")]);
+  const first = sending(draft);
+  first.show();
+  first.input.onUploadPaused?.(first.id);
+  await first.fail();
+  expect([draft.text, draft.attachments.length, draft.holds(first.id)]).toEqual(["first", 1, true]);
+  const again = sending(draft);
+  expect(again.id).toBe(first.id);
+  again.show();
+  expect(draft.holds(first.id)).toBe(false);
+  // Another message written meanwhile never goes out under that key.
+  draft.edit("next");
+  again.input.onUploadPaused?.(first.id);
+  await again.fail();
+  const next = sending(draft);
+  expect(next.id).not.toBe(first.id);
+});
+
+test("closing the computer stops an upload", async () => {
+  const draft = new MobileMessageDraft();
+  draft.edit("first");
+  const { input } = sending(draft);
+  draft.dispose();
+  expect(input.cancelUpload?.aborted).toBe(true);
+});

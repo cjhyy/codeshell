@@ -30,7 +30,7 @@ import { serveMobile } from "./mobile-static.js";
 import { PairingTokenManager } from "./pairing.js";
 import type { AccessPasscode } from "./access-passcode.js";
 import type { TrustedDeviceStore } from "./trusted-device-store.js";
-import type { MobileServerEvent } from "./types.js";
+import type { MobileLargeUploads, MobileServerEvent } from "./types.js";
 import type { MobileViewerIdentity } from "./viewer-identity.js";
 import type { MobileUploadService } from "./mobile-upload-service.js";
 import { parseSocketCommand, workerFrameForSocket } from "./session-socket-frames.js";
@@ -140,6 +140,8 @@ export interface RemoteHostManagerOptions {
   roomRecovery?: boolean;
   nativeModelSelection?: boolean;
   fileAttachments?: boolean;
+  /** `uploads` takes resumable chunks up to these sizes. */
+  largeUploads?: MobileLargeUploads;
   /** The attached Host supports guarded, catalog-validated CLI room model changes. */
   ccRoomModelSelection?: boolean;
   /** room.create echoes its requestId on room.opened / room.error. */
@@ -903,6 +905,26 @@ export class RemoteHostManager extends EventEmitter {
     };
   }
 
+  /** What this Host offers one device; absent when it offers nothing beyond the basics. */
+  private capabilities(deviceId: string) {
+    const { opts } = this;
+    const pushed = this.push && !opts.devices.isEphemeralDevice(deviceId);
+    const capabilities = {
+      ...(pushed && { mobilePush: { enabled: opts.devices.pushEnabled(deviceId) } }),
+      ...(opts.fileAttachments && { fileAttachments: 1 as const }),
+      ...(opts.largeUploads && { largeUploads: { ...opts.largeUploads } }),
+      ...(opts.composer && { composer: 1 as const }),
+      ...(opts.roomRecovery && { roomRecovery: 1 as const }),
+      ...(opts.nativeModelSelection && { nativeModelSelection: 1 as const }),
+      ...(opts.ccRoomModelSelection && { ccRoomModelSelection: 1 as const }),
+      ...(opts.roomCreate && { roomCreate: 1 as const }),
+      ...(this.turnQueueAdvertised && { turnQueue: 1 as const }),
+      ...(this.goalControlsEnabled && { goalControls: 1 as const }),
+      ...(this.externalGoalConsentEnabled && { externalGoalConsent: 1 as const }),
+    };
+    return Object.keys(capabilities).length ? { capabilities } : {};
+  }
+
   /**
    * Handle pairing/auth client events. Returns a server event for those two
    * cases (consumed inline by the WS layer) or `undefined` for events the
@@ -931,37 +953,7 @@ export class RemoteHostManager extends EventEmitter {
       return {
         type: "pair.ok",
         device,
-        ...(this.opts.fileAttachments ||
-        this.opts.composer ||
-        this.opts.roomRecovery ||
-        this.opts.nativeModelSelection ||
-        this.opts.ccRoomModelSelection ||
-        this.opts.roomCreate ||
-        this.turnQueueAdvertised ||
-        this.goalControlsEnabled ||
-        this.externalGoalConsentEnabled ||
-        (this.push && !this.opts.devices.isEphemeralDevice(device.id))
-          ? {
-              capabilities: {
-                ...(this.push && !this.opts.devices.isEphemeralDevice(device.id)
-                  ? {
-                      mobilePush: {
-                        enabled: this.opts.devices.pushEnabled(device.id),
-                      },
-                    }
-                  : {}),
-                ...(this.opts.fileAttachments ? { fileAttachments: 1 as const } : {}),
-                ...(this.opts.composer ? { composer: 1 as const } : {}),
-                ...(this.opts.roomRecovery ? { roomRecovery: 1 as const } : {}),
-                ...(this.opts.nativeModelSelection ? { nativeModelSelection: 1 as const } : {}),
-                ...(this.opts.ccRoomModelSelection ? { ccRoomModelSelection: 1 as const } : {}),
-                ...(this.opts.roomCreate ? { roomCreate: 1 as const } : {}),
-                ...(this.turnQueueAdvertised ? { turnQueue: 1 as const } : {}),
-                ...(this.goalControlsEnabled ? { goalControls: 1 as const } : {}),
-                ...(this.externalGoalConsentEnabled ? { externalGoalConsent: 1 as const } : {}),
-              },
-            }
-          : {}),
+        ...this.capabilities(device.id),
       };
     }
     if (event.type === "auth.device") {
@@ -985,37 +977,7 @@ export class RemoteHostManager extends EventEmitter {
         ...(this.sessionReadHostId && this.opts.sessionRead?.workAttachmentUploads
           ? { workAttachmentUploads: 1 }
           : {}),
-        ...(this.opts.fileAttachments ||
-        this.opts.composer ||
-        this.opts.roomRecovery ||
-        this.opts.nativeModelSelection ||
-        this.opts.ccRoomModelSelection ||
-        this.opts.roomCreate ||
-        this.turnQueueAdvertised ||
-        this.goalControlsEnabled ||
-        this.externalGoalConsentEnabled ||
-        (this.push && !this.opts.devices.isEphemeralDevice(device.id))
-          ? {
-              capabilities: {
-                ...(this.push && !this.opts.devices.isEphemeralDevice(device.id)
-                  ? {
-                      mobilePush: {
-                        enabled: this.opts.devices.pushEnabled(device.id),
-                      },
-                    }
-                  : {}),
-                ...(this.opts.fileAttachments ? { fileAttachments: 1 as const } : {}),
-                ...(this.opts.composer ? { composer: 1 as const } : {}),
-                ...(this.opts.roomRecovery ? { roomRecovery: 1 as const } : {}),
-                ...(this.opts.nativeModelSelection ? { nativeModelSelection: 1 as const } : {}),
-                ...(this.opts.ccRoomModelSelection ? { ccRoomModelSelection: 1 as const } : {}),
-                ...(this.opts.roomCreate ? { roomCreate: 1 as const } : {}),
-                ...(this.turnQueueAdvertised ? { turnQueue: 1 as const } : {}),
-                ...(this.goalControlsEnabled ? { goalControls: 1 as const } : {}),
-                ...(this.externalGoalConsentEnabled ? { externalGoalConsent: 1 as const } : {}),
-              },
-            }
-          : {}),
+        ...this.capabilities(device.id),
       };
     }
     return undefined;

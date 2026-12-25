@@ -12,6 +12,7 @@ import {
 } from "@cjhyy/code-shell-core/session-v2";
 import {
   isMobileImage,
+  mobileUploadErrorCode,
   parseMobileWorkSessionInput,
   type MobileUploadService,
   type MobileSessionInputFields,
@@ -95,7 +96,7 @@ export async function preparePhoneInputAttachments(
 ): Promise<MobileSessionReadReply> {
   const parsed = mobileInputAttachmentBatch.params.safeParse(request.params);
   if (!parsed.success) return { error: { code: -32602, message: "Invalid work attachment batch" } };
-  const { modelKey, nativeConnectionId, uploads, ...key } = parsed.data;
+  const { modelKey, nativeConnectionId, uploads, resumable, ...key } = parsed.data;
   const { viewerId, deviceId } = request;
   let authority: SelectedSessionInput;
   try {
@@ -122,12 +123,17 @@ export async function preparePhoneInputAttachments(
       uploads.some(({ mime }) => !isMobileImage(mime))
     )
       return { error: { code: -32602, message: externalInputImageOnlyMessage } };
-    const tickets = deps.uploads.beginForInput(deviceId, { ...key, viewerId }, uploads);
+    const tickets = deps.uploads.beginForInput(
+      deviceId,
+      { ...key, viewerId },
+      uploads,
+      resumable,
+    );
     return { result: tickets };
   } catch (error) {
     return {
       error: {
-        code: -32602,
+        code: mobileUploadErrorCode(error) ?? -32602,
         message: error instanceof Error ? error.message : "Upload unavailable",
       },
     };

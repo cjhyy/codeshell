@@ -45,7 +45,8 @@ function isAttachment(file: unknown): file is MobileAttachment {
   if (
     !boundedToken(file.clientId) ||
     !boundedToken(file.name) ||
-    !validMobileUpload(file.mime, file.size)
+    // The ticket it names was issued under its own limit.
+    !validMobileUpload(file.mime, file.size, true)
   )
     return false;
   return file.transport === "inline"

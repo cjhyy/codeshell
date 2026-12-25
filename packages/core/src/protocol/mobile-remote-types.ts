@@ -145,6 +145,8 @@ export type MobileGoalInput = { revision: string } & (
   | { action: "create" }
   | { action: "continue" | "replace"; expectedGoalId: string; expectedRevision: number }
 );
+/** Chunked, resumable phone uploads. A phone never assumes them for a Host that is silent. */
+export type MobileLargeUploads = { maxBytes: number; chunkBytes: number };
 export type MobileTurnModel = {
   id: string;
   revision: string;
@@ -223,6 +225,8 @@ export type MobileClientEvent =
       name: string;
       mime: string;
       size: number;
+      /** Only sent after the Host advertised `largeUploads`. */
+      resumable?: true;
     }
   | {
       type: "session.select";
@@ -510,6 +514,7 @@ export type MobileServerEvent =
         externalGoalConsent?: 1;
         /** room.create echoes requestId on its room.opened / room.error. */
         roomCreate?: 1;
+        largeUploads?: MobileLargeUploads;
       };
     }
   | { type: "auth.failed"; message: string }
@@ -544,6 +549,7 @@ export type MobileServerEvent =
         externalGoalConsent?: 1;
         /** room.create echoes requestId on its room.opened / room.error. */
         roomCreate?: 1;
+        largeUploads?: MobileLargeUploads;
       };
     }
   | { type: "pair.failed"; message: string }
@@ -583,8 +589,9 @@ export type MobileServerEvent =
       uploadId: string;
       putUrl: string;
       expiresAt: number;
+      receivedBytes?: number;
     }
-  | { type: "attachment.upload.failed"; clientId: string; message: string }
+  | { type: "attachment.upload.failed"; clientId: string; message: string; code?: number }
   | {
       type: "approval.request";
       approvalId: string;

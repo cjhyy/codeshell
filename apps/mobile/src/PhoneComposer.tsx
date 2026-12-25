@@ -7,7 +7,7 @@ import Feather from "@expo/vector-icons/Feather";
 import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { MOBILE_MAX_ATTACHMENTS } from "@codeshell/web/lib/mobileAttachments";
 import { pickPhoneAttachments } from "./attachment-picker";
-import type { MobileMessageDraft } from "./message-draft";
+import { megabytes, type MobileMessageDraft } from "./message-draft";
 import { colors, ui } from "./theme";
 import { ComposerBar, type ComposerAction } from "./ComposerBar";
 import { LostFiles, UnsentMessages } from "./UnsentMessages";
@@ -24,6 +24,7 @@ export function PhoneComposer({
   onPlugins,
   editable = true,
   attachments = true,
+  maxUploadBytes,
   placeholder,
   bottomInset,
   controls,
@@ -41,6 +42,8 @@ export function PhoneComposer({
   onPlugins?: () => void;
   editable?: boolean;
   attachments?: boolean;
+  /** Set while the connected computer takes larger files. */
+  maxUploadBytes?: number;
   placeholder: string;
   bottomInset: number;
   controls?: React.ReactNode;
@@ -70,12 +73,12 @@ export function PhoneComposer({
     setPicking(true);
     setError(undefined);
     try {
-      const files = await pickPhoneAttachments(kind, limit, t);
+      const files = await pickPhoneAttachments(kind, limit, t, maxUploadBytes);
       if (!mounted.current) {
         for (const file of files) file.dispose?.();
         return;
       }
-      draft.addAttachments(files, t);
+      draft.addAttachments(files, t, maxUploadBytes);
       onChange();
     } catch (cause) {
       if (mounted.current) setError(cause instanceof Error ? cause.message : t("attachmentRetry"));
@@ -206,7 +209,8 @@ export function PhoneComposer({
           {error}
         </Text>
       )}
-      {locked && (
+      {draft.upload && <UploadProgress draft={draft} />}
+      {locked && !draft.upload && (
         <Text accessibilityLiveRegion="polite" style={[ui.muted, styles.state]}>
           {t(
             draft.deliveryUncertain
@@ -262,6 +266,33 @@ export function PhoneComposer({
         </ScrollView>
       )}
     </ComposerBar>
+  );
+}
+
+function UploadProgress({ draft }: { draft: MobileMessageDraft }) {
+  const { t } = usePhoneLanguage();
+  const { sent, total, waiting } = draft.upload!;
+  const percent = total ? Math.floor((sent / total) * 100) : 0;
+  return (
+    <View style={ui.row}>
+      <Text accessibilityLiveRegion="polite" style={[ui.muted, styles.state, { flex: 1 }]}>
+        {waiting
+          ? t("uploadWaiting", { percent })
+          : t("uploadingFiles", {
+              percent,
+              sent: megabytes(sent),
+              total: Math.ceil(total / 1024 / 1024),
+            })}
+      </Text>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={t("cancelUpload")}
+        style={styles.remove}
+        onPress={() => draft.cancelUpload()}
+      >
+        <Feather name="x" size={18} color={colors.text} />
+      </Pressable>
+    </View>
   );
 }
 const styles = StyleSheet.create({

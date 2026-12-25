@@ -181,6 +181,7 @@ export class MobileRemoteOrchestrator {
         externalMirror.hasSession(id) ||
         isPersistedExternalRuntime(new SessionManager().readSessionState(id)),
       exists: (id) => !!new SessionManager().readSessionState(id),
+      uploading: (device, id) => deps.uploads.holdsInput(device, id),
       attachmentPath: requireRendererProjectEntryPath,
       modelKey: (id) => persistedExternalRuntimeModelKey(new SessionManager().readSessionState(id)),
       startRuntime: deps.startMobileRuntime,
@@ -352,7 +353,7 @@ export class MobileRemoteOrchestrator {
   releaseViewer(viewerId: string): void {
     workProposals(this.deps.remote).revoke(viewerId);
     this.deps.hostedRooms?.left(viewerId);
-    this.externalCommands.revoke(viewerId, true);
+    this.externalCommands.left(viewerId);
     // A disconnected tab cannot keep a mode-change card alive. A room that is
     // already running legitimately is not touched.
     this.deps.roomModes?.cancelRequester(mobileRoomModeRequesterKey(viewerId));
