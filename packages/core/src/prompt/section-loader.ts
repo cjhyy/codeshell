@@ -14,8 +14,9 @@ function readSectionFile(name: string): string {
 
 // Full access changes confirmation policy only. Window targeting, untrusted
 // page content and the manual takeover protocol still apply in every mode.
+const controlSurfaces = readSectionFile("control-surfaces").trim();
 const operationalGuidance: Readonly<Record<string, string>> = {
-  "control-surfaces": readSectionFile("control-surfaces").trim(),
+  "control-surfaces": [controlSurfaces, readSectionFile("control-approval").trim()].join("\n\n"),
   browser: readSectionFile("browser").trim(),
 };
 
@@ -23,10 +24,9 @@ const BUILTIN_SECTIONS: Record<string, string> = {
   "harness-base": readSectionFile("harness-base"),
   base: readSectionFile("base"),
   orchestration: readSectionFile("orchestration"),
-  "control-surfaces": [
-    operationalGuidance["control-surfaces"],
-    readSectionFile("control-confirmations").trim(),
-  ].join("\n\n"),
+  "control-surfaces": [controlSurfaces, readSectionFile("control-confirmations").trim()].join(
+    "\n\n",
+  ),
   // Presets list "control-surfaces" separately so it is not dropped with the
   // built-in browser: computer control and the confirmation rules also apply to
   // the user's own apps when the built-in browser is off.

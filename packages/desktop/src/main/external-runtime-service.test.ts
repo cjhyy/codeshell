@@ -5945,6 +5945,7 @@ describe("ExternalRuntimeService", () => {
         await svc.ensure(full);
         const guidance = starts.at(-1)!.developerInstructions;
         expect(guidance).toContain("browser_tab_search");
+        expect(guidance).toContain("request_approval");
         expect(guidance).toContain("but it never authorizes one");
         expect(guidance).not.toContain("Hand the control to the user");
         expect(guidance).not.toContain("Ask at the point of commitment");

@@ -649,7 +649,29 @@ export class ToolExecutor {
       call.args.background_behavior !== undefined &&
       call.args.service_port === undefined &&
       !!this.toolCtx?.prepareShellTask;
-    const explicit = interrupted || isolatedShell;
+    const actionApproval =
+      call.toolName === "browser_act" &&
+      toolDef?.source === "builtin" &&
+      call.args.action === "request_approval";
+    if (actionApproval) {
+      const summary = call.args.summary;
+      if (
+        typeof summary !== "string" ||
+        !summary.trim() ||
+        summary.length > 360 ||
+        /[\r\n]/u.test(summary) ||
+        Object.keys(call.args).some((key) => key !== "action" && key !== "summary")
+      ) {
+        trace.timing.settle("denied");
+        return {
+          id: call.id,
+          toolName: call.toolName,
+          error: "request_approval requires only a short, single-line summary without private values.",
+          isError: true,
+        };
+      }
+    }
+    const explicit = interrupted || isolatedShell || actionApproval;
     const classifierDecision =
       (clientHosted || explicit) && classified === "allow" ? "ask" : classified;
     this.log.info("permission.classify", {
@@ -747,7 +769,7 @@ export class ToolExecutor {
       const approval = await trace.timing.approve(() =>
         this.permission.handleAskResult(
           call.toolName,
-          clientHosted || isolatedShell ? structuredClone(call.args) : call.args,
+          clientHosted || isolatedShell || actionApproval ? structuredClone(call.args) : call.args,
           reason,
           {
             sessionId: this.toolCtx?.sessionId,

@@ -35,6 +35,9 @@ test("full access keeps operating guidance and page trust boundaries without fix
     expect(normal).toContain(text);
     expect(full).not.toContain(text);
   }
+  expect(full).toContain("request_approval");
+  expect(full).toContain("After approval, perform it once");
+  expect(normal).not.toContain("request_approval");
   expect(full).toContain("browser_tab_search");
   expect(full).toContain("request_takeover");
   expect(full).toContain("but it never authorizes one");

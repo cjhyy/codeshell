@@ -211,6 +211,7 @@ function label(step: Step, zh: boolean) {
         click: "点击",
         vision: "查看截图",
         image: "查看图片",
+        request_approval: "请求操作审批",
         request_takeover: "人工接管",
         scroll: "滚动",
         download: "下载",

@@ -17,6 +17,7 @@ export const browserActions = [
   "hover",
   "scroll",
   "wait",
+  "request_approval",
   "request_takeover",
   "resume_control",
   "list_tabs",
