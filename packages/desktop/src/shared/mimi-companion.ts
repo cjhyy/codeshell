@@ -19,6 +19,25 @@ export type MimiCompanionAction =
   | "complete"
   | "error";
 
+/** What a user can ask the character itself to do. Every character has its own
+ * way of doing each of them. */
+export const MIMI_PERFORMANCES = [
+  "dribble",
+  "shoot",
+  "kick",
+  "dance",
+  "run",
+  "wave",
+  "cheer",
+  "think",
+  "sleep",
+] as const;
+export type MimiPerformance = (typeof MIMI_PERFORMANCES)[number];
+
+export function isMimiPerformance(value: unknown): value is MimiPerformance {
+  return (MIMI_PERFORMANCES as readonly unknown[]).includes(value);
+}
+
 /** Where the character stands relative to the window it is working in. */
 export type MimiCompanionPerch =
   | "title-bar"
@@ -126,6 +145,8 @@ export interface MimiCompanionState {
   activity: {
     id: string;
     action: MimiCompanionAction;
+    /** Part of a show the user asked for, not of any work. */
+    act?: MimiPerformance;
     clickVariant?: MimiClickVariant;
     scrollDirection?: MimiScrollDirection;
     /** Requested duration of the dispatched pixel drag, in milliseconds. */

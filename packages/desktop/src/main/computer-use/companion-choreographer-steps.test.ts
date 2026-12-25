@@ -22,6 +22,8 @@ function stage() {
     clearTimer: (handle) => timers.delete(handle as number),
     suppressed: () => suppressed,
     place: (point, reserved, scene) => places.push({ x: point?.x, reserved: !!reserved, scene }),
+    stand: () => {},
+    roam: () => {},
     beginGesture: () => {},
     hideForCapture: async () => {},
     publish: () => {

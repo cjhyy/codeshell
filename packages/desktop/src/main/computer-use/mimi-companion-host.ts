@@ -22,6 +22,7 @@ import {
 import { CompanionChoreographer, type CompanionPlacementScene } from "./companion-choreographer.js";
 import { hasInputTargetCue, targetCueTimeoutMs } from "./cua-activity.js";
 import type { AppProfileIndex } from "./app-profiles.js";
+import { roamedAnchor } from "./companion-layout.js";
 import { clearsFieldAtOnce, stagePlacement } from "./stage-model.js";
 import { windowAtPoint } from "./window-at-point.js";
 import {
@@ -184,6 +185,24 @@ export async function createMimiCompanionHost(options: MimiCompanionHostOptions)
     // chat asked for is still performed. Only touching the character yields.
     suppressed: () => humanActive,
     place: placeAt,
+    stand: (point) => {
+      placeAt(point);
+      // She goes there; the point itself is no control to mark or look at.
+      const { x, y } = state().position;
+      const { x: left, y: top } =
+        window && !window.isDestroyed() ? window.getContentBounds() : display.bounds;
+      anchor = { x: left + x, y: top + y };
+      target = undefined;
+    },
+    roam: (distance) => {
+      if (pinned || humanActive) return;
+      const { position, windowOrigin } = state();
+      const from = { x: windowOrigin!.x + position.x, y: windowOrigin!.y + position.y };
+      anchor = roamedAnchor(display.workArea, companionWidth(size), from, distance);
+      target = undefined;
+      avoidRect = undefined;
+      scene = {};
+    },
     beginGesture: () => {
       if (preview) {
         cancelPreview();

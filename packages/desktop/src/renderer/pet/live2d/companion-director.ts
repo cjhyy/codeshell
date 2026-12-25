@@ -34,6 +34,8 @@ export interface OperationStart {
   runId?: string;
   /** A batch step has its place in the batch's pace. */
   tempo?: MimiStepTempo;
+  /** The way there is the point of it, and takes this long. */
+  travelMs?: number;
 }
 export type DirectorInput =
   | OperationStart
@@ -283,8 +285,17 @@ export class CompanionDirector {
 
   /** Travel to the operation's point (or perform in place when already there). */
   private plan(input: OperationStart, now: number, travelDurationMs?: number) {
-    if (!this.visible) return; // stays where she is; once back in sight she goes there
     now = this.frozeAt ?? now; // while frozen, the new plan waits at the freeze point
+    if (!this.visible) {
+      // Out of sight there is no control to go to; she may still run about.
+      const from = input.from ?? this.positionAt(now);
+      const to = input.target ?? from;
+      if (Math.hypot(to.x - from.x, to.y - from.y) >= 4)
+        this.main = this.make("background", now, this.travelMs(from, to), from, to, {
+          stage: "enter",
+        });
+      return;
+    }
     const from = input.from ?? this.positionAt(now);
     const to = input.target ?? from;
     const interrupted = this.underWay(now);
@@ -305,7 +316,7 @@ export class CompanionDirector {
         : input.tempo || WAITED_FOR.has(input.action)
           ? Math.min(LONGEST_WAITED_TRIP_MS, usual * WAITED_TRIP)
           : usual;
-    const tripMs = travelDurationMs ?? Math.round(paced);
+    const tripMs = travelDurationMs ?? input.travelMs ?? Math.round(paced);
     if (this.op) this.op.slack = arriveMs === undefined ? 0 : arriveMs - tripMs;
     const dx = to.x - from.x;
     const dy = to.y - from.y;

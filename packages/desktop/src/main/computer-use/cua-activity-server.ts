@@ -8,6 +8,7 @@ import {
   isMimiScrollDirection,
   type MimiClickVariant,
   type MimiCompanionAction,
+  type MimiPerformance,
   type MimiScrollDirection,
 } from "../../shared/mimi-companion.js";
 import {
@@ -19,6 +20,7 @@ import {
   type CuaElementKind,
 } from "./cua-activity.js";
 import { APP_PROFILE_ID } from "./app-profiles.js";
+import { requestedActs } from "./perform-tool.js";
 import { MAX_STEP_MS, STEP_ACTIONS, type CuaStepCue } from "./batch-plan.js";
 import {
   MAX_BATCH_STEPS,
@@ -65,7 +67,9 @@ export interface CompanionOperation {
 /** Execution-side facts that are not one operation: the gate held, released
  * or refused input, or a watched window changed. Content-free. */
 export interface CompanionNotice {
-  kind: "held" | "released" | "refused" | "window";
+  kind: "held" | "released" | "refused" | "window" | "show";
+  /** The show the user asked the character for. */
+  acts?: MimiPerformance[];
   pid?: number;
   windowId?: number;
   reason?: InputRefusalReason;
@@ -74,7 +78,7 @@ export interface CompanionNotice {
   sessionId?: string;
 }
 
-const NOTICE_KINDS = new Set(["held", "released", "refused", "window"]);
+const NOTICE_KINDS = new Set(["held", "released", "refused", "window", "show"]);
 const VISIBILITIES = new Set(["visible", "moved", "hidden", "closed"]);
 const REASONS = new Set<InputRefusalReason>([
   "user-stop",
@@ -102,6 +106,8 @@ export function parseCompanionNotice(value: unknown): CompanionNotice | null {
   if (typeof input.kind !== "string" || !NOTICE_KINDS.has(input.kind)) return null;
   const frame = parseCuaAvoidRect(input.frame);
   if (input.frame !== undefined && !frame) return null;
+  const acts = input.kind === "show" ? requestedActs(input) : undefined;
+  if (input.kind === "show" && !acts) return null;
   if (input.kind === "window" && (!positiveId(input.pid) || !positiveId(input.windowId)))
     return null;
   if (
@@ -111,6 +117,7 @@ export function parseCompanionNotice(value: unknown): CompanionNotice | null {
     return null;
   return {
     kind: input.kind as CompanionNotice["kind"],
+    ...(acts ? { acts } : {}),
     ...(positiveId(input.pid) ? { pid: input.pid } : {}),
     ...(positiveId(input.windowId) ? { windowId: input.windowId } : {}),
     ...(typeof input.reason === "string" && REASONS.has(input.reason as InputRefusalReason)

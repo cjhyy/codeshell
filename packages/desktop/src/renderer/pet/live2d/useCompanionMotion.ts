@@ -46,6 +46,8 @@ export function editedProfile(text: string | undefined): MotionProfile {
 import type { WorkOverlay, WorkOverlayKind } from "./WorkStateLayer";
 
 type Point = { x: number; y: number };
+/** Running for its own sake is no dash to a control. */
+const RUN_ACT_MS = 1_300;
 const ACTIONS = new Set<string>(["click", "type", "key", "scroll", "drag", "observe", "working"]);
 /** Overlays the base work-state layer already draws from state. */
 const BASE_OVERLAYS = new Set(["outline", "pill", "lock-on", "focus-glow", "ripple", "check"]);
@@ -361,6 +363,7 @@ export function useCompanionMotion(options: {
           ...(state.element ? { element: state.element } : {}),
           ...(from ? { from } : {}),
           ...(activity.tempo ? { tempo: activity.tempo } : {}),
+          ...(activity.act === "run" ? { travelMs: RUN_ACT_MS } : {}),
           runId: activity.id.split(":")[0],
         });
       else if (activity.action === "complete" || activity.action === "error")

@@ -1,5 +1,9 @@
 import { translatedPoint, translatedSteps, windowTranslation } from "./companion-layout.js";
-import type { MimiCompanionState, MimiCompanionWork } from "../../shared/mimi-companion.js";
+import type {
+  MimiCompanionState,
+  MimiCompanionWork,
+  MimiPerformance,
+} from "../../shared/mimi-companion.js";
 import type { RunOutcome } from "./computer-activity-bus.js";
 import type { CompanionNotice, CompanionOperation } from "./cua-activity-server.js";
 import {
@@ -29,6 +33,14 @@ export const RUN_END_RESET_MS = 8_000;
 /** A refusal stays on the character this long. */
 export const REFUSAL_SHOW_MS = 2_500;
 
+/** One act of a show the user asked for. */
+export const SHOW_ACT_MS = 3_200;
+/** With her work out of sight she runs about this often, and this far. */
+const ROAM_EVERY_MS = 2_600;
+const ROAM_BY = [150, -230, 190, -120] as const;
+/** Running as an act of its own. */
+const RUN_BY = 420;
+
 export interface ChoreographerHost {
   now(): number;
   setTimer(run: () => void, ms: number): unknown;
@@ -37,6 +49,10 @@ export interface ChoreographerHost {
   suppressed(): boolean;
   /** Move the character to act at `point`, keeping clear of `reserved`. */
   place(point: Point | undefined, reserved?: Rect, scene?: CompanionPlacementScene): void;
+  /** Go to work near `point`, which is not a control: nothing there is marked. */
+  stand(point: Point): void;
+  /** Go this far to the right (or left), turning round at the edge of the display. */
+  roam(distance: number): void;
   /** A gesture is about to be shown (cancel previews, make sure a window exists). */
   beginGesture(): void;
   /** Publish the hidden state and resolve once the character is out of the
@@ -106,6 +122,11 @@ export class CompanionChoreographer {
   private finale?: { sessionId: string; outcome: RunOutcome };
   private stepTimer: unknown;
   private lastGlance?: string;
+  /** The window she was last sent to, until the run is over. */
+  private workplace?: string;
+  private shown = 0;
+  private program?: { id: string; acts: MimiPerformance[]; next: number; timer?: unknown };
+  private roamed = { at: -Infinity, times: 0 };
   private closedCue?: string;
   private disposed = false;
   private held = new Set<string>();
@@ -161,6 +182,10 @@ export class CompanionChoreographer {
   /** Gate and window facts from the execution side. */
   notice(notice: CompanionNotice): void {
     if (this.disposed) return;
+    if (notice.kind === "show") {
+      if (notice.acts && !this.host.suppressed() && !this.active.size) this.play(notice.acts);
+      return;
+    }
     const key = notice.pid && notice.windowId ? `${notice.pid}:${notice.windowId}` : "";
     if (notice.kind === "held") {
       this.held.add(key || "any");
@@ -256,13 +281,47 @@ export class CompanionChoreographer {
     this.owner = activity.id;
   }
 
+  /** The acts one after another, where she is. Work and the human come first. */
+  private play(acts: readonly MimiPerformance[]): void {
+    this.endShow();
+    this.dropTrailing();
+    this.host.beginGesture();
+    this.clearIdle();
+    this.program = { id: `show:${++this.shown}`, acts: [...acts], next: 0 };
+    this.nextAct();
+  }
+
+  private nextAct(): void {
+    const show = this.program;
+    if (!show) return;
+    const act = show.acts[show.next];
+    if (!act) {
+      this.program = undefined;
+      return this.rest();
+    }
+    if (this.placed.target) this.place(undefined);
+    if (act === "run") this.host.roam(show.next % 2 ? -RUN_BY : RUN_BY);
+    const startedAt = this.host.now();
+    this.show({ id: `${show.id}:${show.next}`, action: "working", act, phase: "start", startedAt });
+    show.next++;
+    show.timer = this.host.setTimer(() => this.nextAct(), SHOW_ACT_MS);
+    this.host.publish();
+  }
+
+  private endShow(): void {
+    if (this.program?.timer !== undefined) this.host.clearTimer(this.program.timer);
+    this.program = undefined;
+  }
+
   /** The human took over: drop the current gesture and its target. */
   interrupt(id = "human"): void {
+    this.endShow();
     this.clearIdle();
     this.dropTrailing();
     this.closedCue = undefined;
     this.show({ id, action: "idle", phase: "end", startedAt: this.host.now() });
     this.placed = {};
+    this.workplace = undefined;
   }
 
   /** The driver has the operation now; a batch runs its course from here. */
@@ -295,6 +354,7 @@ export class CompanionChoreographer {
       // Read-only metadata probes must not erase the input target or cut off
       // the gesture that the input is still completing.
       if (event.action === "observe") return this.host.publish();
+      this.endShow();
       this.dropTrailing();
       this.front = event.id;
       if (event.steps?.length) {
@@ -324,7 +384,10 @@ export class CompanionChoreographer {
     if (this.disposed) return;
     if (this.active.size === 0) this.held.clear();
     if (this.host.suppressed() || this.active.size > 0) return;
+    // The run that asked for the show ends long before it.
+    if (this.program && run.outcome !== "cancelled") return;
     if (run.outcome === "cancelled") {
+      this.endShow();
       // Nothing was achieved and nothing goes on: no finale, no waiting about.
       this.dropTrailing();
       if (this.current.action !== "idle") this.rest();
@@ -350,6 +413,7 @@ export class CompanionChoreographer {
 
   dispose(): void {
     this.disposed = true;
+    this.endShow();
     this.clearIdle();
     this.dropTrailing();
     this.clearStep();
@@ -411,16 +475,23 @@ export class CompanionChoreographer {
     const beat = this.shows.get(operation.id)?.at;
     const first = !beat || (!again && !beat.position && !operation.steps![0]!.waitMs);
     if (!this.host.suppressed()) {
-      const target = this.visibilityOf(operation) ? undefined : cue.target;
+      const hidden = this.visibilityOf(operation);
+      const target = hidden ? undefined : cue.target;
       // An untargeted key can change the active tab or dialog. Keep the
       // character nearby, but wait for its own cursor before placing a target.
-      if (target || cue.action !== "key")
+      const spot = target ? undefined : this.unvisited(operation, cue);
+      if (spot) {
+        this.placed = {};
+        this.workplace = windowKeyOf(operation);
+        this.host.stand(spot);
+      } else if (target || cue.action !== "key")
         this.placeCue(
           operation,
           { ...cue, target },
           target && cue.targetSource === "element" ? cue.avoidRect : undefined,
         );
       else if (this.placed.target) this.place(undefined);
+      if (hidden === "hidden") this.runAbout();
     }
     this.owner = operation.id;
     this.current = {
@@ -562,6 +633,7 @@ export class CompanionChoreographer {
   }
 
   private rest(): void {
+    this.workplace = undefined;
     this.show({ id: "idle", action: "idle", phase: "end", startedAt: this.host.now() });
     this.host.publish();
   }
@@ -623,6 +695,24 @@ export class CompanionChoreographer {
     }, RUN_END_RESET_MS);
   }
 
+  /** Nothing of the work can be seen, but it can be seen that she is busy. */
+  private runAbout(): void {
+    const now = this.host.now();
+    if (now - this.roamed.at < ROAM_EVERY_MS) return;
+    this.host.roam(ROAM_BY[this.roamed.times % ROAM_BY.length]!);
+    this.roamed = { at: now, times: this.roamed.times + 1 };
+  }
+
+  /** A spot in the operation's window, for input that names no control there.
+   * Once she has worked in that window she stays where she is. */
+  private unvisited(operation: CompanionOperation, cue: { elsewhere?: true }): Point | undefined {
+    const { window } = operation;
+    const key = windowKeyOf(operation);
+    if (!window || !key || cue.elsewhere || key === this.workplace || this.visibilityOf(operation))
+      return;
+    return { x: window.x + window.width * 0.7, y: window.y + Math.min(window.height / 2, 180) };
+  }
+
   private placeCue(
     operation: CompanionOperation,
     cue: Cue & { elsewhere?: true },
@@ -649,6 +739,7 @@ export class CompanionChoreographer {
   ): void {
     const windowKey = point ? windowKeyOf(owner) : undefined;
     this.placed = { target: point, avoidRect: reserved, windowKey, operationId: owner?.id };
+    if (point) this.workplace = windowKey;
     this.host.place(point, reserved, scene);
   }
 

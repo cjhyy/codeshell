@@ -44,6 +44,14 @@ export const BASE_ACTING: ActingStyle = {
     complete: ["jumping"],
     error: ["failed"],
   },
+  performances: {
+    dance: ["waving", "jumping"],
+    cheer: ["jumping", "waving"],
+    wave: ["waving"],
+    think: ["review"],
+    kick: ["jumping"],
+    sleep: ["failed"],
+  },
   life: {},
 };
 
@@ -268,6 +276,17 @@ export const IKUN_ACTING: ActingStyle = {
     complete: ["celebrate"],
     error: ["weep"],
   },
+  performances: {
+    dribble: ["dribble"],
+    shoot: ["dribble", "shoot", "wave"],
+    kick: ["kick", "kick", "balance"],
+    dance: ["groove", "groove", "wave", "groove", "scout"],
+    run: ["dribble"],
+    wave: ["wave"],
+    cheer: ["celebrate"],
+    think: ["think"],
+    sleep: ["nap"],
+  },
   life: {
     between: [
       { act: "dribble", weight: 3, times: [2, 3] },
@@ -397,6 +416,17 @@ export const MIMI_ACTING: ActingStyle = {
     read: ["read"],
     complete: ["celebrate"],
     error: ["weep"],
+  },
+  performances: {
+    dribble: ["paw", "bow"],
+    shoot: ["leap", "paw"],
+    kick: ["kick"],
+    dance: ["bow", "tilt", "leap", "beg"],
+    run: ["tug"],
+    wave: ["wave"],
+    cheer: ["celebrate"],
+    think: ["ponder"],
+    sleep: ["nap"],
   },
   life: {
     between: [

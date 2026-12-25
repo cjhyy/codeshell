@@ -65,8 +65,9 @@ batch on stage" below.
   the action starts (`targetSource` `element` / `pixel`). Every step of a
   `run_steps` batch gets its own target this way. A control the step names by
   role or label has one when exactly one control in the windows read so far
-  answers to it; otherwise the character stays where she is and never walks to
-  a guessed place. The
+  answers to it. Text and keys that name no control belong to the window's only
+  text field, if it has exactly one. Otherwise she goes to the window once and
+  works there; nothing is highlighted, for the control is not known. The
   native cursor can refine individual pointer calls when the driver reports it.
 - **Input waits for her.** A click, key, drag or text entry with a target goes
   out once she stands there and begins the gesture, after 900 ms at the latest.
@@ -85,11 +86,22 @@ batch on stage" below.
   minimized, other Space) / closed. It asks for the windows on the screen, which
   takes the driver a few milliseconds. The list of all windows takes a fresh
   driver a second, so it is read only when a watched window is missing.
+- **Foreground by default.** The instructions tell the model to call
+  `bring_to_front` once at the start of a task the user watches, to leave the
+  window there, and to work in the background when the user asks for that or
+  nobody is watching. The first read or input of a window the user cannot see
+  carries one note saying so, once per Session and application. The model
+  decides; the proxy never raises a window itself.
 - **Work behind another window.** Nothing is drawn on the window in front, and
-  no input waits. She does every step where she stands and says that she works
-  in the background. Covered on her way, she finishes the trip. When the window
-  is back in sight she runs to the current control and goes on there. A closed
-  window ends her gesture.
+  no input waits. She runs about near where she stood, at most every 2.6 s, does
+  each step there and says that she works in the background. Covered on her way,
+  she finishes the trip. When the window is back in sight she runs to the
+  current control and goes on there. A closed window ends her gesture.
+- **Performing.** `perform` is a tool of the proxy, not of the driver: one to
+  eight acts (dribble, shoot, kick, dance, run, wave, cheer, think, sleep) that
+  she plays one after another, 3.2 s each. The model chooses them from what the
+  user asks for. The end of the run does not cut a show; Stop, work and the
+  user's hand on her do.
 - **Yield to the user (D4).** When the user has typed or clicked in the last
   2 s and the frontmost window is the call's target, the proxy holds that input
   (`held` notice) and forwards it once they pause or switch away (`released`).
@@ -99,7 +111,7 @@ batch on stage" below.
 - **Notices.** `held`, `released`, `refused` (with the gate reason) and
   `window` travel as `type:"notice"` lines on the activity channel; the
   character state carries them as `work`. Content-free.
-- **Tools offered.** 29 of the driver's 63 tools; see
+- **Tools offered.** 29 of the driver's 63 tools, and `perform`; see
   `docs/desktop-computer-use.md`.
 
 ### macOS driver 0.66 trial (2026-12-01)

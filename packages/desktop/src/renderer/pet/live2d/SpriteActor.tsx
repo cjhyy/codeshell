@@ -10,6 +10,7 @@ import {
   lifeMood,
   LIFE_PACE,
   LifeScript,
+  performance as performed,
   targetOnLeft,
   type ActingStyle,
   type LifeBeat,
@@ -53,9 +54,11 @@ function travelStage(
   /** Carried by the user, unless she is on a trip of her own. */
   carried: CharacterActorProps["moving"],
   trip: CharacterActorProps["trip"],
+  /** The user asked to see her run. */
+  runs: boolean,
 ): Stage {
   const toLeft = trip ? trip.toLeft : carried === "left";
-  const leaps = trip && (trip.vertical || trip.curve === "arc" || trip.curve === "hop");
+  const leaps = !runs && trip && (trip.vertical || trip.curve === "arc" || trip.curve === "hop");
   const name = leaps && style.leap ? style.leap : style.run[toLeft ? "left" : "right"];
   const act = style.acts[name]!;
   const total = naturalMs(act);
@@ -75,8 +78,9 @@ function gestureStage(
   state: MimiCompanionState,
   tempo: ActTempo | undefined,
 ): Stage {
-  const act = style.acts[name]!;
   const { target } = state;
+  const { act: requested } = state.activity;
+  const act = requested ? performed(style, requested).act : style.acts[name]!;
   const flipped = target !== undefined && mirrored(act, targetOnLeft(state));
   const owner = state.activity.id;
   const stage = { key: `${owner}:${name}`, name, act, flipped, owner };
@@ -215,13 +219,16 @@ export function SpriteActor(props: CharacterActorProps) {
   /** The activity whose one-shot gesture is over: life goes on after it. */
   const [played, setPlayed] = useState<string>();
   const kind = cueActive ? gestureKind(state) : undefined;
-  const gesture = kind && picker.current.pick(style, kind, state.activity.id);
+  const requested = cueActive ? state.activity.act : undefined;
+  const gesture = requested
+    ? performed(style, requested).name
+    : kind && picker.current.pick(style, kind, state.activity.id);
   const traveling = Boolean(moving || trip);
   const performing = !traveling && gesture !== undefined && played !== state.activity.id;
   const beat = useLife(state, style, animated && !traveling && !performing && !approaching);
   const last = useRef<Stage>(undefined);
   const stage: Stage = traveling
-    ? travelStage(style, moving, trip)
+    ? travelStage(style, moving, trip, state.activity.act === "run")
     : performing
       ? gestureStage(style, gesture, state, tempo)
       : approaching && last.current

@@ -45,6 +45,21 @@ export function translatedSteps<
   );
 }
 
+/** `distance` to the side of `from`, within the display: she turns round when
+ * there is no room that way, and goes as far as there is on a narrow one. */
+export function roamedAnchor(
+  area: CompanionDisplayBounds,
+  width: number,
+  from: Point,
+  distance: number,
+): Point {
+  const least = area.x + 12;
+  const most = Math.max(least, area.x + area.width - width - 12);
+  const fits = (x: number) => x >= least && x <= most;
+  const x = fits(from.x + distance) ? from.x + distance : from.x - distance;
+  return { x: Math.round(Math.max(least, Math.min(most, x))), y: from.y };
+}
+
 /** CUA native AX bounds are global desktop logical points, not screenshot pixels. */
 export function companionPlacement(
   display: CompanionDisplayBounds,

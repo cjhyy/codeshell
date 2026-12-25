@@ -1,6 +1,10 @@
 /** What a sprite character does on stage: which gesture belongs to an
  * operation, and how the character passes the time between them. Pure. */
-import { companionWidth, type MimiCompanionState } from "../../../shared/mimi-companion";
+import {
+  companionWidth,
+  type MimiCompanionState,
+  type MimiPerformance,
+} from "../../../shared/mimi-companion";
 import { hashString, seededRandom } from "./companion-composer";
 import { naturalMs, type SpriteAct, type SpriteSheet } from "./sprite-act";
 
@@ -66,6 +70,8 @@ export interface ActingStyle {
   /** For trips through the air. */
   leap?: string;
   gestures: Partial<Record<GestureKind, readonly string[]>>;
+  /** What she shows on request: acts of one sheet, one after another. */
+  performances?: Partial<Record<MimiPerformance, readonly string[]>>;
   /** Asleep, she wakes up for what she does at rest. */
   life: Partial<Record<Exclude<LifeMood, "asleep">, readonly LifeChoice[]>>;
 }
@@ -112,6 +118,25 @@ export function gestureKind(state: MimiCompanionState): GestureKind | undefined 
     default:
       return undefined;
   }
+}
+
+/** An act the user asked for, over and over until the next one. */
+export function performance(
+  style: ActingStyle,
+  name: MimiPerformance,
+): { name: string; act: SpriteAct } {
+  const names = style.performances?.[name] ?? style.gestures.working ?? [style.stand];
+  const acts = names.map((part) => style.acts[part]!);
+  const { performer, facing } = acts[0]!;
+  return {
+    name: names[0]!,
+    act: {
+      cells: acts.flatMap(({ cells }) => cells),
+      loop: true,
+      ...(performer ? { performer } : {}),
+      ...(facing ? { facing } : {}),
+    },
+  };
 }
 
 /** True when the target is left of the character's centre. */

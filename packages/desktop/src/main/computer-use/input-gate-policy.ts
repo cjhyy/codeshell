@@ -220,6 +220,15 @@ function windowOf(args: Record<string, unknown>): { pid?: number; windowId?: num
   return { pid: id(source.pid), windowId: id(source.window_id) };
 }
 
+/** The window a read is about; input usually follows there. */
+export function readTarget(
+  name: string,
+  args: Record<string, unknown>,
+): { pid: number; windowId: number } | undefined {
+  const { pid, windowId } = windowOf(args);
+  return name === "get_window_state" && pid && windowId ? { pid, windowId } : undefined;
+}
+
 /** The app window an input call acts in: its pid, and its window when named.
  * A batch acts where its steps do; steps in several apps have no one target.
  * Undefined for reads, desktop scope and calls that name no pid. */

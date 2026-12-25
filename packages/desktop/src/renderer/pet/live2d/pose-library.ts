@@ -2,6 +2,7 @@ import {
   companionFeetOffset,
   companionWidth,
   type MimiCompanionState,
+  type MimiPerformance,
 } from "../../../shared/mimi-companion";
 import { hitsMimiRegion } from "../../../shared/mimi-pointer-regions";
 import { targetOnLeft } from "./acting";
@@ -168,6 +169,14 @@ export function poseSeed(value: string): number {
   return hash;
 }
 
+/** Requested acts with a pose of their own; the others are hers to choose. */
+const PERFORMED: Partial<Record<MimiPerformance, PoseName>> = {
+  kick: "kick",
+  cheer: "cheer",
+  think: "look",
+  sleep: "lie-ledge",
+};
+
 /** The pose for this moment, or undefined when the library has none for it. */
 export function posePick(
   library: PoseLibrary,
@@ -196,6 +205,12 @@ export function posePick(
         : (has("sit-ledge") ?? has("lie-ledge") ?? has("stand"));
     if (state.perch === "on-field") return has("sit-ledge") ?? has("stand");
     return has("stand");
+  }
+  const { act } = state.activity;
+  if (act) {
+    const shared = PERFORMED[act];
+    const own = poseBehavior(library, "idle", poseSeed(state.activity.id));
+    return (shared && has(shared)) ?? own ?? has("cheer") ?? has("stand");
   }
   switch (state.activity.action) {
     case "type":

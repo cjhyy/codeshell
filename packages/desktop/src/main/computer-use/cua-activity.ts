@@ -326,6 +326,7 @@ function classify(
     case "hotkey":
       return { action: "key", capture: false };
     case "move_cursor":
+    case "bring_to_front": // Answers with window facts only; it takes no picture.
       return { action: "working", capture: false };
     // A window-scoped screenshot never contains the character or other
     // windows (measured with 0.66: 0 overlay pixels), so nothing hides for it.
@@ -516,7 +517,12 @@ export class CuaActivityTracker {
    * as the model saw it. */
   private cue(tool: string, args: RecordValue, placeable: boolean): Cue {
     const { action: classified, clickVariant, scrollDirection } = classify(tool, args);
-    const element = placeable ? (this.element(args) ?? this.named(args)) : undefined;
+    const writes = classified === "type" || classified === "key";
+    const element = placeable
+      ? (this.element(args) ??
+        this.named(args) ??
+        (writes && !addressed(args) ? this.onlyField(args) : undefined))
+      : undefined;
     const drag = tool === "drag";
     const identity = windowIdentity(args);
     const skip = skipElementCue(tool, element?.disabled, element?.valueSettable);
@@ -617,7 +623,12 @@ export class CuaActivityTracker {
     const failed = response.error !== undefined || result?.isError === true;
     if (!failed && pending.work && pending.sentAt !== undefined)
       this.pace.learn(pending.pid, pending.work, this.now() - pending.sentAt);
-    if (failed || pending.event.action !== "observe" || pending.event.lane !== "read") {
+    // Coming to the front changes nothing inside the window.
+    const layoutKept = !failed && pending.name === "bring_to_front";
+    if (
+      !layoutKept &&
+      (failed || pending.event.action !== "observe" || pending.event.lane !== "read")
+    ) {
       // A mutation can move a window or invalidate an element's placement. Require
       // another observed snapshot rather than inventing a path from old geometry.
       // The tokens are kept aside: a diff read of the same snapshot lists only
@@ -758,6 +769,18 @@ export class CuaActivityTracker {
     const matches = exact.length ? exact : rows.filter((row) => row.name.includes(name));
     const nth = integer(args.nth);
     return nth !== undefined ? matches[nth] : matches.length === 1 ? matches[0] : undefined;
+  }
+
+  /** Where text without an address goes, when the window has a single text
+   * field. A combo box (a font size, a search) does not count as a second one. */
+  private onlyField(args: RecordValue): ElementGeometry | undefined {
+    const { pid, windowId } = windowIdentity(args);
+    if (pid === undefined || windowId === undefined) return;
+    const now = this.now();
+    const fields = [...(this.windows.get(`${pid}:${windowId}`)?.tokens.values() ?? [])].filter(
+      (row) => /^text(area|field)$/.test(row.role) && !row.disabled && this.fresh(row, now),
+    );
+    return fields.length === 1 ? fields[0] : undefined;
   }
 
   /** The previous snapshot's tokens, renamed into `snapshotId`, when `value` is

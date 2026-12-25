@@ -503,7 +503,7 @@ export function MimiCompanionWindow() {
         {state.preview && (
           <div className="mimi-companion__preview">{t("pet.companion.preview")}</div>
         )}
-        {(error || cueActive || inputStopped || workNotice) && (
+        {(error || (cueActive && !presented.activity.act) || inputStopped || workNotice) && (
           <div
             className="mimi-companion__activity"
             role="status"

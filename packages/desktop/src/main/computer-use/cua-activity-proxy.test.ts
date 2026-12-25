@@ -801,6 +801,7 @@ require("node:readline").createInterface({input:process.stdin}).on("line", l=>{
               properties: { pid: { type: "integer" }, browser_tab_search: { type: "string" } },
             },
           },
+          { name: "perform" },
         ],
       },
     });
@@ -934,6 +935,56 @@ require("node:readline").createInterface({input:process.stdin}).on("line", l=>{
     // All windows take a fresh driver a second to list, too long to wait for.
     expect(asked[0]).toEqual({ on_screen_only: true });
   }, 5000);
+
+  test("the model learns once that the user cannot see the window, and not after showing it", async () => {
+    const host = await activityServer(true, OPEN);
+    const path = join(host.folder, "driver.sock");
+    const at = { layer: 0, is_on_screen: true, on_current_space: true };
+    const windows = [
+      { ...at, pid: 77, window_id: 5, bounds: { x: 0, y: 0, width: 100, height: 100 }, z_index: 1 },
+      { ...at, pid: 78, window_id: 6, bounds: { x: 0, y: 0, width: 100, height: 100 }, z_index: 2 },
+      { ...at, pid: 1, window_id: 1, bounds: { x: 0, y: 0, width: 200, height: 200 }, z_index: 9 },
+    ];
+    const side = createServer((socket) => {
+      socket.once("data", () =>
+        socket.end(JSON.stringify({ ok: true, result: { structuredContent: { windows } } }) + "\n"),
+      );
+    });
+    await new Promise<void>((resolve) => side.listen(path, resolve));
+    cleanups.push(() => side.close());
+    const responses = await runProxy(
+      host,
+      [
+        call(1, "get_window_state", { pid: 77, window_id: 5, max_depth: 2 }),
+        call(2, "click", { pid: 77, window_id: 5 }),
+        call(3, "bring_to_front", { pid: 78, window_id: 6 }),
+        call(4, "click", { pid: 78, window_id: 6 }),
+        call(5, "click", { pid: 1, window_id: 1 }),
+      ],
+      ECHO_DRIVER,
+      {},
+      path,
+    );
+    expect(responses.map((response) => JSON.stringify(response).includes("cannot see"))).toEqual([
+      true,
+      false,
+      false,
+      false,
+      false,
+    ]);
+  }, 10_000);
+
+  test("a show reaches the character and not the driver", async () => {
+    const show = call(1, "perform", { acts: ["dance"] });
+    const shown = await activityServer(true, { ...OPEN, companion: true });
+    const [answer] = await runProxy(shown, [show]);
+    expect(answer.result.content[0].text).toContain("has begun: dance");
+    expect(shown.notices).toEqual([{ kind: "show", acts: ["dance"] }]);
+    const away = await activityServer(true, OPEN);
+    const [refused] = await runProxy(away, [show]);
+    expect(refused.result.content[0].text).toContain("not on screen");
+    expect(away.notices).toEqual([]);
+  }, 10_000);
 
   test("a held gate refuses input locally while observation still reaches the driver", async () => {
     const server = await activityServer(true, { ...OPEN, holdAll: "user-stop" });

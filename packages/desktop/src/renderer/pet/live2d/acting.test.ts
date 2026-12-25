@@ -1,14 +1,22 @@
 import { describe, expect, test } from "bun:test";
-import type { MimiCompanionState } from "../../../shared/mimi-companion";
+import {
+  MIMI_APPEARANCES,
+  MIMI_PERFORMANCES,
+  type MimiCompanionState,
+} from "../../../shared/mimi-companion";
 import {
   gestureKind,
   GesturePicker,
   lifeMood,
   LifeScript,
+  performance,
   targetOnLeft,
   type ActingStyle,
 } from "./acting";
+import { IKUN_ACTING } from "./character-acting";
+import { posePick } from "./pose-library";
 import type { SpriteAct } from "./sprite-act";
+import { spriteCharacter } from "./sprite-characters";
 
 const act = (row: number, ms = 200): SpriteAct => ({ cells: [[row, 0, ms]] });
 const style: ActingStyle = {
@@ -184,4 +192,21 @@ describe("living between the steps", () => {
     expect(lifeMood(state({ control }), 1_000)).toBe("resting");
     expect(lifeMood(state({ humanActive: true }), 1_000)).toBe("greeting");
   });
+});
+
+test("every character has something for every act a user can ask for", () => {
+  for (const id of MIMI_APPEARANCES) {
+    const { acting, poses } = spriteCharacter(id);
+    for (const name of MIMI_PERFORMANCES) {
+      const act = performance(acting, name);
+      expect(act.act.cells.length).toBeGreaterThan(1);
+      expect(act.act.loop).toBe(true);
+      const activity = { id: "show-1", action: "working", act: name, phase: "start" };
+      if (poses)
+        expect(
+          posePick(poses.library, { activity } as MimiCompanionState, true, null),
+        ).toBeDefined();
+    }
+  }
+  expect(performance(IKUN_ACTING, "shoot").act.cells.some(([row]) => row === 4)).toBe(true);
 });
