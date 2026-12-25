@@ -94,11 +94,21 @@ batch on stage" below.
   decides; the proxy never raises a window itself.
 - **Opening an application.** The driver starts an application in the background
   and takes the focus back at once. An editor that waits to be active before its
-  first window then shows none, and `bring_to_front` needs a window. So the
-  proxy opens the running copy once more, as a click in the Dock does, waits up
-  to 3 s for its window and answers with it (`launched-app.ts`); she runs to that
-  window. `background: true`, an option of CodeShell's own, keeps it behind.
-  While the user is typing it waits up to 5 s, then stays in the background.
+  first window then shows none, and the driver's `bring_to_front` needs a window
+  (cmux activates the application by pid instead). So after `launch_app`, or a
+  `bring_to_front` refused for want of a window, the proxy opens the running copy
+  once more, as a click in the Dock does, waits up to 2.5 s for its window and
+  answers with it (`launched-app.ts`); she runs to that window. The driver's own
+  `bring_to_front` then raises it: for 8 s after some launches the driver pushes
+  back whatever anyone else raised. `background: true`, an option of CodeShell's
+  own, keeps it behind.
+- **Finder folders.** The driver opens them on its AppKit main thread, which it
+  parks under `--no-overlay`, and fails after 10 s. The proxy opens them itself.
+- **While the user is there.** Starting an application takes no focus and never
+  waits. Coming to the front waits up to 5 s for a pause in typing; a moving
+  mouse does not hold it. After that a launch stays in the background and
+  `bring_to_front` is refused as `user-active`. Input that moves the real
+  pointer still waits for both.
 - **Work behind another window.** Nothing is drawn on the window in front, and
   no input waits. She runs about near where she stood, at most every 2.6 s, does
   each step there and says that she works in the background. Covered on her way,

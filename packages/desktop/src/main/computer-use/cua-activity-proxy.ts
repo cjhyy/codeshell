@@ -14,10 +14,11 @@
  * known target gives the character a bounded opportunity to show that target.
  *
  * Build as a separate Node entry; it owns only the MCP client, never the daemon. */
-import { execFile, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { createConnection, type Socket } from "node:net";
 import type { Readable, Writable } from "node:stream";
+import { appHost, keyIdleMs } from "./app-host.js";
 import { describedApp, loadAppProfiles, withAppNotes } from "./app-profiles.js";
 import { translatedPoint, translatedSteps, windowTranslation } from "./companion-layout.js";
 import { CUA_DRIVER_ENV } from "./driver-env.js";
@@ -60,8 +61,8 @@ import {
   launchPlace,
   launchRequest,
   launchSchema,
-  showLaunchedApp,
-  type AppWindow,
+  showApp,
+  waitForTypingPause,
   type Launch,
 } from "./launched-app.js";
 import { pacedTyping } from "./paced-typing.js";
@@ -95,8 +96,8 @@ const ACK_TIMEOUT_MS = 180;
 const GATE_WAIT_MS = 1_000;
 /** The host resolves an application within this, unless it says it is asking a person. */
 const AUTHORIZE_TIMEOUT_MS = 60_000;
-/** How long opening an application in front waits for the user to pause. */
-const LAUNCH_HOLD_MS = 5_000;
+/** How long an application waits for the user to stop typing before it comes to the front. */
+const FRONT_HOLD_MS = 5_000;
 const RECONNECT_MS = 250;
 const MAX_HOST_LINE_BYTES = 64 * 1024;
 const MAX_INSPECT_BYTES = 16 * 1024 * 1024;
@@ -475,6 +476,8 @@ interface ToolCall {
   progressToken?: string | number;
   /** Original message without this proxy's private `_meta` key, when present. */
   stripped?: JsonRecord;
+  /** The user is not typing: their moving mouse does not keep a window back. */
+  frontable?: boolean;
 }
 
 /** Recognise a JSON-RPC tools/call and peel off the caller's Session lineage. */
@@ -746,6 +749,16 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
   // they type or move the mouse; a refusal stays for when they never pause.
   const holdForeground = async (call: ToolCall, target: WindowTarget | undefined) => {
     if (inputLane(call.name, call.args) !== "foreground") return;
+    if (call.name === "bring_to_front") {
+      call.frontable = await waitForTypingPause({
+        sessionIds: call.sessionIds,
+        gate: () => channel.gate(),
+        limitMs: FRONT_HOLD_MS,
+        keyIdleMs,
+        notice: (notice) => enqueue(() => channel.notice(notice)),
+      });
+      return;
+    }
     await holdWhileUserActive({
       ...(target ? { target } : {}),
       sessionIds: call.sessionIds,
@@ -754,47 +767,28 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
       notice: (notice) => enqueue(() => channel.notice(notice)),
     });
   };
-  const showApp = async (
+  const decide = (call: ToolCall) => {
+    const gate = channel.gate();
+    return gateDecision(gate && call.frontable ? { ...gate, userActive: false } : gate, call);
+  };
+  const apps = appHost(socket, () => cursor.session);
+  const showCalledApp = async (
     { launch, call }: { launch: Launch; call: ToolCall },
     answer: JsonRecord,
   ) => {
-    // The user may be typing elsewhere: wait for a pause, but not for long.
-    if (!launch.background)
-      await holdWhileUserActive({
-        sessionIds: call.sessionIds,
-        gate: () => channel.gate(),
-        limitMs: LAUNCH_HOLD_MS,
-        notice: (notice) => enqueue(() => channel.notice(notice)),
-      });
-    const place = launchPlace(gateDecision(channel.gate(), call));
-    if (!place) return;
-    const background = launch.background || place === "background";
-    const shown = await showLaunchedApp(
-      answer,
-      { ...launch, background },
-      {
-        executable: (pid) =>
-          new Promise((done) =>
-            execFile("/bin/ps", ["-o", "comm=", "-p", String(pid)], { timeout: 2_000 }, (_e, out) =>
-              done(out?.trim() || undefined),
-            ),
-          ),
-        open: (args) =>
-          new Promise<void>((done) => {
-            if (process.platform !== "darwin") return done();
-            execFile("/usr/bin/open", args, { timeout: 5_000 }, () => done());
-          }),
-        list: async (query) => {
-          const listed = await callDriverSide(socket, cursor.session, "list_windows", query);
-          const rows = record(listed)?.windows;
-          return Array.isArray(rows) ? (rows as AppWindow[]) : undefined;
-        },
+    const shown = await showApp(answer, launch, {
+      ...apps,
+      stopped: () => !decide(call).allow,
+      place: async () => {
+        const front: ToolCall = { ...call, name: "bring_to_front" };
+        await holdForeground(front, undefined);
+        return launchPlace(decide(front));
       },
-    );
+    });
     const window = shown?.window;
     if (window) {
       windows.watch({ pid: window.pid, windowId: window.window_id });
-      if (!background) sightTold.add(`${call.sessionIds.at(-1) ?? ""}\u0000${window.pid}`);
+      if (shown.front) sightTold.add(`${call.sessionIds.at(-1) ?? ""}\u0000${window.pid}`);
       // Something to go to before the first control is known.
       const visit = {
         id: randomUUID(),
@@ -906,7 +900,7 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
   ): Promise<JsonRecord | undefined> => {
     const userYielded = !target || !channel.gate()?.userActive || (await holdForUser(call, target));
     await holdForeground(call, target);
-    const decision = gateDecision(channel.gate(), call);
+    const decision = decide(call);
     const reason = !decision.allow
       ? decision.reason
       : appOperation && !appOperation.stillAllowed()
@@ -1083,7 +1077,7 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
           continue;
         }
         await holdForeground(call, aimed);
-        const decision = gateDecision(channel.gate(), call);
+        const decision = decide(call);
         if (!decision.allow) {
           if (part.resumed) channel.releaseApp(part.resumed.id);
           // The character shows refusals of real input, not of tools never offered.
@@ -1103,7 +1097,7 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
               : (part.resumed?.answer ??
                 (session ? await authorize(message, call, id, target, session) : "turn-ended"));
           if (answer === "parked") continue;
-          const latest = gateDecision(channel.gate(), call);
+          const latest = decide(call);
           const reason = !latest.allow
             ? latest.reason
             : typeof answer === "string"
@@ -1133,6 +1127,10 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
           remember(launches, 256);
           const request = record(call.stripped ?? message)!;
           call.stripped = { ...request, params: { ...record(request.params), arguments: args } };
+        }
+        if (call.name === "bring_to_front") {
+          launches.set(call.id, { launch: { background: false, newInstance: false }, call });
+          remember(launches, 256);
         }
         if (call.stripped) bytes = line(call.stripped);
         const tabs = browserTabRequest(call.stripped ?? message);
@@ -1363,7 +1361,12 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
       }
       const launched = id !== undefined ? launches.get(id) : undefined;
       if (id !== undefined) launches.delete(id);
-      const opened = launched && response && (await showApp(launched, record(outgoing)!));
+      const failed = record(response?.result)?.isError === true;
+      const opened =
+        launched &&
+        response &&
+        (launched.call.name === "launch_app" || failed) &&
+        (await showCalledApp(launched, record(outgoing)!));
       if (opened) {
         outgoing = opened;
         bytes = line(opened);
