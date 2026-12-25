@@ -190,7 +190,6 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
               capture: capturePhoneInput,
               lookup: lookupPhoneInput,
               uploads: mobileUploads,
-              imagesOnly: (...args) => mobileOrchestrator.workInputImagesOnly(...args),
             },
             input,
             lifetime,

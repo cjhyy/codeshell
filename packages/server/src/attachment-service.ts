@@ -730,6 +730,8 @@ function safeSlug(name: string | undefined, fallback: string): string {
     .replace(/^\.+|\.+$/g, "")
     .replace(/-+/g, "-")
     .slice(0, 80)
+    // Half an emoji is stored under another name than the one recorded here.
+    .replace(/\p{Cs}/gu, "")
     .replace(/[-. ]+$/g, "");
   return slug || fallback;
 }

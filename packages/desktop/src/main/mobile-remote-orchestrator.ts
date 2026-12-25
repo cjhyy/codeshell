@@ -53,10 +53,7 @@ import type {
   ExternalApprovalEvent,
   ExternalRuntimeApprovals,
 } from "./external-runtime-approvals.js";
-import {
-  parseExternalRuntimeModelKey,
-  type ExternalRuntimeModelEntry,
-} from "@cjhyy/code-shell-core/browser/session";
+import { type ExternalRuntimeModelEntry } from "@cjhyy/code-shell-core/browser/session";
 import { requireRendererProjectEntryPath } from "./renderer-project-path.js";
 import type { OwnedExternalStreamEntry } from "./owned-external-stream.js";
 import {
@@ -870,20 +867,6 @@ export class MobileRemoteOrchestrator {
       admission.release();
       throw error;
     }
-  }
-
-  workInputImagesOnly(
-    viewerId: string,
-    sessionId: string,
-    modelKey?: string,
-    nativeConnectionId?: string,
-  ): boolean {
-    if (modelKey) {
-      if (nativeConnectionId || !parseExternalRuntimeModelKey(modelKey))
-        throw new Error("请选择有效的外部运行时模型。");
-      return true;
-    }
-    return !nativeConnectionId && this.externalCommands.isExternal(sessionId, viewerId);
   }
 
   async submitSessionInput(
