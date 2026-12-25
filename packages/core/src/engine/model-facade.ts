@@ -45,6 +45,8 @@ export interface ModelCallRecordingOptions {
   canCommitTools?: (response: LLMResponse) => boolean;
   /** A completed continuation commits the whole answer once, never just the tail. */
   continuationPrefix?: string;
+  /** The transcript now holds the response. */
+  onRecorded?: () => void;
   observeDispatch?: (
     requestId: string,
     system: string,
@@ -285,7 +287,7 @@ export class ModelFacade {
       status === "complete" &&
       (!response.toolCalls.length || recordingOptions?.canCommitTools?.(response) !== false)
     )
-      this.recordResponse(response, recordingOptions?.continuationPrefix);
+      this.recordResponse(response, recordingOptions);
     return response;
   }
 
@@ -395,7 +397,7 @@ export class ModelFacade {
       status === "complete" &&
       (!response.toolCalls.length || recordingOptions?.canCommitTools?.(response) !== false)
     )
-      this.recordResponse(response, recordingOptions?.continuationPrefix);
+      this.recordResponse(response, recordingOptions);
     return response;
   }
 
@@ -453,12 +455,14 @@ export class ModelFacade {
     return status;
   }
 
-  private recordResponse(response: LLMResponse, prefix = ""): void {
+  private recordResponse(response: LLMResponse, options?: ModelCallRecordingOptions): void {
+    const prefix = options?.continuationPrefix ?? "";
     if (prefix || response.text || response.toolCalls.length > 0 || response.reasoningContent) {
       this.transcript.appendMessage(
         "assistant",
         assistantHistoryContent(response, response.toolCalls, prefix + response.text),
       );
+      options?.onRecorded?.();
     }
   }
 
