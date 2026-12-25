@@ -16,7 +16,8 @@ import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, writeFileSync }
 import { randomUUID } from "node:crypto";
 import { basename, dirname, join } from "node:path";
 import { codeShellHome } from "../utils/paths.js";
-import { acquireLockOnPath, mutateJsonFile } from "../utils/file-mutex.js";
+import { keepDamagedFile } from "../utils/damaged-file.js";
+import { acquireLockOnPath, mutateJsonFile, readBoundedJsonFile } from "../utils/file-mutex.js";
 // gitFetchAndReset is deliberately NOT used any more: updating in place is what
 // destroyed the last-known-good tree on a bad upstream commit. Updates clone to
 // a staging dir and swap (see addHumanRepo).
@@ -120,48 +121,45 @@ function adoptLegacyRepoDir(repo: string, registered: readonly RegisteredHumanRe
   if (legacy) renameSync(legacy, dir);
 }
 
-export function listHumanRepos(): RegisteredHumanRepo[] {
-  try {
-    return parseRegistry(
-      readBoundedRegularFile(registryPath(), MAX_REPO_REGISTRY_BYTES).toString("utf8"),
-    );
-  } catch {
-    // Missing or corrupt registry reads as "no repos".
-    return [];
-  }
+interface RepoRegistry {
+  repos: RegisteredHumanRepo[];
+  /** Rows this version cannot use. Writes put them back. */
+  carried: unknown[];
 }
 
-function parseRegistry(raw: string | undefined): RegisteredHumanRepo[] {
-  if (raw === undefined) return [];
+/** Throws when the registry exists but cannot be read: only a missing file has no repos. */
+export function listHumanRepos(): RegisteredHumanRepo[] {
+  return parseRegistry(readBoundedJsonFile(registryPath(), MAX_REPO_REGISTRY_BYTES)).repos;
+}
+
+function parseRegistry(raw: string | undefined): RepoRegistry {
+  const registry: RepoRegistry = { repos: [], carried: [] };
+  if (raw === undefined) return registry;
+  let rows: unknown;
   try {
-    const parsed = JSON.parse(raw) as { repos?: unknown };
-    if (!Array.isArray(parsed.repos)) return [];
-    const seen = new Set<string>();
-    return parsed.repos
-      .slice(0, MAX_REPOS)
-      .filter(
-        (r): r is RegisteredHumanRepo =>
-          !!r &&
-          typeof r === "object" &&
-          typeof (r as RegisteredHumanRepo).repo === "string" &&
-          CATALOG_REPO_RE.test((r as RegisteredHumanRepo).repo),
-      )
-      .filter((r) => {
-        const normalized = r.repo.toLowerCase();
-        if (seen.has(normalized)) return false;
-        seen.add(normalized);
-        return true;
-      })
-      .map((r) => ({
-        repo: r.repo,
-        addedAt:
-          typeof r.addedAt === "number" && Number.isSafeInteger(r.addedAt) && r.addedAt >= 0
-            ? r.addedAt
-            : 0,
-      }));
+    rows = (JSON.parse(raw) as { repos?: unknown } | null)?.repos;
   } catch {
-    return [];
+    // Reported below with every other content that is not a registry.
   }
+  if (!Array.isArray(rows))
+    throw keepDamagedFile(registryPath(), "it does not contain a repository list");
+  const seen = new Set<string>();
+  for (const row of rows as (Partial<RegisteredHumanRepo> | null)[]) {
+    if (typeof row?.repo !== "string" || !CATALOG_REPO_RE.test(row.repo)) {
+      registry.carried.push(row);
+      continue;
+    }
+    const normalized = row.repo.toLowerCase();
+    if (seen.has(normalized)) continue;
+    seen.add(normalized);
+    const { repo, addedAt } = row;
+    registry.repos.push({
+      repo,
+      addedAt:
+        typeof addedAt === "number" && Number.isSafeInteger(addedAt) && addedAt >= 0 ? addedAt : 0,
+    });
+  }
+  return registry;
 }
 
 /**
@@ -204,10 +202,11 @@ function withHumanRepoLock<T>(repo: string, run: () => T): T {
  */
 function updateRegistry(change: (repos: RegisteredHumanRepo[]) => RegisteredHumanRepo[]): void {
   mkdirSync(codeShellHome(), { recursive: true });
-  mutateJsonFile<RegisteredHumanRepo[]>(registryPath(), {
+  mutateJsonFile<RepoRegistry>(registryPath(), {
     parse: parseRegistry,
-    serialize: (repos) => `${JSON.stringify({ repos }, null, 2)}\n`,
-    mutation: (current) => ({ value: change(current) }),
+    serialize: ({ repos, carried }) =>
+      `${JSON.stringify({ repos: [...repos, ...carried] }, null, 2)}\n`,
+    mutation: ({ repos, carried }) => ({ value: { repos: change(repos), carried } }),
     mode: 0o600,
     maxBytes: MAX_REPO_REGISTRY_BYTES,
   });
@@ -445,7 +444,12 @@ export function readAllHumanRepoEntries(): {
   const errors: string[] = [];
   const seen = new Map<string, string>();
   const seenTeams = new Map<string, string>();
-  const repos = listHumanRepos();
+  let repos: RegisteredHumanRepo[];
+  try {
+    repos = listHumanRepos();
+  } catch (error) {
+    return { entries, teams, errors: [(error as Error).message] };
+  }
   for (const { repo } of repos) {
     const dir = readableRepoDir(repo, repos);
     if (!dir) continue;
