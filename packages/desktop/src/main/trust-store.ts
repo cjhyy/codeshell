@@ -4,12 +4,23 @@ import * as syncFs from "node:fs";
 import { constants, readFileSync, realpathSync } from "node:fs";
 import * as path from "node:path";
 import { codeShellHome } from "@cjhyy/code-shell-core";
-import { acquireFileLock } from "@cjhyy/code-shell-core/internal";
+import {
+  acquireFileLock,
+  DamagedFileError,
+  keepDamagedFile,
+  readBoundedJsonFile,
+} from "@cjhyy/code-shell-core/internal";
 
 export type TrustLevel = "trusted" | "untrusted";
 
 interface TrustMap {
   [path: string]: TrustLevel;
+}
+
+interface TrustRegistry {
+  map: TrustMap;
+  /** Entries this version cannot read. Nothing is trusted by them, and writes keep them. */
+  carried: [path: string, level: unknown][];
 }
 
 const MAX_TRUST_ENTRIES = 20_000;
@@ -53,22 +64,29 @@ function canonicalTrustPath(projectPath: string): string {
   }
 }
 
-function parseTrustMap(value: unknown): TrustMap {
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
-    throw new Error("trust registry root must be an object");
+/** Undefined when the content is not a set of trust decisions at all. */
+function parseRegistry(raw: string): TrustRegistry | undefined {
+  let value: unknown;
+  try {
+    value = JSON.parse(raw);
+  } catch {
+    return undefined;
   }
-  const result: TrustMap = {};
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const map: TrustMap = {};
+  const carried: TrustRegistry["carried"] = [];
   const entries = Object.entries(value);
   if (entries.length > MAX_TRUST_ENTRIES) throw new Error("trust registry is too large");
   for (const [projectPath, level] of entries) {
     if (!validTrustPath(projectPath) || (level !== "trusted" && level !== "untrusted")) {
-      throw new Error("trust registry contains an invalid entry");
+      carried.push([projectPath, level]);
+      continue;
     }
     const canonical = canonicalTrustPath(projectPath);
     // Conflicting legacy aliases fail closed: an explicit untrusted record wins.
-    result[canonical] = result[canonical] === "untrusted" ? "untrusted" : level;
+    map[canonical] = map[canonical] === "untrusted" ? "untrusted" : level;
   }
-  return result;
+  return { map, carried };
 }
 
 /** Every read refreshes the sync cache; any failure clears it (fail closed). */
@@ -85,7 +103,7 @@ async function load(target = file): Promise<TrustMap> {
     if (!opened.isFile() || opened.size > MAX_TRUST_FILE_BYTES) {
       throw new Error("trust registry must be a bounded regular file");
     }
-    const next = parseTrustMap(JSON.parse(await handle.readFile("utf8")) as unknown);
+    const next = parseRegistry(await handle.readFile("utf8"))?.map ?? {};
     if (generation === cacheGeneration) cache = next;
     return next;
   } catch {
@@ -96,34 +114,15 @@ async function load(target = file): Promise<TrustMap> {
   }
 }
 
-function loadForMutation(target: string): TrustMap {
-  let descriptor: number | undefined;
-  try {
-    const entry = syncFs.lstatSync(target);
-    if (entry.isSymbolicLink() || !entry.isFile() || entry.size > MAX_TRUST_FILE_BYTES) {
-      throw new Error("trust registry must be a bounded regular file");
-    }
-    descriptor = syncFs.openSync(target, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
-    const opened = syncFs.fstatSync(descriptor);
-    if (!opened.isFile() || opened.size > MAX_TRUST_FILE_BYTES) {
-      throw new Error("trust registry must be a bounded regular file");
-    }
-    const buffer = Buffer.alloc(Math.min(opened.size + 1, MAX_TRUST_FILE_BYTES + 1));
-    let bytes = 0;
-    while (bytes < buffer.length) {
-      const count = syncFs.readSync(descriptor, buffer, bytes, buffer.length - bytes, bytes);
-      if (!count) break;
-      bytes += count;
-    }
-    if (bytes > opened.size) throw new Error("trust registry changed during read");
-    cache = parseTrustMap(JSON.parse(buffer.subarray(0, bytes).toString("utf8")));
-    return cache;
-  } catch {
-    cache = {};
-    return {};
-  } finally {
-    if (descriptor !== undefined) syncFs.closeSync(descriptor);
-  }
+/** Only a missing registry is empty. Any other failure throws and clears the sync cache. */
+function loadForMutation(target: string): TrustRegistry {
+  cache = {};
+  const raw = readBoundedJsonFile(target, MAX_TRUST_FILE_BYTES);
+  if (raw === undefined) return { map: {}, carried: [] };
+  const registry = parseRegistry(raw);
+  if (!registry) throw keepDamagedFile(target, "it does not contain trust decisions");
+  cache = registry.map;
+  return registry;
 }
 
 function assertSafeTrustParent(target: string): void {
@@ -135,7 +134,7 @@ function assertSafeTrustParent(target: string): void {
   }
 }
 
-function save(target: string, map: TrustMap): void {
+function save(target: string, { map, carried }: TrustRegistry): void {
   const temporary = `${target}.${process.pid}.${randomUUID()}.tmp`;
   try {
     assertSafeTrustParent(target);
@@ -147,7 +146,8 @@ function save(target: string, map: TrustMap): void {
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
-    const serialized = `${JSON.stringify(map, null, 2)}\n`;
+    const entries = Object.fromEntries([...Object.entries(map), ...carried]);
+    const serialized = `${JSON.stringify(entries, null, 2)}\n`;
     if (Buffer.byteLength(serialized, "utf8") > MAX_TRUST_FILE_BYTES) {
       throw new Error("trust registry is too large");
     }
@@ -205,13 +205,25 @@ export function setTrust(
       // Do not yield: catalog/project writes take the same directory lock
       // synchronously and would otherwise block our release until it is stale.
       commit?.();
-      const map = { ...loadForMutation(target) };
-      if (!(canonical in map) && Object.keys(map).length >= MAX_TRUST_ENTRIES) {
+      let saved: TrustRegistry;
+      try {
+        saved = loadForMutation(target);
+      } catch (error) {
+        // Without its decisions every project is asked about again, which only tightens
+        // access. That may replace a damaged registry, once its bytes are kept.
+        if (!(error instanceof DamagedFileError) || !error.copy) throw error;
+        saved = { map: {}, carried: [] };
+      }
+      const map = { ...saved.map };
+      const carried = saved.carried.filter(
+        ([entry]) => !validTrustPath(entry) || canonicalTrustPath(entry) !== canonical,
+      );
+      if (!(canonical in map) && Object.keys(map).length + carried.length >= MAX_TRUST_ENTRIES) {
         throw new Error("trust registry is full");
       }
       map[canonical] = level;
       // Only publish trusted state to the sync path after durable persistence.
-      save(target, map);
+      save(target, { map, carried });
       cacheGeneration++;
       cache = map;
     } finally {
@@ -223,7 +235,11 @@ export function setTrust(
 /** A detached worker has no Main-process trust cache. Read the latest durable decision. */
 export function getPersistedTrustSync(projectPath: string): TrustLevel | "unknown" {
   if (!validTrustPath(projectPath)) return "unknown";
-  return loadForMutation(file)[canonicalTrustPath(projectPath)] ?? "unknown";
+  try {
+    return loadForMutation(file).map[canonicalTrustPath(projectPath)] ?? "unknown";
+  } catch {
+    return "unknown";
+  }
 }
 
 /** Synchronous, fail-closed lookup used by the agent bridge's ordered IPC path. */
