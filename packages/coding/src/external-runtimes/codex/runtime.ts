@@ -41,6 +41,11 @@ import {
 
 /** A thread/start or turn/start that hangs is worse than one that fails. */
 const CRITICAL_RPC_TIMEOUT_MS = 60_000;
+// Only the Responses transport can distinguish a silent socket from a long
+// tool, approval or reasoning turn. Codex retries that request within the
+// accepted turn; never replay turn/start on a timer.
+const STREAM_IDLE_TIMEOUT_MS = 60_000;
+const STREAM_PROVIDER = "codeshell-openai";
 /** Interrupt is a fail-safe; an unbounded wait silently defeats it. */
 const INTERRUPT_TIMEOUT_MS = 10_000;
 /**
@@ -434,9 +439,7 @@ export class CodexRuntime {
             : undefined,
       };
     }
-    const nativeToolConfig = this.options.disableNativeTools
-      ? await this.nativeToolsDisabledConfig(initialized)
-      : undefined;
+    const { config, modelProvider } = await this.threadConfig(initialized);
 
     assertLaunchCurrent?.();
     const resumeId = this.options.resumeRuntimeSessionId;
@@ -453,8 +456,9 @@ export class CodexRuntime {
           ...(this.options.model ? { model: this.options.model } : {}),
           ...(this.options.sandbox ? { sandbox: this.options.sandbox } : {}),
           ...(this.options.approvalPolicy ? { approvalPolicy: this.options.approvalPolicy } : {}),
-          ...(nativeToolConfig ? { config: nativeToolConfig } : {}),
-          ...(nativeToolConfig && !resumeId ? { environments: [] } : {}),
+          ...(config ? { config } : {}),
+          ...(modelProvider ? { modelProvider } : {}),
+          ...(this.options.disableNativeTools && !resumeId ? { environments: [] } : {}),
           ...(this.options.developerInstructions
             ? { developerInstructions: this.options.developerInstructions }
             : {}),
@@ -532,7 +536,10 @@ export class CodexRuntime {
     });
   }
 
-  private async nativeToolsDisabledConfig(initialized: unknown): Promise<Record<string, unknown>> {
+  private async threadConfig(initialized: unknown): Promise<{
+    config?: Record<string, unknown>;
+    modelProvider?: string;
+  }> {
     const userAgent = objectOf(initialized)?.userAgent;
     // initialize reports the CLI build version after its originator prefix,
     // independently of the clientInfo version supplied by CodeShell.
@@ -540,29 +547,75 @@ export class CodexRuntime {
       typeof userAgent === "string"
         ? /^[^/\r\n]+\/(\d+)\.(\d+)\.(\d+)(?:\s|$)/u.exec(userAgent)
         : undefined;
-    if (!version || (Number(version[1]) === 0 && Number(version[2]) < 162)) {
+    const supports = (minor: number) =>
+      !!version && (Number(version[1]) > 0 || Number(version[2]) >= minor);
+    const manager = this.options.disableNativeTools;
+    if (manager && !supports(162)) {
       throw new Error(
         "Mimi requires Codex CLI 0.162.0 or newer to disable native execution tools. " +
           "Update Codex and retry; no model request was started.",
       );
     }
 
-    // An empty mcp_servers table merges with the user's config; it does not
-    // remove inherited servers. Read names only, then disable every server
-    // except this Host-owned bridge. Never log or expose configuration values.
+    // 0.177 supports thread-scoped provider configuration and pins the
+    // provider ID on resume. Leave older and unidentified servers alone.
+    if (!manager && !supports(177)) return {};
     let config: Record<string, unknown> | undefined;
     try {
       const response = await this.client.request(
         "config/read",
         { includeLayers: false, cwd: this.options.cwd },
-        CRITICAL_RPC_TIMEOUT_MS,
+        manager ? CRITICAL_RPC_TIMEOUT_MS : 3_000,
       );
       config = objectOf(objectOf(response)?.config);
     } catch {
-      throw new Error(
-        "Could not verify Codex native-tool isolation configuration; no model request was started.",
-      );
+      // Optional for transport tuning. Manager isolation still fails closed below.
     }
+    const overrides = manager ? this.nativeToolsDisabledConfig(config) : undefined;
+    const providers = objectOf(config?.model_providers);
+    const env = this.options.client?.env ?? process.env;
+    const resume = !!this.options.resumeRuntimeSessionId;
+    if (
+      !version ||
+      !supports(177) ||
+      !providers ||
+      Object.hasOwn(providers, STREAM_PROVIDER) ||
+      (!resume &&
+        ((config?.model_provider != null && config.model_provider !== "openai") ||
+          config?.profile != null ||
+          config?.openai_base_url != null ||
+          env.OPENAI_BASE_URL))
+    ) {
+      return { config: overrides };
+    }
+    // The CLI rejects overrides of the reserved "openai" ID. Supply a
+    // separate entry for this thread only. Omit base_url and credentials:
+    // Codex selects the endpoint for the signed-in account itself. Never
+    // copy values from config/read (it can contain tokens). On resume only
+    // register the entry: the saved ID wins, including for legacy threads.
+    return {
+      ...(!resume && { modelProvider: STREAM_PROVIDER }),
+      config: {
+        ...overrides,
+        [`model_providers.${STREAM_PROVIDER}`]: {
+          name: "OpenAI",
+          wire_api: "responses",
+          requires_openai_auth: true,
+          supports_websockets: true,
+          http_headers: { version: version.slice(1).join(".") },
+          env_http_headers: {
+            "OpenAI-Organization": "OPENAI_ORGANIZATION",
+            "OpenAI-Project": "OPENAI_PROJECT",
+          },
+          stream_idle_timeout_ms: STREAM_IDLE_TIMEOUT_MS,
+        },
+      },
+    };
+  }
+
+  private nativeToolsDisabledConfig(config?: Record<string, unknown>): Record<string, unknown> {
+    // An empty mcp_servers table would inherit the user's servers. Disable
+    // each by name except the verified Host-owned bridge.
     const servers = objectOf(config?.mcp_servers);
     const bridgeName = this.options.bridgeServerName ?? "codeshell_tools";
     const bridge = this.options.bridge;

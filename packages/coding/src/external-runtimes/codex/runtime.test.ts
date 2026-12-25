@@ -82,6 +82,91 @@ function makeRuntime(
 }
 
 describe("CodexRuntime", () => {
+  test.each(["thread/start", "thread/resume"])(
+    "%s bounds only Codex's response stream and leaves accepted input with the CLI",
+    async (method) => {
+      const dir = mkdtempSync(join(tmpdir(), "codeshell-stream-"));
+      dirs.push(dir);
+      const trace = join(dir, "rpc.jsonl");
+      const events: StreamEvent[] = [];
+      const runtime = makeRuntime(
+        `
+import { appendFileSync } from "node:fs";
+setOnLine((m) => {
+  appendFileSync(${JSON.stringify(trace)}, JSON.stringify(m) + "\\n");
+  if (m.method === "initialize") return send({ id: m.id, result: { userAgent: "codeshell/0.177.3 (test)" } });
+  if (m.method === "config/read") return send({ id: m.id, result: { config: {
+    model_provider: null, model_providers: { other: { experimental_bearer_token: "PRIVATE" } },
+    mcp_servers: { codeshell_tools: {}, other: {} }
+  } } });
+  if (m.method === ${JSON.stringify(method)}) return send({ id: m.id, result: { thread: { id: "t" } } });
+  if (m.method === "turn/start") {
+    send({ id: m.id, result: { turn: { id: "turn" } } });
+    send({ method: "error", params: { threadId: "t", turnId: "turn", willRetry: true, error: { message: "Reconnecting" } } });
+    send({ method: "item/agentMessage/delta", params: { threadId: "t", turnId: "turn", itemId: "a", delta: "recovered" } });
+    send({ method: "turn/completed", params: { threadId: "t", turn: { id: "turn", status: "completed" } } });
+  }
+});`,
+        (event) => events.push(event),
+        method === "thread/resume" ? { resumeRuntimeSessionId: "t", disableNativeTools: true } : {},
+      );
+      await runtime.start();
+      await (
+        await runtime.send({ text: "hello" })
+      ).done;
+      const raw = readFileSync(trace, "utf8");
+      const calls = raw
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      expect(raw).not.toContain("PRIVATE");
+      expect(calls.filter((m) => m.method === "config/read")).toHaveLength(1);
+      const params = calls.find((m) => m.method === method).params;
+      expect(params.config["model_providers.codeshell-openai"]).toMatchObject({
+        name: "OpenAI",
+        wire_api: "responses",
+        requires_openai_auth: true,
+        supports_websockets: true,
+        stream_idle_timeout_ms: 60_000,
+      });
+      expect(params.config["model_providers.codeshell-openai"]).not.toHaveProperty("base_url");
+      if (method === "thread/start") {
+        expect(params.modelProvider).toBe("codeshell-openai");
+        expect(params).not.toHaveProperty("environments");
+      } else {
+        expect(params).not.toHaveProperty("modelProvider");
+        expect(params.config["features.shell_tool"]).toBe(false);
+        expect(params.config.mcp_servers.other.enabled).toBe(false);
+      }
+      expect(calls.filter((m) => m.method === "turn/start")).toHaveLength(1);
+      expect(calls.some((m) => m.method === "turn/interrupt")).toBe(false);
+      expect(events.filter((e) => e.type === "turn_complete")).toHaveLength(1);
+      expect(events.some((e) => e.type === "text_delta" && e.text === "recovered")).toBe(true);
+    },
+  );
+
+  test.each([
+    { model_provider: "other", model_providers: { other: { stream_idle_timeout_ms: 9000 } } },
+    { model_providers: { "codeshell-openai": { name: "User-owned" } } },
+    { openai_base_url: "https://gateway.invalid", model_providers: {} },
+    { profile: "work", model_providers: {} },
+    null,
+  ])("keeps custom or unverifiable Codex transport settings (%j)", async (config) => {
+    const runtime = makeRuntime(`
+setOnLine((m) => {
+  if (m.method === "initialize") return send({ id: m.id, result: { userAgent: "codeshell/0.177.3" } });
+  if (m.method === "config/read") return send({ id: m.id, ...${JSON.stringify(
+    config ? { result: { config } } : { error: { code: -32601, message: "unsupported" } },
+  )} });
+  if (m.method === "thread/start") {
+    if ("config" in m.params || "modelProvider" in m.params) throw new Error("unexpected override");
+    return send({ id: m.id, result: { thread: { id: "t" } } });
+  }
+});`);
+    await runtime.start();
+    expect(runtime.runtimeSessionId).toBe("t");
+  });
+
   test("binds a confirmed new thread before publishing it and checks each turn", async () => {
     const trace: string[] = [];
     let bound: string | undefined;
