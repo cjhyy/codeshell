@@ -1,3 +1,5 @@
+import { formatAttachmentReferences } from "@cjhyy/code-shell-core/extension";
+
 /** Transport-neutral user input for Codex / Claude Code runtimes. */
 export interface ExternalRuntimeAttachment {
   path: string;
@@ -5,6 +7,9 @@ export interface ExternalRuntimeAttachment {
   imageContentOnly?: true;
   kind?: "image" | "file" | "directory";
   mime?: string;
+  /** Shown to the model beside the path. Untrusted text from the sending device. */
+  name?: string;
+  size?: number;
   detail?: "low" | "standard" | "high";
 }
 
@@ -25,14 +30,6 @@ export function isImageAttachment(attachment: ExternalRuntimeAttachment): boolea
 export function textWithAttachmentReferences(input: ExternalRuntimeTurnInput): string {
   const references = (input.attachments ?? [])
     .filter((attachment) => attachment.path.trim() && !attachment.imageContentOnly)
-    .map((attachment) => `- ${attachment.kind ?? "file"}: ${attachment.path}`);
-  if (references.length === 0) return input.text;
-  return [
-    input.text,
-    "",
-    "<codeshell_attachments>",
-    "The user explicitly attached these local paths. Inspect them when relevant:",
-    ...references,
-    "</codeshell_attachments>",
-  ].join("\n");
+    .map(({ kind = "file", path, name, size }) => ({ kind, path, name, size }));
+  return formatAttachmentReferences(input.text, references);
 }

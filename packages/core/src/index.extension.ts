@@ -32,6 +32,7 @@ export { LLMClientBase } from "./llm/client-base.js";
 export { createLLMClient, registerProvider } from "./llm/client-factory.js";
 export { ModelPool, type ModelEntry } from "./llm/model-pool.js";
 export { logger } from "./logging/logger.js";
+export { formatAttachmentReferences } from "./session/attachment-references.js";
 export { addTokenUsage } from "./session/usage.js";
 export { resolveMaxOutput } from "./onboarding.js";
 export { SettingsManager, userHome } from "./settings/manager.js";

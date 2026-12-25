@@ -6,7 +6,8 @@ import {
   type ExternalRuntimeMirror,
   createExternalGoalRpcHandler,
 } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
-import { historyAttachmentInput } from "@cjhyy/code-shell-core/internal";
+import type { ExternalRuntimeAttachment } from "@cjhyy/code-shell-capability-coding/external-runtimes";
+import { formatAttachmentReferences, historyAttachmentInput } from "@cjhyy/code-shell-core/internal";
 import type { SessionState } from "@cjhyy/code-shell-core";
 import { randomUUID } from "node:crypto";
 import { posix } from "node:path";
@@ -126,6 +127,18 @@ export interface MobileExternalRuntimeCommandsDeps {
     },
   ) => SessionState["externalGoalReply"];
   goalConsentEvent?: (viewer: string, event: GoalConsentEvent) => void;
+}
+
+/** Staging put this exact file into the Session's own attachment folder. */
+function stagedForSession(meta: InputAttachmentMeta, sessionId: string): boolean {
+  const relPath = meta.relPath ?? meta.path;
+  const folder = `.code-shell/attachments/${sessionId}/`;
+  return (
+    meta.sessionId === sessionId &&
+    relPath.startsWith(folder) &&
+    /^[^/\\]+$/.test(relPath.slice(folder.length)) &&
+    meta.absPath.replace(/\\/g, "/").endsWith(`/${relPath}`)
+  );
 }
 
 /** Independent command authority from the paired socket, never a recovery/read grant. */
@@ -706,34 +719,44 @@ export class MobileExternalRuntimeCommands {
         typeof request.params.sessionInputToken === "string"
           ? request.params.sessionInputToken
           : undefined;
+      const names = metas.map(({ originalName }) =>
+        posix.basename((originalName ?? "").replace(/\\/g, "/")).replace(/[\x00-\x1f\x7f]/g, ""),
+      );
+      // A file history cannot offer again (over its size limit) is only marked
+      // unavailable there. Ownership comes from the staged location instead.
       const historyAttachments = sessionInputToken
         ? historyAttachmentInput(
-            metas.map((meta) => ({
-              ...meta,
-              originalName: meta.originalName
-                ? posix
-                    .basename(meta.originalName.replace(/\\/g, "/"))
-                    .replace(/[\x00-\x1f\x7f]/g, "")
-                : undefined,
-            })),
+            metas.map((meta, index) => ({ ...meta, originalName: names[index] })),
             sessionId,
             text,
           )
         : undefined;
-      if (
-        sessionInputToken &&
-        metas.length &&
-        (!historyAttachments || historyAttachments.unavailable)
-      )
-        throw new Error("External input attachment has no canonical Session ownership");
-      const attachments = await Promise.all(
-        metas.map(async (meta) => {
-          const path = await this.deps.attachmentPath(meta.absPath, captured.authority.cwd);
-          if (historyAttachments && path !== meta.absPath)
-            throw new Error("External input attachment changed before staging was recorded");
-          return { path, kind: "image" as const, mime: meta.mime };
-        }),
-      );
+      let attachments: ExternalRuntimeAttachment[];
+      try {
+        attachments = await Promise.all(
+          metas.map(async (meta, index) => {
+            const path = await this.deps.attachmentPath(meta.absPath, captured.authority.cwd);
+            if (sessionInputToken && (path !== meta.absPath || !stagedForSession(meta, sessionId)))
+              throw new Error("External input attachment is not a staged file of this Session");
+            const image = meta.kind === "image";
+            return {
+              path,
+              kind: meta.kind,
+              // An image type makes engines read pixels; other files go by path.
+              ...(image && { mime: meta.mime }),
+              ...(names[index] && { name: names[index] }),
+              size: meta.size,
+            };
+          }),
+        );
+      } catch {
+        return {
+          ok: false,
+          answered: true,
+          message: "附件已改变或不属于这个会话，这条消息没有发送，请重新添加附件后重试。",
+        };
+      }
+      const images = attachments.filter(({ kind }) => kind === "image");
       let expired = false;
       // The runtime may write this input only after the synchronous check below.
       // Until it has passed, a refusal proves that nothing was sent.
@@ -778,7 +801,7 @@ export class MobileExternalRuntimeCommands {
               ? { modelTraceSource: request.params.modelTraceSource }
               : {}),
             // The actual canonical input is published with its journal cursor, including attachments-only.
-            displayText: text || "图片",
+            displayText: text || (images.length === attachments.length ? "图片" : "附件"),
             clientMessageId: String(request.params.clientMessageId),
             ...(sessionInputToken ? { sessionInputToken } : {}),
             attachments,
@@ -786,7 +809,16 @@ export class MobileExternalRuntimeCommands {
               ? { historyAttachments, transcriptContent: text }
               : attachments.length
                 ? {
-                    transcriptContent: `${text}\n\n<attached-image-paths>\n${attachments.map((item) => item.path).join("\n")}\n</attached-image-paths>`,
+                    transcriptContent:
+                      formatAttachmentReferences(
+                        text,
+                        attachments.flatMap(({ kind, ...file }) =>
+                          kind && kind !== "image" ? [{ kind, ...file }] : [],
+                        ),
+                      ) +
+                      (images.length
+                        ? `\n\n<attached-image-paths>\n${images.map((item) => item.path).join("\n")}\n</attached-image-paths>`
+                        : ""),
                   }
                 : {}),
           },

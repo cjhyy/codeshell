@@ -24,6 +24,8 @@ export function externalInputDigest(
         transcriptContent: input.transcriptContent,
         attachments: (input.attachments ?? [])
           .filter((item) => item.path.trim())
+          // The path names the stored bytes. A name or size only labels it, and
+          // counting them would make a retry of an older record a conflict.
           .map((item) => ({
             path: item.path,
             kind: item.kind ?? "file",
