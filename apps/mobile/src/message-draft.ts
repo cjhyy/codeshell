@@ -112,7 +112,6 @@ export class MobileMessageDraft {
     text: string;
     intent: Intent;
     attachments: PhoneAttachment[];
-    at: number;
     part?: Parameters<UploadPaused>[1];
   };
   attachments: PhoneAttachment[] = [];
@@ -170,8 +169,8 @@ export class MobileMessageDraft {
   /** Set while sending the composer's message would continue an upload. */
   get pausedUpload(): { sent: number; total: number } | undefined {
     if (this.sending || this.uncertain || !this.continuesPaused()) return;
-    const { part, at } = this.paused!;
-    return Date.now() - at < PART_LIFETIME_MS ? part : undefined;
+    const { part } = this.paused!;
+    return part?.at && Date.now() - part.at < PART_LIFETIME_MS ? part : undefined;
   }
 
   private continuesPaused(): boolean {
@@ -690,8 +689,8 @@ export class MobileMessageDraft {
         cancelUpload: uploading.signal,
         onUploadProgress: (progress) => {
           if (this.uploading !== uploading) return;
-          // The computer answered: from here on this attempt decides what remains.
-          if (this.paused?.id === clientMessageId) this.paused = undefined;
+          // Once the computer answered, this attempt decides what remains.
+          if (!progress.waiting && this.paused?.id === clientMessageId) this.paused = undefined;
           this.upload = progress.waiting || progress.sent < progress.total ? progress : undefined;
           refresh();
         },
@@ -699,11 +698,14 @@ export class MobileMessageDraft {
           if (uploading.signal.aborted) return part?.release();
           const earlier = this.paused?.id === id ? this.paused : undefined;
           if (!earlier) this.releasePaused();
-          // An attempt that never reached the computer leaves the earlier part as it was.
-          const kept = part
-            ? { part, at: Date.now() }
-            : { part: earlier?.part, at: earlier?.at ?? 0 };
-          this.paused = { id, text, intent, attachments, ...kept };
+          const known = earlier?.part;
+          // An attempt without an answer leaves the earlier part as it was. The
+          // computer may hold it under the tickets of either one.
+          const kept =
+            part && known && !part.at
+              ? { ...known, release: () => [known, part].forEach((held) => held.release()) }
+              : (part ?? known);
+          this.paused = { id, text, intent, attachments, part: kept };
         },
         onLateReceipt: (id, accepted) => {
           if (this.revision !== revision || this.uncertain?.id !== id) return;

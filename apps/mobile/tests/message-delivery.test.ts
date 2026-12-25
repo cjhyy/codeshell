@@ -486,7 +486,7 @@ test("a message whose upload was interrupted keeps its key until its content cha
     expect([draft.uploadMoving, draft.pausedUpload]).toEqual([true, undefined]);
     first.input.onUploadProgress?.({ sent: 1, total: 4, waiting: true });
     expect(draft.uploadMoving).toBe(false);
-    first.input.onUploadPaused?.(first.id, { sent: 1, total: 4, release });
+    first.input.onUploadPaused?.(first.id, { sent: 1, total: 4, at: Date.now(), release });
     await first.fail();
     return first;
   };
@@ -560,6 +560,7 @@ test("a paused part goes with its computer or its delivery, and never comes back
     message.input.onUploadPaused?.(message.id, {
       sent: 1,
       total: 4,
+      at: Date.now(),
       release: () => void released.push(message.id),
     });
     await message.fail();
@@ -596,4 +597,33 @@ test("a paused part goes with its computer or its delivery, and never comes back
   beside.restore(beside.unsent[0]?.id ?? "");
   expect(beside.pausedUpload?.sent).toBe(1);
   expect(sending(beside).id).toBe(third);
+});
+
+test("a paused part stays known until the computer answers again, and no longer than it is kept", async () => {
+  const draft = new MobileMessageDraft();
+  draft.addAttachments([picture("one")]);
+  const released: string[] = [];
+  const attempt = async (name: string, at?: number, sent = 0) => {
+    const message = sending(draft);
+    // The connection broke before the computer answered this attempt.
+    message.input.onUploadProgress?.({ sent: 0, total: 4, waiting: true });
+    message.input.onUploadPaused?.(message.id, {
+      sent,
+      total: 4,
+      at,
+      release: () => void released.push(name),
+    });
+    await message.fail();
+    return message.id;
+  };
+  const id = await attempt("first", Date.now(), 2);
+  expect(await attempt("second")).toBe(id);
+  expect(draft.pausedUpload).toMatchObject({ sent: 2, total: 4 });
+  // The computer can hold it under the tickets of either attempt.
+  draft.cancelUpload();
+  expect(released.sort()).toEqual(["first", "second"]);
+
+  // It rested on the computer while the phone waited for a connection.
+  await attempt("third", Date.now() - 31 * 60 * 1000, 2);
+  expect(draft.pausedUpload).toBeUndefined();
 });

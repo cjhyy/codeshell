@@ -85,6 +85,7 @@ export function arrivedPart(attachments: MobileAttachment[]): MobileUploadPart {
   return {
     sent: total,
     total,
+    at: Date.now(),
     release: () =>
       discardUploads(
         (url, init) => remotePlatform().fetch(url, init),

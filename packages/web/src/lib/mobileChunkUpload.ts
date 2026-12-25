@@ -12,13 +12,15 @@ export type MobileUploadProblem =
 export interface MobileUploadPart {
   sent: number;
   total: number;
+  /** When the computer last confirmed `sent`. Missing when it never answered this attempt. */
+  at?: number;
   /** Deletes it at once instead of leaving it to expire. Best effort. */
   release(): void;
 }
 
 /** Why files did not arrive, where the person can be told plainly. */
 export class MobileUploadError extends Error {
-  /** Set when the upload paused and the computer has a part of it. */
+  /** Set when the upload paused and the computer can have a part of it. */
   part?: MobileUploadPart;
   constructor(
     readonly problem: MobileUploadProblem,
@@ -108,6 +110,7 @@ export async function uploadResumable(
   let chunk = least;
   const smaller = () => Math.max(Math.floor(chunk / 2), least);
   let confirmed = 0;
+  let confirmedAt: number | undefined;
   let idleAttempts = 0;
 
   const sent = () => received.reduce((sum, bytes) => sum + bytes, 0);
@@ -186,6 +189,7 @@ export async function uploadResumable(
         throw new MobileUploadInterrupted("unexpected upload position");
       // The computer knows better than this side what arrived.
       received[index] = reply.received;
+      confirmedAt = Date.now();
       report(false);
     };
     for (let realigned = 0; received[index]! < size; ) {
@@ -254,6 +258,7 @@ export async function uploadResumable(
         )
           throw new Error("Invalid work attachment tickets");
         tickets.forEach(({ receivedBytes }, index) => (received[index] = receivedBytes!));
+        confirmedAt = Date.now();
         // A computer that restarted begins again. What it takes from here on is progress.
         confirmed = Math.min(confirmed, sent());
         report(false);
@@ -286,7 +291,8 @@ export async function uploadResumable(
       if (link) discard(link, tickets);
     };
     if (!paused) release();
-    else if (tickets.length) error.part = { sent: sent(), total, release };
+    // Tickets still on their way already replaced those of an earlier attempt.
+    else if (link) error.part = { sent: sent(), total, at: confirmedAt, release };
     throw error;
   } finally {
     cancel?.removeEventListener("abort", stop);
