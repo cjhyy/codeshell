@@ -80,6 +80,7 @@ import {
 } from "@cjhyy/code-shell-core/extension";
 import { NotificationQueue } from "../../../core/src/tool-system/builtin/agent-notifications.js";
 import { ExternalRuntimeApprovals } from "./external-runtime-approvals.js";
+import { awaitInputAcceptance } from "@cjhyy/code-shell-host/session-v2";
 import type { ExternalRuntimeServiceDeps } from "./external-runtime-service.js";
 import { getProjectStore, ProjectStore } from "./project-store.js";
 import { mobileSessionCommandAuthority } from "./mobile-remote/output-recovery-authority.js";
@@ -3600,6 +3601,23 @@ describe("ExternalRuntimeService", () => {
             revision: goal.revision,
           });
         };
+        // The question may have appeared after a normal message claimed the
+        // queue. The adapter must give the Host proof of non-delivery.
+        const { control, mirror } = controlOf(svc);
+        const renderer = createExternalRendererCommands({
+          externalRuntimeControl: () => ({ ...control, send: svc.sendWithHooks.bind(svc) }),
+          externalRuntimeMirror: mirror,
+        });
+        const result = await awaitInputAcceptance((progress) =>
+          renderer("external/send", {
+            sessionId: request.sessionId,
+            clientMessageId: "ordinary",
+            sessionInputToken: "reserved",
+            text: "另外整理一份清单",
+          }, 77, () => {}, 3, progress),
+        );
+        expect(result).toMatchObject({ status: "rejected" });
+        expect(providerInputs).toHaveLength(2);
         const target = svc.getGoal(request.sessionId);
         const answer = {
           text: "允许，安装吧",

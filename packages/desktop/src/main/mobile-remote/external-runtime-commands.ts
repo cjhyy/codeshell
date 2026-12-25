@@ -1,4 +1,5 @@
 import {
+  EXTERNAL_RUNTIME_GOAL_QUESTION_OPEN,
   type ExternalApprovalDecision,
   goalReplyQuestionDigest,
   type ExternalGoalAttention,
@@ -859,7 +860,8 @@ export class MobileExternalRuntimeCommands {
           (error: unknown) =>
             finish(
               sessionInputToken && error instanceof Error &&
-              "code" in error && error.code === "SESSION_COMMAND_STOPPED"
+              "code" in error && (error.code === "SESSION_COMMAND_STOPPED" ||
+                error.code === EXTERNAL_RUNTIME_GOAL_QUESTION_OPEN)
                 ? { ok: false, answered: true, message: error.message }
                 : refused && !admitted
                 ? { ok: false, answered: true, message: "会话或授权已改变，这条消息没有发送，请重新打开会话后重试。" }
