@@ -11,12 +11,12 @@ import { canonicalKey, createWorkspaceContext } from "@cjhyy/code-shell-core/int
 import {
   createWorktree,
   currentBranch,
+  describeWorktreeWork,
   findMainWorktreeRoot,
   getWorktreeDiff,
   listWorktreesFast,
   removeWorktree,
   validateWorktreeSlug,
-  worktreeHasUncommittedOrAheadChanges,
   type WorktreeDiffSummary,
   type WorktreeInfo,
   type WorktreeWorkspaceOwner,
@@ -207,6 +207,19 @@ function workspaceOwners(sm: SessionManager): WorktreeWorkspaceOwner[] {
     sessionId: state.sessionId,
     workspace: state.workspace ?? { root: state.cwd, kind: "main" },
   }));
+}
+
+/**
+ * Directories that Sessions work in. A sub-agent that has finished no longer
+ * does, although its record names the worktree it was given for good.
+ */
+export function sessionWorkspacesInUse(): string[] {
+  return sessions()
+    .list(Number.POSITIVE_INFINITY, {
+      includePreview: false,
+      filter: (state) => !state.parentSessionId || state.status === "active",
+    })
+    .map((state) => state.workspace?.root ?? state.cwd);
 }
 
 async function mainRootFor(sm: SessionManager, sessionId: string): Promise<string> {
@@ -742,10 +755,9 @@ async function cleanupSessionWorktree(
       ? current.worktree?.baseRef
       : undefined;
   // An unreadable status rejects here, before the session is moved to main.
-  if (action === "detach" && (await worktreeHasUncommittedOrAheadChanges(match.path, baseRef))) {
-    throw new Error(
-      "detach would drop uncommitted changes or new commits. Choose discard to delete the worktree and branch.",
-    );
+  const work = action === "detach" ? await describeWorktreeWork(match.path, baseRef) : undefined;
+  if (work) {
+    throw new Error(`detach would drop ${work}. Choose discard to delete the worktree and branch.`);
   }
 
   // Rebase the live owner before deleting its cwd. A discard can remove the
