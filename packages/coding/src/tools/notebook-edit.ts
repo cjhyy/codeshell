@@ -2,8 +2,12 @@
  * NotebookEditTool — read and edit Jupyter notebook (.ipynb) cells.
  */
 
-import type { ToolContext, ToolDefinition } from "@cjhyy/code-shell-core/extension";
-import { readFileSync, writeFileSync, existsSync } from "node:fs";
+import {
+  writeUserFile,
+  type ToolContext,
+  type ToolDefinition,
+} from "@cjhyy/code-shell-core/extension";
+import { readFileSync, realpathSync, existsSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
 
 export const notebookEditToolDef: ToolDefinition = {
@@ -127,7 +131,8 @@ function readNotebook(filePath: string): Notebook {
 }
 
 function writeNotebook(filePath: string, nb: Notebook): void {
-  writeFileSync(filePath, JSON.stringify(nb, null, 1) + "\n", "utf-8");
+  const target = existsSync(filePath) ? realpathSync(filePath) : filePath;
+  writeUserFile(target, JSON.stringify(nb, null, 1) + "\n");
 }
 
 function createEmptyNotebook(): Notebook {

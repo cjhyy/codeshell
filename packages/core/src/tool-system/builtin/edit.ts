@@ -10,11 +10,8 @@ import type { ToolContext } from "../context.js";
 import type { ToolFailure } from "./index.js";
 import { fileCache } from "./file-cache.js";
 import { detectEol, toLf, applyEol } from "./eol.js";
-import {
-  getFinalWritePathSnapshot,
-  revalidateFinalWritePath,
-  writeFileNoFollow,
-} from "../path-policy.js";
+import { getFinalWritePathSnapshot, revalidateFinalWritePath } from "../path-policy.js";
+import { writeUserFile } from "../../utils/user-file.js";
 
 export const editToolDef: ToolDefinition = {
   name: "Edit",
@@ -98,7 +95,7 @@ export async function editTool(
 
     const beforeWrite = revalidateFinalWritePath(filePath, cwd, approvedPath, roots, digest);
     if ("error" in beforeWrite) return { ok: false, error: beforeWrite.error };
-    await writeFileNoFollow(beforeWrite.resolvedPath, applyEol(updatedLf, eol));
+    writeUserFile(beforeWrite.resolvedPath, applyEol(updatedLf, eol));
     fileCache.invalidate(filePath);
 
     const count = replaceAll ? content.split(oldLf).length - 1 : 1;

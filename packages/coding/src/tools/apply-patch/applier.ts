@@ -10,9 +10,10 @@
 // Algorithm uses code adapted from codex-rs/apply-patch/src/lib.rs (Apache-2.0)
 // for the chunk-replacement phase (compute_replacements, apply_replacements).
 
-import { chmod, mkdir, open, unlink, writeFile } from "node:fs/promises";
-import { existsSync, realpathSync } from "node:fs";
+import { chmod, mkdir, open, unlink } from "node:fs/promises";
+import { existsSync, realpathSync, statSync } from "node:fs";
 import { dirname, isAbsolute, resolve, sep } from "node:path";
+import { writeUserFile } from "@cjhyy/code-shell-core/extension";
 import { Hunk, PlannedFileChange, UpdateFileChunk } from "./types.js";
 import { seekSequence } from "./seek-sequence.js";
 import { detectEol, toLf, applyEol } from "./eol.js";
@@ -71,9 +72,17 @@ interface PlannedChangeWithSnapshot extends PlannedFileChange {
   newMode?: number;
 }
 
+/** Where a path named by the patch leads. */
+interface PatchTarget {
+  /** The directory entry itself, which is what a delete removes. */
+  entry: string;
+  /** The file it stands for, symbolic links resolved, which is what a write changes. */
+  file: string;
+}
+
 interface PlannedSet {
-  /** Resolved absolute path → planned change. Iteration order = insertion order. */
-  byPath: Map<string, PlannedChangeWithSnapshot>;
+  /** In the order in which they are written. */
+  changes: PlannedChangeWithSnapshot[];
   /** For summarising at the end. */
   added: string[];
   modified: string[];
@@ -86,32 +95,34 @@ async function planHunks(
   workspaceRoots: readonly string[],
 ): Promise<PlannedSet> {
   const set: PlannedSet = {
-    byPath: new Map(),
+    changes: [],
     added: [],
     modified: [],
     deleted: [],
   };
+  const referenced = new Set<string>();
 
-  function schedule(path: string, change: PlannedChangeWithSnapshot): void {
-    if (set.byPath.has(path)) {
-      throw new Error(
-        `Patch references ${path} more than once. Combine the operations into a single hunk.`,
-      );
+  function schedule(target: PatchTarget, change: Omit<PlannedChangeWithSnapshot, "path">): void {
+    const path = change.newContent === null ? target.entry : target.file;
+    for (const name of new Set([target.entry, path])) {
+      if (referenced.has(name)) {
+        throw new Error(
+          `Patch references ${name} more than once. Combine the operations into a single hunk.`,
+        );
+      }
+      referenced.add(name);
     }
-    set.byPath.set(path, change);
+    set.changes.push({ path, ...change });
   }
 
   for (const hunk of hunks) {
     const original = hunk.path;
-    const sourcePath = resolveAgainst(original, cwd, workspaceRoots);
+    const source = resolveAgainst(original, cwd, workspaceRoots);
+    const sourcePath = source.entry;
 
     if (hunk.kind === "add") {
       const existed = await readSnapshotIfExists(sourcePath);
-      schedule(sourcePath, {
-        path: sourcePath,
-        newContent: hunk.contents,
-        original: existed,
-      });
+      schedule(source, { newContent: hunk.contents, original: existed });
       set.added.push(original);
       continue;
     }
@@ -119,11 +130,7 @@ async function planHunks(
     if (hunk.kind === "delete") {
       const snapshot = await readSnapshotIfExists(sourcePath);
       if (!snapshot) throw new Error(`Failed to delete file: ${sourcePath} not found`);
-      schedule(sourcePath, {
-        path: sourcePath,
-        newContent: null,
-        original: snapshot,
-      });
+      schedule(source, { newContent: null, original: snapshot });
       set.deleted.push(original);
       continue;
     }
@@ -144,35 +151,18 @@ async function planHunks(
     const newText = applyEol(applyChunksToText(originalText, hunk.chunks, sourcePath), eol);
 
     if (hunk.movePath !== undefined) {
-      const destPath = resolveAgainst(hunk.movePath, cwd, workspaceRoots);
-      if (destPath === sourcePath) {
+      const dest = resolveAgainst(hunk.movePath, cwd, workspaceRoots);
+      if (dest.entry === sourcePath) {
         // Rename to self → degenerate update.
-        schedule(sourcePath, {
-          path: sourcePath,
-          newContent: newText,
-          original: snapshot,
-        });
+        schedule(source, { newContent: newText, original: snapshot });
       } else {
-        const destOriginal = await readSnapshotIfExists(destPath);
-        schedule(sourcePath, {
-          path: sourcePath,
-          newContent: null,
-          original: snapshot,
-        });
-        schedule(destPath, {
-          path: destPath,
-          newContent: newText,
-          original: destOriginal,
-          newMode: snapshot.mode,
-        });
+        const destOriginal = await readSnapshotIfExists(dest.entry);
+        schedule(source, { newContent: null, original: snapshot });
+        schedule(dest, { newContent: newText, original: destOriginal, newMode: snapshot.mode });
       }
       set.modified.push(original);
     } else {
-      schedule(sourcePath, {
-        path: sourcePath,
-        newContent: newText,
-        original: snapshot,
-      });
+      schedule(source, { newContent: newText, original: snapshot });
       set.modified.push(original);
     }
   }
@@ -259,59 +249,54 @@ function applyChunksToText(
 // ─── Phase 2: commit ──────────────────────────────────────────────
 
 async function commitPlanned(set: PlannedSet, allowPartial: boolean): Promise<ApplyPatchResult> {
-  // Iterate insertion order (Map iteration is spec-guaranteed).
-  const ordered = [...set.byPath.values()];
-
   if (allowPartial) {
-    for (const change of ordered) {
+    for (const change of set.changes) {
       await writeChange(change);
     }
     return { added: set.added, modified: set.modified, deleted: set.deleted };
   }
 
-  // Include the current attempt: writeFile may write partially before failing,
-  // and chmod can fail after the new content has already been written. Restore
-  // the bytes and permissions captured during planning, without re-reading.
-  const attempted: PlannedChangeWithSnapshot[] = [];
+  // The failing change itself needs no roll-back: a write or an unlink that
+  // fails leaves its file as it was. The earlier ones get back the bytes and
+  // permissions captured during planning, without re-reading.
+  const applied: PlannedChangeWithSnapshot[] = [];
   try {
-    for (const change of ordered) {
-      attempted.push(change);
+    for (const change of set.changes) {
       await writeChange(change);
+      applied.push(change);
     }
   } catch (err) {
-    for (let i = attempted.length - 1; i >= 0; i--) {
-      const c = attempted[i];
+    const left: string[] = [];
+    for (const { path, original } of applied.reverse()) {
       try {
-        if (c.original === null) {
-          // File did not exist before we wrote it — remove our write.
-          if (existsSync(c.path)) await unlink(c.path);
-        } else {
-          await restoreSnapshot(c.path, c.original);
-        }
-      } catch {
-        // Best-effort restore — surface the original error to the caller.
+        if (original) await restoreSnapshot(path, original);
+        // File did not exist before we wrote it — remove our write.
+        else if (existsSync(path)) await unlink(path);
+      } catch (restoreError) {
+        left.push(`  ${path} (${(restoreError as Error).message})`);
       }
     }
-    throw err;
+    if (left.length === 0) throw err;
+    throw new Error(
+      `${(err as Error).message}\nThe patch was partly applied, because these files could not be ` +
+        `put back:\n${left.join("\n")}`,
+      { cause: err },
+    );
   }
 
   return { added: set.added, modified: set.modified, deleted: set.deleted };
 }
 
 async function restoreSnapshot(path: string, snapshot: FileSnapshot): Promise<void> {
-  const writableMode = snapshot.mode | 0o200;
+  // A move may have made an existing target read-only, which a write respects.
+  const mode = existsSync(path) ? statSync(path).mode & 0o7777 : undefined;
+  const readOnly = mode !== undefined && !(mode & 0o200);
+  if (readOnly) await chmod(path, mode | 0o200);
   try {
-    // A successful move may have made an existing target read-only. writeFile's
-    // mode only applies to new files, so temporarily allow restoring its bytes.
-    try {
-      await chmod(path, writableMode);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    }
-    await writeFile(path, snapshot.content, { mode: writableMode });
-  } finally {
-    // Also restore a read-only snapshot's mode if writing its bytes fails.
-    await chmod(path, snapshot.mode);
+    writeUserFile(path, snapshot.content, { mode: snapshot.mode });
+  } catch (error) {
+    if (readOnly) await chmod(path, mode);
+    throw error;
   }
 }
 
@@ -324,11 +309,7 @@ async function writeChange(change: PlannedChangeWithSnapshot): Promise<void> {
   if (!existsSync(parent)) {
     await mkdir(parent, { recursive: true });
   }
-  await writeFile(change.path, change.newContent, { encoding: "utf-8", mode: change.newMode });
-  if (change.newMode !== undefined) {
-    // The creation mode is masked by umask and ignored for existing targets.
-    await chmod(change.path, change.newMode);
-  }
+  writeUserFile(change.path, change.newContent, { mode: change.newMode });
 }
 
 // ─── helpers ──────────────────────────────────────────────────────
@@ -346,7 +327,7 @@ async function writeChange(change: PlannedChangeWithSnapshot): Promise<void> {
  * symlink planted inside cwd that points outside — a plain string `resolve()`
  * would look contained while the write follows the link out.
  */
-function resolveAgainst(p: string, cwd: string, workspaceRoots: readonly string[]): string {
+function resolveAgainst(p: string, cwd: string, workspaceRoots: readonly string[]): PatchTarget {
   const resolved = isAbsolute(p) ? p : resolve(cwd, p);
   const realTarget = nearestRealPath(resolved);
   const realRoots = workspaceRoots.map(nearestRealPath);
@@ -355,7 +336,7 @@ function resolveAgainst(p: string, cwd: string, workspaceRoots: readonly string[
       `Refusing to apply patch outside the workspace roots: "${p}" resolves to "${realTarget}".`,
     );
   }
-  return resolved;
+  return { entry: resolved, file: realTarget };
 }
 
 /**

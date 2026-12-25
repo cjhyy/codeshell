@@ -8,11 +8,8 @@ import type { ToolDefinition } from "../../types.js";
 import type { ToolContext } from "../context.js";
 import type { ToolFailure } from "./index.js";
 import { fileCache } from "./file-cache.js";
-import {
-  getFinalWritePathSnapshot,
-  revalidateFinalWritePath,
-  writeFileNoFollow,
-} from "../path-policy.js";
+import { getFinalWritePathSnapshot, revalidateFinalWritePath } from "../path-policy.js";
+import { writeUserFile } from "../../utils/user-file.js";
 
 export const writeToolDef: ToolDefinition = {
   name: "Write",
@@ -52,7 +49,7 @@ export async function writeTool(
     // resolve again immediately before opening the final file.
     const beforeWrite = revalidateFinalWritePath(filePath, cwd, approvedPath, roots, digest);
     if ("error" in beforeWrite) return { ok: false, error: beforeWrite.error };
-    await writeFileNoFollow(beforeWrite.resolvedPath, content);
+    writeUserFile(beforeWrite.resolvedPath, content);
     fileCache.invalidate(filePath);
     return `Successfully wrote to ${filePath}`;
   } catch (err) {

@@ -19,6 +19,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import { createHash, randomUUID } from "node:crypto";
 import { earliestSnapshotsPerFile, latestRedoTargets } from "./undo-target.js";
 import { acquireFileLock, writeFileAtomic } from "../utils/file-mutex.js";
+import { writeUserFile } from "../utils/user-file.js";
 
 export interface FileSnapshot {
   filePath: string;
@@ -691,8 +692,7 @@ export class FileHistory {
           if (rec.existedAfter === false) {
             if (existsSync(rec.filePath)) rmSync(rec.filePath, { force: true });
           } else {
-            copyFileSync(rec.backupPath, rec.filePath);
-            this.restoreMode(rec.filePath, rec.mode);
+            writeUserFile(rec.filePath, readFileSync(rec.backupPath), { mode: rec.mode });
           }
           ok = true;
         }
@@ -883,30 +883,14 @@ export class FileHistory {
       if (!this.isSafeBackup(snapshot.backupPath)) return false;
       if (!this.isSafeDestination(snapshot.filePath)) return false;
       if (!this.matchesRecordedLocation(snapshot.filePath, snapshot.realPath)) return false;
-      const currentMode = this.readMode(snapshot.filePath);
       if (saveCurrent && existsSync(snapshot.filePath) && !this.saveSnapshot(snapshot.filePath)) {
         return false;
       }
-      copyFileSync(snapshot.backupPath, snapshot.filePath);
-      this.restoreMode(snapshot.filePath, snapshot.mode ?? currentMode);
+      writeUserFile(snapshot.filePath, readFileSync(snapshot.backupPath), { mode: snapshot.mode });
       return true;
     } catch {
       return false;
     }
-  }
-
-  private readMode(filePath: string): number | undefined {
-    if (process.platform === "win32" || !existsSync(filePath)) return undefined;
-    try {
-      return lstatSync(filePath).mode & 0o7777;
-    } catch {
-      return undefined;
-    }
-  }
-
-  private restoreMode(filePath: string, mode: number | undefined): void {
-    if (process.platform === "win32" || mode === undefined) return;
-    chmodSync(filePath, mode);
   }
 
   private discardRedoTurn(turnSeq: number): void {

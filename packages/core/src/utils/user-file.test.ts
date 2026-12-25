@@ -1,0 +1,169 @@
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import * as fs from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { writeUserFile } from "./user-file.js";
+
+const before = "content the user had before\n";
+const after = "new content\n";
+
+let dir: string;
+let file: string;
+const spies: { mockRestore(): void }[] = [];
+
+beforeEach(() => {
+  dir = fs.mkdtempSync(join(tmpdir(), "user-file-"));
+  file = join(dir, "notes.txt");
+  fs.writeFileSync(file, before);
+});
+afterEach(() => {
+  for (const spy of spies.splice(0)) spy.mockRestore();
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+const read = () => fs.readFileSync(file, "utf8");
+const inode = () => fs.statSync(file).ino;
+const failure = (code: string) => Object.assign(new Error(`${code}: injected`), { code });
+
+/** Make the numbered writes stop half-way, counting from the first one. */
+function failWrites(...failing: number[]): void {
+  const write = fs.writeSync;
+  let count = 0;
+  spies.push(
+    spyOn(fs, "writeSync").mockImplementation(((fd: number, data: Buffer) => {
+      count += 1;
+      if (!failing.includes(count)) return write(fd, data, 0, data.length, 0);
+      write(fd, data, 0, 4, 0);
+      throw failure("ENOSPC");
+    }) as typeof fs.writeSync),
+  );
+}
+
+describe("writeUserFile", () => {
+  test("swaps the new content in and leaves nothing else behind", () => {
+    const old = inode();
+    writeUserFile(file, after);
+    expect(read()).toBe(after);
+    expect(inode()).not.toBe(old);
+    expect(fs.readdirSync(dir)).toEqual(["notes.txt"]);
+  });
+
+  test("a file with a second name keeps being the same file", () => {
+    const other = join(dir, "second-name.txt");
+    fs.linkSync(file, other);
+    writeUserFile(file, after);
+    expect(fs.readFileSync(other, "utf8")).toBe(after);
+    expect(inode()).toBe(fs.statSync(other).ino);
+    expect(fs.readdirSync(dir).sort()).toEqual(["notes.txt", "second-name.txt"]);
+  });
+
+  test("writes in place when the directory takes no new file", () => {
+    const old = inode();
+    const open = fs.openSync;
+    spies.push(
+      spyOn(fs, "openSync").mockImplementation(((path: string, ...rest: [number, number]) => {
+        if (path.endsWith(".tmp")) throw failure("EACCES");
+        return open(path, ...rest);
+      }) as typeof fs.openSync),
+    );
+    writeUserFile(file, after);
+    expect(read()).toBe(after);
+    expect(inode()).toBe(old);
+  });
+
+  test("writes in place when the file cannot be replaced", () => {
+    const old = inode();
+    spies.push(
+      spyOn(fs, "renameSync").mockImplementation(() => {
+        throw failure("ENOTSUP");
+      }),
+    );
+    writeUserFile(file, "short");
+    expect(read()).toBe("short");
+    expect(inode()).toBe(old);
+    expect(fs.readdirSync(dir)).toEqual(["notes.txt"]);
+  });
+
+  test("a failed write in place puts the previous content back", () => {
+    fs.linkSync(file, join(dir, "second-name.txt"));
+    failWrites(2);
+    expect(() => writeUserFile(file, after)).toThrow("ENOSPC: injected");
+    expect(read()).toBe(before);
+  });
+
+  test("says so when the previous content could not be put back", () => {
+    fs.linkSync(file, join(dir, "second-name.txt"));
+    failWrites(2, 3);
+    expect(() => writeUserFile(file, after)).toThrow(/ENOSPC.*could not be put back.*incomplete/);
+  });
+
+  test("does not replace a file that changed in the meantime", () => {
+    const sync = fs.fsyncSync;
+    spies.push(
+      spyOn(fs, "fsyncSync").mockImplementation((fd) => {
+        sync(fd);
+        fs.appendFileSync(file, "added by someone else\n");
+      }),
+    );
+    expect(() => writeUserFile(file, after)).toThrow("changed by another program");
+    expect(read()).toBe(`${before}added by someone else\n`);
+    expect(fs.readdirSync(dir)).toEqual(["notes.txt"]);
+  });
+
+  test("does not need a file system that can flush a single file", () => {
+    spies.push(
+      spyOn(fs, "fsyncSync").mockImplementation(() => {
+        throw failure("EINVAL");
+      }),
+    );
+    writeUserFile(file, after);
+    expect(read()).toBe(after);
+  });
+
+  test("does not overwrite a file that appeared while creating it", () => {
+    const created = join(dir, "created.txt");
+    const open = fs.openSync;
+    spies.push(
+      spyOn(fs, "openSync").mockImplementationOnce(((path: string, ...rest: [number, number]) => {
+        try {
+          return open(path, ...rest);
+        } finally {
+          fs.writeFileSync(created, before);
+        }
+      }) as typeof fs.openSync),
+    );
+    expect(() => writeUserFile(created, after)).toThrow("EEXIST");
+    expect(fs.readFileSync(created, "utf8")).toBe(before);
+  });
+
+  describe.skipIf(process.platform === "win32")("on POSIX", () => {
+    test("keeps the permission bits, or applies the requested ones", () => {
+      fs.chmodSync(file, 0o750);
+      writeUserFile(file, after);
+      expect(fs.statSync(file).mode & 0o7777).toBe(0o750);
+      writeUserFile(file, before, { mode: 0o600 });
+      expect(fs.statSync(file).mode & 0o7777).toBe(0o600);
+
+      const created = join(dir, "created.sh");
+      writeUserFile(created, after, { mode: 0o755 });
+      expect(fs.statSync(created).mode & 0o7777).toBe(0o755);
+    });
+
+    test("refuses a symbolic link, a directory and a named pipe", () => {
+      const link = join(dir, "link.txt");
+      fs.symlinkSync(file, link);
+      expect(() => writeUserFile(link, after)).toThrow("ELOOP");
+      expect(() => writeUserFile(dir, after)).toThrow("EISDIR");
+      const pipe = join(dir, "pipe");
+      expect(Bun.spawnSync(["mkfifo", pipe]).exitCode).toBe(0);
+      expect(() => writeUserFile(pipe, after)).toThrow();
+      expect(read()).toBe(before);
+    });
+
+    test.skipIf(process.getuid?.() === 0)("refuses a read-only file", () => {
+      fs.chmodSync(file, 0o444);
+      expect(() => writeUserFile(file, after)).toThrow("EACCES");
+      expect(read()).toBe(before);
+    });
+  });
+});
