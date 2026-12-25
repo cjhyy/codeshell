@@ -24,6 +24,7 @@ import { bindWorkerOperations, type WorkerOperation } from "./worker-operation-c
 
 import type { SessionSettingChoices } from "@cjhyy/code-shell-core/session-v2";
 import { spawn, type ChildProcess } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
 
 const DEFAULT_RESTART_WINDOW_MS = 60_000;
@@ -523,6 +524,29 @@ export class WorkerBridgeCore {
         settle({ status: "sendFailed", error: sendError });
       }
     });
+  }
+
+  /**
+   * True once the worker itself confirms that it runs nothing for this Session, a turn it is
+   * only starting included, or no worker is left. It then drops its idle copy, so nothing
+   * it still holds in memory is written over what the Host settles next.
+   */
+  async releaseIdleSession(sessionId: string): Promise<boolean> {
+    if (!this.child) return true;
+    const outcome = await this.request(
+      "agent/closeSession",
+      { sessionId, onlyIfIdle: true },
+      {
+        id: `release-idle-${randomUUID()}`,
+        timeoutMs: 5_000,
+        failFast: true,
+        consume: true,
+        settleOnExit: true,
+        meta: { origin: "host", producer: "output-recovery" },
+      },
+    );
+    if (!this.child) return true; // It exited instead of answering.
+    return outcome.status === "result" && (outcome.result as { ok?: unknown } | null)?.ok === true;
   }
 
   /** Request shutdown and retain ownership until this exact child exits.

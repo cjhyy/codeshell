@@ -39,6 +39,22 @@ export interface DesktopDirectory {
   external(cwd: string): Promise<string[]>;
 }
 
+/**
+ * Whether nothing in this Host runs the Session. The Host knows its automations and external
+ * runtimes; a worker answers for itself, and without its yes the Session counts as running.
+ */
+export async function sessionIdle(
+  id: string,
+  host: {
+    runs: { isRunning(id: string): boolean };
+    runtimes?: { view(id: string): { live: boolean } | undefined };
+    worker?: { releaseIdleSession(id: string): Promise<boolean> };
+  },
+) {
+  if (host.runs.isRunning(id) || host.runtimes?.view(id)?.live) return false;
+  return !host.worker || host.worker.releaseIdleSession(id);
+}
+
 export async function releaseDirectoryWorkspace(
   id: string,
   releaseLiveWorkspace?: DesktopDirectory["releaseLiveWorkspace"],

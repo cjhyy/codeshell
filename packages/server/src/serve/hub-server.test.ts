@@ -1047,6 +1047,78 @@ test("Hub WS reads the registered journal through v3 across restart and login re
   expect(JSON.stringify(damaged)).not.toContain("first frame");
 });
 
+test("Hub reopens a Session still recorded as running only after its worker confirms the run is over", async () => {
+  const script = receiptWorkerScript().replace(
+    "} else reply(m.id,{echo:m.params});",
+    `} else if (m.method === 'agent/closeSession' && m.params.onlyIfIdle) {
+      if (!fs.existsSync(path.join(process.env.CODE_SHELL_DATA_ROOT, 'busy'))) reply(m.id, {ok: true});
+      else process.stdout.write(JSON.stringify({
+        jsonrpc: '2.0', id: m.id, error: {code: -32602, message: 'Session is not idle'},
+      }) + '\\n');
+    } else reply(m.id,{echo:m.params});`,
+  );
+  const { server, dir, boot } = await fixture({ script });
+  const { cookie } = await login(server, true);
+  const tab = await connect(server, cookie);
+  let n = 0;
+  const ask = async (method: string, params: unknown) => {
+    const id = `stale-${++n}`;
+    tab.send(id, method, params);
+    return tab.wait((message) => message.id === id);
+  };
+  const { hostId } = (await ask("initialize", { sessionVersions: [3], inputReceipts: true }))
+    .result;
+  const { projectId } = (await ask("session-v2/projects/list", { hostId })).result.projects[0];
+  const address = { hostId, sessionId: "stale-run" };
+  const open = () => ask("session-v2/sessions/open", address);
+  const key = { ...address, projectId, operationId: "stale-operation", inputId: "stale-input" };
+  await ask("session-v2/sessions/submitInput", {
+    ...key,
+    channel: "native",
+    input: { task: "question" },
+  });
+  const root = join(dir, "data", "worker");
+  writeFileSync(join(root, "persist-stale-input"), "");
+  await tab.wait((message) => message.method === "test/inputWritten");
+  expect((await ask("session-v2/sessions/getInputReceipt", key)).result.status).toBe("accepted");
+  const sessions = new SessionManager(join(root, "sessions"));
+  const cutOff = (runId: string) => {
+    const { sessionId } = address;
+    sessions.startSessionRun(sessions.readSessionState(sessionId)!, runId);
+    const output = new SessionOutputJournal(join(root, "sessions"), sessionId, runId);
+    output.append({ type: "session_started", sessionId, runId, promptTokens: 0 });
+    sessions.updateSessionState(sessionId, { outputRecoveryIncomplete: true });
+  };
+  cutOff("row-stale-input");
+  const refused = async () => {
+    expect((await open()).error?.code).toBe(-32603);
+    expect(sessions.readSessionState(address.sessionId)).toMatchObject({
+      status: "active",
+      outputRecoveryIncomplete: true,
+    });
+  };
+  // The Hub itself still waits for this run.
+  await refused();
+  writeFileSync(join(root, "busy"), "");
+  writeFileSync(join(root, "finish-stale-input"), "");
+  await tab.wait((message) => message.method === "serve/sessionStatus" && !message.params.running);
+  // The Hub knows of none, but the worker started one of its own.
+  await refused();
+  rmSync(join(root, "busy"));
+  expect((await open()).result.session).toMatchObject({ ...address, runState: "idle" });
+  const healed = () => {
+    const { status, outputRecoveryIncomplete } = sessions.readSessionState(address.sessionId)!;
+    return status === "aborted_streaming" && !outputRecoveryIncomplete;
+  };
+  expect(healed()).toBe(true);
+  // A run that ended together with the whole Hub is settled when the Hub starts again.
+  await server.close();
+  cutOff("row-second-run");
+  await boot();
+  for (let i = 0; i < 400 && !healed(); i++) await Bun.sleep(25);
+  expect(healed()).toBe(true);
+});
+
 type BrowserFrame = { id: string; method: string; params: Record<string, string> };
 type HubApp = ReturnType<typeof useHubController>;
 /** The v3 items the Hub workbench renders, read from the shared-client feed. */

@@ -570,6 +570,7 @@ export function bindHostWorker(
       });
       throw Error("Quick Chat cancellation not confirmed");
     },
+    releaseIdleSession: (sessionId: string) => core.releaseIdleSession(sessionId),
     async releaseWorkspace(sessionId: string) {
       if (!active || !core.hasLiveWorker()) return;
       const result = await core.request(

@@ -17,10 +17,10 @@ class Refused extends Error {}
  * (state commit notices, startup reconcile, and every open/write inventory).
  *
  * The proof and the write happen under the Session state lock. The barrier
- * itself keeps every journal writer out, and a live run (`status: "active"`)
- * is left alone. Any failed proof keeps the barrier; it is retried only after
- * the Session's state changes, except a storage failure or a held state lock,
- * which may have passed.
+ * itself keeps every journal writer out, and a run recorded as active is left
+ * alone unless the Host says that this very run is over. Any failed proof
+ * keeps the barrier; it is retried only after the Session's state changes,
+ * except a storage failure or a held state lock, which may have passed.
  */
 export class SessionOutputSelfHeal {
   private readonly manager: SessionManager;
@@ -35,15 +35,20 @@ export class SessionOutputSelfHeal {
     this.manager = new SessionManager(root);
   }
 
-  /** `incarnation` is the registered coverage identity the journal must still prove. */
-  heal(sessionId: string, incarnation: string): boolean {
+  /**
+   * `incarnation` is the registered coverage identity the journal must still prove.
+   * `stoppedRunId` is a run the Host knows to be over, whatever the state says.
+   */
+  heal(sessionId: string, incarnation: string, stoppedRunId?: string): boolean {
     let stamp: string;
     try {
       const state = this.manager.readSessionState(sessionId);
-      if (!state?.outputRecoveryIncomplete || state.status === "active") {
+      if (!state?.outputRecoveryIncomplete) {
         this.refused.delete(sessionId);
         return false;
       }
+      if (state.status === "active" && (!stoppedRunId || state.runId !== stoppedRunId))
+        return false;
       const file = statSync(join(this.root, sessionId, "state.json"));
       stamp = `${state.stateRevision}:${file.mtimeMs}:${file.size}`;
       if (this.refused.get(sessionId) === stamp) return false;
@@ -53,9 +58,7 @@ export class SessionOutputSelfHeal {
     let previousStatus: string | undefined;
     let status: string | undefined;
     try {
-      const healed = clearOutputRecoveryBarrier(this.root, sessionId, (latest) => {
-        if (!latest.outputRecoveryIncomplete || latest.status === "active")
-          throw new Refused("state_changed");
+      const prove: Parameters<typeof clearOutputRecoveryBarrier>[2] = (latest) => {
         let proof = verifyOutputJournalForRecovery(this.root, sessionId);
         if (!proof.ok && proof.reason === "uncommitted_tail") {
           // A full disk leaves part of the write that failed. It was never
@@ -75,7 +78,8 @@ export class SessionOutputSelfHeal {
         // showed is missing, unless a later write is the one that was cut, now
         // or by a repair that stopped before it could lift the barrier.
         return { status: next, paired: proof.lastTerminal !== undefined && !proof.tailCut };
-      });
+      };
+      const healed = clearOutputRecoveryBarrier(this.root, sessionId, prove, stoppedRunId);
       if (healed) {
         this.refused.delete(sessionId);
         this.log("output.recovery_self_healed", { sessionId, previousStatus, status });

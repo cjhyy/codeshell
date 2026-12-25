@@ -68,6 +68,7 @@ function fixture() {
     repairs: 0,
     unavailableModels: [] as string[],
     link: undefined as SessionDirectoryEntry["link"],
+    idle: undefined as ((id: string) => boolean) | undefined,
   };
   const projects = ["a", "b"];
   let captures = 0;
@@ -112,6 +113,7 @@ function fixture() {
       state.repairs += ids.length;
       for (const id of ids) worker.project(id);
     },
+    idle: async (id) => state.idle?.(id) ?? false,
   });
   const register = (sessionId: string, projectId = "a", registered = true) => {
     const { state } = manager.create(root, "model", "provider", sessionId);
@@ -1336,11 +1338,57 @@ test("仍在运行的会话（status active）即使日志完整也不自愈", a
   fence(f, "live", "active");
   await f.refresh("live");
   await f.service.reconcile();
+  await expect(f.open("live")).rejects.toMatchObject({ code: -32603 });
   expect(f.manager.readSessionState("live")).toMatchObject({
     status: "active",
     outputRecoveryIncomplete: true,
   });
 });
+
+test("运行它的进程已不在、状态仍写着运行中的会话：Host 确认没有在运行后，启动对账、状态提交和打开都会自愈并按日志收尾", async () => {
+  const f = fixture();
+  for (const [id, status, look] of [
+    ["finished", "completed", f.open],
+    ["cut", "aborted_streaming", f.open],
+    ["committed", "aborted_streaming", f.refresh],
+    ["restarted", "aborted_streaming", () => f.service.reconcile()],
+  ] as const) {
+    f.register(id);
+    const append = f.start(id, "hello");
+    if (status === "completed") append({ type: "turn_complete", reason: status });
+    f.project(id);
+    // The process stopped between recording the failed write and the end of its run.
+    fence(f, id, "active");
+    f.state.idle = (asked) => asked === id;
+    await look(id);
+    const state = f.manager.readSessionState(id)!;
+    expect(state.outputRecoveryIncomplete).not.toBe(true);
+    expect(state.status).toBe(status);
+    expect((await f.list()).sessions.find((row) => row.sessionId === id)).toMatchObject({
+      runState: "idle",
+    });
+    expect((await f.open(id)).session).toMatchObject({ sessionId: id, runState: "idle" });
+  }
+});
+
+test("Host 确认期间又开始的新一轮不受影响：标记和运行中状态都保留", async () => {
+  const f = fixture();
+  f.register("busy");
+  f.start("busy", "hello");
+  f.project("busy");
+  fence(f, "busy", "active");
+  f.state.idle = () => {
+    f.manager.startSessionRun(f.manager.readSessionState("busy")!, "next");
+    return true;
+  };
+  await expect(f.open("busy")).rejects.toMatchObject({ code: -32603 });
+  expect(f.manager.readSessionState("busy")).toMatchObject({
+    status: "active",
+    runId: "next",
+    outputRecoveryIncomplete: true,
+  });
+});
+
 test("work queues survive a writer restart, share order and fence an ambiguous handoff", async () => {
   const f = fixture();
   const sessionId = "queued-work";
