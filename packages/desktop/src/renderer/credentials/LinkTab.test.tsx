@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, mock, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import React, { act } from "react";
 import { featureBridge, accountFeatureBridge } from "../account/accountFeatureFixture";
 import { createRoot, type Root } from "react-dom/client";
@@ -135,6 +135,8 @@ const {
 const { ChatGatewayPanel } = await import("./ChatGatewayPanel");
 const { gatewayCapabilityLabels, gatewayToolNames } = await import("./chatGatewayGuides");
 const { DialogProvider } = await import("../ui/DialogProvider");
+const { ToastProvider } = await import("../ui/ToastProvider");
+const { TokenTab } = await import("./TokenTab");
 const { LinkConnectionDialog } = await import("./LinkConnectionDialog");
 const { FigmaConnectionCard } = await import("./FigmaConnectionCard");
 const { LinkProviderCard } = await import("./LinkProviderCard");
@@ -4423,5 +4425,97 @@ describe("unified Figma connection card", () => {
     );
     expect(buttonWithLabel(f.container, "刷新授权")).toBeDefined();
     expect(f.snapshot().connections).toEqual([apiConnection, mcpConnection]);
+  });
+});
+
+describe("TokenTab saving under a key", () => {
+  let container: HTMLElement;
+  let saves: Array<{ secret?: string; replaceToken?: boolean }>;
+  let framesBefore: Array<PropertyDescriptor | undefined>;
+  const frames = ["requestAnimationFrame", "cancelAnimationFrame"] as const;
+  beforeEach(() => {
+    ensureMiniDom();
+    saves = [];
+    framesBefore = frames.map((name) => Object.getOwnPropertyDescriptor(window, name));
+    for (const name of frames)
+      Object.defineProperty(window, name, { configurable: true, value: () => 0 });
+  });
+  afterEach(() => {
+    frames.forEach((name, index) => {
+      if (framesBefore[index]) Object.defineProperty(window, name, framesBefore[index]);
+      else Reflect.deleteProperty(window, name);
+    });
+  });
+  const field = (id: string) =>
+    findElements(container, "INPUT").find((node) => reactPropsOf(node).id === id);
+  const press = async (label: string) => {
+    await act(async () => {
+      reactPropsOf(buttonWithLabel(container, label)).onClick();
+      await flushMicrotasks();
+    });
+  };
+  const shown = () =>
+    findElements(container, "DIV").map((node) => reactChildText(reactPropsOf(node).children));
+  /** Open the form while Main keeps `current` until a save says to replace a Token. */
+  const fillOver = async (current: { type: "token" | "cookie"; label: string }, secret: string) => {
+    const save: typeof window.codeshell.credentials.save = async (_cwd, _scope, token, options) => {
+      saves.push({ secret: token.secret, ...options });
+      return current.type === "token" && options?.replaceToken ? undefined : current;
+    };
+    Object.assign(window, { codeshell: { credentials: { list: async () => [], save } } });
+    container = document.createElement("div") as unknown as HTMLElement;
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(
+        <ToastProvider>
+          <DialogProvider>
+            <TokenTab cwd="" />
+          </DialogProvider>
+        </ToastProvider>,
+      );
+      await flushMicrotasks();
+    });
+    await act(async () => {
+      for (const [id, value] of [
+        ["token-id", "service"],
+        ["token-name", "Service"],
+        ["token-secret", secret],
+      ])
+        reactPropsOf(field(id)).onChange({ target: { value } });
+      await flushMicrotasks();
+    });
+  };
+
+  test("asks before it replaces the Token already there", async () => {
+    await fillOver({ type: "token", label: "Old service" }, "new-value");
+    await press("保存");
+    await press("取消");
+    expect(saves).toEqual([{ secret: "new-value" }]);
+    expect(reactPropsOf(field("token-secret")).value).toBe("new-value");
+
+    await press("保存");
+    await press("替换");
+    expect(saves).toEqual([
+      { secret: "new-value" },
+      { secret: "new-value" },
+      { secret: "new-value", replaceToken: true },
+    ]);
+    expect(reactPropsOf(field("token-secret")).value).toBe("");
+  });
+
+  test("names another kind of credential that is in the way and keeps the form", async () => {
+    await fillOver({ type: "cookie", label: "Work account" }, "new-value");
+    await press("保存");
+    expect(shown()).toContain("引用键「service」已被其他类型的凭证「Work account」占用，请换一个");
+    expect(buttonWithLabel(container, "替换")).toBeUndefined();
+    expect(saves).toHaveLength(1);
+    expect(reactPropsOf(field("token-secret")).value).toBe("new-value");
+  });
+
+  test("does not save without a value", async () => {
+    await fillOver({ type: "token", label: "Old service" }, " ");
+    await press("保存");
+    expect(shown()).toContain("Token 值必填");
+    expect(saves).toEqual([]);
   });
 });

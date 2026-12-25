@@ -89,8 +89,9 @@ export const panelAppElectronMock = {
 
 export function installPanelAppElectronMock(): void {
   mock.module("electron", () => ({
+    clipboard: {},
     desktopCapturer: { getSources: async () => panelAppElectronMock.displaySources },
-    app: { getPath: () => panelAppElectronMock.userDataPath },
+    app: { getPath: () => panelAppElectronMock.userDataPath, once: () => {} },
     BrowserWindow: {
       fromWebContents: (sender: unknown) =>
         sender === panelAppElectronMock.trustedSender ? panelAppElectronMock.ownerWindow : null,

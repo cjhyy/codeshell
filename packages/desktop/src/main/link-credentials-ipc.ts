@@ -94,9 +94,14 @@ export function registerLinkCredentialIpc(deps: LinkCredentialIpcDeps) {
   );
   ipcMain.handle(
     "credentials:save",
-    guarded(async (_e, cwd: string, scope: CredentialScope, cred: Credential) => {
+    guarded(async (_e, cwd: string, scope: CredentialScope, cred: Credential, options: unknown) => {
       const authorizedCwd = cwd ? await requireRendererProjectPath(cwd) : "";
       if (isRemoteLinkCredential(cred)) throw new Error("远程 Link 连接必须通过授权创建。");
+      const token = cred.type === "token";
+      if (token && (typeof cred.secret !== "string" || !cred.secret.trim()))
+        throw new Error("Token 值必填。");
+      const replaceToken =
+        token && (options as { replaceToken?: unknown } | undefined)?.replaceToken === true;
       if (cred.meta?.recordSchemaVersion === 2) {
         const {
           linkExecutionRuntime: _runtime,
@@ -106,15 +111,26 @@ export function registerLinkCredentialIpc(deps: LinkCredentialIpcDeps) {
         } = cred.meta;
         cred = { ...cred, meta };
       }
-      await runDesktopCredentialOperation(
+      // A save replaces the whole record, and what it held cannot be recovered.
+      const conflict = await runDesktopCredentialOperation(
         authorizedCwd || undefined,
         ["user", "project"],
         scope,
         (store) => {
           assertGenericCredentialRecord(store, scope, cred.id);
+          const current = store
+            .listLayerWithStatus(scope)
+            .credentials.find((credential) => credential.id === cred.id);
+          if (current && (current.type !== cred.type || (token && !replaceToken)))
+            return { type: current.type, label: current.label };
           store.save(scope, cred);
         },
       );
+      if (conflict) {
+        // Only the Token form lets a person choose the id, so only it can offer another one.
+        if (token) return conflict;
+        throw new Error("该引用键已被其他类型的凭证占用。");
+      }
       cookieCredentialAutoRefresh.detachForCredential(authorizedCwd || undefined, cred.id, scope);
       deps.bridge()?.pushCredentialSnapshot(authorizedCwd || undefined);
     }),

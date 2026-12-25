@@ -665,7 +665,8 @@ export const extensions = {
         envCount: "环境变量",
         createTitle: "添加 API 密钥",
         createDescription: "Token 与显示名称分开保存，后续通过稳定的引用键在工具和任务中使用。",
-        referenceHelp: "保存后通过该引用键定位凭证；建议使用小写字母与连字符。",
+        referenceHelp:
+          "保存后通过该引用键定位凭证；建议使用小写字母与连字符。填写已有 Token 的引用键可以替换它。",
         securityNote: "密文保存在本机凭证存储中，列表只返回脱敏提示，不会回显完整 Token。",
         listTitle: "已保存 Token",
         listDescription: "自动取用和环境变量注入均按凭证单独控制。",
@@ -675,6 +676,11 @@ export const extensions = {
         aiAutoUseDescription: "开启后，AI 使用此 Token 时不再弹出审批。",
         exposeEnvDescription: "在运行命令时把此 Token 注入指定的环境变量。",
         idRequired: "id 和名称必填",
+        valueRequired: "Token 值必填",
+        idTaken: "引用键「{id}」已被其他类型的凭证「{label}」占用，请换一个",
+        replaceConfirm:
+          "引用键「{id}」下已保存 Token「{label}」。替换后，它原来的值和设置无法恢复。",
+        replace: "替换",
         saved: "已保存",
         deleteConfirm: "删除凭证 {id}?",
         idLabel: "id(引用键)",
@@ -1999,7 +2005,7 @@ export const extensions = {
         createDescription:
           "Store the token separately from its display name, then reference it from tools and tasks with a stable key.",
         referenceHelp:
-          "Use this key to reference the credential later; lowercase and hyphens work best.",
+          "Use this key to reference the credential later; lowercase and hyphens work best. Enter an existing token's key to replace it.",
         securityNote:
           "Secrets stay in local credential storage. Lists only return a masked hint and never reveal the full token.",
         listTitle: "Saved tokens",
@@ -2012,6 +2018,12 @@ export const extensions = {
         exposeEnvDescription:
           "Inject this token into the chosen environment variable when commands run.",
         idRequired: "id and name are required",
+        valueRequired: "Token value is required",
+        idTaken:
+          'The key "{id}" is already used by another kind of credential, "{label}". Choose a different one.',
+        replaceConfirm:
+          'The key "{id}" already holds the token "{label}". Replacing it discards its value and settings for good.',
+        replace: "Replace",
         saved: "Saved",
         deleteConfirm: "Delete credential {id}?",
         idLabel: "id (reference key)",
