@@ -11,18 +11,57 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { uptime } from "node:os";
 import { dirname } from "node:path";
 
 const MAX_LOCK_FILE_BYTES = 64 * 1024;
 const MAX_LOCK_OWNER_CHARS = 256;
+/** Clocks get adjusted; a smaller gap proves nothing. */
+const CLOCK_SLACK_MS = 5_000;
+// Taken once, early: process.uptime() does not advance while a Mac sleeps.
+const OWN_START = Date.now() - process.uptime() * 1_000;
 
 interface GatewayLockRecord {
   version: 1;
   pid: number;
   owner: string;
   token: string;
+  /** When the lock was taken. */
   startedAt: number;
+  start?: string;
 }
+
+/** The process that wrote a lock, and when. `start` is opaque to this package. */
+export interface GatewayLockProcess {
+  pid: number;
+  at: number;
+  start?: string;
+}
+
+/**
+ * Tells the living owner of a lock from a process that merely got its pid.
+ * A host that can read process start values passes its own implementation;
+ * the default knows only this process and the time of the last boot.
+ */
+export interface GatewayProcessInspector {
+  current(): GatewayLockProcess;
+  status(owner: GatewayLockProcess): "alive" | "dead" | "unknown";
+}
+
+const defaultInspector: GatewayProcessInspector = {
+  current: () => ({ pid: process.pid, at: Date.now() }),
+  status({ pid, at }) {
+    try {
+      process.kill(pid, 0);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ESRCH") return "dead";
+    }
+    const own = pid === process.pid;
+    const since = own ? OWN_START : Date.now() - uptime() * 1_000;
+    if (at < since - CLOCK_SLACK_MS) return "dead";
+    return own ? "alive" : "unknown";
+  },
+};
 
 export interface GatewayInstanceLease {
   readonly path: string;
@@ -34,11 +73,15 @@ export class GatewayAlreadyRunningError extends Error {
   constructor(
     readonly path: string,
     readonly current?: Readonly<Pick<GatewayLockRecord, "pid" | "owner" | "startedAt">>,
+    confirmed = true,
   ) {
     super(
-      current
-        ? `Chat Gateway 已由 ${current.owner} 运行（PID ${current.pid}）`
-        : `Chat Gateway 已在运行（锁文件：${path}）`,
+      !current
+        ? `Chat Gateway 已在运行（锁文件：${path}）`
+        : confirmed
+          ? `Chat Gateway 已由 ${current.owner} 运行（PID ${current.pid}）`
+          : `无法确认 Chat Gateway 是否仍由 ${current.owner} 运行（PID ${current.pid} 仍在使用中）；` +
+            "请结束该进程或重启电脑后再试",
     );
     this.name = "GatewayAlreadyRunningError";
   }
@@ -49,7 +92,11 @@ export class GatewayAlreadyRunningError extends Error {
  * A dead owner's lock is reclaimed, while a live or unreadable lock fails
  * closed so two processes can never consume the same platform updates.
  */
-export function acquireGatewayInstanceLock(path: string, owner: string): GatewayInstanceLease {
+export function acquireGatewayInstanceLock(
+  path: string,
+  owner: string,
+  processes: GatewayProcessInspector = defaultInspector,
+): GatewayInstanceLease {
   if (!path || !owner) throw new Error("gateway lock path and owner are required");
   if (owner.length > MAX_LOCK_OWNER_CHARS || /[\0\r\n]/u.test(owner)) {
     throw new Error("gateway lock owner is invalid");
@@ -61,12 +108,14 @@ export function acquireGatewayInstanceLock(path: string, owner: string): Gateway
     throw new Error("gateway lock parent must be a real directory");
   }
 
+  const { pid, at, start } = processes.current();
   const record: GatewayLockRecord = {
     version: 1,
-    pid: process.pid,
+    pid,
     owner,
     token: randomUUID(),
-    startedAt: Date.now(),
+    startedAt: at,
+    ...(start ? { start } : {}),
   };
 
   for (let attempt = 0; attempt < 3; attempt++) {
@@ -94,12 +143,17 @@ export function acquireGatewayInstanceLock(path: string, owner: string): Gateway
       if (created) rmSync(path, { force: true });
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
       const existing = readLock(path);
-      if (!existing || isProcessAlive(existing.pid)) {
+      if (!existing) throw new GatewayAlreadyRunningError(path);
+      const status = processes.status({
+        pid: existing.pid,
+        at: existing.startedAt,
+        ...(existing.start ? { start: existing.start } : {}),
+      });
+      if (status !== "dead") {
         throw new GatewayAlreadyRunningError(
           path,
-          existing
-            ? { pid: existing.pid, owner: existing.owner, startedAt: existing.startedAt }
-            : undefined,
+          { pid: existing.pid, owner: existing.owner, startedAt: existing.startedAt },
+          status === "alive",
         );
       }
       // Only reclaim a well-formed lock whose process is demonstrably gone.
@@ -132,7 +186,8 @@ function readLock(path: string): GatewayLockRecord | undefined {
       !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(
         value.token,
       ) ||
-      typeof value.startedAt !== "number"
+      typeof value.startedAt !== "number" ||
+      (value.start !== undefined && typeof value.start !== "string")
     ) {
       return undefined;
     }
@@ -141,15 +196,6 @@ function readLock(path: string): GatewayLockRecord | undefined {
     return undefined;
   } finally {
     if (fd !== undefined) closeSync(fd);
-  }
-}
-
-function isProcessAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "EPERM";
   }
 }
 

@@ -302,6 +302,53 @@ describe("GatewayControlServer", () => {
     }
   });
 
+  for (const reusedBy of ["another program", "the new desktop itself"] as const) {
+    test(`starts after a crash even when the old pid now belongs to ${reusedBy}`, async () => {
+      const root = mkdtempSync(join(tmpdir(), "codeshell-control-reused-pid-"));
+      roots.push(root);
+      const path = join(root, "desktop-control.json");
+      const program = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+        stdio: "ignore",
+      });
+      const exited = new Promise<void>((resolve) => program.once("exit", () => resolve()));
+      const pid = reusedBy === "another program" ? program.pid! : process.pid;
+      const startedAt = Date.now() - 3_600_000;
+      const stale = {
+        version: 1,
+        pid,
+        baseUrl: "http://127.0.0.1:1",
+        token: "a".repeat(64),
+        startedAt,
+      };
+      writeFileSync(path, JSON.stringify(stale), { mode: 0o600 });
+      writeFileSync(
+        `${path}.lock`,
+        legacyGatewayLease(pid, "CodeShell desktop control", startedAt),
+        {
+          mode: 0o600,
+        },
+      );
+      writeFileSync(
+        join(root, "gateway.lock"),
+        legacyGatewayLease(pid, "CodeShell Desktop", startedAt),
+        {
+          mode: 0o600,
+        },
+      );
+      const server = makeServer(path);
+      try {
+        const descriptor = await server.start();
+        expect(descriptor.pid).toBe(process.pid);
+        expect(readDescriptor(path)).toEqual(descriptor);
+        expect((await call(descriptor, "GET", "/v1/status")).status).toBe(200);
+      } finally {
+        await server.stop();
+        program.kill();
+        await exited;
+      }
+    });
+  }
+
   test("periodic recovery and repeated start preserve a competing live descriptor", async () => {
     const root = mkdtempSync(join(tmpdir(), "codeshell-control-competing-owner-"));
     roots.push(root);
@@ -1030,13 +1077,13 @@ async function waitUntil(predicate: () => boolean): Promise<void> {
   }
 }
 
-function legacyGatewayLease(pid: number, owner: string): string {
+function legacyGatewayLease(pid: number, owner: string, startedAt = Date.now()): string {
   return JSON.stringify({
     version: 1,
     pid,
     owner,
     token: "11111111-1111-4111-8111-111111111111",
-    startedAt: 1,
+    startedAt,
   });
 }
 
