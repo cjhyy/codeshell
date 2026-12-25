@@ -4,10 +4,11 @@
  */
 
 import type { SlashCommand } from "../registry.js";
-import { existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
 import { codeShellHome, scanSkills } from "@cjhyy/code-shell-core";
+import { keepDamagedFile, mutateJsonFile } from "@cjhyy/code-shell-core/internal";
 
 const AUTH_KEYS = [
   "model",
@@ -20,22 +21,63 @@ const AUTH_KEYS = [
   "defaults",
 ] as const;
 
+/** `edit` changes the saved settings in place; an undefined result leaves the file alone. */
+function editSettingsFile<R>(
+  settingsFile: string,
+  edit: (settings: Record<string, any>) => R | undefined,
+): R | undefined {
+  return mutateJsonFile<Record<string, any>, R>(settingsFile, {
+    parse: (raw) => {
+      if (raw === undefined) return {};
+      try {
+        const settings: unknown = JSON.parse(raw);
+        if (settings && typeof settings === "object" && !Array.isArray(settings)) return settings;
+      } catch {
+        // Reported without the parser's message, which can quote a credential.
+      }
+      throw keepDamagedFile(settingsFile, "it does not contain a JSON object");
+    },
+    serialize: (settings) => JSON.stringify(settings, null, 2),
+    mutation: (settings) => {
+      const result = edit(settings);
+      return result === undefined ? {} : { value: settings, result };
+    },
+    mode: 0o600,
+  });
+}
+
 export function clearAuthSettingsFile(settingsFile: string): string[] {
-  if (!existsSync(settingsFile)) return [];
+  if (!lstatSync(settingsFile, { throwIfNoEntry: false })) return [];
 
-  const settings = JSON.parse(readFileSync(settingsFile, "utf-8"));
-  const cleared: string[] = [];
-  for (const k of AUTH_KEYS) {
-    if (settings[k] !== undefined) {
-      delete settings[k];
-      cleared.push(k);
-    }
-  }
+  const cleared = editSettingsFile(settingsFile, (settings) => {
+    const present = AUTH_KEYS.filter((k) => settings[k] !== undefined);
+    for (const k of present) delete settings[k];
+    return present.length > 0 ? present : undefined;
+  });
+  return cleared ?? [];
+}
 
-  if (cleared.length > 0) {
-    writeFileSync(settingsFile, JSON.stringify(settings, null, 2), "utf-8");
-  }
-  return cleared;
+/**
+ * Unified store: the active text model is settings.defaults.text (a connection
+ * id). Route the key into that connection's credential — settings.model.apiKey
+ * is dead (nothing reads it anymore). Returns that id, or undefined without one.
+ */
+function saveActiveConnectionKey(settingsFile: string, key: string): string | undefined {
+  return editSettingsFile(settingsFile, (settings) => {
+    const activeConnId = settings.defaults?.text;
+    if (!activeConnId || typeof activeConnId !== "string") return undefined;
+    const connections: any[] = Array.isArray(settings.modelConnections)
+      ? settings.modelConnections
+      : [];
+    const conn = connections.find((c) => c?.id === activeConnId);
+    const credentials: any[] = Array.isArray(settings.credentials) ? settings.credentials : [];
+    const cred = conn?.credentialId
+      ? credentials.find((c) => c?.id === conn.credentialId)
+      : undefined;
+    if (!cred) return undefined;
+    cred.apiKey = key;
+    return activeConnId;
+  });
 }
 
 export function loginConfigureParams(
@@ -54,32 +96,14 @@ export const extraCommands: SlashCommand[] = [
     execute: async (arg, ctx) => {
       const key = arg.trim();
       if (key) {
-        const settingsDir = codeShellHome();
-        const settingsFile = join(settingsDir, "settings.json");
-        mkdirSync(settingsDir, { recursive: true });
-
-        let settings: Record<string, any> = {};
-        if (existsSync(settingsFile)) {
-          try {
-            settings = JSON.parse(readFileSync(settingsFile, "utf-8"));
-          } catch {}
+        let activeConnId: string | undefined;
+        try {
+          activeConnId = saveActiveConnectionKey(join(codeShellHome(), "settings.json"), key);
+        } catch (err) {
+          ctx.addStatus(`Failed: ${(err as Error).message}`);
+          return;
         }
-
-        // Unified store: the active text model is settings.defaults.text (a
-        // connection id). Route the key into that connection's credential —
-        // settings.model.apiKey is dead (nothing reads it anymore).
-        const activeConnId =
-          typeof settings.defaults?.text === "string" ? settings.defaults.text : undefined;
-        const connections: any[] = Array.isArray(settings.modelConnections)
-          ? settings.modelConnections
-          : [];
-        const conn = connections.find((c) => c?.id === activeConnId);
-        const credentials: any[] = Array.isArray(settings.credentials) ? settings.credentials : [];
-        const cred = conn?.credentialId
-          ? credentials.find((c) => c?.id === conn.credentialId)
-          : undefined;
-
-        if (!activeConnId || !cred) {
+        if (!activeConnId) {
           ctx.addStatus(
             "No active model connection to attach the key to. " +
               "Add a connection first via /login (onboarding) or the desktop Connections page, then re-run /login <key>.",
@@ -87,8 +111,6 @@ export const extraCommands: SlashCommand[] = [
           return;
         }
 
-        cred.apiKey = key;
-        writeFileSync(settingsFile, JSON.stringify(settings, null, 2), "utf-8");
         // Hot-reload the model pool so the new key takes effect without a
         // restart — matches the onboarding flow's behavior.
         try {
@@ -120,9 +142,19 @@ export const extraCommands: SlashCommand[] = [
           join(process.cwd(), ".code-shell", "settings.json"),
           join(process.cwd(), ".code-shell", "settings.local.json"),
         ];
-        const cleared = files.flatMap((file) =>
-          clearAuthSettingsFile(file).map((key) => `${file.replace(`${homedir()}/`, "~/")}:${key}`),
-        );
+        // A file that cannot be changed must not hide what happened to the others.
+        const failures: string[] = [];
+        const cleared = files.flatMap((file) => {
+          try {
+            return clearAuthSettingsFile(file).map(
+              (key) => `${file.replace(`${homedir()}/`, "~/")}:${key}`,
+            );
+          } catch (err) {
+            failures.push((err as Error).message);
+            return [];
+          }
+        });
+        if (cleared.length === 0 && failures.length > 0) throw new Error(failures.join("\n"));
 
         // Detect provider env vars that would silently override a "logged out"
         // state on next startup, so the user knows /logout alone isn't enough.
@@ -150,8 +182,9 @@ export const extraCommands: SlashCommand[] = [
         const envNote = activeEnv.length
           ? `\n⚠ Env var(s) still set: ${activeEnv.join(", ")} — unset to fully log out.`
           : "";
+        const failureNote = failures.length ? `\n⚠ Not cleared:\n${failures.join("\n")}` : "";
         ctx.addStatus(
-          `✓ Cleared saved auth/model config:\n${cleared.map((x) => `  ${x}`).join("\n")}\nRestart to re-enter onboarding.${envNote}`,
+          `✓ Cleared saved auth/model config:\n${cleared.map((x) => `  ${x}`).join("\n")}\nRestart to re-enter onboarding.${failureNote}${envNote}`,
         );
       } catch (err) {
         ctx.addStatus(`Failed: ${(err as Error).message}`);

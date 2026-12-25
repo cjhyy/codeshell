@@ -1,6 +1,17 @@
 import { setTestHome } from "../../../../../../tests/helpers/test-home.js";
-import { describe, it, expect } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { stagedPath, withFixedUuid } from "../../../../../../tests/helpers/staged-file-faults.js";
+import { afterEach, beforeEach, describe, it, expect, spyOn } from "bun:test";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import {
@@ -126,5 +137,108 @@ describe("/logout", () => {
     expect(JSON.parse(readFileSync(file, "utf-8"))).toEqual({
       mcpServers: { keep: { command: "x" } },
     });
+  });
+});
+
+describe("/login and /logout on a settings file that cannot be used", () => {
+  const saved = {
+    defaults: { text: "conn" },
+    modelConnections: [{ id: "conn", credentialId: "key" }],
+    credentials: [{ id: "key", apiKey: "old-example-key" }],
+    permissions: { deny: ["Bash(rm:*)"] },
+  };
+  let root: string;
+  let file: string;
+  let restore: () => void;
+
+  beforeEach(() => {
+    root = realpathSync(mkdtempSync(join(tmpdir(), "codeshell-tui-auth-")));
+    const restoreHome = setTestHome(root);
+    const cwd = spyOn(process, "cwd").mockReturnValue(join(root, "project"));
+    restore = () => {
+      cwd.mockRestore();
+      restoreHome();
+      rmSync(root, { recursive: true, force: true });
+    };
+    file = join(root, ".code-shell", "settings.json");
+    mkdirSync(join(root, ".code-shell"));
+    writeFileSync(file, JSON.stringify(saved));
+  });
+  afterEach(() => restore());
+
+  async function run(name: "/login" | "/logout"): Promise<string> {
+    const statuses: string[] = [];
+    const ctx = {
+      addStatus: (message: string) => statuses.push(message),
+      client: { configure: async () => ({}) },
+    } as unknown as CommandContext;
+    const command = extraCommands.find((item) => item.name === name)!;
+    await command.execute(name === "/login" ? "new-example-key" : "", ctx);
+    return statuses.join("\n");
+  }
+
+  async function expectSavedOnceUsable() {
+    expect(await run("/login")).toContain("API key saved");
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({
+      ...saved,
+      credentials: [{ id: "key", apiKey: "new-example-key" }],
+    });
+    expect(await run("/logout")).toContain("Cleared saved auth");
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ permissions: saved.permissions });
+    if (process.platform !== "win32") expect(statSync(file).mode & 0o777).toBe(0o600);
+  }
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "says it could not be opened and leaves it alone",
+    async () => {
+      chmodSync(file, 0o000);
+      try {
+        for (const name of ["/login", "/logout"] as const)
+          expect(await run(name)).toContain("EACCES");
+      } finally {
+        chmodSync(file, 0o600);
+      }
+      expect(JSON.parse(readFileSync(file, "utf8"))).toEqual(saved);
+      await expectSavedOnceUsable();
+    },
+  );
+
+  it("says it is damaged, keeps one copy and leaves it alone", async () => {
+    const cut = JSON.stringify(saved).slice(0, -20);
+    writeFileSync(file, cut);
+    for (const name of ["/login", "/logout"] as const)
+      expect(await run(name)).toContain("settings.json is damaged");
+    expect(readFileSync(file, "utf8")).toBe(cut);
+    const [copy, ...others] = readdirSync(join(root, ".code-shell")).filter((entry) =>
+      entry.startsWith("settings.json.corrupt-"),
+    );
+    expect(others).toEqual([]);
+    expect(readFileSync(join(root, ".code-shell", copy!), "utf8")).toBe(cut);
+    writeFileSync(file, JSON.stringify(saved));
+    await expectSavedOnceUsable();
+  });
+
+  it("/logout clears the files it can and names the one it could not", async () => {
+    const project = join(root, "project", ".code-shell", "settings.json");
+    mkdirSync(join(root, "project", ".code-shell"), { recursive: true });
+    writeFileSync(project, "{ damaged");
+    const report = await run("/logout");
+    expect(report).toContain("Cleared saved auth");
+    expect(report).toContain(`${project} is damaged`);
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ permissions: saved.permissions });
+    expect(readFileSync(project, "utf8")).toBe("{ damaged");
+  });
+
+  it("keeps the previous settings when the new ones cannot be written", async () => {
+    // Nothing can be staged beside the file, as on a full disk.
+    writeFileSync(stagedPath(file), "");
+    await withFixedUuid(async () => {
+      for (const name of ["/login", "/logout"] as const) {
+        expect(await run(name)).toContain("EEXIST");
+        expect(JSON.parse(readFileSync(file, "utf8"))).toEqual(saved);
+      }
+    });
+    rmSync(stagedPath(file));
+    await expectSavedOnceUsable();
   });
 });
