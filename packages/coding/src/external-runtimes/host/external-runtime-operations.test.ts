@@ -1,11 +1,21 @@
 import { afterAll, afterEach, expect, spyOn, test } from "bun:test";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import {
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import http from "node:http";
 import https from "node:https";
 import net from "node:net";
 import { syncBuiltinESMExports } from "node:module";
+import type { ExternalOperationLedger } from "./external-runtime-operations.js";
 
 // The real Host/Link/controller path below uses only an injected credential adapter.
 // Install a socket guard before importing any producer; no provider is contacted.
@@ -52,6 +62,9 @@ registerLocalLinkProviders(
 );
 const { createSessionToolHost } = await import("@cjhyy/code-shell-core/extension");
 const { ExternalRuntimeOperationRun } = await import("./external-runtime-operations.js");
+const { ScopedRunLedger } = await import("../../../../core/src/operations/host-run.js");
+const { GITHUB_OPERATION_CONFLICT_SCOPE } =
+  await import("../../../../core/src/links/operation-recovery.js");
 const cleanups: Array<() => void | Promise<void>> = [];
 afterEach(async () => {
   setDefaultCredentialAccess(null);
@@ -75,7 +88,36 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-function fixture(backend: "remote" | "pat" = "remote") {
+/** A Host process that alone can decrypt the ledger's key. */
+function hostLedger(root: string): ExternalOperationLedger {
+  const cipher = {
+    encrypt: (key: string) => `enc:${key}`,
+    decrypt: (wrapped: string) => wrapped.slice("enc:".length),
+  };
+  const scope = GITHUB_OPERATION_CONFLICT_SCOPE;
+  return {
+    open(sessionId, runId, isCurrent) {
+      const run = new ScopedRunLedger(root, sessionId, runId, cipher, undefined, scope);
+      let closed = false;
+      return {
+        run: async (request) => {
+          if (closed || !isCurrent()) throw new Error("Operation executor changed");
+          return run.run(request, () => {});
+        },
+        close: () => {
+          closed = true;
+          run.end();
+        },
+      };
+    },
+  };
+}
+const custodians = [
+  ["this process", undefined],
+  ["the Host", hostLedger],
+] as const;
+
+function fixture(backend: "remote" | "pat" = "remote", custodian?: typeof hostLedger) {
   const directory = mkdtempSync(join(tmpdir(), "codeshell-external-ops-"));
   cleanups.push(() => rmSync(directory, { recursive: true, force: true }));
   const root = join(directory, "sessions"),
@@ -85,6 +127,7 @@ function fixture(backend: "remote" | "pat" = "remote") {
   const sessions = new SessionManager(root);
   sessions.create(cwd, "fixture", "codex", sessionId);
   let generation = 0;
+  let ledger = custodian?.(root);
   let current: InstanceType<typeof ExternalRuntimeOperationRun> | undefined;
   const begin = (origin = `intent-${generation + 1}`, closePrevious = true) => {
     if (closePrevious) current?.finish();
@@ -95,6 +138,7 @@ function fixture(backend: "remote" | "pat" = "remote") {
       sessionId,
       runId,
       originClientMessageId: origin,
+      ledger,
       isCurrent: () => generation === Number(runId.slice(4)),
     });
     return current;
@@ -224,12 +268,13 @@ function fixture(backend: "remote" | "pat" = "remote") {
     setOnWrite: (fn: typeof onWrite) => (onWrite = fn),
     setOnResolve: (fn: typeof onResolve) => (onResolve = fn),
     lose: () => (lose = true),
+    withoutHost: () => (ledger = undefined),
     clearCurrent: () => (current = undefined),
   };
 }
 
-test("an approved Link write executes once and independently reads its postcondition", async () => {
-  const f = fixture();
+test.each(custodians)("an approved write %s keeps is sent once and read back", async (_, by) => {
+  const f = fixture("remote", by);
   const result = await f.invoke();
   expect(result.kind, JSON.stringify(result)).toBe("action_result");
   expect(result.operation.state).toBe("verified");
@@ -254,18 +299,41 @@ test("denied Link approval sends no write and never invents an unverified write"
   expect(f.current.terminalReason("completed")).toBe("completed");
 });
 
-test("a lost physical write blocks further sends across tool calls and subsequent runs", async () => {
-  const f = fixture();
+test.each(custodians)("a lost write %s keeps blocks sends in later runs too", async (_, by) => {
+  const f = fixture("remote", by);
   f.lose();
   expect((await f.invoke()).kind).toBe("executor_error");
   expect(f.current.hasUnverifiedWrites()).toBe(true);
   expect(f.current.context.signal.aborted).toBe(true);
   expect((await f.invoke()).kind).toBe("executor_error");
   expect(f.current.terminalReason("completed")).toBe("unverified_write");
-  f.begin("real-followup");
+  await f.begin("real-followup").checkEarlierWrites();
   expect((await f.invoke()).kind).toBe("executor_error");
   expect(f.calls.filter((action) => action === "set_starred")).toHaveLength(1);
   expect(f.current.terminalReason("completed")).toBe("unverified_write");
+});
+
+test.each(custodians)("a lost write %s keeps is not owed again once accepted", async (_, by) => {
+  const f = fixture("remote", by);
+  f.lose();
+  await f.invoke();
+  expect(f.current.terminalReason("completed")).toBe("unverified_write");
+  const file = join(f.root, ".operations", "ledger.json");
+  const state = JSON.parse(readFileSync(file, "utf8"));
+  const [receipt] = Object.values<any>(state.records);
+  receipt.operatorResolution = {
+    id: randomUUID(),
+    decision: "accept_uncertainty",
+    at: Date.now(),
+    reviewedRevision: "b".repeat(64),
+  };
+  writeFileSync(file, JSON.stringify(state));
+  // A reminder carries the same intent, so the same request finds the receipt a person accepted.
+  await f.begin("intent-1").checkEarlierWrites();
+  expect((await f.invoke()).kind).toBe("unverified_write");
+  expect(f.calls.filter((action) => action === "set_starred")).toHaveLength(1);
+  expect(f.current.context.signal.aborted).toBe(false);
+  expect(f.current.terminalReason("completed")).toBe("completed");
 });
 
 test("a parked approval keeps its original run and cannot borrow a later submission", async () => {
@@ -309,8 +377,8 @@ test("durable owner replacement during preflight stops before sending, without a
   expect(f.current.capture()).toBeUndefined();
 });
 
-test("interrupt seals an in-flight physical write; a late acknowledgement cannot verify it", async () => {
-  const f = fixture();
+test.each(custodians)("interrupt seals an in-flight write %s keeps", async (_, by) => {
+  const f = fixture("remote", by);
   const sent = deferred<void>(),
     release = deferred<void>();
   f.setOnWrite(() => {
@@ -321,9 +389,10 @@ test("interrupt seals an in-flight physical write; a late acknowledgement cannot
   await sent.promise;
   const first = f.current;
   expect(first.finish()).toBe(true);
-  f.begin("next-user");
+  await f.begin("next-user").checkEarlierWrites();
   release.resolve();
   const late = await pending;
+  // A late acknowledgement cannot verify it.
   expect(late.kind).toBe("executor_error");
   expect(first.hasUnverifiedWrites()).toBe(true);
   expect((await f.invoke(false)).kind).toBe("executor_error");
@@ -631,4 +700,16 @@ test("custody lost during independent verification seals the receipt and preserv
   expect(Object.values(receipts.records)).toMatchObject([
     { state: "unknown", reference: { id: "physically-sent-issue" } },
   ]);
+});
+
+test("a ledger only the Host can open stops this process's writes, never its turn", async () => {
+  const f = fixture("remote", hostLedger);
+  expect((await f.invoke()).operation.state).toBe("verified");
+  f.withoutHost();
+  f.begin("next-user");
+  expect(f.current.hasUnverifiedWrites()).toBe(false);
+  expect((await f.invoke(false)).kind).toBe("error");
+  expect(f.calls.filter((action) => action === "set_starred")).toHaveLength(1);
+  expect(f.current.context.signal.aborted).toBe(false);
+  expect(f.current.terminalReason("completed")).toBe("completed");
 });

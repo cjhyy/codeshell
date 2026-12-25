@@ -39,11 +39,13 @@ export function createHostedExternalRuntime(
   creation?: import("@cjhyy/code-shell-capability-coding/external-runtimes/host").ExternalRuntimeServiceDeps["creation"],
   mimiSessionsRead?: import("@cjhyy/code-shell-capability-coding/external-runtimes/host").ExternalMimiSessionsRead,
   admitRun?: import("../../main/run-admission-client.js").AdmitRun,
+  operationLedger?: import("./run-operations.js").HostRunOperations,
 ) {
   const claude = desktopClaudeWriters(legacyRoomProcesses);
   return new ExternalRuntimeLifecycle(
     {
       admitRun,
+      operationLedger,
       mimi: desktopExternalRuntimeMimi,
       prepareRuntimeLaunch: createDesktopRuntimeLaunchResolver(),
       runProofAutoApproves,

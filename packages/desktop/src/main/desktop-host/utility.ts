@@ -968,6 +968,7 @@ parent.on("message", ({ data, ports }) => {
         },
         (id, args) => mimiDispatch.readSessions(id, args),
         admitLocalRun,
+        runOperations,
       ),
       runtimeScopes, {
         list: async () => listBackgroundWorkForUI("task-inbox", {scope: "all"}).filter(entry => entry.canCancel),

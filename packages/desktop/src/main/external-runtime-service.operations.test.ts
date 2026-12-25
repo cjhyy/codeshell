@@ -6,6 +6,7 @@ import http from "node:http";
 import https from "node:https";
 import net from "node:net";
 import { syncBuiltinESMExports } from "node:module";
+import type { StreamEvent } from "@cjhyy/code-shell-core";
 
 // Exercise the real Desktop recorder, owner lease and operation ledger with a
 // fake provider. Neither the provider binary nor a network connection is needed.
@@ -41,7 +42,9 @@ const runtimeExports = {
 };
 type StartArgs = Parameters<typeof runtimeExports.startExternalRuntimeSession>[0];
 type RunContext = NonNullable<ReturnType<NonNullable<StartArgs["captureRunContext"]>>>;
-let providerBody: ((args: StartArgs) => Promise<void>) | undefined;
+let providerBody:
+  | ((args: StartArgs, emit: (event: StreamEvent) => void) => Promise<void>)
+  | undefined;
 type PermissionMode = "bypassPermissions" | "acceptEdits" | "auto" | "default" | "plan";
 let turns = 0;
 let lastStart: StartArgs;
@@ -58,7 +61,7 @@ mock.module("@cjhyy/code-shell-capability-coding/external-runtimes", () => ({
       interrupt: async () => {},
       send: async (_input: unknown, onEvent: (event: any) => void) => {
         turns++;
-        await providerBody?.(args);
+        await providerBody?.(args, onEvent);
         onEvent({ type: "turn_complete", reason: "completed" });
         return { done: Promise.resolve() };
       },
@@ -66,6 +69,8 @@ mock.module("@cjhyy/code-shell-capability-coding/external-runtimes", () => ({
   },
 }));
 const { ExternalRuntimeService } = await import("./external-runtime-service.js");
+const { HostRunOperations } = await import("../host/composition/run-operations.js");
+const { RunOperationStorage } = await import("../host/composition/run-operation-storage.js");
 const { ExternalRuntimeMirror, createExternalRuntimeHostSubmission, externalPermissionMode } =
   await import("@cjhyy/code-shell-capability-coding/external-runtimes/host");
 let home: string, previousHome: string | undefined, cwd: string;
@@ -86,6 +91,12 @@ beforeEach(async () => {
   events.length = 0;
   queuedAtTerminal.length = 0;
   providerBody = undefined;
+  await startService();
+});
+async function startService(
+  deps: Partial<ConstructorParameters<typeof ExternalRuntimeService>[0]> = {},
+  kind: "codex" | "claude-code" = "codex",
+) {
   svc = new ExternalRuntimeService({
     featureFlags: () => ({ external_agent_runtime: true, external_host_tools: true }),
     registerSession: () => {},
@@ -100,11 +111,12 @@ beforeEach(async () => {
     },
     readMainAuthority: () => ({ projectTrusted: false }),
     prepareRuntimeLaunch: async () => ({ command: "/fixture/codex", env: { PATH: "/fixture" } }),
+    ...deps,
   });
   mirror = new ExternalRuntimeMirror();
   svc.subscribeViews((id, view) => mirror.apply(id, view));
-  await svc.start({ kind: "codex", sessionId, cwd });
-});
+  await svc.start({ kind, sessionId, cwd });
+}
 afterEach(async () => {
   await svc.stopAll();
   if (previousHome === undefined) delete process.env.CODE_SHELL_HOME;
@@ -129,7 +141,7 @@ function capture(args: StartArgs): RunContext {
   if (!context) throw new Error("Fixture has no current Host submission");
   return context;
 }
-function plan(context: RunContext) {
+function plan(context: Pick<RunContext, "originClientMessageId">) {
   return {
     sessionId,
     intentId: `${context.originClientMessageId}:github.create_issue`,
@@ -581,3 +593,112 @@ test("the owner's chat reply resumes a paused Goal with the Session's setting at
   expect(lastStart.nativePermissionMode).toBe("default");
   expect(pausedInTurn).toBe(false);
 });
+
+/** The Host's custody of a ledger whose key the system keychain protects from this process. */
+async function keychainLedger() {
+  const key = { wrapped: "enc:fixture-keychain", secret: "5f".repeat(32) };
+  const storage = new RunOperationStorage(sessionsRoot());
+  let reachable = true;
+  const request = async (command: string, input: any) => {
+    if (!reachable) throw new Error("Operation Host unavailable");
+    return command === "operations/endRun"
+      ? storage.end(input.token, input.seal)
+      : storage.run(input);
+  };
+  const custody = new HostRunOperations(
+    Promise.resolve({ request } as never),
+    async () => key,
+    () => ({ assertCurrent() {} }),
+  );
+  // An ordinary Session wrote first, which is what put the Host's key into the ledger.
+  const run = { sessionId: "ordinary", runId: "ordinary", ephemeral: true as const };
+  const args = [{ ...plan({ originClientMessageId: "ordinary" }), sessionId: "ordinary" }];
+  await custody.open("ordinary", "ordinary", () => true).run({ ...run, method: "prepare", args });
+  const read = () =>
+    JSON.parse(readFileSync(join(sessionsRoot(), ".operations", "ledger.json"), "utf8"));
+  expect(read().key).toBe(key.wrapped);
+  return {
+    custody,
+    disconnect() {
+      reachable = false;
+    },
+    states: () => Object.values<any>(read().records).map((receipt) => receipt.state),
+  };
+}
+const issueCall = { provider: "github", action: "create_issue" };
+const answer = (text: string): typeof providerBody => {
+  return async (_args, emit) => emit({ type: "text_delta", text });
+};
+const say = (clientMessageId: string) =>
+  svc.send(sessionId, { text: "hello", clientMessageId, disableGoal: true });
+/** One GitHub write through the Session's own controller; `reply` is what the provider answers. */
+function write(reply: () => Promise<{ id: string }>): typeof providerBody {
+  return async (args, emit) => {
+    const context = capture(args);
+    const receipt = await context.operations!.controller.run(plan(context), {
+      assertAuthorized: context.assertCurrent,
+      preflight: async () => {},
+      validate: async () => {},
+      authorize: async () => true,
+      execute: reply,
+      verify: async () => true,
+    });
+    if (receipt.state !== "verified") await context.operations!.onToolFailure?.();
+    emit({ type: "text_delta", text: receipt.state });
+  };
+}
+
+for (const kind of ["codex", "claude-code"] as const) {
+  test(`a ${kind} Session keeps answering beside a ledger only the Host can open`, async () => {
+    await svc.stopAll();
+    await startService({ operationLedger: (await keychainLedger()).custody }, kind);
+    for (const text of ["first", "second"]) {
+      providerBody = answer(text);
+      expect(await say(text)).toMatchObject({ ok: true, reason: "completed", text });
+    }
+    expect(turns).toBe(2);
+    expect(events.filter((event) => event.type === "error")).toEqual([]);
+    expect(new SessionManager().readSessionState(sessionId)).toMatchObject({ status: "completed" });
+  });
+
+  test(`a ${kind} Session writes through the Host and reports what stays unverified`, async () => {
+    const host = await keychainLedger();
+    await svc.stopAll();
+    await startService({ operationLedger: host.custody }, kind);
+    providerBody = write(async () => ({ id: "created" }));
+    expect(await say("written")).toMatchObject({ reason: "completed", text: "verified" });
+    providerBody = write(async () => {
+      throw new Error("The reply was lost");
+    });
+    expect(await say("lost")).toMatchObject({ ok: false, reason: "unverified_write" });
+    expect(host.states()).toEqual(["planned", "verified", "unknown"]);
+    // It stays reported on later turns, after a restart included, and never blocks them.
+    for (const text of ["later", "restarted"]) {
+      providerBody = answer(text);
+      expect(await say(text)).toMatchObject({ ok: false, reason: "unverified_write" });
+      await svc.stopAll();
+      await startService({ operationLedger: host.custody }, kind);
+    }
+    expect(turns).toBe(4);
+  });
+
+  test(`a ${kind} Session still reports a sent write once the Host stops answering`, async () => {
+    const host = await keychainLedger();
+    await svc.stopAll();
+    await startService({ operationLedger: host.custody }, kind);
+    providerBody = async (args, emit) => {
+      const toolCall = { id: "write", toolName: "LinkAction", args: issueCall };
+      emit({ type: "tool_use_start", toolCall });
+      await write(async () => {
+        host.disconnect();
+        return { id: "created" };
+      })!(args, () => {});
+      const result = JSON.stringify({ kind: "error", error: "The outcome is unknown" });
+      emit({ type: "tool_result", result: { id: "write", toolName: "LinkAction", result } });
+    };
+    expect(await say("sent")).toMatchObject({ ok: false, reason: "unverified_write" });
+    providerBody = answer("later");
+    expect(await say("later")).toMatchObject({ ok: false, reason: "unverified_write" });
+    expect(turns).toBe(2);
+  });
+}
