@@ -240,6 +240,7 @@ export const IKUN_ACTING: ActingStyle = {
     },
   },
   stand: "stand",
+  nap: "nap",
   look: [
     [9, 0],
     [9, 2],
@@ -279,14 +280,13 @@ export const IKUN_ACTING: ActingStyle = {
     waiting: [{ act: "groove", weight: 2, times: [3, 4] }, { act: "think" }, { act: "dribble" }],
     greeting: [{ act: "wave" }],
     resting: [
-      { act: "dribble", weight: 2, times: [3, 5] },
-      { act: "groove", weight: 2, times: [4, 7] },
+      { act: "dribble", weight: 3, times: [4, 8] },
+      { act: "groove", weight: 2, times: [5, 9] },
       { act: "look-about", weight: 2 },
-      { act: "balance", times: [3, 4] },
-      { act: "shoot" },
-      { act: "wave" },
+      { act: "balance", times: [4, 7] },
+      { act: "shoot", times: [2, 3] },
+      { act: "wave", times: [2, 3] },
     ],
-    asleep: [{ act: "nap" }],
   },
 };
 
@@ -380,6 +380,7 @@ export const MIMI_ACTING: ActingStyle = {
     nap: { cells: row(5, [2, 3, 4, 5], 700), loop: true },
   },
   stand: "stand",
+  nap: "nap",
   run: BASE_ACTING.run,
   leap: "leap",
   gestures: {
@@ -410,10 +411,9 @@ export const MIMI_ACTING: ActingStyle = {
     greeting: [{ act: "wave", times: [3, 3] }],
     resting: [
       { act: "tilt" },
-      { act: "bow", times: [2, 4] },
+      { act: "bow", times: [3, 5] },
       { act: "beg" },
-      { act: "wave", times: [2, 3] },
+      { act: "wave", times: [3, 5] },
     ],
-    asleep: [{ act: "nap" }],
   },
 };

@@ -113,13 +113,38 @@ describe("living between the steps", () => {
       const script = new LifeScript(style, () => luck);
       const [stand, wave] = [script.next("resting"), script.next("resting")];
       expect(stand.name).toBe("stand");
-      expect(stand.ms).toBeGreaterThanOrEqual(5_000);
-      expect(stand.ms).toBeLessThanOrEqual(12_000);
+      expect(stand.ms).toBeGreaterThanOrEqual(2_000);
+      expect(stand.ms).toBeLessThanOrEqual(5_000);
       expect(wave.name).toBe("wave");
     }
     // A mood the character has nothing for is spent standing.
     const quiet = new LifeScript({ ...style, life: {} }, random);
     expect([quiet.next("between").name, quiet.next("between").name]).toEqual(["stand", "stand"]);
+  });
+
+  test("asleep she keeps waking up, is about for a while and lies down again", () => {
+    let seed = 0;
+    const script = new LifeScript({ ...style, nap: "nap" }, () => (seed = (seed + 0.37) % 1));
+    script.enter();
+    const beats = Array.from({ length: 60 }, () => script.next("asleep"));
+    expect(beats[0]!.name).toBe("nap");
+    for (const nap of beats.filter(({ name }) => name === "nap")) {
+      expect(nap.ms).toBeGreaterThanOrEqual(20_000);
+      expect(nap.ms).toBeLessThanOrEqual(45_000);
+    }
+    const awake = beats
+      .map(({ name }) => name)
+      .join(" ")
+      .split("nap")
+      .slice(1, -1)
+      .map((beat) => beat.trim());
+    expect(awake.length).toBeGreaterThan(5);
+    for (const beat of awake)
+      expect(["wave stand wave", "wave stand wave stand wave"]).toContain(beat);
+    // Who cannot lie down goes on as at rest.
+    const upright = new LifeScript(style, random);
+    expect(upright.next("asleep")).toMatchObject({ name: "stand", ms: 3_500 });
+    expect(upright.next("asleep").name).toBe("wave");
   });
 
   test("she looks where the work is, when the character can", () => {
@@ -139,7 +164,7 @@ describe("living between the steps", () => {
     expect([dwell!.name, dwell!.ms]).toEqual(["stand", 450]);
     expect(wave!.name).toBe("wave");
     expect(after!.name).toBe("stand");
-    expect(after!.ms).toBeGreaterThanOrEqual(5_000);
+    expect(after!.ms).toBeGreaterThanOrEqual(2_000);
   });
 
   test("the situation decides the mood", () => {

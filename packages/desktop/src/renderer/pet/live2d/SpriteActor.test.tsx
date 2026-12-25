@@ -291,12 +291,20 @@ describe("between operations", () => {
 
   test("at rest she stirs now and then, and sleeps when nothing happens for long", async () => {
     await show({ state: idle });
-    await pass(4_500);
+    await pass(1_500);
     expect(names()).toEqual(["stand"]);
     await pass(60_000);
     expect(names().length).toBeGreaterThanOrEqual(4);
+    // Nobody who looks at her sees the same drawing for longer than this.
+    expect(longestStill()).toBeLessThanOrEqual(5_000);
     await pass(250_000);
-    expect(look().name).toBe("nap");
+    seen = [];
+    await pass(180_000);
+    // Hours without work are not one long nap: she keeps waking up.
+    const acts = seen.filter(({ name }, index) => name !== seen[index - 1]?.name);
+    expect(acts.filter(({ name }) => name === "nap").length).toBeGreaterThanOrEqual(2);
+    expect(acts.filter(({ name }) => !["nap", "stand"].includes(name)).length).toBeGreaterThan(4);
+    expect(longestStill()).toBeLessThanOrEqual(5_000);
     await show({ state: { ...idle, glance: "read-2" } });
     expect(look().name).toBe("read");
   });
@@ -307,7 +315,7 @@ describe("between operations", () => {
     expect(look().name).toBe("stand");
     await pass(300);
     expect(look().name).toBe("wave");
-    await pass(5_000);
+    await pass(2_000);
     expect(look().name).toBe("stand");
   });
 

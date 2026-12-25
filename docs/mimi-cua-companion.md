@@ -38,11 +38,14 @@ batch on stage" below.
   bubble does while it is open for typing.
 - The context menu can resume following CUA actions after manual placement,
   switch Mimi to docked mode, or close Mimi.
-- Between operations she is never frozen: she stands, looks to where the batch
-  goes next, and passes the time with small acts of her own; after four quiet
-  minutes she naps. Text input follows the real operation with a short
-  completion tail. Reduced-motion mode suppresses gesture playback, these acts
-  and movement easing.
+- She is never frozen. Between operations she stands, looks to where the batch
+  goes next, and passes the time with small acts of her own. At rest she does
+  something every 2 to 5 seconds. After four quiet minutes she naps; between two
+  naps of about half a minute she is up for two or three acts. Settings →
+  animation intensity makes all of this calmer or livelier.
+- Text input follows the real operation with a short completion tail.
+  Reduced-motion mode suppresses gesture playback, these acts and movement
+  easing.
 - Her drawn outline accepts pointer interaction, her head included, while she
   rests, works or walks; only while a striking pose sits on the control being
   clicked does she pass input through. The rest of the transparent surface,

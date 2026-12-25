@@ -91,7 +91,7 @@ const pose = () =>
 
 /** The real actor against the Host's rule: outlines are reported every 125 ms,
  * the cursor is sampled every 100 ms and a hit makes a human active. */
-function desk(cursor: Point) {
+function desk(cursor: Point, motion: "light" | "standard" | "rich" = "standard") {
   let humanActive = false;
   let regions: MimiPointerRegions = [];
   const switches: Array<{ at: number; humanActive: boolean }> = [];
@@ -110,6 +110,7 @@ function desk(cursor: Point) {
               windowOrigin: { x: 0, y: 0 },
               activity: { id: "idle", action: "idle", phase: "end", startedAt: 0 },
               preview: false,
+              preferences: { highlights: true, motion },
               humanActive,
             } satisfies MimiCompanionState
           }
@@ -163,6 +164,24 @@ function desk(cursor: Point) {
   };
 }
 
+describe("at rest", () => {
+  test("she changes her pose every few seconds, as often as the setting says", async () => {
+    const flourishes: number[] = [];
+    for (const motion of ["light", "standard", "rich"] as const) {
+      const scene = desk(AWAY, motion);
+      await scene.start();
+      await scene.run(60_000);
+      flourishes.push(scene.poses.filter((name) => name !== "stand").length);
+      await act(async () => root.render(null));
+    }
+    const [light, standard, rich] = flourishes as [number, number, number];
+    expect(light).toBeGreaterThanOrEqual(1);
+    expect(standard).toBeGreaterThanOrEqual(5);
+    expect(light).toBeLessThan(standard);
+    expect(standard).toBeLessThan(rich);
+  });
+});
+
 describe("hovering a character whose reaction has another silhouette", () => {
   test("a cursor resting on the top of her head stays on her", async () => {
     const scene = desk(HEAD);
@@ -194,7 +213,7 @@ describe("hovering a character whose reaction has another silhouette", () => {
   test("an idle flourish due while the cursor rests on her waits until it has left", async () => {
     const scene = desk(HEAD);
     await scene.start();
-    // Idle flourishes come after 12 s and are held 3.6 s.
+    // Idle flourishes come after 5 s and are held 3.6 s.
     await scene.run(17_000);
     expect(scene.switches.map((entry) => entry.humanActive)).toEqual([true]);
     expect(scene.poses).toEqual(["stand"]);

@@ -58,13 +58,16 @@ export interface ActingStyle {
   acts: Record<string, SpriteAct>;
   /** Standing at ease. */
   stand: string;
+  /** Lying down, instead of standing, when nothing has happened for long. */
+  nap?: string;
   /** Standing and looking, one cell for each direction of `lookSector`. */
   look?: ReadonlyArray<readonly [row: number, column: number]>;
   run: { left: string; right: string };
   /** For trips through the air. */
   leap?: string;
   gestures: Partial<Record<GestureKind, readonly string[]>>;
-  life: Partial<Record<LifeMood, readonly LifeChoice[]>>;
+  /** Asleep, she wakes up for what she does at rest. */
+  life: Partial<Record<Exclude<LifeMood, "asleep">, readonly LifeChoice[]>>;
 }
 
 /** Farther than this from the character's box, a paw does not reach. */
@@ -78,8 +81,8 @@ const PAUSE_MS: Record<LifeMood, readonly [number, number]> = {
   puzzled: [500, 1_100],
   waiting: [900, 2_200],
   greeting: [1_200, 2_400],
-  resting: [5_000, 12_000],
-  asleep: [300, 300],
+  resting: [2_000, 5_000],
+  asleep: [20_000, 45_000],
 };
 
 export function gestureKind(state: MimiCompanionState): GestureKind | undefined {
@@ -162,6 +165,8 @@ const AFTER: Partial<Record<LifeMood, LifeMood>> = {
 };
 /** Settings → animation intensity: how long she stands between two acts. */
 export const LIFE_PACE = { light: 4, standard: 1, rich: 0.5 } as const;
+/** Between two naps she does this many things. */
+const AWAKE_ACTS = [2, 3] as const;
 /** The pointer has to rest on her this long before she reacts. */
 const GREETING_DWELL_MS = 450;
 
@@ -178,6 +183,8 @@ export class LifeScript {
   private standing = false;
   private fresh = true;
   private dwelt = false;
+  /** What is left to do before the next nap. */
+  private awake = 0;
 
   constructor(
     private readonly style: ActingStyle,
@@ -190,6 +197,7 @@ export class LifeScript {
     this.fresh = true;
     this.dwelt = false;
     this.standing = false;
+    this.awake = 0;
   }
 
   next(mood: LifeMood, toward?: number): LifeBeat {
@@ -198,10 +206,20 @@ export class LifeScript {
       return { ...this.stand(mood), ms: GREETING_DWELL_MS };
     }
     const reaction = this.fresh && AFTER[mood] !== undefined;
-    const current = reaction ? mood : (AFTER[mood] ?? mood);
-    const choices = this.style.life[current];
+    let current = reaction ? mood : (AFTER[mood] ?? mood);
     this.fresh = false;
-    if (choices?.length && (reaction || this.standing || current === "asleep")) {
+    if (current === "asleep") {
+      const { nap } = this.style;
+      if (nap && this.awake === 0) {
+        this.awake = this.between(AWAKE_ACTS);
+        this.standing = true;
+        return { name: nap, act: this.style.acts[nap]!, ms: this.pauseMs(current) };
+      }
+      if (this.standing) this.awake--;
+      current = "resting";
+    }
+    const choices = this.style.life[current];
+    if (choices?.length && (reaction || this.standing)) {
       this.standing = false;
       return this.perform(choices);
     }
@@ -215,8 +233,7 @@ export class LifeScript {
     let left = this.random() * open.reduce((sum, { weight = 1 }) => sum + weight, 0);
     const choice = open.find(({ weight = 1 }) => (left -= weight) < 0) ?? open.at(-1)!;
     const act = this.style.acts[choice.act]!;
-    const [least, most] = choice.times ?? [1, 1];
-    const times = least + Math.floor(this.random() * (most - least + 1));
+    const times = this.between(choice.times ?? [1, 1]);
     this.lastAct = choice.act;
     return {
       name: choice.act,
@@ -225,9 +242,17 @@ export class LifeScript {
     };
   }
 
-  private stand(mood: LifeMood, toward?: number): LifeBeat {
+  private between([least, most]: readonly [number, number]): number {
+    return least + Math.floor(this.random() * (most - least + 1));
+  }
+
+  private pauseMs(mood: LifeMood): number {
     const [least, most] = PAUSE_MS[mood];
-    const ms = Math.round((least + this.random() * (most - least)) * this.pace);
+    return Math.round((least + this.random() * (most - least)) * this.pace);
+  }
+
+  private stand(mood: LifeMood, toward?: number): LifeBeat {
+    const ms = this.pauseMs(mood);
     const cell = toward === undefined ? undefined : this.style.look?.[toward];
     return cell
       ? { name: "look", act: { cells: [[cell[0], cell[1], ms]] }, ms }

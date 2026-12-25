@@ -82,6 +82,7 @@ describe("acting styles", () => {
       style.run.left,
       style.run.right,
       ...(style.leap ? [style.leap] : []),
+      ...(style.nap ? [style.nap] : []),
       ...Object.values(style.gestures).flat(),
       ...Object.values(style.life).flatMap((choices) => choices.map(({ act }) => act)),
     ];
@@ -97,8 +98,8 @@ describe("acting styles", () => {
     // Out of reach, only something that flies there makes sense.
     for (const name of acting.gestures.far!) expect(acting.acts[name]!.ball).toBeDefined();
     // Nobody lies down in the middle of the work.
-    for (const mood of ["between", "reading", "puzzled", "waiting"] as const)
-      expect(acting.life[mood]!.map(({ act }) => act)).not.toContain("nap");
+    for (const choices of Object.values(acting.life))
+      expect(choices.map(({ act }) => act)).not.toContain(acting.nap);
   });
 
   test("a character without a repertoire plays the standard rows", () => {
@@ -318,7 +319,16 @@ describe("pose library", () => {
     for (const name of POSE_NAMES) expect(parsed.poses[name]).toBeDefined();
     for (const list of Object.values(parsed.behaviors ?? {}))
       for (const name of list ?? []) expect(parsed.poses[name]).toBeDefined();
-    expect(parsed.behaviors?.idle?.length).toBeGreaterThan(1);
+  });
+
+  test("nobody only stands there when there is nothing to do", () => {
+    for (const raw of [makiPoses, shiroPoses]) {
+      const { behaviors, poses } = parsePoseLibrary(raw);
+      expect(behaviors?.idle?.length).toBeGreaterThan(1);
+      // "Done!" would be a claim, not a pastime.
+      const words = (name: string) => poses[name]?.sfx;
+      for (const name of behaviors!.idle!) expect(words(name)).not.toBe(words("cheer"));
+    }
   });
 
   test("a character's own poses must be used by a behavior that exists", () => {
