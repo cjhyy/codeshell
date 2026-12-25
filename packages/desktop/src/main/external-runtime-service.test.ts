@@ -80,6 +80,7 @@ import {
 } from "@cjhyy/code-shell-core/extension";
 import { NotificationQueue } from "../../../core/src/tool-system/builtin/agent-notifications.js";
 import { ExternalRuntimeApprovals } from "./external-runtime-approvals.js";
+import { awaitInputAcceptance } from "@cjhyy/code-shell-host/session-v2";
 import type { ExternalRuntimeServiceDeps } from "./external-runtime-service.js";
 import { getProjectStore, ProjectStore } from "./project-store.js";
 import { mobileSessionCommandAuthority } from "./mobile-remote/output-recovery-authority.js";
@@ -3600,6 +3601,23 @@ describe("ExternalRuntimeService", () => {
             revision: goal.revision,
           });
         };
+        // The question may have appeared after a normal message claimed the
+        // queue. The adapter must give the Host proof of non-delivery.
+        const { control, mirror } = controlOf(svc);
+        const renderer = createExternalRendererCommands({
+          externalRuntimeControl: () => ({ ...control, send: svc.sendWithHooks.bind(svc) }),
+          externalRuntimeMirror: mirror,
+        });
+        const result = await awaitInputAcceptance((progress) =>
+          renderer("external/send", {
+            sessionId: request.sessionId,
+            clientMessageId: "ordinary",
+            sessionInputToken: "reserved",
+            text: "另外整理一份清单",
+          }, 77, () => {}, 3, progress),
+        );
+        expect(result).toMatchObject({ status: "rejected" });
+        expect(providerInputs).toHaveLength(2);
         const target = svc.getGoal(request.sessionId);
         const answer = {
           text: "允许，安装吧",
@@ -5918,6 +5936,33 @@ describe("ExternalRuntimeService", () => {
     expect(session.listTools()).toEqual([]);
   });
 
+  test.each(["codex", "claude-code"] as const)(
+    "%s uses the effective access mode for browser confirmations across restarts",
+    async (kind) => {
+      const svc = service({ external_agent_runtime: true, external_host_tools: true });
+      try {
+        const full = { ...request, kind, permissionMode: "bypassPermissions" as const };
+        await svc.ensure(full);
+        const guidance = starts.at(-1)!.developerInstructions;
+        expect(guidance).toContain("browser_tab_search");
+        expect(guidance).not.toContain("request_approval");
+        expect(guidance).toContain("Full access is active");
+        expect(guidance).toContain("but it never authorizes one");
+        expect(guidance).not.toContain("Hand the control to the user");
+        expect(guidance).not.toContain("Ask at the point of commitment");
+        await svc.ensure({ ...full, permissionMode: "default" });
+        expect(starts.at(-1)!.developerInstructions).toContain(loadSection("control-surfaces"));
+        expect(starts.at(-1)!.developerInstructions).toContain("request_approval");
+        await svc.ensure({ ...full, planMode: true });
+        const plan = starts.at(-1)!;
+        if ((plan.exposure as { toolNames: Set<string> }).toolNames.has("browser_navigate"))
+          expect(plan.developerInstructions).toContain(loadSection("control-surfaces"));
+      } finally {
+        await svc.stopAll();
+      }
+    },
+  );
+
   test("uses the reviewed allowlist when host tools are enabled", async () => {
     const svc = service({ external_agent_runtime: true, external_host_tools: true });
     await svc.start(request);
@@ -6375,6 +6420,48 @@ describe("ExternalRuntimeService", () => {
           }
         } finally {
           approvals.mockRestore();
+          await host.dispose();
+          await svc.stopAll();
+        }
+      },
+    );
+
+    test.each([
+      { kind: "codex", permissionMode: "default", prompts: 1 },
+      { kind: "codex", permissionMode: "bypassPermissions", prompts: 0 },
+      { kind: "claude-code", permissionMode: "default", prompts: 1 },
+      { kind: "claude-code", permissionMode: "bypassPermissions", prompts: 0 },
+    ] as const)(
+      "$kind routes sensitive browser requests through the live $permissionMode grant",
+      async ({ kind, permissionMode, prompts }) => {
+        const asked: string[] = [];
+        const svc = service(
+          flags,
+          async (_, card) => {
+            asked.push(card.toolName);
+            return { approved: false };
+          },
+          { toolContextOverrides: () => ({ browser: {} }) },
+        );
+        await svc.start({ ...request, kind, permissionMode });
+        const { hooks: _runtimeHooks, ...options } = starts[0]!;
+        const host = createSessionToolHost(
+          options as unknown as Parameters<typeof createSessionToolHost>[0],
+        );
+        try {
+          const results: boolean[] = [];
+          providerSend = async () => {
+            const result = await host.execute({
+              id: "browser-decision",
+              name: "browser_act",
+              input: { action: "request_approval", summary: "Submit registration to example.org" },
+            });
+            results.push(!!result.isError);
+          };
+          await run(svc);
+          expect(asked).toEqual(prompts ? ["browser_act"] : []);
+          expect(results).toEqual([prompts === 1]);
+        } finally {
           await host.dispose();
           await svc.stopAll();
         }

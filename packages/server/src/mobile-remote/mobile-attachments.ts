@@ -14,9 +14,11 @@ import {
   validMobileUpload,
   MAX_MOBILE_ATTACHMENTS,
   MAX_MOBILE_ATTACHMENT_TOTAL_BYTES,
+  MAX_MOBILE_LARGE_UPLOAD_BYTES,
   MAX_MOBILE_INLINE_IMAGE_BYTES,
   MAX_MOBILE_INLINE_TOTAL_BYTES,
 } from "./mobile-limits.js";
+import { assertDiskSpace, freeDiskBytes } from "./mobile-upload-transfer.js";
 export {
   MAX_MOBILE_ATTACHMENTS,
   MAX_MOBILE_ATTACHMENT_TOTAL_BYTES,
@@ -71,7 +73,8 @@ function decodeInline(descriptor: MobileAttachment & { transport: "inline" }): B
 function assertBaseFields(descriptor: MobileAttachment): void {
   if (!descriptor.clientId?.trim()) throw new Error("attachment clientId is required");
   if (!descriptor.name?.trim()) throw new Error("attachment name is required");
-  if (!validMobileUpload(descriptor.mime, descriptor.size))
+  // Uploads were held to the limit of their own ticket when it was issued.
+  if (!validMobileUpload(descriptor.mime, descriptor.size, descriptor.transport === "upload"))
     throw new Error("attachment MIME or size is invalid");
   if (descriptor.transport === "inline" && !isMobileImage(descriptor.mime))
     throw new Error("only supported images may be sent inline");
@@ -128,10 +131,12 @@ export async function materializeMobileAttachments(input: MaterializeInput): Pro
     if (inlineTotal > MAX_MOBILE_INLINE_TOTAL_BYTES) {
       throw new Error("inline image total exceeds the message limit");
     }
-    if (total > MAX_MOBILE_ATTACHMENT_TOTAL_BYTES) {
+    if (total > MAX_MOBILE_LARGE_UPLOAD_BYTES) {
       throw new Error("attachment total exceeds the message limit");
     }
 
+    // The workspace can be on another disk than the uploads.
+    if (total > MAX_MOBILE_ATTACHMENT_TOTAL_BYTES) assertDiskSpace(freeDiskBytes(input.cwd), total);
     const metas: InputAttachmentMeta[] = [];
     for (const item of prepared) {
       const common = {
@@ -148,7 +153,7 @@ export async function materializeMobileAttachments(input: MaterializeInput): Pro
         metas.push(
           isMobileImage(common.mime)
             ? await stageImageBytes(source)
-            : await stageFileFromSpool(common, item.upload.path),
+            : await stageFileFromSpool(common, item.upload),
         );
       }
     }

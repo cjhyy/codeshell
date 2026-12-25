@@ -8,6 +8,7 @@ import type { MobileApprovalAccess } from "../../shared/pending-approvals.js";
 import { logPhoneDecision, phoneVia, type PhoneApprovalLog } from "./approval-log-phone.js";
 import {
   desktopDefaultPermission,
+  mobileUploadErrorCode,
   type ClaimedMobileUpload,
   type MobileClientEvent,
   type MobileServerEvent,
@@ -361,6 +362,7 @@ export async function handleClientEvent(
           size: event.size,
         },
         event.roomInput,
+        event.resumable,
       );
       ctx.remote.sendToDevice(deviceId, { type: "attachment.upload.ready", ...ticket });
     } catch (error) {
@@ -368,6 +370,7 @@ export async function handleClientEvent(
         type: "attachment.upload.failed",
         clientId: event.clientId,
         message: error instanceof Error ? error.message : String(error),
+        code: mobileUploadErrorCode(error),
       });
     }
     return;

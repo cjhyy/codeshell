@@ -1,6 +1,5 @@
 import type { MimiCompanionElement } from "../../../shared/mimi-companion";
 import type { PathCurve } from "./companion-motion";
-import type { SPRITE_ANIMATIONS } from "./sprite-animation";
 
 /**
  * A character's motion data (design §6.2): the atoms it can use and the rules
@@ -54,7 +53,17 @@ export type AtomDuration =
   | { mode: "loop"; periodMs: number };
 /** Where an effect is drawn; element/target effects live at most op + 400 ms. */
 export type Anchor = "body" | "feet" | "contact" | "target" | "element" | "window";
-export type SpriteRow = keyof typeof SPRITE_ANIMATIONS;
+export type SpriteRow =
+  | "idle"
+  | "right"
+  | "left"
+  | "waving"
+  | "typing"
+  | "jumping"
+  | "failed"
+  | "waiting"
+  | "running"
+  | "review";
 export interface ModifierKey {
   at: number;
   dx?: number;

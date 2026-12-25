@@ -832,6 +832,47 @@ jobs:
       - name: Real Video Download mobile task and exact file delivery
         run: node scripts/run-isolated-node-smoke.mjs scripts/run-mobile-video-download.mjs .mobile-panel-consumer/apps/video-download
 
+  # Sending, queueing, approving, archiving and reading history in a real workbench.
+  session-e2e:
+    name: Session flows E2E
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24.22.1"
+          package-manager-cache: false
+      - name: install
+        env:
+          FORCE_REBUILD_NATIVE: "1"
+        run: bun install --frozen-lockfile
+      - name: prepare locked Electron binary
+        run: node packages/desktop/scripts/prepare-electron.mjs
+      - name: build runtime and desktop
+        run: |
+          bun run build
+          bun run --cwd packages/desktop build
+      - name: Configure Electron sandbox helper
+        working-directory: packages/desktop
+        run: |
+          electron_sandbox=$(node -e 'const {dirname,join}=require("node:path"); const {realpathSync}=require("node:fs"); process.stdout.write(join(dirname(realpathSync(require("electron"))),"chrome-sandbox"));')
+          test -f "$electron_sandbox"
+          sudo chown root:root "$electron_sandbox"
+          sudo chmod 4755 "$electron_sandbox"
+      - name: Install the private desktop keyring and the browser for history pages
+        working-directory: packages/desktop
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y dbus-x11 gnome-keyring libsecret-tools
+          node node_modules/playwright/cli.js install --with-deps chromium
+          node -e "const fs = require('node:fs'); const browser = require('playwright').chromium.executablePath(); fs.accessSync(browser, fs.constants.X_OK); fs.appendFileSync(process.env.GITHUB_ENV, 'CODESHELL_TEST_CHROMIUM=' + browser + '\n')"
+      - name: session flows in real Electron
+        run: xvfb-run -a node packages/desktop/scripts/run-e2e-suite.mjs --script test:e2e:sessions
+
   tests-windows:
     name: tests (windows port — real win32)
     runs-on: windows-latest

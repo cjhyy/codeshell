@@ -16,6 +16,21 @@ test("the CI suite runs the exact test:e2e commands in order", () => {
   equal(commands.length > 10, true);
 });
 
+test("--script runs another package script instead", () => {
+  const directory = mkdtempSync(join(tmpdir(), "codeshell-e2e-suite-"));
+  try {
+    const manifest = join(directory, "package.json");
+    const scripts = { "test:e2e": "exit 4", "test:e2e:other": "echo other-suite" };
+    writeFileSync(manifest, JSON.stringify({ scripts }));
+    const args = [runner, "--package", manifest, "--script", "test:e2e:other"];
+    const result = spawnSync(process.execPath, args, { cwd: directory, encoding: "utf8" });
+    match(result.stdout, /other-suite/);
+    equal(result.status, 0);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test("one failing command is named, later commands still run, and the run fails", () => {
   const directory = mkdtempSync(join(tmpdir(), "codeshell-e2e-suite-"));
   try {

@@ -102,6 +102,24 @@ function text(request: HeadRequest): string {
   return JSON.stringify(request.messages);
 }
 
+test("a resumed Session uses the current permission mode for action confirmations", async () => {
+  const value = engine(workspace());
+  const sessionId = "access-switch";
+  for (const mode of ["default", "bypassPermissions", "acceptEdits"] as const) {
+    value.setPermissionMode(mode);
+    expect((await value.run("continue", { sessionId })).reason).toBe("completed");
+    const prompt = requests.at(-1)!.systemPrompt;
+    expect(prompt).toContain("browser_tab_search");
+    expect(prompt.includes("request_approval")).toBe(mode !== "bypassPermissions");
+  }
+  // A scheduled read-only turn of a full-access Session does not have it.
+  value.setPermissionMode("bypassPermissions");
+  await value.run("continue", { sessionId, permissionCeiling: "plan" });
+  expect(requests.at(-1)!.systemPrompt).not.toContain("Full access is active");
+  await value.run("continue", { sessionId, permissionCeiling: "bypassPermissions" });
+  expect(requests.at(-1)!.systemPrompt).toContain("Full access is active");
+});
+
 test("new Sessions of one preset send an identical head and cache key whatever their task text", async () => {
   const root = workspace();
   const value = engine(root);

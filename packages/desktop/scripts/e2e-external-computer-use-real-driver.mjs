@@ -574,8 +574,10 @@ try {
     await companion.evaluate(() => {
       const document = globalThis.document;
       const sample = () => {
-        const card = document.querySelector(".mimi-work__card");
-        if (card?.checkVisibility()) globalThis.fixtureSawBackgroundCard = true;
+        const notice = document.querySelector(".mimi-companion__activity[data-notice]");
+        const texts = ["在后台继续操作", "Working in the background"];
+        if (notice?.checkVisibility() && texts.includes(notice.textContent))
+          globalThis.fixtureSawBackgroundNotice = true;
       };
       new globalThis.MutationObserver(sample).observe(document.documentElement, {
         subtree: true,
@@ -835,13 +837,13 @@ try {
       (event) =>
         event.pid === targetPid && event.windowId === windowId && event.visibility === "hidden",
     );
-    const visibleCard = await companion.evaluate(
-      () => globalThis.fixtureSawBackgroundCard === true,
+    const visibleNotice = await companion.evaluate(
+      () => globalThis.fixtureSawBackgroundNotice === true,
     );
-    await evidence("real-calculator-background-card.json", { hidden, visibleCard });
+    await evidence("real-calculator-background-notice.json", { hidden, visibleNotice });
     assert(
-      !hidden || visibleCard,
-      "The window tracker reported a hidden target but the companion showed no background card",
+      !hidden || visibleNotice,
+      "The window tracker reported a hidden target but the companion did not say so",
     );
   }
   if (editorSkipped && (operatorTyping || exerciseInput)) throw new Error(editorSkipped);

@@ -111,7 +111,7 @@ class QueueView {
       }
       this.tokens.delete(item.id);
       await resolve(kind === "inserted" || this.options.injected.has(item.id) ? "delivered" :
-        kind === "queued" ? "queued" : "unconfirmed");
+        kind === "queued" || kind === "stale" ? "queued" : "unconfirmed");
     }).catch(() => void this.queue.refresh());
     return result;
   }

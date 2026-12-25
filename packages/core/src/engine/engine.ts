@@ -3481,6 +3481,10 @@ export class Engine {
     return {
       promptComposer: new PromptComposer({
         ...createPromptComposerConfig(surface.behaviorSnapshot()),
+        fullAccess:
+          !runPlanMode &&
+          toolCtx.permissionMode === "bypassPermissions" &&
+          (toolCtx.runPermissionCeiling ?? "bypassPermissions") === "bypassPermissions",
         hostToolGuidance: hostToolGuidance(mcpDisabled ? {} : mcpServers, surface, this.toolRegistry),
       }),
       toolDefs,

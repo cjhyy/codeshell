@@ -12,7 +12,7 @@ CUA execution ─▶ activity events ─▶ choreographer ─▶ stage model ─
 
 - The **stage model** (`src/main/computer-use/stage-model.ts`) decides where the character stands and on what. It outputs `position`, `perch` and `size`. The perch is one of `on-field`, `on-baseline`, `title-bar`, `beside-target` or `screen-corner`. A character change never edits it.
 - The **character pack** decides how that stance is drawn: which move, which frames, how big relative to the base art, which way it faces, and on which frame it makes contact. It is pure data plus one atlas.
-- The **renderer** (`src/renderer/pet/live2d/SpriteActor.tsx`) reads the pack through `character-pack.ts`. A move the pack lacks falls back to the base atlas, so a partial pack is always valid.
+- The **renderer** (`src/renderer/pet/live2d/SpriteActor.tsx`) plays acts. `character-acting.ts` lists a character's acts, taken from the base atlas and, through `packActs`, from the pack. It also says which acts suit which operation, and which ones fill the time in between. An act may come from either atlas, so a partial pack is always valid.
 
 ## 2. Geometry contract
 
@@ -31,17 +31,18 @@ A pack move whose feet sit elsewhere declares `feetY`. The renderer shifts and s
 
 ## 3. Moves
 
-| Move       | When (perch + action)                            | Frames | Kind     | Contact | Facing | Art direction                                                                                                          |
-| ---------- | ------------------------------------------------ | ------ | -------- | ------- | ------ | ---------------------------------------------------------------------------------------------------------------------- |
-| `sit-type` | `on-field` + type, key or click into a field     | 6      | loop     | —       | front  | Seated on a ledge (the cell's bottom edge is the field's top edge), hind paws dangling, front paws tapping alternately |
-| `kick`     | `on-baseline` + click on a button                | 5      | one-shot | 2       | right  | Crouch, wind-up, leg fully extended right on contact, follow-through, settle                                           |
-| `poke`     | `on-baseline` + click on a link                  | 4      | one-shot | 2       | right  | Lean, raise paw, paw straight out right on contact, return                                                             |
-| `lie-wait` | `title-bar` while idle (waiting between actions) | 6      | loop     | —       | front  | Belly on the ledge, chin on paws, slow tail wag and blink                                                              |
+| Move       | Suits                                         | Frames | Kind     | Contact | Facing | Art direction                                                                                                          |
+| ---------- | --------------------------------------------- | ------ | -------- | ------- | ------ | ---------------------------------------------------------------------------------------------------------------------- |
+| `sit-type` | Text entry, a key                             | 6      | loop     | —       | front  | Seated on a ledge (the cell's bottom edge is the field's top edge), hind paws dangling, front paws tapping alternately |
+| `kick`     | A click on a button                           | 5      | one-shot | 2       | right  | Crouch, wind-up, leg fully extended right on contact, follow-through, settle                                           |
+| `poke`     | A click on a button, a link or a field        | 4      | one-shot | 2       | right  | Lean, raise paw, paw straight out right on contact, return                                                             |
+| `lie-wait` | Waiting on a title bar; not in use at present | 6      | loop     | —       | front  | Belly on the ledge, chin on paws, slow tail wag and blink                                                              |
 
 Rules for any new move:
 
-- Bind it to a perch the stage model already produces; add the trigger in `packMove` and a test in `character-pack.test.ts`.
-- One-shot moves should declare a `contact` frame. The renderer fires the impact burst on it, and the cue lasts `frames × frameMs + 200 ms`.
+- Add it to `gestures` (what it suits) or `life` (between operations) in `character-acting.ts`. `character-pack.test.ts` checks the lists of every bundled character. Give a common operation at least two acts, or the same one plays every time.
+- One-shot moves should declare a `contact` frame. The renderer fires the impact burst on it and stretches or shortens the frames before it, so that the contact falls on the driver's input. An operation takes one act for its whole duration.
+- The first frame should follow from standing and the last one should lead back to it. The act may be cut short when the next step of a batch begins.
 - Draw `right`-facing art when the move has a direction; the renderer mirrors it toward a target on the left. Only mirror art whose identity survives a flip. Mimi's red cheek patch switches cheeks, which is accepted for her. A character with asymmetric text or a logo needs a separate left row.
 - Keep effects out of the art: no speed lines, dust or shadows. Effects are CSS (`.mimi-impact`, `.mimi-companion--dash-*`) so every character gets them.
 
@@ -86,7 +87,7 @@ python3 scripts/mimi-pack/assemble.py atlas --run "$RUN"   # writes the atlas, p
 python3 scripts/mimi-pack/assemble.py check --run "$RUN"   # scale-check.png on one floor
 ```
 
-- `prompts/<move>.txt` holds the art direction for each move. To add a move, add its prompt, a manifest entry and a `packMove` trigger.
+- `prompts/<move>.txt` holds the art direction for each move. To add a move, add its prompt, a manifest entry and its place in `character-acting.ts`.
 - Every strip is grounded on `refs/base.png` (base idle cell) and `refs/style-sheet.png` (six base cells). Never generate a strip from text alone.
 - Regenerate a whole row, never single cells, so a row stays one generation.
 
@@ -100,12 +101,13 @@ Characters are selectable: Settings → Mimi → 移动角色 sets `appearance` 
 2. Copy a `performer-pack.json` into the same folder and write `scripts/mimi-pack/prompts/<name>/<move>.txt` for each move. Describe the character's own body: paws for Mimi, hands and sneakers for Shiro.
 3. Run section 5 with `PACK_CHARACTER=<name>` on both `generate.sh` and `assemble.py`, then update `feetY` and `scale`. Edit `STYLE_CELLS` in `assemble.py` if the best reference cells differ.
 4. Register it: add the id to `MIMI_APPEARANCES` (`src/shared/mimi-companion.ts`), an entry to `SPRITE_CHARACTERS` (`sprite-characters.ts`) and `CHARACTER_RENDERERS`, and an option on the settings page.
-5. Keep the move names. The stage model and choreographer do not change. A character without a performer pack plays its base rows everywhere.
+5. Write its acts in `character-acting.ts`, starting from `MIMI_ACTING`. Look at the actual drawings before choosing cells, and measure `drawn.scale` on the face so that she keeps her size from one act to the next. The stage model and choreographer do not change. A character without its own list uses `BASE_ACTING`, which only needs the base atlas.
 
 **A different renderer (3D, video).** Implement a `CharacterRenderer` (`character-renderer.ts`) with its own `Actor` and `EffectSet`. The Live2D prototype was removed on 2026-11-02: its sample model had no typing or contact motions, and it needed a separately licensed runtime.
 
 - The Actor receives the same `CharacterActorProps`. That includes `state.perch` for the surface and `state.size` for the working size, already scaled. It also receives `onContact` to fire the impact burst.
-- Map the four moves to authored motions. Unsupported actions degrade through `EffectSet.fallback`.
+- It receives `trip` (how far and how long she travels) and `tempo` (when to touch the control, and how long the act may take). A batch only looks fluid when both are followed.
+- Map the operations to authored motions. Unsupported actions degrade through `EffectSet.fallback`.
 - Keep the feet line contract: the renderer must put the feet `companionFeetOffset(size)` above the box bottom, or the stage model's grounding breaks.
 
 ## 6a. Key poses (Shiro)
@@ -126,7 +128,7 @@ Shiro does not loop small cells. Like the reference clip, she holds one large il
 
 - Each pose declares `anchor` (the pixel on the feet line), `head` (head height in pixels; every pose is drawn at `head × box height`), `facing`, and optionally `contact` and `sfx`. A pose with `contact` is drawn with that pixel on the target while a click lands; `sfx` is the word shown on contact.
 - On a control the stage model shrinks the box; poses are drawn `surfaceScale` larger so a kick reaches the control.
-- `behaviors` (optional) lists a character's own poses for `idle`, `hover`, `complete` and `error`; every pose that is not a shared moment must be named by a behavior. At rest `PoseActor` plays an `idle` pose every 12–28 s and a `hover` pose after the pointer rests on her for 450 ms; `complete`/`error` poses are picked alongside `cheer`/`fail` as variants; the docked widget plays `idle` instead of some trots. Maki uses this (`twirl`, `piano`, `tomato`, `shy`, `wink`, `pout`; prompts in `prompts/maki-poses/`).
+- `behaviors` (optional) lists a character's own poses for `idle`, `hover`, `complete` and `error`; every pose that is not a shared moment must be named by a behavior. At rest `PoseActor` plays an `idle` pose every 5–12 s (more or less often with the animation intensity) and a `hover` pose after the pointer rests on her for 450 ms; `complete`/`error` poses are picked alongside `cheer`/`fail` as variants; the docked widget plays `idle` instead of some trots. Shiro spends her rest in `look`, `lie-ledge` and `sit-ledge`. Maki has poses of her own (`twirl`, `piano`, `tomato`, `shy`, `wink`, `pout`; prompts in `prompts/maki-poses/`).
 - Generate with `scripts/mimi-pack/generate-poses.sh <run> <identity-ref.png>` from `prompts/shiro-poses/`, cut with `PACK_CHARACTER=shiro python3 scripts/mimi-pack/poses.py cut --run <run>`, then measure `anchor`, `head` and `contact` on a ruler sheet at native size (never on a scaled preview) and check with `poses.py sheet`. Finish with `poses.py outline`: it writes each pose's `hit` polygon, the figure's outline that takes the pointer. Without it the whole image rectangle is clickable, and only while she rests.
 
 ## 7. QA checklist before shipping a pack

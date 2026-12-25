@@ -360,7 +360,9 @@ function tabPlacementLabel(tab: BrowserTab): string {
 // browser_act — interact with the page (action-dispatched)
 // ════════════════════════════════════════════════════════════════════════════
 
-const BROWSER_ACT_ACTIONS: readonly string[] = browserActions;
+const BROWSER_ACT_ACTIONS: readonly string[] = browserActions.flatMap((action) =>
+  action === "request_takeover" ? ["request_approval", action] : [action],
+);
 
 export const browserActToolDef: ToolDefinition = {
   name: "browser_act",
@@ -386,6 +388,8 @@ export const browserActToolDef: ToolDefinition = {
     "- wait {timeout_ms?, selector?, text?, state?}: wait for DOM readiness, or a visible/hidden " +
     "main-document target. text is a visible substring; selector scopes it to observed CSS elements. " +
     "Prefer a specific target for slow/dynamic pages. This does not inspect iframe/canvas text.\n" +
+    "- request_approval {summary}: when the session requires approval, request it for one sensitive website or app operation. " +
+    "Describe the destination and effect without private values. This does not operate the page or release control.\n" +
     "- request_takeover {reason?}: give the user control; wait for the handoff card before using the browser again. Reveal your background tab in a window so the user can " +
     "complete login, 2FA, CAPTCHA, or another required manual step. Use only when the " +
     "user asks to see the page or human interaction is required. A panel tab is already " +
@@ -459,6 +463,11 @@ export const browserActToolDef: ToolDefinition = {
           additionalProperties: false,
         },
       },
+      summary: {
+        type: "string",
+        maxLength: 360,
+        description: "For request_approval only. Name the site or app and intended effect. Omit secrets.",
+      },
       reason: {
         type: "string",
         enum: ["login", "verification", "user-request", "other"],
@@ -485,6 +494,10 @@ export async function browserActTool(
   const b = bridge(ctx);
   if (!b) return NO_BROWSER;
   const action = args.action as string;
+  // ToolExecutor has checked this operation against the live Session. This
+  // operation must never switch tabs, perform a click or create a handoff.
+  if (action === "request_approval")
+    return "The session permits this operation once. No action has been performed yet.";
   if (!BROWSER_ACT_ACTIONS.includes(action)) return `Error: unknown action "${action}"`;
   const ref = args.ref as string | undefined;
   const tabId = args.tabId as string | undefined;

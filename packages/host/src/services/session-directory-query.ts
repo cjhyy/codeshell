@@ -334,8 +334,18 @@ export class SessionDirectoryQuery {
       if (meta.archivedAt !== undefined || source.origin === "cli-room" || sessionId.startsWith("qchat-"))
         return { kind: "denied" };
       const busy = view.pendingQuestions || view.pendingApprovals || (view.running ?? found.facts.running);
+      // Check the question at claim time, even if the previous run yielded
+      // before the client saw it. A queued follow-up is never a Goal answer.
+      const canSend = (goalReply: boolean) => {
+        if (busy || found.facts.outputRecoveryIncomplete) return false;
+        if (goalReply) return true; // The runtime still checks the question identity.
+        const state = this.current(found.row);
+        if (!state) return false;
+        const goal = activeGoalStatus(state.goalLifecycle);
+        return !goal?.openQuestion && !goal?.waitingForUser;
+      };
       return sessionQueue(this.db, change.input, incarnation, principal, this.now(),
-        !!busy || !!found.facts.outputRecoveryIncomplete, ownership, permit);
+        canSend, ownership, permit);
     }
     const { operationId } = change.input;
     const target = { sessionId, projectId, incarnation, principal, operationId };

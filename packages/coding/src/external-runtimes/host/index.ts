@@ -137,6 +137,7 @@ export {
   type ExternalRuntimeTurnOutcome,
 } from "./external-runtime-receipt.js";
 export {
+  EXTERNAL_RUNTIME_GOAL_QUESTION_OPEN,
   EXTERNAL_RUNTIME_TARGET_CHANGED,
   externalRendererMethods,
   externalRuntimeRpcRoute,

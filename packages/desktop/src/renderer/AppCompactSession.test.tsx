@@ -77,6 +77,7 @@ mock.module("./shell/SessionSearchModal", () => ({
   SessionSearchModal: () => <div data-testid="session-search" />,
 }));
 const { App } = await import("./App");
+const { ToastProvider } = await import("./ui/ToastProvider");
 
 class MemoryLocalStorage {
   private readonly store = new Map<string, string>();
@@ -311,7 +312,11 @@ beforeEach(async () => {
   container = document.createElement("div");
   root = createRoot(container);
   await act(async () => {
-    root?.render(<App />);
+    root?.render(
+      <ToastProvider>
+        <App />
+      </ToastProvider>,
+    );
     await flushMicrotasks();
   });
 });
@@ -330,6 +335,13 @@ afterEach(async () => {
   restoreGlobalProperty("localStorage", originalLocalStorageDescriptor);
   restoreGlobalProperty("window", originalWindowDescriptor);
 });
+
+function textOf(node: Node): string {
+  if (node.nodeType === 3) return (node as Text).data;
+  return node.childNodes.length
+    ? Array.from(node.childNodes).map(textOf).join("")
+    : (node.textContent ?? "");
+}
 
 describe("App compact session UI", () => {
   test("live automatic summaries belong to a single run and leave steering in charge", async () => {
@@ -530,6 +542,9 @@ describe("App compact session UI", () => {
       expect(chatProps?.compacting).toBe(false);
       expect(chatProps?.queuedInputCount).toBe(0);
       expect(runs).toEqual([{ task: "after compaction", sessionId: "engine-a" }]);
+      expect(textOf(container!)).toContain(
+        outcome === "failure" ? "compact failed" : "200 → 80 tokens",
+      );
     },
   );
 

@@ -7,6 +7,7 @@ import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { CUA_DRIVER_CONTRACT, CUA_DRIVER_ENV } from "../src/main/computer-use/driver-env.js";
 
 const desktopRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const execute = promisify(execFile);
@@ -115,7 +116,7 @@ export async function buildComputerUseDriver(
         encoding: "utf8",
         timeout: 60_000,
         maxBuffer: 1024 * 1024,
-        env: { PATH: "/usr/bin:/bin", HOME: process.env.HOME, CUA_DRIVER_EMBEDDED: "1" },
+        env: { ...CUA_DRIVER_ENV, PATH: "/usr/bin:/bin", HOME: process.env.HOME },
       }));
   try {
     // Extract only the CLI; SDK libraries and unrelated helpers are not needed.
@@ -135,6 +136,15 @@ export async function buildComputerUseDriver(
     await chmod(binary, 0o755);
     if ((await run(binary, ["--version"])).stdout.trim() !== `cua-driver ${lock.version}`) {
       throw new Error("Cua Driver version does not match release lock");
+    }
+    for (const [tool, fields] of Object.entries(CUA_DRIVER_CONTRACT)) {
+      const [, schema] = (await run(binary, ["describe", tool])).stdout.split("\ninput_schema:\n");
+      const { properties = {} } = JSON.parse(schema ?? "{}") as { properties?: object };
+      const missing = fields.filter((name) => !(name in properties));
+      if (missing.length)
+        throw new Error(
+          `Cua Driver ${lock.version} no longer takes ${tool}.${missing.join(", ")}, which CodeShell sends`,
+        );
     }
     await mkdir(destination, { recursive: true });
     await copyFile(license, join(temporary, "LICENSE"));

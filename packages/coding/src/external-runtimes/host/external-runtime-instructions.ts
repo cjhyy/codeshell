@@ -2,10 +2,9 @@ import { loadSection } from "@cjhyy/code-shell-core/extension/host";
 import type { ExternalRuntimeDescriptor } from "../index.js";
 
 /** External runtimes get the bridge's browser tools but not the native browser section. */
-export const CONTROL_SURFACE_GUIDANCE =
+const browserTools =
   "Use browser_navigate, browser_observe and browser_act for CodeShell's built-in browser. " +
-  "Find a tab in the user's panel with list_tabs and select its tabId. " +
-  loadSection("control-surfaces");
+  "Find a tab in the user's panel with list_tabs and select its tabId. ";
 
 /** Stable Host guidance shared by every external runtime session. */
 export const EXTERNAL_MEDIA_INSTRUCTIONS =
@@ -17,7 +16,11 @@ export const EXTERNAL_MEDIA_INSTRUCTIONS =
   "Link only files that exist. Playback requires a browser-supported codec; " +
   "remote media links open normally and are not inline players.";
 
-function hostToolInstructions(runtime: ExternalRuntimeDescriptor, tools: ReadonlySet<string>) {
+function hostToolInstructions(
+  runtime: ExternalRuntimeDescriptor,
+  tools: ReadonlySet<string>,
+  fullAccess: boolean,
+) {
   if (!tools.size) return undefined;
   const delegation =
     runtime.delegationCli && tools.has("DriveAgent")
@@ -39,7 +42,8 @@ function hostToolInstructions(runtime: ExternalRuntimeDescriptor, tools: Readonl
     tools.has("browser_navigate") &&
       runtime.browserAlternative &&
       `Use the CodeShell browser tools for this session. Do not use ${runtime.browserAlternative}.`,
-    tools.has("browser_navigate") && CONTROL_SURFACE_GUIDANCE,
+    tools.has("browser_navigate") &&
+      browserTools + loadSection("control-surfaces", undefined, { fullAccess }),
     tools.has("LinkAction") &&
       "Use LinkAction to discover connected services under the Host's authorization and approval rules. A missing native connector does not imply the service is unsupported.",
     tools.has("ListSources") &&
@@ -53,6 +57,7 @@ function hostToolInstructions(runtime: ExternalRuntimeDescriptor, tools: Readonl
 export function composeExternalRuntimeInstructions(input: {
   runtime: ExternalRuntimeDescriptor;
   tools: ReadonlySet<string>;
+  fullAccess: boolean;
   mimiInstructions?: string;
   nativeInstructions?: string;
   profileInstructions?: string;
@@ -61,7 +66,7 @@ export function composeExternalRuntimeInstructions(input: {
   taskInstructions?: string;
 }): string {
   return [
-    hostToolInstructions(input.runtime, input.tools),
+    hostToolInstructions(input.runtime, input.tools, input.fullAccess),
     input.tools.size > 0 && EXTERNAL_MEDIA_INSTRUCTIONS,
     input.mimiInstructions,
     input.nativeInstructions,

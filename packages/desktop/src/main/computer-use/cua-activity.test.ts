@@ -59,7 +59,7 @@ test("a window drag with observed pixel geometry can wait at its starting point"
   )!;
   expect(drag.target).toEqual({ x: 180, y: 300 });
   expect(hasInputTargetCue(drag)).toBe(true);
-  expect(tracker.dispatchedDrag(2)).toMatchObject({
+  expect(tracker.dispatched(2)).toMatchObject({
     id: drag.id,
     phase: "update",
     targetSource: "pixel",
@@ -68,7 +68,7 @@ test("a window drag with observed pixel geometry can wait at its starting point"
     window: { x: 100, y: 200, width: 800, height: 600 },
   });
   tracker.finish(response(2, {}));
-  expect(tracker.dispatchedDrag(2)).toBeUndefined();
+  expect(tracker.dispatched(2)).toBeUndefined();
 });
 
 test("a key waits for a painted cue only at an observed element", () => {
@@ -418,11 +418,20 @@ describe("CuaActivityTracker", () => {
     expect(
       tracker.begin(request(9, "click", { pid: 10, window_id: 20, x: 1, y: 2 }))?.avoidRect,
     ).toBeUndefined();
-    now += 15_001;
+    now += 60_001;
     expect(tracker.begin(request(10, "type_text", args))?.avoidRect).toBeUndefined();
     observe(tracker, 11);
     observe(tracker, 12, { elements: [] });
     expect(tracker.begin(request(13, "type_text", args))?.avoidRect).toBeUndefined();
+  });
+
+  test("a control read before a long think still places the action", () => {
+    let now = 100;
+    const tracker = new CuaActivityTracker("proxy", () => now);
+    observe(tracker);
+    now += 40_000;
+    const args = { pid: 10, window_id: 20, element_token: "s12345678:1" };
+    expect(tracker.begin(request(2, "click", args))?.target).toEqual({ x: 200, y: 290 });
   });
 
   test("does not infer targets for zoom, stale captures, invalid pixels or expired geometry", () => {
@@ -439,7 +448,7 @@ describe("CuaActivityTracker", () => {
     ].entries()) {
       expect(tracker.begin(request(i + 2, "click", { ...base, ...extra }))?.target).toBeUndefined();
     }
-    now += 15_001;
+    now += 60_001;
     expect(tracker.begin(request(8, "click", base))?.target).toBeUndefined();
   });
 
@@ -790,9 +799,9 @@ describe("CuaActivityTracker diff reads", () => {
         [2, 200],
       ]),
     );
-    now = 10_000;
+    now = 40_000;
     read(tracker, 2, diff("s00000001", "s00000002", [[2, 250]]));
-    now = 16_000;
+    now = 61_000;
     expect(clickAt(tracker, 3, "s00000002:1")?.target).toBeUndefined();
     expect(clickAt(tracker, 4, "s00000002:2")?.target).toEqual({ x: 260, y: 110 });
     read(tracker, 5, { ...diff("s00000002", "s00000003", []), since_status: "no_change" });
@@ -1049,6 +1058,53 @@ describe("CompanionWindowTracker", () => {
       listing = parseDriverWindows([form]);
       expect((await tracker.inputVisibility(target))?.visibility).toBe("visible");
       expect(reads).toBe(4);
+    } finally {
+      tracker.close();
+    }
+  });
+
+  test("only a window missing from the screen needs the slow list of all windows", async () => {
+    const [form, other] = [
+      { pid: 10, windowId: 1 },
+      { pid: 20, windowId: 2 },
+    ];
+    const rows = {
+      form: row(1, 1, [0, 0, 100, 100]),
+      other: row(2, 2, [300, 0, 100, 100]),
+      minimized: row(1, 1, [0, 0, 100, 100], { is_on_screen: false }),
+    };
+    let screen: DriverWindow[] | undefined = parseDriverWindows([rows.form, rows.other]);
+    let all: DriverWindow[] | undefined;
+    const reads: string[] = [];
+    const tracker = new CompanionWindowTracker({
+      query: async (scope) => (reads.push(scope), scope === "screen" ? screen : all),
+      onChange() {},
+    });
+    const seen = async () => {
+      reads.length = 0;
+      const verdicts = [];
+      for (const target of [form, other])
+        verdicts.push((await tracker.inputVisibility(target))?.visibility);
+      return verdicts;
+    };
+    try {
+      tracker.watch(form);
+      tracker.watch(other);
+      expect(await seen()).toEqual(["visible", "visible"]);
+      expect(reads).toEqual(["screen", "screen"]);
+      // Off the screen, and no word in time on whether it still exists.
+      screen = parseDriverWindows([rows.other]);
+      expect(await seen()).toEqual(["hidden", "visible"]);
+      expect(reads).toEqual(["screen", "all", "screen", "all"]);
+      all = parseDriverWindows([rows.minimized, rows.other]);
+      expect(await seen()).toEqual(["hidden", "visible"]);
+      all = parseDriverWindows([rows.other]);
+      expect(await seen()).toEqual(["closed", "visible"]);
+      // A window that is gone is not asked about again.
+      expect(reads).toEqual(["screen", "all", "screen"]);
+      all = undefined;
+      expect(await seen()).toEqual(["closed", "visible"]);
+      expect(reads).toEqual(["screen", "screen"]);
     } finally {
       tracker.close();
     }

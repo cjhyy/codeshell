@@ -58,6 +58,9 @@ function previewOf(item: string | QueuedInputPreview) {
   return { text, inlineImages: decoded.images, attachments };
 }
 
+const awaitsReview = (item: string | QueuedInputPreview) =>
+  typeof item !== "string" && (item.unconfirmed === true || item.rejected === true);
+
 export function QueuedInputCard({
   items,
   busy,
@@ -214,7 +217,9 @@ export function QueuedInputCard({
                 )}
               </div>
               {!listed && guide}
-              {i > 0 && typeof item !== "string" && item.moveUp && !needsReview && (
+              {i > 0 && typeof item !== "string" && item.moveUp && !needsReview &&
+                // Nothing can overtake a message whose fate is still open.
+                !awaitsReview(items[i - 1]!) && (
                 <Button
                   type="button"
                   size="icon"

@@ -33,19 +33,19 @@ import makiShy from "../../assets/maki/poses/shy.webp";
 import makiWink from "../../assets/maki/poses/wink.webp";
 import makiPout from "../../assets/maki/poses/pout.webp";
 import type { MimiAppearance } from "../../../shared/mimi-companion";
-import { BUNDLED_PACK } from "./bundled-pack";
-import { parseCharacterPack, type CharacterPack } from "./character-pack";
+import type { ActingStyle } from "./acting";
+import { BASE_ACTING, IKUN_ACTING, MIMI_ACTING } from "./character-acting";
 import { parsePoseLibrary, type PoseLibrary } from "./pose-library";
 
 /**
  * A sprite character: one 8x11 base atlas (the hatch-pet layout), an optional
- * performer pack and an optional key-pose library. Every character uses the same rows, stage model and
- * move names; a character without a pack plays its base rows everywhere.
+ * performer atlas, what it does with them, and an optional key-pose library.
  */
 export interface SpriteCharacter {
   name: string;
   atlas: string;
-  performer?: { atlas: string; pack: CharacterPack };
+  performer?: { atlas: string };
+  acting: ActingStyle;
   /** Large key poses, preferred over the atlas wherever one fits. */
   poses?: { library: PoseLibrary; urls: Partial<Record<string, string>> };
 }
@@ -54,83 +54,19 @@ export const SPRITE_CHARACTERS = {
   "ikun-sprite": {
     name: "iKun",
     atlas: ikunAtlas,
-    performer: {
-      atlas: ikunActions,
-      pack: parseCharacterPack({
-        version: 1,
-        atlas: "actions.webp",
-        columns: 4,
-        rows: 6,
-        cell: { width: 192, height: 208 },
-        moves: {
-          typing: {
-            row: 0,
-            frames: 4,
-            frameMs: 125,
-            loop: true,
-            feetY: 203,
-            scale: 1,
-            facing: "front",
-          },
-          kick: {
-            row: 1,
-            frames: 4,
-            frameMs: 120,
-            loop: false,
-            contact: 2,
-            feetY: 203,
-            scale: 1,
-            facing: "right",
-          },
-          poke: {
-            row: 2,
-            frames: 4,
-            frameMs: 120,
-            loop: false,
-            contact: 2,
-            feetY: 203,
-            scale: 1,
-            facing: "right",
-          },
-          scroll: {
-            row: 3,
-            frames: 4,
-            frameMs: 140,
-            loop: true,
-            feetY: 203,
-            scale: 1,
-            facing: "front",
-          },
-          drag: {
-            row: 4,
-            frames: 4,
-            frameMs: 150,
-            loop: true,
-            feetY: 203,
-            scale: 1,
-            facing: "right",
-          },
-          "lie-wait": {
-            row: 5,
-            frames: 4,
-            frameMs: 250,
-            loop: false,
-            feetY: 203,
-            scale: 1,
-            facing: "front",
-          },
-        },
-      }),
-    },
+    performer: { atlas: ikunActions },
+    acting: IKUN_ACTING,
   },
   "mimi-sprite": {
     name: "Mimi",
     atlas: mimiAtlas,
-    performer: { atlas: mimiPerformerAtlas, pack: BUNDLED_PACK },
+    performer: { atlas: mimiPerformerAtlas },
+    acting: MIMI_ACTING,
   },
   "shiro-sprite": {
     name: "Shiro",
     atlas: shiroAtlas,
+    acting: BASE_ACTING,
     poses: {
       library: parsePoseLibrary(shiroPosesJson),
       urls: {
@@ -150,6 +86,7 @@ export const SPRITE_CHARACTERS = {
   "maki-sprite": {
     name: "Maki",
     atlas: makiAtlas,
+    acting: BASE_ACTING,
     poses: {
       library: parsePoseLibrary(makiPosesJson),
       urls: {

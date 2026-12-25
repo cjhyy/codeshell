@@ -7,14 +7,9 @@ import {
 import pack from "../../assets/mimi-papillon/performer-pack.json";
 import makiPoses from "../../assets/maki/poses.json";
 import shiroPoses from "../../assets/shiro/poses.json";
-import {
-  packCueMs,
-  packFacesLeft,
-  packFrameStyle,
-  packMove,
-  parseCharacterPack,
-  type CharacterPack,
-} from "./character-pack";
+import { GESTURE_KINDS } from "./acting";
+import { BASE_ACTING } from "./character-acting";
+import { packActs, parseCharacterPack } from "./character-pack";
 import {
   parsePoseLibrary,
   poseBehavior,
@@ -25,40 +20,27 @@ import {
   type PoseLibrary,
 } from "./pose-library";
 import { CHARACTER_RENDERERS } from "./MimiCompanionWindow";
+import { cellStyle } from "./sprite-act";
 import { SPRITE_CHARACTERS, spriteCharacter } from "./sprite-characters";
 
 const bundled = parseCharacterPack(pack);
 
-function state(patch: Partial<MimiCompanionState>): MimiCompanionState {
-  return {
-    enabled: true,
-    visible: true,
-    appearance: "mimi-sprite",
-    size: 176,
-    position: { x: 100, y: 100 },
-    activity: { id: "a:1", action: "click", phase: "start", startedAt: 0 },
-    ...patch,
-  } as MimiCompanionState;
-}
-
 describe("character pack", () => {
-  test("iKun uses dedicated actions without changing Mimi's floating gestures", () => {
-    const pack = spriteCharacter("ikun-sprite").performer!.pack;
-    for (const action of ["type", "key", "scroll", "drag"] as const) {
-      const current = state({ activity: { ...state({}).activity, action } });
-      expect(packMove(pack, current, true, null)).toBe(
-        action === "type" || action === "key" ? "typing" : action,
-      );
-      expect(packMove(pack, current, true, "left")).toBeUndefined();
-      expect(packMove(bundled, current, true, null)).toBeUndefined();
-    }
-  });
-  test("the bundled pack parses and every move fits its atlas", () => {
-    for (const move of Object.values(bundled.moves)) {
-      expect(move.row).toBeLessThan(bundled.rows);
-      expect(move.frames).toBeLessThanOrEqual(bundled.columns);
-      if (move.contact !== undefined) expect(move.contact).toBeLessThan(move.frames);
-    }
+  test("the bundled pack parses and every move becomes an act of its own row", () => {
+    const { sheet, acts } = packActs(bundled);
+    expect(Object.keys(acts).sort()).toEqual(["kick", "lie-wait", "poke", "sit-type"]);
+    expect(acts.kick).toEqual({
+      performer: true,
+      cells: [0, 1, 2, 3, 4].map((column) => [1, column, 110]),
+      contact: 2,
+      facing: "right",
+    });
+    expect(acts["sit-type"]).toMatchObject({ performer: true, loop: true });
+    expect(sheet).toMatchObject({ columns: 8, rows: 4, feetY: 203 });
+    // Feet at y=186 scaled 1.25 about y=203 land 21.25 cell px high; move them down.
+    expect(cellStyle(sheet, acts.kick!.cells[2]!, false).transform).toBe(
+      `translateY(${((17 * 1.25) / 208) * 100}%) scale(1.25, 1.25)`,
+    );
   });
 
   test("rejects a pack whose move leaves its atlas", () => {
@@ -67,62 +49,64 @@ describe("character pack", () => {
     expect(() => parseCharacterPack(broken)).toThrow();
     expect(() => parseCharacterPack({ ...pack, version: 2 })).toThrow();
   });
+});
 
-  test("picks the move the surface and action call for", () => {
-    const typing = state({
-      perch: "on-field",
-      activity: { ...state({}).activity, action: "type" },
-    });
-    expect(packMove(bundled, typing, true, null)).toBe("sit-type");
-    expect(packMove(bundled, state({ perch: "on-baseline", element: "button" }), true, null)).toBe(
-      "kick",
-    );
-    expect(packMove(bundled, state({ perch: "on-baseline", element: "link" }), true, null)).toBe(
-      "poke",
-    );
-    const reading = state({
-      perch: "title-bar",
-      activity: { ...state({}).activity, action: "observe" },
-    });
-    expect(packMove(bundled, reading, true, null)).toBe("lie-wait");
-    // Walking, idle, or floating beside a target keeps the base atlas.
-    expect(packMove(bundled, state({ perch: "on-baseline" }), true, "left")).toBeUndefined();
-    expect(packMove(bundled, state({ perch: "on-baseline" }), false, null)).toBeUndefined();
-    expect(packMove(bundled, state({ perch: "beside-target" }), true, null)).toBeUndefined();
-    // Idle on a window's top edge: lie along it.
-    expect(packMove(bundled, state({ perch: "title-bar" }), false, null)).toBe("lie-wait");
+describe("acting styles", () => {
+  const styles = MIMI_APPEARANCES.map(
+    (appearance) => [appearance, spriteCharacter(appearance).acting] as const,
+  );
+  /** Drawings per row of the hatch-pet atlas; the last two rows look around. */
+  const drawn = [7, 8, 8, 4, 5, 8, 6, 6, 6, 8, 8];
+
+  test.each(styles)("%s only plays drawings its atlases have", (appearance, style) => {
+    const performer = spriteCharacter(appearance).performer;
+    for (const [name, act] of Object.entries(style.acts)) {
+      expect(act.cells.length, name).toBeGreaterThan(0);
+      if (act.performer) expect(performer, name).toBeDefined();
+      const sheet = act.performer ? style.performer! : style.base;
+      for (const [row, column, ms] of act.cells) {
+        expect(row, name).toBeLessThan(sheet.rows);
+        expect(column, name).toBeLessThan(act.performer ? sheet.columns : drawn[row]!);
+        expect(ms, name).toBeGreaterThanOrEqual(45);
+      }
+      if (act.contact !== undefined) expect(act.contact, name).toBeLessThan(act.cells.length);
+      if (act.ball) expect(style.ball, name).toBeDefined();
+    }
+    for (const [row, column] of style.look ?? []) expect(column).toBeLessThan(drawn[row]!);
+    expect([0, 8]).toContain(style.look?.length ?? 0);
   });
 
-  test("a pack without a move falls back to the base atlas", () => {
-    const partial: CharacterPack = { ...bundled, moves: { "sit-type": bundled.moves["sit-type"] } };
-    expect(packMove(partial, state({ perch: "on-baseline" }), true, null)).toBeUndefined();
+  test.each(styles)("%s has something to do for every kind of work", (_, style) => {
+    const named = [
+      style.stand,
+      style.run.left,
+      style.run.right,
+      ...(style.leap ? [style.leap] : []),
+      ...(style.nap ? [style.nap] : []),
+      ...Object.values(style.gestures).flat(),
+      ...Object.values(style.life).flatMap((choices) => choices.map(({ act }) => act)),
+    ];
+    for (const name of named) expect(style.acts[name], name).toBeDefined();
+    for (const kind of GESTURE_KINDS) expect(style.gestures[kind]?.length, kind).toBeGreaterThan(0);
   });
 
-  test("a right-facing move turns toward a target on the left", () => {
-    expect(packFacesLeft(state({ target: { x: 40, y: 200 } }))).toBe(true);
-    expect(packFacesLeft(state({ target: { x: 400, y: 200 } }))).toBe(false);
-    expect(packFacesLeft(state({}))).toBe(false);
+  test("iKun varies his clicks and fills the time between them", () => {
+    const { acting } = spriteCharacter("ikun-sprite");
+    expect(acting.gestures.click!.length).toBeGreaterThanOrEqual(3);
+    expect(acting.life.between!.length).toBeGreaterThanOrEqual(4);
+    expect(acting.life.resting!.length).toBeGreaterThanOrEqual(4);
+    // Out of reach, only something that flies there makes sense.
+    for (const name of acting.gestures.far!) expect(acting.acts[name]!.ball).toBeDefined();
+    // Nobody lies down in the middle of the work.
+    for (const choices of Object.values(acting.life))
+      expect(choices.map(({ act }) => act)).not.toContain(acting.nap);
   });
 
-  test("draws a frame with its feet on the base feet line, scaled about it", () => {
-    const kick = bundled.moves.kick!;
-    const style = packFrameStyle(bundled, kick, 2, false);
-    expect(style.backgroundSize).toBe("800% 400%");
-    expect(style.backgroundPosition).toBe(`${(2 / 7) * 100}% ${(1 / 3) * 100}%`);
-    expect(style.transformOrigin).toBe(`50% ${(203 / 208) * 100}%`);
-    // Feet at y=186 scaled 1.25 about y=203 land 21.25 cell px high; move them down.
-    expect(style.transform).toBe(`translateY(${((17 * 1.25) / 208) * 100}%) scale(1.25, 1.25)`);
-    expect(packFrameStyle(bundled, kick, 2, true).transform).toContain("scale(-1.25, 1.25)");
-    // A front-facing move is never mirrored.
-    expect(packFrameStyle(bundled, bundled.moves["sit-type"]!, 0, true).transform).toContain(
-      "scale(1, 1)",
-    );
-  });
-
-  test("a one-shot move's cue covers its frames and a short hold", () => {
-    const kick = bundled.moves.kick!;
-    expect(packCueMs(kick)).toBe(kick.frames * kick.frameMs + 200);
-    expect(packCueMs(bundled.moves["sit-type"]!)).toBeUndefined();
+  test("a character without a repertoire plays the standard rows", () => {
+    const { acting } = spriteCharacter("shiro-sprite");
+    expect(acting).toBe(BASE_ACTING);
+    expect(acting.life).toEqual({});
+    expect(acting.gestures.click).toEqual(["waving"]);
   });
 });
 
@@ -280,6 +264,11 @@ describe("pose library", () => {
     expect(posePick(maki, act("click", { perch: "on-field", element: "text" }), true, null)).toBe(
       "point",
     );
+    // Behind another window there is nothing to point at.
+    expect(posePick(maki, act("type"), true, null)).toBe("point");
+    expect(posePick(maki, act("type", { work: { visibility: "hidden" } }), true, null)).toBe(
+      "sit-ledge",
+    );
     expect(posePick(maki, act("type", { perch: "on-field", element: "text" }), true, null)).toBe(
       "sit-ledge",
     );
@@ -330,7 +319,16 @@ describe("pose library", () => {
     for (const name of POSE_NAMES) expect(parsed.poses[name]).toBeDefined();
     for (const list of Object.values(parsed.behaviors ?? {}))
       for (const name of list ?? []) expect(parsed.poses[name]).toBeDefined();
-    expect(parsed.behaviors?.idle?.length).toBeGreaterThan(1);
+  });
+
+  test("nobody only stands there when there is nothing to do", () => {
+    for (const raw of [makiPoses, shiroPoses]) {
+      const { behaviors, poses } = parsePoseLibrary(raw);
+      expect(behaviors?.idle?.length).toBeGreaterThan(1);
+      // "Done!" would be a claim, not a pastime.
+      const words = (name: string) => poses[name]?.sfx;
+      for (const name of behaviors!.idle!) expect(words(name)).not.toBe(words("cheer"));
+    }
   });
 
   test("a character's own poses must be used by a behavior that exists", () => {

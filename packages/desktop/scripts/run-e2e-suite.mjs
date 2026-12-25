@@ -1,8 +1,9 @@
 #!/usr/bin/env node
-// CI runner for `test:e2e`. Locally the script stays one `&&` chain that stops at the
-// first failure. On the runner that hid which suite failed (a silent exit 1 after the
-// last "passed" line) and skipped every later suite. This runs the same commands, in
-// order, each in its own log group; it names every failure and fails at the end.
+// CI runner for `test:e2e`, or for the package script `--script` names. Locally the script
+// stays one `&&` chain that stops at the first failure. On the runner that hid which suite
+// failed (a silent exit 1 after the last "passed" line) and skipped every later suite. This
+// runs the same commands, in order, each in its own log group; it names every failure and
+// fails at the end.
 import { spawn } from "node:child_process";
 import { appendFileSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
@@ -12,7 +13,7 @@ import { fileURLToPath } from "node:url";
 export function suiteCommands(chain) {
   const commands = chain.split("&&").map((part) => part.trim());
   if (!commands.length || commands.some((part) => !part))
-    throw new Error("test:e2e must be a non-empty && chain of commands");
+    throw new Error("A suite must be a non-empty && chain of commands");
   return commands;
 }
 
@@ -26,15 +27,14 @@ function run(command, cwd) {
 
 async function main() {
   const argv = process.argv.slice(2),
-    at = argv.indexOf("--package"),
+    option = (name) => (argv.includes(name) ? argv[argv.indexOf(name) + 1] : undefined),
     manifestPath = resolve(
-      at >= 0 ? argv[at + 1] : fileURLToPath(new URL("../package.json", import.meta.url)),
+      option("--package") ?? fileURLToPath(new URL("../package.json", import.meta.url)),
     ),
+    script = option("--script") ?? "test:e2e",
     cwd = dirname(manifestPath),
     github = process.env.GITHUB_ACTIONS === "true";
-  const commands = suiteCommands(
-    JSON.parse(readFileSync(manifestPath, "utf8")).scripts["test:e2e"],
-  );
+  const commands = suiteCommands(JSON.parse(readFileSync(manifestPath, "utf8")).scripts[script]);
   const results = [];
   for (const command of commands) {
     if (github) console.log(`::group::${command}`);
