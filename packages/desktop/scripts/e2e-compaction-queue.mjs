@@ -113,16 +113,16 @@ try {
   assert.equal(await input.inputValue(), "");
   assert.equal(delivered, 0);
   assert.ok(await status.isVisible());
-  const boundary = page.getByText(/^(上下文已压缩|Context compacted)$/);
-  assert.equal(await boundary.count(), 0);
+  const outcome = page.getByText(/^(已压缩：|Context compacted: )/);
+  assert.equal(await outcome.count(), 0);
   release.resolve();
+  await outcome.waitFor();
+  assert.equal(await outcome.count(), 1);
   await status.waitFor({ state: "hidden" });
   for (let i = 0; delivered === 0 && i < 300; i++) await delay(50);
   assert.equal(delivered, 1);
   await page.getByText("Follow-up completed in the fixture.", { exact: true }).first().waitFor();
   assert.equal(delivered, 1);
-  await boundary.waitFor();
-  assert.equal(await boundary.count(), 1);
   const saved = new SessionManager(join(isolated.codeShellHome, "sessions")).resume(
     state.sessionId,
   );
