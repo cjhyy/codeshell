@@ -62,6 +62,7 @@ export function AccountScreen({
   onAccountChange,
   onDemo,
   autoReconnect = false,
+  showDevices = false,
   currentOrigin,
   onCurrent,
   beforeClaim,
@@ -89,6 +90,8 @@ export function AccountScreen({
   beforeLogout?: () => Promise<boolean>;
   onSignedOut?: () => Promise<void>;
   autoReconnect?: boolean;
+  /** Opened from a new-device notice. */
+  showDevices?: boolean;
   currentOrigin?: string;
   onCurrent?: () => void;
   beforeClaim?: () => Promise<boolean>;
@@ -113,9 +116,9 @@ export function AccountScreen({
     if (session) onAccountChange?.(session.authenticated);
   }, [session?.authenticated, onAccountChange]);
 
-  const [manage, setManage] = useState(false);
+  const [manage, setManage] = useState(showDevices);
   const [deletion, setDeletion] = useState(false);
-  const [devices, setDevices] = useState(false);
+  const [devices, setDevices] = useState(showDevices);
   const managing = settingsOnly || manage;
   const [register, setRegister] = useState(false);
   const [username, setUsername] = useState("");
@@ -231,6 +234,7 @@ export function AccountScreen({
   }
   const live = useRef(false);
   const working = useRef(false);
+  const loadFailed = useRef(false);
   const reloadComputers = useRef<(() => void) | undefined>(undefined);
   const autoRetries = useRef(0);
   const autoRetryTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -285,6 +289,9 @@ export function AccountScreen({
     if (cloud || managing || !accountId) return;
     let request: AbortController | undefined;
     function loadComputers() {
+      // Offline has its own notice; the list loads once the account is reachable.
+      const { state } = mobileAccount;
+      if (state.kind !== "signedIn" || !state.online) return;
       request?.abort();
       const abort = new AbortController();
       request = abort;
@@ -297,6 +304,8 @@ export function AccountScreen({
           const list = parseWebsiteComputers(value, ACCOUNT_ORIGIN).filter((h) => !h.revoked);
           setHosts(list);
           setSaved(remembered);
+          if (loadFailed.current) setError("");
+          loadFailed.current = false;
           if (autoReconnect && !attemptedReconnect.current) {
             attemptedReconnect.current = true;
             const last = remembered[0];
@@ -314,8 +323,9 @@ export function AccountScreen({
           }
         })
         .catch((cause) => {
-          if (!abort.signal.aborted)
-            setError(cause instanceof Error ? cause.message : { key: "couldNotLoadComputers" });
+          if (abort.signal.aborted) return;
+          loadFailed.current = true;
+          setError(cause instanceof Error ? cause.message : { key: "couldNotLoadComputers" });
         });
     }
     setSaved([]);
@@ -334,6 +344,13 @@ export function AccountScreen({
       autoRetryTimer.current = undefined;
     };
   }, [api, accountId, attempt, cloud, managing, autoReconnect]);
+
+  const online = account.kind === "signedIn" && account.online;
+  const wasOnline = useRef(online);
+  useEffect(() => {
+    if (online && !wasOnline.current && !computerRequest.current) reloadComputers.current?.();
+    wasOnline.current = online;
+  }, [online]);
 
   async function submit() {
     if (working.current || !session) return;

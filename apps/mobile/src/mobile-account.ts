@@ -22,19 +22,24 @@ async function prepareInstall() {
   await SecureStore.deleteItemAsync(secureKey("account.session"), options);
   await AsyncStorage.setItem(INSTALLED, "1");
 }
+async function ready() {
+  installed ??= prepareInstall();
+  await installed.catch((error) => {
+    installed = undefined;
+    throw error;
+  });
+}
 const keychain: AccountVault = {
   async read(key) {
-    installed ??= prepareInstall();
-    await installed.catch((error) => {
-      installed = undefined;
-      throw error;
-    });
+    await ready();
     return SecureStore.getItemAsync(secureKey(key), options);
   },
-  write: (key, value) =>
-    value === null
-      ? SecureStore.deleteItemAsync(secureKey(key), options)
-      : SecureStore.setItemAsync(secureKey(key), value, options),
+  // Also waits: preparing later would delete the sign-in just written.
+  async write(key, value) {
+    await ready();
+    if (value === null) await SecureStore.deleteItemAsync(secureKey(key), options);
+    else await SecureStore.setItemAsync(secureKey(key), value, options);
+  },
 };
 /** Expo's browser preview has no private storage; it signs in for one run only. */
 const memory = new Map<string, string>();
@@ -60,6 +65,7 @@ export const mobileAccount = new AccountSession({
       updateRememberedComputers(ACCOUNT_ORIGIN, accountId, "clear"),
     ]);
   },
+  identified: () => void sendAddress(),
 });
 
 let started: Promise<void> | undefined;
@@ -83,14 +89,24 @@ export async function signInMobileAccount(grant: unknown) {
 export function useMobileAccount() {
   return useSyncExternalStore(mobileAccount.subscribe, mobileAccount.snapshot);
 }
-/** Best effort: without it only new-device notices are missing. */
-export function registerPhoneAddress(platform: "ios" | "android", token: string) {
-  if (mobileAccount.state.kind !== "signedIn") return;
-  void mobileAccount
+let address: { platform: "ios" | "android"; token: string } | undefined;
+/**
+ * This phone's push address under its own sign-in: new-device notices reach it,
+ * and removing the phone ends it. Best effort, never rejects.
+ */
+export async function registerPhoneAddress(next: typeof address | null) {
+  address = next ?? undefined;
+  await sendAddress();
+}
+async function sendAddress() {
+  // Without a sign-in the request is answered locally and nothing is sent.
+  if (!address) return;
+  await mobileAccount
     .fetch("/api/v1/account/push/subscriptions", {
       method: "POST",
+      signal: AbortSignal.timeout(10_000),
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ platform, token }),
+      body: JSON.stringify(address),
     })
     .catch(() => {});
 }

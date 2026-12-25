@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { AccountSession } from "../src/account-session";
+import { classifyReclaimFailure } from "../src/remembered-reclaim";
 
 const accountId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const sessionId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
@@ -20,6 +21,7 @@ function phone() {
     ended: undefined as string | undefined,
     generation: 0,
     dropRefreshAnswer: false,
+    deviceFails: false,
     access: "",
   };
   const grant = () => {
@@ -48,6 +50,8 @@ function phone() {
     if (path === "/api/v1/account/logout") return Response.json({ ok: true });
     if (service.ended || call.headers.get("Authorization") !== "Bearer " + service.access)
       return refused("authentication_required");
+    if (path === "/api/v1/account/web/device" && service.deviceFails)
+      return Response.json({ error: "unavailable" }, { status: 503 });
     if (path === "/api/v1/account/web/device")
       return Response.json({
         device: { id: deviceId },
@@ -200,4 +204,69 @@ test("signing out offline is refused; signing back in is the same device", async
   expect(p.cleaned).toEqual([accountId + ":requested"]);
   await app.adopt(p.grant());
   expect(p.calls.filter((c) => c.path.endsWith("/device")).at(-1)!.body.id).toBe(deviceId);
+});
+
+test("an unreachable service is worth another reconnect; a removed phone is not", async () => {
+  const p = phone();
+  const app = p.open();
+  await app.adopt(p.grant());
+  expect(await app.confirmedAccountId()).toBe(accountId);
+  p.service.offline = true;
+  const failure = await app.confirmedAccountId().catch((error) => error);
+  expect(classifyReclaimFailure(failure).outcome).toBe("transient");
+  p.service.offline = false;
+  p.service.ended = "device_revoked";
+  expect(await app.confirmedAccountId()).toBeUndefined();
+});
+
+test("a known phone whose registration was lost asks again until it lands, then stops", async () => {
+  const p = phone();
+  const app = p.open();
+  await app.adopt(p.grant());
+  await app.signOut();
+  p.service.deviceFails = true;
+  await app.adopt(p.grant());
+  const named = () => p.calls.filter((call) => call.path.endsWith("/web/device")).length;
+  const failed = named();
+  p.service.deviceFails = false;
+  await app.check();
+  expect(named()).toBe(failed + 1);
+  await app.check();
+  await p.open().start();
+  expect(named()).toBe(failed + 1);
+});
+
+test("signing out clears the phone even when the sign-in had already ended or the answer is lost", async () => {
+  const ended = phone();
+  await ended.open().adopt(ended.grant());
+  ended.service.offline = true;
+  const app = ended.open();
+  await app.start();
+  ended.service.offline = false;
+  ended.service.ended = "invalid_refresh_token";
+  await app.signOut();
+  expect(ended.cleaned).toEqual([accountId + ":requested"]);
+
+  const lost = phone();
+  const first = lost.open();
+  await first.adopt(lost.grant());
+  lost.service.offline = true;
+  await expect(first.signOut()).rejects.toThrow();
+  lost.service.offline = false;
+  lost.service.ended = "invalid_refresh_token";
+  await lost.open().start();
+  expect(lost.cleaned).toEqual([accountId + ":requested"]);
+});
+
+test("a sign-out that never arrived is forgotten once the account is confirmed", async () => {
+  const p = phone();
+  const app = p.open();
+  await app.adopt(p.grant());
+  p.service.offline = true;
+  await expect(app.signOut()).rejects.toThrow();
+  p.service.offline = false;
+  await app.check();
+  p.service.ended = "invalid_refresh_token";
+  await p.open().start();
+  expect(p.cleaned).toEqual([]);
 });

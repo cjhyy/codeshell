@@ -32,6 +32,10 @@ interface Saved {
   sessionId: string;
   refreshToken: string;
   refreshTokenExpiresAt: number;
+  /** The service knows this sign-in belongs to this phone. */
+  identified?: boolean;
+  /** The user asked to sign out and the answer has not been seen. */
+  leaving?: boolean;
 }
 const GRANT = "account.session";
 const WEB = "/api/v1/account/web";
@@ -56,6 +60,7 @@ export class AccountSession {
   private checking?: Promise<void>;
   private unsaved = false;
   private attempts = 0;
+  private namings = 0;
   private timer?: ReturnType<typeof setTimeout>;
   private readonly listeners = new Set<() => void>();
   constructor(
@@ -66,6 +71,8 @@ export class AccountSession {
       describe: () => PhoneDevice;
       /** Drop drafts, caches and computer passcodes of an account that left this phone. */
       cleanup: (accountId: string, reason: AccountEnd) => Promise<void>;
+      /** This sign-in was just tied to this phone. */
+      identified?: () => void;
       now?: () => number;
     },
   ) {
@@ -117,6 +124,15 @@ export class AccountSession {
     this.publish({ kind: "signedIn", online: false, session: this.remembered(this.saved) });
     await this.check();
   }
+  /** The account the service just confirmed; undefined once it is signed out. */
+  async confirmedAccountId(): Promise<string | undefined> {
+    await this.check();
+    const { state } = this;
+    if (state.kind !== "signedIn") return undefined;
+    // Status 0 is "try again", like any other unreachable service.
+    if (!state.online) throw new AccountWebError("无法连接账号服务，请检查网络后重试。");
+    return state.session.account!.id;
+  }
   /** Confirm the sign-in with the service: at start, on foreground and when a relay ends. */
   check(): Promise<void> {
     if (!this.saved) return Promise.resolve();
@@ -140,22 +156,32 @@ export class AccountSession {
       if (
         profile.username !== saved.username ||
         profile.displayName !== saved.displayName ||
-        profile.role !== saved.role
+        profile.role !== saved.role ||
+        this.saved!.leaving
       ) {
-        this.saved = { ...this.saved!, ...profile };
+        // Still signed in, so an earlier sign-out never arrived.
+        this.saved = { ...this.saved!, ...profile, leaving: undefined };
         await this.persist();
       }
       this.attempts = 0;
       this.publish({ kind: "signedIn", online: true, session });
-      if (!this.device) await this.identify();
+      if (this.saved!.identified && this.device) return;
+      if (await this.identify()) this.namings = 0;
+      else if (this.saved?.sessionId === saved.sessionId) this.checkAgain(this.namings++);
     } catch {
       // A definite end already published signedOut. Anything else is retried.
       if (this.saved?.sessionId !== saved.sessionId) return;
       if (this.state.kind === "signedIn" && this.state.online)
         this.publish({ ...this.state, online: false });
-      const delay = RETRY_MS[Math.min(this.attempts++, RETRY_MS.length - 1)]!;
-      this.timer = setTimeout(() => void this.check(), delay);
+      this.checkAgain(this.attempts++);
     }
+  }
+  private checkAgain(attempt: number) {
+    clearTimeout(this.timer);
+    this.timer = setTimeout(
+      () => void this.check(),
+      RETRY_MS[Math.min(attempt, RETRY_MS.length - 1)]!,
+    );
   }
   /** Take a completed login. The device joins before anything else uses the account. */
   async adopt(raw: unknown) {
@@ -193,25 +219,33 @@ export class AccountSession {
     this.publish({ kind: "signedIn", online: true, session: this.remembered(next) });
     await this.check();
   }
-  /** Best effort: without it the sign-in works and is listed as an older app's. */
-  private async identify() {
-    const accountId = this.saved!.accountId;
+  /** Best effort, repeated until it lands: without it the sign-in works and is listed as an older app's. */
+  private async identify(): Promise<boolean> {
+    const { accountId, sessionId } = this.saved!;
     try {
       const response = await this.fetch(WEB + "/device", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ...this.device, ...this.deps.describe() }),
       });
-      if (!response.ok) return;
+      if (!response.ok) return false;
       const { device, secret } = (await response.json()) as {
         device: { id: string };
         secret?: string;
       };
-      if (!secret) return;
-      this.device = { id: device.id, secret };
-      await this.deps.vault.write(deviceKey(accountId), JSON.stringify(this.device));
+      if (this.saved?.sessionId !== sessionId) return false;
+      if (secret) {
+        this.device = { id: device.id, secret };
+        await this.deps.vault.write(deviceKey(accountId), JSON.stringify(this.device));
+      }
+      if (this.saved?.sessionId !== sessionId) return false;
+      this.saved = { ...this.saved, identified: true };
+      await this.persist();
+      this.deps.identified?.();
+      return true;
     } catch {
-      /* The next check asks again; the service then issues a new secret. */
+      // The next check asks again; the service then issues a new secret.
+      return false;
     }
   }
   /**
@@ -294,6 +328,10 @@ export class AccountSession {
   async signOut() {
     const saved = this.saved;
     if (!saved) return;
+    // Remembered first: if the answer is lost, or the sign-in had already ended
+    // elsewhere, this phone is still cleared the way the user asked.
+    this.saved = { ...saved, leaving: true };
+    await this.persist();
     try {
       const response = await this.deps.fetch("/api/v1/account/logout", {
         method: "POST",
@@ -312,8 +350,9 @@ export class AccountSession {
     }
     if (this.saved?.sessionId === saved.sessionId) await this.end("requested");
   }
-  private async end(reason: AccountEnd) {
+  private async end(cause: AccountEnd) {
     const saved = this.saved!;
+    const reason = cause === "expired" && saved.leaving ? "requested" : cause;
     clearTimeout(this.timer);
     this.saved = undefined;
     this.access = undefined;

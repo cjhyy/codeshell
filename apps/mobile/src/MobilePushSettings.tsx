@@ -66,6 +66,24 @@ export function useNotificationOpen(
   }, []);
 }
 
+/** A new-device notice tapped while no computer is open; RemoteScreen handles the rest. */
+export function useNewDeviceNotice(enabled: boolean, open: () => void) {
+  const current = useRef(open);
+  current.current = open;
+  useEffect(() => {
+    if (!native || !enabled) return;
+    function receive(response: Notifications.NotificationResponse) {
+      if (response.notification.request.content.data?.kind !== "newDevice") return;
+      Notifications.clearLastNotificationResponse();
+      current.current();
+    }
+    const listener = Notifications.addNotificationResponseReceivedListener(receive);
+    const last = Notifications.getLastNotificationResponse();
+    if (last) receive(last);
+    return () => listener.remove();
+  }, [enabled]);
+}
+
 export function MobilePushSettings({
   push,
   online,
@@ -77,7 +95,8 @@ export function MobilePushSettings({
   online: boolean;
   visible: boolean;
   origin: string;
-  onAddress?: (platform: "ios" | "android", token: string) => void;
+  /** This phone's address, or null once notices are off. Never rejects. */
+  onAddress?: (address: { platform: "ios" | "android"; token: string } | null) => Promise<void>;
 }) {
   const { t } = usePhoneLanguage();
   const [busy, setBusy] = useState(false);
@@ -101,6 +120,10 @@ export function MobilePushSettings({
       )
         return;
       latest = value.data;
+      // First under this phone's own sign-in: the service refuses a computer
+      // that offers the address of a phone removed from the account.
+      await onAddress?.({ platform: value.type, token: value.data });
+      if (!active || !wanted.current) return;
       if (
         !(await update!({ platform: value.type, token: value.data }, true)) &&
         active &&
@@ -108,11 +131,7 @@ export function MobilePushSettings({
       ) {
         latest = undefined;
         setError("pushUpdateFailed");
-        return;
       }
-      // The same address under this phone's own sign-in: new-device notices reach
-      // it, and removing the phone ends it.
-      onAddress?.(value.type, value.data);
     }
     async function refresh() {
       try {
@@ -152,7 +171,7 @@ export function MobilePushSettings({
         if (!(await push.update(null))) {
           wanted.current = true;
           setError("pushDisableFailed");
-        }
+        } else await onAddress?.(null);
       } else {
         if (Platform.OS === "android")
           await Notifications.setNotificationChannelAsync("codeshell-notices", {
@@ -164,12 +183,14 @@ export function MobilePushSettings({
           return;
         }
         const token = await Notifications.getDevicePushTokenAsync();
-        if (
-          (token.type !== "ios" && token.type !== "android") ||
-          typeof token.data !== "string" ||
-          !(await push.update({ platform: token.type, token: token.data }))
-        )
+        if ((token.type !== "ios" && token.type !== "android") || typeof token.data !== "string")
           setError("pushRegistrationFailed");
+        else {
+          const platform: "ios" | "android" = token.type;
+          const address = { platform, token: token.data };
+          await onAddress?.(address);
+          if (!(await push.update(address))) setError("pushRegistrationFailed");
+        }
       }
     } catch {
       setError("pushSettingsFailed");

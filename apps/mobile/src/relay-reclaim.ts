@@ -49,14 +49,8 @@ export function rememberedComputerRecovery(
     const result = await reclaimRememberedComputer(
       target,
       {
-        async accountId() {
-          // The first sign that this phone was removed is often its relay ending.
-          await mobileAccount.check();
-          const { state } = mobileAccount;
-          if (state.kind !== "signedIn") return undefined;
-          if (!state.online) throw new Error("account service unavailable");
-          return state.session.account!.id;
-        },
+        // The first sign that this phone was removed is often its relay ending.
+        accountId: () => mobileAccount.confirmedAccountId(),
         readRemembered: async (accountId) =>
           (await readRememberedComputers(ACCOUNT_ORIGIN, accountId)).find((item) =>
             rememberedForTarget(item, target),
