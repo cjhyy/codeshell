@@ -82,7 +82,7 @@ import {
   approvalRouteKey,
   type ApprovalRoute,
 } from "./remoteAppSync.js";
-import { remotePlatform } from "../lib/platform.js";
+import { newRequestId, remotePlatform } from "../lib/platform.js";
 
 export type { PendingApproval } from "./pendingApproval.js";
 export type {
@@ -1595,9 +1595,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       } else observeOriginalRegistration(source.sessionId);
       return;
     }
-    const clientRequestId =
-      globalThis.crypto?.randomUUID?.() ??
-      `mobile-replace-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const clientRequestId = newRequestId();
     const permissionMode = permissionModeRef.current;
     const request = sessionCreateEvent(clientRequestId, source.target, permissionMode);
     pendingCreateRef.current = {
@@ -2084,9 +2082,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       name?: string,
       defaultMode?: PermissionMode | "desktop",
     ) => {
-      const clientRequestId =
-        globalThis.crypto?.randomUUID?.() ??
-        `mobile-create-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      const clientRequestId = newRequestId();
       const stableTarget = target === null ? { projectId: null } : target;
       if (!stableTarget || typeof stableTarget === "string") {
         notifyLocal(setNotice, "mobile.notice.chooseWorkspace");

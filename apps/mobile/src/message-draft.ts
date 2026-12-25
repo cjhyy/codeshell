@@ -4,6 +4,7 @@ import {
   MOBILE_MAX_ATTACHMENT_TOTAL_BYTES,
   type MobileComposerAttachment,
 } from "@codeshell/web/lib/mobileAttachments";
+import { newRequestId } from "@codeshell/web/lib/platform";
 import type { RemoteApp } from "@codeshell/web/hooks/useRemoteApp";
 
 type SendOptions = Pick<
@@ -91,10 +92,6 @@ const messageIntent = ({
 });
 
 type CheckDelivery = NonNullable<RemoteApp["checkDelivery"]>;
-
-const newInputId = () =>
-  globalThis.crypto?.randomUUID?.() ??
-  "mobile-input-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2);
 
 /** Owned by one conversation for as long as the phone stays connected to this Host. */
 export class MobileMessageDraft {
@@ -270,7 +267,7 @@ export class MobileMessageDraft {
    */
   load(saved: readonly SavedMessage[], kind: "session" | "room"): void {
     for (const { state, id: key, text, files = 0, ...content } of saved) {
-      const id = key ?? newInputId();
+      const id = key ?? newRequestId();
       if (this.holds(id) || this.submitted.some((message) => message.id === id)) continue;
       const sent = state === "sent";
       const unconfirmed = kind === "room" ? "unproven" : undefined;
@@ -300,7 +297,7 @@ export class MobileMessageDraft {
     if (this.empty) return [];
     return [
       {
-        id: this.retry?.id ?? newInputId(),
+        id: this.retry?.id ?? newRequestId(),
         intent: this.retry?.intent ?? {},
         unknown: false,
         unsent: this.retry ? "missing" : "rejected",
@@ -586,7 +583,7 @@ export class MobileMessageDraft {
     const clientMessageId =
       this.uncertain?.id ??
       this.retry?.id ??
-      (paused?.attachments === attachments ? paused.id : newInputId());
+      (paused?.attachments === attachments ? paused.id : newRequestId());
     if (paused && paused.id !== clientMessageId) this.abandoned.add(paused.id);
     if (hasPreview) {
       this.sentPreviews.set(
