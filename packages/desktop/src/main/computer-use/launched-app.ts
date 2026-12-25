@@ -8,8 +8,8 @@
  *
  * Only the driver's own `bring_to_front` may put it in front: for eight seconds
  * after some launches the driver pushes back an application anyone else raised. */
-import { statSync } from "node:fs";
-import { isAbsolute } from "node:path";
+import { existsSync, realpathSync, statSync } from "node:fs";
+import { extname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { InputGateDecision, InputGateState } from "./input-gate-policy.js";
 
@@ -72,11 +72,16 @@ export function launchPlace(decision: InputGateDecision): "front" | "background"
   if (decision.reason === "user-active" || decision.reason === "chat-open") return "background";
 }
 
+/** A plain folder. An application or another package is a folder as well, and
+ * Finder would start it, past the user's permission for that application. */
 function folderPath(url: unknown): string | undefined {
   if (typeof url !== "string") return;
   try {
-    const path = url.startsWith("file://") ? fileURLToPath(url) : url;
-    return isAbsolute(path) && statSync(path).isDirectory() ? path : undefined;
+    const named = url.startsWith("file://") ? fileURLToPath(url) : url;
+    if (!isAbsolute(named)) return;
+    const path = realpathSync(named);
+    if (extname(path) || existsSync(join(path, "Contents"))) return;
+    return statSync(path).isDirectory() ? path : undefined;
   } catch {
     return;
   }

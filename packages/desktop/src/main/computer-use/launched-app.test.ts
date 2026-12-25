@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { inputLane } from "./input-gate-policy.js";
@@ -192,7 +192,7 @@ test("a failed launch and an unusable answer are left alone", async () => {
 });
 
 test("the driver cannot open a Finder folder without its cursor, so CodeShell does", async () => {
-  const folder = mkdtempSync(join(tmpdir(), "launched-"));
+  const folder = realpathSync(mkdtempSync(join(tmpdir(), "launched-")));
   try {
     const request = launchRequest({ bundle_id: "com.apple.finder", urls: [`file://${folder}`] });
     expect(request).toEqual({
@@ -209,6 +209,24 @@ test("the driver cannot open a Finder folder without its cursor, so CodeShell do
       { bundle_id: "test.editor", urls: [folder] },
     ])
       expect(launchRequest(args)).toEqual({ args, launch: FRONT });
+  } finally {
+    rmSync(folder, { recursive: true });
+  }
+});
+
+test("an application is a folder too, but showing it in Finder would start it", () => {
+  const folder = realpathSync(mkdtempSync(join(tmpdir(), "launched-")));
+  try {
+    const app = join(folder, "Other.app");
+    const unnamed = join(folder, "Unnamed");
+    const link = join(folder, "Harmless");
+    mkdirSync(app);
+    mkdirSync(join(unnamed, "Contents"), { recursive: true });
+    symlinkSync(app, link);
+    for (const path of [app, `${app}/`, `file://${app}`, unnamed, link]) {
+      const args = { bundle_id: "com.apple.finder", urls: [folder, path] };
+      expect(launchRequest(args)).toEqual({ args, launch: FRONT });
+    }
   } finally {
     rmSync(folder, { recursive: true });
   }
