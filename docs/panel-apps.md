@@ -356,9 +356,9 @@ tree when its Panel closes. On Desktop, installing the Panel with `process`
 permission and binding it to a trusted project authorizes its local processes;
 execution does not add a separate dialog for Node or other executables. The
 Host still checks the live app binding, directory and executable handles,
-reviewed entry hashes, arguments, and revocation at each spawn. Web retains
-its per-guest execution confirmation. Domain
-operations such as video downloading remain Panel code rather than new Host methods.
+reviewed entry hashes, arguments, and revocation at each spawn. Web follows
+the same rule. Domain operations such as video downloading remain Panel code
+rather than new Host methods.
 
 Panel API v8 adds isolated AI Tasks for apps that declare `agent.task`:
 `agent.task.start`, `agent.task.list`, `agent.task.get`, and

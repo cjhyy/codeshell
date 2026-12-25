@@ -34,7 +34,7 @@ export async function verifyCloudInterviewAudio({
     const dialog = page.locator(".panel-host-confirm");
     await dialog.waitFor({ state: "visible", timeout: 30_000 });
     assert.match(await dialog.locator("h2").innerText(), /^启动 .+ 的后台工具？$/);
-    assert.match(await dialog.locator("pre").innerText(), /interview-transcribe/);
+    assert.match(await dialog.locator("pre").first().innerText(), /interview-transcribe/);
     await dialog.getByRole("button", { name: "确认执行", exact: true }).click();
   };
   let ui = await practice(a);

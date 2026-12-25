@@ -58,6 +58,14 @@ const messages = {
     "Reconnect the workbench before sending a panel task.",
   ],
   panelReadOnly: ["当前对话为只读，无法发送面板任务。", "This conversation is read-only."],
+  panelConfirmOperation: ["确认面板操作", "Confirm a Panel operation"],
+  panelConfirmRun: ["确认执行", "Approve"],
+  panelConfirming: ["正在确认…", "Confirming…"],
+  panelConfirmFolded: [
+    "已截断，还有 {hidden} 字没有显示。",
+    "Truncated: {hidden} more characters are not shown.",
+  ],
+  panelConfirmShowAll: ["展开全部", "Show all"],
   panelBusy: [
     "当前对话仍在处理任务，请完成后再发送面板任务。",
     "Wait for the current task to finish before sending a panel task.",

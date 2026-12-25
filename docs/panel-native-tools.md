@@ -220,7 +220,8 @@ project, package and saved account contents, using a private Host key; it is not
 an authorization token or proof of user consent. `PanelTaskCookieHost` persists
 the key privately under exclusive Host ownership. Desktop dialogs and authenticated
 Web confirmations name the selected account, target site and reviewed tool at
-start and retry, with authorization rechecked after the decision. A changed or
+start and retry, with authorization rechecked after the decision. Web also shows
+the input the Panel passes to the tool. A changed or
 removed account requires a new selection rather than silently adopting its new
 contents. Files contain only valid, unexpired cookies beneath the saved account
 domain; unrelated cookies from an all-sites browser capture are omitted.
@@ -488,7 +489,8 @@ and require explicit retry, even when the saved queue is unpaused. A corrupt
 queue catalog fails initialization instead of silently losing a user's pause.
 Clients read queue state on reconnect and before edits; queue configuration does
 not currently emit its own event, so refresh it while presenting live controls.
-Web queue mutations use the owner confirmation gate and recheck authorization.
+Web queue mutations use the owner confirmation gate, which shows the requested
+values, and recheck authorization.
 
 This is shared Host infrastructure. Download UI submission, reconciliation of
 saved drafts with task IDs, Cookie grants, and its per-item pause behavior still

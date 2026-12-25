@@ -21,6 +21,7 @@ import {
   buildPanelAgentTaskModelCatalog,
   type PanelAgentTaskModelCatalog,
 } from "./agent-task-models.js";
+import type { PanelTaskApproval } from "./confirmation-text.js";
 
 export interface PanelAgentTaskScope {
   instanceId: string;
@@ -275,14 +276,14 @@ export function createPanelAgentTaskHost(options: PanelAgentTaskHostOptions = {}
     if (instance.approvals.size >= MAX_APPROVALS)
       throw new Error("Too many pending task approvals");
     instance.approvals.set(pending.id, pending);
-    await deliver(instance, "agent.task.approvalRequested", {
+    const approval: PanelTaskApproval = {
       taskId: running.taskId,
       requestId: pending.id,
-      title: `批准 ${request.toolName.slice(0, 128)}`,
-      body: String(request.description || "").slice(0, 2_000),
       toolName: request.toolName.slice(0, 128),
-      args: JSON.stringify(request.args ?? {}).slice(0, 12_000),
-    });
+      args: request.args ?? {},
+      description: String(request.description || ""),
+    };
+    await deliver(instance, "agent.task.approvalRequested", approval);
   }
 
   function getInstance(scope: PanelAgentTaskScope): Instance {

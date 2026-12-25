@@ -238,7 +238,8 @@ async function fixture(
     });
     return tree;
   }
-  const root = createRoot(document.createElement("div"));
+  const container = document.createElement("div");
+  const root = createRoot(container);
   const render = () =>
     act(async () => {
       root.render(<MountedHost />);
@@ -277,6 +278,7 @@ async function fixture(
     get dirty() {
       return dirty;
     },
+    container,
     requests,
     replies,
     submissions,
@@ -905,6 +907,146 @@ test("server events wait for iframe readiness and host confirmations stay in the
   });
   expect(text(view.tree)).not.toContain("运行下载工具");
   expect(view.dirty).toBe(false);
+});
+
+/** The confirmation as it is mounted, including its child components. */
+function mountedConfirmation(container: unknown) {
+  const all = (node: any): any[] => [node, ...Array.from(node.childNodes ?? []).flatMap(all)];
+  const props = (node: any): Record<string, any> => {
+    const key = Object.keys(node).find((name) => name.startsWith("__reactProps$"));
+    return key ? node[key] : {};
+  };
+  const read = (node: any): string => {
+    if (node.nodeType === 3) return node.nodeValue ?? node.textContent ?? "";
+    const children = Array.from(node.childNodes ?? []);
+    return children.length ? children.map(read).join("") : (node.textContent ?? "");
+  };
+  const box = all(container).find((node) => props(node).className === "panel-host-confirm");
+  const find = (tag: string, label?: string) =>
+    all(box).filter(
+      (node) => node.tagName === tag.toUpperCase() && (label === undefined || read(node) === label),
+    );
+  return {
+    text: read(box),
+    sections: find("pre").map((node) => ({
+      heading: read(node.parentNode.childNodes[0]),
+      text: read(node),
+      ai: /panel-host-confirm-ai/.test(props(node.parentNode).className ?? ""),
+    })),
+    buttons: find("button").map(read),
+    async press(label: string) {
+      const [target] = find("button", label);
+      expect(target).toBeDefined();
+      await act(async () => {
+        props(target).onClick();
+        await flushMicrotasks();
+      });
+    },
+  };
+}
+function confirmationEvent(payload: Record<string, unknown>) {
+  return (request: Request) =>
+    request.url.pathname.endsWith("/events")
+      ? Response.json({ cursor: 1, events: [{ id: 1, event: "host.confirm", payload }] })
+      : undefined;
+}
+
+test("a confirmation shows the operation section by section and sets the AI's words apart", async () => {
+  const view = await fixture({
+    intercept: confirmationEvent({
+      requestId: "run-sections",
+      title: "批准 Bash",
+      body: "one text for an older page",
+      sections: [
+        { label: "要运行的命令", text: "npm run build" },
+        { label: "AI 写的说明，未经核实", text: "Only lists files", ai: true },
+      ],
+    }),
+  });
+  const box = mountedConfirmation(view.container);
+  expect(box.sections).toEqual([
+    { heading: "要运行的命令", text: "npm run build", ai: false },
+    { heading: "AI 写的说明，未经核实", text: "Only lists files", ai: true },
+  ]);
+  expect(box.text).not.toContain("one text for an older page");
+  expect(box.text).not.toContain("已截断");
+  expect(box.buttons).toEqual(["取消", "确认执行"]);
+});
+
+test("a long section starts folded, says how much is missing and opens in full", async () => {
+  const command = `${Array.from({ length: 40 }, (_, line) => `echo line ${line}`).join("\n")}\nrm -r build`;
+  const view = await fixture({
+    intercept: confirmationEvent({
+      requestId: "run-long",
+      title: "批准 Bash",
+      body: command,
+      sections: [
+        { label: "要运行的命令", text: command },
+        { label: "写入的内容", text: "x".repeat(700), truncated: "已截断：共 13000 字" },
+      ],
+    }),
+  });
+  let box = mountedConfirmation(view.container);
+  const [folded] = box.sections;
+  expect(command.startsWith(folded!.text)).toBe(true);
+  expect(folded!.text).not.toContain("rm -r build");
+  expect(box.text).toContain(`已截断，还有 ${command.length - folded!.text.length} 字没有显示`);
+  expect(box.text).toContain("已截断：共 13000 字");
+  await box.press("展开全部");
+  box = mountedConfirmation(view.container);
+  expect(box.sections[0]!.text).toBe(command);
+  // Only the opened section changed; the other one still says it is folded.
+  expect(box.sections[1]!.text.length).toBeLessThan(700);
+  await box.press("收起");
+  expect(mountedConfirmation(view.container).sections[0]!.text).toBe(folded!.text);
+});
+
+test("a confirmation is readable in English and one text from an older host still shows", async () => {
+  ensureMiniDom();
+  setAccountUILanguage("en");
+  try {
+    const text = "word ".repeat(400);
+    const view = await fixture({
+      intercept: confirmationEvent({
+        requestId: "run-english",
+        title: "Approve Write",
+        body: text,
+        sections: [{ label: "Content to write", text }],
+      }),
+    });
+    const box = mountedConfirmation(view.container);
+    expect(box.text).toMatch(/Truncated: \d+ more characters are not shown\./);
+    expect(box.buttons).toEqual(["Show all", "Cancel", "Approve"]);
+    await view.unmount();
+  } finally {
+    setAccountUILanguage(undefined);
+  }
+  const older = await fixture({
+    intercept: confirmationEvent({ requestId: "run-older", title: "运行命令", body: "npm test" }),
+  });
+  expect(mountedConfirmation(older.container).sections.map((section) => section.text)).toEqual([
+    "npm test",
+  ]);
+});
+
+test("a confirmation with unreadable sections is never offered for approval", async () => {
+  for (const sections of [
+    "npm test",
+    [{ label: "要运行的命令" }],
+    [{ label: "要运行的命令", text: "x".repeat(30_001) }],
+  ]) {
+    const view = await fixture({
+      intercept: confirmationEvent({
+        requestId: "run-invalid",
+        title: "批准 Bash",
+        body: "npm test",
+        sections,
+      }),
+    });
+    expect(text(view.tree)).not.toContain("批准 Bash");
+    expect(view.dirty).toBe(false);
+    await view.unmount();
+  }
 });
 
 test("failed host confirmation can be retried and cancelling explicitly denies the server request", async () => {

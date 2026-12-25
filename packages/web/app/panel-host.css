@@ -143,6 +143,35 @@
   padding: 12px;
   border-radius: 7px;
 }
+.panel-host-confirm-section {
+  margin: 0 0 14px;
+}
+.panel-host-confirm-section h3 {
+  margin: 0 0 6px;
+  font-size: 13px;
+}
+.panel-host-confirm-section pre {
+  margin: 0;
+}
+/* The folded start is shown whole; only the opened text scrolls. */
+.panel-host-confirm .panel-host-confirm-section pre:not(.is-open) {
+  max-height: none;
+}
+.panel-host-confirm .panel-host-confirm-section pre.is-open {
+  max-height: 50vh;
+}
+.panel-host-confirm-section p {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 6px 0 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+.panel-host-confirm-ai {
+  color: var(--muted);
+}
 .panel-host-actions {
   display: flex;
   gap: 8px;

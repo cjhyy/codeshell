@@ -158,7 +158,13 @@ test("native Node Core task executes a real Write only after host approval", asy
     };
     await waitFor(() => approvals.length > 0);
     expect(await readFile(proof, "utf8").catch(() => null)).toBeNull();
-    expect(approvals[0]).toMatchObject({ taskId: started.id, toolName: "Write" });
+    // The confirmation is built from these, so the real call must arrive whole.
+    expect(approvals[0]).toMatchObject({
+      taskId: started.id,
+      toolName: "Write",
+      args: { file_path: proof, content: "written by independent panel Core task\n" },
+      description: `Create or overwrite ${proof}`,
+    });
     await host.call(scope, "agent.task.approvalRespond", {
       taskId: started.id,
       requestId: approvals[0].requestId,
