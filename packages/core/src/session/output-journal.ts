@@ -74,6 +74,7 @@ import {
   isRetriableOutputFailure,
   lines,
   parseRecord,
+  recordedEnd,
   validProducer,
   type Fragment,
   type OutputFile,
@@ -690,7 +691,7 @@ export type OutputJournalRecoveryProof =
       ok: true;
       /** Coverage incarnation of the verified journal, for the caller's registration check. */
       coverageIdentity: string;
-      /** Reason of the current run's last committed terminal, if the tail holds one. */
+      /** Reason of the current run's last committed terminal, if it recorded one. */
       lastTerminal?: TerminalReason;
       /** An earlier repair cut unpublished output right after the published head. */
       tailCut?: true;
@@ -728,22 +729,23 @@ export function verifyOutputJournalForRecovery(
   if (!state.outputRecoveryIncomplete) return { ok: false, reason: "not_needed" };
   if (!state.outputJournalIdentity || !state.outputJournalHead)
     return { ok: false, reason: "unpublished_journal" };
-  const page = readOutputJournalAttempt(root, sessionId, { backward: {}, maxFrames: 64 }, 2, true);
+  const read = (before?: string) =>
+    readOutputJournalAttempt(root, sessionId, { backward: { before } }, 2, true);
+  const page = read();
   if (page.status !== "ok" || !page.coverageIdentity)
     return { ok: false, reason: `journal_${page.status}` };
   if (page.uncommittedTail) return { ok: false, reason: "uncommitted_tail" };
-  let lastTerminal: TerminalReason | undefined;
-  for (let index = page.frames.length - 1; index >= 0; index--) {
-    const frame = page.frames[index]!;
-    if (frame.event?.type === "turn_complete" && frame.runId === state.runId) {
-      lastTerminal = frame.event.reason;
-      break;
-    }
+  let part = page;
+  let end = recordedEnd(part.frames, state.runId);
+  while (!end && part.earlier) {
+    part = read(part.from);
+    if (part.status !== "ok") return { ok: false, reason: `journal_${part.status}` };
+    end = recordedEnd(part.frames, state.runId);
   }
   return {
     ok: true,
     coverageIdentity: page.coverageIdentity,
-    ...(lastTerminal ? { lastTerminal } : {}),
+    ...(end?.reason ? { lastTerminal: end.reason } : {}),
     ...(wasOutputTailCutAfter(join(root, sessionId), headHash(page.through!))
       ? { tailCut: true as const }
       : {}),

@@ -1246,6 +1246,32 @@ describe("output failure barrier recovery", () => {
     expect({ ok: status === "ok", coverageIdentity }).toEqual(proof as never);
   });
 
+  test("a run's end is found however much its background work recorded after it", () => {
+    const f = fixture("background-session");
+    f.writer.append({ type: "text_delta", text: "answer" });
+    f.writer.append({ type: "turn_complete", reason: "completed" });
+    const background = new SessionOutputJournal(f.root, f.id, { kind: "host", id: "background" });
+    for (let batch = 0; batch < 9; batch++)
+      background.appendBatch(
+        Array.from({ length: 64 }, (_, index) => ({
+          type: "text_delta" as const,
+          text: `${batch}:${index}`,
+          agentId: "child",
+        })),
+      );
+    f.manager.updateSessionState(f.id, { outputRecoveryIncomplete: true });
+    expect(verifyOutputJournalForRecovery(f.root, f.id)).toMatchObject({
+      ok: true,
+      lastTerminal: "completed",
+    });
+    // A later run that recorded no end did not end like the one before it.
+    f.manager.updateSessionState(f.id, { runId: "later" });
+    expect(verifyOutputJournalForRecovery(f.root, f.id)).toEqual({
+      ok: true,
+      coverageIdentity: expect.any(String),
+    });
+  });
+
   test("a damaged tail, a refused proof or a live run keep the barrier", () => {
     const f = fenced();
     fs.appendFileSync(f.file, "invalid journal tail\n");
