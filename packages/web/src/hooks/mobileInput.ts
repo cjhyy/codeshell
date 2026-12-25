@@ -24,7 +24,11 @@ import type { QueuedLocalMessages } from "./turnQueueState.js";
 import type { RoomRecovery } from "./roomRecovery.js";
 import type { CcRoomOpenRequest } from "./ccRoomSettingsRequests.js";
 import { MobileUploadError } from "../lib/mobileChunkUpload.js";
-import { resumableInput, type ResumableInputServices } from "./mobileResumableUpload.js";
+import {
+  arrivedPart,
+  resumableInput,
+  type ResumableInputServices,
+} from "./mobileResumableUpload.js";
 
 const UPLOAD_PROBLEMS = {
   tooLarge: "mobile.notice.uploadTooLarge",
@@ -32,6 +36,7 @@ const UPLOAD_PROBLEMS = {
   connection: "mobile.notice.uploadInterrupted",
   mismatch: "mobile.notice.uploadMismatch",
   cancelled: "mobile.notice.uploadCancelled",
+  left: "mobile.notice.uploadLeft",
 } as const satisfies Record<string, WebTranslationKey>;
 
 /** The host explicitly refused a message, so it was not admitted. */
@@ -383,8 +388,7 @@ export async function sendMobileInput(
           return beginMobileUpload(metadata, connectionGeneration, roomInput);
         },
         prepareUploads: (uploads) =>
-          workScope &&
-          sessionReads.prepareInputUploads(workScope, clientMessageId, uploads, input),
+          workScope && sessionReads.prepareInputUploads(workScope, clientMessageId, uploads, input),
         fetch: (url, init) => {
           if (workScope) sessionReads.assertInputScope(workScope);
           return remotePlatform().fetch(url, init);
@@ -402,7 +406,8 @@ export async function sendMobileInput(
     }
   } catch (error) {
     if (error instanceof MobileUploadError) {
-      if (error.problem === "connection") input.onUploadPaused?.(clientMessageId);
+      if (error.problem === "connection" || error.problem === "left")
+        input.onUploadPaused?.(clientMessageId, error.part);
       return rejectLocal(UPLOAD_PROBLEMS[error.problem]);
     }
     if (error instanceof LocalInputError) {
@@ -423,7 +428,18 @@ export async function sendMobileInput(
       else preparing.delete(roomId);
     }
   }
-  if (refusePendingRoomSwitch(roomId)) return false;
+  /** The files are on the computer, and the message was not submitted with them. */
+  const pauseUpload = () => {
+    if (resumable?.latest) input.onUploadPaused?.(clientMessageId, arrivedPart(attachments));
+  };
+  if (refusePendingRoomSwitch(roomId)) {
+    pauseUpload();
+    return false;
+  }
+  if (resumable?.latest && conversationRevision !== current().revision) {
+    pauseUpload();
+    return rejectLocal("mobile.notice.uploadLeft");
+  }
   if (
     conversationRevision !== current().revision ||
     (roomId &&
@@ -460,14 +476,18 @@ export async function sendMobileInput(
           return true;
         }
       }
-      const receipt = await sessionReads.submitInput(workScope, clientMessageId, payload, input.resend);
+      const receipt = await sessionReads.submitInput(
+        workScope,
+        clientMessageId,
+        payload,
+        input.resend,
+      );
       return finishWorkInput(receipt);
     } catch (error) {
       const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
       if (error instanceof MobileInputNotRegistered) input.onRetryable?.(clientMessageId);
       if (error instanceof MobileInputNotSent) {
-        if (resumable?.latest && !(error instanceof MobileInputNotRegistered))
-          input.onUploadPaused?.(clientMessageId);
+        if (!(error instanceof MobileInputNotRegistered)) pauseUpload();
         return rejectLocal(error.key);
       }
       if (code === sessionInputConflict && input.resend) {
@@ -526,7 +546,7 @@ export async function sendMobileInput(
     if (!prepared) messages.delete(clientMessageId);
     settleMessageAck(clientMessageId, new Error(t("mobile.notice.sendConnectionChanged")));
     await acknowledged.catch(() => undefined);
-    if (resumable?.latest) input.onUploadPaused?.(clientMessageId);
+    pauseUpload();
     return rejectLocal("mobile.notice.sendConnectionChanged");
   }
   let admission: "queued" | undefined;

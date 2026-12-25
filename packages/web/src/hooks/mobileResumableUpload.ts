@@ -1,8 +1,14 @@
 import { mobileUploadNoSpace, sessionAccessRevoked } from "@cjhyy/code-shell-core/session-v2";
-import type { MobileAttachmentSummary, MobileLargeUploads } from "@cjhyy/code-shell-core";
+import type {
+  MobileAttachment,
+  MobileAttachmentSummary,
+  MobileLargeUploads,
+} from "@cjhyy/code-shell-core";
 import {
+  discardUploads,
   MobileUploadError,
   MobileUploadInterrupted,
+  type MobileUploadPart,
   type MobileResumableUpload,
   type MobileUploadProgress,
   type MobileUploadTicket,
@@ -72,10 +78,26 @@ export function readLargeUploads(value: unknown): MobileLargeUploads | undefined
   return size(maxBytes) && size(chunkBytes) ? { maxBytes, chunkBytes } : undefined;
 }
 
+/** Files that arrived whole while their message could not leave. */
+export function arrivedPart(attachments: MobileAttachment[]): MobileUploadPart {
+  const files = attachments.filter((file) => file.transport === "upload");
+  const total = files.reduce((sum, { size }) => sum + size, 0);
+  return {
+    sent: total,
+    total,
+    release: () =>
+      discardUploads(
+        (url, init) => remotePlatform().fetch(url, init),
+        files.map(({ uploadId }) => `/api/mobile/uploads/${uploadId}`),
+      ),
+  };
+}
+
 /**
  * Only the upload may move to another connection of the same device: nothing
  * has been submitted yet. `latest` is the connection whose tickets were
- * verified, and the one message submission must still find in place.
+ * verified, and the one message submission must still find in place. Leaving
+ * the conversation stops it at once; what arrived waits for the same message.
  */
 export function resumableInput(
   services: ResumableInputServices,
@@ -92,19 +114,30 @@ export function resumableInput(
   let latest: { generation: number; scope?: Scope } | undefined;
   let selectedOn = started.generation;
   let lost = new AbortController();
+  const stop = new AbortController();
+  const cancel = () => stop.abort();
+  if (input.cancel?.aborted) cancel();
+  input.cancel?.addEventListener("abort", cancel);
+  let watch: ReturnType<typeof setInterval> | undefined;
 
-  /** Undefined while the connection or the selection is not ready again. */
-  const open = async (): Promise<Scope | "room" | undefined> => {
+  const assertOpen = () => {
     const now = current();
     if (now.closed) throw new LocalInputError("mobile.notice.remoteClosed");
+    if (authority() && authority() !== started.authority)
+      throw new LocalInputError("mobile.notice.verifyDevice");
     if (
       now.revision !== started.revision ||
       now.roomId !== started.roomId ||
       now.sessionId !== started.sessionId
     )
-      throw new LocalInputError("mobile.notice.selectionChanged");
+      throw new MobileUploadError("left");
+  };
+
+  /** Undefined while the connection or the selection is not ready again. */
+  const open = async (): Promise<Scope | "room" | undefined> => {
+    assertOpen();
+    const now = current();
     if (!now.online || !authority()) return;
-    if (authority() !== started.authority) throw new LocalInputError("mobile.notice.verifyDevice");
     // The computer changed its version while the phone was away. A new send finds out what it takes.
     if (!now.largeUploads) throw new MobileUploadError("connection");
     if (roomInput) return roomRecovery.enabled(now.generation) ? "room" : undefined;
@@ -129,15 +162,28 @@ export function resumableInput(
     get latest() {
       return latest;
     },
-    cancel: input.cancel,
+    cancel: stop.signal,
     onProgress: input.onProgress,
-    close: () => void uploads.delete(lost),
+    close() {
+      clearInterval(watch);
+      input.cancel?.removeEventListener("abort", cancel);
+      uploads.delete(lost);
+    },
     async connect() {
+      // Many actions change the selection. None of them has to know about uploads.
+      watch ??= setInterval(() => {
+        try {
+          assertOpen();
+        } catch (error) {
+          clearInterval(watch);
+          if (error instanceof MobileUploadError) stop.abort(error);
+        }
+      }, POLL_MS);
       const deadline = Date.now() + MAX_WAIT_MS;
       let opened: Scope | "room" | undefined;
       let generation = current().generation;
       while (!(opened = await open()) || generation !== current().generation) {
-        if (input.cancel?.aborted) throw new MobileUploadError("cancelled");
+        stop.signal.throwIfAborted();
         if (Date.now() > deadline) throw new MobileUploadError("connection");
         await new Promise((resolve) => setTimeout(resolve, POLL_MS));
         generation = current().generation;

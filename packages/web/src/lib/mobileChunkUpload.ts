@@ -1,9 +1,25 @@
 import type { MobileAttachmentSummary } from "@cjhyy/code-shell-core";
 
-export type MobileUploadProblem = "tooLarge" | "noSpace" | "connection" | "mismatch" | "cancelled";
+export type MobileUploadProblem =
+  | "tooLarge"
+  | "noSpace"
+  | "connection"
+  | "mismatch"
+  | "cancelled"
+  | "left";
+
+/** What the computer keeps of an upload that paused, for the same message to continue. */
+export interface MobileUploadPart {
+  sent: number;
+  total: number;
+  /** Deletes it at once instead of leaving it to expire. Best effort. */
+  release(): void;
+}
 
 /** Why files did not arrive, where the person can be told plainly. */
 export class MobileUploadError extends Error {
+  /** Set when the upload paused and the computer has a part of it. */
+  part?: MobileUploadPart;
   constructor(
     readonly problem: MobileUploadProblem,
     message: string = problem,
@@ -47,8 +63,17 @@ export interface MobileResumableUpload {
   chunkBytes: number;
   /** Waits for a usable connection. Throws once this message can no longer be sent. */
   connect(): Promise<MobileUploadLink>;
+  /** Stops at once. A `MobileUploadError` as its reason says why, otherwise it was cancelled. */
   cancel?: AbortSignal;
   onProgress?(progress: MobileUploadProgress): void;
+}
+
+/** Best effort. What is not reached expires on the computer. */
+export function discardUploads(fetch: MobileUploadFetch, putUrls: string[]): void {
+  for (const putUrl of putUrls)
+    void (async () => fetch(putUrl, { method: "DELETE", credentials: "same-origin" }))().catch(
+      () => {},
+    );
 }
 
 const MIN_CHUNK_BYTES = 256 * 1024;
@@ -65,7 +90,8 @@ type Item = { metadata: MobileAttachmentSummary; source: MobileChunkSource };
 /**
  * Send files one chunk at a time and return their tickets once the computer
  * verified every one. A lost connection only pauses: the next one continues
- * from the bytes the computer confirmed.
+ * from the bytes the computer confirmed. So does the next send of the same
+ * message after the person left its conversation.
  */
 export async function uploadResumable(
   items: Item[],
@@ -86,18 +112,23 @@ export async function uploadResumable(
 
   const sent = () => received.reduce((sum, bytes) => sum + bytes, 0);
   const report = (waiting: boolean) => upload.onProgress?.({ sent: sent(), total, waiting });
+  const stopped = () =>
+    cancel?.reason instanceof MobileUploadError
+      ? cancel.reason
+      : new MobileUploadError("cancelled");
   let stop = () => {};
   const cancelled = new Promise<never>((_, reject) => {
-    stop = () => reject(new MobileUploadError("cancelled"));
+    stop = () => reject(stopped());
   });
   cancelled.catch(() => {});
   cancel?.addEventListener("abort", stop);
   const orCancelled = <T>(work: Promise<T>) => Promise.race([work, cancelled]);
-  /** Best effort. What is not reached expires on the computer. */
-  const discard = (over: MobileUploadLink, unused: MobileUploadTicket[]) => {
-    for (const { putUrl } of unused)
-      void over.fetch(putUrl, { method: "DELETE", credentials: "same-origin" }).catch(() => {});
-  };
+  const discard = (over: MobileUploadLink, unused: MobileUploadTicket[]) =>
+    discardUploads(
+      over.fetch,
+      unused.map(({ putUrl }) => putUrl),
+    );
+  let discarded = false;
 
   const put = async (
     over: MobileUploadLink,
@@ -137,7 +168,7 @@ export async function uploadResumable(
       if (status === 400 || status === 415) throw new MobileUploadError("mismatch");
       throw new Error(`upload failed (${status})`);
     } catch (error) {
-      if (cancel?.aborted) throw new MobileUploadError("cancelled");
+      if (cancel?.aborted) throw stopped();
       if (error instanceof MobileUploadError) throw error;
       throw new MobileUploadInterrupted(error instanceof Error ? error.message : String(error));
     } finally {
@@ -198,11 +229,19 @@ export async function uploadResumable(
 
   try {
     for (;;) {
-      if (cancel?.aborted) throw new MobileUploadError("cancelled");
+      if (cancel?.aborted) throw stopped();
       try {
         const over = (link = await orCancelled(upload.connect()));
         const preparing = over.prepare(files);
-        cancelled.catch(() => preparing.then((late) => discard(over, late)).catch(() => {}));
+        cancelled.catch(() =>
+          preparing
+            .then((late) => {
+              // They took the place of the earlier tickets, also for a part that is kept.
+              if (discarded) discard(over, late);
+              else tickets = late;
+            })
+            .catch(() => {}),
+        );
         tickets = await orCancelled(preparing);
         if (
           tickets.length !== files.length ||
@@ -238,9 +277,16 @@ export async function uploadResumable(
       }
     }
   } catch (error) {
-    // After a lost connection the same input can still continue. Its files expire otherwise.
-    const paused = error instanceof MobileUploadError && error.problem === "connection";
-    if (link && !paused) discard(link, tickets);
+    // The same input can still continue after these. Its files expire otherwise.
+    const paused =
+      error instanceof MobileUploadError &&
+      (error.problem === "connection" || error.problem === "left");
+    const release = () => {
+      discarded = true;
+      if (link) discard(link, tickets);
+    };
+    if (!paused) release();
+    else if (tickets.length) error.part = { sent: sent(), total, release };
     throw error;
   } finally {
     cancel?.removeEventListener("abort", stop);

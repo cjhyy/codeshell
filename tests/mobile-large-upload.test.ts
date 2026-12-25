@@ -279,3 +279,35 @@ test("progress after the computer restarted counts as progress", async () => {
   const claim = f.service.claim("phone", descriptor.uploadId, f.owner());
   expect(sha(readFileSync(claim.path))).toBe(sha(bytes));
 }, 30_000);
+
+test("an upload the person left keeps its part until it continues or is released", async () => {
+  for (const goOn of [true, false]) {
+    const f = await setup();
+    const files = [{ name: "a.zip", bytes: content(3 * MiB) }];
+    f.onChunk((put) => {
+      if (put === 3) f.cancel.abort(new MobileUploadError("left"));
+    });
+    const error: MobileUploadError = await f.send(files).then(
+      () => undefined as never,
+      (reason) => reason,
+    );
+    expect(error).toMatchObject({ problem: "left", part: { total: 3 * MiB } });
+    expect(error.part!.sent).toBe(768 * 1024);
+    expect(f.state.puts).toHaveLength(3);
+    expect(readdirSync(f.root)).toHaveLength(1);
+    if (goOn) {
+      const [ticket] = f.service.beginForInput(
+        "phone",
+        f.owner(),
+        [{ clientId: "a.zip", name: "a.zip", mime: "application/zip", size: 3 * MiB }],
+        true,
+      );
+      expect(ticket!.receivedBytes).toBeGreaterThanOrEqual(error.part!.sent);
+    } else {
+      error.part!.release();
+      for (let i = 0; i < 100 && readdirSync(f.root).length; i++)
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(readdirSync(f.root)).toEqual([]);
+    }
+  }
+}, 20_000);

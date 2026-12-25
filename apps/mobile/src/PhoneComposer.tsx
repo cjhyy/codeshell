@@ -209,7 +209,7 @@ export function PhoneComposer({
           {error}
         </Text>
       )}
-      {draft.upload && <UploadProgress draft={draft} />}
+      {(draft.upload || draft.pausedUpload) && <UploadProgress draft={draft} onChange={onChange} />}
       {locked && !draft.upload && (
         <Text accessibilityLiveRegion="polite" style={[ui.muted, styles.state]}>
           {t(
@@ -269,16 +269,16 @@ export function PhoneComposer({
   );
 }
 
-function UploadProgress({ draft }: { draft: MobileMessageDraft }) {
+function UploadProgress({ draft, onChange }: { draft: MobileMessageDraft; onChange: () => void }) {
   const { t } = usePhoneLanguage();
-  const { sent, total, waiting } = draft.upload!;
+  const { sent, total } = (draft.upload ?? draft.pausedUpload)!;
   const percent = total ? Math.floor((sent / total) * 100) : 0;
   return (
     <View style={ui.row}>
       <Text accessibilityLiveRegion="polite" style={[ui.muted, styles.state, { flex: 1 }]}>
-        {waiting
+        {draft.upload?.waiting
           ? t("uploadWaiting", { percent })
-          : t("uploadingFiles", {
+          : t(draft.upload ? "uploadingFiles" : "uploadPaused", {
               percent,
               sent: megabytes(sent),
               total: Math.ceil(total / 1024 / 1024),
@@ -288,7 +288,10 @@ function UploadProgress({ draft }: { draft: MobileMessageDraft }) {
         accessibilityRole="button"
         accessibilityLabel={t("cancelUpload")}
         style={styles.remove}
-        onPress={() => draft.cancelUpload()}
+        onPress={() => {
+          draft.cancelUpload();
+          onChange();
+        }}
       >
         <Feather name="x" size={18} color={colors.text} />
       </Pressable>

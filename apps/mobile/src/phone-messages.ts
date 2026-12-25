@@ -134,6 +134,10 @@ const messages = {
     "连接已断开，恢复后从 {percent}% 继续上传。",
     "Connection lost. The upload continues from {percent}% once it is back.",
   ],
+  uploadPaused: [
+    "上传已暂停，电脑上已有 {percent}%（{sent} / {total} MB）。再次发送即可继续。",
+    "Upload paused. The computer has {percent}% ({sent} / {total} MB). Send again to continue.",
+  ],
   cancelUpload: ["取消上传", "Cancel upload"],
   oldSession: [
     "此旧会话仅供查看，请新建会话继续发送。",

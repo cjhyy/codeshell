@@ -32,6 +32,8 @@ export const RESUMABLE_UPLOAD_IDLE_MS = 30 * 60 * 1000;
 export const RESUMABLE_UPLOAD_MAX_MS = 12 * 60 * 60 * 1000;
 /** One chunk request without any new byte is given up after this. */
 const CHUNK_IDLE_MS = 60_000;
+/** Files that arrived whole can belong to a message that is being submitted right now. */
+const SUBMIT_GRACE_MS = 2 * 60 * 1000;
 export const MAX_MOBILE_UPLOAD_TICKETS_PER_DEVICE = 16;
 /** All files held for one device: unfinished, ready and queued. */
 export const MAX_MOBILE_UPLOAD_BYTES_PER_DEVICE = 512 * 1024 * 1024;
@@ -297,17 +299,61 @@ export class MobileUploadService {
     replaced: UploadRecord[],
     resumable: boolean,
   ): void {
-    const held = [...this.uploads.values()].filter(
+    let held = [...this.uploads.values()].filter(
       (record) => record.deviceId === message.deviceId && !replaced.includes(record),
     );
+    const full = () =>
+      held.length + added.length > MAX_MOBILE_UPLOAD_TICKETS_PER_DEVICE ||
+      bytes(held) + bytes(added) > MAX_MOBILE_UPLOAD_BYTES_PER_DEVICE;
+    const released: UploadRecord[] = [];
+    while (full()) {
+      const paused = this.oldestPaused(held, message);
+      if (!paused.length) break;
+      released.push(...paused);
+      held = held.filter((record) => !paused.includes(record));
+    }
     if (held.length + added.length > MAX_MOBILE_UPLOAD_TICKETS_PER_DEVICE)
       throw new Error("too many pending attachment uploads for this device");
     if (bytes(held) + bytes(added) > MAX_MOBILE_UPLOAD_BYTES_PER_DEVICE)
       throw new Error("files of earlier messages from this device still wait on the computer");
-    if (!resumable) return;
-    // Files that continue are already counted in what is outstanding.
-    const continued = new Set(replaced.flatMap(({ spool, clientId }) => (spool ? [clientId] : [])));
-    this.assertSpace(message, bytes(added.filter(({ clientId }) => !continued.has(clientId))));
+    if (resumable) {
+      // Files that continue are already counted in what is outstanding.
+      const continued = new Set(
+        replaced.flatMap(({ spool, clientId }) => (spool ? [clientId] : [])),
+      );
+      const fresh = added.filter(({ clientId }) => !continued.has(clientId));
+      this.assertSpace(message, bytes(fresh), released);
+    }
+    for (const record of released) void this.expire(record.uploadId, record);
+  }
+
+  /**
+   * The files of the message whose upload has rested longest. They go
+   * together: a message cannot continue with only some of its files.
+   */
+  private oldestPaused(held: UploadRecord[], message: Message): UploadRecord[] {
+    const now = this.now();
+    const groups = held
+      .filter((record) => record.spool && !sameMessage(record, message))
+      .map((first) => held.filter((record) => record === first || sameMessage(record, first)))
+      .filter(
+        (files) =>
+          files.every(
+            (record) =>
+              record.spool &&
+              record.status !== "claimed" &&
+              record.claimAttempts === 0 &&
+              !record.queued &&
+              !record.retained &&
+              !this.activeTransfers.has(record.uploadId),
+          ) &&
+          (files.some(({ status }) => status !== "ready") ||
+            files.every(
+              ({ expiresAt }) => expiresAt - RESUMABLE_UPLOAD_IDLE_MS + SUBMIT_GRACE_MS <= now,
+            )),
+      );
+    const rested = (files: UploadRecord[]) => Math.max(...files.map(({ expiresAt }) => expiresAt));
+    return groups.sort((a, b) => rested(a) - rested(b))[0] ?? [];
   }
 
   /**
@@ -315,9 +361,15 @@ export class MobileUploadService {
    * the workspace. A message that also fits the path without resume needs room
    * only for itself: a phone that cannot resume would not be refused it.
    */
-  private assertSpace(message: Message | UploadRecord, added = 0): void {
+  private assertSpace(
+    message: Message | UploadRecord,
+    added = 0,
+    released: UploadRecord[] = [],
+  ): void {
     const free = this.opts.freeBytes ? this.opts.freeBytes() : freeDiskBytes(this.opts.rootDir);
-    const spools = [...this.uploads.values()].filter(({ spool }) => spool);
+    const spools = [...this.uploads.values()].filter(
+      (record) => record.spool && !released.includes(record),
+    );
     const own = spools.filter((record) => record === message || sameMessage(record, message));
     const missing = (records: UploadRecord[]) =>
       records.reduce((total, { spool }) => total + spool!.size - spool!.received, 0);

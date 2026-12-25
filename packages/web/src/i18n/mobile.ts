@@ -170,6 +170,7 @@ export const mobile = {
         uploadInterrupted: "与电脑的连接断开，附件没有传完，消息未发送。请重新发送。",
         uploadMismatch: "附件内容校验失败，未发送。请重新选择文件后再试。",
         uploadCancelled: "已取消上传，消息未发送。",
+        uploadLeft: "已离开会话，附件上传已暂停，消息未发送。回到该会话重新发送即可继续。",
         uploadReplaced: "附件上传请求已被替换。",
         uploadTimeout: "请求附件上传凭证超时。",
         uploadConnectionChanged: "请求上传凭证前，连接已改变。",
@@ -494,6 +495,8 @@ export const mobile = {
           "The connection to the computer was lost before the files arrived. Not sent. Send again.",
         uploadMismatch: "The files could not be verified. Not sent. Choose them again.",
         uploadCancelled: "Upload cancelled. The message was not sent.",
+        uploadLeft:
+          "You left the session, so the upload paused. Not sent. Go back and send again to continue.",
         uploadReplaced: "Attachment upload was replaced",
         uploadTimeout: "Attachment upload ticket timed out",
         uploadConnectionChanged: "Remote connection changed before upload ticket request",
