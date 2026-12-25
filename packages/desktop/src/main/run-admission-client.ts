@@ -33,6 +33,14 @@ export function nativeHostRunFields(admission: RunAdmission, pin?: string) {
   };
 }
 
+/** What the Host lets a native turn run with; throws with its reason when it refuses the turn. */
+export async function admittedRunFields(admit: AdmitRun, request: RunAdmissionRequest) {
+  const settings = await admit(request);
+  const fields = nativeHostRunFields(settings.admission);
+  await settings.assertCurrent();
+  return fields;
+}
+
 /**
  * A native Session's own permission, for a message its verified owner wrote in
  * a chat. Read when the message is sent; one that cannot be read asks.
@@ -54,7 +62,11 @@ export function ownerRunFieldsThrough(admit: AdmitRun): OwnerRunFields {
   };
 }
 
-/** A refused wake keeps its results in the worker's mailbox for the next turn. */
+/**
+ * A turn the worker starts itself. `permissionMode` is the most it may have;
+ * without one it gets the Session's own. A refused wake keeps its results in
+ * the worker's mailbox for the next turn.
+ */
 export function backgroundHostAction(
   admit: AdmitRun,
   refusal: (sessionId: string) => string | undefined,
@@ -66,16 +78,13 @@ export function backgroundHostAction(
   return async (sessionId: string, args: Record<string, unknown>) => {
     assertFree(sessionId);
     const mode = args.permissionMode;
-    if (!isPermissionMode(mode)) throw Error("无效的后台运行权限。");
-    const settings = await admit({
+    if (mode !== undefined && !isPermissionMode(mode)) throw Error("无效的后台运行权限。");
+    const fields = await admittedRunFields(admit, {
       sessionId,
       version: 3,
       requested: {},
-      hostMode: mode,
-      continues: true,
+      ...(mode && { hostMode: mode, continues: true }),
     });
-    const fields = nativeHostRunFields(settings.admission);
-    await settings.assertCurrent();
     assertFree(sessionId);
     return { ok: true, ...fields };
   };

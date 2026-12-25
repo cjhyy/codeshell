@@ -4,7 +4,11 @@ import { logger } from "../logging/logger.js";
 import type { PermissionMode } from "../permission-mode.js";
 import type { SessionManager } from "../session/session-manager.js";
 import type { StreamEvent } from "../types.js";
-import { lastRunPermission } from "./background-result-wakeup.js";
+import {
+  admittedTurnOpts,
+  lastRunPermission,
+  type BackgroundRunAdmission,
+} from "./background-result-wakeup.js";
 import type { ChatSession, TurnOpts } from "./chat-session.js";
 import type { ChatSessionManager } from "./chat-session-manager.js";
 
@@ -58,11 +62,13 @@ export async function queueGoalResumeTurn(input: {
   existing?: ChatSession;
   /** The process driving the Goal died; nobody asked for this turn. */
   interrupted?: boolean;
-  /** The Host's decision for an unasked turn: `run` is the permission of the turn it continues. */
-  admit?(
-    session: ChatSession,
-    run: PermissionMode,
-  ): Promise<{ permissionMode: PermissionMode; model?: string; effort?: string }>;
+  /** Mimi resumes it: nobody chose this turn's permission either. */
+  continues?: boolean;
+  /**
+   * The Host's settings for this turn. `run` is the permission of the turn it
+   * continues; without one the user asked, and the Session's own applies.
+   */
+  admit?(session: ChatSession, run?: PermissionMode): Promise<BackgroundRunAdmission>;
   manager: ChatSessionManager;
   wire(session: ChatSession): void;
   resolveWorkspace(session: ChatSession): Promise<Pick<TurnOpts, "cwd" | "workspaceContext">>;
@@ -87,9 +93,15 @@ export async function queueGoalResumeTurn(input: {
     }
     if (session.engine.isHeadless()) return null;
     const workspace = input.existing ? {} : await input.resolveWorkspace(session);
-    const admitted = input.interrupted
-      ? await input.admit?.(session, lastRunPermission(session, input.sessionId))
-      : undefined;
+    const admitted = await input.admit?.(
+      session,
+      input.interrupted || input.continues
+        ? lastRunPermission(session, input.sessionId)
+        : undefined,
+    );
+    // Same answer as for a Goal driven by an external runtime.
+    if (admitted?.permissionMode === "plan")
+      throw new Error("计划模式下不能继续目标，请先切换权限模式。");
     start.signal.throwIfAborted();
     if (
       input.manager.isUnavailable(input.sessionId) ||
@@ -102,13 +114,7 @@ export async function queueGoalResumeTurn(input: {
           input.goal,
           {
             ...workspace,
-            ...(admitted && {
-              permissionMode: admitted.permissionMode,
-              planMode: admitted.permissionMode === "plan",
-              ...(admitted.model && {
-                modelSelection: { key: admitted.model, effort: admitted.effort },
-              }),
-            }),
+            ...(admitted && admittedTurnOpts(admitted)),
             onStream: input.onStream,
             approvalRouter: input.approvalRouter,
           },

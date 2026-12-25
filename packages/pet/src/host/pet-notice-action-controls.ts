@@ -193,9 +193,12 @@ export function createNoticeActionControls(deps: NoticeActionControlsDeps): Noti
         return (await external.updateGoal(sessionId, { paused: false, ...cas })).updated === true;
       }
       // Core schedules the resume turn itself.
-      const result = (await request("agent/goalUpdate", { sessionId, paused: false, ...cas })) as {
-        updated?: unknown;
-      };
+      const result = (await request("agent/goalUpdate", {
+        sessionId,
+        paused: false,
+        ...cas,
+        ...(!fromOwner && { continues: true }),
+      })) as { updated?: unknown };
       return result?.updated === true;
     },
     async deleteGoal(sessionId, runtime, expected) {

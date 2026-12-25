@@ -26,6 +26,7 @@ describe("AgentServer cross-Session message routing", () => {
     const engine = createFakeEngine({
       // Preserve the optional-capability fallbacks exercised by this fixture.
       dispose: undefined,
+      getConfig: undefined,
       getSessionManager: undefined,
       prepareSessionCloseFinalization: undefined,
 
@@ -111,6 +112,7 @@ describe("AgentServer cross-Session message failure reporting", () => {
     const engine = createFakeEngine({
       // Preserve the optional-capability fallbacks exercised by this fixture.
       dispose: undefined,
+      getConfig: undefined,
       getSessionManager: undefined,
       prepareSessionCloseFinalization: undefined,
 
@@ -159,6 +161,7 @@ describe("AgentServer cross-Session message failure reporting", () => {
     const engine = createFakeEngine({
       // Preserve the optional-capability fallbacks exercised by this fixture.
       dispose: undefined,
+      getConfig: undefined,
       getSessionManager: undefined,
       prepareSessionCloseFinalization: undefined,
 

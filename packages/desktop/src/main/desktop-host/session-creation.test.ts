@@ -557,6 +557,12 @@ test("registration, a second window, task resume and Mimi share the same live di
   expect(await wake(sessionId, { permissionMode: "default" })).toMatchObject({
     permissionMode: "default",
   });
+  // A turn its user asked for follows no run: it has what the Session allows.
+  expect(await wake(sessionId, {})).toMatchObject({
+    permissionMode: "bypassPermissions",
+    model: "native-one",
+    effort: "high",
+  });
   await expect(wake(sessionId, { permissionMode: "root" })).rejects.toThrow();
   await resume(sessionId, "resume");
   await delegate();

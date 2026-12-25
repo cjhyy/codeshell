@@ -122,8 +122,13 @@ import {
   type TurnOpts,
 } from "./chat-session.js";
 import type { ChatSessionManager, EngineConfigSlice } from "./chat-session-manager.js";
-import { continuationPermission } from "../profile/permission-ceiling.js";
-import { wakeSessionForBackgroundResults } from "./background-result-wakeup.js";
+import {
+  admittedTurnOpts,
+  backgroundRunAdmission,
+  heldRunPermission,
+  lastRunPermission,
+  wakeSessionForBackgroundResults,
+} from "./background-result-wakeup.js";
 import { BackgroundParkHost } from "./background-park.js";
 import {
   assertSafeSessionId,
@@ -816,28 +821,15 @@ export class AgentServer {
     return ranTurn;
   }
 
-  /** The Host's permission and model for a turn no client asked for; it may narrow `run`, never widen it. */
-  private async admitBackgroundRun(session: ChatSession, sessionId: string, run: PermissionMode) {
+  /**
+   * The Host's permission and model for a turn no client sent. `run` is the most
+   * the turn may have; without one it gets the Session's own.
+   */
+  private async admitBackgroundRun(session: ChatSession, sessionId: string, run?: PermissionMode) {
     if (!this.approvalRouter.register(sessionId, this.connectionId).ok)
       throw Error("Background owner changed");
-    const reply = (await this.requestHostLoopback(
-      session,
-      sessionId,
-      hostActionLoopback("session.backgroundRun", { permissionMode: run }),
-    )) as Record<string, unknown>;
-    if (
-      reply.ok !== true ||
-      !isValidPermissionMode(reply.permissionMode) ||
-      continuationPermission(run, reply.permissionMode) !== reply.permissionMode ||
-      (reply.model !== undefined && typeof reply.model !== "string") ||
-      (reply.effort !== undefined && typeof reply.effort !== "string")
-    )
-      throw Error("Background turn refused");
-    return {
-      permissionMode: reply.permissionMode,
-      model: reply.model as string | undefined,
-      effort: reply.effort as string | undefined,
-    };
+    const request = hostActionLoopback("session.backgroundRun", run ? { permissionMode: run } : {});
+    return backgroundRunAdmission(await this.requestHostLoopback(session, sessionId, request), run);
   }
 
   private async rehydrateSessionForWake(sessionId: string): Promise<ChatSession | null> {
@@ -1172,6 +1164,12 @@ export class AgentServer {
       });
       return { messageId, status: recorded ? "completed" : "queued" };
     }
+    // Neither the sending run's permission nor the target's own may be exceeded.
+    const sent = sourceSession ? lastRunPermission(sourceSession, sourceSession.id) : "default";
+    const admitted = this.backgroundRunAdmission
+      ? await this.admitBackgroundRun(targetSession, targetId, sent)
+      : { permissionMode: heldRunPermission(targetSession, sent) };
+    assertStillAuthorized();
     const wake =
       plugin &&
       createNativePluginWakeOptions(
@@ -1202,6 +1200,7 @@ export class AgentServer {
       workspaceProfile: targetAlreadyExists ? undefined : input.target.workspaceProfile,
       sessionMessageTargets: input.catalog,
       trigger: "host_message",
+      ...admittedTurnOpts(admitted),
       ...wake,
       onStream: (event: StreamEvent) => {
         tracker.observe(event);
@@ -2464,14 +2463,14 @@ export class AgentServer {
     sessionId: string,
     goal: import("../goal/lifecycle.js").GoalConfig,
     existing?: import("./chat-session.js").ChatSession,
-    interrupted = false,
+    unasked: { interrupted?: boolean; continues?: boolean } = {},
   ): Promise<{ completion: Promise<boolean> } | null> {
     if (!this.chatManager) return null;
     return queueGoalResume({
       sessionId,
       goal,
       existing,
-      interrupted,
+      ...unasked,
       admit: this.backgroundRunAdmission
         ? (session, run) => this.admitBackgroundRun(session, sessionId, run)
         : undefined,
@@ -2695,7 +2694,8 @@ export class AgentServer {
       }),
     );
     if (driveRequested) {
-      void this.queueGoalResumeTurn(params.sessionId, goal, session, interrupted)
+      const continues = params.continues === true;
+      void this.queueGoalResumeTurn(params.sessionId, goal, session, { interrupted, continues })
         .then((ticket) => {
           if (!ticket) {
             this.reconcileFailedGoalResume(

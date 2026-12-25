@@ -6,6 +6,7 @@ import { Engine } from "../engine/engine.js";
 import { LLMClientBase } from "../llm/client-base.js";
 import { registerProvider } from "../llm/client-factory.js";
 import type { PermissionMode } from "../permission-mode.js";
+import { continuationPermission } from "../profile/permission-ceiling.js";
 import { SessionManager } from "../session/session-manager.js";
 import { readRunPermissionProfile } from "../session/run-permission-profile.js";
 import { NotificationQueue } from "../tool-system/builtin/agent-notifications.js";
@@ -55,7 +56,7 @@ afterEach(async () => {
 });
 
 /** One worker process: its Engines hold no permission of their own, like the real worker's. */
-function worker() {
+function worker(options: { host?: (args: Record<string, unknown>) => unknown } = {}) {
   const manager = new ChatSessionManager({
     runtime: {} as never,
     dataRoot: root,
@@ -74,7 +75,26 @@ function worker() {
   });
   const [serverTransport, client] = createInProcessTransport();
   const received: any[] = [];
-  client.onMessage((message) => void received.push(message));
+  client.onMessage((message) => {
+    received.push(message);
+    const event = message as { method?: string; params?: any };
+    if (event.method !== Methods.ApprovalRequest) return;
+    const { sessionId, requestId, request } = event.params;
+    if (request.toolName !== "__host_action__") return;
+    client.send({
+      jsonrpc: "2.0",
+      id: `answer-${requestId}`,
+      method: Methods.Approve,
+      params: {
+        sessionId,
+        requestId,
+        decision: {
+          approved: true,
+          answer: JSON.stringify(options.host?.(request.args) ?? { ok: false }),
+        },
+      },
+    });
+  });
   const server = new AgentServer({
     transport: serverTransport,
     chatManager: manager,
@@ -82,6 +102,9 @@ function worker() {
     notificationMailbox: new NotificationQueue(),
     approvalRouter: new ApprovalRouter(),
     ownsBackgroundWakeups: false,
+    readActiveGoalFromDisk: (id) => store.readActiveGoal(id),
+    updateActiveGoalOnDisk: (id, patch) => store.updateActiveGoal(id, patch)?.goal,
+    ...(options.host && { backgroundRunAdmission: true }),
   });
   let ids = 0;
   const call = async (method: string, params: object) => {
@@ -106,6 +129,7 @@ function worker() {
   closing.push(close);
   return {
     manager,
+    received,
     call,
     close,
     run: (params: Partial<RunParams>) =>
@@ -223,5 +247,158 @@ describe("a run that names no permission", () => {
   test("still accepts edits in a Session it creates", async () => {
     await worker().run({});
     expect(ran()).toBe("acceptEdits");
+  });
+});
+
+describe("a turn the worker starts in an existing Session", () => {
+  const until = async (done: () => unknown, what: string) => {
+    for (const deadline = Date.now() + 10_000; !done(); await Bun.sleep(5))
+      if (Date.now() > deadline) throw new Error(`${what} did not happen`);
+  };
+  /** A Host where every Session has this permission of its own, and what it was asked. */
+  const host = (own: PermissionMode) => {
+    const asked: Array<Record<string, unknown>> = [];
+    return {
+      asked,
+      host: ({ action, args }: Record<string, any>) => {
+        expect(action).toBe("session.backgroundRun");
+        asked.push(args);
+        return {
+          ok: true,
+          permissionMode: continuationPermission(args.permissionMode ?? own, own),
+        };
+      },
+    };
+  };
+  /** Session `s` ran with acceptEdits and paused its Goal; its worker is gone. */
+  const pausedGoal = async () => {
+    const first = worker();
+    await first.run({ permissionMode: "acceptEdits" });
+    await first.close();
+    store.updateSessionState("s", {
+      activeGoal: { objective: "Finish", goalId: "goal", revision: 1, paused: true, maxTurns: 1 },
+    });
+  };
+  const resume = async (server: ReturnType<typeof worker>, params: { continues?: true } = {}) => {
+    const reply = await server.call(Methods.GoalUpdate, {
+      sessionId: "s",
+      paused: false,
+      expectedGoalId: "goal",
+      expectedRevision: 1,
+      ...params,
+    });
+    expect(reply.result).toMatchObject({ updated: true });
+  };
+  const ended = (server: ReturnType<typeof worker>, sessionId: string) =>
+    until(
+      () =>
+        server.received.some(
+          ({ params }) => params?.sessionId === sessionId && params.event?.type === "turn_complete",
+        ),
+      `${sessionId}'s turn`,
+    );
+
+  test("a Goal its user resumes has what the Session allows now", async () => {
+    await pausedGoal();
+    const { asked, ...options } = host("bypassPermissions");
+    const second = worker(options);
+    await resume(second);
+    await ended(second, "s");
+    expect(asked).toEqual([{}]);
+    expect(ran()).toBe("bypassPermissions");
+  });
+
+  test("a Goal that goes on by itself also keeps to its last run", async () => {
+    await pausedGoal();
+    const { asked, ...options } = host("default");
+    const second = worker(options);
+    await resume(second, { continues: true });
+    await ended(second, "s");
+    expect(asked).toEqual([{ permissionMode: "acceptEdits" }]);
+    expect(ran()).toBe("default");
+  });
+
+  for (const [what, options, reason] of [
+    [
+      "the Host refuses",
+      { host: () => ({ ok: false, error: "This Session is archived" }) },
+      "archived",
+    ],
+    ["is in plan mode", host("plan"), "计划模式下不能继续目标"],
+  ] as const)
+    test(`a Goal that ${what} is paused again and says why`, async () => {
+      await pausedGoal();
+      const second = worker(options);
+      await resume(second);
+      const failure = () =>
+        second.received.find(({ params }) => params?.event?.type === "error")?.params.event.error;
+      await until(failure, "the reason");
+      expect(failure()).toContain(reason);
+      expect(store.readActiveGoal("s")).toMatchObject({ paused: true });
+      expect(second.received.some(({ params }) => params?.event?.type === "turn_complete")).toBe(
+        false,
+      );
+    });
+
+  const sendTo = (sessionId: string, permissionMode: PermissionMode) => {
+    callTool("SendMessageToSession", { target_session_id: sessionId, message: "Go on" });
+    return {
+      permissionMode,
+      sessionMessageTargets: ["s", sessionId].map((id) => ({
+        sessionId: id,
+        title: id,
+        workspaceRoot: root,
+      })),
+    } satisfies Partial<RunParams>;
+  };
+
+  for (const [sender, own, expected] of [
+    ["default", "bypassPermissions", "default"],
+    ["bypassPermissions", "default", "default"],
+    ["bypassPermissions", "plan", "plan"],
+    ["bypassPermissions", "bypassPermissions", "bypassPermissions"],
+  ] as Array<[PermissionMode, PermissionMode, PermissionMode]>)
+    test(`a message from ${sender} to a Session at ${own} runs with ${expected}`, async () => {
+      const first = worker();
+      await first.run({ sessionId: "target", permissionMode: "acceptEdits" });
+      await first.close();
+      const { asked, ...options } = host(own);
+      const second = worker(options);
+      await second.run(sendTo("target", sender));
+      await ended(second, "target");
+      expect(asked).toEqual([{ permissionMode: sender }]);
+      expect(ran("target")).toBe(expected);
+    });
+
+  test("a Session that a message creates gets no more than its sender has", async () => {
+    const { asked, ...options } = host("bypassPermissions");
+    const first = worker(options);
+    await first.run(sendTo("target", "default"));
+    await ended(first, "target");
+    expect(asked).toEqual([{ permissionMode: "default" }]);
+    expect(ran("target")).toBe("default");
+  });
+
+  test("without a Host a message keeps to what both Sessions last ran with", async () => {
+    const first = worker();
+    const send = async (sender: PermissionMode, own: PermissionMode, expected: PermissionMode) => {
+      await first.run({ sessionId: "target", permissionMode: own });
+      await first.run(sendTo("target", sender));
+      await until(() => ran("target") === expected, `a turn with ${expected}`);
+    };
+    await send("default", "acceptEdits", "default");
+    await send("acceptEdits", "dontAsk", "dontAsk");
+    // As in any run that names no permission, full access is not carried over.
+    await send("bypassPermissions", "bypassPermissions", "acceptEdits");
+  });
+
+  test("a message the Host refuses starts nothing and tells its sender", async () => {
+    const first = worker({ host: () => ({ ok: false, error: "This Session is archived" }) });
+    await first.run({ sessionId: "target", permissionMode: "default" });
+    const turns = () => store.readSessionState("target")!.turnCount;
+    const before = turns();
+    await first.run(sendTo("target", "bypassPermissions"));
+    expect(JSON.stringify(first.received)).toContain("Error: This Session is archived");
+    expect(turns()).toBe(before);
   });
 });
