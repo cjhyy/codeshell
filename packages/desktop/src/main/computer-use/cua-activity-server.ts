@@ -13,19 +13,24 @@ import {
 import {
   CUA_ELEMENT_KINDS,
   isDragDurationMs,
+  MAX_ACTIVITY_LINE_BYTES,
   parseCuaAvoidRect,
   type CuaAvoidRect,
   type CuaElementKind,
 } from "./cua-activity.js";
 import { APP_PROFILE_ID } from "./app-profiles.js";
-import type { InputGateState, InputLane, InputRefusalReason } from "./input-gate-policy.js";
+import { MAX_STEP_MS, STEP_ACTIONS, type CuaStepCue } from "./batch-plan.js";
+import {
+  MAX_BATCH_STEPS,
+  type InputGateState,
+  type InputLane,
+  type InputRefusalReason,
+} from "./input-gate-policy.js";
 
 export interface CompanionOperation {
   id: string;
   action: MimiCompanionAction;
   clickVariant?: MimiClickVariant;
-  /** Whole-field replacement at an observed text control. */
-  valueWrite?: true;
   scrollDirection?: MimiScrollDirection;
   /** Requested duration of the dispatched pixel drag, in milliseconds. */
   dragDurationMs?: number;
@@ -49,6 +54,12 @@ export interface CompanionOperation {
   visibility?: "hidden" | "closed";
   /** Start only: action steps in a batch. */
   batch?: { total: number };
+  /** Start only: what each step of the batch does, in order. */
+  steps?: CuaStepCue[];
+  /** Start only: the pause the driver makes between two steps. */
+  stepDelayMs?: number;
+  /** End only: the batch step that failed. */
+  failedStep?: number;
 }
 
 /** Execution-side facts that are not one operation: the gate held, released
@@ -114,6 +125,69 @@ export function parseCompanionNotice(value: unknown): CompanionNotice | null {
   };
 }
 
+const STEP_KINDS = new Set<unknown>(STEP_ACTIONS);
+const whole = (value: unknown, max: number): value is number =>
+  typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= max;
+
+function parsePoint(value: unknown): { x: number; y: number } | undefined {
+  const point = value as { x?: unknown; y?: unknown } | null | undefined;
+  const { x, y } = point ?? {};
+  const fits = (axis: unknown): axis is number =>
+    typeof axis === "number" && Number.isFinite(axis) && Math.abs(axis) <= 100_000;
+  return fits(x) && fits(y) ? { x, y } : undefined;
+}
+
+/** The steps of a batch, or nothing at all when any of them cannot be read:
+ * a show with a hole in it would put the character out of step. */
+function parseSteps(value: unknown): CuaStepCue[] | undefined {
+  if (!Array.isArray(value) || !value.length || value.length > MAX_BATCH_STEPS) return;
+  const steps: CuaStepCue[] = [];
+  for (const raw of value) {
+    if (!raw || typeof raw !== "object") return;
+    const step = raw as Record<string, unknown>;
+    const { index, action, ms, waitMs } = step;
+    const target = parsePoint(step.target);
+    const drop = parsePoint(step.drop);
+    const avoidRect = parseCuaAvoidRect(step.avoidRect);
+    if (
+      !whole(index, MAX_BATCH_STEPS - 1) ||
+      index <= (steps.at(-1)?.index ?? -1) ||
+      !STEP_KINDS.has(action) ||
+      !whole(ms, MAX_STEP_MS) ||
+      (waitMs !== undefined && !whole(waitMs, MAX_STEP_MS)) ||
+      (step.target !== undefined && !target) ||
+      (step.drop !== undefined && !drop) ||
+      (step.avoidRect !== undefined && !avoidRect)
+    )
+      return;
+    steps.push({
+      index,
+      action: action as CuaStepCue["action"],
+      ...(action === "click" && (step.clickVariant === "double" || step.clickVariant === "context")
+        ? { clickVariant: step.clickVariant }
+        : {}),
+      ...(action === "scroll" && isMimiScrollDirection(step.scrollDirection)
+        ? { scrollDirection: step.scrollDirection }
+        : {}),
+      ...(typeof step.element === "string" && CUA_ELEMENT_KINDS.has(step.element)
+        ? { element: step.element as CuaElementKind }
+        : {}),
+      ...(target ? { target } : {}),
+      ...(target && (step.targetSource === "element" || step.targetSource === "pixel")
+        ? { targetSource: step.targetSource }
+        : {}),
+      ...(avoidRect ? { avoidRect } : {}),
+      ...(action === "drag" && drop && isDragDurationMs(step.dropMs)
+        ? { drop, dropMs: step.dropMs }
+        : {}),
+      ...(step.elsewhere === true ? { elsewhere: true as const } : {}),
+      ...(waitMs ? { waitMs } : {}),
+      ms,
+    });
+  }
+  return steps;
+}
+
 const ACTIONS = new Set(["observe", "click", "type", "scroll", "drag", "key", "working", "error"]);
 
 export function parseCompanionOperation(value: unknown): CompanionOperation | null {
@@ -129,21 +203,8 @@ export function parseCompanionOperation(value: unknown): CompanionOperation | nu
     typeof input.capture !== "boolean"
   )
     return null;
-  let target: CompanionOperation["target"];
-  if (input.target !== undefined) {
-    const point = input.target as { x?: unknown; y?: unknown };
-    if (
-      !point ||
-      typeof point.x !== "number" ||
-      typeof point.y !== "number" ||
-      !Number.isFinite(point.x) ||
-      !Number.isFinite(point.y) ||
-      Math.abs(point.x) > 100_000 ||
-      Math.abs(point.y) > 100_000
-    )
-      return null;
-    target = { x: point.x, y: point.y };
-  }
+  const target = parsePoint(input.target);
+  if (input.target !== undefined && !target) return null;
   const dragDestination =
     input.phase === "update" && input.action === "drag" && input.targetSource === "pixel";
   if (
@@ -163,12 +224,10 @@ export function parseCompanionOperation(value: unknown): CompanionOperation | nu
       : undefined;
   const frame = start || dragDestination ? parseCuaAvoidRect(input.window) : undefined;
   if ((dragDestination || (start && input.window !== undefined)) && !frame) return null;
+  const steps = start && !input.capture ? parseSteps(input.steps) : undefined;
   return {
     id: input.id,
     action: input.action as MimiCompanionAction,
-    ...(start && input.action === "type" && input.valueWrite === true
-      ? { valueWrite: true as const }
-      : {}),
     ...(start &&
     input.action === "click" &&
     (input.clickVariant === "double" || input.clickVariant === "context")
@@ -206,8 +265,15 @@ export function parseCompanionOperation(value: unknown): CompanionOperation | nu
     ...(start && (input.visibility === "hidden" || input.visibility === "closed")
       ? { visibility: input.visibility }
       : {}),
-    ...(start && positiveId(batchTotal) && batchTotal <= 64
+    ...(start && positiveId(batchTotal) && batchTotal <= MAX_BATCH_STEPS
       ? { batch: { total: batchTotal } }
+      : {}),
+    ...(steps ? { steps } : {}),
+    ...(steps && whole(input.stepDelayMs, 2_000) && input.stepDelayMs
+      ? { stepDelayMs: input.stepDelayMs }
+      : {}),
+    ...(input.phase === "end" && whole(input.failedStep, MAX_BATCH_STEPS - 1)
+      ? { failedStep: input.failedStep }
       : {}),
     ...(start && typeof input.element === "string" && CUA_ELEMENT_KINDS.has(input.element)
       ? { element: input.element as CuaElementKind }
@@ -271,12 +337,12 @@ export async function createCuaActivityServer(
     socket.on("error", () => {});
     socket.on("data", (chunk: string) => {
       buffer += chunk;
-      if (buffer.length > 16_384) return socket.destroy();
+      if (buffer.length > MAX_ACTIVITY_LINE_BYTES * 2) return socket.destroy();
       let newline: number;
       while ((newline = buffer.indexOf("\n")) !== -1) {
         const line = buffer.slice(0, newline);
         buffer = buffer.slice(newline + 1);
-        if (line.length > 2048) return socket.destroy();
+        if (line.length > MAX_ACTIVITY_LINE_BYTES) return socket.destroy();
         let input: Record<string, unknown>;
         try {
           input = JSON.parse(line);
@@ -389,7 +455,12 @@ export async function createCuaActivityServer(
               const started = active.get(parsed.id);
               if (started) {
                 active.delete(parsed.id);
-                await onOperation({ ...started, phase: "end", failed: parsed.failed });
+                await onOperation({
+                  ...started,
+                  phase: "end",
+                  failed: parsed.failed,
+                  ...(parsed.failedStep !== undefined ? { failedStep: parsed.failedStep } : {}),
+                });
               }
             }
             if (!socket.destroyed)

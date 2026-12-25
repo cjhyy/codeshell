@@ -556,6 +556,15 @@ body,
     drop-shadow(0 5px 5px #1c23351a);
 }
 
+/* Painted, so that its atlas stays decoded, yet not to be seen (SpriteActor).
+ * Stands after the hover rule, whose glow it must not get. */
+.mimi-companion .mimi-companion__sprite--waiting {
+  opacity: 0.01;
+  filter: none;
+  clip-path: inset(50% 49% 49% 50%);
+  pointer-events: none;
+}
+
 /* The image mirrors about its centre. The arrival scale uses the pose anchor. */
 .mimi-pose-image--pop {
   animation: mimi-pose-pop 200ms cubic-bezier(0.34, 1.56, 0.64, 1);
@@ -952,6 +961,15 @@ body,
   font-style: normal;
   line-height: 1;
   will-change: transform, opacity;
+}
+/* A ball on its way to the control and back (see drawBall). */
+.mimi-ball {
+  position: absolute;
+  top: 0;
+  left: 0;
+  border-radius: 50%;
+  background-repeat: no-repeat;
+  will-change: transform;
 }
 .mimi-fx--particle[data-shape="dust"] {
   width: 10px;

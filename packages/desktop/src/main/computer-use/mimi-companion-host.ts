@@ -211,6 +211,7 @@ export async function createMimiCompanionHost(options: MimiCompanionHostOptions)
         : {}),
     });
     if (anchor) placement.position = { x: anchor.x - bounds.x, y: anchor.y - bounds.y };
+    const { upcoming, glance } = choreographer;
     return {
       enabled: presenting,
       visible: presenting && !choreographer.capturing && !placement.obstructed && !disposed,
@@ -225,6 +226,8 @@ export async function createMimiCompanionHost(options: MimiCompanionHostOptions)
       ...(handoff ? { handoff: { app: handoff.app } } : {}),
       ...(target && scene.element ? { element: scene.element } : {}),
       activity: choreographer.activity,
+      ...(upcoming ? { next: { x: upcoming.x - bounds.x, y: upcoming.y - bounds.y } } : {}),
+      ...(glance ? { glance } : {}),
       preview,
       ...(attention ? { attention: { ...attention } } : {}),
       ...(choreographer.work ? { work: choreographer.work } : {}),
@@ -326,6 +329,9 @@ export async function createMimiCompanionHost(options: MimiCompanionHostOptions)
       if (!shown) window.showInactive();
     } else if (shown) window.hide();
   }
+
+  /** A batch leaves time between its steps only while she is there to walk them. */
+  const syncStage = () => options.gate.setCompanion(presenting && ready && !error && !disposed);
 
   function chatInFront(): boolean {
     const focused = BrowserWindow.getFocusedWindow();
@@ -430,6 +436,7 @@ export async function createMimiCompanionHost(options: MimiCompanionHostOptions)
           stopPointerSampling();
           window = undefined;
           ready = false;
+          syncStage();
         }
       });
       try {
@@ -500,18 +507,19 @@ export async function createMimiCompanionHost(options: MimiCompanionHostOptions)
     onOperation: async (event) => {
       if (disposed) return;
       await choreographer.receive(event);
-      if (!hasInputTargetCue(event) || !window?.isVisible() || !canPaintTarget(state(), event.id))
-        return;
-      // Input can continue if the compositor is asleep or the surface goes away.
-      return new Promise<void>((resolve) => {
-        const finish = () => {
-          clearTimeout(timer);
-          pendingTarget = undefined;
-          resolve();
-        };
-        const timer = setTimeout(finish, targetCueTimeoutMs(event.action));
-        pendingTarget = { id: event.id, finish };
-      });
+      if (hasInputTargetCue(event) && window?.isVisible() && canPaintTarget(state(), event.id))
+        // Input can continue if the compositor is asleep or the surface goes away.
+        await new Promise<void>((resolve) => {
+          const finish = () => {
+            clearTimeout(timer);
+            pendingTarget = undefined;
+            resolve();
+          };
+          const timer = setTimeout(finish, targetCueTimeoutMs(event.action));
+          pendingTarget = { id: event.id, finish };
+        });
+      // The input goes out now; the rest of a batch keeps pace with it.
+      if (event.phase === "start") choreographer.dispatched(event.id);
     },
     onRun: (run) => choreographer.run(run),
     onNotice: (notice) => choreographer.notice(notice),
@@ -532,6 +540,7 @@ export async function createMimiCompanionHost(options: MimiCompanionHostOptions)
     if (!ownOverlay(event.sender, event.senderFrame)) return;
     error = typeof result?.error === "string" ? result.error.slice(0, 240) : undefined;
     ready = !error;
+    syncStage();
     publish();
   };
   ipcMain.on("mimiCompanion:ready", onReady);
@@ -858,6 +867,7 @@ export async function createMimiCompanionHost(options: MimiCompanionHostOptions)
     const win = window;
     window = undefined;
     ready = false;
+    syncStage();
     if (win && !win.isDestroyed()) {
       win.hide();
       win.destroy();
@@ -1053,6 +1063,7 @@ export async function createMimiCompanionHost(options: MimiCompanionHostOptions)
     },
     async close() {
       disposed = true;
+      syncStage();
       pendingTarget?.finish();
       stopPointerSampling();
       presenting = false;

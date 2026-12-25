@@ -89,6 +89,16 @@ export interface MimiCompanionSettings {
   error?: string;
 }
 
+/** How long a batch step has. The input itself never waits for any of it. */
+export interface MimiStepTempo {
+  /** Be at the step after this. Absent: walk there as usual. */
+  arriveMs?: number;
+  /** From being there to touching the control. */
+  contactMs: number;
+  /** All the time there is at this step. Absent: nothing follows it. */
+  performMs?: number;
+}
+
 export interface MimiCompanionState {
   enabled: boolean;
   visible: boolean;
@@ -103,6 +113,10 @@ export interface MimiCompanionState {
   avoidInput?: boolean;
   pinned?: boolean;
   target?: { x: number; y: number };
+  /** Where the batch under way goes next. */
+  next?: { x: number; y: number };
+  /** Changes with every read of a window or the screen. */
+  glance?: string;
   perch?: MimiCompanionPerch;
   /** Mimi was dropped on this app's window: offer to look at it in the chat. */
   handoff?: { app: string };
@@ -112,13 +126,13 @@ export interface MimiCompanionState {
     id: string;
     action: MimiCompanionAction;
     clickVariant?: MimiClickVariant;
-    /** Whole-field replacement at an observed text control. */
-    valueWrite?: true;
     scrollDirection?: MimiScrollDirection;
     /** Requested duration of the dispatched pixel drag, in milliseconds. */
     dragDurationMs?: number;
     /** The driver reported the click or edit failed. */
     failed?: true;
+    /** A batch step has its place in the batch's pace, in milliseconds. */
+    tempo?: MimiStepTempo;
     phase: "start" | "end";
     startedAt: number;
   };
@@ -170,7 +184,12 @@ export interface MimiCompanionApi {
  * Which character plays the moving form. Sprite characters share the stage
  * model and the move set (see the character pack guideline).
  */
-export const MIMI_APPEARANCES = ["mimi-sprite", "shiro-sprite", "maki-sprite", "ikun-sprite"] as const;
+export const MIMI_APPEARANCES = [
+  "mimi-sprite",
+  "shiro-sprite",
+  "maki-sprite",
+  "ikun-sprite",
+] as const;
 export type MimiAppearance = (typeof MIMI_APPEARANCES)[number];
 export const MIMI_DEFAULT_APPEARANCE: MimiAppearance = "mimi-sprite";
 

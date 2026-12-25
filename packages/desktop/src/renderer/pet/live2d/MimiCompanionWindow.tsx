@@ -7,6 +7,7 @@ import {
 import { effectAction, SPRITE_EFFECTS, type CharacterRenderer } from "./character-renderer";
 import { companionActionLabel, companionYields } from "./companion-pose";
 import { companionCueDuration } from "./sprite-animation";
+import { spriteCharacter } from "./sprite-characters";
 import { CompanionBadge, CompanionHandoff } from "./CompanionBubbles";
 import { CompanionMenu } from "./CompanionMenu";
 import { PoseActor } from "./PoseActor";
@@ -68,7 +69,6 @@ export function MimiCompanionWindow() {
   const [impact, setImpact] = useState<string | null>(null);
   const impactTimer = useRef<number | undefined>(undefined);
   const rootRef = useRef<HTMLDivElement>(null);
-  const lockRef = useRef<HTMLDivElement>(null);
   const poseRef = useRef<HTMLDivElement>(null);
   const scrollPoseRef = useRef<HTMLDivElement>(null);
   const previousScrollPose = useRef("none");
@@ -110,7 +110,6 @@ export function MimiCompanionWindow() {
     reducedMotion,
     dragging: !!dragPosition,
     root: rootRef,
-    lock: lockRef,
     pose: poseRef,
     effects: effectsRef,
   });
@@ -339,6 +338,7 @@ export function MimiCompanionWindow() {
   const gestureActive = cueActive && !approaching;
   const typing = gestureActive && ["type", "key"].includes(presented.activity.action);
   const typingFinished = typing && presented.activity.phase === "end";
+  const hasKeyboard = spriteCharacter(state.appearance).acting.keyboard;
   const targetEffect =
     highlights &&
     cueActive &&
@@ -376,7 +376,6 @@ export function MimiCompanionWindow() {
       {!humanActive && !inputStopped && (
         <WorkStateLayer
           state={state}
-          lockRef={lockRef}
           extra={motion.overlays}
           highlights={highlights}
           approaching={approaching}
@@ -462,12 +461,16 @@ export function MimiCompanionWindow() {
                 state={presented}
                 reducedMotion={reducedMotion}
                 moving={moving ?? motion.facing}
+                trip={moving ? undefined : motion.trip}
+                tempo={motion.tempo}
+                approaching={cueActive && approaching}
                 cueActive={gestureActive && !typingFinished}
                 pose={motion.pose}
                 onReady={ready}
                 onError={failed}
-                onContact={() => {
-                  setImpact(presented.activity.id);
+                onThrow={motion.throwBall}
+                onContact={(activityId) => {
+                  setImpact(activityId);
                   window.clearTimeout(impactTimer.current);
                   impactTimer.current = window.setTimeout(() => setImpact(null), 320);
                 }}
@@ -476,7 +479,7 @@ export function MimiCompanionWindow() {
           </div>
         </button>
         {/* Sitting on the field, the paws already type; the field is the keyboard. */}
-        {typing && state.perch !== "on-field" && (
+        {typing && state.perch !== "on-field" && !hasKeyboard && (
           <div
             className={`mimi-keyboard${typingFinished ? " mimi-keyboard--settling" : ""}`}
             aria-label={t("pet.companion.cueLabel")}

@@ -3,7 +3,7 @@ import {
   companionWidth,
   type MimiCompanionState,
 } from "../../../shared/mimi-companion";
-import { packFacesLeft } from "./character-pack";
+import { targetOnLeft } from "./acting";
 
 /**
  * Key poses: one large illustration per moment, held and swapped every few
@@ -224,7 +224,7 @@ export function posePick(
 
 /** Faces the target, or the direction of travel while moving. */
 export function poseFacesLeft(state: MimiCompanionState, moving: "left" | "right" | null): boolean {
-  return moving ? moving === "left" : packFacesLeft(state);
+  return moving ? moving === "left" : targetOnLeft(state);
 }
 
 /**

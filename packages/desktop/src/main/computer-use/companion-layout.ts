@@ -29,6 +29,22 @@ export function translatedPoint<T extends Point>(
   return { ...value, x: value.x + delta.x, y: value.y + delta.y };
 }
 
+/** The steps of a batch go along with their window; those in another stay. */
+export function translatedSteps<
+  T extends { target?: Point; avoidRect?: Point; drop?: Point; elsewhere?: true },
+>(steps: T[], delta: Point | undefined): T[] {
+  return steps.map((step) =>
+    step.elsewhere
+      ? step
+      : {
+          ...step,
+          target: translatedPoint(step.target, delta),
+          avoidRect: translatedPoint(step.avoidRect, delta),
+          ...(step.drop ? { drop: translatedPoint(step.drop, delta) } : {}),
+        },
+  );
+}
+
 /** CUA native AX bounds are global desktop logical points, not screenshot pixels. */
 export function companionPlacement(
   display: CompanionDisplayBounds,

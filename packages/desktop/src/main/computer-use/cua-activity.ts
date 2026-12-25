@@ -5,6 +5,15 @@ import {
   type MimiScrollDirection,
 } from "../../shared/mimi-companion.js";
 import {
+  dragMs,
+  plannedSteps,
+  roleKey,
+  StepPace,
+  workload,
+  type CuaStepCue,
+  type Workload,
+} from "./batch-plan.js";
+import {
   batchSteps,
   inputLane,
   parseSessionLineage,
@@ -80,6 +89,11 @@ export interface CuaActivityEvent {
   visibility?: "hidden" | "closed";
   /** Start only: number of action steps in a `run_steps` batch. */
   batch?: { total: number };
+  /** Start only: every action of the batch, when there is more to it than this
+   * event. The event itself is the first one, unless the batch begins by waiting. */
+  steps?: CuaStepCue[];
+  /** Start only: the pause the driver makes between two steps. */
+  stepDelayMs?: number;
   /** Category of the control the action lands on. */
   element?: CuaElementKind;
   /** CodeShell app profile id of the target app, when one matches. */
@@ -88,8 +102,6 @@ export interface CuaActivityEvent {
   id: string;
   action: CuaActivityAction;
   clickVariant?: MimiClickVariant;
-  /** Whole-field replacement at an observed text control. */
-  valueWrite?: true;
   scrollDirection?: MimiScrollDirection;
   /** Requested duration of the dispatched pixel drag, in milliseconds. */
   dragDurationMs?: number;
@@ -102,7 +114,12 @@ export interface CuaActivityEvent {
   avoidRect?: CuaAvoidRect;
   capture: boolean;
   failed?: boolean;
+  /** End only: the batch step (by its position in the request) that failed. */
+  failedStep?: number;
 }
+
+/** One line of the activity channel. A start names every step of a full batch. */
+export const MAX_ACTIVITY_LINE_BYTES = 32 * 1024;
 
 // Bounds the default trip, including a frame to paint the landing.
 export function targetCueTimeoutMs(action: string): number {
@@ -150,6 +167,9 @@ interface ElementGeometry {
   avoidRect?: CuaAvoidRect;
   thinFrame?: true;
   kind: CuaElementKind;
+  /** What a step may call this control. Compared here; never sent anywhere. */
+  role: string;
+  name: string;
   popUpButton?: true;
   disabled?: true;
   valueSettable?: boolean;
@@ -168,8 +188,24 @@ interface Geometry {
   captureId?: string;
   /** The driver snapshot the tokens belong to, when the read named one. */
   snapshotId?: string;
+  /** Lower-cased app name and window title, which a step may name instead. */
+  app?: string;
+  title?: string;
   tokens: Map<string, ElementGeometry>;
 }
+
+/** How one tool call shows, and where. */
+type Cue = Pick<
+  CuaActivityEvent,
+  | "action"
+  | "clickVariant"
+  | "scrollDirection"
+  | "element"
+  | "target"
+  | "avoidRect"
+  | "pid"
+  | "windowId"
+> & { action: CuaStepCue["action"]; targetSource?: "element" | "pixel" };
 
 interface Pending {
   event: CuaActivityEvent;
@@ -184,6 +220,9 @@ interface Pending {
   displayOnly: boolean;
   /** Moves content under unchanged rows (scroll, drag): their old frames lie. */
   shifts: boolean;
+  /** What the driver has to do, and since when it has been at it. */
+  work?: Workload;
+  sentAt?: number;
 }
 
 /** Input that moves content without changing which rows exist. */
@@ -192,8 +231,12 @@ const SHIFTING_TOOLS = new Set(["scroll", "drag"]);
 const MAX_WINDOWS = 16;
 const MAX_TOKENS_PER_WINDOW = 2_000;
 const MAX_PENDING = 256;
-const GEOMETRY_TTL_MS = 15_000;
+/** Longer than a model usually thinks between reading a window and acting in
+ * it. A window that moves meanwhile is followed; a row is never renewed by a
+ * read that did not measure it again. */
+const GEOMETRY_TTL_MS = 60_000;
 const TOKEN_PATTERN = /^s[0-9a-f]{8}:[0-9]+$/;
+const MAX_NAME_CHARS = 200;
 
 function record(value: unknown): RecordValue | undefined {
   return value !== null && typeof value === "object" && !Array.isArray(value)
@@ -337,13 +380,61 @@ function isThinElementFrame(width: number, height: number): boolean {
   return width <= 1 || height <= 1;
 }
 
-/** Stores only bounded geometry and request identities, never text or image data. */
+const isStepDelay = (value: unknown): value is number =>
+  typeof value === "number" && Number.isInteger(value) && value > 0 && value <= 2_000;
+
+const definedWindow = ({ pid, windowId }: Cue) => ({
+  ...(pid !== undefined ? { pid } : {}),
+  ...(windowId !== undefined ? { windowId } : {}),
+});
+
+/** The part of a planned step that leaves this process. */
+function stepCue(step: CuaStepCue): CuaStepCue {
+  const { index, action, clickVariant, scrollDirection, element } = step;
+  const { target, targetSource, avoidRect, drop, dropMs, elsewhere, waitMs, ms } = step;
+  return {
+    index,
+    action,
+    ...(clickVariant ? { clickVariant } : {}),
+    ...(scrollDirection ? { scrollDirection } : {}),
+    ...(element ? { element } : {}),
+    ...(target ? { target, targetSource } : {}),
+    ...(avoidRect ? { avoidRect: { ...avoidRect } } : {}),
+    ...(drop ? { drop, dropMs } : {}),
+    ...(elsewhere ? { elsewhere } : {}),
+    ...(waitMs ? { waitMs } : {}),
+    ms,
+  };
+}
+
+const plain = (value: unknown): string =>
+  typeof value === "string" ? value.slice(0, MAX_NAME_CHARS).trim().toLowerCase() : "";
+
+/** What the accessibility row calls itself, in the driver's own order. */
+const rowName = (row: RecordValue): string =>
+  plain(row.label) || plain(row.title) || plain(row.description) || plain(row.placeholder);
+
+/** The call says where it acts, by token, pixel or name. */
+const addressed = (args: RecordValue): boolean =>
+  ["element_token", "x", "from_x", "role", "name"].some((key) => args[key] !== undefined);
+
+/** Which window a batch step acts in: its own, else the batch's, else the one
+ * an earlier step named. */
+const WINDOW_KEYS = ["pid", "window_id", "target", "app", "window"] as const;
+function windowKeys(args: RecordValue): RecordValue | undefined {
+  const own = WINDOW_KEYS.filter((key) => args[key] !== undefined);
+  return own.length ? Object.fromEntries(own.map((key) => [key, args[key]])) : undefined;
+}
+
+/** Stores bounded geometry, request identities and the short names controls go
+ * by. Names stay in this process; no event carries text, a label or a value. */
 export class CuaActivityTracker {
   private readonly windows = new Map<string, Geometry>();
   /** Windows retired by the last mutation, kept only to extend by a diff read. */
   private readonly carried = new Map<string, Geometry>();
   private desktop?: Geometry;
   private readonly pending = new Map<string, Pending>();
+  private readonly pace = new StepPace();
   private sequence = 0;
 
   constructor(
@@ -360,72 +451,41 @@ export class CuaActivityTracker {
     const args = record(params.arguments) ?? {};
     const name = params.name;
     const steps = name === "run_steps" ? batchSteps(args) : undefined;
-    const firstRaw = steps && Array.isArray(args.steps) ? record(args.steps[0]) : undefined;
-    // A wait, read or unresolved first action may change the window before
-    // the next control is used. Never announce a later landing in advance.
-    const first =
-      firstRaw && !firstRaw.wait_for ? batchSteps({ steps: [firstRaw] })?.[0] : undefined;
-    const onlyStep =
-      first && Array.isArray(args.steps) && args.steps.length === 1 ? first : undefined;
-    const tool = onlyStep?.name ?? name;
-    const classified = classify(tool, onlyStep?.args ?? args);
-    let subject = first?.args ?? args;
-    if (
-      first &&
-      !["pid", "window_id", "target", "app", "window"].some((key) => subject[key] !== undefined)
-    ) {
-      subject = { ...subject, pid: args.pid, window_id: args.window_id };
-    }
-    const identity = windowIdentity(subject);
-    const placeable =
-      !classified.capture &&
-      (name !== "run_steps" ||
-        (first &&
-          inputLane(first.name, subject) !== "read" &&
-          !["app", "window", "role", "name", "nth"].some((key) => subject[key] !== undefined)));
-    const element = placeable ? this.element(subject) : undefined;
-    const drag = (first?.name ?? name) === "drag";
-    let target = placeable
-      ? this.target(
-          subject,
-          drag ? subject.from_x : subject.x,
-          drag ? subject.from_y : subject.y,
-          element,
-        )
-      : undefined;
-    identity.pid ??= element?.pid;
-    identity.windowId ??= element?.windowId;
-    const skipCue = skipElementCue(tool, element?.disabled, element?.valueSettable);
-    const selecting = tool === "set_value" && element?.popUpButton === true;
-    const adjusting = tool === "set_value" && element?.kind === "slider";
-    const action = selecting ? "click" : classified.action;
-    const unplacedClick = action === "click" && element?.thinFrame;
-    if (skipCue || unplacedClick) target = undefined;
-    const avoidRect = skipCue || unplacedClick ? undefined : element?.avoidRect;
-    const frame = classified.capture ? undefined : this.frame(identity);
+    const plan = steps ? this.plan(args) : [];
+    // A wait, or a step the driver skips, comes before anything is touched.
+    // Never announce a later landing in advance.
+    const first = plan[0]?.index === 0 && !plan[0].waitMs ? plan[0] : undefined;
+    const direct = steps ? undefined : classify(name, args);
+    const cue: Cue =
+      first ?? (direct ? this.cue(name, args, !direct.capture) : { action: "working" });
+    // A batch of one is that one action, down to a capture it asks for.
+    const only = first && plan.length === 1 ? classify(first.name, first.args) : undefined;
+    const capture = (direct ?? only)?.capture ?? false;
+    const identity = first
+      ? { pid: first.pid, windowId: first.windowId }
+      : { ...windowIdentity(args), ...definedWindow(cue) };
+    const frame = capture ? undefined : this.frame(identity);
     const lineage = parseSessionLineage(record(params._meta)?.[SESSION_META_KEY]);
     const event: CuaActivityEvent = {
       id: `${this.prefix}:${++this.sequence}`,
-      ...classified,
-      action: skipCue ? "observe" : adjusting || unplacedClick ? "working" : action,
+      action: cue.action,
+      capture,
+      ...(cue.clickVariant ? { clickVariant: cue.clickVariant } : {}),
+      ...(cue.scrollDirection ? { scrollDirection: cue.scrollDirection } : {}),
       lane: inputLane(name, args),
       ...(lineage.length ? { sessionId: lineage[lineage.length - 1] } : {}),
       phase: "start",
       ...(identity.pid !== undefined ? { pid: identity.pid } : {}),
       ...(identity.windowId !== undefined ? { windowId: identity.windowId } : {}),
       ...(frame ? { window: { ...frame } } : {}),
-      ...(element && !skipCue ? { element: selecting ? "menu" : element.kind } : {}),
-      ...(target ? { target } : {}),
-      // A token names a row of the snapshot the driver still holds (a superseded
-      // token is refused), so its frame is where the action lands. A pixel is
-      // mapped through the latest read's screenshot geometry; every mutation
-      // drops that geometry, so it describes the window as the model saw it.
-      // Pointer input is later refined by the native cursor, when it reports.
-      ...(target ? { targetSource: element ? ("element" as const) : ("pixel" as const) } : {}),
-      ...(tool === "set_value" && !skipCue && element?.kind === "text" ? { valueWrite: true } : {}),
+      ...(cue.element ? { element: cue.element } : {}),
+      ...(!capture && cue.target ? { target: cue.target, targetSource: cue.targetSource } : {}),
       ...(steps ? { batch: { total: steps.length } } : {}),
-      ...(avoidRect ? { avoidRect: { ...avoidRect } } : {}),
+      ...(plan.length > (first ? 1 : 0) ? { steps: plan.map(stepCue) } : {}),
+      ...(plan.length > 1 && isStepDelay(args.delay_ms) ? { stepDelayMs: args.delay_ms } : {}),
+      ...(!capture && cue.avoidRect ? { avoidRect: { ...cue.avoidRect } } : {}),
     };
+    const subject = first?.args ?? args;
     const destination =
       event.action === "drag" && event.targetSource === "pixel" && frame && identity.windowId
         ? this.target(subject, subject.to_x, subject.to_y)
@@ -444,17 +504,98 @@ export class CuaActivityTracker {
         SHIFTING_TOOLS.has(name) ||
         (steps === undefined && name === "run_steps") ||
         (steps?.some((step) => SHIFTING_TOOLS.has(step.name)) ?? false),
+      work: workload(name, args),
     });
     return event;
   }
 
-  /** The driver has received this drag. Its commanded drop point comes from
-   * the same screenshot as the pickup; the page still verifies the drop. */
-  dispatchedDrag(id: string | number): CuaActivityEvent | undefined {
+  /** One call's gesture and place. A token names a row of the snapshot the
+   * driver still holds (a superseded token is refused), so its frame is where
+   * the action lands. A pixel is mapped through the latest read's screenshot
+   * geometry; every mutation drops that geometry, so it describes the window
+   * as the model saw it. */
+  private cue(tool: string, args: RecordValue, placeable: boolean): Cue {
+    const { action: classified, clickVariant, scrollDirection } = classify(tool, args);
+    const element = placeable ? (this.element(args) ?? this.named(args)) : undefined;
+    const drag = tool === "drag";
+    const identity = windowIdentity(args);
+    const skip = skipElementCue(tool, element?.disabled, element?.valueSettable);
+    const selecting = tool === "set_value" && element?.popUpButton === true;
+    const adjusting = tool === "set_value" && element?.kind === "slider";
+    const action = selecting ? "click" : classified;
+    const unplacedClick = action === "click" && element?.thinFrame === true;
+    const target =
+      placeable && !skip && !unplacedClick
+        ? this.target(args, drag ? args.from_x : args.x, drag ? args.from_y : args.y, element)
+        : undefined;
+    const pid = identity.pid ?? element?.pid;
+    const windowId = identity.windowId ?? element?.windowId;
+    return {
+      action: (skip
+        ? "observe"
+        : adjusting || unplacedClick
+          ? "working"
+          : action) as CuaStepCue["action"],
+      ...(clickVariant ? { clickVariant } : {}),
+      ...(scrollDirection ? { scrollDirection } : {}),
+      ...(pid !== undefined ? { pid } : {}),
+      ...(windowId !== undefined ? { windowId } : {}),
+      ...(element && !skip ? { element: selecting ? ("menu" as const) : element.kind } : {}),
+      ...(target
+        ? { target, targetSource: element ? ("element" as const) : ("pixel" as const) }
+        : {}),
+      ...(element?.avoidRect && !skip && !unplacedClick ? { avoidRect: element.avoidRect } : {}),
+    };
+  }
+
+  /** Every action of a batch, placed by what the model saw when it wrote it. */
+  private plan(batch: RecordValue): Array<Cue & CuaStepCue & { name: string; args: RecordValue }> {
+    let where = windowKeys(batch) ?? {};
+    /** The field the last step put the focus in, for text sent to no target. */
+    let field: Cue | undefined;
+    let shifted = false;
+    let home: Cue | undefined;
+    return plannedSteps(batch, (name) => inputLane(name, {}) === "read").map((step) => {
+      where = windowKeys(step.args) ?? where;
+      const args = { ...step.args, ...where };
+      let cue = this.cue(step.name, args, !shifted);
+      const writes = cue.action === "type" || cue.action === "key";
+      if (writes && field && !addressed(step.args)) {
+        const { element, target, targetSource, avoidRect } = field;
+        cue = { ...cue, element, target, targetSource, avoidRect };
+      }
+      // A key can move the focus; a button or a link does not take text.
+      const takesText =
+        cue.target && (!cue.element || cue.element === "text" || cue.element === "other");
+      field =
+        takesText && (cue.action === "click" || cue.action === "type") ? { ...cue } : undefined;
+      const drop =
+        cue.action === "drag" && cue.targetSource === "pixel"
+          ? this.target(args, args.to_x, args.to_y)
+          : undefined;
+      if (SHIFTING_TOOLS.has(step.name)) shifted = true;
+      home ??= cue;
+      const elsewhere = cue.pid !== home.pid || cue.windowId !== home.windowId;
+      return {
+        ...step,
+        ms: this.pace.ms(step, cue.pid),
+        args,
+        ...cue,
+        ...(drop ? { drop, dropMs: dragMs(args) } : {}),
+        ...(elsewhere ? { elsewhere: true as const } : {}),
+      };
+    });
+  }
+
+  /** The driver has received this call. A drag now heads for its drop point,
+   * which comes from the same screenshot as the pickup; the page still verifies
+   * the drop. */
+  dispatched(id: string | number): CuaActivityEvent | undefined {
     const key = rpcId(id);
     const pending = key && this.pending.get(key);
-    if (!pending || !pending.dragDestination || !pending.event.target || pending.event.visibility)
-      return;
+    if (!pending) return;
+    pending.sentAt ??= this.now();
+    if (!pending.dragDestination || !pending.event.target || pending.event.visibility) return;
     return {
       ...pending.dragDestination,
       id: pending.event.id,
@@ -474,6 +615,8 @@ export class CuaActivityTracker {
     this.pending.delete(key);
     const result = record(response.result);
     const failed = response.error !== undefined || result?.isError === true;
+    if (!failed && pending.work && pending.sentAt !== undefined)
+      this.pace.learn(pending.pid, pending.work, this.now() - pending.sentAt);
     if (failed || pending.event.action !== "observe" || pending.event.lane !== "read") {
       // A mutation can move a window or invalidate an element's placement. Require
       // another observed snapshot rather than inventing a path from old geometry.
@@ -490,6 +633,7 @@ export class CuaActivityTracker {
     // recovery read of that dialog. Its observed rows remain usable even
     // though the action failed. No geometry carries over the failed action.
     const content = record(result?.structuredContent);
+    const failedStep = pending.name === "run_steps" ? integer(content?.failed_step) : undefined;
     const observation = pending.name === "run_steps" ? record(content?.observation) : undefined;
     if (!failed || (response.error === undefined && observation?.ok === true))
       this.observe(pending, content);
@@ -499,6 +643,7 @@ export class CuaActivityTracker {
       phase: "end",
       capture: pending.event.capture,
       ...(failed ? { failed: true } : {}),
+      ...(failed && failedStep !== undefined ? { failedStep } : {}),
     };
   }
 
@@ -530,7 +675,7 @@ export class CuaActivityTracker {
     y: unknown,
     element?: ElementGeometry,
   ): CuaActivityEvent["target"] {
-    if (typeof args.element_token === "string")
+    if (typeof args.element_token === "string" || element)
       return element ? { x: element.x, y: element.y } : undefined;
     if (args.from_zoom === true) return;
     const explicit = record(args.target);
@@ -584,6 +729,35 @@ export class CuaActivityTracker {
       match = element;
     }
     return match;
+  }
+
+  /** The control a batch step names by role and label, when exactly one row of
+   * the windows read so far answers to it. The driver looks it up again itself;
+   * a screen nobody has read yet, or two candidates, leave the step unplaced. */
+  private named(args: RecordValue): ElementGeometry | undefined {
+    if (args.element_token !== undefined || (args.role === undefined && args.name === undefined))
+      return;
+    const { pid, windowId } = windowIdentity(args);
+    const app = plain(args.app);
+    const title = plain(args.window);
+    const role = roleKey(args.role);
+    const name = plain(args.name);
+    const now = this.now();
+    const rows: ElementGeometry[] = [];
+    for (const item of this.windows.values()) {
+      if (pid !== undefined && item.pid !== pid) continue;
+      if (windowId !== undefined && item.windowId !== windowId) continue;
+      if ((app && item.app !== app) || (title && !item.title?.includes(title))) continue;
+      for (const row of item.tokens.values()) {
+        const same =
+          !role || row.role === role || (row.kind === "text" && cuaElementKind(role) === "text");
+        if (same && this.fresh(row, now)) rows.push(row);
+      }
+    }
+    const exact = name ? rows.filter((row) => row.name === name) : rows;
+    const matches = exact.length ? exact : rows.filter((row) => row.name.includes(name));
+    const nth = integer(args.nth);
+    return nth !== undefined ? matches[nth] : matches.length === 1 ? matches[0] : undefined;
   }
 
   /** The previous snapshot's tokens, renamed into `snapshotId`, when `value` is
@@ -669,7 +843,15 @@ export class CuaActivityTracker {
     this.carried.delete(key);
     if (value.pid !== pid || value.window_id !== windowId) return;
     const snapshotId = typeof value.snapshot_id === "string" ? value.snapshot_id : undefined;
-    const geometry: Geometry = { pid, windowId, at: this.now(), snapshotId, tokens: new Map() };
+    const geometry: Geometry = {
+      pid,
+      windowId,
+      at: this.now(),
+      snapshotId,
+      app: plain(value.app_name) || previous?.app,
+      title: plain(value.window_title) || previous?.title,
+      tokens: new Map(),
+    };
     const elements = Array.isArray(value.elements)
       ? value.elements.slice(0, MAX_TOKENS_PER_WINDOW).map(record).filter(Boolean)
       : [];
@@ -761,6 +943,8 @@ export class CuaActivityTracker {
           height: inputFrame.h,
         }),
         kind: cuaElementKind(element.role),
+        role: roleKey(element.role),
+        name: rowName(element),
         ...(isPopUpButton(element.role) ? { popUpButton: true } : {}),
         ...(element.enabled === false ? { disabled: true } : {}),
         ...(typeof element.value_settable === "boolean"

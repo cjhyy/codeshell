@@ -93,7 +93,6 @@ function box(rect: MimiCompanionRect): React.CSSProperties {
 /** Draws overlays with transform/opacity only; never intercepts the pointer. */
 export function WorkStateLayer(props: {
   state: MimiCompanionState;
-  lockRef?: React.Ref<HTMLDivElement>;
   extra?: readonly WorkOverlay[];
   highlights?: boolean;
   approaching?: boolean;
@@ -115,8 +114,6 @@ export function WorkStateLayer(props: {
         <div
           key={overlay.id}
           className={`mimi-work__${overlay.kind}`}
-          ref={overlay.kind === "lock-on" ? props.lockRef : undefined}
-          data-activity-id={overlay.kind === "lock-on" ? props.state.activity.id : undefined}
           data-tone={overlay.tone}
           style={
             overlay.rect

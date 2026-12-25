@@ -1,20 +1,8 @@
-import {
-  COMPANION_CELL,
-  companionWidth,
-  type MimiCompanionState,
-} from "../../../shared/mimi-companion";
+import { COMPANION_CELL } from "../../../shared/mimi-companion";
+import type { SpriteAct, SpriteSheet } from "./sprite-act";
 
-/** Moves a character pack can add on top of the base atlas. Each is bound to
- * a surface the stage model put the character on (see stage-model). */
-export const PACK_MOVES = [
-  "sit-type",
-  "kick",
-  "poke",
-  "lie-wait",
-  "typing",
-  "scroll",
-  "drag",
-] as const;
+/** Moves a character pack can add on top of the base atlas. */
+export const PACK_MOVES = ["sit-type", "kick", "poke", "lie-wait"] as const;
 export type PackMoveName = (typeof PACK_MOVES)[number];
 
 export interface PackMove {
@@ -77,61 +65,23 @@ export function parseCharacterPack(raw: unknown): CharacterPack {
   return { ...pack, moves };
 }
 
-/** The pack move for the current surface and action, if the pack has it.
- * Walking and floating placements keep the base atlas. */
-export function packMove(
-  pack: CharacterPack,
-  state: MimiCompanionState,
-  cueActive: boolean,
-  moving: "left" | "right" | null,
-): PackMoveName | undefined {
-  if (moving) return;
-  // Between actions on a window's top edge, lie along it and wait.
-  if (!cueActive)
-    return state.perch === "title-bar" && pack.moves["lie-wait"] ? "lie-wait" : undefined;
-  const action = state.activity.action;
-  if (
-    pack.moves.typing &&
-    (action === "type" || action === "key" || (action === "click" && state.element === "text"))
-  )
-    return "typing";
-  if ((action === "scroll" || action === "drag") && pack.moves[action]) return action;
-  let move: PackMoveName | undefined;
-  if (state.perch === "on-field" && (action === "type" || action === "key" || action === "click"))
-    move = "sit-type";
-  else if (state.perch === "on-baseline" && action === "click")
-    move = state.element === "link" ? "poke" : "kick";
-  else if (state.perch === "title-bar" && action === "observe") move = "lie-wait";
-  return move && pack.moves[move] ? move : undefined;
-}
-
-/** True when the target is left of the character's centre. */
-export function packFacesLeft(state: MimiCompanionState): boolean {
-  if (!state.target) return false;
-  return state.target.x < state.position.x + companionWidth(state.size) / 2;
-}
-
-/** Background and transform that draw `frame` of `move` with its feet on the
- * base atlas's feet line, scaled about that line. */
-export function packFrameStyle(
-  pack: CharacterPack,
-  move: PackMove,
-  frame: number,
-  facesLeft: boolean,
-) {
-  const { height, feetY: baseFeet } = COMPANION_CELL;
-  const column = Math.min(frame, move.frames - 1);
-  const flip = move.facing === "right" && facesLeft ? -1 : 1;
-  const shift = (((baseFeet - move.feetY) * move.scale) / height) * 100;
-  return {
-    backgroundSize: `${pack.columns * 100}% ${pack.rows * 100}%`,
-    backgroundPosition: `${(column / Math.max(1, pack.columns - 1)) * 100}% ${(move.row / Math.max(1, pack.rows - 1)) * 100}%`,
-    transformOrigin: `50% ${(baseFeet / height) * 100}%`,
-    transform: `translateY(${shift}%) scale(${flip * move.scale}, ${move.scale})`,
-  };
-}
-
-/** One-shot cue length: every frame plus a short hold on the last. */
-export function packCueMs(move: PackMove): number | undefined {
-  return move.loop ? undefined : move.frames * move.frameMs + 200;
+/** A pack's moves as acts, with the floor and size each of its rows needs. */
+export function packActs(pack: CharacterPack): {
+  sheet: SpriteSheet;
+  acts: Record<string, SpriteAct>;
+} {
+  const acts: Record<string, SpriteAct> = {};
+  const drawn: Record<number, { scale: number; feetY: number }> = {};
+  for (const [name, move] of Object.entries(pack.moves)) {
+    drawn[move.row] = { scale: move.scale, feetY: move.feetY };
+    acts[name] = {
+      performer: true,
+      cells: Array.from({ length: move.frames }, (_, column) => [move.row, column, move.frameMs]),
+      ...(move.loop ? { loop: true as const } : {}),
+      ...(move.contact === undefined ? {} : { contact: move.contact }),
+      ...(move.facing === "right" ? { facing: "right" as const } : {}),
+    };
+  }
+  const { columns, rows } = pack;
+  return { sheet: { columns, rows, feetY: COMPANION_CELL.feetY, drawn }, acts };
 }

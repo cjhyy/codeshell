@@ -102,6 +102,8 @@ export function PoseActor(props: CharacterActorProps) {
   callbacks.current = { onReady, onError, onContact };
   // A new pose, or the same pose for a new action, is a new beat.
   const beat = `${name ?? "sprite"}:${cueActive ? state.activity.id : "rest"}`;
+  const owner = useRef(state.activity.id);
+  owner.current = state.activity.id;
 
   useEffect(() => {
     if (!poses) return;
@@ -111,6 +113,8 @@ export function PoseActor(props: CharacterActorProps) {
     const images = urls.map((url) => {
       const image = new Image();
       image.onload = () => {
+        // Else it is decoded at its first appearance, in the middle of a move.
+        void image.decode?.().catch(() => {});
         if (--pending === 0 && !failed) callbacks.current.onReady();
       };
       image.onerror = () => {
@@ -133,7 +137,7 @@ export function PoseActor(props: CharacterActorProps) {
     const id = beat;
     const contact = window.setTimeout(
       () => {
-        callbacks.current.onContact?.();
+        callbacks.current.onContact?.(owner.current);
         setSfx({ id, text });
       },
       reducedMotion ? 0 : CONTACT_MS,

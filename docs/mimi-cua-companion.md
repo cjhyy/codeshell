@@ -22,8 +22,9 @@ Command/Ctrl+Shift+Escape while running. Stop or timeout rejects pending and new
 requests, kills only its own input daemon, and makes that fixture instance
 unusable until reopened. Cancellation and timeout have isolated process-mock
 tests; this revision has not been rerun against the user's desktop. It sends
-complete field strings without artificial character delays. Animation must
-follow normal input speed, never slow real work to extend a gesture.
+complete field strings without artificial character delays. Animation follows
+the speed of the input. The two short waits it does add are listed under "A
+batch on stage" below.
 
 ## Interaction contract
 
@@ -37,9 +38,11 @@ follow normal input speed, never slow real work to extend a gesture.
   bubble does while it is open for typing.
 - The context menu can resume following CUA actions after manual placement,
   switch Mimi to docked mode, or close Mimi.
-- Idle is still. Text input follows the real operation with a short completion
-  tail; consecutive key input retains its animation phase. Reduced-motion mode
-  suppresses gesture playback and movement easing.
+- Between operations she is never frozen: she stands, looks to where the batch
+  goes next, and passes the time with small acts of her own; after four quiet
+  minutes she naps. Text input follows the real operation with a short
+  completion tail. Reduced-motion mode suppresses gesture playback, these acts
+  and movement easing.
 - Her drawn outline accepts pointer interaction, her head included, while she
   rests, works or walks; only while a striking pose sits on the control being
   clicked does she pass input through. The rest of the transparent surface,
@@ -56,13 +59,17 @@ follow normal input speed, never slow real work to extend a gesture.
 
 - **Start targets.** An element token or a pixel of the latest read's
   screenshot (same `capture_id`, no mutation since) gives the landing point when
-  the action starts (`targetSource` `element` / `pixel`). A `run_steps` batch
-  uses the first step's own observed target and reports its step count. A
-  leading read, wait, or unresolved locator leaves the batch unplaced. The
+  the action starts (`targetSource` `element` / `pixel`). Every step of a
+  `run_steps` batch gets its own target this way. A control the step names by
+  role or label has one when exactly one control in the windows read so far
+  answers to it; otherwise the character stays where she is and never walks to
+  a guessed place. The
   native cursor can refine individual pointer calls when the driver reports it.
-  For a click or a whole-field write, a painted control outline lets input
-  proceed while Mimi completes her approach. Keystrokes and drags use their
-  own gesture cue.
+- **Input waits for her.** A click, key, drag or text entry with a target goes
+  out once she stands there and begins the gesture, after 900 ms at the latest.
+  Until 2026-12-25 a click left as soon as the control was outlined, so the page
+  changed before she had touched it. A scroll waits at most 120 ms. Nothing
+  waits when she is hidden, held, or highlights are off.
 - **Captures.** Window-scoped reads (`get_window_state`, the batch's
   `observe`) never hide the character: a window screenshot cannot contain it.
   Desktop captures and opaque calls still do, by making the shown window
@@ -113,7 +120,12 @@ follow normal input speed, never slow real work to extend a gesture.
   seeded choice among equivalent atoms) → `companion-compositor.ts` (one root
   and one pose transform per frame, particles capped at 24). Atoms and rules
   are data in `motion-profile.ts`; `useCompanionMotion.ts` wires them into
-  the window. The main process no longer times gestures.
+  the window. The main process times nothing but the steps of a batch.
+- **Acts.** `character-acting.ts` lists what a sprite character can do (cells,
+  how long each is held, the contact cell) and which acts suit a click, a link,
+  a field, a scroll and so on. `acting.ts` never picks the act that was seen
+  last, and decides what she does between operations. `SpriteActor.tsx` plays
+  them; `sprite-act.ts` stretches or shortens an act to the time there is.
 - The work-state layer highlights the target control during input. A held
   action shows a steady amber window outline and a short waiting message.
   A covered window has a background card. Routine input does not animate
@@ -123,6 +135,45 @@ follow normal input speed, never slow real work to extend a gesture.
   rules (advanced, JSON diff with check / save and preview / restore).
 - **Bench**: `npx electron scripts/bench-companion-motion.mjs` after
   `bun run build` (offscreen; `--shots <dir>` saves frames).
+
+## A batch on stage (2026-12-25)
+
+`run_steps` is one driver call. It stays one call: splitting it would cost a
+round trip per step. The driver reports nothing until the whole batch is done,
+so the character follows the request itself.
+
+- `batch-plan.ts` turns the steps into a list of actions with their targets and
+  estimated durations; text, labels and values are left out. The start event
+  carries this list.
+- `step-timeline.ts` sets when she leaves for each step, so that she touches the
+  control when the driver does. `companion-choreographer.ts` plays the list, and
+  each step is an ordinary activity (`<operation>#<position>`) for the renderer.
+  She travels, acts and leaves for the next control without returning to rest.
+- The end of the call has the last word. If it comes early she hurries through
+  the remaining steps, and on a failure she turns back to the step that failed.
+- `StepPace` corrects the durations. The driver takes about 190 ms per step on a
+  page that changes at once, 350 ms in a native window and 700 ms where nothing
+  changes. Every finished call adjusts the estimate for that application, so
+  only the first batch in an application can be visibly out of step.
+
+What it costs:
+
+- A batch whose caller set no `delay_ms` gets 300 ms between its steps, and only
+  while she is on stage. A `delay_ms` from the model is never changed.
+- The first step of a batch, or a single action, waits until she is there. Such
+  a trip takes at most 0.48 s, and the wait ends after 0.9 s in any case.
+
+`move_cursor` needs the driver's cursor overlay, which CodeShell turns off, so
+the driver would refuse it and stop the batch. The proxy takes it out: she goes
+there herself, and the model is told that the application saw no pointer
+movement.
+
+Checks on 2026-12-25, with the stock 0.73.7 driver, a disposable web form and
+the character rendered offscreen: 20 of 20 inputs found her at the control
+playing the matching act. Her act began a median of 81 ms from the moment the
+page received the input. The largest difference was 0.61 s in the first batch,
+0.27 s in the second and 0.14 s from the third call on. Not yet checked: a live
+model on the installed application with other windows in front.
 
 ## Local trial
 
@@ -306,9 +357,11 @@ Open issues as recorded on 2026-12-03 follow for historical context.
 The driver remains the only input authority. Its stdio proxy enforces the
 host-owned input gate at dispatch time: a refused call never reaches the driver
 and returns `computer_input_refused`. Accepted bytes pass unchanged apart from
-CodeShell's own Session `_meta` key. A targeted input waits up to 180 ms
-for the overlay to paint its cue before the proxy forwards it. Screen captures
-use the same time limit to let the character hide. Other activity metadata
+CodeShell's own Session `_meta` key, the two changes to a batch described
+under "A batch on stage" and the typing delay in `paced-typing.ts`. A targeted
+input waits for the character before the proxy forwards it (see "Input waits for
+her"). Screen captures wait up to 180 ms for the character to hide. Other
+activity metadata
 travels over the authenticated private Unix socket after forwarding. Typed text,
 scripts, image bytes and application contents never reach the renderer, and
 presentation failures never retry a computer action.
@@ -401,7 +454,7 @@ or visual acceptance result.
 | ------------------ | ----------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
 | Position authority | Window-scoped operations can move a virtual cursor without moving the human's OS pointer. | Never derive an operation target from the human pointer. Unknown targets leave the pet in place.                                 |
 | Execution timing   | The driver can await cursor arrival before input and supplies semantic begin/end events.  | The MCP observer sees request/response boundaries, not resolved input stages. Strict synchronization needs an additional bridge. |
-| Appearance         | The default 42-point theme is authored in dotLottie and compiled into a bounded artifact. | Keep the full character renderer and its sprite renderer; use a separate exact action hotspot.                             |
+| Appearance         | The default 42-point theme is authored in dotLottie and compiled into a bounded artifact. | Keep the full character renderer and its sprite renderer; use a separate exact action hotspot.                                   |
 | Playback           | Native actions distinguish one-shot, held and loop playback, with end transitions.        | The current brief cues are an experiment. Authored gestures should follow the corresponding action lifecycle.                    |
 | Human interaction  | The native overlay passes mouse input through.                                            | The pet adds explicit drag/chat priority and must remain interactive.                                                            |
 | Multiple displays  | The pinned macOS overlay draws on `NSScreen.mainScreen`.                                  | Keep independent per-display placement and actual window-origin conversion; do not copy this limitation.                         |

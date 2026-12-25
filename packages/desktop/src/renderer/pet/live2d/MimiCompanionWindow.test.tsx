@@ -682,71 +682,94 @@ function frameClock(reducedMotion = false) {
   return { step, painted, frames };
 }
 
-test.each([
-  ["click", undefined, true],
-  ["type", true, true],
-  ["type", undefined, false],
-] as const)(
-  "a painted outline for %s (valueWrite %s) releases input early: %s",
-  async (action, valueWrite, early) => {
-    const { step, painted } = frameClock();
+/** Frames, timers and the clock move together. */
+function stageClock() {
+  const { step, painted } = frameClock();
+  // The mini DOM lacks the two members the drawn effects need.
+  const create = document.createElement.bind(document);
+  replace(document, "createElement", (tag: string) => {
+    const node = create(tag);
+    replace(node, "dataset", {});
+    replace(node, "remove", () => node.parentNode?.removeChild(node));
+    return node;
+  });
+  let id = 0;
+  const timers = new Map<number, { at: number; run: () => void }>();
+  replace(window, "setTimeout", (run: () => void, ms = 0) => {
+    timers.set(++id, { at: performance.now() + ms, run });
+    return id;
+  });
+  replace(window, "clearTimeout", (timer: number) => timers.delete(timer));
+  const sprite = () =>
+    elements(container).find((node) => props(node).className === "mimi-companion__sprite");
+  const shown: string[] = [];
+  const pass = async (ms: number) => {
+    const end = performance.now() + ms;
+    while (performance.now() < end) {
+      await step();
+      for (const [timer, { at, run }] of [...timers])
+        if (at <= performance.now() && timers.delete(timer)) await act(async () => run());
+      shown.push(props(sprite())["data-animation"]);
+    }
+  };
+  const at = () => {
+    const character = elements(container).find((node) => props(node)["data-segment"])!;
+    const match = /translate3d\(([-\d.]+)px, ([-\d.]+)px/.exec(character.style.transform)!;
+    return { x: Number(match[1]), y: Number(match[2]) };
+  };
+  const balls = () => elements(container).filter((node) => node.className === "mimi-ball");
+  return { pass, painted, shown, at, balls };
+}
+
+/** A control across the window from where she stands. */
+const acrossTheWindow = (id: string, action: "click" | "type" | "key"): MimiCompanionState => ({
+  ...state,
+  position: { x: 780, y: 210 },
+  target: { x: 910, y: 280 },
+  stage: { element: { x: 880, y: 265, width: 60, height: 30 } },
+  activity: { id, action, phase: "start", startedAt: Date.now() },
+});
+const onStage = () =>
+  elements(container).find((node) => props(node)["data-segment"] !== undefined)!;
+
+test.each(["click", "type", "key"] as const)(
+  "the input of a %s waits until she is there to do it",
+  async (action) => {
+    const { pass, painted, at } = stageClock();
     await mount();
-    const input: MimiCompanionState = {
-      ...state,
-      position: { x: 980, y: 210 },
-      target: { x: 1110, y: 280 },
-      stage: { element: { x: 1080, y: 265, width: 60, height: 30 } },
-      activity: { id: "known-target", action, valueWrite, phase: "start", startedAt: Date.now() },
-    };
+    const input = acrossTheWindow("known-target", action);
     await act(async () => receiveState(input));
-    await step();
+    await pass(200);
     expect(painted).toEqual([]);
-    await step();
-    expect(painted).toEqual(early ? ["known-target"] : []);
-    const character = elements(container).find((node) => props(node)["data-segment"] === "travel");
-    expect(character).toBeDefined();
-    expect(props(character)["data-gesture-id"]).toBeUndefined();
-    await step();
-    expect(painted).toEqual(early ? ["known-target"] : []);
+    expect(props(onStage())["data-segment"]).toBe("travel");
+    // She hurries, for the model is waiting too.
+    await pass(350);
+    expect(painted).toEqual(["known-target"]);
+    expect(props(onStage())["data-gesture-id"]).toBe("known-target");
+    expect(Math.abs(at().x - input.position.x)).toBeLessThan(9);
   },
 );
 
-test("a moving field must paint at its new location before a whole-value write is released", async () => {
-  const { step, painted } = frameClock();
+test("a field that moves takes her along before its input is released", async () => {
+  const { pass, painted, at } = stageClock();
   await mount();
-  const input: MimiCompanionState = {
-    ...state,
-    position: { x: 980, y: 210 },
-    target: { x: 1110, y: 280 },
-    stage: { element: { x: 1080, y: 265, width: 60, height: 30 } },
-    activity: {
-      id: "moving-field",
-      action: "type",
-      valueWrite: true,
-      phase: "start",
-      startedAt: Date.now(),
-    },
-  };
+  const input = acrossTheWindow("moving-field", "type");
   await act(async () => receiveState(input));
-  await step();
+  await pass(130);
   const moved = {
     ...input,
-    target: { x: 1010, y: 280 },
-    stage: { element: { x: 980, y: 265, width: 60, height: 30 } },
+    position: { x: 380, y: 210 },
+    target: { x: 510, y: 280 },
+    stage: { element: { x: 480, y: 265, width: 60, height: 30 } },
   };
   await act(async () => receiveState(moved));
-  await step();
+  await pass(130);
   expect(painted).toEqual([]);
   // An incidental host update with identical coordinates does not restart the wait.
-  await act(async () =>
-    receiveState({
-      ...moved,
-      target: { ...moved.target },
-      stage: { element: { ...moved.stage.element } },
-    }),
-  );
-  await step();
+  await act(async () => receiveState({ ...moved, target: { ...moved.target } }));
+  await pass(600);
   expect(painted).toEqual(["moving-field"]);
+  expect(Math.abs(at().x - moved.position.x)).toBeLessThan(9);
 });
 
 test.each([
@@ -781,8 +804,219 @@ test.each([
       }),
     );
     expect(frames.size).toBeGreaterThan(0);
-    await step();
-    await step();
+    for (let i = 0; i < 6 && !painted.length; i++) await step();
     expect(painted).toEqual(["next"]);
   },
 );
+
+test("the keyboard is added only for a character whose own typing has none", async () => {
+  await mount();
+  const keyboards = async (appearance: MimiCompanionState["appearance"]) => {
+    const activity = { id: appearance, action: "type", phase: "start", startedAt: Date.now() };
+    await act(async () => receiveState({ ...state, appearance, activity } as MimiCompanionState));
+    return elements(container).filter((node) => props(node).className === "mimi-keyboard").length;
+  };
+  expect(await keyboards("mimi-sprite")).toBe(1);
+  expect(await keyboards("maki-sprite")).toBe(1);
+  expect(await keyboards("ikun-sprite")).toBe(0);
+});
+
+test("a pose is decoded before its first appearance, and may fail to be", async () => {
+  const decoded: string[] = [];
+  class Picture {
+    src = "";
+    onload?: () => void;
+    decode() {
+      decoded.push(this.src);
+      return Promise.reject(new Error("no memory"));
+    }
+  }
+  const pictures: Picture[] = [];
+  replace(globalThis, "Image", function () {
+    const picture = new Picture();
+    pictures.push(picture);
+    return picture;
+  });
+  let ready = 0;
+  container = document.createElement("div");
+  root = createRoot(container);
+  await act(async () =>
+    root!.render(
+      <PoseActor
+        state={{ ...state, appearance: "maki-sprite" }}
+        reducedMotion={false}
+        moving={null}
+        cueActive={false}
+        onReady={() => ready++}
+        onError={() => {}}
+      />,
+    ),
+  );
+  expect(pictures.length).toBeGreaterThan(5);
+  expect(decoded).toEqual([]);
+  await act(async () => {
+    for (const picture of pictures) picture.onload?.();
+    await flushMicrotasks();
+  });
+  expect(decoded).toEqual(pictures.map(({ src }) => src));
+  expect(ready).toBe(1);
+});
+
+describe("a batch on stage", () => {
+  const batchStep = (
+    id: string,
+    x: number,
+    tempo: NonNullable<MimiCompanionState["activity"]["tempo"]>,
+    action: MimiCompanionState["activity"]["action"] = "click",
+  ): MimiCompanionState => ({
+    ...state,
+    appearance: "ikun-sprite",
+    position: { x, y: 300 },
+    target: { x: x + 164, y: 460 },
+    element: action === "type" ? "text" : "button",
+    stage: { element: { x: x + 140, y: 445, width: 96, height: 30 } },
+    activity: { id, action, tempo, phase: "start", startedAt: Date.now() },
+  });
+  const runs = (shown: string[]) => shown.filter((name, index) => name !== shown[index - 1]);
+  const GESTURES = ["kick", "press", "shoot"];
+  const TRIPS = ["run-left", "run-right", "leap"];
+
+  test("she goes to every step, acts on it, and never stands still in between", async () => {
+    const { pass, shown, at } = stageClock();
+    await mount();
+    await act(async () => receiveState(batchStep("op", 200, { contactMs: 95, performMs: 225 })));
+    await pass(330);
+    expect(at().x).toBeCloseTo(200, 0);
+    const pace = { arriveMs: 200, contactMs: 200, performMs: 330 };
+    await act(async () => receiveState(batchStep("op#1", 520, pace)));
+    await pass(530);
+    expect(at().x).toBeCloseTo(520, 0);
+    await act(async () => receiveState(batchStep("op#2", 200, pace)));
+    await pass(530);
+    await act(async () =>
+      receiveState(batchStep("op#3", 500, { arriveMs: 200, contactMs: 95 }, "type")),
+    );
+    await pass(900);
+    const acts = runs(shown);
+    const gestures = acts.filter((name) => GESTURES.includes(name));
+    expect(gestures).toHaveLength(3);
+    expect(gestures[0]).not.toBe(gestures[1]);
+    expect(gestures[1]).not.toBe(gestures[2]);
+    expect(acts.filter((name) => TRIPS.includes(name)).length).toBeGreaterThanOrEqual(4);
+    expect(acts.at(-1)).toBe("typing");
+    // From the first step on, every frame belongs to a trip or a gesture.
+    const first = shown.findIndex((name) => TRIPS.includes(name));
+    const between = shown.slice(first).filter((name) => ["stand", "look"].includes(name));
+    expect(between.length / shown.length).toBeLessThan(0.05);
+  });
+
+  test("straight up or down she keeps facing the control", async () => {
+    const { pass, shown } = stageClock();
+    await mount();
+    const facing = () =>
+      /scale\((-?)/.exec(
+        props(elements(container).find((node) => props(node)["data-animation"])).style.transform,
+      )![1]
+        ? "left"
+        : "right";
+    await act(async () => receiveState(batchStep("op", 400, { contactMs: 95, performMs: 200 })));
+    await pass(330);
+    for (const [index, x] of [380, 700].entries()) {
+      const below = batchStep(`op#${index + 1}`, 400, { arriveMs: 200, contactMs: 200 });
+      below.position = { x: 400, y: index ? 100 : 420 };
+      below.target = { x, y: below.position.y + 150 };
+      await act(async () => receiveState(below));
+      await pass(100);
+      expect([shown.at(-1), facing()]).toEqual(["leap", index ? "right" : "left"]);
+      await pass(500);
+    }
+  });
+
+  test("a thrown ball reaches the control on the beat and comes back to her", async () => {
+    const { pass, shown, balls } = stageClock();
+    await mount();
+    const centre = () => {
+      const [ball] = balls();
+      if (!ball) return undefined;
+      const match = /translate3d\(([-\d.]+)px, ([-\d.]+)px/.exec(ball.style.transform)!;
+      const radius = Number.parseFloat(ball.style.width) / 2;
+      return { x: Number(match[1]) + radius, y: Number(match[2]) + radius };
+    };
+    const impacts = () =>
+      elements(container).filter((node) => props(node).className === "mimi-impact").length;
+    // Far out of reach of her hand and foot, so the ball has to do it.
+    const far = batchStep("op", 200, { contactMs: 260 });
+    far.target = { x: 520, y: 460 };
+    await act(async () => receiveState(far));
+    const path: Array<{ x: number; y: number }> = [];
+    let atImpact: { x: number; y: number } | undefined;
+    for (let frame = 0; frame < 70; frame++) {
+      await pass(1);
+      const now = centre();
+      if (now) path.push(now);
+      if (!atImpact && impacts()) atImpact = now;
+    }
+    expect(shown.some((name) => name === "kick" || name === "shoot")).toBe(true);
+    expect(path.length).toBeGreaterThan(15);
+    expect(Math.hypot(atImpact!.x - 520, atImpact!.y - 460)).toBeLessThan(40);
+    // One smooth flight: no jumps, one ball, and none left behind.
+    const jumps = path.slice(1).map((p, i) => Math.hypot(p.x - path[i]!.x, p.y - path[i]!.y));
+    expect(Math.max(...jumps)).toBeLessThan(70);
+    expect(path.at(-1)!.x).toBeLessThan(400);
+    expect(balls()).toHaveLength(0);
+  });
+
+  test("a stop takes the ball out of the air", async () => {
+    const { pass, balls } = stageClock();
+    await mount();
+    const far = batchStep("op", 200, { contactMs: 260 });
+    far.target = { x: 520, y: 460 };
+    await act(async () => receiveState(far));
+    for (let frame = 0; frame < 70 && !balls().length; frame++) await pass(1);
+    expect(balls()).toHaveLength(1);
+    await act(async () => receiveState({ ...far, control: { stopped: true, notice: "" } as any }));
+    await pass(34);
+    expect(balls()).toHaveLength(0);
+  });
+
+  test("a batch and a single click both start when she is there", async () => {
+    const { pass, painted } = stageClock();
+    await mount();
+    await act(async () => receiveState(batchStep("batch", 100, { contactMs: 95 })));
+    await pass(50);
+    expect(painted).toEqual([]);
+    await pass(300);
+    expect(painted).toEqual(["batch"]);
+    const single = batchStep("single", 600, { contactMs: 95 });
+    delete single.activity.tempo;
+    await act(async () => receiveState(single));
+    await pass(50);
+    expect(painted).toEqual(["batch"]);
+    await pass(500);
+    expect(painted).toEqual(["batch", "single"]);
+  });
+
+  test("she walks off a field she covers when the batch leaves her the time", async () => {
+    const { pass, at } = stageClock();
+    await mount();
+    await act(async () => receiveState(batchStep("op", 200, { contactMs: 95, performMs: 225 })));
+    await pass(560);
+    const covered = {
+      ...batchStep("op#1", 320, { arriveMs: 300, contactMs: 200 }, "type"),
+      avoidInput: true,
+      stage: { element: { x: 180, y: 440, width: 300, height: 30 } },
+    };
+    await act(async () => receiveState(covered));
+    await pass(34);
+    expect(at().x).toBeLessThan(260);
+    await pass(400);
+    expect(at().x).toBeCloseTo(320, 0);
+    // Without a pace of its own the input may be there already: out of its way.
+    const single = { ...covered, position: { x: 480, y: 300 } };
+    single.activity = { ...covered.activity, id: "single" };
+    delete single.activity.tempo;
+    await act(async () => receiveState(single));
+    await pass(34);
+    expect(at().x).toBeCloseTo(480, 0);
+  });
+});

@@ -1,12 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { MimiCompanionState } from "../../../shared/mimi-companion";
 import { companionActionLabel, companionYields } from "./companion-pose";
-import {
-  COMPLETE_CUE_MS,
-  companionCueDuration,
-  ERROR_CUE_MS,
-  spriteAnimation,
-} from "./sprite-animation";
+import { COMPLETE_CUE_MS, companionCueDuration, ERROR_CUE_MS } from "./sprite-animation";
 import { effectAction, SPRITE_EFFECTS, type EffectSet } from "./character-renderer";
 import {
   compose,
@@ -47,28 +42,9 @@ const state: MimiCompanionState = {
 };
 
 describe("companion action presentation", () => {
-  test("retains a completed gesture until the host clears its dwell", () => {
-    const ended = { ...state, activity: { ...state.activity, phase: "end" as const } };
-    expect(spriteAnimation(ended, null)).toBe("waving");
-    const idle = { ...ended, activity: { ...ended.activity, action: "idle" as const } };
-    expect(spriteAnimation(idle, null)).toBe("idle");
-  });
-
-  test("human dragging takes priority and suppressed cues return to idle", () => {
-    expect(spriteAnimation(state, "left")).toBe("left");
-    expect(spriteAnimation(state, "right")).toBe("right");
-    expect(spriteAnimation(state, null)).toBe("waving");
-    expect(
-      spriteAnimation({ ...state, activity: { ...state.activity, action: "error" } }, "left"),
-    ).toBe("left");
-    expect(spriteAnimation(state, null, false)).toBe("idle");
-    expect(
-      spriteAnimation({ ...state, activity: { ...state.activity, action: "key" } }, null),
-    ).toBe("typing");
-    expect(
-      spriteAnimation({ ...state, activity: { ...state.activity, action: "drag" } }, null),
-    ).toBe("running");
-    expect(companionCueDuration(state)).toBe(400);
+  test("a cue leaves room for any gesture the character may pick", () => {
+    // Mimi reaches a far target with a paw (420 ms) or a poke (480 ms).
+    expect(companionCueDuration(state)).toBe(600);
     // A finished run is held long enough to read, within the host's dwell.
     expect(
       companionCueDuration({ ...state, activity: { ...state.activity, action: "complete" } }),
@@ -76,6 +52,9 @@ describe("companion action presentation", () => {
     expect(
       companionCueDuration({ ...state, activity: { ...state.activity, action: "error" } }),
     ).toBe(ERROR_CUE_MS);
+    expect(
+      companionCueDuration({ ...state, activity: { ...state.activity, action: "idle" } }),
+    ).toBe(0);
   });
 
   test("an appearance degrades missing actions through its fallbacks, then to idle", () => {
@@ -92,14 +71,9 @@ describe("companion action presentation", () => {
     expect(effectAction({ ...partial, fallback: { key: "working", working: "key" } }, "key")).toBe(
       "idle",
     );
-    expect(
-      spriteAnimation({ ...state, activity: { ...state.activity, action: "complete" } }, null),
-    ).toBe("jumping");
   });
 
-  test("a click lands as a tap on controls and as settling in to type on a field", () => {
-    expect(spriteAnimation({ ...state, element: "button" }, null)).toBe("waving");
-    expect(spriteAnimation({ ...state, element: "text" }, null)).toBe("typing");
+  test("a click is named after the control it lands on", () => {
     expect(companionActionLabel({ ...state, element: "text" })).toBe("点进输入框");
     expect(companionActionLabel({ ...state, element: "link" })).toBe("打开链接");
     expect(companionActionLabel({ ...state, element: "other" })).toBe("点击");
@@ -434,21 +408,98 @@ describe("director timeline", () => {
     const { send, at } = setup();
     const travel = send(click("a", 400));
     expect(travel.kind).toBe("travel");
-    expect(travel.durationMs).toBe(300); // 400 × 0.75 ms/point
-    expect(travel.beats.find((b) => b.name === "land")!.atMs).toBe(300);
-    expect(at(1_299).kind).toBe("travel");
-    const perform = at(1_300);
+    expect(travel.durationMs).toBe(240); // 400 × 0.75 ms/point, and in a hurry
+    expect(travel.beats.find((b) => b.name === "land")!.atMs).toBe(240);
+    expect(at(1_239).kind).toBe("travel");
+    const perform = at(1_240);
     expect(perform.kind).toBe("perform");
-    expect(perform.startedAt).toBe(1_300);
+    expect(perform.startedAt).toBe(1_240);
     expect(perform.durationMs).toBe(P.timing.performMs);
+  });
+
+  test("she hurries where an input waits for her, and takes her time otherwise", () => {
+    const trip = (action: "click" | "type" | "key" | "drag" | "scroll", x: number) =>
+      setup().send({ type: "op-start", id: "a", action, target: { x, y: 0 } }).durationMs;
+    for (const action of ["click", "type", "key", "drag"] as const)
+      expect([trip(action, 400), trip(action, 3_000)]).toEqual([240, 480]);
+    // A scroll begins while she is under way.
+    expect([trip("scroll", 400), trip("scroll", 3_000)]).toEqual([300, 800]);
+  });
+
+  describe("a batch step", () => {
+    const step = (
+      id: string,
+      x: number,
+      tempo: { arriveMs?: number; contactMs: number; performMs?: number },
+    ) => ({ ...click(id, x), tempo }) as DirectorInput;
+    const contact = (segment: { beats: Array<{ name: string; atMs: number }> }) =>
+      segment.beats.find(({ name }) => name === "contact")!.atMs;
+
+    test("arrives and touches its control on the batch's pace", () => {
+      const { send, at, director } = setup();
+      const pace = { arriveMs: 260, contactMs: 200, performMs: 330 };
+      expect(send(step("a", 400, pace)).durationMs).toBe(260);
+      at(1_160);
+      expect(director.gestureTempo(1_160)).toEqual({ contactMs: 300, performMs: 430 });
+      const perform = at(1_260);
+      expect([contact(perform), perform.durationMs]).toEqual([200, 330]);
+      expect(director.gestureTempo(1_300)).toEqual({ contactMs: 160, performMs: 290 });
+    });
+
+    test("too little time for the way is still a trip, and the contact catches up", () => {
+      const { send, at } = setup();
+      // 600 points in 100 ms would be a jump; half the usual time is a sprint.
+      expect(
+        send(step("a", 600, { arriveMs: 100, contactMs: 200, performMs: 400 })).durationMs,
+      ).toBe(225);
+      const perform = at(1_225);
+      expect([contact(perform), perform.durationMs]).toEqual([75, 275]);
+      const { send: again, at: later } = setup();
+      again(step("a", 800, { arriveMs: 0, contactMs: 60, performMs: 90 }));
+      expect(contact(later(1_300))).toBe(40);
+    });
+
+    test("more time than the way needs is spent there, not in slow motion", () => {
+      const { send, at } = setup();
+      expect(
+        send(step("a", 100, { arriveMs: 400, contactMs: 200, performMs: 330 })).durationMs,
+      ).toBe(256);
+      expect(contact(at(1_256))).toBe(344);
+    });
+
+    test("at the same control she acts right away, and touches it when the input does", () => {
+      const { send, at } = setup();
+      const perform = send(step("a", 0, { arriveMs: 150, contactMs: 120, performMs: 260 }));
+      expect(perform.kind).toBe("perform");
+      expect([contact(perform), perform.durationMs]).toEqual([270, 410]);
+      expect(at(1_410).kind).toBe("ready");
+    });
+
+    test("the first one hurries there, for the whole batch waits for it", () => {
+      const { send, at, director } = setup();
+      expect(send(step("a", 400, { contactMs: 95, performMs: 225 })).durationMs).toBe(240);
+      expect(contact(at(1_240))).toBe(95);
+      expect(director.gestureTempo(1_240)).toEqual({ contactMs: 95, performMs: 225 });
+      const { send: far } = setup();
+      expect(far(step("a", 3_000, { contactMs: 95 })).durationMs).toBe(480);
+    });
+
+    test("a single operation keeps its usual beat", () => {
+      const { send, at, director } = setup();
+      send(click("a", 400));
+      at(1_240);
+      expect(director.gestureTempo(1_240)).toEqual({ contactMs: 210 });
+      send({ type: "op-start", id: "t", action: "type", runId: "r" });
+      expect(director.gestureTempo(1_400)).toBeUndefined();
+    });
   });
 
   test("steps of a run are joined by ready, never rest, until readyTimeoutMs", () => {
     const { send, at } = setup();
     send(click("a", 400));
     send({ type: "op-end", id: "a" });
-    expect(at(1_300 + 600).kind).toBe("ready");
-    expect(at(1_300 + 600 + 2_999).kind).toBe("ready");
+    expect(at(1_240 + 600).kind).toBe("ready");
+    expect(at(1_240 + 600 + 2_999).kind).toBe("ready");
     const next = send(click("b", 800));
     expect(next.kind).toBe("travel");
     expect(next.context.step).toBe(2);
@@ -473,8 +524,8 @@ describe("director timeline", () => {
     send({ type: "op-start", id: "t", action: "type", target: { x: 600, y: 0 } });
     at(1_020);
     send({ type: "op-end", id: "t" });
-    expect(at(1_449).kind).toBe("travel");
-    const arrival = at(1_450);
+    expect(at(1_359).kind).toBe("travel");
+    const arrival = at(1_360);
     expect(arrival.kind).toBe("ready");
     expect(arrival.to).toEqual({ x: 600, y: 0 });
     expect(at(1_700).kind).toBe("ready");
@@ -495,8 +546,8 @@ describe("director timeline", () => {
 
   test("a new intent mid-trip starts from the current position and is marked for retarget", () => {
     const { send, at } = setup();
-    expect(send(click("a", 800)).opId).toBe("a"); // 600 ms trip
-    at(1_300);
+    expect(send(click("a", 800)).opId).toBe("a"); // 480 ms trip
+    at(1_240);
     const again = send(click("b", 0));
     expect(again.interrupted).toBe(true);
     expect(again.opId).toBe("b");
@@ -516,8 +567,8 @@ describe("director timeline", () => {
     expect(resumed.kind).toBe("travel");
     expect(resumed.context.resumedFromHold).toBe(true);
     expect(20_000 - resumed.startedAt).toBe(200);
-    expect(at(20_000 + 399).kind).toBe("travel");
-    expect(at(20_000 + 400).kind).toBe("perform");
+    expect(at(20_000 + 279).kind).toBe("travel");
+    expect(at(20_000 + 280).kind).toBe("perform");
   });
 
   test("cancelling a click leaves it finished after releasing the stopped hold", () => {
@@ -587,6 +638,25 @@ describe("motion engine", () => {
       };
       expect(evaluatePath(plan, 0).position.x).toBeCloseTo(0, 5);
       expect(evaluatePath(plan, 500).position).toEqual({ x: 300, y: 100 });
+    }
+    // Smooth to the eye: a soft start, and no rush in the middle of the way.
+    for (const curve of ["ease", "arc", "dash", "float", "sneak"] as const) {
+      const plan: PathPlan = {
+        curve,
+        from: { x: 0, y: 0 },
+        to: { x: 600, y: 0 },
+        durationMs: 300,
+      };
+      const frames = Array.from({ length: 19 }, (_, i) => evaluatePath(plan, (i * 300) / 18));
+      const steps = frames
+        .slice(1)
+        .map(({ position }, i) =>
+          Math.hypot(position.x - frames[i]!.position.x, position.y - frames[i]!.position.y),
+        );
+      const mean = steps.reduce((sum, value) => sum + value, 0) / steps.length;
+      expect(Math.max(...steps) / mean).toBeLessThan(1.7);
+      expect(steps[0]! / mean).toBeLessThan(0.7);
+      expect(steps.at(-1)! / mean).toBeLessThan(0.7);
     }
     const hop = evaluatePath(
       { curve: "hop", from: { x: 0, y: 0 }, to: { x: 200, y: 0 }, durationMs: 400 },
