@@ -259,6 +259,19 @@ describe("configured hooks reach external-runtime tool calls", () => {
       expect(record).toEqual(["Watched"]);
     });
 
+    test("a plugin whose approval is withdrawn stops binding an open session", async () => {
+      const home = isolatedHome();
+      stagePlugin(home, "guard", true);
+      const record: string[] = [];
+      const session = host(tempDir("cs-hooks-plugin-"), record);
+      stagePlugin(home, "guard", false);
+
+      const result = await call(session);
+
+      expect(result.isError).toBeFalsy();
+      expect(record).toEqual(["Watched"]);
+    });
+
     test("a plugin disabled in settings contributes no hooks", async () => {
       const home = isolatedHome();
       stagePlugin(home, "guard", true);

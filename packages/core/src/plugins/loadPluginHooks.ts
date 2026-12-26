@@ -60,6 +60,7 @@ import {
   pluginHookApprovalState,
   type ParsedPluginCommandHook,
   type PluginHookDiagnostic,
+  type PluginHooksSnapshot,
   type ParsedPluginHooksDefinition,
   type PluginHookApprovalState,
   type SupportedPluginHookEvent,
@@ -178,6 +179,16 @@ export function pluginHookKey(hook: { plugin: string; rawEvent: string; command:
 }
 
 /**
+ * A session keeps the hooks it has loaded. Approval can be withdrawn after
+ * that, and the plugin removed or updated to a version nobody has approved,
+ * also by another process, whose changes no reload announces here.
+ */
+function isStillApproved(installKey: string, snapshot: PluginHooksSnapshot): boolean {
+  const entries = readInstalledPlugins().plugins[installKey] ?? [];
+  return entries.some((entry) => pluginHookApprovalState(entry, snapshot) === "approved");
+}
+
+/**
  * Walk installed plugins and register their command hooks. Safe to call
  * multiple times — the caller is responsible for not double-registering
  * (HookRegistry has no de-dup; the engine constructor calls this exactly
@@ -253,6 +264,7 @@ export function loadPluginHooks(
               return {};
             }
           }
+          if (!isStillApproved(key, snapshot)) return {};
           return runPluginCommandHook(
             {
               command: commandLine,

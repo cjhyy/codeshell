@@ -8,6 +8,7 @@ import {
   realpathSync,
   renameSync,
   rmSync,
+  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -16,7 +17,9 @@ import { AgentWorker } from "../../../tests/agent-worker.fixture.js";
 import { writeVersionedPlugin } from "../../../tests/plugin-marketplace.fixture.js";
 import { installPluginFromPath } from "../../plugins/installer/install.js";
 import { installLocalPlugin } from "../../plugins/installer/installFromArchive.js";
-import { approvePluginHooks } from "../../plugins/pluginHookApproval.js";
+import { uninstallPluginByName } from "../../plugins/installer/uninstall.js";
+import { listPluginHooks } from "../../plugins/loadPluginHooks.js";
+import { approvePluginHooks, revokePluginHooks } from "../../plugins/pluginHookApproval.js";
 
 const TIMEOUT_MS = 120_000;
 
@@ -89,4 +92,106 @@ describe("plugins in the worker process", () => {
     },
     TIMEOUT_MS,
   );
+
+  describe("in a session that is already open", () => {
+    const project = () => directory("project");
+
+    async function installTool(version: string): Promise<void> {
+      writeVersionedPlugin(join(root, "source", version), version, log);
+      const source = { kind: "dir", path: join(root, "source", version) } as const;
+      await installLocalPlugin(source, "2026-01-01T00:00:00Z", "tool", { overwrite: true });
+    }
+
+    /** Make each change in turn, and tell which hooks the next turn of the session runs. */
+    async function hooksAfter(
+      changes: Record<string, () => unknown>,
+      { reload }: { reload: boolean },
+    ): Promise<Record<string, string[]>> {
+      const seen: Record<string, string[]> = {};
+      for (const [change, make] of Object.entries(changes)) {
+        await make();
+        if (reload) await worker!.reload();
+        await worker!.run("session", project());
+        seen[change] = noted();
+      }
+      return seen;
+    }
+
+    beforeEach(async () => {
+      await installTool("1.0.0");
+      approvePluginHooks("tool");
+      worker = await AgentWorker.start(project());
+      await worker.run("session", project());
+      expect(noted()).toEqual(["1.0.0"]);
+    }, TIMEOUT_MS);
+
+    test(
+      "a reload brings every change to its hooks",
+      async () => {
+        const settingsHook = { event: "user_prompt_submit", command: `echo settings >> '${log}'` };
+        const [{ key }] = listPluginHooks() as [{ key: string }];
+        const switchHook = (state: "on" | "off") =>
+          writeFileSync(
+            join(directory("project/.code-shell"), "settings.json"),
+            JSON.stringify({ capabilityOverrides: { pluginHooks: { [key]: state } } }),
+          );
+        const seen = await hooksAfter(
+          {
+            nothing: () => {},
+            "plugin switched off": () => worker!.saveSettings({ disabledPlugins: ["tool"] }),
+            "plugin switched on": () => worker!.saveSettings({}),
+            "hook switched off": () => switchHook("off"),
+            "hook switched on": () => switchHook("on"),
+            "settings hook added": () => worker!.saveSettings({ hooks: [settingsHook] }),
+            "settings hook removed": () => worker!.saveSettings({}),
+            "approval withdrawn": () => revokePluginHooks("tool"),
+            "approved again": () => approvePluginHooks("tool"),
+            updated: () => installTool("2.0.0"),
+            "update approved": () => approvePluginHooks("tool"),
+            uninstalled: () => uninstallPluginByName("tool"),
+          },
+          { reload: true },
+        );
+
+        expect(seen).toEqual({
+          nothing: ["1.0.0"],
+          "plugin switched off": [],
+          "plugin switched on": ["1.0.0"],
+          "hook switched off": [],
+          "hook switched on": ["1.0.0"],
+          "settings hook added": ["1.0.0", "settings"],
+          "settings hook removed": ["1.0.0"],
+          "approval withdrawn": [],
+          "approved again": ["1.0.0"],
+          updated: [],
+          "update approved": ["2.0.0"],
+          uninstalled: [],
+        });
+      },
+      TIMEOUT_MS,
+    );
+
+    test(
+      "a hook that is no longer approved stops without a reload",
+      async () => {
+        const seen = await hooksAfter(
+          {
+            "approval withdrawn": () => revokePluginHooks("tool"),
+            "approved again": () => approvePluginHooks("tool"),
+            updated: () => installTool("2.0.0"),
+            uninstalled: () => uninstallPluginByName("tool"),
+          },
+          { reload: false },
+        );
+
+        expect(seen).toEqual({
+          "approval withdrawn": [],
+          "approved again": ["1.0.0"],
+          updated: [],
+          uninstalled: [],
+        });
+      },
+      TIMEOUT_MS,
+    );
+  });
 });
