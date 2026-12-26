@@ -661,6 +661,7 @@ export function createPanelRuntime(options: PanelRuntimeOptions) {
       })
       .catch((cause) => {
         if ((cause as NodeJS.ErrnoException).code === "ENOENT") return false;
+        legacyPresent = undefined; // The next use looks again.
         throw cause;
       }));
     // Opening an existing store marks unfinished jobs interrupted; it never replays them.
