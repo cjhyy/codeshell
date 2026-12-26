@@ -23,6 +23,7 @@ import {
 import { CopyDownloadLink } from "./CopyDownloadLink.js";
 import { panelVideoCapabilities } from "./panel-video-capture.js";
 import { panelVideoOptions } from "../src/panels.js";
+import { useRefusedAddress } from "./useRefusedAddress.js";
 import { currentResolvedTheme, THEME_CHANGE_EVENT } from "./theme.js";
 import { useWebsiteLanguage, websiteLocale } from "./website-language.js";
 import "./panel-host.css";
@@ -1085,16 +1086,10 @@ export function PanelHost({
     );
   }, [busy, prepared, panelLocale, theme]);
 
-  // This page's frame policy keeps a Panel on its own files. Some browsers then
-  // leave their own error page in the frame, so say what happened.
-  React.useEffect(() => {
-    const refused = (event: SecurityPolicyViolationEvent) => {
-      if (event.effectiveDirective === "frame-src")
-        setNotice(workbenchText(panelLanguage, "panelAddressRefused"));
-    };
-    document.addEventListener("securitypolicyviolation", refused);
-    return () => document.removeEventListener("securitypolicyviolation", refused);
-  }, [panelLanguage]);
+  // Some browsers leave their own error page in the frame, so say what happened.
+  useRefusedAddress(frame, active, () =>
+    setNotice(workbenchText(panelLanguage, "panelAddressRefused")),
+  );
 
   return (
     <section

@@ -109,6 +109,19 @@ function manualTimers() {
       });
       return timer.callback;
     },
+    async pass(duration: number) {
+      const until = Date.now() + duration;
+      const due = [...scheduled].filter(([, timer]) => timer.at <= until);
+      for (const [timerId, timer] of due.sort((left, right) => left[1].at - right[1].at)) {
+        if (!scheduled.delete(timerId)) continue;
+        await act(async () => {
+          setSystemTime(Math.max(Date.now(), timer.at));
+          timer.callback();
+          await flushMicrotasks();
+        });
+      }
+      setSystemTime(until);
+    },
   };
 }
 function supportVideo(screen = true) {
@@ -290,7 +303,9 @@ async function fixture(
     },
     async ready() {
       await act(async () => {
-        attach()!.props.onLoad();
+        const iframe = attach()!;
+        document.dispatchEvent({ type: "load", target: iframe.props.ref.current } as never);
+        iframe.props.onLoad();
         await flushMicrotasks();
       });
       await message({ type: "codeshell-panel:ready", instanceId });
@@ -1049,18 +1064,77 @@ test("a confirmation with unreadable sections is never offered for approval", as
   }
 });
 
+// The browser reports a refused address on the page and names no frame. Chromium
+// and Safari load the refused frame once more around that time, Firefox does not.
+async function addressRefused(...loadedFrames: unknown[]) {
+  await act(async () => {
+    for (const target of loadedFrames) document.dispatchEvent({ type: "load", target } as never);
+    document.dispatchEvent({
+      type: "securitypolicyviolation",
+      effectiveDirective: "frame-src",
+    } as never);
+    await flushMicrotasks();
+  });
+}
+const otherFrame = { tagName: "IFRAME" };
+const REFUSED = "面板想打开其他网址，已拦下";
+
 test("the page says why the browser stopped a Panel from opening another address", async () => {
+  const timers = manualTimers();
   const view = await fixture();
   await view.ready();
-  const violation = (effectiveDirective: string) =>
-    act(async () => {
-      document.dispatchEvent({ type: "securitypolicyviolation", effectiveDirective } as never);
-      await flushMicrotasks();
-    });
-  await violation("img-src");
+  await act(async () => {
+    document.dispatchEvent({
+      type: "securitypolicyviolation",
+      effectiveDirective: "img-src",
+    } as never);
+    await flushMicrotasks();
+  });
+  await timers.pass(500);
   expect(text(view.tree)).not.toContain("已拦下");
-  await violation("frame-src");
-  expect(text(view.tree)).toContain("面板想打开其他网址，已拦下");
+  await addressRefused(view.attach()!.props.ref.current);
+  await timers.pass(500);
+  expect(text(view.tree)).toContain(REFUSED);
+});
+
+test("a Panel in view speaks up when the browser left its page in the frame", async () => {
+  const timers = manualTimers();
+  const view = await fixture();
+  await view.ready();
+  await addressRefused();
+  await timers.pass(500);
+  expect(text(view.tree)).toContain(REFUSED);
+});
+
+for (const [browser, loadedFrames] of [
+  ["loads that frame again", [otherFrame]],
+  ["keeps the page of that frame", []],
+] as const)
+  test(`a hidden Panel says nothing for another frame when the browser ${browser}`, async () => {
+    const timers = manualTimers();
+    const view = await fixture();
+    await view.ready();
+    await view.updateActive(false);
+    await addressRefused(...loadedFrames);
+    await timers.pass(500);
+    await view.updateActive(true);
+    expect(text(view.tree)).not.toContain("已拦下");
+  });
+
+test("a hidden Panel that was stopped itself says so when the person returns", async () => {
+  const timers = manualTimers();
+  const view = await fixture();
+  await view.ready();
+  await view.updateActive(false);
+  await addressRefused();
+  await timers.pass(50);
+  // Now and then the load follows the report.
+  await act(async () => {
+    document.dispatchEvent({ type: "load", target: view.attach()!.props.ref.current } as never);
+  });
+  await timers.pass(450);
+  await view.updateActive(true);
+  expect(text(view.tree)).toContain(REFUSED);
 });
 
 test("failed host confirmation can be retried and cancelling explicitly denies the server request", async () => {
