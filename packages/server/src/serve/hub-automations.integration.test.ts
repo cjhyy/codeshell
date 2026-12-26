@@ -328,15 +328,19 @@ test("Hub HTTP automation owns a real shared Worker Session across logout, compe
     } finally {
       clearTimeout(admissionTimer);
     }
-    const socket = new WebSocket(server.url.replace("http", "ws") + "/ws", {
-      headers: { cookie, origin: server.url },
-    });
-    sockets.push(socket);
     const messages: any[] = [];
-    socket.on("message", (raw) => {
-      messages.push(JSON.parse(String(raw)));
-    });
-    await once(socket, "open");
+    const connect = async () => {
+      const socket = new WebSocket(server!.url.replace("http", "ws") + "/ws", {
+        headers: { cookie, origin: server!.url },
+      });
+      sockets.push(socket);
+      socket.on("message", (raw) => {
+        messages.push(JSON.parse(String(raw)));
+      });
+      await once(socket, "open");
+      return socket;
+    };
+    const socket = await connect();
     socket.send(
       JSON.stringify({
         jsonrpc: "2.0",
@@ -366,7 +370,25 @@ test("Hub HTTP automation owns a real shared Worker Session across logout, compe
     expect(login.status).toBe(200);
     cookie = login.headers.get("set-cookie")!.split(";", 1)[0]!;
     endpoint = await prepare();
+    const operator = await connect();
     gate.resolve();
+    // This Panel may manage tasks but not write files, so a person decides.
+    const asked = await until(
+      async () =>
+        (await Bun.file(proof).exists())
+          ? { written: "without asking" }
+          : messages.find((value) => value.method === "agent/approvalRequest")?.params,
+      Boolean,
+    );
+    expect(asked).toMatchObject({ sessionId, request: { toolName: "Write" } });
+    operator.send(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: "operator",
+        method: "agent/approve",
+        params: { sessionId, requestId: asked.requestId, decision: { approved: true } },
+      }),
+    );
     const completed = await until(
       async () => {
         const value = await callAutomation(

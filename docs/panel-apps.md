@@ -274,8 +274,11 @@ method instead of assuming support from API version or a revision field alone.
 
 Server `/panels` exports `createHubPanelAutomationHost` as a project scheduling
 building block. The caller must supply a persistent package/binding authorizer
-and an executor that honors the resolved approval/sandbox policy, reserves the
-bound Session against interactive work, and waits for real teardown on abort.
+that returns the Panel's approved permissions, and an executor that honors the
+resolved approval/sandbox policy, reserves the bound Session against interactive
+work, and waits for real teardown on abort. The policy refuses tools those
+permissions do not cover; an executor that can reach a person asks them for what
+`needsOperator` names instead.
 It is not enabled just by constructing the HTTP runtime. Records live under
 `<dataDir>/panel-automations/records/cron.json`; a separate lifetime lease limits
 ownership to one live service using that private data directory. Startup rejects
@@ -289,9 +292,12 @@ not own accepted jobs. Restart restores definitions without catch-up execution.
 The Hub composition verifies the enabled, bound Panel's exact package revision
 and permissions before dispatch, and borrows the project's live Core Worker.
 It reserves the durable Session against concurrent interactive turns, uses the
-configured default text model, routes unattended approvals through the job's
-resolved policy, denies page-owned internal callbacks and disables background
-shells for that turn. Logging out does not cancel an accepted automation.
+configured default text model, denies page-owned internal callbacks and disables
+background shells for that turn. The Host answers an approval itself only for what
+the Panel was approved for: reading and web tools always, file edits with
+`workspace.write`, commands with `process`. Any other tool, such as an MCP tool,
+waits for the operator like an approval in that chat, and is refused if nobody
+answers in time. Logging out does not cancel an accepted automation.
 Stopping the Host requests cancellation and waits for actual execution cleanup.
 
 Before sending a run, the Host persists `lastExecution` with a unique id and

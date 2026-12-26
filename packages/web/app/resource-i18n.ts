@@ -17,7 +17,10 @@ export const resourceMessages = {
     "使用宿主授权的浏览器 Cookie",
     "Use browser cookies authorized by the host",
   ],
-  panelPermissionAutomation: ["管理自动化任务", "Manage automation jobs"],
+  panelPermissionAutomation: [
+    "管理自动化任务；任务可读取项目和联网，改文件、运行命令等超出面板权限的操作要你批准",
+    "Manage automation jobs; a job can read the project and the web, and needs your approval for anything beyond the panel's permissions",
+  ],
   panelPermissionProcess: ["在宿主运行命令和进程", "Run commands and processes on the host"],
   panelPermissionMedia: ["处理宿主上的音视频文件", "Process audio and video files on the host"],
   panelPermissionCapture: ["使用麦克风、摄像头或屏幕录制", "Record microphone, camera, or screen"],

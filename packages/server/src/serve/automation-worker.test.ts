@@ -2,12 +2,13 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { resolveWritePolicy, type CronRunRequest } from "@cjhyy/code-shell-core/internal";
+import { resolveWritePolicy } from "@cjhyy/code-shell-core/internal";
 import { WorkerBridgeCore } from "../worker-bridge-core.js";
 import { createHubAutomationWorker } from "./automation-worker.js";
 import {
   HubAutomationCancelledError,
   HubAutomationUncertainError,
+  type HubAutomationRequest,
 } from "../panels/hub-automations.js";
 
 const cleanup: Array<() => Promise<void>> = [];
@@ -67,9 +68,11 @@ function fixture(timeout = 5000) {
       };
     },
   });
+  const forOperator: Array<Record<string, any>> = [];
   bridge.subscribeLines((line) => {
     const message = JSON.parse(line);
-    if (message.method === "agent/approvalRequest") worker.handleApproval(message.params);
+    if (message.method === "agent/approvalRequest" && !worker.handleApproval(message.params))
+      forOperator.push(message.params);
     if (message.method === "test/silent-ready") ready = true;
     if (message.method === "test/silent-stopping") stopping = true;
   });
@@ -78,7 +81,7 @@ function fixture(timeout = 5000) {
     await bridge.stopAndWait();
     rmSync(root, { recursive: true, force: true });
   });
-  const request = (prompt: string, signal?: AbortSignal): CronRunRequest => ({
+  const request = (prompt: string, signal?: AbortSignal): HubAutomationRequest => ({
     job: {
       id: "1",
       name: "test",
@@ -93,6 +96,7 @@ function fixture(timeout = 5000) {
     },
     prompt,
     signal,
+    needsOperator: () => false,
     ...resolveWritePolicy("full"),
   });
   const state = async () => {
@@ -117,6 +121,7 @@ function fixture(timeout = 5000) {
     worker,
     request,
     state,
+    forOperator,
     held: () => held,
     released: () => released,
     ready: () => ready,
@@ -158,9 +163,34 @@ test("unattended approvals use the tier once and preserve the Worker routing tup
   expect(f.released()).toBe(1);
 });
 
+test("a tool the Panel was not approved for waits for the operator, not the task's own policy", async () => {
+  const f = fixture();
+  const request = f.request("approve");
+  request.needsOperator = (toolName) => toolName === "Write";
+  request.approvalBackend = {
+    requestApproval: async () => {
+      throw Error("must not answer for the operator");
+    },
+  };
+  const executing = f.worker.execute(request);
+  await until(() => f.forOperator.length > 0);
+  expect((await f.state()).approvals).toEqual([]);
+  expect(f.held()).toBe(true);
+  const [{ request: asked, ...route }] = f.forOperator;
+  expect(asked).toMatchObject({ toolName: "Write" });
+  await f.bridge.request(
+    "agent/approve",
+    { ...route, decision: { approved: true } },
+    { id: "operator", consume: true, timeoutMs: 1000, meta: { origin: "host", producer: "test" } },
+  );
+  await executing;
+  expect((await f.state()).approvals).toMatchObject([{ decision: { approved: true } }]);
+});
+
 test("page-owned internal callbacks are denied without calling the broad permission tier", async () => {
   const f = fixture();
   const request = f.request("internal");
+  request.needsOperator = () => true;
   request.approvalBackend = {
     requestApproval: async () => {
       throw Error("must not approve internal callbacks");
