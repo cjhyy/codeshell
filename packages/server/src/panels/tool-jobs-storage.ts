@@ -2,7 +2,15 @@ import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, mkdir, open, realpath, readdir, rename, rm, rmdir, unlink } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
+import {
+  parseProcessMark,
+  processMarkStatus,
+  readProcessMark,
+} from "@cjhyy/code-shell-core/internal";
 import { assertStaged, discardStaged, stagedIdentity, type StagedIdentity } from "./staged-file.js";
+
+/** Writing a mark takes far less than this. */
+const UNFINISHED_MARK_MS = 60_000;
 
 export function toolJobJson<T>(value: T, limit: number): T {
   let text: string | undefined;
@@ -22,6 +30,8 @@ export class ToolJobStorage {
   private identity = "";
   private nonce = "";
   private ownerClaimFile = "";
+  /** Recognizes marks this object could not remove when an earlier attempt failed. */
+  private readonly instance = randomUUID();
   private readonly directories = new Map<string, string>();
 
   constructor(private readonly configuredRoot: string) {}
@@ -35,22 +45,30 @@ export class ToolJobStorage {
     this.root = await realpath(this.configuredRoot);
     this.identity = `${initial.dev}:${initial.ino}`;
     this.nonce = randomUUID();
+    const mark = JSON.stringify({
+      ...(await readProcessMark()),
+      nonce: this.nonce,
+      instance: this.instance,
+    });
     try {
-      await this.acquireOwnerClaim();
+      await this.acquireOwnerClaim(mark);
       // Keep the previous file format as an interoperability barrier for older
       // Hosts. All current Hosts hold the atomic directory claim before touching it.
       const lockPath = join(this.root, "owner.lock");
       try {
-        const current = (await this.read(lockPath, 1024)) as { pid?: unknown };
-        this.assertDeadOwner(current.pid);
+        await this.assertOwnerGone(lockPath);
         await rm(lockPath);
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       }
       const lock = await open(lockPath, "wx", 0o600);
       try {
-        await lock.writeFile(JSON.stringify({ pid: process.pid, nonce: this.nonce }));
+        await lock.writeFile(mark);
         await lock.sync();
+      } catch (error) {
+        // A half-written mark would refuse every later attempt.
+        await rm(lockPath, { force: true });
+        throw error;
       } finally {
         await lock.close();
       }
@@ -61,19 +79,31 @@ export class ToolJobStorage {
     }
   }
 
-  private assertDeadOwner(pid: unknown): void {
-    if (!Number.isSafeInteger(pid) || Number(pid) <= 1) {
-      throw new Error("invalid tool job ownership lock");
-    }
+  /** Only a Host that is proven gone gives up the store. */
+  private async assertOwnerGone(path: string): Promise<void> {
+    const writtenAt = (await lstat(path)).mtimeMs;
+    let value: { instance?: unknown } | null;
     try {
-      process.kill(Number(pid), 0);
+      value = (await this.read(path, 1024)) as typeof value;
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ESRCH") return;
+      // A Host that was killed while writing its mark never finishes it.
+      if (error instanceof SyntaxError && Date.now() - writtenAt > UNFINISHED_MARK_MS) return;
+      throw error;
     }
-    throw new Error("tool job storage is already owned by a running Host");
+    if (value?.instance === this.instance) return;
+    // Older versions recorded no time; the file itself dates their marks.
+    const owner = parseProcessMark(value, writtenAt);
+    if (!owner) throw new Error("invalid tool job ownership lock");
+    const status = processMarkStatus(owner);
+    if (status === "alive") throw new Error("tool job storage is already owned by a running Host");
+    if (status === "unknown")
+      throw new Error(
+        `tool job storage may still be in use by process ${owner.pid}; ` +
+          "end that process or restart the computer, then try again",
+      );
   }
 
-  private async acquireOwnerClaim(): Promise<void> {
+  private async acquireOwnerClaim(mark: string): Promise<void> {
     const destination = join(this.root, "owner.claim");
     const temporary = join(this.root, `.owner-${this.nonce}`);
     const marker = `${this.nonce}.json`;
@@ -81,7 +111,7 @@ export class ToolJobStorage {
     try {
       const file = await open(join(temporary, marker), "wx", 0o600);
       try {
-        await file.writeFile(JSON.stringify({ pid: process.pid, nonce: this.nonce }));
+        await file.writeFile(mark);
         await file.sync();
       } finally {
         await file.close();
@@ -101,8 +131,7 @@ export class ToolJobStorage {
         if (entries[0]) {
           const stalePath = join(destination, entries[0]);
           try {
-            const current = (await this.read(stalePath, 1024)) as { pid?: unknown };
-            this.assertDeadOwner(current.pid);
+            await this.assertOwnerGone(stalePath);
             // Delete only the observed owner's unique marker. A delayed
             // reclaimer cannot unlink a new owner's different marker.
             await unlink(stalePath);

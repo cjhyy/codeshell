@@ -1,7 +1,7 @@
 import { panelVideoLimits, panelVideoOptions } from "./browser-capture.js";
 import { panelExecutionGate, PanelExecutionBusyError } from "./execution-gate.js";
 import { randomBytes, createHash } from "node:crypto";
-import { constants, lstatSync } from "node:fs";
+import { constants, existsSync, lstatSync } from "node:fs";
 import { lstat, mkdir, open, opendir, realpath, type FileHandle } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, extname, join, resolve, sep } from "node:path";
@@ -46,6 +46,7 @@ import {
 import type { SharedPanelToolHost, SharedPanelToolBinding } from "./shared-tool-jobs.js";
 import { createPanelToolExecutor } from "./tool-executor.js";
 import { PanelTaskCookieHost } from "./task-cookie-host.js";
+import { removeAbandonedSealedFiles } from "./sealed-files.js";
 import {
   taskCookieFromInput,
   taskCookieSelection,
@@ -602,12 +603,13 @@ export function createPanelRuntime(options: PanelRuntimeOptions) {
   const toolOwners = new Map<number, ToolJobScope & { taskId: string }>();
   const jobOwners = new Map<string, { owner: string; scope: ToolJobScope }>();
   let toolJobs: PanelToolJobService | undefined;
+  const taskCookieRoot = join(options.dataDir, "panel-task-cookies");
   let taskCookies: PanelTaskCookieHost | undefined;
   function getTaskCookies() {
     if (options.host !== "hub" || options.sharedToolJobs)
       throw new PanelBridgeError("NOT_SUPPORTED", "Background Cookie access is unavailable");
     return (taskCookies ??= new PanelTaskCookieHost({
-      rootDirectory: join(options.dataDir, "panel-task-cookies"),
+      rootDirectory: taskCookieRoot,
       // A cloud project must not inherit credentials from the controller's user account.
       credentials: async (scope) => new CredentialStore(scope.projectPath).list("project"),
       authorize: async (scope) => {
@@ -661,6 +663,7 @@ export function createPanelRuntime(options: PanelRuntimeOptions) {
       })
       .catch((cause) => {
         if ((cause as NodeJS.ErrnoException).code === "ENOENT") return false;
+        legacyPresent = undefined; // The next use looks again.
         throw cause;
       }));
     // Opening an existing store marks unfinished jobs interrupted; it never replays them.
@@ -769,6 +772,17 @@ export function createPanelRuntime(options: PanelRuntimeOptions) {
     for (const grant of grants.values()) void authorized(grant).catch(() => remove(grant));
   }, 60_000);
   reaper.unref();
+  // A killed Hub left its task programs running, and the secrets it had handed to them.
+  // Desktop owns this data directory itself and does the same when it starts.
+  if (options.host === "hub") {
+    void removeAbandonedSealedFiles(options.dataDir);
+    if (!options.sharedToolJobs) {
+      // Opening a store ends the programs, or removes the login files, that were left in it.
+      const reopen = (store: { initialize(): Promise<void> }) => store.initialize().catch(() => {});
+      if (existsSync(localToolRoot)) void reopen(getToolJobs());
+      if (existsSync(taskCookieRoot)) void reopen(getTaskCookies());
+    }
+  }
   const preparing = new Set<{ owner: string; cancelled: boolean }>();
   const preparingTools = new Set<{ owner: string; appId: string; controller: AbortController }>();
   async function dispatchToolJobs(grant: Grant, method: string, params: unknown) {

@@ -1,6 +1,6 @@
 import { createHash, randomUUID, type Hash } from "node:crypto";
 import { constants } from "node:fs";
-import { open, readdir, rm } from "node:fs/promises";
+import { lstat, open, readdir, rm } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { MediaLibrary, mediaSourceIdentity } from "./library.js";
 import {
@@ -177,6 +177,11 @@ export class ResourceUploadIngest {
     );
     this.records.set(this.key(record.scope, record.sessionId), record);
   }
+  /** Enter a state that holds even if storage refuses to record it. */
+  private async settle(record: StoredSession): Promise<void> {
+    this.records.set(this.key(record.scope, record.sessionId), record);
+    await this.save(record).catch(() => {});
+  }
   private validateRecord(raw: unknown, key: string, id: string): StoredSession {
     const record = raw as StoredSession;
     if (
@@ -221,43 +226,48 @@ export class ResourceUploadIngest {
       throw new Error("Invalid finished resource upload");
     return record;
   }
+  /** Read one stored session. Failing to read it is no proof that there is nothing to keep. */
+  private async load(directory: string, scopeKey: string, id: string): Promise<StoredSession> {
+    const record = this.validateRecord(
+      await readMediaJson(join(directory, "session.json")),
+      scopeKey,
+      id,
+    );
+    // Finalization only reads immutable uploaded bytes and publishes by
+    // content hash, so an explicit finish retry is safe after a crash.
+    if (record.state === "finishing") record.state = "uploading";
+    return record;
+  }
+  /** A failed start is not remembered: the next use tries again. */
   initialize(): Promise<void> {
     this.initialization ??= (async () => {
       const scopes = await mediaDirectory(this.options.rootDirectory, ["scopes"]);
       for (const scopeEntry of await readdir(scopes, { withFileTypes: true })) {
         if (!scopeEntry.isDirectory() || !/^[a-f0-9]{64}$/.test(scopeEntry.name)) continue;
-        const directory = await mediaDirectory(
+        const entries = await mediaDirectory(
           this.options.rootDirectory,
           ["scopes", scopeEntry.name, "uploads"],
           false,
-        ).catch(() => null);
-        if (!directory) continue;
-        for (const entry of await readdir(directory, { withFileTypes: true })) {
+        )
+          .then((directory) => readdir(directory, { withFileTypes: true }))
+          .catch(() => []);
+        for (const entry of entries) {
           if (!entry.isDirectory() || !SESSION_ID.test(entry.name)) continue;
-          const child = await mediaDirectory(
-            this.options.rootDirectory,
-            ["scopes", scopeEntry.name, "uploads", entry.name],
-            false,
-          );
           try {
-            const record = this.validateRecord(
-              await readMediaJson(join(child, "session.json")),
-              scopeEntry.name,
-              entry.name,
+            const child = await mediaDirectory(
+              this.options.rootDirectory,
+              ["scopes", scopeEntry.name, "uploads", entry.name],
+              false,
             );
-            if (record.expiresAt <= this.options.now()) {
-              await rm(child, { recursive: true, force: true });
-              continue;
-            }
-            // Finalization only reads immutable uploaded bytes and publishes by
-            // content hash, so an explicit finish retry is safe after a crash.
-            if (record.state === "finishing") {
-              record.state = "uploading";
-              await this.save(record);
-            }
-            this.records.set(this.key(record.scope, record.sessionId), record);
+            const record = await this.load(child, scopeEntry.name, entry.name).catch(() => null);
+            // Every acknowledged chunk also updates the directory, so its own
+            // time tells when a session that cannot be read has expired.
+            const expiresAt =
+              record?.expiresAt ?? (await lstat(child)).mtimeMs + this.options.ttlMs;
+            if (expiresAt <= this.options.now()) await rm(child, { recursive: true, force: true });
+            else if (record) this.records.set(this.key(record.scope, record.sessionId), record);
           } catch {
-            await rm(child, { recursive: true, force: true });
+            // Keep what cannot be checked or removed now. It must not hold up the others.
           }
         }
       }
@@ -270,13 +280,26 @@ export class ResourceUploadIngest {
         );
         this.cleanupTimer.unref();
       }
-    })();
+    })().catch((error) => {
+      this.initialization = undefined;
+      throw error;
+    });
     return this.initialization;
   }
   private async record(scope: MediaScope, id: string): Promise<StoredSession> {
     await this.authorize(scope);
-    const record = this.records.get(this.key(scope, id));
-    if (!record) throw new Error("Unknown resource upload session in this project");
+    const key = this.key(scope, id);
+    let record = this.records.get(key);
+    if (!record) {
+      // It may only have been unreadable while this Host started.
+      record = await this.directory(scope, id)
+        .then((directory) => this.load(directory, mediaScopeKey(scope), id))
+        .catch((error: NodeJS.ErrnoException) => {
+          if (error.code !== "ENOENT") throw error;
+          throw new Error("Unknown resource upload session in this project");
+        });
+      this.records.set(key, record);
+    }
     if (record.expiresAt <= this.options.now()) {
       await this.remove(record);
       throw new Error("Resource upload session expired; start another resource upload");
@@ -305,7 +328,7 @@ export class ResourceUploadIngest {
         // the lease before cleanup enters. Never delete that renewed upload.
         const current = this.records.get(key);
         if (current && current.expiresAt <= this.options.now()) await this.remove(current);
-      });
+      }).catch(() => {}); // Tried again by the next cleanup, and no reason to skip the others.
     }
   }
   async begin(scope: MediaScope, raw: unknown): Promise<ResourceUploadSession> {
@@ -572,19 +595,20 @@ export class ResourceUploadIngest {
           expiresAt: time + this.options.ttlMs,
         });
         this.hashes.delete(key);
-        await handle.close();
+        // The asset is published. Bytes that stay behind go when the session expires.
+        await handle.close().catch(() => {});
         handle = undefined;
-        await rm(path, { force: true });
+        await rm(path, { force: true }).catch(() => {});
         return structuredClone(result);
       } catch (error) {
-        await handle?.close();
+        await handle?.close().catch(() => {});
         handle = undefined;
         const invalid = (error as Error).name === "InvalidResourceUploadError";
         if (invalid) {
-          await rm(path, { force: true });
+          await rm(path, { force: true }).catch(() => {});
           this.hashes.delete(key);
         }
-        await this.save({ ...record, state: invalid ? "failed" : "uploading" });
+        await this.settle({ ...record, state: invalid ? "failed" : "uploading" });
         throw error;
       } finally {
         await handle?.close().catch(() => {});
@@ -606,7 +630,7 @@ export class ResourceUploadIngest {
           throw new Error("Resource upload is already a managed asset");
         await rm(join(await this.directory(scope, id), "content.partial"), { force: true });
         this.hashes.delete(key);
-        await this.save({ ...record, state: "cancelled" });
+        await this.settle({ ...record, state: "cancelled" });
         return { cancelled: true };
       });
     } finally {

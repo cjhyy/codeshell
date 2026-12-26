@@ -1,13 +1,16 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
+import * as fs from "node:fs/promises";
 import {
   appendFile,
+  chmod,
   mkdtemp,
   readFile,
   readdir,
   rm,
   stat,
   symlink,
+  utimes,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -22,8 +25,10 @@ import { mediaDirectory, mediaScopeKey, writeMediaJson } from "./media-storage.j
 
 const scope = { appId: "video-studio", projectPath: "/recording-project-a" };
 const roots: string[] = [],
-  managers: MediaRecordingIngest[] = [];
+  managers: MediaRecordingIngest[] = [],
+  restores: Array<() => Promise<void>> = [];
 afterEach(async () => {
+  for (const restore of restores.splice(0)) await restore();
   for (const manager of managers.splice(0)) await manager.shutdown();
   for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true });
 });
@@ -256,7 +261,7 @@ test("cancel and expiry remove partial bytes; symlinks cannot redirect writes ou
   expect(await readFile(target, "utf8")).toBe("unchanged");
 });
 
-test("interrupted finish is explicitly resumable, while an invalid manifest is cleaned at initialization", async () => {
+test("interrupted finish is explicitly resumable, while an invalid manifest is kept until it expires", async () => {
   const { root, manager, options } = await fixture();
   const session = await upload(manager, await tone());
   const path = await directory(root, session);
@@ -272,11 +277,162 @@ test("interrupted finish is explicitly resumable, while an invalid manifest is c
     corruptPath = await directory(root, corrupt);
   await restored.shutdown();
   await writeFile(join(corruptPath, "session.json"), "{broken");
-  const reopened = new MediaRecordingIngest(options);
-  managers.push(reopened);
-  await reopened.initialize();
+  await reopen(options).initialize();
+  expect((await stat(corruptPath)).isDirectory()).toBe(true);
+  const longAgo = new Date(Date.now() - 25 * 60 * 60 * 1000);
+  await utimes(corruptPath, longAgo, longAgo);
+  await reopen(options).initialize();
   expect(await stat(corruptPath).catch(() => null)).toBeNull();
 }, 10000);
+
+function reopen(options: RecordingIngestOptions) {
+  const manager = new MediaRecordingIngest(options);
+  managers.push(manager);
+  return manager;
+}
+/** The mode is restored even when an assertion fails first. */
+async function restrict(path: string, mode: number, normal: number) {
+  await chmod(path, mode);
+  const restore = () => chmod(path, normal).catch(() => {});
+  restores.push(restore);
+  return restore;
+}
+
+/** Existing files can be read and deleted, but no new state can be saved. */
+const fullDisk = () =>
+  spyOn(fs, "rename").mockRejectedValue(
+    Object.assign(new Error("no space left on device"), { code: "ENOSPC" }),
+  );
+
+test("a restart that cannot read a recording keeps it, and a later use resumes it", async () => {
+  const { root, manager, options } = await fixture();
+  const bytes = Buffer.from("recorded before the restart");
+  const session = await upload(manager, bytes);
+  const path = await directory(root, session);
+  await manager.shutdown();
+  const restore = await restrict(join(path, "session.json"), 0o000, 0o600);
+  const restored = reopen(options);
+  const id = { sessionId: session.sessionId };
+  await expect(restored.get(scope, id)).rejects.toMatchObject({ code: "EACCES" });
+  expect(await readFile(join(path, "content.partial"))).toEqual(bytes);
+  await restore();
+  expect(await restored.get(scope, id)).toMatchObject({ receivedBytes: bytes.length });
+  expect((await restored.finish(scope, id)).asset.bytes).toBe(bytes.length);
+});
+
+test("a restart on a full disk keeps a recording whose finish was interrupted", async () => {
+  const { root, manager, options } = await fixture();
+  const session = await upload(manager, await tone());
+  const manifest = join(await directory(root, session), "session.json");
+  await manager.shutdown();
+  const stored = JSON.parse(await readFile(manifest, "utf8"));
+  await writeMediaJson(manifest, { ...stored, state: "finishing" });
+  const full = fullDisk();
+  const restored = reopen(options);
+  const id = { sessionId: session.sessionId };
+  try {
+    expect(await restored.get(scope, id)).toMatchObject({ state: "uploading" });
+    expect(full).not.toHaveBeenCalled();
+  } finally {
+    full.mockRestore();
+  }
+  expect((await restored.finish(scope, id)).asset.id).toMatch(/^asset-/);
+});
+
+test("a recording can be cancelled on a full disk", async () => {
+  const { manager } = await fixture();
+  const session = await upload(manager, Buffer.from("unwanted"));
+  const id = { sessionId: session.sessionId };
+  const full = fullDisk();
+  try {
+    expect(await manager.cancel(scope, id)).toEqual({ cancelled: true });
+  } finally {
+    full.mockRestore();
+  }
+  expect(await manager.get(scope, id)).toMatchObject({ state: "cancelled" });
+});
+
+test("a failed start is not remembered", async () => {
+  const { root, manager, options } = await fixture();
+  const session = await upload(manager, Buffer.from("kept"));
+  await manager.shutdown();
+  const restore = await restrict(join(root, "scopes"), 0o000, 0o700);
+  const restored = reopen(options);
+  await expect(restored.initialize()).rejects.toMatchObject({ code: "EACCES" });
+  await restore();
+  expect(await restored.get(scope, { sessionId: session.sessionId })).toMatchObject({
+    receivedBytes: 4,
+  });
+});
+
+test("a project that cannot be read or cleaned up does not stop the others", async () => {
+  let now = 100;
+  const { root, manager, options } = await fixture({ now: () => now, ttlMs: 1000 });
+  const stuck = await upload(manager, Buffer.from("expired"));
+  await manager.begin({ ...scope, appId: "unreadable" }, { mimeType: "audio/wav" });
+  await manager.shutdown();
+  await restrict(await directory(root, stuck), 0o500, 0o700);
+  const unreadable = mediaScopeKey({ ...scope, appId: "unreadable" });
+  await restrict(join(root, "scopes", unreadable, "recordings"), 0o000, 0o700);
+  now = 2000;
+  const restored = reopen(options);
+  const next = await restored.begin(scope, { mimeType: "audio/wav" });
+  // The same holds for one that expires while the Host is running.
+  await restrict(await directory(root, next), 0o500, 0o700);
+  now = 4000;
+  const other = { ...scope, appId: "other-app" };
+  expect(await restored.begin(other, { mimeType: "audio/wav" })).toMatchObject({
+    receivedBytes: 0,
+  });
+});
+
+test("a finish whose failure cannot be recorded reports that failure and can be repeated", async () => {
+  const { root, manager, library } = await fixture();
+  const session = await upload(manager, await tone());
+  const path = await directory(root, session);
+  const importFile = library.importFile.bind(library);
+  let restore: (() => Promise<void>) | undefined;
+  library.importFile = async () => {
+    restore = await restrict(path, 0o500, 0o700);
+    throw new Error("import failed");
+  };
+  const id = { sessionId: session.sessionId };
+  await expect(manager.finish(scope, id)).rejects.toThrow("import failed");
+  expect(await manager.get(scope, id)).toMatchObject({ state: "uploading" });
+  await restore!();
+  library.importFile = importFile;
+  expect((await manager.finish(scope, id)).asset.id).toMatch(/^asset-/);
+});
+
+test("expiry cleanup keeps a recording that a running write renews meanwhile", async () => {
+  let now = 100;
+  let whileWriting: (() => void) | undefined;
+  const { manager } = await fixture({
+    now: () => now,
+    ttlMs: 1000,
+    isScopeAuthorized: () => {
+      whileWriting?.();
+      return true;
+    },
+  });
+  const session = await manager.begin(scope, { mimeType: "audio/wav" });
+  let calls = 0;
+  let cleanup: Promise<void> | undefined;
+  whileWriting = () => {
+    // The first two checks precede the session lock; the write holds it from the third on.
+    if (++calls !== 3) return;
+    now = session.expiresAt + 1;
+    cleanup = manager.cleanupExpired();
+  };
+  await manager.write(scope, chunk(session, Buffer.from("still recording")));
+  whileWriting = undefined;
+  await cleanup;
+  expect(cleanup).toBeDefined();
+  expect(await manager.get(scope, { sessionId: session.sessionId })).toMatchObject({
+    receivedBytes: 15,
+    expiresAt: now + 1000,
+  });
+});
 
 test("cancellation immediately after finish also cancels work waiting for its session lock", async () => {
   for (const cancelAll of [false, true]) {

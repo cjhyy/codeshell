@@ -17,9 +17,11 @@ import {
 import { chmod, lstat, mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { dirname, isAbsolute, join } from "node:path";
-import { acquireGatewayInstanceLock, type GatewayInstanceLease } from "@cjhyy/code-shell-chat";
+import { isUnfinishedGatewayLock, type GatewayInstanceLease } from "@cjhyy/code-shell-chat";
+import { processMarkStatus, readProcessMark } from "@cjhyy/code-shell-core/internal";
 import { CONTRACTS } from "@cjhyy/code-shell-core";
 import { dlog } from "./desktop-logger.js";
+import { acquireDesktopGatewayLock } from "./gateway-instance-lock.js";
 import { GatewayChatRequests, GatewayChatRequestError } from "./im-gateway-chat-requests.js";
 import {
   GatewayControlRequestError,
@@ -191,6 +193,7 @@ export class GatewayControlServer {
   private server?: Server;
   private descriptor?: DesktopControlDescriptor;
   private instanceLease?: GatewayInstanceLease;
+  private exitedGatewayToken?: string;
   private startPromise?: Promise<DesktopControlDescriptor>;
   private stopPromise?: Promise<void>;
   private descriptorHealthTimer?: ReturnType<typeof setInterval>;
@@ -244,7 +247,9 @@ export class GatewayControlServer {
     // Electron's single-instance lock is profile-scoped. Different profiles can
     // still share HOME, this descriptor and its durable event outbox.
     this.prepareDescriptorParent();
-    this.instanceLease = acquireGatewayInstanceLock(
+    // Fills the start value every later Gateway lock needs without blocking Main.
+    await readProcessMark();
+    this.instanceLease = acquireDesktopGatewayLock(
       `${this.opts.descriptorPath}.lock`,
       "CodeShell desktop control",
     );
@@ -884,7 +889,11 @@ export class GatewayControlServer {
   ): DesktopControlDescriptor | undefined {
     this.assertLegacyDesktopGatewayAvailable();
     const current = this.readDescriptor();
-    if (current && current.token !== own?.token && isProcessAlive(current.pid)) {
+    if (
+      current &&
+      current.token !== own?.token &&
+      processMarkStatus({ pid: current.pid, at: current.startedAt }) !== "dead"
+    ) {
       throw new Error(
         `IM gateway control descriptor belongs to a running desktop (PID ${current.pid})`,
       );
@@ -899,17 +908,20 @@ export class GatewayControlServer {
     const raw = readOwnerOnlyControlFile(path, "IM gateway legacy instance lock");
     if (raw === undefined) return;
     const owner = parseLegacyGatewayOwner(raw);
-    if (!owner) throw new Error("IM gateway legacy instance lock is invalid");
+    if (!owner) {
+      if (isUnfinishedGatewayLock(path)) return;
+      throw new Error("IM gateway legacy instance lock is invalid");
+    }
     // CLI gateways legitimately launch Desktop to obtain its control endpoint.
     // A different Desktop owner, however, may already have queued messages for
     // its still-live control server even when that server's descriptor is gone.
-    if (
-      owner.pid !== process.pid &&
-      owner.owner.startsWith("CodeShell Desktop") &&
-      isProcessAlive(owner.pid)
-    ) {
+    if (owner.pid === process.pid || !owner.owner.startsWith("CodeShell Desktop")) return;
+    // The health check repeats this, and an owner that exited stays exited.
+    if (owner.token === this.exitedGatewayToken) return;
+    if (processMarkStatus({ pid: owner.pid, at: owner.startedAt, start: owner.start }) !== "dead") {
       throw new Error(`IM gateway is owned by a running legacy desktop (PID ${owner.pid})`);
     }
+    this.exitedGatewayToken = owner.token;
   }
 
   private ensureDescriptor(descriptor: DesktopControlDescriptor): boolean {
@@ -1227,7 +1239,9 @@ function readOwnerOnlyControlFile(path: string, label: string): string | undefin
   }
 }
 
-function parseLegacyGatewayOwner(raw: string): { pid: number; owner: string } | undefined {
+function parseLegacyGatewayOwner(
+  raw: string,
+): { pid: number; owner: string; token: string; startedAt: number; start?: string } | undefined {
   let value: unknown;
   try {
     value = JSON.parse(raw);
@@ -1252,16 +1266,13 @@ function parseLegacyGatewayOwner(raw: string): { pid: number; owner: string } | 
   ) {
     return undefined;
   }
-  return { pid: Number(value.pid), owner: value.owner };
-}
-
-function isProcessAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "EPERM";
-  }
+  return {
+    pid: Number(value.pid),
+    owner: value.owner,
+    token: value.token,
+    startedAt: value.startedAt,
+    ...(typeof value.start === "string" ? { start: value.start } : {}),
+  };
 }
 
 function parseControlDescriptor(raw: string): DesktopControlDescriptor | undefined {

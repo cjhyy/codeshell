@@ -3,6 +3,7 @@ import { createServer, type Server } from "node:http";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createPanelHttp } from "./http.js";
 import { createPanelManagementHttp } from "./management-http.js";
 import { publicPanelError } from "./management.js";
 import { installReviewedLocalPanelApp, previewLocalPanelApp } from "@cjhyy/code-shell-core";
@@ -111,16 +112,16 @@ test("restore review cancellation is authenticated, strict and idempotent over H
   expect((await request(path, "DELETE", { reviewToken: "expired-review" })).status).toBe(401);
 });
 
-test("a Panel named restore can cancel its version review and still be uninstalled through HTTP", async () => {
-  const sourceRoot = join(root, "restore-source");
+async function installPanel(id: string) {
+  const sourceRoot = join(root, `${id}-source`);
   mkdirSync(join(sourceRoot, ".codeshell-panel"), { recursive: true });
   mkdirSync(join(sourceRoot, "app"));
   writeFileSync(
     join(sourceRoot, ".codeshell-panel/panel.json"),
     JSON.stringify({
       schemaVersion: 1,
-      id: "restore",
-      title: { default: "Restore" },
+      id,
+      title: { default: id },
       version: "1.0.0",
       entry: "app/index.html",
       placement: "right-dock",
@@ -129,10 +130,14 @@ test("a Panel named restore can cancel its version review and still be uninstall
       permissions: [],
     }),
   );
-  writeFileSync(join(sourceRoot, "app/index.html"), "<!doctype html><body>Restore</body>");
+  writeFileSync(join(sourceRoot, "app/index.html"), `<!doctype html><body>${id}</body>`);
   const source = { kind: "dir" as const, path: sourceRoot };
   const preview = await previewLocalPanelApp(source);
   await installReviewedLocalPanelApp(source, preview.reviewToken, new Date().toISOString());
+}
+
+test("a Panel named restore can cancel its version review and still be uninstalled through HTTP", async () => {
+  await installPanel("restore");
   const installed = (await (await request("/api/v1/panels")).json()).panels[0];
   const binding = await request("/api/v1/panels/restore/binding", "PATCH", {
     bound: true,
@@ -161,6 +166,46 @@ test("a Panel named restore can cancel its version review and still be uninstall
   expect(removed.status).toBe(200);
   expect(await removed.json()).toEqual({ removed: true });
   expect((await (await request("/api/v1/panels")).json()).panels).toEqual([]);
+});
+
+test("a saved change succeeds and is announced although stopping the panel's tasks fails", async () => {
+  await installPanel("sample");
+  const changes: string[] = [];
+  api.close();
+  api = createPanelHttp({
+    cwd: join(root, "workspace"),
+    dataDir: join(root, "data"),
+    host: "desktop",
+    projectPackages: true,
+    ownerId: async () => owner,
+    isAuthorized: async () => Boolean(owner),
+    sharedToolJobs: {
+      bind: async () => {
+        throw new Error("no task is started here");
+      },
+      activeCount: () => 0,
+      invalidate: async () => {
+        throw new Error("task storage is unavailable");
+      },
+    },
+    onChanged: (id, kind) => {
+      changes.push(`${kind} ${id}`);
+    },
+  });
+  const installed = (await (await request("/api/v1/panels")).json()).panels[0];
+  const binding = await request("/api/v1/panels/sample/binding", "PATCH", {
+    bound: true,
+    expectedRevision: installed.revision,
+  });
+  expect(binding.status).toBe(200);
+  const bound = (await binding.json()).panels[0];
+  expect(bound.bound).toBe(true);
+  const removed = await request("/api/v1/panels/sample", "DELETE", {
+    expectedRevision: bound.revision,
+  });
+  expect(removed.status).toBe(200);
+  expect((await (await request("/api/v1/panels")).json()).panels).toEqual([]);
+  expect(changes).toEqual(["binding sample", "remove sample"]);
 });
 
 test("GitHub rate limits remain actionable in the real HTTP discovery response", async () => {
