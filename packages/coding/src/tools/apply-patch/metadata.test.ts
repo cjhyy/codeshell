@@ -191,7 +191,7 @@ describe("applyPatch file bytes and permissions", () => {
       const write = fs.writeSync;
       const spy = spyOn(fs, "writeSync").mockImplementation(((fd: number, data: Buffer) => {
         if (data.toString() === "old target\n") throw new Error("injected restore failure");
-        return write(fd, data);
+        return write(fd, data, 0, data.length, 0);
       }) as typeof fs.writeSync);
       try {
         await expect(

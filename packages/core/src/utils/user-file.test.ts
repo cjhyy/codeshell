@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import * as childProcess from "node:child_process";
 import * as fs from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -164,6 +165,62 @@ describe("writeUserFile", () => {
       fs.chmodSync(file, 0o444);
       expect(() => writeUserFile(file, after)).toThrow("EACCES");
       expect(read()).toBe(before);
+    });
+  });
+
+  describe.skipIf(process.platform !== "darwin")("on macOS", () => {
+    const run = (command: string, ...args: string[]) =>
+      childProcess.execFileSync(command, args, { encoding: "utf8" });
+    const attributes = () => ({
+      tag: run("/usr/bin/xattr", "-p", "user.fixture", file).trim(),
+      access: run("/bin/ls", "-le", file).split("\n").slice(1, -1),
+    });
+    let original: ReturnType<typeof attributes>;
+
+    /** Tag the file and put one more entry in its access control list. */
+    function prepare(entry: string): void {
+      run("/usr/bin/xattr", "-w", "user.fixture", "tag", file);
+      run("/bin/chmod", "+a", entry, file);
+      original = attributes();
+      expect(original).toEqual({ tag: "tag", access: [` 0: group:${entry}`] });
+    }
+
+    test("swaps the tags and the access control list in with the content", () => {
+      const old = inode();
+      prepare("everyone allow read");
+      writeUserFile(file, after, { mode: 0o600 });
+      expect(read()).toBe(after);
+      expect(inode()).not.toBe(old);
+      expect(fs.statSync(file).mode & 0o7777).toBe(0o600);
+      expect(attributes()).toEqual(original);
+      expect(fs.readdirSync(dir)).toEqual(["notes.txt"]);
+    });
+
+    test("leaves no copy behind when the file may not be deleted", () => {
+      const old = inode();
+      prepare("everyone deny delete");
+      writeUserFile(file, after);
+      expect(read()).toBe(after);
+      expect(inode()).toBe(old);
+      expect(attributes()).toEqual(original);
+      expect(fs.readdirSync(dir)).toEqual(["notes.txt"]);
+      run("/bin/chmod", "-N", file);
+    });
+
+    test("writes in place when they cannot be copied", () => {
+      const old = inode();
+      prepare("everyone allow read");
+      const copy = spyOn(childProcess, "execFileSync").mockImplementation(() => {
+        throw failure("EPERM");
+      });
+      spies.push(copy);
+      writeUserFile(file, after);
+      expect(copy).toHaveBeenCalledTimes(1);
+      copy.mockRestore();
+      expect(read()).toBe(after);
+      expect(inode()).toBe(old);
+      expect(attributes()).toEqual(original);
+      expect(fs.readdirSync(dir)).toEqual(["notes.txt"]);
     });
   });
 });

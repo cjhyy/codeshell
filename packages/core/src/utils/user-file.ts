@@ -8,6 +8,7 @@
  */
 
 import { isUtf8 } from "node:buffer";
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
   type BigIntStats,
@@ -18,6 +19,7 @@ import {
   fstatSync,
   fsyncSync,
   ftruncateSync,
+  futimesSync,
   lstatSync,
   openSync,
   readFileSync,
@@ -129,12 +131,13 @@ function replaceFile(
   }
   let staged: BigIntStats | undefined;
   try {
-    let interchangeable: boolean;
+    let interchangeable = before.nlink === 1n;
     try {
       staged = fstatSync(fd, { bigint: true });
+      interchangeable &&= takeOverAttributes(path, fd, before);
       // Also proves that the content fits before anything is overwritten in place.
       writeAll(fd, data);
-      interchangeable = before.nlink === 1n && takeOverIdentity(fd, before, mode);
+      interchangeable &&= takeOverIdentity(fd, before, mode);
     } finally {
       closeSync(fd);
     }
@@ -148,6 +151,32 @@ function replaceFile(
     }
   } finally {
     removeOwn(temporary, staged);
+  }
+}
+
+/**
+ * Give a staged file what macOS keeps with the original: the Finder tags and other
+ * extended attributes, the access control list and the creation date. Only the
+ * system's own cp copies all of it, along with the content.
+ */
+function takeOverAttributes(path: string, fd: number, before: BigIntStats): boolean {
+  if (process.platform !== "darwin") return true;
+  try {
+    // Into the open file, because its name could lead to another one by now.
+    execFileSync("/bin/cp", ["-p", "--", path, "/dev/fd/1"], {
+      stdio: ["ignore", fd, "ignore"],
+      timeout: 10_000,
+    });
+    // Setting an older modification date takes the creation date back with it. The
+    // present is set again, because a network share may not update a date that was set.
+    const created = Number(before.birthtimeNs) / 1e9;
+    for (const date of [created, Date.now() / 1000]) futimesSync(fd, date, date);
+    fchmodSync(fd, 0o600);
+    return true;
+  } catch {
+    return false;
+  } finally {
+    ftruncateSync(fd, 0);
   }
 }
 
@@ -237,7 +266,15 @@ function assertUnchanged(
 
 function removeOwn(path: string, own: BigIntStats | undefined): void {
   try {
-    if (own && isStagedFile(path, own)) rmSync(path, { force: true });
+    if (!own || !isStagedFile(path, own)) return;
+    try {
+      rmSync(path);
+    } catch (error) {
+      if (process.platform !== "darwin") throw error;
+      // The access control list it took over may forbid deleting it.
+      execFileSync("/bin/chmod", ["-h", "-N", path], { stdio: "ignore", timeout: 10_000 });
+      rmSync(path);
+    }
   } catch {
     // Keep the outcome of the write; what is left is an extra file, not a lost one.
   }

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { execFileSync } from "node:child_process";
 import {
   existsSync,
   lstatSync,
@@ -8,7 +9,9 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  statSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -50,6 +53,12 @@ function undo(): void {
   const plan = history.getLatestTurnUndoPlan();
   const results = history.undoLatestTurn(plan?.snapshots ?? []);
   expect(results.filter((result) => !result.ok)).toEqual([]);
+}
+
+function redo(): void {
+  const history = FileHistory.loadFromDir(sessionDir);
+  const results = history.redoLatestTurn(history.getLatestRedoRecords());
+  expect(results.map((result) => result.ok)).toEqual([true]);
 }
 
 /** Every file below the workspace with its content. */
@@ -210,6 +219,47 @@ describe("undoing what the file tools did", () => {
       expect(result.result).toContain("cannot be undone");
       expect(result.result).toContain(join(cwd, "link.txt"));
     });
+  });
+});
+
+describe.skipIf(process.platform !== "darwin")("what macOS keeps with a file", () => {
+  const TAGS = "com.apple.metadata:_kMDItemUserTags";
+  const run = (command: string, ...args: string[]) =>
+    execFileSync(command, args, { encoding: "utf8" });
+
+  test.each([
+    ["Write", { file_path: "notes.txt", content: "after\n" }],
+    ["Edit", { file_path: "notes.txt", old_string: "before", new_string: "after" }],
+    ["ApplyPatch", patch("*** Update File: notes.txt", "-before", "+after")],
+  ])("stays with it through %s, undo and redo", async (tool, args) => {
+    const file = join(cwd, "notes.txt");
+    write("notes.txt", "before\n");
+    run("/usr/bin/xattr", "-w", TAGS, "Fixture tag", file);
+    run("/bin/chmod", "+a", "everyone allow read", file);
+    utimesSync(file, 1_600_000_000, 1_600_000_000);
+    const kept = () => ({
+      tags: run("/usr/bin/xattr", "-p", TAGS, file).trim(),
+      access: run("/bin/ls", "-le", file).split("\n").slice(1, -1),
+      created: statSync(file).birthtimeMs,
+    });
+    const original = kept();
+    expect(original).toEqual({
+      tags: "Fixture tag",
+      access: [" 0: group:everyone allow read"],
+      created: 1_600_000_000_000,
+    });
+
+    expect((await startTurn()(tool, args)).error).toBeUndefined();
+    expect(files()).toEqual({ "notes.txt": "after\n" });
+    expect(kept()).toEqual(original);
+
+    undo();
+    expect(files()).toEqual({ "notes.txt": "before\n" });
+    expect(kept()).toEqual(original);
+
+    redo();
+    expect(files()).toEqual({ "notes.txt": "after\n" });
+    expect(kept()).toEqual(original);
   });
 });
 
