@@ -114,5 +114,6 @@ export {
   type ToolResult,
   type TranscriptEvent,
 } from "./types.js";
+export { DamagedFileError, keepDamagedFile } from "./utils/damaged-file.js";
 export { canonicalKey } from "./workspace/canonical-key.js";
 export { legacySingleRootWorkspace } from "./workspace/workspace-context.js";

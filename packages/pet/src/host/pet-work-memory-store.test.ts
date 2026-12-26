@@ -171,12 +171,10 @@ describe("PetWorkMemoryStore", () => {
     }
   });
 
-  test("survives a missing or corrupt file", async () => {
+  test("a missing file is an empty memory", async () => {
     const root = await mkdtemp(join(tmpdir(), "cs-pet-mem-"));
     try {
-      const filePath = join(root, "pet", "work-memory.json");
-      await writeFile(`${filePath}`, "not json", "utf8").catch(() => {});
-      const store = new PetWorkMemoryStore(filePath, () => 5);
+      const store = new PetWorkMemoryStore(join(root, "pet", "work-memory.json"), () => 5);
       await store.load(); // must not throw even though the parent dir is absent
       expect(store.entries()).toHaveLength(0);
       expect(store.activeSegment()).toBeUndefined();

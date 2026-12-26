@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MessageChannel } from "node:worker_threads";
@@ -97,6 +97,85 @@ test("only the Host owns the committed task ledger and a withdrawn native contro
     expect((await host.snapshot()).tasks[0]?.status).toBe("paused");
   } finally {
     released.resolve(false);
+    native.stop();
+    commands.close();
+    await host.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("a task list that cannot be read yet starts by itself once it can", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "mimi-host-ledger-"));
+  const file = join(directory, "long-tasks.json");
+  const seed = new PetLongTaskStore(file);
+  await seed.create({
+    id: "test-task",
+    sessionId: "test-session",
+    objective: "Await a decision",
+    originClientMessageId: "seed",
+    at: 5,
+    workspacePath: null,
+  });
+  const saved = await readFile(file, "utf8");
+  // A directory in the file's place cannot be read as one, whoever runs this.
+  await rm(file);
+  await mkdir(file);
+  const host = new HostedMimiTasks(
+    directory,
+    {
+      getSnapshot: () => ({
+        version: 1,
+        generation: 1,
+        workerState: "active",
+        sessions: [],
+        pending: [],
+        observedAt: 10,
+        workMemorySegments: [],
+      }),
+      subscribe: () => () => {},
+    },
+    mimiPrivatePeers,
+  );
+  const commands = new HostBusinessCalls({ "mimi/tasks": (cmd, grant) => host.run(cmd, grant) });
+  let seq = 0;
+  const native: NativeMimiTasks = new NativeMimiTasks(
+    (cmd) => commands.run(String(++seq), "mimi/tasks", cmd),
+    () => {
+      const { port1, port2 } = new MessageChannel();
+      host.bind(nodePrivatePort(port1));
+      native.bind(nodePrivatePort(port2));
+    },
+  );
+  const failures: string[] = [];
+  native.configure({
+    launcher: {
+      start: async () => {
+        throw Error("No launch expected");
+      },
+    },
+    worker: {
+      hasLiveWorker: () => false,
+      requestWorker: async () => {
+        throw Error("No worker control expected");
+      },
+    },
+    onBackgroundError: (operation, error) => failures.push(`${operation}: ${error}`),
+  });
+  const listed = Promise.withResolvers<string[]>();
+  native.subscribe((snapshot) => listed.resolve(snapshot.tasks.map((task) => task.id)));
+  try {
+    await expect(native.start()).rejects.toThrow("regular file");
+    await expect(native.getSnapshot()).rejects.toThrow("regular file");
+    await rm(file, { recursive: true });
+    await writeFile(file, saved, { mode: 0o600 });
+    // Windows that were told of the failure get the list without asking again.
+    expect(await listed.promise).toEqual(["test-task"]);
+    expect(await native.control({ taskId: "test-task", action: "cancel" })).toMatchObject({
+      ok: true,
+      task: { status: "cancelled" },
+    });
+    expect(failures).toHaveLength(1);
+  } finally {
     native.stop();
     commands.close();
     await host.close();

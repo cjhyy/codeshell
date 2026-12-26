@@ -355,12 +355,12 @@ describe("PetChatAttachmentContext", () => {
     expect(await store.list({ ...scope, now })).toEqual([]);
   });
 
-  test("quarantines corrupt state instead of trusting or overwriting it", async () => {
+  test("keeps a copy of corrupt state instead of trusting or overwriting it", async () => {
     const { root, attachment, store } = await fixture();
     const file = join(root, "chat-attachment-context.json");
     await writeFile(file, "{broken state");
     expect(await store.list({ ...scope, now })).toEqual([]);
-    const corrupt = (await readdir(root)).find((name) => name.endsWith(".corrupt"));
+    const corrupt = (await readdir(root)).find((name) => name.includes(".corrupt-"));
     expect(corrupt).toBeDefined();
     expect(await readFile(join(root, corrupt!), "utf8")).toBe("{broken state");
     await store.remember({ ...scope, attachments: [attachment], now });
@@ -377,6 +377,6 @@ describe("PetChatAttachmentContext", () => {
       }),
     );
     expect(await store.list({ ...scope, now })).toEqual([]);
-    expect((await readdir(root)).some((name) => name.endsWith(".corrupt"))).toBe(true);
+    expect((await readdir(root)).some((name) => name.includes(".corrupt-"))).toBe(true);
   });
 });

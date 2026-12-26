@@ -70,7 +70,11 @@ import { externalDecisionMirror } from "../shared/pending-approvals.js";
 import { nativeExternalGoals } from "./shell/external-goals.js";
 import { requireRendererProjectPath } from "./renderer-project-path.js";
 import { NativeMimiScheduler } from "./desktop-host/mimi-scheduler-client.js";
-import { isPetRuleScheduleJob, sessionRouteHandler } from "@cjhyy/code-shell-pet/host";
+import {
+  isPetRuleScheduleJob,
+  sessionRouteHandler,
+  type StateTrouble,
+} from "@cjhyy/code-shell-pet/host";
 import { installedThemeToPack } from "./theme-pack-conversion.js";
 import { themeImportDialogOptions } from "./theme-import-dialog.js";
 import { SafeStorageCipher } from "./credential-cipher.js";
@@ -94,6 +98,7 @@ import { registerNotificationFallback, showSystemNotification } from "./system-n
 import * as desktopNotifications from "./desktop-notification-routes.js";
 import type { CreateAutomationInput } from "./automation-service.js";
 import { installCapabilityLogs } from "./capability-logs.js";
+import { nativeMenuLanguage } from "./native-menu-language.js";
 import { dlog } from "./desktop-logger.js";
 import {
   type GatewayControlEventAttachment,
@@ -245,7 +250,14 @@ const { ownsDesktopInstance, restoreMainWindow } = bindWorkbenchInstance(
   createWindow,
 );
 
-installCapabilityLogs();
+const tellStateTrouble = (trouble: StateTrouble) =>
+  void desktopNotifications.notifyStateTrouble(
+    desktopNotifier,
+    trouble,
+    nativeMenuLanguage(app.getLocale()),
+  );
+installCapabilityLogs(tellStateTrouble);
+desktopHost.onStateTrouble(tellStateTrouble);
 dlog("main", "boot", { argv: process.argv, execPath: process.execPath, cwd: process.cwd() });
 
 /**

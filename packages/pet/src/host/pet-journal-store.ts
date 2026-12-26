@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { knownRows, readState, writeOwnerJsonAtomic } from "./bounded-json-store.js";
 
+const MAX_FILE_BYTES = 16 * 1024 * 1024;
 const MAX_TITLE_LENGTH = 200;
 const MAX_SUMMARY_LENGTH = 4_000;
 const DEFAULT_MAX_ENTRIES = 500;
@@ -32,8 +32,6 @@ export interface PetJournalRecord {
 interface PetJournalStoreOptions {
   now?: () => number;
   maxEntries?: number;
-  /** Test seam for transient read failures. */
-  readFile?: (path: string) => Promise<string>;
   /** Test seam for exercising a failed atomic replace without corrupting the target file. */
   replaceFile?: (temporaryPath: string, targetPath: string) => Promise<void>;
 }
@@ -48,11 +46,12 @@ interface PetJournalStoreOptions {
  */
 export class PetJournalStore {
   private readonly entries = new Map<string, PetJournalEntry>();
+  /** Rows this build does not understand, written back as they were. */
+  private carried: unknown[] = [];
   private readonly listeners = new Set<() => void>();
   private readonly now: () => number;
   private readonly maxEntries: number;
-  private readonly readTextFile: (path: string) => Promise<string>;
-  private readonly replaceFile: (temporaryPath: string, targetPath: string) => Promise<void>;
+  private readonly replaceFile?: (temporaryPath: string, targetPath: string) => Promise<void>;
   private mutationQueue: Promise<unknown> = Promise.resolve();
   private loadPromise: Promise<void> | undefined;
 
@@ -66,8 +65,7 @@ export class PetJournalStore {
       throw new Error("Pet journal maxEntries must be a positive integer");
     }
     this.maxEntries = Math.min(requestedMaxEntries, DEFAULT_MAX_ENTRIES);
-    this.readTextFile = options.readFile ?? ((path) => readFile(path, "utf-8"));
-    this.replaceFile = options.replaceFile ?? rename;
+    this.replaceFile = options.replaceFile;
   }
 
   /** Idempotent; every mutation awaits it so a write can never clobber unloaded disk state. */
@@ -83,24 +81,20 @@ export class PetJournalStore {
   }
 
   private async doLoad(): Promise<void> {
-    let text: string;
-    try {
-      text = await this.readTextFile(this.path);
-    } catch (error) {
-      if (isNodeErrorCode(error, "ENOENT")) {
-        this.replaceEntries(new Map());
-        return;
-      }
-      throw error;
-    }
-    const raw = JSON.parse(text) as { entries?: unknown };
-    const loaded = new Map<string, PetJournalEntry>();
-    for (const candidate of Array.isArray(raw.entries) ? raw.entries : []) {
-      const entry = parseEntry(candidate);
-      if (entry) loaded.set(entry.segmentId, entry);
-    }
+    const rows = await readState(this.path, {
+      maxBytes: MAX_FILE_BYTES,
+      version: 1,
+      holds: "a list of journal entries",
+      parse: (value) => {
+        const entries = (value as { entries?: unknown } | null)?.entries;
+        return Array.isArray(entries) ? (entries as unknown[]) : undefined;
+      },
+    });
+    const { known, carried } = knownRows(rows ?? [], parseEntry);
+    const loaded = new Map(known.map((entry) => [entry.segmentId, entry]));
     trimEntries(loaded, this.maxEntries);
     this.replaceEntries(loaded);
+    this.carried = carried;
   }
 
   /** Newest-first (by endedAt) bounded snapshot. */
@@ -185,16 +179,12 @@ export class PetJournalStore {
   }
 
   private async persist(entries: ReadonlyMap<string, PetJournalEntry>): Promise<void> {
-    await mkdir(dirname(this.path), { recursive: true, mode: 0o700 });
-    const temporary = `${this.path}.${process.pid}.${randomUUID()}.tmp`;
-    const body = `${JSON.stringify({ version: 1, entries: sortedEntries(entries) }, null, 2)}\n`;
-    try {
-      await writeFile(temporary, body, { encoding: "utf-8", mode: 0o600 });
-      await this.replaceFile(temporary, this.path);
-    } catch (error) {
-      await rm(temporary, { force: true }).catch(() => undefined);
-      throw error;
-    }
+    await writeOwnerJsonAtomic(
+      this.path,
+      { version: 1, entries: [...sortedEntries(entries), ...this.carried] },
+      MAX_FILE_BYTES,
+      { replaceFile: this.replaceFile },
+    );
   }
 
   private notify(): void {
@@ -217,12 +207,6 @@ function trimEntries(entries: Map<string, PetJournalEntry>, maximum: number): vo
 
 function oldestEntry(entries: ReadonlyMap<string, PetJournalEntry>): PetJournalEntry | undefined {
   return [...entries.values()].sort((a, b) => a.endedAt - b.endedAt || a.id.localeCompare(b.id))[0];
-}
-
-function isNodeErrorCode(error: unknown, code: string): boolean {
-  return (
-    error instanceof Error && "code" in error && (error as NodeJS.ErrnoException).code === code
-  );
 }
 
 function normalizeText(text: string, maximum: number, label: string): string {

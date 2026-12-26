@@ -20,7 +20,7 @@ import { PetNoticeRouter, type NoticeSubmission } from "./pet-notice-router.js";
 import { createSessionReportNotices } from "./pet-notice-session-report.js";
 import { createSessionWatchAction } from "./pet-notice-session-watch.js";
 import { createNoticeSettings } from "./pet-notice-settings.js";
-import { createTaskClosureAdapter } from "./pet-notice-task-closure.js";
+import { createTaskClosureAdapter, type PetTaskClosureDeps } from "./pet-notice-task-closure.js";
 import { errorText } from "./pet-notice-types.js";
 import type { PetNoticeWiring, PetNoticeWiringDeps } from "./pet-notice-wiring-types.js";
 import {
@@ -64,11 +64,32 @@ export function wirePetNotices(deps: PetNoticeWiringDeps): PetNoticeWiring {
   const views = new SessionViewTracker();
   const settings = createNoticeSettings({ readSettings: () => deps.readSettings(), now, log });
   let disposed = false;
+  // Rules and long tasks as notices read them. A list that cannot be read now
+  // names nobody: what happened is told by the other one, but it is told.
+  const readOr = async <T>(none: T, read: () => T | Promise<T>): Promise<T> => {
+    try {
+      return await read();
+    } catch (error) {
+      log("pet.notice.list_unreadable", { error: errorText(error) });
+      return none;
+    }
+  };
+  const longTasks: PetNoticeWiring["longTasks"] = {
+    activeForSession: (sessionId) =>
+      readOr(undefined, () => deps.longTasks.activeForSession(sessionId)),
+    getSnapshot: () => readOr({ tasks: [] }, () => deps.longTasks.getSnapshot()),
+  };
+  const rules: PetTaskClosureDeps["ruleStore"] = {
+    activeForSession: (sessionId) => readOr([], () => ruleStore.activeForSession(sessionId)),
+    list: () => readOr([], () => ruleStore.list()),
+    update: (...args) => ruleStore.update(...args),
+    upsertSessionRule: (...args) => ruleStore.upsertSessionRule(...args),
+  };
   const isExternal = (sessionId: string) => deps.externalSessions?.has(sessionId) === true;
   // Read lazily: where a prompt goes needs the hooks and view built below.
   const externalDecisions = createExternalDecisions({
     ...(deps.externalApprovals ? { source: deps.externalApprovals } : {}),
-    tasks: async () => (await deps.longTasks.getSnapshot()).tasks,
+    tasks: async () => (await longTasks.getSnapshot()).tasks,
     deliveryFor: (sessionId, task) => decisions.hooks.deliveryFor(sessionId, task),
     title: (sessionId) => view.sessionTitle(sessionId),
     onChange: (event) => {
@@ -129,7 +150,7 @@ export function wirePetNotices(deps: PetNoticeWiringDeps): PetNoticeWiring {
     isDecisionStillPending: view.isDecisionStillPending,
     wasSessionViewedSince: (sessionId, ms) => viewedSince(sessionId, ms),
     isGoalRuleCancelled: async (ruleId) => {
-      const rule = await ruleStore.get(ruleId);
+      const rule = await readOr(undefined, () => ruleStore.get(ruleId));
       return (
         rule?.when.kind === "session" && rule.when.scope === "goal" && rule.state === "cancelled"
       );
@@ -159,7 +180,7 @@ export function wirePetNotices(deps: PetNoticeWiringDeps): PetNoticeWiring {
   // What each notice's reply code offers (继续 / 重试 / 打开 …).
   const actionSources = createNoticeActionSources({
     isExternal,
-    activeTask: (sessionId) => deps.longTasks.activeForSession(sessionId),
+    activeTask: longTasks.activeForSession,
     ...(deps.lastUserMessage ? { lastUserMessage: deps.lastUserMessage } : {}),
     log,
   });
@@ -178,8 +199,8 @@ export function wirePetNotices(deps: PetNoticeWiringDeps): PetNoticeWiring {
   };
 
   const deliveries = createPetDeliveryResolver({
-    rules: ruleStore,
-    longTasks: deps.longTasks,
+    rules,
+    longTasks,
     // The bound-Session bridge forwards no desktop external runtime's turns
     // (its chat's messages still go to the worker): no chat is bound to one.
     replyRoutes: async (sessionId) =>
@@ -212,7 +233,7 @@ export function wirePetNotices(deps: PetNoticeWiringDeps): PetNoticeWiring {
   });
 
   const watcher = new PetSessionRuleWatcher({
-    rules: ruleStore,
+    rules,
     deliveries,
     onNotice: (draft: NoticeDraft) => {
       const { delivery, ...rest } = draft;
@@ -251,7 +272,7 @@ export function wirePetNotices(deps: PetNoticeWiringDeps): PetNoticeWiring {
     isSessionBusy: view.isSessionBusy,
     isEligibleSession: view.isEligibleSession,
     sessionTitle: view.sessionTitle,
-    activeTask: (sessionId) => deps.longTasks.activeForSession(sessionId),
+    activeTask: longTasks.activeForSession,
     now,
     log,
   });
@@ -345,7 +366,7 @@ export function wirePetNotices(deps: PetNoticeWiringDeps): PetNoticeWiring {
   });
 
   const closure = createTaskClosureAdapter({
-    ruleStore,
+    ruleStore: rules,
     deliveries,
     ready,
     submit: submitNotice,
@@ -361,6 +382,7 @@ export function wirePetNotices(deps: PetNoticeWiringDeps): PetNoticeWiring {
     ruleStore,
     watcher,
     ledger,
+    longTasks,
     attention: createNoticeAttention(deps.attention, views, now),
     ready,
     observeSessionOutcomes(sessionId, outcomes) {

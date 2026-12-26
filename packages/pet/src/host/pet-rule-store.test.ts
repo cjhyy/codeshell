@@ -455,18 +455,20 @@ describe("load", () => {
     await expect(readFile(filePath, "utf8")).rejects.toThrow();
   });
 
-  test("a corrupt file is quarantined aside and the store starts empty", async () => {
+  test.each([
+    ["a file that is not JSON", "{ not json"],
+    ["a structurally wrong v1 file", JSON.stringify({ version: 1, rules: "nope" })],
+  ])("%s is kept, with one copy, and writes are refused", async (_name, content) => {
     await mkdir(dirname(filePath), { recursive: true });
-    await writeFile(filePath, "{ not json", { mode: 0o600 });
+    await writeFile(filePath, content, { mode: 0o600 });
     const s = store();
-    await s.load();
-    expect(s.list()).toEqual([]);
+    await expect(s.load()).rejects.toMatchObject({ name: "DamagedFileError" });
+    await expect(s.upsertSessionRule(upsert())).rejects.toMatchObject({ name: "DamagedFileError" });
+    expect(await readFile(filePath, "utf8")).toBe(content);
     const siblings = await readdir(dirname(filePath));
-    const quarantined = siblings.filter((name) => name.endsWith(".corrupt"));
-    expect(quarantined).toHaveLength(1);
-    expect(await readFile(join(dirname(filePath), quarantined[0]!), "utf8")).toBe("{ not json");
-    await s.upsertSessionRule(upsert());
-    expect((await readDisk()).rules).toHaveLength(1);
+    const copies = siblings.filter((name) => name.includes(".corrupt-"));
+    expect(copies).toHaveLength(1);
+    expect(await readFile(join(dirname(filePath), copies[0]!), "utf8")).toBe(content);
   });
 
   test("an unknown row is kept in quarantine and written back unchanged", async () => {
@@ -554,20 +556,10 @@ describe("load", () => {
     const future = JSON.stringify({ version: 99, rules: [{ anything: true }] });
     await writeFile(filePath, future, { mode: 0o600 });
     const s = store();
-    await s.load();
-    expect(s.list()).toEqual([]);
-    await expect(s.upsertSessionRule(upsert())).rejects.toThrow("rule_store_unwritable");
+    await expect(s.load()).rejects.toThrow("written by a newer version");
+    await expect(s.upsertSessionRule(upsert())).rejects.toThrow("written by a newer version");
     expect(await readFile(filePath, "utf8")).toBe(future);
-  });
-
-  test("a structurally wrong v1 file is quarantined aside", async () => {
-    await mkdir(dirname(filePath), { recursive: true });
-    await writeFile(filePath, JSON.stringify({ version: 1, rules: "nope" }), { mode: 0o600 });
-    const s = store();
-    await s.load();
-    expect(s.list()).toEqual([]);
-    const siblings = await readdir(dirname(filePath));
-    expect(siblings.filter((name) => name.endsWith(".corrupt"))).toHaveLength(1);
+    expect(await readdir(dirname(filePath))).toEqual(["rules.json"]);
   });
 });
 
@@ -1079,13 +1071,13 @@ describe("schedule rules across builds", () => {
       target: { kind: "owner" },
     });
 
-  test("a newer-schema file still answers no-op mutations (startup recovery)", async () => {
+  test("a newer-schema file answers nothing: its rules are not gone, they are unknown", async () => {
     await mkdir(dirname(filePath), { recursive: true });
     await writeFile(filePath, JSON.stringify({ version: 99, rules: [] }), { mode: 0o600 });
     const s = store();
-    expect(await s.recoverClaims()).toBe(0);
-    expect(await s.claimOccurrence(RULE, 1, NOW)).toBeUndefined();
-    await expect(create(s)).rejects.toThrow("rule_store_unwritable");
+    await expect(s.recoverClaims()).rejects.toThrow("written by a newer version");
+    await expect(s.claimOccurrence(RULE, 1, NOW)).rejects.toThrow("written by a newer version");
+    await expect(create(s)).rejects.toThrow("written by a newer version");
     expect(JSON.parse(await readFile(filePath, "utf8"))).toEqual({ version: 99, rules: [] });
   });
 

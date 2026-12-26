@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PetMetadataStore } from "./pet-metadata-store";
@@ -31,22 +31,30 @@ describe("PetMetadataStore", () => {
     }
   });
 
-  test("rebuilds corrupt metadata without deleting unrelated work data", async () => {
+  test.each([
+    ["not JSON", "not json"],
+    [
+      "a path for a Session id",
+      JSON.stringify({
+        version: 1,
+        owner: "local-user",
+        petId: "local-pet",
+        petSessionId: "pet-stale/old",
+        createdAt: 1,
+      }),
+    ],
+  ])("a damaged identity (%s) is kept until its owner moves it away", async (_name, damaged) => {
     const root = await mkdtemp(join(tmpdir(), "codeshell-pet-corrupt-"));
     try {
-      const dir = join(root, "pet");
-      const filePath = join(dir, "metadata.json");
-      const workFile = join(root, "work-session.json");
-      await mkdir(dir, { recursive: true });
-      await writeFile(filePath, "not json", "utf8");
-      await writeFile(workFile, "keep", "utf8");
-      const store = new PetMetadataStore(filePath, {
-        now: () => 456,
-        createSessionId: () => "pet-rebuilt",
-      });
+      const filePath = join(root, "metadata.json");
+      await writeFile(filePath, damaged, "utf8");
+      const store = new PetMetadataStore(filePath, { createSessionId: () => "pet-another" });
 
-      expect((await store.ensure()).petSessionId).toBe("pet-rebuilt");
-      expect(await readFile(workFile, "utf8")).toBe("keep");
+      await expect(store.ensure()).rejects.toMatchObject({ name: "DamagedFileError" });
+      expect(await readFile(filePath, "utf8")).toBe(damaged);
+
+      await rm(filePath);
+      expect((await store.ensure()).petSessionId).toBe("pet-another");
     } finally {
       await rm(root, { recursive: true, force: true });
     }
@@ -66,32 +74,9 @@ describe("PetMetadataStore", () => {
 
       await expect(store.ensure()).rejects.toThrow();
       await rm(parent, { force: true });
-      expect((await store.ensure()).petSessionId).toBe("pet-retry-2");
+      expect((await store.ensure()).petSessionId).toBe("pet-retry-1");
     } finally {
       await rm(root, { recursive: true, force: true });
     }
   });
-});
-
-test("a stored path is replaced with a local Mimi session identity", async () => {
-  const root = await mkdtemp(join(tmpdir(), "mimi-local-id-"));
-  try {
-    const file = join(root, "metadata.json");
-    await writeFile(
-      file,
-      JSON.stringify({
-        version: 1,
-        owner: "local-user",
-        petId: "local-pet",
-        petSessionId: "pet-stale/old",
-        createdAt: 1,
-      }),
-    );
-    const meta = await new PetMetadataStore(file, {
-      createSessionId: () => "pet-recovered",
-    }).ensure();
-    expect(meta.petSessionId).toBe("pet-recovered");
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
 });

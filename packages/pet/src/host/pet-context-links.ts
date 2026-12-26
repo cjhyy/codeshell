@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { PetContextOriginRef, PetGroundedTaskRef } from "../index.js";
 import { imConversationRouteKey } from "./session-turn-scheduler.js";
-import { readBoundedJson, writeOwnerJsonAtomic } from "./bounded-json-store.js";
+import { readState, writeOwnerJsonAtomic } from "./bounded-json-store.js";
 
 export type PetContextEventKind = "chat" | "task-result" | "session-report" | "follow-up-wake";
 
@@ -146,21 +146,27 @@ export class PetContextLinkStore {
   }
 
   private async loadFromDisk(): Promise<void> {
-    const raw = await readBoundedJson(this.path, MAX_FILE_BYTES);
-    if (raw === undefined) return;
-    if (!raw || typeof raw !== "object" || Array.isArray(raw))
-      throw new Error("invalid Mimi context index");
-    const data = raw as { version?: unknown; entries?: unknown };
-    if (data.version !== 1 || !Array.isArray(data.entries) || data.entries.length > MAX_ENTRIES)
-      throw new Error("invalid Mimi context index");
-    const parsed = data.entries.map(parseLink);
-    if (
-      parsed.some((entry) => !entry) ||
-      new Set(parsed.map((entry) => entry!.clientMessageId)).size !== parsed.length
-    )
-      throw new Error("invalid Mimi context index entry");
-    this.entries = new Map(parsed.map((entry) => [entry!.clientMessageId, entry!]));
+    const entries = await readState(this.path, {
+      maxBytes: MAX_FILE_BYTES,
+      version: 1,
+      holds: "Mimi's context index",
+      parse: storedLinks,
+    });
+    if (entries) this.entries = entries;
   }
+}
+
+function storedLinks(value: unknown): Map<string, PetContextLink> | undefined {
+  const data = value as { version?: unknown; entries?: unknown } | null;
+  if (data?.version !== 1 || !Array.isArray(data.entries) || data.entries.length > MAX_ENTRIES)
+    return undefined;
+  const entries = new Map<string, PetContextLink>();
+  for (const row of data.entries) {
+    const entry = parseLink(row);
+    if (!entry || entries.has(entry.clientMessageId)) return undefined;
+    entries.set(entry.clientMessageId, entry);
+  }
+  return entries;
 }
 
 function sorted(entries: Iterable<PetContextLink>): PetContextLink[] {

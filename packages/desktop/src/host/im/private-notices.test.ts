@@ -1,8 +1,12 @@
 import { expect, test } from "bun:test";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { GatewayControlServer } from "../../main/im-gateway-control-server.js";
+import { installStateTroubleListener, type StateTrouble } from "@cjhyy/code-shell-pet/host";
+import {
+  GatewayControlServer,
+  type GatewayControlEvent,
+} from "../../main/im-gateway-control-server.js";
 import { PrivateImNotices } from "./private-notices.js";
 
 test("an enqueued private notice survives restart and is withheld immediately after a direct chat loses authority", async () => {
@@ -78,6 +82,41 @@ test("an enqueued private notice survives restart and is withheld immediately af
     expect(host.server.deliveryState(key)).toBe("pending");
   } finally {
     await host.server.stop();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a damaged file of private copies is kept aside instead of stopping every later one", async () => {
+  const root = await mkdtemp(join(tmpdir(), "codeshell-private-notice-"));
+  const told: StateTrouble[] = [];
+  installStateTroubleListener((trouble) => told.push(trouble));
+  try {
+    const path = join(root, "private-notices.json");
+    await writeFile(path, '[{"key":');
+    const copies = new PrivateImNotices(
+      path,
+      () => true,
+      () => true,
+    );
+    const event: GatewayControlEvent = {
+      id: 1,
+      createdAt: 1,
+      deliveryKey: "8".repeat(64),
+      target: { channel: "dingtalk", target: "synthetic-room" },
+      type: "pet.task.reported",
+      text: "synthetic private contents",
+      maxAttempts: 5,
+    };
+    const owner = { targetId: "synthetic-target", nonDirectBody: "Open Desktop to review." };
+    const stored = copies.prepare(event, owner);
+    expect(stored.text).toBe(owner.nonDirectBody);
+    expect(copies.project(stored)?.text).toBe(event.text);
+    const kept = (await readdir(root)).filter((name) => name.includes(".corrupt-"));
+    expect(kept).toHaveLength(1);
+    expect(await readFile(join(root, kept[0]!), "utf8")).toBe('[{"key":');
+    expect(told).toEqual([{ file: path, kind: "restarted", copy: join(root, kept[0]!) }]);
+  } finally {
+    installStateTroubleListener(undefined);
     await rm(root, { recursive: true, force: true });
   }
 });

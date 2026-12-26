@@ -6,8 +6,11 @@
  * capability. The loading Host passes those in as interfaces.
  */
 export {
-  quarantineCorruptJson,
-  readBoundedJson,
+  type StateTrouble,
+  installStateTroubleListener,
+  knownRows,
+  readStateOrStartOver,
+  startOver,
   writeOwnerJsonAtomic,
 } from "./bounded-json-store.js";
 export { ConversationSessionRouteStore } from "./conversation-session-route-store.js";

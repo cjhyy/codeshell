@@ -144,6 +144,15 @@ export interface PetNoticeWiring {
   ruleStore: PetRuleAccess;
   watcher: PetSessionRuleWatcher;
   ledger: MimiNoticeLedger;
+  /**
+   * The long tasks as notices, prompts and reports read them. A list that
+   * cannot be read owns no Session: what happened there is then told by the
+   * rules alone, but it is told.
+   */
+  longTasks: {
+    activeForSession(sessionId: string): Promise<PetLongTask | undefined>;
+    getSnapshot(): Promise<{ tasks: readonly PetLongTask[] }>;
+  };
   /** The router as pet IPC sees it; also records which Session the owner is viewing. */
   attention: PetIpcAttention & { start(): void | Promise<void> };
   /**

@@ -2,6 +2,130 @@ import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { chmod, lstat, mkdir, open, rename, rm, type FileHandle } from "node:fs/promises";
 import { dirname } from "node:path";
+import { DamagedFileError, keepDamagedFile } from "@cjhyy/code-shell-core/extension/host";
+import { dlog } from "./log.js";
+
+/** A state file only its owner can put right. */
+export interface StateTrouble {
+  file: string;
+  /**
+   * `stopped`: damaged, so what it holds stays unavailable until it is repaired or moved.
+   * `restarted`: damaged, and its store went on from empty.
+   * `full`: nothing more can be written until something in it is cleared.
+   */
+  kind: "stopped" | "restarted" | "full";
+  /** Where a damaged file's exact bytes are kept; absent when no copy could be made. */
+  copy?: string;
+}
+
+let stateTroubleListener: ((trouble: StateTrouble) => void) | undefined;
+const reported = new Set<string>();
+
+/** One per process; the Host installs it to tell the owner. */
+export function installStateTroubleListener(
+  next: ((trouble: StateTrouble) => void) | undefined,
+): void {
+  stateTroubleListener = next;
+}
+
+/** Each trouble is told once per process: the calls that hit it keep failing. */
+export function reportStateTrouble(trouble: StateTrouble, error: Error): void {
+  const key = [trouble.kind, trouble.file, trouble.copy].join("\0");
+  if (reported.has(key)) return;
+  reported.add(key);
+  dlog("main", "pet.state.trouble", { kind: trouble.kind, error: error.message });
+  stateTroubleListener?.(trouble);
+}
+
+function reportDamage(error: DamagedFileError, kind: "stopped" | "restarted"): void {
+  const { file, copy } = error;
+  reportStateTrouble({ file, kind, ...(copy ? { copy } : {}) }, error);
+}
+
+export interface StateFormat<T> {
+  maxBytes: number;
+  /** The newest `version` this build writes; absent for a file without one. */
+  version?: number;
+  /** What `parse` looks for: "a rule list". */
+  holds: string;
+  /** Undefined when the content is something else altogether. */
+  parse(value: unknown): T | undefined;
+}
+
+/**
+ * Read one state file. `undefined` only when there is none. A store may neither
+ * answer nor write while this throws:
+ * - the file could not be read: the error as it is, and the next call tries again;
+ * - a newer build wrote it;
+ * - its content cannot be used: a DamagedFileError, once the exact bytes are kept.
+ */
+export async function readState<T>(path: string, format: StateFormat<T>): Promise<T | undefined> {
+  try {
+    return await readFormat(path, format);
+  } catch (error) {
+    if (error instanceof DamagedFileError) reportDamage(error, "stopped");
+    throw error;
+  }
+}
+
+/**
+ * {@link readState} for records that are worth less than the feature they serve:
+ * a damaged file counts as absent once its exact bytes are kept beside it.
+ */
+export async function readStateOrStartOver<T>(
+  path: string,
+  format: StateFormat<T>,
+): Promise<T | undefined> {
+  try {
+    return await readFormat(path, format);
+  } catch (error) {
+    startOver(error);
+    return undefined;
+  }
+}
+
+/** Returns when a damaged file may count as absent: its exact bytes are kept. Throws otherwise. */
+export function startOver(error: unknown): void {
+  if (!(error instanceof DamagedFileError)) throw error;
+  reportDamage(error, error.copy ? "restarted" : "stopped");
+  if (!error.copy) throw error;
+}
+
+async function readFormat<T>(path: string, format: StateFormat<T>): Promise<T | undefined> {
+  const value = await readBoundedJson(path, format.maxBytes);
+  if (value === undefined) return undefined;
+  const version = (value as { version?: unknown } | null)?.version;
+  if (format.version !== undefined && typeof version === "number" && version > format.version)
+    throw new Error(`${path} was written by a newer version and was left unchanged`);
+  const state = format.parse(value);
+  if (state === undefined) throw keepDamagedFile(path, `it does not contain ${format.holds}`);
+  return state;
+}
+
+/** Runs `load` until it has succeeded once; a failure is forgotten and tried again. */
+export function untilLoaded(load: () => Promise<void>): () => Promise<void> {
+  let current: Promise<void> | undefined;
+  return () =>
+    (current ??= load().catch((error: unknown) => {
+      current = undefined;
+      throw error;
+    }));
+}
+
+/** The rows `parse` understands, and every other one as it was, to be written back. */
+export function knownRows<T>(
+  rows: readonly unknown[],
+  parse: (row: unknown) => T | null | undefined,
+): { known: T[]; carried: unknown[] } {
+  const known: T[] = [];
+  const carried: unknown[] = [];
+  for (const row of rows) {
+    const value = parse(row);
+    if (value === undefined || value === null) carried.push(row);
+    else known.push(value);
+  }
+  return { known, carried };
+}
 
 export async function readBoundedJson(
   path: string,
@@ -21,7 +145,11 @@ export async function readBoundedJson(
     // Accept growth up to the limit but never read the file to EOF.
     const text = await readHandleTextWithin(handle, opened.size, maxBytes);
     if (text === undefined) throw new Error(`state is not a bounded regular file: ${path}`);
-    return JSON.parse(text) as unknown;
+    try {
+      return JSON.parse(text) as unknown;
+    } catch {
+      throw keepDamagedFile(path, "it is not valid JSON");
+    }
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
     throw error;
@@ -56,31 +184,18 @@ async function readHandleTextWithin(
 }
 
 /**
- * Move unreadable owner state aside before starting from a clean store.
- *
- * A corrupt receipt must not disable every future delivery, but silently
- * overwriting it would destroy the only forensic copy. Rename keeps the bad
- * bytes for diagnosis and makes the original path available for an atomic
- * replacement. A failed quarantine is deliberately surfaced so callers never
- * overwrite a target they could not isolate.
- */
-export async function quarantineCorruptJson(path: string): Promise<string | undefined> {
-  const quarantinePath = `${path}.${Date.now()}.${randomUUID()}.corrupt`;
-  try {
-    await rename(path, quarantinePath);
-    return quarantinePath;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-    throw error;
-  }
-}
-
-/**
  * The exact bytes {@link writeOwnerJsonAtomic} writes. `compact` drops the
  * indentation, for stores rewritten on every event (notices, rules).
  */
 export function serializeOwnerJson(value: unknown, options: { compact?: boolean } = {}): string {
   return `${options.compact ? JSON.stringify(value) : JSON.stringify(value, null, 2)}\n`;
+}
+
+export class StateTooLargeError extends Error {
+  constructor(readonly excessBytes: number) {
+    super("state is too large");
+    this.name = "StateTooLargeError";
+  }
 }
 
 export async function writeOwnerJsonAtomic(
@@ -90,7 +205,8 @@ export async function writeOwnerJsonAtomic(
   options: { compact?: boolean; replaceFile?: (from: string, to: string) => Promise<void> } = {},
 ): Promise<void> {
   const serialized = serializeOwnerJson(value, options);
-  if (Buffer.byteLength(serialized, "utf8") > maxBytes) throw new Error("state is too large");
+  const excessBytes = Buffer.byteLength(serialized, "utf8") - maxBytes;
+  if (excessBytes > 0) throw new StateTooLargeError(excessBytes);
   const parent = dirname(path);
   await mkdir(parent, { recursive: true, mode: 0o700 });
   const parentInfo = await lstat(parent);

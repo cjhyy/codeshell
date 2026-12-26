@@ -16,12 +16,7 @@ import {
   type NoticeRuleUpsert,
 } from "../index.protocol.js";
 import { dlog } from "./log.js";
-import {
-  quarantineCorruptJson,
-  readBoundedJson,
-  writeOwnerJsonAtomic,
-  canonicalJson,
-} from "./bounded-json-store.js";
+import { canonicalJson, readState, writeOwnerJsonAtomic } from "./bounded-json-store.js";
 import {
   dueAt,
   firstOccurrence,
@@ -191,7 +186,6 @@ export type PetRuleStoreErrorCode =
   | "rule_not_found"
   | "duplicate_active_rule"
   | "rule_store_full"
-  | "rule_store_unwritable"
   | "invalid_rule"
   | "schedule_in_past"
   | "schedule_never_fires";
@@ -478,6 +472,14 @@ function ruleSessionKey(rule: NoticeRule): string | undefined {
   return rule.when.kind === "session" ? sessionKey(rule.when.sessionId, rule.target) : undefined;
 }
 
+function storedRows(value: unknown): Record<"rules" | "quarantine", unknown[]> | undefined {
+  if (!isRecord(value) || value.version !== SCHEMA_VERSION) return undefined;
+  const { rules, quarantine = [] } = value;
+  return Array.isArray(rules) && rules.length <= MAX_LOADED_ROWS && Array.isArray(quarantine)
+    ? { rules, quarantine }
+    : undefined;
+}
+
 /**
  * Durable notice rules ("tell me when Session X is done / failed / blocked"),
  * owned exclusively by the Electron main process.
@@ -487,12 +489,12 @@ function ruleSessionKey(rule: NoticeRule): string | undefined {
  * promise queue. Each mutation stages a copy, validates every row, commits it
  * atomically to disk, and only then swaps in-memory state and notifies
  * listeners. Rows this build cannot understand are carried in `quarantine`
- * and written back unchanged; a file from a newer schema is never overwritten.
+ * and written back unchanged. A file that cannot be used is never an empty
+ * rule table: `load` throws, so nobody drops what the rules set up.
  */
 export class PetRuleStore {
   private rules = new Map<string, NoticeRule>();
   private quarantine: unknown[] = [];
-  private unwritable = false;
   private loadPromise: Promise<void> | undefined;
   private queue: Promise<unknown> = Promise.resolve();
   private readonly listeners = new Set<() => void>();
@@ -522,7 +524,7 @@ export class PetRuleStore {
   load(): Promise<void> {
     if (!this.loadPromise) {
       const attempt = this.loadFromDisk().catch((error) => {
-        // A transient read/quarantine failure must stay retryable.
+        // A transient read failure must stay retryable.
         if (this.loadPromise === attempt) this.loadPromise = undefined;
         throw error;
       });
@@ -1038,9 +1040,8 @@ export class PetRuleStore {
           );
           const outcome = apply(staged);
           // A no-op (a stale trigger, a replay, nothing to recover) writes
-          // nothing and tells no one: it works even on a read-only file.
+          // nothing and tells no one.
           if (isUnchanged(outcome)) return { result: outcome.value, changed: false };
-          if (this.unwritable) throw new PetRuleStoreError("rule_store_unwritable");
           const result = outcome;
           this.enforceCap(staged);
           for (const rule of staged.values()) {
@@ -1111,55 +1112,13 @@ export class PetRuleStore {
     }
   }
 
-  private reset(): void {
-    this.rules = new Map();
-    this.quarantine = [];
-    this.unwritable = false;
-  }
-
-  private async quarantineFile(event: string, detail: Record<string, unknown>): Promise<void> {
-    const quarantinePath = await quarantineCorruptJson(this.path);
-    dlog("main", event, { ...detail, ...(quarantinePath ? { quarantinePath } : {}) });
-    this.reset();
-  }
-
   private async loadFromDisk(): Promise<void> {
-    let parsed: unknown;
-    try {
-      parsed = await readBoundedJson(this.path, MAX_FILE_BYTES);
-    } catch (error) {
-      // Unreadable state must not disable notices forever, but the bytes are
-      // moved aside for diagnosis rather than overwritten in place.
-      await this.quarantineFile("pet.rules.unreadable", {
-        error: error instanceof Error ? error.message : String(error),
-      });
-      return;
-    }
-    if (parsed === undefined) {
-      this.reset();
-      return;
-    }
-    if (!isRecord(parsed) || typeof parsed.version !== "number") {
-      await this.quarantineFile("pet.rules.invalid", {});
-      return;
-    }
-    if (Number.isSafeInteger(parsed.version) && parsed.version > SCHEMA_VERSION) {
-      // Written by a newer build: leave it exactly where it is so that build
-      // can still read it, and refuse to write over it from here.
-      this.reset();
-      this.unwritable = true;
-      dlog("main", "pet.rules.newer_schema", { version: parsed.version });
-      return;
-    }
-    if (
-      parsed.version !== SCHEMA_VERSION ||
-      !Array.isArray(parsed.rules) ||
-      parsed.rules.length > MAX_LOADED_ROWS ||
-      (parsed.quarantine !== undefined && !Array.isArray(parsed.quarantine))
-    ) {
-      await this.quarantineFile("pet.rules.invalid", { version: parsed.version });
-      return;
-    }
+    const file = (await readState(this.path, {
+      maxBytes: MAX_FILE_BYTES,
+      version: SCHEMA_VERSION,
+      holds: "a rule list",
+      parse: storedRows,
+    })) ?? { rules: [], quarantine: [] };
     const loaded = new Map<string, NoticeRule>();
     const quarantine: unknown[] = [];
     let rejected = 0;
@@ -1167,9 +1126,8 @@ export class PetRuleStore {
     // Quarantined rows are read again: an older build quarantines the rows it
     // does not know (schedule rules) on its first write, and they come back
     // here. Live rows first, so on a tie the live copy wins; else newest wins.
-    const live = parsed.rules.length;
-    const held: unknown[] = Array.isArray(parsed.quarantine) ? parsed.quarantine : [];
-    for (const [index, stored] of [...parsed.rules, ...held].entries()) {
+    const live = file.rules.length;
+    for (const [index, stored] of [...file.rules, ...file.quarantine].entries()) {
       const fromQuarantine = index >= live;
       const row = migrateLegacyRow(stored);
       const rule = parseRule(row);
@@ -1194,6 +1152,5 @@ export class PetRuleStore {
     if (restored > 0) dlog("main", "pet.rules.restored_rows", { restored });
     this.rules = loaded;
     this.quarantine = quarantine;
-    this.unwritable = false;
   }
 }
