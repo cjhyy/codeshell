@@ -58,6 +58,7 @@ breaking.
 - Input you type while a Codex or Claude Code goal is running is taken before the goal's next turn.
 - The background task count of a session stays correct after long output, after you switch away and back, and with many sessions open.
 - The Hub follows the default permission in its settings files. The deployment template asks before changes, but the web client still edited project files without asking. A session's own permission comes first. Without a configured default, new sessions accept edits as before.
+- An AI task that a panel starts asks before it changes files. On the desktop it used to edit the project without asking. Its requests now appear in the chat beside the panel, and can be answered there. A task gets no tool beyond what its panel was approved for, and no other panel.
 - A session whose output record failed stays in the sidebar and shows the read failure in place. Sessions that only a failure notice had marked incomplete open again on their own once the record verifies.
 - A known gap in old output no longer locks the composer. Only a record that cannot be extended does.
 - A refused output write is kept and tried again before the session is marked incomplete.

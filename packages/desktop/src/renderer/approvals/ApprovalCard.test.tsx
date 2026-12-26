@@ -43,6 +43,13 @@ describe("ApprovalCard render", () => {
     expect(html).toContain("选择批准范围");
   });
 
+  test("says when a Panel's own AI task asks, not the chat it is shown in", () => {
+    const card = (sessionId: string) =>
+      renderToStaticMarkup(<ApprovalCard envelope={{ ...ENV, sessionId }} onDecide={() => {}} />);
+    expect(card("panel-task-1")).toContain("来自面板的 AI 任务");
+    expect(card("s1")).not.toContain("来自面板的 AI 任务");
+  });
+
   test("renders a human-readable ReadSource summary and keeps raw args available", () => {
     const envelope = {
       ...ENV,

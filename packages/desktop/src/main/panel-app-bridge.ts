@@ -311,6 +311,8 @@ export class PanelAppBridge {
     this.agentTaskService = new PanelAppAgentTaskService(
       createPanelAgentTaskRuntime({
         getAgentBridge: () => this.options.getAgentBridge(),
+        admitRun: this.options.admitRun,
+        currentOwner: (sessionId) => this.agentTaskService.activeOwner(sessionId),
         trackOwnership: (sessionId, bridge) => this.agentTaskOwnership.track(sessionId, bridge),
       }),
       (owner, task) => {
@@ -1962,6 +1964,7 @@ export class PanelAppBridge {
       cwd: binding.cwd ?? binding.projectPath,
       bucket: binding.bucket,
       availableSkills,
+      permissions: binding.resource.descriptor.permissions,
     };
   }
 

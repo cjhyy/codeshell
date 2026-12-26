@@ -98,7 +98,7 @@ test("native Node Core task executes a real Write only after host approval", asy
     appTitle: "Sample",
     projectPath: workspace,
     cwd: workspace,
-    permissions: ["agent.task"],
+    permissions: ["agent.task", "workspace.write"],
     availableSkills: [],
     isAuthorized: async () => true,
     emit: (event, payload) => {

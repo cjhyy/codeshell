@@ -699,6 +699,7 @@ async function mountApp(options: {
   externalRuntimeKinds?: string[];
   modelCatalog?: Array<Record<string, unknown>>;
   externalRuntimeModels?: () => Promise<ExternalRuntimeModelEntry[]>;
+  realFeed?: boolean;
 }): Promise<string> {
   ensureMiniDom();
   Object.defineProperty(globalThis, "localStorage", {
@@ -715,16 +716,18 @@ async function mountApp(options: {
   const bucket = seedApp(options);
   // This harness controls approval delivery, without a Host transport. The real
   // pending-item binding is exercised by useWorkbenchFeed.goal.test.tsx.
-  const feedSpy = spyOn(feedModule, "useWorkbenchFeed").mockImplementation(() => ({
-    render: undefined,
-    phase: undefined,
-    overview: undefined,
-    context: undefined,
-    offline: false,
-    actionable: () => true,
-    questions: (cards) => cards,
-  }));
-  restoreFeed = () => feedSpy.mockRestore();
+  if (!options.realFeed) {
+    const feedSpy = spyOn(feedModule, "useWorkbenchFeed").mockImplementation(() => ({
+      render: undefined,
+      phase: undefined,
+      overview: undefined,
+      context: undefined,
+      offline: false,
+      actionable: () => true,
+      questions: (cards) => cards,
+    }));
+    restoreFeed = () => feedSpy.mockRestore();
+  }
   installCodeshellStub(
     options.readModelRecords ??
       (async (opts) => ({
@@ -2115,6 +2118,45 @@ describe("App quick-chat integration", () => {
     });
     expect(failure).toBeInstanceOf(Error);
     expect(approveCalls).toEqual([]);
+  });
+
+  test("a Panel's own AI task is approved and answered in the chat it runs beside", async () => {
+    await mountApp({ withNormalSession: true, panelTabs: [], realFeed: true });
+    const task = "panel-task-1";
+    await act(async () => {
+      // The chat's own requests wait until the Host lists them as live.
+      emitApproval(approvalEnvelope("engine-a", "own-tool"));
+      emitApproval(approvalEnvelope("engine-a", "own-question", "__ask_user__"));
+      await flushMicrotasks();
+    });
+    await flushApp();
+    expect(chatProps!.pendingApproval).toBeNull();
+    expect(chatProps!.messages).toEqual([]);
+    await act(async () => {
+      approvalResolvedListener!({ sessionId: "engine-a", requestId: "own-tool", approved: false });
+      emitApproval(approvalEnvelope(task, "tool"));
+      emitApproval(approvalEnvelope(task, "path", "__ask_user__"));
+      await flushMicrotasks();
+    });
+    await flushApp();
+    expect(chatProps!.pendingApproval).toMatchObject({ sessionId: task, requestId: "tool" });
+    expect(chatProps!.messages).toMatchObject([
+      { engineSessionId: task, requestId: "path", header: "来自面板的 AI 任务" },
+    ]);
+    await act(async () => {
+      await chatProps!.onApprovalDecide!("approve");
+      await chatProps!.onAskUserAnswer!("path", "Allow", undefined, {
+        bucket: chatProps!.sendBucket,
+        engineSessionId: task,
+      });
+      await flushMicrotasks();
+    });
+    expect(approveCalls.map(([submission]) => submission)).toMatchObject([
+      { sessionId: task, requestId: "tool", decision: "approve" },
+      { sessionId: task, requestId: "path", decision: "approve", answer: "Allow" },
+    ]);
+    expect(chatProps!.pendingApproval).toBeNull();
+    expect(chatProps!.messages).toEqual([]);
   });
 
   test("the Dock badge counts each approval and each live question once, across sessions", async () => {

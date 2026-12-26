@@ -368,7 +368,13 @@ pickers, and closed after completion. It does not receive repository or user
 instructions, persistent memory, capability context, bound sources, workspace
 profiles, hooks, MCP servers, or unrelated Skills. The app supplies a hard
 per-run tool allowlist and may select only a Skill bundled in its own reviewed
-manifest. Normal tool permission and approval policy still applies.
+manifest. The allowlist can name `Skill`, `Panel` (for this app's own Panel),
+`Read`, `Glob`, `Grep`, `WebSearch` and `WebFetch`; `Bash` and its background
+companions also need the app's `process` permission, and `Write`, `Edit` and
+`MultiEdit` its `workspace.write` permission. Normal tool permission and approval
+policy still applies: a Task runs with the project's default permission for new
+Sessions and never with more than asking, so file changes and commands wait for
+the user's approval.
 
 Panel API v9 adds `agent.task.models`, which returns only secret-free configured
 text connections as `{ id, providerId, provider, model, label }` rows plus the
@@ -440,7 +446,7 @@ const task = await window.codeshellPanel.call("agent.task.start", {
   model: "my-fast-model",
   prompt: "Use the bundled setup Skill and verify the result.",
   skill: "my-panel-app:setup",
-  toolNames: ["Skill", "Bash"],
+  toolNames: ["Skill", "Bash"], // Bash needs the app's "process" permission.
   maxTurns: 8,
   maxContextTokens: 16384,
 });

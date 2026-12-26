@@ -27,6 +27,11 @@ export const PANEL_APP_PERMISSION_NAMES = [
 
 export type PanelAppPermission = (typeof PANEL_APP_PERMISSION_NAMES)[number];
 
+/** The Session a Panel's own AI task (`agent.task`) runs in. No list shows it. */
+export function isPanelTaskSessionId(sessionId: string | undefined): boolean {
+  return !!sessionId?.startsWith("panel-task-");
+}
+
 /**
  * Mirrors core's PANEL_APP_ICONS. The renderer is isolated from core runtime
  * imports, so parity is checked in a Desktop main-process test.

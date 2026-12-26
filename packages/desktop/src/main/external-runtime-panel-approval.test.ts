@@ -509,6 +509,12 @@ test("real AgentBridge: an approval runs only the declaration it was given", () 
         approvals: [`5.1.0:${tool}`],
         ran: [],
       },
+      taskPanels: {
+        listed: [DESCRIPTOR_ID],
+        own: [true, true],
+        other: [false, false, false],
+        ran: ["5.1.0:get_job_search_context"],
+      },
       allOwnerRouted: true,
       pendingAfter: 0,
     });
