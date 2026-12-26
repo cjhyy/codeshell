@@ -1,5 +1,13 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir, uptime } from "node:os";
 import { dirname, join } from "node:path";
 import { acquireGatewayInstanceLock, GatewayAlreadyRunningError } from "./instance-lock.js";
@@ -66,6 +74,17 @@ describe("gateway instance lock", () => {
       new RegExp(`无法确认.*earlier.*${process.ppid}`),
     );
     expect(JSON.parse(readFileSync(path, "utf-8")).owner).toBe("earlier");
+  });
+
+  test("a lock that a killed owner never finished writing does not block a restart", () => {
+    const path = lockPath();
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, "");
+    // Its owner may be writing it at this moment.
+    expect(() => acquireGatewayInstanceLock(path, "second")).toThrow(GatewayAlreadyRunningError);
+    const earlier = new Date(Date.now() - 120_000);
+    utimesSync(path, earlier, earlier);
+    acquireGatewayInstanceLock(path, "restarted").release();
   });
 
   test("a host can supply its own process check and stores what that check needs", () => {

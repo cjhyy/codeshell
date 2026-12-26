@@ -16,6 +16,8 @@ import { dirname } from "node:path";
 
 const MAX_LOCK_FILE_BYTES = 64 * 1024;
 const MAX_LOCK_OWNER_CHARS = 256;
+/** Writing a lock takes far less than this. */
+const UNFINISHED_LOCK_MS = 60_000;
 /** Clocks get adjusted; a smaller gap proves nothing. */
 const CLOCK_SLACK_MS = 5_000;
 // Taken once, early: process.uptime() does not advance while a Mac sleeps.
@@ -89,8 +91,9 @@ export class GatewayAlreadyRunningError extends Error {
 
 /**
  * Cross-process single-owner lease for Desktop and embedded gateway consumers.
- * A dead owner's lock is reclaimed, while a live or unreadable lock fails
- * closed so two processes can never consume the same platform updates.
+ * A lock whose owner died, even while writing it, is reclaimed. A live or
+ * unreadable lock fails closed so two processes can never consume the same
+ * platform updates.
  */
 export function acquireGatewayInstanceLock(
   path: string,
@@ -143,7 +146,11 @@ export function acquireGatewayInstanceLock(
       if (created) rmSync(path, { force: true });
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
       const existing = readLock(path);
-      if (!existing) throw new GatewayAlreadyRunningError(path);
+      if (!existing) {
+        if (!isUnfinishedLock(path)) throw new GatewayAlreadyRunningError(path);
+        rmSync(path, { force: true });
+        continue;
+      }
       const status = processes.status({
         pid: existing.pid,
         at: existing.startedAt,
@@ -196,6 +203,19 @@ function readLock(path: string): GatewayLockRecord | undefined {
     return undefined;
   } finally {
     if (fd !== undefined) closeSync(fd);
+  }
+}
+
+/** An owner that was killed while writing its lock never finishes it. */
+function isUnfinishedLock(path: string): boolean {
+  try {
+    const entry = lstatSync(path);
+    if (!entry.isFile() || entry.size > MAX_LOCK_FILE_BYTES) return false;
+    if (Date.now() - entry.mtimeMs < UNFINISHED_LOCK_MS) return false;
+    JSON.parse(readFileSync(path, "utf-8"));
+    return false;
+  } catch (error) {
+    return error instanceof SyntaxError;
   }
 }
 
