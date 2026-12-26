@@ -21,6 +21,7 @@ import {
   getPersistedTrustSync,
   getTrust,
   getTrustCachedSync,
+  readProjectTrustSnapshot,
   setTrust,
   warmTrustCache,
 } from "./trust-store.js";
@@ -234,12 +235,19 @@ describe("trust-store", () => {
       await chmod(file, 0o000);
       try {
         await expect(setTrust(added, "trusted")).rejects.toThrow(/EACCES/);
-        // Reads stay closed instead of trusting a decision that cannot be checked.
-        expect(await getTrust(trusted)).toBe("unknown");
+        // "Cannot tell" is not "never decided": asking again could not save the answer anyway.
+        await expect(getTrust(trusted)).rejects.toThrow(/EACCES/);
+        // The gates stay closed instead of trusting a decision that cannot be checked.
+        await warmTrustCache();
+        expect(getTrustCachedSync(trusted)).toBe("unknown");
         expect(getPersistedTrustSync(trusted)).toBe("unknown");
+        expect((await readProjectTrustSnapshot())(trusted)).toBe("unknown");
       } finally {
         await chmod(file, 0o600);
       }
+      // They open again on their own once the registry can be read.
+      expect(getTrustCachedSync(trusted)).toBe("trusted");
+      expect(getTrustCachedSync(refused)).toBe("untrusted");
       await setTrust(added, "trusted");
       expect(JSON.parse(await readFile(file, "utf8"))).toEqual({
         [trusted]: "trusted",
@@ -249,6 +257,39 @@ describe("trust-store", () => {
       expect(await damagedCopies()).toEqual([]);
     },
   );
+
+  test("a failed read is not remembered as an undecided project", async () => {
+    const project = join(root, "project");
+    await setTrust(project, "trusted");
+    const exhausted = Object.assign(new Error("EMFILE: too many open files"), { code: "EMFILE" });
+    const opens = spyOn(fs, "open").mockImplementationOnce(() => Promise.reject(exhausted));
+    try {
+      await expect(getTrust(project)).rejects.toThrow(/EMFILE/);
+      // The same bytes answer as soon as they can be read, at the gates too.
+      expect(getTrustCachedSync(project)).toBe("trusted");
+      expect(await getTrust(project)).toBe("trusted");
+    } finally {
+      opens.mockRestore();
+    }
+  });
+
+  test("a registry replaced while it is read answers with its new decisions", async () => {
+    const project = join(root, "project");
+    await setTrust(project, "trusted");
+    const open = fs.open;
+    const opens = spyOn(fs, "open").mockImplementationOnce(async (...args) => {
+      const replaced = await open(...args);
+      await writeFile(`${file}.new`, JSON.stringify({ [project]: "untrusted" }));
+      await fs.rename(`${file}.new`, file);
+      return replaced;
+    });
+    try {
+      expect(await getTrust(project)).toBe("untrusted");
+      expect(getTrustCachedSync(project)).toBe("untrusted");
+    } finally {
+      opens.mockRestore();
+    }
+  });
 
   test("refuses to replace something that is not a registry file or is too large", async () => {
     await mkdir(file, { recursive: true });
@@ -327,7 +368,7 @@ describe("trust-store", () => {
 
     await warmTrustCache();
     expect(getTrustCachedSync(projectPath)).toBe("unknown");
-    expect(await getTrust(projectPath)).toBe("unknown");
+    await expect(getTrust(projectPath)).rejects.toThrow(/bounded regular file/);
   });
 
   test("rejects a linked registry without touching its target", async () => {

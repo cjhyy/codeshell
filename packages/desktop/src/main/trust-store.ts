@@ -36,6 +36,8 @@ function defaultFile(): string {
 let file = defaultFile();
 let cache: TrustMap = {};
 let cacheGeneration = 0;
+/** Whether `cache` is empty only because the registry could not be used when it was last read. */
+let unread = false;
 // Separate from the synchronous IPC projection, which can contain pending
 // decisions. Only a validated read of a durable file may populate this cache.
 let snapshot: { revision: string; registry: TrustRegistry; denials: string[] } | undefined;
@@ -49,6 +51,7 @@ export function __setTrustFileForTest(next: string | null): void {
   cacheGeneration++;
   revoking.clear();
   cache = {};
+  unread = false;
   mutationQueue = Promise.resolve();
 }
 
@@ -115,6 +118,7 @@ function reuse(rev: string): TrustRegistry | undefined {
 function accept(raw: string, rev: string): TrustRegistry | undefined {
   const registry = parseRegistry(raw);
   cache = registry?.map ?? {};
+  unread = !registry;
   // Legacy aliases can be retargeted without changing trust.json. Do not
   // cache their resolved grants or conflicts across independent checks.
   snapshot =
@@ -128,10 +132,13 @@ function accept(raw: string, rev: string): TrustRegistry | undefined {
   return registry;
 }
 
+const isMissing = (error: unknown) => (error as NodeJS.ErrnoException).code === "ENOENT";
+
 /** A failed read says nothing about any project: trust none, and do not remember it. */
-function forget(): void {
+function forget(error: unknown): void {
   snapshot = undefined;
   cache = {};
+  unread = !isMissing(error);
 }
 
 /**
@@ -155,8 +162,8 @@ async function load(target = file): Promise<TrustMap> {
         return accept(raw, rev)?.map ?? {};
       if (attempt === READ_ATTEMPTS) throw new Error("trust registry keeps changing");
     } catch (error) {
-      if (generation === cacheGeneration) forget();
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      if (generation === cacheGeneration) forget(error);
+      if (!isMissing(error)) throw error;
       return {};
     } finally {
       await handle?.close().catch(() => undefined);
@@ -183,8 +190,8 @@ function loadSync(target: string, forMutation: boolean): TrustRegistry {
       }
       if (attempt === READ_ATTEMPTS) throw new Error("trust registry keeps changing");
     } catch (error) {
-      forget();
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      forget(error);
+      if (!isMissing(error)) throw error;
       return { map: {}, carried: [] };
     }
   }
@@ -238,19 +245,24 @@ function serializeMutation(mutation: (target: string) => void): Promise<void> {
   return result;
 }
 
+function decisionIn(map: TrustMap, projectPath: string): TrustLevel | "unknown" {
+  if (!validTrustPath(projectPath)) return "unknown";
+  const key = canonicalTrustPath(projectPath);
+  return revoking.has(key) ? "untrusted" : (map[key] ?? "unknown");
+}
+
+/** For gates, which stay closed for every project while the registry cannot be read. */
 export async function readProjectTrustSnapshot() {
   await mutationQueue.catch(() => undefined);
   const map = await load().catch((): TrustMap => ({}));
-  return (projectPath: string): TrustLevel | "unknown" => {
-    if (!validTrustPath(projectPath)) return "unknown";
-    const key = canonicalTrustPath(projectPath);
-    return revoking.has(key) ? "untrusted" : (map[key] ?? "unknown");
-  };
+  return (projectPath: string) => decisionIn(map, projectPath);
 }
 
+/** "unknown" means nobody decided. A registry that cannot be read cannot tell, so that throws. */
 export async function getTrust(projectPath: string): Promise<TrustLevel | "unknown"> {
   if (!validTrustPath(projectPath)) return "unknown";
-  return (await readProjectTrustSnapshot())(projectPath);
+  await mutationQueue.catch(() => undefined);
+  return decisionIn(await load(), projectPath);
 }
 
 export function setTrust(
@@ -290,6 +302,7 @@ export function setTrust(
       // Only publish trusted state to the sync path after durable persistence.
       save(target, { map, carried });
       snapshot = undefined;
+      unread = false;
       cacheGeneration++;
       cache = map;
     } finally {
@@ -310,11 +323,12 @@ export function getPersistedTrustSync(projectPath: string): TrustLevel | "unknow
   }
 }
 
-/** Synchronous, fail-closed lookup used by the agent bridge's ordered IPC path. */
+/**
+ * Synchronous, fail-closed lookup used by the agent bridge's ordered IPC path. A failed read
+ * closes every gate, and they open again as soon as the registry can be read.
+ */
 export function getTrustCachedSync(projectPath: string): TrustLevel | "unknown" {
-  if (!validTrustPath(projectPath)) return "unknown";
-  const key = canonicalTrustPath(projectPath);
-  return revoking.has(key) ? "untrusted" : (cache[key] ?? "unknown");
+  return unread ? getPersistedTrustSync(projectPath) : decisionIn(cache, projectPath);
 }
 
 /** While an untrust intent is unresolved every synchronous Native gate fails closed. */
