@@ -276,15 +276,22 @@ export class TrustedDeviceStore {
       temporary.lastSeenAt = Date.now();
       return this.toPublic(temporary);
     }
-    return this.mutate((devices) => {
-      const device = devices.find(
-        (item) =>
-          item.id === id && !item.revokedAt && secretHashEquals(item.secretHash, secretHash),
-      );
-      if (!device) return { result: undefined, changed: false };
-      device.lastSeenAt = Date.now();
-      return { result: this.toPublic(device), changed: true };
-    });
+    const matches = (item: TrustedDevice) =>
+      item.id === id && !item.revokedAt && secretHashEquals(item.secretHash, secretHash);
+    const known = this.readAll().find(matches);
+    if (!known) return undefined;
+    const lastSeenAt = Date.now();
+    try {
+      return this.mutate((devices) => {
+        const device = devices.find(matches);
+        if (!device) return { result: undefined, changed: false };
+        device.lastSeenAt = lastSeenAt;
+        return { result: this.toPublic(device), changed: true };
+      });
+    } catch {
+      // The device is trusted whether or not the time of this visit can be saved.
+      return this.toPublic({ ...known, lastSeenAt });
+    }
   }
 
   revoke(id: string): boolean {

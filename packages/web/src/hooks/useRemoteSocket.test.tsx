@@ -656,6 +656,89 @@ describe("useRemoteSocket resync", () => {
     },
   );
 
+  /** A paired phone's connection attempts, with their backoff under the test's control. */
+  async function pairedPhone() {
+    setupBrowser();
+    const nativeSet = globalThis.setTimeout;
+    const backoffs: { ms: number; run: () => void }[] = [];
+    const restoreTimer = defineTestProperty(globalThis, "setTimeout", {
+      value: (run: () => void, ms: number, ...args: unknown[]) => {
+        if (ms < 400 || ms > 8000) return nativeSet(run, ms, ...args);
+        backoffs.push({ ms, run });
+        return -2;
+      },
+    });
+    const restoreRandom = defineTestProperty(Math, "random", { value: () => 1 });
+    const hook = await renderHook(() => useRemoteSocket({}));
+    return {
+      hook,
+      backoffs,
+      paired: () => localStorage.getItem("cs.deviceId") === "device-1",
+      /** One attempt: the computer takes the socket and answers the sign-in like this. */
+      async attempt(answer: (ws: FakeWebSocket) => void) {
+        const ws = FakeWebSocket.instances.at(-1)!;
+        await act(async () => {
+          ws.open();
+          answer(ws);
+          await flushMicrotasks();
+        });
+        await act(async () => {
+          backoffs.at(-1)?.run();
+          await flushMicrotasks();
+        });
+        return FakeWebSocket.instances.at(-1) !== ws;
+      },
+      async dispose() {
+        await hook.unmount();
+        restoreRandom();
+        restoreTimer();
+      },
+    };
+  }
+
+  test.each<[string, (ws: FakeWebSocket) => void]>([
+    ["closes the socket", (ws) => ws.onclose?.({ code: 1013 })],
+    [
+      "refuses without saying that it was deleted",
+      (ws) => ws.message({ type: "auth.failed", message: "Trusted device store is unavailable" }),
+    ],
+  ])(
+    "a phone stays paired when the computer %s, and retries ever less often",
+    async (_, answer) => {
+      const phone = await pairedPhone();
+      try {
+        for (let i = 0; i < 4; i++) {
+          expect(await phone.attempt(answer)).toBe(true);
+          expect(phone.paired()).toBe(true);
+          expect(phone.hook.result.current.status).not.toBe("unpaired");
+        }
+        expect(phone.backoffs.map(({ ms }) => ms)).toEqual([800, 1600, 3200, 6400]);
+        await phone.attempt((ws) => ws.message({ type: "auth.ok", device: { id: "device-1" } }));
+        expect(phone.hook.result.current.status).toBe("online");
+      } finally {
+        await phone.dispose();
+      }
+    },
+  );
+
+  test.each([
+    { type: "auth.failed", message: "Any wording", revoked: true },
+    // What computers of older versions say about a deleted device.
+    { type: "auth.failed", message: "Device is not trusted" },
+  ])(
+    "a phone drops its pairing only when the computer says that it was deleted: %o",
+    async (answer) => {
+      const phone = await pairedPhone();
+      try {
+        expect(await phone.attempt((ws) => ws.message(answer))).toBe(false);
+        expect(phone.paired()).toBe(false);
+        expect(phone.hook.result.current.status).toBe("unpaired");
+      } finally {
+        await phone.dispose();
+      }
+    },
+  );
+
   /** Cold start on an ended relay grant with a scripted native recovery hook. */
   async function recoveringColdStart(outcomes: AccountRelayRecovery[]) {
     setupBrowser();

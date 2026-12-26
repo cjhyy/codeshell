@@ -4647,7 +4647,7 @@ describe("ordinary work selection during session creation", () => {
       await act(async () => {
         expect(hook.result.current.newSession({ projectId })).toBe(true);
         waiting = hook.result.current.sendChat({ text: "still local", attachments: [] });
-        ws.message({ type: "auth.failed", message: "revoked" });
+        ws.message({ type: "auth.failed", message: "revoked", revoked: true });
         await settle();
       });
       const create = events().find((event) => event.type === "session.create");

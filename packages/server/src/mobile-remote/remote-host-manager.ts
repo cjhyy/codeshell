@@ -254,13 +254,17 @@ export class RemoteHostManager extends EventEmitter {
   /** A paired (or live account) device that has not been revoked or removed. */
   isTrustedDevice(deviceId: string): boolean {
     try {
-      return this.opts.devices
-        .listDevices()
-        .some((device) => device.id === deviceId && !device.revokedAt);
+      return this.trusts(deviceId);
     } catch {
       // An unreadable store proves nothing; fail closed.
       return false;
     }
+  }
+
+  private trusts(deviceId: string): boolean {
+    return this.opts.devices
+      .listDevices()
+      .some((device) => device.id === deviceId && !device.revokedAt);
   }
 
   private get turnQueueAdvertised(): boolean {
@@ -720,7 +724,11 @@ export class RemoteHostManager extends EventEmitter {
         try {
           reply = this.handleClientEvent(event, accountDevice);
         } catch {
-          this.sendBounded(ws, JSON.stringify({ type: "error", message: "Client event failed" }));
+          // Whether this phone is trusted cannot be told right now. It drops its pairing on an
+          // "auth.failed", and tries again after a closed socket.
+          if (event.type === "auth.device") ws.close(1013, "Try again later");
+          else
+            this.sendBounded(ws, JSON.stringify({ type: "error", message: "Client event failed" }));
           return;
         }
         if (event.type === "auth.device" && reply?.type === "auth.failed" && this.authed.has(ws))
@@ -930,7 +938,8 @@ export class RemoteHostManager extends EventEmitter {
    * cases (consumed inline by the WS layer) or `undefined` for events the
    * caller should route elsewhere. Pairing tokens are one-use; auth checks the
    * trusted-device store (which rejects revoked devices), so the remote host
-   * never executes tools itself — it only gates transport.
+   * never executes tools itself — it only gates transport. Throws when that store
+   * cannot be read.
    */
   handleClientEvent(input: unknown, accountDeviceId?: string): MobileServerEvent | undefined {
     const event = parseMobileClientEvent(input);
@@ -959,13 +968,8 @@ export class RemoteHostManager extends EventEmitter {
     if (event.type === "auth.device") {
       if (this.opts.devices.isEphemeralDevice(event.deviceId) && event.deviceId !== accountDeviceId)
         return { type: "auth.failed", message: "Account device requires its Host access grant" };
-      let device: ReturnType<TrustedDeviceStore["authenticate"]>;
-      try {
-        device = this.opts.devices.authenticate(event.deviceId, event.secretHash);
-      } catch {
-        return { type: "auth.failed", message: "Trusted device store is unavailable" };
-      }
-      if (!device) return { type: "auth.failed", message: "Device is not trusted" };
+      const device = this.opts.devices.authenticate(event.deviceId, event.secretHash);
+      if (!device) return { type: "auth.failed", message: "Device is not trusted", revoked: true };
       return {
         type: "auth.ok",
         device,
@@ -1143,15 +1147,6 @@ export class RemoteHostManager extends EventEmitter {
     const deviceId = this.authed.get(ws);
     const viewer = this.viewers.get(ws);
     if (!deviceId || !viewer) return;
-    const trusted = () => {
-      try {
-        return this.opts.devices
-          .listDevices()
-          .some((device) => device.id === deviceId && !device.revokedAt);
-      } catch {
-        return false;
-      }
-    };
     const reply = (response: MobileSessionReadReply) => {
       if (this.authed.get(ws) === deviceId && this.viewers.get(ws) === viewer)
         return this.sendBounded(
@@ -1162,10 +1157,17 @@ export class RemoteHostManager extends EventEmitter {
     const refuse = (code: number, message: string) => {
       reply({ error: { code, message } });
     };
-    if (!trusted()) {
-      refuse(sessionAccessRevoked, "Device authorization expired");
-      return;
-    }
+    const stillTrusted = () => {
+      try {
+        if (this.trusts(deviceId)) return true;
+        refuse(sessionAccessRevoked, "Device authorization expired");
+      } catch {
+        // Not a revocation: the phone keeps what it shows and may ask again.
+        refuse(-32603, "Trusted device store is unavailable");
+      }
+      return false;
+    };
+    if (!stillTrusted()) return;
     const service = this.opts.sessionRead;
     if (!service || !this.sessionReadHostId) {
       refuse(sessionUpgradeRequired, "Upgrade the phone and Host to matching versions");
@@ -1250,10 +1252,7 @@ export class RemoteHostManager extends EventEmitter {
         );
       }
       if (reader.lifetime.signal.aborted) return;
-      if (!trusted()) {
-        refuse(sessionAccessRevoked, "Device authorization expired");
-        return;
-      }
+      if (!stillTrusted()) return;
       if (
         !finish &&
         method !== mobilePrepareInputAttachments &&
@@ -1280,7 +1279,7 @@ export class RemoteHostManager extends EventEmitter {
                   current: () =>
                     this.sessionReaders.get(ws) === reader &&
                     this.viewers.get(ws) === viewer &&
-                    trusted(),
+                    this.isTrustedDevice(deviceId),
                   retireDirectory: () => reader.directory?.close(),
                   backlogged: () => ws.bufferedAmount > 1024 * 1024,
                   write: (line, drained) => this.sendBounded(ws, line, drained),
@@ -1300,7 +1299,7 @@ export class RemoteHostManager extends EventEmitter {
                 !reader.lifetime.signal.aborted &&
                 this.viewers.get(ws) === viewer &&
                 !!session.readGrant(directoryMethods.subscribe) &&
-                trusted(),
+                this.isTrustedDevice(deviceId),
               snapshot: (projectId) =>
                 service.directorySnapshot!(
                   { deviceId, viewerId: viewer, projectId },

@@ -517,7 +517,12 @@ export type MobileServerEvent =
         largeUploads?: MobileLargeUploads;
       };
     }
-  | { type: "auth.failed"; message: string }
+  | {
+      type: "auth.failed";
+      message: string;
+      /** This computer does not know the device, or no longer. Only this ends a pairing. */
+      revoked?: true;
+    }
   | ({ type: "queue.state" } & MobileTurnQueueState)
   | {
       /** Admitted to the Host FIFO; it has not run yet. */

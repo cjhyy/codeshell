@@ -77,6 +77,11 @@ function normalizeRecovery(value: boolean | AccountRelayRecovery): AccountRelayR
   return value;
 }
 
+/** Computers of older versions tell a deleted device only by this message. */
+function saysDeleted(failure: Record<string, unknown>): boolean {
+  return failure.revoked === true || failure.message === "Device is not trusted";
+}
+
 export function useRemoteSocket(handlers: RemoteSocketHandlers): RemoteSocket {
   const [status, setStatus] = useState<ConnStatus>("connecting");
   const [accessRequired, setAccessRequired] = useState(false);
@@ -381,7 +386,6 @@ export function useRemoteSocket(handlers: RemoteSocketHandlers): RemoteSocket {
         if (!live() || closedByUs.current) return;
         const primary = wsRef.current === ws;
         socketHealth.authenticating();
-        retryRef.current = 0;
         const pairingToken = remotePlatform().readPairingToken();
         const { deviceId, secretHash: secret } = remoteDeviceCredential();
         const name = deviceStore.getOrCreateName();
@@ -464,6 +468,8 @@ export function useRemoteSocket(handlers: RemoteSocketHandlers): RemoteSocket {
             }
             reason = "handoff";
           }
+          // Not on open: a computer that cannot tell yet whether it trusts us closes right after.
+          retryRef.current = 0;
           relayRecovered = false;
           transientRecoveries = 0;
           const host = (msg as Extract<MobileServerEvent, { type: "auth.ok" }>).host;
@@ -511,6 +517,10 @@ export function useRemoteSocket(handlers: RemoteSocketHandlers): RemoteSocket {
         if (obj.type === "auth.failed" || obj.type === "pair.failed") {
           if (accountSession || handoff === ws) {
             accountRenewalRequired = accountSession;
+            retire(ws, true, obj.type);
+            return;
+          }
+          if (obj.type === "auth.failed" && !saysDeleted(obj)) {
             retire(ws, true, obj.type);
             return;
           }
