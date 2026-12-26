@@ -58,6 +58,7 @@ import { createHubFiles } from "../hub/files.js";
 import { createSessionHttpResponses } from "../session-http-responses.js";
 import { WorkerBridgeCore, previewLine, type WorkerBridgeLog } from "../worker-bridge-core.js";
 import { HubInputDispatcher, type InputDispatch } from "./hub-input-dispatch.js";
+import { configuredRunParams } from "./hub-run-settings.js";
 import { headlessWorkerEnv } from "../headless-worker-env.js";
 import { HostRuntime, interceptHostRequest } from "@cjhyy/code-shell-host";
 import {
@@ -1514,14 +1515,12 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
           // This host intentionally exposes one workspace. A browser must not be
           // able to escape it by supplying another cwd, and a missing cwd must
           // not silently become the worker's global no-repo conversation.
-          let defaultModel: string | undefined;
-          if (hubAuth && parsed.method === "agent/run" && parsed.params?.model === undefined) {
+          let configured = {};
+          if (parsed.method === "agent/run") {
             try {
               // The preparation guard remains held while reading and dispatching.
-              // Reloading the shared model pool alone does not change an existing
-              // session's selected model; this normal run parameter switches it at
-              // the turn boundary and also refreshes edited connection credentials.
-              defaultModel = new SettingsManager(workspaceCwd, "full").get().defaults.text;
+              const wants = { model: !!hubAuth, permission: !input };
+              configured = configuredRunParams(workspaceCwd, parsed.params, wants);
             } catch {
               routeReply(
                 ws,
@@ -1537,7 +1536,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
                   ...parsed,
                   params: {
                     ...(parsed.params ?? {}),
-                    ...(defaultModel ? { model: defaultModel } : {}),
+                    ...configured,
                     cwd: workspaceCwd,
                     ...input?.workerParams,
                   },

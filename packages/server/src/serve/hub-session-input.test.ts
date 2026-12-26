@@ -1,6 +1,16 @@
 import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
+import {
+  appendFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionManager } from "@cjhyy/code-shell-core";
@@ -257,6 +267,24 @@ function pad(file: string, bytes: number) {
   appendFileSync(file, lines.join(""));
 }
 
+/** The Worker took the input: the Session it creates now exists and is registered. */
+function accept(h: ReturnType<typeof hub>, sessionId: string, name: string, run: Run) {
+  const { workspaceContext, sessionInputToken } = run.workerParams;
+  const chat = h.sessions.create(h.workspace, "fixture", "openai", sessionId);
+  h.sessions.saveStateOrUpdateFields(chat.state, {
+    project: {
+      projectId: workspaceContext.projectId,
+      mainRootId: workspaceContext.sessionMainRootId,
+    },
+    sessionV2CreatedAt: chat.state.startedAt,
+  });
+  appendFileSync(
+    join(h.sessions.getStorageDir(), sessionId, "transcript.jsonl"),
+    userRow(name, sessionInputToken),
+  );
+  expect(h.receipt(sessionId, name)).toMatchObject({ status: "accepted" });
+}
+
 test("a registered Hub Session over 16 MiB confirms its durable input and dedupes resubmission", () => {
   const h = hub();
   try {
@@ -468,20 +496,7 @@ test("a Hub turn runs with the Session's directory choice, decided again for eve
       sessionId,
       clientMessageId: "in-a",
     });
-    const { workspaceContext, sessionInputToken } = first.workerParams;
-    const chat = h.sessions.create(h.workspace, "fixture", "openai", sessionId);
-    h.sessions.saveStateOrUpdateFields(chat.state, {
-      project: {
-        projectId: workspaceContext.projectId,
-        mainRootId: workspaceContext.sessionMainRootId,
-      },
-      sessionV2CreatedAt: chat.state.startedAt,
-    });
-    appendFileSync(
-      join(h.sessions.getStorageDir(), sessionId, "transcript.jsonl"),
-      userRow("a", sessionInputToken),
-    );
-    expect(h.receipt(sessionId, "a")).toMatchObject({ status: "accepted" });
+    accept(h, sessionId, "a", first);
 
     // A browser cannot put a permission or a model on its input at all.
     const smuggled = h.call("session-v2/sessions/submitInput", {
@@ -584,6 +599,76 @@ test("a Hub turn runs with the Session's directory choice, decided again for eve
   }
 });
 
+test("a Hub turn runs with the configured permission until its Session has its own", () => {
+  const previousHome = process.env.CODE_SHELL_HOME;
+  const h = hub();
+  const home = join(h.root, "home");
+  const state = join(h.workspace, ".code-shell");
+  mkdirSync(home);
+  mkdirSync(state);
+  const files = {
+    managed: join(home, "settings.managed.json"),
+    user: join(home, "settings.json"),
+    project: join(state, "settings.json"),
+    local: join(state, "settings.local.json"),
+  };
+  const configure = (file: keyof typeof files, defaultMode: string) =>
+    writeFileSync(files[file], JSON.stringify({ permissions: { defaultMode } }));
+  let turns = 0;
+  const turn = (sessionId?: string) => {
+    const name = `turn-${++turns}`;
+    const run = h.submit(sessionId ?? name, name).run as Run;
+    expect(run.checkDispatch()).toBeUndefined();
+    run.finish("stopped by the test");
+    return run.params;
+  };
+  process.env.CODE_SHELL_HOME = home;
+  try {
+    // Nothing is configured: the worker keeps its own default.
+    expect(turn()).not.toHaveProperty("permissionMode");
+    // Every file a Hub is configured with counts, in the same order as for the worker.
+    configure("managed", "plan");
+    expect(turn()).toMatchObject({ permissionMode: "plan", planMode: true });
+    configure("user", "default");
+    expect(turn()).toMatchObject({ permissionMode: "default", planMode: false });
+    configure("project", "dontAsk");
+    expect(turn()).toMatchObject({ permissionMode: "dontAsk", planMode: false });
+    configure("local", "default");
+    expect(turn()).toMatchObject({ permissionMode: "default", planMode: false });
+    // The settings page keeps models in the local file, and an empty default once none is left.
+    writeFileSync(files.local, JSON.stringify({ defaults: { text: "" } }));
+    expect(turn()).toMatchObject({ permissionMode: "dontAsk" });
+
+    // A setting changed while the turn was prepared applies before it is sent.
+    const prepared = h.submit("prepared", "prepared").run as Run;
+    configure("local", "plan");
+    expect(prepared.checkDispatch()).toBeString();
+    prepared.finish("stopped by the test");
+
+    // The Session's own choice comes first, until it follows the configuration again.
+    const sessionId = "own-choice";
+    accept(h, sessionId, "first", h.submit(sessionId, "first").run);
+    const choose = (operationId: string, permission: string | null) =>
+      h.handler.settings.update("synthetic", { sessionId, operationId }, { permission });
+    choose("choose", "acceptEdits");
+    expect(turn(sessionId)).toMatchObject({ permissionMode: "acceptEdits", planMode: false });
+    choose("follow", null);
+    expect(turn(sessionId)).toMatchObject({ permissionMode: "plan", planMode: true });
+
+    // A file nobody can read is not an empty one, and is left as it is.
+    writeFileSync(files.local, "{");
+    const refused = h.submit("unreadable", "unreadable");
+    expect(refused.run).toBeUndefined();
+    expect(refused.result.receipt).toMatchObject({ status: "rejected" });
+    expect(readFileSync(files.local, "utf8")).toBe("{");
+  } finally {
+    if (previousHome === undefined) delete process.env.CODE_SHELL_HOME;
+    else process.env.CODE_SHELL_HOME = previousHome;
+    h.handler.close();
+    rmSync(h.root, { recursive: true, force: true });
+  }
+});
+
 test("a Hub input is refused while a default its Session follows cannot be read", () => {
   const root = mkdtempSync(join(tmpdir(), "codeshell-hub-defaults-"));
   const workspace = join(root, "workspace");
@@ -626,6 +711,8 @@ test("a Hub input is refused while a default its Session follows cannot be read"
       task: "b",
       sessionId: "hub-defaults",
       clientMessageId: "in-b",
+      permissionMode: "bypassPermissions",
+      planMode: false,
     });
   } finally {
     handler.close();

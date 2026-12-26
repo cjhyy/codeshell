@@ -66,6 +66,8 @@ chmod 600 /absolute/path/to/workspace/.code-shell/settings.local.json
 
 配置由三部分关联：`credentials[].id` 保存密钥，`modelConnections[].credentialId` 引用它，`defaults.text` 选择连接的 `id`。现有桌面配置中的这三个字段也可以迁移过来。不能仅设置 `OPENAI_API_KEY` 就期望 Worker 自动创建模型连接；JSON 中的 `${ENV_NAME}` 也不会自动展开。
 
+`permissions.defaultMode` 是网页对话的默认权限，每一轮开始时读取。模板中的 `default` 在修改文件和运行命令前询问，`plan` 只规划不修改。对话自己保存过权限时以它为准。没有设置这一项时，新对话直接修改项目文件，运行命令仍会询问。
+
 `settings.local.json` 覆盖 Workspace 的 `.code-shell/settings.json`。让运行服务的系统用户能读写该 Workspace，并在该项目的 Git 忽略规则中排除本地配置，避免提交密钥。模型密钥保存在服务器配置文件中，界面只返回是否已配置；编辑时未替换的密钥保留。
 
 Web 保存的模型、Skills 开关和 MCP 配置写入 Workspace 的本地层。任务运行期间会拒绝配置修改，空闲时调用与桌面端相同的配置热更新接口，保留登录、历史和后台命令；其他已登录页面会收到配置变更。默认对话模型用于随后发送的任务，包括现有会话的下一轮。手动编辑配置文件后仍建议重启服务。
