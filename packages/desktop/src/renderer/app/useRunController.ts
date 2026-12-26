@@ -106,7 +106,6 @@ interface Params {
     pendingPermissions?: MutableRefObject<Map<string, symbol>>;
     permissionOverrides: Record<string, PermissionMode>;
     setPermissionOverrides: Dispatch<SetStateAction<Record<string, PermissionMode>>>;
-    defaultPermissionMode: PermissionMode | null;
     goalOverrides: Record<string, boolean>;
     setGoalOverrides: Dispatch<SetStateAction<Record<string, boolean>>>;
     modelOverrides: Record<string, string>;
@@ -171,7 +170,6 @@ export function useRunController({
   const {
     permissionOverrides,
     setPermissionOverrides,
-    defaultPermissionMode,
     goalOverrides,
     setGoalOverrides,
     modelOverrides,
@@ -557,7 +555,8 @@ export function useRunController({
     // the send reads the empty real bucket → goal never set). The migration
     // below then moves the override onto the real bucket for follow-ups.
     const overrideBucket = wasDraft ? (sendOpts.bucket ?? activeBucket) : bucket;
-    const sendPermissionMode = permissionOverrides[overrideBucket] ?? defaultPermissionMode;
+    // Only a level the user picked. Without one the Host applies the default in force.
+    const sendPermissionMode = permissionOverrides[overrideBucket] ?? null;
     // Answering an existing goal must not consume the ordinary composer's
     // "make this message a new goal" toggle or replace the current objective.
     const sendGoalEnabled =

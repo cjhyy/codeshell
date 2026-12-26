@@ -97,7 +97,11 @@ import { SessionSearchModal } from "./shell/SessionSearchModal";
 import { SearchBar } from "./shell/SearchBar";
 import { TrustGate } from "./workspace-trust/TrustGate";
 import { loadGitPrefs } from "./gitPrefs";
-import { fromSettingsPermissionMode, type PermissionMode } from "./chat/PermissionPill";
+import {
+  fromSettingsPermissionMode,
+  settingsPermissionMode,
+  type PermissionMode,
+} from "./chat/PermissionPill";
 import { finishContextPackage, type ContextPackageCreatedOptions } from "./contextSelection";
 import { MAX_HANDOFF_CHARS } from "./externalRuntimeRun";
 import { useBackgroundSessions } from "./app/useBackgroundSessions";
@@ -1247,7 +1251,6 @@ function App() {
       pendingPermissions,
       permissionOverrides,
       setPermissionOverrides,
-      defaultPermissionMode,
       goalOverrides,
       setGoalOverrides,
       modelOverrides,
@@ -1366,10 +1369,11 @@ function App() {
         if (!parent?.pendingFirstRun || parent.engineSessionId) return;
         const route = workbenchModelRoute(bucket);
         if ("reason" in route) throw Error(route.message ?? t("misc.app.reselectSessionModel"));
+        const picked = permissionOverrides[bucket];
         return {
           ...(route.key && { model: route.key }),
           ...(route.effort && { effort: route.effort }),
-          permission: toCorePermissionMode(permissionOverrides[bucket] ?? defaultPermissionMode),
+          ...(picked && { permission: toCorePermissionMode(picked) }),
         };
       },
       appendReviewDraft: composerTargets.appendText,
@@ -1750,12 +1754,10 @@ function App() {
           ),
         );
         setMimiDefaultModelKey(mimiDefault ? normalizeExternalRuntimeModelKey(mimiDefault) : null);
-        const permissions =
-          merged.permissions && typeof merged.permissions === "object"
-            ? (merged.permissions as Record<string, unknown>)
-            : {};
         setDefaultPermissionMode(
-          fromSettingsPermissionMode(merged.permissionMode ?? permissions.defaultMode),
+          fromSettingsPermissionMode(
+            settingsPermissionMode(projectS) ?? settingsPermissionMode(userS),
+          ),
         );
         // Image clarity: migrate legacy "original" → "high"; anything else
         // unrecognized → undefined (follow default, no downscale).
@@ -1934,16 +1936,7 @@ function App() {
           pendingPermissions.current.delete(activeBucket);
       });
     }
-    setPermissionOverrides((prev) => {
-      if (m === defaultPermissionMode) {
-        const { [activeBucket]: _removed, ...rest } = prev;
-        return rest;
-      }
-      return {
-        ...prev,
-        [activeBucket]: m,
-      };
-    });
+    setPermissionOverrides((prev) => ({ ...prev, [activeBucket]: m }));
   };
 
   const onGoalToggle = (next: boolean): void => {

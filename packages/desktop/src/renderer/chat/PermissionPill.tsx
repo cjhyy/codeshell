@@ -49,6 +49,12 @@ export function toExternalRuntimePermission(mode: CorePermissionMode | undefined
   return { permissionMode: mode ?? "default", planMode: false };
 }
 
+/** The default one settings file supplies, looked up the way the Host does. */
+export function settingsPermissionMode(settings: Record<string, unknown>): unknown {
+  const permissions = settings.permissions as { defaultMode?: unknown } | null | undefined;
+  return settings.permissionMode ?? permissions?.defaultMode;
+}
+
 export function fromSettingsPermissionMode(raw: unknown): PermissionMode {
   switch (raw) {
     case "plan":

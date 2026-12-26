@@ -113,7 +113,6 @@ async function mountBusyExternal(goal: ActiveGoal | null, queued: boolean) {
     preferences: {
       permissionOverrides: {},
       setPermissionOverrides: noop,
-      defaultPermissionMode: null,
       goalOverrides: {},
       setGoalOverrides: noop,
       modelOverrides: { [A]: "codex/gpt-test" },

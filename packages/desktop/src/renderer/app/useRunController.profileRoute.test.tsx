@@ -184,7 +184,6 @@ async function mount(options: {
       preferences: {
         permissionOverrides: {},
         setPermissionOverrides: noop,
-        defaultPermissionMode: null,
         goalOverrides: {},
         setGoalOverrides: noop,
         modelOverrides: overrides,

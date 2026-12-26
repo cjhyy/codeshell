@@ -3,6 +3,7 @@ import { readScopedSettings, updateScopedSettings } from "../settingsAuthority";
 import { useRefreshOnSettingsChange } from "./useSettingsResource";
 import {
   fromSettingsPermissionMode,
+  settingsPermissionMode,
   toCorePermissionMode,
   type PermissionMode,
 } from "../chat/PermissionPill";
@@ -39,11 +40,7 @@ export function PermissionSection({ scope, activeProjectPath }: Props) {
   const load = async () => {
     try {
       const s = (await readScopedSettings(scope, projectPath)) ?? {};
-      const permissions =
-        s.permissions && typeof s.permissions === "object"
-          ? (s.permissions as Record<string, unknown>)
-          : {};
-      setMode(fromSettingsPermissionMode(s.permissionMode ?? permissions.defaultMode));
+      setMode(fromSettingsPermissionMode(settingsPermissionMode(s)));
     } catch (err) {
       console.error("getSettings failed", err);
     }
