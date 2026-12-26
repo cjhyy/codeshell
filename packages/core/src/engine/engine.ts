@@ -322,6 +322,8 @@ export class Engine {
   >();
   /** A preset reload changed the tool set during a run; rebuild when it ends. */
   private toolRegistryRebuildPending = false;
+  /** The Session's directory as of its last run, for its hooks. */
+  private hookCwd?: string;
   /** The running Session's identity for hook payloads; absent between runs. */
   private hookRunIdentity?: { sessionId: string; sessionKind?: string; profileId?: string };
   /** Compiled module contributions — the single composition fact source. */
@@ -698,6 +700,7 @@ export class Engine {
       });
       this.hooks = new HookRegistry();
       this.hooks.setIdentity(() => ({
+        cwd: this.hookCwd ?? this.config.cwd,
         preset: this.preset.name,
         isSubAgent: this.config.isSubAgent === true,
         ...(this.config.parentSessionId ? { parentSessionId: this.config.parentSessionId } : {}),
@@ -1756,6 +1759,7 @@ export class Engine {
     } = openedResult.opened;
     const session = openedResult.opened.session;
     this.runIds.set(session.state, runId);
+    this.hookCwd = cwd;
     this.hookRunIdentity = {
       sessionId: session.state.sessionId,
       ...(sessionKind ? { sessionKind } : {}),

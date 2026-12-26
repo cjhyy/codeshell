@@ -93,6 +93,45 @@ describe("plugins in the worker process", () => {
     TIMEOUT_MS,
   );
 
+  test(
+    "a hook runs in the directory of its session, or in the one the settings give it",
+    async () => {
+      const note = `{ pwd; echo "$CODESHELL_HOOK_CWD"; cat; echo; } >> '${log}'`;
+      writeVersionedPlugin(join(root, "tool"), "1.0.0");
+      writeFileSync(join(root, "tool", "run.sh"), note);
+      await installPluginFromPath(join(root, "tool"), "tool", "2026-01-01T00:00:00Z");
+      approvePluginHooks("tool");
+      // Hosts start the worker in the directory of the first session.
+      worker = await AgentWorker.start(directory("first"));
+      const hook = { event: "user_prompt_submit", command: note };
+      const chosen = directory("chosen");
+      worker.saveSettings({ hooks: [hook, { ...hook, cwd: chosen }, { ...hook, cwd: "scripts" }] });
+
+      const ran: Record<string, string[][]> = {};
+      const expected: Record<string, string[][]> = {};
+      for (const session of ["first", "second"]) {
+        const own = directory(session);
+        const scripts = directory(`${session}/scripts`);
+        await worker.run(session, own);
+        const lines = noted();
+        // Of each hook: where it ran, what the environment says, and what the input says.
+        ran[session] = [0, 3, 6, 9].map((at) => [
+          lines[at]!,
+          lines[at + 1]!,
+          JSON.parse(lines[at + 2]!).data.cwd,
+        ]);
+        expected[session] = [
+          [own, own, own],
+          [own, own, own],
+          [chosen, chosen, own],
+          [scripts, scripts, own],
+        ];
+      }
+      expect(ran).toEqual(expected);
+    },
+    TIMEOUT_MS,
+  );
+
   describe("in a session that is already open", () => {
     const project = () => directory("project");
 
