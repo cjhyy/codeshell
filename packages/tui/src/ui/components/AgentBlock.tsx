@@ -65,6 +65,12 @@ interface AgentBlockEndProps {
 export function AgentBlockEnd({ name, agentType, description, text, error, isLast }: AgentBlockEndProps) {
   const treeChar = isLast ? "└─" : "├─";
   const continueLine = isLast ? "   " : "│  ";
+  const written = text && text.trim().length > 0 && (
+    <Box>
+      <Text dim>{continueLine}⎿ </Text>
+      <Text>{text}</Text>
+    </Box>
+  );
 
   if (error) {
     return (
@@ -83,6 +89,7 @@ export function AgentBlockEnd({ name, agentType, description, text, error, isLas
           <Text dim>{continueLine}⎿ </Text>
           <Text color="ansi:red">{error.slice(0, 80)}</Text>
         </Box>
+        {written}
       </Box>
     );
   }
@@ -97,12 +104,7 @@ export function AgentBlockEnd({ name, agentType, description, text, error, isLas
         <Text dim> · </Text>
         <Text color="ansi:green">Done</Text>
       </Box>
-      {text && text.trim().length > 0 && (
-        <Box>
-          <Text dim>{continueLine}⎿ </Text>
-          <Text>{text}</Text>
-        </Box>
-      )}
+      {written}
     </Box>
   );
 }
