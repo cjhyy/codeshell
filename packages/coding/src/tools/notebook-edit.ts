@@ -9,6 +9,7 @@ import {
   type ToolContext,
   type ToolDefinition,
 } from "@cjhyy/code-shell-core/extension";
+import { randomUUID } from "node:crypto";
 import { readFileSync, existsSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
 
@@ -41,7 +42,7 @@ export const notebookEditToolDef: ToolDefinition = {
       },
       source: {
         type: "string",
-        description: "Cell content for insert/replace",
+        description: "Cell content for insert/replace. A replace without it keeps the content.",
       },
     },
     required: ["file_path", "action"],
@@ -50,8 +51,11 @@ export const notebookEditToolDef: ToolDefinition = {
 
 interface NotebookCell {
   cell_type: string;
-  source: string[];
+  id?: string;
+  /** The whole text, or its lines. */
+  source: string | string[];
   metadata: Record<string, unknown>;
+  attachments?: unknown;
   outputs?: unknown[];
   execution_count?: number | null;
 }
@@ -80,7 +84,7 @@ export async function notebookEditTool(
     const nb = readNotebook(filePath);
     const lines: string[] = [`Notebook: ${filePath} (${nb.cells.length} cells)\n`];
     nb.cells.forEach((cell, i) => {
-      const source = cell.source.join("");
+      const source = [cell.source].flat().join("");
       const preview = source.slice(0, 200);
       lines.push(`[${i}] ${cell.cell_type}: ${preview}${source.length > 200 ? "..." : ""}`);
     });
@@ -93,8 +97,7 @@ export async function notebookEditTool(
     const source = (args.source as string) ?? "";
     const index = (args.cell_index as number) ?? nb.cells.length;
 
-    const newCell = createCell(cellType, source);
-    nb.cells.splice(index, 0, newCell);
+    nb.cells.splice(index, 0, createCell(nb, cellType, source));
     writeNotebook(filePath, nb);
     return `Inserted ${cellType} cell at index ${index}.`;
   }
@@ -106,9 +109,20 @@ export async function notebookEditTool(
     if (index === undefined || index < 0 || index >= nb.cells.length) {
       return `Error: Invalid cell_index ${index}. Notebook has ${nb.cells.length} cells.`;
     }
-    const cellType = (args.cell_type as string) ?? nb.cells[index].cell_type;
-    const source = (args.source as string) ?? "";
-    nb.cells[index] = createCell(cellType, source);
+    const cell = nb.cells[index];
+    const cellType = (args.cell_type as string) ?? cell.cell_type;
+    const source = args.source as string | undefined;
+    if (cellType !== "code") {
+      delete cell.outputs;
+      delete cell.execution_count;
+    } else if (source !== undefined || cell.cell_type !== "code") {
+      // The output was that of the old code, and only text cells have attachments.
+      cell.outputs = [];
+      cell.execution_count = null;
+      delete cell.attachments;
+    }
+    cell.cell_type = cellType;
+    if (source !== undefined) cell.source = splitLines(source);
     writeNotebook(filePath, nb);
     return `Replaced cell ${index} with ${cellType} cell.`;
   }
@@ -148,15 +162,17 @@ function createEmptyNotebook(): Notebook {
   };
 }
 
-function createCell(type: string, source: string): NotebookCell {
-  const cell: NotebookCell = {
-    cell_type: type,
-    source: source.split("\n").map((line, i, arr) => (i < arr.length - 1 ? line + "\n" : line)),
-    metadata: {},
-  };
+function createCell(nb: Notebook, type: string, source: string): NotebookCell {
+  const cell: NotebookCell = { cell_type: type, source: splitLines(source), metadata: {} };
+  // Mandatory since format 4.5, and not allowed before it.
+  if (nb.nbformat > 4 || (nb.nbformat === 4 && nb.nbformat_minor >= 5)) cell.id = randomUUID();
   if (type === "code") {
     cell.outputs = [];
     cell.execution_count = null;
   }
   return cell;
+}
+
+function splitLines(source: string): string[] {
+  return source.split("\n").map((line, i, all) => (i < all.length - 1 ? line + "\n" : line));
 }
