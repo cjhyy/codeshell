@@ -23,7 +23,7 @@ import type { DigitalHumanProfileEntry, DigitalHumanSkillEntry } from "../digita
 import { ProfileSection } from "./ProfileSection";
 import { ProfilePluginExportDialog } from "./ProfilePluginExportDialog";
 import { writeSettings } from "../settingsBus";
-import { useRefreshOnSettingsChange } from "./useSettingsResource";
+import { SettingsFields, useSettingsForm } from "./settingsForm";
 import type { RendererConfigurationTarget } from "../../preload/types";
 
 interface Props {
@@ -118,7 +118,7 @@ export function DigitalHumansSection({
     return (
       <div className="space-y-4">
         <ProfileSection configurationTarget={configurationTarget} />
-        <PetExternalSessionsToggles scope="project" projectPath={projectPath} />
+        <PetExternalSessionsToggles key={projectPath} scope="project" projectPath={projectPath} />
       </div>
     );
   }
@@ -646,9 +646,7 @@ function effectivePetToggle(pet: PetSettings, overrides: PetExternalSessionOverr
  * session records (~/.codex, ~/.claude). User scope writes the global baseline;
  * project scope writes capabilityOverrides.pet on/off and may reset to inherit.
  *
- * The whole `pet` subtree is spread on write so toggling one switch never drops
- * the other's current value. (main's writeSettings deep-merges the patch, so
- * this is belt-and-suspenders, but it keeps the write self-describing.)
+ * Each switch writes its own key only. Another project needs a new `key`.
  */
 export function PetExternalSessionsToggles({
   scope = "user",
@@ -658,76 +656,45 @@ export function PetExternalSessionsToggles({
   projectPath?: string | null;
 }) {
   const { t } = useT();
-  const [pet, setPet] = React.useState<PetSettings>({});
-  const [overrides, setOverrides] = React.useState<PetExternalSessionOverrides>({});
-  // Mirror the latest committed pet subtree so setToggle computes the optimistic
-  // patch and its rollback base from live truth, not a render-time closure. This
-  // is what makes toggling both switches within one render frame safe (the 2nd
-  // click builds on the 1st) and keeps a failed write from reverting to a stale
-  // snapshot.
-  const petRef = React.useRef<PetSettings>(pet);
-  petRef.current = pet;
-  const overridesRef = React.useRef<PetExternalSessionOverrides>(overrides);
-  overridesRef.current = overrides;
-
-  const load = React.useCallback(async () => {
-    if (scope === "project" && projectPath) {
+  const project = scope === "project" ? projectPath : undefined;
+  const [{ pet, overrides }, setView] = React.useState<{
+    pet: PetSettings;
+    overrides: PetExternalSessionOverrides;
+  }>({ pet: {}, overrides: {} });
+  const form = useSettingsForm(
+    async () => {
       const [userSettings, projectSettings] = await Promise.all([
         window.codeshell.getSettings("user"),
-        readScopedSettings("project", projectPath),
+        project ? readScopedSettings("project", project) : null,
       ]);
-      setPet(settingsRecord((userSettings as Record<string, unknown> | null)?.pet));
-      setOverrides(projectPetOverridesOf(projectSettings));
-      return;
-    }
-    const settings = (await window.codeshell.getSettings("user")) ?? {};
-    setPet(settingsRecord((settings as Record<string, unknown>).pet));
-    setOverrides({});
-  }, [projectPath, scope]);
+      return {
+        pet: settingsRecord(userSettings?.pet),
+        overrides: projectPetOverridesOf(projectSettings),
+      };
+    },
+    setView,
+    { follow: true },
+  );
 
-  useRefreshOnSettingsChange(() => void load(), [load]);
+  const setToggle = (key: PetExternalSessionKey, next: boolean) =>
+    void (project
+      ? form.save(() => writeSettings("project", nextPetProjectOverridePatch(key, next), project), {
+          pet,
+          overrides: { ...overrides, [key]: next ? "on" : "off" },
+        })
+      : form.save(() => writeSettings("user", { pet: externalSessionVisibilityPatch(key, next) }), {
+          pet: nextPetPatch(pet, key, next),
+          overrides,
+        }));
 
-  const setToggle = async (key: PetExternalSessionKey, next: boolean) => {
-    if (scope === "project" && projectPath) {
-      const prev = overridesRef.current;
-      const optimistic = { ...prev, [key]: next ? "on" : "off" } as const;
-      overridesRef.current = optimistic;
-      setOverrides(optimistic);
-      try {
-        await writeSettings("project", nextPetProjectOverridePatch(key, next), projectPath);
-      } catch {
-        overridesRef.current = prev;
-        setOverrides(prev);
-      }
-      return;
-    }
-    const prev = petRef.current;
-    const optimistic = nextPetPatch(prev, key, next);
-    petRef.current = optimistic;
-    setPet(optimistic);
-    try {
-      await writeSettings("user", { pet: externalSessionVisibilityPatch(key, next) });
-    } catch {
-      // Revert to the value observed before this toggle; the settings-changed
-      // listener re-loads truth anyway.
-      petRef.current = prev;
-      setPet(prev);
-    }
-  };
-
-  const resetOverride = async (key: PetExternalSessionKey) => {
-    if (scope !== "project" || !projectPath || !overridesRef.current[key]) return;
-    const prev = overridesRef.current;
-    const optimistic = { ...prev };
-    delete optimistic[key];
-    overridesRef.current = optimistic;
-    setOverrides(optimistic);
-    try {
-      await writeSettings("project", nextPetProjectOverridePatch(key, "inherit"), projectPath);
-    } catch {
-      overridesRef.current = prev;
-      setOverrides(prev);
-    }
+  const resetOverride = (key: PetExternalSessionKey) => {
+    if (!project) return;
+    const rest = { ...overrides };
+    delete rest[key];
+    void form.save(
+      () => writeSettings("project", nextPetProjectOverridePatch(key, "inherit"), project),
+      { pet, overrides: rest },
+    );
   };
 
   const scopeHint = (key: PetExternalSessionKey) => {
@@ -755,42 +722,46 @@ export function PetExternalSessionsToggles({
           )}
         </p>
       </div>
-      {Object.values(externalSessionSources).map(({ runtimeId, label, directory }) => {
-        const title = t("settingsX.digitalHumans.externalSourceLabel", { runtime: label });
-        return (
-          <div key={runtimeId} className="flex items-start justify-between gap-3">
-            <span className="min-w-0">
-              <span className="block text-sm text-foreground">{title}</span>
-              <span className="block text-xs text-muted-foreground">
-                {t("settingsX.digitalHumans.externalSourceDescription", { directory })}
+      <SettingsFields form={form}>
+        {Object.values(externalSessionSources).map(({ runtimeId, label, directory }) => {
+          const title = t("settingsX.digitalHumans.externalSourceLabel", { runtime: label });
+          return (
+            <div key={runtimeId} className="flex items-start justify-between gap-3">
+              <span className="min-w-0">
+                <span className="block text-sm text-foreground">{title}</span>
+                <span className="block text-xs text-muted-foreground">
+                  {t("settingsX.digitalHumans.externalSourceDescription", { directory })}
+                </span>
+                {scope === "project" && (
+                  <span className="block text-xs text-muted-foreground">
+                    {scopeHint(runtimeId)}
+                  </span>
+                )}
               </span>
-              {scope === "project" && (
-                <span className="block text-xs text-muted-foreground">{scopeHint(runtimeId)}</span>
-              )}
-            </span>
-            <span className="flex shrink-0 items-center gap-1">
-              {scope === "project" && overrides[runtimeId] && (
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  className="h-7 px-2"
-                  aria-label={t("settingsX.digitalHumans.resetExternalSourceOverride", {
-                    runtime: label,
-                  })}
-                  onClick={() => void resetOverride(runtimeId)}
-                >
-                  <RotateCcw className="size-3.5" aria-hidden />
-                </Button>
-              )}
-              <Switch
-                aria-label={title}
-                checked={effectivePetToggle(pet, overrides, runtimeId)}
-                onCheckedChange={(next) => void setToggle(runtimeId, next)}
-              />
-            </span>
-          </div>
-        );
-      })}
+              <span className="flex shrink-0 items-center gap-1">
+                {scope === "project" && overrides[runtimeId] && (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="h-7 px-2"
+                    aria-label={t("settingsX.digitalHumans.resetExternalSourceOverride", {
+                      runtime: label,
+                    })}
+                    onClick={() => resetOverride(runtimeId)}
+                  >
+                    <RotateCcw className="size-3.5" aria-hidden />
+                  </Button>
+                )}
+                <Switch
+                  aria-label={title}
+                  checked={effectivePetToggle(pet, overrides, runtimeId)}
+                  onCheckedChange={(next) => setToggle(runtimeId, next)}
+                />
+              </span>
+            </div>
+          );
+        })}
+      </SettingsFields>
     </div>
   );
 }

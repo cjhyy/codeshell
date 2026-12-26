@@ -37,6 +37,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import { useConfirm } from "../ui/ConfirmDialog";
 import { writeSettings } from "../settingsBus";
+import { SettingsFields, useSettingsForm } from "./settingsForm";
 import { useT } from "../i18n/I18nProvider";
 import type { TranslationKey } from "../i18n/dict";
 import { ProfileMemoryPromotionDialog } from "./ProfileMemoryPromotionDialog";
@@ -633,33 +634,27 @@ export function MemoryStoreView({
   // ---- 自动提取开关(settings.memories.autoExtract,全局 user 层) ----
   // Only surfaced in the GLOBAL memory view: the engine reads the merged
   // settings, so this one switch governs every project's extractor.
-  const [autoExtract, setAutoExtract] = useState(true);
   // Claude Code / Codex sessions extract only with a model the user picked.
-  const [externalModelMissing, setExternalModelMissing] = useState(false);
-  useEffect(() => {
-    if (level !== "user") return;
-    void (async () => {
-      try {
-        const s = ((await window.codeshell.getSettings("user")) ?? {}) as {
-          memories?: { autoExtract?: boolean; extractionModel?: string };
-          defaults?: { auxText?: string };
-        };
-        setAutoExtract(s.memories?.autoExtract !== false);
-        setExternalModelMissing(externalExtractionNeedsModel(s));
-      } catch {
-        /* keep default-on */
-      }
-    })();
-  }, [level]);
-  const toggleAutoExtract = async (checked: boolean): Promise<void> => {
-    setAutoExtract(checked);
-    try {
-      await writeSettings("user", { memories: { autoExtract: checked } });
-    } catch (e: unknown) {
-      setAutoExtract(!checked);
-      setError(String(e instanceof Error ? e.message : e));
-    }
-  };
+  const [extraction, setExtraction] = useState({ on: true, modelMissing: false });
+  const extractionForm = useSettingsForm(
+    async () => {
+      const s = ((level === "user" && (await window.codeshell.getSettings("user"))) || {}) as {
+        memories?: { autoExtract?: boolean; extractionModel?: string };
+        defaults?: { auxText?: string };
+      };
+      return {
+        on: s.memories?.autoExtract !== false,
+        modelMissing: externalExtractionNeedsModel(s),
+      };
+    },
+    setExtraction,
+    { deps: [level] },
+  );
+  const toggleAutoExtract = (on: boolean) =>
+    void extractionForm.save(() => writeSettings("user", { memories: { autoExtract: on } }), {
+      ...extraction,
+      on,
+    });
 
   /** User-reviewed cleanup: default-select only origin:auto && !pinned. */
   const cleanupEntries = useMemo(() => entries.filter((e) => e.origin === "auto"), [entries]);
@@ -767,15 +762,17 @@ export function MemoryStoreView({
         </div>
         <div className="flex flex-wrap items-center justify-end gap-2">
           {level === "user" && scope === "user" && (
-            <label
-              className="flex items-center gap-1.5 text-xs text-muted-foreground"
-              title={t("settingsX.memory.autoExtractTitle")}
-            >
-              <Switch checked={autoExtract} onCheckedChange={(v) => void toggleAutoExtract(v)} />
-              <span>{t("settingsX.memory.autoExtract")}</span>
-            </label>
+            <SettingsFields form={extractionForm}>
+              <label
+                className="flex items-center gap-1.5 text-xs text-muted-foreground"
+                title={t("settingsX.memory.autoExtractTitle")}
+              >
+                <Switch checked={extraction.on} onCheckedChange={toggleAutoExtract} />
+                <span>{t("settingsX.memory.autoExtract")}</span>
+              </label>
+            </SettingsFields>
           )}
-          {level === "user" && scope === "user" && autoExtract && externalModelMissing && (
+          {level === "user" && scope === "user" && extraction.on && extraction.modelMissing && (
             <p className="order-last basis-full text-right text-xs text-muted-foreground">
               {t("settingsX.memory.externalExtractionNeedsModel")}
             </p>

@@ -124,6 +124,25 @@ describe("useTargetedDebouncedSave", () => {
     expect(writes).toEqual(["draft", "draft"]);
   });
 
+  test("a value the caller did not save is tried again when the page is left", async () => {
+    const writes: string[] = [];
+    const hook = await renderHook(() =>
+      useTargetedDebouncedSave("user:personalization", async (value: string) => {
+        writes.push(value);
+        return writes.length > 1;
+      }),
+    );
+    act(() => hook.result.current.schedule("draft"));
+    await act(async () => {
+      hook.result.current.flush();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(hook.result.current.error).toBeNull();
+    await hook.unmount();
+    expect(writes).toEqual(["draft", "draft"]);
+  });
+
   test("a newer edit replaces a failed value instead of being overwritten by it", async () => {
     const writes: string[] = [];
     let rejectFirst!: (error: Error) => void;

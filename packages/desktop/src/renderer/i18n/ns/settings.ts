@@ -1063,6 +1063,8 @@ export const settingsNs = {
         compatClaude: "兼容 Claude(CLAUDE.md)",
         compatCodex: "兼容 Codex(AGENTS.md)",
         toggleSaveFailed: "保存失败,已恢复",
+        saveRefused: "没有保存：{error}",
+        outdated: "这部分设置在文件里已经变了，这里的修改没有保存。请重新读取后再改。",
         shortcutsTitle: "键盘快捷键",
         scDescription: "以下快捷键用于主界面和对话。在设置页，{modifier} + F 用于搜索设置。",
         scNavigationGroup: "应用导航",
@@ -2441,6 +2443,9 @@ export const settingsNs = {
         compatClaude: "Claude compatibility (CLAUDE.md)",
         compatCodex: "Codex compatibility (AGENTS.md)",
         toggleSaveFailed: "Save failed, reverted",
+        saveRefused: "Not saved: {error}",
+        outdated:
+          "These settings have changed in the file, so your edit was not saved. Load them again, then edit.",
         shortcutsTitle: "Keyboard shortcuts",
         scDescription:
           "Use these shortcuts in the main workspace and conversations. In settings, {modifier} + F searches settings.",
