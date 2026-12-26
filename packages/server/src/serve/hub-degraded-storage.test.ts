@@ -11,7 +11,11 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { WebSocket } from "ws";
-import { installReviewedLocalPanelApp, previewLocalPanelApp } from "@cjhyy/code-shell-core";
+import {
+  installReviewedLocalPanelApp,
+  previewLocalPanelApp,
+  SettingsManager,
+} from "@cjhyy/code-shell-core";
 import { decisionEventPublisher } from "@cjhyy/code-shell-host/session-v2";
 import { setTestHome } from "../../../../tests/helpers/test-home.js";
 import { HubAuthStore } from "../hub/auth-store.js";
@@ -458,4 +462,40 @@ test.each([
   expect(panels).toMatchObject([{ id: "schedule", compatibility: { supported: true } }]);
   expect(panels[0].compatibility.reasons).toEqual([expect.stringContaining(reason)]);
   expect(readFileSync(file, "utf8")).toBe(saved);
+});
+
+test("a connection saved in the browser never copies the server's own keys into the project", async () => {
+  const { dir, cwd, server, cookie } = await hub();
+  const project = join(cwd, ".code-shell/settings.local.json");
+  const defaults = join(dir, "home/.code-shell/settings.json");
+  mkdirSync(join(dir, "home/.code-shell"), { recursive: true });
+  const useKey = (apiKey: string) =>
+    writeFileSync(
+      defaults,
+      JSON.stringify({
+        credentials: [{ id: "server", catalogId: "openai", apiKey }],
+        modelConnections: [
+          { id: "default", catalogId: "openai", tag: "text", model: "m", credentialId: "server" },
+        ],
+      }),
+    );
+  useKey("FAKE-SERVER-KEY");
+  expect(await saveConnection(server, cookie, "web")).toBe("saved");
+  const saved = readFileSync(project, "utf8");
+  expect(saved).toContain("FAKE-KEY-web");
+  expect(saved).not.toContain("FAKE-SERVER-KEY");
+
+  // Both connections still find their key, and a key replaced on the server counts at once.
+  useKey("FAKE-REPLACED-KEY");
+  const settings = new SettingsManager(cwd, "full").get();
+  const keyOf = (id: string) => {
+    const { credentialId } = settings.modelConnections.find((entry) => entry.id === id)!;
+    return settings.credentials.find((entry) => entry.id === credentialId)?.apiKey;
+  };
+  expect([keyOf("default"), keyOf("web")]).toEqual(["FAKE-REPLACED-KEY", "FAKE-KEY-web"]);
+
+  // Settings that cannot be read are not the same as none.
+  writeFileSync(defaults, "{");
+  expect(await saveConnection(server, cookie, "later")).toContain(defaults);
+  expect(readFileSync(project, "utf8")).toBe(saved);
 });

@@ -73,6 +73,7 @@ breaking.
 - The Hub starts even when its scheduled tasks cannot be read or belong to another project. They are left as they are and do not run, and panels that need them say why.
 - A session no longer shows as running forever on the Hub when the page that sent the message was cut off at that moment.
 - When saved settings could not take effect, the Hub holds back only new messages. Stop and approvals of running tasks keep working.
+- Saving a model connection on the Hub no longer copies the server's own API keys into the project. The `credentials` of your settings files now add up by `id` in every client, and a project's entry replaces yours with the same `id`. Copies made earlier are kept and still win. Nothing is saved while a settings file cannot be read, and the message names the file.
 
 ### Changed
 
