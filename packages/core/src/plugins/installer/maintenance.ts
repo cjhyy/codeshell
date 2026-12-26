@@ -1,7 +1,7 @@
 /** What hosts do with the plugin directories when they start, before they load any plugin. */
 
 import { randomUUID } from "node:crypto";
-import { existsSync, lstatSync, readFileSync, readdirSync, renameSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, readdirSync, renameSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { logger } from "../../logging/logger.js";
 import {
@@ -10,10 +10,12 @@ import {
   readRegisteredPluginPaths,
 } from "../installedPlugins.js";
 import { pluginTreeDigest } from "../pluginTreeDigest.js";
-import { localPluginDirs, pluginInstallDir, pluginsRoot } from "./paths.js";
+import { localPluginDirs, PLUGIN_VERSIONS_DIR, pluginInstallDir, pluginsRoot } from "./paths.js";
 import { publishPlugin } from "./publish.js";
-import { detachPluginDirectory } from "./removeDirectory.js";
+import { detachPluginDirectory, removeDetachedPluginDirectories } from "./removeDirectory.js";
 import { CSMeta } from "./types.js";
+
+const UNUSED_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 
 /**
  * Earlier releases gave a new version the directory of the one it replaced, and
@@ -123,6 +125,75 @@ function isRunning(pid: number): boolean {
     return true;
   } catch (error) {
     return (error as NodeJS.ErrnoException).code !== "ESRCH";
+  }
+}
+
+/**
+ * Delete the plugin directories that no registration points to: versions that
+ * were replaced, and what interrupted installs and removals left. A session
+ * that was open during an update may still use the version it started with, so
+ * they are kept for a while.
+ */
+export async function removeOldPluginVersions(): Promise<void> {
+  const registered = readRegisteredPluginPaths();
+  if (!registered) return;
+  const installed = new Set([...registered.values()].flat().map(fileId));
+  for (const dir of versionDirectories(registered)) {
+    if (installed.has(fileId(dir))) continue;
+    try {
+      const { mtimeMs, ctimeMs } = lstatSync(dir);
+      // Renaming a directory changes only its ctime.
+      if (Date.now() - Math.max(mtimeMs, ctimeMs) < UNUSED_RETENTION_MS) continue;
+      await removeDetachedPluginDirectories([detachPluginDirectory(dir)]);
+    } catch {
+      // Another host was faster.
+    }
+  }
+}
+
+/** Every directory an install, an update or a removal may have left, installed or not. */
+function versionDirectories(registered: Map<string, string[]>): string[] {
+  const root = pluginsRoot();
+  const cache = join(root, "cache");
+  const dirs: string[] = [];
+  const add = (key: string, dir: string) => {
+    // Without the registered version, the others may be all there is left of the plugin.
+    if ((registered.get(key) ?? []).every((path) => existsSync(path))) dirs.push(dir);
+  };
+  const addVersions = (parent: string, marketplace: string) => {
+    for (const plugin of directoriesIn(parent)) {
+      for (const version of directoriesIn(join(parent, plugin))) {
+        add(pluginInstallKey(plugin, marketplace), join(parent, plugin, version));
+      }
+    }
+  };
+  // A plugin can be named like one of these, and then shares it with what is kept there.
+  const shared = new Set([cache, join(root, "marketplaces")].map(fileId));
+  for (const name of directoriesIn(root)) {
+    const dir = join(root, name);
+    const key = pluginInstallKey(name, "local");
+    if (/^\.(tmp-|.+\.removed-)/.test(name)) dirs.push(dir);
+    else if (registered.has(key) && isLocalPlugin(dir) && !shared.has(fileId(dir))) add(key, dir);
+  }
+  addVersions(join(root, PLUGIN_VERSIONS_DIR), "local");
+  if (isLocalPlugin(cache)) return dirs;
+  for (const marketplace of directoriesIn(cache)) {
+    addVersions(join(cache, marketplace), marketplace);
+  }
+  return dirs;
+}
+
+function isLocalPlugin(dir: string): boolean {
+  return existsSync(join(dir, ".cs-meta.json"));
+}
+
+/** The same for every path that leads to the same directory. */
+function fileId(path: string): string {
+  try {
+    const { dev, ino } = statSync(path, { bigint: true });
+    return `${dev}:${ino}`;
+  } catch {
+    return path;
   }
 }
 

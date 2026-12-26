@@ -1,6 +1,6 @@
 /** The last step of every install and update: a finished package becomes the installed version. */
 
-import { existsSync, mkdirSync, renameSync } from "node:fs";
+import { existsSync, mkdirSync, renameSync, utimesSync } from "node:fs";
 import { dirname } from "node:path";
 import { pluginNativeInstallRecord } from "../native/approval.js";
 import {
@@ -64,6 +64,7 @@ export function publishPlugin(
         ...pluginHookInstallRecord(stagingDir, previous, options),
         ...pluginMcpInstallRecord(stagingDir, hasMcpServers, previous, options),
       };
+      for (const dir of used) markUnused(dir);
       mkdirSync(dirname(installPath), { recursive: true });
       renameSync(stagingDir, installPath);
       published = installPath;
@@ -73,6 +74,16 @@ export function publishPlugin(
     // Releasing the lock can fail too, and by then the directory is in use.
     if (published && !mayBeRegistered(key, published)) renameSync(published, stagingDir);
     throw error;
+  }
+}
+
+/** Note when a version was replaced, for removeOldPluginVersions to go by. */
+function markUnused(dir: string): void {
+  const now = new Date();
+  try {
+    utimesSync(dir, now, now);
+  } catch {
+    // It is gone already.
   }
 }
 

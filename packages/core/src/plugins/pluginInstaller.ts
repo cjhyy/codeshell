@@ -6,8 +6,8 @@
  */
 
 import { randomUUID } from "node:crypto";
-import { existsSync, realpathSync, rmSync, rmdirSync } from "node:fs";
-import { cp, mkdir, mkdtemp, readFile, rm, rmdir } from "node:fs/promises";
+import { realpathSync, rmSync } from "node:fs";
+import { cp, mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { dirname, join, sep } from "node:path";
 import { homedir, tmpdir } from "node:os";
 import { gitClone, gitRevParseHead, gitSparseCheckoutAdd, githubRepoToCloneUrl } from "./gitOps.js";
@@ -420,33 +420,22 @@ function uninstallPluginDirectories(
   assertSafePluginName(pluginName);
   assertSafePluginName(marketplaceName);
   const key = pluginInstallKey(pluginName, marketplaceName);
-  const data = readInstalledPlugins();
-  const entries = data.plugins[key];
+  const entries = readInstalledPlugins().plugins[key];
+  const removedFromManifest = removeInstallEntries(key);
   let removedFromDisk = false;
-  const cacheRoot = pluginCacheRoot();
   if (entries) {
-    for (const e of entries) {
-      if (!e.installPath) continue;
+    const cacheRoot = pluginCacheRoot();
+    const everyVersion = join(cacheRoot, marketplaceName, pluginName);
+    for (const dir of [everyVersion, ...entries.map((entry) => entry.installPath)]) {
       // Containment check: the on-disk installed_plugins.json can be tampered
       // with to point at arbitrary paths (e.g. "/", "$HOME"). Refuse to rm
       // anything that doesn't realpath to a strict child of the plugin cache.
-      const safePath = resolveSafePluginPath(e.installPath, cacheRoot);
+      const safePath = resolveSafePluginPath(dir, cacheRoot);
       if (!safePath) continue;
-      if (existsSync(safePath)) {
-        removeDirectory(safePath);
-        removedFromDisk = true;
-      }
-    }
-    // Also clean up the per-plugin parent if empty.
-    const pluginParent = join(pluginCacheRoot(), marketplaceName, pluginName);
-    try {
-      // rmdir succeeds only when empty; ignore failures.
-      rmdirSync(pluginParent);
-    } catch {
-      // not empty or doesn't exist — fine
+      removeDirectory(safePath);
+      removedFromDisk = true;
     }
   }
-  const removedFromManifest = removeInstallEntries(key);
   removeNativeRuntimeFiles(pluginName, key);
   // Clear orphaned disable flags (disabledSkills "name:skill" /
   // disabledPlugins "name") so a removed plugin leaves no dangling entries.
@@ -476,9 +465,6 @@ export async function uninstallPluginAsync(
     );
   } finally {
     await removeDetachedPluginDirectories(cleanup);
-    // Detached trees no longer keep this parent nonempty. A concurrent install
-    // creates its own directory, in which case rmdir safely refuses removal.
-    await rmdir(join(pluginCacheRoot(), marketplaceName, pluginName)).catch(() => {});
   }
 }
 

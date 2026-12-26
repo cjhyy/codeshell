@@ -1,9 +1,10 @@
-import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import {
   cpSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
@@ -28,7 +29,8 @@ import { installPlugin } from "../pluginInstaller.js";
 import { computePluginTreeDigest, pluginContentState } from "../pluginTreeDigest.js";
 import type { PluginInstallEntry } from "../types.js";
 import { installPluginFromPath } from "./install.js";
-import { recoverInterruptedUpdates } from "./maintenance.js";
+import { installLocalPlugin } from "./installFromArchive.js";
+import { recoverInterruptedUpdates, removeOldPluginVersions } from "./maintenance.js";
 import { pluginInstallDir } from "./paths.js";
 import { uninstallPluginByName } from "./uninstall.js";
 
@@ -42,6 +44,7 @@ beforeEach(() => {
   restoreHome = setTestHome(join(root, "home"));
 }, TIMEOUT_MS);
 afterEach(() => {
+  setSystemTime();
   restoreHome();
   rmSync(root, { recursive: true, force: true });
 }, TIMEOUT_MS);
@@ -274,4 +277,116 @@ describe("an update that an earlier release left unfinished", () => {
       TIMEOUT_MS,
     );
   });
+});
+
+describe("plugin directories that no registration points to", () => {
+  const DAY_MS = 24 * 60 * 60 * 1000;
+  const start = Date.now();
+  const atDay = (day: number) => setSystemTime(new Date(start + day * DAY_MS));
+
+  const ORIGINS = {
+    "a marketplace": installFromMarketplace,
+    "a directory": async (version: string) => {
+      const source = { kind: "dir", path: join(root, "tool") } as const;
+      writeVersionedPlugin(source.path, version);
+      await installLocalPlugin(source, new Date().toISOString(), "tool", { overwrite: true });
+      return installed("tool@local");
+    },
+  };
+
+  for (const [from, install] of Object.entries(ORIGINS)) {
+    test(
+      `from ${from}: a replaced version stays for the sessions that use it, and goes later`,
+      async () => {
+        const first = await install("1.0.0");
+        atDay(30);
+        const second = await install("2.0.0");
+
+        atDay(31);
+        await removeOldPluginVersions();
+        expect(version(first.installPath)).toBe("1.0.0");
+
+        atDay(38);
+        await removeOldPluginVersions();
+        expect(existsSync(first.installPath)).toBe(false);
+        expect(version(second.installPath)).toBe("2.0.0");
+      },
+      TIMEOUT_MS,
+    );
+
+    test(
+      `from ${from}: every version stays while it is unclear which one is installed`,
+      async () => {
+        const first = await install("1.0.0");
+        const second = await install("2.0.0");
+        const registry = readFileSync(installedPluginsPath(), "utf8");
+        atDay(30);
+
+        for (const unusable of ["{", "", registry.replaceAll("installPath", "path")]) {
+          writeFileSync(installedPluginsPath(), unusable);
+          await removeOldPluginVersions();
+        }
+        rmSync(installedPluginsPath());
+        await removeOldPluginVersions();
+        writeFileSync(installedPluginsPath(), registry);
+        renameSync(second.installPath, join(root, "elsewhere"));
+        await removeOldPluginVersions();
+
+        expect(version(first.installPath)).toBe("1.0.0");
+      },
+      TIMEOUT_MS,
+    );
+  }
+
+  test(
+    "are not those of a plugin with the name of a directory that others are in",
+    async () => {
+      const source = { kind: "dir", path: join(root, "tool") } as const;
+      const install = async (overwrite: boolean) => {
+        for (const name of ["cache", "marketplaces"]) {
+          await installLocalPlugin(source, new Date().toISOString(), name, { overwrite });
+        }
+      };
+      const reference = "skills/review/references/style.md";
+      writeVersionedPlugin(source.path, "1.0.0");
+      mkdirSync(join(source.path, dirname(reference)), { recursive: true });
+      writeFileSync(join(source.path, reference), "style");
+      await install(false);
+      const other = await installFromMarketplace("1.0.0");
+
+      atDay(30);
+      await removeOldPluginVersions();
+      expect(existsSync(join(pluginInstallDir("cache"), reference))).toBe(true);
+
+      await install(true);
+      atDay(60);
+      await removeOldPluginVersions();
+      expect(version(other.installPath)).toBe("1.0.0");
+      expect(existsSync(join(pluginInstallDir("marketplaces"), "shop"))).toBe(true);
+    },
+    TIMEOUT_MS,
+  );
+
+  test(
+    "go when an interrupted install or removal left them",
+    async () => {
+      const { installPath } = await installFromMarketplace("1.0.0");
+      const plugins = dirname(installedPluginsPath());
+      const left = [
+        join(plugins, `.tmp-tool-1-${crypto.randomUUID()}`),
+        join(plugins, `.tool.removed-${crypto.randomUUID()}`),
+        join(dirname(installPath), "_pending_"),
+      ];
+      for (const dir of left) writeVersionedPlugin(dir, "1.0.0");
+
+      await removeOldPluginVersions();
+      expect(left.map((dir) => existsSync(dir))).toEqual([true, true, true]);
+
+      atDay(8);
+      await removeOldPluginVersions();
+      expect(left.map((dir) => existsSync(dir))).toEqual([false, false, false]);
+      expect(version(installPath)).toBe("1.0.0");
+    },
+    TIMEOUT_MS,
+  );
 });

@@ -14,11 +14,12 @@ import { installPluginFromPath } from "./installer/install.js";
 import { installLocalPlugin } from "./installer/installFromArchive.js";
 import { installPluginFromSource } from "./installer/installFromSource.js";
 import { parseSource } from "./installer/parseSource.js";
+import { uninstallPluginByName, uninstallPluginByNameAsync } from "./installer/uninstall.js";
 import { updatePluginByName } from "./installer/update.js";
 import { installedPluginsPath, readInstalledPlugins } from "./installedPlugins.js";
 import { loadPluginCatalog } from "./pluginCatalog.js";
 import { approvePluginHooks, reviewPluginHooks, revokePluginHooks } from "./pluginHookApproval.js";
-import { installPlugin } from "./pluginInstaller.js";
+import { installPlugin, uninstallPlugin, uninstallPluginAsync } from "./pluginInstaller.js";
 import { computePluginTreeDigest } from "./pluginTreeDigest.js";
 import type { PluginInstallEntry } from "./types.js";
 
@@ -289,6 +290,33 @@ describe("updating an installed plugin", () => {
     },
     TIMEOUT_MS,
   );
+
+  for (const [from, how, uninstall] of [
+    ["a marketplace", "at once", async () => void uninstallPlugin("tool", "shop")],
+    ["a marketplace", "in the background", () => uninstallPluginAsync("tool", "shop")],
+    ["a local directory", "at once", async () => uninstallPluginByName("tool")],
+    ["a local directory", "in the background", () => uninstallPluginByNameAsync("tool")],
+  ] as const) {
+    test(
+      `from ${from}: uninstalling it ${how} leaves no version behind`,
+      async () => {
+        const origin = ORIGINS[from]();
+        for (const version of ["1.0.0", "2.0.0", "3.0.0"]) {
+          await origin.offer(version);
+          await (version === "1.0.0" ? origin.install() : origin.update());
+        }
+
+        await uninstall();
+
+        expect(readInstalledPlugins().plugins).toEqual({});
+        const scripts = readdirSync(plugins, { recursive: true, encoding: "utf8" }).filter(
+          (file) => file.endsWith("run.sh") && !file.startsWith("marketplaces"),
+        );
+        expect(scripts).toEqual([]);
+      },
+      TIMEOUT_MS,
+    );
+  }
 
   test(
     "an approval withdrawn while the plugin is being fetched stays withdrawn",

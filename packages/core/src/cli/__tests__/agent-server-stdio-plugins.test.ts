@@ -15,6 +15,7 @@ import { setTestHome } from "../../../../../tests/helpers/test-home.js";
 import { AgentWorker } from "../../../tests/agent-worker.fixture.js";
 import { writeVersionedPlugin } from "../../../tests/plugin-marketplace.fixture.js";
 import { installPluginFromPath } from "../../plugins/installer/install.js";
+import { installLocalPlugin } from "../../plugins/installer/installFromArchive.js";
 import { approvePluginHooks } from "../../plugins/pluginHookApproval.js";
 
 const TIMEOUT_MS = 120_000;
@@ -64,6 +65,27 @@ describe("plugins in the worker process", () => {
       await worker.run("session", directory("project"));
 
       expect(noted()).toEqual(["1.0.0"]);
+    },
+    TIMEOUT_MS,
+  );
+
+  test(
+    "a version that was replaced long ago is deleted",
+    async () => {
+      const source = { kind: "dir", path: join(root, "tool") } as const;
+      const install = async (version: string) => {
+        writeVersionedPlugin(source.path, version, log);
+        const options = { overwrite: true };
+        return installLocalPlugin(source, "2026-01-01T00:00:00Z", "tool", options);
+      };
+      const replaced = await install("1.0.0");
+      const current = await install("2.0.0");
+
+      const clock = join(import.meta.dir, "../../../tests/month-ahead.fixture.ts");
+      worker = await AgentWorker.start(directory("project"), ["--preload", clock]);
+      while (existsSync(replaced.dir)) await Bun.sleep(20);
+
+      expect(existsSync(current.dir)).toBe(true);
     },
     TIMEOUT_MS,
   );

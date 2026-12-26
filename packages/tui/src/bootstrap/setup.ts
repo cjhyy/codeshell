@@ -9,7 +9,11 @@
 import chalk from "chalk";
 import type { PermissionMode } from "@cjhyy/code-shell-core";
 import { logger, writeSettingsSchemaFile, userHome } from "@cjhyy/code-shell-core";
-import { recoverInterruptedUpdates, rotateLogs } from "@cjhyy/code-shell-core/internal";
+import {
+  recoverInterruptedUpdates,
+  removeOldPluginVersions,
+  rotateLogs,
+} from "@cjhyy/code-shell-core/internal";
 import { join } from "node:path";
 
 export interface SetupOptions {
@@ -24,6 +28,7 @@ export async function setup(options: SetupOptions): Promise<void> {
   // 0. Trim old log files (keep last 7 days), then mark startup.
   rotateLogs();
   recoverInterruptedUpdates();
+  void removeOldPluginVersions();
   try {
     writeSettingsSchemaFile(join(userHome(), ".code-shell"));
   } catch {

@@ -29,7 +29,7 @@ export class AgentWorker {
   ) {}
 
   /** `cwd` is where the process runs, which need not be the directory of any session. */
-  static async start(cwd: string): Promise<AgentWorker> {
+  static async start(cwd: string, execArgv: string[] = []): Promise<AgentWorker> {
     const model = createServer((request, response) => {
       request.resume();
       request.on("end", () => {
@@ -49,7 +49,7 @@ export class AgentWorker {
     await new Promise<void>((resolve) => model.listen(0, "127.0.0.1", resolve));
     const worker = new AgentWorker(model, process.env.CODE_SHELL_HOME!);
     worker.saveSettings({});
-    worker.launch(cwd);
+    worker.launch(cwd, execArgv);
     return worker;
   }
 
@@ -96,8 +96,8 @@ export class AgentWorker {
     await new Promise((resolve) => this.model.close(resolve));
   }
 
-  private launch(cwd: string): void {
-    this.child = spawn(process.execPath, [ENTRY], {
+  private launch(cwd: string, execArgv: string[]): void {
+    this.child = spawn(process.execPath, [...execArgv, ENTRY], {
       cwd,
       // Spelled out, so that nothing of the developer's own setup gets in.
       env: {
