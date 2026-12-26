@@ -176,18 +176,21 @@ export function createDesktopWebService(options: {
               isAuthorized: panelAuthorized,
               withMutation: (write) => withMutation(cwd, write),
               onChanged: async (id, kind) => {
-                await Promise.all(
-                  [...panels.entries()]
-                    .filter(([otherCwd]) => {
-                      const otherProject = panelProjectPath(otherCwd);
-                      if (kind === "remove" || otherProject === bindingCwd) return true;
-                      // An install or update supersedes every project's pin.
-                      return kind !== "binding";
-                    })
-                    .map(([, value]) => value.handler.invalidate(id)),
-                );
-                options.onPanelsChanged?.(id, kind);
-                options.getBridge()?.notifyWebConfigurationChanged();
+                try {
+                  await Promise.all(
+                    [...panels.entries()]
+                      .filter(([otherCwd]) => {
+                        const otherProject = panelProjectPath(otherCwd);
+                        if (kind === "remove" || otherProject === bindingCwd) return true;
+                        // An install or update supersedes every project's pin.
+                        return kind !== "binding";
+                      })
+                      .map(([, value]) => value.handler.invalidate(id)),
+                  );
+                } finally {
+                  options.onPanelsChanged?.(id, kind);
+                  options.getBridge()?.notifyWebConfigurationChanged();
+                }
               },
             }),
           };
