@@ -23,6 +23,7 @@ import {
 } from "./server.js";
 
 import type { StateStorage } from "@cjhyy/code-shell-core/internal/storage";
+import { SessionDirectoryService, type RestoreProgress } from "@cjhyy/code-shell-host/session-v2";
 import { workbenchRoomMethods } from "../../host/rooms/workbench-methods.js";
 import { workbenchMemoryPromotion } from "../../host/composition/workbench-memory-promotion.js";
 import { workbenchMemoryEdits } from "../../host/composition/workbench-memory-edits.js";
@@ -1425,4 +1426,64 @@ describe("negotiated history on Desktop Host ports", () => {
     expect(next.responses(2).map((r) => r.error?.code)).toEqual([-32600]);
     expect(calls).toEqual([items]);
   });
+});
+
+test("each window hears that Sessions are listed again, and one that opens later only how it ended", async () => {
+  const rest = { refused: [], legacy: 0, replaced: true, first: true };
+  const progress = (restored: number, more: boolean): RestoreProgress => ({
+    ...rest,
+    restored,
+    more,
+  });
+  const steps = [progress(1, true), progress(2, true), progress(3, false), progress(3, false)];
+  const directory = () => {
+    const batches = [...steps];
+    return new SessionDirectoryService({
+      hostId: async () => "host",
+      project: async () => null,
+      repair: async () => {},
+      request: async ({ kind }) =>
+        kind === "restore"
+          ? { kind: "restored", changed: [], progress: batches.shift()! }
+          : { kind: "reconciled", changed: [], dirty: [] },
+    });
+  };
+  const start = (service: SessionDirectoryService) =>
+    new DesktopHostServer("test", new Map(), undefined, {
+      initialize: {
+        run: () => ({
+          sessionVersion: 3,
+          hostId: "host",
+          capabilities: { methods: [], maxTurnsPage: 100, maxItemsPage: 200, push: false },
+        }),
+      },
+      reads: new Map(),
+      onRestore: service.onRestore.bind(service),
+    });
+  const open = async (server: DesktopHostServer, identity: DesktopHostIdentity) => {
+    const port = connect(server, identity);
+    for (const id of [1, 2]) port.request(id, "initialize", { sessionVersions: [3] });
+    await tick();
+    const notices = () =>
+      port.messages.flatMap((message) =>
+        "method" in message && message.method === "host/sessionsRestored" ? [message.params] : [],
+      );
+    return { port, notices };
+  };
+
+  const watched = directory();
+  const server = start(watched);
+  const [first, second] = [await open(server, frame(1)), await open(server, frame(2))];
+  second.port.close();
+  await watched.reconcile();
+  expect(first.notices()).toEqual([steps[0], steps[3]]);
+  expect(second.notices()).toEqual([]);
+
+  // Nobody was there while it went on.
+  const unseen = directory();
+  await unseen.reconcile();
+  const late = start(unseen);
+  expect((await open(late, frame(1))).notices()).toEqual([steps[3]]);
+  expect((await open(late, frame(2))).notices()).toEqual([]);
+  expect((await open(late, frame(1, 2))).notices()).toEqual([]);
 });

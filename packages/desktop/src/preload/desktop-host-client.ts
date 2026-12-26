@@ -5,6 +5,7 @@ import {
   type DesktopSessionBridge,
   type WorkInputResult,
   type DesktopSessionEvent,
+  type SessionsRestored,
 } from "../shared/session-transport.js";
 import type { Notice } from "@cjhyy/code-shell-session-client";
 import { DesktopSessionPort, SessionInputScopes } from "./session-port.js";
@@ -387,6 +388,21 @@ export class DesktopHostClient {
         isDesktopSessionId(data.params.sessionId)
       ) {
         this.sessionReceiver?.({ type: "registered", sessionId: data.params.sessionId });
+        return;
+      }
+      if (
+        this.status === "ready" &&
+        this.sessionPort &&
+        data &&
+        typeof data === "object" &&
+        "jsonrpc" in data &&
+        data.jsonrpc === "2.0" &&
+        !("id" in data) &&
+        "method" in data &&
+        data.method === "host/sessionsRestored" &&
+        "params" in data
+      ) {
+        this.sessionReceiver?.({ type: "restored", progress: data.params as SessionsRestored });
         return;
       }
       if (

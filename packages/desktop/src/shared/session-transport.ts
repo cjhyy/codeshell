@@ -39,6 +39,8 @@ export type SessionAttachmentReply =
 export type ReadSessionAttachment = (
   address: SessionAttachmentParamsV3,
 ) => Promise<SessionAttachmentReply>;
+/** Sessions that are listed again after their directory was lost or damaged. */
+export type SessionsRestored = import("@cjhyy/code-shell-host/session-v2").RestoreProgress;
 export type DesktopSessionEvent =
   | {
       type: "ready";
@@ -49,6 +51,7 @@ export type DesktopSessionEvent =
       readAttachment?: ReadSessionAttachment;
     }
   | { type: "registered"; sessionId: string }
+  | { type: "restored"; progress: SessionsRestored }
   | { type: "notice"; notice: Parameters<Receiver["notice"]>[0] }
   | { type: "disconnected" | "unbound" | "unavailable" };
 export interface DesktopSessionBridge {
