@@ -21,6 +21,9 @@ breaking.
 
 ### Fixed
 
+- A damaged or missing session directory no longer hides your sessions or keeps the Hub from starting. CodeShell keeps the damaged file in a `quarantine-…` folder, takes over what it can still read, and lists the sessions again from their own files. It tells you how many came back and which ones did not. What only the directory held may be lost: custom titles, pins, queued messages, and the model or permission mode chosen for one session. A session without its own permission mode follows your default, but still asks before it acts if its last turn is known to have run without full access.
+- A full disk no longer leaves session history unreadable until you restart. The desktop window also reads the session list again by itself when the first attempt fails.
+- `scripts/migrate-sessions-to-v2.ts` no longer skips sessions that the current version created. It checks each against its creation record, and lists the reason for every session it skips.
 - A background task that asks for approval after its turn ended no longer makes the whole session show "Session record needs recovery" and hides the buttons. The approval can be answered in the chat, and one request that cannot be located no longer affects the others.
 - Approvals of Claude Code tasks stay up until you answer them. Claude Code used to drop them after 60 seconds and ask again, over and over. The same limit also cut off CodeShell tools that ran longer than a minute in Claude Code sessions.
 - A background task whose approvals nobody answers stops after ten minutes in total, also when it asked several times. Stopping the current turn no longer withdraws approvals of background tasks or counts them as refused.
