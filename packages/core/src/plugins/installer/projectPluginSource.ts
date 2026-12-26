@@ -11,7 +11,7 @@ import { copyCodexSkills } from "./codex/convertSkills.js";
 import { detectPluginFormat } from "./detectFormat.js";
 import { normalizePluginMcpMap } from "./loadPluginMcp.js";
 import { normalizePluginManifest } from "./normalizeManifest.js";
-import { assertLinksStayInside, writeStagedFile } from "./stagedTree.js";
+import { assertLinksStayInside, removeUndigestedFiles, writeStagedFile } from "./stagedTree.js";
 import {
   CodexPluginManifest,
   type CanonicalPluginManifest as CanonicalPluginManifestData,
@@ -192,6 +192,7 @@ export async function projectPluginSource(
     format,
     destinationRoot,
   });
+  await removeUndigestedFiles(destinationRoot);
   await rewritePluginVars(destinationRoot);
   return { canonicalManifest, format, version };
 }

@@ -70,7 +70,10 @@ export async function withLocalPluginSourceRoot<T>(
   const tmp = await mkdtemp(join(tmpdir(), "cs-tmp-zip-"));
   try {
     await extractZip(input.path, tmp);
-    return await operation(await findPluginRoot(tmp));
+    const root = await findPluginRoot(tmp);
+    // The version digest skips `.git`, and here only the package can have put one there.
+    await rm(join(root, ".git"), { recursive: true, force: true });
+    return await operation(root);
   } finally {
     await rm(tmp, { recursive: true, force: true });
   }

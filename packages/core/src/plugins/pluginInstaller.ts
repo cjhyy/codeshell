@@ -41,7 +41,11 @@ import { convertCodexAgentsDirectory } from "./installer/codex/convertAgents.js"
 import { copyCodexCommands } from "./installer/codex/convertCommands.js";
 import { copyCodexHooks } from "./installer/codex/convertHooks.js";
 import { resolveCodexMcpServers } from "./installer/codex/convertMcp.js";
-import { assertLinksStayInside, writeStagedFile } from "./installer/stagedTree.js";
+import {
+  assertLinksStayInside,
+  removeUndigestedFiles,
+  writeStagedFile,
+} from "./installer/stagedTree.js";
 import { CodexPluginManifest } from "./installer/types.js";
 import {
   resolveContainedPluginSubpath,
@@ -403,6 +407,7 @@ export async function installPlugin(
 
   try {
     await assertLinksStayInside(mat.stagingDir);
+    await removeUndigestedFiles(mat.stagingDir);
   } catch (error) {
     await rm(mat.stagingDir, { recursive: true, force: true });
     return { ok: false, error: error instanceof Error ? error.message : String(error) };

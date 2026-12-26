@@ -2,6 +2,7 @@
 
 import { mkdir, readdir, readlink, rm, writeFile } from "node:fs/promises";
 import { dirname, join, parse, sep } from "node:path";
+import { isSkippedByTreeDigest } from "../pluginTreeDigest.js";
 import { PluginInstallError } from "./types.js";
 
 /** What the operating system allows when it resolves a path. */
@@ -57,6 +58,25 @@ async function linkStaysInside(root: string, link: string[]): Promise<boolean> {
     pending.unshift(...target.split(LINK_SEPARATOR));
   }
   return true;
+}
+
+/**
+ * Drop what the version digest skips, so that the digest a user approves covers
+ * everything the package brings.
+ *
+ * `.git` stays: in a clone it is git's, in a local directory the user's.
+ */
+export async function removeUndigestedFiles(root: string): Promise<void> {
+  const visit = async (dir: string, depth: number): Promise<void> => {
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      if (depth === 0 && entry.name === ".git") continue;
+      const path = join(dir, entry.name);
+      if (isSkippedByTreeDigest(entry.name, depth)) {
+        await rm(path, { recursive: true, force: true });
+      } else if (entry.isDirectory()) await visit(path, depth + 1);
+    }
+  };
+  await visit(root, 0);
 }
 
 /**
