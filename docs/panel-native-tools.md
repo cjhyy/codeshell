@@ -146,7 +146,8 @@ The grant is deliberately narrow:
 - Only `external-` references qualify: files the user selected through the
   Host. Library `asset-` resources are Host custody and are always copied.
 - Only the reviewed tool process sees the manifest; the Guest and the persisted
-  job input never contain the path. The manifest is removed when the run ends.
+  job input never contain the path. The manifest is removed when the run ends, or
+  at the next Host start if the Host was killed.
 - There are no links, so a Guest-chosen name cannot redirect a tool's writes
   onto the user's file. The tool opens an original only on purpose, and must
   treat it as read-only.
@@ -199,6 +200,8 @@ connections to an approved executable. Tools can request the equivalent task
 handoff through `connectionIds` and `connectionArgument` in the input envelope.
 Keys are neither stored in task JSON nor sent to the Guest. A Panel interprets
 its provider-specific model parameters and constructs its own requests.
+The Host removes the sealed file when the program is done with it; if the Host
+is killed first, the next one removes it when it starts.
 
 ## Background Cookie custody (unpublished)
 

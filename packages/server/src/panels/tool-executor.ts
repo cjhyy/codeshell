@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, lstat, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, lstat, realpath, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { ProcessMark } from "@cjhyy/code-shell-core/internal";
 import { PanelAppProcessService, type PanelProcessOwner } from "./process-service.js";
@@ -7,6 +7,7 @@ import { processLimits } from "./process-state.js";
 import { PanelResourceService } from "./resources/service.js";
 import { resourceRelativePath } from "./resources/directories.js";
 import { materializePanelConnections, panelConnectionIds } from "./connections.js";
+import { createSealedDirectory } from "./sealed-files.js";
 import {
   taskCookieSelection,
   type PanelTaskCookieService,
@@ -512,8 +513,7 @@ export function createPanelToolExecutor(options: PanelToolExecutorOptions) {
         if (Object.keys(originals).length) {
           // A manifest rather than links: a Guest-chosen name must never redirect a tool's
           // writes onto the user's file. The tool opens an original only on purpose.
-          await mkdir(options.sealedRoot, { recursive: true, mode: 0o700 });
-          const sealed = await mkdtemp(join(options.sealedRoot, "originals-"));
+          const sealed = await createSealedDirectory(options.sealedRoot, "originals");
           const cleanup = () => rm(sealed, { recursive: true, force: true }).catch(() => {});
           cleanups.push(cleanup);
           const path = join(sealed, "originals.json");
