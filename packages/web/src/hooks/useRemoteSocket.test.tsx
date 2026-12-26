@@ -656,6 +656,47 @@ describe("useRemoteSocket resync", () => {
     },
   );
 
+  test("a phone deleted on the computer asks for verification and never signs in by itself", async () => {
+    setupBrowser();
+    window.location.origin = "https://computer.fixture.test";
+    const recoveries: boolean[] = [];
+    configureRemotePlatform({
+      ...browserRemotePlatform,
+      recoverAccountRelay: async (_signal, removed) => {
+        recoveries.push(removed);
+        return { outcome: "rejected", reason: "phone_removed" };
+      },
+    });
+    const calls: string[] = [];
+    globalThis.fetch = (async (url: string, options?: RequestInit) => {
+      calls.push(`${options?.method ?? "GET"} ${url}`);
+      if (url === "/__relay/session/resume")
+        return Response.json({ handoff: "h".repeat(43), expiresAt: Date.now() + 300_000 });
+      return options?.method === "POST"
+        ? Response.json({ error: "removed", authorizationRemoved: true }, { status: 503 })
+        : Response.json({ active: false, accountRelay: true }, { status: 401 });
+    }) as typeof fetch;
+    const hook = await renderHook(() => useRemoteSocket({}));
+    try {
+      await act(async () => {
+        await flushMicrotasks();
+        window.dispatchEvent(new Event("focus"));
+        await flushMicrotasks();
+      });
+      expect(hook.result.current.accountAccessRequired).toBe(true);
+      expect(recoveries).toEqual([true]);
+      expect(calls).toEqual([
+        "GET /api/v1/relay/session",
+        "POST /__relay/session/resume",
+        "POST /api/v1/relay/session",
+      ]);
+      expect(FakeWebSocket.instances).toHaveLength(0);
+    } finally {
+      await hook.unmount();
+      configureRemotePlatform(browserRemotePlatform);
+    }
+  });
+
   /** A paired phone's connection attempts, with their backoff under the test's control. */
   async function pairedPhone() {
     setupBrowser();

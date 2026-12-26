@@ -4,8 +4,14 @@ import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NativeAccountRelay } from "../apps/mobile/src/account-relay";
+import { resumeNativeRelay } from "../apps/mobile/src/relay-session";
+import {
+  classifyReclaimFailure,
+  forgetsRememberedPasscode,
+} from "../apps/mobile/src/remembered-reclaim";
 import { RemoteHostManager } from "../packages/server/src/mobile-remote/remote-host-manager";
 import { TrustedDeviceStore } from "../packages/server/src/mobile-remote/trusted-device-store";
+import { accountRelayBootstrap } from "../packages/web/src/lib/accountRelayBootstrap";
 
 const cleanups: (() => unknown)[] = [];
 afterEach(async () => {
@@ -103,6 +109,7 @@ async function computer() {
     stop,
     requests,
     relay: relay as typeof fetch,
+    remove: (deviceId: string) => remote!.endDevice(deviceId, "remove"),
   };
 }
 
@@ -159,4 +166,42 @@ test("an offline computer never makes the phone ask the relay for another grant"
   await host.start();
   await credential(phone);
   expect(host.requests.filter((path) => path.endsWith("/resume"))).toHaveLength(1);
+});
+
+test("a phone deleted on the computer has to verify again", async () => {
+  const host = await computer();
+  const phone = await linkedPhone(host.relay);
+  expect(host.remove((await credential(phone)).deviceId)).toEqual({ saved: true });
+  const removed = { kind: "expired", removed: true };
+  expect(await phone.load(signal, false)).toMatchObject(removed);
+  // Restarting either side does not bring it back.
+  await host.stop();
+  await host.start();
+  expect(await phone.load(signal, false)).toMatchObject(removed);
+});
+
+test("a computer opened from the account list also tells a deleted phone to verify again", async () => {
+  const host = await computer();
+  const listed = {
+    name: "Computer",
+    online: true,
+    revoked: false,
+    hostId: "host-1",
+    environmentId: "env-1",
+    publicOrigin: origin,
+  };
+  expect(await resumeNativeRelay(listed, host.relay, signal)).toMatchObject({ origin });
+  const connected = await accountRelayBootstrap(signal, false, true, host.relay);
+  if (connected.kind !== "ready") throw new Error("Expected a credential");
+  host.remove(connected.credential.deviceId);
+
+  // The running connection, then the App opened again.
+  expect(await accountRelayBootstrap(signal, false, true, host.relay)).toMatchObject({
+    kind: "expired",
+    removed: true,
+  });
+  const refusal = await resumeNativeRelay(listed, host.relay, signal).catch((error) => error);
+  expect(classifyReclaimFailure(refusal)).toEqual({ outcome: "rejected", reason: "phone_removed" });
+  // It must not come back with a saved passcode either.
+  expect(forgetsRememberedPasscode(refusal)).toBe(true);
 });

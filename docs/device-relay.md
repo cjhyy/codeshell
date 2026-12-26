@@ -179,6 +179,11 @@ LAN access are not cancelled. A pre-existing LAN/tunnel listener is preserved an
 reported as unavailable for automatic Relay activation until that transport is
 stopped; no automatic transport replacement is performed.
 
+Deleting an account device on the Host ends that one authorization. Its id is kept
+next to the trusted-device file, and the Host answers every later handoff for it with
+503 and `authorizationRemoved: true`, also after a restart. Signing in again on the
+phone creates a new authorization, which is accepted. The Relay is not told.
+
 ## Account phone pairing
 
 Account-registered computers advertise `X-CodeShell-Relay-Features: pairing` on

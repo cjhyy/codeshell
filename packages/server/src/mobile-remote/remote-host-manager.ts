@@ -44,6 +44,7 @@ import {
   ACCOUNT_RELAY_COOKIE,
   hasAccountRelayCookie,
   readRelayHandoff,
+  relayHandoffRefusal,
   type AccountRelayAccessProvider,
 } from "./account-relay-access.js";
 
@@ -461,9 +462,10 @@ export class RemoteHostManager extends EventEmitter {
               );
             this.relayJson(res, 200, session);
           })
-          .catch(() =>
-            this.relayJson(res, 401, { error: "Account relay handoff expired or invalid" }),
-          );
+          .catch((error) => {
+            const { status, body } = relayHandoffRefusal(error);
+            this.relayJson(res, status, body);
+          });
         return;
       }
       if (relay && pathname === "/api/v1/relay/session/native/logout") {
@@ -1391,6 +1393,23 @@ export class RemoteHostManager extends EventEmitter {
       if (this.authed.get(client) !== deviceId) continue;
       this.releaseSocket(client);
       client.terminate();
+    }
+  }
+
+  /**
+   * The person ends a device. It is refused and cut off first, then that is saved: when saving
+   * fails it stays out for this run only, and ending it again retries.
+   */
+  endDevice(deviceId: string, how: "revoke" | "remove"): { saved: boolean } {
+    const { devices } = this.opts;
+    devices.refuse(deviceId, how === "remove");
+    this.revokeDevice(deviceId);
+    try {
+      devices[how](deviceId);
+      return { saved: true };
+    } catch (error) {
+      this.emit("host-error", error);
+      return { saved: false };
     }
   }
 

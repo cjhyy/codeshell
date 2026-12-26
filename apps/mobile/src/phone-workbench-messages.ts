@@ -657,6 +657,10 @@ export const workbenchMessages = {
     "这台电脑的授权已失效，请重新验证。",
     "Computer access expired. Verify again.",
   ],
+  phoneRemoved: [
+    "这台手机已在电脑上被删除，请重新验证。",
+    "This phone was deleted on the computer. Verify again.",
+  ],
   invalidComputerGrant: ["电脑授权交接无效。", "Invalid computer authorization."],
   wrongComputerGrant: [
     "返回的授权与所选电脑不匹配。",

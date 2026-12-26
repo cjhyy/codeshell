@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -164,6 +164,111 @@ async function computer(mode: "lan" | "relay") {
     },
   };
 }
+
+test.each(["native", "browser"] as const)(
+  "an account phone deleted on the computer stays out with that sign-in (%s)",
+  async (client) => {
+    const host = await computer("relay");
+    const first = await host.signIn("signin-a", client);
+    expect(first.status).toBe(200);
+    const phone = await host.connect(
+      first.body,
+      client === "native"
+        ? { "X-CodeShell-Host-Access": first.body.hostAccessToken }
+        : { Cookie: first.cookie, Origin: ORIGIN },
+    );
+    expect(phone.reply?.type).toBe("auth.ok");
+
+    expect(host.remote.endDevice(first.body.deviceId, "remove")).toEqual({ saved: true });
+    await phone.closed;
+    expect(() => host.beginUpload(first.body.deviceId)).toThrow(/revoked/);
+
+    // The relay still vouches for the sign-in; only this computer knows it was deleted.
+    const refused = { status: 503, body: { authorizationRemoved: true } };
+    expect(await host.signIn("signin-a", client)).toMatchObject(refused);
+    await host.restart();
+    expect(await host.signIn("signin-a", client)).toMatchObject(refused);
+    expect(host.devices.listDevices()).toEqual([]);
+
+    // Verifying again is a new authorization, and works.
+    expect((await host.signIn("signin-b", client)).status).toBe(200);
+  },
+);
+
+test("a phone is not told that it was deleted when the computer cannot check", async () => {
+  const host = await computer("relay");
+  const list = join(host.store, "devices.removed-authorizations.json");
+  writeFileSync(list, "{not a list");
+  const { status, body } = await host.signIn("signin-a");
+  expect(status).toBe(503);
+  expect(body.authorizationRemoved).toBeUndefined();
+  rmSync(list);
+  expect((await host.signIn("signin-a")).status).toBe(200);
+});
+
+test.skipIf(!canLockDisk)(
+  "a paired phone deleted while the disk is full is cut off at once, and the deletion can be retried",
+  async () => {
+    const host = await computer("lan");
+    const credential = host.pair();
+    const { deviceId } = credential;
+    const phone = await host.connect(credential);
+    expect(phone.reply?.type).toBe("auth.ok");
+    const { cookie } = await host.webLogin(credential);
+    expect(await host.signedIn(cookie)).toBe(true);
+    host.beginUpload(deviceId);
+
+    host.disk("full");
+    expect(host.remote.endDevice(deviceId, "remove")).toEqual({ saved: false });
+    await phone.closed;
+    const refused = async () => {
+      expect((await host.connect(credential)).reply).toMatchObject({
+        type: "auth.failed",
+        revoked: true,
+      });
+      expect(await host.signedIn(cookie)).toBe(false);
+      expect((await host.webLogin(credential)).status).toBe(401);
+      expect(() => host.beginUpload(deviceId)).toThrow(/revoked/);
+    };
+    await refused();
+    // Still listed, so that the person can try again.
+    expect(host.devices.listDevices()).toMatchObject([
+      { id: deviceId, revokedAt: expect.any(Number) },
+    ]);
+
+    host.disk("ok");
+    await refused();
+    expect(host.remote.endDevice(deviceId, "remove")).toEqual({ saved: true });
+    expect(host.devices.listDevices()).toEqual([]);
+    await host.restart();
+    expect((await host.connect(credential)).reply).toMatchObject({ revoked: true });
+  },
+);
+
+test.skipIf(!canLockDisk)(
+  "an account phone deleted while the disk is full is refused at once, and the deletion can be retried",
+  async () => {
+    const host = await computer("relay");
+    const { body } = await host.signIn("signin-a");
+    const phone = await host.connect(body, { "X-CodeShell-Host-Access": body.hostAccessToken });
+
+    host.disk("full");
+    expect(host.remote.endDevice(body.deviceId, "remove")).toEqual({ saved: false });
+    await phone.closed;
+    const refused = { status: 503, body: { authorizationRemoved: true } };
+    expect(await host.signIn("signin-a")).toMatchObject(refused);
+    expect(host.devices.listDevices()).toMatchObject([
+      { id: body.deviceId, revokedAt: expect.any(Number) },
+    ]);
+
+    host.disk("ok");
+    expect(await host.signIn("signin-a")).toMatchObject(refused);
+    expect(host.remote.endDevice(body.deviceId, "remove")).toEqual({ saved: true });
+    expect(host.devices.listDevices()).toEqual([]);
+    await host.restart();
+    expect(await host.signIn("signin-a")).toMatchObject(refused);
+  },
+);
 
 test.skipIf(!canLockDisk)(
   "a paired phone still gets in while the disk is full, and tries later while it cannot be read",

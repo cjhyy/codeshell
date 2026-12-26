@@ -285,7 +285,7 @@ export function useRemoteSocket(handlers: RemoteSocketHandlers): RemoteSocket {
         log("account.recover_start", { attempt });
         let result: AccountRelayRecovery;
         try {
-          result = normalizeRecovery(await recover(signal));
+          result = normalizeRecovery(await recover(signal, error.removed));
         } catch (cause) {
           result = {
             outcome: "transient",
