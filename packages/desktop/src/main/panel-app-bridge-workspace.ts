@@ -32,8 +32,12 @@ const OPENED_WITHOUT_ASKING = new Set(
     ".aac .flac .m4a .m4v .mkv .mov .mp3 .mp4 .ogg .wav .webm"
   ).split(" "),
 );
-/** Characters that draw nothing or reorder the text around them. */
-const HIDDEN = /[\p{Cc}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/gu;
+/** Spells out characters that draw nothing or reorder the text around them. */
+const visible = (text: string): string =>
+  text.replace(
+    /[\p{Cc}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/gu,
+    (char) => `\\u{${char.codePointAt(0)!.toString(16)}}`,
+  );
 
 /** Read-only workspace metadata. Git branch is best-effort via .git/HEAD (no exec). */
 export async function panelWorkspaceInfo(
@@ -277,8 +281,9 @@ function confirmOpenFile(
 ): Promise<boolean> {
   const owner = BrowserWindow.fromId(binding.ownerWindowId);
   if (!owner || owner.isDestroyed()) throw new Error("owner window is unavailable");
-  const { title } = binding.resource.descriptor;
-  const path = target.replace(HIDDEN, (char) => `\\u{${char.codePointAt(0)!.toString(16)}}`);
+  const title = visible(binding.resource.descriptor.title);
+  // The name first: the backslash of a spelled-out character separates on Windows.
+  const name = visible(basename(target));
   const zh = nativeMenuLanguage(binding.context.locale) === "zh";
   return bridge.confirmations.ask(
     {
@@ -296,12 +301,10 @@ function confirmOpenFile(
           defaultId: 1,
           cancelId: 1,
           title,
-          message: zh
-            ? `允许面板「${title}」打开“${basename(path)}”？`
-            : `Let “${title}” open “${basename(path)}”?`,
+          message: zh ? `允许面板「${title}」打开“${name}”？` : `Let “${title}” open “${name}”?`,
           detail: zh
-            ? `${path}\n\n文件会在系统默认的应用里打开。脚本、程序和网页一打开就会运行。`
-            : `${path}\n\nThe file opens in its default app. Scripts, programs and web pages run as soon as they open.`,
+            ? `${visible(target)}\n\n文件会在系统默认的应用里打开。脚本、程序和网页一打开就会运行。`
+            : `${visible(target)}\n\nThe file opens in its default app. Scripts, programs and web pages run as soon as they open.`,
           noLink: true,
           signal,
         })

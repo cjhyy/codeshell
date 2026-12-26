@@ -2763,7 +2763,7 @@ describeIsolated("PanelAppBridge", () => {
     afterEach(() => rmSync(project, { recursive: true, force: true }));
 
     /** A Panel that may only read a project holding these files. */
-    async function arrange(names: string[], locale = "zh-CN") {
+    async function arrange(names: string[], locale = "zh-CN", title?: string) {
       project = realpathSync(mkdtempSync(join(tmpdir(), "cspanel-open-")));
       for (const name of names) {
         mkdirSync(dirname(join(project, name)), { recursive: true });
@@ -2778,10 +2778,12 @@ describeIsolated("PanelAppBridge", () => {
       });
       bridge.registerIpc();
       const guest = fakeGuest(31);
+      const resource = bridgeResource(["context.workspace", "workspace.read"]);
+      if (title) resource.descriptor.title = title;
       bridge.registerGuest(
         guest as any,
         panelAppElectronMock.ownerWindow as any,
-        bridgeResource(["context.workspace", "workspace.read"]) as any,
+        resource as any,
         project,
       );
       const context: any = () => bridge.contextFor(guest as any);
@@ -2838,16 +2840,19 @@ describeIsolated("PanelAppBridge", () => {
       expect(panelAppElectronMock.messageBoxes).toEqual([]);
     });
 
-    test("the question spells out characters that would disguise a file name", async () => {
-      const { open } = await arrange(["report\u202efdp.command", "notes.txt\u200b"]);
+    test("the question spells out characters that would disguise a name", async () => {
+      const names = ["report\u202efdp.command", "notes.txt\u200b"];
+      const { open } = await arrange(names, "zh-CN", "Dash\u202eboard");
       panelAppElectronMock.dialogResponse = 1;
-      expect(await open("report\u202efdp.command")).toBe(false);
-      expect(await open("notes.txt\u200b")).toBe(false);
-      const shown = panelAppElectronMock.messageBoxes.map(
-        ({ message, detail }) => `${message}\n${detail}`,
-      );
-      expect(shown[0]).toContain("report\\u{202e}fdp.command");
-      expect(shown[1]).toContain("notes.txt\\u{200b}");
+      for (const name of names) expect(await open(name)).toBe(false);
+      const boxes = panelAppElectronMock.messageBoxes;
+      expect(boxes.map(({ message }) => message)).toEqual([
+        "允许面板「Dash\\u{202e}board」打开“report\\u{202e}fdp.command”？",
+        "允许面板「Dash\\u{202e}board」打开“notes.txt\\u{200b}”？",
+      ]);
+      expect(boxes[0]!.detail).toContain("report\\u{202e}fdp.command");
+      expect(boxes[1]!.detail).toContain("notes.txt\\u{200b}");
+      const shown = boxes.flatMap(({ title, message, detail }) => [title, message, detail]);
       expect(shown.join()).not.toMatch(/[\u200b\u202e]/u);
     });
 

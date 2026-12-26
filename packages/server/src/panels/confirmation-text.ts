@@ -143,7 +143,7 @@ export function panelConfirmationText(locale: unknown) {
     const body = sections
       .map(({ label, text, truncated }) => [label, text, truncated].filter(Boolean).join("\n"))
       .join("\n\n");
-    return { title, body, sections };
+    return { title: visible(title), body, sections };
   }
 
   return {
@@ -206,7 +206,7 @@ export function panelConfirmationText(locale: unknown) {
           say("queue"),
           say("queueSettings", {
             paused: say(update.paused ? "yes" : "no"),
-            maxConcurrent: update.maxConcurrent,
+            maxConcurrent: json(update.maxConcurrent) || say("empty"),
           }),
         ],
       ]);

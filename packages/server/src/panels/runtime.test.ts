@@ -1670,6 +1670,8 @@ setTimeout(()=>console.log(JSON.stringify({type:"result",result:{ok:true,value:r
     });
     expect(queue.title).toBe("调整 Synthetic panel 的后台队列？");
     expect(queue.body).toContain("暂停等待中的任务：是\n同时运行的任务数：3\n");
+    const incomplete = await refuse("tasks.queue.set", { expectedRevision: 0, paused: false });
+    expect(incomplete.body).toContain("暂停等待中的任务：否\n同时运行的任务数：（空）\n");
   });
 
   test("a connection confirmation names the program that receives the keys", async () => {

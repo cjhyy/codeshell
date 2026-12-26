@@ -467,11 +467,12 @@ test("a shortened approval says so and a long value cannot push out the others",
 });
 
 test("characters that draw nothing are written out, and emoji stay as they are", async () => {
-  const { sections } = await shown({
-    toolName: "Bash",
+  const { title, sections } = await shown({
+    toolName: "mcp__fixture__run\u202e",
     description: "Run shell command",
     args: { command: "echo a\u00adb\u{e0041}\u202e \u26a0\ufe0f\r\necho c\rd" },
   });
+  expect(title).toBe("批准 mcp__fixture__run\\u{202e}");
   expect(sections).toEqual([
     {
       label: "要运行的命令",
