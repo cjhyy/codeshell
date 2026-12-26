@@ -29,6 +29,7 @@ breaking.
 - Losing the connection no longer clears the phone. The open session, its messages, the text being written, the draft and waiting approvals stay on screen and are replaced once new content has arrived. Before, a dropped connection returned to the home page. Approvals can be answered again after the computer confirms them.
 - A phone signed in with the account stays the same device when its ten-minute access ran out in the background or the computer restarted. Signing out or revoking it still ends that identity.
 - Approval records show the command. Dangerous commands from Claude Code and Codex are rated high risk, like CodeShell's own.
+- Updating a plugin switches to the new version in one step. When the app stops in the middle, the version you had stays installed and approved. An update that an earlier version of CodeShell left half done is put right at the next start.
 - Switching sessions no longer shows "Reading this session's model" or holds back your message while the runtime's options are read again.
 - Pausing or resuming a goal is recorded as such instead of "Goal updated". Goal records take one line; click to read the full goal.
 - Claude Code and Codex tasks in the conversation open their task page again. A running task shows its status once, in the background task list, instead of twice.

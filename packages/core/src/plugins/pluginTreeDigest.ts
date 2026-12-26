@@ -357,11 +357,10 @@ export interface InstallRecordOptions {
  * which keeps its executable content pending.
  */
 export function pluginContentInstallRecord(
-  installPath: string,
+  tree: PluginTreeDigest,
   previousEntries: PluginInstallEntry[] = [],
   options: InstallRecordOptions = {},
 ): Pick<PluginInstallEntry, "contentDigest" | "approvedContentDigest"> {
-  const tree = pluginTreeDigest(installPath);
   if (!tree.ok) return {};
   const previouslyApproved = previousEntries.some(
     (entry) =>

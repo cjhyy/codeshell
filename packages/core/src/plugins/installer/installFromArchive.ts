@@ -5,8 +5,8 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { extractZip } from "./unzip.js";
 import { installPluginFromPath } from "./install.js";
-import { reinstallAtomic } from "./update.js";
-import { pluginInstallDir } from "./paths.js";
+import { replaceInstalledPlugin } from "./update.js";
+import { currentPluginDir } from "./paths.js";
 import { PluginInstallError } from "./types.js";
 
 /** Options for the unified local-install entry. */
@@ -14,9 +14,8 @@ export interface InstallLocalOptions {
   beforeCommit?: () => void;
   /**
    * When the target name is already installed, replace it instead of throwing
-   * "already installed". The replace is atomic (rename-backup + rollback via
-   * {@link reinstallAtomic}), so a failed overwrite keeps the old version and
-   * its registration intact. Unlike a manual uninstall+install, this preserves
+   * "already installed". A failed overwrite keeps the old version and its
+   * registration intact. Unlike a manual uninstall+install, this preserves
    * the user's disable flags in settings (an upgrade is not a removal).
    */
   overwrite?: boolean;
@@ -93,22 +92,16 @@ async function installRootMaybeOverwrite(
   options: InstallLocalOptions | undefined,
 ): Promise<string> {
   return withLocalPluginMutation(resolvedName, async () => {
-    const finalDir = pluginInstallDir(resolvedName);
-    const pathOptions = options?.source ? { source: options.source } : {};
-    if (options?.overwrite && existsSync(finalDir)) {
-      await reinstallAtomic(
-        resolvedName,
-        options.source ?? root,
-        () => installPluginFromPath(root, resolvedName, installedAt, pathOptions),
-        options.beforeCommit,
-        { keepApprovals: options.keepApprovals === true },
-      );
-      return finalDir;
-    }
-    return installPluginFromPath(root, resolvedName, installedAt, {
-      ...pathOptions,
-      beforeCommit: options?.beforeCommit,
-    });
+    const install = () =>
+      installPluginFromPath(root, resolvedName, installedAt, {
+        source: options?.source,
+        replace: options?.overwrite,
+        keepApprovals: options?.keepApprovals,
+        beforeCommit: options?.beforeCommit,
+      });
+    return options?.overwrite && currentPluginDir(resolvedName)
+      ? replaceInstalledPlugin(resolvedName, options.source ?? root, install)
+      : install();
   });
 }
 

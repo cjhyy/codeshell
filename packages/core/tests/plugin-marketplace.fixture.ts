@@ -69,3 +69,22 @@ export class FixtureMarketplace extends FixtureRepo {
     if (!added.ok) throw new Error(added.error);
   }
 }
+
+/** Write a plugin with a hook that notes its version in `log` at the start of every turn. */
+export function writeVersionedPlugin(dir: string, version: string, log = "/dev/null"): void {
+  const files = {
+    ".claude-plugin/plugin.json": JSON.stringify({ name: "tool", version }),
+    "hooks/hooks.json": JSON.stringify({
+      hooks: {
+        UserPromptSubmit: [
+          { hooks: [{ type: "command", command: "sh ${CODESHELL_PLUGIN_ROOT}/run.sh" }] },
+        ],
+      },
+    }),
+    "run.sh": `echo ${version} >> '${log}'\n`,
+  };
+  for (const [path, content] of Object.entries(files)) {
+    mkdirSync(dirname(join(dir, path)), { recursive: true });
+    writeFileSync(join(dir, path), content);
+  }
+}

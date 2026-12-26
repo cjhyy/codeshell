@@ -5,30 +5,24 @@
  * sparse-checkout, no npm/pip.
  */
 
+import { randomUUID } from "node:crypto";
 import { existsSync, realpathSync, rmSync, rmdirSync } from "node:fs";
-import { cp, mkdir, mkdtemp, readFile, rename, rm, rmdir } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rm, rmdir } from "node:fs/promises";
 import { dirname, join, sep } from "node:path";
 import { homedir, tmpdir } from "node:os";
 import { gitClone, gitRevParseHead, gitSparseCheckoutAdd, githubRepoToCloneUrl } from "./gitOps.js";
 import { loadMarketplace } from "./marketplaceManager.js";
 import { readKnownMarketplaces } from "./knownMarketplaces.js";
 import {
-  appendInstallEntry,
   pluginInstallKey,
   readInstalledPlugins,
   removeInstallEntries,
 } from "./installedPlugins.js";
-import { rewritePluginVars, type RewriteSummary } from "./varRewrite.js";
-import {
-  pluginHookDiagnostics,
-  pluginHookInstallRecord,
-  type PluginHookDiagnostics,
-} from "./pluginHookIntegrity.js";
-import { pluginMcpInstallRecord } from "./pluginMcpIntegrity.js";
-import { pluginContentInstallRecord } from "./pluginTreeDigest.js";
-import { pluginNativeInstallRecord } from "./native/approval.js";
+import { rewritePluginVars } from "./varRewrite.js";
+import { pluginHookDiagnostics, type PluginHookDiagnostics } from "./pluginHookIntegrity.js";
 import { removeNativeRuntimeFiles } from "./native/snapshot.js";
 import { assertSafePluginName } from "./installer/paths.js";
+import { publishPlugin } from "./installer/publish.js";
 import {
   detachPluginDirectory,
   removeDetachedPluginDirectories,
@@ -36,7 +30,7 @@ import {
 import { pruneDisabledSettingsForPlugin } from "./installer/pruneDisabled.js";
 import { detectPluginFormat } from "./installer/detectFormat.js";
 import { normalizePluginManifest } from "./installer/normalizeManifest.js";
-import { normalizePluginMcpMap, readPluginMcp } from "./installer/loadPluginMcp.js";
+import { normalizePluginMcpMap } from "./installer/loadPluginMcp.js";
 import { convertCodexAgentsDirectory } from "./installer/codex/convertAgents.js";
 import { copyCodexCommands } from "./installer/codex/convertCommands.js";
 import { copyCodexHooks } from "./installer/codex/convertHooks.js";
@@ -180,7 +174,6 @@ async function materializePath(
   }
   const src = contained.path;
   await mkdir(dirname(cacheTarget), { recursive: true });
-  if (existsSync(cacheTarget)) await rm(cacheTarget, { recursive: true, force: true });
   // Keep package-relative aliases independent of the source/staging directory.
   await cp(src, cacheTarget, { recursive: true, verbatimSymlinks: true });
   return { ok: true, sha: undefined };
@@ -192,7 +185,6 @@ async function materializeGit(
   cacheTarget: string,
 ): Promise<{ ok: true; sha: string } | { ok: false; error: string }> {
   await mkdir(dirname(cacheTarget), { recursive: true });
-  if (existsSync(cacheTarget)) await rm(cacheTarget, { recursive: true, force: true });
   const clone = await gitClone(url, cacheTarget, { full: true, ...(ref ? { ref } : {}) });
   if (!clone.ok) return { ok: false, error: clone.error };
   const head = await gitRevParseHead(cacheTarget);
@@ -221,7 +213,6 @@ async function materializeGitSubdir(
     if (!contained.ok) return { ok: false, error: contained.error };
     const src = contained.path;
     await mkdir(dirname(cacheTarget), { recursive: true });
-    if (existsSync(cacheTarget)) await rm(cacheTarget, { recursive: true, force: true });
     await cp(src, cacheTarget, { recursive: true, verbatimSymlinks: true });
     return { ok: true, sha: head.stdout };
   } finally {
@@ -252,39 +243,12 @@ export function shaMatches(declared: string, actual: string): boolean {
   return a.startsWith(d);
 }
 
-/**
- * Move a validated staged tree to `finalDir`, replacing any previous tree
- * there. The previous tree is set aside first and restored if the move fails.
- */
-async function replaceDirectory(stagingDir: string, finalDir: string): Promise<void> {
-  await mkdir(dirname(finalDir), { recursive: true });
-  const previous = existsSync(finalDir)
-    ? `${finalDir}.previous-${process.pid}-${Date.now()}`
-    : null;
-  if (previous) await rename(finalDir, previous);
-  try {
-    await rename(stagingDir, finalDir);
-  } catch (error) {
-    if (previous) await rename(previous, finalDir).catch(() => {});
-    throw error;
-  }
-  if (previous) await rm(previous, { recursive: true, force: true });
-}
-
 async function materialize(
   source: PluginEntrySource,
   marketplaceInstallLocation: string,
-  marketplace: string,
   plugin: string,
-): Promise<
-  | { ok: true; stagingDir: string; cacheDir: string; version: string; sha: string | undefined }
-  | { ok: false; error: string }
-> {
-  // Materialize into a placeholder dir and report the final SHA dir once we
-  // know it (path sources have no SHA — use "local"). The caller validates the
-  // staged tree before it replaces any installed version at that final dir.
-  const placeholder = pluginCacheDir(marketplace, plugin, "_pending_");
-
+  stagingDir: string,
+): Promise<{ ok: true; version: string; sha: string | undefined } | { ok: false; error: string }> {
   if (typeof source === "string") {
     const invalid = validateRelativePluginSubpath(source, "plugin source path");
     if (invalid) return { ok: false, error: invalid };
@@ -298,56 +262,38 @@ async function materialize(
     const sparseRel = source.replace(/^\.\//, "");
     const expanded = await gitSparseCheckoutAdd(marketplaceInstallLocation, sparseRel);
     if (!expanded.ok) return expanded;
-    const r = await materializePath(marketplaceInstallLocation, source, placeholder);
+    const r = await materializePath(marketplaceInstallLocation, source, stagingDir);
     if (!r.ok) return r;
-    const finalDir = pluginCacheDir(marketplace, plugin, "local");
-    return {
-      ok: true,
-      stagingDir: placeholder,
-      cacheDir: finalDir,
-      version: "local",
-      sha: undefined,
-    };
+    // Path sources have no SHA.
+    return { ok: true, version: "local", sha: undefined };
   }
 
   if (source.source === "git" || source.source === "github") {
     const url = source.source === "github" ? githubRepoToCloneUrl(source.repo) : source.url;
-    const r = await materializeGit(url, source.ref, placeholder);
-    if (!r.ok) {
-      if (existsSync(placeholder)) await rm(placeholder, { recursive: true, force: true });
-      return r;
-    }
+    const r = await materializeGit(url, source.ref, stagingDir);
+    if (!r.ok) return r;
     // Supply-chain check: when the marketplace entry pins a SHA, fail the
     // install if the cloned HEAD doesn't match. Without this the `sha`
     // field is decorative — present in metadata, never enforced.
     if (source.sha && !shaMatches(source.sha, r.sha)) {
-      if (existsSync(placeholder)) await rm(placeholder, { recursive: true, force: true });
       return {
         ok: false,
         error: `sha mismatch for ${plugin}: expected ${source.sha}, got ${r.sha}`,
       };
     }
-    const version = shortSha(r.sha);
-    const finalDir = pluginCacheDir(marketplace, plugin, version);
-    return { ok: true, stagingDir: placeholder, cacheDir: finalDir, version, sha: r.sha };
+    return { ok: true, version: shortSha(r.sha), sha: r.sha };
   }
 
   if (source.source === "git-subdir") {
-    const r = await materializeGitSubdir(source.url, source.path, source.ref, placeholder);
-    if (!r.ok) {
-      if (existsSync(placeholder)) await rm(placeholder, { recursive: true, force: true });
-      return r;
-    }
+    const r = await materializeGitSubdir(source.url, source.path, source.ref, stagingDir);
+    if (!r.ok) return r;
     if (source.sha && !shaMatches(source.sha, r.sha)) {
-      if (existsSync(placeholder)) await rm(placeholder, { recursive: true, force: true });
       return {
         ok: false,
         error: `sha mismatch for ${plugin}: expected ${source.sha}, got ${r.sha}`,
       };
     }
-    const version = shortSha(r.sha);
-    const finalDir = pluginCacheDir(marketplace, plugin, version);
-    return { ok: true, stagingDir: placeholder, cacheDir: finalDir, version, sha: r.sha };
+    return { ok: true, version: shortSha(r.sha), sha: r.sha };
   }
 
   return {
@@ -366,7 +312,6 @@ export async function installPlugin(
   marketplaceName: string,
 ): Promise<InstallResult> {
   const key = pluginInstallKey(pluginName, marketplaceName);
-  const previousEntries = readInstalledPlugins().plugins[key] ?? [];
   const known = readKnownMarketplaces();
   const km = known[marketplaceName];
   if (!km) {
@@ -392,97 +337,73 @@ export async function installPlugin(
     };
   }
 
-  // materialize() validates every cache path segment (marketplace / plugin /
-  // version) and throws a PluginInstallError on an unsafe one. Convert that to
-  // a clean failure result — every caller (bootstrap / marketplace-service /
-  // tui handler) consumes { ok, error } and must not be crashed by a hostile
-  // marketplace manifest.
-  let mat: Awaited<ReturnType<typeof materialize>>;
+  // The names are cache path segments: an unsafe one throws a PluginInstallError.
+  // Convert that to a clean failure result like any other — every caller
+  // (bootstrap / marketplace-service / tui handler) consumes { ok, error } and
+  // must not be crashed by a hostile marketplace manifest.
+  let stagingDir: string | undefined;
   try {
-    mat = await materialize(entry.source, km.installLocation, marketplaceName, pluginName);
-  } catch (e) {
-    return { ok: false, error: (e as Error).message };
-  }
-  if (!mat.ok) return mat;
+    stagingDir = pluginCacheDir(marketplaceName, pluginName, `.tmp-${process.pid}-${randomUUID()}`);
+    const mat = await materialize(entry.source, km.installLocation, pluginName, stagingDir);
+    if (!mat.ok) return mat;
 
-  try {
-    await assertLinksStayInside(mat.stagingDir);
-    await removeUndigestedFiles(mat.stagingDir);
-  } catch (error) {
-    await rm(mat.stagingDir, { recursive: true, force: true });
-    return { ok: false, error: error instanceof Error ? error.message : String(error) };
-  }
+    await assertLinksStayInside(stagingDir);
+    await removeUndigestedFiles(stagingDir);
 
-  // Project Codex package components into the same runtime-native layout used
-  // by local/direct installs, then validate and freeze the author manifest
-  // before the install becomes visible in installed_plugins.json. All of this
-  // happens in the staging dir: an update whose new content is invalid must
-  // leave the installed version (often at the same final dir) untouched.
-  try {
-    const format = detectPluginFormat(mat.stagingDir);
-    await projectMarketplacePluginRuntime(mat.stagingDir, pluginName, format);
-    await normalizePluginManifest(mat.stagingDir, {
+    // Project Codex package components into the same runtime-native layout used
+    // by local/direct installs, then validate and freeze the author manifest
+    // before the install becomes visible in installed_plugins.json.
+    try {
+      const format = detectPluginFormat(stagingDir);
+      await projectMarketplacePluginRuntime(stagingDir, pluginName, format);
+      await normalizePluginManifest(stagingDir, {
+        name: pluginName,
+        version: entry.version ?? mat.version,
+        format,
+        destinationRoot: stagingDir,
+      });
+    } catch (error) {
+      throw new Error(
+        `invalid plugin manifest: ${error instanceof Error ? error.message : String(error)}`,
+        { cause: error },
+      );
+    }
+
+    // Rewrite Claude-specific plugin root/data variables across every text file
+    // in the materialized tree. The runtime exposes CodeShell-native names plus
+    // Codex aliases, while keeping Claude host-detection variables unset. The
+    // breadcrumb documents the rewrite for users debugging upstream diffs.
+    const { filesScanned, filesRewritten } = await rewritePluginVars(stagingDir);
+    await assertLinksStayInside(stagingDir);
+
+    const now = new Date().toISOString();
+    const installEntry = publishPlugin(stagingDir, {
+      key,
       name: pluginName,
-      version: entry.version ?? mat.version,
-      format,
-      destinationRoot: mat.stagingDir,
+      dirs: [
+        pluginCacheDir(marketplaceName, pluginName, mat.version),
+        pluginCacheDir(marketplaceName, pluginName, `${mat.version}-${randomUUID()}`),
+      ],
+      replace: true,
+      record: {
+        version: mat.version,
+        installedAt: now,
+        lastUpdated: now,
+        ...(mat.sha ? { gitCommitSha: mat.sha } : {}),
+      },
     });
-  } catch (error) {
-    await rm(mat.stagingDir, { recursive: true, force: true });
     return {
-      ok: false,
-      error: `invalid plugin manifest: ${error instanceof Error ? error.message : String(error)}`,
+      ok: true,
+      entry: installEntry,
+      ...pluginHookDiagnostics(installEntry.installPath),
+      freshlyCloned: true,
+      varRewrite: { filesScanned, filesRewritten },
     };
-  }
-
-  // Rewrite Claude-specific plugin root/data variables across every text file
-  // in the materialized tree. The runtime exposes CodeShell-native names plus
-  // Codex aliases, while keeping Claude host-detection variables unset. The
-  // breadcrumb documents the rewrite for users debugging upstream diffs.
-  let rewriteSummary: RewriteSummary;
-  try {
-    rewriteSummary = await rewritePluginVars(mat.stagingDir);
-    await assertLinksStayInside(mat.stagingDir);
-    await replaceDirectory(mat.stagingDir, mat.cacheDir);
   } catch (error) {
-    await rm(mat.stagingDir, { recursive: true, force: true });
     return { ok: false, error: error instanceof Error ? error.message : String(error) };
+  } finally {
+    if (stagingDir) await rm(stagingDir, { recursive: true, force: true });
   }
-
-  // Remove old install entries for the same key so we don't pile up
-  // historical versions (Phase A: single-scope only).
-  removeInstallEntries(key);
-
-  const now = new Date().toISOString();
-  const content = pluginContentInstallRecord(mat.cacheDir, previousEntries);
-  const installEntry: PluginInstallEntry = {
-    scope: "user",
-    installPath: mat.cacheDir,
-    version: mat.version,
-    installedAt: now,
-    lastUpdated: now,
-    ...(mat.sha ? { gitCommitSha: mat.sha } : {}),
-    ...content,
-    ...pluginNativeInstallRecord(content.contentDigest, previousEntries),
-    ...pluginHookInstallRecord(mat.cacheDir, previousEntries),
-    ...pluginMcpInstallRecord(
-      mat.cacheDir,
-      Object.keys(readPluginMcp(mat.cacheDir, pluginName)).length > 0,
-      previousEntries,
-    ),
-  };
-  appendInstallEntry(key, installEntry);
-
-  return {
-    ok: true,
-    entry: installEntry,
-    ...pluginHookDiagnostics(mat.cacheDir),
-    freshlyCloned: true,
-    varRewrite: {
-      filesScanned: rewriteSummary.filesScanned,
-      filesRewritten: rewriteSummary.filesRewritten,
-    },
-  };
 }
 
 export interface UninstallResult {

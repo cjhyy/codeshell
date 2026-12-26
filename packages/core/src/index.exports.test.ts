@@ -404,6 +404,7 @@ const expectedRuntimeExportsByPartition = {
     "uninstallPluginByNameAsync",
     "listInstalledPlugins",
     "updatePluginByName",
+    "recoverInterruptedUpdates",
     "checkPluginUpdate",
     "claimBusinessCommit",
     "resolveNoRepoCwd",
