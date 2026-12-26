@@ -9,6 +9,7 @@ import type { ToolDefinition } from "../../types.js";
 import type { ToolContext } from "../context.js";
 import type { ToolFailure } from "./index.js";
 import { fileCache } from "./file-cache.js";
+import { rememberFileEdit } from "./known-files.js";
 import { editText, toLf, type TextEdit } from "./eol.js";
 import { getFinalWritePathSnapshot, revalidateFinalWritePath } from "../path-policy.js";
 import { decodeUserText, writeUserFile } from "../../utils/user-file.js";
@@ -94,8 +95,11 @@ export async function editTool(
 
     const beforeWrite = revalidateFinalWritePath(filePath, cwd, approvedPath, roots, digest);
     if ("error" in beforeWrite) return { ok: false, error: beforeWrite.error };
-    writeUserFile(beforeWrite.resolvedPath, editText(raw, edits));
+    const path = beforeWrite.resolvedPath;
+    const after = editText(raw, edits);
+    writeUserFile(path, after);
     fileCache.invalidate(filePath);
+    rememberFileEdit(ctx?.sessionId, { path, before: raw, after });
 
     const count = edits.length;
 

@@ -172,6 +172,7 @@ export { decodeUserText, followFileLink, writeUserFile } from "./utils/user-file
 export { editText, toLf, type TextEdit } from "./tool-system/builtin/eol.js";
 export { resolveLLMConfigForTag } from "./engine/resolve-llm-config.js";
 export { invalidateFileCache } from "./tool-system/builtin/file-cache.js";
+export { rememberFileEdit, type FileEdit } from "./tool-system/builtin/known-files.js";
 export { notificationQueue } from "./tool-system/builtin/agent-notifications.js";
 export { resolveExecutable, resolveGit } from "./utils/exec.js";
 export { safeSpawnShell } from "./runtime/safe-spawn.js";

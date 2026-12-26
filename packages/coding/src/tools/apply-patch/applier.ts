@@ -13,7 +13,13 @@
 import { chmod, mkdir, open, unlink } from "node:fs/promises";
 import { existsSync, realpathSync, statSync } from "node:fs";
 import { dirname, isAbsolute, resolve, sep } from "node:path";
-import { decodeUserText, editText, toLf, writeUserFile } from "@cjhyy/code-shell-core/extension";
+import {
+  decodeUserText,
+  editText,
+  toLf,
+  writeUserFile,
+  type FileEdit,
+} from "@cjhyy/code-shell-core/extension";
 import { Hunk, PlannedFileChange, UpdateFileChunk } from "./types.js";
 import { seekSequence } from "./seek-sequence.js";
 
@@ -34,6 +40,8 @@ export interface ApplyPatchResult {
   added: string[];
   modified: string[];
   deleted: string[];
+  /** The text of every file that was written, before and after. */
+  edits: FileEdit[];
 }
 
 /**
@@ -86,6 +94,7 @@ interface PlannedSet {
   added: string[];
   modified: string[];
   deleted: string[];
+  edits: FileEdit[];
 }
 
 async function planHunks(
@@ -98,6 +107,7 @@ async function planHunks(
     added: [],
     modified: [],
     deleted: [],
+    edits: [],
   };
   const referenced = new Set<string>();
 
@@ -126,6 +136,7 @@ async function planHunks(
         );
       }
       schedule(source, { newContent: hunk.contents, original: null });
+      set.edits.push({ path: source.file, after: hunk.contents });
       set.added.push(original);
       continue;
     }
@@ -147,6 +158,7 @@ async function planHunks(
     // back the exact bytes.
     const originalText = decodeUserText(sourcePath, snapshot.content);
     const newText = applyChunksToText(originalText, hunk.chunks, sourcePath);
+    let written = source;
 
     if (hunk.movePath !== undefined) {
       const dest = resolveAgainst(hunk.movePath, cwd, workspaceRoots);
@@ -157,12 +169,19 @@ async function planHunks(
         const destOriginal = await readSnapshotIfExists(dest.entry);
         schedule(source, { newContent: null, original: snapshot });
         schedule(dest, { newContent: newText, original: destOriginal, newMode: snapshot.mode });
+        written = dest;
       }
       set.modified.push(original);
     } else {
       schedule(source, { newContent: newText, original: snapshot });
       set.modified.push(original);
     }
+    set.edits.push({
+      path: written.file,
+      from: source.file,
+      before: originalText,
+      after: newText,
+    });
   }
 
   return set;
@@ -260,7 +279,7 @@ async function commitPlanned(set: PlannedSet, allowPartial: boolean): Promise<Ap
     for (const change of set.changes) {
       await writeChange(change);
     }
-    return { added: set.added, modified: set.modified, deleted: set.deleted };
+    return { added: set.added, modified: set.modified, deleted: set.deleted, edits: set.edits };
   }
 
   // The failing change itself needs no roll-back: a write or an unlink that
@@ -291,7 +310,7 @@ async function commitPlanned(set: PlannedSet, allowPartial: boolean): Promise<Ap
     );
   }
 
-  return { added: set.added, modified: set.modified, deleted: set.deleted };
+  return { added: set.added, modified: set.modified, deleted: set.deleted, edits: set.edits };
 }
 
 async function restoreSnapshot(path: string, snapshot: FileSnapshot): Promise<void> {

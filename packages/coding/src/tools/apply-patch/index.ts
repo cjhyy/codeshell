@@ -15,7 +15,12 @@
  *   - Context-anchor matching tolerates whitespace and Unicode quirks.
  */
 
-import { invalidateFileCache, type ToolContext, type ToolDefinition } from "@cjhyy/code-shell-core/extension";
+import {
+  invalidateFileCache,
+  rememberFileEdit,
+  type ToolContext,
+  type ToolDefinition,
+} from "@cjhyy/code-shell-core/extension";
 import { applyPatch } from "./applier.js";
 import { parsePatch } from "./parser.js";
 import { resolve as resolvePath } from "node:path";
@@ -102,6 +107,7 @@ export async function applyPatchTool(
       invalidateFileCache(resolvePath(cwd, hunk.movePath));
     }
   }
+  for (const edit of result.edits) rememberFileEdit(ctx?.sessionId, edit);
 
   const parts: string[] = [];
   if (result.added.length > 0) parts.push(`added ${result.added.length}`);

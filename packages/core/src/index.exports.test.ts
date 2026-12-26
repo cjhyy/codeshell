@@ -578,6 +578,7 @@ const extensionRuntimeContract = [
   "writeUserFile",
   "editText",
   "toLf",
+  "rememberFileEdit",
   "resolveLLMConfigForTag",
 ] as const;
 
