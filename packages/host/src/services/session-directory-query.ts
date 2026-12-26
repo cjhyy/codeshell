@@ -16,6 +16,11 @@ import {
   type DirectoryActivity,
 } from "./session-directory-activity.js";
 import type { DirectoryArchives } from "./session-directory-archive.js";
+import {
+  restorePending,
+  type DirectoryRestore,
+  type RestoreProgress,
+} from "./session-directory-restore.js";
 import { projectVersion } from "./session-directory-schema.js";
 import {
   directoryRowEntry,
@@ -90,6 +95,8 @@ export type DirectoryCommand =
   | { kind: "refresh"; ids: string[] }
   /** Once at Host startup, in batches ordered by sessionId. */
   | { kind: "reconcile"; after?: string; limit?: number }
+  /** Before that, in batches: Sessions on disk that a new ledger does not hold. */
+  | { kind: "restore"; limit?: number }
   | { kind: "cancel"; token: string }
   | {
       kind: "write";
@@ -107,6 +114,8 @@ export type DirectoryAnswer =
       sequence: number;
       versions: Record<string, number>;
       rows: DirectoryRow[];
+      /** Sessions on disk still wait to be registered again. */
+      restoring?: true;
     }
   | {
       kind: "inventory";
@@ -115,6 +124,8 @@ export type DirectoryAnswer =
     }
   | { kind: "refreshed"; changed: DirectoryChanged[] }
   | { kind: "reconciled"; changed: DirectoryChanged[]; dirty: string[]; next?: string }
+  /** Without `progress` this ledger never lost a row. */
+  | { kind: "restored"; changed: DirectoryChanged[]; progress?: RestoreProgress }
   | {
       kind: "single";
       epoch: string;
@@ -152,6 +163,7 @@ export class SessionDirectoryQuery {
     /** Writer only: lift a verifiable output failure barrier before proving facts. */
     private readonly healOutput?: (sessionId: string, incarnation: string) => void,
     private readonly deleting?: (id: string) => boolean,
+    private readonly restore?: DirectoryRestore,
   ) {}
 
   private registration(sessionId: string) {
@@ -246,7 +258,14 @@ export class SessionDirectoryQuery {
     const sequence = this.db.get<{ sequence: number }>(
       "SELECT sequence FROM directory_clock",
     )!.sequence;
-    return { kind: "rows", hostId: this.hostId, sequence, versions, rows };
+    return {
+      kind: "rows",
+      hostId: this.hostId,
+      sequence,
+      versions,
+      rows,
+      ...(restorePending(this.db) && { restoring: true }),
+    };
   }
 
   /** Open proves the Session's files, repairs its facts, and never lists a project. */
@@ -464,6 +483,8 @@ export class SessionDirectoryQuery {
           return { kind: "refreshed", changed: this.refreshAll(command.ids) };
         case "reconcile":
           return this.reconcile(command);
+        case "restore":
+          return { kind: "restored", changed: [], ...this.restore?.run(command.limit) };
         default:
           return this.inventory(command);
       }

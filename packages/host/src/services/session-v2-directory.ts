@@ -10,6 +10,13 @@ import {
 } from "./session-child-links.js";
 import { recoveredEpoch } from "./session-directory-recovery.js";
 import { SessionDirectoryQuery } from "./session-directory-query.js";
+import { DirectoryRestore, receiptsLost } from "./session-directory-restore.js";
+import { creationEvidence, inspectSession, lastRestriction } from "./session-creation-evidence.js";
+import {
+  openDirectoryLedger,
+  readDirectoryLedger,
+  type DirectoryLedger,
+} from "./session-directory-ledger.js";
 import { randomUUID } from "node:crypto";
 import {
   unassignedSessionProject,
@@ -18,7 +25,7 @@ import {
   type SessionSettingsPatch,
   type SessionSettingChoices,
 } from "@cjhyy/code-shell-core/session-v2";
-import { existsSync, mkdirSync, realpathSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { SessionManager, type SessionState } from "@cjhyy/code-shell-core";
 import { SessionOutputSelfHeal } from "./session-output-self-heal.js";
@@ -27,17 +34,15 @@ import {
   isQuickChatSessionId,
   outputCoverageIncarnation,
 } from "@cjhyy/code-shell-core/internal";
-import { sqliteDriver, type StorageDatabase } from "@cjhyy/code-shell-core/internal/storage";
+import type { StorageDatabase } from "@cjhyy/code-shell-core/internal/storage";
 import {
   readSessionFileRangeSync,
   readSessionFileSync,
-  readSessionListStateSync,
   statSessionFileSync,
 } from "./session-files.js";
 import {
   advanceProjectVersion,
   advanceSessionRevision,
-  prepareDirectorySchema,
   projectVersion,
   sessionRevision,
 } from "./session-directory-schema.js";
@@ -109,6 +114,7 @@ export type SessionInputReservation = {
 /** Owned by the Host storage worker. Opening a directory creates an empty
  * registration ledger. Reads never consult the legacy catalog or enumerate disk. */
 export class SessionV2Directory {
+  private readonly ledger: DirectoryLedger;
   private readonly db: StorageDatabase;
   readonly hostId: string;
   readonly directory: SessionDirectoryQuery;
@@ -118,6 +124,7 @@ export class SessionV2Directory {
   private readonly draftChoices = new Map<string, SessionSettingChoices>();
   private readonly cleanup: SessionCleanup;
   private readonly archives: DirectoryArchives;
+  private readonly restore: DirectoryRestore;
 
   constructor(
     directory: string,
@@ -125,32 +132,21 @@ export class SessionV2Directory {
     private readonly unassignedRoot?: string,
     private readonly now: () => number = Date.now,
     private readonly offline?: { historyDirectory?: string; readOnly?: boolean },
+    hostId?: string,
   ) {
-    const open = sqliteDriver();
-    if (!open) throw new Error("Session v2 requires SQLite");
-    if (!offline?.readOnly) mkdirSync(directory, { recursive: true, mode: 0o700 });
-    const db = open(join(directory, "directory.sqlite"), offline?.readOnly);
-    try {
-      if (offline?.readOnly) {
-        db.exec("PRAGMA query_only=1; PRAGMA busy_timeout=0");
-        const row = db.get<{ hostId: string }>("SELECT hostId FROM directory_meta");
-        if (!row?.hostId) throw Error("Directory is not ready");
-        this.hostId = row.hostId;
-      } else {
-        db.exec("PRAGMA busy_timeout=100; PRAGMA synchronous=FULL");
-        this.hostId = db.transaction(() => prepareDirectorySchema(db));
-      }
-    } catch (error) {
-      db.close();
-      throw error;
-    }
+    const ledger = offline?.readOnly
+      ? readDirectoryLedger(directory)
+      : openDirectoryLedger(directory, now, hostId);
+    const { db } = ledger;
+    this.ledger = ledger;
     this.db = db;
+    this.hostId = ledger.hostId;
     this.cleanup = new SessionCleanup(db, directory, root, (id) => this.draftChoices.delete(id));
     if (!offline) {
       try {
         this.cleanup.resume();
       } catch (error) {
-        db.close();
+        ledger.close();
         throw error;
       }
     }
@@ -163,6 +159,14 @@ export class SessionV2Directory {
       (access, sessionId) => this.quickChatSession(access, sessionId),
     );
     if (!offline) this.archives.resume();
+    this.restore = new DirectoryRestore(db, root, now, {
+      project: (state) => this.project(state),
+      excluded: (id) =>
+        !SESSION_ID.test(id) || isQuickChatSessionId(id) || this.cleanup.pending(id) || !!this.draft(id),
+      current: (row) => this.current(row),
+      refresh: (id) => this.directory.refreshState(id, false),
+      recordCreation: (...args) => this.recordCreation(...args),
+    });
     const selfHeal = offline ? undefined : new SessionOutputSelfHeal(root);
     this.directory = new SessionDirectoryQuery(
       db,
@@ -173,7 +177,14 @@ export class SessionV2Directory {
       now,
       selfHeal && ((sessionId, incarnation) => selfHeal.heal(sessionId, incarnation)),
       offline ? undefined : (id) => this.cleanup.pending(id),
+      offline ? undefined : this.restore,
     );
+  }
+
+  /** The ledger could not be read while open. Opening it again replaces it, and
+   * keeps this Host's id when the caller hands it on. */
+  get damaged() {
+    return this.db.damaged;
   }
 
   private closed = false;
@@ -181,9 +192,9 @@ export class SessionV2Directory {
     if (this.closed) return;
     this.closed = true;
     try {
-      if (!this.offline?.readOnly) this.archives.close();
+      if (!this.offline?.readOnly && !this.damaged) this.archives.close();
     } finally {
-      this.db.close();
+      this.ledger.close();
     }
   }
 
@@ -293,7 +304,11 @@ export class SessionV2Directory {
       )
         return "conflict";
       const { state, incarnation } = current;
-      if (state.sessionV2Creation && !expected) return "conflict";
+      // A running Host may still be creating it. With every Host closed, the
+      // record its creation left in state.json decides.
+      if (state.sessionV2Creation && !expected && !this.offline) return "conflict";
+      const evidence = this.offline ? creationEvidence(this.root, current) : "legacy";
+      if (typeof evidence === "string" && evidence !== "legacy") return "conflict";
       if (expected) {
         const proof = state.sessionV2Creation;
         if (
@@ -358,10 +373,13 @@ export class SessionV2Directory {
         }
         this.promoteDraft(sessionId, draft, incarnation);
       }
-      this.insert(row, source, settings);
+      if (evidence === "legacy") this.insert(row, source, settings);
+      else this.insert(row, evidence.source, lastRestriction(state));
       finish?.(row);
       if (expected) {
         this.recordCreation(row, expected.proofId, expected.source, state);
+      } else if (evidence !== "legacy" && evidence.proofId && evidence.source) {
+        this.recordCreation(row, evidence.proofId, evidence.source, state);
       }
       return "created";
     });
@@ -668,18 +686,16 @@ export class SessionV2Directory {
     ]);
   }
 
-  /** Recovery is tied to the same admitted workbench Session, even after its
-   * journal prefix ages out. Older Session state has no creation proof. */
+  /** Registers a Session again whose row is gone, even after its journal prefix
+   * ages out. The record its creation left in state.json has to match its files. */
   recover({ sessionId, projectId }: Omit<SessionV2Registration, "createdAt">): boolean {
     const row = this.lookup({ hostId: this.hostId, projectId, sessionId });
     if (row) return !!this.current(row);
-    const current = this.readSession(sessionId);
-    if (
-      !current || current.state.sessionV2Creation || this.project(current.state) !== projectId ||
-      current.state.sessionV2CreatedAt !== current.state.startedAt
-    )
-      return false;
-    return this.register({ sessionId, projectId, createdAt: current.state.startedAt });
+    return this.db.transaction(() => {
+      const current = this.readSession(sessionId);
+      return !!current && this.project(current.state) === projectId &&
+        typeof this.restore.admit(sessionId) === "object";
+    });
   }
 
   /**
@@ -972,7 +988,11 @@ export class SessionV2Directory {
           rejection: row.rejection,
         };
       }
-      if (!reserve || digest === undefined) return { kind: "missing" as const };
+      if (!reserve || digest === undefined)
+        // Nothing here can confirm an input whose receipt may be lost: it stays unknown.
+        return registration && receiptsLost(this.db, registration)
+          ? { kind: "existing" as const, token: "", turnId: null, rejection: null }
+          : { kind: "missing" as const };
       // Replays can read their old receipt after promotion. A stale first
       // send cannot start a different turn on the registered Session.
       if (registration && draftScope?.draftId) return null;
@@ -1429,35 +1449,7 @@ export class SessionV2Directory {
 
   private readSession(sessionId: string) {
     if (!SESSION_ID.test(sessionId)) return undefined;
-    try {
-      const state = JSON.parse(
-        readSessionListStateSync(this.root, sessionId, 1024 * 1024),
-      ) as SessionState;
-      if (
-        state?.sessionId !== sessionId ||
-        typeof state.cwd !== "string" ||
-        state.kind !== "work" ||
-        state.parentSessionId !== null ||
-        // A Quick Chat is the one ephemeral Session the directory holds.
-        (state.ephemeral && !isQuickChatSessionId(sessionId)) ||
-        (state.project && typeof state.project.mainRootId !== "string") ||
-        !this.project(state) ||
-        !Number.isSafeInteger(state.startedAt) ||
-        !Number.isSafeInteger(state.stateRevision) ||
-        state.stateRevision! < 0
-      )
-        return undefined;
-      return {
-        state,
-        incarnation: outputCoverageIncarnation(
-          this.root,
-          sessionId,
-          state.startedAt,
-          state.outputJournalBinding ?? null,
-        ),
-      };
-    } catch {
-      return undefined;
-    }
+    const found = inspectSession(this.root, sessionId, (state) => this.project(state));
+    return "state" in found ? found : undefined;
   }
 }

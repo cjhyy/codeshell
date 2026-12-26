@@ -27,6 +27,7 @@ const purgedTables = [
   "directory_recovery_rebinds",
   "session_child_links",
   "quick_chat_links",
+  "directory_restore_sessions",
 ] as const;
 
 type Deletion = { sessionId: string; incarnation: string | null };

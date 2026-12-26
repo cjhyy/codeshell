@@ -1,5 +1,16 @@
 import { randomUUID } from "node:crypto";
+import { lstatSync } from "node:fs";
+import { join } from "node:path";
 import type { StorageDatabase } from "@cjhyy/code-shell-core/internal/storage";
+
+export const DIRECTORY_FILE = "directory.sqlite";
+
+/** Which file is at the ledger's path now. An open connection stays on the file
+ * it opened, even after a replacement took the place of a damaged ledger. */
+export function directoryFileId(directory: string): string | undefined {
+  const file = lstatSync(join(directory, DIRECTORY_FILE), { bigint: true, throwIfNoEntry: false });
+  return file && `${file.dev}:${file.ino}`;
+}
 
 /**
  * Every table of `directory.sqlite`. The first six predate the settings
@@ -151,21 +162,39 @@ const TABLES = `
     cwd TEXT NOT NULL,
     PRIMARY KEY (sessionId, incarnation, turnId, itemId)
   );
+  -- Written once, when this file is created. A ledger from an older release has
+  -- none, so its Sessions are never looked up on disk. source is the folder a
+  -- damaged ledger was set aside in, and lost the JSON list of its tables that
+  -- could not be read to the end. scanned: the Sessions on disk are queued below.
+  CREATE TABLE IF NOT EXISTS directory_restore (
+    singleton INTEGER PRIMARY KEY CHECK(singleton=1), createdAt INTEGER NOT NULL,
+    source TEXT, lost TEXT NOT NULL, versionFloor INTEGER NOT NULL, scanned INTEGER NOT NULL
+  );
+  -- Sessions found on disk, in the order they are registered again. One with a
+  -- reason was tried and is not registered. The others still wait.
+  CREATE TABLE IF NOT EXISTS directory_restore_sessions (
+    sessionId TEXT PRIMARY KEY, reason TEXT
+  );
 `;
 
 /** Create what is missing and return the Host's stable id. Run inside one transaction. */
-export function prepareDirectorySchema(db: StorageDatabase): string {
+export function prepareDirectorySchema(db: StorageDatabase, now: number): string {
+  const existing = db.get("SELECT 1 FROM sqlite_master WHERE name='directory_meta'");
   db.exec(TABLES);
   db.run("INSERT OR IGNORE INTO directory_meta VALUES (1, ?)", [randomUUID()]);
+  if (!existing) db.run("INSERT INTO directory_restore VALUES (1, ?, NULL, '[]', 0, 0)", [now]);
   return db.get<{ hostId: string }>("SELECT hostId FROM directory_meta")!.hostId;
 }
 
+/** A ledger that replaces a damaged one keeps the Host's id, and a client of that
+ * Host ignores versions below one it has seen. The floor is above all of them. */
+const VERSION_FLOOR = "coalesce((SELECT versionFloor FROM directory_restore), 0)";
+
 export function projectVersion(db: StorageDatabase, projectId: string): number {
-  return (
-    db.get<{ version: number }>("SELECT version FROM project_versions WHERE projectId = ?", [
-      projectId,
-    ])?.version ?? 0
-  );
+  return db.get<{ version: number }>(
+    `SELECT coalesce((SELECT version FROM project_versions WHERE projectId = ?), ${VERSION_FLOOR}) AS version`,
+    [projectId],
+  )!.version;
 }
 
 export function advanceSessionRevision(db: StorageDatabase, sessionId: string): void {
@@ -188,7 +217,7 @@ export function sessionRevision(
 export function advanceProjectVersion(db: StorageDatabase, projectId: string): number {
   db.run("UPDATE directory_clock SET sequence=sequence+1 WHERE singleton=1", []);
   db.run(
-    "INSERT INTO project_versions VALUES (?, 1) ON CONFLICT(projectId) DO UPDATE SET version = version + 1",
+    `INSERT INTO project_versions VALUES (?, ${VERSION_FLOOR} + 1) ON CONFLICT(projectId) DO UPDATE SET version = version + 1`,
     [projectId],
   );
   return projectVersion(db, projectId);
