@@ -9,7 +9,7 @@
  * Only the driver's own `bring_to_front` may put it in front: for eight seconds
  * after some launches the driver pushes back an application anyone else raised. */
 import { existsSync, realpathSync, statSync } from "node:fs";
-import { extname, isAbsolute, join } from "node:path";
+import { basename, extname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { InputGateDecision, InputGateState } from "./input-gate-policy.js";
 
@@ -186,6 +186,10 @@ export async function showApp(
           : undefined;
   if (!itself || host.stopped()) return;
 
+  // Finder can report its old windows while it is still opening a folder.
+  // Prefer a matching title, but allow localized titles at the deadline.
+  const folders = new Set(launch.folders?.map((folder) => basename(folder).normalize()));
+  const requestedFolder = (row: AppWindow) => folders.has(row.title?.normalize() ?? "");
   const now = host.now ?? Date.now;
   const appear = async (limitMs: number): Promise<AppWindow[]> => {
     const deadline = now() + limitMs;
@@ -196,7 +200,8 @@ export async function showApp(
         own.length || !bundle || launch.newInstance
           ? own
           : ((await host.list({ app: bundle })) ?? []).filter(usable);
-      if (found.length || now() >= deadline) return found;
+      if (now() >= deadline || (folders.size ? found.some(requestedFolder) : found.length))
+        return found;
       await (host.sleep ?? wait)(POLL_MS);
     }
   };
@@ -205,7 +210,6 @@ export async function showApp(
     if (!windows.length) windows = await appear(WINDOW_WAIT_MS);
   } else if (launch.folders || !windows.length) {
     await host.open(["-g", ...itself]);
-    if (launch.folders) await (host.sleep ?? wait)(400);
     windows = await appear(launch.background ? 2 * WINDOW_WAIT_MS : WINDOW_WAIT_MS);
   }
   if (host.stopped()) return;
@@ -217,7 +221,11 @@ export async function showApp(
     if (host.stopped()) return;
     if (windows.length) place = await host.place();
   }
-  windows.sort((a, b) => (b.z_index ?? -1) - (a.z_index ?? -1));
+  windows.sort(
+    (a, b) =>
+      Number(requestedFolder(b)) - Number(requestedFolder(a)) ||
+      (b.z_index ?? -1) - (a.z_index ?? -1),
+  );
   const window = windows[0];
   const front = !!window && place === "front" && (await host.front(window.pid, window.window_id));
 

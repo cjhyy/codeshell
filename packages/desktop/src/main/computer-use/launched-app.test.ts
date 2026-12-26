@@ -218,6 +218,20 @@ test("the driver cannot open a Finder folder without its cursor, so CodeShell do
   }
 });
 
+test("Finder waits for the requested folder even if an older window is in front", async () => {
+  const app = shyApp();
+  const old = window(7, { title: "Old", window_id: 1, z_index: 2 });
+  const folder = window(7, { title: "Reports", window_id: 2, z_index: 1 });
+  app.list = async () => (app.now() < 600 ? [old] : [old, folder]);
+  const shown = await showApp(
+    answer([old], { bundle_id: "com.apple.finder" }),
+    { ...FRONT, folders: ["/tmp/Reports"] },
+    app,
+  );
+  expect(shown?.window).toEqual(folder);
+  expect(app.fronted).toEqual([[7, 2]]);
+});
+
 test("an application is a folder too, but showing it in Finder would start it", () => {
   const folder = realpathSync(mkdtempSync(join(tmpdir(), "launched-")));
   try {
