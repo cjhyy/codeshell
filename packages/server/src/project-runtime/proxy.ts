@@ -4,7 +4,7 @@ import { WebSocket, WebSocketServer, type RawData } from "ws";
 import { HUB_SESSION_COOKIE, type HubAuth } from "../hub/auth-http.js";
 import type { ProjectControlAuthority, ProjectControlSession } from "./control-authority.js";
 import type { ProjectRuntimeConnection } from "./types.js";
-import { ProjectRegistryError } from "./registry.js";
+import { LoginsUnreadableError, ProjectRegistryError } from "./control-error.js";
 import { createLinkBrowserHandoff } from "../links/browser-handoff.js";
 import type { LinkAuthorization } from "@cjhyy/code-shell-link";
 import { HTML_PREVIEW_ASSET_PATH, HTML_PREVIEW_ASSETS, HTML_PREVIEW_ROUTE } from "../hub/files.js";
@@ -266,7 +266,7 @@ export function createProjectRuntimeProxy(options: ProjectRuntimeProxyOptions) {
       await validate(lease);
       return lease;
     } catch (error) {
-      void retire(lease);
+      if (!(error instanceof LoginsUnreadableError)) void retire(lease);
       throw error;
     }
   }
@@ -744,7 +744,7 @@ export function createProjectRuntimeProxy(options: ProjectRuntimeProxyOptions) {
     try {
       current = new Set(options.auth.store.listSessions().map((session) => session.id));
     } catch {
-      current = new Set();
+      return; // Not knowing who is signed in says nothing about anyone being signed out.
     }
     // Logout retries or a slow Docker status check must not delay the next
     // authentication sweep: retire all invalid outer owners synchronously.
@@ -764,8 +764,8 @@ export function createProjectRuntimeProxy(options: ProjectRuntimeProxyOptions) {
         ...[...leases.values()].map(async (lease) => {
           try {
             await validate(lease);
-          } catch {
-            await retire(lease);
+          } catch (error) {
+            if (!(error instanceof LoginsUnreadableError)) await retire(lease);
           }
         }),
         ...[...failedLogouts].map(async (lease) => {

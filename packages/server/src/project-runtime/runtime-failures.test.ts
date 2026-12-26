@@ -5,7 +5,9 @@ import { once } from "node:events";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { WebSocket, WebSocketServer } from "ws";
 import { createHubAuth } from "../hub/auth-http.js";
+import { HubAuthStore } from "../hub/auth-store.js";
 import { startProjectControlServer, type ProjectControlServerOptions } from "./control-server.js";
 import { initializeManagedProjectAuth } from "./managed-entry.js";
 import type { ProjectRuntimeProvider } from "./types.js";
@@ -68,6 +70,15 @@ async function fixture(options: Partial<ProjectControlServerOptions> = {}) {
           if (await auth.handle(req, res)) return;
           res.writeHead((await auth.authenticate(req)) ? 200 : 401).end("{}");
         })();
+      });
+      const pages = new WebSocketServer({ noServer: true });
+      server.on("upgrade", (req, socket, head) => {
+        void auth.authenticate(req).then((session) => {
+          if (!session) return void socket.destroy();
+          pages.handleUpgrade(req, socket, head, (page) => {
+            page.on("message", (data) => page.send(String(data)));
+          });
+        });
       });
       server.listen(0, "127.0.0.1");
       await once(server, "listening");
@@ -141,6 +152,25 @@ async function fixture(options: Partial<ProjectControlServerOptions> = {}) {
       project: async (id: string) => (await request(`/api/v1/projects/${id}`)).body.project,
       /** The status of an ordinary signed-in request that reaches the project's runtime. */
       use: async (id: string) => (await request(`/p/${id}/api/v1/sessions`)).status,
+      /** An open project page. The runtime answers what the page sends with the same text. */
+      open: async (id: string) => {
+        const page = new WebSocket(`${server.url.replace("http", "ws")}/p/${id}/ws`, {
+          headers: { Origin: server.url, Cookie: cookie },
+        });
+        cleanups.push(() => page.terminate());
+        page.on("error", () => {});
+        await once(page, "open");
+        let received = "";
+        page.on("message", (data) => (received = String(data)));
+        return {
+          connected: () => page.readyState === WebSocket.OPEN,
+          async answers(text: string) {
+            page.send(text);
+            await until(() => received === text || page.readyState !== WebSocket.OPEN);
+            return received === text;
+          },
+        };
+      },
       signOut: async () => (await request("/api/v1/auth/logout", "POST", {})).status,
     };
   };
@@ -162,11 +192,11 @@ async function fixture(options: Partial<ProjectControlServerOptions> = {}) {
   };
 }
 
-/** Files whose path starts with `prefix` cannot be opened until the returned call. */
-function breakOpen(prefix: string, code: string) {
+/** Files whose path starts with `prefix` cannot be opened while `fails` says so. */
+function breakOpen(prefix: string, code: string, fails: () => boolean = () => true) {
   const open = fs.openSync;
   const spy = spyOn(fs, "openSync").mockImplementation(((path: string, ...rest: [never, never]) => {
-    if (String(path).startsWith(prefix))
+    if (String(path).startsWith(prefix) && fails())
       throw Object.assign(new Error("simulated open failure"), { code });
     return open(path, ...rest);
   }) as typeof fs.openSync);
@@ -334,4 +364,35 @@ test("closing waits for every project to stop when a task's last record cannot b
   };
   await f.server.close();
   expect(f.runtimes.size).toBe(0);
+});
+
+test("a login file that cannot be read signs nobody out, and a removed login still ends", async () => {
+  const f = await fixture();
+  const laptop = await f.signIn("laptop");
+  const id = await laptop.create("Work");
+  await laptop.start(id);
+  const page = await laptop.open(id);
+  const logins = join(f.dataDir, "hub", "auth.json");
+  let reads = 0;
+  // The regular check reads the file for all devices together, then for each of them.
+  for (const failing of [1, 2]) {
+    reads = 0;
+    const recover = breakOpen(logins, "EIO", () => ++reads === failing);
+    await until(() => reads >= failing);
+    recover();
+    expect(await page.answers(`check ${failing}`)).toBe(true);
+    expect(await laptop.use(id)).toBe(200);
+  }
+  // One failed read at each point of a request may cost that request, but nothing else.
+  for (let failing = 1, status = 0; status !== 200; failing += 1) {
+    reads = 0;
+    const recover = breakOpen(logins, "EIO", () => ++reads === failing);
+    status = await laptop.use(id);
+    recover();
+    expect(await page.answers(`request ${failing}`)).toBe(true);
+  }
+
+  new HubAuthStore({ dataDir: f.dataDir }).revoke(laptop.sessionId);
+  await until(() => !page.connected());
+  expect(await laptop.use(id)).toBe(401);
 });
