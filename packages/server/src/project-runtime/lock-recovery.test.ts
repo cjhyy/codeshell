@@ -1,6 +1,7 @@
-import { afterAll, afterEach, expect, test } from "bun:test";
+import { afterAll, afterEach, expect, spyOn, test } from "bun:test";
 import childProcess from "node:child_process";
 import { randomUUID } from "node:crypto";
+import * as fs from "node:fs";
 import {
   chmodSync,
   existsSync,
@@ -231,6 +232,28 @@ async function runNativeControllerCut(receiptMode: "--receipt-barrier" | "--bad-
   }
   return { result, stdout, stderr };
 }
+
+test("a lock that cannot be written names the cause and is available once it can be", () => {
+  for (const [method, code, message] of [
+    ["mkdirSync", "ENOSPC", "disk is full"],
+    ["openSync", "ENOSPC", "disk is full"],
+    ["mkdirSync", "EACCES", "EACCES"],
+  ] as const) {
+    const { control } = directory();
+    const original = fs[method] as (...args: unknown[]) => unknown;
+    const spy = spyOn(fs, method).mockImplementation(((...args: unknown[]) => {
+      if (String(args[0]).startsWith(`${control}.lock`))
+        throw Object.assign(new Error("simulated write failure"), { code });
+      return original(...args);
+    }) as never);
+    try {
+      expect(() => acquireProjectControllerLock(control)).toThrow(message);
+    } finally {
+      spy.mockRestore();
+    }
+    acquireProjectControllerLock(control).release();
+  }
+});
 
 test("native Node release and stale reclaim preserve an established replacement owner at the actual rmdir cut", async () => {
   const { result, stdout, stderr } = await runNativeControllerCut("--receipt-barrier");

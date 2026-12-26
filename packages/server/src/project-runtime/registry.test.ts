@@ -2,6 +2,8 @@ import { afterEach, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
   chmodSync,
+  fstatSync,
+  fsyncSync,
   linkSync,
   mkdtempSync,
   readFileSync,
@@ -23,7 +25,7 @@ afterEach(() => {
   for (const directory of directories.splice(0))
     rmSync(directory, { recursive: true, force: true });
 });
-function fixture(io?: { rename?: typeof renameSync }) {
+function fixture(io?: { rename?: typeof renameSync; fsync?: typeof fsyncSync }) {
   const root = mkdtempSync(join(tmpdir(), "codeshell-project-registry-"));
   directories.push(root);
   const registry = new ProjectRegistry(root, () => 1000, io);
@@ -112,6 +114,61 @@ test("failed atomic writes retain both prior disk bytes and prior in-memory owne
   expect(registry.get("alice", saved.id)).toEqual(saved);
   expect(readFileSync(file, "utf8")).toBe(before);
   expect(readdirSync(directory).filter((name) => name.endsWith(".tmp"))).toEqual([]);
+});
+
+test("a status that cannot be saved still takes effect, says so, and is saved later", () => {
+  let full = false;
+  const { registry, file } = fixture({
+    rename: (...args) => {
+      if (full) throw Object.assign(new Error("simulated full disk"), { code: "ENOSPC" });
+      renameSync(...args);
+    },
+  });
+  const saved = () => JSON.parse(readFileSync(file, "utf8")).projects[0];
+  const { id } = registry.create("alice", "Work");
+  registry.update(id, { status: "starting", generation: 1 });
+  full = true;
+  registry.observe(id, { status: "stopped" });
+  registry.save();
+  const [view] = registry.list("alice");
+  expect(view!.status).toBe("stopped");
+  expect(view!.error).toContain("磁盘已满");
+  expect(() => registry.update(id, { status: "starting", generation: 2 })).toThrow("full disk");
+  expect(registry.get("alice", id)).toMatchObject({ status: "stopped", generation: 1 });
+  expect(registry.get("alice", id).error).toBeUndefined();
+  expect(saved().status).toBe("starting");
+  full = false;
+  expect(registry.list("alice")).toEqual([projectView(registry.get("alice", id))]);
+  expect(saved().status).toBe("stopped");
+
+  full = true;
+  registry.observe(id, { status: "running" });
+  registry.save();
+  full = false;
+  registry.close();
+  expect(saved().status).toBe("running");
+});
+
+test("a failed directory sync refuses that change only and is repeated with the next one", () => {
+  let fail = false;
+  const { root, registry } = fixture({
+    fsync: (fd) => {
+      if (fail && fstatSync(fd).isDirectory()) throw new Error("simulated sync failure");
+      fsyncSync(fd);
+    },
+  });
+  const project = registry.create("alice", "Work");
+  fail = true;
+  expect(() => registry.update(project.id, { status: "starting", generation: 1 })).toThrow(
+    "simulated sync failure",
+  );
+  expect(registry.get("alice", project.id)).toEqual(project);
+  fail = false;
+  const started = registry.update(project.id, { status: "starting", generation: 1 });
+  registry.close();
+  const reopened = new ProjectRegistry(root);
+  registries.push(reopened);
+  expect(reopened.get("alice", project.id)).toEqual(started);
 });
 
 test("missing/corrupt/replaced active storage fails closed without returning cached credentials", () => {

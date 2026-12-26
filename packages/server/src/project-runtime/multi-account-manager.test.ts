@@ -24,6 +24,7 @@ function fixture({ maxRunningPerOwner = 2, maxProjectsPerOwner = 16 } = {}) {
   const directory = mkdtempSync(join(tmpdir(), "codeshell-multi-manager-")),
     registry = new ProjectRegistry(directory, Date.now, { multiAccountOrigin: origin }),
     running = new Map<string, ProjectRuntimeConnection>(),
+    signedOut = new Set<string>(),
     stopped: string[] = [];
   let ensureGate: (() => Promise<void>) | undefined,
     authorityGate: (() => Promise<void>) | undefined,
@@ -57,7 +58,7 @@ function fixture({ maxRunningPerOwner = 2, maxProjectsPerOwner = 16 } = {}) {
     registry,
     provider,
     publicOrigin: () => "https://cloud.example.test",
-    isSessionActive: () => true,
+    isSessionActive: (session) => !signedOut.has(session.id),
     revalidateSession: async () => {
       await authorityGate?.();
     },
@@ -92,6 +93,7 @@ function fixture({ maxRunningPerOwner = 2, maxProjectsPerOwner = 16 } = {}) {
     manager,
     registry,
     running,
+    signedOut,
     stopped,
     alice: session(),
     bob: session(),
@@ -118,28 +120,28 @@ test("owner project and running quotas do not consume another owner's quota", as
   await f.manager.start(f.alice, first.id);
   await expect(f.manager.start(f.alice, second.id)).rejects.toThrow("每个账号最多同时运行 1");
   await f.manager.start(f.bob, third.id);
-  await f.manager.stopOwner(f.alice.ownerId);
+  await f.manager.stop(f.alice, first.id);
   expect(f.running.has(first.id)).toBe(false);
   expect(f.running.has(third.id)).toBe(true);
   expect(f.manager.get(f.bob, third.id).status).toBe("running");
   expect(f.stopped).not.toContain(third.id);
 });
 
-test("owner revocation fences a start waiting for authority before creating any runtime", async () => {
+test("session revocation fences a start waiting for authority before creating any runtime", async () => {
   const f = fixture(),
     project = f.manager.create(f.alice, "Pending"),
     gate = deferred();
   f.pauseAuthority(() => gate.promise);
   const start = f.manager.start(f.alice, project.id);
   void start.catch(() => {});
-  await f.manager.stopOwner(f.alice.ownerId);
+  f.signedOut.add(f.alice.id);
   gate.resolve();
-  await expect(start).rejects.toThrow("启动已取消");
+  await expect(start).rejects.toThrow("登录已过期");
   expect(f.running.size).toBe(0);
-  expect(f.manager.get(f.alice, project.id).generation).toBe(0);
+  expect(f.registry.getAccount(f.alice.ownerId, project.id).generation).toBe(0);
 });
 
-test("owner revocation stops late runtime readiness while leaving another account running", async () => {
+test("session revocation stops late runtime readiness while leaving another account running", async () => {
   const f = fixture(),
     a = f.manager.create(f.alice, "Pending A"),
     b = f.manager.create(f.bob, "Running B");
@@ -153,23 +155,22 @@ test("owner revocation stops late runtime readiness while leaving another accoun
   const start = f.manager.start(f.alice, a.id);
   void start.catch(() => {});
   await entered.promise;
-  const stop = f.manager.stopOwner(f.alice.ownerId);
+  f.signedOut.add(f.alice.id);
   gate.resolve();
-  await stop;
-  await expect(start).rejects.toThrow("启动已取消");
+  await expect(start).rejects.toThrow("登录已过期");
   expect(f.running.has(a.id)).toBe(false);
   expect(f.running.has(b.id)).toBe(true);
-  expect(f.manager.get(f.alice, a.id).status).toBe("stopped");
+  expect(f.registry.getAccount(f.alice.ownerId, a.id).status).toBe("stopped");
 });
 
-test("a failed owner termination reports failure without stopping other accounts", async () => {
+test("a failed termination after revocation is reported without stopping other accounts", async () => {
   const f = fixture(),
     a = f.manager.create(f.alice, "A"),
     b = f.manager.create(f.bob, "B");
   await f.manager.start(f.alice, a.id);
   await f.manager.start(f.bob, b.id);
   f.failStop(a.id);
-  await expect(f.manager.stopOwner(f.alice.ownerId)).rejects.toThrow("部分账号项目尚未确认停止");
+  await expect(f.manager.stopAfterRevocationFailure(a.id)).rejects.toThrow("尚未确认停止");
   expect(f.manager.get(f.alice, a.id).status).toBe("error");
   expect(f.running.has(b.id)).toBe(true);
   expect(f.stopped).not.toContain(b.id);

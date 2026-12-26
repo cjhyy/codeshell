@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { HubAuth } from "../hub/auth-http.js";
 import type { HubSession } from "../hub/auth-store.js";
+import { LoginsUnreadableError } from "./control-error.js";
 
 /** Public Account identity; access/refresh credentials never enter project workers. */
 export interface CloudAccountPrincipal {
@@ -53,13 +54,19 @@ export interface CloudAccountAuthority {
 }
 
 export function legacyProjectAuthority(auth: HubAuth): ProjectControlAuthority {
+  const listSessions = () => {
+    try {
+      return auth.store.listSessions();
+    } catch (error) {
+      throw new LoginsUnreadableError(error);
+    }
+  };
   const isActive = (session: ProjectControlSession) =>
     !("kind" in session) &&
-    auth.store
-      .listSessions()
-      .some((row) => row.id === session.id && row.username === session.username);
+    listSessions().some((row) => row.id === session.id && row.username === session.username);
   return {
     ...auth,
+    store: { listSessions },
     cookieName: "cs_hub_session",
     isActive,
     async revalidate(session) {

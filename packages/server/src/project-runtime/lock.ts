@@ -2,10 +2,21 @@ import * as fs from "node:fs";
 import { randomUUID } from "node:crypto";
 import { join, resolve } from "node:path";
 import { lockSync } from "@cjhyy/code-shell-core/internal";
+import { isDiskFull } from "./control-error.js";
 
 export interface ProjectControllerLock {
   assertHeld(): void;
   release(): void;
+}
+
+function acquisitionFailure(error: unknown): string {
+  const { code } = error as NodeJS.ErrnoException;
+  // A lock directory in the way: held, created meanwhile, or taken over from a stale owner.
+  if (code === "ELOCKED" || code === "EEXIST" || code === "ENOTEMPTY")
+    return "Another project controller owns this data directory; stop it before starting another.";
+  if (isDiskFull(error))
+    return "Cannot lock the project data directory because its disk is full; free some space first.";
+  return `Cannot lock the project data directory (${code ?? "unexpected error"}); check that it is writable.`;
 }
 
 /** One control process per directory; heartbeat leases recover after a crash. */
@@ -98,14 +109,25 @@ export function acquireProjectControllerLock(directory: string): ProjectControll
       fs.mkdirSync(path, { mode: 0o700 });
       identity = fs.lstatSync(path);
       const name = `.owner-${randomUUID()}`;
-      const marker = fs.openSync(
-        join(path, name),
-        fs.constants.O_CREAT |
-          fs.constants.O_EXCL |
-          fs.constants.O_WRONLY |
-          fs.constants.O_NOFOLLOW,
-        0o600,
-      );
+      let marker: number;
+      try {
+        marker = fs.openSync(
+          join(path, name),
+          fs.constants.O_CREAT |
+            fs.constants.O_EXCL |
+            fs.constants.O_WRONLY |
+            fs.constants.O_NOFOLLOW,
+          0o600,
+        );
+      } catch (error) {
+        // Left behind without a marker, this directory would pass for a live owner until stale.
+        try {
+          if (sameDirectory(fs.lstatSync(path), identity)) fs.rmdirSync(path);
+        } catch {
+          /* the failure already being reported wins */
+        }
+        throw error;
+      }
       try {
         owner = { name, identity: fs.fstatSync(marker) };
         if (!ownerFile(owner.identity)) throw lost();
@@ -182,9 +204,7 @@ export function acquireProjectControllerLock(directory: string): ProjectControll
     assertOwned();
   } catch (error) {
     throw new Error(
-      compromised
-        ? "Project controller lock is no longer held."
-        : "Another project controller owns this data directory; stop it before starting another.",
+      compromised ? "Project controller lock is no longer held." : acquisitionFailure(error),
       { cause: error },
     );
   }

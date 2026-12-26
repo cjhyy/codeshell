@@ -4,7 +4,7 @@ import { WebSocket, WebSocketServer, type RawData } from "ws";
 import { HUB_SESSION_COOKIE, type HubAuth } from "../hub/auth-http.js";
 import type { ProjectControlAuthority, ProjectControlSession } from "./control-authority.js";
 import type { ProjectRuntimeConnection } from "./types.js";
-import { ProjectRegistryError } from "./registry.js";
+import { LoginsUnreadableError, ProjectRegistryError } from "./control-error.js";
 import { createLinkBrowserHandoff } from "../links/browser-handoff.js";
 import type { LinkAuthorization } from "@cjhyy/code-shell-link";
 import { HTML_PREVIEW_ASSET_PATH, HTML_PREVIEW_ASSETS, HTML_PREVIEW_ROUTE } from "../hub/files.js";
@@ -109,6 +109,8 @@ export function createProjectRuntimeProxy(options: ProjectRuntimeProxyOptions) {
   const projectRevisions = new Map<string, number>();
   const retirements = new Set<Promise<void>>();
   const failedLogouts = new Set<Lease>();
+  /** Per project, the latest generation whose runtime is confirmed to have stopped. */
+  const stoppedGenerations = new Map<string, number>();
   const upgrades = new Set<() => void>();
   const wss = new WebSocketServer({
     noServer: true,
@@ -154,6 +156,22 @@ export function createProjectRuntimeProxy(options: ProjectRuntimeProxyOptions) {
     }
   }
 
+  /** A runtime revokes every login of its previous run, so none outlives a confirmed stop. */
+  function ended(lease: Lease): boolean {
+    return lease.target.generation <= (stoppedGenerations.get(lease.projectId) ?? 0);
+  }
+
+  function runtimeStopped(projectId: string, generation: number): void {
+    stoppedGenerations.set(projectId, generation);
+    for (const lease of failedLogouts) if (ended(lease)) failedLogouts.delete(lease);
+  }
+
+  function reportFailedLogout(lease: Lease): void {
+    void Promise.resolve()
+      .then(() => failedLogouts.has(lease) && options.onRevocationFailure?.(lease.projectId))
+      .catch(() => {});
+  }
+
   function retire(lease: Lease): Promise<void> {
     if (lease.retirement) return lease.retirement;
     lease.revoked = true;
@@ -165,7 +183,10 @@ export function createProjectRuntimeProxy(options: ProjectRuntimeProxyOptions) {
     // resulting cookie must be logged out too, and must never start a request.
     const retirement = (async () => {
       const cookie = lease.cookie ?? (await lease.login.catch(() => undefined));
-      if (cookie) await innerJson(lease.target, "/api/v1/auth/logout", "{}", cookie, 3_000);
+      if (!cookie || ended(lease)) return;
+      await innerJson(lease.target, "/api/v1/auth/logout", "{}", cookie, 3_000).catch((error) => {
+        if (!ended(lease)) throw error;
+      });
     })();
     lease.retirement = retirement;
     retirements.add(retirement);
@@ -177,9 +198,7 @@ export function createProjectRuntimeProxy(options: ProjectRuntimeProxyOptions) {
       () => {
         retirements.delete(retirement);
         failedLogouts.add(lease);
-        void Promise.resolve()
-          .then(() => options.onRevocationFailure?.(lease.projectId))
-          .catch(() => {});
+        reportFailedLogout(lease);
       },
     );
     return retirement;
@@ -247,7 +266,7 @@ export function createProjectRuntimeProxy(options: ProjectRuntimeProxyOptions) {
       await validate(lease);
       return lease;
     } catch (error) {
-      void retire(lease);
+      if (!(error instanceof LoginsUnreadableError)) void retire(lease);
       throw error;
     }
   }
@@ -703,6 +722,8 @@ export function createProjectRuntimeProxy(options: ProjectRuntimeProxyOptions) {
 
   async function revokeOwner(sessionId: string): Promise<void> {
     revokedOwners.add(sessionId);
+    // The runtime may still be running if its stop was not confirmed the first time.
+    for (const lease of failedLogouts) if (lease.sessionId === sessionId) reportFailedLogout(lease);
     await Promise.all(
       [...new Set([...leases.values(), ...failedLogouts])]
         .filter((lease) => lease.sessionId === sessionId)
@@ -723,7 +744,7 @@ export function createProjectRuntimeProxy(options: ProjectRuntimeProxyOptions) {
     try {
       current = new Set(options.auth.store.listSessions().map((session) => session.id));
     } catch {
-      current = new Set();
+      return; // Not knowing who is signed in says nothing about anyone being signed out.
     }
     // Logout retries or a slow Docker status check must not delay the next
     // authentication sweep: retire all invalid outer owners synchronously.
@@ -743,8 +764,8 @@ export function createProjectRuntimeProxy(options: ProjectRuntimeProxyOptions) {
         ...[...leases.values()].map(async (lease) => {
           try {
             await validate(lease);
-          } catch {
-            await retire(lease);
+          } catch (error) {
+            if (!(error instanceof LoginsUnreadableError)) await retire(lease);
           }
         }),
         ...[...failedLogouts].map(async (lease) => {
@@ -764,6 +785,7 @@ export function createProjectRuntimeProxy(options: ProjectRuntimeProxyOptions) {
     handleUpgrade,
     revokeOwner,
     revokeProject,
+    runtimeStopped,
     async close(): Promise<void> {
       closed = true;
       linkBrowser.close();

@@ -137,6 +137,46 @@ test("a replaced staging receipt is neither published nor removed", async () => 
   });
 });
 
+test("a receipt is on disk before it replaces the previous one", async () => {
+  await withRoot(async (data) => {
+    const tasks = service(data);
+    const directory = join(data, "receipts");
+    await mkdir(directory);
+    const file = join(directory, `${taskId}.json`);
+    const write = (
+      tasks as unknown as { write(file: string, value: object): Promise<void> }
+    ).write.bind(tasks);
+    const prototype = await fileHandlePrototype();
+    const sync = prototype.sync;
+    const synced: unknown[] = [];
+    let broken = false;
+    const spy = spyOn(prototype, "sync").mockImplementation(async function (this: fsp.FileHandle) {
+      const published = fs.existsSync(file) && JSON.parse(fs.readFileSync(file, "utf8")).state;
+      synced.push([(await this.stat()).isDirectory() ? "directory" : "receipt", published]);
+      if (broken) throw Object.assign(new Error("simulated sync failure"), { code: "EIO" });
+      return sync.call(this);
+    });
+    try {
+      await write(file, { id: taskId, state: "running" });
+      await write(file, { id: taskId, state: "succeeded" });
+      broken = true;
+      await expect(write(file, { id: taskId, state: "failed" })).rejects.toThrow("sync failure");
+    } finally {
+      spy.mockRestore();
+    }
+    expect(synced).toEqual([
+      ["receipt", false],
+      ["directory", "running"],
+      ["receipt", "running"],
+      ["directory", "succeeded"],
+      ["receipt", "succeeded"],
+    ]);
+    expect(await readdir(directory)).toEqual([`${taskId}.json`]);
+    expect(JSON.parse(await readFile(file, "utf8")).state).toBe("succeeded");
+    await tasks.close();
+  });
+});
+
 test("receipt reads stop at the receipt budget but keep the largest legitimate receipt", async () => {
   await withRoot(async (data) => {
     const tasks = service(data);

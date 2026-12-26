@@ -15,7 +15,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join, resolve } from "node:path";
-import { ProjectRegistryError } from "./control-error.js";
+import { isDiskFull, ProjectRegistryError } from "./control-error.js";
 import { acquireProjectControllerLock, type ProjectControllerLock } from "./lock.js";
 import type { ProjectRuntimeRecord } from "./types.js";
 import {
@@ -113,7 +113,9 @@ export class ProjectRegistry {
   private readonly controllerLock: ProjectControllerLock;
   private diskDigest: string | undefined;
   private markerEstablished = false;
-  private storageFailed = false;
+  /** Projects whose status is not on disk yet; `saveError` says why saving it failed. */
+  private readonly unsaved = new Set<string>();
+  private saveError: string | undefined;
 
   constructor(
     dataDir: string,
@@ -203,6 +205,7 @@ export class ProjectRegistry {
 
   /** Release the single-controller lease on shutdown or startup failure. */
   close(): void {
+    this.retrySave();
     this.controllerLock.release();
   }
 
@@ -415,10 +418,6 @@ export class ProjectRegistry {
   }
 
   private assertStorage(): void {
-    if (this.storageFailed)
-      throw new Error(
-        "Project registry durability failed; restart and diagnose before continuing.",
-      );
     this.controllerLock.assertHeld();
     if (this.markerEstablished && privateFileBytes(this.marker, 16).toString() !== "1\n")
       throw new Error("Project initialization marker changed.");
@@ -435,7 +434,6 @@ export class ProjectRegistry {
     if (bytes.length > MAX_STORE_BYTES) throw new Error("Project registry is too large.");
     const file = join(this.directory, `.registry-${randomUUID()}.tmp`);
     let fd: number | undefined;
-    let committed = false;
     try {
       fd = openSync(
         file,
@@ -448,7 +446,6 @@ export class ProjectRegistry {
       fd = undefined;
       this.assertStorage();
       (this.io.rename ?? renameSync)(file, this.file);
-      committed = true;
       this.diskDigest = digest(bytes);
       const directory = openSync(this.directory, constants.O_RDONLY);
       try {
@@ -456,25 +453,40 @@ export class ProjectRegistry {
       } finally {
         closeSync(directory);
       }
-    } catch (error) {
-      if (committed) this.storageFailed = true;
-      throw error;
     } finally {
       if (fd !== undefined) closeSync(fd);
       rmSync(file, { force: true });
     }
+    this.unsaved.clear();
+    this.saveError = undefined;
   }
 
   all(): StoredProject[] {
     this.assertStorage();
+    return this.known();
+  }
+
+  /** Projects from memory, so that a damaged file cannot keep their runtimes from being stopped. */
+  known(): StoredProject[] {
+    this.controllerLock.assertHeld();
     return this.data.projects.map((item) => ({ ...item }));
   }
 
+  /** What the user sees, including why the latest status is not saved yet. */
+  view(project: StoredProject): ProjectView {
+    const view = projectView(project);
+    if (!this.saveError || !this.unsaved.has(project.id)) return view;
+    return { ...view, error: [view.error, this.saveError].filter(Boolean).join(" ") };
+  }
+
   list(username: string): ProjectView[] {
+    this.retrySave();
     this.assertStorage();
     this.requireLegacy();
     const owner = this.data.owners.find((item) => "username" in item && item.username === username);
-    return this.data.projects.filter((item) => item.ownerId === owner?.id).map(projectView);
+    return this.data.projects
+      .filter((item) => item.ownerId === owner?.id)
+      .map((item) => this.view(item));
   }
 
   get(username: string, id: string): StoredProject {
@@ -493,8 +505,11 @@ export class ProjectRegistry {
   }
 
   listAccount(ownerId: string): ProjectView[] {
+    this.retrySave();
     this.requireAccountOwner(ownerId);
-    return this.data.projects.filter((item) => item.ownerId === ownerId).map(projectView);
+    return this.data.projects
+      .filter((item) => item.ownerId === ownerId)
+      .map((item) => this.view(item));
   }
 
   getAccount(ownerId: string, id: string): StoredProject {
@@ -597,11 +612,53 @@ export class ProjectRegistry {
     return { ...project };
   }
 
+  /** Saved before it takes effect. A generation must be on disk before a runtime may use it. */
   update(
     id: string,
     patch: { status: ProjectStatus; generation?: number; error?: string },
   ): StoredProject {
     this.assertStorage();
+    const { data, project } = this.patched(id, patch);
+    this.write(data);
+    this.data = data;
+    return { ...project };
+  }
+
+  /**
+   * Take over what a runtime is already doing. This is true whether or not it can be written
+   * down, so it needs no disk: `save` or the next successful write brings the file up to date.
+   */
+  observe(id: string, patch: { status: ProjectStatus; error?: string }): StoredProject {
+    this.controllerLock.assertHeld();
+    const { data, project } = this.patched(id, patch);
+    this.data = data;
+    this.unsaved.add(id);
+    return { ...project };
+  }
+
+  /** Write the observed statuses. A failure is shown with the projects and retried when listing. */
+  save(): void {
+    try {
+      this.write();
+    } catch (error) {
+      if (!this.saveError)
+        console.error("[project-control] project status could not be saved.", {
+          reason: (error as NodeJS.ErrnoException).code ?? (error as Error).message,
+        });
+      this.saveError = isDiskFull(error)
+        ? "服务器磁盘已满，状态暂未保存。清理空间后会自动保存。"
+        : "状态暂未保存，请检查服务器能否写入数据目录。";
+    }
+  }
+
+  private retrySave(): void {
+    if (this.saveError) this.save();
+  }
+
+  private patched(
+    id: string,
+    patch: { status: ProjectStatus; generation?: number; error?: string },
+  ): { data: RegistryData; project: StoredProject } {
     const index = this.data.projects.findIndex((item) => item.id === id);
     if (index === -1) throw new ProjectRegistryError(404, "找不到这个项目。");
     const previous = this.data.projects[index]!;
@@ -615,11 +672,9 @@ export class ProjectRegistry {
     if (patch.error === undefined) delete next.error;
     if (next.generation < previous.generation || !Number.isSafeInteger(next.generation))
       throw new Error("Project generation cannot move backwards");
-    const candidate = structuredClone(this.data);
-    candidate.projects[index] = next;
-    this.write(candidate);
-    this.data = candidate;
-    return { ...next };
+    const data = structuredClone(this.data);
+    data.projects[index] = next;
+    return { data, project: next };
   }
 }
 
