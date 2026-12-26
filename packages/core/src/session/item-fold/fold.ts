@@ -46,6 +46,7 @@ const IGNORED: ReadonlySet<FoldEvent["type"]> = new Set([
   "runtime_background_tasks",
   "runtime_background_terminals",
   "tool_execution_settled",
+  "steer_undelivered",
 ]);
 
 const INTERRUPTED = new Set(["aborted_streaming", "aborted_tools"]);
