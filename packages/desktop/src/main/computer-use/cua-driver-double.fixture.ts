@@ -88,7 +88,7 @@ if (process.argv[2] === "mcp") {
         await sleep(config.charMs);
       }
     } else {
-      log({ [name]: args.x ?? true });
+      log({ [name]: args.x ?? args.urls ?? true });
       await sleep(config.clickMs);
     }
     if (once("huge", name)) return { content: [{ type: "text", text: "x".repeat(17 * 1024 * 1024) }] };

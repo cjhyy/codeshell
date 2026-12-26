@@ -3,8 +3,9 @@
  * Execution: every tools/call is checked against the host-owned input gate at
  * dispatch time. A refused call never reaches the driver; the caller receives a
  * local MCP error. Accepted bytes are forwarded unchanged, except that this
- * proxy removes its own Session-lineage `_meta` key and gives a window-state
- * read without a walk budget the default one.
+ * proxy removes its own Session-lineage `_meta` key, gives a window-state read
+ * without a walk budget the default one, and names the files an application is
+ * launched with by the path it checked.
  *
  * Perception: a window state whose web area is still empty (the page's
  * accessibility tree did not exist yet) is read once more, privately, and the
@@ -56,6 +57,7 @@ import {
   withoutCursorSteps,
 } from "./batch-request.js";
 import { hiddenWorkNote } from "./hidden-work-note.js";
+import { LAUNCH_CONTENT_NOTE, launchContent } from "./launch-content.js";
 import {
   launchPlace,
   launchRequest,
@@ -1091,6 +1093,15 @@ export async function runCuaActivityProxy(
             },
           });
           continue;
+        }
+        if (call.name === "launch_app" && call.args.urls != null) {
+          const urls = await launchContent(call.args.urls);
+          if (!urls) {
+            const error = { code: -32602, message: LAUNCH_CONTENT_NOTE };
+            await reply({ jsonrpc: "2.0", id: call.id, error });
+            continue;
+          }
+          call.args.urls = urls;
         }
         // The first host push also carries user activity. Read it before deciding
         // whether this input should wait, then check the latest gate after the wait.

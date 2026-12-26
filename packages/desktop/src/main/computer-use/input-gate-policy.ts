@@ -552,7 +552,7 @@ export function interruptionResponse(
 /** Input strategy appended to the model-facing tool descriptions. */
 export const INPUT_POLICY_NOTES: Readonly<Record<string, string>> = {
   launch_app:
-    "CodeShell policy: opens the application in front with a window, and answers with that window; background:true keeps it behind. Read the window next, without listing windows again. Leave creates_new_application_instance out unless the user wants a second copy.",
+    "CodeShell policy: opens the application in front with a window, and answers with that window; background:true keeps it behind. Read the window next, without listing windows again. Leave creates_new_application_instance out unless the user wants a second copy. urls may hold only web links (http, https) and the full paths of folders and documents.",
   bring_to_front:
     "CodeShell policy: an application without a window gets one, as a click in the Dock would.",
   list_windows:

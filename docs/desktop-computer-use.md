@@ -97,6 +97,9 @@ driver runs without its cursor overlay, where the call would fail and stop a
 batch, so the proxy keeps it back: the character goes there, and the answer says
 that the application saw no pointer movement.
 
+Along with an application, `launch_app` opens only web links, folders and
+documents (`launch-content.ts`), each by the resolved path that was checked.
+
 Each refusal has its own reason and says whether to retry:
 `target-unresolved`, `turn-ended`, `app-busy`, `app-unidentified`,
 `protected-app-denied`, `protected-app-timed-out` and
