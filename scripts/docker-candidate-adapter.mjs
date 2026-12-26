@@ -145,7 +145,7 @@ export function validateCandidateDockerArguments(policy, projects, args) {
           return { kind: "inspect", resource: kind, project, target };
         if (kind === "container") {
           if (same(args, [kind, "start", target])) return { kind: "start", project, target };
-          if (same(args, [kind, "stop", "--time", "5", target]))
+          if (same(args, [kind, "stop", "--time", "20", target]))
             return { kind: "stop", project, target };
           if (same(args, [kind, "rm", target])) return { kind: "remove", project, target };
         } else {
