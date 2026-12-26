@@ -133,7 +133,8 @@ export class MobileMessageDraft {
     this.revision++;
   }
   command?: SendOptions["command"];
-  private uncertain?: { id: string; intent: Intent };
+  /** `checked`: a read of its receipt gave no answer. `forget` ends the wait for one. */
+  private uncertain?: { id: string; intent: Intent; checked?: boolean; forget?: () => void };
   private deliveryObserved = false;
   /** The composer holds a message the Host has no record of, to resend under its key. */
   private retry?: { id: string; intent: Intent };
@@ -437,7 +438,11 @@ export class MobileMessageDraft {
     const original = this.uncertain;
     if (!check || !original || this.sending) return;
     const status = await this.read(check, kind, id, original.id);
-    if (status === "unknown") return;
+    if (status === "unknown") {
+      if (original.checked || this.checking.has(original.id)) return;
+      original.checked = true;
+      return refresh();
+    }
     if (this.uncertain !== original) {
       // Its transcript row appeared during the read and took it out of the composer.
       const shown = this.awaiting.find((message) => message.id === original.id);
@@ -461,6 +466,18 @@ export class MobileMessageDraft {
 
   get deliveryUncertain(): boolean {
     return !!this.uncertain;
+  }
+
+  /** The composer's message was checked without an answer, and the wait for one can end. */
+  get undecided(): boolean {
+    return !this.sending && !!this.uncertain?.checked && !!this.uncertain.forget;
+  }
+
+  /** The person ends that wait. The first message can still have arrived. */
+  keepAsDraft(): void {
+    if (!this.undecided) return;
+    this.uncertain!.forget!();
+    this.retireDeliveryIdentity();
   }
 
   /** Nothing here can have reached the Host, so it belongs to no Session yet. */
@@ -567,7 +584,7 @@ export class MobileMessageDraft {
     for (const attachment of files) attachment.dispose?.();
   }
 
-  /** A confirmed history repair preserves the draft for a new manual send. */
+  /** The composer keeps its content for a new manual send, under a new key. */
   retireDeliveryIdentity(): void {
     if (this.retry && this.paused?.id === this.retry.id) this.releasePaused();
     this.uncertain = undefined;
@@ -692,7 +709,8 @@ export class MobileMessageDraft {
     const uploading = (this.uploading = new AbortController());
     // Only an explicit answer changes what was known: a check stays unconfirmed,
     // and a resend that never left keeps the key of the missing original.
-    let answer: "accepted" | "unknown" | "missing" | "rejected" = this.uncertain
+    const original = this.uncertain;
+    let answer: "accepted" | "unknown" | "missing" | "rejected" = original
       ? "unknown"
       : resend
         ? "missing"
@@ -749,11 +767,12 @@ export class MobileMessageDraft {
           this.retry = { id, intent };
           this.uncertain = undefined;
         },
-        onUncertain: (id) => {
+        onUncertain: (id, forget) => {
           this.deliveryObserved = true;
           answer = "unknown";
           if (flight.shown) return;
-          if (revision === this.revision) this.uncertain = { id, intent };
+          if (revision === this.revision) this.uncertain = { id, intent, forget };
+          else forget?.();
         },
         onRetired: () => {
           answer = "rejected";
@@ -764,6 +783,8 @@ export class MobileMessageDraft {
           }
         },
       });
+      // This was a check. Unless it settled the message, there is no answer.
+      if (original) original.checked = true;
       if (ok) {
         answer = "accepted";
         this.deliveryObserved = true;

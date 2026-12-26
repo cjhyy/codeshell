@@ -80,6 +80,7 @@ type InputServices = {
   };
   /** The Host has a message of this Session, so it is no longer an unused one. */
   finishCreation(sessionId?: string): void;
+  clearUncertain(inputId: string): void;
   sessionPins: Map<string, string>;
   preparing: Map<string, number>;
   messages: Map<string, PreparedMessage>;
@@ -119,6 +120,7 @@ export async function sendMobileInput(
   {
     current,
     finishCreation,
+    clearUncertain,
     sessionPins,
     preparing,
     messages,
@@ -210,6 +212,14 @@ export async function sendMobileInput(
     (input.clientMessageId ? sessionPins.get(input.clientMessageId) : undefined) ??
     current().sessionId;
   const clientMessageId = input.clientMessageId ?? newRequestId();
+  // A room can confirm a message, but never that it did not arrive. So whoever holds a lost
+  // one can end the wait for an answer.
+  const forget = roomId
+    ? () => {
+        messages.delete(clientMessageId);
+        clearUncertain(clientMessageId);
+      }
+    : undefined;
   const signature = JSON.stringify([
     text,
     roomId,
@@ -250,7 +260,7 @@ export async function sendMobileInput(
       ))
   ) {
     notifyLocal(setNotice, "mobile.notice.verifySend");
-    input.onUncertain?.(clientMessageId);
+    input.onUncertain?.(clientMessageId, forget);
     return false;
   }
   if (prepared?.roomId) {
@@ -278,7 +288,7 @@ export async function sendMobileInput(
         }
       }
     }
-    input.onUncertain?.(clientMessageId);
+    input.onUncertain?.(clientMessageId, forget);
     return false;
   }
   let workScope: Awaited<ReturnType<MobileSessionReads["inputScope"]>> | undefined;
@@ -561,7 +571,7 @@ export async function sendMobileInput(
     if (retired) input.onRetired?.();
     const uncertain = !retired && !(error instanceof MessageRejectedError);
     if (!uncertain) messages.delete(clientMessageId);
-    if (uncertain) input.onUncertain?.(clientMessageId);
+    if (uncertain) input.onUncertain?.(clientMessageId, forget);
     if (error instanceof MessageRejectedError && error.occupied) {
       input.onRetryable?.(clientMessageId);
       return false;

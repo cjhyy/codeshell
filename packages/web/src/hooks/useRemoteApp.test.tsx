@@ -5947,6 +5947,108 @@ describe("useRemoteApp CLI room controls", () => {
     }
   });
 
+  test("a room message that no check can settle is given up as a draft and frees the room's settings", async () => {
+    const { hook, ws, sent } = await openRoom(true);
+    const auth = {
+      type: "auth.ok",
+      device: { id: "device-1", name: "Phone" },
+      host: { environmentId: "computer" },
+      capabilities: { roomRecovery: 1 },
+    };
+    const thread = { ...room, sessionId: "thread-cli" };
+    const composer = new MobileMessageDraft();
+    composer.edit("same");
+    composer.addAttachments([
+      { clientId: "picture", file: new File(["r"], "r.png", { type: "image/png" }) },
+    ]);
+    const state = () => [composer.text, composer.attachments.length, composer.locked];
+    const send = async () => {
+      void composer.send(hook.result.current.sendChat, room.id, () => {}, undefined, "room");
+      await new Promise((resolve) => setTimeout(resolve, 15));
+    };
+    try {
+      await act(async () => {
+        ws.message(auth);
+        ws.message({ type: "room.list.ok", rooms: [thread] });
+        await flushMicrotasks();
+      });
+      await act(send);
+      const first = sent().find((event) => event.type === "room.send");
+      await act(async () => {
+        ws.close();
+        window.dispatchEvent(new Event("online"));
+        await flushMicrotasks();
+      });
+      const next = FakeWebSocket.instances.at(-1)!;
+      const frames = (type: string) =>
+        next.sent.map((line) => JSON.parse(line)).filter((event) => event.type === type);
+      await act(async () => {
+        next.open();
+        next.message(auth);
+        next.message({ type: "room.list.ok", rooms: [thread] });
+        await flushMicrotasks();
+      });
+      // The computer comes first: nothing is offered before it was asked.
+      expect([state(), composer.undecided]).toEqual([["same", 1, true], false]);
+      await act(async () => {
+        const read = composer.verify(hook.result.current.checkDelivery, "room", room.id, () => {});
+        await flushMicrotasks();
+        next.message({
+          type: "room.checked",
+          requestId: frames("room.check").at(-1).requestId,
+          roomId: room.id,
+          sessionId: thread.sessionId,
+          writer: "clear",
+          clientMessageId: first.clientMessageId,
+          delivery: "unknown",
+        });
+        await read;
+      });
+      expect([state(), composer.undecided]).toEqual([["same", 1, true], true]);
+      const changeMode = () =>
+        act(async () => {
+          hook.result.current.setCcRoomPermissionMode!("default");
+          await flushMicrotasks();
+        });
+      const before = frames("ccRoom.openSession").length;
+      await changeMode();
+      expect(frames("ccRoom.openSession")).toHaveLength(before);
+
+      await act(async () => composer.keepAsDraft());
+
+      expect([state(), composer.undecided]).toEqual([["same", 1, false], false]);
+      // A late answer to the message that was given up is not about this draft.
+      await act(async () => {
+        next.message({
+          type: "room.accepted",
+          roomId: room.id,
+          clientMessageId: first.clientMessageId,
+        });
+        await flushMicrotasks();
+      });
+      expect(state()).toEqual(["same", 1, false]);
+      expect(frames("room.send")).toEqual([]);
+      await act(send);
+      const [again, ...more] = frames("room.send");
+      expect(more).toEqual([]);
+      expect(again).toMatchObject({ text: "same", attachments: [{ clientId: "picture" }] });
+      expect(again.clientMessageId).not.toBe(first.clientMessageId);
+      await act(async () => {
+        next.message({
+          type: "room.accepted",
+          roomId: room.id,
+          clientMessageId: again.clientMessageId,
+        });
+        await flushMicrotasks();
+      });
+      expect(composer.empty).toBe(true);
+      await changeMode();
+      expect(frames("ccRoom.openSession")).toHaveLength(before + 1);
+    } finally {
+      await hook.unmount();
+    }
+  });
+
   test("reconnecting a CLI room explicitly fetches its pending turns", async () => {
     const { hook, ws } = await openRoom(true);
     try {

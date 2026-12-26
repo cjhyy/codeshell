@@ -2251,6 +2251,77 @@ test("model controls refuse unadvertised choices and changes during an uncertain
   }
 });
 
+test.each([
+  "given up after a check",
+  "given up after its text was cleared",
+  "replaced by changed text",
+  "merged into later text",
+  "found in the conversation",
+])("a room message that was lost stops blocking the room once it is %s", async (how) => {
+  const sent: Array<string | undefined> = [];
+  const forgotten: string[] = [];
+  let app = remoteApp({
+    activeRoomId: "cli-room",
+    activeRoom: { id: "cli-room", name: "CLI", cwd: "/repo", open: true } as never,
+    sendChat: async ({ clientMessageId, onUncertain }) => {
+      sent.push(clientMessageId);
+      // A message sent under a new key arrives. The first one, or a check of it, gets no answer.
+      if (sent.length > 1 && !clientMessageId) return true;
+      if (how === "merged into later text") hook.result.current.setDraft("later");
+      onUncertain?.("first-input", () => void forgotten.push("first-input"));
+      return false;
+    },
+  });
+  const hook = await renderHook(() => useDesktopController(app, undefined, noop));
+  const write = (text: string) => act(async () => hook.result.current.setDraft(text));
+  const send = () =>
+    act(async () => {
+      hook.result.current.send();
+      await flushMicrotasks();
+    });
+  const giveUp = () =>
+    workbenchElements(hook.result.current.chatControls).find(
+      (element) => element.type === "button" && element.props.children === "放弃核对，保留为草稿",
+    );
+  try {
+    await write("first");
+    await send();
+    if (how !== "merged into later text")
+      expect([hook.result.current.uncertain, giveUp(), forgotten]).toEqual([true, undefined, []]);
+    if (how === "given up after a check") await send();
+    if (how === "given up after its text was cleared") await write("");
+    if (how.startsWith("given up")) {
+      await act(async () => giveUp()!.props.onClick());
+      expect(hook.result.current.error).toContain("可能会重复");
+    }
+    if (how === "replaced by changed text") {
+      await write("first, changed");
+      await send();
+    }
+    if (how === "found in the conversation") {
+      const row = { kind: "user", id: "row", text: "first", clientMessageId: "first-input" };
+      app = { ...app, chat: { ...app.chat, items: [row as never] } };
+      await hook.rerender();
+    }
+    expect([hook.result.current.uncertain, giveUp(), forgotten]).toEqual([
+      false,
+      undefined,
+      ["first-input"],
+    ]);
+    await write("next");
+    await send();
+    expect(sent).toEqual(
+      how === "given up after a check"
+        ? [undefined, "first-input", undefined]
+        : how === "replaced by changed text"
+          ? [undefined, undefined, undefined]
+          : [undefined, undefined],
+    );
+  } finally {
+    await hook.unmount();
+  }
+});
+
 test("the mobile model trigger preserves the saved unavailable model identity", () => {
   const html = renderToStaticMarkup(
     <DesktopModelPicker

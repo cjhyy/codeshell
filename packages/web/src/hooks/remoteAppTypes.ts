@@ -158,8 +158,9 @@ export interface RemoteApp {
     expectedDraftKey?: string;
     expectedRoomId?: string;
     /** The frame reached the socket but neither acceptance nor rejection
-     *  arrived (lost connection or timeout): the host may have run it. */
-    onUncertain?: (clientMessageId: string) => void;
+     *  arrived (lost connection or timeout): the host may have run it.
+     *  A room may never be able to tell. `forget` ends its wait for an answer. */
+    onUncertain?: (clientMessageId: string, forget?: () => void) => void;
     checkOnly?: boolean;
     onRetryable?: (clientMessageId: string) => void;
     /** The user sends again, under the original key, after the Host answered it has no record of it. */
