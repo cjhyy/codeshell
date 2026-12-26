@@ -10,7 +10,11 @@ import {
   scanSkills,
   userHome,
 } from "@cjhyy/code-shell-core";
-import { computeEffectiveDisabledLists, getMergedCatalog } from "@cjhyy/code-shell-core/internal";
+import {
+  computeEffectiveDisabledLists,
+  getMergedCatalog,
+  isProjectTrusted,
+} from "@cjhyy/code-shell-core/internal";
 import { withModelTraceContext } from "@cjhyy/code-shell-core/internal";
 
 import { probeConfiguredModel } from "@cjhyy/code-shell-host";
@@ -643,6 +647,10 @@ export function createHubConfiguration(options: HubConfigurationOptions) {
           throw new HubConfigurationError(405, "method not allowed");
         const input = await readJson(req);
         await authorize(req);
+        // An edit is worked out from the settings in effect, which leave out what
+        // an untrusted project's own file holds; saving it would drop that part.
+        if (!options.userScope && !isProjectTrusted(cwd))
+          throw new HubConfigurationError(409, "请先在电脑上信任这个项目，再修改它的设置。");
         const write = async () => {
           await authorize(req);
           update(input);

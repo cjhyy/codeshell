@@ -472,7 +472,8 @@ project binds it** — there is no global baseline to inherit:
 
 - `panelAppBindings` is the project-owned list of bound app IDs and the
   canonical source of truth. Only an app in this list contributes panel UI,
-  Agent tools, bundled Skills, or project-scoped storage.
+  Agent tools, bundled Skills, or project-scoped storage. On Desktop the list
+  takes effect, and can be changed, once the user trusts the project.
 - `panelAppOverrides` is legacy. It is still read so projects that opted in
   before `panelAppBindings` existed keep their app (`on` counts as a binding,
   `off` removes one), but every new write clears the entry.

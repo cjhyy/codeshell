@@ -21,6 +21,7 @@ import { isAbsolute, join, resolve } from "node:path";
 import type { ToolDefinition } from "../../types.js";
 import type { ToolContext } from "../context.js";
 import { SettingsManager } from "../../settings/manager.js";
+import { isProjectTrusted } from "../../settings/project-trust.js";
 import { notificationQueue } from "./agent-notifications.js";
 import { backgroundJobRegistry, type BackgroundJobOutcome } from "./background-jobs.js";
 import { logger } from "../../logging/logger.js";
@@ -165,17 +166,19 @@ const AVAIL_TTL_MS = 1000;
 export function isGenerateVideoAvailable(
   cwd: string = process.cwd(),
   nowMs: number = Date.now(),
+  projectTrusted?: boolean,
 ): boolean {
   if (injectedProvider) return true;
-  const hit = availCache.get(cwd);
+  const key = `${isProjectTrusted(cwd, projectTrusted)}\0${cwd}`;
+  const hit = availCache.get(key);
   if (hit && nowMs - hit.at < AVAIL_TTL_MS) return hit.value;
   let value = false;
   try {
-    value = resolveVideoProvider(cwd) !== null;
+    value = resolveVideoProvider(cwd, undefined, projectTrusted) !== null;
   } catch {
     value = false;
   }
-  availCache.set(cwd, { at: nowMs, value });
+  availCache.set(key, { at: nowMs, value });
   return value;
 }
 
@@ -185,9 +188,10 @@ export function isGenerateVideoAvailable(
  */
 export function listConfiguredVideoProviders(
   cwd: string = process.cwd(),
+  projectTrusted?: boolean,
 ): Array<{ id?: string; kind: string; catalogId?: string }> {
   try {
-    const settings = new SettingsManager(cwd, "full").get();
+    const settings = new SettingsManager(cwd, "full", projectTrusted).get();
     // Canonical videoGen.providers[] first (TODO 7.1) — but only kinds that
     // have a wired adapter (VIDEO_PROVIDER_KINDS); a configured-but-unadapted
     // entry isn't usable yet.
@@ -211,8 +215,8 @@ export function listConfiguredVideoProviders(
 }
 
 /** Dynamic GenerateVideo description naming configured providers (TODO 7.1). */
-export function generateVideoToolDefFor(cwd: string): ToolDefinition {
-  const providers = listConfiguredVideoProviders(cwd);
+export function generateVideoToolDefFor(cwd: string, projectTrusted?: boolean): ToolDefinition {
+  const providers = listConfiguredVideoProviders(cwd, projectTrusted);
   if (providers.length === 0) return generateVideoToolDef;
   const names = providers.map((p) => p.id ?? p.kind).join(", ");
   const catalog = getMergedCatalog();
@@ -238,8 +242,12 @@ interface ResolvedVideoProvider {
   defaultModel?: string;
 }
 
-function resolveVideoProvider(cwd: string, preferKind?: string): ResolvedVideoProvider | null {
-  const settings = new SettingsManager(cwd, "full").get();
+function resolveVideoProvider(
+  cwd: string,
+  preferKind?: string,
+  projectTrusted?: boolean,
+): ResolvedVideoProvider | null {
+  const settings = new SettingsManager(cwd, "full", projectTrusted).get();
 
   // 0. Unified store (统一模型接入方案): modelConnections (tag=video) +
   // credentials, taking precedence over legacy videoGen.providers[].
@@ -364,7 +372,7 @@ export async function generateVideoTool(
     kind = injectedProvider.kind;
     creds = { baseUrl: "test", apiKey: "test" };
   } else {
-    const resolved = resolveVideoProvider(cwd, preferKind);
+    const resolved = resolveVideoProvider(cwd, preferKind, ctx?.projectTrusted);
     if (!resolved) {
       return preferKind
         ? `Error: no video provider of kind "${preferKind}" available. Configure it (with an apiKey) in settings.`

@@ -2,6 +2,7 @@ import type { StateStorage } from "@cjhyy/code-shell-core/internal/storage";
 import { realpathSync } from "node:fs";
 import { join } from "node:path";
 import { codeShellHome } from "@cjhyy/code-shell-core";
+import { isProjectTrusted } from "@cjhyy/code-shell-core/internal";
 import { unassignedSessionProject } from "@cjhyy/code-shell-core/session-v2";
 import {
   directoryModels,
@@ -75,7 +76,11 @@ export function desktopDirectoryAuthority(
       defaultsByRoot.get(mainRoot) ??
       sessionSettingDefaults(candidate, {
         user: () => settingsFileLayer(join(codeShellHome(), "settings.json")),
-        project: (path) => settingsFileLayer(join(path, ".code-shell", "settings.json")),
+        // As a turn is admitted: an untrusted project's file supplies no defaults.
+        project: (path) =>
+          isProjectTrusted(path)
+            ? settingsFileLayer(join(path, ".code-shell", "settings.json"))
+            : {},
       });
     defaultsByRoot.set(mainRoot, defaults);
     const keys = [model, candidate.model, defaults.user?.model, defaults.project?.model];

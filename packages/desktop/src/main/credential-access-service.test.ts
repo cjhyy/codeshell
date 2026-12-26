@@ -4,9 +4,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   CredentialStore,
+  Engine,
   createInProcessTransport,
   createIpcCredentialAccess,
   PlaintextCipher,
+  setDefaultCredentialAccess,
   setDefaultCredentialCipher,
   type EncryptionCipher,
 } from "@cjhyy/code-shell-core";
@@ -304,6 +306,38 @@ describe("desktop credential access service", () => {
     const metadata = entry.full.find((credential) => credential.id === "service-link");
     expect(metadata?.exposeAsEnv).toBe("SERVICE_LINK");
     expect(entry.envFull).toEqual({ SERVICE_LINK: "single-value-link-secret" });
+  });
+
+  test("a worker takes the project's exposed variables from the snapshot once it is trusted", async () => {
+    const store = new CredentialStore(cwd);
+    for (const scope of ["user", "project"] as const)
+      store.save(scope, {
+        id: scope,
+        type: "token",
+        label: scope,
+        secret: `fixture-${scope}-value`,
+        exposeAsEnv: `${scope.toUpperCase()}_VALUE`,
+      });
+    const [main, worker] = createInProcessTransport();
+    setDefaultCredentialAccess(createIpcCredentialAccess(worker));
+    try {
+      const params = await buildCredentialSnapshot([cwd], 12, true);
+      main.send({ jsonrpc: "2.0", method: "desktop/credentialSnapshot", params: { ...params } });
+      const shellEnv = (projectTrusted: boolean) =>
+        new Engine({
+          llm: { provider: "openai", model: "test", apiKey: "test" },
+          cwd,
+          settingsScope: "full",
+          projectTrusted,
+        }).buildToolContext().shellEnv;
+      expect(shellEnv(false)).toEqual({ USER_VALUE: "fixture-user-value" });
+      expect(shellEnv(true)).toEqual({
+        USER_VALUE: "fixture-user-value",
+        PROJECT_VALUE: "fixture-project-value",
+      });
+    } finally {
+      setDefaultCredentialAccess(null);
+    }
   });
 
   test("LinkAction purpose resolves only an owned local Link credential", () => {

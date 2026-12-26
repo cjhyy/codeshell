@@ -369,7 +369,6 @@ export function handleQueueFollowUpRequest(
     host.transport.send(createResponse(req.id, { accepted: false }));
     return;
   }
-  const owner = session.engine;
   const continuation = session.captureFollowUpOptions(
     expectedQueueRevision ? expectedClientMessageId : undefined,
   );
@@ -380,11 +379,7 @@ export function handleQueueFollowUpRequest(
     echoDisplayTextOnStart: true,
     trigger: "user",
     assertCanStart: () => {
-      if (
-        manager?.get(sessionId) !== session ||
-        manager.isUnavailable(sessionId) ||
-        session.engine !== owner
-      )
+      if (manager?.get(sessionId) !== session || manager.isUnavailable(sessionId))
         throw Error("The original follow-up Session is unavailable");
       continuation.assertCanStart?.();
     },

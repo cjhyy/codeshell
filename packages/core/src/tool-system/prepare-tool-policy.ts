@@ -79,6 +79,7 @@ export function prepareToolPolicySnapshot(
       rewrite ? rewrite(definition, options.visibility) : definition,
       options.agentDefinitions,
       options.visibility.cwd,
+      options.visibility.projectTrusted,
     );
   }
   // Schemas are JSON protocol data. Detach nested objects and omit optional

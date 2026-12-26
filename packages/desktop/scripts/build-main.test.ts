@@ -172,3 +172,22 @@ test("the shared main build delivers the worker Link and Cua proxy entries with 
     await rm(root, { recursive: true, force: true });
   }
 }, 20_000);
+
+test("every main entry that reads settings applies the user's project trust", async () => {
+  const entries = Object.entries(desktopMainBuildOptions().entryPoints as Record<string, string>);
+  const unregistered: string[] = [];
+  for (const [name, path] of entries) {
+    const source = await readFile(path, "utf8");
+    if (!source.includes("registerProjectSettingsTrust();")) unregistered.push(name);
+  }
+  // None of these reads a project's settings. An entry that starts to must register.
+  expect(unregistered.sort()).toEqual([
+    "cua-activity-proxy",
+    // Shares the agent worker with the coding module, which registers.
+    "link-provider-module",
+    "output-lane-worker",
+    "quick-chat-snapshot-worker",
+    "session-index-maintenance",
+    "storage-reader",
+  ]);
+});

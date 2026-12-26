@@ -26,6 +26,7 @@ import {
   previewInstalledPanelAppUpdate,
   panelAppPackageDir,
 } from "@cjhyy/code-shell-core";
+import { setProjectTrustResolver } from "@cjhyy/code-shell-core/internal";
 import { createPanelManagement } from "./management.js";
 import { PanelBackgroundService } from "./background-services.js";
 
@@ -1148,5 +1149,33 @@ describe("shared Web panel management with the real Core installer", () => {
     });
     await api.remove(owner, app.id, app.revision);
     expect((await api.snapshot()).panels).toEqual([]);
+  });
+
+  test("an untrusted project enables no panel, and still updates and removes what is installed", async () => {
+    const api = service({ projectPackages: true });
+    const project = join(cwd, ".code-shell/settings.json");
+    await api.install(owner, (await api.preview(owner, input)).reviewToken);
+    const stored = readFileSync(project, "utf8");
+    try {
+      setProjectTrustResolver(() => false);
+      const current = (await api.snapshot()).panels[0]!;
+      expect(current).toMatchObject({ bound: false, enabled: false });
+      await expect(api.binding(owner, current.id, true, current.revision)).rejects.toMatchObject({
+        code: "untrusted_project",
+      });
+
+      writePanel("2.0.0");
+      const update = await api.previewUpdate(owner, current.id, current.revision);
+      await api.install(owner, update.reviewToken);
+      const updated = (await api.snapshot()).panels[0]!;
+      expect(updated).toMatchObject({ version: "2.0.0", bound: false });
+      expect(readFileSync(project, "utf8")).toBe(stored);
+
+      await api.remove(owner, updated.id, updated.revision);
+      expect((await api.snapshot()).panels).toEqual([]);
+      expect(JSON.parse(readFileSync(project, "utf8")).panelAppBindings).toEqual([]);
+    } finally {
+      setProjectTrustResolver(null);
+    }
   });
 });

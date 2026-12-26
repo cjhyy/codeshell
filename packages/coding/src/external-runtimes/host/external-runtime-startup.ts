@@ -466,6 +466,7 @@ export abstract class ExternalRuntimeStartup extends ExternalRuntimeSessionOwner
           cwd: request.cwd,
           sessionId: request.sessionId,
           settingsScope: "full",
+          projectTrusted,
           panels: contextOverrides.panels,
           browser: contextOverrides.browser,
           injectCredentialToBrowser: contextOverrides.injectCredentialToBrowser,
