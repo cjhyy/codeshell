@@ -173,9 +173,8 @@ export interface CreateSessionToolHostOptions {
   /**
    * Whether the project at `cwd` has been trusted by the user.
    *
-   * **Required, and there is no default** — `permissions` is the first entry in
-   * `DANGEROUS_PROJECT_FIELDS`, so an untrusted project's
-   * `settings.permissions.rules` are stripped precisely to stop a cloned repo
+   * **Required, and there is no default** — an untrusted project's
+   * `settings.permissions.rules` are withheld precisely to stop a cloned repo
    * self-authorizing. Every protocol-layer caller resolves this explicitly and
    * defaults it to `false`; an optional field defaulting to "trusted" here would
    * let a hostile repo grant an external runtime tools the user never trusted,
@@ -368,6 +367,7 @@ export function createSessionToolHost(options: CreateSessionToolHostOptions): Se
     ...options.contextOverrides,
     sessionId: options.businessSessionId,
     settingsScope: options.settingsScope ?? "project",
+    projectTrusted: options.projectTrusted,
     externalRuntime: true,
     get modelSupportsVision() {
       return options.getModelSupportsVision?.() ?? options.modelSupportsVision;
@@ -382,6 +382,7 @@ export function createSessionToolHost(options: CreateSessionToolHostOptions): Se
     pathAccess: options.pathAccess ?? "default",
     toolVisibility: buildToolVisibility({
       ...options.visibility,
+      projectTrusted: options.projectTrusted,
       contextStrategy: undefined,
       configuredMcpHost: configuredMcp !== undefined,
       hasBrowserAutomation:
@@ -461,6 +462,7 @@ export function createSessionToolHost(options: CreateSessionToolHostOptions): Se
       cwd: options.cwd,
       sessionId: options.businessSessionId,
       settingsScope: options.settingsScope ?? "project",
+      projectTrusted: options.projectTrusted,
       host: options.visibility.host,
       isSubAgent: options.visibility.isSubAgent,
       contextStrategy: undefined,

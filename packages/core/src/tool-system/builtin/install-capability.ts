@@ -186,7 +186,11 @@ export interface InstallCapabilityDeps {
   invalidateSkillCache: typeof invalidateSkillCache;
   listInstalled: typeof listInstalled;
   listPluginMcpTrust: typeof listPluginMcpTrust;
-  makeSettingsManager: (cwd: string, scope: "full" | "project") => SettingsManager;
+  makeSettingsManager: (
+    cwd: string,
+    scope: "full" | "project",
+    projectTrusted?: boolean,
+  ) => SettingsManager;
   previewMarketplacePlugin: (
     plugin: string,
     marketplace: string,
@@ -247,7 +251,8 @@ const defaultDeps: InstallCapabilityDeps = {
   invalidateSkillCache,
   listInstalled,
   listPluginMcpTrust,
-  makeSettingsManager: (cwd, scope) => new SettingsManager(cwd, scope),
+  makeSettingsManager: (cwd, scope, projectTrusted) =>
+    new SettingsManager(cwd, scope, projectTrusted),
   previewMarketplacePlugin,
   refreshMarketplace,
   resolveExecutable,
@@ -493,7 +498,11 @@ function listMarketplacePlugins(ctx: ToolContext | undefined, deps: InstallCapab
   const installed = deps.listInstalled();
   if (installed.length === 0) return "No marketplace plugins are installed.";
   const cwd = ctx?.cwd ?? process.cwd();
-  const manager = deps.makeSettingsManager(cwd, ctx?.settingsScope === "full" ? "full" : "project");
+  const manager = deps.makeSettingsManager(
+    cwd,
+    ctx?.settingsScope === "full" ? "full" : "project",
+    ctx?.projectTrusted,
+  );
   const disabled = new Set(deps.computeEffectiveDisabledLists(manager, cwd).disabledPlugins);
   return [
     `Installed plugins (${installed.length}):`,
@@ -954,7 +963,7 @@ async function installMcpServer(
   const built = buildMcpConfig(args);
   if (!built.ok) return `Error: ${built.error}`;
 
-  const manager = deps.makeSettingsManager(cwd, scope === "user" ? "full" : "project");
+  const manager = mcpSettings(deps, cwd, scope);
   const current = manager.getForScope(scope, cwd) as {
     mcpServers?: Record<string, unknown>;
   };
@@ -992,6 +1001,15 @@ function mcpScope(
   if (args.scope === "local") return { ok: true, scope: "local" };
   if (args.scope === "user") return { ok: true, scope: "user" };
   return { ok: false, error: "MCP `scope` must be `local`, `project`, or `user`." };
+}
+
+/** MCP management shows and edits the settings files themselves, in effect or not. */
+function mcpSettings(
+  deps: InstallCapabilityDeps,
+  cwd: string,
+  scope: "local" | "project" | "user",
+): SettingsManager {
+  return deps.makeSettingsManager(cwd, scope === "user" ? "full" : "project", true);
 }
 
 function readScopedMcpServers(
@@ -1087,7 +1105,7 @@ function mcpDetailLines(
 function listMcpServers(ctx: ToolContext | undefined, deps: InstallCapabilityDeps): string {
   const cwd = ctx?.cwd ?? process.cwd();
   const full = ctx?.settingsScope === "full";
-  const manager = deps.makeSettingsManager(cwd, full ? "full" : "project");
+  const manager = mcpSettings(deps, cwd, full ? "user" : "project");
   const scopes: Array<"local" | "project" | "user"> = full
     ? ["local", "project", "user"]
     : ["local", "project"];
@@ -1120,7 +1138,7 @@ function inspectMcpServer(
   if (resolved.scope === "user" && ctx?.settingsScope !== "full") {
     return "Error: this host isolates user settings; user MCP configuration is unavailable.";
   }
-  const manager = deps.makeSettingsManager(cwd, resolved.scope === "user" ? "full" : "project");
+  const manager = mcpSettings(deps, cwd, resolved.scope);
   const config = readScopedMcpServers(manager, resolved.scope, cwd)[name];
   if (!config) return `Error: MCP server "${name}" does not exist at ${resolved.scope} scope.`;
   return mcpDetailLines(name, resolved.scope, config).join("\n");
@@ -1151,7 +1169,7 @@ async function mutateMcpServer(
   if (resolved.scope === "user" && ctx?.settingsScope !== "full") {
     return "Error: this host isolates user settings; use local or project scope.";
   }
-  const manager = deps.makeSettingsManager(cwd, resolved.scope === "user" ? "full" : "project");
+  const manager = mcpSettings(deps, cwd, resolved.scope);
   const servers = readScopedMcpServers(manager, resolved.scope, cwd);
   const existing = servers[name];
   if (!existing) {

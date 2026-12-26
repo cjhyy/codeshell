@@ -30,6 +30,7 @@ import {
 import type { ToolDefinition } from "../../types.js";
 import type { ToolContext } from "../context.js";
 import { SettingsManager } from "../../settings/manager.js";
+import { isProjectTrusted } from "../../settings/project-trust.js";
 import {
   getImageProvider,
   DEFAULT_IMAGE_MODEL,
@@ -183,8 +184,12 @@ interface ResolvedImageProvider {
  * Returns null when nothing usable is configured (or the requested one lacks
  * a key / has no adapter).
  */
-function resolveImageProvider(cwd: string, prefer?: string): ResolvedImageProvider | null {
-  const settings = new SettingsManager(cwd, "full").get();
+function resolveImageProvider(
+  cwd: string,
+  prefer?: string,
+  projectTrusted?: boolean,
+): ResolvedImageProvider | null {
+  const settings = new SettingsManager(cwd, "full", projectTrusted).get();
 
   // 0. Unified store (统一模型接入方案): modelConnections (tag=image) +
   // credentials. Takes precedence over the legacy imageGen.providers[] so the
@@ -281,9 +286,10 @@ const AVAIL_TTL_MS = 1000;
  */
 export function listConfiguredImageProviders(
   cwd: string = process.cwd(),
+  projectTrusted?: boolean,
 ): Array<{ id?: string; kind: string; catalogId?: string }> {
   try {
-    const settings = new SettingsManager(cwd, "full").get();
+    const settings = new SettingsManager(cwd, "full", projectTrusted).get();
     const imageGen = (settings as { imageGen?: { providers?: GenInstance[] } }).imageGen;
     if (imageGen?.providers?.length) {
       const list = imageGen.providers;
@@ -313,8 +319,8 @@ export function listConfiguredImageProviders(
  * values are valid (TODO 7.1). Falls back to the static description when none
  * are configured (the guard hides the tool in that case anyway).
  */
-export function generateImageToolDefFor(cwd: string): ToolDefinition {
-  const providers = listConfiguredImageProviders(cwd);
+export function generateImageToolDefFor(cwd: string, projectTrusted?: boolean): ToolDefinition {
+  const providers = listConfiguredImageProviders(cwd, projectTrusted);
   if (providers.length === 0) return generateImageToolDef;
   const names = providers.map((p) => p.id ?? p.kind).join(", ");
   // Per-instance params hints from the catalog (paramsDoc) — so the model knows
@@ -339,16 +345,18 @@ export function generateImageToolDefFor(cwd: string): ToolDefinition {
 export function isGenerateImageAvailable(
   cwd: string = process.cwd(),
   nowMs: number = Date.now(),
+  projectTrusted?: boolean,
 ): boolean {
-  const hit = availCache.get(cwd);
+  const key = `${isProjectTrusted(cwd, projectTrusted)}\0${cwd}`;
+  const hit = availCache.get(key);
   if (hit && nowMs - hit.at < AVAIL_TTL_MS) return hit.value;
   let value = false;
   try {
-    value = resolveImageProvider(cwd) !== null;
+    value = resolveImageProvider(cwd, undefined, projectTrusted) !== null;
   } catch {
     value = false;
   }
-  availCache.set(cwd, { at: nowMs, value });
+  availCache.set(key, { at: nowMs, value });
   return value;
 }
 
@@ -421,7 +429,7 @@ export async function generateImageTool(
     if (!loaded.ok) return `Error: ${loaded.error}`;
     inputImages = loaded.images;
   }
-  const resolved = resolveImageProvider(cwd, preferKind);
+  const resolved = resolveImageProvider(cwd, preferKind, ctx?.projectTrusted);
   if (!resolved) {
     return preferKind
       ? `Error: no image provider "${preferKind}" is available (unknown id/kind, or it has no API key). Configure it in your code-shell settings, or omit \`provider\` to use the default.`

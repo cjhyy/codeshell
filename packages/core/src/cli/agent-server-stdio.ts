@@ -53,7 +53,8 @@ import { createNotification, Methods } from "../protocol/types.js";
 import { setCronChangedSink, setCronCreateAuthority } from "../tool-system/builtin/cron.js";
 import { setModelCatalogChangedSink } from "../tool-system/builtin/edit-model-catalog.js";
 import { setCapabilityChangedSink } from "../tool-system/builtin/install-capability.js";
-import { SettingsManager } from "../settings/manager.js";
+import { noRepoDir, SettingsManager } from "../settings/manager.js";
+import { isProjectTrusted, setProjectTrustResolver } from "../settings/project-trust.js";
 import { personalizationFrom } from "../settings/personalization.js";
 import { MCPManager } from "../tool-system/mcp-manager.js";
 import { mergePluginMcpServers } from "../plugins/installer/loadPluginMcp.js";
@@ -122,6 +123,10 @@ const operationBatchEnabled = process.env.CODE_SHELL_OPERATION_BATCH_ACCESS === 
 const operationLedger =
   process.env.CODE_SHELL_PRIVATE_LEDGER === "host" ? childOperationLedger() : undefined;
 const workspaceBridgeEnabled = hasWorkspaceHostBridge(process.env);
+// Trust no project until that Host's module supplies the user's decisions. A
+// worker started for one untrusted project gets none.
+if (workspaceBridgeEnabled || process.env.CODE_SHELL_UNTRUSTED_PROJECT === "1")
+  setProjectTrustResolver(() => false);
 let operationBatchClient: ReturnType<typeof createDesktopOperationBatchAuthorityClient> | undefined;
 const documentRuntimeRoot = process.env.CODE_SHELL_DOCUMENT_RUNTIME_ROOT;
 const documentParserExecutable = documentRuntimeRoot
@@ -185,6 +190,7 @@ const notificationPersistence = {
 // Desktop is a host application: read the full disk hierarchy (incl. the
 // user's ~/.code-shell). The SDK default 'project' would skip user config.
 const settingsManager = new SettingsManager(cwd, "full");
+const bootTrusted = isProjectTrusted(cwd);
 // Bootstrap load must NOT crash the worker on a schema-invalid (but JSON-valid)
 // settings file: a hand-edited settings.json with e.g. `permissions.defaultMode:
 // "ask"` or `env.FOO: 123` makes SettingsSchema.parse throw a ZodError at module
@@ -287,14 +293,24 @@ const runtime = new EngineRuntime({
 // sessions is a separate, heavier push mechanism, intentionally out of scope.)
 // Best-effort: if a freshly-edited settings.json is malformed, fall back to the
 // last-known-good bootstrap snapshot rather than failing to create a session.
-function freshSettings(sessionCwd = cwd): typeof settings {
-  // A project read must never fall back to a different project's settings.
-  if (sessionCwd !== cwd) return new SettingsManager(sessionCwd, "full").load();
+function freshSettings(sessionCwd = cwd, projectTrusted?: boolean): typeof settings {
+  const trusted = isProjectTrusted(cwd, projectTrusted);
+  // A project read must never fall back to a different project's settings, nor
+  // to its own from under another trust decision.
+  if (sessionCwd !== cwd || trusted !== bootTrusted || trusted !== isProjectTrusted(cwd))
+    return sessionSettings(sessionCwd, projectTrusted).load();
   try {
     return settingsManager.load();
   } catch {
     return settings;
   }
+}
+
+/** Honours the run's own trust decision. Runs without a project state `false`
+ * too, but their directory holds the user's settings, MCP servers included. */
+function sessionSettings(sessionCwd: string, projectTrusted?: boolean): SettingsManager {
+  const stated = sessionCwd === noRepoDir() ? undefined : projectTrusted;
+  return new SettingsManager(sessionCwd, "full", stated);
 }
 
 const residentPluginEngines = new Set<Engine>();
@@ -333,8 +349,8 @@ const chatManager = new ChatSessionManager({
     // .code-shell), keeping user-global settings while picking up the correct
     // project overlay. A failed project read cannot inherit another project's
     // bootstrap snapshot.
-    const sessionSettingsManager = new SettingsManager(sessionCwd, "full");
-    const live = freshSettings(sessionCwd);
+    const sessionSettingsManager = sessionSettings(sessionCwd, slice.projectTrusted);
+    const live = freshSettings(sessionCwd, slice.projectTrusted);
     // Fold project capabilityOverrides over the global disabledPlugins before
     // the MCP merge — a plugin force-enabled in 能力总览 (project "on") must
     // contribute its MCP servers even while globally disabled, and vice versa.
@@ -390,8 +406,8 @@ const chatManager = new ChatSessionManager({
       // on the next session without a worker restart.
       permissionMode: slice.permissionMode,
       // Workspace trust for this project (asserted by desktop main's
-      // trust-store, threaded via RunParams). When false, core strips the
-      // project's dangerous .code-shell settings (permissions/env/hooks/…).
+      // trust-store, threaded via RunParams). When false, core withholds the
+      // project's own .code-shell settings.
       projectTrusted: slice.projectTrusted,
       ...resolveSessionAgentConfig(slice, live),
       // Personalization + instruction compat come from disk settings only

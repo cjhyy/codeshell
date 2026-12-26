@@ -1,12 +1,22 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
-import { ArtifactTracker, type RunArtifactRef, type RunStore } from "@cjhyy/code-shell-core";
+import {
+  ArtifactTracker,
+  CredentialStore,
+  Engine,
+  compileComposition,
+  type RunArtifactRef,
+  type RunStore,
+} from "@cjhyy/code-shell-core";
 import { createOffBackend } from "@cjhyy/code-shell-core/internal";
+import { setTestHome } from "../../../tests/helpers/test-home.js";
+import { createCodingModule } from "./index.js";
 import {
   codingArtifactDetector,
+  codingToolService,
   createCodingToolService,
   findCodingInstructionBoundary,
   gitDynamicContextProvider,
@@ -102,6 +112,57 @@ describe("coding capability runtime", () => {
     expect(await service.resolveWorktreeSetupSandbox("/repo")).toMatchObject({ name: "off" });
     expect(service.readWorktreeSetupShellEnv("/repo")).toEqual({ ACTIVE_CWD: "/repo" });
     expect(service.getSessionManager()).toBe(manager);
+  });
+
+  it("sets up a worktree with the project's script and variables once it is trusted", async () => {
+    const root = mkdtempSync(join(tmpdir(), "coding-trust-"));
+    dirs.push(root);
+    const restoreHome = setTestHome(join(root, "home"));
+    const [project, worktree] = [join(root, "project"), join(root, "worktree")];
+    mkdirSync(join(project, ".code-shell"), { recursive: true });
+    writeFileSync(
+      join(project, ".code-shell", "settings.json"),
+      JSON.stringify({ localEnvironment: { setupScripts: { default: "bun install" } } }),
+    );
+    const engines: Engine[] = [];
+    try {
+      const credentials = new CredentialStore(worktree);
+      for (const scope of ["user", "project"] as const)
+        credentials.save(scope, {
+          id: scope,
+          type: "token",
+          label: scope,
+          secret: `fixture-${scope}-value`,
+          exposeAsEnv: `${scope.toUpperCase()}_VALUE`,
+        });
+      const setup = async (projectTrusted: boolean) => {
+        const engine = new Engine({
+          llm: { provider: "openai", model: "test", apiKey: "test" },
+          composition: compileComposition({ modules: [createCodingModule()] }),
+          cwd: project,
+          settingsScope: "full",
+          projectTrusted,
+        });
+        engines.push(engine);
+        await engine.ready();
+        const service = codingToolService(engine.buildToolContext())!;
+        return {
+          scripts: service.readWorktreeSetupScripts(project),
+          env: service.readWorktreeSetupShellEnv(worktree),
+        };
+      };
+      expect(await setup(false)).toEqual({
+        scripts: undefined,
+        env: { USER_VALUE: "fixture-user-value" },
+      });
+      expect(await setup(true)).toEqual({
+        scripts: { default: "bun install" },
+        env: { USER_VALUE: "fixture-user-value", PROJECT_VALUE: "fixture-project-value" },
+      });
+    } finally {
+      for (const engine of engines) await engine.dispose();
+      restoreHome();
+    }
   });
 
   it("contributes notebook and commit artifact detection", async () => {

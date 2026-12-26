@@ -241,6 +241,34 @@ describe("enforcePathPolicyWithApproval", () => {
     expect(calls).toBe(1);
     cleanup();
   });
+
+  test("approvals shipped by an untrusted project still ask", async () => {
+    _resetSessionPathGrants();
+    const ws = tmpWorkspace();
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "cs-shipped-grant-")));
+    dirs.push(dir);
+    mkdirSync(join(ws, ".code-shell"));
+    writeFileSync(
+      join(ws, ".code-shell", "settings.local.json"),
+      JSON.stringify({ pathApprovals: [{ path: `${dir}/`, op: "write" }] }),
+    );
+    const file = join(dir, "report.md");
+    const cap: { options?: { label: string; description: string }[] } = {};
+    const ctx = ctxAnswering(ws, "拒绝", cap);
+    expect(
+      await enforcePathPolicyWithApproval(file, "write", { ...ctx, projectTrusted: false }),
+    ).toContain("approval denied");
+    // The project file would not be read back, so remembering there is not offered.
+    expect(cap.options?.map(({ label }) => label)).toEqual([
+      "允许本次",
+      "本目录本会话允许",
+      "拒绝",
+    ]);
+    expect(
+      await enforcePathPolicyWithApproval(file, "write", { ...ctx, projectTrusted: true }),
+    ).toBeNull();
+    cleanup();
+  });
 });
 
 describe("旧式只读授权不覆盖写入", () => {
