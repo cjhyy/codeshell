@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type {
   BrowserBridge,
+  BrowserCallLifetime,
   BrowserInspectOptions,
   BrowserWaitCondition,
 } from "../tool-system/browser-bridge.js";
@@ -43,6 +44,8 @@ const browserActionRequest = z.strictObject({
   ]),
   /** Tool call shown next to the action. Display only, so an oversized id is dropped, not refused. */
   activityId: z.string().max(256).optional().catch(undefined),
+  /** Epoch milliseconds after which nobody awaits the action, so it must not start or send input. */
+  expiresAt: z.number().optional(),
   ref: z.string().optional(),
   text: z.string().optional(),
   url: z.string().optional(),
@@ -98,22 +101,39 @@ export function parseBrowserActionRequest(
   return { invalid: [issue?.path.join("."), issue?.message].filter(Boolean).join(": ") };
 }
 
-/** Encode the BrowserBridge contract over a host-owned, target-scoped transport. */
+/** For an action whose tool call sets no limit of its own. */
+const DEFAULT_ACTION_MS = 5 * 60_000;
+
+/**
+ * Encode the BrowserBridge contract over a host-owned, target-scoped transport.
+ * When the signal aborts, `send` must tell the host that nobody awaits the action.
+ */
 export function browserActionBridge(
-  send: <T>(request: BrowserActionRequest) => Promise<T>,
+  send: <T>(request: BrowserActionRequest, signal?: AbortSignal) => Promise<T>,
   activityId?: string,
   options?: { schedulerOwnsHandoff: true },
+  lifetime?: BrowserCallLifetime,
 ): BrowserBridge {
-  const call = <T>(request: BrowserActionRequest) =>
+  /** For a handoff or download, which is followed after the tool call that started it. */
+  const follow = <T>(request: BrowserActionRequest) =>
     send<T>(activityId ? { ...request, activityId } : request);
+  const call = <T>(request: BrowserActionRequest) =>
+    send<T>(
+      {
+        ...request,
+        ...(activityId && { activityId }),
+        expiresAt: lifetime?.deadline?.() ?? Date.now() + DEFAULT_ACTION_MS,
+      },
+      lifetime?.signal,
+    );
   return {
-    forActivity: (id) => browserActionBridge(send, id, options),
+    forActivity: (id, lifetime) => browserActionBridge(send, id, options, lifetime),
     requestHumanTakeover: (takeoverId, reason) =>
       call({ action: "requestTakeover", takeoverId, reason }),
     takeoverStatus: options?.schedulerOwnsHandoff
       ? undefined
       : (takeoverId, timeoutMs, cancelTakeover) =>
-          call({ action: "takeoverStatus", takeoverId, timeoutMs, cancelTakeover }),
+          follow({ action: "takeoverStatus", takeoverId, timeoutMs, cancelTakeover }),
     resumeControl: () => call({ action: "resumeControl" }),
     inspect: (inspect) => call({ action: "inspect", inspect }),
     snapshot: () => call({ action: "snapshot" }),
@@ -123,7 +143,7 @@ export function browserActionBridge(
     download: (ref, downloadId) =>
       call({ action: "download", ref, ...(downloadId && { downloadId }) }),
     downloadStatus: (downloadId, timeoutMs, cancelDownload) =>
-      call({ action: "downloadStatus", downloadId, timeoutMs, cancelDownload }),
+      follow({ action: "downloadStatus", downloadId, timeoutMs, cancelDownload }),
     insertText: (ref, text) => call({ action: "insertText", ref, text }),
     navigate: (url, options) => call({ action: "navigate", url, ...options }),
     scroll: (dir, amount) => call({ action: "scroll", dir, amount }),

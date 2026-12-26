@@ -29,11 +29,15 @@ const host = new CronPeer(nodeCronPort(port), (method, input, signal) => {
         canReveal: false,
         // The scheduler holds its Engine at the next model boundary.
         bridge: browserActionBridge(
-          async <T>(request): Promise<T> => {
+          async <T>(request, callSignal): Promise<T> => {
             signal.throwIfAborted();
             if (handoff.blockedWithoutCard)
               throw new Error("Automation blocked awaiting human input");
-            const reply = await host.call<T>("browser/action", request, signal);
+            const reply = await host.call<T>(
+              "browser/action",
+              request,
+              callSignal ? AbortSignal.any([signal, callSignal]) : signal,
+            );
             handoff.observe(reply);
             return reply;
           },

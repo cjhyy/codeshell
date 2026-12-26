@@ -3,13 +3,21 @@ import { EventEmitter } from "node:events";
 import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { BrowserResult } from "@cjhyy/code-shell-core";
+import type { BrowserBridge, BrowserResult } from "@cjhyy/code-shell-core";
 import type { DownloadItem, WebContents } from "electron";
+import {
+  activateChildBrowserRuntime,
+  cancelBrowserRunForSession,
+  dispatchInteractiveBrowserRuntimeAction,
+  forgetBrowserRun,
+} from "../browser-runtime/dispatch.js";
+import type { BrowserRuntimeLike } from "../browser-runtime/runtime.js";
 import {
   releaseBrowserDownloads,
   saveBrowserDownload,
   withBrowserDownloads,
 } from "./electron-download.js";
+import { BrowserRequestEnded, browserInputSignal } from "./input-control.js";
 
 const directories: string[] = [];
 afterEach(() => {
@@ -149,6 +157,81 @@ test("user cancellation and session deletion close only their own transfer or pe
   releaseBrowserDownloads("fixture-a");
   pending.send();
   expect(pending.item.path).toBe("");
+});
+
+test("a sent click's download is followed after its request ended; an unsent click has none", async () => {
+  const ended = new BrowserRequestEnded();
+  const sent = fixture();
+  const { pendingDownload } = await sent.begin(async () => sent.abort.abort(ended), false);
+  sent.send();
+  expect((await status(pendingDownload!)).download?.state).toBe("running");
+
+  const unsent = fixture();
+  const click = async () => {
+    unsent.abort.abort(ended);
+    unsent.abort.signal.throwIfAborted();
+  };
+  await expect(unsent.begin(click, false)).rejects.toBe(ended);
+  unsent.send();
+  expect(unsent.item.path).toBe("");
+
+  const stopped = fixture();
+  await stopped.begin(async () => stopped.abort.abort(new Error("stopped")), false);
+  stopped.send();
+  expect(stopped.item.path).toBe("");
+});
+
+test.each([
+  ["the Session's own tab", undefined],
+  ["a child task's tab", { sourceSessionId: "child", bindingId: "run-1" }],
+])("Stop gives up a download that has not begun, on %s", async (_tab, child) => {
+  const f = fixture();
+  const call = new AbortController();
+  const click = async () => {
+    // A stopped worker first withdraws the call, then reports the stop.
+    call.abort();
+    cancelBrowserRunForSession("session", runtime);
+  };
+  const bridge = {
+    click: () =>
+      saveBrowserDownload(
+        f.target as unknown as WebContents,
+        click,
+        browserInputSignal()!,
+        undefined,
+        false,
+        f.directory,
+      ),
+  } as unknown as BrowserBridge;
+  const runtime: BrowserRuntimeLike = {
+    acquire: async (options) => ({
+      ...options,
+      backendKind: "in-app",
+      canReveal: true,
+      bridge,
+      show: async () => {},
+      hide() {},
+      release() {},
+    }),
+    close() {},
+    closeAll() {},
+  };
+  if (child) activateChildBrowserRuntime("session", child);
+  try {
+    const request = { action: "click", ref: "e1" } as const;
+    await dispatchInteractiveBrowserRuntimeAction(
+      "session",
+      request,
+      runtime,
+      child,
+      undefined,
+      call.signal,
+    );
+    f.send();
+    expect(f.item.path).toBe("");
+  } finally {
+    forgetBrowserRun("session");
+  }
 });
 
 test("a delayed action cannot start a transfer after its session was removed", async () => {

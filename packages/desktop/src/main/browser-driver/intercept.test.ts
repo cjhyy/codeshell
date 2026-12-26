@@ -129,6 +129,38 @@ describe("parseBrowserActionLine", () => {
     ]);
   });
 
+  test("a request has the limits of its tool call; following a handoff or download does not", async () => {
+    const sent: unknown[] = [];
+    const bridge = browserActionBridge(
+      async <T>(request: BrowserActionRequest, signal?: AbortSignal) => {
+        sent.push([request.action, request.expiresAt, signal]);
+        return {} as T;
+      },
+    );
+    const { signal } = new AbortController();
+    const call = bridge.forActivity!("call-1", { signal, deadline: () => 1_000 });
+    await call.click("e1");
+    await call.requestHumanTakeover!("takeover-1", "login");
+    await call.takeoverStatus!("takeover-1", 8_000);
+    await call.downloadStatus!("download-1", 8_000);
+    expect(sent.splice(0)).toEqual([
+      ["click", 1_000, signal],
+      ["requestTakeover", 1_000, signal],
+      ["takeoverStatus", undefined, undefined],
+      ["downloadStatus", undefined, undefined],
+    ]);
+    // Outside a tool call, and while the call waits for its user, an action still ends.
+    const minutes = Date.now() + 5 * 60_000;
+    await bridge.click("e1");
+    await bridge.forActivity!("call-1", { signal, deadline: () => undefined }).click("e1");
+    expect(sent).toEqual([
+      ["click", expect.any(Number), undefined],
+      ["click", expect.any(Number), signal],
+    ]);
+    for (const [, expiresAt] of sent as Array<[string, number]>)
+      expect(expiresAt).toBeWithin(minutes, Date.now() + 5 * 60_000 + 1);
+  });
+
   test("an oversized tool call id is left out without refusing the action", () => {
     const parsed = parseBrowserActionLine(
       browserActionLine({ action: "click", ref: "e1", activityId: "x".repeat(257) }),

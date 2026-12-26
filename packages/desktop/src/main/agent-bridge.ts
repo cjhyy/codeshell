@@ -64,6 +64,7 @@ import {
   observeComputerUseRunEvent,
 } from "./computer-use/service.js";
 import { ChildBrowserWorkerLifetime } from "./browser-runtime/child-browser-lifetime.js";
+import { WorkerBrowserActions } from "./browser-runtime/worker-browser-actions.js";
 import { consumeSessionIndexNotification } from "./desktop-host/session-index-changes.js";
 import { parseWorkerLine, type ParsedWorkerLine } from "./worker-line.js";
 import { handleMcpUrlElicitation } from "./mcp-url-elicitation-host.js";
@@ -390,6 +391,7 @@ export class AgentBridge implements PetStateBridge {
    */
   private sessionCwd = new Map<string, string>();
   private readonly childBrowserLifetime = new ChildBrowserWorkerLifetime();
+  private readonly browserActions = new WorkerBrowserActions();
   /**
    * Main-process half of the non-resident ownership fence. It survives worker
    * exit/restart and rejects a new run until the durable attempt completes.
@@ -506,6 +508,7 @@ export class AgentBridge implements PetStateBridge {
         this.abortLocalOAuthLinkActions();
         this.webConfiguration.workerExited();
         this.childBrowserLifetime.close();
+        this.browserActions.close();
         this.evictPendingTentativeRuns();
         // Snapshots intentionally survive worker exit — a respawn may resume
         // the same session, and a remounted renderer still needs to replay.
@@ -519,6 +522,7 @@ export class AgentBridge implements PetStateBridge {
         this.abortLocalOAuthLinkActions();
         this.webConfiguration.workerExited();
         this.childBrowserLifetime.close();
+        this.browserActions.close();
         this.evictPendingTentativeRuns();
         this.workerOutputExited(sessionIds);
         if (clean) {
@@ -584,6 +588,7 @@ export class AgentBridge implements PetStateBridge {
     )
       return;
     if (this.steerReadiness.consume(message)) return;
+    if (this.browserActions.withdraw(message)) return;
     if (consumeWorkerPerfLine(message)) return;
     if (
       this.workerRuns.consumeScopedStop(
@@ -1202,6 +1207,7 @@ export class AgentBridge implements PetStateBridge {
       );
       return true;
     }
+    const withdrawn = this.browserActions.begin(parsed.requestId);
     void (async () => {
       let resultJson: string;
       try {
@@ -1228,12 +1234,15 @@ export class AgentBridge implements PetStateBridge {
             parsed.request,
             undefined,
             parsed.childHost,
+            undefined,
+            withdrawn,
           );
         }
       } catch (e) {
         resultJson = encodeHostLoopbackError(e, "detail");
       }
-      this.core.sendLine(buildHostLoopbackReply(parsed, resultJson));
+      if (this.browserActions.finish(parsed.requestId))
+        this.core.sendLine(buildHostLoopbackReply(parsed, resultJson));
     })();
     return true;
   }

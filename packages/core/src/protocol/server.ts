@@ -147,6 +147,7 @@ import {
   type HostLoopbackRequest,
 } from "./host-action.js";
 import {
+  asInternalCancellation,
   credentialLoopbackResult,
   hostLoopbackFailure,
   hostLoopbackResult,
@@ -3718,8 +3719,8 @@ export class AgentServer {
     sessionId: string,
     scope?: ChildHostScope,
   ): import("../tool-system/browser-bridge.js").BrowserBridge {
-    return browserActionBridge((request) =>
-      this.requestBrowserActionForSession(session, sessionId, request, scope),
+    return browserActionBridge((request, signal) =>
+      this.requestBrowserActionForSession(session, sessionId, request, scope, signal),
     );
   }
 
@@ -3728,33 +3729,52 @@ export class AgentServer {
     sessionId: string,
     request: BrowserActionRequest,
     scope?: ChildHostScope,
+    signal?: AbortSignal,
   ): Promise<any> {
     const failure = scope?.failure();
     if (failure)
       return Promise.resolve({ ok: false, failure: failure.failure, detail: failure.reason });
+    if (signal?.aborted)
+      return Promise.resolve(
+        hostLoopbackResult(hostLoopbackFailure("browser action", "cancelled"), "detail"),
+      );
     return new Promise((resolve) => {
       const requestId = nanoid(12);
       const routeEnvelope = this.approvalRouteEnvelope(sessionId, requestId);
+      const callEnded = () =>
+        this.retireSessionApproval(session, requestId, "cancelled")?.resolve(
+          internalCancellation("cancelled", "the tool call ended"),
+        );
       this.registerSessionApproval(
         session,
         this.internalPendingMetadata(sessionId, requestId, routeEnvelope, "__browser_action__"),
         (decision: unknown) => {
           this.clearApprovalTimer(requestId);
-          resolve(
-            hostLoopbackResult(parseHostLoopbackDecision(decision, "browser action"), "detail"),
+          signal?.removeEventListener("abort", callEnded);
+          const result = hostLoopbackResult(
+            parseHostLoopbackDecision(decision, "browser action"),
+            "detail",
           );
+          const unanswered = asInternalCancellation(decision);
+          if (!unanswered) return resolve(result);
+          const { failure, reason } = unanswered;
+          // TIMEOUT tells the tool that the action may have happened all the same.
+          resolve(failure === "timed_out" ? { ...(result as object), code: "TIMEOUT" } : result);
+          // The host may still be holding the action back, and must drop it now.
+          this.notifyDecisionResolved(routeEnvelope, { approved: false, failure, reason });
         },
         scope,
       );
 
-      const timer = setTimeout(() => {
-        if (session.pendingApprovals.has(requestId)) {
-          this.retireSessionApproval(session, requestId, "expired");
-          scope?.pending.delete(requestId);
-          resolve(hostLoopbackResult(hostLoopbackFailure("browser action", "timed_out"), "detail"));
-        }
-      }, AgentServer.APPROVAL_TIMEOUT_MS);
+      const timer = setTimeout(
+        () =>
+          this.retireSessionApproval(session, requestId, "expired")?.resolve(
+            internalCancellation("timed_out", "host operation timed out"),
+          ),
+        AgentServer.APPROVAL_TIMEOUT_MS,
+      );
       this.approvalTimers.set(requestId, timer);
+      signal?.addEventListener("abort", callEnded, { once: true });
 
       this.notify(Methods.ApprovalRequest, {
         ...routeEnvelope,
