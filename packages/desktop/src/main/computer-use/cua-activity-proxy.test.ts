@@ -974,6 +974,122 @@ require("node:readline").createInterface({input:process.stdin}).on("line", l=>{
     ]);
   }, 10_000);
 
+  async function editor(host: Awaited<ReturnType<typeof activityServer>>, stopOnLaunch = false) {
+    const path = join(host.folder, "driver.sock");
+    const asked: any[] = [];
+    const row = {
+      pid: 7,
+      window_id: 5,
+      title: "Open",
+      layer: 0,
+      z_index: 1,
+      is_on_screen: true,
+      on_current_space: true,
+      bounds: { x: 10, y: 20, width: 300, height: 200 },
+    };
+    const side = createServer((socket) => {
+      socket.once("data", (data) => {
+        if (String(data) === "launch-received") {
+          const gate = { ...OPEN, version: 2, holdAll: "user-stop" };
+          for (const peer of host.sockets)
+            peer.write(JSON.stringify({ type: "gate", gate }) + "\n");
+          socket.end();
+          return;
+        }
+        const { name, args } = JSON.parse(String(data));
+        asked.push({ name, ...args });
+        const structuredContent =
+          name === "bring_to_front" ? { activated: true } : { windows: [row] };
+        socket.end(JSON.stringify({ ok: true, result: { structuredContent } }) + "\n");
+      });
+    });
+    await new Promise<void>((resolve) => side.listen(path, resolve));
+    cleanups.push(() => side.close());
+    // No application has this id, so the real `open` finds nothing to open.
+    // Only stop after the driver actually received the request. The activity
+    // start can arrive before the proxy's final input check.
+    const launched = `#!/usr/bin/env node
+const readline = require("node:readline");
+readline.createInterface({ input: process.stdin }).on("line", line => {
+  const r = JSON.parse(line);
+  if (r.id === undefined) return;
+  const reply = () => process.stdout.write(JSON.stringify({
+    jsonrpc: "2.0", id: r.id, result: {
+      content: [{ type: "text", text: "in background" }],
+      structuredContent: {
+        request: r.params.arguments, bundle_id: "invalid.codeshell.test.none",
+        name: "Editor", pid: 7, windows: [],
+      },
+    },
+  }) + "\\n");
+  if (${stopOnLaunch}) {
+    require("node:net").connect(${JSON.stringify(path)})
+      .on("close", () => setTimeout(reply, 300)).end("launch-received");
+  } else reply();
+});
+`;
+    return { path, asked, launched };
+  }
+
+  test("a launched application answers with its window in front, and the character goes there", async () => {
+    const host = await activityServer(true, OPEN);
+    const { path, asked, launched } = await editor(host);
+    const [answer] = await runProxy(
+      host,
+      [call(1, "launch_app", { bundle_id: "invalid.codeshell.test.none", background: false })],
+      launched,
+      {},
+      path,
+    );
+    expect(answer.result.structuredContent).toMatchObject({
+      request: { bundle_id: "invalid.codeshell.test.none" },
+      windows: [{ window_id: 5 }],
+      in_front: true,
+    });
+    expect(answer.result.structuredContent.request).not.toHaveProperty("background");
+    expect(asked).toContainEqual({ name: "bring_to_front", pid: 7, window_id: 5 });
+    expect(host.events).toContainEqual(
+      expect.objectContaining({
+        phase: "start",
+        action: "working",
+        pid: 7,
+        windowId: 5,
+        window: { x: 10, y: 20, width: 300, height: 200 },
+      }),
+    );
+  }, 10_000);
+
+  test("starting an application does not wait until the user leaves the mouse alone", async () => {
+    const host = await activityServer(true, { ...OPEN, userActive: true });
+    const { path, asked, launched } = await editor(host);
+    const [answer] = await runProxy(
+      host,
+      [call(1, "launch_app", { bundle_id: "invalid.codeshell.test.none", background: true })],
+      launched,
+      {},
+      path,
+    );
+    expect(answer.result.structuredContent.windows).toMatchObject([{ window_id: 5 }]);
+    expect(host.notices.filter(({ kind }) => kind === "held")).toEqual([]);
+    expect(asked.map(({ name }) => name)).not.toContain("bring_to_front");
+  }, 10_000);
+
+  test("a stop during a launch opens nothing more", async () => {
+    const host = await activityServer();
+    const { path, asked, launched } = await editor(host, true);
+    const [answer] = await runProxy(
+      host,
+      [call(1, "launch_app", { bundle_id: "invalid.codeshell.test.none" })],
+      launched,
+      {},
+      path,
+    );
+    expect(answer.result.content[0].text).toBe("in background");
+    expect(answer.result.structuredContent.windows).toEqual([]);
+    // It was not opened again: nobody looked for its window either.
+    expect(asked.some(({ name }) => name === "list_windows" || name === "bring_to_front")).toBe(false);
+  }, 10_000);
+
   test("a show reaches the character and not the driver", async () => {
     const show = call(1, "perform", { acts: ["dance"] });
     const shown = await activityServer(true, { ...OPEN, companion: true });
@@ -1016,10 +1132,10 @@ require("node:readline").createInterface({input:process.stdin}).on("line", l=>{
     cleanups.push(() => clearInterval(timer));
     const responses = await runProxy(host, [
       call(1, "set_value", { value: "整段 文本\n  缩进" }),
-      call(2, "launch_app", { bundle_id: "com.apple.TextEdit" }),
+      call(2, "click", { delivery_mode: "foreground" }),
     ]);
     expect(echoed(responses[0]).params.arguments.value).toBe("整段 文本\n  缩进");
-    expect(echoed(responses[1]).params.name).toBe("launch_app");
+    expect(echoed(responses[1]).params.name).toBe("click");
     expect(host.notices.map((notice) => notice.kind)).toEqual(["held", "released"]);
   }, 10_000);
 

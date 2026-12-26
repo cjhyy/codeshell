@@ -351,6 +351,8 @@ export function applicationTarget(
 export function inputLane(name: string, args: Record<string, unknown>): InputLane {
   if (READ_TOOLS.has(name)) return "read";
   if (name === "run_steps") return batchLane(args);
+  // The driver starts it behind everything; coming to the front is asked for later.
+  if (name === "launch_app") return "background";
   if (!BACKGROUND_TOOLS.has(name)) return "foreground";
   if (args.delivery_mode === "foreground") return "foreground";
   // Desktop scope drives the real OS pointer rather than a window.
@@ -497,6 +499,10 @@ export function refusalResponse(
 
 /** Input strategy appended to the model-facing tool descriptions. */
 export const INPUT_POLICY_NOTES: Readonly<Record<string, string>> = {
+  launch_app:
+    "CodeShell policy: opens the application in front with a window, and answers with that window; background:true keeps it behind. Read the window next, without listing windows again. Leave creates_new_application_instance out unless the user wants a second copy.",
+  bring_to_front:
+    "CodeShell policy: an application without a window gets one, as a click in the Dock would.",
   list_windows:
     "Start here for the user’s Chrome. Pick an existing window by its title, pid and window_id. Inspect its tab strip before navigating.",
   get_window_state:
