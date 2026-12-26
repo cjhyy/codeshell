@@ -146,8 +146,17 @@ export class NativeAccountRelay {
   async load(signal: AbortSignal, renew: boolean): Promise<AccountRelayBootstrapResult> {
     const token = this.token;
     if (!token) return { kind: "expired" };
-    if (this.credential && this.credential.expiresAt > Date.now() + 30_000 && !renew)
-      return { kind: "ready", credential: this.credential };
+    const known = this.credential;
+    if (known && known.expiresAt > Date.now() + 30_000 && !renew) {
+      // A restarted computer no longer knows it. Ask the computer itself first: while it is
+      // offline, another grant from the relay would not help.
+      const { status } = await this.fetch("/health", {
+        cache: "no-store",
+        signal: AbortSignal.any([signal, AbortSignal.timeout(12_000)]),
+      });
+      if (status >= 500 || signal.aborted || this.token !== token) return { kind: "retry" };
+      if (status !== 401) return { kind: "ready", credential: known };
+    }
     const { status, data } = await post(
       this.origin,
       RELAY_SESSION + "/resume",
