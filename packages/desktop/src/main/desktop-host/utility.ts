@@ -1,3 +1,4 @@
+import { closeDesktopHost } from "./host-shutdown.js";
 import { mobileSessionViews } from "./mobile-session-views.js";
 import { bindMobileLive } from "./mobile-session-live.js";
 import { releaseDirectoryWorkspace, directoryStorage } from "./session-directory.js";
@@ -1074,46 +1075,49 @@ parent.on("message", ({ data, ports }) => {
   if (isDesktopHostControl(data) && data.type === "shutdown") {
     stopping = true;
     taskRefreshPorts.port1.close();
-    const closingRuntime = (runtimeControl?.close() ?? Promise.resolve()).finally(() => runtimePorts.close());
-    ruleScheduler.coordinator.stop();
-    closeRemoteTerminals?.();
-    terminals.close();
-    runKeys.close();
-    directSettings.close();
-    pluginEdits.close();
-    runOperations.close();
-    attention.close();
-    business.close();
-    // Start Git cancellation before waiting for scheduled work. Wait for both
-    // owners even if another service fails to close.
-    const closingMarketplace = marketplace.close();
-    const closingServices = scheduler.close().then(() =>
-      Promise.all([
-        index.close(),
-        historyWorker.close(),
-        skills.close(),
-        dreams.close(),
-        startupMemory.close(),
-        mimiDispatch.close(),
-        followUps.close(),
-        mimiTasks.close(),
-        projection.close(),
-        worker?.close(),
-        automation.close(),
-        remote?.close(),
-        im?.close(),
-        mediaProtocol.close(),
-      ]),
-    );
-    void Promise.allSettled([closingMarketplace, closingServices, closingRuntime])
-      .then((closures) => {
-        for (const result of closures) if (result.status === "rejected") throw result.reason;
-        return output.drain();
-      })
-      .finally(async () => {
-        await outputLane.close();
-        await (await storage).close();
-      })
+    void closeDesktopHost({
+      concurrent: [
+        async () => {
+          try {
+            await runtimeControl?.close();
+          } finally {
+            runtimePorts.close();
+          }
+        },
+        () => ruleScheduler.coordinator.stop(),
+        () => closeRemoteTerminals?.(),
+        () => terminals.close(),
+        () => runKeys.close(),
+        () => directSettings.close(),
+        () => pluginEdits.close(),
+        () => runOperations.close(),
+        () => attention.close(),
+        () => business.close(),
+        // Start Git cancellation before waiting for scheduled work.
+        () => marketplace.close(),
+      ],
+      scheduler: () => scheduler.close(),
+      services: [
+        () => index.close(),
+        () => historyWorker.close(),
+        () => skills.close(),
+        () => dreams.close(),
+        () => startupMemory.close(),
+        () => mimiDispatch.close(),
+        () => followUps.close(),
+        () => mimiTasks.close(),
+        () => projection.close(),
+        () => worker?.close(),
+        () => automation.close(),
+        () => remote?.close(),
+        () => im?.close(),
+        () => mediaProtocol.close(),
+      ],
+      output: () => output.drain(),
+      lane: () => outputLane.close(),
+      storage: async () => (await storage).close(),
+      completed: (step) => parent.postMessage({ type: "shutdown-progress", step }),
+    })
       .then(
         () => process.exit(0),
         () => process.exit(1),
