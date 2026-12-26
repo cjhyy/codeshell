@@ -3,6 +3,7 @@ import * as childProcess from "node:child_process";
 import * as fs from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { writeFileAtomic } from "./file-mutex.js";
 import { writeUserFile } from "./user-file.js";
 
 const before = "content the user had before\n";
@@ -39,6 +40,51 @@ function failWrites(...failing: number[]): void {
     }) as typeof fs.writeSync),
   );
 }
+
+/** What a FAT volume does on macOS: a file gets another number with its first content. */
+function numberFilesByContent(): void {
+  const { fstatSync, lstatSync } = fs;
+  const renumber = <T extends { size: bigint; ino: bigint } | undefined>(info: T): T => {
+    if (info?.size === 0n) info.ino = -1n;
+    return info;
+  };
+  const options = { bigint: true, throwIfNoEntry: false } as const;
+  spies.push(
+    spyOn(fs, "fstatSync").mockImplementation(((fd: number) =>
+      renumber(fstatSync(fd, options))) as typeof fs.fstatSync),
+    spyOn(fs, "lstatSync").mockImplementation(((path: string) =>
+      renumber(lstatSync(path, options))) as typeof fs.lstatSync),
+  );
+}
+
+describe.each([
+  ["writeUserFile", writeUserFile],
+  ["writeFileAtomic", writeFileAtomic],
+])("%s on a FAT volume", (_name, write) => {
+  beforeEach(numberFilesByContent);
+
+  test("swaps the new content in and leaves nothing else behind", () => {
+    const old = inode();
+    write(file, after);
+    expect(read()).toBe(after);
+    expect(inode()).not.toBe(old);
+    expect(fs.readdirSync(dir)).toEqual(["notes.txt"]);
+  });
+
+  test.each(["notes.txt", "created.txt"])("takes back what it wrote for %s", (name) => {
+    failWrites(1);
+    const writeFile = fs.writeFileSync;
+    spies.push(
+      spyOn(fs, "writeFileSync").mockImplementation((target) => {
+        writeFile(target, "part");
+        throw failure("ENOSPC");
+      }),
+    );
+    expect(() => write(join(dir, name), after)).toThrow("ENOSPC: injected");
+    expect(read()).toBe(before);
+    expect(fs.readdirSync(dir)).toEqual(["notes.txt"]);
+  });
+});
 
 describe("writeUserFile", () => {
   test("swaps the new content in and leaves nothing else behind", () => {

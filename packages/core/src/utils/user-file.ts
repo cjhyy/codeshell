@@ -99,16 +99,19 @@ function statWritable(path: string): BigIntStats | undefined {
 function createFile(path: string, data: Uint8Array, mode: number | undefined): void {
   const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | OPEN_GUARD;
   const fd = openSync(path, flags, mode ?? 0o666);
-  let created: BigIntStats | undefined;
   let complete = false;
   try {
-    created = fstatSync(fd, { bigint: true });
     writeAll(fd, data);
     if (mode !== undefined) fchmodSync(fd, mode);
     complete = true;
   } finally {
-    closeSync(fd);
-    if (!complete) removeOwn(path, created);
+    let created: BigIntStats | undefined;
+    try {
+      created = fstatSync(fd, { bigint: true });
+    } finally {
+      closeSync(fd);
+      if (!complete) removeOwn(path, created);
+    }
   }
 }
 
@@ -133,13 +136,16 @@ function replaceFile(
   try {
     let interchangeable = before.nlink === 1n;
     try {
-      staged = fstatSync(fd, { bigint: true });
       interchangeable &&= takeOverAttributes(path, fd, before);
       // Also proves that the content fits before anything is overwritten in place.
       writeAll(fd, data);
       interchangeable &&= takeOverIdentity(fd, before, mode);
     } finally {
-      closeSync(fd);
+      try {
+        staged = fstatSync(fd, { bigint: true });
+      } finally {
+        closeSync(fd);
+      }
     }
     if (!interchangeable) return false;
     assertUnchanged(path, lstatSync(path, { bigint: true, throwIfNoEntry: false }), before);
