@@ -9,6 +9,9 @@ import {
 } from "@cjhyy/code-shell-core/internal";
 import { assertStaged, discardStaged, stagedIdentity, type StagedIdentity } from "./staged-file.js";
 
+/** Writing a mark takes far less than this. */
+const UNFINISHED_MARK_MS = 60_000;
+
 export function toolJobJson<T>(value: T, limit: number): T {
   let text: string | undefined;
   try {
@@ -78,10 +81,18 @@ export class ToolJobStorage {
 
   /** Only a Host that is proven gone gives up the store. */
   private async assertOwnerGone(path: string): Promise<void> {
-    const value = (await this.read(path, 1024)) as { instance?: unknown } | null;
+    const writtenAt = (await lstat(path)).mtimeMs;
+    let value: { instance?: unknown } | null;
+    try {
+      value = (await this.read(path, 1024)) as typeof value;
+    } catch (error) {
+      // A Host that was killed while writing its mark never finishes it.
+      if (error instanceof SyntaxError && Date.now() - writtenAt > UNFINISHED_MARK_MS) return;
+      throw error;
+    }
     if (value?.instance === this.instance) return;
     // Older versions recorded no time; the file itself dates their marks.
-    const owner = parseProcessMark(value, (await lstat(path)).mtimeMs);
+    const owner = parseProcessMark(value, writtenAt);
     if (!owner) throw new Error("invalid tool job ownership lock");
     const status = processMarkStatus(owner);
     if (status === "alive") throw new Error("tool job storage is already owned by a running Host");

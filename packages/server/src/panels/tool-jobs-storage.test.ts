@@ -191,24 +191,39 @@ test("a running Host keeps the store, and an unproven owner is named in the erro
   });
 });
 
-test.skipIf(process.getuid?.() === 0)(
-  "a store that failed to close can be opened again",
-  async () => {
-    const root = await mkdtemp(join(tmpdir(), "tool-lock-close-"));
-    const storage = new ToolJobStorage(root);
-    try {
-      await storage.initialize();
-      await chmod(join(root, "owner.lock"), 0o000);
-      await expect(storage.close()).rejects.toMatchObject({ code: "EACCES" });
-      await chmod(join(root, "owner.lock"), 0o600);
-      await storage.initialize();
-      await expect(new ToolJobStorage(root).initialize()).rejects.toThrow("already owned");
-    } finally {
-      await storage.close();
-      await rm(root, { recursive: true, force: true });
-    }
-  },
-);
+test("a mark that a killed Host never finished does not keep the store", async () => {
+  const root = await mkdtemp(join(tmpdir(), "tool-lock-unfinished-"));
+  const lock = join(root, "owner.lock");
+  const storage = new ToolJobStorage(root);
+  try {
+    await writeFile(lock, "");
+    // A Host of an older version may be writing it at this moment.
+    await expect(storage.initialize()).rejects.toThrow();
+    const earlier = new Date(Date.now() - 120_000);
+    await utimes(lock, earlier, earlier);
+    await storage.initialize();
+    expect(JSON.parse(await readFile(lock, "utf8")).pid).toBe(process.pid);
+  } finally {
+    await storage.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a store that failed to close can be opened again", async () => {
+  const root = await mkdtemp(join(tmpdir(), "tool-lock-close-"));
+  const storage = new ToolJobStorage(root);
+  try {
+    await storage.initialize();
+    await chmod(join(root, "owner.lock"), 0o000);
+    await expect(storage.close()).rejects.toMatchObject({ code: "EACCES" });
+    await chmod(join(root, "owner.lock"), 0o600);
+    await storage.initialize();
+    await expect(new ToolJobStorage(root).initialize()).rejects.toThrow("already owned");
+  } finally {
+    await storage.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
 
 const JOB = "00000000-0000-4000-8000-0000000000aa";
 const FIXED = "00000000-0000-4000-8000-0000000000ff";
