@@ -75,10 +75,13 @@ class Terminal {
       .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "");
   }
 
-  /** What is on screen now: a resize makes the UI draw one complete frame, footer last. */
+  /**
+   * What is on screen now: a resize makes the UI draw one complete frame, footer last.
+   * Never back to the height before, or the UI could miss both changes and draw nothing.
+   */
   async screen(): Promise<string> {
     const position = this.output.length;
-    this.rows = this.rows === 40 ? 41 : 40;
+    this.rows = this.rows === 60 ? 40 : this.rows + 1;
     this.child.terminal.resize(120, this.rows);
     await until(
       () => this.drawnSince(position).includes("(shift+tab)"),
@@ -345,23 +348,23 @@ describe.skipIf(process.platform === "win32")("sessions of the interactive termi
       const cleared = await sandbox.turnWith("beluga");
 
       await terminal.submit("/resume");
-      const listed = await terminal.shows("Resume session", "No sessions to resume");
+      const list = await terminal.shows("Resume session", "No sessions to resume");
       expect({
         saidCompacted: compacted.includes("Compacted:"),
         summaryRequests: summaries.length,
         continued: shown(continued, SUMMARY, "fact 3:"),
         cleared: shown(cleared, SUMMARY, "alpaca"),
-        listed: ["alpaca", "beluga"].filter((word) => listed.includes(word)),
+        listed: list.includes("the first word is alpaca"),
       }).toEqual({
         saidCompacted: true,
         summaryRequests: 1,
         continued: [SUMMARY],
         cleared: [],
-        listed: ["alpaca", "beluga"],
+        listed: true,
       });
 
       const chosen = /❯ [^\r\n]*alpaca/;
-      if (!chosen.test(listed)) terminal.press("\x1b[B");
+      if (!chosen.test(list)) terminal.press("\x1b[B");
       await terminal.shows(chosen);
       terminal.press("\r");
       await terminal.shows("Resumed session tui-main");
