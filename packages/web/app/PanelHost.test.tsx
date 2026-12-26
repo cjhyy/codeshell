@@ -1044,6 +1044,70 @@ test("a confirmation is readable in English and one text from an older host stil
   ]);
 });
 
+const CHINESE = /\p{Script=Han}/u;
+
+test("an English page asks about links and tasks, and reports a refusal, in English", async () => {
+  ensureMiniDom();
+  setAccountUILanguage("en");
+  try {
+    const view = await fixture();
+    for (const [id, method, params, question, action] of [
+      ["link", "external.open", { url: "https://example.com/" }, "open a web page", "Open page"],
+      ["task", "agent.submitPrompt", { prompt: "Summarize it" }, "send a task", "Send task"],
+    ] as const) {
+      await view.call(method, params, id);
+      const box = mountedConfirmation(view.container);
+      expect(box.text).toContain(question);
+      expect(box.text).toContain(action);
+      expect(box.text).not.toMatch(CHINESE);
+      const section = elements(view.tree).find(
+        (item) => item.props.className === "panel-host-confirm",
+      )!;
+      expect(section.props["aria-label"]).not.toMatch(CHINESE);
+      await box.press("Cancel");
+      const { error } = view.replies.find((item) => item.data.requestId === id)!.data;
+      expect(error).toContain("You canceled");
+      expect(text(view.tree)).toContain(error);
+    }
+    await view.unmount();
+  } finally {
+    setAccountUILanguage(undefined);
+  }
+});
+
+for (const [press, answer, shown] of [
+  ["Approve", () => Response.json({ allowed: false }), "timed out or was canceled"],
+  ["Cancel", () => Response.json({ allowed: true }), "already approved"],
+  ["Approve", () => Response.json({ error: "gone" }, { status: 409 }), "no longer valid"],
+  ["Approve", () => Response.json({ error: "down" }, { status: 503 }), "No answer from the host"],
+  [undefined, undefined, "The request timed out"],
+] as const)
+  test(`an English page says "${shown}" about a confirmation`, async () => {
+    ensureMiniDom();
+    setAccountUILanguage("en");
+    try {
+      const timers = manualTimers();
+      const ask = confirmationEvent({
+        requestId: "run-english",
+        title: "Approve Bash",
+        body: "npm test",
+      });
+      const view = await fixture({
+        intercept: (request) =>
+          request.url.pathname.endsWith("/confirm") ? answer?.() : ask(request),
+      });
+      if (press) await mountedConfirmation(view.container).press(press);
+      else await timers.fire(50_000);
+      const messages = elements(view.tree)
+        .filter((item) => item.type === "p" && ["status", "alert"].includes(item.props.role))
+        .map((item) => text(item));
+      expect(messages).toContainEqual(expect.stringContaining(shown));
+      await view.unmount();
+    } finally {
+      setAccountUILanguage(undefined);
+    }
+  });
+
 test("a confirmation with unreadable sections is never offered for approval", async () => {
   for (const sections of [
     "npm test",

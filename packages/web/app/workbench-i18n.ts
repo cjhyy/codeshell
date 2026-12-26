@@ -70,6 +70,43 @@ const messages = {
     "Truncated: {hidden} more characters are not shown.",
   ],
   panelConfirmShowAll: ["展开全部", "Show all"],
+  panelConfirmLink: ["确认打开外部链接", "Confirm opening an external link"],
+  panelWantsLink: ["面板请求打开网页", "The Panel wants to open a web page"],
+  panelOpenLink: ["确认打开网页", "Open page"],
+  panelLinkDeclined: [
+    "你取消了打开链接，或确认已超时。",
+    "You canceled opening the link, or the request timed out.",
+  ],
+  panelConfirmTask: ["确认发送面板任务", "Confirm sending a Panel task"],
+  panelWantsTask: [
+    "面板请求向当前对话发送任务",
+    "The Panel wants to send a task to this conversation",
+  ],
+  panelSendTask: ["确认发送任务", "Send task"],
+  panelTaskDeclined: [
+    "你取消了发送任务，或确认已超时。",
+    "You canceled sending the task, or the request timed out.",
+  ],
+  panelConfirmLapsed: [
+    "此确认已超时或被取消，操作未获准执行，请在面板中重新发起。",
+    "This request timed out or was canceled, and the operation was not approved. Start it again in the Panel.",
+  ],
+  panelConfirmApprovedBefore: [
+    "该操作此前已获准执行，请在面板中查看进度或停止。",
+    "This operation was already approved. Check its progress or stop it in the Panel.",
+  ],
+  panelConfirmInvalid: [
+    "面板操作确认已失效，请在面板中重新发起。",
+    "This request is no longer valid. Start the operation again in the Panel.",
+  ],
+  panelConfirmTimedOut: [
+    "面板操作确认已超时，请在面板中重新发起。",
+    "The request timed out. Start the operation again in the Panel.",
+  ],
+  panelConfirmUnanswered: [
+    "暂未收到确认结果。可以重试本次确认，或取消尚未执行的请求。",
+    "No answer from the host yet. Try again, or cancel the request before it runs.",
+  ],
   panelBusy: [
     "当前对话仍在处理任务，请完成后再发送面板任务。",
     "Wait for the current task to finish before sending a panel task.",

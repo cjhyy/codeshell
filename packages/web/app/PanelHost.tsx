@@ -1,5 +1,5 @@
 import { localizedPanelTitle } from "./panel-title.js";
-import { workbenchText } from "./workbench-i18n.js";
+import { workbenchText, type WorkbenchMessage } from "./workbench-i18n.js";
 import { localDeadline } from "../src/remote-deadline.js";
 import React from "react";
 import type { ManagedPanel } from "../src/panels.js";
@@ -268,6 +268,10 @@ export function PanelHost({
   const [reload, setReload] = React.useState(0);
   const callbacks = React.useRef({ onClose, onAuthLost, onDirtyChange, onSubmitPrompt, busy });
   callbacks.current = { onClose, onAuthLost, onDirtyChange, onSubmitPrompt, busy };
+  const translate = (key: WorkbenchMessage) => workbenchText(panelLanguage, key);
+  // The effect below outlives a change of language.
+  const say = React.useRef(translate);
+  say.current = translate;
   const authReported = React.useRef(false);
   const activeConfirmation = React.useRef<Confirmation | undefined>(undefined);
   const frameLifecycle = React.useRef<{ loaded: () => void } | undefined>(undefined);
@@ -490,9 +494,9 @@ export function PanelHost({
               if (disposed || activeConfirmation.current !== pending) return;
               if (typeof result.allowed !== "boolean") throw new Error("确认响应无效。");
               if (allowed && result.allowed === false)
-                setConfirmationNotice("此确认已超时或被取消，操作未获准执行，请在面板中重新发起。");
+                setConfirmationNotice(say.current("panelConfirmLapsed"));
               if (!allowed && result.allowed === true)
-                setConfirmationNotice("该操作此前已获准执行，请在面板中查看进度或停止。");
+                setConfirmationNotice(say.current("panelConfirmApprovedBefore"));
               pending.cancel();
               showNextHostConfirmation();
             })
@@ -504,11 +508,11 @@ export function PanelHost({
               }
               if (cause instanceof ApiError && cause.status === 409) {
                 pending.cancel();
-                setConfirmationNotice("面板操作确认已失效，请在面板中重新发起。");
+                setConfirmationNotice(say.current("panelConfirmInvalid"));
                 showNextHostConfirmation();
                 return;
               }
-              setConfirmationError("暂未收到确认结果。可以重试本次确认，或取消尚未执行的请求。");
+              setConfirmationError(say.current("panelConfirmUnanswered"));
             })
             .finally(() => {
               clearTimeout(timeout);
@@ -572,7 +576,7 @@ export function PanelHost({
       const timer = setTimeout(() => {
         pending.cancel();
         if (!disposed && scope.grant) {
-          setConfirmationNotice("面板操作确认已超时，请在面板中重新发起。");
+          setConfirmationNotice(say.current("panelConfirmTimedOut"));
           showNextHostConfirmation();
         }
       }, effect.expiresAt - Date.now());
@@ -774,7 +778,7 @@ export function PanelHost({
               : undefined;
           if (!url) throw new Error("面板返回的外部链接无效。");
           if (!(await confirm({ effect: "external.open", url })))
-            throw new Error("你取消了打开链接，或确认已超时。");
+            throw new Error(say.current("panelLinkDeclined"));
           reply(child, requestId, { opened: true });
         } else if (data.method === "agent.submitPrompt") {
           if (
@@ -788,7 +792,7 @@ export function PanelHost({
           )
             throw new Error("面板任务与当前对话不匹配，请重新打开面板。");
           if (!(await confirm({ effect: "agent.submitPrompt", prompt: result.prompt, sessionId })))
-            throw new Error("你取消了发送任务，或确认已超时。");
+            throw new Error(say.current("panelTaskDeclined"));
           if (disposed || controller.signal.aborted) return;
           submitting = true;
           submissionActive = true;
@@ -1087,9 +1091,7 @@ export function PanelHost({
   }, [busy, prepared, panelLocale, theme]);
 
   // Some browsers leave their own error page in the frame, so say what happened.
-  useRefusedAddress(frame, active, () =>
-    setNotice(workbenchText(panelLanguage, "panelAddressRefused")),
-  );
+  useRefusedAddress(frame, active, () => setNotice(translate("panelAddressRefused")));
 
   return (
     <section
@@ -1268,18 +1270,18 @@ export function PanelHost({
           }}
           aria-label={
             confirmation.effect.effect === "external.open"
-              ? "确认打开外部链接"
+              ? translate("panelConfirmLink")
               : confirmation.effect.effect === "host.confirm"
-                ? workbenchText(panelLanguage, "panelConfirmOperation")
-                : "确认发送面板任务"
+                ? translate("panelConfirmOperation")
+                : translate("panelConfirmTask")
           }
         >
           <h2>
             {confirmation.effect.effect === "external.open"
-              ? "面板请求打开网页"
+              ? translate("panelWantsLink")
               : confirmation.effect.effect === "host.confirm"
                 ? confirmation.effect.title
-                : "面板请求向当前对话发送任务"}
+                : translate("panelWantsTask")}
           </h2>
           {confirmation.effect.effect === "external.open" ? (
             <p className="panel-host-url">{confirmation.effect.url}</p>
@@ -1299,7 +1301,7 @@ export function PanelHost({
           {confirmationError && <p role="alert">{confirmationError}</p>}
           <div className="panel-host-actions">
             <button disabled={confirming} onClick={() => confirmation.finish(false)}>
-              {workbenchText(panelLanguage, "cancel")}
+              {translate("cancel")}
             </button>
             {confirmation.effect.effect === "external.open" ? (
               <a
@@ -1308,7 +1310,7 @@ export function PanelHost({
                 rel="noopener noreferrer"
                 onClick={() => confirmation.finish(true)}
               >
-                确认打开网页
+                {translate("panelOpenLink")}
               </a>
             ) : (
               <button
@@ -1317,10 +1319,10 @@ export function PanelHost({
                 onClick={() => confirmation.finish(true)}
               >
                 {confirming
-                  ? workbenchText(panelLanguage, "panelConfirming")
+                  ? translate("panelConfirming")
                   : confirmation.effect.effect === "host.confirm"
-                    ? workbenchText(panelLanguage, "panelConfirmRun")
-                    : "确认发送任务"}
+                    ? translate("panelConfirmRun")
+                    : translate("panelSendTask")}
               </button>
             )}
           </div>
