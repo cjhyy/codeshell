@@ -134,14 +134,15 @@ describe("the shipped preload actually routes", () => {
       main.indexOf('ipcMain.handle("agent:pendingApprovals"'),
       main.indexOf('ipcMain.handle("agent:subscribe"'),
     );
-    expect(pending).toContain("pendingForWindow(event.sender.id)");
+    expect(pending).toContain("restoreForWindow(event.sender.id)");
     const workbench = readFileSync(
       new URL("../main/shell/workbench-window.ts", import.meta.url),
       "utf8",
     );
     expect(workbench).toContain("deps.releaseWindow(ownerId, windowId)");
+    expect(main).not.toContain("stopOwnedBy");
     expect(main).toMatch(
-      /releaseWindow\(id, parentId\)\s*\{\s*externalRuntime\.approvals\?\.cancelWindow\(id\)/,
+      /releaseWindow\(id, parentId\)\s*\{\s*externalRuntime\.approvals\?\.releaseWindow\(id\)/,
     );
   });
 });

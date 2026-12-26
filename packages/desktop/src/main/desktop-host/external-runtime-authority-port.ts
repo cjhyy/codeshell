@@ -26,6 +26,9 @@ export interface ExternalRuntimePortBinding {
   ownerWebContentsId?: number;
   /** Main's proof for one locally described runtime and window on this private port. */
   localRuntimeId?: string;
+  /** The launching window must survive admission. After registration the
+   * Session owns the port and project authority still applies to every call. */
+  assertStartingWindow?(): void;
   assertCurrent(): void;
   browserAvailable?(): boolean;
   executeTool: ExternalMainToolDispatch;
@@ -121,6 +124,7 @@ export function serveExternalRuntimeAuthority(
   function assertLive(signal: AbortSignal) {
     if (retired) throw Error("External runtime port retired");
     signal.throwIfAborted();
+    if (!claimed) binding.assertStartingWindow?.();
     binding.assertCurrent();
   }
   function finishTurn(id: string) {

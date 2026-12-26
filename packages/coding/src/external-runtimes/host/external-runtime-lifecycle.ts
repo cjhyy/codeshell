@@ -889,17 +889,4 @@ export class ExternalRuntimeLifecycle extends ExternalRuntimeStartup {
     );
     if (failures.length > 0) throw new AggregateError(failures, "failed to stop external runtimes");
   }
-
-  /** Reap every runtime whose renderer disappeared (notably on macOS, where the app stays alive). */
-  async stopOwnedBy(ownerWebContentsId: number): Promise<void> {
-    const ids = [
-      ...new Map<string, { ownerWebContentsId?: number }>([
-        ...this.retainedBackgroundOwners,
-        ...this.sessions,
-      ]),
-    ]
-      .filter(([, entry]) => entry.ownerWebContentsId === ownerWebContentsId)
-      .map(([sessionId]) => sessionId);
-    await Promise.allSettled(ids.map((sessionId) => this.stop(sessionId)));
-  }
 }

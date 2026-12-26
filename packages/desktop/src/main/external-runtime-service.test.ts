@@ -7544,21 +7544,36 @@ describe("ExternalRuntimeService", () => {
     expect(liveSession(svc, "sess-1")).toBeUndefined();
   });
 
-  test("closing one owner window reaps only that window's runtimes", async () => {
-    const svc = service({ external_agent_runtime: true, external_host_tools: true });
-    await svc.start(request);
-    await svc.start({
-      ...request,
-      sessionId: "sess-b",
-      ownerWebContentsId: 88,
-    });
-
-    await svc.stopOwnedBy(77);
-
-    expect(liveSession(svc, "sess-1")).toBeUndefined();
-    expect(liveSession(svc, "sess-b")).toBeDefined();
-    expect(closed).toEqual(["sess-1"]);
-  });
+  test.each(["codex", "claude-code"] as const)(
+    "%s keeps a turn and another window's queued input when the first window closes",
+    async (kind) => {
+      const windows = new Set([77, 88]);
+      const svc = service({ external_agent_runtime: true, external_host_tools: true }, undefined, {
+        ownerAlive: (id) => windows.has(id),
+      });
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      providerSend = async () => {
+        entered.resolve();
+        await release.promise;
+      };
+      await svc.start({ ...request, kind });
+      const first = svc.send("sess-1", "first", 77);
+      await entered.promise;
+      await svc.ensure({ ...request, kind, ownerWebContentsId: 88 });
+      const second = svc.send("sess-1", "second", 88);
+      windows.delete(77);
+      release.resolve();
+      await expect(first).resolves.toMatchObject({ ok: true });
+      await expect(second).resolves.toMatchObject({ ok: true });
+      windows.clear();
+      expect(svc.view("sess-1")?.live).toBe(true);
+      expect(starts).toHaveLength(1);
+      expect(closed).toEqual([]);
+      await svc.stopAll();
+      expect(closed).toEqual(["sess-1"]);
+    },
+  );
 
   test("stop() on an unknown session is a no-op", async () => {
     const svc = service({ external_agent_runtime: true });
@@ -7749,7 +7764,7 @@ describe("ExternalRuntimeService", () => {
       expect(liveSession(svc, request.sessionId)).toBeUndefined();
       expect(background.running.has(request.sessionId)).toBe(true);
       expect(background.dropped).toEqual([]);
-      await svc.stopOwnedBy(77);
+      await svc.stop(request.sessionId);
       expect(background.running.has(request.sessionId)).toBe(false);
       expect(background.dropped).toEqual([request.sessionId]);
       await svc.stopAll();
