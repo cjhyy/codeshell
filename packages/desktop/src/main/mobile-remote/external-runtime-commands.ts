@@ -1226,6 +1226,7 @@ export class MobileExternalRuntimeCommands {
   }
 
   async mirrorApproval(event: ExternalApprovalEvent): Promise<void> {
+    if (event.ownerWebContentsId === undefined) return;
     await Promise.allSettled(
       [...this.selections]
         .filter(([, selection]) => selection.sessionId === event.sessionId)

@@ -81,7 +81,6 @@ export function createExternalRuntimeCommands(
       beginWorkspaceMutation: leases.begin.bind(leases),
       beforeWorkspacePersist: leases.beforePersist.bind(leases),
       endWorkspaceMutation: leases.end.bind(leases),
-      stopOwnedBy: service.stopOwnedBy.bind(service),
       stopAll: service.stopAll.bind(service),
       listHostedBackground: () => background?.list() ?? Promise.resolve([]),
       cancelHostedBackground: (request: Parameters<HostedRuntimeBackground["cancel"]>[0]) =>

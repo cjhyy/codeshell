@@ -90,7 +90,7 @@ describe("ExternalRuntimeApprovals", () => {
       answer: "Yes",
     });
     approvals.cancelSession("same-owner");
-    approvals.cancelWindow(2);
+    approvals.releaseWindow(2);
     await expect(sameOwner).resolves.toMatchObject({ approved: false });
     await expect(otherOwner).resolves.toMatchObject({ approved: false });
     expect(events.slice(4)).toEqual([
@@ -236,6 +236,77 @@ describe("ExternalRuntimeApprovals", () => {
       channel: "externalRuntime:approvalResolved",
       payload: { sessionId: "sess-1", requestId: payload.requestId, approved: true },
     });
+  });
+
+  test("another window receives the same runtime prompt without a second Host request", async () => {
+    const a = fakeWindow(1);
+    const b = fakeWindow(2);
+    const windows = [a.window, b.window];
+    const events: ExternalApprovalEvent[] = [];
+    const approvals = new ExternalRuntimeApprovals({
+      windows: () => windows as never,
+      ownerWebContentsId: () => 1,
+      approvalLog: noLog,
+      onPendingChange: (event) => events.push(event),
+    });
+    const pending = approvals.forRuntime("codex", "/repo").request("s", request);
+    const id = approvals.pendingForWindow(1)[0]!.requestId;
+    windows.shift();
+    approvals.releaseWindow(1);
+    expect(b.sent).toEqual(a.sent);
+    expect(approvals.pendingForWindow(1)).toEqual([]);
+    expect(approvals.pendingForWindow(2)[0]!.requestId).toBe(id);
+    expect(approvals.pendingForSession("s", 2)).toEqual([]);
+    expect(approvals.settleForSession("s", id, { approved: true }, 2)).toBe(false);
+    expect(approvals.settle(id, { approved: true }, 1)).toBe(false);
+    expect(approvals.settle(id, { approved: true }, 2)).toBe(true);
+    expect(approvals.settle(id, { approved: false }, 2)).toBe(false);
+    await expect(pending).resolves.toEqual({ approved: true });
+    expect(events.map((e) => e.type)).toEqual(["requested", "resolved"]);
+  });
+
+  test("a reopened workbench can answer old and new runtime prompts after the last window closed", async () => {
+    const a = fakeWindow(1);
+    const b = fakeWindow(2);
+    const windows = [a.window];
+    const approvals = router(windows);
+    const runtime = approvals.forRuntime("claude-code", "/repo");
+    const existing = runtime.request("s", request);
+    const restricted = runtime.request("s", { ...request, windowOnly: true });
+    windows.pop();
+    approvals.releaseWindow(1);
+    await expect(restricted).resolves.toMatchObject({ approved: false });
+    const next = runtime.request("other", request);
+    const aborted = new AbortController();
+    const cancelled = runtime.request("gone", request, { signal: aborted.signal });
+    aborted.abort();
+    await expect(cancelled).resolves.toMatchObject({ approved: false });
+    expect(approvals.pendingCount).toBe(2);
+    windows.push(b.window);
+    expect(approvals.restoreForWindow(1)).toEqual([]);
+    const restored = approvals.restoreForWindow(2);
+    expect(restored).toHaveLength(2);
+    expect(restored[0]).toMatchObject(a.sent[0]!.payload as object);
+    expect(approvals.restoreForWindow(2)).toEqual(restored);
+    expect(b.sent).toEqual([]);
+    for (const { requestId } of approvals.pendingForWindow(2))
+      expect(approvals.settle(requestId, { approved: false }, 2)).toBe(true);
+    await expect(Promise.all([existing, next])).resolves.toEqual([
+      { approved: false }, { approved: false },
+    ]);
+  });
+
+  test("a prompt without a workbench still expires or stops with the Session", async () => {
+    const approvals = new ExternalRuntimeApprovals({
+      windows: () => [], approvalLog: noLog, timeoutMs: 10,
+    });
+    const runtime = approvals.forRuntime("codex", "/repo");
+    const deadline = runtime.request("s", request);
+    const cancelled = runtime.request("stopped", request);
+    approvals.cancelSession("stopped");
+    await expect(cancelled).resolves.toMatchObject({ approved: false, reason: expect.stringContaining("session closed") });
+    await expect(deadline).resolves.toMatchObject({ approved: false, reason: "approval timed out" });
+    expect(approvals.pendingCount).toBe(0);
   });
 
   test("denies when there is no window to ask", async () => {
@@ -388,7 +459,7 @@ describe("ExternalRuntimeApprovals", () => {
       payload: { requestId: firstId, answer: "Read only" },
     });
     expect(other.sent).toHaveLength(1);
-    approvals.cancelWindow(2);
+    approvals.releaseWindow(2);
     await expect(first).resolves.toMatchObject({ answer: "Read only" });
     await expect(second).resolves.toMatchObject({ approved: false });
     expect(approvals.pendingForWindow(2)).toEqual([]);
@@ -426,8 +497,8 @@ describe("ExternalRuntimeApprovals", () => {
     expect((first.sent[0]!.payload as { requestId: string }).requestId).not.toBe(
       (second.sent[0]!.payload as { requestId: string }).requestId,
     );
-    a.cancelWindow(1);
-    b.cancelWindow(1);
+    a.releaseWindow(1);
+    b.releaseWindow(1);
   });
 
   test("closing one session leaves another's prompt alone", async () => {
@@ -730,7 +801,7 @@ describe("the approval log", () => {
     const stopped = t.ask("stopping");
     t.approvals.cancelSession("stopping");
     const closed = t.ask("closing");
-    t.approvals.cancelWindow(1);
+    t.approvals.releaseWindow(1);
     await Promise.all(
       [automatic, expired, withdrawn, stopped, closed].map((item) => item.decision),
     );
