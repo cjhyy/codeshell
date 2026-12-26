@@ -1,7 +1,7 @@
 /** Record-level primitives of the Session output journal: bounded lines and the hash chain. */
 import { createHash } from "node:crypto";
 import { readSync } from "node:fs";
-import type { StreamEvent } from "../types.js";
+import type { StreamEvent, TerminalReason } from "../types.js";
 import type { SegmentedOutputFile } from "./output-journal-storage.js";
 
 export const MAX_RECORD_BYTES = 256 * 1024;
@@ -170,4 +170,21 @@ export function parseRecord(
   )
     throw new JournalError("incomplete", "Invalid output fragment");
   return { value, position: { sequence: value.sequence, offset: line.end, hash } };
+}
+/**
+ * How a run ended, going back from the newest of these records: undefined when
+ * only earlier ones can tell, as its background work may have recorded any
+ * amount of output since, and without a reason when it recorded no end.
+ */
+export function recordedEnd(
+  records: ReadonlyArray<Pick<RecordValue, "runId" | "event">>,
+  runId: string | undefined,
+): { reason?: TerminalReason } | undefined {
+  for (let index = records.length - 1; index >= 0; index--) {
+    const { runId: owner, event } = records[index]!;
+    if (owner === undefined) continue;
+    if (owner !== runId) return {};
+    if (event?.type === "turn_complete") return { reason: event.reason };
+  }
+  return undefined;
 }

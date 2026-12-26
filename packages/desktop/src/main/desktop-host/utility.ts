@@ -1,6 +1,6 @@
 import { mobileSessionViews } from "./mobile-session-views.js";
 import { bindMobileLive } from "./mobile-session-live.js";
-import { releaseDirectoryWorkspace, directoryStorage } from "./session-directory.js";
+import { releaseDirectoryWorkspace, directoryStorage, sessionIdle } from "./session-directory.js";
 import { setSessionArchiveAuthority, sessionArchiveTime } from "../session-archive-authority.js";
 import { SessionDirectoryService } from "@cjhyy/code-shell-host/session-v2";
 import { workbenchDirectoryOperation } from "./workbench-directory.js";
@@ -547,6 +547,7 @@ const directoryService = new SessionDirectoryService({
   ...directoryStorage(storage, sessionReadHostId),
   async repair(ids) { await index.projectDirectory?.(ids); },
   changed(id) { void index.changed(id).catch(() => {}); },
+  idle: (id) => sessionIdle(id, { runs: runOperations, runtimes: runtimeControl, worker }),
 });
 /**
  * Private Main pipe only. Prepare and settle require the output-history write
@@ -556,8 +557,7 @@ async function outputRecoveryRegistration(params: unknown) {
   const { action, sessionId, token, projectId, planId } = (params ?? {}) as Record<string, unknown>;
   if (typeof sessionId !== "string") throw new Error("Invalid output recovery registration");
   const db = await storage;
-  // The writer proves the journal itself; asking twice changes nothing.
-  if (action === "repair") return void (await index.projectDirectory?.([sessionId]));
+  if (action === "repair") return directoryService.refresh([sessionId]);
   if (action === "pending")
     return (await db.request<boolean>("session-v2/recoveryRebindPending", sessionId)) === true;
   if (

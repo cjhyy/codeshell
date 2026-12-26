@@ -7,6 +7,8 @@ import {
   fsyncSync,
   lstatSync,
   openSync,
+  readFileSync,
+  unlinkSync,
   writeSync,
 } from "node:fs";
 import { join } from "node:path";
@@ -176,12 +178,39 @@ export function readPublishedOutputHead(
     closeSync(fd);
   }
 }
-/** Caller owns state.json.lock. State admission follows file and directory fsync. */
+/**
+ * The sequence claimed by a watermark file that no Session state admits, left
+ * by an admission that never finished: 0 when it was cut short, undefined when
+ * there is none. Anything but a file of that size claims more than any journal.
+ */
+export function unadmittedOutputSequence(directory: string): number | undefined {
+  const path = join(directory, NAME);
+  const at = lstatSync(path, { throwIfNoEntry: false });
+  if (!at) return undefined;
+  if (!at.isFile() || at.size > BYTES) return Number.POSITIVE_INFINITY;
+  try {
+    const { head, sha256 } = JSON.parse(readFileSync(path, "utf8"));
+    if (validHead(head) && sha256 === hash(JSON.stringify(head))) return head.sequence;
+  } catch {
+    // Cut short, it claims nothing.
+  }
+  return 0;
+}
+/**
+ * Caller owns state.json.lock, has proved the journal through `head` and holds
+ * no admitted watermark file. State admission follows file and directory fsync.
+ */
 export function initializePublishedOutputHead(
   directory: string,
   head: PublishedOutputHead,
   name?: string,
 ): OutputHeadPin {
+  const leftover = name === undefined ? unadmittedOutputSequence(directory) : undefined;
+  if (leftover !== undefined) {
+    // It repeats at most what is proved now. More means the journal lost output.
+    if (leftover > head.sequence) throw new Error("Output watermark is ahead of its journal");
+    unlinkSync(join(directory, NAME));
+  }
   const fd = open(
     directory,
     constants.O_RDWR | constants.O_CREAT | constants.O_EXCL,

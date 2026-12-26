@@ -68,6 +68,7 @@ function fixture() {
     repairs: 0,
     unavailableModels: [] as string[],
     link: undefined as SessionDirectoryEntry["link"],
+    idle: undefined as ((id: string) => boolean) | undefined,
   };
   const projects = ["a", "b"];
   let captures = 0;
@@ -112,6 +113,7 @@ function fixture() {
       state.repairs += ids.length;
       for (const id of ids) worker.project(id);
     },
+    idle: async (id) => state.idle?.(id) ?? false,
   });
   const register = (sessionId: string, projectId = "a", registered = true) => {
     const { state } = manager.create(root, "model", "provider", sessionId);
@@ -1279,7 +1281,7 @@ test("被失败通知误标为有缺失的会话，日志完整且本轮已结�
   expect(cut.outputCoverage?.unpaired).toBe(true);
 });
 
-test("磁盘写满留下的半条记录：空间腾出前保留标记并继续重试，腾出后下一次打开即恢复", async () => {
+test("磁盘写满留下的半条记录：什么都写不下时保留标记并继续重试，只是留不下证据时不再挡住会话", async () => {
   const f = fixture();
   f.register("full");
   f.start("full", "hello")({ type: "turn_complete", reason: "completed" });
@@ -1288,19 +1290,22 @@ test("磁盘写满留下的半条记录：空间腾出前保留标记并继续�
   appendFileSync(file, '{"version":2,"sequence":99,"cut');
   fence(f, "full", "model_error");
   const write = fs.writeSync;
+  let full = true;
   const hook = spyOn(fs, "writeSync").mockImplementation(((fd: number, ...rest: any[]) => {
-    if (Buffer.isBuffer(rest[0]) && rest[0].includes('"cut'))
+    if (full || (Buffer.isBuffer(rest[0]) && rest[0].includes('"cut')))
       throw Object.assign(new Error("no space left"), { code: "ENOSPC" });
     return (write as any)(fd, ...rest);
   }) as typeof fs.writeSync);
   try {
     await expect(f.open("full")).rejects.toMatchObject({ code: -32603 });
+    expect(f.manager.readSessionState("full")!.outputRecoveryIncomplete).toBe(true);
+    // Nothing about the Session changed; only the disk did. There is room for the short
+    // receipt of the repair now, but not for a copy of what it cuts.
+    full = false;
+    expect((await f.open("full")).session).toMatchObject({ sessionId: "full", runState: "idle" });
   } finally {
     hook.mockRestore();
   }
-  expect(f.manager.readSessionState("full")!.outputRecoveryIncomplete).toBe(true);
-  // Nothing about the Session changed; only the disk did.
-  expect((await f.open("full")).session).toMatchObject({ sessionId: "full", runState: "idle" });
   const state = f.manager.readSessionState("full")!;
   expect(state.outputRecoveryIncomplete).not.toBe(true);
   expect(state.status).toBe("completed");
@@ -1333,11 +1338,57 @@ test("仍在运行的会话（status active）即使日志完整也不自愈", a
   fence(f, "live", "active");
   await f.refresh("live");
   await f.service.reconcile();
+  await expect(f.open("live")).rejects.toMatchObject({ code: -32603 });
   expect(f.manager.readSessionState("live")).toMatchObject({
     status: "active",
     outputRecoveryIncomplete: true,
   });
 });
+
+test("运行它的进程已不在、状态仍写着运行中的会话：Host 确认没有在运行后，启动对账、状态提交和打开都会自愈并按日志收尾", async () => {
+  const f = fixture();
+  for (const [id, status, look] of [
+    ["finished", "completed", f.open],
+    ["cut", "aborted_streaming", f.open],
+    ["committed", "aborted_streaming", f.refresh],
+    ["restarted", "aborted_streaming", () => f.service.reconcile()],
+  ] as const) {
+    f.register(id);
+    const append = f.start(id, "hello");
+    if (status === "completed") append({ type: "turn_complete", reason: status });
+    f.project(id);
+    // The process stopped between recording the failed write and the end of its run.
+    fence(f, id, "active");
+    f.state.idle = (asked) => asked === id;
+    await look(id);
+    const state = f.manager.readSessionState(id)!;
+    expect(state.outputRecoveryIncomplete).not.toBe(true);
+    expect(state.status).toBe(status);
+    expect((await f.list()).sessions.find((row) => row.sessionId === id)).toMatchObject({
+      runState: "idle",
+    });
+    expect((await f.open(id)).session).toMatchObject({ sessionId: id, runState: "idle" });
+  }
+});
+
+test("Host 确认期间又开始的新一轮不受影响：标记和运行中状态都保留", async () => {
+  const f = fixture();
+  f.register("busy");
+  f.start("busy", "hello");
+  f.project("busy");
+  fence(f, "busy", "active");
+  f.state.idle = () => {
+    f.manager.startSessionRun(f.manager.readSessionState("busy")!, "next");
+    return true;
+  };
+  await expect(f.open("busy")).rejects.toMatchObject({ code: -32603 });
+  expect(f.manager.readSessionState("busy")).toMatchObject({
+    status: "active",
+    runId: "next",
+    outputRecoveryIncomplete: true,
+  });
+});
+
 test("work queues survive a writer restart, share order and fence an ambiguous handoff", async () => {
   const f = fixture();
   const sessionId = "queued-work";

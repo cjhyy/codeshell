@@ -16,6 +16,7 @@ import type {
   DirectoryChange,
   DirectorySnapshot,
   DirectoryView,
+  UnsettledRun,
 } from "./session-directory-query.js";
 import { directoryRowEntry } from "./session-directory-state.js";
 
@@ -139,6 +140,11 @@ export class SessionDirectoryService {
       request(command: DirectoryCommand): Promise<DirectoryAnswer | null | undefined>;
       repair(ids: string[]): Promise<void>;
       changed?(sessionId: string): void;
+      /**
+       * Whether this Host is certain that it runs nothing for the Session, a run it is
+       * only starting included. Without that word a Session recorded as running stays so.
+       */
+      idle?(sessionId: string): Promise<boolean>;
     },
   ) {}
 
@@ -156,11 +162,26 @@ export class SessionDirectoryService {
 
   /** After state.json commits: prove those Sessions and move their rows. */
   async refresh(ids: string[]) {
-    for (let i = 0; i < ids.length; i += 64) {
-      const answer = await this.deps.request({ kind: "refresh", ids: ids.slice(i, i + 64) });
-      if (answer?.kind === "refreshed" && answer.changed.length)
-        this.announceAll(await this.deps.hostId(), answer.changed);
-    }
+    for (let i = 0; i < ids.length; i += 64)
+      await this.settle(await this.prove(ids.slice(i, i + 64)));
+  }
+
+  private async prove(ids: string[], stoppedRunId?: string) {
+    const answer = await this.deps.request({ kind: "refresh", ids, stoppedRunId });
+    if (answer?.kind !== "refreshed") return [];
+    if (answer.changed.length) this.announceAll(await this.deps.hostId(), answer.changed);
+    return answer.unsettled;
+  }
+
+  /**
+   * A process that stopped after its output failed leaves its run recorded as active. The
+   * run id was read before the Host is asked whether anything runs, so a run that starts
+   * meanwhile is another one and is left alone.
+   */
+  private async settle(runs: UnsettledRun[]) {
+    for (const { sessionId, runId } of runs)
+      if (await this.deps.idle?.(sessionId).catch(() => false))
+        await this.prove([sessionId], runId);
   }
 
   /**
@@ -180,6 +201,7 @@ export class SessionDirectoryService {
         const projectId = await this.deps.project(sessionId);
         if (projectId) this.announce(hostId, projectId, sessionId, false);
       }
+      await this.settle(answer.unsettled);
       if (!answer.next) return;
       after = answer.next;
     }
@@ -313,6 +335,7 @@ export class SessionDirectoryService {
         });
         if (inventory?.kind !== "inventory") throw busy();
         if (inventory.changed.length) this.announceAll(await this.deps.hostId(), inventory.changed);
+        await this.settle(inventory.unsettled);
         const row = inventory.rows[0];
         if (
           !row ||

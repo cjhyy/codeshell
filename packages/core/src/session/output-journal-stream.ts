@@ -13,13 +13,12 @@
  *   // ok: `read.next` is the new boundary. restart: drop what `after` stood for.
  */
 import { closeSync, constants, fstatSync, lstatSync } from "node:fs";
-import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { StreamEvent } from "../types.js";
 import { outputCoverageIncarnation } from "./output-coverage-state.js";
 import { outputHistoryEvents } from "./output-history-events.js";
-import { OUTPUT_SEGMENTS } from "./output-journal-backup-format.js";
-import { outputJournalHeadName, readPublishedOutputHead } from "./output-journal-head.js";
+import { neverPublishedOutput } from "./output-journal-creation.js";
+import { readPublishedOutputHead } from "./output-journal-head.js";
 import { openRegular, readHeader, sessionLocation } from "./output-journal-location.js";
 import {
   JournalError,
@@ -31,7 +30,6 @@ import {
   type RecordValue,
 } from "./output-journal-records.js";
 import {
-  HISTORY_ARCHIVE_NAME,
   releaseOutputResources,
   sameOutputPosition as same,
   SegmentedOutputFile,
@@ -138,19 +136,7 @@ export function readPublishedOutputStream(
     const { state } = location;
     if (state.outputRecoveryIncomplete)
       throw broken("This Session recorded an output persistence failure");
-    if (!state.outputJournalIdentity) {
-      // Even a malformed pin or a dangling sidecar link rules out an unpublished Session.
-      if (
-        Object.hasOwn(state, "outputJournalBinding") ||
-        Object.hasOwn(state, "outputJournalHead") ||
-        Object.hasOwn(state, "outputJournalStorage") ||
-        [outputJournalHeadName(), OUTPUT_SEGMENTS, HISTORY_ARCHIVE_NAME].some((name) =>
-          lstatSync(join(location.directory, name), { throwIfNoEntry: false }),
-        )
-      )
-        throw broken("Output journal identity is missing despite publication evidence");
-      if (lstatSync(location.file, { throwIfNoEntry: false }))
-        throw broken("Output journal identity was never committed");
+    if (neverPublishedOutput(location))
       return {
         status: "absent",
         reason: "This Session has not published output",
@@ -158,10 +144,11 @@ export function readPublishedOutputStream(
           location.root,
           sessionId,
           state.startedAt!,
-          state.outputJournalBinding ?? null,
+          null,
         ),
       };
-    }
+    if (!state.outputJournalIdentity)
+      throw broken("Output journal identity is missing despite publication evidence");
     const pin = state.outputJournalHead;
     if (!state.outputJournalBinding || !pin || pin.version === 1)
       throw new JournalError("unavailable", "Session output is not in the current journal format");

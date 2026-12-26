@@ -344,8 +344,8 @@ describe("Session output journal", () => {
     const f = fixture();
     const cursor = f.writer.append({ type: "text_delta", text: "完整🙂" });
     const committed = readFileSync(f.file);
-    appendFileSync(f.file, Buffer.from([0x7b, 0xe4, 0xb8]));
-    const originalEvidence = readFileSync(f.file);
+    const tail = Buffer.from([0x7b, 0xe4, 0xb8]);
+    appendFileSync(f.file, tail);
     const torn = readOutputJournal(f.root, f.id);
     expect(torn.status).toBe("ok");
     expect(torn.through).toBe(cursor);
@@ -357,8 +357,8 @@ describe("Session output journal", () => {
       /^\.output-repair-.*\.json$/.test(name),
     )!;
     const receipt = JSON.parse(readFileSync(join(directory, receiptName), "utf8"));
-    expect(readFileSync(join(directory, receipt.evidence))).toEqual(originalEvidence);
-    expect(receipt.sha256).toBe(createHash("sha256").update(originalEvidence).digest("hex"));
+    expect(readFileSync(join(directory, receipt.evidence))).toEqual(tail);
+    expect(receipt.sha256).toBe(createHash("sha256").update(tail).digest("hex"));
     expect(receipt.published.offset).toBe(committed.length);
     expect(readOutputJournal(f.root, f.id).through).toBe(cursor);
     recovered.append({ type: "text_delta", text: "after crash" });
@@ -650,7 +650,7 @@ describe("Session output journal", () => {
     );
     expect(readFileSync(f.file)).toEqual(damaged);
   });
-  test("an unpublished partial event repairs only after the complete original evidence is durable", () => {
+  test("an unpublished partial event is cut only after a copy of it is durable", () => {
     const f = fixture();
     const published = f.writer.append({ type: "text_delta", text: "published" });
     const headFile = join(f.root, f.id, "output-journal-head.json");
@@ -661,7 +661,7 @@ describe("Session output journal", () => {
     writeFileSync(headFile, beforeAttempt);
     const lines = readFileSync(f.file, "utf8").trimEnd().split("\n");
     writeFileSync(f.file, lines.slice(0, -1).join("\n") + "\n");
-    const original = readFileSync(f.file);
+    const tail = readFileSync(f.file).subarray(prefix.length);
     expect(readOutputJournal(f.root, f.id).through).toBe(published);
     expect(readOutputJournal(f.root, f.id).uncommittedTail).toBe(true);
     const restarted = new SessionOutputJournal(f.root, f.id, f.runId);
@@ -672,8 +672,8 @@ describe("Session output journal", () => {
       /^\.output-repair-.*\.json$/.test(name),
     )!;
     const receipt = JSON.parse(readFileSync(join(directory, receiptName), "utf8"));
-    expect(readFileSync(join(directory, receipt.evidence))).toEqual(original);
-    expect(receipt.bytes).toBe(original.length);
+    expect(readFileSync(join(directory, receipt.evidence))).toEqual(tail);
+    expect(receipt.bytes).toBe(tail.length);
     expect(receipt.published.offset).toBe(prefix.length);
     restarted.append({ type: "text_delta", text: "resumed" });
     expect(readOutputJournal(f.root, f.id).frames.at(-1)?.event?.type).toBe("text_delta");
@@ -772,9 +772,10 @@ describe("Session output journal", () => {
     expect(() => new SessionOutputJournal(f.root, f.id, f.runId)).toThrow();
     expect(readFileSync(f.file)).toEqual(original);
   });
-  test("watermark commit failure never publishes or adopts a complete uncommitted event", () => {
+  test("a whole event whose watermark was never committed is cut, not published or adopted", () => {
     const f = fixture();
     const published = f.writer.append({ type: "text_delta", text: "durable" });
+    const prefix = readFileSync(f.file);
     const head = statSync(join(f.root, f.id, "output-journal-head.json"));
     const real = fs.writeSync;
     const denied = spyOn(fs, "writeSync").mockImplementation(((fd: number, ...args: any[]) => {
@@ -789,14 +790,18 @@ describe("Session output journal", () => {
     } finally {
       denied.mockRestore();
     }
-    const original = readFileSync(f.file);
     const page = readOutputJournal(f.root, f.id);
     expect(page.through).toBe(published);
     expect(page.frames).toHaveLength(1);
     expect(page.uncommittedTail).toBe(true);
-    expect(() => new SessionOutputJournal(f.root, f.id, f.runId)).toThrow("requires repair");
-    expect(() => f.writer.append({ type: "text_delta", text: "late" })).toThrow();
-    expect(readFileSync(f.file)).toEqual(original);
+    // Only a moved watermark issues a cursor. This one never moved, so nobody was
+    // given the event, and leaving it would refuse every later write.
+    const restarted = new SessionOutputJournal(f.root, f.id, f.runId);
+    expect(readFileSync(f.file)).toEqual(prefix);
+    const next = restarted.append({ type: "text_delta", text: "next" });
+    const last = f.writer.append({ type: "text_delta", text: "last" });
+    const { frames } = readOutputJournal(f.root, f.id, { after: published });
+    expect(frames.map((frame) => frame.cursor)).toEqual([next, last]);
   });
   test("inline watermarks migrate without changing cursors and frame publication does not replace state", () => {
     const f = fixture();
@@ -818,6 +823,19 @@ describe("Session output journal", () => {
     expect(statSync(stateFile).ino).toBe(savedIdentity);
     expect(statSync(headFile).ino).toBe(watermarkIdentity);
     expect(readOutputJournal(f.root, f.id, { after: published }).frames).toHaveLength(1);
+  });
+  test("output that a newer watermark file covers is not cut on the word of an older inline one", () => {
+    const f = fixture();
+    f.writer.append({ type: "text_delta", text: "inline format" });
+    const directory = join(f.root, f.id);
+    const { head } = JSON.parse(readFileSync(join(directory, "output-journal-head.json"), "utf8"));
+    f.writer.append({ type: "text_delta", text: "published since" });
+    const stateFile = join(directory, "state.json");
+    const state = JSON.parse(readFileSync(stateFile, "utf8"));
+    writeFileSync(stateFile, JSON.stringify({ ...state, outputJournalHead: head }));
+    const original = readFileSync(f.file);
+    expect(() => new SessionOutputJournal(f.root, f.id, f.runId)).toThrow("newer than its Session");
+    expect(readFileSync(f.file)).toEqual(original);
   });
   test("a head fsync failure blocks publication and does not silently reuse the old watermark", () => {
     const f = fixture();
@@ -1209,6 +1227,49 @@ describe("output failure barrier recovery", () => {
     expect(state.stateRevision).toBe(revision + 1);
     expect(readOutputJournal(f.root, f.id).status).toBe("ok");
     expect(clearOutputRecoveryBarrier(f.root, f.id, () => ({ status: "completed" }))).toBe(false);
+  });
+
+  test("a Session whose very first output could not be stored has nothing to prove", () => {
+    const root = mkdtempSync(join(tmpdir(), "codeshell-output-test-"));
+    directories.push(root);
+    const manager = new SessionManager(root);
+    const session = manager.create(root, "fixture", "fixture", "first");
+    const runId = session.transcript.appendMessage("user", "hello").id;
+    manager.startSessionRun(session.state, runId);
+    writeFileSync(join(root, "first", "output-journal.jsonl"), '{"version":1,"cut');
+    manager.updateSessionState("first", { status: "model_error", outputRecoveryIncomplete: true });
+    const proof = verifyOutputJournalForRecovery(root, "first");
+    expect(proof).toEqual({ ok: true, coverageIdentity: expect.any(String) });
+    clearOutputRecoveryBarrier(root, "first", () => ({ status: "aborted_streaming" }));
+    new SessionOutputJournal(root, "first", runId).append({ type: "text_delta", text: "answer" });
+    const { status, coverageIdentity } = readOutputJournal(root, "first");
+    expect({ ok: status === "ok", coverageIdentity }).toEqual(proof as never);
+  });
+
+  test("a run's end is found however much its background work recorded after it", () => {
+    const f = fixture("background-session");
+    f.writer.append({ type: "text_delta", text: "answer" });
+    f.writer.append({ type: "turn_complete", reason: "completed" });
+    const background = new SessionOutputJournal(f.root, f.id, { kind: "host", id: "background" });
+    for (let batch = 0; batch < 9; batch++)
+      background.appendBatch(
+        Array.from({ length: 64 }, (_, index) => ({
+          type: "text_delta" as const,
+          text: `${batch}:${index}`,
+          agentId: "child",
+        })),
+      );
+    f.manager.updateSessionState(f.id, { outputRecoveryIncomplete: true });
+    expect(verifyOutputJournalForRecovery(f.root, f.id)).toMatchObject({
+      ok: true,
+      lastTerminal: "completed",
+    });
+    // A later run that recorded no end did not end like the one before it.
+    f.manager.updateSessionState(f.id, { runId: "later" });
+    expect(verifyOutputJournalForRecovery(f.root, f.id)).toEqual({
+      ok: true,
+      coverageIdentity: expect.any(String),
+    });
   });
 
   test("a damaged tail, a refused proof or a live run keep the barrier", () => {

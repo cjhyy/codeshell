@@ -1,5 +1,13 @@
 import { afterEach, expect, test } from "bun:test";
-import { cpSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync } from "node:fs";
+import {
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionManager } from "@cjhyy/code-shell-core";
@@ -27,6 +35,17 @@ test("history retirement reaches every Desktop window even when one closes durin
     [1, "sessions:outputHistoryReset", { sessionId: "recovered" }],
     [3, "sessions:outputHistoryReset", { sessionId: "recovered" }],
   ]);
+});
+
+test("the Host entry repairs through its directory, which asks what this Host runs (static assembly check)", () => {
+  const utility = readFileSync(new URL("./desktop-host/utility.ts", import.meta.url), "utf8");
+  expect(utility).toContain(
+    'if (action === "repair") return directoryService.refresh([sessionId]);',
+  );
+  const directory = utility.slice(utility.indexOf("new SessionDirectoryService("));
+  expect(directory.slice(0, directory.indexOf("\n});"))).toContain(
+    "idle: (id) => sessionIdle(id, { runs: runOperations, runtimes: runtimeControl, worker })",
+  );
 });
 
 function fixture() {

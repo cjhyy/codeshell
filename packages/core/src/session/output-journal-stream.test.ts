@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { journalEvents } from "../../../../tests/helpers/session-v2/replay-journal.js";
 import type { StreamEvent } from "../types.js";
 import { outputCoverageIncarnation } from "./output-coverage-state.js";
-import { SessionOutputJournal } from "./output-journal.js";
+import { readOutputJournal, SessionOutputJournal } from "./output-journal.js";
 import {
   readPublishedOutputStream,
   type OutputStreamEvent,
@@ -339,7 +339,7 @@ test("a Session without published output is absent under the identity its own st
       () => fs.writeFileSync(statePath, "null"),
       () => fs.writeFileSync(statePath, intact),
     ],
-    ["damaged", () => fs.writeFileSync(journalPath, ""), () => fs.rmSync(journalPath)],
+    ["damaged", () => fs.writeFileSync(journalPath, "{}\n{}\n"), () => fs.rmSync(journalPath)],
     [
       "damaged",
       () =>
@@ -366,6 +366,14 @@ test("a Session without published output is absent under the identity its own st
     restoreIt();
     expect(read()).toMatchObject({ status: "absent", coverageIdentity: identityB });
   }
+
+  // A journal whose creation stopped before its header was whole holds no output either.
+  for (const started of ["", '{"version":1,"durab']) {
+    fs.writeFileSync(journalPath, started);
+    expect(read()).toMatchObject({ status: "absent", coverageIdentity: identityB });
+    expect(readOutputJournal(root, id).status).toBe("unavailable");
+  }
+  fs.rmSync(journalPath);
 
   // The same Session keeps its identity across its first published output.
   fs.renameSync(directory, join(root, "parked-b"));

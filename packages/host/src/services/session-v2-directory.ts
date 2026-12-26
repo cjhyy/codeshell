@@ -171,7 +171,7 @@ export class SessionV2Directory {
       (row) => this.current(row),
       this.archives,
       now,
-      selfHeal && ((sessionId, incarnation) => selfHeal.heal(sessionId, incarnation)),
+      selfHeal?.heal.bind(selfHeal),
       offline ? undefined : (id) => this.cleanup.pending(id),
     );
   }

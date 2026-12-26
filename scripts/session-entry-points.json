@@ -282,6 +282,12 @@
       "agent/closeSession": 1
     }
   },
+  "packages/server/src/worker-bridge-core.ts": {
+    "why": "The Host's and the Hub's channel to the worker: unloads a Session the worker confirms as idle, before the Host settles its interrupted run.",
+    "sends": {
+      "agent/closeSession": 1
+    }
+  },
   "packages/web/app/protocol.ts": {
     "why": "The browser client's Session API.",
     "sends": {

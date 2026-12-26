@@ -13,15 +13,18 @@ import { acquireStateLock, writeStateAtomically } from "./session-state-file.js"
  * writer out, so the proof cannot race an append. Field and whole-state
  * writers can never clear the barrier (see preservePersistedRecoveryFields).
  *
- * A live run (`status: "active"`) and a process-local Session are never
- * healed. `prove` receives the locked state, throws to refuse, and returns
- * the status to record, with `paired` when the journal also proves that no run
- * output is missing: that retires an `unpaired` coverage mark. Returns false when there was nothing to heal.
+ * A process-local Session is never healed, nor is a run recorded as active,
+ * unless it is `stoppedRunId`: the run the Host knows to be over although its
+ * process left no end. `prove` receives the locked state, throws to refuse,
+ * and returns the status to record, with `paired` when the journal also proves
+ * that no run output is missing: that retires an `unpaired` coverage mark.
+ * Returns false when there was nothing to heal.
  */
 export function clearOutputRecoveryBarrier(
   sessionsDir: string,
   sessionId: string,
   prove: (state: Readonly<SessionState>) => { status: SessionStatus; paired?: boolean },
+  stoppedRunId?: string,
 ): boolean {
   assertSafeSessionId(sessionId);
   const target = join(sessionsDir, sessionId, "state.json");
@@ -33,7 +36,7 @@ export function clearOutputRecoveryBarrier(
     if (
       state.sessionId !== sessionId ||
       !state.outputRecoveryIncomplete ||
-      state.status === "active" ||
+      (state.status === "active" && (!stoppedRunId || state.runId !== stoppedRunId)) ||
       isProcessLocalSessionState(state)
     )
       return false;
