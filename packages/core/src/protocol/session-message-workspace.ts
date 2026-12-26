@@ -26,7 +26,7 @@ export function resolveSessionMessageWorkspace(input: {
   targetSessionId: string;
   sourceWorkspace: SessionMessageWorkspace;
   targetWorkspace?: SessionMessageWorkspace;
-}): SessionMessageWorkspace & { projectTrusted: boolean } {
+}): SessionMessageWorkspace {
   const { sessionManager, sourceSessionId, targetSessionId, sourceWorkspace, targetWorkspace } =
     input;
   const sourceMain = sessionManager.readSessionMainRoot(sourceSessionId) ?? sourceWorkspace.cwd;
@@ -36,7 +36,7 @@ export function resolveSessionMessageWorkspace(input: {
   const cwd = sessionManager.getSessionWorkspace(targetSessionId)?.root ?? targetMain ?? sourceMain;
   const sameMainRoot = !targetMain || canonicalKey(sourceMain) === canonicalKey(targetMain);
   const projectTrusted =
-    targetWorkspace?.projectTrusted ?? (sameMainRoot && sourceWorkspace.projectTrusted === true);
+    targetWorkspace?.projectTrusted ?? (sourceWorkspace.projectTrusted && sameMainRoot);
 
   if (targetMain && !targetBinding) {
     if (!sameMainRoot)

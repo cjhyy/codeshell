@@ -22,3 +22,12 @@ export function userHome(): string {
 export function codeShellHome(): string {
   return process.env.CODE_SHELL_HOME || join(userHome() || homedir(), ".code-shell");
 }
+
+/**
+ * The fixed cwd used for "no-repo" pure-chat conversations (a chat not bound to
+ * any code project). Desktop uses the same active CodeShell home. The engine compares
+ * `config.cwd === noRepoDir()` to flip skill/plugin filtering to whitelist mode.
+ */
+export function noRepoDir(): string {
+  return join(codeShellHome(), "no-repo");
+}

@@ -5,6 +5,7 @@ import ts from "typescript";
 import { PanelExecutionGate } from "@cjhyy/code-shell-server/panels";
 import { settingsChange } from "./renderer-settings-edits.js";
 import { panelChangeOperation } from "./panel-update-blockers.js";
+import { setProjectTrustWithRevocation } from "./project-trust-lifecycle.js";
 
 // Exercise the composition callbacks without booting Electron or a real worker.
 function declaration(file: string, name: string): string {
@@ -116,6 +117,39 @@ test("native uninstall refreshes paired Web even though it does not reload proje
     { kind: "paired-web", args: [] },
     { kind: "native", args: ["panel-apps:changed"] },
   ]);
+});
+
+test("a trust decision refreshes every view of the settings it lets in or out", async () => {
+  const f = fixture();
+  const handlers = new Map<string, (...args: unknown[]) => Promise<unknown>>();
+  const register = runInNewContext(
+    `${declaration("./trust-notification-ipc.ts", "registerTrustNotificationIpc")}\nregisterTrustNotificationIpc`,
+    {
+      ipcMain: {
+        handle: (name: string, handler: (...args: unknown[]) => Promise<unknown>) =>
+          handlers.set(name, handler),
+      },
+      requireRendererProjectPath: async (path: string) => path,
+      setProjectTrustWithRevocation,
+      updateHostedProjectTrust: async (_call: unknown, _path: string, level: string) =>
+        f.events.push({ kind: level }),
+    },
+  );
+  register({
+    host: { documentSignal: () => new AbortController().signal },
+    externalRuntimeControl: () => null,
+    onChanged: () => f.composition.broadcastPanelAppsChanged(f.windows),
+  });
+  for (const level of ["trusted", "untrusted"]) {
+    f.events.length = 0;
+    await handlers.get("trust:set")!({}, "/fixture-project", level);
+    expect(f.events).toEqual([
+      { kind: level },
+      { kind: "invalidate" },
+      { kind: "paired-web", args: [] },
+      { kind: "native", args: ["panel-apps:changed"] },
+    ]);
+  }
 });
 
 test("native Panel notifications remain available before the bridge is created", () => {

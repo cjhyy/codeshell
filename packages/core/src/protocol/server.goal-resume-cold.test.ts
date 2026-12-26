@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { EngineResult } from "../engine/engine.js";
 import { SessionManager } from "../session/session-manager.js";
+import { setProjectTrustResolver } from "../settings/project-trust.js";
 import { ChatSessionManager, type EngineConfigSlice } from "./chat-session-manager.js";
 import { AgentServer } from "./server.js";
 import { Methods } from "./types.js";
@@ -47,6 +48,7 @@ async function waitFor(assertion: () => boolean, message: string): Promise<void>
 const tempDirs: string[] = [];
 
 afterEach(() => {
+  setProjectTrustResolver(null);
   for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
@@ -55,6 +57,7 @@ describe("AgentServer cold Goal resume", () => {
     const storageDir = mkdtempSync(join(tmpdir(), "goal-resume-custom-storage-"));
     const projectRoot = mkdtempSync(join(tmpdir(), "goal-resume-project-"));
     tempDirs.push(storageDir, projectRoot);
+    setProjectTrustResolver((dir) => dir === projectRoot);
     const sessionId = "cold-custom-goal";
     const persisted = new SessionManager(storageDir);
     const bundle = persisted.create(projectRoot, "test-model", "test-provider", sessionId);
@@ -121,7 +124,7 @@ describe("AgentServer cold Goal resume", () => {
         paused: false,
       });
       expect(factorySlices).toHaveLength(1);
-      expect(factorySlices[0]).toMatchObject({ cwd: projectRoot, projectTrusted: false });
+      expect(factorySlices[0]).toMatchObject({ cwd: projectRoot, projectTrusted: true });
       expect(restoredModels).toEqual([sessionId]);
       expect(runs).toEqual([
         {

@@ -210,9 +210,9 @@ export interface RunParams {
   /**
    * Workspace trust for this run's project (`cwd`), asserted by the host
    * (desktop main from its trust-store) — never by the renderer. When false,
-   * the engine strips dangerous fields from the project's own .code-shell
-   * settings (permissions/env/hooks/mcpServers/localEnvironment). Omitted →
-   * trusted (preserves behavior for hosts that don't wire trust).
+   * the engine withholds the project's own .code-shell settings. Omitted → the
+   * decision an open Session already has, else the host's registered one;
+   * trusted in hosts that don't wire trust.
    */
   projectTrusted?: boolean;
   /**

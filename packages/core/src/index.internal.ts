@@ -638,6 +638,13 @@ export {
   type SettingsRecoveryResult,
 } from "./settings/recovery.js";
 
+// The host's workspace trust decides which project settings take effect.
+export {
+  setProjectTrustResolver,
+  registeredProjectTrust,
+  isProjectTrusted,
+} from "./settings/project-trust.js";
+
 export {
   createGithubIssueBatch,
   normalizeGithubIssueBatch,

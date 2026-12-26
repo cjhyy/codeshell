@@ -151,7 +151,9 @@ import { registerWorkspaceFilesIpc } from "./workspace-files-ipc.js";
 import { registerMemoryIpc } from "./memory-ipc.js";
 import { registerAutomationIpc } from "./automation-ipc.js";
 import { registerTrustNotificationIpc } from "./trust-notification-ipc.js";
+import { registerProjectSettingsTrust } from "./project-settings-trust.js";
 
+registerProjectSettingsTrust();
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const appRendererNavigation = new AppRendererNavigation(
   process.env.VITE_DEV_URL ||
@@ -1295,6 +1297,7 @@ registerAutomationIpc(cron, desktopHost.documentSignal);
 registerTrustNotificationIpc({
   host: desktopHost,
   externalRuntimeControl: () => externalRuntime.control,
+  onChanged: () => broadcastPanelAppsChanged(mainWindows),
 });
 registerNativeShutdown({
   ownsDesktopInstance,

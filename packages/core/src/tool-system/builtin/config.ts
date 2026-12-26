@@ -43,7 +43,8 @@ export interface ConfigToolDeps {
 }
 
 const DEFAULT_DEPS: ConfigToolDeps = {
-  makeSettingsManager: (cwd, scope) => new SettingsManager(cwd, scope),
+  // This tool shows and edits the file itself, whether or not it is in effect.
+  makeSettingsManager: (cwd, scope) => new SettingsManager(cwd, scope, true),
 };
 
 /** Factory so tests can inject a SettingsManager (barrier/fake); production

@@ -60,7 +60,7 @@ export function composePermissionRules(options: ComposePermissionRulesOptions): 
   try {
     const settings = (
       options.settings ??
-      new SettingsManager(cwd, options.settingsScope ?? "project", options.projectTrusted !== false)
+      new SettingsManager(cwd, options.settingsScope ?? "project", options.projectTrusted)
     ).get();
     // unshift: the user's own rules outrank every default.
     if (settings.permissions?.rules?.length) rules.unshift(...settings.permissions.rules);

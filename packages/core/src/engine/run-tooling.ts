@@ -582,6 +582,7 @@ export function assembleRunToolDefs(args: {
     hasGoal: args.hasRunnableGoal,
     sessionId: toolCtx.sessionId,
     settingsScope: args.settingsScope,
+    projectTrusted: toolCtx.projectTrusted,
     host: args.builtinToolHost,
     hasBrowserAutomation: toolCtx.browser !== undefined,
     isSubAgent: args.isSubAgent,

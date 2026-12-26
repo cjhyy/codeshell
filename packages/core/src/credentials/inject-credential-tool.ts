@@ -92,9 +92,13 @@ function credentialScope(scope: SettingsScope | undefined): "full" | "project" {
   return credentialAccessScope(scope);
 }
 
-function readAutoApprove(cwd: string, scope: "full" | "project"): boolean {
+function readAutoApprove(
+  cwd: string,
+  scope: "full" | "project",
+  projectTrusted?: boolean,
+): boolean {
   try {
-    const s = new SettingsManager(cwd, scope === "full" ? "full" : "project").get() as {
+    const s = new SettingsManager(cwd, scope, projectTrusted).get() as {
       credentialUse?: { autoApprove?: boolean };
     };
     return s.credentialUse?.autoApprove === true;
@@ -118,7 +122,13 @@ export async function injectCredentialTool(
   args: Record<string, unknown>,
   ctx?: Pick<
     ToolContext,
-    "cwd" | "settingsScope" | "sessionId" | "signal" | "askUser" | "injectCredentialToBrowser"
+    | "cwd"
+    | "settingsScope"
+    | "projectTrusted"
+    | "sessionId"
+    | "signal"
+    | "askUser"
+    | "injectCredentialToBrowser"
   >,
 ): Promise<string> {
   const cwd = ctx?.cwd ?? process.cwd();
@@ -159,7 +169,7 @@ export async function injectCredentialTool(
   const decision = await credentialUseGate(
     { id: cred.id, label: cred.label, purpose, approvalIdentity: cred.approvalIdentity },
     {
-      autoApprove: readAutoApprove(cwd, scope),
+      autoApprove: readAutoApprove(cwd, scope, ctx?.projectTrusted),
       credentialAutoUse: cred.autoInjectByAI === true,
       sessionAllow: sessionAllowFor(ctx),
       ask,

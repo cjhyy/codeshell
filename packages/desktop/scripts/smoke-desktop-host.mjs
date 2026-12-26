@@ -438,13 +438,11 @@ utilityProcess.fork = function (...args) {
     /reviewed project binding/,
   );
 
-  await first.evaluate((root) => window.codeshell.setTrust(root, "trusted"), mount);
-  assert.equal(await second.evaluate((root) => window.codeshell.getTrust(root), mount), "trusted");
-  await first.evaluate((root) => window.codeshell.setTrust(root, "untrusted"), mount);
-  assert.equal(
-    await second.evaluate((root) => window.codeshell.getTrust(root), mount),
-    "untrusted",
-  );
+  // Ends trusted: the source bindings below live in the project's own settings.
+  for (const level of ["trusted", "untrusted", "trusted"]) {
+    await first.evaluate(([root, next]) => window.codeshell.setTrust(root, next), [mount, level]);
+    assert.equal(await second.evaluate((root) => window.codeshell.getTrust(root), mount), level);
+  }
 
   await second.evaluate(() => {
     window.hostRegistryRename = new Promise((resolve) => {

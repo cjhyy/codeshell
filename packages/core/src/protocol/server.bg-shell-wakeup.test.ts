@@ -728,7 +728,8 @@ describe("AgentServer — background shell completion wakes an idle session", ()
 
       expect(runs).toHaveLength(1);
       expect(runs[0].task).toContain("Background shell exited");
-      expect(slices[slices.length - 1]).toMatchObject({ cwd: "/tmp/project-from-state" });
+      // This process has no trust decisions, so the wakeup must not invent one.
+      expect(slices[slices.length - 1]).toEqual({ cwd: "/tmp/project-from-state" });
       expect(notificationQueue.getSnapshot(sid)).toHaveLength(0);
     } finally {
       if (previousHome === undefined) delete process.env.CODE_SHELL_HOME;

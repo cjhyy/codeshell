@@ -8,6 +8,7 @@ export interface ToolVisibilityInputs {
   hasGoal: boolean;
   sessionId?: string;
   settingsScope?: SettingsScope;
+  projectTrusted?: boolean;
   /** Host identity a guard may require, e.g. Panel needs `"desktop"`. */
   host?: string;
   hasBrowserAutomation?: boolean;
@@ -42,6 +43,7 @@ export function buildToolVisibility(
     hasGoal: inputs.hasGoal,
     ...(inputs.sessionId ? { sessionId: inputs.sessionId } : {}),
     ...(inputs.settingsScope ? { settingsScope: inputs.settingsScope } : {}),
+    ...(inputs.projectTrusted !== undefined ? { projectTrusted: inputs.projectTrusted } : {}),
     ...(inputs.host !== undefined ? { host: inputs.host } : {}),
     ...(inputs.hasBrowserAutomation !== undefined
       ? { hasBrowserAutomation: inputs.hasBrowserAutomation }

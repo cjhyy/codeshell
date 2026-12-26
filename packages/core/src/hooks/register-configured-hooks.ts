@@ -7,10 +7,10 @@
  * priority, or how disable switches and trust apply.
  *
  * Trust is the SettingsManager's job, not this module's: one built with
- * `projectTrusted: false` has already stripped the project layers' `hooks`
- * (a DANGEROUS_PROJECT_FIELD), so an untrusted repository cannot register a
- * command here. Plugin hooks come from the user's installed-plugin registry and
- * keep their own fail-closed approval gate (see loadPluginHooks).
+ * `projectTrusted: false` has already withheld the project layers' `hooks`, so
+ * an untrusted repository cannot register a command here. Plugin hooks come
+ * from the user's installed-plugin registry and keep their own fail-closed
+ * approval gate (see loadPluginHooks).
  */
 import type { HookEventName } from "./events.js";
 import type { HookHandler, HookRegistry } from "./registry.js";

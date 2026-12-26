@@ -2,6 +2,7 @@ import { describe, test, expect, beforeEach, afterEach } from "bun:test";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { setTestHome } from "../../../../tests/helpers/test-home.js";
 import { CredentialStore } from "./store.js";
 import { setDefaultCredentialAccess, type CredentialAccess } from "./access.js";
 import {
@@ -34,6 +35,7 @@ function ctxWith(
     inject?: InjectArgs["credentialToBrowser"];
     sessionId?: string;
     settingsScope?: SettingsScope;
+    projectTrusted?: boolean;
   } = {},
 ): ToolContext {
   return {
@@ -42,6 +44,7 @@ function ctxWith(
     askUser: opts.askResult !== undefined ? async () => opts.askResult! : undefined,
     injectCredentialToBrowser: opts.inject,
     settingsScope: opts.settingsScope,
+    projectTrusted: opts.projectTrusted,
   } as unknown as ToolContext;
 }
 
@@ -64,21 +67,29 @@ function saveCookie(
   });
 }
 
+/** `directory` is the user's home or a project. */
+function saveAutoApprove(directory: string): void {
+  mkdirSync(join(directory, ".code-shell"), { recursive: true });
+  writeFileSync(
+    join(directory, ".code-shell", "settings.json"),
+    JSON.stringify({ credentialUse: { autoApprove: true } }),
+  );
+}
+
 describe("InjectCredential tool", () => {
   let home: string;
   let cwd: string;
-  let prevHome: string | undefined;
+  let restoreHome: () => void;
 
   beforeEach(() => {
-    prevHome = process.env.HOME;
     home = mkdtempSync(join(tmpdir(), "cs-ic-home-"));
     cwd = mkdtempSync(join(tmpdir(), "cs-ic-cwd-"));
-    process.env.HOME = home;
+    restoreHome = setTestHome(home);
     __resetInjectCredentialSessionAllowForTests();
   });
   afterEach(() => {
     setDefaultCredentialAccess(null);
-    process.env.HOME = prevHome;
+    restoreHome();
     rmSync(home, { recursive: true, force: true });
     rmSync(cwd, { recursive: true, force: true });
   });
@@ -273,12 +284,27 @@ describe("InjectCredential tool", () => {
     expect(injected).toBe(false);
   });
 
+  test("a project's autoApprove counts only once the project is trusted", async () => {
+    saveAutoApprove(cwd);
+    saveCookie(cwd, "yt");
+    const inject = async (projectTrusted?: boolean) =>
+      parse(
+        await injectCredentialTool(
+          { id: "yt" },
+          ctxWith(cwd, { projectTrusted, inject: async () => ({ ok: true, count: 1 }) }),
+        ),
+      ).kind;
+    expect(await inject(false)).toBe("error");
+    expect(await inject(true)).toBe("injected");
+    // A host that keeps no trust decisions.
+    expect(await inject()).toBe("injected");
+    // The user's own switch covers every project.
+    saveAutoApprove(home);
+    expect(await inject(false)).toBe("injected");
+  });
+
   test("project-scoped engine ignores user credential auto-approve", async () => {
-    mkdirSync(join(home, ".code-shell"), { recursive: true });
-    writeFileSync(
-      join(home, ".code-shell", "settings.json"),
-      JSON.stringify({ credentialUse: { autoApprove: true } }),
-    );
+    saveAutoApprove(home);
     saveCookie(cwd, "project-cookie", {}, "project");
     let injected = false;
     const out = parse(

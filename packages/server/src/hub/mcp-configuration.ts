@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { SettingsManager, mergePluginMcpServers } from "@cjhyy/code-shell-core";
-import { computeEffectiveDisabledLists } from "@cjhyy/code-shell-core/internal";
+import { computeEffectiveDisabledLists, isProjectTrusted } from "@cjhyy/code-shell-core/internal";
 import { probeHubMcp, type HubMcpProbeResult } from "./mcp-probe.js";
 
 const ROOT = "/api/v1/mcp";
@@ -561,6 +561,9 @@ export function createHubMcpConfiguration(options: HubMcpConfigurationOptions) {
         await authorize(req);
         json(res, 200, result);
       } else {
+        // The views these edits start from leave out an untrusted project's file.
+        if (!isProjectTrusted(options.cwd))
+          throw new HubMcpConfigurationError(409, "请先在电脑上信任这个项目，再修改它的设置。");
         const write = async () => {
           await authorize(req);
           if (!name) writeServer(serverName(input.name), input, true);

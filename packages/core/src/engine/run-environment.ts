@@ -13,6 +13,7 @@ import type { EngineConfig } from "./types.js";
 import { canonicalKey, canonicalPath } from "../workspace/canonical-key.js";
 import type { WorkspaceContext } from "../workspace/workspace-context.js";
 import { SandboxUnavailableError } from "../exceptions.js";
+import { isProjectTrusted } from "../settings/project-trust.js";
 
 type EnvironmentSettings = {
   get(): unknown;
@@ -159,7 +160,9 @@ export class RunEnvironmentResolver {
       };
       layer(settings.localEnvironment?.env);
       const scope = (config.settingsScope ?? "project") === "full" ? "full" : "project";
-      layer(this.deps.credentialAccess.envExposures(cwd, scope));
+      // An untrusted project's credentials file sets no environment, like its settings.
+      const credentialRoot = isProjectTrusted(cwd, config.projectTrusted) ? cwd : undefined;
+      layer(this.deps.credentialAccess.envExposures(credentialRoot, scope));
       layer(settings.env);
     } catch {
       return undefined;

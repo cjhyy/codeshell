@@ -33,6 +33,7 @@ import { PromptComposer, SettingsManager } from "@cjhyy/code-shell-core";
 import type { ExternalMemoryIndexInput } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { ModelTraceStore } from "@cjhyy/code-shell-core/internal";
 import { installCapabilityLogs } from "./capability-logs.js";
+import { registerProjectSettingsTrust } from "./project-settings-trust.js";
 import { createTraceHistoryService } from "./trace-history-service.js";
 import { readUsageHistory } from "./usage-history-service.js";
 import type {
@@ -44,6 +45,7 @@ import type {
 const port = parentPort;
 if (!port) throw new Error("activity history requires a worker thread");
 installCapabilityLogs();
+registerProjectSettingsTrust();
 const options = workerData as ActivityHistoryWorkerOptions;
 const store = new ModelTraceStore({ storageDir: join(options.sessionsDir, ".model-traces") });
 const history = createTraceHistoryService({ storageDir: store.storageDir, store });

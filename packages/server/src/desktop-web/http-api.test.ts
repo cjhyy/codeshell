@@ -6,7 +6,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { open } from "node:fs/promises";
 import { SessionManager } from "@cjhyy/code-shell-core";
-import { ModelTraceStore, type ModelTraceRecord } from "@cjhyy/code-shell-core/internal";
+import {
+  ModelTraceStore,
+  setProjectTrustResolver,
+  type ModelTraceRecord,
+} from "@cjhyy/code-shell-core/internal";
 import { sessionAttachmentParamsV3 } from "@cjhyy/code-shell-core/session-v2";
 import { createDesktopWebApi, type DesktopWebApiOptions } from "./http-api.js";
 import { RemoteHostManager } from "../mobile-remote/remote-host-manager.js";
@@ -650,6 +654,45 @@ test("configuration writes use the existing Desktop busy gate, retain revisions,
   ).toBe(true);
   expect((await f.request("/api/v1/mcp", cookie)).status).toBe(200);
   expect(f.getMutations()).toBe(2);
+});
+
+test("paired devices cannot change the settings of a project until the user trusts it", async () => {
+  const f = await fixture();
+  cleanup.push(async () => setProjectTrustResolver(null));
+  const cookie = await f.authenticate();
+  const stored = () => JSON.parse(readFileSync(f.settingsFile, "utf8"));
+  const connection = {
+    id: "added-connection",
+    catalogId: "openai",
+    model: "added-model",
+    apiKey: "another-synthetic-fixture-secret",
+    expectedRevision: null,
+  };
+  const edits: Array<[string, unknown]> = [
+    ["/api/v1/configuration/connections", connection],
+    ["/api/v1/configuration/defaults", { auxText: null }],
+    ["/api/v1/mcp/servers/missing", { enabled: false }],
+  ];
+
+  setProjectTrustResolver(() => false);
+  const answers = [];
+  for (const [path, body] of edits) {
+    const response = await f.put(path, cookie, body);
+    answers.push([response.status, (await response.json()).error]);
+  }
+  expect(stored()).toEqual(f.seed);
+  const refused = [409, "请先在电脑上信任这个项目，再修改它的设置。"];
+  expect(answers).toEqual([refused, refused, refused]);
+  expect(f.getMutations()).toBe(0);
+
+  setProjectTrustResolver(() => true);
+  const response = await f.put("/api/v1/configuration/connections", cookie, connection);
+  expect(response.status).toBe(200);
+  expect(stored().modelConnections.map((row: any) => row.id)).toEqual([
+    "desktop-http-test",
+    "added-connection",
+  ]);
+  expect(stored().credentials[0]).toEqual(f.seed.credentials[0]);
 });
 
 test("queued configuration mutations recheck a revoked identity before writing", async () => {

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { StampedMemo } from "../utils/file-stamp-memo.js";
 import { SettingsManager, fullSettingsInputs } from "../settings/manager.js";
+import { isProjectTrusted } from "../settings/project-trust.js";
 import { getMergedCatalog, userCatalogPath } from "../model-catalog/index.js";
 import { resolveInstance } from "../model-catalog/resolve.js";
 import { resolveActiveWorkspaceProfileSelection } from "../profile/resolve.js";
@@ -114,8 +115,12 @@ export function isConfiguredTextModelIntent(value: unknown): value is Configured
     /^[a-f0-9]{64}$/.test(v.expectedFingerprint)
   );
 }
-export function readConfiguredTextModelSource(cwd: string, selection?: string | ProfileChoice) {
-  const manager = new SettingsManager(cwd, "full");
+export function readConfiguredTextModelSource(
+  cwd: string,
+  selection?: string | ProfileChoice,
+  projectTrusted?: boolean,
+) {
+  const manager = new SettingsManager(cwd, "full", projectTrusted);
   const sessionProfile = typeof selection === "string" ? selection : undefined;
   const profileChoice = typeof selection === "object" ? selection : undefined;
   return {
@@ -150,7 +155,7 @@ export function unavailableDirectoryModels(cwd: string, ids: readonly string[]) 
     });
   try {
     const result = directoryAvailability.get(
-      JSON.stringify([cwd, ids]),
+      JSON.stringify([cwd, isProjectTrusted(cwd), ids]),
       [...fullSettingsInputs(cwd), userCatalogPath()],
       () => (read().profile.name ? null : check()),
     );
@@ -219,8 +224,12 @@ export function resolveConfiguredTextModel(
   cwd: string,
   id: string,
   selection?: string | ProfileChoice,
+  projectTrusted?: boolean,
 ) {
-  return configuredTextModelSnapshot(id, readConfiguredTextModelSource(cwd, selection));
+  return configuredTextModelSnapshot(
+    id,
+    readConfiguredTextModelSource(cwd, selection, projectTrusted),
+  );
 }
 
 /** Per-Engine selection. Queued runs carry their own immutable proof instead of a mutable slot. */
@@ -248,12 +257,14 @@ export class ConfiguredTextModelBinding {
     cwd: string,
     pool: ModelPool,
     current: import("../types.js").LLMConfig,
+    projectTrusted?: boolean,
   ) {
     if (state.modelConnectionId) {
       const fresh = resolveConfiguredTextModel(
         cwd,
         state.modelConnectionId,
         readSessionProfileChoice(state),
+        projectTrusted,
       );
       this.id = state.modelConnectionId;
       this.restored = true;
@@ -272,6 +283,7 @@ export class ConfiguredTextModelBinding {
     cwd: string,
     profileChoice: ProfileChoice | undefined,
     manager: import("../session/session-manager.js").SessionManager,
+    projectTrusted?: boolean,
   ): {
     replayed?: import("./types.js").EngineResult;
     llm?: import("../types.js").LLMConfig;
@@ -317,14 +329,14 @@ export class ConfiguredTextModelBinding {
     const profileAtPreparation = options.sessionId
       ? manager.readSessionProfileChoice(options.sessionId)
       : undefined;
-    const fresh = resolveConfiguredTextModel(cwd, id, profileChoice);
+    const fresh = resolveConfiguredTextModel(cwd, id, profileChoice, projectTrusted);
     const scope = configured?.[turnScope];
     if (scope && configured) {
       if (!fresh.supportsTurnEffort || fresh.turnFingerprint !== configured.expectedFingerprint)
         throw new Error("Turn model connection changed before execution");
       const llm = withReasoningEffort(fresh.llm, scope.effort);
       const state = options.sessionId ? manager.readSessionState(options.sessionId) : undefined;
-      const source = readConfiguredTextModelSource(cwd, profileChoice);
+      const source = readConfiguredTextModelSource(cwd, profileChoice, projectTrusted);
       // Like an ordinary cold run, prefer the resumed session over the
       // worker's boot model. A real switch calls clear(), retiring persistedId.
       const key =
@@ -357,7 +369,7 @@ export class ConfiguredTextModelBinding {
               options.sessionId ? manager.readSessionProfileChoice(options.sessionId) : undefined,
               profileAtPreparation,
             ) ||
-            resolveConfiguredTextModel(cwd, id, profileChoice).turnFingerprint !==
+            resolveConfiguredTextModel(cwd, id, profileChoice, projectTrusted).turnFingerprint !==
               configured.expectedFingerprint
           )
             throw new Error("Session or turn model changed before execution");
@@ -376,7 +388,8 @@ export class ConfiguredTextModelBinding {
           : undefined;
         if (
           !isDeepStrictEqual(persistedProfile, profileAtPreparation) ||
-          resolveConfiguredTextModel(cwd, id, profileChoice).fingerprint !== fresh.fingerprint
+          resolveConfiguredTextModel(cwd, id, profileChoice, projectTrusted).fingerprint !==
+            fresh.fingerprint
         )
           throw new Error("Configured text connection changed before execution");
       },
