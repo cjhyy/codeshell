@@ -536,6 +536,7 @@ export class MediaJobService {
         "cache",
         job.type,
       ]);
+      controller.signal.throwIfAborted();
       const result = await processor.run(cloneMediaJson(job.input), {
         scope: structuredClone(job.scope),
         jobId: job.id,

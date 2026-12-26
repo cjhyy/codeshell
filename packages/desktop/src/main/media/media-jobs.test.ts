@@ -331,6 +331,22 @@ describe("persistent media job service", () => {
     }
   });
 
+  test("a job cancelled while it is being claimed never starts its work", async () => {
+    const jobs = service();
+    let started = false;
+    jobs.registerProcessor("long", {
+      run: async () => {
+        started = true;
+        return null;
+      },
+    });
+    const job = await jobs.start(scope, { type: "long", input: {} });
+    expect(await jobs.cancel(scope, job.id)).toMatchObject({ status: "cancelled" });
+    await jobs.shutdown();
+    expect(started).toBe(false);
+    expect(await service().get(scope, job.id)).toMatchObject({ status: "cancelled" });
+  });
+
   test("storage that refuses writes neither keeps a cancelled job running nor hides it", async () => {
     const first = service();
     const began = deferred();
