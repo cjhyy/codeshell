@@ -547,7 +547,8 @@ describe("architecture growth budgets", () => {
       // +4 for detached memory closure, helper trace, commit permit and project-less directory shared by
       // Desktop and the pet/coding host services.
       // +1 the host's project trust decision, which settings reads consult.
-      "packages/core/src/index.internal.ts": 151,
+      // +1 what trusting a project switches on, by name, for the host's question.
+      "packages/core/src/index.internal.ts": 152,
       // The Desktop utility reads verified attachment bytes through the Host entry.
       "packages/host/src/index.session-v2.ts": 2,
       "packages/coding/src/index.ts": 12,

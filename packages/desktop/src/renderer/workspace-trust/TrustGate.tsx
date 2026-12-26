@@ -1,5 +1,6 @@
 import React, { useLayoutEffect, useRef, useState } from "react";
 import { Loader2 } from "lucide-react";
+import type { ProjectTrustSummary } from "@cjhyy/code-shell-core/internal";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -13,6 +14,7 @@ import { useT } from "../i18n/I18nProvider";
 import { createDialogFocusLease, useDialogFocus } from "../ui/useDialogFocus";
 import { readWhenHostBusy } from "./readWhenHostBusy";
 import { failedReadCanStayQuiet, knownTrustLevel, rememberTrustLevel } from "./trustDecisionCache";
+import { trustSummaryLines } from "./trustSummaryLines";
 
 /** Background re-reads after a failed read was answered from the known decision. */
 const QUIET_RETRY_DELAYS_MS = [2_000, 5_000, 15_000, 30_000];
@@ -24,17 +26,11 @@ interface Props {
   promptWhenUntrusted?: boolean;
 }
 
-interface TrustRisks {
-  permissionRules: number;
-  envKeys: string[];
-  hooks: number;
-  mcpServers: string[];
-  setupScripts: boolean;
-}
 interface TrustView {
   root: string;
   unknown: boolean;
-  risks: TrustRisks | null;
+  /** Null until it arrives. */
+  risks: ProjectTrustSummary | "failed" | null;
   readError: string | null;
   decisionError: string | null;
 }
@@ -104,21 +100,19 @@ export function TrustGate({ projectPath, onDecide, promptWhenUntrusted = false }
         const unknown = trust === "unknown" || (promptWhenUntrusted && trust === "untrusted");
         setView({ root: request.root, unknown, risks: null, readError: null, decisionError: null });
         if (unknown) {
+          const setRisks = (risks: TrustView["risks"]) => {
+            if (isCurrent())
+              setView((previous) =>
+                previous?.root === request.root && previous.unknown
+                  ? { ...previous, risks }
+                  : previous,
+              );
+          };
+          // The explicit trust decision stays available without the summary.
           void readWhenHostBusy(
             () => window.codeshell.getTrustRisks(request.root),
             controller.signal,
-          )
-            .then((risks) => {
-              if (isCurrent())
-                setView((previous) =>
-                  previous?.root === request.root && previous.unknown
-                    ? { ...previous, risks }
-                    : previous,
-                );
-            })
-            .catch(() => {
-              /* Best-effort summary: the explicit trust decision remains available. */
-            });
+          ).then(setRisks, () => setRisks("failed"));
         } else if (!retryButton.current) focusLease.current?.dispose();
       })
       .catch((error) => {
@@ -229,18 +223,8 @@ export function TrustGate({ projectPath, onDecide, promptWhenUntrusted = false }
   };
 
   if (!open || !currentView) return null;
-  const riskLines: string[] = [];
-  const risks = currentView.risks;
-  if (risks) {
-    if (risks.permissionRules > 0)
-      riskLines.push(t("auto.trust.riskPermissions", { n: risks.permissionRules }));
-    if (risks.envKeys.length > 0)
-      riskLines.push(t("auto.trust.riskEnv", { keys: risks.envKeys.join(", ") }));
-    if (risks.hooks > 0) riskLines.push(t("auto.trust.riskHooks", { n: risks.hooks }));
-    if (risks.mcpServers.length > 0)
-      riskLines.push(t("auto.trust.riskMcp", { names: risks.mcpServers.join(", ") }));
-    if (risks.setupScripts) riskLines.push(t("auto.trust.riskSetup"));
-  }
+  const { risks } = currentView;
+  const riskLines = risks && risks !== "failed" ? trustSummaryLines(risks, t) : [];
   return (
     <Dialog open onOpenChange={() => undefined}>
       <DialogContent
@@ -301,7 +285,9 @@ export function TrustGate({ projectPath, onDecide, promptWhenUntrusted = false }
                 </ul>
               </div>
             ) : (
-              <p className="text-xs text-muted-foreground">{t("auto.trust.risksNone")}</p>
+              <p className="text-xs text-muted-foreground">
+                {t(risks === "failed" ? "auto.trust.risksFailed" : "auto.trust.risksNone")}
+              </p>
             )
           ) : null}
           {currentView.readError && reading && (

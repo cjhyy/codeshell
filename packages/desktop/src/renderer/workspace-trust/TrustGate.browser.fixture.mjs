@@ -28,13 +28,29 @@ const output =
 await mkdir(output, { recursive: true });
 const rootA = "/owned/projects/CodeShell demo",
   rootB = "/owned/projects/Another project";
+const normalRisks = {
+  permissionRules: 4,
+  hooks: 2,
+  setupScripts: true,
+  mcpServers: ["filesystem", "docs-search", "project-database"],
+  envKeys: ["NODE_ENV", "HTTPS_PROXY", "PACKAGE_MANAGER_CACHE_PATH"],
+  credentialEnvKeys: [],
+  credentialsWithoutAsking: false,
+  modelConnections: [],
+  sandbox: false,
+  capabilities: [],
+  panels: [],
+  otherSettings: [],
+  agents: [],
+  unreadable: [],
+};
 const source = `
 import React from'react';import{createRoot}from'react-dom/client';import{flushSync}from'react-dom';import{TrustGate}from'./workspace-trust/TrustGate';import{Button}from'./components/ui/button';import{I18nProvider}from'./i18n/I18nProvider';import{saveUILanguage}from'./uiLanguage';import{saveTheme,applyTheme}from'./theme';
 const root=createRoot(document.getElementById('root'));let generation=0;
 const A=${JSON.stringify(rootA)},B=${JSON.stringify(rootB)};
 window.mountFixture=({language,theme='light',promptWhenUntrusted=false,levels={}})=>{
 localStorage.clear();saveUILanguage(language);saveTheme(theme);applyTheme(theme);window.calls={reads:[],decisions:[],notified:[]};window.fixture={levels:{...levels},readErrors:{},writeErrors:{},holdRead:new Set(),holdRisk:new Set(),holdWrite:new Set(),pendingRead:{},pendingRisk:{},pendingWrite:{},riskFailure:false};
-const normalRisks={permissionRules:4,envKeys:['NODE_ENV','HTTPS_PROXY','PACKAGE_MANAGER_CACHE_PATH'],hooks:2,mcpServers:['filesystem','docs-search','project-database'],setupScripts:true};
+const normalRisks=${JSON.stringify(normalRisks)};
 window.codeshell={getTrust:async(path)=>{window.calls.reads.push({method:'getTrust',path});if(window.fixture.holdRead.has(path))return new Promise((resolve,reject)=>window.fixture.pendingRead[path]={resolve,reject});if(window.fixture.readErrors[path])throw Error(window.fixture.readErrors[path]);return window.fixture.levels[path]??'unknown'},getTrustRisks:async(path)=>{window.calls.reads.push({method:'getTrustRisks',path});if(window.fixture.holdRisk.has(path))return new Promise((resolve,reject)=>window.fixture.pendingRisk[path]={resolve,reject});if(window.fixture.riskFailure)throw Error('Owned optional risk summary failed');return structuredClone(normalRisks)},setTrust:async(path,level)=>{window.calls.decisions.push({path,level});if(window.fixture.holdWrite.has(path))return new Promise((resolve,reject)=>window.fixture.pendingWrite[path]={resolve,reject});if(window.fixture.writeErrors[path])throw Error(window.fixture.writeErrors[path]);window.fixture.levels[path]=level}};
 function Fixture(){const[projectPath,setProjectPath]=React.useState(null);window.selectRoot=path=>flushSync(()=>setProjectPath(path));return <main className='fixed inset-0 overflow-hidden bg-background p-4'><Button id='opener' onClick={()=>setProjectPath(A)}>Open owned local project</Button><Button id='second' onClick={()=>setProjectPath(B)}>Open other local project</Button><input id='external' aria-label='Independent draft'/><TrustGate projectPath={projectPath} promptWhenUntrusted={promptWhenUntrusted} onDecide={level=>window.calls.notified.push({projectPath,level})}/></main>};flushSync(()=>root.render(<React.StrictMode><I18nProvider key={++generation}><Fixture/></I18nProvider></React.StrictMode>));};window.unmountFixture=()=>flushSync(()=>root.render(null));`;
 const built = await build({
@@ -99,6 +115,7 @@ const labels = (language) =>
         trust: "信任并继续",
         retry: "重新读取",
         details: "项目信任详情",
+        unlisted: "无法列出此项目自带的配置。",
       }
     : {
         title: "Trust this project?",
@@ -106,6 +123,7 @@ const labels = (language) =>
         trust: "Trust and continue",
         retry: "Retry reading",
         details: "Project trust details",
+        unlisted: "Could not list the config this project ships.",
       };
 async function resizeNative(width, height) {
   await browser.evaluate(
@@ -315,17 +333,10 @@ async function exercise(page, config) {
   await inspect(page, config, "initial");
   await visible(viewOnly, "Initial safe choice");
   await visible(trust, "Initial trust choice");
-  await page.evaluate(
-    (root) =>
-      window.fixture.pendingRisk[root].resolve({
-        permissionRules: 4,
-        envKeys: ["NODE_ENV", "HTTPS_PROXY", "PACKAGE_MANAGER_CACHE_PATH"],
-        hooks: 2,
-        mcpServers: ["filesystem", "docs-search", "project-database"],
-        setupScripts: true,
-      }),
-    rootA,
-  );
+  await page.evaluate(({ root, risks }) => window.fixture.pendingRisk[root].resolve(risks), {
+    root: rootA,
+    risks: normalRisks,
+  });
   await dialog.locator("li").last().waitFor();
   await settle(page);
   assert.equal(await focused(viewOnly), true);
@@ -693,17 +704,10 @@ async function behaviors(page, config) {
   await page.waitForFunction((root) => !!window.fixture.pendingRisk[root], rootA);
   await page.evaluate((root) => window.selectRoot(root), rootB);
   await dialog.getByText(rootB, { exact: true }).waitFor();
-  await page.evaluate(
-    (root) =>
-      window.fixture.pendingRisk[root].resolve({
-        permissionRules: 99,
-        envKeys: ["OLD_ROOT_RISK"],
-        hooks: 99,
-        mcpServers: ["OLD_ROOT_SERVER"],
-        setupScripts: true,
-      }),
-    rootA,
-  );
+  await page.evaluate(({ root, risks }) => window.fixture.pendingRisk[root].resolve(risks), {
+    root: rootA,
+    risks: { ...normalRisks, envKeys: ["OLD_ROOT_RISK"], mcpServers: ["OLD_ROOT_SERVER"] },
+  });
   await settle(page);
   assert.equal((await dialog.textContent()).includes("OLD_ROOT_RISK"), false);
   assert.equal((await dialog.textContent()).includes("OLD_ROOT_SERVER"), false);
@@ -714,6 +718,7 @@ async function behaviors(page, config) {
   dialog = page.getByRole("dialog");
   await dialog.waitFor();
   await animate(dialog);
+  await dialog.getByText(names.unlisted, { exact: true }).waitFor();
   assert.equal(await dialog.getByRole("alert").count(), 0, "The risk summary remains best-effort");
   await visible(
     dialog.getByRole("button", { name: names.viewOnly, exact: true }),

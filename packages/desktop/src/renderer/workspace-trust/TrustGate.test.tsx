@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import type { ProjectTrustSummary } from "@cjhyy/code-shell-core/internal";
 import { ensureMiniDom, flushMicrotasks } from "../test-utils/renderHook";
 
 // Radix decides its layout-effect implementation at import time.
@@ -14,6 +15,22 @@ const { knownTrustLevel, rememberTrustLevel, resetTrustDecisionCacheForTests } =
 
 const ROOT = "/fixture/trusted-project";
 const TIMEOUT = "Desktop Host request timed out: projects/trust (-32011)";
+const NOTHING: ProjectTrustSummary = {
+  permissionRules: 0,
+  hooks: 0,
+  setupScripts: false,
+  mcpServers: [],
+  envKeys: [],
+  credentialEnvKeys: [],
+  credentialsWithoutAsking: false,
+  modelConnections: [],
+  sandbox: false,
+  capabilities: [],
+  panels: [],
+  otherSettings: [],
+  agents: [],
+  unreadable: [],
+};
 
 class MemoryStorage {
   private values = new Map<string, string>();
@@ -35,6 +52,7 @@ let root: Root | null = null;
 let container: HTMLElement | null = null;
 let reads: string[] = [];
 let answer: () => Promise<"trusted" | "untrusted" | "unknown">;
+let summary: () => Promise<ProjectTrustSummary>;
 const originalLocalStorage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
 
 // Another file in the same Bun shard may import Radix before a DOM exists,
@@ -98,6 +116,7 @@ beforeEach(() => {
   resetTrustDecisionCacheForTests();
   reads = [];
   answer = async () => "trusted";
+  summary = async () => NOTHING;
   Object.defineProperty(window, "codeshell", {
     configurable: true,
     writable: true,
@@ -106,13 +125,7 @@ beforeEach(() => {
         reads.push(path);
         return answer();
       },
-      getTrustRisks: async () => ({
-        permissionRules: 0,
-        envKeys: [],
-        hooks: 0,
-        mcpServers: [],
-        setupScripts: false,
-      }),
+      getTrustRisks: () => summary(),
       setTrust: async () => undefined,
     },
   });
@@ -189,5 +202,89 @@ test.each([
     expect(dialogText()).toMatch(asking);
     // No tool is refused for lack of trust; the Session's permission decides.
     expect(dialogText()).not.toMatch(refusing);
+  },
+);
+
+test.each([
+  [
+    "zh",
+    [
+      /默认权限: 完全访问权限/,
+      /凭据文件注入的环境变量: TEAM_TOKEN/,
+      /使用凭据时不再询问/,
+      /模型连接.*: team-model/,
+      /沙箱设置/,
+      /插件与能力开关: team-plugin/,
+      /启用的面板: team-panel/,
+      /其他设置: search/,
+      /使用 Claude Code 时生效: 3 个钩子.*MCP 服务器 repo-tools.*apiKeyHelper/,
+      /使用 Codex 时生效: MCP 服务器 repo/,
+      /读不懂.*: \.mcp\.json/,
+    ],
+  ],
+  [
+    "en",
+    [
+      /Default permission of new sessions: Full access/,
+      /credentials file: TEAM_TOKEN/,
+      /credentials without asking/,
+      /Model connections.*: team-model/,
+      /Sandbox settings/,
+      /capability switches: team-plugin/,
+      /Enabled panels: team-panel/,
+      /Other settings: search/,
+      /When you use Claude Code: 3 hook.*MCP servers repo-tools.*apiKeyHelper/,
+      /When you use Codex: MCP servers repo/,
+      /Could not read.*: \.mcp\.json/,
+    ],
+  ],
+] as const)("names what the project carries before asking (%s)", async (language, lines) => {
+  localStorage.setItem("codeshell.uiLanguage", language);
+  answer = async () => "unknown";
+  summary = async () => ({
+    ...NOTHING,
+    defaultPermission: "bypass",
+    credentialEnvKeys: ["TEAM_TOKEN"],
+    credentialsWithoutAsking: true,
+    modelConnections: ["team-model"],
+    sandbox: true,
+    capabilities: ["team-plugin"],
+    panels: ["team-panel"],
+    otherSettings: ["search"],
+    agents: [
+      {
+        agent: "claude-code",
+        hooks: 3,
+        mcpServers: ["repo-tools"],
+        commands: ["apiKeyHelper"],
+        otherSettings: [],
+      },
+      { agent: "codex", hooks: 0, mcpServers: ["repo"], commands: [], otherSettings: [] },
+    ],
+    unreadable: [".mcp.json"],
+  });
+  await mount(ROOT);
+  for (const line of lines) expect(dialogText()).toMatch(line);
+});
+
+test.each([
+  ["zh", /没有自带会自动生效的配置/, /无法列出此项目自带的配置/],
+  ["en", /no config that takes effect on its own/, /Could not list the config/],
+] as const)(
+  "tells an empty list from one it could not make (%s)",
+  async (language, none, failed) => {
+    localStorage.setItem("codeshell.uiLanguage", language);
+    answer = async () => "unknown";
+    await mount(ROOT);
+    expect(dialogText()).toMatch(none);
+    expect(dialogText()).not.toMatch(failed);
+
+    await mount(null);
+    summary = async () => {
+      throw new Error(TIMEOUT);
+    };
+    await mount(ROOT);
+    expect(dialogText()).toMatch(failed);
+    expect(dialogText()).not.toMatch(none);
   },
 );

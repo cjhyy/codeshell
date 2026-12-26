@@ -21,6 +21,10 @@ const MODES: Array<{
   { id: "bypass", labelKey: "chat.permission.bypass", tone: "err" },
 ];
 
+export function permissionLabelKey(mode: PermissionMode): TranslationKey {
+  return (MODES.find(({ id }) => id === mode) ?? MODES[1]).labelKey;
+}
+
 export function toCorePermissionMode(mode: PermissionMode): CorePermissionMode {
   switch (mode) {
     case "accept_edits":

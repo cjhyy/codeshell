@@ -57,6 +57,7 @@ import type {
   LocalPluginPreview,
   PluginHookDiagnostic,
   PluginHookDiagnostics,
+  ProjectTrustSummary,
   ManagedRuntimeDescriptor,
   ResolvedManagedRuntime,
 } from "@cjhyy/code-shell-core/internal";
@@ -2393,13 +2394,7 @@ export interface CodeshellApi
   // Phase 6 — native polish & security.
   getTrust(path: string): Promise<"trusted" | "untrusted" | "unknown">;
   setTrust(path: string, level: "trusted" | "untrusted"): Promise<void>;
-  getTrustRisks(path: string): Promise<{
-    permissionRules: number;
-    envKeys: string[];
-    hooks: number;
-    mcpServers: string[];
-    setupScripts: boolean;
-  }>;
+  getTrustRisks(path: string): Promise<ProjectTrustSummary>;
   recents(): Promise<{ path: string; name: string; lastOpenedAt: number }[]>;
   notify(opts: { title: string; body?: string; subtitle?: string }): Promise<void>;
   isWindowFullscreen(): Promise<boolean>;

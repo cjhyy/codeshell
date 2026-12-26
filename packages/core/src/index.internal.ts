@@ -645,6 +645,13 @@ export {
   isProjectTrusted,
 } from "./settings/project-trust.js";
 
+// What trusting a project switches on, for a host that asks the user.
+export {
+  summarizeProjectTrust,
+  type ProjectAgentConfig,
+  type ProjectTrustSummary,
+} from "./capability-control/project-trust-summary.js";
+
 export {
   createGithubIssueBatch,
   normalizeGithubIssueBatch,

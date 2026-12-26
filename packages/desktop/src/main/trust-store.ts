@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs/promises";
 import * as syncFs from "node:fs";
-import { constants, readFileSync, realpathSync } from "node:fs";
+import { constants, realpathSync } from "node:fs";
 import * as path from "node:path";
 import { codeShellHome } from "@cjhyy/code-shell-core";
 import { acquireFileLock } from "@cjhyy/code-shell-core/internal";
@@ -303,47 +303,4 @@ export function holdProjectTrust(projectPath: string, level: TrustLevel) {
 export async function warmTrustCache(): Promise<void> {
   await mutationQueue.catch(() => undefined);
   await load();
-}
-
-/**
- * Summary of dangerous config a project would apply if trusted. This reads raw
- * project files deliberately so malformed configuration is still surfaced.
- */
-export interface ProjectTrustRisks {
-  permissionRules: number;
-  envKeys: string[];
-  hooks: number;
-  mcpServers: string[];
-  setupScripts: boolean;
-}
-
-function readJsonObject(target: string): Record<string, unknown> {
-  try {
-    const parsed: unknown = JSON.parse(readFileSync(target, "utf8"));
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
-      ? (parsed as Record<string, unknown>)
-      : {};
-  } catch {
-    return {};
-  }
-}
-
-export function summarizeProjectTrustRisks(cwd: string): ProjectTrustRisks {
-  const dir = path.join(cwd, ".code-shell");
-  const merged: Record<string, unknown> = {
-    ...readJsonObject(path.join(dir, "settings.json")),
-    ...readJsonObject(path.join(dir, "settings.local.json")),
-  };
-  const perms = merged.permissions as { rules?: unknown[] } | undefined;
-  const env = merged.env as Record<string, unknown> | undefined;
-  const hooks = merged.hooks as unknown[] | undefined;
-  const mcp = merged.mcpServers as Record<string, unknown> | undefined;
-  const localEnv = merged.localEnvironment as { setupScripts?: unknown } | undefined;
-  return {
-    permissionRules: Array.isArray(perms?.rules) ? perms.rules.length : 0,
-    envKeys: env && typeof env === "object" ? Object.keys(env) : [],
-    hooks: Array.isArray(hooks) ? hooks.length : 0,
-    mcpServers: mcp && typeof mcp === "object" ? Object.keys(mcp) : [],
-    setupScripts: Boolean(localEnv && typeof localEnv === "object" && localEnv.setupScripts),
-  };
 }
