@@ -18,6 +18,8 @@ breaking.
 
 - Desktop, paired phones and Hub share a persistent queue for each work session. You can see pending messages after reconnecting. Messages with an unknown outcome stay on hold until you check them.
 - Desktop, phone and Hub submit messages the same way. A message is confirmed as soon as the session accepts it, and messages to one session arrive in the order they were sent.
+- The terminal starts a new session at every launch and with `/clear`. Until now all terminals shared one session, which mixed the conversations and working directories of different projects. `/resume` lists earlier terminal sessions, including the shared one; `--resume <id>` opens one directly.
+- For SDK hosts: `agent/configure` for a session that is not loaded returns `SessionNotFound`, and a `compact` query without a session id is refused. Both used to report success without doing anything.
 
 ### Fixed
 

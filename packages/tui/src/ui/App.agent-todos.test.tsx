@@ -8,6 +8,7 @@ import { App } from "./App.js";
 import { chatStore } from "./store.js";
 
 class FakeAgentClient {
+  shownSessionId = "session";
   private handlers = new Set<(envelope: { sessionId?: string; event: StreamEvent }) => void>();
 
   onStreamEvent(handler: (envelope: { sessionId?: string; event: StreamEvent }) => void) {
@@ -82,7 +83,10 @@ async function mountApp(client: FakeAgentClient) {
         maxTurns={4}
         cwd="/tmp"
         maxContextTokens={16_000}
-        sessionId="session"
+        sessionId={client.shownSessionId}
+        onSessionChange={(sessionId) => {
+          client.shownSessionId = sessionId;
+        }}
       />,
       { rows: 80 },
     );
@@ -226,7 +230,11 @@ describe("App sub-agent TodoWrite snapshots", () => {
       await key(h, "\r");
       expect(screen(h)).not.toContain("OLD_CHILD");
 
-      await settle(() => client.todos("BEFORE_RESUME", "first-agent"));
+      const cleared = client.shownSessionId;
+      await settle(() => {
+        client.todos("BEFORE_RESUME", "first-agent", cleared);
+        client.todos("LATE_BEFORE_CLEAR", "first-agent");
+      });
       expect(screen(h)).toContain("BEFORE_RESUME");
       await key(h, "\x1b"); // Release dock focus.
       await key(h, "\x1b"); // Return to main.
@@ -235,7 +243,7 @@ describe("App sub-agent TodoWrite snapshots", () => {
 
       // The old stream is ignored immediately after selecting a session.
       await settle(() => {
-        client.todos("LATE_OLD_CHILD", "first-agent");
+        client.todos("LATE_OLD_CHILD", "first-agent", cleared);
         client.todos("NEW_MAIN", undefined, "new-session");
       });
       expect(screen(h)).toContain("NEW_MAIN");
