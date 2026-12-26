@@ -8,7 +8,12 @@ import {
   readSessionListStateSync,
   statSessionFileSync,
 } from "@cjhyy/code-shell-host/session-files";
-import type { RegisteredSource } from "@cjhyy/code-shell-host/session-v2";
+import {
+  creationEvidence,
+  inspectSession,
+  unconfirmedStart,
+  type RegisteredSource,
+} from "@cjhyy/code-shell-host/session-v2";
 
 export function sessionBytes(root: string, sessionId: string) {
   if (
@@ -96,15 +101,26 @@ export function sourceFor(state: SessionState, automation: boolean): RegisteredS
   };
 }
 
-export function checkState(state: SessionState, sessionId: string, rebuild: boolean) {
+/** Whether the Host left a proof in state.json when it created this Session.
+ * One that does not match the Session's files is refused, never passed over. */
+export function provenCreation(root: string, sessionId: string, noRepo: string) {
+  const found = inspectSession(root, sessionId, (state) => targetProject(state, noRepo));
+  const evidence = "state" in found ? creationEvidence(root, found) : found.refusal;
+  if (evidence === "unreadable") throw Error("Incomplete state.json");
+  if (evidence === "moved") throw Error("Session files are not the ones it was created with");
+  if (evidence === "unproven") throw Error("Creation proof does not match the Session files");
+  if ("state" in found && unconfirmedStart(found.state)) throw Error("Pending Host creation proof");
+  return typeof evidence === "object";
+}
+
+export function checkState(state: SessionState, sessionId: string, proven: boolean) {
   if (state.sessionId !== sessionId) throw Error("state.json sessionId mismatch");
   if (state.ephemeral || sessionId.startsWith("qchat-")) throw Error("Ephemeral session");
   if (state.origin === "subagent" || state.subAgentContinuation || state.parentSessionId != null)
     throw Error("Child session");
-  if (state.kind !== "work" || sessionId.startsWith("pet-work-"))
+  if (state.kind !== "work" || (sessionId.startsWith("pet-work-") && !proven))
     throw Error("Missing or ineligible work session kind");
   if (state.parentSessionId !== null) throw Error("Missing top-level parentSessionId marker");
-  if (!rebuild && state.sessionV2Creation) throw Error("Pending Host creation proof");
   if (state.outputRecoveryIncomplete) throw Error("Incomplete output recovery");
   if (
     !state.outputJournalIdentity &&
