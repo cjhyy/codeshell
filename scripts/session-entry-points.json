@@ -1,0 +1,293 @@
+{
+  "packages/core/src/protocol/client.ts": {
+    "why": "In-process client used by the terminal, the SDK and Core runners; the caller's own process is the Session owner.",
+    "sends": {
+      "agent/run": 1,
+      "agent/approve": 1,
+      "agent/cancel": 1,
+      "agent/forkSession": 1,
+      "agent/goalClear": 1,
+      "agent/goalDelete": 1,
+      "agent/goalUpdate": 1,
+      "agent/steer": 1,
+      "agent/unsteer": 1
+    }
+  },
+  "packages/desktop/src/main/agent-bridge.ts": {
+    "why": "Main's single channel to the worker; other Main callers go through it. Closes idle or removed Sessions.",
+    "sends": {
+      "agent/run": 1,
+      "agent/closeSession": 2
+    }
+  },
+  "packages/desktop/src/main/automation-resume-turn.ts": {
+    "why": "A scheduled task that continues an existing Session, and its timeout.",
+    "sends": {
+      "agent/run": 1,
+      "agent/cancel": 1
+    }
+  },
+  "packages/desktop/src/main/desktop-host/host-worker.ts": {
+    "why": "The Host process in front of the native worker: admits phone input, scopes stops, and answers for Quick Chats that cannot show a card.",
+    "sends": {
+      "agent/cancel": 3,
+      "agent/run": 1,
+      "agent/approve": 1
+    }
+  },
+  "packages/desktop/src/main/desktop-host/quick-chat-runtime.ts": {
+    "why": "Quick Chat turns owned by the Host.",
+    "sends": {
+      "agent/run": 1
+    }
+  },
+  "packages/desktop/src/main/desktop-host/session-runtime.ts": {
+    "why": "The Host's Session Runtime: the shared submit, append, withdraw and stop entry for Desktop and phone.",
+    "sends": {
+      "agent/run": 1,
+      "agent/steer": 1,
+      "agent/cancel": 1,
+      "agent/unsteer": 1
+    }
+  },
+  "packages/desktop/src/main/host-loopback-reply.ts": {
+    "why": "Answers the worker's internal requests to its host. Not a user decision.",
+    "sends": {
+      "agent/approve": 1
+    }
+  },
+  "packages/desktop/src/main/mobile-remote/dispatch-session-input.ts": {
+    "why": "A phone's message to a native Session, after the Host admitted it.",
+    "sends": {
+      "agent/run": 1
+    }
+  },
+  "packages/desktop/src/main/mobile-remote/handle-client-event.ts": {
+    "why": "A phone's answer to an approval or question; the worker decides which answer counts.",
+    "sends": {
+      "agent/approve": 1
+    }
+  },
+  "packages/desktop/src/main/mobile-remote/output-history-chat.ts": {
+    "why": "A phone's message once the Session's output history is ready.",
+    "sends": {
+      "agent/run": 1
+    }
+  },
+  "packages/desktop/src/main/mobile-remote/session-runtime.ts": {
+    "why": "A phone's stop for a native Session, naming the run it saw.",
+    "sends": {
+      "agent/cancel": 1
+    }
+  },
+  "packages/desktop/src/main/panel-app-bridge-agent-tasks.ts": {
+    "why": "Standalone background tasks of a Desktop panel, in Sessions of their own.",
+    "sends": {
+      "agent/run": 1,
+      "agent/cancel": 1
+    }
+  },
+  "packages/desktop/src/main/panel-app-bridge.ts": {
+    "why": "A panel continuing the native Session it is bound to.",
+    "sends": {
+      "agent/run": 1
+    }
+  },
+  "packages/desktop/src/main/session-run-workspace.ts": {
+    "why": "Never sent: resolves the workspace a message to another Session would run in.",
+    "sends": {
+      "agent/run": 1
+    }
+  },
+  "packages/desktop/src/main/shell/external-runtime.ts": {
+    "why": "Never sent: tells computer control that an external engine's user turn started.",
+    "sends": {
+      "agent/run": 1
+    }
+  },
+  "packages/desktop/src/main/shell/mimi-owner-decisions.ts": {
+    "why": "The owner's reply to a notice, continued in the Session it is about.",
+    "sends": {
+      "agent/run": 1
+    }
+  },
+  "packages/desktop/src/main/shell/mimi-runtime.ts": {
+    "why": "Hands Mimi the shared sender: for work she delegates and for Sessions followed from IM.",
+    "sends": {
+      "agent/run": 2
+    }
+  },
+  "packages/desktop/src/main/shell/task-inbox.ts": {
+    "why": "Stop from the task page.",
+    "sends": {
+      "agent/cancel": 1
+    }
+  },
+  "packages/desktop/src/main/worker-host-runtime.ts": {
+    "why": "Answers the worker's internal requests to its host. Not a user decision.",
+    "sends": {
+      "agent/approve": 1
+    }
+  },
+  "packages/desktop/src/preload/goal-control-api.ts": {
+    "why": "Goal controls of the Desktop window.",
+    "sends": {
+      "agent/goalExtend": 1,
+      "agent/goalClear": 1,
+      "agent/goalUpdate": 1,
+      "agent/goalDelete": 1
+    }
+  },
+  "packages/desktop/src/preload/index.ts": {
+    "why": "The Desktop window's Session API.",
+    "sends": {
+      "agent/run": 1,
+      "agent/cancel": 1,
+      "agent/steer": 1,
+      "agent/unsteer": 1,
+      "agent/approve": 1,
+      "agent/closeSession": 1,
+      "agent/forkSession": 1
+    }
+  },
+  "packages/desktop/src/renderer/runtime/CloudProjectRuntime.ts": {
+    "why": "A cloud project opened in the Desktop window; the remote runtime owns the Session.",
+    "sends": {
+      "agent/run": 1,
+      "agent/cancel": 1,
+      "agent/approve": 1
+    }
+  },
+  "packages/pet/src/host/pet-dispatch-runs.ts": {
+    "why": "Work Mimi hands to a Session.",
+    "sends": {
+      "agent/run": 1
+    }
+  },
+  "packages/pet/src/host/pet-im-decisions.ts": {
+    "why": "An approval answered from an IM conversation.",
+    "sends": {
+      "agent/approve": 1
+    }
+  },
+  "packages/pet/src/host/pet-immediate-controls.ts": {
+    "why": "Stop, correct or follow up on work Mimi handed out.",
+    "sends": {
+      "agent/cancel": 1,
+      "agent/steer": 1,
+      "agent/queueFollowUp": 1
+    }
+  },
+  "packages/pet/src/host/pet-long-task-coordinator.ts": {
+    "why": "Pause, resume and cancel of a long task.",
+    "sends": {
+      "agent/cancel": 2,
+      "agent/goalUpdate": 1,
+      "agent/goalClear": 1
+    }
+  },
+  "packages/pet/src/host/pet-long-task-stop.ts": {
+    "why": "Stops the exact input of a long task.",
+    "sends": {
+      "agent/cancel": 1
+    }
+  },
+  "packages/pet/src/host/pet-manager-turn-scheduler.ts": {
+    "why": "Mimi's own conversation: append, withdraw and stop.",
+    "sends": {
+      "agent/steer": 1,
+      "agent/unsteer": 1,
+      "agent/cancel": 1
+    }
+  },
+  "packages/pet/src/host/pet-notice-action-controls.ts": {
+    "why": "Goal buttons on a notice.",
+    "sends": {
+      "agent/goalUpdate": 1,
+      "agent/goalDelete": 1
+    }
+  },
+  "packages/pet/src/host/pet-task-redrive.ts": {
+    "why": "Restarts the goal of an interrupted long task.",
+    "sends": {
+      "agent/goalUpdate": 1
+    }
+  },
+  "packages/pet/src/host/session-bridge-wiring.ts": {
+    "why": "A Session reached from IM: append, withdraw and stop.",
+    "sends": {
+      "agent/steer": 1,
+      "agent/unsteer": 1,
+      "agent/cancel": 1
+    }
+  },
+  "packages/server/src/mobile-remote/mobile-chat-turn.ts": {
+    "why": "A phone's message prepared by the shared phone service.",
+    "sends": {
+      "agent/run": 1
+    }
+  },
+  "packages/server/src/mobile-remote/mobile-run-dispatch.ts": {
+    "why": "Hands a prepared run to the worker and waits for its acceptance. Shared by phone, IM and panel continuations.",
+    "sends": {
+      "agent/run": 1
+    }
+  },
+  "packages/server/src/panels/agent-task-host.ts": {
+    "why": "Standalone background tasks of a Hub panel, in Sessions of their own.",
+    "sends": {
+      "agent/approve": 4,
+      "agent/run": 1,
+      "agent/cancel": 1
+    }
+  },
+  "packages/server/src/serve/automation-worker.ts": {
+    "why": "A Hub scheduled task, unattended: it refuses what nobody can approve.",
+    "sends": {
+      "agent/approve": 1,
+      "agent/cancel": 3,
+      "agent/run": 1
+    }
+  },
+  "packages/server/src/serve/headless-server.ts": {
+    "why": "The Hub's browser entry: admitted runs and stops. Its two approvals answer internal requests of the worker, not a user.",
+    "sends": {
+      "agent/approve": 2,
+      "agent/run": 1,
+      "agent/cancel": 1
+    }
+  },
+  "packages/server/src/serve/hub-quick-chat.ts": {
+    "why": "Quick Chats owned by the Hub.",
+    "sends": {
+      "agent/cancel": 2,
+      "agent/closeSession": 1
+    }
+  },
+  "packages/server/src/serve/hub-run-settings.ts": {
+    "why": "Tells the worker which permission a wake-up from background work may use. Not a user decision.",
+    "sends": {
+      "agent/approve": 1
+    }
+  },
+  "packages/server/src/serve/hub-session-decisions.ts": {
+    "why": "A browser's answer to an approval or question.",
+    "sends": {
+      "agent/approve": 1
+    }
+  },
+  "packages/server/src/serve/session-deletion.ts": {
+    "why": "Closes a Session before its files are deleted.",
+    "sends": {
+      "agent/closeSession": 1
+    }
+  },
+  "packages/web/app/protocol.ts": {
+    "why": "The browser client's Session API.",
+    "sends": {
+      "agent/run": 1,
+      "agent/approve": 1,
+      "agent/cancel": 1
+    }
+  }
+}
