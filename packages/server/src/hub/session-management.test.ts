@@ -249,12 +249,22 @@ test("bounded transcript snapshots have no permission or state side effects and 
   if (process.platform !== "win32") chmodSync(transcriptFile, 0o640);
   const mode = statSync(transcriptFile).mode;
   writeFileSync(transcriptFile, raw + '{"type":"message","data":');
-  expect(readHubTranscript(join(f.root, "sessions"), state.sessionId)).toHaveLength(2);
+  const read = () => readHubTranscript(join(f.root, "sessions"), state.sessionId);
+  expect(read().events).toHaveLength(2);
   expect(statSync(transcriptFile).mode).toBe(mode);
   expect(readFileSync(stateFile, "utf8")).toBe(originalState);
-  writeFileSync(transcriptFile, raw + "invalid record\n");
-  expect(() => readHubTranscript(join(f.root, "sessions"), state.sessionId)).toThrow("损坏");
-  expect((await f.request(`/${state.sessionId}/export`)).status).toBe(422);
+  // Damaged lines cost only themselves, and an export says how many it left out.
+  writeFileSync(transcriptFile, "invalid record\n" + raw + '["not a record"]\n');
+  expect(read()).toMatchObject({ events: { length: 2 }, skipped: 2 });
+  const markdown = await f.request(`/${state.sessionId}/export`);
+  expect(markdown.status).toBe(200);
+  const content = await markdown.text();
+  expect(content).toContain("durable prefix");
+  expect(content).toContain("有 2 条记录已损坏，没能导出。");
+  writeFileSync(transcriptFile, raw);
+  expect(await (await f.request(`/${state.sessionId}/export`)).text()).not.toContain("已损坏");
+  const json = (await (await f.request(`/${state.sessionId}/export?format=json`)).json()) as any;
+  expect(json).not.toHaveProperty("skippedRecords");
 });
 
 test("transcript and state symlinks cannot escape the session storage boundary", async () => {

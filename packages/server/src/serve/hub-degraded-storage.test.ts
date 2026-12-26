@@ -1,0 +1,232 @@
+import { afterEach, expect, test } from "bun:test";
+import {
+  appendFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { WebSocket } from "ws";
+import { setTestHome } from "../../../../tests/helpers/test-home.js";
+import { startHeadlessServer, type HeadlessServer } from "./headless-server.js";
+
+const PASSWORD = "only-a-test-password";
+const MiB = 1024 * 1024;
+/** A model-free worker that records turns the way Core does: state first, then appended rows. */
+const WORKER = String.raw`
+const fs = require('node:fs');
+const path = require('node:path');
+const root = path.join(process.env.CODE_SHELL_DATA_ROOT, 'sessions');
+const send = (frame) => process.stdout.write(JSON.stringify({jsonrpc: '2.0', ...frame}) + '\n');
+const held = new Map();
+const append = (file, row) => {
+  const fd = fs.openSync(file, 'a+');
+  const size = fs.fstatSync(fd).size, last = Buffer.alloc(1);
+  if (size) fs.readSync(fd, last, 0, 1, size - 1);
+  fs.appendFileSync(fd, (size && last[0] !== 10 ? '\n' : '') + JSON.stringify(row) + '\n');
+  fs.closeSync(fd);
+};
+const run = ({id, params: p}) => {
+  const dir = path.join(root, p.sessionId), state = path.join(dir, 'state.json');
+  const transcript = path.join(dir, 'transcript.jsonl');
+  fs.mkdirSync(dir, {recursive: true});
+  if (!fs.existsSync(state)) {
+    fs.writeFileSync(state, JSON.stringify({
+      sessionId: p.sessionId, cwd: p.cwd, startedAt: 123, sessionV2CreatedAt: 123, model: 'test',
+      kind: 'work', parentSessionId: null, stateRevision: 1, status: 'completed',
+      project: {projectId: p.workspaceContext.projectId, mainRootId: p.workspaceContext.sessionMainRootId},
+    }));
+    append(transcript, {id: 'meta', type: 'session_meta', timestamp: 123, turnNumber: 0, data: {}});
+  }
+  append(transcript, {
+    id: 'turn-' + p.clientMessageId, type: 'message', timestamp: 123, turnNumber: 0,
+    data: {role: 'user', content: p.task, clientMessageId: p.clientMessageId, sessionInputToken: p.sessionInputToken},
+  });
+  send({method: 'agent/runAccepted', params: {sessionId: p.sessionId, requestId: id}});
+  held.set(p.sessionId, id);
+  if (p.task === 'approval') ask(p.sessionId);
+  else if (p.task === 'slow') setTimeout(() => finish(p.sessionId, 'completed'), 500);
+  else if (p.task !== 'hold') finish(p.sessionId, 'completed');
+};
+const ask = (sessionId) => send({method: 'agent/approvalRequest', params: {
+  sessionId, requestId: 'approval-' + sessionId, connectionId: 'worker', generation: 1, recorded: true,
+  request: {toolName: 'Write', args: {}, description: 'Write a file', riskLevel: 'medium'},
+}});
+const finish = (sessionId, reason) => {
+  if (held.has(sessionId)) send({id: held.get(sessionId), result: {reason}});
+  else turn(sessionId, 'turn_complete');
+  held.delete(sessionId);
+};
+const turn = (sessionId, type) => send({method: 'agent/streamEvent', params: {sessionId, event: {type}}});
+require('node:readline').createInterface({input: process.stdin}).on('line', (line) => {
+  const {id, method, params} = JSON.parse(line);
+  if (method === 'agent/run') return run({id, params});
+  if (method === 'agent/configure' && fs.existsSync(path.join(root, '../refuse-settings'))) {
+    // Background results also continue conversations nobody is sending to.
+    for (const sessionId of ['asking', 'busy']) turn(sessionId, 'session_started');
+    ask('asking');
+    return send({id, error: {code: -32000, message: 'busy'}});
+  }
+  if (id !== undefined) send({id, result: {ok: true}});
+  if (method === 'agent/approve') {
+    send({method: 'agent/approvalResolved', params: {sessionId: params.sessionId, requestId: params.requestId}});
+    finish(params.sessionId, params.decision.approved ? 'completed' : 'denied');
+  } else if (method === 'agent/cancel') finish(params.sessionId, 'aborted_streaming');
+});
+`;
+
+const homes: string[] = [];
+const servers: HeadlessServer[] = [];
+const sockets: WebSocket[] = [];
+let restoreHome = () => {};
+afterEach(async () => {
+  for (const ws of sockets.splice(0)) ws.terminate();
+  for (const server of servers.splice(0)) await server.close();
+  for (const dir of homes.splice(0)) rmSync(dir, { recursive: true, force: true });
+  restoreHome();
+});
+
+async function hub() {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "cs-hub-degraded-")));
+  homes.push(dir);
+  const cwd = join(dir, "workspace");
+  const dataDir = join(dir, "data");
+  const workerEntryPath = join(dir, "worker.cjs");
+  mkdirSync(cwd);
+  writeFileSync(workerEntryPath, WORKER);
+  restoreHome = setTestHome(join(dir, "home"));
+  const start = async () => {
+    const server = await startHeadlessServer({
+      cwd,
+      dataDir,
+      workerEntryPath,
+      authMode: "hub",
+      port: 0,
+      execPath: process.execPath,
+      authRecheckMs: 20,
+    });
+    servers.push(server);
+    return server;
+  };
+  const server = await start();
+  const transcript = (id: string) => join(dataDir, "worker/sessions", id, "transcript.jsonl");
+  return { dir, cwd, dataDir, server, start, transcript, cookie: await signIn(server, true) };
+}
+
+function request(
+  server: HeadlessServer,
+  method: string,
+  path: string,
+  cookie = "",
+  body?: unknown,
+) {
+  return fetch(server.url + path, {
+    method,
+    headers: { "content-type": "application/json", origin: server.url, cookie },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+}
+
+async function signIn(server: HeadlessServer, setup = false) {
+  const response = await request(server, "POST", `/api/v1/auth/${setup ? "setup" : "login"}`, "", {
+    token: server.bootstrapToken,
+    username: "admin",
+    password: PASSWORD,
+    deviceName: "fixture",
+  });
+  expect(response.status).toBe(200);
+  return response.headers.get("set-cookie")!.split(";", 1)[0]!;
+}
+
+async function until<T>(read: () => T | Promise<T>, label: string): Promise<NonNullable<T>> {
+  for (const deadline = Date.now() + 15_000; Date.now() < deadline; await Bun.sleep(10)) {
+    const value = await read();
+    if (value) return value;
+  }
+  throw new Error(`Timed out: ${label}`);
+}
+
+/** One signed-in browser tab, already past the Session protocol handshake. */
+async function open(server: HeadlessServer, cookie: string) {
+  const ws = new WebSocket(server.url.replace("http:", "ws:") + "/ws", {
+    headers: { cookie, origin: server.url },
+  });
+  sockets.push(ws);
+  const received: any[] = [];
+  let closeCode: number | undefined;
+  ws.on("message", (frame) => received.push(JSON.parse(String(frame))));
+  ws.on("close", (code) => (closeCode = code));
+  ws.on("error", () => {});
+  await new Promise((resolve, reject) => ws.once("open", resolve).once("error", reject));
+  let next = 0;
+  const ask = (method: string, params: unknown) => {
+    const id = `ask-${next++}`;
+    ws.send(JSON.stringify({ jsonrpc: "2.0", id, method, params }));
+    return until(() => received.find((frame) => frame.id === id), `${method} reply`);
+  };
+  const { hostId } = (
+    await ask("initialize", { sessionVersions: [3], inputReceipts: true, ordinaryInput: true })
+  ).result;
+  const { projectId } = (await ask("session-v2/projects/list", { hostId })).result.projects[0];
+  const submit = async (sessionId: string, task: string) => {
+    const key = { inputId: `input-${next}`, operationId: `operation-${next}` };
+    const reply = await ask("session-v2/sessions/submitInput", {
+      ...{ hostId, projectId, sessionId, ...key },
+      channel: "native",
+      input: { task },
+    });
+    return reply.result?.receipt ?? reply.error;
+  };
+  const running = async (sessionId: string) =>
+    (await ask("serve/sessionRunStatus", { sessionIds: [sessionId] })).result.sessions[0].running;
+  const idle = (sessionId: string) => until(async () => !(await running(sessionId)), "idle");
+  const stop = (sessionId: string) =>
+    ask("session-v2/sessions/control", { hostId, sessionId, action: { kind: "stop" } });
+  const approval = (sessionId: string) =>
+    until(
+      () =>
+        received.find(
+          (frame) =>
+            frame.method === "agent/approvalRequest" && frame.params.sessionId === sessionId,
+        )?.params.requestId as string | undefined,
+      "approval request",
+    );
+  const approve = (sessionId: string, requestId: string) =>
+    ask("agent/approve", { sessionId, requestId, decision: { approved: true } });
+  return {
+    ...{ ws, received, hostId, ask, submit, running, idle, stop, approval, approve },
+    closed: () => closeCode,
+  };
+}
+
+const row = (text: string) =>
+  JSON.stringify({ id: "row", type: "message", data: { role: "assistant", content: text } }) + "\n";
+const cut = '{"id":"cut","type":"message","data":{"role":"assistant","content":"half a rec';
+
+test.each([
+  ["a damaged line", cut + "\n" + row("after the damage"), 1],
+  ["an unfinished last line", cut, 1],
+  ["over 32 MiB and an unfinished last line", row("x".repeat(MiB)).repeat(33) + cut, undefined],
+])("a Session whose record holds %s still takes messages", async (_name, tail, skipped) => {
+  const { server, cookie, transcript } = await hub();
+  const tab = await open(server, cookie);
+  expect(await tab.submit("chat", "before")).toMatchObject({ status: "accepted" });
+  await tab.idle("chat");
+  appendFileSync(transcript("chat"), tail);
+  for (const task of ["first after", "second after"]) {
+    expect(await tab.submit("chat", task)).toMatchObject({ status: "accepted" });
+    await tab.idle("chat");
+  }
+  // Only the export is bounded, and it says what it had to leave out.
+  const exported = await request(server, "GET", "/api/v1/sessions/chat/export?format=json", cookie);
+  expect(exported.status).toBe(skipped ? 200 : 413);
+  if (!skipped) return;
+  const { transcript: events, skippedRecords } = (await exported.json()) as any;
+  expect(skippedRecords).toBe(skipped);
+  expect(JSON.stringify(events)).toContain("second after");
+  expect(readFileSync(transcript("chat"), "utf8")).toContain(cut);
+});

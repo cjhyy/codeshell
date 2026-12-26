@@ -50,8 +50,8 @@ import { createHubPanelBinding } from "../panels/hub-binding.js";
 import { capturePanelProjectScope } from "../panels/project-scope.js";
 import {
   createHubSessions,
+  hubSessionHasHistory,
   readHubSessionState,
-  readHubTranscript,
 } from "../hub/session-management.js";
 import { createHubSessionDeletion } from "./session-deletion.js";
 import { createHubFiles } from "../hub/files.js";
@@ -1557,8 +1557,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
           if (hubAuth && parsed.method === "agent/run" && typeof baselineSessionId === "string") {
             try {
               if (readOptionalHubSessionState(sessionManager, baselineSessionId)) {
-                // Also proves the durable history is readable before dispatch.
-                emptyBaseline = readHubTranscript(sessionRootDir, baselineSessionId).length === 0;
+                emptyBaseline = !hubSessionHasHistory(sessionRootDir, baselineSessionId);
               } else creatingSession = true;
             } catch (cause) {
               routeReply(
@@ -1827,7 +1826,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
             throw Error("The automation Session is busy; this occurrence was not dispatched");
           if (resolve(readHubSessionState(sessionRootDir, sessionId).cwd) !== workspaceCwd)
             throw Error("Automation Session changed workspace");
-          const emptyHistory = readHubTranscript(sessionRootDir, sessionId).length === 0;
+          const emptyHistory = !hubSessionHasHistory(sessionRootDir, sessionId);
           runningSessions.set(requestId, sessionId);
           runOwners.set(sessionId, requestId);
           streamCoverage.begin(sessionId, requestId, emptyHistory);

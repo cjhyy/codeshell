@@ -1149,7 +1149,9 @@ export class SessionV2Directory {
         const range = readSessionFileRangeSync(
           this.root, sessionId, "transcript.jsonl", offset, INPUT_CONFIRM_WINDOW_BYTES, true,
         );
-        if (range.lineStart) return range.complete ? range.text : null;
+        // A line cut short by a crash has no newline; the next append adds it first.
+        if (range.lineStart || range.text.startsWith("\n"))
+          return range.complete ? range.text : null;
       } catch {
         // A shrunk or replaced record cannot use its offset.
       }
@@ -1186,7 +1188,12 @@ export class SessionV2Directory {
       let pending = false;
       for (const line of transcript.slice(0, transcript.lastIndexOf("\n") + 1).split("\n")) {
         if (!line) continue;
-        const record = JSON.parse(line);
+        let record;
+        try {
+          record = JSON.parse(line);
+        } catch {
+          continue; // Core replays without damaged lines too; they prove nothing.
+        }
         const data = record?.data;
         if (pending && record?.type === "run_input_admitted" && data?.inputEventId === turnId)
           pending = false;

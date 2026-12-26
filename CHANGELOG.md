@@ -67,6 +67,7 @@ breaking.
 - Computer use can now control password managers and read what they copy to the clipboard. That content may be sent to the model provider. Terminals, system security prompts, and CodeShell while it waits for an approval stay off limits.
 - When computer use does refuse a call, the reason now says what happened and whether to retry, so the agent continues instead of stopping to ask about settings.
 - Computer use no longer loses text it types into Chrome while another application is in front.
+- One damaged line in a session's history no longer keeps you from sending to it from the Hub or a paired phone, and neither does a history of more than 32 MB on the Hub. Exports leave damaged lines out and say how many.
 
 ### Changed
 

@@ -51,20 +51,31 @@ export function inspectPersistedMobileInput(
       throw new Error("无法核对已接受的输入，请先重新载入会话。");
     let found = false;
     let runRecorded = false;
+    // Core replays without damaged lines, so none of them holds an accepted input.
+    // A caller that must prove an input never arrived still needs an intact record.
+    let damaged = false;
     const consume = (line: string) => {
       if (!line.trim()) return;
-      const event = JSON.parse(line);
-      if (!event || typeof event !== "object" || typeof event.type !== "string" || !event.data)
-        throw new Error("无法核对已接受的输入，请先重新载入会话。");
+      let event;
+      try {
+        event = JSON.parse(line);
+      } catch {
+        // Counted below, like a line that holds something else.
+      }
       if (
-        proof &&
-        (typeof event.id !== "string" ||
-          !Number.isFinite(event.timestamp) ||
-          !event.data ||
-          typeof event.data !== "object" ||
-          Array.isArray(event.data))
-      )
-        throw Error("Incomplete session history");
+        !event ||
+        typeof event !== "object" ||
+        typeof event.type !== "string" ||
+        !event.data ||
+        (proof &&
+          (typeof event.id !== "string" ||
+            !Number.isFinite(event.timestamp) ||
+            typeof event.data !== "object" ||
+            Array.isArray(event.data)))
+      ) {
+        damaged = true;
+        return;
+      }
       if (event.type !== "message" || event.data.role !== "user") return;
       if (proof && event.id === proof.runId) runRecorded = true;
       if (event.data.clientMessageId !== clientMessageId) return;
@@ -110,7 +121,7 @@ export function inspectPersistedMobileInput(
         after.ctimeMs !== stat.ctimeMs
       )
         throw new Error("transcript changed");
-    return { found, runRecorded };
+    return { found, runRecorded, damaged };
   } catch {
     throw new Error("无法核对已接受的输入，请先重新载入会话。");
   } finally {

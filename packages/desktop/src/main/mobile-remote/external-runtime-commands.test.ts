@@ -591,7 +591,7 @@ test("native authority cannot survive a selection change during its asynchronous
   expect(f.physical()).toBe(0);
 });
 
-test("durable native input lookup is read-only, complete and rejects malformed or redirected storage", () => {
+test("durable native input lookup is read-only, passes over damaged lines and rejects redirected storage", async () => {
   const id = "owned-native-receipt-lookup",
     dir = join(sessionsRoot(), id),
     file = join(dir, "transcript.jsonl");
@@ -606,8 +606,19 @@ test("durable native input lookup is read-only, complete and rejects malformed o
     expect(hasPersistedMobileInput(id, "accepted")).toBe(true);
     expect(hasPersistedMobileInput(id, "other")).toBe(false);
     expect(readFileSync(file, "utf8")).toBe(raw);
-    writeFileSync(file, raw + '{"truncated":');
-    expect(() => hasPersistedMobileInput(id, "accepted")).toThrow(/无法核对/);
+    // One damaged line must not keep the phone from ever sending to this Session again.
+    writeFileSync(file, '{"truncated":\n' + raw + '{"truncated":');
+    const store = new MobileNativeSubmissions({ authorizeNative: async () => nativeAuthority() });
+    const send = (clientMessageId: string) =>
+      store.begin(
+        "tab",
+        "phone",
+        id,
+        { type: "chat.send", text: "next", clientMessageId, nativeConnectionId: "configured-text" },
+        "default",
+      );
+    await expect(send("accepted")).rejects.toThrow(/已被接受/);
+    expect((await send("other")).cached).toBeUndefined();
     rmSync(file);
     writeFileSync(join(dir, "other.jsonl"), raw);
     symlinkSync(join(dir, "other.jsonl"), file);
