@@ -176,7 +176,7 @@ const INLINE_RESOURCE_TYPES = new Set([
 const INLINE_RESOURCE_PATH = "_codeshell_resources/";
 export const panelWebCompatibility = (
   app: Pick<InstalledPanelApp, "permissions">,
-  options?: { automations?: boolean },
+  options?: { automations?: boolean; automationsUnavailable?: string },
 ) => ({
   supported: true,
   reasons: [
@@ -187,6 +187,9 @@ export const panelWebCompatibility = (
           !(permission === "automations.manage" && options?.automations),
       )
       .map((permission) => "网页暂不提供 " + permission + "，对应功能需要桌面客户端。"),
+    ...(options?.automationsUnavailable && app.permissions.includes("automations.manage")
+      ? [options.automationsUnavailable]
+      : []),
     ...(app.permissions.includes("credentials.cookies")
       ? [
           "网页可选择 Host 已保存的账号用于后台任务和受授权的临时程序；登录采集和浏览器登录恢复仍需桌面端。",

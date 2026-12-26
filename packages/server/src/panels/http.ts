@@ -28,7 +28,11 @@ export function createPanelHttp(
     projectPackages,
     compatibility:
       options.compatibility ??
-      ((app) => panelWebCompatibility(app, { automations: !!options.automations })),
+      ((app) =>
+        panelWebCompatibility(app, {
+          automations: !!options.automations,
+          automationsUnavailable: options.automations?.unavailable?.(),
+        })),
     onChanged: async (id, kind) => {
       await runtime?.invalidate(id);
       await options.onChanged?.(id, kind);

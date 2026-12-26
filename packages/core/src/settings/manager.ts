@@ -933,7 +933,16 @@ export class SettingsManager {
   private deepMerge(): Record<string, unknown> {
     let result: Record<string, unknown> = {};
     for (const source of this.sources) {
+      const below = result.credentials;
       result = merge(result, source.data);
+      // Connections find their credential by id, so a layer adds its own and
+      // replaces the ids it repeats. Replacing the whole list would make a
+      // project with one key of its own lose every other key, or copy them all.
+      const own = source.data.credentials;
+      if (Array.isArray(below) && Array.isArray(own)) {
+        const ids = new Set(own.map((credential) => credential?.id));
+        result.credentials = [...own, ...below.filter((credential) => !ids.has(credential?.id))];
+      }
     }
     // Top-level `hooks` is the one array that CONCATENATES across layers
     // instead of being replaced wholesale: a user-level (global) hook and a

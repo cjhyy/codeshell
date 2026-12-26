@@ -31,6 +31,8 @@ export interface PanelAutomationScope {
 export interface PanelAutomationHost {
   /** True only if revision checks happen inside the scheduler storage transaction. */
   conditionalMutations?: boolean;
+  /** Why this host runs no scheduled tasks at the moment, in words for its user. */
+  unavailable?(): string | undefined;
   call(scope: PanelAutomationScope, method: string, params?: unknown): Promise<unknown>;
 }
 export function panelAutomationCreationKey(

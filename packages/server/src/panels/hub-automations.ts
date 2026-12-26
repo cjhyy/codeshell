@@ -12,6 +12,7 @@ import {
 } from "@cjhyy/code-shell-core/internal";
 import { panelExecutionGate } from "./execution-gate.js";
 import { readHubSessionState } from "../hub/session-management.js";
+import type { WorkerBridgeLog } from "../worker-bridge-core.js";
 import {
   panelAutomationCreationKey,
   panelAutomationRevision,
@@ -24,6 +25,7 @@ import {
 /** A transport lost the outcome after dispatch. Never automatically replay it. */
 export class HubAutomationUncertainError extends Error {}
 export class HubAutomationCancelledError extends Error {}
+class ForeignAutomationsError extends Error {}
 
 export interface HubPanelAutomationOptions {
   cwd: string;
@@ -271,7 +273,7 @@ export function createHubPanelAutomationHost(options: HubPanelAutomationOptions)
   try {
     // Validate ownership before loadJobs can arm timers or persist misfire stats.
     if (store.load().some((job) => job.cwd !== cwd))
-      throw Error("Automation store belongs to another project");
+      throw new ForeignAutomationsError("Automation store belongs to another project");
     if (store.load().some((job) => job.lastExecution?.status === "running")) {
       store.mutate((jobs) => ({
         jobs: jobs.map((job) =>
@@ -390,4 +392,27 @@ export function createHubPanelAutomationHost(options: HubPanelAutomationOptions)
     },
   };
   return { host, close, activeCount: () => active.size };
+}
+
+/** Scheduled tasks are one part of a Hub. Records it cannot use turn that part off
+ * and stay as they are; only a live owner elsewhere still refuses the start. */
+export function startHubPanelAutomations(
+  options: HubPanelAutomationOptions & { log: WorkerBridgeLog },
+): ReturnType<typeof createHubPanelAutomationHost> {
+  try {
+    return createHubPanelAutomationHost(options);
+  } catch (error) {
+    const { code } = error as NodeJS.ErrnoException;
+    if (code === "ELOCKED") throw error;
+    const reason =
+      error instanceof ForeignAutomationsError
+        ? "定时任务已停用：这个数据目录里的任务属于另一个项目，会原样保留，在这里不运行。要在这个项目使用定时任务，请换一个数据目录启动 Hub。"
+        : "定时任务已停用：任务记录（数据目录里的 panel-automations/records/cron.json）无法使用，已原样保留。请检查这个文件和磁盘空间，处理好后重启 Hub。";
+    options.log("automations.off", { reason, code });
+    return {
+      host: { unavailable: () => reason, call: () => Promise.reject(new Error(reason)) },
+      close: () => Promise.resolve(),
+      activeCount: () => 0,
+    };
+  }
 }

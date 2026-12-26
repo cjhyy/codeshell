@@ -2,7 +2,14 @@ import { expect, test } from "bun:test";
 import { createServer } from "node:http";
 import { execFileSync } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
+import {
+  appendFileSync,
+  mkdtempSync,
+  mkdirSync,
+  readFileSync,
+  writeFileSync,
+  rmSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { WebSocket } from "ws";
@@ -316,6 +323,8 @@ test("Hub HTTP automation owns a real shared Worker Session across logout, compe
         prompt: "stale",
       }),
     ).toEqual({ ok: false, conflict: true });
+    // A record that a crash left damaged is still a conversation to continue.
+    appendFileSync(join(dataDir, "worker/sessions", sessionId, "transcript.jsonl"), '{"id":"cut\n');
     await call("runNow", { id: job.id });
     let admissionTimer: ReturnType<typeof setTimeout> | undefined;
     try {

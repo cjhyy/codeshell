@@ -74,6 +74,12 @@ later than the verified Account principal. Every request and proxy lease perform
 continuing private validation. The native `/cloud-management/session` interface
 keeps its existing browser refusal; browser mode does not expose native grants.
 
+The authority ends a login by rejecting its validation with `status: 401`, or by
+answering with a changed principal; both revoke it at once. Any other rejection
+means the Account could not be asked. That request gets HTTP 503 and its project
+connections close, but the login stays, so the same cookie works again as soon as
+the Account answers.
+
 The frontend obtains a new ticket before expiry and repeats bootstrap with the
 current cookie. Same Account/root/authority-epoch renewal rotates the cookie token
 while retaining the Cloud session ID and live project connections. A stale failed

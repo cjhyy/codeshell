@@ -1,7 +1,11 @@
 import { listHubSessionEntries } from "./indexed-session-list.js";
 import type { SessionIndex } from "../session-index.js";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { SessionFileError, readSessionFileSync } from "@cjhyy/code-shell-host/session-files";
+import {
+  SessionFileError,
+  readSessionFileSync,
+  statSessionFileSync,
+} from "@cjhyy/code-shell-host/session-files";
 import { withoutContextEvents, withoutLocalContextState } from "@cjhyy/code-shell-core/internal";
 import { join, resolve } from "node:path";
 import { SessionManager, type SessionState } from "@cjhyy/code-shell-core";
@@ -39,9 +43,15 @@ function boundedSessionFile(
   filename: string,
   limit: number,
 ): string {
+  return sessionFile(sessionId, filename, () =>
+    readSessionFileSync(resolve(rootDir), sessionId, filename, limit),
+  );
+}
+
+function sessionFile<T>(sessionId: string, filename: string, read: () => T): T {
   safeSessionId(sessionId);
   try {
-    return readSessionFileSync(resolve(rootDir), sessionId, filename, limit);
+    return read();
   } catch (error) {
     if (error instanceof SessionFileError) {
       if (error.code === "too_large")
@@ -63,14 +73,32 @@ function boundedSessionFile(
   }
 }
 
-/** Synchronous, side-effect-free transcript snapshot used by HTTP exports and WS replay. */
-export function readHubTranscript(sessionRootDir: string, sessionId: string): unknown[] {
+/** Whether earlier turns exist. Core replays any size of record and skips damaged
+ * lines, so sending never depends on parsing it here. */
+export function hubSessionHasHistory(sessionRootDir: string, sessionId: string): boolean {
+  try {
+    return sessionFile(
+      sessionId,
+      "transcript.jsonl",
+      () => statSessionFileSync(resolve(sessionRootDir), sessionId, "transcript.jsonl").size > 0,
+    );
+  } catch (error) {
+    if (error instanceof SessionRequestError && error.status === 404) return false;
+    throw error;
+  }
+}
+
+/** Synchronous, side-effect-free transcript snapshot used by HTTP exports and WS replay.
+ * Like Core, it leaves out lines it cannot read; `skipped` lets the caller say so. */
+export function readHubTranscript(
+  sessionRootDir: string,
+  sessionId: string,
+): { events: unknown[]; skipped: number } {
   const raw = boundedSessionFile(sessionRootDir, sessionId, "transcript.jsonl", MAX_EXPORT_BYTES);
-  const lines = raw.split("\n");
   const events: unknown[] = [];
-  for (let index = 0; index < lines.length; index++) {
-    const line = lines[index]!.trim();
-    if (!line) continue;
+  let skipped = 0;
+  for (const line of raw.split("\n")) {
+    if (!line.trim()) continue;
     try {
       const value: unknown = JSON.parse(line);
       if (
@@ -82,13 +110,10 @@ export function readHubTranscript(sessionRootDir: string, sessionId: string): un
         throw new Error();
       events.push(value);
     } catch {
-      // The worker may be appending the current event; only a final unterminated
-      // fragment can be omitted. Invalid interior records must never disappear silently.
-      if (index === lines.length - 1 && !raw.endsWith("\n")) break;
-      throw new SessionRequestError(422, "对话记录包含损坏内容，请从服务器备份检查完整记录。");
+      skipped++;
     }
   }
-  return events;
+  return { events, skipped };
 }
 
 /** Host authorization reads only bounded metadata, never a transcript or mutable engine bundle. */
@@ -296,7 +321,8 @@ export function createHubSessions(options: {
         activeExports++;
         exporting = true;
         // An export carries the conversation; engine context stays on disk.
-        const transcript = withoutContextEvents(readHubTranscript(sessionRootDir, sessionId));
+        const { events, skipped } = readHubTranscript(sessionRootDir, sessionId);
+        const transcript = withoutContextEvents(events);
         const format = url.searchParams.get("format") ?? "markdown";
         if (format !== "json" && format !== "markdown")
           throw new SessionRequestError(400, "不支持这个导出格式。");
@@ -307,11 +333,17 @@ export function createHubSessions(options: {
         const body =
           format === "json"
             ? JSON.stringify(
-                { version: 1, title, state: withoutLocalContextState(state), transcript },
+                {
+                  version: 1,
+                  title,
+                  ...(skipped ? { skippedRecords: skipped } : {}),
+                  state: withoutLocalContextState(state),
+                  transcript,
+                },
                 null,
                 2,
               ) + "\n"
-            : transcriptMarkdown(title, transcript);
+            : transcriptMarkdown(title, transcript, skipped);
         if (Buffer.byteLength(body) > MAX_EXPORT_BYTES)
           throw new SessionRequestError(413, "导出内容过大。");
         if (!(await options.isAuthorized(req))) throw new SessionRequestError(401, "请重新登录。");
@@ -415,8 +447,13 @@ export function hubSessionPreview(value: unknown): string | undefined {
   );
 }
 
-export function transcriptMarkdown(title: string, transcript: readonly unknown[]): string {
+export function transcriptMarkdown(
+  title: string,
+  transcript: readonly unknown[],
+  skipped = 0,
+): string {
   const sections = [`# ${title.replace(/[\r\n]/g, " ")}`];
+  if (skipped) sections.push(`> 有 ${skipped} 条记录已损坏，没能导出。`);
   for (const item of replayTranscript(withoutContextEvents(transcript)).items) {
     if (item.kind === "user") {
       sections.push(`## 用户\n\n${item.text}`);

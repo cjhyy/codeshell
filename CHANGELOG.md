@@ -67,6 +67,13 @@ breaking.
 - Computer use can now control password managers and read what they copy to the clipboard. That content may be sent to the model provider. Terminals, system security prompts, and CodeShell while it waits for an approval stay off limits.
 - When computer use does refuse a call, the reason now says what happened and whether to retry, so the agent continues instead of stopping to ask about settings.
 - Computer use no longer loses text it types into Chrome while another application is in front.
+- One damaged line in a session's history no longer keeps you from sending to it from the Hub or a paired phone, and neither does a history of more than 32 MB on the Hub. Exports leave damaged lines out and say how many.
+- A full disk or a login file that cannot be read no longer signs devices out of the Hub. Open pages stay connected, running tasks can still be stopped and their approvals answered, and signing in says that the disk is full. Cloud workspaces also keep their login while the account service cannot be reached.
+- Starting a second Hub on the same data directory is refused with the reason. It used to mark the approvals the first one was waiting for as expired.
+- The Hub starts even when its scheduled tasks cannot be read or belong to another project. They are left as they are and do not run, and panels that need them say why.
+- A session no longer shows as running forever on the Hub when the page that sent the message was cut off at that moment.
+- When saved settings could not take effect, the Hub holds back only new messages. Stop and approvals of running tasks keep working.
+- Saving a model connection on the Hub no longer copies the server's own API keys into the project. The `credentials` of your settings files now add up by `id` in every client, and a project's entry replaces yours with the same `id`. Copies made earlier are kept and still win. Nothing is saved while a settings file cannot be read, and the message names the file.
 
 ### Changed
 
