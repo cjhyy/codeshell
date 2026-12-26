@@ -5,11 +5,9 @@ mkdir -p /tmp/first-message
 failed=0
 for round in $(seq 1 "${ROUNDS:-90}"); do
   out=/tmp/first-message/round-$round
-  # Every third round competes for the processor, as a busy machine would.
+  # Two of three rounds compete for the processor, as a busy machine would.
   busy=()
-  if [ $((round % 3)) -eq 0 ]; then
-    for _ in 1 2 3 4; do timeout 60 sh -c 'while :; do :; done' & busy+=($!); done
-  fi
+  for _ in $(seq 1 $(( (round % 3) * 4 ))); do timeout 60 sh -c 'while :; do :; done' & busy+=($!); done
   start=$(date +%s)
   DIAGNOSE_FIRST=$out timeout 150 node packages/desktop/scripts/smoke-panels.mjs > "$out.log" 2>&1
   code=$?
