@@ -826,6 +826,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
       configurationChanging ||
       preparingRuns > 0 ||
       runningSessions.size > 0 ||
+      streamRuns.size > 0 ||
       compactingSessions.size > 0 ||
       (panels?.activeTaskCount() ?? 0) > 0 ||
       (panelAutomations?.activeCount() ?? 0) > 0 ||
@@ -1375,6 +1376,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
           return;
         }
         const requestedSession = parsed.params?.sessionId;
+        const preparingRun = !!hubAuth && parsed.method === "agent/run";
         if (parsed.method === "agent/run" && !input && typeof requestedSession === "string" &&
             hubInputs?.ownsSession(requestedSession)) {
           routeReply(ws, hostQueryError(parsed.id ?? null, -32601, "Use the session input protocol"), "run-policy");
@@ -1411,7 +1413,11 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
         }
         // Retryable admission gates run before an approval lease is submitted:
         // a submitted lease is excluded from snapshots until the worker ACKs.
-        if (hubAuth && (configurationChanging || configurationReloadFailed)) {
+        // They hold new work only, which includes an answer to an idle Session:
+        // that starts a turn. A running task always takes its answers and Stop.
+        const startsTurn = preparingRun || compact ||
+          (parsed.method === "agent/approve" && !isRunning(String(requestedSession)));
+        if (hubAuth && startsTurn && (configurationChanging || configurationReloadFailed)) {
           routeReply(
             ws,
             hostQueryError(
@@ -1446,7 +1452,6 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
         }
         let preparedUploads: PreparedHubUploads | undefined;
         let uploadsTransferred = false;
-        const preparingRun = !!hubAuth && parsed.method === "agent/run";
         const releasePreparation = preparingRun
           ? sessionDeletion.prepareRun(requestedSession)
           : undefined;
@@ -1684,14 +1689,11 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
               runningSessions.set(workerRequestId, runSessionId);
               const ownerId = tabAuth.get(ws)?.sessionId;
               if (ownerId) runOwners.set(runSessionId, ownerId);
-              if (hubAuth)
-                notifyRunStatus(runSessionId, true);
             }
           }
           const workerLine = JSON.stringify(workerMessage);
           // Spawn-on-first-frame (idempotent): the browser's first request wakes
           // the worker, mirroring the renderer's spawn-on-agent/run semantics.
-          if (closing || ws.readyState !== ws.OPEN) return;
           bridge.ensureWorker(opts.cwd);
           if (!bridge.canSend()) {
             workerUnavailable("agent worker is unavailable");
@@ -1705,6 +1707,10 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
           }
           bridge.injectWorkerMessage(workerLine, { origin: "serve", producer: "serve-ws" });
           approvalRouted = true;
+          // Last, because announcing it drops a page that is too far behind, even
+          // the sender's. The run is the worker's by now and ends like any other.
+          if (preparingRun && typeof baselineSessionId === "string")
+            notifyRunStatus(baselineSessionId, true);
         } finally {
           releasePreparation?.();
           if (preparingRun) preparingRuns--;

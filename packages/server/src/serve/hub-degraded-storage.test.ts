@@ -13,6 +13,7 @@ import { join } from "node:path";
 import { WebSocket } from "ws";
 import { setTestHome } from "../../../../tests/helpers/test-home.js";
 import { HubAuthStore } from "../hub/auth-store.js";
+import { HubOutboundTransport } from "../hub/outbound-transport.js";
 import { startHeadlessServer, type HeadlessServer } from "./headless-server.js";
 
 const PASSWORD = "only-a-test-password";
@@ -309,4 +310,70 @@ test("a login file that cannot be read refuses requests until it can, and a real
   new HubAuthStore({ dataDir }).revokeAllSessions();
   await until(() => tab.closed(), "the confirmed sign-out");
   expect(tab.closed()).toBe(4401);
+});
+
+async function saveConnection(server: HeadlessServer, cookie: string, id: string) {
+  const response = await request(server, "PUT", "/api/v1/configuration/connections", cookie, {
+    ...{ id, catalogId: "openai", model: "gpt-4o", apiKey: `FAKE-KEY-${id}` },
+    expectedRevision: null,
+  });
+  return response.ok ? "saved" : ((await response.json()) as any).error;
+}
+
+test("a page dropped while it sends leaves its conversation free for the next one", async () => {
+  const { server, cookie, transcript } = await hub();
+  const behind = await open(server, cookie);
+  const send = HubOutboundTransport.prototype.send;
+  // What the transport does to a page that stopped reading, at the moment its run is announced.
+  const drop = spyOn(HubOutboundTransport.prototype, "send").mockImplementation(function (
+    this: HubOutboundTransport,
+    tab,
+    line,
+    drained,
+  ) {
+    if (!/"serve\/sessionStatus".*"running":true/.test(line))
+      return send.call(this, tab, line, drained);
+    tab.terminate();
+    return false;
+  });
+  try {
+    void behind.submit("chat", "from the slow page").catch(() => {});
+    await until(() => behind.closed(), "the dropped page");
+  } finally {
+    drop.mockRestore();
+  }
+  const next = await open(server, cookie);
+  await next.idle("chat");
+  expect(await next.submit("chat", "from the next page")).toMatchObject({ status: "accepted" });
+  await next.idle("chat");
+  expect(readFileSync(transcript("chat"), "utf8").match(/from the (slow|next) page/g)).toEqual([
+    "from the slow page",
+    "from the next page",
+  ]);
+  expect(await saveConnection(server, cookie, "web")).toBe("saved");
+});
+
+test("settings the worker has not taken hold back new messages, never answers or Stop", async () => {
+  const { server, cookie, dataDir } = await hub();
+  const tab = await open(server, cookie);
+  for (const id of ["asking", "busy"]) {
+    await tab.submit(id, "before");
+    await tab.idle(id);
+  }
+  const refuse = join(dataDir, "worker/refuse-settings");
+  writeFileSync(refuse, "");
+  expect(await saveConnection(server, cookie, "first")).toContain("未能生效");
+  rmSync(refuse);
+  expect(await tab.submit("other", "new work")).toMatchObject({
+    status: "rejected",
+    message: expect.stringContaining("重新保存配置"),
+  });
+  // Turns the worker started by itself are running tasks too.
+  expect(await saveConnection(server, cookie, "second")).toContain("等待当前任务完成");
+  expect((await tab.approve("asking", await tab.approval("asking"))).error).toBeUndefined();
+  await tab.idle("asking");
+  expect((await tab.stop("busy")).error).toBeUndefined();
+  await tab.idle("busy");
+  expect(await saveConnection(server, cookie, "second")).toBe("saved");
+  expect(await tab.submit("other", "new work")).toMatchObject({ status: "accepted" });
 });
