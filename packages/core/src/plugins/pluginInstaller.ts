@@ -6,7 +6,7 @@
  */
 
 import { existsSync, realpathSync, rmSync, rmdirSync } from "node:fs";
-import { cp, mkdir, mkdtemp, readFile, rename, rm, rmdir, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rename, rm, rmdir } from "node:fs/promises";
 import { dirname, join, sep } from "node:path";
 import { homedir, tmpdir } from "node:os";
 import { gitClone, gitRevParseHead, gitSparseCheckoutAdd, githubRepoToCloneUrl } from "./gitOps.js";
@@ -18,7 +18,7 @@ import {
   readInstalledPlugins,
   removeInstallEntries,
 } from "./installedPlugins.js";
-import { rewritePluginVars } from "./varRewrite.js";
+import { rewritePluginVars, type RewriteSummary } from "./varRewrite.js";
 import {
   pluginHookDiagnostics,
   pluginHookInstallRecord,
@@ -41,6 +41,7 @@ import { convertCodexAgentsDirectory } from "./installer/codex/convertAgents.js"
 import { copyCodexCommands } from "./installer/codex/convertCommands.js";
 import { copyCodexHooks } from "./installer/codex/convertHooks.js";
 import { resolveCodexMcpServers } from "./installer/codex/convertMcp.js";
+import { assertLinksStayInside, writeStagedFile } from "./installer/stagedTree.js";
 import { CodexPluginManifest } from "./installer/types.js";
 import {
   resolveContainedPluginSubpath,
@@ -156,11 +157,7 @@ async function projectMarketplacePluginRuntime(
     if (Object.keys(normalized).length !== Object.keys(keyed).length) {
       throw new Error("invalid plugin MCP server declaration");
     }
-    await writeFile(
-      join(pluginDir, "mcp-servers.json"),
-      JSON.stringify(normalized, null, 2),
-      "utf-8",
-    );
+    await writeStagedFile(pluginDir, "mcp-servers.json", JSON.stringify(normalized, null, 2));
   }
 }
 
@@ -404,6 +401,13 @@ export async function installPlugin(
   }
   if (!mat.ok) return mat;
 
+  try {
+    await assertLinksStayInside(mat.stagingDir);
+  } catch (error) {
+    await rm(mat.stagingDir, { recursive: true, force: true });
+    return { ok: false, error: error instanceof Error ? error.message : String(error) };
+  }
+
   // Project Codex package components into the same runtime-native layout used
   // by local/direct installs, then validate and freeze the author manifest
   // before the install becomes visible in installed_plugins.json. All of this
@@ -430,8 +434,10 @@ export async function installPlugin(
   // in the materialized tree. The runtime exposes CodeShell-native names plus
   // Codex aliases, while keeping Claude host-detection variables unset. The
   // breadcrumb documents the rewrite for users debugging upstream diffs.
-  const rewriteSummary = rewritePluginVars(mat.stagingDir);
+  let rewriteSummary: RewriteSummary;
   try {
+    rewriteSummary = await rewritePluginVars(mat.stagingDir);
+    await assertLinksStayInside(mat.stagingDir);
     await replaceDirectory(mat.stagingDir, mat.cacheDir);
   } catch (error) {
     await rm(mat.stagingDir, { recursive: true, force: true });

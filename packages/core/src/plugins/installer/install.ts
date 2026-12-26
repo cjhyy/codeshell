@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, statSync } from "node:fs";
-import { mkdir, writeFile, rm, rename } from "node:fs/promises";
+import { mkdir, rm, rename } from "node:fs/promises";
 import { join } from "node:path";
 import { pluginInstallDir, pluginsRoot, assertSafePluginName } from "./paths.js";
 import { type CSMeta, PluginInstallError } from "./types.js";
@@ -10,6 +10,7 @@ import { pluginMcpInstallRecord } from "../pluginMcpIntegrity.js";
 import { pluginContentInstallRecord } from "../pluginTreeDigest.js";
 import { readPluginMcp } from "./loadPluginMcp.js";
 import { projectPluginSource } from "./projectPluginSource.js";
+import { writeStagedFile } from "./stagedTree.js";
 
 export interface InstallPluginFromPathOptions {
   beforeCommit?: () => void;
@@ -54,7 +55,7 @@ export async function installPluginFromPath(
       source: options.source ?? sourceDir,
       installedAt,
     };
-    await writeFile(join(tmpDir, ".cs-meta.json"), JSON.stringify(meta, null, 2));
+    await writeStagedFile(tmpDir, ".cs-meta.json", JSON.stringify(meta, null, 2));
     options.beforeCommit?.();
     await rename(tmpDir, finalDir);
     // Register so existing loaders (scanInstalledPlugins / loadPluginHooks)
