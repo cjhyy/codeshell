@@ -1,5 +1,13 @@
 /** What a worktree's directory holds that no commit does, and that goes with it. */
-import { closeSync, lstatSync, openSync, readdirSync, readSync, statSync } from "node:fs";
+import {
+  closeSync,
+  lstatSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  readSync,
+  statSync,
+} from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { execGit, execGitSync, WORKTREE_STATUS_ARGS } from "./git-exec.js";
 
@@ -144,7 +152,12 @@ function hasOwnFile(path: string, inMain: string): boolean {
   if (info.isDirectory()) {
     return readdirSync(path).some((name) => hasOwnFile(join(path, name), join(inMain, name)));
   }
-  return info.isFile() && !sameContent(path, inMain);
+  return info.isFile() && !hidesOwnDirectory(path) && !sameContent(path, inMain);
+}
+
+/** A tool's own `*` rule, which stays behind when the tool has removed its files. */
+function hidesOwnDirectory(path: string): boolean {
+  return basename(path) === ".gitignore" && readFileSync(path, "utf8").trim() === "*";
 }
 
 /** False as well when either file cannot be read: then nothing proves a copy. */

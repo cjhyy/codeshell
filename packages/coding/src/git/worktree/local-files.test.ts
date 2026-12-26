@@ -45,6 +45,8 @@ test("tells the files that exist only in a worktree from copies and generated on
     "node_modules/lib/index.js": "generated\n",
     "packages/app/node_modules/lib/index.js": "generated\n",
     "dist/app.js": "generated\n",
+    // Where attachments were, once they are deleted.
+    ".code-shell/attachments/.gitignore": "*\n",
     ".venv/.gitignore": "*\n",
     ".venv/pyvenv.cfg": "generated\n",
     "src/__pycache__/app.pyc": "generated\n",
