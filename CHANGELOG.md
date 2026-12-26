@@ -38,6 +38,9 @@ breaking.
 - Sessions Mimi starts for you now appear in the session list and open from her chat, also those without a project. The ones an earlier version left out are added when the app starts. If a session cannot be opened, a message says so.
 - The group for conversations without a project always stays in the sidebar, also when it is empty, and has its own button to start one.
 - Images Mimi sends from a work folder show in her chat on the computer instead of only their file name.
+- On the web and the phone, approvals for a panel show the command, the target file and the content themselves. What the AI wrote about them comes last and is marked as not verified. The box says when something is shortened, and long text can be expanded.
+- A panel in the web workbench or the phone app stays on its own pages and can no longer switch its frame to another website. The same goes for HTML pages previewed in Files: open their external links in a new tab. When a page was stopped, a message says so.
+- On the desktop, a panel asks you before it opens a project file that may run, such as a script, a program or a web page. Documents, pictures, audio and video open at once as before.
 - Command cards in a conversation line up with the cards around them.
 - Computer control no longer offers the model a whole-desktop target that CodeShell always refuses. The agent cursor moves inside one window, and your own pointer stays where it is.
 - When a background task ends and the Session continues by itself, that turn keeps the permission of the turn before it. It used to fall back to asking, so a full-access Session raised an approval for every command. It never exceeds the Session's current setting, and work Mimi or a schedule started with less is not raised.
@@ -71,6 +74,7 @@ breaking.
 ### Changed
 
 - Computer use now ships cua-driver 0.73.7 (was 0.66.0). It clicks more web controls, makes `set_value` reach native text fields, and no longer hangs while reading a window.
+- For applications that embed `createPanelAgentTaskHost` from `@cjhyy/code-shell-server/panels`: the event `agent.task.approvalRequested` now carries `args` as an object, not as shortened JSON text, and the full `description`. `title` and `body` are gone, so build the text you show from these fields and `toolName`.
 
 ## [0.14.0-rc.6] - 2026-12-22
 
