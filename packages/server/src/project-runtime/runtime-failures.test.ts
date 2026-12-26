@@ -29,8 +29,10 @@ async function until(check: () => boolean | Promise<boolean>, timeout = 15_000) 
  * The real control server. Only Docker is replaced: each runtime is an in-process server that
  * prepares its login store on every start and answers sign-ins the way a project's container does.
  */
-async function fixture(options: Partial<ProjectControlServerOptions> = {}) {
-  const root = fs.mkdtempSync(join(tmpdir(), "cs-runtime-failures-"));
+async function fixture(
+  options: Partial<ProjectControlServerOptions> = {},
+  root = fs.mkdtempSync(join(tmpdir(), "cs-runtime-failures-")),
+) {
   const runtimes = new Map<string, { url: string; close(): Promise<void> }>();
   /** Runtimes the provider was asked to stop while they were still running. */
   const interrupted: string[] = [];
@@ -176,6 +178,7 @@ async function fixture(options: Partial<ProjectControlServerOptions> = {}) {
   };
   const registryFile = join(dataDir, "project-control", "registry.json");
   return {
+    root,
     dataDir,
     server,
     provider,
@@ -395,4 +398,46 @@ test("a login file that cannot be read signs nobody out, and a removed login sti
   new HubAuthStore({ dataDir: f.dataDir }).revoke(laptop.sessionId);
   await until(() => !page.connected());
   expect(await laptop.use(id)).toBe(401);
+});
+
+test("a damaged task record is set aside and affects neither the start nor the other tasks", async () => {
+  const oneShotTasks: ProjectControlServerOptions["oneShotTasks"] = {
+    image: `sha256:${"a".repeat(64)}`,
+    owners: ["alice"],
+    command: async (args) => ({ create: "a".repeat(64), inspect: "0" })[args[0]!] ?? "",
+  };
+  const task = (digit: string) => `${digit.repeat(8)}-0000-4000-8000-000000000000`;
+  const before = await fixture({ oneShotTasks });
+  const laptop = await before.signIn("laptop");
+  await laptop.request(`/api/v1/one-shot-tasks/${task("1")}`, "POST", { prompt: "work" });
+  const states = async (device: typeof laptop) => {
+    const { status, body } = await device.request("/api/v1/one-shot-tasks");
+    expect(status).toBe(200);
+    return Object.fromEntries(body.tasks.map((row: any) => [row.id, row.state]));
+  };
+  await until(async () => (await states(laptop))[task("1")] === "succeeded");
+  await before.server.close();
+
+  const receipts = join(before.dataDir, "one-shot-tasks");
+  const owner = join(receipts, fs.readdirSync(receipts)[0]!);
+  const record = (digit: string) => join(owner, `${task(digit)}.json`);
+  const saved = JSON.parse(fs.readFileSync(record("1"), "utf8"));
+  for (const digit of ["0", "9"])
+    fs.writeFileSync(
+      record(digit),
+      JSON.stringify({ ...saved, id: task(digit), state: "running" }),
+    );
+  const damaged = JSON.stringify(saved).slice(0, 40);
+  fs.writeFileSync(record("5"), damaged);
+
+  const after = await fixture({ oneShotTasks }, before.root);
+  const phone = await after.signIn("phone");
+  const settled = { [task("0")]: "failed", [task("1")]: "succeeded", [task("9")]: "failed" };
+  expect(await states(phone)).toEqual(settled);
+  const kept = fs.readdirSync(owner).filter((name) => name.startsWith(task("5")));
+  expect(kept).toEqual([expect.not.stringMatching(/\.json$/)]);
+  expect(fs.readFileSync(join(owner, kept[0]!), "utf8")).toBe(damaged);
+
+  fs.writeFileSync(record("5"), "");
+  expect(await states(phone)).toEqual(settled);
 });
