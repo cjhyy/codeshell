@@ -40,19 +40,35 @@ const originalLocalStorage = Object.getOwnPropertyDescriptor(globalThis, "localS
 // Another file in the same Bun shard may import Radix before a DOM exists,
 // which leaves its Portal unmounted. Observe the gate's own Dialog element
 // through React's fiber tree instead of the portal's DOM.
-function dialogOpen(): boolean {
+function dialogProps(): { children?: React.ReactNode } | undefined {
   const key = Object.keys(container ?? {}).find((name) => name.startsWith("__reactContainer$"));
-  const visit = (fiber: any): boolean => {
+  const visit = (fiber: any): { children?: React.ReactNode } | undefined => {
     for (let node = fiber; node; node = node.sibling) {
       const props = node.memoizedProps;
-      if (props?.open === true && "onOpenChange" in props) return true;
-      if (visit(node.child)) return true;
+      if (props?.open === true && "onOpenChange" in props) return props;
+      const inner = visit(node.child);
+      if (inner) return inner;
     }
-    return false;
+    return undefined;
   };
   // The container keeps the initial HostRoot fiber; its FiberRoot knows the
   // currently committed tree.
-  return key ? visit((container as any)[key].stateNode.current) : false;
+  return key ? visit((container as any)[key].stateNode.current) : undefined;
+}
+
+const dialogOpen = () => dialogProps() !== undefined;
+
+/** What the open dialog says, from the elements the gate gave it. */
+function dialogText(): string {
+  const words: string[] = [];
+  const collect = (node: React.ReactNode): void => {
+    if (typeof node === "string" || typeof node === "number") words.push(String(node));
+    else if (Array.isArray(node)) node.forEach(collect);
+    else if (React.isValidElement(node))
+      collect((node.props as { children?: React.ReactNode }).children);
+  };
+  collect(dialogProps()?.children);
+  return words.join("\n");
 }
 
 async function settle() {
@@ -159,3 +175,19 @@ test("a successful read always replaces the cached decision", async () => {
   expect(knownTrustLevel(ROOT)).toBeUndefined();
   expect(dialogOpen()).toBe(true);
 });
+
+test.each([
+  ["zh", /会话权限/, /仅查看（不启用项目设置）/, /拒绝/],
+  ["en", /session's permission mode/, /View only \(project settings off\)/, /\bden(y|ied)\b/i],
+] as const)(
+  "says what stays off without trust and that tools follow the session (%s)",
+  async (language, asking, choice, refusing) => {
+    localStorage.setItem("codeshell.uiLanguage", language);
+    answer = async () => "unknown";
+    await mount(ROOT);
+    expect(dialogText()).toMatch(choice);
+    expect(dialogText()).toMatch(asking);
+    // No tool is refused for lack of trust; the Session's permission decides.
+    expect(dialogText()).not.toMatch(refusing);
+  },
+);

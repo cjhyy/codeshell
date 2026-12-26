@@ -95,14 +95,14 @@ const labels = (language) =>
   language === "zh"
     ? {
         title: "信任此项目？",
-        viewOnly: "仅查看(拒绝写工具)",
+        viewOnly: "仅查看（不启用项目设置）",
         trust: "信任并继续",
         retry: "重新读取",
         details: "项目信任详情",
       }
     : {
         title: "Trust this project?",
-        viewOnly: "View only (deny write tools)",
+        viewOnly: "View only (project settings off)",
         trust: "Trust and continue",
         retry: "Retry reading",
         details: "Project trust details",
