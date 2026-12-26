@@ -190,6 +190,7 @@ export async function showApp(
   const appear = async (limitMs: number): Promise<AppWindow[]> => {
     const deadline = now() + limitMs;
     for (;;) {
+      if (host.stopped()) return [];
       const own = ((await host.list({ pid })) ?? []).filter(usable);
       const found =
         own.length || !bundle || launch.newInstance
@@ -207,11 +208,14 @@ export async function showApp(
     if (launch.folders) await (host.sleep ?? wait)(400);
     windows = await appear(launch.background ? 2 * WINDOW_WAIT_MS : WINDOW_WAIT_MS);
   }
-  const place = launch.background ? "background" : await host.place();
+  if (host.stopped()) return;
+  let place = launch.background ? "background" : await host.place();
   if (!windows.length && place === "front" && !launch.newInstance) {
     // Some applications show nothing until they are the active one.
     await host.open(itself);
     windows = await appear(WINDOW_WAIT_MS - 2 * POLL_MS);
+    if (host.stopped()) return;
+    if (windows.length) place = await host.place();
   }
   windows.sort((a, b) => (b.z_index ?? -1) - (a.z_index ?? -1));
   const window = windows[0];

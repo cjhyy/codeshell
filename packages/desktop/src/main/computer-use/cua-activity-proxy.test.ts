@@ -974,7 +974,7 @@ require("node:readline").createInterface({input:process.stdin}).on("line", l=>{
     ]);
   }, 10_000);
 
-  async function editor(host: Awaited<ReturnType<typeof activityServer>>) {
+  async function editor(host: Awaited<ReturnType<typeof activityServer>>, stopOnLaunch = false) {
     const path = join(host.folder, "driver.sock");
     const asked: any[] = [];
     const row = {
@@ -989,6 +989,13 @@ require("node:readline").createInterface({input:process.stdin}).on("line", l=>{
     };
     const side = createServer((socket) => {
       socket.once("data", (data) => {
+        if (String(data) === "launch-received") {
+          const gate = { ...OPEN, version: 2, holdAll: "user-stop" };
+          for (const peer of host.sockets)
+            peer.write(JSON.stringify({ type: "gate", gate }) + "\n");
+          socket.end();
+          return;
+        }
         const { name, args } = JSON.parse(String(data));
         asked.push({ name, ...args });
         const structuredContent =
@@ -999,7 +1006,28 @@ require("node:readline").createInterface({input:process.stdin}).on("line", l=>{
     await new Promise<void>((resolve) => side.listen(path, resolve));
     cleanups.push(() => side.close());
     // No application has this id, so the real `open` finds nothing to open.
-    const launched = `#!/usr/bin/env node\nrequire('node:readline').createInterface({input:process.stdin}).on('line',line=>{const r=JSON.parse(line);if(r.id===undefined)return;setTimeout(()=>process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:r.id,result:{content:[{type:'text',text:'in background'}],structuredContent:{request:r.params.arguments,bundle_id:'invalid.codeshell.test.none',name:'Editor',pid:7,windows:[]}}})+'\\n'),300)});\n`;
+    // Only stop after the driver actually received the request. The activity
+    // start can arrive before the proxy's final input check.
+    const launched = `#!/usr/bin/env node
+const readline = require("node:readline");
+readline.createInterface({ input: process.stdin }).on("line", line => {
+  const r = JSON.parse(line);
+  if (r.id === undefined) return;
+  const reply = () => process.stdout.write(JSON.stringify({
+    jsonrpc: "2.0", id: r.id, result: {
+      content: [{ type: "text", text: "in background" }],
+      structuredContent: {
+        request: r.params.arguments, bundle_id: "invalid.codeshell.test.none",
+        name: "Editor", pid: 7, windows: [],
+      },
+    },
+  }) + "\\n");
+  if (${stopOnLaunch}) {
+    require("node:net").connect(${JSON.stringify(path)})
+      .on("close", () => setTimeout(reply, 300)).end("launch-received");
+  } else reply();
+});
+`;
     return { path, asked, launched };
   }
 
@@ -1047,12 +1075,8 @@ require("node:readline").createInterface({input:process.stdin}).on("line", l=>{
   }, 10_000);
 
   test("a stop during a launch opens nothing more", async () => {
-    const host = await activityServer((event, socket) => {
-      socket.write(JSON.stringify({ id: event.id, phase: event.phase, ok: true }) + "\n");
-      const gate = { ...OPEN, version: 2, holdAll: "user-stop" };
-      if (event.phase === "start") socket.write(JSON.stringify({ type: "gate", gate }) + "\n");
-    }, OPEN);
-    const { path, asked, launched } = await editor(host);
+    const host = await activityServer();
+    const { path, asked, launched } = await editor(host, true);
     const [answer] = await runProxy(
       host,
       [call(1, "launch_app", { bundle_id: "invalid.codeshell.test.none" })],
@@ -1063,7 +1087,7 @@ require("node:readline").createInterface({input:process.stdin}).on("line", l=>{
     expect(answer.result.content[0].text).toBe("in background");
     expect(answer.result.structuredContent.windows).toEqual([]);
     // It was not opened again: nobody looked for its window either.
-    expect(asked).not.toContainEqual({ name: "list_windows", pid: 7 });
+    expect(asked.some(({ name }) => name === "list_windows" || name === "bring_to_front")).toBe(false);
   }, 10_000);
 
   test("a show reaches the character and not the driver", async () => {

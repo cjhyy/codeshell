@@ -133,6 +133,10 @@ test("a stop opens nothing more and brings nothing to the front", async () => {
   const meanwhile = { ...shyApp(), place: async () => undefined };
   await showApp(answer(), FRONT, meanwhile);
   expect(meanwhile.fronted).toEqual([]);
+  const late = shyApp([window(7)], true);
+  late.stopped = () => late.opened.length === 2;
+  expect(await showApp(answer(), FRONT, late)).toBeUndefined();
+  expect(late.fronted).toEqual([]);
 });
 
 test("bringing an application without a window to the front opens one", async () => {
