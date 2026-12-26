@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Engine } from "../engine/engine.js";
+import { LLMError } from "../exceptions.js";
 import { registerProvider } from "../llm/client-factory.js";
 import { LLMClientBase } from "../llm/client-base.js";
 import type { CreateMessageOptions } from "../llm/types.js";
@@ -10,7 +11,10 @@ import type {
   RouteSessionMessageInput,
   SessionMessageReceipt,
 } from "../session/session-message.js";
-import { NotificationQueue } from "../tool-system/builtin/agent-notifications.js";
+import {
+  buildNotificationMessage,
+  NotificationQueue,
+} from "../tool-system/builtin/agent-notifications.js";
 import { defaultSandboxConfig } from "../tool-system/sandbox/index.js";
 import type { LLMResponse, SessionState } from "../types.js";
 import { createWorkspaceContext } from "../workspace/workspace-context.js";
@@ -28,7 +32,9 @@ class SessionMessageClient extends LLMClientBase {
     const calls = requests.get(this.model);
     if (!calls) throw new Error(`Unexpected test model: ${this.model}`);
     calls.push(options);
-    await responseGates.get(this.model);
+    const gate = responseGates.get(this.model);
+    if (gate) options.onChunk?.({ type: "text", text: "Half of the records are" });
+    await gate;
     const usage = { promptTokens: 1, completionTokens: 1, totalTokens: 2 };
     this.recordUsage(usage, options);
     return {
@@ -64,11 +70,13 @@ async function fixture(authoritativeContext = true, holdResponse = false) {
   const calls: CreateMessageOptions[] = [];
   requests.set(model, calls);
   let releaseResponse = () => {};
+  let failResponse = (_error: Error) => {};
   if (holdResponse) {
     responseGates.set(
       model,
-      new Promise<void>((resolve) => {
+      new Promise<void>((resolve, reject) => {
         releaseResponse = resolve;
+        failResponse = reject;
       }),
     );
   }
@@ -145,6 +153,7 @@ async function fixture(authoritativeContext = true, holdResponse = false) {
   return {
     calls,
     context,
+    failResponse,
     input,
     mailbox,
     manager,
@@ -237,6 +246,22 @@ describe("AgentServer cross-Session messaging with a real Engine", () => {
       });
       expect(f.mailbox.getSnapshot("target")).toEqual([]);
       expect(f.readState("source").turnCount).toBe(0);
+    } finally {
+      await f.close();
+    }
+  });
+
+  test("tells the source why a delayed target failed and what it had written", async () => {
+    const f = await fixture(true, true);
+    try {
+      await f.routing.routeSessionMessage(f.input);
+      f.failResponse(new LLMError("API error: 401 invalid api key", provider, { status: 401 }));
+      await f.manager.get("target")?.settled;
+
+      const told = buildNotificationMessage(f.mailbox.drainAll("source"));
+      expect(told).toContain('status="failed"');
+      expect(told).toContain("Authentication failed");
+      expect(told).toContain("Half of the records are");
     } finally {
       await f.close();
     }
