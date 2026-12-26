@@ -11,6 +11,7 @@ import {
   readdir,
   readFile,
   realpath,
+  rename,
   rm,
   stat,
   writeFile,
@@ -126,8 +127,8 @@ const MANIFEST_FILE = "manifest.jsonl";
 const GITIGNORE_CONTENT = "*\n";
 /** Written one level up by earlier versions, where it hid the project's own files as well. */
 const OLD_GITIGNORE_CONTENT = "*\n!.gitignore\n";
-/** Files with secrets that the old rule may be the only thing to keep out of a commit. */
-const PRIVATE_FILES = ["settings.local.json", "credentials.json"];
+/** What is left of it: the files of one person, for which core adds this same rule. */
+const PRIVATE_FILES_RULE = "/credentials.json\n/settings.local.json\n";
 export const DRAFT_ATTACHMENT_TTL_MS = 24 * 60 * 60 * 1000;
 export const SENT_ATTACHMENT_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 export const MAX_STAGED_IMAGE_BYTES = 10 * 1024 * 1024;
@@ -621,27 +622,32 @@ async function ensureAttachmentsRoot(cwd: string, beforeCommit?: () => void): Pr
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
   }
-  await removeOldGitignore(codeShellReal);
+  await narrowOldGitignore(codeShellReal);
   return attachmentsReal;
 }
 
 /** Only an untouched copy that was never added to the repository, and only if git can tell. */
-async function removeOldGitignore(codeShellDir: string): Promise<void> {
+async function narrowOldGitignore(codeShellDir: string): Promise<void> {
   const path = join(codeShellDir, ".gitignore");
   try {
     if (!(await lstat(path)).isFile()) return;
     if ((await readFile(path, "utf-8")) !== OLD_GITIGNORE_CONTENT) return;
-    const names = await readdir(codeShellDir);
-    if (PRIVATE_FILES.some((name) => names.includes(name))) return;
     // An argument, not the cwd, which is where Windows looks for a program first.
     const args = ["-c", "core.fsmonitor=false", "-C", codeShellDir, "ls-files", "--", ".gitignore"];
     const { stdout } = await promisify(execFile)("git", args, {
       timeout: 10_000,
       windowsHide: true,
     });
-    if (!stdout) await rm(path);
+    if (stdout) return;
+    const temporary = `${path}.${randomUUID()}.tmp`;
+    try {
+      await writeFile(temporary, PRIVATE_FILES_RULE, { flag: "wx" });
+      await rename(temporary, path);
+    } finally {
+      await rm(temporary, { force: true });
+    }
   } catch {
-    // None there, no git, or no repository: nothing to take back.
+    // None there, no git, or no repository: nothing to narrow.
   }
 }
 

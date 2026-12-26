@@ -15,6 +15,7 @@ import {
 import { realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative } from "node:path";
+import { SettingsManager } from "@cjhyy/code-shell-core";
 import { bundleInSubprocess } from "../../../tests/helpers/bundle-in-subprocess.js";
 import {
   DRAFT_ATTACHMENT_TTL_MS,
@@ -758,21 +759,43 @@ describe("attachment-service", () => {
       expect(readFileSync(rule, "utf8")).toBe("*\n# mine\n");
     });
 
-    test("takes back the rule that used to hide the whole directory", async () => {
+    test("narrows the rule that used to hide the whole directory", async () => {
       write(".code-shell/.gitignore", OLD_RULE);
       write(".code-shell/skills/review/SKILL.md", "# Review\n");
+      write(".code-shell/credentials.json", "{}\n");
+      write(".code-shell/settings.local.json", "{}\n");
       expect(untracked()).toEqual(["?? .code-shell/.gitignore"]);
 
       await stage();
 
-      expect(untracked()).toEqual(["?? .code-shell/skills/review/SKILL.md"]);
+      expect(untracked()).toEqual([
+        "?? .code-shell/.gitignore",
+        "?? .code-shell/skills/review/SKILL.md",
+      ]);
+      expect(readdirSync(join(cwd, ".code-shell")).sort()).toEqual([
+        ".gitignore",
+        "attachments",
+        "credentials.json",
+        "settings.local.json",
+        "skills",
+      ]);
+    });
+
+    test("narrows it to what the settings would add on their own", async () => {
+      const rule = join(cwd, ".code-shell/.gitignore");
+      write(".code-shell/.gitignore", OLD_RULE);
+      await stage();
+      const narrowed = readFileSync(rule, "utf8");
+
+      rmSync(rule);
+      new SettingsManager(cwd).saveLocalSetting("model", "fixture", cwd);
+
+      expect(readFileSync(rule, "utf8")).toBe(narrowed);
     });
 
     test.each<[string, () => void]>([
       ["was edited", () => write(".code-shell/.gitignore", `${OLD_RULE}!skills/\n`)],
       ["is tracked", () => git("add", ".code-shell/.gitignore")],
-      ["hides credentials", () => write(".code-shell/credentials.json", "{}\n")],
-      ["hides local settings", () => write(".code-shell/settings.local.json", "{}\n")],
     ])("leaves that rule alone when it %s", async (_reason, prepare) => {
       write(".code-shell/.gitignore", OLD_RULE);
       prepare();

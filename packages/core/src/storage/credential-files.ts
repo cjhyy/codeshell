@@ -9,6 +9,7 @@ import {
   readBoundedJsonFile,
   writeFileAtomic,
 } from "../utils/file-mutex.js";
+import { ignorePrivateFiles } from "../utils/private-files.js";
 import { retirementCount } from "./credential-file-records.js";
 import type { CredentialStoreFile } from "../credentials/types.js";
 
@@ -164,6 +165,7 @@ export function credentialFileCommand(
     mutation: (raw) => {
       if (image(raw).revision !== p.expectedRevision) return { result: false };
       assertPermit(permit);
+      if (p.scope === "project") ignorePrivateFiles(base);
       return { value: serialized, result: true };
     },
   })!;
