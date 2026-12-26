@@ -8,6 +8,7 @@ import {
   mkdtemp,
   readFile,
   realpath,
+  rename,
   rm,
   stat,
   symlink,
@@ -15,7 +16,9 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { readProcessMark } from "@cjhyy/code-shell-core/internal";
 import { resolvePanelExecutable } from "./process-service.js";
+import { createPanelRuntime } from "./runtime.js";
 import {
   PanelToolJobService,
   type PanelToolJobServiceOptions,
@@ -337,6 +340,23 @@ if (process.argv[2] === "start") {
     },
     120_000,
   );
+
+  test("a starting Hub ends such a program before anyone uses its tasks", async () => {
+    const other = await program();
+    const { root } = await abandoned(await readProcessMark(other.pid));
+    const data = await temporary("tool-job-hub-");
+    await rename(root, join(data, "panel-tool-jobs"));
+    const runtime = createPanelRuntime({
+      cwd: data,
+      dataDir: data,
+      host: "hub",
+      snapshot: async () => ({ workspace: data, hasProject: true, panels: [] }),
+      ownerId: async () => undefined,
+      isAuthorized: async () => false,
+    });
+    cleanups.push(() => runtime.close());
+    await eventually(() => !running(other));
+  });
 
   test("a program that cannot be identified is left alone and blocks a second run", async () => {
     const other = await program();

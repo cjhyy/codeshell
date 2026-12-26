@@ -772,15 +772,16 @@ export function createPanelRuntime(options: PanelRuntimeOptions) {
     for (const grant of grants.values()) void authorized(grant).catch(() => remove(grant));
   }, 60_000);
   reaper.unref();
-  // A killed Hub could not remove the secrets it had handed to its programs.
+  // A killed Hub left its task programs running, and the secrets it had handed to them.
   // Desktop owns this data directory itself and does the same when it starts.
   if (options.host === "hub") {
     void removeAbandonedSealedFiles(options.dataDir);
-    // Opening the login store removes the login files that were left in it.
-    if (!options.sharedToolJobs && existsSync(taskCookieRoot))
-      void getTaskCookies()
-        .initialize()
-        .catch(() => {});
+    if (!options.sharedToolJobs) {
+      // Opening a store ends the programs, or removes the login files, that were left in it.
+      const reopen = (store: { initialize(): Promise<void> }) => store.initialize().catch(() => {});
+      if (existsSync(localToolRoot)) void reopen(getToolJobs());
+      if (existsSync(taskCookieRoot)) void reopen(getTaskCookies());
+    }
   }
   const preparing = new Set<{ owner: string; cancelled: boolean }>();
   const preparingTools = new Set<{ owner: string; appId: string; controller: AbortController }>();
