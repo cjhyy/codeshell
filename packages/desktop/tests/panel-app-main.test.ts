@@ -36,6 +36,7 @@ import {
   resetPanelAppOwnerWindow,
 } from "./panel-app-electron-mock.js";
 import { registerAgentToolScopeScenarios } from "./panel-app-agent-tool-scope.scenarios.js";
+import { registerUnreadableSettingsScenarios } from "./panel-app-unreadable-settings.scenarios.js";
 
 let api: typeof import("../src/main/panel-app-protocol.js");
 let PanelAppBridge: typeof import("../src/main/panel-app-bridge.js").PanelAppBridge;
@@ -649,6 +650,12 @@ describeIsolated("PanelAppBridge", () => {
     PanelAppBridge: () => PanelAppBridge,
     fakeGuest: fakeGuest as never,
     bindBridgeGuest,
+  });
+  registerUnreadableSettingsScenarios({
+    PanelAppBridge: () => PanelAppBridge,
+    fakeGuest,
+    bindBridgeGuest,
+    panelGuestHandler,
   });
 
   test("native reference selection returns opaque persistent resources and previews selected original ranges", async () => {

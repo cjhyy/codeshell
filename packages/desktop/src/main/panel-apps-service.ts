@@ -13,7 +13,11 @@ import {
   type InstalledPanelApp,
   type PanelAppInspectionReads,
 } from "@cjhyy/code-shell-core";
-import { createPanelSnapshotReads } from "@cjhyy/code-shell-server/panels";
+import {
+  createPanelSnapshotReads,
+  PanelAuthorityUnreadableError,
+  panelTurnedOff,
+} from "@cjhyy/code-shell-server/panels";
 import type { PanelAppDescriptor, PanelAppExtensionSummary } from "../shared/panel-apps.js";
 import { dlog } from "./desktop-logger.js";
 import { replacePanelAppResources, type PanelAppProtocolResource } from "./panel-app-protocol.js";
@@ -22,6 +26,8 @@ import { createPanelAppPolicyMemo } from "./panel-app-policy-memo.js";
 
 import { createDesktopPanelManagement } from "./panel-app-management.js";
 import { PanelAppDiscoveryQueue } from "./panel-app-discovery-queue.js";
+import { unreadableSettings } from "./panel-app-project-packages.js";
+import { readTrustSync } from "./trust-store.js";
 
 function localizedTitle(app: InstalledPanelApp, locale: string): string {
   return locale.toLowerCase().startsWith("zh")
@@ -183,12 +189,13 @@ function updateSource(app: InstalledPanelApp): PanelAppExtensionSummary["updateS
   return { kind, label: path.basename(app.source), available };
 }
 
-function readPanelAppPolicy(cwd: string): PanelAppPolicy {
+/** Throws when the project's settings cannot be read; `strict` asks the same of the user's. */
+function readPanelAppPolicy(cwd: string, strict = false): PanelAppPolicy {
   const projectPath = cwd ? resolvePanelAppBindingProjectPath(cwd) : "";
   const settings = new SettingsManager(projectPath || process.cwd(), "full");
-  const global = settings.getForScope("user") as Record<string, unknown>;
+  const global = settings.getRawForScope("user", undefined, { strict });
   const scoped = projectPath
-    ? (settings.getForScope("project", projectPath) as Record<string, unknown>)
+    ? settings.getRawForScope("project", projectPath, { strict: true })
     : undefined;
   const binding = resolvePanelAppBindingPolicy(global, scoped, Boolean(projectPath));
   const projectOverrides: Record<string, "on" | "off"> = {};
@@ -209,52 +216,65 @@ function readPanelAppPolicy(cwd: string): PanelAppPolicy {
   };
 }
 
-function unreadablePanelAppPolicy(cwd: string, error: unknown): PanelAppPolicy {
-  // Fail closed: a settings read error must not expose every installed app.
-  // But log it — a single invalid key (e.g. a persisted null in
-  // panelAppOverrides) rejects the whole file here and silently unbinds every
-  // Panel App in the project, which is indistinguishable from "not bound".
+function logUnreadable(cwd: string, error: unknown): void {
   dlog("main", "panel_app.policy_read_failed", {
     cwd,
     error: error instanceof Error ? error.message : String(error),
   });
-  return {
-    boundApps: new Set(),
-    globalDisabledApps: new Set(),
-    projectOverrides: {},
-  };
 }
 
 function panelAppPolicy(cwd: string): PanelAppPolicy {
   try {
     return readPanelAppPolicy(cwd);
   } catch (error) {
-    return unreadablePanelAppPolicy(cwd, error);
+    // A settings read error must not list every installed app as bound.
+    logUnreadable(cwd, error);
+    return { boundApps: new Set(), globalDisabledApps: new Set(), projectOverrides: {} };
   }
 }
 
-// Only successful reads are memoized: an unreadable file denies this call alone.
-const guardPolicy = createPanelAppPolicyMemo(readPanelAppPolicy, { ttlMs: 500, maxEntries: 64 });
+// Only successful reads are memoized: an unreadable file affects this call alone.
+const guardPolicy = createPanelAppPolicyMemo((cwd) => readPanelAppPolicy(cwd, true), {
+  ttlMs: 500,
+  maxEntries: 64,
+});
 
 /** Call after any in-process write to Panel App bindings or global disables. */
 export function invalidatePanelAppBindingGuard(): void {
   guardPolicy.invalidate();
 }
 
-/** Synchronous runtime guard used by the WebView bridge on every bind/call. */
+/**
+ * Synchronous runtime guard used by the WebView bridge on every bind/call. Throws
+ * PanelAuthorityUnreadableError when the settings cannot be read, which is not "not bound".
+ */
 export function isPanelAppBoundToProject(cwd: string, appId: string): boolean {
   if (!cwd || !appId) return false;
   let policy: PanelAppPolicy;
   try {
     policy = guardPolicy.get(cwd);
   } catch (error) {
-    policy = unreadablePanelAppPolicy(cwd, error);
+    logUnreadable(cwd, error);
+    if (panelTurnedOff(resolvePanelAppBindingProjectPath(cwd), appId)) return false;
+    throw unreadableSettings();
   }
   return isPanelAppBound(appId, {
     hasProject: true,
     boundApps: policy.boundApps,
     globalDisabledApps: policy.globalDisabledApps,
   });
+}
+
+/** The same guard for the folder the panel works in. */
+export function isPanelWorkspaceTrusted(cwd: string): boolean {
+  try {
+    return readTrustSync(cwd) === "trusted";
+  } catch (error) {
+    logUnreadable(cwd, error);
+    throw new PanelAuthorityUnreadableError(
+      "CodeShell cannot read which folders are trusted, so it cannot tell whether this panel may run here. Try again once it can.",
+    );
+  }
 }
 
 export async function listPanelAppExtensions(

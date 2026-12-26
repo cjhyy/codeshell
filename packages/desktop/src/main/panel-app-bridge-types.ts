@@ -95,6 +95,7 @@ export interface PendingAgentToolCall {
 
 export interface PanelAppBridgeOptions {
   isTrustedHost(sender: WebContents): boolean;
+  /** These two throw PanelAuthorityUnreadableError when the answer cannot be read. */
   isWorkspaceTrusted(cwd: string): boolean;
   /** Rechecked on prepare, bind, Agent invocation, and every Host call. */
   isPanelAppBound(projectPath: string, appId: string): boolean;

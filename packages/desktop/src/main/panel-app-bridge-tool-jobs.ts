@@ -24,7 +24,8 @@ export async function panelDispatchToolJobs(
 ) {
   bridge.requirePermission(binding, "process");
   bridge.requirePermission(binding, "resources");
-  await bridge.trustedWorkspaceRoot(binding);
+  // The service checks a cancellation itself, and lets it through when trust cannot be read.
+  if (method !== "tasks.cancel") await bridge.trustedWorkspaceRoot(binding);
   const scope = {
     appId: binding.resource.descriptor.appId,
     projectPath: binding.projectPath,

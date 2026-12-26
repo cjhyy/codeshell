@@ -1,6 +1,7 @@
 import { lstat, readdir, realpath } from "node:fs/promises";
 import { join } from "node:path";
 import type { InstalledPanelApp } from "@cjhyy/code-shell-core";
+import { panelReadFailed } from "@cjhyy/code-shell-server/panels";
 
 interface Snapshot {
   root: string;
@@ -48,7 +49,8 @@ async function unchanged(value: Snapshot): Promise<boolean> {
       if (same.some((match) => !match)) return false;
     }
     return true;
-  } catch {
+  } catch (error) {
+    if (panelReadFailed(error)) throw error;
     return false;
   }
 }
@@ -73,6 +75,8 @@ export class PanelAppInspectionCache {
       registryPath(): string;
       selectionKey?(id: string): string;
       listInstalled(): Promise<InstalledPanelApp[]>;
+      /** Throws when `error` says nothing about the package, such as a file that cannot be read. */
+      assertAnswer?(error: unknown): void;
     },
   ) {}
 
@@ -101,7 +105,8 @@ export class PanelAppInspectionCache {
       }
       const app = await pending;
       return this.selection(id) === selection ? app : undefined;
-    } catch {
+    } catch (error) {
+      this.options.assertAnswer?.(error);
       // Invalid/missing pins and unsafe settings are not a request for latest.
       return undefined;
     }
@@ -110,12 +115,7 @@ export class PanelAppInspectionCache {
   private async inspect(id: string, selection: string): Promise<InstalledPanelApp | undefined> {
     // Take the identity snapshot BEFORE inspection, then verify it afterwards:
     // a replacement during inspection must never become a trusted cache entry.
-    let before: Snapshot;
-    try {
-      before = await snapshot(this.options.installPath(id), this.options.registryPath());
-    } catch {
-      return undefined;
-    }
+    const before = await snapshot(this.options.installPath(id), this.options.registryPath());
     const app = (await this.options.listInstalled()).find((candidate) => candidate.id === id);
     if (
       !app ||

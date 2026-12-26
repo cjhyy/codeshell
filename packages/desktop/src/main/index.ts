@@ -110,7 +110,11 @@ import { registerDesktopOutputHistoryHost } from "./session-output-history-host.
 import * as backgroundWork from "./cc-room/background-work-ipc.js";
 import { registerOptimizationLabHost } from "./optimization-lab-host.js";
 import { assertDesktopSessionId } from "./session-validation.js";
-import { invalidatePanelAppBindingGuard, isPanelAppBoundToProject } from "./panel-apps-service.js";
+import {
+  invalidatePanelAppBindingGuard,
+  isPanelAppBoundToProject,
+  isPanelWorkspaceTrusted,
+} from "./panel-apps-service.js";
 import { PanelAppBridge } from "./panel-app-bridge.js";
 import { gitDownloadUrl, gitInstallGuidance } from "./marketplace-service.js";
 import { registerSourceCatalogIpc } from "./source-catalog-ipc.js";
@@ -298,7 +302,7 @@ const readExternalRuntimeSessionContext = createExternalRuntimeSessionContext(
 const panelAppBridge = new PanelAppBridge({
   isTrustedHost: (sender) =>
     [...mainWindows].some((window) => !window.isDestroyed() && window.webContents === sender),
-  isWorkspaceTrusted: (cwd) => getTrustCachedSync(cwd) === "trusted",
+  isWorkspaceTrusted: isPanelWorkspaceTrusted,
   isPanelAppBound: isPanelAppBoundToProject,
   isProjectRoot: (projectPath, rootPath) =>
     isRegisteredPanelProjectRoot(getProjectStore(), projectPath, rootPath),

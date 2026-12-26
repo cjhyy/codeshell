@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { EventEmitter } from "node:events";
+import { PanelAuthorityUnreadableError } from "@cjhyy/code-shell-server/panels";
 import { PanelAppWindows } from "./panel-app-windows";
 import type { PanelAppWindowSource } from "./panel-app-bridge";
 
@@ -278,6 +279,24 @@ test("source updates synchronize and source revocation closes only its derived g
   expect(f.revoked).toEqual([100]);
   expect(f.sender.destroyed).toBe(false);
   expect(f.owner.listenerCount("closed")).toBe(0);
+});
+
+test("a window stays open while it cannot be told whether its Panel may stay", async () => {
+  const f = fixture();
+  await f.manager.open(f.sender as any, target);
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+  f.bind(async () => {
+    throw new PanelAuthorityUnreadableError("settings cannot be read");
+  });
+  f.changed();
+  await settle();
+  expect(f.windows[0]!.destroyed).toBe(false);
+  f.bind(async () => {
+    throw new Error("no longer bound");
+  });
+  f.changed();
+  await settle();
+  expect(f.windows[0]!.destroyed).toBe(true);
 });
 
 test("untrusted selectors and changed packages never create a window", async () => {

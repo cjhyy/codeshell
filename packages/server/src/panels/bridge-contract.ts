@@ -77,6 +77,25 @@ export class PanelBridgeError extends Error {
     this.name = "PanelBridgeError";
   }
 }
+/**
+ * What says whether a panel may run here cannot be read right now. That is not a refusal: start
+ * nothing new, but leave alone what was already allowed and what the user has set.
+ */
+export class PanelAuthorityUnreadableError extends PanelBridgeError {
+  constructor(message: string) {
+    super("OPERATION_FAILED", message);
+    this.name = "PanelAuthorityUnreadableError";
+  }
+}
+/** For what was already allowed: `check` ends it by refusing, not by being unable to tell. */
+export function notRefused(check: () => boolean): boolean {
+  try {
+    return check();
+  } catch (error) {
+    if (error instanceof PanelAuthorityUnreadableError) return true;
+    throw error;
+  }
+}
 /** IPC otherwise strips custom Error properties. Only the preload unwraps this envelope. */
 export function panelBridgeFailure(error: unknown) {
   return {

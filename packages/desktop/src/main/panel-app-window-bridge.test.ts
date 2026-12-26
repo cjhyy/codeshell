@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
-import { PanelBridgeError } from "../../../server/src/panels/bridge-contract.js";
+import { notRefused, PanelBridgeError } from "../../../server/src/panels/bridge-contract.js";
 import {
   PanelExecutionGate,
   panelExecutionProject,
@@ -126,6 +126,7 @@ async function fixture() {
     PANEL_APP_API_VERSION,
     PANEL_AGENT_RUN_TIMEOUT_MS: 1000,
     MAX_AGENT_PROMPT_CHARS: 20_000,
+    notRefused,
     PanelBridgeError,
     AbortController,
     structuredClone,

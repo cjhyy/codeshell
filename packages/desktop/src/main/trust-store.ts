@@ -249,6 +249,16 @@ export function getTrustCachedSync(projectPath: string): TrustLevel | "unknown" 
   return revoking.has(key) ? "untrusted" : (cache[key] ?? "unknown");
 }
 
+/**
+ * `getTrustCachedSync` for a caller that also stops running work, which a registry it cannot
+ * read must not do: throws then. Reading it again refills a cache that a failed read emptied.
+ */
+export function readTrustSync(projectPath: string): TrustLevel | "unknown" {
+  const cached = getTrustCachedSync(projectPath);
+  if (cached !== "unknown" || !validTrustPath(projectPath)) return cached;
+  return loadForMutation(file).map[canonicalTrustPath(projectPath)] ?? "unknown";
+}
+
 /** While an untrust intent is unresolved every synchronous Native gate fails closed. */
 export function holdProjectTrust(projectPath: string, level: TrustLevel) {
   const key = canonicalTrustPath(projectPath);
