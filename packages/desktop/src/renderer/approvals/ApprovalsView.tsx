@@ -67,6 +67,7 @@ const PANEL_REQUEST = {
   "saved-login": "activityApprovals.panelSavedLogin",
   "restore-login": "activityApprovals.panelRestoreLogin",
   "open-link": "activityApprovals.panelOpenLink",
+  "open-file": "activityApprovals.panelOpenFile",
 } as const;
 const TAKEOVER_REASON = {
   login: "activityApprovals.takeoverLogin",

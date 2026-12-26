@@ -1,7 +1,7 @@
 import { existsSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, join, normalize, relative, resolve, sep, extname } from "node:path";
 import { request as httpRequest, type IncomingMessage, type ServerResponse } from "node:http";
-import { contentTypeFor, streamStaticFile } from "../static-files.js";
+import { contentTypeFor, streamStaticFile, WEB_APP_FRAME_POLICY } from "../static-files.js";
 
 /**
  * Serves the built mobile web app (out/mobile) as static assets for the
@@ -188,7 +188,11 @@ function proxyToDev(req: IncomingMessage, res: ServerResponse, devUrl: string): 
       // build's HTML (hash-named assets) survives in the browser cache and its
       // asset requests hit the vite dev server, which has no hash files → 404.
       // no-store on every dev response keeps the phone in lockstep with vite.
-      const headers = { ...proxyRes.headers, "cache-control": "no-store" };
+      const headers = {
+        ...proxyRes.headers,
+        "cache-control": "no-store",
+        "content-security-policy": WEB_APP_FRAME_POLICY,
+      };
       res.writeHead(proxyRes.statusCode ?? 502, headers);
       proxyRes.pipe(res);
     },

@@ -34,8 +34,8 @@ export function readPendingTakeovers(value: unknown): PendingBrowserTakeover[] {
   });
 }
 
-/** What a Panel asked to do; the account, site and address stay in Main's dialog. */
-export type PanelConfirmationKind = "saved-login" | "restore-login" | "open-link";
+/** What a Panel asked to do; the account, site, address and file stay in Main's dialog. */
+export type PanelConfirmationKind = "saved-login" | "restore-login" | "open-link" | "open-file";
 
 /**
  * A Panel confirmation waiting in this window. It is decided only in Main's
@@ -51,7 +51,7 @@ export interface PendingPanelConfirmation {
 
 export const PANEL_CONFIRMATIONS_CHANGED = "panel-confirmations:changed";
 
-const KINDS = new Set<string>(["saved-login", "restore-login", "open-link"]);
+const KINDS = new Set<string>(["saved-login", "restore-login", "open-link", "open-file"]);
 
 export function readPendingPanelConfirmations(value: unknown): PendingPanelConfirmation[] {
   if (!Array.isArray(value)) return [];

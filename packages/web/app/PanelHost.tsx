@@ -15,6 +15,11 @@ import {
   type PanelDirectoryDescription,
   type PanelDirectoryRequest,
 } from "./PanelDirectoryPicker.js";
+import {
+  PanelConfirmationSections,
+  validConfirmationSections,
+  type PanelConfirmationSection,
+} from "./PanelConfirmationSections.js";
 import { CopyDownloadLink } from "./CopyDownloadLink.js";
 import { panelVideoCapabilities } from "./panel-video-capture.js";
 import { panelVideoOptions } from "../src/panels.js";
@@ -45,6 +50,8 @@ type PanelEffect =
       requestId: string;
       title: string;
       body: string;
+      /** The operation section by section; an older host only sends `body`. */
+      sections?: PanelConfirmationSection[];
       expiresAt: number;
       directoryPicker?: PanelDirectoryDescription;
     };
@@ -210,6 +217,7 @@ export function PanelHost({
   const language = useWebsiteLanguage();
   // The phone app passes its own language; elsewhere the website language applies.
   const panelLocale = embeddedOnPhone ? locale : language === "en" ? "en-US" : "zh-CN";
+  const panelLanguage = panelLocale === "en-US" ? "en" : "zh";
   const theme = React.useSyncExternalStore(
     subscribePanelTheme,
     currentResolvedTheme,
@@ -587,6 +595,7 @@ export function PanelHost({
           payload.title.length > 500 ||
           typeof payload.body !== "string" ||
           payload.body.length > 30_000 ||
+          (payload.sections !== undefined && !validConfirmationSections(payload.sections)) ||
           (payload.directoryPicker !== undefined &&
             (!validDirectoryDescription(payload.directoryPicker) ||
               !Number.isSafeInteger(payload.expiresAt) ||
@@ -600,6 +609,9 @@ export function PanelHost({
             requestId: payload.requestId,
             title: payload.title,
             body: payload.body,
+            ...(payload.sections
+              ? { sections: payload.sections as PanelConfirmationSection[] }
+              : {}),
             expiresAt: payload.directoryPicker
               ? Math.min(Number(payload.expiresAt), Date.now() + 5 * 60_000)
               : Date.now() + 50_000,
@@ -1073,6 +1085,17 @@ export function PanelHost({
     );
   }, [busy, prepared, panelLocale, theme]);
 
+  // This page's frame policy keeps a Panel on its own files. Some browsers then
+  // leave their own error page in the frame, so say what happened.
+  React.useEffect(() => {
+    const refused = (event: SecurityPolicyViolationEvent) => {
+      if (event.effectiveDirective === "frame-src")
+        setNotice(workbenchText(panelLanguage, "panelAddressRefused"));
+    };
+    document.addEventListener("securitypolicyviolation", refused);
+    return () => document.removeEventListener("securitypolicyviolation", refused);
+  }, [panelLanguage]);
+
   return (
     <section
       className={`panel-host${confirmation?.directory ? " panel-host-picking" : ""}${
@@ -1252,7 +1275,7 @@ export function PanelHost({
             confirmation.effect.effect === "external.open"
               ? "确认打开外部链接"
               : confirmation.effect.effect === "host.confirm"
-                ? "确认面板操作"
+                ? workbenchText(panelLanguage, "panelConfirmOperation")
                 : "确认发送面板任务"
           }
         >
@@ -1266,14 +1289,22 @@ export function PanelHost({
           {confirmation.effect.effect === "external.open" ? (
             <p className="panel-host-url">{confirmation.effect.url}</p>
           ) : confirmation.effect.effect === "host.confirm" ? (
-            <pre>{confirmation.effect.body}</pre>
+            confirmation.effect.sections ? (
+              <PanelConfirmationSections
+                key={confirmation.effect.requestId}
+                sections={confirmation.effect.sections}
+                language={panelLanguage}
+              />
+            ) : (
+              <pre>{confirmation.effect.body}</pre>
+            )
           ) : (
             <pre>{confirmation.effect.prompt}</pre>
           )}
           {confirmationError && <p role="alert">{confirmationError}</p>}
           <div className="panel-host-actions">
             <button disabled={confirming} onClick={() => confirmation.finish(false)}>
-              取消
+              {workbenchText(panelLanguage, "cancel")}
             </button>
             {confirmation.effect.effect === "external.open" ? (
               <a
@@ -1291,9 +1322,9 @@ export function PanelHost({
                 onClick={() => confirmation.finish(true)}
               >
                 {confirming
-                  ? "正在确认…"
+                  ? workbenchText(panelLanguage, "panelConfirming")
                   : confirmation.effect.effect === "host.confirm"
-                    ? "确认执行"
+                    ? workbenchText(panelLanguage, "panelConfirmRun")
                     : "确认发送任务"}
               </button>
             )}

@@ -1629,6 +1629,77 @@ setTimeout(()=>console.log(JSON.stringify({type:"result",result:{ok:true,value:r
     expect(f.runtime.activeTaskCount()).toBe(0);
   });
 
+  test("background tool and queue confirmations show what the Panel asked for", async () => {
+    const f = await nativeToolFixture(
+      'process.stdin.resume(); process.stdin.on("end", () => process.stdout.write(JSON.stringify({type:"result",result:{ok:true}})+"\\n"));',
+    );
+    const job = await f.start();
+    let cursor = (await runtimeEvents(f, f.grant.instanceId)).cursor;
+    const refuse = async (method: string, params: unknown) => {
+      const pending = f.call(method, params);
+      const event = await waitRuntimeEvent(f, f.grant.instanceId, "host.confirm", cursor);
+      cursor = event.id;
+      await f.api(`${f.grant.instanceId}/confirm`, "POST", {
+        requestId: event.payload.requestId,
+        allowed: false,
+      });
+      expect((await pending).status).toBe(403);
+      return event.payload;
+    };
+    const input = { request: { url: "https://example.com/clip" }, connectionIds: ["paid-model"] };
+    const start = await refuse("tasks.start", { entry: "sample", input });
+    expect(start.title).toBe("启动 Synthetic panel 的后台工具？");
+    expect(start.body).toContain("https://example.com/clip");
+    expect(start.sections).toEqual([
+      { label: "后台工具", text: "sample" },
+      { label: "交给工具的内容", text: JSON.stringify(input, null, 2) },
+    ]);
+    const retry = await refuse("tasks.retry", { id: job.id });
+    expect(retry.title).toBe("重试 Synthetic panel 的后台工具？");
+    expect(retry.sections).toEqual([
+      { label: "后台工具", text: "sample" },
+      {
+        label: "交给工具的内容",
+        text: JSON.stringify({ request: { value: "fixture" } }, null, 2),
+      },
+    ]);
+    const queue = await refuse("tasks.queue.set", {
+      expectedRevision: 0,
+      paused: true,
+      maxConcurrent: 3,
+    });
+    expect(queue.title).toBe("调整 Synthetic panel 的后台队列？");
+    expect(queue.body).toContain("暂停等待中的任务：是\n同时运行的任务数：3\n");
+  });
+
+  test("a connection confirmation names the program that receives the keys", async () => {
+    const f = await nodeProcessFixture();
+    f.app.permissions = [...f.app.permissions, "credentials.connections"];
+    const grant = await f.prepare("owner-a", { locale: "en-US" });
+    const call = (method: string, params: unknown) =>
+      f.api(`${grant.instanceId}/call`, "POST", { method, params });
+    const executable = await (await call("process.find", { name: "fixture-node" })).json();
+    const pending = call("credentials.connections.authorizeProcess", {
+      connectionIds: ["first-model", "second-model"],
+      executableHandle: executable.handle,
+      argumentName: "--connections",
+    });
+    const { payload } = await waitRuntimeEvent(f, grant.instanceId, "host.confirm");
+    await f.api(`${grant.instanceId}/confirm`, "POST", {
+      requestId: payload.requestId,
+      allowed: false,
+    });
+    expect((await pending).status).toBe(403);
+    expect(payload.body).toContain("fixture-node");
+    expect(payload).toMatchObject({
+      title: "Allow this program to use these model connections?",
+      sections: [
+        { label: "Program", text: "fixture-node" },
+        { label: "Connections, including their keys", text: "first-model\nsecond-model" },
+      ],
+    });
+  });
+
   test("Hub project task survives initiating login revocation and reports completion to another device", async () => {
     const f = await nativeToolFixture(
       'process.stdin.resume(); process.stdin.on("end", () => setTimeout(() => process.stdout.write(JSON.stringify({type:"result",result:{ok:true}})+"\\n"), 500));',
@@ -2517,6 +2588,80 @@ setTimeout(()=>console.log(JSON.stringify({type:"result",result:{ok:true,value:r
       params: { name: "read_panel" },
     });
     expect(await action({ action: "tools", panelId })).toEqual({ ok: true, tools: [] });
+  });
+
+  test("a Panel tool confirmation says when its arguments are cut and shows hidden characters", async () => {
+    let hooks!: Parameters<NonNullable<PanelRuntimeOptions["createAgentTasks"]>>[0];
+    let scope!: PanelTaskScope;
+    const f = await fixture({
+      permissions: ["agent.task"],
+      createAgentTasks(input) {
+        hooks = input;
+        return {
+          async call(inputScope) {
+            scope = inputScope;
+            return [];
+          },
+          revokeInstance() {},
+          close() {},
+        };
+      },
+    });
+    f.app.agent!.tools[0]!.readOnly = false;
+    f.app.agent!.tools[0]!.inputSchema = {
+      type: "object",
+      properties: { note: { type: "string" } },
+    };
+    const grant = await f.prepare();
+    await f.api(`${grant.instanceId}/call`, "POST", { method: "agent.task.list" });
+    await f.api(`${grant.instanceId}/call`, "POST", {
+      method: "tools.register",
+      params: { name: "read_panel" },
+    });
+    const args = { note: `\u202e${"x".repeat(13_000)}` };
+    const pending = hooks.onPanelAction(scope, {
+      action: "invoke",
+      panelId: `panel-app:${f.app.id}`,
+      toolName: "read_panel",
+      arguments: args,
+    });
+    const { payload } = await waitRuntimeEvent(f, grant.instanceId, "host.confirm");
+    await f.api(`${grant.instanceId}/confirm`, "POST", {
+      requestId: payload.requestId,
+      allowed: false,
+    });
+    expect(await pending).toMatchObject({ ok: false });
+    expect(payload.title).toBe("允许面板工具 read_panel 修改内容？");
+    expect(payload.body).toContain("已截断：共 13024 字，只能显示前 12000 字");
+    expect(payload.sections).toEqual([
+      {
+        label: "参数",
+        text: `{\n  "note": "\\u{202e}${"x".repeat(12_000 - 21)}`,
+        truncated: "已截断：共 13024 字，只能显示前 12000 字",
+      },
+    ]);
+  });
+
+  test("a task approval in another host's format is shown whole", async () => {
+    let scope!: PanelTaskScope;
+    const f = await fixture({
+      permissions: ["agent.task"],
+      createAgentTasks: () => ({
+        async call(inputScope) {
+          scope = inputScope;
+          return [];
+        },
+        revokeInstance() {},
+        close() {},
+      }),
+    });
+    const grant = await f.prepare();
+    await f.api(`${grant.instanceId}/call`, "POST", { method: "agent.task.list" });
+    const request = { taskId: "task-1", requestId: "ask-1", toolName: "Run", args: "npm test" };
+    scope.emit("agent.task.approvalRequested", request);
+    const { payload } = await waitRuntimeEvent(f, grant.instanceId, "host.confirm");
+    expect(payload.title).toBe("允许面板 AI 任务执行此操作？");
+    expect(payload.sections).toEqual([{ label: "参数", text: JSON.stringify(request, null, 2) }]);
   });
 
   test("rejects invalid tool arguments before dispatch and settles pending callbacks on revoke", async () => {

@@ -101,6 +101,7 @@ try {
       assert.equal(response.headers.get("etag"), etag);
       assert.equal(response.headers.get("cache-control"), "no-cache");
       assert.equal(response.headers.get("x-content-type-options"), "nosniff");
+      assert.equal(response.headers.get("content-security-policy"), "frame-src 'self' blob: data:");
       assert.equal(response.headers.get("content-length"), null);
       assert.equal(await response.text(), "");
       assert.equal(reads.length, beforeConditionalReads, "304 must not create a file reader");
@@ -208,6 +209,7 @@ try {
   assert.equal((await fixtureFetch(origin + "/mobile/missing.js")).status, 404);
   const shell = await fixtureFetch(origin + "/mobile/route", { headers: { accept: "text/html" } });
   assert.equal(shell.headers.get("cache-control"), "no-store");
+  assert.equal(shell.headers.get("content-security-policy"), "frame-src 'self' blob: data:");
   assert.equal(await shell.text(), "app shell");
   const cachedShell = await fixtureFetch(origin + "/mobile/route", { headers: { accept: "text/html", "if-none-match": shell.headers.get("etag") } });
   assert.equal(cachedShell.status, 304);

@@ -220,7 +220,8 @@ project, package and saved account contents, using a private Host key; it is not
 an authorization token or proof of user consent. `PanelTaskCookieHost` persists
 the key privately under exclusive Host ownership. Desktop dialogs and authenticated
 Web confirmations name the selected account, target site and reviewed tool at
-start and retry, with authorization rechecked after the decision. A changed or
+start and retry, with authorization rechecked after the decision. Web also shows
+the input the Panel passes to the tool. A changed or
 removed account requires a new selection rather than silently adopting its new
 contents. Files contain only valid, unexpired cookies beneath the saved account
 domain; unrelated cookies from an all-sites browser capture are omitted.
@@ -356,6 +357,12 @@ including `form.submit()` calls, cannot navigate or send form data to a server.
 This does not grant same-origin access, popups or top-level navigation. A submit
 handler still needs `preventDefault()` when it performs a local application action.
 
+The workbench page itself carries `frame-src 'self' blob: data:` from every Host
+that serves it, because a framed page's own CSP does not cover where its frame
+goes next. A Web Panel can reload, use hash routes and offer Blob/data exports,
+but links, redirects, scripts and forms cannot take its frame to another address.
+The workbench says so and offers Reload. Open web pages with `external.open`.
+
 ## Validation and release status
 
 The API 14 implementation is complete in the published 0.9.11 release. Local
@@ -488,7 +495,8 @@ and require explicit retry, even when the saved queue is unpaused. A corrupt
 queue catalog fails initialization instead of silently losing a user's pause.
 Clients read queue state on reconnect and before edits; queue configuration does
 not currently emit its own event, so refresh it while presenting live controls.
-Web queue mutations use the owner confirmation gate and recheck authorization.
+Web queue mutations use the owner confirmation gate, which shows the requested
+values, and recheck authorization.
 
 This is shared Host infrastructure. Download UI submission, reconciliation of
 saved drafts with task IDs, Cookie grants, and its per-item pause behavior still
