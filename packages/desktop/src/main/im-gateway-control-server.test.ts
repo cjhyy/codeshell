@@ -11,6 +11,7 @@ import {
   rmSync,
   statSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -296,6 +297,24 @@ describe("GatewayControlServer", () => {
     try {
       const descriptor = await server.start();
       expect(descriptor.token).not.toBe(stale.token);
+      expect(readDescriptor(path)).toEqual(descriptor);
+    } finally {
+      await server.stop();
+    }
+  });
+
+  test("starts after a crash that left both locks unfinished", async () => {
+    const root = mkdtempSync(join(tmpdir(), "codeshell-control-unfinished-lock-"));
+    roots.push(root);
+    const path = join(root, "desktop-control.json");
+    const earlier = new Date(Date.now() - 120_000);
+    for (const lock of [`${path}.lock`, join(root, "gateway.lock")]) {
+      writeFileSync(lock, "", { mode: 0o600 });
+      utimesSync(lock, earlier, earlier);
+    }
+    const server = makeServer(path);
+    try {
+      const descriptor = await server.start();
       expect(readDescriptor(path)).toEqual(descriptor);
     } finally {
       await server.stop();

@@ -17,7 +17,7 @@ import {
 import { chmod, lstat, mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { dirname, isAbsolute, join } from "node:path";
-import type { GatewayInstanceLease } from "@cjhyy/code-shell-chat";
+import { isUnfinishedGatewayLock, type GatewayInstanceLease } from "@cjhyy/code-shell-chat";
 import { processMarkStatus, readProcessMark } from "@cjhyy/code-shell-core/internal";
 import { CONTRACTS } from "@cjhyy/code-shell-core";
 import { dlog } from "./desktop-logger.js";
@@ -908,7 +908,10 @@ export class GatewayControlServer {
     const raw = readOwnerOnlyControlFile(path, "IM gateway legacy instance lock");
     if (raw === undefined) return;
     const owner = parseLegacyGatewayOwner(raw);
-    if (!owner) throw new Error("IM gateway legacy instance lock is invalid");
+    if (!owner) {
+      if (isUnfinishedGatewayLock(path)) return;
+      throw new Error("IM gateway legacy instance lock is invalid");
+    }
     // CLI gateways legitimately launch Desktop to obtain its control endpoint.
     // A different Desktop owner, however, may already have queued messages for
     // its still-live control server even when that server's descriptor is gone.

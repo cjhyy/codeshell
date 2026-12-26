@@ -147,7 +147,7 @@ export function acquireGatewayInstanceLock(
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
       const existing = readLock(path);
       if (!existing) {
-        if (!isUnfinishedLock(path)) throw new GatewayAlreadyRunningError(path);
+        if (!isUnfinishedGatewayLock(path)) throw new GatewayAlreadyRunningError(path);
         rmSync(path, { force: true });
         continue;
       }
@@ -206,8 +206,8 @@ function readLock(path: string): GatewayLockRecord | undefined {
   }
 }
 
-/** An owner that was killed while writing its lock never finishes it. */
-function isUnfinishedLock(path: string): boolean {
+/** A lock file whose owner was killed before it wrote its record. Nobody holds it. */
+export function isUnfinishedGatewayLock(path: string): boolean {
   try {
     const entry = lstatSync(path);
     if (!entry.isFile() || entry.size > MAX_LOCK_FILE_BYTES) return false;
