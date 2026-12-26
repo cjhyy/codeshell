@@ -100,6 +100,39 @@ describe("ChatSessionManager serialized lifecycle", () => {
     }
   });
 
+  it("keeps the Session its Host has on screen and releases the others when asked for room", async () => {
+    const manager = new ChatSessionManager({
+      runtime: {} as never,
+      keepResident: (sessionId) => sessionId === "on-screen",
+      engineFactory: () =>
+        createFakeEngine({
+          // Preserve the optional-capability fallbacks exercised by this fixture.
+          dispose: undefined,
+          getSessionManager: undefined,
+          prepareSessionCloseFinalization: undefined,
+          isHeadless: () => false,
+        }),
+    });
+    try {
+      const shown = await manager.getOrCreate("on-screen", {});
+      const left = await manager.getOrCreate("left", {});
+      const recent = await manager.getOrCreate("recent", {});
+      shown.lastActivityAt = left.lastActivityAt = Date.now() - 60 * 60_000;
+      recent.lastActivityAt = Date.now() - 60_000;
+
+      manager.sweepIdle();
+      expect(manager.get("on-screen")).toBe(shown);
+      expect(manager.get("left")).toBeUndefined();
+      expect(manager.get("recent")).toBe(recent);
+
+      manager.sweepIdle(0);
+      expect(manager.get("on-screen")).toBe(shown);
+      expect(manager.get("recent")).toBeUndefined();
+    } finally {
+      await manager.closeAllAsync();
+    }
+  });
+
   it("keeps a Quick Chat Engine resident until its owner explicitly closes it", async () => {
     let engines = 0;
     const manager = new ChatSessionManager({

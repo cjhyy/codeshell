@@ -13,6 +13,7 @@ import { ThemeProvider } from "./theme.js";
 
 import { initHistory, flushHistorySync } from "./input-history.js";
 import { applyDevSeed } from "./dev-seed.js";
+import { newTerminalSessionId } from "../cli/commands/terminal-sessions.js";
 import { getOpenRouterSnapshot } from "@cjhyy/code-shell-core";
 import { syncOpenRouterCatalog } from "@cjhyy/code-shell-core";
 import { logger } from "@cjhyy/code-shell-core";
@@ -27,6 +28,10 @@ export interface InkReplOptions {
   cwd: string;
   maxContextTokens: number;
   sessionId?: string;
+  /** `sessionId` names an earlier conversation. */
+  resumed?: boolean;
+  /** Called before the terminal shows another session, so its Host has it ready. */
+  onSessionChange?: (sessionId: string) => void;
   prefill?: string;
   /** @internal Test seam for render-root option assertions. */
   renderForTesting?: typeof render;
@@ -42,7 +47,7 @@ export interface InkReplOptions {
 
 export async function startInkRepl(options: InkReplOptions): Promise<void> {
   // Initialize input history with session and project context
-  const sessionId = options.sessionId ?? `session-${Date.now()}`;
+  const sessionId = options.sessionId ?? newTerminalSessionId();
   initHistory(sessionId, options.cwd);
   applyDevSeed();
   // Stamp the logger so any pre-run log lines carry this sid. Engine.run
@@ -76,6 +81,8 @@ export async function startInkRepl(options: InkReplOptions): Promise<void> {
         cwd={options.cwd}
         maxContextTokens={options.maxContextTokens}
         sessionId={sessionId}
+        resumed={options.resumed}
+        onSessionChange={options.onSessionChange}
         prefill={options.prefill}
       />
     </ThemeProvider>,

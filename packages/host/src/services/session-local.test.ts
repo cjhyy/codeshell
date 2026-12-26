@@ -1,11 +1,12 @@
 import { expect, test } from "bun:test";
 import {
   AgentClient,
+  ChatSessionManager,
   createInProcessTransport,
   Methods,
   type RpcMessage,
 } from "@cjhyy/code-shell-core";
-import { localSessionPort } from "./session-local.js";
+import { localSessionPort, openLocalSession } from "./session-local.js";
 
 function fixture() {
   const [peer, transport] = createInProcessTransport();
@@ -132,4 +133,24 @@ test("local Goal controls preserve the caller's revision and cannot broaden a ta
   peer.send({ jsonrpc: "2.0", id: calls[2]!.id, error: { code: -32004, message: "no session" } });
   await expect(idle).rejects.toThrow("no session");
   port.close();
+});
+
+test("a Host answers for its saved sessions itself, not only for the loaded ones", async () => {
+  const saved = [{ sessionId: "tui-saved", preview: "an earlier conversation" }];
+  const { port, shutdown } = openLocalSession({
+    chatManager: new ChatSessionManager({
+      runtime: {} as never,
+      engineFactory: () => {
+        throw Error("asked the server");
+      },
+    }),
+    listSessions: () => saved,
+  });
+  try {
+    expect(await port.query("sessions")).toEqual({ type: "sessions", data: saved });
+    await expect(port.query("models")).rejects.toThrow("asked the server");
+  } finally {
+    port.close();
+    shutdown();
+  }
 });

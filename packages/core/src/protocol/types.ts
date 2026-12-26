@@ -556,7 +556,10 @@ export interface GoalUpdateParams {
 
 /** Update runtime configuration. */
 export interface ConfigureParams {
-  /** When present, configure that specific chat session. Otherwise worker-global. */
+  /**
+   * When present, configure that specific chat session, which must be loaded:
+   * otherwise the request fails with `SessionNotFound`. Absent: worker-global.
+   */
   sessionId?: string;
   permissionMode?: PermissionMode;
   planMode?: boolean;

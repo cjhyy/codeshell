@@ -61,7 +61,8 @@ Saved Link availability and CLI authentication appear separately: an unreadable 
 - Slash commands with auto-complete and usage hints
 - `@`-mention file / skill search
 - `Shift+Tab` permission-mode cycling, Vim editing (`/vim on`, then Esc for Normal, `i` for Insert, `v` for Visual and `/vim off` to disable), input history
-- Session resume, transcript browsing, and cost/usage reporting
+- Every launch and every `/clear` starts a new session. `/resume` lists earlier terminal sessions, and `code-shell --resume <id>` opens one directly (`/sid` prints the current id)
+- Transcript browsing and cost/usage reporting
 
 ## Configuration
 

@@ -3,6 +3,7 @@
  */
 
 import type { SlashCommand } from "../registry.js";
+import { confirmedModel } from "../confirmed-model.js";
 import { costTracker, formatUsageCost } from "@cjhyy/code-shell-core";
 import { CHALK_COLORIZER } from "../../../utils/colorizer.js";
 import { execSync } from "node:child_process";
@@ -86,7 +87,7 @@ export const coreCommands: SlashCommand[] = [
 
   {
     name: "/clear",
-    description: "Clear chat history",
+    description: "Start a new conversation (/resume returns to this one)",
     execute: (_arg, ctx) => ctx.clearChat(),
   },
 
@@ -226,20 +227,14 @@ export const coreCommands: SlashCommand[] = [
       // the server's confirmed model id so we don't claim a switch the
       // backend didn't actually perform.
       try {
-        const result = (await ctx.client.configure({ sessionId: ctx.sessionId, model: key })) as {
-          ok?: boolean;
-          model?: string;
-          maxContextTokens?: number;
-        };
-        if (!result?.ok || !result.model) {
-          ctx.addStatus(`Failed to switch model: server did not confirm switch`);
-          return;
+        const confirmed = confirmedModel(
+          await ctx.client.configure({ sessionId: ctx.sessionId, model: key }),
+        );
+        ctx.setModel(confirmed.model);
+        if (confirmed.maxContextTokens !== undefined) {
+          ctx.setMaxContextTokens?.(confirmed.maxContextTokens);
         }
-        ctx.setModel(result.model);
-        if (typeof result.maxContextTokens === "number") {
-          ctx.setMaxContextTokens?.(result.maxContextTokens);
-        }
-        ctx.addStatus(`Switched to: ${key} (${result.model})`);
+        ctx.addStatus(`Switched to: ${key} (${confirmed.model})`);
       } catch (err) {
         ctx.addStatus(`Failed to switch model: ${(err as Error).message}`);
       }
@@ -286,8 +281,8 @@ export const coreCommands: SlashCommand[] = [
             const lines = sessions.slice(0, 10).map((s: any, i: number) => {
               const date = new Date(s.startedAt).toLocaleString();
               const marker = s.sessionId === ctx.sessionId ? " ← current" : "";
-              const summary = s.summary ? `  "${s.summary}"` : "";
-              return `  ${i + 1}. ${date}  turns:${s.turnCount}${marker}${summary}`;
+              const text = s.summary ?? s.preview?.slice(0, 60);
+              return `  ${i + 1}. ${date}  turns:${s.turnCount}${marker}${text ? `  "${text}"` : ""}`;
             });
             ctx.addStatus(
               "Recent Sessions (use /resume <number> or /resume <query>):\n" + lines.join("\n"),
@@ -434,7 +429,7 @@ export const coreCommands: SlashCommand[] = [
     execute: async (_arg, ctx) => {
       ctx.addStatus("Compacting context...");
       try {
-        const result = await ctx.client.query("compact");
+        const result = await ctx.client.query("compact", ctx.sessionId);
         const data = result.data as any;
         if (data.before === data.after) {
           ctx.addStatus(
@@ -499,23 +494,18 @@ export const coreCommands: SlashCommand[] = [
         const sessResult = await ctx.client.query("sessions");
         const allSessions = (sessResult.data as any[]) ?? [];
 
-        let sessionId: string = input;
-
-        // Try numeric index first (1-based)
-        const num = parseInt(input, 10);
-        if (!isNaN(num) && num >= 1 && num <= allSessions.length) {
-          sessionId = allSessions[num - 1].sessionId;
-        } else {
-          // Try query matching against the first-user-message preview,
-          // fallback to raw input as session ID prefix.
-          const query = input.toLowerCase();
-          const match = allSessions.find(
+        // An exact id (the picker sends one), a row number (1-based), then words
+        // of the preview or the start of an id. Anything else is an unlisted id.
+        const query = input.toLowerCase();
+        const match =
+          allSessions.find((s: any) => s.sessionId === input) ??
+          (/^\d+$/.test(input) ? allSessions[Number(input) - 1] : undefined) ??
+          allSessions.find(
             (s: any) =>
               (s.preview && s.preview.toLowerCase().includes(query)) ||
               s.sessionId.startsWith(input),
           );
-          if (match) sessionId = match.sessionId;
-        }
+        const sessionId: string = match?.sessionId ?? input;
 
         // Get session detail to restore transcript
         const detailResult = await ctx.client.query("session_detail", sessionId);
@@ -592,8 +582,11 @@ export const coreCommands: SlashCommand[] = [
           ctx.loadChatEntries(entries);
         }
 
+        // Its tools run in its own project, which the banner does not show.
+        const dir = session?.state?.workspace?.root ?? session?.state?.cwd;
         ctx.addStatus(
-          `Resumed session ${sessionId.slice(0, 8)}… (${session?.state?.turnCount ?? "?"} turns)`,
+          `Resumed session ${sessionId.slice(0, 8)}… (${session?.state?.turnCount ?? "?"} turns)` +
+            (dir && dir !== ctx.cwd ? ` in ${dir}` : ""),
         );
       } catch (err) {
         ctx.addStatus(`Resume failed: ${(err as Error).message}`);

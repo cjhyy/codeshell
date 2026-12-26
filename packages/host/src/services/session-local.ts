@@ -10,13 +10,23 @@ import { SessionCommandQueue } from "./session-input-submission.js";
 import { SessionRuntime, nativeSessionCapabilities } from "./session-runtime.js";
 import { SessionApprovals, type ApprovalRoute } from "./session-approvals.js";
 
+export interface LocalSessionOptions extends Omit<AgentServerOptions, "transport"> {
+  /** Saved Sessions for the `sessions` query, which otherwise names only the loaded ones. */
+  listSessions?(): readonly unknown[];
+}
+
 /** Standalone Host. No desktop directory, credentials or device identity
  * are carried into a terminal. The caller supplies its configured runtime. */
-export function openLocalSession(options: Omit<AgentServerOptions, "transport">) {
+export function openLocalSession({ listSessions, ...options }: LocalSessionOptions) {
   const [serverTransport, clientTransport] = createInProcessTransport();
   const server = new AgentServer({ ...options, transport: serverTransport });
   const client = new AgentClient({ transport: clientTransport });
-  return { port: localSessionPort(client), shutdown: () => server.close() };
+  const port = localSessionPort(client);
+  if (listSessions) {
+    port.query = async (type, ...args) =>
+      type === "sessions" ? { type, data: listSessions() } : client.query(type, ...args);
+  }
+  return { port, shutdown: () => server.close() };
 }
 
 export function localSessionPort(client: AgentClient): LocalSessionPort {
