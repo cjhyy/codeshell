@@ -737,6 +737,7 @@ export class RemoteHostManager extends EventEmitter {
             pending: new Set(),
             session: new SessionNegotiation(),
           });
+          void this.checkSessionHost();
         }
         // Pairing also yields a live, identified socket → count it online.
         if (event.type === "pair.complete" && reply?.type === "pair.ok") {
@@ -1254,6 +1255,8 @@ export class RemoteHostManager extends EventEmitter {
         refuse(sessionAccessRevoked, "Device authorization expired");
         return;
       }
+      if ("error" in response && response.error.code === sessionAccessRevoked)
+        void this.checkSessionHost();
       if (
         !finish &&
         method !== mobilePrepareInputAttachments &&
@@ -1346,6 +1349,22 @@ export class RemoteHostManager extends EventEmitter {
       if (!reader.lifetime.signal.aborted) refuse(-32603, "Session read failed");
     } finally {
       reader.pending.delete(event.requestId);
+    }
+  }
+
+  /**
+   * A phone is told the Session Host's id when it authenticates, and names it in
+   * every request. The id changes when that Host had to begin a new directory of
+   * Sessions, and is unknown while it cannot be asked. Phones then start over.
+   */
+  private async checkSessionHost(): Promise<void> {
+    const id = await this.opts.sessionRead?.hostId().catch(() => undefined);
+    if (!id || id === this.sessionReadHostId) return;
+    this.sessionReadHostId = id;
+    for (const client of this.wss?.clients ?? []) {
+      if (!this.authed.has(client)) continue;
+      this.releaseSocket(client);
+      client.terminate();
     }
   }
 

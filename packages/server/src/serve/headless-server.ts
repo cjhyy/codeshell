@@ -258,6 +258,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
         getSessionIndex,
       )
     : undefined;
+  hubInputs?.connectDirectory?.onRestore((progress) => log("session-directory.restore", progress));
   // Sessions owned by the Session input protocol refuse agent/run; clients
   // that only speak agent/run (Desktop cloud projects) show them read-only.
   const sessionInputProtocol = (sessionId: string): "session-v2" | undefined => {
