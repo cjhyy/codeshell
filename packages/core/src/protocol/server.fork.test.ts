@@ -131,7 +131,7 @@ describe("AgentServer agent/forkSession", () => {
         options: { targetSessionId: "target", throughEventId: "z" },
       },
     ]);
-    expect(slices).toEqual([{ cwd: "/project/from-source-state", projectTrusted: false }]);
+    expect(slices).toEqual([{ cwd: "/project/from-source-state" }]);
     expect(manager.get("source")?.engine).toBe(fake.engine);
     expect(transport.sent.some((message) => message.method === Methods.StreamEvent)).toBe(false);
   });
