@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import * as fs from "node:fs/promises";
 import {
   chmod,
   mkdir,
@@ -15,6 +16,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   __setTrustFileForTest,
+  getPersistedTrustSync,
   getTrust,
   getTrustCachedSync,
   setTrust,
@@ -128,6 +130,58 @@ describe("trust-store", () => {
     expect(Object.values(JSON.parse(await readFile(file, "utf8")))).toContain("trusted");
   }, 20_000);
 
+  test("shares only verified revisions and sees replacements, in-place edits and removal", async () => {
+    const project = join(root, "work");
+    await mkdir(project);
+    await setTrust(project, "trusted");
+    const opens = spyOn(fs, "open");
+    try {
+      expect(await getTrust(project)).toBe("trusted");
+      expect(await getTrust(project)).toBe("trusted");
+      expect(getPersistedTrustSync(project)).toBe("trusted");
+      expect(opens.mock.calls.filter(([name]) => name === file)).toHaveLength(1);
+      const replacement = file + ".new";
+      const old = await stat(file);
+      await writeFile(replacement, JSON.stringify({ [project]: "untrusted" }));
+      await fs.utimes(replacement, old.atime, old.mtime);
+      await fs.rename(replacement, file);
+      expect(getPersistedTrustSync(project)).toBe("untrusted");
+      expect(await getTrust(project)).toBe("untrusted");
+      await writeFile(file, JSON.stringify({ [project]: "trusted" }) + "  ");
+      expect(await getTrust(project)).toBe("trusted");
+      await rm(file);
+      expect(await getTrust(project)).toBe("unknown");
+      expect(getTrustCachedSync(project)).toBe("unknown");
+    } finally {
+      opens.mockRestore();
+    }
+  });
+
+  test("a retargeted legacy alias cannot retain a grant or bypass a denial", async () => {
+    if (process.platform === "win32") return;
+    const a = join(root, "a");
+    const b = join(root, "b");
+    const link = join(root, "alias");
+    await mkdir(a);
+    await mkdir(b);
+    await mkdir(join(root, "desktop"));
+    await symlink(a, link);
+    await writeFile(file, JSON.stringify({ [link]: "trusted" }));
+    expect(await getTrust(a)).toBe("trusted");
+    await rm(link);
+    await symlink(b, link);
+    expect(await getTrust(a)).toBe("unknown");
+    expect(await getTrust(b)).toBe("trusted");
+    await writeFile(
+      file,
+      JSON.stringify({ [await realpath(a)]: "untrusted", [await realpath(b)]: "trusted" }),
+    );
+    expect(await getTrust(b)).toBe("trusted");
+    await rm(a, { recursive: true });
+    await symlink(b, a);
+    expect(await getTrust(b)).toBe("untrusted");
+  });
+
   test("clears a previously trusted sync cache when disk becomes corrupt", async () => {
     const projectPath = join(root, "project");
     await setTrust(projectPath, "trusted");
@@ -214,12 +268,15 @@ test("native trust gates keep a downgrade closed until the serialized worker con
   try {
     __setTrustFileForTest(join(dir, "trust.json"));
     await setTrust(dir, "trusted");
+    expect(getPersistedTrustSync(dir)).toBe("trusted");
     const releaseFirst = holdProjectTrust(dir, "untrusted");
     const releaseSecond = holdProjectTrust(dir, "untrusted");
     expect(getTrustCachedSync(dir)).toBe("untrusted");
     expect(await getTrust(dir)).toBe("untrusted");
+    expect(getPersistedTrustSync(dir)).toBe("untrusted");
     releaseFirst("trusted");
     expect(getTrustCachedSync(dir)).toBe("untrusted");
+    expect(getPersistedTrustSync(dir)).toBe("untrusted");
     releaseSecond("unknown");
     expect(getTrustCachedSync(dir)).toBe("unknown");
   } finally {
