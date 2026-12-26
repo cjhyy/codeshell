@@ -204,7 +204,7 @@ export const SettingsSchema = z
      * Credentials — independent key entities (统一模型接入方案 §3.3). A key
      * lives here, not inlined on a connection, so deleting a connection never
      * loses a key and many connections share one key by referencing the same
-     * credential id (LiteLLM credential_list model).
+     * credential id (LiteLLM credential_list model). Settings layers add up by id.
      */
     credentials: z
       .array(
