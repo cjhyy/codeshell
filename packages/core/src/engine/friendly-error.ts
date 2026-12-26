@@ -9,6 +9,8 @@
  * (with no suggestion) rather than getting a misleading canned message.
  */
 
+import { CONTEXT_LIMIT_TEXT } from "../llm/context-limit.js";
+
 export interface FriendlyError {
   message: string;
   /** A concrete next step, or undefined when we have nothing useful to add. */
@@ -76,7 +78,7 @@ const RULES: Rule[] = [
       "Check your connection and the provider baseUrl, then retry. Transient errors are retried automatically.",
   },
   {
-    test: /\bcontext (limit|length|window)|too long|maximum context|prompt is too long\b/i,
+    test: CONTEXT_LIMIT_TEXT,
     message: () => "The conversation exceeded the model's context window.",
     suggestion:
       "Start a new session, /compact the history, or switch to a model with a larger context window.",

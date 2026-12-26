@@ -20,6 +20,7 @@ import { resolveApiKey, resolveHeaders } from "../provider-auth.js";
 import { noteInterruption } from "../request-timing.js";
 import { idleLimitedFetch, StreamIdleTimeoutError } from "../stream-watchdog.js";
 import { stripVisionFromHistory } from "../strip-vision.js";
+import { isContextLimitRefusal } from "../context-limit.js";
 import {
   anthropicMessagesEndpoint,
   nativeToolDiscoveryEnabled,
@@ -507,10 +508,8 @@ export class AnthropicClient extends LLMClientBase {
       if (err.status === 429) {
         throw new LLMRateLimitError("anthropic");
       }
-      if (
-        err.message?.includes("prompt is too long") ||
-        err.message?.includes("context_length_exceeded")
-      ) {
+      const body = err.error as { error?: unknown } | undefined;
+      if (isContextLimitRefusal(err.status, body?.error, err.message)) {
         throw new ContextLimitError("anthropic");
       }
       throw new LLMError(`Anthropic API error: ${err.message}`, "anthropic", {

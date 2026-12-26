@@ -69,6 +69,7 @@ import { STREAM_WATCHDOG_CONFIG, StreamIdleTimeoutError } from "../stream-watchd
 import { joinToolResultText } from "../../utils/tool-schema-discovery.js";
 import { wireToolInputSchema } from "../tool-wire-schema.js";
 import { requiresOpenAIResponsesApi } from "../openai-direct-responses.js";
+import { isContextLimitRefusal } from "../context-limit.js";
 
 /**
  * Extract prompt-cache counts from an OpenAI-compatible usage object.
@@ -679,7 +680,7 @@ export class OpenAIClient extends LLMClientBase {
                   if (event.response.usage)
                     this.recordAttemptUsage(responsesUsage(event.response), options);
                 } else if (event.type === "error") {
-                  throw new LLMError("OpenAI Responses stream failed", "openai");
+                  throw new OpenAI.APIError(undefined, event, undefined, undefined);
                 }
                 return "";
               },
@@ -698,6 +699,8 @@ export class OpenAIClient extends LLMClientBase {
             throw new LLMError("OpenAI Responses stream ended without a result", "openai");
           const usage = responsesUsage(response);
           this.recordUsage(usage, options, response.usage != null);
+          if (response.status === "failed" && response.error)
+            throw new OpenAI.APIError(undefined, response.error, undefined, undefined);
           const result = responsesResult(response, usage, connection);
           if (reasoning?.mode === "off") delete result.openaiResponsesReplay;
           recordModelTraceAttemptResult(result);
@@ -1818,12 +1821,7 @@ export class OpenAIClient extends LLMClientBase {
         // with the now-corrected request body.
         throw new LLMError(`OpenAI API error (auto-correcting): ${err.message}`, "openai");
       }
-      if (
-        msg.includes("context_length_exceeded") ||
-        msg.includes("maximum context length") ||
-        msg.includes("too many tokens") ||
-        msg.includes("prompt is too long")
-      ) {
+      if (isContextLimitRefusal(err.status, err.error, err.message)) {
         throw new ContextLimitError("openai");
       }
       // OpenRouter and other compatible endpoints often return 401 "Provider

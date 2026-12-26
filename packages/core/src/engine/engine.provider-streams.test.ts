@@ -15,8 +15,8 @@ import { Engine } from "./engine.js";
 import type { EngineRunOptions } from "./run-types.js";
 
 /**
- * Replies that do not arrive whole: a real Engine on the real provider
- * clients, with only the HTTP transport replaced.
+ * Replies that do not arrive whole, and requests refused as too long: a real
+ * Engine on the real provider clients, with only the HTTP transport replaced.
  */
 type Body = AsyncGenerator<string>;
 type Json = Record<string, unknown>;
@@ -119,6 +119,9 @@ const wires: Record<"messages" | "chat" | "responses", Wire> = {
       }),
   },
 };
+async function* said(wire: Wire, text: string): Body {
+  yield wire.begin + wire.piece(text) + wire.end(text);
+}
 const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /** `pieces` pieces a tenth of a second apart; without a number it never ends. */
@@ -139,7 +142,10 @@ const dropped = (): string => {
   throw new TypeError("terminated");
 };
 
-function respond(answer: Body | Json, signal: AbortSignal | null | undefined): Response {
+type Answer = Body | Json | Response;
+
+function respond(answer: Answer, signal: AbortSignal | null | undefined): Response {
+  if (answer instanceof Response) return answer;
   if (!(Symbol.asyncIterator in answer)) return Response.json(answer);
   const encoder = new TextEncoder();
   const body = answer as Body;
@@ -192,10 +198,11 @@ afterEach(() => {
 });
 
 async function run(
-  onMain: (request: Json, call: number) => Body | Json,
+  onMain: (request: Json, call: number) => Answer,
   options: EngineRunOptions = {},
   defaults: ClientDefaults = {},
   llm: Partial<LLMConfig> = wires.messages.llm,
+  before: string[] = [],
 ) {
   const root = mkdtempSync(join(tmpdir(), "engine-provider-streams-"));
   roots.push(root);
@@ -220,6 +227,7 @@ async function run(
     permissionMode: "bypassPermissions",
   } as never);
   (engine as unknown as { hooks: { clear(): void } }).hooks.clear();
+  for (const question of before) await engine.run(question, { sessionId: "s1", onStream() {} });
   const events: StreamEvent[] = [];
   const result = await engine.run("Q1", {
     sessionId: "s1",
@@ -373,4 +381,97 @@ describe("a reply that takes its time", () => {
     expect(calls).toBe(1);
     expect(result.text).toBe("The whole answer");
   });
+});
+
+describe("a request the provider refuses as too long", () => {
+  const words = "Your input exceeds the context window of this model.";
+  const code = "context_length_exceeded";
+  const refuse = (error: Json, status = 400) => Response.json({ type: "error", error }, { status });
+  const refusals: Record<string, [Wire, () => Answer]> = {
+    "Chat Completions, by its code": [
+      wires.chat,
+      () => refuse({ code, message: "Please reduce the length of the messages." }),
+    ],
+    "Chat Completions, by the code of the provider behind a router": [
+      wires.chat,
+      () => refuse({ code: 400, message: "Provider error", metadata: { error_type: code } }),
+    ],
+    "Responses, before the stream": [wires.responses, () => refuse({ code, message: words })],
+    "Responses, as an error event": [
+      wires.responses,
+      async function* () {
+        yield wires.responses.begin + frame("error", { code, message: words, param: "input" });
+      },
+    ],
+    "Responses, as an error object in the stream": [
+      wires.responses,
+      async function* () {
+        yield wires.responses.begin + frame("error", { error: { code, message: words } });
+      },
+    ],
+    "Responses, as a failed response": [
+      wires.responses,
+      async function* () {
+        const response = { id: "r", status: "failed", output: [], error: { code, message: words } };
+        yield wires.responses.begin + frame("response.failed", { response });
+      },
+    ],
+    "Messages, by its words": [
+      wires.messages,
+      () =>
+        refuse({
+          type: "invalid_request_error",
+          message:
+            "input length and `max_tokens` exceed context limit: 188240 + 21333 > 200000, " +
+            "decrease input length or `max_tokens` and try again",
+        }),
+    ],
+    "Messages, by its size": [
+      wires.messages,
+      () => refuse({ type: "request_too_large", message: "Request exceeds the size limit" }, 413),
+    ],
+  };
+
+  for (const [how, [wire, refusal]] of Object.entries(refusals)) {
+    it(`is made shorter and sent again (${how})`, async () => {
+      const old = "An answer from long ago. ".repeat(40);
+      const { result, events } = await run(
+        (request, call) => {
+          if (call <= 2) return said(wire, call === 1 ? old : "Noted.");
+          return JSON.stringify(request).includes(old) ? refusal() : said(wire, "The answer");
+        },
+        {},
+        {},
+        wire.llm,
+        ["Tell me a story", "Remember it"],
+      );
+
+      expect(errors(events)).toEqual([]);
+      expect(result.reason).toBe("completed");
+      expect(result.text).toBe("The answer");
+    });
+  }
+});
+
+it("keeps a reply that ran into the end of the context window", async () => {
+  const { result, events, calls } = await run((_request, call) =>
+    call === 1
+      ? (async function* () {
+          const { begin, piece, end } = wires.messages;
+          yield begin + piece("HALF of the answer");
+          yield end("").replace("end_turn", "model_context_window_exceeded");
+        })()
+      : Response.json(
+          {
+            type: "error",
+            error: { type: "invalid_request_error", message: "prompt is too long" },
+          },
+          { status: 400 },
+        ),
+  );
+
+  expect(calls).toBe(2);
+  expect(result.text).toBe("HALF of the answer");
+  expect(screen(events)).toEqual(["reply: HALF of the answer", "error"]);
+  expect(errors(events)).toEqual([expect.stringContaining("exceeded the model's context window")]);
 });
