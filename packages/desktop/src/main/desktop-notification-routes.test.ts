@@ -62,6 +62,7 @@ describe("desktop notification routes", () => {
     await notifyStateTrouble(sink, { file, copy, kind: "stopped" }, "zh");
     await notifyStateTrouble(sink, { file, copy, kind: "restarted" }, "en");
     await notifyStateTrouble(sink, { file, kind: "full" }, "en");
+    await notifyStateTrouble(sink, { file, kind: "skipped" }, "zh");
     expect(calls.every((call) => call.urgent)).toBe(true);
     expect(calls.map(({ title, body }) => [title, body])).toEqual([
       [
@@ -74,8 +75,9 @@ describe("desktop notification routes", () => {
         `Its content is kept in ${copy}. It started over from empty.`,
       ],
       ["Mimi's task list is full", expect.stringContaining("Cancel tasks you no longer need")],
+      ["有记录没有显示：rules.json", expect.stringContaining("也没有被删掉")],
     ]);
-    expect(new Set(calls.map((call) => call.key)).size).toBe(3);
+    expect(new Set(calls.map((call) => call.key)).size).toBe(4);
   });
 
   it("opens the original scheduled session from its urgent browser handoff notice", async () => {

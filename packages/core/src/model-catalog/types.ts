@@ -117,6 +117,3 @@ export const catalogEntrySchema = z.object({
 });
 
 export type CatalogEntry = z.infer<typeof catalogEntrySchema>;
-
-/** A user-catalog file is just an array of entries (zod-validated on load). */
-export const userCatalogFileSchema = z.array(catalogEntrySchema).max(256);

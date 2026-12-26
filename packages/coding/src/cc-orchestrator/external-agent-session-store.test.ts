@@ -67,17 +67,24 @@ describe("ExternalAgentSessionStore", () => {
     }
   });
 
-  it("normalizes legacy runtime identities and skips an unknown runtime in a mixed snapshot", async () => {
+  it("normalizes legacy runtime identities and leaves an unknown runtime in the file, unused", async () => {
     const dir = mkdtempSync(join(tmpdir(), "external-agent-runtime-"));
     try {
       const file = join(dir, "sessions.json");
+      const unknown = {
+        cli: "codex",
+        runtimeId: "other",
+        sessionId: "unknown",
+        cwd: dir,
+        updatedAt: 5,
+      };
       writeFileSync(
         file,
         JSON.stringify({
           version: 2,
           sessions: [
             { cli: "claude", runtimeId: "claude", sessionId: "legacy", cwd: dir, updatedAt: 5 },
-            { cli: "codex", runtimeId: "other", sessionId: "unknown", cwd: dir, updatedAt: 5 },
+            unknown,
           ],
         }),
       );
@@ -85,13 +92,17 @@ describe("ExternalAgentSessionStore", () => {
       expect(store.list().map(({ runtimeId }) => runtimeId)).toEqual(["claude-code"]);
       await store.record({ cli: "claude", sessionId: "new", cwd: dir });
       const stored = JSON.parse(readFileSync(file, "utf8"));
-      expect(stored.sessions).toHaveLength(2);
+      expect(stored.sessions).toHaveLength(3);
+      expect(stored.sessions).toContainEqual(unknown);
       expect(
-        stored.sessions.every(
-          (binding: { cli: string; runtimeId: string }) =>
-            binding.cli === "claude" && binding.runtimeId === "claude-code",
-        ),
+        stored.sessions
+          .filter((binding: { sessionId: string }) => binding.sessionId !== "unknown")
+          .every(
+            (binding: { cli: string; runtimeId: string }) =>
+              binding.cli === "claude" && binding.runtimeId === "claude-code",
+          ),
       ).toBe(true);
+      expect(store.list().map(({ sessionId }) => sessionId)).toEqual(["legacy", "new"]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -296,6 +307,22 @@ describe("ExternalAgentSessionStore", () => {
       renameSync(replacement, file);
       expect(reader.get("claude", "new")).toBeUndefined();
       expect(reader.get("codex", "s0")).toBeDefined();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses to overwrite a store written by a newer version", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "external-agent-store-newer-"));
+    try {
+      const file = join(dir, "sessions.json");
+      const newer = JSON.stringify({ version: 3, sessions: [] });
+      writeFileSync(file, newer);
+      const store = new ExternalAgentSessionStore(file);
+      await expect(store.record({ cli: "claude", sessionId: "S1", cwd: dir })).rejects.toThrow(
+        "newer version",
+      );
+      expect(readFileSync(file, "utf8")).toBe(newer);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

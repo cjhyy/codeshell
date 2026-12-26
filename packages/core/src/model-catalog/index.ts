@@ -10,17 +10,15 @@
  */
 
 import { join } from "node:path";
-import { readBoundedRegularFile } from "../utils/bounded-file.js";
 import { userHome } from "../utils/paths.js";
 import { logger } from "../logging/logger.js";
 import { BUILTIN_CATALOG } from "./builtin.js";
-import { userCatalogFileSchema, type CatalogEntry } from "./types.js";
+import { readCatalogRows } from "./save-entry.js";
+import { catalogEntrySchema, type CatalogEntry } from "./types.js";
 
 export type { CatalogEntry } from "./types.js";
 export { BUILTIN_CATALOG } from "./builtin.js";
 export { saveCatalogEntry, deleteUserCatalogEntry } from "./save-entry.js";
-
-const MAX_USER_CATALOG_BYTES = 4 * 1024 * 1024;
 
 /** Path to the user catalog file (source B). */
 export function userCatalogPath(): string {
@@ -28,27 +26,27 @@ export function userCatalogPath(): string {
 }
 
 /**
- * Load user-defined catalog entries (source B). Returns [] when the file is
- * absent or invalid — a bad user file must never break the built-in catalog.
+ * User-defined catalog entries (source B). A row this build does not understand
+ * is skipped, and stays in the file. Throws when the file cannot be read.
  */
-export function loadUserCatalog(): CatalogEntry[] {
+export function readUserCatalog(): CatalogEntry[] {
   const path = userCatalogPath();
+  const rows = readCatalogRows(path)?.rows ?? [];
+  const entries = rows.flatMap((row) => catalogEntrySchema.safeParse(row).data ?? []);
+  const skipped = rows.length - entries.length;
+  if (skipped) logger.warn("model_catalog_user_rows_skipped", { path, skipped });
+  return entries;
+}
+
+/** {@link readUserCatalog}, except that a bad user file never breaks the built-in catalog. */
+export function loadUserCatalog(): CatalogEntry[] {
   try {
-    const raw = readBoundedRegularFile(
-      path,
-      MAX_USER_CATALOG_BYTES,
-      "model catalog must be a bounded regular file",
-    );
-    const parsed = JSON.parse(raw.toString("utf8"));
-    const result = userCatalogFileSchema.safeParse(parsed);
-    if (!result.success) {
-      logger.warn("model_catalog_user_invalid", { path, issues: result.error.issues.length });
-      return [];
-    }
-    return result.data;
+    return readUserCatalog();
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return [];
-    logger.warn("model_catalog_user_read_failed", { path, error: (err as Error).message });
+    logger.warn("model_catalog_user_read_failed", {
+      path: userCatalogPath(),
+      error: (err as Error).message,
+    });
     return [];
   }
 }

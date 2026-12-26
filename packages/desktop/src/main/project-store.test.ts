@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import {
+  chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -14,6 +16,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionManager } from "@cjhyy/code-shell-core";
+import { installStateTroubleListener, type StateTrouble } from "@cjhyy/code-shell-pet/host";
 import { SessionCwdIndex, type SessionCwdIndexFs } from "./session-cwd-index.js";
 import { ProjectStore } from "./project-store.js";
 import { growPastLimitAfterStat } from "../../../../tests/helpers/grow-open-file.js";
@@ -776,8 +779,88 @@ describe("ProjectStore", () => {
       expect(parsed.resolveExactRootSync(duplicatePath)).toBeUndefined();
       expect(parsed.resolveExactRootSync(ancestor)?.project.id).toBe("allowed-parent");
       expect(parsed.resolveExactRootSync(descendant)?.project.id).toBe("allowed-child");
+
+      // Out of use is not deleted: the next change to another project writes them all back.
+      await parsed.rename("clean-project", "renamed");
+      const saved = JSON.parse(readFileSync(projectsFile, "utf8"));
+      const conflicting = projects.filter(({ id }) => !expectedIds.includes(String(id)));
+      expect(saved.quarantined).toEqual(expect.arrayContaining(conflicting));
+      expect(saved.quarantined).toHaveLength(conflicting.length);
+
+      // Its folder can be added again, and that project stays.
+      const added = await parsed.createFromPath(duplicatePath);
+      await parsed.rename("clean-project", "renamed again");
+      expect(store().resolveExactRootSync(duplicatePath)?.project.id).toBe(added.id);
     }
   });
+
+  test("keeps what it cannot read, says so, and shows it again once it is corrected", async () => {
+    const troubles: StateTrouble[] = [];
+    installStateTroubleListener((trouble) => troubles.push(trouble));
+    try {
+      const unreadable = {
+        ...registryProject("unreadable", [{ id: "unreadable-root", path: dir("unreadable") }]),
+        createdAt: "2026-12-25",
+      };
+      const folders = [
+        { id: "main", path: dir("main"), name: "main", addedAt: 1 },
+        { id: "odd", path: dir("odd"), name: "odd", addedAt: "2026-12-25" },
+      ];
+      const project = { ...registryProject("project", [folders[0]!]), roots: folders };
+      writeFileSync(projectsFile, JSON.stringify({ version: 2, projects: [unreadable, project] }));
+
+      const projects = store();
+      expect((await projects.list()).map(({ id }) => id)).toEqual(["project"]);
+      await projects.rename("project", "renamed");
+      await projects.setPinned("project", true);
+      expect(troubles).toEqual([{ file: projectsFile, kind: "skipped" }]);
+      const saved = JSON.parse(readFileSync(projectsFile, "utf8"));
+      expect(saved.quarantined).toEqual([unreadable]);
+      expect(saved.projects[0]).toMatchObject({ name: "renamed" });
+      expect(saved.projects[0].roots[1]).toEqual(folders[1]);
+
+      saved.quarantined[0].createdAt = 1;
+      saved.projects[0].roots[1].addedAt = 1;
+      writeFileSync(projectsFile, JSON.stringify(saved));
+      const listed = await store().list();
+      expect(listed.map(({ id, roots }) => [id, roots.length])).toEqual([
+        ["project", 2],
+        ["unreadable", 1],
+      ]);
+    } finally {
+      installStateTroubleListener(undefined);
+    }
+  });
+
+  test.skipIf(process.platform === "win32")(
+    "a folder that was moved cannot take its project out of the list",
+    async () => {
+      const shelf = dir("shelf");
+      const projects = store();
+      const project = await projects.createFromPath(dir("shelf/app"));
+      renameSync(join(shelf, "app"), join(dir("elsewhere"), "app"));
+      symlinkSync(join(fixtureRoot, "elsewhere", "app"), join(shelf, "app"), "dir");
+
+      await expect(projects.addRoot(project.id, shelf)).rejects.toThrow("must not overlap");
+      expect((await projects.list()).map(({ id }) => id)).toEqual([project.id]);
+    },
+  );
+
+  test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "the one import of the old project list waits until that list can be opened",
+    async () => {
+      const path = realpathSync(dir("imported"));
+      writeFileSync(recentsFile, JSON.stringify([{ path, name: "imported", lastOpenedAt: 1 }]));
+      chmodSync(recentsFile, 0o000);
+      try {
+        await expect(store().list()).rejects.toThrow(/EACCES/);
+      } finally {
+        chmodSync(recentsFile, 0o600);
+      }
+      expect(existsSync(projectsFile)).toBe(false);
+      expect((await store().list()).map(({ name }) => name)).toEqual(["imported"]);
+    },
+  );
 
   test("resolves stable project/root ids across make-primary and rejects stale bindings", async () => {
     const primary = dir("stable-primary");

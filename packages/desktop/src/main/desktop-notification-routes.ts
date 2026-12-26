@@ -121,6 +121,10 @@ const STATE_TROUBLE: Record<
       title: "Mimi 的任务清单满了",
       body: "在工作总览里取消不再需要的任务，之后才能派新任务。",
     }),
+    skipped: ({ file }) => ({
+      title: `有记录没有显示：${basename(file)}`,
+      body: `${file} 里有记录读不懂，或和别的记录冲突。它们没有显示，也没有被删掉，改好以后会回来。`,
+    }),
   },
   en: {
     stopped: ({ file, copy }) => ({
@@ -134,6 +138,10 @@ const STATE_TROUBLE: Record<
     full: () => ({
       title: "Mimi's task list is full",
       body: "Cancel tasks you no longer need in the work overview before starting new ones.",
+    }),
+    skipped: ({ file }) => ({
+      title: `Some entries are not shown: ${basename(file)}`,
+      body: `${file} has entries that cannot be read or that conflict. They are not shown and not deleted, and come back once they are corrected.`,
     }),
   },
 };

@@ -16,6 +16,7 @@ import {
   installedPluginsPath,
   appendInstallEntry,
   readInstalledPlugins,
+  removeInstallEntries,
   writeInstalledPlugins,
 } from "./installedPlugins.js";
 
@@ -179,6 +180,50 @@ describe("installed plugin registry persistence", () => {
         ],
       },
     });
+  });
+
+  test("installing and removing a plugin keeps the entries this version cannot read", () => {
+    const path = installedPluginsPath();
+    const install = (version: string) => ({
+      scope: "user" as const,
+      installPath: join(home, "demo"),
+      version,
+      installedAt: "t1",
+      lastUpdated: "t1",
+    });
+    const project = { ...install("2"), scope: "project", projectPath: join(home, "work") };
+    const registry = {
+      version: 2,
+      addedLater: { keep: true },
+      plugins: {
+        "demo@local": [install("1"), project],
+        "team@local": [project],
+        "odd@local": { ...install("3") },
+      },
+    };
+    writeInstalledPlugins({ version: 2, plugins: {} });
+    writeFileSync(path, JSON.stringify(registry));
+    expect(Object.keys(readInstalledPlugins().plugins)).toEqual(["demo@local"]);
+
+    appendInstallEntry("new@local", install("4"));
+    expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({
+      ...registry,
+      plugins: {
+        ...registry.plugins,
+        "demo@local": [project, install("1")],
+        "new@local": [install("4")],
+      },
+    });
+
+    expect(removeInstallEntries("demo@local")).toBe(true);
+    appendInstallEntry("odd@local", install("5"));
+    expect(JSON.parse(readFileSync(path, "utf8")).plugins).toEqual({
+      "demo@local": [project],
+      "team@local": [project],
+      "odd@local": [install("5")],
+      "new@local": [install("4")],
+    });
+    expect(Object.keys(readInstalledPlugins().plugins).sort()).toEqual(["new@local", "odd@local"]);
   });
 
   test("refuses a linked registry without touching its target", () => {

@@ -12,8 +12,9 @@ export interface StateTrouble {
    * `stopped`: damaged, so what it holds stays unavailable until it is repaired or moved.
    * `restarted`: damaged, and its store went on from empty.
    * `full`: nothing more can be written until something in it is cleared.
+   * `skipped`: some of its entries cannot be used; they stay in it, and the others work.
    */
-  kind: "stopped" | "restarted" | "full";
+  kind: "stopped" | "restarted" | "full" | "skipped";
   /** Where a damaged file's exact bytes are kept; absent when no copy could be made. */
   copy?: string;
 }

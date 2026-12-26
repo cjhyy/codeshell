@@ -10,6 +10,7 @@ export {
   installStateTroubleListener,
   knownRows,
   readStateOrStartOver,
+  reportStateTrouble,
   startOver,
   writeOwnerJsonAtomic,
 } from "./bounded-json-store.js";

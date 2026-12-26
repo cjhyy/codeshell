@@ -84,7 +84,7 @@ export class ExternalAgentSessionStore {
     this.pendingBindings.set(key, optimistic);
     try {
       await this.withLock(async () => {
-        const loaded = await this.loadForWrite();
+        const { loaded, unread } = await this.loadForWrite();
         const existing = loaded.find(
           (s) => s.cli === binding.cli && s.sessionId === binding.sessionId,
         );
@@ -93,7 +93,7 @@ export class ExternalAgentSessionStore {
           (s) => !(s.cli === binding.cli && s.sessionId === binding.sessionId),
         );
         sessions.push(next);
-        await this.save(trimBindings(sessions));
+        await this.save([...unread, ...trimBindings(sessions)]);
         this.cached = undefined;
       });
     } finally {
@@ -132,16 +132,29 @@ export class ExternalAgentSessionStore {
     }
   }
 
-  private async loadForWrite(): Promise<ExternalAgentSessionBinding[]> {
+  /** `unread` holds the rows this version cannot use, which a write must keep. */
+  private async loadForWrite(): Promise<{
+    loaded: ExternalAgentSessionBinding[];
+    unread: unknown[];
+  }> {
     try {
       const raw = await readFile(this.file, "utf-8");
       const parsed = JSON.parse(raw) as Partial<ExternalAgentSessionSnapshot>;
       if (!parsed || !Array.isArray(parsed.sessions)) {
         throw new Error("external agent session store has an invalid root");
       }
-      return parsed.sessions.filter(isBinding).map(normalizeBinding);
+      if (typeof parsed.version === "number" && parsed.version > 2) {
+        throw new Error(`${this.file} was written by a newer version and was left unchanged`);
+      }
+      const loaded: ExternalAgentSessionBinding[] = [];
+      const unread: unknown[] = [];
+      for (const row of parsed.sessions as unknown[]) {
+        if (isBinding(row)) loaded.push(normalizeBinding(row));
+        else unread.push(row);
+      }
+      return { loaded, unread };
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === "ENOENT") return [];
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") return { loaded: [], unread: [] };
       logger.warn("external_agent_session_store.write_read_failed", {
         cat: "cc",
         file: this.file,
@@ -151,12 +164,12 @@ export class ExternalAgentSessionStore {
     }
   }
 
-  private async save(sessions: ExternalAgentSessionBinding[]): Promise<void> {
+  private async save(sessions: unknown[]): Promise<void> {
     const dir = dirname(this.file);
     await mkdir(dir, { recursive: true, mode: 0o700 });
     if (process.platform !== "win32") await chmod(dir, 0o700);
 
-    const snapshot: ExternalAgentSessionSnapshot = { version: 2, sessions };
+    const snapshot = { version: 2, sessions };
     const tmp = `${this.file}.${process.pid}.${randomUUID()}.tmp`;
     try {
       await writeFile(tmp, JSON.stringify(snapshot, null, 2) + "\n", {
