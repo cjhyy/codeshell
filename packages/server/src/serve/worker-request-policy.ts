@@ -94,3 +94,23 @@ export function authorizeServeRequest(
 export function hostQueryError(id: string | number | null, code: number, message: string): string {
   return JSON.stringify({ jsonrpc: "2.0", id, error: { code, message } });
 }
+
+/** Refuses one browser frame while its login cannot be checked, under the id it
+ * came with and as not sent, so the page keeps its text and can offer it again. */
+export function loginUnverifiedReply(frame: string): string {
+  let id: unknown;
+  try {
+    id = JSON.parse(frame)?.id;
+  } catch {
+    // An unreadable frame has no id to answer.
+  }
+  return JSON.stringify({
+    jsonrpc: "2.0",
+    id: typeof id === "string" || typeof id === "number" ? id : null,
+    error: {
+      code: -32000,
+      message: "服务器暂时无法核验登录，请稍后重试。",
+      data: { delivery: "not_sent" },
+    },
+  });
+}

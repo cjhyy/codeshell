@@ -171,8 +171,14 @@ export async function createHubAuth(options: HubAuthOptions): Promise<HubAuth> {
     } catch (error) {
       const status = error instanceof HubAuthError ? error.statusCode : 503;
       if (status === 429) res.setHeader("Retry-After", "60");
+      const full = ["ENOSPC", "EDQUOT"].includes((error as NodeJS.ErrnoException).code ?? "");
       json(res, status, {
-        error: error instanceof HubAuthError ? error.message : "Authentication service unavailable",
+        error:
+          error instanceof HubAuthError
+            ? error.message
+            : full
+              ? "服务器磁盘已满，登录状态没能保存。请先在服务器上腾出空间，再重试。"
+              : "Authentication service unavailable",
       });
     }
     return true;

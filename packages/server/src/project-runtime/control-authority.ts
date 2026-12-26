@@ -46,6 +46,8 @@ export interface ProjectControlAuthority {
 export interface CloudAccountAuthority {
   accountOrigin: string;
   redeem(ticket: string, installationId: string): Promise<CloudAccountPrincipal>;
+  /** Reject with `status: 401` once the Account says this login has ended. Any other
+   * rejection means it could not be asked, which refuses the request and ends nothing. */
   validate(
     principal: CloudAccountPrincipal,
     installationId: string,

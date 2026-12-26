@@ -75,6 +75,7 @@ export class HubAuthStore {
   readonly sessionTtlMs: number;
   private readonly now: () => number;
   private readonly maxSessions: number;
+  private nextActivityWrite = 0;
 
   constructor(options: {
     dataDir: string;
@@ -158,28 +159,42 @@ export class HubAuthStore {
     });
   }
 
+  /** Null only when the committed record says the token is signed out; throws
+   * when that cannot be read, which says nothing about the login. */
   authenticate(token: string | undefined): HubSession | null {
     if (!token || !TOKEN_PATTERN.test(token)) return null;
+    const tokenHash = hashToken(token);
+    const session = this.committedSession(tokenHash);
+    if (!session) return null;
+    const now = this.now();
+    if (now - session.lastSeenAt < 60_000 || now < this.nextActivityWrite) return session;
+
+    try {
+      return this.mutate((record) => {
+        const now = this.now();
+        // Recheck after taking the lock: a peer may have revoked, replaced or
+        // refreshed the session since the unlocked read. Never write that snapshot.
+        const session = this.findSession(record, tokenHash, now);
+        if (!session) return { result: null, changed: false };
+        const changed = now - session.lastSeenAt >= 60_000;
+        if (changed) session.lastSeenAt = now;
+        return { result: this.toPublic(record, session), changed };
+      });
+    } catch {
+      // Only the time of last use went unsaved. The login stands unless a peer
+      // ended it meanwhile, so ask the committed record once more.
+      this.nextActivityWrite = now + 60_000;
+      return this.committedSession(tokenHash);
+    }
+  }
+
+  private committedSession(tokenHash: string): HubSession | null {
     // Writers publish by atomic rename. Read the committed record on every
     // request, but only contend for the writer lock when activity needs saving.
     this.assertDirectory();
-    const tokenHash = hashToken(token);
     const record = this.read()!;
-    const now = this.now();
-    const session = this.findSession(record, tokenHash, now);
-    if (!session) return null;
-    if (now - session.lastSeenAt < 60_000) return this.toPublic(record, session);
-
-    return this.mutate((record) => {
-      const now = this.now();
-      // Recheck after taking the lock: a peer may have revoked, replaced or
-      // refreshed the session since the unlocked read. Never write that snapshot.
-      const session = this.findSession(record, tokenHash, now);
-      if (!session) return { result: null, changed: false };
-      const changed = now - session.lastSeenAt >= 60_000;
-      if (changed) session.lastSeenAt = now;
-      return { result: this.toPublic(record, session), changed };
-    });
+    const session = this.findSession(record, tokenHash, this.now());
+    return session && this.toPublic(record, session);
   }
 
   private findSession(record: AuthRecord, tokenHash: string, now: number): SessionRecord | null {

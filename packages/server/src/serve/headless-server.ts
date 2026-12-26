@@ -33,7 +33,7 @@ import { AccessPasscode } from "../mobile-remote/access-passcode.js";
 import { resolveSafe } from "../mobile-remote/mobile-static.js";
 import { streamStaticFile } from "../static-files.js";
 import { sessionAttachmentPath } from "../desktop-web/session-attachment.js";
-import { historyLogin, isHubHistoryMethod } from "./hub-session-history.js";
+import { connectionLogin, historyLogin, isHubHistoryMethod } from "./hub-session-history.js";
 import { createHubAuth } from "../hub/auth-http.js";
 import { answerHubBackground } from "./hub-run-settings.js";
 import { declinePrivateApproval, finishHubDecision, routeHubDecision } from "./hub-session-decisions.js";
@@ -76,7 +76,7 @@ import {
   isHubSessionMethod,
   type HubSessionConnection,
 } from "./hub-session-input.js";
-import { authorizeServeRequest, hostQueryError, readOptionalHubSessionState } from "./worker-request-policy.js";
+import { authorizeServeRequest, hostQueryError, loginUnverifiedReply, readOptionalHubSessionState } from "./worker-request-policy.js";
 import { hostSessionStorage, replyToHostSessionQuery } from "./host-session-query.js";
 
 type BrowserRequest = {
@@ -429,7 +429,8 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
             .then((session) => {
               if (!session) ws.close(4401, "session expired");
             })
-            .catch(() => ws.close(4401, "session unavailable"));
+            // A login that cannot be read right now is not a lost one.
+            .catch(() => {});
         }
       }, opts.authRecheckMs ?? 5_000)
     : undefined;
@@ -1153,7 +1154,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
       log("tab.connected", { tabs: tabs.size });
       const connected = () => !closing && ws.readyState === ws.OPEN && tabAuth.get(ws)?.sessionId === session?.id;
       if (hubAuth && session) sessionProtocol.directory = hubInputs?.connectDirectory?.(sessionProtocol, {
-        login: historyLogin(hubAuth, req, session, connected),
+        login: connectionLogin(hubAuth, req, session, connected),
         source: liveSource,
         send: (line, drained) => connected() && outbound.send(ws, line, drained),
         backlogged: () => ws.bufferedAmount > 1024 * 1024,
@@ -1167,9 +1168,11 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
       let pendingReads = 0;
       const handleMessage = async (data: unknown): Promise<void> => {
         if (ws.readyState !== ws.OPEN) return;
-        const identity = await hubAuth?.authenticate(req);
+        // Null is a confirmed sign-out; undefined only means it cannot be checked now.
+        const identity = await hubAuth?.authenticate(req).catch(() => undefined);
         if (hubAuth && !identity) {
-          ws.close(4401, "session expired");
+          if (identity === null) ws.close(4401, "session expired");
+          else sendToTab(ws, loginUnverifiedReply(String(data)), "login-unverified");
           return;
         }
         if (webSocketPayloadBytes(data) > 1024 * 1024) {
@@ -1207,7 +1210,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
           return;
         }
         if (isHubHistoryMethod(method) && hubInputs.history && hubAuth && session) {
-          const login = historyLogin(hubAuth, req, session, connected);
+          const login = connectionLogin(hubAuth, req, session, connected);
           // 存储读取不能挡住后续的重新协商。在途请求仍计入同一连接的上限。
           pendingReads++;
           void hubInputs.history

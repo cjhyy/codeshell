@@ -69,7 +69,7 @@ try {
   control = await startProjectControlServer({host:'127.0.0.1',port:0,dataDir,publicOrigin:origin,accountMode:'multi-account',
     accountAuthority:{accountOrigin,
       async redeem(ticket){const value=tickets.get(ticket);tickets.delete(ticket);if(!value||!active.has(value.rootSessionId))throw Error('private');return {...value};},
-      async validate(value){if(!active.has(value.rootSessionId))throw Error('private');return {...value};}},
+      async validate(value){if(!active.has(value.rootSessionId))throw Object.assign(Error('private'),{status:401});return {...value};}},
     provider:{async availability(){return {available:true};},async ensure(project){running.add(project.id);return {url:innerOrigin,username:project.runtimeUsername,password:project.runtimePassword,generation:project.generation};},async stop(project){running.delete(project.id);},async status(project){return running.has(project.id)?{state:'running',url:innerOrigin}:{state:'stopped'};},async close(){}}});
   guard.allow(control.url);
   const request=(path,body,cookie)=>new Promise((resolve,reject)=>{

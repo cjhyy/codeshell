@@ -69,6 +69,23 @@ export function historyLogin(
   };
 }
 
+/** An open page was signed in when it connected, and a confirmed sign-out closes
+ * it. A login file that cannot be read in between ends none of its views. */
+export function connectionLogin(...args: Parameters<typeof historyLogin>): HubHistoryLogin {
+  const login = historyLogin(...args);
+  const connected = args[3];
+  return {
+    ...login,
+    isAuthorized() {
+      try {
+        return login.isAuthorized();
+      } catch {
+        return connected();
+      }
+    },
+  };
+}
+
 interface Options {
   directory: SessionV2Directory;
   projectId: string;

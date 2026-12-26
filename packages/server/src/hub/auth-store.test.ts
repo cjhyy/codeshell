@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import {
   mkdtempSync,
   readFileSync,
@@ -119,6 +119,32 @@ describe("HubAuthStore", () => {
     };
     expect(store.authenticate(grant.token)).toBeNull();
     expect(peer.listSessions()).toEqual([]);
+  });
+
+  test("a login outlives an activity time that cannot be saved, but not a revocation", async () => {
+    const dataDir = directory();
+    let now = 10_000;
+    const store = new HubAuthStore({ dataDir, now: () => now });
+    const grant = await store.setup({ ...credentials, token: store.initialize()! });
+    const saved = readFileSync(store.filePath, "utf8");
+    const mutate = spyOn(store as any, "mutate").mockImplementation(() => {
+      throw Object.assign(new Error("no space left on device"), { code: "ENOSPC" });
+    });
+    now += 60_000;
+    expect(store.authenticate(grant.token)?.id).toBe(grant.session.id);
+    expect(store.authenticate(grant.token)?.id).toBe(grant.session.id);
+    expect(mutate).toHaveBeenCalledTimes(1);
+    expect(readFileSync(store.filePath, "utf8")).toBe(saved);
+    now += 60_000;
+    mutate.mockImplementation(() => {
+      new HubAuthStore({ dataDir, now: () => now }).revoke(grant.session.id);
+      throw new Error("the write after it failed");
+    });
+    expect(store.authenticate(grant.token)).toBeNull();
+    mutate.mockRestore();
+    const next = await store.login(credentials);
+    now += 60_000;
+    expect(store.authenticate(next.token)?.lastSeenAt).toBe(now);
   });
 
   test("recent validation still refuses a replaced auth directory", async () => {

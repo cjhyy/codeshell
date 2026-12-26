@@ -44,6 +44,7 @@ async function fixture(forkAccount?: string) {
   let holdRedeem: Promise<void> | undefined,
     holdEnsure: Promise<void> | undefined,
     holdValidation: { pause: Promise<void>; fail: boolean } | undefined,
+    reachable = true,
     rejectLogout = false;
   const innerCookie = `cs_hub_session=${randomBytes(32).toString("base64url")}`;
   const assetToken = randomBytes(32).toString("base64url");
@@ -150,8 +151,9 @@ async function fixture(forkAccount?: string) {
         const pending = holdValidation;
         holdValidation = undefined;
         await pending?.pause;
-        if (pending?.fail) throw Error("old access deadline expired");
-        if (!active.has(principal.rootSessionId)) throw Error("private provider detail");
+        if (!reachable) throw Error("private outage detail");
+        if (pending?.fail || !active.has(principal.rootSessionId))
+          throw Object.assign(Error("private provider detail"), { status: 401 });
         return { ...principal };
       },
     },
@@ -288,6 +290,9 @@ async function fixture(forkAccount?: string) {
     },
     holdValidation: (pause: Promise<void>, fail = false) => {
       holdValidation = { pause, fail };
+    },
+    reachable: (value: boolean) => {
+      reachable = value;
     },
     failLogout: () => {
       rejectLogout = true;
@@ -495,6 +500,31 @@ test("live Account revocation blocks proxy and cancels a delayed project start w
   expect((await f.request(`/p/${pb.id}/api/v1/sessions`, "GET", undefined, b.cookie)).status).toBe(
     200,
   );
+});
+
+test("an Account that cannot be asked interrupts the workspace without signing the browser out", async () => {
+  const f = await fixture(),
+    identity = f.identity(),
+    { cookie } = await f.login(identity),
+    { id } = await f.project(cookie, "Interrupted project");
+  expect((await f.request(`/api/v1/projects/${id}/start`, "POST", {}, cookie)).status).toBe(200);
+  const before = f.socket(cookie, id),
+    interrupted = once(before, "close");
+  await once(before, "message");
+  f.reachable(false);
+  const refused = await f.request("/api/v1/auth/status", "GET", undefined, cookie);
+  expect(refused.status).toBe(503);
+  expect(await refused.text()).not.toContain("private");
+  await interrupted;
+
+  f.reachable(true);
+  const after = f.socket(cookie, id),
+    revoked = once(after, "close");
+  await once(after, "message");
+  expect(f.running.has(id)).toBe(true);
+  f.active.delete(identity.rootSessionId);
+  expect((await f.request("/api/v1/projects", "GET", undefined, cookie)).status).toBe(401);
+  await revoked;
 });
 
 test("cookie replacement revokes its predecessor and cannot claim another Account origin", async () => {

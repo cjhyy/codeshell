@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import {
   appendFileSync,
   mkdirSync,
@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { WebSocket } from "ws";
 import { setTestHome } from "../../../../tests/helpers/test-home.js";
+import { HubAuthStore } from "../hub/auth-store.js";
 import { startHeadlessServer, type HeadlessServer } from "./headless-server.js";
 
 const PASSWORD = "only-a-test-password";
@@ -229,4 +230,83 @@ test.each([
   expect(skippedRecords).toBe(skipped);
   expect(JSON.stringify(events)).toContain("second after");
   expect(readFileSync(transcript("chat"), "utf8")).toContain(cut);
+});
+
+/** Every signed-in device was last seen two minutes ago, so its next check wants to save. */
+function ageLogins(dataDir: string) {
+  const file = join(dataDir, "hub/auth.json");
+  const record = JSON.parse(readFileSync(file, "utf8"));
+  for (const login of record.sessions) {
+    login.createdAt -= 120_000;
+    login.lastSeenAt -= 120_000;
+  }
+  writeFileSync(file, JSON.stringify(record));
+}
+
+test("a full disk signs nobody out, and a running task can still be answered and stopped", async () => {
+  const { server, cookie, dataDir } = await hub();
+  const tab = await open(server, cookie);
+  await tab.submit("held", "hold");
+  await tab.submit("asking", "approval");
+  const requestId = await tab.approval("asking");
+  const full = spyOn(HubAuthStore.prototype as any, "write").mockImplementation(() => {
+    throw Object.assign(new Error("no space left on device"), { code: "ENOSPC" });
+  });
+  try {
+    ageLogins(dataDir);
+    await until(() => full.mock.calls.length > 0, "a login check that wants to save");
+    await Bun.sleep(100);
+    expect(tab.closed()).toBeUndefined();
+    expect((await tab.approve("asking", requestId)).error).toBeUndefined();
+    await tab.idle("asking");
+    expect((await tab.stop("held")).error).toBeUndefined();
+    await tab.idle("held");
+    // One attempt a minute is enough for a time nobody depends on.
+    expect(full).toHaveBeenCalledTimes(1);
+
+    const again = await request(server, "POST", "/api/v1/auth/login", "", {
+      username: "admin",
+      password: PASSWORD,
+    });
+    expect(again.status).toBe(503);
+    expect(((await again.json()) as any).error).toContain("磁盘已满");
+  } finally {
+    full.mockRestore();
+  }
+  const status = await request(server, "GET", "/api/v1/auth/status", cookie);
+  expect(await status.json()).toMatchObject({ authenticated: true });
+  expect(tab.closed()).toBeUndefined();
+});
+
+test("a login file that cannot be read refuses requests until it can, and a real sign-out still closes the page", async () => {
+  const { server, cookie, dataDir } = await hub();
+  const tab = await open(server, cookie);
+  await tab.submit("chat", "slow");
+  const subscribed = await tab.ask("session-v2/sessions/subscribeDirectory", {
+    hostId: tab.hostId,
+  });
+  expect(subscribed.error).toBeUndefined();
+  const file = join(dataDir, "hub/auth.json");
+  const saved = readFileSync(file);
+  writeFileSync(file, "");
+  // The turn ends meanwhile, which updates the page's list without any request.
+  await until(
+    () =>
+      tab.received.some((frame) => frame.method === "serve/sessionStatus" && !frame.params.running),
+    "the end of the turn",
+  );
+  await Bun.sleep(1_000);
+  expect(tab.closed()).toBeUndefined();
+  // Refused by its own id and as not sent, so the page keeps the text and can offer it again.
+  expect(await tab.submit("chat", "during")).toMatchObject({
+    message: expect.stringContaining("暂时无法核验登录"),
+    data: { delivery: "not_sent" },
+  });
+  writeFileSync(file, saved);
+  expect(await tab.submit("chat", "after")).toMatchObject({ status: "accepted" });
+  await tab.idle("chat");
+
+  new HubAuthStore({ dataDir }).revokeAllSessions();
+  await until(() => tab.closed(), "the confirmed sign-out");
+  expect(tab.closed()).toBe(4401);
 });

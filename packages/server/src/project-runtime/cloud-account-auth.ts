@@ -44,6 +44,26 @@ function principalValid(value: CloudAccountPrincipal): boolean {
   );
 }
 
+/** The Account could not be asked about a login, which proves nothing about it. */
+export class CloudLoginUnverified extends ProjectRegistryError {
+  constructor() {
+    super(503, "暂时无法核验云账号，请稍后重试。");
+  }
+}
+
+export async function validateCloudLogin(
+  authority: CloudAccountAuthority,
+  principal: CloudAccountPrincipal,
+  installationId: string,
+): Promise<CloudAccountPrincipal> {
+  try {
+    return await authority.validate({ ...principal }, installationId);
+  } catch (error) {
+    if ((error as { status?: unknown } | null)?.status === 401) throw error;
+    throw new CloudLoginUnverified();
+  }
+}
+
 /** An explicitly bound Account controls one existing single-operator installation. */
 export function createCloudAccountAuth(options: {
   binding: CloudAccountBinding;
@@ -86,8 +106,9 @@ export function createCloudAccountAuth(options: {
     const entry = entryFor(session);
     if (!entry) throw new ProjectRegistryError(401, "Cloud 管理登录已失效。");
     try {
-      const current = await options.authority.validate(
-        { ...entry.principal },
+      const current = await validateCloudLogin(
+        options.authority,
+        entry.principal,
         options.installationId,
       );
       if (
@@ -100,7 +121,8 @@ export function createCloudAccountAuth(options: {
         !entryFor(session)
       )
         throw new Error("Cloud Account authority changed.");
-    } catch {
+    } catch (error) {
+      if (error instanceof CloudLoginUnverified) throw error;
       revoke(entry);
       throw new ProjectRegistryError(401, "Cloud 管理授权已失效，请重新登录云账号。");
     }
