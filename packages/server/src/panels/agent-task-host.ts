@@ -7,7 +7,7 @@ import { randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
 import { isAbsolute } from "node:path";
 import { SettingsManager } from "@cjhyy/code-shell-core";
-import { getMergedCatalog } from "@cjhyy/code-shell-core/internal";
+import { getMergedCatalog, registeredProjectTrust } from "@cjhyy/code-shell-core/internal";
 import { WorkerBridgeCore, type WorkerRpcOutcome } from "../worker-bridge-core.js";
 import { headlessWorkerEnv } from "../headless-worker-env.js";
 import {
@@ -352,6 +352,7 @@ export function createPanelAgentTaskHost(options: PanelAgentTaskHostOptions = {}
         const entryPath =
           options.workerEntryPath ??
           createRequire(import.meta.url).resolve("@cjhyy/code-shell-core/bin/agent-server-stdio");
+        const projectTrusted = registeredProjectTrust(scope.cwd);
         const running = {
           taskId: input.taskId,
           sessionId: input.sessionId,
@@ -368,6 +369,8 @@ export function createPanelAgentTaskHost(options: PanelAgentTaskHostOptions = {}
                 ...process.env,
                 CODE_SHELL_CAPABILITY_MODULES: `${import.meta.resolve("@cjhyy/code-shell-capability-coding")}#createCodingModule`,
               },
+              // It reads the project's settings before the run below states its trust.
+              { CODE_SHELL_UNTRUSTED_PROJECT: projectTrusted === false ? "1" : undefined },
             ),
           onWorkerStarted: ({ pid }) => {
             running.pid = pid;
@@ -425,6 +428,7 @@ export function createPanelAgentTaskHost(options: PanelAgentTaskHostOptions = {}
               {
                 sessionId: input.sessionId,
                 cwd: scope.cwd,
+                projectTrusted,
                 bucket: owner.bucket,
                 task: input.prompt,
                 modelTraceSource: `panel:${scope.appId}`,
