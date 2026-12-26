@@ -761,8 +761,7 @@ export class ProjectStore {
     };
   }
 
-  /** Exact mounted-root lookup used by Main's origin-sensitive run decision table. */
-  resolveExactRootSync(cwd: string): ProjectRunResolution | undefined {
+  private findMountedRoot(cwd: string) {
     this.ensureInitialized();
     const registry = readRegistryFile(this.file);
     const found = findRoot(registry.projects, cwd);
@@ -773,6 +772,19 @@ export class ProjectStore {
     ) {
       return undefined;
     }
+    return found;
+  }
+
+  /** Which project owns this mounted root, whatever became of its other folders. */
+  registeredRootSync(cwd: string): { projectId: string; rootId: string } | undefined {
+    const found = this.findMountedRoot(cwd);
+    return found && { projectId: found.project.id, rootId: found.root.id };
+  }
+
+  /** Exact mounted-root lookup used by Main's origin-sensitive run decision table. */
+  resolveExactRootSync(cwd: string): ProjectRunResolution | undefined {
+    const found = this.findMountedRoot(cwd);
+    if (!found) return undefined;
     return {
       project: cloneProject(found.project),
       mainRoot: { ...found.root },
