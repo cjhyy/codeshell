@@ -18,6 +18,8 @@ breaking.
 
 - Desktop, paired phones and Hub share a persistent queue for each work session. You can see pending messages after reconnecting. Messages with an unknown outcome stay on hold until you check them.
 - Desktop, phone and Hub submit messages the same way. A message is confirmed as soon as the session accepts it, and messages to one session arrive in the order they were sent.
+- A long conversation is only cut when the model can no longer take it. If the summary for an automatic compaction cannot be written, the whole history stays and the summary is tried again later. The "Emergency compaction" setting is now how far a cut goes, and the chat says when earlier messages were removed.
+- The time limits of a model request, including `--attempt-timeout-ms`, cover the wait for its reply to begin. From then on only 90 seconds of silence end it, now for Claude models too. A reply that keeps arriving is no longer cut after four or five minutes and requested again.
 
 ### Fixed
 
@@ -67,6 +69,12 @@ breaking.
 - Computer use can now control password managers and read what they copy to the clipboard. That content may be sent to the model provider. Terminals, system security prompts, and CodeShell while it waits for an approval stay off limits.
 - When computer use does refuse a call, the reason now says what happened and whether to retry, so the agent continues instead of stopping to ask about settings.
 - Computer use no longer loses text it types into Chrome while another application is in front.
+- Compacting by hand says so when no summary could be written, instead of reporting success and dropping messages. A conversation too short to gain from it is left as it is.
+- Text you have already read stays when a reply breaks off, reaches the output limit or is stopped. The error follows it, and the model knows what it had written, so you can ask it to go on. Before, the text disappeared from the chat or from what the model remembers.
+- A Claude reply whose connection breaks off no longer shows up twice.
+- A sub-agent that fails is shown as failed, with the reason and what it had written so far, and the main agent can send it on. It used to be reported as completed. One that used up its turns or was stopped says that it is not finished.
+- Requests refused as too long are recognised for more providers. The history is then shortened and the request sent again, instead of every further message failing.
+- The token budget of a goal also counts requests that failed.
 
 ### Changed
 
