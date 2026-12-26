@@ -4,9 +4,19 @@
  * Supports stdio and streamable-http transports.
  */
 
-import { hostApprovalTools, toolsWithHostApproval } from "./host-mcp-servers.js";
+import {
+  HOST_MCP_CALL_TIMEOUT_MS,
+  HOST_MCP_OUTCOME_UNKNOWN,
+  hostApprovalTools,
+  hostDeclaration,
+  toolsWithHostApproval,
+} from "./host-mcp-servers.js";
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { ToolListChangedNotificationSchema } from "@modelcontextprotocol/sdk/types.js";
+import {
+  ErrorCode,
+  McpError,
+  ToolListChangedNotificationSchema,
+} from "@modelcontextprotocol/sdk/types.js";
 import { ManagedMcpStdioTransport } from "./mcp-stdio-transport.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type {
@@ -684,6 +694,7 @@ export function buildRegisteredTool(
   serverName: string,
   tool: McpTool,
   implementation?: string,
+  hostOwned = false,
 ): RegisteredTool {
   const readOnly = tool.annotations?.readOnlyHint === true;
   return {
@@ -699,6 +710,8 @@ export function buildRegisteredTool(
     permissionDefault: "ask",
     isConcurrencySafe: readOnly,
     isReadOnly: readOnly,
+    ...(hostOwned ? { timeoutMs: HOST_MCP_CALL_TIMEOUT_MS } : {}),
+    ...(hostOwned && !readOnly ? { timeoutNote: HOST_MCP_OUTCOME_UNKNOWN } : {}),
   };
 }
 
@@ -849,9 +862,7 @@ export class MCPManager {
     const baseScope = mcpConnectionScope(selectedWorkspace);
     const scope =
       selectedWorkspace?.askUser &&
-      Object.values(servers).some(
-        (config) => config.enabled !== false && config.elicitation,
-      )
+      Object.values(servers).some((config) => config.enabled !== false && config.elicitation)
         ? { ...baseScope, elicitationRunId: randomUUID() }
         : baseScope;
     const snapshots = new Map(
@@ -1600,8 +1611,9 @@ export class MCPManager {
     scope: McpConnectionScope,
     snapshot: McpConnectionConfig,
   ): string {
-    const connectionScope =
-      snapshot.config.elicitation ? scope : { ...scope, elicitationRunId: undefined };
+    const connectionScope = snapshot.config.elicitation
+      ? scope
+      : { ...scope, elicitationRunId: undefined };
     return JSON.stringify([mcpConnectionKey(serverName, connectionScope), snapshot.identity]);
   }
 
@@ -1728,11 +1740,13 @@ export class MCPManager {
       const conn = this.findConnection(serverName, workspace);
       if (!conn) continue;
       const approved = hostApprovalTools(serverName, conn.config);
+      const hostOwned = hostDeclaration(serverName, conn.config) !== undefined;
       for (const tool of conn.tools?.values() ?? []) {
         const registered = buildRegisteredTool(
           serverName,
           tool,
           conn.client.getServerVersion?.()?.name,
+          hostOwned,
         );
         // A project tool with the same name has its own contract and executor.
         const existing = registry.getTool(registered.name);
@@ -1781,40 +1795,65 @@ export class MCPManager {
           throw new Error(`MCP tool "${toolName}" is not available in the current workspace.`);
         if (expectedTool && tool !== expectedTool && !isDeepStrictEqual(tool, expectedTool))
           throw new Error("The MCP tool changed. Observe the available tools again.");
-        // Only a host-owned tool may pause the call's time limits: its host is
-        // asking a person, and that question carries its own deadline.
-        let userWait: ReturnType<NonNullable<ToolContext["beginUserDecisionWait"]>> | undefined;
-        const hostWait = expected && {
-          resetTimeoutOnProgress: true,
-          onprogress: ({ message }: { message?: string }) => {
-            if (message === HOST_MCP_WAITING_FOR_USER && !signal?.aborted)
-              userWait ??= ctx?.beginUserDecisionWait?.();
-          },
-        };
-        const callResult = await connection.client
-          .callTool(
-            {
-              name: toolName,
-              arguments: normalizeMcpToolArgs(
-                connection.client.getServerVersion?.()?.name,
-                tool,
-                stripInternalToolArgs(args),
-              ),
-              ...hostSessionMeta(serverName, ctx),
-            },
-            undefined,
-            signal || hostWait ? { ...(signal ? { signal } : {}), ...hostWait } : undefined,
-          )
-          .finally(() => userWait?.finish());
-        return formatMcpToolResult(
-          serverName,
-          toolName,
-          callResult,
-          connection.config?.inlineImages === true && mcpContextSupportsVision(ctx),
-        );
+        return this.callConnectedTool(connection, toolName, args, signal, ctx);
       },
       true,
     );
+  }
+
+  /** The model's call on the connection chosen for it, however it was named. */
+  private async callConnectedTool(
+    { client, serverName, tools, config }: MCPConnection,
+    toolName: string,
+    args: Record<string, unknown>,
+    signal: AbortSignal | undefined,
+    ctx: Partial<ToolContext> | undefined,
+  ): Promise<ToolSuccess> {
+    const tool = tools?.get(toolName);
+    // Only a host's own server is taken at its word. What it reports keeps a
+    // call alive, and pauses the call's time limits while the host is asking a
+    // person: that question carries its own deadline.
+    const hostOwned = hostDeclaration(serverName, config) !== undefined;
+    let userWait: ReturnType<NonNullable<ToolContext["beginUserDecisionWait"]>> | undefined;
+    const hostCall = hostOwned && {
+      resetTimeoutOnProgress: true,
+      onprogress: ({ message }: { message?: string }) => {
+        if (message === HOST_MCP_WAITING_FOR_USER && !signal?.aborted)
+          userWait ??= ctx?.beginUserDecisionWait?.();
+      },
+    };
+    try {
+      const callResult = await client.callTool(
+        {
+          name: toolName,
+          arguments: normalizeMcpToolArgs(
+            client.getServerVersion?.()?.name,
+            tool,
+            stripInternalToolArgs(args),
+          ),
+          ...hostSessionMeta(serverName, ctx),
+        },
+        undefined,
+        // Forward the run's abort signal so a user Stop cancels an in-flight MCP
+        // call promptly instead of blocking until the SDK's default request timeout.
+        // (The SDK still enforces its default timeout when no signal is provided.)
+        signal || hostCall ? { ...(signal ? { signal } : {}), ...hostCall } : undefined,
+      );
+      return await formatMcpToolResult(
+        serverName,
+        toolName,
+        callResult,
+        config?.inlineImages === true && mcpContextSupportsVision(ctx),
+      );
+    } catch (error) {
+      const unanswered =
+        error instanceof McpError &&
+        (error.code === ErrorCode.RequestTimeout || error.code === ErrorCode.ConnectionClosed);
+      if (!hostOwned || !unanswered || tool?.annotations?.readOnlyHint === true) throw error;
+      throw new Error(`${error.message}. ${HOST_MCP_OUTCOME_UNKNOWN}`, { cause: error });
+    } finally {
+      userWait?.finish();
+    }
   }
 
   /**
@@ -1909,27 +1948,12 @@ export class MCPManager {
       async (conn, signal) => {
         if (conn.client.getServerCapabilities?.()?.tools?.listChanged && !conn.tools?.has(toolName))
           throw new Error("MCP tool is not available on the selected connection");
-        // Forward the run's abort signal so a user Stop cancels an in-flight MCP
-        // call promptly instead of blocking until the SDK's default request timeout.
-        // (The SDK still enforces its default timeout when no signal is provided.)
-        const result = await conn.client.callTool(
-          {
-            name: toolName,
-            arguments: normalizeMcpToolArgs(
-              conn.client.getServerVersion?.()?.name,
-              conn.tools?.get(toolName),
-              stripInternalToolArgs(args),
-            ),
-            ...hostSessionMeta(serverName, workspace as Partial<ToolContext> | undefined),
-          },
-          undefined,
-          signal ? { signal } : undefined,
-        );
-        return formatMcpToolResult(
-          serverName,
+        return this.callConnectedTool(
+          conn,
           toolName,
-          result,
-          conn.config?.inlineImages === true && mcpContextSupportsVision(workspace),
+          args,
+          signal,
+          workspace as Partial<ToolContext> | undefined,
         );
       },
       true,

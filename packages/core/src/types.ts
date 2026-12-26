@@ -269,6 +269,8 @@ export interface RegisteredTool {
    * The caller of executeTool() can still override via options.timeoutMs.
    */
   timeoutMs?: number;
+  /** What the caller must know about a call that ran out of time. */
+  timeoutNote?: string;
 }
 
 // ─── Transcript Events ────────────────────────────────────────────

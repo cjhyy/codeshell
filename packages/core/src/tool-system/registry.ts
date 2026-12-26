@@ -385,6 +385,7 @@ export class ToolRegistry {
       const isAbort = (err as Error)?.name === "AbortError" || parentSignal?.aborted === true;
       if (timedOut || err instanceof ToolTimeoutError) {
         errorMsg = `Tool timed out after ${timeout}ms: ${name}`;
+        if (tool.timeoutNote) errorMsg += `. ${tool.timeoutNote}`;
       } else if (isAbort) {
         errorMsg = `Tool aborted: ${name}`;
       } else {
