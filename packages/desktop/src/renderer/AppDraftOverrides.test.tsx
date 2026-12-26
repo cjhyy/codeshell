@@ -330,7 +330,7 @@ describe("App send draft overrides", () => {
     });
     expect(typeof runCalls[0]!.opts.sessionId).toBe("string");
   });
-  test("a damaged settings file is named once, and a project's leaves the user's models usable", async () => {
+  test("a damaged settings file is named once until it is repaired, and a project's leaves the user's models usable", async () => {
     localStorageMock.setItem("codeshell.activeRepoId", "repoA");
     localStorageMock.setItem(
       "codeshell.view",
@@ -369,16 +369,30 @@ describe("App send draft overrides", () => {
     expect(notices[0]!.message).toContain("/tmp/repo-a/.code-shell/settings.json");
 
     // Coming back to the window reads both files again.
-    bridge.getSettings = damaged("/home/.code-shell/settings.json");
-    for (let visit = 0; visit < 2; visit++)
-      await act(async () => {
+    const visit = () =>
+      act(async () => {
         window.dispatchEvent(new Event("focus"));
         await flushMicrotasks();
       });
+    const userSettings = bridge.getSettings;
+    const projectSettings = bridge.getConfigurationSettings;
+    bridge.getSettings = damaged("/home/.code-shell/settings.json");
+    await visit();
+    await visit();
     expect(models()).not.toContain("user-default");
     expect(notices).toHaveLength(2);
     expect(notices[1]!.message).toContain("/home/.code-shell/settings.json");
     expect(notices[1]!.detail).toContain("Repair it.");
+
+    // A file that was repaired is named again when it breaks again.
+    bridge.getSettings = userSettings;
+    bridge.getConfigurationSettings = async () => ({});
+    await visit();
+    expect(models()).toContain("user-default");
+    bridge.getConfigurationSettings = projectSettings;
+    await visit();
+    expect(notices).toHaveLength(3);
+    expect(notices[2]!.message).toContain("/tmp/repo-a/.code-shell/settings.json");
   });
 
   describe("a bound digital-human Session's effort", () => {
