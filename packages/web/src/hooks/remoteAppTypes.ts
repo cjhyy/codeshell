@@ -72,11 +72,13 @@ export interface RemoteApp {
   /** Increments when this browser's pending session creation fails or loses its connection. */
   sessionCreationFailures?: number;
   cancelPendingCreation?: () => void;
-  /** A never-submitted draft needs a new Host selection after reconnecting. */
+  /** A new Session that the Host did not register needs a new selection after reconnecting. */
   emptySessionReplacement?: {
     fromSessionId: string;
     toSessionId?: string;
     status: "pending" | "failed" | "complete";
+    /** Its first message can have arrived, so sending that again can repeat it. */
+    unconfirmed?: true;
   };
   retryEmptySessionReplacement?: () => void;
   activeCwd?: string | null;

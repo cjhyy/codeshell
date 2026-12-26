@@ -4,7 +4,7 @@ import {
   unassignedSessionProject,
 } from "@cjhyy/code-shell-core/session-v2";
 import { act } from "react";
-import { MobileMessageDraft } from "../../../../apps/mobile/src/message-draft";
+import { MobileMessageDraft, moveUnusedWorkDraft } from "../../../../apps/mobile/src/message-draft";
 import { saveUILanguage, setRuntimeUILanguage } from "../lib/uiLanguage";
 import { translate } from "../i18n/translate.js";
 import { ensureMiniDom, flushMicrotasks, renderHook } from "../test-utils/renderHook";
@@ -2242,7 +2242,13 @@ describe("confirmed empty draft reconnect", () => {
     });
     return { hook, first, host, create };
   }
-  async function reconnect(first: FakeWebSocket, rows: ReturnType<typeof v3Row>[] = []) {
+  const receiptOf = "session-v2/sessions/getInputReceipt";
+  const submitTo = "session-v2/sessions/submitInput";
+  async function reconnect(
+    first: FakeWebSocket,
+    rows: ReturnType<typeof v3Row>[] = [],
+    options: { capabilities?: object; answers?: V3Host["answers"] } = {},
+  ) {
     await act(async () => {
       first.close();
       window.dispatchEvent(new Event("online"));
@@ -2253,9 +2259,10 @@ describe("confirmed empty draft reconnect", () => {
     const host = hostFor(next);
     nextHost = host;
     host.rows = rows;
+    Object.assign(host.answers, options.answers);
     await act(async () => {
       next.open();
-      next.message(auth);
+      next.message({ ...auth, capabilities: options.capabilities });
       next.message({ type: "permission.mode", sessionId: "empty-old", mode: "bypassPermissions" });
       // The directory read decides whether the empty draft was registered meanwhile.
       await host.drain(settle);
@@ -2401,6 +2408,268 @@ describe("confirmed empty draft reconnect", () => {
       await hook.unmount();
     }
   });
+  /** The first message leaves a new Session, and nothing more is heard of it. */
+  async function firstMessage(
+    hook: Awaited<ReturnType<typeof draft>>["hook"],
+    first: FakeWebSocket,
+  ) {
+    const composer = new MobileMessageDraft();
+    composer.edit("first message");
+    composer.addAttachments([
+      {
+        clientId: "picture",
+        file: new File([new Uint8Array([1])], "a.png", { type: "image/png" }),
+      },
+    ]);
+    let left!: Promise<void>;
+    await act(async () => {
+      left = composer.send(hook.result.current.sendChat, "empty-old", () => {});
+      await settle();
+    });
+    const submit = first.sent
+      .map((line) => JSON.parse(line))
+      .findLast((event) => event.method === submitTo);
+    const { input: _input, channel: _channel, ...key } = submit.params;
+    return { composer, drafts: new Map([["old", composer]]), left, key };
+  }
+  const kept = (composer: MobileMessageDraft) => [
+    composer.text,
+    composer.attachments.length,
+    composer.locked,
+  ];
+  const replaced = async (hook: Awaited<ReturnType<typeof draft>>["hook"], next: FakeWebSocket) => {
+    const create = next.sent
+      .map((line) => JSON.parse(line))
+      .findLast((event) => event.type === "session.create");
+    await act(async () => {
+      next.message({
+        type: "chat.accepted",
+        clientRequestId: create.clientRequestId,
+        sessionId: "empty-new",
+        cwd: null,
+        projectId: null,
+      });
+      await flushMicrotasks();
+    });
+    expect(hook.result.current.emptySessionReplacement).toEqual({
+      fromSessionId: "empty-old",
+      toSessionId: "empty-new",
+      status: "complete",
+    });
+    return create;
+  };
+
+  test("a first message lost on the way is a draft again in the Session that replaces its own", async () => {
+    const { hook, first } = await draft();
+    try {
+      const { composer, drafts, left, key } = await firstMessage(hook, first);
+      const next = await reconnect(first, [], {
+        capabilities: { sessionReplacement: 1 },
+        answers: { [receiptOf]: v3Revoked },
+      });
+      await left;
+      expect(kept(composer)).toEqual(["first message", 1, true]);
+      const create = await replaced(hook, next);
+      // The computer makes sure that the first one did not arrive and no longer can.
+      expect(create.unanswered).toEqual([key]);
+      const order = nextHost!.reads(receiptOf);
+      expect(order.map((read) => read.params.inputId)).toContain(key.inputId);
+      moveUnusedWorkDraft(drafts, "old", "new");
+      expect([...drafts]).toEqual([["new", composer]]);
+      expect(kept(composer)).toEqual(["first message", 1, false]);
+      // Nothing goes out again by itself, and the person's own send goes out once.
+      expect(nextHost!.reads(submitTo)).toEqual([]);
+      await act(async () => {
+        const again = composer.send(hook.result.current.sendChat, "empty-new", () => {});
+        await nextHost!.drain(settle);
+        await again;
+      });
+      const [again, ...more] = nextHost!.reads(submitTo);
+      expect(more).toEqual([]);
+      expect(again!.params).toMatchObject({
+        sessionId: "empty-new",
+        input: { text: "first message", attachments: [{ clientId: "picture" }] },
+      });
+      expect(again!.params.inputId).not.toBe(key.inputId);
+      expect(composer.empty).toBe(true);
+    } finally {
+      await hook.unmount();
+    }
+  });
+
+  test("a first message that arrived opens its own Session, also before the directory lists it", async () => {
+    const { hook, first } = await draft();
+    try {
+      const { composer, left } = await firstMessage(hook, first);
+      const next = await reconnect(
+        first,
+        [v3Row("empty-old", { projectId: unassignedSessionProject })],
+        {
+          capabilities: { sessionReplacement: 1 },
+          answers: {
+            "session-v2/sessions/list": ({ projectId }) => ({
+              result: { hostId: v3HostId, projectId, directoryVersion: 1, sessions: [] },
+            }),
+          },
+        },
+      );
+      await left;
+      await act(async () => nextHost!.drain(settle));
+      expect(next.sent.some((line) => JSON.parse(line).type === "session.create")).toBe(false);
+      expect(hook.result.current.emptySessionReplacement).toBeUndefined();
+      expect(hook.result.current.workSessionRead.selection).toMatchObject({
+        sessionId: "empty-old",
+        phase: "ready",
+      });
+      await act(async () => {
+        const read = composer.verify(
+          hook.result.current.checkDelivery,
+          "session",
+          "empty-old",
+          () => {},
+        );
+        await nextHost!.drain(settle);
+        await read;
+      });
+      expect(composer.empty).toBe(true);
+      expect(nextHost!.reads(submitTo)).toEqual([]);
+    } finally {
+      await hook.unmount();
+    }
+  });
+
+  test.each([
+    [
+      "its outcome is unknown",
+      { sessionReplacement: 1 },
+      (params: object) => ({ result: { ...params, status: "unknown" } }),
+    ],
+    ["the computer cannot rule out that it still arrives", {}, () => v3Revoked()],
+  ])(
+    "a first message is offered again only on request while %s",
+    async (_name, capabilities, receipt) => {
+      const { hook, first } = await draft();
+      try {
+        const { composer, drafts, left } = await firstMessage(hook, first);
+        const next = await reconnect(first, [], {
+          capabilities,
+          answers: { [receiptOf]: receipt },
+        });
+        await left;
+        const creations = () =>
+          next.sent
+            .map((line) => JSON.parse(line))
+            .filter((event) => event.type === "session.create");
+        expect(creations()).toEqual([]);
+        expect(hook.result.current.emptySessionReplacement).toEqual({
+          fromSessionId: "empty-old",
+          status: "failed",
+          unconfirmed: true,
+        });
+        expect(hook.result.current.notice).toBe(
+          translate("zh", "mobile.notice.firstMessageUnconfirmed"),
+        );
+        expect(kept(composer)).toEqual(["first message", 1, true]);
+        await act(async () => {
+          hook.result.current.retryEmptySessionReplacement?.();
+          await nextHost!.drain(settle);
+        });
+        expect(creations()).toHaveLength(1);
+        expect((await replaced(hook, next)).unanswered).toBeUndefined();
+        moveUnusedWorkDraft(drafts, "old", "new");
+        expect(kept(composer)).toEqual(["first message", 1, false]);
+      } finally {
+        await hook.unmount();
+      }
+    },
+  );
+
+  test.each(["the directory lists it", "the person checks it"])(
+    "a first message that arrives late still opens its own Session once %s",
+    async (from) => {
+      const { hook, first } = await draft();
+      try {
+        const { composer, left } = await firstMessage(hook, first);
+        const next = await reconnect(first, [], { answers: { [receiptOf]: v3Revoked } });
+        await left;
+        expect(hook.result.current.emptySessionReplacement?.status).toBe("failed");
+        const { answers } = nextHost!;
+        nextHost!.rows = [v3Row("empty-old", { projectId: unassignedSessionProject })];
+        answers[receiptOf] = (params) => ({
+          result: { ...params, status: "accepted", turnId: "turn" },
+        });
+        const check = () =>
+          composer.verify(hook.result.current.checkDelivery, "session", "empty-old", () => {});
+        await act(async () => {
+          if (from === "the directory lists it") hook.result.current.refreshSessions();
+          else {
+            answers["session-v2/sessions/list"] = ({ projectId }) => ({
+              result: { hostId: v3HostId, projectId, directoryVersion: 1, sessions: [] },
+            });
+            void check();
+          }
+          await nextHost!.drain(settle);
+        });
+        expect(hook.result.current.emptySessionReplacement).toBeUndefined();
+        expect(hook.result.current.workSessionRead.selection).toMatchObject({
+          sessionId: "empty-old",
+          phase: "ready",
+        });
+        await act(async () => {
+          const read = check();
+          await nextHost!.drain(settle);
+          await read;
+        });
+        expect(composer.empty).toBe(true);
+        expect(next.sent.some((line) => JSON.parse(line).type === "session.create")).toBe(false);
+      } finally {
+        await hook.unmount();
+      }
+    },
+  );
+
+  test("a first message that never left keeps its new Session unused", async () => {
+    const { hook, first } = await draft();
+    const restoreFetch = defineTestProperty(window, "fetch", {
+      value: async () => {
+        throw new Error("no network expected");
+      },
+      writable: true,
+    });
+    try {
+      const composer = new MobileMessageDraft();
+      composer.edit("first message");
+      composer.addAttachments([
+        {
+          clientId: "picture",
+          file: new File([new Uint8Array(256 * 1024 + 1)], "large.png", { type: "image/png" }),
+        },
+      ]);
+      await act(async () => {
+        const failed = composer.send(hook.result.current.sendChat, "empty-old", () => {});
+        await settle();
+        first.message({
+          type: "attachment.upload.ready",
+          clientId: "picture",
+          uploadId: "a".repeat(32),
+          putUrl: "/api/mobile/uploads/" + "a".repeat(32),
+          expiresAt: Date.now() + 60_000,
+        });
+        await settle();
+        await failed;
+      });
+      expect(kept(composer)).toEqual(["first message", 1, false]);
+      const next = await reconnect(first);
+      const drafts = new Map([["old", composer]]);
+      expect((await replaced(hook, next)).unanswered).toBeUndefined();
+      moveUnusedWorkDraft(drafts, "old", "new");
+      expect([...drafts]).toEqual([["new", composer]]);
+    } finally {
+      restoreFetch();
+      await hook.unmount();
+    }
+  });
+
   for (const evidence of ["uncertain-send", "directory"] as const) {
     test(`${evidence} retires empty proof and reconnect reads the registered session`, async () => {
       const { hook, first } = await draft();

@@ -129,6 +129,39 @@ export async function preparePhoneInputAttachments(
   }
 }
 
+/**
+ * A phone replaces a new Session that never answered for its first message. The
+ * grant to write there ends first, so what the Host has on record is final:
+ * throws when one of these inputs arrived.
+ */
+export async function settleUnansweredInputs(
+  deps: {
+    endFresh(deviceId: string, sessionId: string): boolean;
+    lookup(
+      deviceId: string,
+      key: SessionInputKey,
+      lifetime: AbortSignal,
+    ): Promise<MobileSessionReadReply>;
+  },
+  deviceId: string,
+  inputs: readonly SessionInputKey[],
+): Promise<void> {
+  const arrived = () =>
+    new Error("第一条消息可能已经到达电脑，没有重新创建会话。请先在会话列表里查看。");
+  for (const { sessionId } of inputs) if (!deps.endFresh(deviceId, sessionId)) throw arrived();
+  const lifetime = AbortSignal.timeout(HOST_SETTLE_MS);
+  for (const key of inputs) {
+    const reply = await deps.lookup(deviceId, key, lifetime);
+    if ("error" in reply) {
+      // Without a record there is no Session this phone may read.
+      if (reply.error.code === sessionAccessRevoked) continue;
+      throw new Error(reply.error.message);
+    }
+    const { status } = sessionV3["session-v2/sessions/getInputReceipt"].result.parse(reply.result);
+    if (status === "accepted" || status === "unknown") throw arrived();
+  }
+}
+
 type QueueItems = readonly Pick<
   SessionV3Result<"session-v2/sessions/queue">["items"][number],
   "inputId" | "payload"

@@ -147,6 +147,8 @@ export interface RemoteHostManagerOptions {
   ccRoomModelSelection?: boolean;
   /** room.create echoes its requestId on room.opened / room.error. */
   roomCreate?: boolean;
+  /** session.create settles the first inputs a phone got no answer for. */
+  sessionReplacement?: boolean;
   /** The attached command Host owns a pending-turn FIFO (queue.* events, chat.queued). */
   turnQueue?: boolean;
   onClientEvent: (event: unknown, ws: WebSocket) => void | Promise<void>;
@@ -928,6 +930,7 @@ export class RemoteHostManager extends EventEmitter {
       ...(opts.nativeModelSelection && { nativeModelSelection: 1 as const }),
       ...(opts.ccRoomModelSelection && { ccRoomModelSelection: 1 as const }),
       ...(opts.roomCreate && { roomCreate: 1 as const }),
+      ...(opts.sessionReplacement && { sessionReplacement: 1 as const }),
       ...(this.turnQueueAdvertised && { turnQueue: 1 as const }),
       ...(this.goalControlsEnabled && { goalControls: 1 as const }),
       ...(this.externalGoalConsentEnabled && { externalGoalConsent: 1 as const }),

@@ -78,7 +78,8 @@ type InputServices = {
     nativeModels: boolean;
     mode: MobileRemotePermissionMode;
   };
-  finishCreation(): void;
+  /** The Host has a message of this Session, so it is no longer an unused one. */
+  finishCreation(sessionId?: string): void;
   sessionPins: Map<string, string>;
   preparing: Map<string, number>;
   messages: Map<string, PreparedMessage>;
@@ -202,7 +203,6 @@ export async function sendMobileInput(
   const replacement = current().replacement;
   if (replacement && replacement.status !== "complete")
     return rejectLocal("mobile.notice.sessionCreating");
-  finishCreation();
   let connectionGeneration = current().generation;
   const conversationRevision = current().revision;
   const roomId = current().roomId;
@@ -291,6 +291,7 @@ export async function sendMobileInput(
   const finishWorkInput = (receipt: SessionInputReceipt | "queued") => {
     if (receipt === "queued") {
       // The Host has the content and its queue shows it from here on.
+      finishCreation(sessionId);
       sessionReads.forgetInput(clientMessageId);
       messages.delete(clientMessageId);
       sessionPins.delete(clientMessageId);
@@ -304,6 +305,7 @@ export async function sendMobileInput(
       input.onRetired?.();
       return reject(receipt.message);
     }
+    finishCreation(sessionId);
     void sessionReads.refresh();
     return true;
   };
@@ -473,6 +475,7 @@ export async function sendMobileInput(
         if (post) {
           queueing = true;
           await sessionReads.enqueueInput(workScope, clientMessageId, post);
+          finishCreation(sessionId);
           return true;
         }
       }

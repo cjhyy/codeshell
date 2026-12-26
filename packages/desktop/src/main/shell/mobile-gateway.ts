@@ -300,6 +300,7 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
     largeUploads: MOBILE_LARGE_UPLOADS,
     ccRoomModelSelection: true,
     roomCreate: true,
+    sessionReplacement: true,
     devices: mobileDevices,
     uploads: mobileUploads,
     webApi: createDesktopWebService({
@@ -510,6 +511,7 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
     readColdGoal: (sessionId) => desktopHost.callBusiness("goals/read", { sessionId }),
     readCcRoom: desktopHost.callBusiness,
     readMobileInput: (input) => desktopHost.callBusiness("transcripts/mobileInput", input),
+    lookupInput: lookupPhoneInput,
     listDiskSessions: options.listDiskSessions,
     remote: mobileRemote,
     terminals: remoteTerminals,

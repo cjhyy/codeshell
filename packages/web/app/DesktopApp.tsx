@@ -438,6 +438,8 @@ export function useDesktopController(
       return;
     }
     if (replacement.status !== "complete") {
+      // An error about the first message no longer holds. The notice says what can be done.
+      if (replacement.status === "failed" && replacement.fromSessionId === activeId) setError("");
       if (replacement.fromSessionId === activeId && !replacementMigration.current)
         replacementMigration.current = {
           fromSessionId: replacement.fromSessionId,
@@ -460,8 +462,8 @@ export function useDesktopController(
       app.activeRoomId
     )
       return;
-    // The hook proves this was never dispatched. Carry only local composer
-    // state to the newly acknowledged ID; no message or upload is replayed.
+    // The Host has no message of the replaced Session, or the person chose to start over.
+    // Carry only local composer state to the newly acknowledged ID; nothing is replayed.
     const source = replacement.fromSessionId;
     drafts.current.restore({ ...drafts.current.take(source), sessionId: destination });
     if (!modelChoices.current.has(destination) && modelChoices.current.has(source))
@@ -470,6 +472,7 @@ export function useDesktopController(
     if (!draftWorkspaces.current.has(destination) && draftWorkspaces.current.has(source))
       draftWorkspaces.current.set(destination, draftWorkspaces.current.get(source)!);
     draftWorkspaces.current.delete(source);
+    uncertainIntents.current.delete(source);
     setWorkspaceSessionId((id) => (id === source ? destination : id));
     changed();
   }, [app.emptySessionReplacement, activeId, app.activeRoomId, workspaceKey]);
@@ -1023,6 +1026,8 @@ export function useDesktopController(
     app.chat.title ||
     app.sessions.find((item) => item.id === app.activeSessionId)?.title ||
     sessionTitle(app.chat, activeId);
+  // A Session that is about to be replaced waits for no answer any more.
+  const awaitsReceipt = () => !emptyReplacement && uncertainIntents.current.has(activeId);
   const chooseRuntimeModel = (modelKey: string, forceCreation = false) => {
     if (
       workspaceRef.current !== workspaceCwd ||
@@ -1034,7 +1039,7 @@ export function useDesktopController(
       sendingRef.current ||
       app.loading.sessionHistory ||
       emptyReplacement?.status === "pending" ||
-      uncertainIntents.current.has(activeId)
+      awaitsReceipt()
     )
       return;
     if (!app.nativeModelSelection && !modelKey && persistedModel === CURRENT_NATIVE_MODEL) {
@@ -1234,7 +1239,7 @@ export function useDesktopController(
             sendingId !== null ||
             app.loading.sessionHistory ||
             emptyReplacement?.status === "pending" ||
-            uncertainIntents.current.has(activeId)
+            awaitsReceipt()
           }
           onRefresh={app.refreshRuntimeModels}
           onChange={chooseRuntimeModel}

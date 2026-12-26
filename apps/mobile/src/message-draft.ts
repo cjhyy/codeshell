@@ -464,10 +464,32 @@ export class MobileMessageDraft {
   }
 
   /** Nothing here can have reached the Host, so it belongs to no Session yet. */
-  get canMoveToReplacement(): boolean {
+  get unused(): boolean {
     return (
       !this.sending && !this.deliveryObserved && this.submitted.every((message) => message.unsent)
     );
+  }
+
+  /** It follows when its Session is replaced. The reply to a message being sent must find it here. */
+  get canMoveToReplacement(): boolean {
+    return !this.sending;
+  }
+
+  /**
+   * Its Session was replaced: a message without an answer is a draft again. Nothing
+   * keeps a key, an uploaded part or a choice that was made for that Session.
+   */
+  leaveSession(): void {
+    this.cancelUpload();
+    this.retireDeliveryIdentity();
+    this.deliveryObserved = false;
+    this.command = undefined;
+    this.goalInput = undefined;
+    if (this.model?.kind === "turn") this.model = undefined;
+    for (const message of [...this.submitted]) {
+      message.command = message.goalInput = message.model = undefined;
+      this.settle(message, "rejected");
+    }
   }
 
   edit(text: string) {
@@ -789,11 +811,7 @@ export function moveUnusedWorkDraft(
 ) {
   const draft = drafts.get(from);
   if (!draft?.canMoveToReplacement || drafts.has(to)) return;
-  // A paused part belongs to the Session it was uploaded for.
-  draft.cancelUpload();
-  draft.command = undefined;
-  draft.goalInput = undefined;
-  if (draft.model?.kind === "turn") draft.model = undefined;
+  draft.leaveSession();
   drafts.delete(from);
   drafts.set(to, draft);
 }

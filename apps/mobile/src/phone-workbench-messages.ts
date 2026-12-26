@@ -375,6 +375,10 @@ export const workbenchMessages = {
     "Work session access ended. Verify the computer and device.",
   ],
   recreateSession: ["重新创建会话", "Recreate session"],
+  recreateMayRepeat: [
+    "第一条消息可能已经送达，再发可能会重复",
+    "The first message may have arrived. Resending can repeat it.",
+  ],
   runOn: ["执行位置", "Run on"],
   switchComputer: ["切换电脑，", "Switch computer, "],
   runOnThisComputer: ["在这台电脑上运行", "Run on this computer"],
