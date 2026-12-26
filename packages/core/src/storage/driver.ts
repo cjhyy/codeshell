@@ -18,19 +18,43 @@ interface NativeDatabase {
 }
 
 export class StorageDatabase {
+  private readonly errors = new WeakSet<object>();
+  private broken = false;
   constructor(private readonly native: NativeDatabase) {}
+
+  /** A page of this file could not be read since it was opened. */
+  get damaged(): boolean {
+    return this.broken;
+  }
+
+  /** The driver's error says what went wrong, never in which file. One thread
+   * works on several, so each database can recognize the errors it raised. */
+  raised(error: unknown): boolean {
+    return typeof error === "object" && error !== null && this.errors.has(error);
+  }
+  private attempt<T>(work: () => T): T {
+    try {
+      return work();
+    } catch (error) {
+      if (typeof error === "object" && error !== null) this.errors.add(error);
+      this.broken ||= isCorrupt(error);
+      throw error;
+    }
+  }
 
   private statement(
     sql: string,
     operation: "all" | "get" | "run",
     params: readonly SqlValue[],
   ): unknown {
-    const stmt = this.native.prepare(sql);
-    try {
-      return stmt[operation](...params);
-    } finally {
-      stmt.finalize?.();
-    } // Bun otherwise defers sqlite3_close_v2 and WAL cleanup until GC.
+    return this.attempt(() => {
+      const stmt = this.native.prepare(sql);
+      try {
+        return stmt[operation](...params);
+      } finally {
+        stmt.finalize?.();
+      } // Bun otherwise defers sqlite3_close_v2 and WAL cleanup until GC.
+    });
   }
   all<T = Record<string, SqlValue>>(sql: string, params: readonly SqlValue[] = []): T[] {
     return this.statement(sql, "all", params) as T[];
@@ -42,7 +66,7 @@ export class StorageDatabase {
     this.statement(sql, "run", params);
   }
   exec(sql: string): void {
-    this.native.exec(sql);
+    this.attempt(() => this.native.exec(sql));
   }
   transaction<T>(callback: () => T): T {
     this.exec("BEGIN IMMEDIATE");
@@ -85,6 +109,17 @@ export function sqliteDriver(): OpenDatabase | undefined {
   } catch {
     return undefined;
   }
+}
+
+/** SQLite primary result codes 11 (CORRUPT) and 26 (NOTADB): the file itself is damaged. */
+export function isCorrupt(error: unknown): boolean {
+  const sql = error as { code?: unknown; errcode?: unknown };
+  const primary = Number(sql?.errcode) & 255;
+  return (
+    primary === 11 ||
+    primary === 26 ||
+    (typeof sql?.code === "string" && /^SQLITE_(CORRUPT|NOTADB)/.test(sql.code))
+  );
 }
 
 /** SQLite primary result codes 5 (BUSY) and 6 (LOCKED). */

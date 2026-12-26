@@ -13,19 +13,8 @@ import {
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { acquireLockOnPath } from "../utils/file-mutex.js";
-import { sqliteDriver, type StorageDatabase } from "./driver.js";
+import { isCorrupt, sqliteDriver, type StorageDatabase } from "./driver.js";
 import { migrate, UnrecognizedStorageSchema } from "./schema.js";
-
-function isCorruption(error: unknown): boolean {
-  const sql = error as { errcode?: number; code?: string };
-  return (
-    error instanceof UnrecognizedStorageSchema ||
-    sql?.code === "SQLITE_CORRUPT" ||
-    sql?.code === "SQLITE_NOTADB" ||
-    (Number(sql?.errcode) & 255) === 11 ||
-    (Number(sql?.errcode) & 255) === 26
-  );
-}
 
 /** Detect an obviously damaged header before a writable SQLite open has a
  * chance to replay a surviving WAL into the evidence being quarantined. */
@@ -135,7 +124,8 @@ export function openWriter(sessionsRoot: string, token: string) {
     try {
       db = initialize();
     } catch (error) {
-      if (!isCorruption(error) || hasLiveHandles(leases)) throw error;
+      const corrupt = error instanceof UnrecognizedStorageSchema || isCorrupt(error);
+      if (!corrupt || hasLiveHandles(leases)) throw error;
       // Rename database, WAL and SHM together, including after an unclean exit.
       renameSync(live, join(container, `quarantine-${Date.now()}-${randomUUID()}`));
       db = initialize();

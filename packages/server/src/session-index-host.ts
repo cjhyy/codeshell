@@ -30,6 +30,7 @@ export function serveSessionIndexWorker(
     initialize(ctx) {
       const directory = (ctx.config as { historyDirectory?: unknown } | undefined)
         ?.historyDirectory;
+      history?.close();
       if (typeof directory === "string" && isAbsolute(directory))
         history = createHistory(directory, ctx.sessionsRoot);
       return extra.initialize?.(ctx);
