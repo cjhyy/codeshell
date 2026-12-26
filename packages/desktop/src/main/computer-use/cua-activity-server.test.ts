@@ -280,6 +280,26 @@ test("an authenticated proxy receives the gate on hello and every later change",
   await server.close();
 });
 
+test("only a proxy that said hello can report a stuck driver", async () => {
+  let reports = 0;
+  const server = await createCuaActivityServer({
+    onOperation: () => {},
+    onDriverStuck: () => void reports++,
+  });
+  const report = { token: server.token, type: "driverStuck" };
+  const stranger = createConnection(server.socketPath);
+  stranger.write(JSON.stringify(report) + "\n");
+  await new Promise((resolve) => stranger.once("close", resolve));
+  expect(reports).toBe(0);
+  const proxy = createConnection(server.socketPath);
+  proxy.write(JSON.stringify({ ...report, type: "hello" }) + "\n" + JSON.stringify(report) + "\n");
+  const deadline = Date.now() + 2_000;
+  while (!reports && Date.now() < deadline) await Bun.sleep(5);
+  expect(reports).toBe(1);
+  proxy.destroy();
+  await server.close();
+});
+
 test("a wrong token on hello is disconnected without a gate", async () => {
   const server = await createCuaActivityServer(() => {});
   const socket = createConnection(server.socketPath);

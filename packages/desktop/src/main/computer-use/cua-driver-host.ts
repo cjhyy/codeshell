@@ -265,8 +265,30 @@ export class CuaDriverHost {
     return this.stopPromise;
   }
 
-  private beginStart(delay = 0): Promise<void> {
-    const startup = delay ? this.sleep(delay).then(() => this.launch()) : this.launch();
+  /** Ends a daemon that goes on with an action it was told to end, and starts
+   * the next one. No crash, so it uses up none of the restarts kept for those. */
+  restart(): void {
+    const child = this.child;
+    if (this.state !== "running" || !child) return;
+    this.log("cua_driver_replaced", { generation: this.generation });
+    this.relaunch(async () => {
+      if (!(await this.terminateChild(child))) throw new Error("daemon did not exit after SIGKILL");
+      this.child = undefined;
+      this.cleanSocket();
+    });
+  }
+
+  private relaunch(prepare: () => Promise<void>): void {
+    this.state = "restarting";
+    void this.beginStart(prepare).catch((error) => {
+      if (this.state === "stopped") return;
+      this.log("cua_driver_restart_failed", { error: String(error) });
+      this.scheduleRestart(errorMessage(error));
+    });
+  }
+
+  private beginStart(prepare?: () => Promise<void>): Promise<void> {
+    const startup = prepare ? prepare().then(() => this.launch()) : this.launch();
     const pending = startup.finally(() => {
       if (this.startPromise === pending) this.startPromise = undefined;
     });
@@ -468,6 +490,7 @@ export class CuaDriverHost {
   private scheduleRestart(reason: string): void {
     if (this.state === "stopped") return;
     const maxRestarts = this.options.maxRestarts ?? DEFAULT_MAX_RESTARTS;
+    this.lastError = reason;
     if (this.child) {
       this.state = "failed";
       return;
@@ -478,12 +501,6 @@ export class CuaDriverHost {
       return;
     }
     const delay = 1_000 * 2 ** this.restarts++;
-    this.state = "restarting";
-    this.lastError = reason;
-    void this.beginStart(delay).catch((error) => {
-      if (this.state === "stopped") return;
-      this.log("cua_driver_restart_failed", { error: String(error) });
-      this.scheduleRestart(errorMessage(error));
-    });
+    this.relaunch(() => this.sleep(delay));
   }
 }

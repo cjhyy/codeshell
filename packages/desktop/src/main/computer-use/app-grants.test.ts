@@ -182,6 +182,24 @@ test("a setting opens and closes one application at once, for running sessions t
   expect(await f.dispatch("a", "revoked")).toBe("protected-app-denied");
 });
 
+test("closing an application reaches the call under way in it, and no other", async () => {
+  const f = fixture();
+  f.app.bundle = "com.apple.Terminal";
+  f.allowed.add("com.apple.terminal");
+  f.grants.begin("a");
+  const revoked: string[] = [];
+  const onRevoked = () => void revoked.push("first");
+  const { signal } = new AbortController();
+  expect(await f.grants.authorize(target, "a", "first", signal, { onRevoked })).toBe("allowed");
+  f.grants.revoke("codeshell");
+  expect(revoked).toEqual([]);
+  f.grants.revoke("com.apple.terminal");
+  expect(revoked).toEqual(["first"]);
+  f.grants.release("first");
+  f.grants.revoke("com.apple.terminal");
+  expect(revoked).toEqual(["first"]);
+});
+
 test("a stop, an ended turn or a gone caller withdraws the question, and a late yes does nothing", async () => {
   for (const change of ["cancel", "cancelPending", "endTurn", "forget", "disconnect"] as const) {
     const f = fixture();

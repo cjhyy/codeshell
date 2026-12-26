@@ -14,14 +14,13 @@
  * known target gives the character a bounded opportunity to show that target.
  *
  * Build as a separate Node entry; it owns only the MCP client, never the daemon. */
-import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { createConnection, type Socket } from "node:net";
-import type { Readable, Writable } from "node:stream";
 import { appHost, keyIdleMs } from "./app-host.js";
 import { describedApp, loadAppProfiles, withAppNotes } from "./app-profiles.js";
 import { translatedPoint, translatedSteps, windowTranslation } from "./companion-layout.js";
 import { CUA_DRIVER_ENV } from "./driver-env.js";
+import { DriverLink, driverSettled } from "./driver-link.js";
 import {
   browserTabRequest,
   browserTabResponse,
@@ -68,7 +67,9 @@ import {
 import { pacedTyping } from "./paced-typing.js";
 import { PERFORM_TOOL, performAnswer, performTool, requestedActs } from "./perform-tool.js";
 import { RequestQueue } from "./request-queue.js";
+import { OpenCalls } from "./open-calls.js";
 import { SnapshotTargets } from "./snapshot-targets.js";
+import { cuaWireParts, line, write, type WirePart } from "./wire-parts.js";
 import {
   applicationTarget,
   gateDecision,
@@ -87,9 +88,11 @@ import {
   REQUIRE_APPLICATION_GRANTS,
   refusalResponse,
   SESSION_META_KEY,
-  WAITING_FOR_USER_MESSAGE,
   type InputGateState,
+  type InputLane,
   type InputRefusalReason,
+  interruptionResponse,
+  type InterruptionReason,
 } from "./input-gate-policy.js";
 
 const ACK_TIMEOUT_MS = 180;
@@ -100,14 +103,31 @@ const AUTHORIZE_TIMEOUT_MS = 60_000;
 const FRONT_HOLD_MS = 5_000;
 const RECONNECT_MS = 250;
 const MAX_HOST_LINE_BYTES = 64 * 1024;
-const MAX_INSPECT_BYTES = 16 * 1024 * 1024;
 const MAX_ACKS = 256;
 /** Input to the window the user is working in waits at most this long. MCP
  * clients outside CodeShell may time a call out sooner, so theirs is shorter. */
 export const HOLD_MAX_MS = 120_000;
 export const EXTERNAL_HOLD_MAX_MS = 45_000;
-/** How often a client is told that a call still waits for a person. */
-const WAITING_PROGRESS_MS = 5_000;
+/** Longer than anything the driver allows itself: 60 s for a batch, 100 s for
+ * typing. Shorter than its child waits for the daemon (150 s). */
+const CALL_MAX_MS = 140_000;
+/** MCP clients give a call up after a minute without news of it. */
+const PROGRESS_MS = 5_000;
+/** How long a call may take to end once it is cancelled. A batch goes on to its
+ * next step meanwhile; a read harms nobody. */
+const cancelGraceMs = ({ call, lane }: Turn) =>
+  lane === "read" ? 3_000 : call?.name === "run_steps" ? 100 : 500;
+/** What outlives its connection by this much ends with the driver itself. */
+const SETTLE_MS = 1_500;
+/** The host needs up to 4 s to end a driver that ignores its signals. */
+const REPLACE_MS = 10_000;
+
+/** The limits a test shortens. */
+export interface CuaProxyLimits {
+  holdMs: number;
+  callMs: number;
+  progressMs: number;
+}
 
 /** Private, authenticated link to Desktop main: activity out, gate state in. */
 export class CuaActivityChannel {
@@ -123,6 +143,10 @@ export class CuaActivityChannel {
     (ok: boolean, reason?: InputRefusalReason) => void
   >();
   private readonly waiting = new Map<string, () => void>();
+  /** Allowed calls whose application the user has closed again since. */
+  private readonly revoked = new Set<string>();
+  /** The gate moved, or a call lost its permission. */
+  onChange?: () => void;
 
   constructor(
     private readonly path: string | undefined,
@@ -245,7 +269,17 @@ export class CuaActivityChannel {
       );
     });
   }
+  /** Whether the user took back the permission the call `id` was given. */
+  isRevoked(id: string): boolean {
+    return this.revoked.has(id);
+  }
+  /** The driver goes on with an input it was told to end; the host can end it. */
+  driverStuck(): void {
+    if (this.socket && !this.socket.destroyed)
+      this.socket.write(JSON.stringify({ token: this.token, type: "driverStuck" }) + "\n");
+  }
   releaseApp(id: string): void {
+    this.revoked.delete(id);
     if (this.socket && !this.socket.destroyed)
       this.socket.write(JSON.stringify({ token: this.token, type: "releaseApp", id }) + "\n");
   }
@@ -343,8 +377,12 @@ export class CuaActivityChannel {
               }
               if (!this.gateState || next.version >= this.gateState.version) this.gateState = next;
               for (const wake of [...this.gateWaiters]) wake();
+              this.onChange?.();
             } else if (message?.phase === "authorizeWaiting") {
               this.waiting.get(message.id)?.();
+            } else if (message?.phase === "revoked") {
+              this.revoked.add(message.id);
+              this.onChange?.();
             } else if (
               typeof message?.id === "string" &&
               (message.phase === "authorize" ||
@@ -371,56 +409,27 @@ export class CuaActivityChannel {
   }
 }
 
-interface WirePart {
-  bytes: Buffer;
-  inspect: boolean;
-  overflow: boolean;
-}
-
-/** Bound inspection memory while preserving arbitrary protocol bytes, including
- * split UTF-8 sequences and messages larger than the observer understands. */
-export async function* cuaWireParts(
-  source: Readable,
-  limit = MAX_INSPECT_BYTES,
-): AsyncGenerator<WirePart> {
-  let chunks: Buffer[] = [];
-  let size = 0;
-  let overflow = false;
-  for await (const value of source) {
-    const chunk = Buffer.isBuffer(value) ? value : Buffer.from(value);
-    let from = 0;
-    while (from < chunk.length) {
-      const newline = chunk.indexOf(10, from);
-      const end = newline >= 0 ? newline + 1 : chunk.length;
-      const part = chunk.subarray(from, end);
-      if (overflow) {
-        yield { bytes: part, inspect: false, overflow: false };
-      } else if (size + part.length > limit) {
-        yield { bytes: Buffer.concat([...chunks, part]), inspect: false, overflow: true };
-        chunks = [];
-        size = 0;
-        overflow = true;
-      } else {
-        chunks.push(part);
-        size += part.length;
-        if (newline >= 0) {
-          yield { bytes: Buffer.concat(chunks, size), inspect: true, overflow: false };
-          chunks = [];
-          size = 0;
-        }
-      }
-      if (newline >= 0) overflow = false;
-      from = end;
-    }
-  }
-  if (size) yield { bytes: Buffer.concat(chunks, size), inspect: true, overflow: false };
-}
-
 type AuthorizationAnswer = Awaited<ReturnType<CuaActivityChannel["authorize"]>>;
 
-/** One request in the queue; `resumed` once a person has answered for it. */
+/** One request in the queue. */
 interface QueuedRequest extends WirePart {
+  /** Set once a person has answered for it. */
   resumed?: { id: string; answer: AuthorizationAnswer };
+  /** Set once it waits for the user to pause: until when it may. */
+  waitUntil?: number;
+}
+
+/** The request the driver is working on. */
+interface Turn {
+  id: string | number;
+  /** Undefined for protocol traffic such as `tools/list`. */
+  call?: ToolCall;
+  lane: InputLane;
+  /** Why it was told to end before it was done. */
+  ending?: InterruptionReason;
+  /** The driver has done its part; what is left is done here. */
+  answered?: boolean;
+  timer: ReturnType<typeof setTimeout>;
 }
 
 function parsed(bytes: Buffer): unknown {
@@ -429,12 +438,6 @@ function parsed(bytes: Buffer): unknown {
   } catch {
     return undefined;
   }
-}
-
-function write(destination: Writable, bytes: Buffer): Promise<void> {
-  return new Promise((resolve, reject) =>
-    destination.write(bytes, (error) => (error ? reject(error) : resolve())),
-  );
 }
 
 export function parseCuaActivityProxyArgs(args: readonly string[]): {
@@ -618,14 +621,19 @@ export function annotateToolList(message: unknown): JsonRecord | undefined {
   return changed ? { ...response, result: { ...result, tools } } : undefined;
 }
 
-function line(value: unknown): Buffer {
-  return Buffer.from(`${JSON.stringify(value)}\n`);
-}
-
-export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise<number> {
+export async function runCuaActivityProxy(
+  args = process.argv.slice(2),
+  shorter: Partial<CuaProxyLimits> = {},
+): Promise<number> {
   const { driver, socket } = parseCuaActivityProxyArgs(args);
   const requiresAppGrants = process.env[REQUIRE_APPLICATION_GRANTS] === "1";
   const pinnedSession = pinnedSessionId(process.env[PINNED_SESSION_ENV]);
+  const limits: CuaProxyLimits = {
+    holdMs: pinnedSession === undefined ? HOLD_MAX_MS : EXTERNAL_HOLD_MAX_MS,
+    callMs: CALL_MAX_MS,
+    progressMs: PROGRESS_MS,
+    ...shorter,
+  };
   const tracker = new CuaActivityTracker(randomUUID());
   const channel = new CuaActivityChannel(
     process.env.CODE_SHELL_CUA_ACTIVITY_SOCKET,
@@ -641,7 +649,7 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
     process.stderr.write(`CUA app profile ${file} skipped: ${reason}\n`),
   );
   const tabSearches = new Map<string | number, string>();
-  const snapshots = new SnapshotTargets();
+  let snapshots = new SnapshotTargets();
   // App notes reach the model once per Session root and app, on the result of
   // the call that first describes that app. Bounded; content-free keys only.
   const noteRequests = new Map<string | number, string>();
@@ -668,15 +676,15 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
   const remember = <K, V>(map: Map<K, V> | Set<K>, limit: number) => {
     while (map.size > limit) map.delete(map.keys().next().value!);
   };
-  const child = spawn(driver, ["mcp", "--embedded", "--socket", socket], {
-    env: childEnv,
-    stdio: ["pipe", "pipe", "pipe"],
-    windowsHide: true,
-  });
-  // A driver that exits mid-write breaks the pipe: write() callbacks reject
-  // their caller and `exited` reports the exit. Without a listener the
-  // stream's `error` event would also be thrown as uncaught.
-  child.stdin.on("error", () => {});
+  const link = new DriverLink(driver, socket, childEnv);
+  const calls = new OpenCalls(
+    (notice) => void write(process.stdout, line(notice)).catch(() => {}),
+    limits.progressMs,
+  );
+  /** Answers a request from here, unless its client gave it up. */
+  const reply = async (answer: JsonRecord): Promise<void> => {
+    if (calls.end(answer.id as string | number)) await write(process.stdout, line(answer));
+  };
   // Keep target cues ordered with the preceding action's final position.
   let emitting = Promise.resolve();
   const enqueue = (work: () => Promise<unknown> | unknown): void => {
@@ -687,8 +695,8 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
   };
   const cursor = new CuaNativeCursorBridge({
     socketPath: socket,
-    childPid: child.pid,
-    sendMcp: (bytes) => write(child.stdin, bytes),
+    childPid: link.pid,
+    sendMcp: (bytes) => link.send(bytes),
     emit: async (event) => enqueue(() => channel.post(event)),
     emitFinal: (event) => channel.post(event),
   });
@@ -735,37 +743,36 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
       event.window = change.frame;
     }
   };
-  const holdLimit = pinnedSession === undefined ? HOLD_MAX_MS : EXTERNAL_HOLD_MAX_MS;
-  const holdForUser = (call: { sessionIds: string[] }, target: WindowTarget) =>
-    holdWhileUserInTarget({
-      target,
+  /** Whether the user is in the way: in the window an input is for, or for
+   * foreground input at the computer at all. Looks once, or waits for a pause. */
+  const userBusy = async (
+    call: ToolCall,
+    target: WindowTarget | undefined,
+    wait?: { until: number; over(): boolean },
+  ): Promise<"user-in-target" | "user-active" | undefined> => {
+    const options = () => ({
       sessionIds: call.sessionIds,
-      gate: () => channel.gate(),
-      windows: (maxAgeMs) => windows.windows(maxAgeMs),
-      limitMs: holdLimit,
-      notice: (notice) => enqueue(() => channel.notice(notice)),
+      gate: () => (wait?.over() ? undefined : channel.gate()),
+      limitMs: wait ? wait.until - Date.now() : 0,
+      notice: (notice: CompanionNotice) => {
+        if (wait) enqueue(() => channel.notice(notice));
+      },
     });
-  // Foreground input waits for the user to pause instead of being refused while
-  // they type or move the mouse; a refusal stays for when they never pause.
-  const holdForeground = async (call: ToolCall, target: WindowTarget | undefined) => {
-    if (inputLane(call.name, call.args) !== "foreground") return;
-    if (call.name === "bring_to_front") {
+    const list = (maxAgeMs: number) => windows.windows(maxAgeMs);
+    if (target && !(await holdWhileUserInTarget({ ...options(), target, windows: list })))
+      return "user-in-target";
+    if (inputLane(call.name, call.args) !== "foreground") return undefined;
+    const { limitMs, ...rest } = options();
+    if (call.name === "bring_to_front")
       call.frontable = await waitForTypingPause({
-        sessionIds: call.sessionIds,
-        gate: () => channel.gate(),
-        limitMs: FRONT_HOLD_MS,
+        ...rest,
+        limitMs: Math.min(limitMs, FRONT_HOLD_MS),
         keyIdleMs,
-        notice: (notice) => enqueue(() => channel.notice(notice)),
       });
-      return;
-    }
-    await holdWhileUserActive({
-      ...(target ? { target } : {}),
-      sessionIds: call.sessionIds,
-      gate: () => channel.gate(),
-      limitMs: holdLimit,
-      notice: (notice) => enqueue(() => channel.notice(notice)),
-    });
+    const free =
+      call.frontable ??
+      (await holdWhileUserActive({ ...rest, limitMs, ...(target ? { target } : {}) }));
+    return free ? undefined : "user-active";
   };
   const decide = (call: ToolCall) => {
     const gate = channel.gate();
@@ -776,13 +783,14 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
     { launch, call }: { launch: Launch; call: ToolCall },
     answer: JsonRecord,
   ) => {
+    const stopped = () => !!turn?.ending || !decide(call).allow;
     const shown = await showApp(answer, launch, {
       ...apps,
-      stopped: () => !decide(call).allow,
+      stopped,
       place: async () => {
         const front: ToolCall = { ...call, name: "bring_to_front" };
-        await holdForeground(front, undefined);
-        return launchPlace(decide(front));
+        await userBusy(front, undefined, { until: Date.now() + FRONT_HOLD_MS, over: stopped });
+        return stopped() ? undefined : launchPlace(decide(front));
       },
     });
     const window = shown?.window;
@@ -813,34 +821,54 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
   const delivered = new Set<string>();
   const toolLists = new Set<string | number>();
   let observing = true;
-  let turnId: unknown;
+  /** The driver takes one request at a time; this is it. */
+  let turn: Turn | undefined;
   let turnDone = Promise.resolve();
   let completeTurn: (() => void) | undefined;
   let appOperation: { id: string; stillAllowed(): boolean } | undefined;
-  /** Calls a person is being asked about: authorization id → the client's request. */
-  const asked = new Map<string, { requestId: string | number; withdrawn: boolean }>();
-  /** The call being prepared; its client may give up before it is sent. */
-  let current: { requestId: string | number; cancelled: boolean } | undefined;
-  const withdraw = (id: string, call: { withdrawn: boolean }): void => {
-    call.withdrawn = true;
-    channel.releaseApp(id);
+  /** Requests a person is being asked about, by authorization id. */
+  const asked = new Map<string, string | number>();
+  /** Has the driver end the request it is working on. One that goes on loses
+   * its connection: then no step follows that has not begun (see DriverLink). */
+  const interrupt = (reason: InterruptionReason): void => {
+    const at = turn;
+    if (!at || at.ending) return;
+    at.ending = reason;
+    if (at.answered) return;
+    clearTimeout(at.timer);
+    at.timer = setTimeout(() => link.drop(), cancelGraceMs(at));
+    const requestId = reread?.privateId ?? at.id;
+    const method = "notifications/cancelled";
+    void link.send(line({ jsonrpc: "2.0", method, params: { requestId } }));
   };
-  // The client's cancellation or exit takes a waiting request, and its question, back.
+  channel.onChange = () => {
+    if (!turn?.call || turn.lane === "read") return;
+    const decision = gateDecision(channel.gate(), turn.call);
+    const reason = decision.allow ? undefined : decision.reason;
+    if (reason === "user-stop" || reason === "session-cancelled") interrupt(reason);
+    else if (appOperation && channel.isRevoked(appOperation.id)) interrupt("permission-withdrawn");
+  };
+  // Heard on arrival, ahead of everything queued: a client that gives a request
+  // up, or exits, also takes back the question a person is asked about it.
   const requests = new RequestQueue<QueuedRequest>(cuaWireParts(process.stdin), (part) => {
     if (!part) {
-      for (const [id, call] of asked) withdraw(id, call);
+      for (const [id, request] of asked) if (calls.end(request)) channel.releaseApp(id);
       return;
     }
-    if (!part.inspect || !part.bytes.includes("notifications/cancelled")) return;
-    const notice = record(parsed(part.bytes));
-    const requestId = record(notice?.params)?.requestId;
-    if (notice?.method !== "notifications/cancelled" || requestId === undefined) return;
-    if (current?.requestId === requestId) current.cancelled = true;
-    for (const [id, call] of asked) if (call.requestId === requestId) withdraw(id, call);
-    const gone = requests.drop(
-      (waiting) => waiting.inspect && toolCall(parsed(waiting.bytes))?.id === requestId,
+    const message = part.inspect ? record(parsed(part.bytes)) : undefined;
+    const params = record(message?.params);
+    const arrived = requestId(message?.id);
+    if (message && arrived !== undefined && !("result" in message || "error" in message))
+      calls.begin(arrived, requestId(record(params?._meta)?.progressToken));
+    const gone = requestId(params?.requestId);
+    if (message?.method !== "notifications/cancelled" || gone === undefined) return;
+    calls.end(gone);
+    if (turn?.id === gone) interrupt("session-cancelled");
+    for (const [id, request] of asked) if (request === gone) channel.releaseApp(id);
+    const dropped = requests.drop(
+      (waiting) => waiting.inspect && toolCall(parsed(waiting.bytes))?.id === gone,
     );
-    for (const { resumed } of gone) if (resumed) channel.releaseApp(resumed.id);
+    for (const { resumed } of dropped) if (resumed) channel.releaseApp(resumed.id);
   });
   /** Ask the host for one application. While a person decides, the client is
    * told so and the call is parked; it comes back through `requests`. */
@@ -853,35 +881,16 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
   ): Promise<AuthorizationAnswer | "parked"> => {
     const parked = Promise.withResolvers<"parked">();
     const answer = channel.authorize(id, target, session, call.name, () => {
-      let sent = 0;
-      const tell = () =>
-        void write(
-          process.stdout,
-          line({
-            jsonrpc: "2.0",
-            method: "notifications/progress",
-            params: {
-              progressToken: call.progressToken,
-              progress: ++sent,
-              message: WAITING_FOR_USER_MESSAGE,
-            },
-          }),
-        ).catch(() => {});
-      let progress: ReturnType<typeof setInterval> | undefined;
-      if (call.progressToken !== undefined) {
-        tell();
-        progress = setInterval(tell, WAITING_PROGRESS_MS);
-      }
-      const waiting = { requestId: call.id, withdrawn: false };
-      asked.set(id, waiting);
-      if (current?.cancelled) withdraw(id, waiting);
+      calls.asking(call.id, true);
+      asked.set(id, call.id);
+      if (!calls.has(call.id)) channel.releaseApp(id);
       requests.park(
         session,
         answer.then((result) => {
-          clearInterval(progress);
+          calls.asking(call.id, false);
           asked.delete(id);
           // The client no longer waits for an answer to this request.
-          if (waiting.withdrawn) return undefined;
+          if (!calls.has(call.id)) return undefined;
           return {
             bytes: line(message),
             inspect: true,
@@ -889,38 +898,86 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
             resumed: { id, answer: result },
           };
         }),
+        false,
       );
       parked.resolve("parked");
     });
     return Promise.race([parked.promise, answer]);
   };
-  const beforeInput = async (
+  /** Set a call aside until the user pauses; everything but its own Session's
+   * input goes on. False once it has waited for as long as it may. */
+  const waitForUser = (
+    part: QueuedRequest,
+    message: unknown,
     call: ToolCall,
     target: WindowTarget | undefined,
-  ): Promise<JsonRecord | undefined> => {
-    const userYielded = !target || !channel.gate()?.userActive || (await holdForUser(call, target));
-    await holdForeground(call, target);
-    const decision = decide(call);
-    const reason = !decision.allow
-      ? decision.reason
-      : appOperation && !appOperation.stillAllowed()
-        ? "host-unavailable"
-        : current?.cancelled
-          ? "turn-ended"
-          : !userYielded
-            ? "user-in-target"
-            : undefined;
-    if (!reason) return;
-    await channel.notice({ kind: "refused", reason, pid: target?.pid });
-    return refusalResponse(call.id, { allow: false, lane: decision.lane, reason });
+  ): boolean => {
+    const until = part.waitUntil ?? Date.now() + limits.holdMs;
+    if (Date.now() >= until) return false;
+    const over = () => !calls.has(call.id);
+    requests.park(
+      call.sessionIds.at(-1) ?? "",
+      userBusy(call, target, { until, over }).then((busy) => {
+        if (!over()) return { ...part, bytes: line(message), waitUntil: busy ? 0 : until };
+        if (part.resumed) channel.releaseApp(part.resumed.id);
+        return undefined;
+      }),
+      true,
+    );
+    return true;
   };
   const releaseTurn = (): void => {
     windows.setTypingCueActive(false);
     if (appOperation) channel.releaseApp(appOperation.id);
     appOperation = undefined;
+    clearTimeout(turn?.timer);
+    turn = undefined;
     completeTurn?.();
     completeTurn = undefined;
-    turnId = undefined;
+  };
+  const finishEvent = (answer: unknown): void => {
+    const event = tracker.finish(answer);
+    if (!event || !delivered.delete(event.id)) return;
+    enqueue(async () => {
+      // The final cursor read and the end stay ahead of the next start.
+      await cursor.finish(event.id, event.failed === true);
+      await channel.post(event);
+    });
+  };
+  /** Nothing more comes from the driver for this call; `answer` is what became of it. */
+  const conclude = (answer: JsonRecord): void => {
+    const id = answer.id as string | number;
+    releaseTurn();
+    finishEvent(answer);
+    const kept = [tabSearches, geometryPaths, noteRequests, cursorMoves, rereads, sightRequests];
+    for (const waiting of [...kept, launches, toolLists]) waiting.delete(id);
+  };
+  /** Answers the request the driver has, in its place. */
+  const settle = async (at: Turn, reason: InterruptionReason): Promise<void> => {
+    const error = { code: -32603, message: "The computer driver gave no usable answer." };
+    const answer =
+      reread?.first ??
+      (at.call
+        ? interruptionResponse(at.id, at.lane, at.ending ?? reason)
+        : { jsonrpc: "2.0", id: at.id, error });
+    reread = undefined;
+    conclude(answer);
+    await reply(answer);
+  };
+  /** The connection is gone, and with it the driver's answer. Whoever acts next
+   * must not meet the rest of this input, so it is over before anyone goes on. */
+  const connectionLost = async (): Promise<void> => {
+    // Neither the cursor nor the snapshots of this connection are known to the next.
+    cursor.close();
+    snapshots = new SnapshotTargets();
+    const at = turn;
+    if (!at) return;
+    const acts = at.lane !== "read" || at.ending === "timed-out";
+    if (acts && !(await driverSettled(socket, SETTLE_MS))) {
+      channel.driverStuck();
+      await driverSettled(socket, REPLACE_MS);
+    }
+    await settle(at, "connection-lost");
   };
   // Presentation only. The input gate and the channel that carries it stay on.
   const disableObserver = (): void => {
@@ -934,15 +991,10 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
     windows.close();
     releaseTurn();
     channel.close();
-    child.kill("SIGTERM");
+    link.stop();
   };
   process.once("SIGTERM", stop);
   process.once("SIGINT", stop);
-  child.stderr.pipe(process.stderr, { end: false });
-  const exited = new Promise<number>((resolve) => {
-    child.once("error", () => resolve(1));
-    child.once("close", (code) => resolve(code ?? 1));
-  });
   const incoming = (async () => {
     let discarding = false;
     for (;;) {
@@ -962,7 +1014,7 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
             !gateFullyOpen(channel.gate());
           if (discarding) process.stderr.write("CUA proxy refused an uninspectable request.\n");
         }
-        if (!discarding) await write(child.stdin, part.bytes);
+        if (!discarding) await link.send(part.bytes);
         if (endsLine) discarding = false;
         continue;
       }
@@ -981,8 +1033,8 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
       }
       const call = toolCall(message);
       const session = call?.sessionIds.at(-1);
-      if (session && !part.resumed && requests.hold(session, part)) continue;
-      current = call && { requestId: call.id, cancelled: false };
+      const lane = call ? inputLane(call.name, call.args) : "read";
+      if (call && !part.resumed && requests.hold(session ?? "", part, lane === "read")) continue;
       const inputStartedAt = performance.now();
       let aimed: WindowTarget | undefined;
       /** Nothing in this call is for the driver. */
@@ -991,25 +1043,23 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
       if (!call) {
         const frame = record(message);
         const method = frame?.method;
+        // Acted on when it arrived.
+        if (method === "notifications/cancelled") continue;
         const protocol =
           frame?.jsonrpc === "2.0" &&
           (method === "initialize" ||
             method === "tools/list" ||
             method === "ping" ||
             method === "notifications/initialized" ||
-            method === "notifications/cancelled" ||
             (method === undefined && ("result" in frame || "error" in frame)));
         const gate = protocol ? undefined : (channel.gate() ?? (await channel.waitForGate()));
         if (!protocol && (requiresAppGrants || !gate || gate.appGrants)) {
           if (frame && requestId(frame.id) !== undefined)
-            await write(
-              process.stdout,
-              line({
-                jsonrpc: "2.0",
-                id: frame.id,
-                error: { code: -32600, message: "Unsupported computer control request" },
-              }),
-            );
+            await reply({
+              jsonrpc: "2.0",
+              id: frame.id,
+              error: { code: -32600, message: "Unsupported computer control request" },
+            });
           continue;
         }
       }
@@ -1018,7 +1068,7 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
         if (!channel.gate()) await channel.waitForGate();
         const onStage = channel.gate()?.companion === true;
         if (acts && onStage) await channel.notice({ kind: "show", acts });
-        await write(process.stdout, line(performAnswer(call.id, acts, onStage)));
+        await reply(performAnswer(call.id, acts, onStage));
         continue;
       }
       if (call) {
@@ -1031,18 +1081,15 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
             !Number.isSafeInteger(call.args.window_id) ||
             Number(call.args.window_id) <= 0)
         ) {
-          await write(
-            process.stdout,
-            line({
-              jsonrpc: "2.0",
-              id: call.id,
-              error: {
-                code: -32602,
-                message:
-                  "browser_tab_search requires a title string and the pid and window_id from list_windows.",
-              },
-            }),
-          );
+          await reply({
+            jsonrpc: "2.0",
+            id: call.id,
+            error: {
+              code: -32602,
+              message:
+                "browser_tab_search requires a title string and the pid and window_id from list_windows.",
+            },
+          });
           continue;
         }
         // The first host push also carries user activity. Read it before deciding
@@ -1064,26 +1111,16 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
             remember(sightRequests, 256);
           }
         }
-        if (aimed && !(await holdForUser(call, aimed))) {
-          if (part.resumed) channel.releaseApp(part.resumed.id);
-          const refusal = {
-            allow: false as const,
-            lane: inputLane(call.name, call.args),
-            reason: "user-in-target" as const,
-          };
-          const pid = aimed.pid;
-          enqueue(() => channel.notice({ kind: "refused", reason: refusal.reason, pid }));
-          await write(process.stdout, line(refusalResponse(call.id, refusal)));
-          continue;
-        }
-        await holdForeground(call, aimed);
+        const busy = await userBusy(call, aimed);
+        if (busy && waitForUser(part, message, call, aimed)) continue;
         const decision = decide(call);
-        if (!decision.allow) {
+        const refused = busy ?? (decision.allow ? undefined : decision.reason);
+        if (refused) {
           if (part.resumed) channel.releaseApp(part.resumed.id);
           // The character shows refusals of real input, not of tools never offered.
-          if (decision.reason !== "tool-withheld" && decision.reason !== "tool-not-offered")
-            enqueue(() => channel.notice({ kind: "refused", reason: decision.reason }));
-          await write(process.stdout, line(refusalResponse(call.id, decision)));
+          if (refused !== "tool-withheld" && refused !== "tool-not-offered")
+            enqueue(() => channel.notice({ kind: "refused", reason: refused, pid: aimed?.pid }));
+          await reply(refusalResponse(call.id, { allow: false, lane, reason: refused }));
           continue;
         }
         const gate = channel.gate();
@@ -1107,15 +1144,12 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
                 : "host-unavailable";
           if (reason || typeof answer === "string") {
             channel.releaseApp(id);
-            await write(
-              process.stdout,
-              line(
-                refusalResponse(call.id, {
-                  allow: false,
-                  lane: inputLane(call.name, call.args),
-                  reason: reason ?? "host-unavailable",
-                }),
-              ),
+            await reply(
+              refusalResponse(call.id, {
+                allow: false,
+                lane,
+                reason: reason ?? "host-unavailable",
+              }),
             );
             continue;
           }
@@ -1213,40 +1247,59 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
           await emitting;
           await channel.send(cue, targetCueTimeoutMs(cue.action) + 50);
         }
-        // Recheck after any asynchronous window read, approval or presentation
-        // wait. A newly covered window may no longer have a cue to acknowledge.
-        const refusal = await beforeInput(call, aimed);
-        const answer = refusal ?? (cursorOnly ? cursorAnswer(call.id) : undefined);
+      }
+      // All of that took time. Look again, once there is a driver to send this to.
+      let busy: InputRefusalReason | undefined;
+      do {
+        if (!(await link.ready())) return;
+        busy = call && (await userBusy(call, aimed));
+      } while (!link.up);
+      // From here until it is sent nothing waits, so what is found now holds.
+      if (call) {
+        if (busy && waitForUser(part, message, call, aimed)) {
+          // As if it had not been prepared; what a person allowed stays allowed.
+          if (part.resumed) appOperation = undefined;
+          conclude(cursorAnswer(call.id));
+          continue;
+        }
+        const decision = decide(call);
+        const reason: InputRefusalReason | undefined =
+          busy ??
+          (!decision.allow
+            ? decision.reason
+            : appOperation && channel.isRevoked(appOperation.id)
+              ? "protected-app-denied"
+              : appOperation && !appOperation.stillAllowed()
+                ? "host-unavailable"
+                : !calls.has(call.id)
+                  ? "turn-ended"
+                  : undefined);
+        const answer = reason
+          ? refusalResponse(call.id, { allow: false, lane, reason })
+          : cursorOnly
+            ? cursorAnswer(call.id)
+            : undefined;
         if (answer) {
-          if (event && !refusal && !delivered.has(event.id)) {
+          if (reason) await channel.notice({ kind: "refused", reason, pid: aimed?.pid });
+          else if (event && !delivered.has(event.id)) {
             delivered.add(event.id);
             await emitting;
             await channel.post(event);
           }
-          releaseTurn();
-          const end = tracker.finish(answer);
-          if (end && delivered.delete(end.id)) await channel.post(end);
-          tabSearches.delete(call.id);
-          geometryPaths.delete(call.id);
-          noteRequests.delete(call.id);
-          cursorMoves.delete(call.id);
-          rereads.delete(call.id);
-          sightRequests.delete(call.id);
-          await write(process.stdout, line(answer));
+          conclude(answer);
+          await reply(answer);
           continue;
         }
       }
-      if (
-        request?.jsonrpc === "2.0" &&
-        typeof request.method === "string" &&
-        requestId(request.id) !== undefined
-      ) {
-        turnId = request.id;
+      const id = requestId(request?.id);
+      if (request?.jsonrpc === "2.0" && typeof request.method === "string" && id !== undefined) {
+        const timer = setTimeout(() => interrupt("timed-out"), limits.callMs);
+        turn = { id, call, lane, timer };
         turnDone = new Promise((resolve) => {
           completeTurn = resolve;
         });
       }
-      await write(child.stdin, bytes);
+      await link.send(bytes, request?.method);
       if (observing) {
         if (event && !event.capture) {
           const started = event;
@@ -1262,35 +1315,19 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
       }
     }
     // Let the last turn finish first: it may still need a private re-read.
-    await Promise.race([turnDone, exited]);
-    child.stdin.end();
+    await Promise.race([turnDone, link.over]);
+    link.end();
   })();
   const outgoing = (async () => {
-    for await (const part of cuaWireParts(child.stdout)) {
-      if (part.overflow) {
-        const id = requestId(turnId);
-        if (id !== undefined && tabSearches.has(id)) {
-          // An unparseable frame cannot be attributed or safely filtered.
-          // Close this driver connection before any unfiltered bytes can escape.
-          await write(
-            process.stdout,
-            line({
-              jsonrpc: "2.0",
-              id,
-              error: {
-                code: -32603,
-                message: "Chrome tab inventory exceeded the readable response size.",
-              },
-            }),
-          );
-          stop();
-          return;
-        }
-        disableObserver();
+    for await (const part of link.read(connectionLost)) {
+      if (!part.inspect) {
+        // Too large to read, so nobody knows what is in it: none of it goes on.
+        if (part.overflow && turn) await settle(turn, "unreadable-answer");
+        continue;
       }
-      let message = part.inspect ? parsed(part.bytes) : undefined;
+      let message = parsed(part.bytes);
       // Always consume our late private reply, even after observation is disabled.
-      if (part.inspect && cursor.consumeResponse(message)) continue;
+      if (cursor.consumeResponse(message)) continue;
       let replaced: Buffer | undefined;
       const answer = record(message);
       if (reread && answer && answer.id === reread.privateId) {
@@ -1313,13 +1350,18 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
             privateId: `codeshell-reread-${++rereadSequence}`,
             first: answer,
           };
-          await write(child.stdin, line({ ...request, id: reread.privateId }));
+          await link.send(line({ ...request, id: reread.privateId }));
           continue;
         }
       }
       snapshots.observe(message);
       const response = record(message);
       const id = requestId(response?.id);
+      const ended = response && ("result" in response || "error" in response) ? turn : undefined;
+      if (ended) {
+        ended.answered = true;
+        clearTimeout(ended.timer);
+      }
       let bytes = replaced ?? part.bytes;
       // The object the model will see; `message` stays whole for the observer.
       let outgoing: unknown = message;
@@ -1401,32 +1443,23 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
         const facing = modelFacingResponse(outgoing, geometryPath, dedupeTree);
         if (facing) bytes = line(facing);
       }
-      await write(process.stdout, bytes);
-      if (response && ("result" in response || "error" in response) && response.id === turnId)
-        releaseTurn();
-      else if (completeTurn && response && ("result" in response || "error" in response)) {
+      // A client that gave its request up expects no answer to it.
+      const givenUp = !!ended && !calls.end(ended.id) && ended.id === id;
+      if (!givenUp) await write(process.stdout, bytes);
+      if (ended) {
         // A malformed request may receive a null-ID protocol error. Do not hold
         // later original bytes indefinitely for the advisory observer.
-        disableObserver();
+        if (ended.id !== id) disableObserver();
         releaseTurn();
       }
-      if (observing && part.inspect) {
-        const event = tracker.finish(message);
-        if (event && delivered.delete(event.id)) {
-          const finished = event;
-          enqueue(async () => {
-            // The final cursor read and the end stay ahead of the next start.
-            await cursor.finish(finished.id, finished.failed === true);
-            await channel.post(finished);
-          });
-        }
-      }
+      if (observing) finishEvent(message);
     }
   })();
   // A broken pipe must not leave a proxy client and capture activity alive.
   void incoming.catch(stop);
   void outgoing.catch(stop);
-  const exitCode = await exited;
+  const exitCode = await link.over;
+  calls.clear();
   cursor.close();
   windows.close();
   releaseTurn();

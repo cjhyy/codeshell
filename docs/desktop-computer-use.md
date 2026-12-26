@@ -46,6 +46,31 @@ character), `agent_display` and `kill_app` (`tool-not-offered`). A tool a
 future driver adds stays hidden until it is reviewed and added to the list, so
 nothing needs to name deprecated tools.
 
+### How a call ends
+
+Every call gets an answer. While it waits or runs, the proxy reports progress
+every five seconds to a caller that asked for it. A native worker gives a call up
+a minute after the last report, or after ten minutes in all.
+
+- **The user is working in the window.** Input for that window waits for a pause.
+  Only the Session it belongs to waits; its reads and other Sessions go on.
+- **Stop, cancel, timeout.** The stop shortcut, stopping the Session, withdrawing
+  the permission for the application, a cancelled request and the proxy's own
+  limit of 140 seconds all reach a call that the driver already has. The pinned
+  driver takes no cancel message on this connection, so the proxy closes the
+  connection as well: a batch ends with the step it is in. If the driver still
+  works on the call 1.5 seconds later, main restarts the driver, and calls of
+  other workers end as `connection-lost`. After a launch they end the wait for
+  the window: nothing more is opened or brought to the front.
+- **What the model hears.** `computer_call_interrupted` with the reason:
+  `user-stop`, `session-cancelled`, `permission-withdrawn`, `timed-out`,
+  `connection-lost` or `unreadable-answer` (more than 16 MB). Unless the call only
+  reads, it adds that the outcome is unknown and has to be verified first.
+  CodeShell never repeats an interrupted call.
+- **What the user hears.** The notification says that computer use has stopped
+  once no input is left with the driver. After a second without that, it says
+  that computer use is still stopping.
+
 ### Which application a call acts in
 
 Turning computer use on is consent for every application except the protected

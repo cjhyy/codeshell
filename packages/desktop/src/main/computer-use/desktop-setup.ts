@@ -8,6 +8,7 @@ import {
   type ProtectedAppAuthority,
 } from "./app-grants.js";
 import { globalShortcut, powerMonitor, type App } from "electron";
+import { nativeMenuLanguage } from "../native-menu-language.js";
 import { showSystemNotification } from "../system-notification.js";
 import { join } from "node:path";
 import { SettingsManager } from "@cjhyy/code-shell-core/extension";
@@ -50,6 +51,30 @@ import {
 } from "./computer-use-preferences.js";
 import { codeShellHome } from "@cjhyy/code-shell-core";
 import type { MimiCompanionRect } from "../../shared/mimi-companion.js";
+
+/** What the user reads after they stopped computer input. */
+const STOP_NOTICES = {
+  zh: {
+    stopping: {
+      title: "正在停止电脑操作",
+      body: "新的键盘和鼠标输入已经拦住，但正在做的这一步还没有停下。停下后会再告诉你。",
+    },
+    stopped: {
+      title: "已停止电脑操作",
+      body: "AI 不会再发送键盘或鼠标输入。在 Mimi 菜单或设置里点“继续”才会恢复。",
+    },
+  },
+  en: {
+    stopping: {
+      title: "Stopping computer use",
+      body: "New keyboard and mouse input is blocked, but the current step has not ended yet. You will hear when it has.",
+    },
+    stopped: {
+      title: "Computer use stopped",
+      body: "The AI sends no more keyboard or mouse input until you choose Resume in the Mimi menu or in settings.",
+    },
+  },
+};
 
 let companion: MimiCompanionHost | undefined;
 let control: ComputerUseControl | undefined;
@@ -105,7 +130,7 @@ function inputControl(current: DesktopInputControl | undefined) {
 /** Compose the opt-in daemon and its desktop-only setup authority after app readiness. */
 export async function initializeDesktopComputerUse(options: {
   confirmProtectedApp: ProtectedAppAuthority["confirm"];
-  app: Pick<App, "isPackaged" | "getAppPath" | "getPath" | "relaunch" | "quit">;
+  app: Pick<App, "isPackaged" | "getAppPath" | "getLocale" | "getPath" | "relaunch" | "quit">;
   ipcMain: ComputerUseSettingsDependencies["ipcMain"];
   isMainWindow: ComputerUseSettingsDependencies["isMainWindow"];
   openExternal: ComputerUsePermissionsOptions["openExternal"];
@@ -145,12 +170,8 @@ export async function initializeDesktopComputerUse(options: {
       // macOS accepts the same accelerator from every process; one instance claims it.
       lock: (namespace) => createStopShortcutLock({ file: stopShortcutLockFile(namespace) }),
     }),
-    notifyStopped: () => {
-      showSystemNotification({
-        title: "已停止电脑操作",
-        body: "AI 不会再发送键盘或鼠标输入。在 Mimi 菜单或设置里点“继续”才会恢复。",
-      });
-    },
+    notifyStopped: (state) =>
+      void showSystemNotification(STOP_NOTICES[nativeMenuLanguage(options.app.getLocale())][state]),
   });
   installBrowserInputControl(input);
   preferences ??= createComputerUsePreferences(
@@ -190,6 +211,7 @@ export async function initializeDesktopComputerUse(options: {
         appProfilesDir,
         executablePath: process.execPath,
         log: options.log,
+        replaceDriver: () => getCuaDriverHost()?.restart(),
       },
       input,
     ).catch((error) => {
