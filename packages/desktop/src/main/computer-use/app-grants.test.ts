@@ -7,6 +7,7 @@ import {
 } from "./app-grants.js";
 import { PROTECTED_APPS, type ProtectedAppId } from "../../shared/protected-apps.js";
 import { applicationTarget } from "./input-gate-policy.js";
+import { protectedAppApprovalRequest } from "./protected-app-confirmation.js";
 
 const target = { kind: "pid", value: "51" } as const;
 function fixture(identify?: () => Promise<void>) {
@@ -119,6 +120,28 @@ test("every protected application asks by default and stays closed without a yes
     await f.dispatch("a", bundle);
   }
   expect(f.asked.map(({ app }) => app)).toEqual(["com.apple.terminal", "codeshell", "codeshell"]);
+});
+
+test.each([
+  ["com.cmuxterm.app", "cmux"],
+  ["com.cmuxterm.app.debug", "cmux"],
+  ["com.cmuxterm.app.nightly", "cmux"],
+  ["com.cmuxterm.app.rc", "cmux"],
+  ["com.github.wez.wezterm", "WezTerm"],
+  ["co.zeit.hyper", "Hyper"],
+  ["org.tabby", "Tabby"],
+  ["com.raphaelamorim.rio", "Rio"],
+  ["dev.commandline.waveterm", "Wave"],
+  ["dev.warp.Warp-Preview", "Warp"],
+  ["dev.warp.WarpOss", "Warp"],
+  ["com.mitchellh.ghostty.debug", "Ghostty"],
+  ["net.kovidgoyal.kitty-quick-access", "kitty"],
+])("the terminal %s asks first, as %s", async (bundle, name) => {
+  const f = fixture();
+  f.app.bundle = bundle;
+  f.grants.begin("a");
+  expect(await f.dispatch("a", "1")).toBe("protected-app-denied");
+  expect(protectedAppApprovalRequest(f.asked[0]!).toolName).toBe(`Computer use: ${name}`);
 });
 
 test("once allows exactly one call; a session answer lasts across turns and ends with the session", async () => {

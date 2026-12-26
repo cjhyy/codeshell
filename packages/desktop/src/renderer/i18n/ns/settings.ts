@@ -5,7 +5,7 @@ export const settingsNs = {
       computerUse: {
         title: "电脑操作（试用）",
         description:
-          "启用后，模型可以直接读取和操控你的应用，不再逐个应用询问。终端、系统登录与授权窗口，以及 CodeShell 自己默认受保护，需要你确认或在下方允许；密码管理器也可以操控，其中显示或复制的内容可能会发送给模型服务商；你可以随时停止操控。",
+          "启用后，模型可以直接读取和操控你的应用，不再逐个应用询问。只有下方列出的应用（CodeShell 自己、系统登录与授权窗口、一些常见的终端）默认受保护，需要你确认或在下方允许。没有列出的应用都可以直接操控，包括带终端的代码编辑器；密码管理器也可以，其中显示或复制的内容可能会发送给模型服务商。你可以随时停止操控。",
         permissionOwner:
           "请为 CodeShell Computer Use 开启辅助功能和屏幕录制权限。此前授予 code-shell 的权限不会自动转移。",
         upgradeConsent:
@@ -66,7 +66,7 @@ export const settingsNs = {
         workYieldHint: "你在 Mimi 正在操作的窗口里打字或点击时，她先等你停手 2 秒再继续。",
         protectedTitle: "允许操控的受保护应用",
         protectedHint:
-          "默认全部关闭：AI 要操控时会先弹出确认卡片。打开后不再询问，改动立即生效；关掉后立即重新拦截。",
+          "只有这里列出的应用受保护，默认全部关闭：AI 要操控时会先弹出确认卡片。打开后不再询问，改动立即生效；关掉后立即重新拦截，正在进行的操作也会被结束。",
         protectedOpen: "已允许 {count} 个",
         inputTitle: "电脑输入控制",
         inputRunning:
@@ -1285,7 +1285,7 @@ export const settingsNs = {
       computerUse: {
         title: "Computer use (preview)",
         description:
-          "Once enabled, the model reads and controls your apps directly, with no per-app prompt. Terminals, system login and authorization prompts, and CodeShell itself are protected by default: you confirm each use or allow them below. Password managers can be, and what they show or copy may be sent to the model provider; you can stop control at any time.",
+          "Once enabled, the model reads and controls your apps directly, with no per-app prompt. Only the apps listed below are protected by default (CodeShell itself, system login and authorization prompts, and some common terminals): you confirm each use or allow them there. Any other app can be controlled directly, including code editors with a built-in terminal. So can password managers, and what they show or copy may be sent to the model provider. You can stop control at any time.",
         permissionOwner:
           "Grant Accessibility and Screen Recording to CodeShell Computer Use. Existing code-shell permissions do not transfer to this component.",
         upgradeConsent:
@@ -1352,7 +1352,7 @@ export const settingsNs = {
           "When you type or click in the window Mimi is working in, she waits until you stop for 2 seconds.",
         protectedTitle: "Protected apps the AI may control",
         protectedHint:
-          "All off by default: the AI asks you on a confirmation card first. Turn one on to stop asking. Changes apply immediately, and turning one off protects it again at once.",
+          "Only the apps listed here are protected. All off by default: the AI asks you on a confirmation card first. Turn one on to stop asking. Changes apply immediately: turning one off protects it again at once and ends what is under way in it.",
         protectedOpen: "{count} allowed",
         inputTitle: "Computer input control",
         inputRunning:

@@ -201,6 +201,15 @@ try {
       new Set(PROTECTED_APPS.map(({ id }) => id)),
       "Every protected application has its own switch",
     );
+    for (const name of ["cmux", "WezTerm", "Hyper", "Tabby", "Rio", "Wave"])
+      assert.ok(
+        switches().some((n) => textOf(n.parentNode) === name),
+        `${name} is listed`,
+      );
+    assert.ok(
+      textOf(container).includes("只有下方列出的应用"),
+      "The list is all that is protected",
+    );
     assert.ok(
       switches().every((n) => props(n)["aria-checked"] === false),
       "All off by default",

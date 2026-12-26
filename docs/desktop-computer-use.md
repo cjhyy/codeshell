@@ -78,14 +78,17 @@ computer use is off now and may be on again after a restart.
 ### Which application a call acts in
 
 Turning computer use on is consent for every application except the protected
-ones: terminals, system login and authorization dialogs, and CodeShell itself
-(`src/shared/protected-apps.ts`). Password managers are ordinary applications. Main checks each call for a live turn, that list, and one
-operation per application. The proxy finds the application from the call's
-`pid`. When a call names only an `element_token`, it adds the `pid` and
-`window_id` of the snapshot the token came from; a `pid` the model named is
-never rewritten, and the driver refuses a mismatch. Clipboard and whole-desktop
-reads belong to no application and need only the live turn. Clipboard text
-is returned as is, including what a password manager marked as confidential.
+ones: the terminals, system login and authorization dialogs and CodeShell itself
+that `src/shared/protected-apps.ts` lists. The nightly, preview and debug builds
+listed there count as the application they are a build of. Nothing else is
+protected, for example a password manager or a terminal inside an editor. Main
+checks each call for a live turn, that list, and one operation per application.
+The proxy finds the application from the call's `pid`. When a call names only an
+`element_token`, it adds the `pid` and `window_id` of the snapshot the token came
+from; a `pid` the model named is never rewritten, and the driver refuses a
+mismatch. Clipboard and whole-desktop reads belong to no application and need
+only the live turn. Clipboard text is returned as is, including what a password
+manager marked as confidential.
 
 Acting on the whole desktop (`scope: "desktop"` or a desktop `target`) belongs
 to no application, so it is refused, and the proxy takes that option out of the
