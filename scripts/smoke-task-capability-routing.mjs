@@ -29,6 +29,7 @@ const server = createServer((req, res) => {
 });
 async function respond(req, res) {
   let raw = "";
+  req.setEncoding("utf8"); // A character may arrive split between two chunks.
   for await (const part of req) {
     raw += part;
     assert.ok(raw.length < 2 * 1024 * 1024, "bounded fixture request");

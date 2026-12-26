@@ -16,7 +16,8 @@ export {
   parseMobileWorkSessionInput,
   type MobileSessionInputFields,
 } from "./mobile-remote/session-input-fields.js";
-export { isMobileImage } from "./mobile-remote/mobile-limits.js";
+export { isMobileImage, MOBILE_LARGE_UPLOADS } from "./mobile-remote/mobile-limits.js";
+export { mobileUploadErrorCode } from "./mobile-remote/mobile-upload-transfer.js";
 export * from "./mobile-remote/mobile-run-dispatch.js";
 export * from "./mobile-remote/mobile-static.js";
 export * from "./mobile-remote/mobile-upload-service.js";

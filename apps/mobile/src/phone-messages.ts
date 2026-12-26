@@ -126,6 +126,19 @@ const messages = {
   closeActions: ["关闭更多操作", "Close actions"],
   sendingMessage: ["正在发送…", "Sending…"],
   sendingFiles: ["正在发送附件…", "Sending attachments…"],
+  uploadingFiles: [
+    "正在上传附件 {percent}%（{sent} / {total} MB）",
+    "Uploading attachments {percent}% ({sent} / {total} MB)",
+  ],
+  uploadWaiting: [
+    "连接已断开，恢复后从 {percent}% 继续上传。",
+    "Connection lost. The upload continues from {percent}% once it is back.",
+  ],
+  uploadPaused: [
+    "上传已暂停，电脑上已有 {percent}%（{sent} / {total} MB）。再次发送即可继续。",
+    "Upload paused. The computer has {percent}% ({sent} / {total} MB). Send again to continue.",
+  ],
+  cancelUpload: ["取消上传", "Cancel upload"],
   oldSession: [
     "此旧会话仅供查看，请新建会话继续发送。",
     "This earlier session is read-only. Start a new session to send messages.",
@@ -525,6 +538,15 @@ const messages = {
   ],
   unsentMessage: ["未发送：{text}", "Not sent: {text}"],
   unsentFiles: ["{count} 个附件", "{count} attachments"],
+  unprovenMessage: [
+    "送达未确认，请先核对记录：{text}",
+    "Delivery unconfirmed. Check the history first: {text}",
+  ],
+  lostFiles: [
+    "{count} 个附件没有保存，请重新选择",
+    "Attachments not kept: {count}. Choose them again.",
+  ],
+  dropLostFiles: ["不带附件", "Continue without"],
   restoreUnsent: ["放回输入框", "Put back"],
   discardUnsent: ["丢弃这条未发送的消息", "Discard this unsent message"],
   verifyDelivery: ["核对送达记录", "Verify delivery"],
@@ -596,11 +618,11 @@ const messages = {
     "The image is still larger than 10 MB after compression. Choose another one.",
   ],
   cannotReadAttachment: ["无法读取所选附件。", "Could not read the selected attachment."],
-  fileSize: ["文件不可用或超过 20 MiB。", "File unavailable or larger than 20 MiB."],
+  fileSize: ["文件不可用或超过 {size} MB。", "File unavailable or larger than {size} MB."],
   attachmentSlots: ["还可添加 {count} 个附件。", "Remaining attachment slots: {count}."],
   attachmentLimit: [
-    "每条消息最多添加 4 个附件，合计 20 MiB。发送或等待回执时请稍候。",
-    "A message can include up to 4 attachments totaling 20 MiB. Wait while sending or verifying delivery.",
+    "每条消息最多添加 4 个附件，合计 {size} MB。发送或等待回执时请稍候。",
+    "A message can include up to 4 attachments totaling {size} MB. Wait while sending or verifying delivery.",
   ],
   demoPath: ["/demo/春日书会", "/demo/Spring Book Club"],
   demoNotes: ["整理读书会手记", "Write book club notes"],

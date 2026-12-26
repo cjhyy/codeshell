@@ -61,7 +61,8 @@ export function useHubQueue({ link, sessionId, online, busy, active, mounted, dr
       const saved = drafts.take(sessionId);
       sync(sessionId);
       const scope = captureApiScope();
-      void queue.enqueue(sessionId, key, text, hubInput(text, saved.draft.files, modelTraceSource)).catch(() => {
+      void queue.prepare(sessionId, key, text, hubInput(text, saved.draft.files, modelTraceSource))
+        .then(post => post?.()).catch(() => {
         if (!mounted() || !currentInputScope(scope)) return;
         drafts.restore(saved);
         sync(sessionId);

@@ -19,6 +19,25 @@ export type MimiCompanionAction =
   | "complete"
   | "error";
 
+/** What a user can ask the character itself to do. Every character has its own
+ * way of doing each of them. */
+export const MIMI_PERFORMANCES = [
+  "dribble",
+  "shoot",
+  "kick",
+  "dance",
+  "run",
+  "wave",
+  "cheer",
+  "think",
+  "sleep",
+] as const;
+export type MimiPerformance = (typeof MIMI_PERFORMANCES)[number];
+
+export function isMimiPerformance(value: unknown): value is MimiPerformance {
+  return (MIMI_PERFORMANCES as readonly unknown[]).includes(value);
+}
+
 /** Where the character stands relative to the window it is working in. */
 export type MimiCompanionPerch =
   | "title-bar"
@@ -52,8 +71,9 @@ export type MimiCompanionRefusal =
   | "turn-ended"
   | "app-busy"
   | "app-unidentified"
-  | "app-protected"
-  | "approval-pending"
+  | "protected-app-denied"
+  | "protected-app-timed-out"
+  | "protected-app-unanswered"
   | "user-in-target";
 
 /** The work's situation as the character should show it. Content-free. */
@@ -89,6 +109,16 @@ export interface MimiCompanionSettings {
   error?: string;
 }
 
+/** How long a batch step has. The input itself never waits for any of it. */
+export interface MimiStepTempo {
+  /** Be at the step after this. Absent: walk there as usual. */
+  arriveMs?: number;
+  /** From being there to touching the control. */
+  contactMs: number;
+  /** All the time there is at this step. Absent: nothing follows it. */
+  performMs?: number;
+}
+
 export interface MimiCompanionState {
   enabled: boolean;
   visible: boolean;
@@ -103,6 +133,10 @@ export interface MimiCompanionState {
   avoidInput?: boolean;
   pinned?: boolean;
   target?: { x: number; y: number };
+  /** Where the batch under way goes next. */
+  next?: { x: number; y: number };
+  /** Changes with every read of a window or the screen. */
+  glance?: string;
   perch?: MimiCompanionPerch;
   /** Mimi was dropped on this app's window: offer to look at it in the chat. */
   handoff?: { app: string };
@@ -111,14 +145,16 @@ export interface MimiCompanionState {
   activity: {
     id: string;
     action: MimiCompanionAction;
+    /** Part of a show the user asked for, not of any work. */
+    act?: MimiPerformance;
     clickVariant?: MimiClickVariant;
-    /** Whole-field replacement at an observed text control. */
-    valueWrite?: true;
     scrollDirection?: MimiScrollDirection;
     /** Requested duration of the dispatched pixel drag, in milliseconds. */
     dragDurationMs?: number;
     /** The driver reported the click or edit failed. */
     failed?: true;
+    /** A batch step has its place in the batch's pace, in milliseconds. */
+    tempo?: MimiStepTempo;
     phase: "start" | "end";
     startedAt: number;
   };

@@ -39,7 +39,9 @@ export function bindRemoteServices(
     (method, input, signal) => {
       if (method.startsWith("rooms/") && roomSources)
         return roomService().run(method, input, signal);
-      if (method === "cloud/shutdown") return account.close();
+      if (method === "cloud/shutdown")
+        // Both rotated grants must be on disk before quitting; a failure offers a retry.
+        return Promise.all([account.close(), mobile.controller.savePendingGrant()]).then(() => {});
       if (method === "cloud/account") return account.run(input, signal);
       if (method.startsWith("devices/")) return devices.run(method, input, signal);
       if (method.startsWith("projects/")) return projects.run(method, input, signal);
@@ -48,8 +50,7 @@ export function bindRemoteServices(
     () => {
       closeRooms();
       devices.close();
-      void account.close();
-      void Promise.allSettled([mobile.close(), projects.close()]);
+      void Promise.allSettled([account.close(), mobile.close(), projects.close()]);
     },
     (method, raw) => {
       if (method.startsWith("rooms/")) rooms?.notice(method, raw);

@@ -1228,6 +1228,42 @@ test.each(["empty", "different row"])(
   },
 );
 
+test.each([
+  { code: -32000, data: { delivery: "not_sent" }, restored: true },
+  { code: -32602, data: undefined, restored: true },
+  { code: -32000, data: undefined, restored: false },
+  { code: -32603, data: undefined, restored: false },
+])("only a proven Hub refusal gives the message back ($code, $data)", async (c) => {
+  environment();
+  const submitted: SocketRequest[] = [];
+  globalThis.fetch = (async () => Response.json({ sessions: [] })) as unknown as typeof fetch;
+  Socket.respond = (request) => {
+    const { id, method, params } = request;
+    if (method === hubSubmit) {
+      submitted.push(request);
+      return { id, error: { code: c.code, message: "refused", data: c.data } };
+    }
+    if (method === hubReceipt) return { id, result: { ...params, status: "missing" } };
+    return hubInputResponse(request);
+  };
+  const hook = await renderHook(() => useHubController({ hub: true }));
+  cleanups.push(() => hook.unmount());
+  const socket = Socket.instances[0]!;
+  await act(async () => {
+    socket.readyState = 1;
+    socket.onopen?.();
+    await flushMicrotasks();
+  });
+  await act(async () => hook.result.current.setDraft("original input"));
+  await act(async () => {
+    expect(hook.result.current.send()).toBe(true);
+    await flushMicrotasks();
+  });
+  expect(hook.result.current.uncertain).toBe(!c.restored);
+  expect(hook.result.current.draft).toBe(c.restored ? "original input" : "");
+  expect(submitted).toHaveLength(1);
+});
+
 test("the Hub workbench reconnects by exact input receipt and never resends an unresolved draft", async () => {
   environment();
   const submitted: SocketRequest[] = [];

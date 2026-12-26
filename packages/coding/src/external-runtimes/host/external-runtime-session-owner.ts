@@ -216,7 +216,7 @@ export abstract class ExternalRuntimeSessionOwner {
     callerWebContentsId?: number,
     required?: { modelKey: string; permissionMode: string },
   ): boolean {
-    this.assertOwner(sessionId, callerWebContentsId);
+    this.assertWindow(callerWebContentsId);
     const entry = this.sessions.get(sessionId);
     return (
       !!entry &&
@@ -231,13 +231,13 @@ export abstract class ExternalRuntimeSessionOwner {
   }
 
   getGoal(sessionId: string, callerWebContentsId?: number) {
-    this.assertOwner(sessionId, callerWebContentsId);
+    this.assertWindow(callerWebContentsId);
     return this.goals.get(sessionId);
   }
 
   async updateGoal(sessionId: string, patch: ExternalGoalUpdate, callerWebContentsId?: number) {
     this.deps.captureHistoryWrite(sessionId);
-    this.assertOwner(sessionId, callerWebContentsId);
+    this.assertWindow(callerWebContentsId);
     const entry = this.sessions.get(sessionId);
     if (patch.paused === false && !this.canResumeGoal(sessionId, callerWebContentsId)) {
       throw new Error("Resume requires the owning external runtime to be started first");
@@ -266,7 +266,7 @@ export abstract class ExternalRuntimeSessionOwner {
       const expected = { goalId: result.goalId!, revision: result.revision! };
       void this.send(
         sessionId,
-        { text: "继续执行已保存的目标。", injected: true },
+        { text: this.goals.resumeTask(sessionId), injected: true },
         callerWebContentsId,
         expected,
       ).catch((error) => {
@@ -291,7 +291,7 @@ export abstract class ExternalRuntimeSessionOwner {
     callerWebContentsId?: number,
   ) {
     this.deps.captureHistoryWrite(sessionId);
-    this.assertOwner(sessionId, callerWebContentsId);
+    this.assertWindow(callerWebContentsId);
     const run = this.goals.running(sessionId);
     const result = this.goals.delete(sessionId, expected);
     if (result.cleared && run) {
@@ -306,7 +306,7 @@ export abstract class ExternalRuntimeSessionOwner {
 
   extendGoal(sessionId: string, extension: ExternalGoalExtension, callerWebContentsId?: number) {
     this.deps.captureHistoryWrite(sessionId);
-    this.assertOwner(sessionId, callerWebContentsId);
+    this.assertWindow(callerWebContentsId);
     return this.goals.extend(sessionId, extension);
   }
 
@@ -319,7 +319,7 @@ export abstract class ExternalRuntimeSessionOwner {
   isCompatible(request: ExternalRuntimeStartRequest): boolean {
     if (this.ownerClosed(request)) return false;
     const ownerId = request.ownerWebContentsId;
-    this.assertOwner(request.sessionId, ownerId);
+    this.assertWindow(ownerId);
     const entry = this.sessions.get(request.sessionId);
     return (
       entry !== undefined &&
@@ -347,6 +347,13 @@ export abstract class ExternalRuntimeSessionOwner {
     return id !== undefined && this.deps.ownerAlive?.(id) === false;
   }
 
+  /** Any window may act on a Session it can see; the Host checks that. A closed one may not. */
+  protected assertWindow(callerWebContentsId?: number): void {
+    if (callerWebContentsId !== undefined && this.deps.ownerAlive?.(callerWebContentsId) === false)
+      throw new Error("external runtime owner window is closed");
+  }
+
+  /** Moving its workspace or repairing its record stays with the window running it. */
   protected assertOwner(sessionId: string, callerWebContentsId?: number): void {
     if (callerWebContentsId === undefined) return; // trusted main-process caller
     const entry = this.sessions.get(sessionId) ?? this.retainedBackgroundOwners.get(sessionId);
@@ -518,6 +525,7 @@ export abstract class ExternalRuntimeSessionOwner {
       firstError ??= error;
     }
     if (!preserveBackgroundWork) {
+      this.goals.releaseWait(sessionId);
       this.retainedBackgroundOwners.delete(sessionId);
       this.views.publish(sessionId);
       this.backgroundWakePaused.delete(sessionId);

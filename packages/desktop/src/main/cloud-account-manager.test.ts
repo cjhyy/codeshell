@@ -1149,20 +1149,17 @@ test("relay cleanup failure cannot skip root-session revocation or leave sign-in
   expect(login.requests).toHaveLength(0);
 });
 
-test("refresh persistence and relay cleanup failures still revoke the rotated root grant", async () => {
+test("a failed refresh write neither signs out, retires the relay nor revokes the rotated grant", async () => {
   const old = grant({ accessTokenExpiresAt: Date.now() + 1000 });
   const next = grant({ account: old.account, sessionId: old.sessionId });
   const ctx = setup(old, async (req) => (req.path.endsWith("refresh") ? next : {}));
   ctx.failSave();
-  ctx.failRetire();
-  await expect(ctx.manager.getCredential(origin)).rejects.toThrow("relay store");
-  expect(ctx.manager.status().state).toBe("storage-error");
+  expect(await ctx.manager.getCredential(origin)).toBe(next.accessToken);
+  expect(ctx.manager.status().state).toBe("signed-in");
   expect(ctx.writes()).toBe(1);
-  expect(ctx.retired).toEqual([{ origin, accountId: old.account.id }]);
-  expect(ctx.requests.filter((req) => req.path.endsWith("logout")).map((req) => req.token)).toEqual(
-    [next.accessToken],
-  );
-  await expect(ctx.manager.getCredential(origin)).rejects.toThrow("登录");
+  expect(ctx.retired).toEqual([]);
+  expect(ctx.requests.filter((req) => req.path.endsWith("logout"))).toEqual([]);
+  await ctx.manager.logout();
 });
 
 test("profile edits keep the same session, persist the normalized nickname, and expose no server fields", async () => {

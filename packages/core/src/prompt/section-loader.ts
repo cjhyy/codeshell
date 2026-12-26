@@ -12,13 +12,19 @@ function readSectionFile(name: string): string {
   return readFileSync(new URL(`./sections/${name}.md`, import.meta.url), "utf-8");
 }
 
+// Shared navigation, trust boundaries and manual handoff are independent
+// of the Session's approval policy.
 const controlSurfaces = readSectionFile("control-surfaces").trim();
+const fullAccessControls = [
+  controlSurfaces,
+  "Full access is active. Carry out the user's authorized website and app tasks directly, without requesting a separate operation approval.",
+].join("\n\n");
 
 const BUILTIN_SECTIONS: Record<string, string> = {
   "harness-base": readSectionFile("harness-base"),
   base: readSectionFile("base"),
   orchestration: readSectionFile("orchestration"),
-  "control-surfaces": controlSurfaces,
+  "control-surfaces": [controlSurfaces, readSectionFile("control-approval").trim()].join("\n\n"),
   // Presets list "control-surfaces" separately so it is not dropped with the
   // built-in browser: computer control and the confirmation rules also apply to
   // the user's own apps when the built-in browser is off.
@@ -31,10 +37,15 @@ const BUILTIN_SECTIONS: Record<string, string> = {
  * Read a named prompt section. Returns the trimmed markdown content.
  * Contributed (module) sections win over built-ins; throws on unknown names.
  */
-export function loadSection(name: string, sections?: Readonly<Record<string, string>>): string {
+export function loadSection(
+  name: string,
+  sections?: Readonly<Record<string, string>>,
+  options?: { fullAccess?: boolean },
+): string {
   const contributed = sections?.[name];
   if (contributed !== undefined) return contributed.trim();
 
+  if (options?.fullAccess && name === "control-surfaces") return fullAccessControls;
   const builtin = BUILTIN_SECTIONS[name];
   if (builtin !== undefined) return builtin.trim();
 

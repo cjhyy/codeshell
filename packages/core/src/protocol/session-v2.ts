@@ -97,6 +97,8 @@ export const sessionDraftConflict = -32025;
 export const sessionUpgradeRequired = -32020;
 export const sessionDirectoryChanged = -32021;
 export const sessionAccessRevoked = -32010;
+/** The computer has too little free disk space for the requested phone uploads. */
+export const mobileUploadNoSpace = -32026;
 /** Host-private workspace for ordinary Sessions explicitly created without a project. */
 export const unassignedSessionProject = "session-v2:unassigned";
 
@@ -148,7 +150,10 @@ export const mobileActivity = z.strictObject({
     .optional(),
 });
 export type MobileActivity = z.infer<typeof mobileActivity>;
-export type MobileSessionReadReply = { result: unknown } | { error: { code: number; message: string } };
+/** `data.delivery` is "not_sent" only when the Host proved that it registered nothing for this input. */
+export type MobileSessionReadReply =
+  | { result: unknown }
+  | { error: { code: number; message: string; data?: unknown } };
 
 const id = z.string().min(1).max(256);
 const sessionId = z.string().regex(/^(?!.*\.\.)[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}$/);
@@ -218,6 +223,8 @@ export const mobileInputAttachmentBatch = {
   params: inputKey.extend({
     modelKey: z.string().min(1).max(512).optional(),
     nativeConnectionId: z.string().min(1).max(512).optional(),
+    /** Only sent after the Host advertised `largeUploads`. */
+    resumable: z.literal(true).optional(),
     uploads: z
       .array(
         z.strictObject({
@@ -237,6 +244,8 @@ export const mobileInputAttachmentBatch = {
         uploadId: z.string().regex(/^[A-Za-z0-9_-]{32}$/),
         putUrl: z.string().regex(/^\/api\/mobile\/uploads\/[A-Za-z0-9_-]{32}$/),
         expiresAt: revision,
+        /** Confirmed bytes of an earlier attempt. Present only for `resumable` requests. */
+        receivedBytes: revision.optional(),
       }),
     )
     .max(4),

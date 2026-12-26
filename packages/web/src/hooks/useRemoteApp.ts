@@ -47,6 +47,7 @@ import type {
   ApprovalPathScope,
   MobileAttachmentSummary,
   CcApprovalDecision,
+  MobileLargeUploads,
 } from "@cjhyy/code-shell-core";
 import {
   QueuedLocalMessages,
@@ -71,6 +72,7 @@ import { SentRoomApprovals, useRoomAttention } from "./roomAttention.js";
 import { RoomBrowserModel, useRoomBrowser, useRoomListRequest } from "./useRoomBrowser.js";
 import { useRemoteSubagents, useSubagentNavigation } from "./useRemoteSubagents.js";
 import { type MobileUploadTicket } from "../lib/mobileAttachments.js";
+import { readLargeUploads } from "./mobileResumableUpload.js";
 import {
   isStandaloneRoomEvent,
   clearUnreadSession,
@@ -80,7 +82,7 @@ import {
   approvalRouteKey,
   type ApprovalRoute,
 } from "./remoteAppSync.js";
-import { remotePlatform } from "../lib/platform.js";
+import { newRequestId, remotePlatform } from "../lib/platform.js";
 
 export type { PendingApproval } from "./pendingApproval.js";
 export type {
@@ -133,6 +135,8 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   const [nativeModelSelection, setNativeModelSelection] = useState(false);
   const fileAttachmentsRef = useRef(false);
   const nativeModelSelectionRef = useRef(false);
+  const [largeUploads, setLargeUploads] = useState<MobileLargeUploads>();
+  const largeUploadsRef = useRef<MobileLargeUploads>(undefined);
   const [ccRoomModelSelection, setCcRoomModelSelection] = useState(false);
   const ccRoomModelSelectionRef = useRef(false);
   const [roomRecovery] = useState(() => new RoomRecovery());
@@ -350,6 +354,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       metadata: MobileAttachmentSummary,
       expectedGeneration: number,
       roomInput?: { roomId: string; sessionId?: string; inputId: string },
+      resumable?: true,
     ): Promise<MobileUploadTicket> => {
       return new Promise((resolve, reject) => {
         if (!sendRef.current) {
@@ -373,7 +378,12 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
         });
         if (
           !sendRef.current(
-            { type: "attachment.upload.begin", ...metadata, ...(roomInput && { roomInput }) },
+            {
+              type: "attachment.upload.begin",
+              ...metadata,
+              ...(roomInput && { roomInput }),
+              ...(resumable && { resumable }),
+            },
             expectedGeneration,
           )
         ) {
@@ -420,8 +430,11 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     [],
   );
 
-  useEffect(
-    () => () => {
+  const closedRef = useRef(false);
+  useEffect(() => {
+    closedRef.current = false;
+    return () => {
+      closedRef.current = true;
       clearTimeout(pendingCreateRef.current?.timer);
       pendingCreateRef.current = null;
       for (const upload of uploadAbortsRef.current)
@@ -439,9 +452,8 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       messageAckWaitersRef.current.clear();
       preparedMessagesRef.current.clear();
       roomRecovery.close();
-    },
-    [roomRecovery],
-  );
+    };
+  }, [roomRecovery]);
   /** Which session id the chat view is bound to (for filtering live stream). */
   const boundSessionRef = useRef<string | undefined>(undefined);
   const ccHistorySessionRef = useRef<string | undefined>(undefined);
@@ -837,6 +849,8 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
         unsentCreatedSessionRef.current = null;
         setComposerGeneration(event.capabilities?.composer === 1 ? generation : undefined);
         fileAttachmentsRef.current = event.capabilities?.fileAttachments === 1;
+        largeUploadsRef.current = readLargeUploads(event.capabilities?.largeUploads);
+        setLargeUploads(largeUploadsRef.current);
         nativeModelSelectionRef.current = event.capabilities?.nativeModelSelection === 1;
         setNativeModelSelection(nativeModelSelectionRef.current);
         ccRoomModelSelectionRef.current = event.capabilities?.ccRoomModelSelection === 1;
@@ -988,7 +1002,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
           if (!waiter) break;
           uploadWaitersRef.current.delete(event.clientId);
           clearTimeout(waiter.timer);
-          waiter.reject(new Error(event.message));
+          waiter.reject(Object.assign(new Error(event.message), { code: event.code }));
           break;
         }
         case "session-v2/rooms/accepted": {
@@ -1581,9 +1595,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       } else observeOriginalRegistration(source.sessionId);
       return;
     }
-    const clientRequestId =
-      globalThis.crypto?.randomUUID?.() ??
-      `mobile-replace-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const clientRequestId = newRequestId();
     const permissionMode = permissionModeRef.current;
     const request = sessionCreateEvent(clientRequestId, source.target, permissionMode);
     pendingCreateRef.current = {
@@ -1629,6 +1641,8 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     if (socketOnlineRef.current) return;
     setComposerGeneration(undefined);
     fileAttachmentsRef.current = false;
+    largeUploadsRef.current = undefined;
+    setLargeUploads(undefined);
     nativeModelSelectionRef.current = false;
     setNativeModelSelection(false);
     creationPermissionEchoRef.current = null;
@@ -1735,9 +1749,11 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
         const generation = connectionGenerationRef.current;
         const revision = conversationRevisionRef.current;
         const authority = sessionReads.authorityKey();
-        const receipt = await sessionReads.recoverInput(id, inputId);
+        const receipt = await sessionReads.checkInput(id, inputId);
         if (
           !receipt ||
+          // Listed in the queue, whose row now shows it. No runtime has taken it yet.
+          receipt === "queued" ||
           !authority ||
           authority !== sessionReads.authorityKey() ||
           generation !== connectionGenerationRef.current ||
@@ -1767,7 +1783,9 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     workRead.selection.sessionId === activeSessionId ? activeSessionId : undefined;
   const workQueue = useSessionQueue(sessionReads.queueClient, workId,
     workSelectionRunning(workRead.selection, workId) || !workRead.selection?.session ||
-      workRead.selection.session.status?.runState === "unknown" || socket.status !== "online",
+      workRead.selection.session.status?.runState === "unknown" || socket.status !== "online" ||
+      // A claim made before this socket shows the Session could not be delivered.
+      (!!workId && !sessionReads.isBound(workId)),
     async entry => {
       if (!workId || !entry.payload || boundSessionRef.current !== workId) return "unconfirmed";
       const scope = await sessionReads.inputScope(workId);
@@ -1798,6 +1816,9 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
             changing: changingComposer.current,
             files: fileAttachmentsRef.current,
             nativeModels: nativeModelSelectionRef.current,
+            online: socketOnlineRef.current,
+            closed: closedRef.current,
+            largeUploads: largeUploadsRef.current,
             mode: permissionModeRef.current,
           }),
           finishCreation: () => {
@@ -1817,12 +1838,14 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
             const queue = workQueueRef.current;
             const snapshot = queue.state;
             if (!workSelectionRunning(sessionReads.getSnapshot().selection, id) &&
-                !(snapshot?.sessionId === id && (snapshot.paused || snapshot.items.some(i => i.status !== "rejected")))) return false;
-            return queue.enqueue(id, key, text, payload, resend);
+                !(snapshot?.sessionId === id && (snapshot.paused || snapshot.items.some(i => i.status !== "rejected")))) return;
+            return queue.prepare(id, key, text, payload, resend);
           },
           socket,
           setNotice,
           beginMobileUpload,
+          selectSession: (sessionId, generation) =>
+            void sendRef.current?.({ type: "session.select", sessionId }, generation),
           waitForMessageAck,
           settleMessageAck,
         },
@@ -2059,9 +2082,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       name?: string,
       defaultMode?: PermissionMode | "desktop",
     ) => {
-      const clientRequestId =
-        globalThis.crypto?.randomUUID?.() ??
-        `mobile-create-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      const clientRequestId = newRequestId();
       const stableTarget = target === null ? { projectId: null } : target;
       if (!stableTarget || typeof stableTarget === "string") {
         notifyLocal(setNotice, "mobile.notice.chooseWorkspace");
@@ -2473,6 +2494,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     permissionMode,
     runtimeModels,
     nativeModelSelection,
+    largeUploads,
     runtimeModelsLoading,
     runtimeModelsError,
     refreshRuntimeModels,

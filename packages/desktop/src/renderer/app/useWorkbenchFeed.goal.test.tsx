@@ -181,6 +181,13 @@ test("a Goal whose last turn was cut off asks once to continue; every other stat
   await h.sendStatus({ ...active, revision: active.revision + 1 });
   expect(h.interrupted).toEqual([{ sessionId: A, goalId: "cut-goal", revision: active.revision }]);
   cleanupWorkbench();
+  // Its last turn ended normally: it was parked on background work the exit took away.
+  const parked = await mount(completed());
+  await parked.sendStatus({ ...active, goalId: "parked-goal", interrupted: true });
+  expect(parked.interrupted).toEqual([
+    { sessionId: A, goalId: "parked-goal", revision: active.revision },
+  ]);
+  cleanupWorkbench();
   for (const [frames, goal] of [
     [cut, { ...active, goalId: "paused", paused: true, pauseReason: "user_stop" }],
     [cut, { ...active, goalId: "asking", waitingForUser: "Which?" }],

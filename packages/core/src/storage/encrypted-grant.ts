@@ -78,7 +78,12 @@ class GrantFile<T> {
     }
   }
   decode(json: string): T {
-    const grant: unknown = JSON.parse(json);
+    let grant: unknown;
+    try {
+      grant = JSON.parse(json);
+    } catch {
+      // A parser error quotes its input, which here is the decrypted grant.
+    }
     if (!this.valid(grant)) throw new Error("授权登记损坏，请重新登录。");
     return grant;
   }

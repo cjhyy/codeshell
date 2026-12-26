@@ -5,7 +5,10 @@ import {
   type ExternalRunAutoApproves,
   type ExternalRunProof,
 } from "./external-runtime-host-contracts.js";
-import { assertExternalPermissionCeiling } from "./external-runtime-permission-ceiling.js";
+import {
+  assertExternalPermissionCeiling,
+  ceilingPermissionMode,
+} from "./external-runtime-permission-ceiling.js";
 import { externalApprovalCeiling } from "./external-runtime-profile.js";
 
 const providerOrigin = new AsyncLocalStorage<symbol>();
@@ -103,7 +106,7 @@ export function externalApprovalCapture(
           },
           profileName,
         );
-        assertExternalPermissionCeiling(authority.permissionMode, ceiling);
+        assertExternalPermissionCeiling(ceilingPermissionMode(authority), ceiling);
         return {
           sessionId: authority.sessionId,
           runId: liveRunId,

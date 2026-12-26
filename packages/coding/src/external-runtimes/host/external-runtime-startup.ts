@@ -15,6 +15,7 @@ import {
   readExternalRuntimeProfileOverrides,
   requestedExternalRuntimeProfile,
 } from "./external-runtime-profile.js";
+import { ceilingPermissionMode } from "./external-runtime-permission-ceiling.js";
 import { requestedProfileChoice } from "./external-runtime-profile-choice.js";
 import { ExternalRunEnvelope } from "./external-runtime-run-envelope.js";
 import { dlog } from "./log.js";
@@ -156,7 +157,7 @@ export abstract class ExternalRuntimeStartup extends ExternalRuntimeSessionOwner
     const { turnInput } = normalizeExternalSubmission(input);
     if (!turnInput.clientMessageId) return undefined;
     await this.authorizeStart(request.startAuthority);
-    this.assertOwner(sessionId, ownerWebContentsId);
+    this.assertWindow(ownerWebContentsId);
     this.workspaceMutations.assertAvailable(sessionId);
     if (!this.isEnabled() || this.ownerClosed(request))
       throw new Error("External runtime authority is unavailable");
@@ -276,7 +277,7 @@ export abstract class ExternalRuntimeStartup extends ExternalRuntimeSessionOwner
       throw new Error(`external runtime owner window is closed: ${request.sessionId}`);
     }
     const ownerId = request.ownerWebContentsId;
-    this.assertOwner(request.sessionId, ownerId);
+    this.assertWindow(ownerId);
     const entry = this.sessions.get(request.sessionId);
     // A faulted runtime is never reused: the caller has already been told its
     // turn failed and dropped its own binding expecting the next start to
@@ -345,7 +346,7 @@ export abstract class ExternalRuntimeStartup extends ExternalRuntimeSessionOwner
     }
 
     const ownerId = request.ownerWebContentsId;
-    this.assertOwner(request.sessionId, ownerId);
+    this.assertWindow(ownerId);
 
     let authority: ExternalRuntimeAuthority;
     try {
@@ -528,7 +529,7 @@ export abstract class ExternalRuntimeStartup extends ExternalRuntimeSessionOwner
       cwd: authority.mainRoot,
       requested: requestedProfileChoice(request),
       expectedBasis: target.profileBasis,
-      permissionMode: request.permissionMode,
+      permissionMode: ceilingPermissionMode(request),
     });
     const memoryIndex =
       projectTrusted &&
@@ -544,6 +545,7 @@ export abstract class ExternalRuntimeStartup extends ExternalRuntimeSessionOwner
             .catch(() => null)
         : null;
     const developerInstructions = composeExternalRuntimeInstructions({
+      fullAccess,
       runtime: descriptor,
       tools: exposure.toolNames,
       mimiInstructions: this.deps.mimi?.work.instructions(mimiTools),

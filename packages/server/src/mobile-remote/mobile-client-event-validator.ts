@@ -111,7 +111,8 @@ export function parseMobileClientEvent(value: unknown): MobileClientEvent | unde
       valid =
         boundedString(event.clientId, MAX_ID_LENGTH) &&
         boundedString(event.name, MAX_NAME_LENGTH) &&
-        validMobileUpload(event.mime, event.size) &&
+        (event.resumable === undefined || event.resumable === true) &&
+        validMobileUpload(event.mime, event.size, event.resumable) &&
         (event.roomInput === undefined ||
           (isRecord(event.roomInput) &&
             Object.keys(event.roomInput).every((k) =>

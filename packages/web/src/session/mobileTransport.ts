@@ -211,12 +211,17 @@ export class MobileSessionPort implements SessionTransport {
         keys.length !== 1 ||
         !error ||
         typeof error !== "object" ||
-        Object.keys(error).some((key) => key !== "code" && key !== "message") ||
+        Object.keys(error).some((key) => !["code", "message", "data"].includes(key)) ||
         !integer(error.code) ||
         typeof error.message !== "string"
       )
         throw malformed();
-      throw Object.assign(new Error(error.message), { code: error.code });
+      throw Object.assign(new Error(error.message), {
+        code: error.code,
+        ...((error.data as { delivery?: unknown } | undefined)?.delivery === "not_sent" && {
+          delivery: "not_sent",
+        }),
+      });
     }
     if (!("result" in event) || keys.some((key) => key !== "result")) throw malformed();
     const parsed = schema(method).result.safeParse(event.result);

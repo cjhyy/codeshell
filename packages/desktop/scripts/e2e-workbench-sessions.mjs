@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdir, writeFile, readFile } from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile, readFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { prepareConfinedElectronFixture } from "./confined-electron-fixture.mjs";
 import { registerFixtureSessions, seedFixtureProjects } from "./workbench-directory-fixture.mjs";
@@ -19,8 +20,10 @@ import {
 
 assert.equal(process.env.NODE_ENV, "test", "Use run-isolated-node-smoke.mjs");
 const appDir = join(import.meta.dirname, "..");
-assert.ok(process.argv[2], "Supply a new evidence directory");
-const evidence = resolve(process.argv[2]);
+// Optional arguments: a new evidence directory, then one of the orders listed at the end.
+const evidence = process.argv[2]
+  ? resolve(process.argv[2])
+  : join(await mkdtemp(join(tmpdir(), "codeshell-workbench-sessions-")), "evidence");
 await mkdir(evidence);
 const submit = "session-v2/sessions/submitInput",
   lookup = "session-v2/sessions/getInputReceipt";

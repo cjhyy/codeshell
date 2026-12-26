@@ -137,6 +137,7 @@ export {
   type ExternalRuntimeTurnOutcome,
 } from "./external-runtime-receipt.js";
 export {
+  EXTERNAL_RUNTIME_GOAL_QUESTION_OPEN,
   EXTERNAL_RUNTIME_TARGET_CHANGED,
   externalRendererMethods,
   externalRuntimeRpcRoute,
@@ -154,7 +155,10 @@ export {
 } from "./external-runtime-service-deps.js";
 export { openExternalRuntimeSession } from "./external-runtime-session-setup.js";
 export { createExternalRuntimeSourceContext } from "./external-runtime-source-context.js";
-export { type ExternalRuntimeStartRequest } from "./external-runtime-start-request.js";
+export {
+  externalPermissionMode,
+  type ExternalRuntimeStartRequest,
+} from "./external-runtime-start-request.js";
 export { EXTERNAL_RUNTIME_CONFIGURATION_LOCKED } from "./external-runtime-startup.js";
 export { ExternalRuntimeSessionRecorder } from "./external-runtime-state.js";
 export {

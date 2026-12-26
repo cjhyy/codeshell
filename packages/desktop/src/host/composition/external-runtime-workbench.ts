@@ -6,7 +6,7 @@ import {
   type ExternalRendererMethod,
 } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { InvalidParams, type DesktopHostMethod } from "../../main/desktop-host/server.js";
-import type { HostRequestContext } from "../../main/desktop-host/authority.js";
+import { HostRevokedError, type HostRequestContext } from "../../main/desktop-host/authority.js";
 import type { ExternalWorkbenchRequest } from "../../main/desktop-host/ingress-wire.js";
 
 export function externalRuntimeWorkbench(
@@ -17,12 +17,13 @@ export function externalRuntimeWorkbench(
     ctx: HostRequestContext,
   ) => Promise<unknown>,
   commands = new SessionCommandQueue(),
+  visible: (sessionId: string) => Promise<boolean> = async () => false,
 ) {
   /** External inputs keep the same per-Session order as native ones. */
   const inOrder: typeof live = (method, params, ctx) => {
     const sessionId = params.sessionId as string;
     // Interrupt is fenced by the lifecycle only after it verifies the run.
-    if (!ctx.historical && method === "external/stop") commands.stop(sessionId);
+    if (method === "external/stop") commands.stop(sessionId);
     if (method !== "external/send" || ctx.progress) return live(method, params, ctx);
     const run = commands.run(sessionId, (slot) =>
       live(
@@ -48,15 +49,19 @@ export function externalRuntimeWorkbench(
     externalRendererMethods.map((method) => [
       method,
       {
-        admission:
-          method === "external/start" || method === "external/stop" ? "external-lifecycle" : true,
+        admission: true,
         sessionId(params) {
           if (!isDesktopSessionId(params?.sessionId))
             throw new InvalidParams("A valid sessionId is required");
           return params.sessionId;
         },
-        run(ctx, params) {
+        async run(ctx, params) {
           ctx.assertCurrent();
+          // `submitInput` (which sets `progress`) was checked before its start.
+          if (method !== "external/start" && !ctx.progress && ctx.historical) {
+            if (!(await visible(params!.sessionId as string))) throw new HostRevokedError();
+            ctx.assertCurrent();
+          }
           return method === "external/start"
             ? start(
                 {

@@ -295,12 +295,20 @@ const ROOM_ATTACHMENT_END = "</codeshell-image-attachments>";
 export function roomTurnText(text: string, attachments: RoomAttachment[]): string {
   if (attachments.length === 0) return text;
   const paths = attachments.map(
-    (attachment) => `- ${attachment.relPath ?? attachment.path} (${attachment.mime ?? "image"})`,
+    (attachment) => {
+      const { mime = "image", originalName } = attachment;
+      const path = `- ${attachment.relPath ?? attachment.path}`;
+      if (mime.startsWith("image/") || mime === "image") return `${path} (${mime})`;
+      // The staged leaf is shortened, so say which file it is.
+      const name = originalName ? `${JSON.stringify(originalName)}, ` : "";
+      return `${path} (${name}${mime}, ${attachment.size} bytes)`;
+    },
   );
+  const files = attachments.some(({ mime }) => mime && !mime.startsWith("image/"));
   return [
     text.trim(),
     ROOM_ATTACHMENT_START,
-    "The following images are available as workspace-relative files:",
+    `The following ${files ? "files" : "images"} are available as workspace-relative files:`,
     ...paths,
     ROOM_ATTACHMENT_END,
   ]

@@ -58,7 +58,8 @@ test.each(["disabled", "inserted", "unsupported", "lost", "malformed", "replaced
         : mode === "inserted" || mode === "pending" ? mode : "queued";
       expect(both.map(v => v.kind)).toEqual([expected, expected]);
       expect(await send()).toEqual(both[0]!);
-      expect(await send({ ...action, text: "changed" })).toEqual({ kind: "stale" });
+      // The first text under this key may have arrived: that is no refusal.
+      expect(await send({ ...action, text: "changed" })).toEqual({ kind: "unknown" });
       turn = "later";
       host.finish("session", "original");
       expect(await send()).toEqual({ kind: "stale" });
@@ -151,6 +152,7 @@ test("a control uses the live owner and never switches producer after a refusal"
       if (unavailable) throw Error("descriptor no longer approved");
       return { ...builtinExternalRuntimes.get("codex")!, sessionOperations: { append: enabled } };
     },
+    visibility: async (id) => (id === "hidden" ? "hidden" : "visible"),
     async append(id, owner, input) {
       seen.push([id, owner, input.inputId]);
       return "inserted";
@@ -161,10 +163,9 @@ test("a control uses the live owner and never switches producer after a refusal"
   });
   let enabled = false;
   let unavailable = false;
-  const run = async (operation: SessionControl, owner = 3) => runtime.method(control)!.run({
-    assertCurrent() {}, identity: { webContentsId: owner },
-  } as HostRequestContext, { hostId: "host", sessionId: "s", action: operation });
-  await expect(run(action, 2)).rejects.toThrow();
+  const run = async (operation: SessionControl, owner = 3, sessionId = "s") => runtime.method(control)!.run({
+    assertCurrent() {}, identity: { webContentsId: owner }, historical: owner !== 3,
+  } as HostRequestContext, { hostId: "host", sessionId, action: operation });
   expect(await run({ ...action, expectedRunId: "stale" })).toEqual({ kind: "stale" });
   expect(await run(action)).toEqual({ kind: "queued", turnId: "original" });
   expect(await run(action)).toEqual({ kind: "queued", turnId: "original" });
@@ -173,6 +174,11 @@ test("a control uses the live owner and never switches producer after a refusal"
     kind: "completed", value: { stopped: false },
   });
   expect(seen).toEqual([{ sessionId: "s" }, { sessionId: "s", ifOwned: true, expectedRunId: "original" }]);
+  // Another window has the same controls.
+  expect(await run({ kind: "stop", expectedRunId: "original", keepGoal: true }, 2)).toMatchObject({
+    kind: "completed",
+  });
+  seen.pop();
   unavailable = false;
   enabled = true;
   const next = { ...action, id: "next", inputId: "next" };
@@ -180,4 +186,11 @@ test("a control uses the live owner and never switches producer after a refusal"
     { kind: "inserted", turnId: "original" }, { kind: "inserted", turnId: "original" },
   ]);
   expect(seen.slice(2)).toEqual([["s", 3, "next"]]);
+  expect(await run({ ...action, id: "other", inputId: "other" }, 2)).toMatchObject({ kind: "inserted" });
+  expect(seen.at(-1)).toEqual(["s", 2, "other"]);
+  await expect(run(next, 2, "hidden")).rejects.toThrow("revoked");
+  await expect(runtime.send("external", { sessionId: "hidden", text: "hi" }, {
+    assertCurrent() {}, identity: { webContentsId: 2 }, historical: true,
+  } as HostRequestContext)).rejects.toThrow("revoked");
+  expect(seen).toHaveLength(4);
 });

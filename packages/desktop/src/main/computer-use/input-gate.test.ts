@@ -24,8 +24,9 @@ describe("input gate policy", () => {
       "target-unresolved",
       "app-unidentified",
       "app-busy",
-      "app-protected",
-      "approval-pending",
+      "protected-app-denied",
+      "protected-app-timed-out",
+      "protected-app-unanswered",
       "host-unavailable",
     ]) {
       expect(text(reason)).toContain(`computer_input_refused (${reason})`);
@@ -155,6 +156,20 @@ describe("input gate policy", () => {
     ).toMatchObject({
       result: { structuredContent: { reason: "tool-not-offered" } },
     });
+  });
+
+  test("whether the character is on stage travels in the gate state", () => {
+    const gate = new InputGate();
+    const versions: number[] = [];
+    gate.subscribe((state) => versions.push(state.version));
+    gate.setCompanion(true);
+    gate.setCompanion(true);
+    expect(parseInputGateState(gate.snapshot())).toMatchObject({ companion: true });
+    gate.setCompanion(false);
+    expect(parseInputGateState(gate.snapshot())).not.toHaveProperty("companion");
+    expect(versions).toHaveLength(2);
+    // It is presentation only: nothing is allowed or refused because of it.
+    expect(gateFullyOpen({ ...gate.snapshot(), companion: true })).toBe(true);
   });
 
   test("turning off yield-to-user travels in the gate state", () => {

@@ -1,6 +1,7 @@
 import { isExternalRuntimeModelKey } from "@cjhyy/code-shell-core/browser/session";
 import { isPermissionMode } from "@cjhyy/code-shell-core/session-v2";
 import type { RunAdmission } from "@cjhyy/code-shell-host/session-v2";
+import type { OwnerRunFields } from "@cjhyy/code-shell-pet/host";
 import type { CallShellBusiness } from "../shared/shell-business-contracts.js";
 import type { RunAdmissionRequest } from "./desktop-host/session-run-admission.js";
 
@@ -32,8 +33,38 @@ export function nativeHostRunFields(admission: RunAdmission, pin?: string) {
   };
 }
 
-export function backgroundHostAction(admit: AdmitRun) {
+/**
+ * A native Session's own permission, for a message its verified owner wrote in
+ * a chat. Read when the message is sent; one that cannot be read asks.
+ */
+export function ownerRunFieldsThrough(admit: AdmitRun): OwnerRunFields {
+  return async (sessionId) => {
+    try {
+      const { admission } = await admit({
+        sessionId,
+        version: 3,
+        requested: {},
+        hostMode: "bypassPermissions",
+        continues: true,
+      });
+      return { permissionMode: admission.permissionMode };
+    } catch {
+      return { permissionMode: "default" };
+    }
+  };
+}
+
+/** A refused wake keeps its results in the worker's mailbox for the next turn. */
+export function backgroundHostAction(
+  admit: AdmitRun,
+  refusal: (sessionId: string) => string | undefined,
+) {
+  const assertFree = (sessionId: string) => {
+    const reason = refusal(sessionId);
+    if (reason) throw Error(reason);
+  };
   return async (sessionId: string, args: Record<string, unknown>) => {
+    assertFree(sessionId);
     const mode = args.permissionMode;
     if (!isPermissionMode(mode)) throw Error("无效的后台运行权限。");
     const settings = await admit({
@@ -45,6 +76,7 @@ export function backgroundHostAction(admit: AdmitRun) {
     });
     const fields = nativeHostRunFields(settings.admission);
     await settings.assertCurrent();
+    assertFree(sessionId);
     return { ok: true, ...fields };
   };
 }

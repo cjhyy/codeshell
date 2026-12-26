@@ -69,7 +69,9 @@ function nativeInput(input: SessionInput["input"]) {
   return { fields, goal: goal?.data };
 }
 
-const error = (code: number, message: string) => ({ error: { code, message } });
+const error = (code: number, message: string, data?: { delivery: "not_sent" }) => ({
+  error: { code, message, ...(data && { data }) },
+});
 const invalid = () => error(-32602, "Invalid Hub session request");
 const denied = () => error(sessionAccessRevoked, "Session is unavailable in this Hub workspace");
 const conflict = () =>
@@ -151,18 +153,18 @@ export function createHubSessionInput(
         quickGrant: (connection, user, id) => quick.grant(connection, user, id),
       })
     : undefined;
-  const fresh = (sessionId: string) =>
+  const isFresh = (sessionId: string) =>
     !sessionId.startsWith("qchat-") && !sessions.exists(sessionId);
-  const reserve = (key: SessionInputKey, principal: string, digest?: string, write = false, grant?: QuickChatGrant) =>
+  const reserve = (key: SessionInputKey, principal: string, digest?: string, write = false, grant?: QuickChatGrant, fresh = write) =>
     directory.inputReservation(
       key,
       rootIds,
       principal,
       digest,
       write,
-      write && !grant ? authorizedRoots[0] : undefined,
+      fresh && !grant ? authorizedRoots[0] : undefined,
       authorizedRoots,
-      grant ? undefined : { allowFresh: fresh(key.sessionId) },
+      grant ? undefined : { allowFresh: isFresh(key.sessionId) },
       grant,
     );
   const receipt = (
@@ -190,7 +192,7 @@ export function createHubSessionInput(
   // The Hub decides each turn's permission and model; the browser sends neither.
   const runSettings = hubRunSettings(
     (sessionId) => directory.sessionRecord({ hostId, sessionId }, rootIds, workspaceCwd),
-    fresh,
+    isFresh,
     settingDefaults,
   );
   const quick = hubQuickChats({ sessions, directory, projectId, workspace, current, runSettings });
@@ -384,30 +386,44 @@ export function createHubSessionInput(
       const digest = createHash("sha256")
         .update(encodeSessionInputIntent({ input, channel }))
         .digest("hex");
-      const heldInput = (write = false) => {
+      const heldInput = (write = false, fresh = write) => {
         if (grant && quick.grant(connection, username, key.sessionId)?.ref !== grant.ref) return null;
-        return reserve(key, principal, digest, write, grant);
+        return reserve(key, principal, digest, write, grant, fresh);
       };
-      const row = heldInput(true);
+      let row: ReturnType<typeof heldInput>;
+      try {
+        row = heldInput(true);
+      } catch (cause) {
+        // Only a read that finds no record proves that nothing was registered.
+        if (heldInput(false, true)?.kind !== "missing") throw cause;
+        return error(-32000, "Hub 无法登记这条消息，消息没有发送。", { delivery: "not_sent" });
+      }
       if (row?.kind !== "reserved") {
         const result = receipt(key, row);
         return "error" in result ? result : { result: { receipt: result } };
       }
       const { token } = row;
       const prepare = () => runSettings(grant?.access.sessionId ?? key.sessionId, 3);
-      const settings = prepare();
       const goal = command.goal;
-      const invalidGoal = settings.admission?.creating && goal &&
-        (goal.kind !== "startGoal" || goal.expected !== null);
-      if (
-        invalidGoal ||
-        !settings.admission ||
-        (settings.admission.creating &&
-          !directory.stageDraftSettings(key.sessionId, token, settings.admission.initial ?? {}))
-      ) {
-        const message = invalidGoal ? "新会话不能继续或替换已有目标。" : settings.rejection ?? "会话草稿已失效。";
+      const refuse = (message: string) => {
         directory.rejectInput(key, token, message);
-        return { result: { receipt: { ...key, status: "rejected", message } } };
+        return { result: { receipt: { ...key, status: "rejected" as const, message } } };
+      };
+      let settings: ReturnType<typeof prepare>;
+      try {
+        settings = prepare();
+        const invalidGoal = settings.admission?.creating && goal &&
+          (goal.kind !== "startGoal" || goal.expected !== null);
+        if (
+          invalidGoal ||
+          !settings.admission ||
+          (settings.admission.creating &&
+            !directory.stageDraftSettings(key.sessionId, token, settings.admission.initial ?? {}))
+        )
+          return refuse(invalidGoal ? "新会话不能继续或替换已有目标。" : settings.rejection ?? "会话草稿已失效。");
+      } catch {
+        // Registered but never handed to a worker: record that, or it stays unconfirmed.
+        return refuse("无法准备这次发送，消息没有发送，请重试。");
       }
       return {
         run: {

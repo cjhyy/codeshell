@@ -7,7 +7,11 @@ import type {
   ChannelMessageHandler,
   OutgoingMessage,
 } from "./channel.js";
-import { BUILTIN_CHANNEL_CAPABILITIES, NotDeliveredError } from "./channel.js";
+import {
+  AttachmentTooLargeError,
+  BUILTIN_CHANNEL_CAPABILITIES,
+  NotDeliveredError,
+} from "./channel.js";
 import { OutgoingDeliveryTracker, outgoingAttachments } from "./media.js";
 
 export interface TelegramAdapterConfig {
@@ -326,10 +330,10 @@ function telegramAttachments(
 async function readBoundedResponse(response: Response, maxBytes: number): Promise<Uint8Array> {
   const declared = Number(response.headers.get("content-length"));
   if (Number.isFinite(declared) && declared > maxBytes)
-    throw new Error("Telegram 附件超过大小限制");
+    throw new AttachmentTooLargeError("Telegram 附件超过大小限制");
   if (!response.body) {
     const bytes = new Uint8Array(await response.arrayBuffer());
-    if (bytes.byteLength > maxBytes) throw new Error("Telegram 附件超过大小限制");
+    if (bytes.byteLength > maxBytes) throw new AttachmentTooLargeError("Telegram 附件超过大小限制");
     return bytes;
   }
   const reader = response.body.getReader();
@@ -341,7 +345,7 @@ async function readBoundedResponse(response: Response, maxBytes: number): Promis
     total += value.byteLength;
     if (total > maxBytes) {
       await reader.cancel();
-      throw new Error("Telegram 附件超过大小限制");
+      throw new AttachmentTooLargeError("Telegram 附件超过大小限制");
     }
     chunks.push(value);
   }

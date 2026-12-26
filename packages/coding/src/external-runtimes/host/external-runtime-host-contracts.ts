@@ -32,6 +32,8 @@ export type AdmitExternalRun = (request: {
   requested: { model?: unknown; planMode?: unknown };
   created?: { mainRoot: string };
   hostMode?: PermissionMode;
+  /** Hold `hostMode` to the Session's own permission. */
+  continues?: true;
   identityOnly?: true;
 }) => Promise<{ admission: ExternalRunAdmission; assertCurrent(): Promise<void> }>;
 

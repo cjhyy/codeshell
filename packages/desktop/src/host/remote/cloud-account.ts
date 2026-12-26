@@ -10,6 +10,7 @@ import {
   type NativeContextRequest,
 } from "@cjhyy/code-shell-server/account";
 import type { PrivateHostPeer } from "../native-peer.js";
+import { dlog } from "../../main/desktop-logger.js";
 import { sendAccountPush, type MobilePushPath } from "@cjhyy/code-shell-server/mobile-remote";
 
 export type AccountIdentity = { origin: string; accountId: string };
@@ -60,6 +61,7 @@ export class HostedCloudAccount {
       store,
       saveRefreshedGrant: (grant, current) => this.scopes.exit(() => store.save(grant, current)),
       changed: publish,
+      log: (event, detail) => dlog("desktop-host", `cloud_account.${event}`, detail),
       authorityChanged: publish,
       openExternal: (url) => native("openLogin", url, this.scopes.getStore()?.signal),
       prepareGitHubLink: async (signal, authorized) => {

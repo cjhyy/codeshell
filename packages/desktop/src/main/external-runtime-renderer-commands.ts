@@ -4,6 +4,7 @@ import {
   type ExternalRuntimeMirror,
   parseExternalGoalInput,
   type ExternalRendererMethod,
+  EXTERNAL_RUNTIME_GOAL_QUESTION_OPEN,
   EXTERNAL_RUNTIME_TARGET_CHANGED,
 } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import type { ExternalRuntimeAttachment } from "@cjhyy/code-shell-capability-coding/external-runtimes";
@@ -96,7 +97,7 @@ export function createExternalRendererCommands(deps: {
         }
         // The service owns the canonical cwd; use the renderer payload only for
         // turn content, never to retarget an existing runtime.
-        const entryCwd = deps.externalRuntimeMirror.getCwd(sessionId, ownerId);
+        const entryCwd = deps.externalRuntimeMirror.getCwd(sessionId);
         if (!entryCwd) throw new Error("external runtime session has no authorized project");
         const attachments: ExternalRuntimeAttachment[] = await Promise.all(
           attachmentValues.map(async (value) => {
@@ -178,8 +179,12 @@ export function createExternalRendererCommands(deps: {
             },
           );
         } catch (error) {
-          if ((error as { code?: unknown } | null)?.code !== EXTERNAL_RUNTIME_TARGET_CHANGED)
-            throw error;
+          // A question may open after queue claim. A definite refusal must
+          // reach awaitInputAcceptance as a producer answer, not a lost RPC.
+          const code = (error as { code?: unknown } | null)?.code;
+          if (code === EXTERNAL_RUNTIME_GOAL_QUESTION_OPEN)
+            return { ok: false, code, text: "目标有待回答的问题，这条消息未发送。请回答后重试。" };
+          if (code !== EXTERNAL_RUNTIME_TARGET_CHANGED) throw error;
           return {
             ok: false,
             code: EXTERNAL_RUNTIME_TARGET_CHANGED,
@@ -234,7 +239,7 @@ export function createExternalRendererCommands(deps: {
           if (typeof expectedRunId !== "string" || !expectedRunId)
             throw new Error("Invalid external runtime expectedRunId");
           // Pressed for a run that a newer one has already replaced.
-          expected = deps.externalRuntimeMirror.captureActiveRun(sessionId, ownerId);
+          expected = deps.externalRuntimeMirror.captureActiveRun(sessionId);
           if (!expected || expected.runId !== expectedRunId) return { handled: true, stopped: false };
         }
         await control.interrupt(sessionId, ownerId, expected, {

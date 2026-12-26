@@ -13,6 +13,15 @@ const WITHIN: Record<PermissionMode, readonly PermissionMode[]> = {
   bypassPermissions: ["bypassPermissions", "auto", "acceptEdits", "default", "plan", "dontAsk"],
 };
 
+/** Plan travels as a flag beside "default"; a ceiling judges the plan mode it is. */
+export function ceilingPermissionMode(request: {
+  permissionMode?: PermissionMode;
+  planMode?: boolean;
+}): PermissionMode {
+  const mode = request.permissionMode ?? "default";
+  return request.planMode === true && mode === "default" ? "plan" : mode;
+}
+
 /** Refuse an external start the profile's ceiling cannot honour; never rewrites the mode. */
 export function assertExternalPermissionCeiling(
   mode: PermissionMode | undefined,

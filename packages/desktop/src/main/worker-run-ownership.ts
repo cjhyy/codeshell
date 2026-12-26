@@ -16,7 +16,11 @@ function topLevelEvent(value: unknown): (RunIdentity & { type?: string }) | unde
 
 /** The running Sessions owned by the current stdio worker, independent of other producers. */
 export class WorkerRunOwnership {
-  private readonly running = new Map<string, RunIdentity & { pending?: boolean }>();
+  private readonly running = new Map<
+    string,
+    // `behind`: this submission waits in the queue of a run that already started.
+    RunIdentity & { pending?: boolean; behind?: boolean }
+  >();
 
   // A queued admission replaces the pending bookkeeping, not the input currently owning native effects.
   private readonly observed = new Map<string, RunIdentity>();
@@ -35,7 +39,8 @@ export class WorkerRunOwnership {
 
   /** Admission can fail before session_started, so claim the submitted run first. */
   beginRun(sessionId: string, clientMessageId?: string): void {
-    this.running.set(sessionId, { clientMessageId, pending: true });
+    const behind = this.hasStarted(sessionId);
+    this.running.set(sessionId, { clientMessageId, pending: true, behind });
   }
 
   observeWorker(sessionId: string, value: unknown): void {
@@ -49,8 +54,10 @@ export class WorkerRunOwnership {
         current.clientMessageId &&
         event.clientMessageId &&
         current.clientMessageId !== event.clientMessageId
-      )
+      ) {
+        current.behind = true;
         return;
+      }
       this.running.set(sessionId, {
         runId: event.runId,
         clientMessageId: event.clientMessageId ?? current?.clientMessageId,
@@ -124,6 +131,13 @@ export class WorkerRunOwnership {
     return (
       !!active && active.clientMessageId === clientMessageId && (!runId || active.runId === runId)
     );
+  }
+
+  /** A run that announced itself. A mere submission may still be refused without any event. */
+  hasStarted(sessionId: string): boolean {
+    const run = this.running.get(sessionId);
+    // A queued submission replaces the bookkeeping of the run it waits behind.
+    return !!run && (!run.pending || (!!run.behind && this.observed.has(sessionId)));
   }
 
   sessionIds(): string[] {

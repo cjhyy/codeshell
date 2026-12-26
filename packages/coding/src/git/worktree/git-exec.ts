@@ -4,11 +4,48 @@ import { killChildTree, resolveExecutable } from "@cjhyy/code-shell-core/extensi
 // git resolved via PATH×PATHEXT on Windows (.cmd/.exe shim); no-op on POSIX.
 export const GIT_BIN = resolveExecutable("git");
 
+/**
+ * `git status` for deciding whether a checkout holds work. The explicit flags
+ * override status.showUntrackedFiles and every submodule ignore setting, which
+ * would otherwise hide files that a removal deletes. If the command fails the
+ * state is unknown, which callers must not treat as clean.
+ */
+export const WORKTREE_STATUS_ARGS = [
+  "--no-optional-locks",
+  "status",
+  "--porcelain=v1",
+  "-z",
+  "--untracked-files=normal",
+  "--ignore-submodules=none",
+];
+
+/**
+ * `git worktree remove` without --force; append the path. Git repeats the
+ * status check right before deleting, but that inner check obeys the user's
+ * showUntrackedFiles setting and file monitor unless both are overridden here.
+ */
+export const WORKTREE_REMOVE_ARGS = [
+  "-c",
+  "core.fsmonitor=false",
+  "-c",
+  "status.showUntrackedFiles=normal",
+  "worktree",
+  "remove",
+];
+
+/** How long an interrupted command may take to stop before the caller goes on. */
+const INTERRUPTED_EXIT_MS = 2000;
+
+/**
+ * `untilExit` holds back the rejection of an interrupted command until git and
+ * its helpers are gone, for a caller that then cleans up what they were writing.
+ */
 export async function execGit(
   cwd: string,
   args: string[],
   timeout = 10000,
   signal?: AbortSignal,
+  untilExit = false,
 ): Promise<string> {
   return new Promise<string>((resolve, reject) => {
     if (signal?.aborted) {
@@ -33,7 +70,14 @@ export async function execGit(
       settled = true;
       cleanup();
       killChildTree(child, 1000);
-      reject(error);
+      if (!untilExit || child.pid === undefined) return reject(error);
+      // Killing git does not stop a checkout it started; that one still holds
+      // the output streams, so "close" is the moment nothing writes any more.
+      const limit = setTimeout(() => reject(error), INTERRUPTED_EXIT_MS);
+      child.once("close", () => {
+        clearTimeout(limit);
+        reject(error);
+      });
     };
     const onAbort = () =>
       terminate(

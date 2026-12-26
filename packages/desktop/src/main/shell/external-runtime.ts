@@ -82,7 +82,7 @@ export function createNativeExternalRuntime(deps: {
       // One Session has one live run. Claiming `runId` while the worker still
       // runs it would orphan that run's output (no durable cursor left for it).
       assertRunAdmissible: (sessionId) => {
-        if (externalBridge.isSessionRunning(sessionId))
+        if (externalBridge.nativeRunActive(sessionId))
           throw new Error("该会话正在执行上一轮任务，请等待本轮结束或先停止后再发送。");
       },
       userTurnStarted: (sessionId) => {

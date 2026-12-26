@@ -48,9 +48,9 @@ nothing needs to name deprecated tools.
 
 ### Which application a call acts in
 
-Turning computer use on is consent for every application except terminals,
-system security prompts, and CodeShell itself while it waits for an approval.
-Password managers are ordinary applications. Main checks each call for a live turn, that list, and one
+Turning computer use on is consent for every application except the protected
+ones: terminals, system login and authorization dialogs, and CodeShell itself
+(`src/shared/protected-apps.ts`). Password managers are ordinary applications. Main checks each call for a live turn, that list, and one
 operation per application. The proxy finds the application from the call's
 `pid`. When a call names only an `element_token`, it adds the `pid` and
 `window_id` of the snapshot the token came from; a `pid` the model named is
@@ -60,12 +60,31 @@ is returned as is, including what a password manager marked as confidential.
 
 Acting on the whole desktop (`scope: "desktop"` or a desktop `target`) belongs
 to no application, so it is refused, and the proxy takes that option out of the
-offered schemas. `move_cursor` therefore moves only the agent cursor, never the
-user's pointer.
+offered schemas. `move_cursor` therefore never moves the user's pointer. The
+driver runs without its cursor overlay, where the call would fail and stop a
+batch, so the proxy keeps it back: the character goes there, and the answer says
+that the application saw no pointer movement.
 
 Each refusal has its own reason and says whether to retry:
 `target-unresolved`, `turn-ended`, `app-busy`, `app-unidentified`,
-`app-protected` and `approval-pending`.
+`protected-app-denied`, `protected-app-timed-out` and
+`protected-app-unanswered`.
+
+A call into a protected application asks the user first. The card goes through
+the same approval router as external runtimes, whatever the Session's permission
+mode, and only a click in a CodeShell window on this computer can allow it: a
+phone, an IM reply and an automatic answer cannot. "Once" covers one call.
+"This session" is kept in memory until the Session is archived or deleted, or
+the app quits. The call waits up to ten minutes and tells its caller so with MCP
+progress messages; a stop, a cancelled call or a lost caller takes the card
+back. Sessions of one project share a proxy: the asked call and the later calls
+of its own Session wait, other Sessions go on. Settings has one switch per protected application, all off by default,
+read again for every call. Allowing CodeShell itself lets the AI press its own
+approval buttons, so later cards no longer protect anything.
+
+These are CodeShell's own checks. macOS may still refuse input into its login
+and authorization dialogs (secure input, Touch ID), and a shell with full access
+can act outside computer use altogether.
 
 `run_steps` combines known actions and an optional final window observation in
 one driver call. The input gate classifies its steps individually. For a named
@@ -103,6 +122,14 @@ Packaged builds install the same bundle inside
 `code-shell.app/Contents/Library/CodeShell Computer Use.app`. The helper and driver
 must be executable and signed before sealing the outer application. The driver
 version and download checksum remain pinned in `resources/cua-driver.lock.json`.
+
+`CUA_DRIVER_CONTRACT` in `driver-env.ts` lists the arguments CodeShell itself
+sends. The build asks the pinned driver for its schemas (`cua-driver describe`)
+and fails with the name of the argument when one is gone, so an upgrade cannot
+break these calls unnoticed. At run time the pause between the steps of a batch
+is added only when the driver's own `tools/list` declares `delay_ms`. The
+character needs nothing else from the driver: her targets come from the requests
+and reads, her pace from how long finished calls took.
 
 The runtime resolves only these build-owned locations. A Homebrew installation,
 an unrelated `cua-driver` on `PATH`, or the former `CODESHELL_CUA_DRIVER_PATH`

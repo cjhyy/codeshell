@@ -140,7 +140,7 @@ describe("SessionManager workspace resume resolution", () => {
     expect(expectedWorkspace).toBeDefined();
     if (!expectedWorkspace) throw new Error("expected persisted workspace");
     expect(resolved.workspace).toEqual(expectedWorkspace);
-    removeWorktree(wt.worktreePath, true);
+    removeWorktree(wt.worktreePath, true, { force: true });
   });
 
   test("blocks resume with a recreate message when the worktree dir is gone but branch exists", async () => {
@@ -205,7 +205,7 @@ describe("SessionManager workspace resume resolution", () => {
         createdBy: "codeshell",
       },
     });
-    removeWorktree(wt.worktreePath, true);
+    removeWorktree(wt.worktreePath, true, { force: true });
 
     const resolved = await sm.resolveSessionWorkspaceForResume("resume-main");
 

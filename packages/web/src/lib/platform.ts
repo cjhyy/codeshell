@@ -147,3 +147,13 @@ export function hostUrl(path: string): string {
 export function hostWebSocketUrl(): string {
   return hostUrl("/ws").replace(/^http/, "ws");
 }
+
+/** An id for one request or message, also where `randomUUID` is missing (plain HTTP, the phone app). */
+export function newRequestId(): string {
+  return (
+    globalThis.crypto?.randomUUID?.() ??
+    Array.from(remotePlatform().randomBytes(16), (byte) => byte.toString(16).padStart(2, "0")).join(
+      "",
+    )
+  );
+}

@@ -2146,6 +2146,26 @@ describe("PetDispatchService", () => {
     });
   });
 
+  test("tells a chat which failures are settled for its message id", async () => {
+    const run = async (response: { ok: false; message: string; settled?: true }) =>
+      new PetDispatchService({
+        metadata: { ensure: async () => ({ petSessionId: "pet-one" }) },
+        aggregator: {
+          getSnapshot: () => snapshot,
+          resolveNavigation: async () => ({ status: "not-found" }),
+        },
+        worker: { requestWorker: async () => response },
+        hostCwd: "/safe/pet",
+      }).dispatch({ type: "chat", message: "你好", clientMessageId: "pet-1" });
+    expect(await run({ ok: false, message: "额度不足", settled: true })).toEqual({
+      ok: false,
+      code: "worker-error",
+      message: "额度不足",
+      settled: true,
+    });
+    expect(await run({ ok: false, message: "offline" })).not.toHaveProperty("settled");
+  });
+
   test.each(["max_turns", "model_error", "worker-error", "throw"])(
     "uses the incomplete-model fallback when the launch receipt fails with %s",
     async (failure) => {
@@ -5077,6 +5097,7 @@ test("the Desktop Host and native Mimi client carry the Sessions grant over the 
   let token: unknown;
   let workerRequests = 0;
   let effects = 0;
+  const fromChat: unknown[] = [];
   const hosted = new HostedMimiDispatch(
     Promise.resolve({
       request: async () => ({ result: { petSessionId: "pet-private-port" } }),
@@ -5131,7 +5152,11 @@ test("the Desktop Host and native Mimi client carry the Sessions grant over the 
     hostCwd: "/fixture",
     hostActions: {},
     segmentController: { beginTurn: async () => undefined },
-    noticeTurns: { isOwnerConversation: () => true, begin() {}, end() {} },
+    noticeTurns: {
+      isOwnerConversation: () => true,
+      begin: (...args: unknown[]) => void fromChat.push(args[3]),
+      end() {},
+    },
     taskInbox: async () => undefined,
     listFollowUps: async () => [],
     listOutboundTargets: async () => [],
@@ -5191,6 +5216,15 @@ test("the Desktop Host and native Mimi client carry the Sessions grant over the 
       native.readSessions("pet-private-port", { token, query: { action: "list" } }),
     ).rejects.toThrow("expired");
     expect(workerRequests).toBe(1);
+    const source = {
+      kind: "im-gateway",
+      channel: "wechat",
+      target: "owner-dm",
+      senderId: "owner",
+      isDirectMessage: true,
+    } as const;
+    await native.dispatch({ type: "chat", message: "继续", source });
+    expect(fromChat).toEqual([false, true]);
     expect(effects).toBe(0);
     console.log(
       "MIMI_PRIVATE_PORT_EVIDENCE " +

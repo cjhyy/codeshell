@@ -22,6 +22,7 @@ for (const scenario of [
   "scope",
   "companion",
   "shortcut-missing",
+  "protected-apps",
 ]) {
   test(`computer use settings: ${scenario}`, () => {
     const result = Bun.spawnSync({

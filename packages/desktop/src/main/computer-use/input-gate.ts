@@ -63,6 +63,12 @@ export class InputGate {
     this.update({ noYield: yieldToUser ? undefined : true });
   }
 
+  /** The moving character came on stage or left it (see `companion`). */
+  setCompanion(onStage: boolean): void {
+    if (Boolean(this.state.companion) === onStage) return;
+    this.update({ companion: onStage ? true : undefined });
+  }
+
   setUserActive(active: boolean): void {
     if (this.state.userActive === active) return;
     this.update({ userActive: active });
@@ -89,6 +95,7 @@ export class InputGate {
     if (!next.holdAll) delete next.holdAll;
     if (!next.holdForeground) delete next.holdForeground;
     if (!next.noYield) delete next.noYield;
+    if (!next.companion) delete next.companion;
     this.state = next;
     const snapshot = this.snapshot();
     for (const listener of [...this.listeners]) {

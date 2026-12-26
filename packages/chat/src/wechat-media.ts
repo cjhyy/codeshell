@@ -1,3 +1,5 @@
+import { AttachmentTooLargeError } from "./channel.js";
+
 export function safeWechatFileName(value: string): string {
   const normalized = value
     .replace(/[\\/\u0000-\u001f\u007f]+/gu, "_")
@@ -23,10 +25,10 @@ export function decodeWechatAesKey(
 
 export async function readBoundedWechatResponse(response: Response, maxBytes: number): Promise<Buffer> {
   const declared = Number(response.headers.get("content-length"));
-  if (Number.isFinite(declared) && declared > maxBytes) throw new Error("微信附件超过大小限制");
+  if (Number.isFinite(declared) && declared > maxBytes) throw new AttachmentTooLargeError("微信附件超过大小限制");
   if (!response.body) {
     const bytes = Buffer.from(await response.arrayBuffer());
-    if (bytes.byteLength > maxBytes) throw new Error("微信附件超过大小限制");
+    if (bytes.byteLength > maxBytes) throw new AttachmentTooLargeError("微信附件超过大小限制");
     return bytes;
   }
   const reader = response.body.getReader();
@@ -38,7 +40,7 @@ export async function readBoundedWechatResponse(response: Response, maxBytes: nu
     total += value.byteLength;
     if (total > maxBytes) {
       await reader.cancel();
-      throw new Error("微信附件超过大小限制");
+      throw new AttachmentTooLargeError("微信附件超过大小限制");
     }
     chunks.push(value);
   }

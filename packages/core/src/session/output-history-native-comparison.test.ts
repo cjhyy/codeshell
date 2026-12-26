@@ -510,6 +510,17 @@ describe("attachment references", () => {
     expect(formatAttachmentReferences("x", [{ kind: "file", path: "  " }])).toBe("x");
   });
 
+  test("a name and size round-trip and are shown; a malformed detail line is not a block", () => {
+    const named = { kind: "file" as const, path: "/repo/a.pdf", name: "季度.pdf", size: 7 };
+    const written = formatAttachmentReferences("x", [named, references[1]!]);
+    expect(splitAttachmentReferences(written).references).toEqual([named, references[1]!]);
+    expect(attachmentReferenceDisplay(named)).toMatchObject({ name: "季度.pdf", size: 7 });
+    for (const detail of ["  {}x", '  {"originalName":1}', '  {"sizeBytes":-1}', "  null"]) {
+      const altered = written.replace(/^ {2}\{.*$/m, detail);
+      expect(splitAttachmentReferences(altered)).toEqual({ text: altered, references: [] });
+    }
+  });
+
   test("display metadata never claims file contents", () => {
     expect(attachmentReferenceDisplay(references[0]!)).toEqual({
       name: "abc-截屏 2026.png",

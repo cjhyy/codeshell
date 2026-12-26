@@ -114,6 +114,9 @@ export {
 
 export {
   clearOutputRecoveryBarrier,
+  discardUnpublishedOutputTail,
+  isRetriableOutputFailure,
+  outputFailureMessage,
   readOutputJournal,
   verifyOutputJournalForRecovery,
   type OutputJournalRecoveryProof,
@@ -392,7 +395,13 @@ export {
 export { createInProcessClient } from "./protocol/helpers.js";
 export { USER_DECISION_TIMEOUT_MS, type ProtocolModelEntry } from "./protocol/types.js";
 export { recommendedAnswer } from "./protocol/user-decision-lifecycle.js";
-export { goalGetPayload } from "./protocol/goal-rpc.js";
+export {
+  goalGetPayload,
+  goalProgressSnapshot,
+  isGoalCutOff,
+  isGoalWaitAbandoned,
+  releaseGoalDriver,
+} from "./protocol/goal-rpc.js";
 
 // ─── LLM host extensions ─────────────────────────────────────────
 

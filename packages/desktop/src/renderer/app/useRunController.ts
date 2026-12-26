@@ -1,3 +1,4 @@
+import { DecisionHandledError, decisionError } from "../approvals/decisionHandled";
 import { isSessionOperationUnsupported } from "@cjhyy/code-shell-session-client";
 import { useWorkQueue } from "./useWorkQueue";
 import { goalControls, offerWork, stopWork, withdrawWork } from "./sessionControls";
@@ -19,7 +20,7 @@ import { captureWorkbenchPort, workbenchClient } from "../session-connection";
 import { playThemeSound } from "../theme-audio";
 import type { Dispatch, MutableRefObject, SetStateAction } from "react";
 
-import { compactOutcomeMessage, compactWasNoop } from "../chat/compactFeedback";
+import { compactOutcomeMessage } from "../chat/compactFeedback";
 import {
   holdsWorkbenchRoute,
   pendingDesktopModelChoice,
@@ -376,7 +377,7 @@ export function useRunController({
   // Queued ids that already asked a running external Goal to yield.
   const offering = useRef(new Map<string, Promise<unknown>>());
   const [offerRevision, refreshOffers] = useState(0);
-  const queueError = () => toast({ message: t("misc.app.requestRejected"), variant: "error" });
+  const queueError = () => toast({ message: t("misc.app.queueChangeFailed"), variant: "error" });
   const workQueue = useWorkQueue(activeBucket, queuedInputs, {
     set: setQueuedInputs, injected: injectedSteerIdsRef.current,
     failed: queueError, wake: () => refreshOffers(v => v + 1),
@@ -1755,9 +1756,9 @@ export function useRunController({
             else if (kind === "inserted") {
               injectedSteerIdsRef.current.add(id);
               setQueuedInputs(prev => removeQueuedInputById(prev, bucket, id));
-            } else if (kind !== "queued") {
+            } else if (kind !== "queued" && kind !== "stale") {
+              // `stale`: the turn ended first, so this becomes the next one.
               setQueuedInputs(prev => setQueuedInputUnconfirmed(prev, bucket, id, true));
-              if (kind === "stale") toast({ message: t("misc.app.requestRejected"), variant: "error" });
             }
           }).finally(() => {
             offering.current.delete(id);
@@ -1827,17 +1828,10 @@ export function useRunController({
     setCompactingForKey(bucket, true);
     void window.codeshell
       .compactSession(engineSessionId)
-      .then((result) => {
-        const data = result.data;
-        if (compactWasNoop(data)) {
-          toast({
-            message: compactOutcomeMessage(data, t, lang),
-            variant: "success",
-          });
-          return;
-        }
-        // Host lowers the live context reading from the compaction's own event.
-      })
+      .then(({ data }) =>
+        // Nothing in the conversation marks a compaction started by hand.
+        toast({ message: compactOutcomeMessage(data, t, lang), variant: "success" }),
+      )
       .catch((e) => {
         toast({
           message: t("chat.compact.failed", {
@@ -1909,7 +1903,7 @@ export function useRunController({
       });
       if (!isCurrent()) return;
       // The core RPC bridge returns error envelopes without rejecting.
-      if (response?.error) throw new Error(response.error.message);
+      if (response?.error) throw decisionError(response.error, t("activityApprovals.handled"));
       // The Host logs the accepted decision; the approvals page reads it from there.
       timePhase("approval.decide", () => {
         acknowledgedApprovalKeysRef.current.add(key);
@@ -1926,9 +1920,13 @@ export function useRunController({
         approvalSubmissionsRef.current.delete(key);
         if (!isCurrent()) return;
         toast({
-          message: t("activityApprovals.failed"),
-          detail: error instanceof Error ? error.message : String(error),
-          variant: "error",
+          ...(error instanceof DecisionHandledError
+            ? { message: error.message }
+            : {
+                message: t("activityApprovals.failed"),
+                detail: error instanceof Error ? error.message : String(error),
+                variant: "error" as const,
+              }),
         });
       },
     );

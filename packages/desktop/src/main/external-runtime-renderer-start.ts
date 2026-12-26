@@ -1,6 +1,7 @@
 import { externalRuntimeSessionInstructions } from "../shared/external-runtime-session-instructions.js";
 import {
   assertWorkspaceProfileName,
+  externalPermissionMode,
   parseExternalRuntimeProfileChoice,
   type ExternalRuntimeControl,
 } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
@@ -13,16 +14,6 @@ import {
 } from "./external-runtime-renderer-commands.js";
 import type { ReadExternalRuntimeSessionContext } from "./external-runtime-session-context.js";
 import type { AdmitRun } from "./run-admission-client.js";
-
-/** External runtimes run plan as a flag and have no auto mode. */
-export function externalPermissionMode(mode: unknown) {
-  return mode === "default" ||
-    mode === "acceptEdits" ||
-    mode === "bypassPermissions" ||
-    mode === "dontAsk"
-    ? mode
-    : "default";
-}
 
 export async function startExternalRendererSession(
   control: ExternalRuntimeControl | null,

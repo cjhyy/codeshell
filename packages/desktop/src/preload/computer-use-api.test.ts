@@ -19,6 +19,7 @@ test("computer use preload offers only bounded desktop setup channels", async ()
   await api.controlInput?.("stop");
   await api.controlInput?.("resume");
   await api.controlInput?.("forceStop");
+  await api.setProtectedApp("com.apple.terminal", true);
   expect(calls).toEqual([
     ["computerUse:status"],
     ["computerUse:setEnabled", true],
@@ -31,6 +32,7 @@ test("computer use preload offers only bounded desktop setup channels", async ()
     ["computerUse:input", "stop"],
     ["computerUse:input", "resume"],
     ["computerUse:input", "forceStop"],
+    ["computerUse:setProtectedApp", { app: "com.apple.terminal", allowed: true }],
   ]);
   expect(Object.keys(api).sort()).toEqual([
     "controlInput",
@@ -41,6 +43,7 @@ test("computer use preload offers only bounded desktop setup channels", async ()
     "setCompanion",
     "setCompanionChatActive",
     "setEnabled",
+    "setProtectedApp",
     "status",
   ]);
 });

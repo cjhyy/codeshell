@@ -7,6 +7,7 @@ import type {
 
 type Append = Extract<SessionControl, { kind: "append" }>;
 type Controls<T> = Pick<SessionRuntimeAdapter<T>, "capabilities" | "control">;
+/** `stale`: the turn is over and nothing was delivered. */
 type Delivery = "inserted" | "pending" | "unsupported" | "stale" | "unknown";
 
 /** A binding is captured by the authenticated transport, never selected by a control request. */
@@ -70,7 +71,8 @@ export class SessionRuntime {
     const key = JSON.stringify([sessionId, action.inputId]);
     const digest = createHash("sha256").update(JSON.stringify(action)).digest("hex");
     const prior = this.appends.get(key);
-    if (prior) return prior.digest === digest ? prior.decision : { kind: "stale" };
+    // The earlier request under this key may have been delivered.
+    if (prior) return prior.digest === digest ? prior.decision : { kind: "unknown" };
     // Do not evict a live operation just to admit another one. The terminal
     // event retires the binding, after which the worker also fences the run.
     if (!adapter.current(action.expectedRunId)) return { kind: "stale" };

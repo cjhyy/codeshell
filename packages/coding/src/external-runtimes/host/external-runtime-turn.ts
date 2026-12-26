@@ -13,6 +13,7 @@ import {
 } from "../index.js";
 import { goalReplyKey } from "@cjhyy/code-shell-core/browser/session";
 import {
+  EXTERNAL_RUNTIME_GOAL_QUESTION_OPEN,
   externalTargetChanged,
   EXTERNAL_RUNTIME_SUBMISSION_STOPPED,
 } from "./external-runtime-rpc.js";
@@ -149,7 +150,7 @@ interface ExternalRuntimeTurnAdmission {
   toolPresets: ExternalRuntimeToolPresets;
   isCurrent(): boolean;
   assertWorkspaceAvailable(): void;
-  assertOwner(id: string, owner?: number): void;
+  assertWindow(id?: number): void;
   runtimeAdmissionCurrent(entry: ExternalRuntimeLiveSession): boolean;
   authorityStillCurrent(cwd: string, authority: ExternalRuntimeAuthority): boolean;
   stopRuntime(): Promise<void>;
@@ -187,7 +188,7 @@ export async function runTurnExclusive({
   toolPresets,
   isCurrent,
   assertWorkspaceAvailable,
-  assertOwner,
+  assertWindow,
   runtimeAdmissionCurrent,
   authorityStillCurrent,
   stopRuntime,
@@ -233,6 +234,7 @@ export async function runTurnExclusive({
   entry.admission?.signal?.throwIfAborted();
   if (!isCurrent()) return resumeQueued();
   if (interrupted()) return { ok: false, reason: "aborted_streaming", streamed: true };
+  const admittedOver = entry.recorder.persistedRunId;
   const config = entry.continuationConfiguration;
   // An idle executor may still have the previous window's permissions. Host
   // submissions without a window own a separate per-task mode and beforeInput check.
@@ -268,7 +270,7 @@ export async function runTurnExclusive({
   if (hooks) {
     await hooks.beforeInput();
     entry.admission?.signal?.throwIfAborted();
-    assertOwner(sessionId, callerWebContentsId);
+    assertWindow(callerWebContentsId);
     if (!isCurrent()) return resumeQueued();
     if (!entry.lifecycle.active || interrupted())
       throw Object.assign(new Error("External submission owner changed before input"), {
@@ -354,7 +356,9 @@ export async function runTurnExclusive({
     const openReplyKey = goalReplyKey(inheritedGoal, goals.pendingQuestion(sessionId));
     const replyKey = !turnInput.injected ? openReplyKey : undefined;
     if (turnInput.sessionInputToken && replyKey && !turnInput.goalReplyKey)
-      throw new Error("Answer the current Goal question explicitly.");
+      throw Object.assign(new Error("Answer the current Goal question explicitly."), {
+        code: EXTERNAL_RUNTIME_GOAL_QUESTION_OPEN,
+      });
     if (turnInput.goalReplyKey !== undefined && turnInput.goalReplyKey !== replyKey)
       throw new Error("This Goal question is no longer open.");
     return { inheritedGoal, openReplyKey, replyKey };
@@ -417,7 +421,7 @@ export async function runTurnExclusive({
     turnInput = { ...turnInput, clientMessageId: operationId };
   }
   const assertAdmissionCurrent = () => {
-    assertOwner(sessionId, callerWebContentsId);
+    assertWindow(callerWebContentsId);
     assertWorkspaceAvailable();
     deps.captureHistoryWrite(sessionId);
     entry.admission?.signal?.throwIfAborted();
@@ -540,7 +544,9 @@ export async function runTurnExclusive({
         const acceptingReply = providerRound === 0 && replyIntent !== undefined;
         entry.lifecycle.turnActive = !acceptingReply;
         let prepared = false;
-        let writingOutput = !acceptingReply;
+        // A round refused before it touches the journal lost no output: the sender
+        // hears why, and what the Session already recorded stays usable.
+        let writingOutput = false;
         let endProviderTurn: (() => Promise<void>) | undefined;
         let trace: ReturnType<typeof startExternalRuntimeTrace>;
         let background = providerRound === 0 ? initialBackground?.() : undefined;
@@ -593,6 +599,14 @@ export async function runTurnExclusive({
           if (settings && providerRound === 0) {
             await settings.assertCurrent();
             assertAdmissionCurrent();
+          }
+          // Setup awaited after the admission above. A worker run that began
+          // meanwhile owns the output journal; claiming runId would orphan it.
+          if (providerRound === 0) {
+            if (deps.assertRunAdmissible) await deps.assertRunAdmissible(sessionId);
+            assertAdmissionCurrent();
+            if (entry.recorder.persistedRunId !== admittedOver)
+              throw new Error("该会话正在执行另一轮任务，请等待本轮结束或先停止后再发送。");
           }
           writingOutput = true;
           const recovered =
@@ -790,7 +804,7 @@ export async function runTurnExclusive({
         } catch (error) {
           if (error instanceof ExternalAccountingOwnershipError) onAccountingRejected();
           if (writingOutput) return entry.outputFailure("turn_setup", error);
-          if (!prepared) throw error;
+          if (!prepared && providerRound === 0) throw error;
           if (!entry.lifecycle.active || !isCurrent()) {
             return entry.recorder.finishIfMissing();
           }
@@ -799,6 +813,13 @@ export async function runTurnExclusive({
             return entry.recorder.finishIfMissing();
           }
           const detail = error instanceof Error ? error.message : String(error);
+          if (!prepared) {
+            // The recorder is still at the previous round's closed boundary. The
+            // submission ends there, as a failure, through `completeRun` below.
+            publishGoalOutput({ type: "error", error: detail });
+            finalOutcome = { ...finalOutcome!, ok: false, reason: "model_error", text: detail };
+            return finalOutcome;
+          }
           trace?.observe({ type: "error", error: detail });
           const reason =
             error instanceof UnknownExternalRuntimeDelivery ? "replay_incomplete" : "model_error";

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import {
   existsSync,
@@ -6,7 +6,9 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   realpathSync,
+  renameSync,
   rmSync,
   writeFileSync,
   symlinkSync,
@@ -14,10 +16,13 @@ import {
 import { createShellWorkspace } from "./background-shell.js";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, sep } from "node:path";
+import * as gitExec from "./git-exec.js";
+import { listWorktreesFast } from "./query.js";
 import { subAgentWorktree } from "./subagent.js";
 import {
   copyWorktreeIncludes,
   createWorktree,
+  inspectWorktreeChanges,
   lockWorktree,
   removeWorktree,
   unlockWorktree,
@@ -284,6 +289,182 @@ printf 'token\\0/\\0'
     expect(readFileSync(precious, "utf-8")).toBe("do not delete me\n");
   });
 
+  test("a failed create keeps the registered worktree that already uses its path", async () => {
+    // Same session and slug under another branch prefix: same path, new branch.
+    const first = await createWorktree(repo, "same", "sess123456");
+    writeFileSync(join(first.worktreePath, "f.txt"), "edited\n");
+    writeFileSync(join(first.worktreePath, "draft.txt"), "draft\n");
+
+    await expect(createWorktree(repo, "same", "sess123456", { prefix: "other/" })).rejects.toThrow(
+      /already exists/,
+    );
+
+    expect(readFileSync(join(first.worktreePath, "f.txt"), "utf8")).toBe("edited\n");
+    expect(readFileSync(join(first.worktreePath, "draft.txt"), "utf8")).toBe("draft\n");
+    expect(git(first.worktreePath, ["branch", "--show-current"])).toBe(first.worktreeBranch);
+    expect(git(repo, ["branch", "--list", "other/*"])).toBe("");
+  });
+
+  test("a failed create keeps the registration of a worktree whose directory is away", async () => {
+    const first = await createWorktree(repo, "away", "sess123456");
+    const moved = join(root, "moved");
+    renameSync(first.worktreePath, moved);
+
+    await expect(
+      createWorktree(repo, "away", "sess123456", { prefix: "other/" }),
+    ).rejects.toThrow();
+
+    renameSync(moved, first.worktreePath);
+    expect(git(first.worktreePath, ["branch", "--show-current"])).toBe(first.worktreeBranch);
+    expect(git(repo, ["branch", "--list", "other/*"])).toBe("");
+  });
+
+  test("a failed create keeps a branch that already exists", async () => {
+    git(repo, ["branch", "worktree/taken-sess1234"]);
+    const before = git(repo, ["rev-parse", "worktree/taken-sess1234"]);
+    await expect(createWorktree(repo, "taken", "sess123456")).rejects.toThrow(/already exists/);
+    expect(git(repo, ["rev-parse", "worktree/taken-sess1234"])).toBe(before);
+    expect(existsSync(join(root, ".worktrees", "taken-sess1234"))).toBe(false);
+  });
+
+  test("a branch created by someone else after the precheck is not rolled back", async () => {
+    const taken = "worktree/late-sess1234";
+    const original = gitExec.execGit;
+    const execute = spyOn(gitExec, "execGit").mockImplementation((cwd, args, ...rest) => {
+      // The last read before anything is created.
+      if (args.includes("HEAD^{commit}")) git(repo, ["branch", taken]);
+      return original(cwd, args, ...rest);
+    });
+    try {
+      await expect(createWorktree(repo, "late", "sess123456")).rejects.toThrow(/already exists/);
+    } finally {
+      execute.mockRestore();
+    }
+    expect(git(repo, ["branch", "--list", taken])).toContain(taken);
+  });
+
+  test("a failed include copy undoes only this call's directory, registration and branch", async () => {
+    const other = await createWorktree(repo, "bystander", "sess123456");
+    const moved = join(root, "moved");
+    renameSync(other.worktreePath, moved);
+
+    await expect(
+      createWorktree(repo, "copy", "sess123456", { include: ["../escape"] }),
+    ).rejects.toThrow(/include pattern/);
+
+    expect(existsSync(join(root, ".worktrees", "copy-sess1234"))).toBe(false);
+    expect(git(repo, ["branch", "--list", "worktree/copy-*"])).toBe("");
+    const list = git(repo, ["worktree", "list", "--porcelain"]);
+    expect(list).not.toContain("copy-sess1234");
+    expect(list).toContain(other.worktreePath);
+  });
+
+  test("an empty directory that already existed is still there after a rollback", async () => {
+    const path = join(root, ".worktrees", "empty-sess1234");
+    mkdirSync(path, { recursive: true });
+    await expect(
+      createWorktree(repo, "empty", "sess123456", { include: ["../escape"] }),
+    ).rejects.toThrow(/include pattern/);
+    expect(readdirSync(path)).toEqual([]);
+    expect(git(repo, ["worktree", "list", "--porcelain"])).not.toContain("empty-sess1234");
+  });
+
+  for (const mode of ["abort", "failure"] as const) {
+    test.skipIf(process.platform === "win32")(
+      "a checkout stopped by post-checkout " + mode + " is undone completely",
+      async () => {
+        const marker = join(root, "hook-started");
+        writeFileSync(
+          join(repo, ".git", "hooks", "post-checkout"),
+          `#!/bin/sh\necho started > ../../hook-started\n${mode === "abort" ? "sleep 5" : "exit 1"}\n`,
+          { mode: 0o755 },
+        );
+        const controller = new AbortController();
+        const result = createWorktree(repo, "hook", "sess123456", {
+          signal: controller.signal,
+        }).then(
+          () => "created",
+          () => "stopped",
+        );
+        if (mode === "abort") {
+          for (let i = 0; i < 500 && !existsSync(marker); i++) await Bun.sleep(10);
+          controller.abort();
+        }
+        expect(await result).toBe("stopped");
+        expect(existsSync(marker)).toBe(true);
+        expect(existsSync(join(root, ".worktrees", "hook-sess1234"))).toBe(false);
+        expect(git(repo, ["branch", "--list", "worktree/hook-*"])).toBe("");
+        expect(git(repo, ["worktree", "list", "--porcelain"])).not.toContain("hook-sess1234");
+      },
+    );
+  }
+
+  test.skipIf(process.platform === "win32")(
+    "a checkout stopped while git writes files leaves nothing, so the name can be used again",
+    async () => {
+      writeFileSync(join(repo, ".gitattributes"), "*.slow filter=slow\n");
+      for (let i = 0; i < 40; i++) writeFileSync(join(repo, `${i}.slow`), `${i}\n`);
+      git(repo, ["add", "-A"]);
+      git(repo, ["commit", "-q", "-m", "slow files"]);
+      git(repo, ["config", "filter.slow.smudge", "sleep 0.02; cat"]);
+      const path = join(root, ".worktrees", "stop-sess1234");
+      const controller = new AbortController();
+      const result = createWorktree(repo, "stop", "sess123456", {
+        signal: controller.signal,
+      }).then(
+        () => "created",
+        () => "stopped",
+      );
+      for (let i = 0; i < 1000 && !existsSync(join(path, "0.slow")); i++) await Bun.sleep(5);
+      controller.abort();
+      expect(await result).toBe("stopped");
+      await Bun.sleep(300);
+      expect(existsSync(path)).toBe(false);
+      expect(git(repo, ["branch", "--list", "worktree/stop-*"])).toBe("");
+      git(repo, ["config", "filter.slow.smudge", "cat"]);
+      await createWorktree(repo, "stop", "sess123456");
+      expect(existsSync(join(path, "0.slow"))).toBe(true);
+    },
+  );
+
+  test.skipIf(process.platform === "win32")(
+    "a symlinked worktree directory still finds its lock and its other sessions",
+    async () => {
+      mkdirSync(join(root, "elsewhere"));
+      symlinkSync(join(root, "elsewhere"), join(root, ".worktrees"));
+      const wt = await createWorktree(repo, "linked", "sess123456");
+      const owner = { sessionId: "sess123456", root: wt.worktreePath };
+      const listed = (
+        await listWorktreesFast(repo, {
+          workspaceOwners: [
+            { sessionId: owner.sessionId, workspace: { root: owner.root, kind: "worktree" } },
+          ],
+        })
+      ).find((entry) => entry.branch === wt.worktreeBranch);
+      expect(listed?.occupiedBySessionIds).toEqual(["sess123456"]);
+      lockWorktree(wt.worktreePath, "run");
+      unlockWorktree(wt.worktreePath);
+      expect(removeWorktree(wt.worktreePath)).toEqual({ dirRemoved: true });
+    },
+  );
+
+  test.skipIf(process.platform === "win32")(
+    "a rollback keeps a checkout that already holds a commit",
+    async () => {
+      writeFileSync(
+        join(repo, ".git", "hooks", "post-checkout"),
+        "#!/bin/sh\ngit commit -q --allow-empty -m kept\n",
+        { mode: 0o755 },
+      );
+      await expect(
+        createWorktree(repo, "commit", "sess123456", { include: ["../escape"] }),
+      ).rejects.toThrow(/include pattern.*kept/s);
+      const path = join(root, ".worktrees", "commit-sess1234");
+      expect(git(path, ["log", "-1", "--format=%s"])).toBe("kept");
+      expect(git(path, ["branch", "--show-current"])).toBe("worktree/commit-sess1234");
+    },
+  );
+
   test("a concurrent duplicate create never rolls back the winner's worktree, branch or files", async () => {
     // Two identical requests (e.g. a repeated Enter) race for the same path and
     // branch. The loser must fail without deleting what the winner created.
@@ -409,7 +590,7 @@ console.log(read("${lib}"), read("${privateDep}"));`,
     expect(existsSync(wt.worktreePath)).toBe(true);
     expect(git(repo, ["branch", "--list", wt.worktreeBranch])).toContain("feat");
 
-    removeWorktree(wt.worktreePath, true);
+    removeWorktree(wt.worktreePath, true, { force: true });
 
     expect(existsSync(wt.worktreePath)).toBe(false);
     expect(git(repo, ["branch", "--list", wt.worktreeBranch])).toBe("");
@@ -417,11 +598,11 @@ console.log(read("${lib}"), read("${privateDep}"));`,
 
   test("removeBranch=true allows configured prefixes and historical worktree prefixes", async () => {
     const custom = await createWorktree(repo, "custom", "abcd1234ef", { prefix: "agent/" });
-    removeWorktree(custom.worktreePath, true, { prefix: "agent/" });
+    removeWorktree(custom.worktreePath, true, { prefix: "agent/", force: true });
     expect(git(repo, ["branch", "--list", custom.worktreeBranch])).toBe("");
 
     const historical = await createWorktree(repo, "old", "abcd1234ef");
-    removeWorktree(historical.worktreePath, true, { prefix: "agent/" });
+    removeWorktree(historical.worktreePath, true, { prefix: "agent/", force: true });
     expect(git(repo, ["branch", "--list", historical.worktreeBranch])).toBe("");
   });
 
@@ -429,10 +610,62 @@ console.log(read("${lib}"), read("${privateDep}"));`,
     const externalPath = join(repo, "..", ".worktrees", "external-crud");
     git(repo, ["worktree", "add", "-b", "external/feature", externalPath]);
 
-    expect(() => removeWorktree(externalPath, true, { prefix: "agent/" })).toThrow(
+    expect(() => removeWorktree(externalPath, true, { prefix: "agent/", force: true })).toThrow(
       /refusing to delete non-CodeShell worktree branch/i,
     );
     expect(existsSync(externalPath)).toBe(true);
+  });
+
+  test("removal without force keeps untracked work that status config hides", async () => {
+    git(repo, ["config", "status.showUntrackedFiles", "no"]);
+    const wt = await createWorktree(repo, "late", "abcd1234ef");
+    const { head } = inspectWorktreeChanges(wt.worktreePath, wt.baseRef, wt.worktreeBranch);
+    // Work that appears between the check and the removal.
+    writeFileSync(join(wt.worktreePath, "late.txt"), "late\n");
+
+    expect(() => removeWorktree(wt.worktreePath)).toThrow(/untracked/);
+    expect(() => removeWorktree(wt.worktreePath, true, { expectedHead: head })).toThrow(
+      /untracked/,
+    );
+    expect(readFileSync(join(wt.worktreePath, "late.txt"), "utf8")).toBe("late\n");
+    expect(git(repo, ["branch", "--list", wt.worktreeBranch])).toContain(wt.worktreeBranch);
+
+    removeWorktree(wt.worktreePath, true, { force: true });
+    expect(existsSync(wt.worktreePath)).toBe(false);
+    expect(git(repo, ["branch", "--list", wt.worktreeBranch])).toBe("");
+  });
+
+  test("removal without force keeps a branch that gained a commit after the check", async () => {
+    const wt = await createWorktree(repo, "moved", "abcd1234ef");
+    const { head } = inspectWorktreeChanges(wt.worktreePath, wt.baseRef, wt.worktreeBranch);
+    git(wt.worktreePath, ["commit", "-q", "--allow-empty", "-m", "late commit"]);
+
+    expect(removeWorktree(wt.worktreePath, true, { expectedHead: head })).toMatchObject({
+      dirRemoved: true,
+      branchDeleted: false,
+    });
+    expect(git(repo, ["log", "-1", "--format=%s", wt.worktreeBranch])).toBe("late commit");
+    expect(() => removeWorktree(wt.worktreePath, true)).toThrow();
+  });
+
+  test("inspection reports a missing base, another branch and a detached HEAD as changes", async () => {
+    const wt = await createWorktree(repo, "inspect", "abcd1234ef");
+    const inspect = (base: string | undefined = wt.baseRef) =>
+      inspectWorktreeChanges(wt.worktreePath, base, wt.worktreeBranch);
+    expect(inspect()).toMatchObject({ uncommitted: false, commitsAhead: 0, hasChanges: false });
+    expect(inspectWorktreeChanges(wt.worktreePath, undefined, wt.worktreeBranch)).toMatchObject({
+      commitsAhead: undefined,
+      hasChanges: true,
+    });
+    git(wt.worktreePath, ["switch", "-q", "-c", "worktree/else"]);
+    expect(inspect()).toMatchObject({ detachedHead: false, hasChanges: true });
+    git(wt.worktreePath, ["checkout", "-q", "--detach"]);
+    expect(inspect()).toMatchObject({ detachedHead: true, hasChanges: true });
+
+    // Discarding this worktree must not take a branch it merely visited.
+    git(wt.worktreePath, ["switch", "-q", "worktree/else"]);
+    removeWorktree(wt.worktreePath, true, { force: true, branch: wt.worktreeBranch });
+    expect(git(repo, ["branch", "--list", "worktree/*"])).toBe("worktree/else");
   });
 
   test("creates from an explicit base ref and records its immutable base commit", async () => {
@@ -449,7 +682,7 @@ console.log(read("${lib}"), read("${privateDep}"));`,
     expect(readFileSync(join(wt.worktreePath, "stable.txt"), "utf8")).toBe("from stable\n");
     expect(wt.baseRef).toBe(stableCommit);
     expect(wt.baseRefLabel).toBe("stable");
-    removeWorktree(wt.worktreePath, true);
+    removeWorktree(wt.worktreePath, true, { force: true });
   });
 
   test.each(["leaf", "parent"])("refuses an include through a target %s symlink", (kind) => {
@@ -494,18 +727,18 @@ console.log(read("${lib}"), read("${privateDep}"));`,
       "local",
     );
     expect(wt.includedFiles?.sort()).toEqual([".env", "local/override.json", "secrets/app.json"]);
-    removeWorktree(wt.worktreePath, true);
+    removeWorktree(wt.worktreePath, true, { force: true });
   });
 
   test("worktree locks block cleanup until the DriveAgent owner unlocks", async () => {
     const wt = await createWorktree(repo, "locked", "lock123456");
     lockWorktree(wt.worktreePath, "test owner");
 
-    expect(() => removeWorktree(wt.worktreePath, true)).toThrow(/locked/i);
+    expect(() => removeWorktree(wt.worktreePath, true, { force: true })).toThrow(/locked/i);
     expect(existsSync(wt.worktreePath)).toBe(true);
 
     unlockWorktree(wt.worktreePath);
-    removeWorktree(wt.worktreePath, true);
+    removeWorktree(wt.worktreePath, true, { force: true });
     expect(existsSync(wt.worktreePath)).toBe(false);
   });
 });

@@ -175,7 +175,9 @@ export function delegationLaunchIds(
 }
 
 export function isPetRunReplay(result: unknown): boolean {
-  return !!result && typeof result === "object" && (result as { replayed?: unknown }).replayed === true;
+  return (
+    !!result && typeof result === "object" && (result as { replayed?: unknown }).replayed === true
+  );
 }
 
 /** Resolve a historical launch by the same ids used when it was originally admitted. */
@@ -208,7 +210,8 @@ export async function readPetDelegationLaunch(
     !task.submissionPending &&
     (!request.targetSessionId || task.sessionId === request.targetSessionId) &&
     ("workspaceId" in request
-      ? request.workspaceId === (task.workspacePath ? workspaceIdForPath(task.workspacePath) : NO_WORKSPACE_ID)
+      ? request.workspaceId ===
+        (task.workspacePath ? workspaceIdForPath(task.workspacePath) : NO_WORKSPACE_ID)
       : task.workspacePath === request.workspacePath)
   ) {
     if (task.startedAt || task.runId) {
@@ -369,7 +372,9 @@ export interface PetManagerTurnHost {
   requestManagerRun(
     params: Record<string, unknown>,
     producer: string,
-  ): Promise<{ ok: true; result: unknown } | { ok: false; message: string; code?: number }>;
+  ): Promise<
+    { ok: true; result: unknown } | { ok: false; message: string; code?: number; settled?: true }
+  >;
   executeHostActions(
     requests: Array<{ kind: string; payload: Record<string, unknown> }>,
     gatewayReplyCapability?: PetGatewayReplyCapability,

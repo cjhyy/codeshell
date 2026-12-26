@@ -7,6 +7,7 @@ import type {
 } from "../../preload/types";
 import {
   buildPetWidgetActivity,
+  PET_WIDGET_RECEIPTS_KEY,
   initialPetWidgetReceiptState,
   markPetWidgetCompletionSeen,
   markPetWidgetActivityDismissed,
@@ -185,6 +186,57 @@ describe("Pet widget work activity", () => {
     expect(buildPetWidgetActivity(value, receipts).badgeCount).toBe(0);
     expect(parsePetWidgetReceiptState(JSON.stringify(receipts))).toEqual(receipts);
     expect(initialPetWidgetReceiptState(value).baselineAt).toBe(200);
+  });
+
+  describe("one unread per finished turn", () => {
+    const initial = { baselineAt: 200, seenCompletionKeys: [] };
+    const finished = (runId: string, at: number, patch: Partial<PetSessionProjection> = {}) =>
+      snapshot([
+        session("work", {
+          runState: "terminal",
+          runId,
+          lastActivityAt: at,
+          terminal: { status: "completed", at, runId },
+          ...patch,
+        }),
+      ]);
+
+    test("a turn read live stays read when its stored row carries another time", () => {
+      const read = markPetWidgetCompletionsSeen(initial, finished("run-1", 300));
+      // The worker is reclaimed and the same turn now comes from disk.
+      expect(buildPetWidgetActivity(finished("run-1", 307), read).badgeCount).toBe(0);
+      expect(buildPetWidgetActivity(finished("run-2", 400), read).unreadCompletedCount).toBe(1);
+    });
+
+    test("receipts written before the run-named key still hold after an update", () => {
+      expect(PET_WIDGET_RECEIPTS_KEY).toBe("codeshell.pet.widget-work-receipts.v1");
+      const saved = { baselineAt: 200, seenCompletionKeys: ["completed:work:300"] };
+      expect(buildPetWidgetActivity(finished("run-1", 300), saved).badgeCount).toBe(0);
+      // A result nobody looked at before the update is still unread.
+      expect(buildPetWidgetActivity(finished("run-2", 400), saved).unreadCompletedCount).toBe(1);
+    });
+
+    test("a delegated turn read as a task is not unread again as a Session", () => {
+      const tasks = longTaskSnapshot([
+        longTask({ status: "completed", runId: "run-1", updatedAt: 300, completedAt: 300 }),
+      ]);
+      const read = markPetWidgetCompletionsSeen(initial, finished("run-1", 298), tasks);
+      expect(read.seenCompletionKeys).toEqual(["completed-task:task-one:300"]);
+      expect(buildPetWidgetActivity(finished("run-1", 305), read, tasks).badgeCount).toBe(0);
+      // A turn the owner starts there afterwards is a new result.
+      expect(buildPetWidgetActivity(finished("run-2", 400), read, tasks).unreadCompletedCount).toBe(
+        1,
+      );
+    });
+
+    test("an observed CLI Session is unread only for work Mimi delegated", () => {
+      const observed = finished("run-1", 300, { external: { cli: "codex", cwd: "/work" } });
+      expect(buildPetWidgetActivity(observed, initial).badgeCount).toBe(0);
+      const tasks = longTaskSnapshot([
+        longTask({ status: "completed", updatedAt: 310, completedAt: 310 }),
+      ]);
+      expect(buildPetWidgetActivity(observed, initial, tasks).unreadCompletedCount).toBe(1);
+    });
   });
 
   test("never surfaces dormant sessions and clears only the clicked completion", () => {

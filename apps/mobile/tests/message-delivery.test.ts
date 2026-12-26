@@ -85,9 +85,9 @@ test("an unconfirmed message stays in the transcript, is only looked up by its k
   const first = sending(draft);
   first.show();
   await first.lose();
-  expect([draft.text, draft.awaitingReceipt, draft.deliveryUncertain, draft.locked]).toEqual([
+  expect([draft.text, draft.awaiting.length, draft.deliveryUncertain, draft.locked]).toEqual([
     "",
-    true,
+    1,
     false,
     false,
   ]);
@@ -98,12 +98,12 @@ test("an unconfirmed message stays in the transcript, is only looked up by its k
     return status.value;
   };
   await draft.verify(check, "session", "session", refresh);
-  expect(draft.awaitingReceipt).toBe(true);
+  expect(draft.awaiting).toHaveLength(1);
   expect(image.dispose).not.toHaveBeenCalled();
   status.value = "accepted";
   await draft.verify(check, "session", "session", refresh);
   expect(asked).toEqual([first.id, first.id]);
-  expect([draft.awaitingReceipt, draft.text]).toEqual([false, ""]);
+  expect([draft.awaiting.length, draft.text]).toEqual([0, ""]);
   expect(image.dispose).toHaveBeenCalledTimes(1);
   await draft.verify(check, "session", "session", refresh);
   expect(asked).toHaveLength(2);
@@ -116,7 +116,28 @@ test("an answer that arrives before the row is drawn still leaves one copy", asy
   await first.lose();
   expect([draft.deliveryUncertain, draft.holds(first.id)]).toEqual([true, true]);
   expect(first.show()).toBe(true);
-  expect([draft.text, draft.deliveryUncertain, draft.awaitingReceipt]).toEqual(["", false, true]);
+  expect([draft.text, draft.deliveryUncertain, draft.awaiting.length]).toEqual(["", false, 1]);
+});
+
+test("an answer read while the row appears still reaches the message, and a second request reads again", async () => {
+  const draft = new MobileMessageDraft();
+  draft.edit("first");
+  const first = sending(draft);
+  await first.lose();
+  const answers: Array<(status: "unknown" | "rejected") => void> = [];
+  const check = () => new Promise<"unknown" | "rejected">((resolve) => answers.push(resolve));
+  const reads = [draft.verify(check, "session", "session", refresh)];
+  // The reader left and came back, or its row was drawn, before the first read answered.
+  expect(first.show()).toBe(true);
+  reads.push(draft.verify(check, "session", "session", refresh));
+  expect(answers).toHaveLength(1);
+  answers[0]!("unknown");
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(answers).toHaveLength(2);
+  answers[1]!("rejected");
+  await Promise.all(reads);
+  expect([draft.text, draft.awaiting, draft.unsent]).toEqual(["first", [], []]);
 });
 
 test("a refused message comes back to an empty composer with its files and a new key", async () => {
@@ -310,9 +331,9 @@ test("a missing receipt offers the original for a manual resend under its key, n
   expect(asked).toBe(1);
   expect(draft.text).toBe("");
   draft.restore(first.id);
-  expect([draft.text, draft.awaitingReceipt, draft.holds(first.id), draft.unsent]).toEqual([
+  expect([draft.text, draft.awaiting.length, draft.holds(first.id), draft.unsent]).toEqual([
     "first",
-    false,
+    0,
     true,
     [],
   ]);
@@ -451,4 +472,158 @@ test("a queued message being submitted is on screen once: as its transcript row,
     true,
   ]);
   expect(ids(view([]))).toEqual(["leaving", "next"]);
+});
+
+test("a message whose upload was interrupted keeps its key until its content changes", async () => {
+  const draft = new MobileMessageDraft();
+  draft.edit("first");
+  draft.addAttachments([picture("one")]);
+  const released: string[] = [];
+  const interrupt = async () => {
+    const first = sending(draft);
+    const release = () => void released.push(first.id);
+    first.input.onUploadProgress?.({ sent: 1, total: 4, waiting: false });
+    expect([draft.uploadMoving, draft.pausedUpload]).toEqual([true, undefined]);
+    first.input.onUploadProgress?.({ sent: 1, total: 4, waiting: true });
+    expect(draft.uploadMoving).toBe(false);
+    first.input.onUploadPaused?.(first.id, { sent: 1, total: 4, at: Date.now(), release });
+    await first.fail();
+    return first;
+  };
+  const first = await interrupt();
+  expect(draft.pausedUpload).toMatchObject({ sent: 1, total: 4 });
+  // Refused on the phone, before the computer was asked: the part is still there.
+  await sending(draft).fail();
+  const second = await interrupt();
+  expect([second.id, second.input.resend]).toEqual([first.id, undefined]);
+  // The composer shows it, so nothing else does.
+  expect(draft.holds(first.id)).toBe(true);
+  // Other words are another message. The same ones again are not.
+  draft.edit("other words");
+  expect(draft.pausedUpload).toBeUndefined();
+  draft.edit("first");
+  expect([draft.pausedUpload?.sent, released]).toEqual([1, []]);
+  draft.edit("other words");
+  const third = await interrupt();
+  expect(third.id).not.toBe(first.id);
+  expect(released).toEqual([first.id]);
+  draft.setGoal({ action: "create", revision: "a".repeat(64) });
+  const fourth = await interrupt();
+  expect(released).toEqual([first.id, third.id]);
+  draft.addAttachments([picture("two")]);
+  expect(released).toEqual([first.id, third.id, fourth.id]);
+  const fifth = await interrupt();
+  expect(fifth.id).not.toBe(fourth.id);
+  // The person gives it up while it is paused.
+  draft.cancelUpload();
+  expect([released.at(-1), draft.pausedUpload]).toEqual([fifth.id, undefined]);
+  const sixth = sending(draft);
+  expect(sixth.id).not.toBe(fifth.id);
+  await sixth.fail();
+  expect(sending(draft).id).not.toBe(sixth.id);
+});
+
+test("an interrupted message that was on screen already comes back whole, under its key", async () => {
+  const draft = new MobileMessageDraft();
+  draft.edit("first");
+  draft.addAttachments([picture("one")]);
+  const first = sending(draft);
+  first.show();
+  first.input.onUploadPaused?.(first.id);
+  await first.fail();
+  expect([draft.text, draft.attachments.length, draft.holds(first.id)]).toEqual(["first", 1, true]);
+  const again = sending(draft);
+  expect(again.id).toBe(first.id);
+  again.show();
+  expect(draft.holds(first.id)).toBe(false);
+  // Another message written meanwhile never goes out under that key.
+  draft.edit("next");
+  again.input.onUploadPaused?.(first.id);
+  await again.fail();
+  const next = sending(draft);
+  expect(next.id).not.toBe(first.id);
+});
+
+test("closing the computer stops an upload", async () => {
+  const draft = new MobileMessageDraft();
+  draft.edit("first");
+  const { input } = sending(draft);
+  draft.dispose();
+  expect(input.cancelUpload?.aborted).toBe(true);
+});
+
+test("a paused part goes with its computer or its delivery, and never comes back after a cancel", async () => {
+  const released: string[] = [];
+  const pause = async (draft: MobileMessageDraft, before = () => {}) => {
+    const message = sending(draft);
+    before();
+    message.input.onUploadPaused?.(message.id, {
+      sent: 1,
+      total: 4,
+      at: Date.now(),
+      release: () => void released.push(message.id),
+    });
+    await message.fail();
+    return message.id;
+  };
+  const start = () => {
+    const draft = new MobileMessageDraft();
+    draft.addAttachments([picture("one")]);
+    return draft;
+  };
+  const closed = start();
+  const first = await pause(closed);
+  closed.dispose();
+  expect(released).toEqual([first]);
+
+  const cancelled = start();
+  const second = await pause(cancelled, () => cancelled.cancelUpload());
+  expect([released.at(-1), cancelled.pausedUpload]).toEqual([second, undefined]);
+
+  // Taken by the computer: deleting its files now could break the message.
+  const accepted = start();
+  await pause(accepted);
+  await sending(accepted).accept();
+  accepted.dispose();
+  expect(released).toHaveLength(2);
+
+  // Another message is not a reason to drop the one waiting beside the composer.
+  const beside = start();
+  const third = await pause(beside);
+  beside.carry("written elsewhere");
+  await sending(beside).accept();
+  expect(released).toHaveLength(2);
+  beside.restore(third);
+  beside.restore(beside.unsent[0]?.id ?? "");
+  expect(beside.pausedUpload?.sent).toBe(1);
+  expect(sending(beside).id).toBe(third);
+});
+
+test("a paused part stays known until the computer answers again, and no longer than it is kept", async () => {
+  const draft = new MobileMessageDraft();
+  draft.addAttachments([picture("one")]);
+  const released: string[] = [];
+  const attempt = async (name: string, at?: number, sent = 0) => {
+    const message = sending(draft);
+    // The connection broke before the computer answered this attempt.
+    message.input.onUploadProgress?.({ sent: 0, total: 4, waiting: true });
+    message.input.onUploadPaused?.(message.id, {
+      sent,
+      total: 4,
+      at,
+      release: () => void released.push(name),
+    });
+    await message.fail();
+    return message.id;
+  };
+  const id = await attempt("first", Date.now(), 2);
+  expect(await attempt("second")).toBe(id);
+  expect(draft.pausedUpload).toMatchObject({ sent: 2, total: 4 });
+  // The computer can hold it under the tickets of either attempt.
+  draft.cancelUpload();
+  expect(released.sort()).toEqual(["first", "second"]);
+
+  // It rested on the computer while the phone waited for a connection.
+  await attempt("third", Date.now() - 31 * 60 * 1000, 2);
+  expect(draft.pausedUpload).toBeUndefined();
 });

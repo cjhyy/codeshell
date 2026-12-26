@@ -19,7 +19,7 @@ import { randomUUID } from "node:crypto";
 import { createConnection, type Socket } from "node:net";
 import type { Readable, Writable } from "node:stream";
 import { describedApp, loadAppProfiles, withAppNotes } from "./app-profiles.js";
-import { translatedPoint, windowTranslation } from "./companion-layout.js";
+import { translatedPoint, translatedSteps, windowTranslation } from "./companion-layout.js";
 import { CUA_DRIVER_ENV } from "./driver-env.js";
 import {
   browserTabRequest,
@@ -33,6 +33,7 @@ import {
 import {
   CuaActivityTracker,
   hasInputTargetCue,
+  MAX_ACTIVITY_LINE_BYTES,
   targetCueTimeoutMs,
   type CuaActivityEvent,
 } from "./cua-activity.js";
@@ -46,7 +47,18 @@ import {
 } from "./companion-window-tracker.js";
 import type { CompanionNotice } from "./cua-activity-server.js";
 import { CuaNativeCursorBridge } from "./cua-native-cursor.js";
+import {
+  cursorAnswer,
+  isCursorMove,
+  declaredStepPause,
+  pacedBatch,
+  withCursorNote,
+  withoutCursorSteps,
+} from "./batch-request.js";
+import { hiddenWorkNote } from "./hidden-work-note.js";
 import { pacedTyping } from "./paced-typing.js";
+import { PERFORM_TOOL, performAnswer, performTool, requestedActs } from "./perform-tool.js";
+import { RequestQueue } from "./request-queue.js";
 import { SnapshotTargets } from "./snapshot-targets.js";
 import {
   applicationTarget,
@@ -61,18 +73,21 @@ import {
   parseSessionLineage,
   PINNED_SESSION_ENV,
   pinnedSessionId,
+  readTarget,
   REFUSAL_POLICY_NOTE,
   REQUIRE_APPLICATION_GRANTS,
   refusalResponse,
   SESSION_META_KEY,
+  WAITING_FOR_USER_MESSAGE,
   type InputGateState,
   type InputRefusalReason,
 } from "./input-gate-policy.js";
 
 const ACK_TIMEOUT_MS = 180;
 const GATE_WAIT_MS = 1_000;
+/** The host resolves an application within this, unless it says it is asking a person. */
+const AUTHORIZE_TIMEOUT_MS = 60_000;
 const RECONNECT_MS = 250;
-const MAX_ACTIVITY_BYTES = 2_048;
 const MAX_HOST_LINE_BYTES = 64 * 1024;
 const MAX_INSPECT_BYTES = 16 * 1024 * 1024;
 const MAX_ACKS = 256;
@@ -80,6 +95,8 @@ const MAX_ACKS = 256;
  * clients outside CodeShell may time a call out sooner, so theirs is shorter. */
 export const HOLD_MAX_MS = 120_000;
 export const EXTERNAL_HOLD_MAX_MS = 45_000;
+/** How often a client is told that a call still waits for a person. */
+const WAITING_PROGRESS_MS = 5_000;
 
 /** Private, authenticated link to Desktop main: activity out, gate state in. */
 export class CuaActivityChannel {
@@ -94,11 +111,13 @@ export class CuaActivityChannel {
     string,
     (ok: boolean, reason?: InputRefusalReason) => void
   >();
+  private readonly waiting = new Map<string, () => void>();
 
   constructor(
     private readonly path: string | undefined,
     private readonly token: string | undefined,
     private readonly timeoutMs = ACK_TIMEOUT_MS,
+    private readonly authorizeTimeoutMs = AUTHORIZE_TIMEOUT_MS,
   ) {}
 
   /** The current host gate, or undefined while the host is unreachable. */
@@ -139,7 +158,7 @@ export class CuaActivityChannel {
   async notice(notice: CompanionNotice): Promise<void> {
     if (this.closed || !this.usable()) return;
     const line = `${JSON.stringify({ token: this.token, type: "notice", notice })}\n`;
-    if (Buffer.byteLength(line) > MAX_ACTIVITY_BYTES) return;
+    if (Buffer.byteLength(line) > MAX_ACTIVITY_LINE_BYTES) return;
     const socket = await this.connect();
     if (socket && !socket.destroyed) socket.write(line);
   }
@@ -175,6 +194,9 @@ export class CuaActivityChannel {
     id: string,
     target: Exclude<ReturnType<typeof applicationTarget>, null | undefined>,
     session: string,
+    action?: string,
+    /** The host is asking a person; its answer has the host's own deadline. */
+    onWaiting?: () => void,
   ): Promise<(() => boolean) | InputRefusalReason> {
     const socket = this.socket;
     if (!socket || socket.destroyed || !this.gate()?.appGrants) return "host-unavailable";
@@ -184,13 +206,18 @@ export class CuaActivityChannel {
       const key = id + ":authorize";
       const finish = (ok: boolean, reason?: InputRefusalReason) => {
         clearTimeout(timer);
+        this.waiting.delete(id);
         this.acknowledgements.delete(key);
         resolve(ok && stillAllowed() ? stillAllowed : (reason ?? "host-unavailable"));
       };
       const timer = setTimeout(() => {
         socket.destroy();
         finish(false);
-      }, 60_000);
+      }, this.authorizeTimeoutMs);
+      this.waiting.set(id, () => {
+        clearTimeout(timer);
+        onWaiting?.();
+      });
       this.acknowledgements.set(key, finish);
       socket.write(
         JSON.stringify({
@@ -199,6 +226,7 @@ export class CuaActivityChannel {
           id,
           ...(target === "no-application" ? {} : { target }),
           session,
+          ...(action ? { action } : {}),
         }) + "\n",
         (error) => {
           if (error) finish(false);
@@ -228,7 +256,7 @@ export class CuaActivityChannel {
   private line(event: CuaActivityEvent): string | undefined {
     if (this.closed || !this.usable()) return;
     const line = `${JSON.stringify({ token: this.token, ...event })}\n`;
-    return Buffer.byteLength(line) > MAX_ACTIVITY_BYTES ? undefined : line;
+    return Buffer.byteLength(line) > MAX_ACTIVITY_LINE_BYTES ? undefined : line;
   }
 
   connect(): Promise<Socket | undefined> {
@@ -304,6 +332,8 @@ export class CuaActivityChannel {
               }
               if (!this.gateState || next.version >= this.gateState.version) this.gateState = next;
               for (const wake of [...this.gateWaiters]) wake();
+            } else if (message?.phase === "authorizeWaiting") {
+              this.waiting.get(message.id)?.();
             } else if (
               typeof message?.id === "string" &&
               (message.phase === "authorize" ||
@@ -375,6 +405,13 @@ export async function* cuaWireParts(
   if (size) yield { bytes: Buffer.concat(chunks, size), inspect: true, overflow: false };
 }
 
+type AuthorizationAnswer = Awaited<ReturnType<CuaActivityChannel["authorize"]>>;
+
+/** One request in the queue; `resumed` once a person has answered for it. */
+interface QueuedRequest extends WirePart {
+  resumed?: { id: string; answer: AuthorizationAnswer };
+}
+
 function parsed(bytes: Buffer): unknown {
   try {
     return JSON.parse(bytes.toString("utf8"));
@@ -424,6 +461,8 @@ interface ToolCall {
   name: string;
   args: JsonRecord;
   sessionIds: string[];
+  /** Where the client wants progress of this call, when it asked for it. */
+  progressToken?: string | number;
   /** Original message without this proxy's private `_meta` key, when present. */
   stripped?: JsonRecord;
 }
@@ -446,7 +485,15 @@ export function toolCall(message: unknown): ToolCall | undefined {
       params: Object.keys(restMeta).length ? { ...restParams, _meta: restMeta } : restParams,
     };
   }
-  return { id, name: params.name, args: record(params.arguments) ?? {}, sessionIds, stripped };
+  const progressToken = requestId(meta?.progressToken);
+  return {
+    id,
+    name: params.name,
+    args: record(params.arguments) ?? {},
+    sessionIds,
+    ...(progressToken !== undefined ? { progressToken } : {}),
+    stripped,
+  };
 }
 
 /**
@@ -550,6 +597,10 @@ export function annotateToolList(message: unknown): JsonRecord | undefined {
         .join("\n\n"),
     };
   });
+  if (result.tools.some((tool) => record(tool)?.name === "get_window_state")) {
+    tools.push(performTool);
+    changed = true;
+  }
   return changed ? { ...response, result: { ...result, tools } } : undefined;
 }
 
@@ -582,10 +633,18 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
   const noteRequests = new Map<string | number, string>();
   const appByPid = new Map<number, string>();
   const noted = new Set<string>();
+  // Calls whose answer may say that the user cannot see the window: once per
+  // Session and app, so a window the user covers later is not brought back.
+  const sightRequests = new Map<string | number, { key: string; target: WindowTarget }>();
+  const sightTold = new Set<string>();
   // One turn is in flight at a time, so at most one private re-read is too.
   const rereads = new Map<string | number, Record<string, unknown>>();
   // Reads this proxy widened to carry element frames (see withGeometry).
   const geometryPaths = new Map<string | number, GeometryPath>();
+  /** Between the steps of a batch, once the driver said that it takes one. */
+  let stepPauseMs = 0;
+  // Steps of a batch that only the character makes (see withoutCursorSteps).
+  const cursorMoves = new Map<string | number, number[]>();
   // Native Sessions put structuredContent into the model's context next to the
   // text; external CLIs may read only one of them, so they get the original.
   const dedupeTree = pinnedSession === undefined;
@@ -622,8 +681,15 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
   const windows = new CompanionWindowTracker({
     // The cursor bootstrap may be unavailable without the overlay; the read
     // then goes without a transport identity, and fails closed to "unknown".
-    query: async () =>
-      parseDriverWindows(await callDriverSide(socket, cursor.session, "list_windows", {})),
+    query: async (scope) =>
+      parseDriverWindows(
+        await callDriverSide(
+          socket,
+          cursor.session,
+          "list_windows",
+          scope === "screen" ? { on_screen_only: true } : {},
+        ),
+      ),
     onChange: (change) =>
       enqueue(() =>
         channel.notice({
@@ -650,6 +716,7 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
       const delta = windowTranslation(event.window, change.frame);
       event.target = translatedPoint(event.target, delta);
       event.avoidRect = translatedPoint(event.avoidRect, delta);
+      if (event.steps) event.steps = translatedSteps(event.steps, delta);
       event.window = change.frame;
     }
   };
@@ -682,6 +749,83 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
   let turnDone = Promise.resolve();
   let completeTurn: (() => void) | undefined;
   let appOperation: { id: string; stillAllowed(): boolean } | undefined;
+  /** Calls a person is being asked about: authorization id → the client's request. */
+  const asked = new Map<string, { requestId: string | number; withdrawn: boolean }>();
+  /** The call being prepared; its client may give up before it is sent. */
+  let current: { requestId: string | number; cancelled: boolean } | undefined;
+  const withdraw = (id: string, call: { withdrawn: boolean }): void => {
+    call.withdrawn = true;
+    channel.releaseApp(id);
+  };
+  // The client's cancellation or exit takes a waiting request, and its question, back.
+  const requests = new RequestQueue<QueuedRequest>(cuaWireParts(process.stdin), (part) => {
+    if (!part) {
+      for (const [id, call] of asked) withdraw(id, call);
+      return;
+    }
+    if (!part.inspect || !part.bytes.includes("notifications/cancelled")) return;
+    const notice = record(parsed(part.bytes));
+    const requestId = record(notice?.params)?.requestId;
+    if (notice?.method !== "notifications/cancelled" || requestId === undefined) return;
+    if (current?.requestId === requestId) current.cancelled = true;
+    for (const [id, call] of asked) if (call.requestId === requestId) withdraw(id, call);
+    const gone = requests.drop(
+      (waiting) => waiting.inspect && toolCall(parsed(waiting.bytes))?.id === requestId,
+    );
+    for (const { resumed } of gone) if (resumed) channel.releaseApp(resumed.id);
+  });
+  /** Ask the host for one application. While a person decides, the client is
+   * told so and the call is parked; it comes back through `requests`. */
+  const authorize = async (
+    message: unknown,
+    call: ToolCall,
+    id: string,
+    target: Parameters<CuaActivityChannel["authorize"]>[1],
+    session: string,
+  ): Promise<AuthorizationAnswer | "parked"> => {
+    const parked = Promise.withResolvers<"parked">();
+    const answer = channel.authorize(id, target, session, call.name, () => {
+      let sent = 0;
+      const tell = () =>
+        void write(
+          process.stdout,
+          line({
+            jsonrpc: "2.0",
+            method: "notifications/progress",
+            params: {
+              progressToken: call.progressToken,
+              progress: ++sent,
+              message: WAITING_FOR_USER_MESSAGE,
+            },
+          }),
+        ).catch(() => {});
+      let progress: ReturnType<typeof setInterval> | undefined;
+      if (call.progressToken !== undefined) {
+        tell();
+        progress = setInterval(tell, WAITING_PROGRESS_MS);
+      }
+      const waiting = { requestId: call.id, withdrawn: false };
+      asked.set(id, waiting);
+      if (current?.cancelled) withdraw(id, waiting);
+      requests.park(
+        session,
+        answer.then((result) => {
+          clearInterval(progress);
+          asked.delete(id);
+          // The client no longer waits for an answer to this request.
+          if (waiting.withdrawn) return undefined;
+          return {
+            bytes: line(message),
+            inspect: true,
+            overflow: false,
+            resumed: { id, answer: result },
+          };
+        }),
+      );
+      parked.resolve("parked");
+    });
+    return Promise.race([parked.promise, answer]);
+  };
   const beforeInput = async (
     call: ToolCall,
     target: WindowTarget | undefined,
@@ -693,9 +837,11 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
       ? decision.reason
       : appOperation && !appOperation.stillAllowed()
         ? "host-unavailable"
-        : !userYielded
-          ? "user-in-target"
-          : undefined;
+        : current?.cancelled
+          ? "turn-ended"
+          : !userYielded
+            ? "user-in-target"
+            : undefined;
     if (!reason) return;
     await channel.notice({ kind: "refused", reason, pid: target?.pid });
     return refusalResponse(call.id, { allow: false, lane: decision.lane, reason });
@@ -731,10 +877,12 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
   });
   const incoming = (async () => {
     let discarding = false;
-    for await (const part of cuaWireParts(process.stdin)) {
+    for (;;) {
       // The pinned child dispatches requests serially. Waiting here does not
       // delay real work, and it makes the gate check happen at dispatch time.
       await turnDone;
+      const part = await requests.next();
+      if (!part) break;
       const endsLine = part.bytes[part.bytes.length - 1] === 10;
       if (!part.inspect) {
         // Too large to classify. Forward only when no hold of any kind applies.
@@ -755,14 +903,22 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
       // Before anything looks at the target: authorization, the wait for the
       // user and the driver must all be about the same window.
       const bound = snapshots.bind(message);
-      const rewritten = pacedTyping(bound ?? message) ?? bound;
+      const typed = pacedTyping(bound ?? message) ?? bound;
+      // Time to follow the steps of a batch, while someone performs them.
+      const watched = channel.gate()?.companion === true;
+      const rewritten = pacedBatch(typed ?? message, watched ? stepPauseMs : 0) ?? typed;
       if (rewritten) {
         message = rewritten;
         bytes = line(rewritten);
       }
       const call = toolCall(message);
+      const session = call?.sessionIds.at(-1);
+      if (session && !part.resumed && requests.hold(session, part)) continue;
+      current = call && { requestId: call.id, cancelled: false };
       const inputStartedAt = performance.now();
       let aimed: WindowTarget | undefined;
+      /** Nothing in this call is for the driver. */
+      let cursorOnly = false;
       // Only protocol traffic and classified calls may cross the app grant boundary.
       if (!call) {
         const frame = record(message);
@@ -788,6 +944,14 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
             );
           continue;
         }
+      }
+      if (call?.name === PERFORM_TOOL) {
+        const acts = requestedActs(call.args);
+        if (!channel.gate()) await channel.waitForGate();
+        const onStage = channel.gate()?.companion === true;
+        if (acts && onStage) await channel.notice({ kind: "show", acts });
+        await write(process.stdout, line(performAnswer(call.id, acts, onStage)));
+        continue;
       }
       if (call) {
         if (
@@ -820,7 +984,20 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
         if (aimed && call.name !== "run_steps")
           aimed.windowId ??= tracker.elementWindowId(call.args);
         if (aimed && observing) windows.watch(aimed);
+        const seen = aimed ?? readTarget(call.name, call.args);
+        if (seen) {
+          const key = `${session ?? ""}\u0000${seen.pid}`;
+          if (call.name === "bring_to_front") {
+            sightTold.add(key);
+            remember(sightTold, 512);
+          } else if (observing && !sightTold.has(key)) {
+            windows.watch(seen);
+            sightRequests.set(call.id, { key, target: seen });
+            remember(sightRequests, 256);
+          }
+        }
         if (aimed && !(await holdForUser(call, aimed))) {
+          if (part.resumed) channel.releaseApp(part.resumed.id);
           const refusal = {
             allow: false as const,
             lane: inputLane(call.name, call.args),
@@ -834,24 +1011,24 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
         await holdForeground(call, aimed);
         const decision = gateDecision(channel.gate(), call);
         if (!decision.allow) {
+          if (part.resumed) channel.releaseApp(part.resumed.id);
           // The character shows refusals of real input, not of tools never offered.
           if (decision.reason !== "tool-withheld" && decision.reason !== "tool-not-offered")
             enqueue(() => channel.notice({ kind: "refused", reason: decision.reason }));
           await write(process.stdout, line(refusalResponse(call.id, decision)));
           continue;
         }
-        const current = channel.gate();
+        const gate = channel.gate();
         const target = applicationTarget(call.name, call.args);
-        if (target !== null && (requiresAppGrants || current?.appGrants || !current)) {
-          const id = randomUUID();
-          const session = call.sessionIds.at(-1);
+        if (target !== null && (requiresAppGrants || gate?.appGrants || !gate)) {
+          const id = part.resumed?.id ?? randomUUID();
           const answer = !target
             ? "target-unresolved"
-            : !current?.appGrants
+            : !gate?.appGrants
               ? "host-unavailable"
-              : session
-                ? await channel.authorize(id, target, session)
-                : "turn-ended";
+              : (part.resumed?.answer ??
+                (session ? await authorize(message, call, id, target, session) : "turn-ended"));
+          if (answer === "parked") continue;
           const latest = gateDecision(channel.gate(), call);
           const reason = !latest.allow
             ? latest.reason
@@ -883,7 +1060,15 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
           message = browserTabRequest(message) ?? message;
           bytes = line(tabs);
         }
-        const base = tabs ?? call.stripped ?? message;
+        const whole = tabs ?? call.stripped ?? message;
+        const reshaped = withoutCursorSteps(whole);
+        cursorOnly = isCursorMove(call.name, call.args) || (!!reshaped && !reshaped.request);
+        if (reshaped?.request) {
+          bytes = line(reshaped.request);
+          cursorMoves.set(call.id, reshaped.moves);
+          remember(cursorMoves, 256);
+        }
+        const base = reshaped?.request ?? whole;
         const shaped = withGeometry(base);
         const budgeted = withReadBudget(shaped?.request ?? base);
         const forwarded = budgeted ?? shaped?.request;
@@ -952,15 +1137,23 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
         // Recheck after any asynchronous window read, approval or presentation
         // wait. A newly covered window may no longer have a cue to acknowledge.
         const refusal = await beforeInput(call, aimed);
-        if (refusal) {
+        const answer = refusal ?? (cursorOnly ? cursorAnswer(call.id) : undefined);
+        if (answer) {
+          if (event && !refusal && !delivered.has(event.id)) {
+            delivered.add(event.id);
+            await emitting;
+            await channel.post(event);
+          }
           releaseTurn();
-          const end = tracker.finish(refusal);
+          const end = tracker.finish(answer);
           if (end && delivered.delete(end.id)) await channel.post(end);
           tabSearches.delete(call.id);
           geometryPaths.delete(call.id);
           noteRequests.delete(call.id);
+          cursorMoves.delete(call.id);
           rereads.delete(call.id);
-          await write(process.stdout, line(refusal));
+          sightRequests.delete(call.id);
+          await write(process.stdout, line(answer));
           continue;
         }
       }
@@ -982,10 +1175,8 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
             delivered.add(started.id);
             enqueue(() => channel.post(started));
           }
-          if (started.action === "drag" && call) {
-            const drop = tracker.dispatchedDrag(call.id);
-            if (drop) enqueue(() => channel.post(drop));
-          }
+          const drop = call && tracker.dispatched(call.id);
+          if (drop) enqueue(() => channel.post(drop));
           cursor.track(started, message);
         }
         void cursor.observeForwarded(message);
@@ -1054,6 +1245,7 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
       // The object the model will see; `message` stays whole for the observer.
       let outgoing: unknown = message;
       if (id !== undefined && toolLists.delete(id)) {
+        stepPauseMs = declaredStepPause(message) ?? stepPauseMs;
         const annotated = annotateToolList(message);
         if (annotated) {
           outgoing = annotated;
@@ -1086,6 +1278,30 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
           remember(noted, 512);
           outgoing = noteful;
           bytes = line(noteful);
+        }
+      }
+      const moves = id !== undefined ? cursorMoves.get(id) : undefined;
+      if (id !== undefined) cursorMoves.delete(id);
+      const explained = moves && withCursorNote(outgoing, moves);
+      if (explained) {
+        outgoing = explained;
+        bytes = line(explained);
+      }
+      const sight = id !== undefined ? sightRequests.get(id) : undefined;
+      if (id !== undefined) sightRequests.delete(id);
+      if (sight && !sightTold.has(sight.key)) {
+        await windows.windows();
+        const seen = windows.visibility(sight.target)?.visibility;
+        const told =
+          seen === "hidden" && response ? hiddenWorkNote(record(outgoing) ?? response) : undefined;
+        // Once in sight, a window out of sight is one the user left.
+        if (told || seen === "visible" || seen === "moved") {
+          sightTold.add(sight.key);
+          remember(sightTold, 512);
+        }
+        if (told) {
+          outgoing = told;
+          bytes = line(told);
         }
       }
       const geometryPath = id !== undefined ? geometryPaths.get(id) : undefined;

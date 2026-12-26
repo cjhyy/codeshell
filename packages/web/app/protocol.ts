@@ -81,6 +81,8 @@ export class ProtocolRequestError extends Error {
     message: string,
     readonly kind: "response" | "transport" | "timeout" | "not-sent",
     readonly code?: number,
+    /** The Host proved that it registered nothing for this request. */
+    readonly delivery?: "not_sent",
   ) {
     super(message);
     this.name = "ProtocolRequestError";
@@ -170,7 +172,7 @@ export class ProtocolClient {
         method?: string;
         params?: Record<string, unknown>;
         result?: unknown;
-        error?: { message?: string; code?: number };
+        error?: { message?: string; code?: number; data?: { delivery?: unknown } };
       };
       try {
         msg = JSON.parse(String(msgEvent.data));
@@ -201,6 +203,7 @@ export class ProtocolClient {
               msg.error.message ?? "request failed",
               "response",
               msg.error.code,
+              msg.error.data?.delivery === "not_sent" ? "not_sent" : undefined,
             ),
           );
         else pending.resolve(msg.result);

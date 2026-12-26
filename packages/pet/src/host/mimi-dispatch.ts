@@ -260,10 +260,10 @@ export class HostedMimiDispatch {
         noticeState: native("noticeState"),
         noticeTurns: {
           isOwnerConversation: native("owner"),
-          begin: async (id, allowed, current) => {
+          begin: async (id, allowed, current, chat) => {
             const token = randomUUID();
             gates.set(id, { token, current });
-            await native("gateBegin")(id, allowed, token);
+            await native("gateBegin")(id, allowed, token, chat);
           },
           end: async (id) => {
             const gate = gates.get(id);

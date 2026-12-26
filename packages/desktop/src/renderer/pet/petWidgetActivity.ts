@@ -41,9 +41,20 @@ export interface PetWidgetActivity {
   badgeCount: number;
 }
 
+/**
+ * One unread per finished turn, named by its run: the live and the stored row
+ * of one turn carry slightly different times. A CLI Session only observed here
+ * is driven elsewhere, so its turns are not results waiting in CodeShell; work
+ * delegated to one is counted through its long task instead.
+ */
 function completionKey(session: PetSessionProjection): string | null {
-  if (session.terminal?.status !== "completed") return null;
-  return `completed:${session.agentSessionId}:${session.terminal.at}`;
+  if (session.terminal?.status !== "completed" || session.external) return null;
+  return `completed:${session.agentSessionId}:${session.terminal.runId ?? session.terminal.at}`;
+}
+
+/** Receipts saved before turns were named by their run used the completion time. */
+function completionSeen(session: PetSessionProjection, key: string, seen: Set<string>): boolean {
+  return seen.has(key) || seen.has(`completed:${session.agentSessionId}:${session.terminal!.at}`);
 }
 
 export function parsePetWidgetReceiptState(raw: string | null): PetWidgetReceiptState | null {
@@ -219,6 +230,8 @@ export function buildPetWidgetActivity(
       longTask?.status === "completed" ||
       longTask?.status === "failed" ||
       longTask?.status === "cancelled";
+    // The task and the Session row report the same turn, whichever was written last.
+    const sameTurn = !!longTask?.runId && session.terminal?.runId === longTask.runId;
     const staleBackgroundWait = session.completionKind === "background_wait";
     // Only the pending projection can retire a decision and its navigation
     // route. Otherwise the newer task journal takes precedence. This
@@ -230,7 +243,8 @@ export function buildPetWidgetActivity(
     if (
       !pending &&
       longTask &&
-      (longTask.updatedAt >= session.lastActivityAt || (terminalLongTask && staleBackgroundWait))
+      (longTask.updatedAt >= session.lastActivityAt ||
+        (terminalLongTask && (staleBackgroundWait || sameTurn)))
     ) {
       represented.add(session.agentSessionId);
       appendLongTask(longTask, session);
@@ -266,7 +280,7 @@ export function buildPetWidgetActivity(
       continue;
     }
     const key = completionKey(session);
-    if (key && session.terminal!.at > receipts.baselineAt && !seen.has(key)) {
+    if (key && session.terminal!.at > receipts.baselineAt && !completionSeen(session, key, seen)) {
       items.push({
         key,
         agentSessionId: session.agentSessionId,

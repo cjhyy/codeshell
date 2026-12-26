@@ -181,6 +181,10 @@ const gate = {
     gateListeners.add(listener);
     return () => gateListeners.delete(listener);
   },
+  companion: false,
+  setCompanion(onStage: boolean) {
+    this.companion = onStage;
+  },
   holdForegroundForChat() {},
   releaseForegroundForChat() {},
   stopAll() {},
@@ -359,9 +363,12 @@ try {
       await second;
       assert.equal(host.isVisible(), true);
       assert.equal(readState(event(current)).visible, true);
+      assert.equal(gate.companion, true, "someone is there to perform a batch step by step");
       host.withdraw();
+      assert.equal(gate.companion, false, "nobody on stage: a batch needs no pauses");
       ipcMain.emit("mimiCompanion:ready", event(current));
       assert.equal(current.visible, false, "late ready cannot resurrect withdrawn Mimi");
+      assert.equal(gate.companion, false);
       break;
     }
     case "concurrent-load-failure": {
@@ -420,6 +427,124 @@ try {
       assert.equal(await Promise.race([next, tick().then(() => "still waiting")]), undefined);
       break;
     }
+    case "batch-walks-every-step": {
+      const win = await present();
+      const button = (index: number, x: number) => ({
+        index,
+        action: "click" as const,
+        element: "button" as const,
+        target: { x: x + 40, y: 410 },
+        targetSource: "element" as const,
+        avoidRect: { x, y: 400, width: 80, height: 20 },
+        ms: 230,
+      });
+      const steps = [button(0, 600), button(1, 900), button(2, 1200)];
+      const { index: _index, ms: _ms, ...first } = steps[0]!;
+      const receipt = bus.publish({
+        id: "batch",
+        phase: "start",
+        capture: false,
+        pid: 3,
+        windowId: 4,
+        window: { x: 100, y: 100, width: 1700, height: 800 },
+        batch: { total: 3 },
+        steps,
+        ...first,
+      });
+      const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+      await wait(400);
+      // The input still waits for her at the first control, and so does she.
+      const start = latestState(win);
+      assert.equal(start.activity.id, "batch");
+      assert.deepEqual(start.next, { x: 940, y: 410 }, "she knows where the batch goes next");
+      ipcMain.emit("mimiCompanion:targetPainted", event(win), "batch");
+      await receipt;
+      await wait(900);
+      const last = latestState(win);
+      assert.equal(last.activity.id, "batch#2");
+      assert.equal(last.next, undefined);
+      assert.equal(last.position.x - start.position.x, 600, "she stands at the last control");
+      assert.deepEqual(
+        [
+          ...new Set(
+            win.webContents.messages
+              .map((message) => message.value?.activity?.id)
+              .filter((id) => id?.startsWith("batch")),
+          ),
+        ],
+        ["batch", "batch#1", "batch#2"],
+      );
+      await bus.publish({ id: "look", phase: "start", action: "observe", capture: false } as any);
+      await tick();
+      assert.equal(latestState(win).glance, "look", "a read shows, without a gesture of its own");
+      assert.equal(latestState(win).activity.id, "batch#2");
+      break;
+    }
+    case "display-changes-move-the-window": {
+      const win = await present();
+      const emitters = [
+        [screen, "display-added"],
+        [screen, "display-removed"],
+        [screen, "display-metrics-changed"],
+        [powerMonitor, "resume"],
+      ] as const;
+      for (const [index, [emitter, name]] of emitters.entries()) {
+        const x = 380 * (index + 1);
+        display.bounds = { ...display.bounds, x };
+        display.workArea = { ...display.workArea, x };
+        emitter.emit(name);
+        assert.equal(win.bounds.x, x, `${name} should put the window on her display`);
+        assert.equal(latestState(win).windowOrigin.x, x);
+      }
+      break;
+    }
+    case "window-moved-without-an-event": {
+      const win = await present();
+      ipcMain.emit("mimiCompanion:interaction", event(win), "begin");
+      ipcMain.emit("mimiCompanion:move", event(win), { x: 600, y: 300 });
+      ipcMain.emit("mimiCompanion:interaction", event(win), "end");
+      ipcMain.emit("mimiCompanion:interaction", event(win), "leave");
+      ipcMain.emit("mimiCompanion:interaction", event(win), "regions", [
+        [600, 300, 740, 300, 740, 500, 600, 500],
+      ]);
+      assert.deepEqual(latestState(win).position, { x: 600, y: 300 });
+      win.bounds = { ...win.bounds, x: 380 };
+      const sent = win.webContents.messages.length;
+      await new Promise((resolve) => setTimeout(resolve, 350));
+      assert.deepEqual(latestState(win).windowOrigin, { x: 380, y: 0 });
+      assert.deepEqual(latestState(win).position, { x: 220, y: 300 }, "she stays where she was");
+      assert.equal(win.webContents.messages.length, sent + 1, "one move is one update");
+      break;
+    }
+    case "display-round-leaves-two-lines": {
+      const win = await present();
+      const outline = [[100, 100, 200, 100, 200, 200, 100, 200]];
+      const emit = (phase: string, data?: unknown) =>
+        ipcMain.emit("mimiCompanion:interaction", event(win), phase, data);
+      emit("regions", outline);
+      for (let i = 0; i < 20; i++) screen.emit(i % 2 ? "display-added" : "display-removed");
+      emit("regions", outline);
+      emit("regions", [[0, 0]]);
+      cursor = { x: 150, y: 150 };
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      emit("hover");
+      await new Promise((resolve) => setTimeout(resolve, 2_200));
+      const logged = logs.filter(({ event }) => event.startsWith("mimi_pointer_"));
+      const [first, second, ...rest] = logged;
+      assert.equal(rest.length, 0, "a storm of events is one round");
+      assert.equal(first!.event, "mimi_pointer_first_hover");
+      assert.equal(first!.data!.mainHit, true);
+      assert.equal(first!.data!.pageHover, true);
+      assert.equal(first!.data!.passthrough, false);
+      assert.equal(second!.event, "mimi_pointer_layout");
+      assert.deepEqual(second!.data!.reasons, { "display-removed": 10, "display-added": 10 });
+      assert.equal(second!.data!.layout, 1);
+      assert.equal(second!.data!.reports, 1);
+      assert.equal(second!.data!.rejected, 1);
+      assert.equal(typeof second!.data!.firstReportMs, "number");
+      assert(!JSON.stringify(logged).includes("150"), "never where the cursor is");
+      break;
+    }
     case "close-cleans-listeners": {
       const win = await present();
       await host.startPreview();
@@ -430,7 +555,9 @@ try {
       assert.equal(ipcMain.listenerCount("mimiCompanion:targetPainted"), 1);
       assert.equal(screen.listenerCount("display-removed"), 2);
       assert.equal(app.listenerCount("browser-window-focus"), 1);
+      assert.equal(gate.companion, true);
       await host.close();
+      assert.equal(gate.companion, false);
       assert(win.destroyed);
       assert.equal(busSubscriptions, 0);
       assert.equal(gateListeners.size, 0);

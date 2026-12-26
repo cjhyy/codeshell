@@ -2,8 +2,10 @@ import {
   companionFeetOffset,
   companionWidth,
   type MimiCompanionState,
+  type MimiPerformance,
 } from "../../../shared/mimi-companion";
-import { packFacesLeft } from "./character-pack";
+import { hitsMimiRegion } from "../../../shared/mimi-pointer-regions";
+import { targetOnLeft } from "./acting";
 
 /**
  * Key poses: one large illustration per moment, held and swapped every few
@@ -167,6 +169,14 @@ export function poseSeed(value: string): number {
   return hash;
 }
 
+/** Requested acts with a pose of their own; the others are hers to choose. */
+const PERFORMED: Partial<Record<MimiPerformance, PoseName>> = {
+  kick: "kick",
+  cheer: "cheer",
+  think: "look",
+  sleep: "lie-ledge",
+};
+
 /** The pose for this moment, or undefined when the library has none for it. */
 export function posePick(
   library: PoseLibrary,
@@ -196,10 +206,18 @@ export function posePick(
     if (state.perch === "on-field") return has("sit-ledge") ?? has("stand");
     return has("stand");
   }
+  const { act } = state.activity;
+  if (act) {
+    const shared = PERFORMED[act];
+    const own = poseBehavior(library, "idle", poseSeed(state.activity.id));
+    return (shared && has(shared)) ?? own ?? has("cheer") ?? has("stand");
+  }
   switch (state.activity.action) {
     case "type":
     case "key":
-      return ledge ? (has("sit-ledge") ?? has("stand")) : (has("point") ?? has("stand"));
+      return ledge || state.work?.visibility
+        ? (has("sit-ledge") ?? has("stand"))
+        : (has("point") ?? has("stand"));
     case "click":
       // Point into the field from its rim, then sit down when typing starts.
       if (state.perch === "on-field") return has("point") ?? has("sit-ledge") ?? has("stand");
@@ -224,7 +242,7 @@ export function posePick(
 
 /** Faces the target, or the direction of travel while moving. */
 export function poseFacesLeft(state: MimiCompanionState, moving: "left" | "right" | null): boolean {
-  return moving ? moving === "left" : packFacesLeft(state);
+  return moving ? moving === "left" : targetOnLeft(state);
 }
 
 /**
@@ -261,4 +279,27 @@ export function poseLayout(
     /** The pinned pixel inside the drawn image, for scaling about it. */
     origin: `${(pinX / pose.width) * 100}% ${(pin.y / pose.height) * 100}%`,
   };
+}
+
+/**
+ * Whether `at`, relative to the character box, and the pixel all around it lie
+ * inside the drawn figure. The margin only decides which pose she may take; the
+ * pointer itself can hold her by the very edge of her outline.
+ */
+export function poseCovers(
+  pose: Pose,
+  layout: ReturnType<typeof poseLayout>,
+  size: number,
+  at: { x: number; y: number },
+): boolean {
+  const { hit } = pose;
+  if (!hit) return false;
+  const top = size - layout.bottom - layout.height;
+  return [-1, 0, 1].every((dx) =>
+    [-1, 0, 1].every((dy) => {
+      const x = ((at.x + dx - layout.left) / layout.width) * pose.width;
+      const y = ((at.y + dy - top) / layout.height) * pose.height;
+      return hitsMimiRegion([hit], layout.flip ? pose.width - x : x, y);
+    }),
+  );
 }

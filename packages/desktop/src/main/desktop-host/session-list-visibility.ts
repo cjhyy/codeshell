@@ -1,3 +1,5 @@
+import { lstat } from "node:fs/promises";
+import { join } from "node:path";
 import type { SessionIndex } from "@cjhyy/code-shell-server/storage";
 import { isDesktopSessionId, type ListSessionOptions } from "../../shared/disk-session-query.js";
 
@@ -46,5 +48,16 @@ export class DesktopSessionListVisibility {
       .catch(() => {
         /* Remain hidden if visibility has not been established. */
       });
+  }
+}
+
+/** Whether a Session the list does not show exists on disk at all. */
+export async function unlistedSession(root: string, id: string): Promise<"hidden" | "absent"> {
+  try {
+    await lstat(join(root, id));
+    return "hidden";
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return "absent";
+    throw error;
   }
 }

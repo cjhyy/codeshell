@@ -197,6 +197,8 @@ function actionLabel(action: unknown): string {
       return "滚动页面";
     case "wait":
       return "等待页面";
+    case "request_approval":
+      return "请求操作审批";
     case "request_takeover":
       return "显示浏览器供用户接管";
     case "resume_control":

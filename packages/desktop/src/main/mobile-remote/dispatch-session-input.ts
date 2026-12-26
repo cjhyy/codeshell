@@ -11,7 +11,6 @@ import { randomUUID } from "node:crypto";
 import {
   dispatchMobileChatTurn,
   injectMobileRunAndAwaitAcceptance,
-  isMobileImage,
   type MobileRunAcceptance,
   type MobileSessionInputFields,
   type MobileUploadService,
@@ -29,8 +28,6 @@ import type { MobileNativeSubmissions } from "./native-submissions.js";
 import { captureMobileHistoryWrite, submitMobileHistoryWrite } from "./output-history-chat.js";
 import { captureMobileRunAdmission } from "./run-admission.js";
 import type { AdmitRun, AdmittedRunSettings } from "../run-admission-client.js";
-
-export const externalInputImageOnlyMessage = "外部会话只支持 PNG、JPEG、GIF 或 WebP 图片附件。";
 
 type PermissionMode = MobileRemotePermissionMode;
 
@@ -322,8 +319,6 @@ export async function dispatchSessionInput(
 
     let externalTarget: Awaited<ReturnType<MobileExternalRuntimeCommands["prepare"]>> | undefined;
     if (external) {
-      if (reserved && input.attachments?.some(({ mime }) => !isMobileImage(mime)))
-        return reject(externalInputImageOnlyMessage, true);
       try {
         if (!externalCommands) throw new Error("无法启动桌面的外部运行时。请重新选择会话。");
         externalTarget = await externalCommands.prepare(viewerId, deviceId, sessionId, {

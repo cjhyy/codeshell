@@ -36,16 +36,20 @@ export interface BoundSessionInbound {
   isDirectMessage: boolean;
 }
 
+export interface BoundSessionInput {
+  sessionId: string;
+  text: string;
+  clientMessageId: string;
+  /** The verified owner wrote this: the turn runs with the Session's own permission. */
+  fromOwner?: true;
+}
+
 /** How the bridge reaches a Work Session. Injected so it can be tested. */
 export interface BoundSessionRunner {
   /** Whether the Session currently has a turn in flight. */
   isRunning(sessionId: string): Promise<boolean>;
   /** Start a new turn. Resolves once the turn is accepted, not completed. */
-  run(input: {
-    sessionId: string;
-    text: string;
-    clientMessageId: string;
-  }): Promise<{ started: boolean; reason?: string }>;
+  run(input: BoundSessionInput): Promise<{ started: boolean; reason?: string }>;
   /** Splice into the running turn. */
   steer(input: {
     sessionId: string;
@@ -59,7 +63,7 @@ export interface BoundSessionRunner {
   /** Resolves when the in-flight turn settles. */
   runDone(sessionId: string): Promise<void>;
   /** Queue for the next turn; resolves on worker admission, not turn completion. */
-  queueNextTurn(input: { sessionId: string; text: string; clientMessageId: string }): Promise<void>;
+  queueNextTurn(input: BoundSessionInput): Promise<void>;
   /** Whether this runtime supports steering at all. */
   supportsSteer(sessionId: string): boolean;
 }
@@ -80,6 +84,8 @@ export interface SessionConversationBridgeDeps {
   health: BoundSessionHealth;
   /** Snapshot for /session, kept separate so status never starts a turn. */
   describeStatus(route: ConversationSessionRoute): Promise<string>;
+  /** Whether a private chat is one of the owner's; without it nobody is taken for the owner. */
+  isOwnerConversation?(channel: string, target: string): boolean | Promise<boolean>;
   onVisitInbound?(route: ConversationSessionRoute): void;
   onVisitClosed?(route: ConversationSessionRoute, reason: "user" | "expired" | "suspended"): void;
 }
@@ -195,29 +201,38 @@ export class SessionConversationBridge {
   ): Promise<boolean> {
     const clientMessageId = boundClientMessageId(route.id, inbound);
     const text = inbound.text.trim();
+    const fromOwner = await this.fromOwner(inbound);
     const running = await this.deps.runner.isRunning(route.sessionId);
     // Health and admission checks may have waited while this conversation switched Sessions.
     const current = await this.deps.routes.boundRoute(route.routeKey);
     if (current?.id !== route.id || current.sessionId !== route.sessionId) return false;
 
-    if (running) {
-      await this.deps.runner.queueNextTurn({
-        sessionId: route.sessionId,
-        text,
-        clientMessageId,
-      });
-      return true;
-    }
-
-    const started = await this.deps.runner.run({
+    const input: BoundSessionInput = {
       sessionId: route.sessionId,
       text,
       clientMessageId,
-    });
+      ...(fromOwner && { fromOwner }),
+    };
+    if (running) {
+      await this.deps.runner.queueNextTurn(input);
+      return true;
+    }
+
+    const started = await this.deps.runner.run(input);
     if (!started.started) {
       throw new Error(started.reason ?? "the Session refused the message");
     }
     return true;
+  }
+
+  private async fromOwner(inbound: BoundSessionInbound): Promise<true | undefined> {
+    if (!inbound.isDirectMessage) return undefined;
+    try {
+      const owner = await this.deps.isOwnerConversation?.(inbound.channel, inbound.target);
+      return owner === true || undefined;
+    } catch {
+      return undefined;
+    }
   }
 }
 

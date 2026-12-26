@@ -323,13 +323,25 @@ function cleanupDriveAgentWorktree(jobId: string | undefined, requested: unknown
       backgroundJobRegistry.recordWorktreeLifecycle(jobId, "kept", note);
       return note;
     }
-    const state = inspectWorktreeChanges(job.worktreePath, job.worktreeBaseRef);
-    if (action === "detach" && state.uncommitted) {
-      return `Error: detach refused because ${job.worktreePath} has uncommitted changes. Use keep or explicit discard.`;
+    if (action === "detach") {
+      const state = inspectWorktreeChanges(
+        job.worktreePath,
+        job.worktreeBaseRef,
+        job.worktreeBranch,
+      );
+      if (state.uncommitted || state.detachedHead) {
+        return (
+          `Error: detach refused because ${job.worktreePath} has ` +
+          `${state.uncommitted ? "uncommitted changes" : "a HEAD on no branch"}. ` +
+          `Use keep or explicit discard.`
+        );
+      }
     }
     unlockWorktree(job.worktreePath);
     const removal = removeWorktree(job.worktreePath, action === "discard", {
       prefix: job.worktreeBranchPrefix,
+      branch: job.worktreeBranch,
+      force: action === "discard",
     });
     if (action === "discard" && removal.branchDeleted === false) {
       const note =

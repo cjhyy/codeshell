@@ -86,7 +86,6 @@ function script(run) {
       activity: {
         id: `op-1-${run}`,
         action: "type",
-        valueWrite: true,
         phase: "start",
         startedAt: Date.now() + 300,
       },
@@ -238,7 +237,7 @@ async function runOnce(browser, run, painted) {
     startLatencyTypeMs: moved("start:type"),
     startLatencyClickMs: moved("start:click"),
     // Host receipt of the cue that releases input, distinct from first movement.
-    valueWriteCueMs: timeToPaint("start:type"),
+    typeCueMs: timeToPaint("start:type"),
     clickCueMs: timeToPaint("start:click"),
     // Rest = the director's rest segment (no segment attribute: the old renderer's idle).
     restFramesWithinRun: runSamples.filter((s) =>

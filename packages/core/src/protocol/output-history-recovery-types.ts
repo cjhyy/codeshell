@@ -7,7 +7,10 @@ export type OutputHistoryRecoveryReason =
   | "history_mismatch"
   | "stale"
   | "confirmation_required"
-  | "storage_error";
+  | "storage_error"
+  | "disk_full"
+  /** The journal itself fails verification; only its original files remain. */
+  | "damaged_record";
 
 export interface OutputHistoryComparison {
   turns: number;

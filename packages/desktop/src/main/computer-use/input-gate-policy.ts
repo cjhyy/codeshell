@@ -15,8 +15,9 @@ export type InputRefusalReason =
   | "turn-ended"
   | "app-busy"
   | "app-unidentified"
-  | "app-protected"
-  | "approval-pending";
+  | "protected-app-denied"
+  | "protected-app-timed-out"
+  | "protected-app-unanswered";
 
 export interface InputGateState {
   /** Monotonic; the proxy ignores an older push. */
@@ -32,6 +33,8 @@ export interface InputGateState {
   cancelledSessions: string[];
   /** The user turned off "pause while I work in the target window". */
   noYield?: true;
+  /** The moving character is on screen and performs every step of a batch. */
+  companion?: true;
 }
 
 export type InputGateDecision =
@@ -40,6 +43,8 @@ export type InputGateDecision =
 
 /** Request `_meta` key carrying the calling Session lineage (leaf first). */
 export const SESSION_META_KEY = "codeshell/sessionIds";
+/** Progress message that tells the worker a call waits for a person (Core's HOST_MCP_WAITING_FOR_USER). */
+export const WAITING_FOR_USER_MESSAGE = "codeshell/waiting-for-user";
 export const MAX_SESSION_LINEAGE = 8;
 export const MAX_CANCELLED_SESSIONS = 64;
 const SESSION_ID = /^[A-Za-z0-9_.:-]{1,160}$/;
@@ -156,7 +161,7 @@ function object(value: unknown): Record<string, unknown> | undefined {
 }
 
 /** Most steps one `run_steps` batch may carry (the driver's own limit). */
-const MAX_BATCH_STEPS = 64;
+export const MAX_BATCH_STEPS = 64;
 
 /** The `{tool, args}` calls of a `run_steps` batch, in the driver's three step
  * spellings: `{tool, args}`, `{tool, ...args}` and `{<tool>: args}`. A step that
@@ -213,6 +218,15 @@ function windowOf(args: Record<string, unknown>): { pid?: number; windowId?: num
   const id = (value: unknown) =>
     typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : undefined;
   return { pid: id(source.pid), windowId: id(source.window_id) };
+}
+
+/** The window a read is about; input usually follows there. */
+export function readTarget(
+  name: string,
+  args: Record<string, unknown>,
+): { pid: number; windowId: number } | undefined {
+  const { pid, windowId } = windowOf(args);
+  return name === "get_window_state" && pid && windowId ? { pid, windowId } : undefined;
 }
 
 /** The app window an input call acts in: its pid, and its window when named.
@@ -420,6 +434,7 @@ export function parseInputGateState(value: unknown): InputGateState | undefined 
     ...(state.holdAll ? { holdAll: "user-stop" as const } : {}),
     ...(state.holdForeground ? { holdForeground: "chat-open" as const } : {}),
     ...(state.noYield === true ? { noYield: true as const } : {}),
+    ...(state.companion === true ? { companion: true as const } : {}),
   };
 }
 
@@ -439,10 +454,12 @@ const GUIDANCE: Record<InputRefusalReason, string> = {
     "Another computer call is using this application right now. This is not a permission problem. Wait a few seconds, then retry.",
   "app-unidentified":
     "Nothing was sent: macOS did not identify the target process, which usually means it has quit or its pid changed. This is not a permission setting the user can change. Call list_windows for the current pid and window_id and retry once; if it is refused again, use another window or tell the user this application cannot be identified.",
-  "app-protected":
-    "CodeShell never controls this application (terminals and system security prompts). Do not try another way into it. Continue with the parts of the task that do not need it, and ask the user to do this step.",
-  "approval-pending":
-    "CodeShell has an approval waiting for the user, so its own window cannot be controlled now. Continue elsewhere or wait until the user has answered it.",
+  "protected-app-denied":
+    "Nothing was sent: this is a protected application, and the user was asked and declined to let you control it. Do not try another way into it. Continue with the parts of the task that do not need it, and ask the user to do this step.",
+  "protected-app-timed-out":
+    "Nothing was sent: this is a protected application, and nobody answered CodeShell's confirmation in time. Do not try another way into it. Continue with the parts of the task that do not need it, and tell the user this step still needs their permission.",
+  "protected-app-unanswered":
+    "Nothing was sent: this is a protected application, and CodeShell could not get the user's confirmation because no CodeShell window was open to show it. Do not try another way into it. Tell the user to open CodeShell and ask again, or to allow the application in the computer use settings.",
   "host-unavailable":
     "CodeShell's control connection is not available, so nothing was sent. Wait a few seconds and retry once; if it is refused again, report the problem to the user.",
   "tool-withheld":
@@ -487,7 +504,7 @@ export const INPUT_POLICY_NOTES: Readonly<Record<string, string>> = {
   get_desktop_state:
     "CodeShell policy: for looking only. Its coordinates cannot be used to act; find the window with list_windows and read it with get_window_state first.",
   move_cursor:
-    "CodeShell policy: this moves only the agent cursor, which Mimi follows. Always pass the window's pid and window_id.",
+    'CodeShell policy: this only sends CodeShell\'s on-screen character to a point, to show the user where you are looking. The app receives no pointer movement, so nothing hovers or opens; it is never needed before a click. Name the window with target {kind:"window", pid, window_id}; x and y are pixels of its get_window_state screenshot.',
   set_value:
     "CodeShell policy: prefer this for text fields. Send the whole value at once (Unicode and indentation are preserved), then verify the field with get_window_state or a run_steps final observation. If it differs, report the difference.",
   type_text:
@@ -496,10 +513,10 @@ export const INPUT_POLICY_NOTES: Readonly<Record<string, string>> = {
     "CodeShell policy: for shortcuts and navigation keys only, never to type text character by character.",
   hotkey: "CodeShell policy: for shortcuts only, never to type text.",
   click:
-    'CodeShell policy: use background delivery by default. For multiple known clicks in one window, send the observed targets together in run_steps. Use delivery_mode:"foreground" only after background_occluded or background_unavailable, and tell the user.',
+    'CodeShell policy: use background delivery by default. For a web link, click the link element itself, not the text or image inside it. For multiple known clicks in one window, send the observed targets together in run_steps. Use delivery_mode:"foreground" only after background_occluded or background_unavailable, and tell the user.',
   drag: 'CodeShell policy: use delivery_mode:"foreground" only after background_unavailable, and tell the user.',
   run_steps:
-    "CodeShell policy: combine a known action and its verification, or several already-known actions, in one call. Use pid and window_id from list_windows to bind the batch. Pass observe:{} instead of a separate get_window_state; add include_screenshot only when you must see pixels. Leave foreground_fallback off unless a step was refused as background_unavailable, and tell the user before retrying in the foreground.",
+    "CodeShell policy: combine a known action and its verification, or several already-known actions, in one call. Use pid and window_id from list_windows to bind the batch. Pass observe:{} instead of a separate get_window_state; add include_screenshot only when you must see pixels. Leave foreground_fallback off unless a step was refused as background_unavailable, and tell the user before retrying in the foreground. In wait_for and expect, give a role only as the last observation showed it, or leave it out: a role that never matches is waited for until the timeout.",
 };
 
 /** Appended to every tool whose whole-desktop target is taken out of its schema. */

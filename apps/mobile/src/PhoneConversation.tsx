@@ -19,7 +19,7 @@ import {
   transcriptKey,
   type TranscriptRow,
 } from "./ChatItemView";
-import { WorkSessionTranscript } from "./WorkSessionTranscript";
+import { WorkSessionTranscript, type ShowLatest } from "./WorkSessionTranscript";
 import { workSelectionRunning } from "@codeshell/web/hooks/mobileSessionReads";
 import { ApprovalCard } from "./ApprovalCard";
 import { SessionChatControls } from "./SessionChatControls";
@@ -48,6 +48,7 @@ export function PhoneConversation({
 }) {
   const { t } = usePhoneLanguage();
   const list = useRef<FlatList<TranscriptRow>>(null);
+  const latest: ShowLatest = useRef(null);
   const { sending } = composer;
   const read = app.workSessionRead;
   const roomSessionId = roomId ? "room-" + roomId : undefined;
@@ -127,7 +128,9 @@ export function PhoneConversation({
 
   const send = () => {
     if (!canSend) return;
-    list.current?.scrollToOffset({ offset: 0, animated: false });
+    // A room is shown by the work transcript, which has its own list.
+    if (roomId) latest.current?.();
+    else list.current?.scrollToOffset({ offset: 0, animated: false });
     return composer.send(
       app.sendChat,
       sessionId,
@@ -162,6 +165,7 @@ export function PhoneConversation({
             key={roomId}
             read={read}
             selection={selection}
+            latest={latest}
             openSubagent={
               app.subagents
                 ? (item) => app.subagents?.open("room-" + roomId, item.itemId)
@@ -237,6 +241,7 @@ export function PhoneConversation({
       {roomId && <RoomTurnQueue app={app} roomId={roomId} />}
       {!roomId && <SessionTurnQueue app={app} sessionId={sessionId} />}
       <PhoneComposer
+        maxUploadBytes={app.largeUploads?.maxBytes}
         commands={
           app.composerCatalog?.commands && composer.model?.kind !== "external"
             ? { target: app.composerCatalog.target, commands: app.composerCatalog.commands }

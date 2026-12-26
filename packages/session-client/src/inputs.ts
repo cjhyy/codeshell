@@ -83,10 +83,14 @@ export class Inputs {
       e.flight = undefined;
     }
   }
-  clear(id?: string) {
+  /** `keepUnanswered` spares what the person sent and no receipt or history has settled. */
+  clear(id?: string, keepUnanswered = false) {
     this.retries.clear(id);
-    for (const [k, e] of this.entries)
-      if (id === undefined || e.request.sessionId === id) this.entries.delete(k);
+    for (const [k, e] of this.entries) {
+      if (id !== undefined && e.request.sessionId !== id) continue;
+      if (!keepUnanswered || e.seen || e.status === "accepted" || e.status === "rejected")
+        this.entries.delete(k);
+    }
     for (const [k, r] of this.confirmed)
       if (id === undefined || r.sessionId === id) this.confirmed.delete(k);
     for (const [token, { sessionId }] of this.lookups)
@@ -377,13 +381,19 @@ export class Inputs {
         check(valid());
         return this.record(e, result);
       })
-      .catch((err) => {
+      .catch(async (err) => {
+        // Invalid parameters are normally refused before anything is registered.
+        // Only the Host's own record proves it for this input.
+        if (fresh && valid() && code(err) === -32602 && err.delivery !== "not_sent") {
+          const receipt = await this.lookup(key(request)).catch(() => undefined);
+          if (receipt?.status === "missing") Object.assign(err, { delivery: "not_sent" });
+        }
         // Delivery describes this call, not a previous uncertain send of
         // the same operation. A disconnect can precede local post failure.
+        const current = valid();
         const unsent =
           err && typeof err === "object" && "delivery" in err && err.delivery === "not_sent";
-        if (valid() && code(err) === -32010) this.revoke(request.sessionId);
-        else if (
+        if (
           fresh &&
           unsent &&
           this.entries.get(k) === e &&
@@ -397,6 +407,8 @@ export class Inputs {
           e.status = "unknown";
           this.changed();
         }
+        // Refused access closes the Session, not the outcome of this input.
+        if (current && code(err) === -32010) this.revoke(request.sessionId);
         throw err;
       })
       .finally(() => {

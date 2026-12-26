@@ -53,6 +53,7 @@ import {
   type SessionHistoryReadReply,
 } from "@cjhyy/code-shell-host/session-v2";
 import { HostRevokedError, type HostRequestContext } from "./authority.js";
+import { logRevocation } from "./revocation-log.js";
 import { InvalidParams, WorkerCommandError, type DesktopHostMethod } from "./server.js";
 import type { OutputHistoryFence } from "../../shared/output-history-fence.js";
 import { readCurrentWorkspace } from "./business-read.js";
@@ -333,7 +334,10 @@ export function sessionV2Methods(
     };
     try {
       return await history.withRegisteredHistory(params, ctx, async (context, local) => {
-        await local.assertCurrent();
+        // withRegisteredHistory has just bound the registration and rechecked
+        // the project. No await or I/O separates that check from this read.
+        // Storage checks the bound identity, and the outer scope revalidates
+        // registration and mount after the read. Keep the delivery fence below.
         ready();
         const batch = await readSessionLive(
           params,
@@ -577,6 +581,36 @@ export function sessionV2Methods(
         message: "Input operation conflicts with a previous submission",
       });
     return result;
+  }
+
+  /**
+   * Claims the input. When that fails and a read then finds no record of it, the
+   * error says so, and the client may offer the same message again. A failed
+   * read, or any record, proves nothing and leaves the error as it was.
+   */
+  async function claimInput(
+    input: SessionInputKey,
+    ctx: SessionReadAuthority,
+    roots: readonly string[],
+    fingerprint: string,
+    draft?: MobileDraftRoot & { draftId?: string },
+    allowed?: ProjectGrant["roots"],
+  ) {
+    try {
+      return await reservation(input, ctx, roots, fingerprint, true, draft, allowed);
+    } catch (error) {
+      if (error instanceof WorkerCommandError) throw error;
+      const record = await reservation(
+        ...[input, ctx, roots, fingerprint, false, draft, allowed] as const,
+      ).catch(() => undefined);
+      if (record?.kind !== "missing") throw error;
+      throw new WorkerCommandError({
+        ...(error instanceof HostRevokedError
+          ? { code: sessionAccessRevoked, message: "Session authority was revoked" }
+          : { code: -32603, message: "The Host could not register this input" }),
+        data: { delivery: "not_sent" },
+      });
+    }
   }
 
   async function receipt(
@@ -846,7 +880,7 @@ export function sessionV2Methods(
           };
           const { receipt: answer, error } = await submitSessionInput({
             async reserve() {
-              record = await reservation(key, ctx, roots, digest(input), true, draft, allowed);
+              record = await claimInput(key, ctx, roots, digest(input), draft, allowed);
               return record.kind === "reserved"
                 ? { token: record.token }
                 : { receipt: await receipt(key, record) };
@@ -1059,14 +1093,29 @@ export function sessionV2Methods(
       authority.assertCurrent();
       return { result };
     } catch (error) {
-      return { error: mobileError(error) };
+      return { error: mobileError(error, method, params) };
     }
   }
 
-  function mobileError(error: unknown) {
+  function mobileError(error: unknown, method: string, params: unknown) {
+    const code = error instanceof WorkerCommandError ? error.rpcError.code : undefined;
+    if (
+      error instanceof HostRevokedError ||
+      (error instanceof DirectoryError && error.code === sessionAccessRevoked) ||
+      code === sessionAccessRevoked
+    )
+      logRevocation({
+        source: "phone_session",
+        method,
+        reason: error instanceof HostRevokedError ? error.reason : "access_denied",
+        sessionId: (params as { sessionId?: unknown } | null | undefined)?.sessionId,
+      });
     if (error instanceof DirectoryError) return { code: error.code, message: error.message };
-    if (error instanceof WorkerCommandError)
-      return { code: error.rpcError.code, message: error.rpcError.message };
+    if (error instanceof WorkerCommandError) {
+      const { code, message, data } = error.rpcError;
+      const proven = (data as { delivery?: unknown } | undefined)?.delivery === "not_sent";
+      return { code, message, ...(proven && { data: { delivery: "not_sent" as const } }) };
+    }
     if (error instanceof HostRevokedError)
       return { code: sessionAccessRevoked, message: "Session authority was revoked" };
     if (error instanceof InvalidParams)
@@ -1123,7 +1172,7 @@ export function sessionV2Methods(
           let held = false;
           try {
             current();
-            const record = await reservation(key, ctx, roots, digest(input), true, bound, allowed);
+            const record = await claimInput(key, ctx, roots, digest(input), bound, allowed);
             if (record.kind !== "reserved")
               return { result: { receipt: await receipt(key, record) } };
             try {
@@ -1144,7 +1193,7 @@ export function sessionV2Methods(
         },
       );
     } catch (error) {
-      return { error: mobileError(error) };
+      return { error: mobileError(error, "session-v2/sessions/submitInput", params) };
     }
   }
 

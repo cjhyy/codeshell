@@ -38,6 +38,7 @@ import { createSessionIndexChanges } from "./session-index-changes.js";
 import { DesktopHostIpc, runtimePathFlag } from "../../shared/desktop-host-protocol.js";
 import type { AppRendererNavigation } from "../app-renderer-navigation.js";
 import { dlog } from "../desktop-logger.js";
+import { failedCommand } from "./revocation-log.js";
 import { DesktopHostSupervisor } from "./main-supervisor.js";
 import { HostWorkbenchPorts } from "./main-workbenches.js";
 
@@ -283,6 +284,7 @@ export function createDesktopHost(
     confirmRecoveryHold: supervisor.confirmRecoveryHold.bind(supervisor),
     outputRecoveryRegistration: supervisor.outputRecoveryRegistration.bind(supervisor),
     generationSignal: supervisor.generationSignal.bind(supervisor),
+    currentGeneration: supervisor.currentGeneration.bind(supervisor),
     async workbenchTerminal(
       event: Pick<IpcMainEvent, "sender" | "senderFrame">,
       method: keyof TerminalCommands,
@@ -430,11 +432,19 @@ export function createDesktopHost(
             })
             .catch((error) =>
               send({
-                error: {
-                  code: typeof error?.code === "number" ? error.code : -32010,
-                  ...(error?.data === undefined ? {} : { data: error.data }),
-                  message: error instanceof Error ? error.message : "Workbench unavailable",
-                },
+                error:
+                  typeof error?.code === "number"
+                    ? {
+                        code: error.code,
+                        ...(error.data === undefined ? {} : { data: error.data }),
+                        message: error instanceof Error ? error.message : "Workbench unavailable",
+                      }
+                    : failedCommand(error, {
+                        source: "legacy_ipc",
+                        method: isDesktopAgentMethod(method) ? method : "unknown",
+                        requestId: id,
+                        sessionId: params?.sessionId,
+                      }),
               }),
             );
           return true;
@@ -474,7 +484,7 @@ export function createDesktopHost(
       );
     },
     captureOperationClient,
-    watchGoalOwner: supervisor.watchGoalOwner.bind(supervisor),
+    watchGoal: supervisor.watchGoal.bind(supervisor),
     async withNativeRead<T>(
       input: { sessionId: string; token: string; id: string; revision: string },
       work: (key: PreparedOperationKey, check: () => void) => Promise<T>,
@@ -524,8 +534,8 @@ export function createDesktopHost(
     },
     setStreamView: (sessionId: string, enabled: boolean) =>
       supervisor.setStreamView(sessionId, enabled),
-    setOwner: (sessionId: string, owner: number | null, externalRelease?: boolean) =>
-      supervisor.setOwner(sessionId, owner, externalRelease),
+    setOwner: (sessionId: string, owner: number | null) =>
+      supervisor.setOwner(sessionId, owner),
     setDeleting: (sessionId: string, deleting: boolean) =>
       supervisor.setDeleting(sessionId, deleting),
     dispose() {

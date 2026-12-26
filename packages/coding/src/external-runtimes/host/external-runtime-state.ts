@@ -40,6 +40,7 @@ import {
   OUTPUT_SESSION_REPLACED,
   OutputDeltaJournal,
   isStreamDelta,
+  outputFailureMessage,
   outputUserMessage,
   createRunTiming,
   normalizeCumulativeUsageCounters,
@@ -731,6 +732,9 @@ export class ExternalRuntimeSessionRecorder {
   get outputRunId(): string | undefined {
     return this.runId;
   }
+  get persistedRunId(): string | undefined {
+    return this.manager.readSessionState(this.sessionId)?.runId;
+  }
 
   /** Freeze the completed transcript before another foreground submission can append. */
   memorySnapshot(): Omit<ExternalMemorySnapshot, "kind" | "model"> | undefined {
@@ -826,14 +830,14 @@ export class ExternalRuntimeSessionRecorder {
   }
 
   /** Sticky even when a CLI adapter catches its consumer's callback exception. */
-  failOutput(_error?: unknown): ExternalRuntimeTurnOutcome {
+  failOutput(error?: unknown): ExternalRuntimeTurnOutcome {
     this.persistenceFailed = true;
     this.runClosed = true;
     this.outcome = {
       ok: false,
       reason: "model_error",
       streamed: true,
-      text: "Session output recovery is incomplete; no further CLI request was started.",
+      text: outputFailureMessage(error),
     };
     try {
       // The journal may already have persisted its sticky barrier before its

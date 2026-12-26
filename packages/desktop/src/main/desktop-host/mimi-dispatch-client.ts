@@ -70,13 +70,14 @@ function reverseMethods(
     noticeState: services.noticeState,
     owner: (...args: Parameters<typeof services.noticeTurns.isOwnerConversation>) =>
       services.noticeTurns.isOwnerConversation(...args),
-    gateBegin: (sessionId: string, allowed: boolean, token: string) => {
+    gateBegin: (sessionId: string, allowed: boolean, token: string, chat?: boolean) => {
       gates.set(sessionId, token);
       return services.noticeTurns.begin(
         sessionId,
         allowed,
         async () =>
           gates.get(sessionId) === token && (await peer().call<boolean>("gateCurrent", [token])),
+        chat === true,
       );
     },
     gateEnd: (sessionId: string, token: string) => {

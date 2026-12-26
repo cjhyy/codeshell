@@ -2,7 +2,17 @@ import { randomUUID } from "node:crypto";
 import { constants, type Dirent } from "node:fs";
 import { chmod, lstat, mkdir, open, readdir, rm, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
-import type { ChannelMessage } from "./channel.js";
+import {
+  DEFAULT_MAX_CHAT_ATTACHMENTS,
+  loadChatAttachment,
+  missingChatAttachment,
+} from "./attachments.js";
+import {
+  AttachmentTooLargeError,
+  type ChannelMessage,
+  type ChatAttachment,
+  type MissingChatAttachment,
+} from "./channel.js";
 import { publishOwnerFile, readHandleTextWithin } from "./owner-file.js";
 
 export interface DeliveryQueueConfig {
@@ -33,7 +43,7 @@ export interface DeliveryQueueConfig {
    * durable inbox has no record.
    */
   attachmentSpoolDir?: string;
-  /** Largest single attachment to spool. Bigger ones fall back to memory-only. */
+  /** Largest single attachment to spool. Bigger ones are reported as missing. */
   maxSpooledAttachmentBytes?: number;
 }
 
@@ -65,8 +75,6 @@ type StoredDelivery = Omit<DeliveryRecord, "persistent">;
 interface DeadLetter extends StoredDelivery {
   reason: "unroutable" | "attempts-exhausted";
   failedAt: number;
-  /** The platform attachment could not be spooled on admission. */
-  attachmentsUnavailable?: true;
 }
 
 interface DeliveryStateFile {
@@ -90,7 +98,10 @@ const MAX_DEAD_LETTERS = 256;
 const MAX_ARCHIVE_METADATA_BYTES = 8 * 1024 * 1024;
 const MAX_ARCHIVE_SPOOL_BYTES = 512 * 1024 * 1024;
 const MAX_COMPLETED_KEYS = 100_000;
+/** Most attachments fetched for one message, and most one saved by an earlier version may hold. */
 const MAX_SPOOLED_ATTACHMENTS = 32;
+const ATTACHMENT_LOAD_TIMEOUT_MS = 30_000;
+const ATTACHMENT_LOAD_ATTEMPTS = 2;
 const MAX_SPOOL_SCAN_ENTRIES = 100_000;
 const SPOOL_FILE_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.\d{1,3}$/iu;
@@ -122,9 +133,10 @@ export class UnroutableDeliveryError extends Error {
 }
 
 /**
- * Durable, bounded inbox. Text webhook deliveries are acknowledged only after
- * this queue has atomically recorded them; processing happens out of band with
- * per-target ordering and retry. Lazy attachment functions stay in-memory.
+ * Durable, bounded inbox. Every delivery is acknowledged only after this queue
+ * has atomically recorded it; processing happens out of band with per-target
+ * ordering and retry. Attachment bytes are spooled first; one that cannot be
+ * fetched is recorded as missing instead of costing the message its durability.
  */
 export class DeliveryQueue {
   private readonly pending: DeliveryRecord[] = [];
@@ -203,17 +215,25 @@ export class DeliveryQueue {
     };
   }
 
-  async enqueue(adapterId: string, message: ChannelMessage, legacyAdapterId?: string): Promise<"queued" | "duplicate"> {
+  async enqueue(
+    adapterId: string,
+    message: ChannelMessage,
+    legacyAdapterId?: string,
+  ): Promise<"queued" | "duplicate"> {
     if (this.stopped) throw new Error("Chat Gateway inbox is stopped");
     const dedupeKey = deliveryDedupeKey(adapterId, message);
     const legacyDedupeKey = legacyDeliveryDedupeKey(message);
     // Old completions cannot distinguish topics. Honour their original TTL,
     // including a sole adapter's former ordinal when it gains an account id.
-    const compatibleKeys = new Set([dedupeKey, legacyDedupeKey,
-      legacyDedupeKey && `${adapterId}\0${legacyDedupeKey}`,
-      legacyAdapterId && legacyDedupeKey && `${legacyAdapterId}\0${legacyDedupeKey}`,
-      legacyAdapterId && deliveryDedupeKey(legacyAdapterId, message),
-    ].filter((key): key is string => key !== undefined));
+    const compatibleKeys = new Set(
+      [
+        dedupeKey,
+        legacyDedupeKey,
+        legacyDedupeKey && `${adapterId}\0${legacyDedupeKey}`,
+        legacyAdapterId && legacyDedupeKey && `${legacyAdapterId}\0${legacyDedupeKey}`,
+        legacyAdapterId && deliveryDedupeKey(legacyAdapterId, message),
+      ].filter((key): key is string => key !== undefined),
+    );
     const matchesDedupeKey = (entry: { dedupeKey?: string }) =>
       entry.dedupeKey !== undefined && compatibleKeys.has(entry.dedupeKey);
     const id = randomUUID();
@@ -270,21 +290,24 @@ export class DeliveryQueue {
     }
 
     let spooled: SpooledAttachment[] | undefined;
+    let accepted = message;
     let record: DeliveryRecord | undefined;
     try {
       // attachment.load() may perform an unbounded network read. The reservation
       // above preserves dedupe/backpressure, while doing the I/O here prevents one
       // slow attachment from blocking every enqueue and terminal state write.
-      spooled = await this.spoolAttachments(id, message);
+      const spool = await this.spoolAttachments(id, message);
+      if (spool) {
+        spooled = spool.spooled.length > 0 ? spool.spooled : undefined;
+        if (spool.missing.length > 0) accepted = { ...message, missingAttachments: spool.missing };
+      }
       await previousPreparation;
       await this.withMutation(async () => {
         try {
           if (this.stopped) throw new Error("Chat Gateway inbox is stopped");
-          const persistent = Boolean(
-            this.config.path && (!message.attachments?.length || spooled !== undefined),
-          );
+          const persistent = Boolean(this.config.path);
           const safeMessage = persistent
-            ? serializableMessage(message, this.rehydrateAttachments(spooled))
+            ? serializableMessage(accepted, this.rehydrateAttachments(spooled))
             : message;
           record = {
             id,
@@ -454,9 +477,6 @@ export class DeliveryQueue {
       reason,
       failedAt: Date.now(),
       ...(entry.spooled ? { spooled: entry.spooled } : {}),
-      ...(entry.message.attachments?.length && !entry.spooled
-        ? { attachmentsUnavailable: true }
-        : {}),
     });
     this.trimArchive();
   }
@@ -509,42 +529,39 @@ export class DeliveryQueue {
   /**
    * Materialize a message's attachments to disk so the record can be persisted.
    *
-   * Returns undefined when there is nothing to spool, or when the attachments
-   * cannot be materialized within the spool policy (too many, too large, or the
-   * platform download failed) — the caller then keeps the message memory-only.
+   * Returns undefined when there is nothing to spool. An attachment that cannot
+   * be materialized within the spool policy (too many, too large, or the platform
+   * download failed again after a retry) is returned as missing.
    * A local spool I/O failure throws instead: the durable inbox cannot record
    * an ordinary attachment, so the platform must not be told it was accepted.
    */
   private async spoolAttachments(
     recordId: string,
     message: ChannelMessage,
-  ): Promise<SpooledAttachment[] | undefined> {
+  ): Promise<{ spooled: SpooledAttachment[]; missing: MissingChatAttachment[] } | undefined> {
     const attachments = message.attachments;
     const dir = this.spoolDir();
     if (!attachments?.length || !dir) return undefined;
     const limit = this.config.maxSpooledAttachmentBytes ?? 16 * 1024 * 1024;
-    if (attachments.length > MAX_SPOOLED_ATTACHMENTS) return undefined;
     const written: string[] = [];
     const discardWritten = () =>
       Promise.all(written.map((target) => rm(target, { force: true }).catch(() => undefined)));
     try {
       await ensureRealDirectory(dir);
       const spooled: SpooledAttachment[] = [];
+      const missing: MissingChatAttachment[] = [];
       for (const [index, attachment] of attachments.entries()) {
-        let bytes: Uint8Array;
-        try {
-          bytes = await attachment.load();
-        } catch {
-          // A failed platform download keeps the memory-only path; delivery
-          // retries the original load().
-          await discardWritten();
-          return undefined;
+        const skip = (reason: MissingChatAttachment["reason"]) =>
+          missing.push(missingChatAttachment(attachment, index + 1, reason));
+        // Only files that arrived count, so a failed download leaves its place to the next one.
+        if (spooled.length >= DEFAULT_MAX_CHAT_ATTACHMENTS || index >= MAX_SPOOLED_ATTACHMENTS) {
+          skip("too-many");
+          continue;
         }
-        // Oversized payloads stay in memory: spooling them would trade a lost
-        // message for unbounded disk use.
-        if (bytes.byteLength > limit) {
-          await discardWritten();
-          return undefined;
+        const bytes = await this.loadAttachment(attachment);
+        if (typeof bytes === "string" || bytes.byteLength > limit) {
+          skip(typeof bytes === "string" ? bytes : "too-large");
+          continue;
         }
         const file = `${recordId}.${index}`;
         const target = `${dir}/${file}`;
@@ -559,10 +576,31 @@ export class DeliveryQueue {
           file,
         });
       }
-      return spooled;
+      return { spooled, missing };
     } catch (error) {
       await discardWritten();
       throw error;
+    }
+  }
+
+  /**
+   * Fetch platform bytes, retrying once within one deadline. Retrying belongs
+   * here, not to delivery: a message whose content changed between deliveries
+   * would be refused as a conflict by the desktop.
+   */
+  private async loadAttachment(
+    attachment: ChatAttachment,
+  ): Promise<Uint8Array | "too-large" | "download-failed"> {
+    const signal = AbortSignal.timeout(ATTACHMENT_LOAD_TIMEOUT_MS);
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await loadChatAttachment(attachment, signal);
+      } catch (error) {
+        if (error instanceof AttachmentTooLargeError) return "too-large";
+        if (attempt >= ATTACHMENT_LOAD_ATTEMPTS || signal.aborted || this.stopped)
+          return "download-failed";
+        await new Promise((resolve) => setTimeout(resolve, this.config.retryBaseMs));
+      }
     }
   }
 
@@ -594,10 +632,9 @@ export class DeliveryQueue {
    * Delete spool files that no pending record references.
    *
    * `discardSpool` covers the normal path, but files can still be orphaned: a
-   * crash between writing the bytes and persisting the record, or the
-   * oversized-attachment fallback that spools nothing yet may have written
-   * earlier attachments of the same message. Without this the directory only
-   * grows, since nothing else ever looks at it.
+   * crash between writing the bytes and persisting the record leaves files
+   * nothing points at. Without this the directory only grows, since nothing
+   * else ever looks at it.
    *
    * Runs once at load(), when the set of live records is exactly known.
    */
@@ -880,7 +917,9 @@ function validStoredEntry(
     value.message.senderId.length > 4_096 ||
     typeof value.message.text !== "string" ||
     value.message.text.length > 1_048_576 ||
-    value.message.attachments
+    value.message.attachments ||
+    (value.message.missingAttachments !== undefined &&
+      !Array.isArray(value.message.missingAttachments))
   ) {
     return false;
   }
