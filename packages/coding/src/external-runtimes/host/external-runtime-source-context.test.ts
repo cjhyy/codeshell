@@ -194,7 +194,9 @@ describe("external runtime source authority", () => {
       try {
         const listing = await host.execute({ id: "metadata", name: "ListSources", input: {} });
         expect(listing.isError).toBeFalsy();
-        expect(listing.result).toContain("alpha");
+        // The binding is in the project's own settings, so it needs trust as well.
+        if (projectTrusted) expect(listing.result).toContain("alpha");
+        else expect(listing.result).not.toContain("alpha");
         expect(listing.result).not.toContain("beta");
         const result = await host.execute({
           id: "read",
