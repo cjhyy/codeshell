@@ -57,6 +57,16 @@ export function clearAuthSettingsFile(settingsFile: string): string[] {
   return cleared ?? [];
 }
 
+/** False only when the file was read and holds nothing to clear. */
+function mayHoldLogin(settingsFile: string): boolean {
+  try {
+    const settings: Record<string, unknown> = JSON.parse(readFileSync(settingsFile, "utf8"));
+    return AUTH_KEYS.some((key) => settings[key] !== undefined);
+  } catch {
+    return true;
+  }
+}
+
 /**
  * Unified store: the active text model is settings.defaults.text (a connection
  * id). Route the key into that connection's credential — settings.model.apiKey
@@ -150,7 +160,8 @@ export const extraCommands: SlashCommand[] = [
               (key) => `${file.replace(`${homedir()}/`, "~/")}:${key}`,
             );
           } catch (err) {
-            failures.push((err as Error).message);
+            // Such as a read-only project that never held a login.
+            if (mayHoldLogin(file)) failures.push((err as Error).message);
             return [];
           }
         });
