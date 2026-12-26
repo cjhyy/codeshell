@@ -2,9 +2,16 @@
  * LSPTool — language server protocol operations for code intelligence.
  */
 
-import type { ToolContext, ToolDefinition } from "@cjhyy/code-shell-core/extension";
+import {
+  buildSandboxEnv,
+  isProjectTrusted,
+  mergeShellEnv,
+  type ToolContext,
+  type ToolDefinition,
+} from "@cjhyy/code-shell-core/extension";
+import { codingToolService } from "../capability-runtime.js";
 import { getLSPManager } from "../lsp/manager.js";
-import { detectLSPServer } from "../lsp/servers.js";
+import { detectLSPServer, type LSPServerConfig } from "../lsp/servers.js";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isAbsolute, resolve } from "node:path";
 
@@ -70,6 +77,29 @@ export const lspToolDef: ToolDefinition = {
   },
 };
 
+/**
+ * The directory whose trust decision lets language servers run here, if one
+ * does right now. A turn keeps the decision it started with, so ask again.
+ */
+function trustedDirectory(cwd: string, ctx?: ToolContext): string | undefined {
+  if (!isProjectTrusted(cwd, ctx?.projectTrusted)) return undefined;
+  if (isProjectTrusted(cwd)) return cwd;
+  // The host may know a Session's worktree only by the project it belongs to.
+  const main =
+    ctx?.sessionId &&
+    codingToolService(ctx)?.getSessionManager().readSessionMainRoot(ctx.sessionId);
+  return main && isProjectTrusted(main) ? main : undefined;
+}
+
+/** The command tools' environment, and where this server's toolchain lives. */
+function serverEnvironment(server: LSPServerConfig, ctx?: ToolContext): NodeJS.ProcessEnv {
+  const env = buildSandboxEnv();
+  for (const name of server.env ?? []) {
+    if (process.env[name] !== undefined) env[name] = process.env[name];
+  }
+  return mergeShellEnv(env, ctx?.shellEnv);
+}
+
 export async function lspTool(args: Record<string, unknown>, ctx?: ToolContext): Promise<string> {
   const action = args.action as string;
   const rawPath = args.file_path as string;
@@ -79,6 +109,14 @@ export async function lspTool(args: Record<string, unknown>, ctx?: ToolContext):
   if (!rawPath) return "Error: file_path is required";
   const cwd = ctx?.cwd ?? process.cwd();
   const filePath = isAbsolute(rawPath) ? rawPath : resolve(cwd, rawPath);
+
+  const project = trustedDirectory(cwd, ctx);
+  if (!project) {
+    void getLSPManager(cwd, { create: false })
+      ?.shutdownAll()
+      .catch(() => undefined);
+    return "Error: This project is not trusted, and a language server would run its code. Use Grep, Glob and Read instead.";
+  }
 
   // Lazily create the manager for THIS workspace. Previously this read a
   // process-wide singleton that no host ever initialized, so the tool was
@@ -90,7 +128,10 @@ export async function lspTool(args: Record<string, unknown>, ctx?: ToolContext):
   const serverConfig = detectLSPServer(filePath);
   if (!serverConfig) return `Error: No language server configured for ${filePath}`;
 
-  const client = await manager.getClient(serverConfig.name);
+  const client = await manager.getClient(serverConfig.name, {
+    env: serverEnvironment(serverConfig, ctx),
+    trusted: () => isProjectTrusted(project),
+  });
   if (!client) {
     return `Error: Language server "${serverConfig.name}" is not available. Install: ${serverConfig.installHint}`;
   }

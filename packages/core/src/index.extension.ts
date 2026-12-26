@@ -172,6 +172,7 @@ export { resolveLLMConfigForTag } from "./engine/resolve-llm-config.js";
 export { invalidateFileCache } from "./tool-system/builtin/file-cache.js";
 export { notificationQueue } from "./tool-system/builtin/agent-notifications.js";
 export { resolveExecutable, resolveGit } from "./utils/exec.js";
+export { isProjectTrusted } from "./settings/project-trust.js";
 export {
   HARDENED_GIT_OPTIONS,
   hardenedGitEnvironment,

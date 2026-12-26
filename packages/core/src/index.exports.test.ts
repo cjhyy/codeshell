@@ -574,6 +574,7 @@ const extensionRuntimeContract = [
   "buildSandboxEnv",
   "resolveExecutable",
   "resolveGit",
+  "isProjectTrusted",
   "HARDENED_GIT_OPTIONS",
   "hardenedGitEnvironment",
   "repositoryGit",
