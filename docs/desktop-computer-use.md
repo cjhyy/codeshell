@@ -71,6 +71,10 @@ a minute after the last report, or after ten minutes in all.
   once no input is left with the driver. After a second without that, it says
   that computer use is still stopping.
 
+Turning the setting off stops the driver first and saves afterwards, without
+waiting for another change in Settings. If saving fails, Settings says that
+computer use is off now and may be on again after a restart.
+
 ### Which application a call acts in
 
 Turning computer use on is consent for every application except the protected

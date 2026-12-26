@@ -104,6 +104,23 @@ test.each(stops)(
   30_000,
 );
 
+test("turning computer use off ends a batch at the step it is in, and nothing follows", async () => {
+  const rig = await start({ stepMs: 300 });
+  const client = await rig.connect();
+  const id = client.start("run_steps", TWELVE);
+  await until(() => rig.did("step").length === 2, "the second step");
+  rig.control.turnOff();
+  expect((await client.answer(id)).result?.structuredContent?.reason).toBe("user-stop");
+  expect(rig.did("step").length).toBeLessThanOrEqual(3);
+  // The built-in browser shares the gate, and works on.
+  expect(rig.control.gate.status().stopped).toBe(false);
+  rig.control.stopInput("shortcut");
+  rig.control.resumeInput("settings");
+  const next = await client.call("click", { pid: 8, window_id: 2, x: 1 });
+  expect(next.result?.structuredContent?.reason).toBe("user-stop");
+  expect(rig.did("click")).toEqual([]);
+}, 30_000);
+
 test("an action that goes on is ended with the driver, and another caller hears that its own was cut off", async () => {
   const rig = await start({ charMs: 100, clickMs: 25_000 });
   const typist = await rig.connect();

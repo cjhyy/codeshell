@@ -53,7 +53,10 @@ export const DEFAULT_COMPUTER_USE_PREFERENCES: ComputerUsePreferences = {
 };
 
 export interface ComputerUseSettingsStatus {
+  /** As saved: whether the next start of the app offers computer use. */
   enabled: boolean;
+  /** The user turned it off and it has stopped, but `enabled` could not be saved. */
+  offNotSaved?: boolean;
   needsUpgradeConsent?: boolean;
   active: boolean;
   driverAvailable: boolean;

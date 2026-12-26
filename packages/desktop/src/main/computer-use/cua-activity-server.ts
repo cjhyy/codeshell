@@ -323,18 +323,29 @@ const OPEN_GATE: InputGateState = { version: 0, userActive: false, cancelledSess
  * gate flows out to the proxy, which enforces it. It grants no input authority. */
 export async function createCuaActivityServer(
   config: CuaActivityServerOptions | CuaActivityServerOptions["onOperation"],
-): Promise<{ socketPath: string; token: string; close(): Promise<void> }> {
+): Promise<{
+  socketPath: string;
+  token: string;
+  /** Refuses all further input of every proxy, whatever the gate says later. */
+  hold(): void;
+  close(): Promise<void>;
+}> {
   const options: CuaActivityServerOptions =
     typeof config === "function" ? { onOperation: config } : config;
   const onOperation = options.onOperation;
   const authenticated = new Set<Socket>();
-  const gateLine = (state: InputGateState) =>
-    JSON.stringify({ type: "gate", gate: options.grants ? { ...state, appGrants: true } : state }) +
-    "\n";
-  const unsubscribeGate = options.gate?.subscribe((state) => {
+  let held = false;
+  const gateLine = (state: InputGateState) => {
+    const gate: InputGateState = { ...state };
+    if (options.grants) gate.appGrants = true;
+    if (held) gate.holdAll = "user-stop";
+    return JSON.stringify({ type: "gate", gate }) + "\n";
+  };
+  const pushGate = (state: InputGateState) => {
     const line = gateLine(state);
     for (const socket of authenticated) if (!socket.destroyed) socket.write(line);
-  });
+  };
+  const unsubscribeGate = options.gate?.subscribe(pushGate);
   const connectionsChanged = () => options.onConnections?.(authenticated.size);
   const inputs = new Set<string>();
   const release = (op: string) => {
@@ -570,6 +581,10 @@ export async function createCuaActivityServer(
   return {
     socketPath,
     token,
+    hold() {
+      held = true;
+      pushGate(options.gate?.snapshot() ?? OPEN_GATE);
+    },
     async close() {
       unsubscribeGate?.();
       for (const socket of sockets) socket.destroy();

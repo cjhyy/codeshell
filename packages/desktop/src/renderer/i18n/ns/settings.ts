@@ -12,6 +12,8 @@ export const settingsNs = {
           "你曾允许 CodeShell 操作个别应用。升级后，开关覆盖所有受支持的应用。要继续使用，请开启下方开关并重启。若 macOS 要求重新授权，请在“隐私与安全性”中为 CodeShell Computer Use 开启辅助功能和屏幕录制。",
         keepOff: "保持关闭",
         enable: "启用电脑操作",
+        offNotSaved:
+          "电脑操作这次已经停止，但“关闭”没能保存，重启 CodeShell 后可能又会打开。请稍后再关一次。",
         enableFirst: "启用后可申请系统权限；也可直接打开系统设置。打开此页面不会自动弹出授权申请。",
         refresh: "重新检查",
         loading: "正在检查电脑操作状态…",
@@ -1290,6 +1292,8 @@ export const settingsNs = {
           "You previously allowed control of individual apps. After the upgrade, the switch covers all supported apps. To continue, turn it on below and restart. If macOS asks again, grant CodeShell Computer Use Accessibility and Screen Recording in Privacy & Security.",
         keepOff: "Keep turned off",
         enable: "Enable computer use",
+        offNotSaved:
+          "Computer use has stopped, but turning it off could not be saved. It may be on again after CodeShell restarts. Turn it off again later.",
         enableFirst:
           "Enable computer use to request permissions, or open System Settings directly. Opening this page never requests permission automatically.",
         refresh: "Check again",

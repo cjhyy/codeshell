@@ -25,9 +25,9 @@ import {
   type ComputerUseSettingsDependencies,
 } from "./settings-ipc.js";
 import {
+  endCuaComputerUse,
   getCuaDriverHost,
   initCuaComputerUse,
-  resetCuaComputerUse,
   setComputerUseControl,
 } from "./service.js";
 import { loadAppProfiles } from "./app-profiles.js";
@@ -322,7 +322,8 @@ export async function initializeDesktopComputerUse(options: {
     companion: options.companionSettings,
     input: inputControl(input),
     preferences,
-    stop: resetCuaComputerUse,
+    stop: endCuaComputerUse,
+    log: options.log,
     restart: () => {
       options.app.relaunch();
       options.app.quit();

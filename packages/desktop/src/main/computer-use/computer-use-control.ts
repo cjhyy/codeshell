@@ -301,6 +301,12 @@ export async function createComputerUseControl(
       token: server.token,
       ...(options.appProfilesDir ? { appProfilesDir: options.appProfilesDir } : {}),
     },
+    /** For the rest of this run of the app. The built-in browser, which shares
+     * the gate, is not turned off with it. */
+    turnOff() {
+      server.hold();
+      options.grants?.cancelPending();
+    },
     async close() {
       unsubscribe();
       await input.close();

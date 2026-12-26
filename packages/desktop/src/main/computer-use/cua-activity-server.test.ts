@@ -274,6 +274,12 @@ test("an authenticated proxy receives the gate on hello and every later change",
   await new Promise((resolve) => setTimeout(resolve, 20));
   expect(lines[1].gate.holdAll).toBeUndefined();
   expect(lines[1].gate.version).toBeGreaterThan(lines[0].gate.version);
+  // A server's own hold is for good, whatever becomes of the gate.
+  server.hold();
+  gate.setUserActive(true);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(lines.slice(2).map((line) => line.gate.holdAll)).toEqual(["user-stop", "user-stop"]);
+  expect(gate.status().stopped).toBe(false);
   socket.destroy();
   await new Promise((resolve) => setTimeout(resolve, 20));
   expect(counts).toEqual([1, 0]);
