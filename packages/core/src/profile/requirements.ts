@@ -15,6 +15,7 @@ import {
   type SkillRequirement,
   type WorkspaceProfileRequirements,
 } from "./types.js";
+import { SKILLS_CLI } from "../skills/skills-cli.js";
 
 /** scanner 已发现的一条 skill（`plugin:skill` 形式代表插件来源）。 */
 export interface KnownSkill {
@@ -70,7 +71,7 @@ export interface PlanRequirementsContext {
 }
 
 /**
- * 组装 `npx skills add` 的 argv。
+ * 组装 `npx skills add` 的 argv，第一项是写死了版本的包名。
  *
  * 两条硬约束：
  * 1. **绝不加 `-g`** —— 全局安装落在 `~/.claude/skills`，而 scanner 只读
@@ -81,7 +82,7 @@ export interface PlanRequirementsContext {
  */
 export function buildSkillInstallArgs(requirement: SkillRequirement): string[] {
   const checked = WorkspaceProfileRequirementsSchema.parse({ skills: [requirement] }).skills[0]!;
-  const args = ["skills", "add", checked.repo];
+  const args = [SKILLS_CLI, "add", checked.repo];
   if (checked.skills && checked.skills.length > 0) {
     // 具名子集：只装需要的，避免把整个仓库几十个 skill 都拖进项目。
     // The CLI takes a variadic list; a comma-joined string names one Skill.
