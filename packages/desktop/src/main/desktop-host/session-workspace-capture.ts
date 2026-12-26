@@ -4,7 +4,7 @@ import {
   mobileSessionCommandAuthority,
   SessionOutputIncompleteError,
 } from "../mobile-remote/output-recovery-authority.js";
-import { getPersistedTrustSync } from "../trust-store.js";
+import { getPersistedTrustSync } from "@cjhyy/code-shell-host/project-trust";
 import { HostRevokedError } from "./authority.js";
 
 /**

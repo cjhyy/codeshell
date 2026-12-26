@@ -18,8 +18,8 @@ let hostTrust: ProjectTrustResolver | null = null;
  * registration is per module instance: every worker thread and child process
  * of a host that keeps trust decisions needs its own.
  *
- * Without one every project is trusted: an SDK embedder, a terminal or a Hub
- * deployment picked the directory itself.
+ * Without one every project is trusted: an SDK embedder or a Hub deployment
+ * picked the directory itself.
  */
 export function setProjectTrustResolver(resolver: ProjectTrustResolver | null): void {
   hostTrust = resolver;

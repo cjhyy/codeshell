@@ -142,7 +142,12 @@ const expectedRuntimeExportsByPartition = {
     "repairProjectSettings",
     "restoreProjectSettings",
   ],
-  projectTrust: ["setProjectTrustResolver", "registeredProjectTrust", "isProjectTrusted"],
+  projectTrust: [
+    "setProjectTrustResolver",
+    "registeredProjectTrust",
+    "isProjectTrusted",
+    "summarizeProjectTrust",
+  ],
   sessionUsageAccounting: ["normalizeCumulativeUsageCounters"],
   // Desktop's external runtime reports turn outcomes with the native rules.
   turnOutcomes: ["createTurnOutcomeTracker", "withOutcomeTrigger"],

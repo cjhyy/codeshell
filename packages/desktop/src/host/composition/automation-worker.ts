@@ -2,7 +2,7 @@ import { AutomationHandoff } from "./automation-handoff.js";
 import { workerData, type MessagePort } from "node:worker_threads";
 import { resolveWritePolicy, type CronJob } from "@cjhyy/code-shell-core/internal";
 import { buildDesktopAutomationRunner } from "../../main/automation-host.js";
-import { registerProjectSettingsTrust } from "../../main/project-settings-trust.js";
+import { registerProjectSettingsTrust } from "@cjhyy/code-shell-host/project-trust";
 import { browserActionBridge } from "../../shared/browser-action-bridge.js";
 import { CronPeer, nodeCronPort } from "../automation/peer.js";
 import type { OperationCap } from "./run-operations.js";

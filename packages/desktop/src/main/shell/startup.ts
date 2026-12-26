@@ -17,7 +17,7 @@ import { cleanupOrphanedWindowWrites } from "../window-state-store.js";
 import { initUpdater } from "../updater.js";
 import { applyGitPathFromSettings } from "../git-path-settings.js";
 import { installWorkbenchTray } from "../workbench-tray.js";
-import { warmTrustCache } from "../trust-store.js";
+import { warmTrustCache } from "@cjhyy/code-shell-host/project-trust";
 import { installHtmlPreviewProtocol } from "../html-preview-protocol.js";
 
 interface NativeStartup {

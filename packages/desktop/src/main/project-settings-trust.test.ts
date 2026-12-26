@@ -7,7 +7,11 @@ import { SettingsManager } from "@cjhyy/code-shell-core";
 import { setProjectTrustResolver } from "@cjhyy/code-shell-core/internal";
 import { setTestHome } from "../../../../tests/helpers/test-home.js";
 import { createCodingModule } from "./coding-capability-module.js";
-import { __setTrustFileForTest, holdProjectTrust, setTrust } from "./trust-store.js";
+import {
+  __setTrustFileForTest,
+  holdProjectTrust,
+  setTrust,
+} from "@cjhyy/code-shell-host/project-trust";
 
 let root: string;
 let restoreHome: () => void;

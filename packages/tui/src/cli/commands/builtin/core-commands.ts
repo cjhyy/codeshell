@@ -17,6 +17,7 @@ import {
   withoutContextEvents,
 } from "@cjhyy/code-shell-core/internal";
 import { initCommand } from "./init/index.js";
+import { leftOutNotice, otherFolder } from "../../project-trust.js";
 
 const REDACTED_SETTING_VALUE = "[REDACTED]";
 const SECRET_SETTING_KEY_SUBSTRINGS = [
@@ -588,6 +589,9 @@ export const coreCommands: SlashCommand[] = [
           `Resumed session ${sessionId.slice(0, 8)}… (${session?.state?.turnCount ?? "?"} turns)` +
             (dir && dir !== ctx.cwd ? ` in ${dir}` : ""),
         );
+        const project = otherFolder(session?.state?.cwd);
+        const notice = project && leftOutNotice(project);
+        if (notice) ctx.addStatus(notice);
       } catch (err) {
         ctx.addStatus(`Resume failed: ${(err as Error).message}`);
       }

@@ -10,7 +10,7 @@ import { defaultSessionModelKeyFromSettings } from "@cjhyy/code-shell-core/brows
 import { resolvePetDelegatedPermissionMode } from "@cjhyy/code-shell-pet/browser";
 import { resolveExternalRuntimeStartWorkspace } from "../external-runtime-start-workspace.js";
 import { PetExecutionDirectory } from "@cjhyy/code-shell-pet/host";
-import { getTrustCachedSync } from "../trust-store.js";
+import { getTrustCachedSync } from "@cjhyy/code-shell-host/project-trust";
 import { readSettings } from "../settings-service.js";
 import { mimiProfileRules } from "./mimi-external-adapters.js";
 import type { NativeMimiHost } from "./mimi-shell-types.js";

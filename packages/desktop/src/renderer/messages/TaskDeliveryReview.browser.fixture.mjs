@@ -64,7 +64,7 @@ const shellRuns = ["continue", "observe_only"].map((behavior) =>
   run(
     `
   import {launchShell} from "./src/main/__tests__/shell-delivery-fixture.ts";
-  import {setTrust} from "./src/main/trust-store.ts";
+  import {setTrust} from "@cjhyy/code-shell-host/project-trust";
   const {root,behavior}=JSON.parse(process.env.FIXTURE_INPUT);
   const owner="ui-"+behavior;
   await setTrust(root,"trusted");

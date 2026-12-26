@@ -37,6 +37,10 @@ The first shared services live under `services/` and are exported from this pack
 - `readSessionFile`/`readSessionFileSync` and candidate scanners share bounded
   ordinary-file reads, safe IDs and identity checks. Roots are explicit; default
   scanners use Core `sessionsRoot()`. Adapters retain their catalog semantics.
+- `@cjhyy/code-shell-host/project-trust` owns the user's decisions about
+  projects, which Desktop and the terminal share in
+  `~/.code-shell/desktop/trust.json`. Each process calls
+  `registerProjectSettingsTrust()` before it reads settings.
 
 Storage consumers import `@cjhyy/code-shell-host/session-files`; that entry does
 not load probes, model clients or skill inventory. List-only state reads retry

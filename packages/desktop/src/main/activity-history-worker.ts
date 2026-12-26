@@ -33,7 +33,7 @@ import { PromptComposer, SettingsManager } from "@cjhyy/code-shell-core";
 import type { ExternalMemoryIndexInput } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { ModelTraceStore } from "@cjhyy/code-shell-core/internal";
 import { installCapabilityLogs } from "./capability-logs.js";
-import { registerProjectSettingsTrust } from "./project-settings-trust.js";
+import { registerProjectSettingsTrust } from "@cjhyy/code-shell-host/project-trust";
 import { createTraceHistoryService } from "./trace-history-service.js";
 import { readUsageHistory } from "./usage-history-service.js";
 import type {

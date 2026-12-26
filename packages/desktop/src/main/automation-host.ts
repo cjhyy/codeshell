@@ -45,7 +45,7 @@ import type { HostRunOperations, OperationCap } from "../host/composition/run-op
 import type { BrowserRuntimeLike } from "./browser-runtime/configured-runtime.js";
 import { getProjectStore } from "./project-store.js";
 import { getSessionCwdIndex } from "./session-cwd-index.js";
-import { getTrustCachedSync, warmTrustCache } from "./trust-store.js";
+import { getTrustCachedSync, warmTrustCache } from "@cjhyy/code-shell-host/project-trust";
 import {
   desktopAutomationAuthorityDeps,
   readAutomationProfileView,

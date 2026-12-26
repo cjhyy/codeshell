@@ -13,6 +13,12 @@
 
 import { Command } from "commander";
 import { positiveIntOption } from "../parse-int-option.js";
+import {
+  applyProjectTrust,
+  leftOutNotice,
+  otherFolder,
+  TRUST_PROJECT_OPTION,
+} from "../project-trust.js";
 import { FileRunStore } from "@cjhyy/code-shell-core";
 import { RunManager } from "@cjhyy/code-shell-core";
 import { SettingsManager } from "@cjhyy/code-shell-core";
@@ -39,9 +45,11 @@ function openRunStore(): FileRunStore {
   return new FileRunStore();
 }
 
-function createRunManager(): RunManager | undefined {
+function createRunManager(command: Command): RunManager | undefined {
   const cwd = process.cwd();
-  const settings = new SettingsManager(cwd).get();
+  applyProjectTrust(cwd, command.optsWithGlobals().trustProject);
+  // Like `run`, the user's own settings too: a project may bring none, or not be trusted.
+  const settings = new SettingsManager(cwd, "full").get();
 
   const llm = resolveLLMConfigForTag(settings, "text", (settings as any).defaults?.text);
   if (!llm) {
@@ -171,8 +179,9 @@ export function createRunsCommand(): Command {
     .argument("<objective>", "Task objective")
     .option("--preset <preset>", "Agent preset")
     .option("--tag <tags>", "Comma-separated tags")
-    .action(async (objective: string, opts) => {
-      const manager = createRunManager();
+    .option(...TRUST_PROJECT_OPTION)
+    .action(async (objective: string, opts, command: Command) => {
+      const manager = createRunManager(command);
       if (!manager) return;
       const tags = opts.tag ? opts.tag.split(",").map((t: string) => t.trim()) : [];
 
@@ -220,8 +229,9 @@ export function createRunsCommand(): Command {
     .option("--input <text>", "User input to provide")
     .option("--approve", "Approve pending approval")
     .option("--reject", "Reject pending approval")
-    .action(async (runId: string, opts) => {
-      const manager = createRunManager();
+    .option(...TRUST_PROJECT_OPTION)
+    .action(async (runId: string, opts, command: Command) => {
+      const manager = createRunManager(command);
       if (!manager) return;
       const run = await manager.get(runId);
 
@@ -230,6 +240,8 @@ export function createRunsCommand(): Command {
         process.exitCode = 1;
         return;
       }
+      const elsewhere = otherFolder(run.cwd);
+      if (elsewhere) applyProjectTrust(elsewhere, command.optsWithGlobals().trustProject);
 
       const store = new FileRunStore();
       let approvalDecision: { approvalId: string; approved: boolean; reason?: string } | undefined;
@@ -263,8 +275,9 @@ export function createRunsCommand(): Command {
     .description("Cancel a run")
     .argument("<runId>", "Run ID")
     .option("--reason <text>", "Cancellation reason")
-    .action(async (runId: string, opts) => {
-      const manager = createRunManager();
+    .option(...TRUST_PROJECT_OPTION)
+    .action(async (runId: string, opts, command: Command) => {
+      const manager = createRunManager(command);
       if (!manager) return;
 
       try {
@@ -314,8 +327,9 @@ export function createRunsCommand(): Command {
   runs
     .command("recover")
     .description("Recover crashed runs (run on startup)")
-    .action(async () => {
-      const manager = createRunManager();
+    .option(...TRUST_PROJECT_OPTION)
+    .action(async (_opts, command: Command) => {
+      const manager = createRunManager(command);
       if (!manager) return;
       const recovered = await manager.recover();
 
@@ -323,11 +337,18 @@ export function createRunsCommand(): Command {
         console.log("No crashed runs found.");
       } else {
         console.log(`\n  Recovered ${recovered.length} run(s):`);
+        const elsewhere = new Set<string>();
         for (const id of recovered) {
           const run = await manager.get(id);
           console.log(`    ${id}  ${formatStatus(run?.status ?? "blocked")}`);
+          const directory = otherFolder(run?.cwd);
+          if (directory) elsewhere.add(directory);
         }
         console.log();
+        for (const directory of elsewhere) {
+          const notice = leftOutNotice(directory);
+          if (notice) console.error(`code-shell: ${notice}`);
+        }
       }
     });
 

@@ -12,8 +12,10 @@ import { desktopQuickChats } from "./quick-chat-runtime.js";
 import { sessionV2Methods } from "./session-v2-methods.js";
 import { mobileSessionCommandAuthority } from "../mobile-remote/output-recovery-authority.js";
 import { captureSessionWorkspace } from "./session-workspace-capture.js";
-import { getPersistedTrustSync } from "../trust-store.js";
-import { registerProjectSettingsTrust } from "../project-settings-trust.js";
+import {
+  getPersistedTrustSync,
+  registerProjectSettingsTrust,
+} from "@cjhyy/code-shell-host/project-trust";
 import { sessionV2Projects } from "./session-v2-projects.js";
 import { sessionRunAdmissions } from "./session-run-admission.js";
 import { HostRevokedError } from "./authority.js";

@@ -16,7 +16,7 @@ import { ExternalRuntimeMainCallbacks } from "../../packages/coding/src/external
 import { SessionSnapshotStore } from "../../packages/desktop/src/main/SessionSnapshotStore.js";
 import { publishOwnedExternalStream } from "../../packages/desktop/src/main/owned-external-stream.js";
 import { SessionCreation } from "../../packages/desktop/src/main/desktop-host/session-creation.js";
-import { setTrust } from "../../packages/desktop/src/main/trust-store.js";
+import { setTrust } from "@cjhyy/code-shell-host/project-trust";
 import { openV3Host, v3Workers, pairedSocket, open } from "./mobile-v3-host.js";
 import { submitPhoneSessionInput } from "../../packages/desktop/src/main/mobile-remote/session-v2-input.js";
 import { dispatchSessionInput } from "../../packages/desktop/src/main/mobile-remote/dispatch-session-input.js";

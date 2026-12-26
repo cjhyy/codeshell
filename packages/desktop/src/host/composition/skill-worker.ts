@@ -1,7 +1,7 @@
 import { installExternalRuntimeLog } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { dlog } from "../../main/desktop-logger.js";
 import { applyGitPathFromSettings } from "../../main/git-path-settings.js";
-import { registerProjectSettingsTrust } from "../../main/project-settings-trust.js";
+import { registerProjectSettingsTrust } from "@cjhyy/code-shell-host/project-trust";
 import { realpathSync, statSync } from "node:fs";
 import { userHome } from "@cjhyy/code-shell-core";
 import type { RendererConfigurationTarget } from "../../shared/renderer-configuration.js";

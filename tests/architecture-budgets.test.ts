@@ -547,12 +547,15 @@ describe("architecture growth budgets", () => {
       // +4 for detached memory closure, helper trace, commit permit and project-less directory shared by
       // Desktop and the pet/coding host services.
       // +1 the host's project trust decision, which settings reads consult.
-      "packages/core/src/index.internal.ts": 151,
+      // +1 what trusting a project switches on, by name, for the host's question.
+      "packages/core/src/index.internal.ts": 152,
       // The Desktop utility reads verified attachment bytes through the Host entry.
       "packages/host/src/index.session-v2.ts": 2,
       "packages/coding/src/index.ts": 12,
       // Desktop and Hub share the focused read-only workspace file scope.
       "packages/host/src/index.workspace-files.ts": 1,
+      // The desktop app and the terminal share one record of project trust.
+      "packages/host/src/index.project-trust.ts": 3,
       // The previous Server room surface now has a focused authority entry and
       // a reader that does not bring in CLI lifecycles or process ownership.
       "packages/host/src/index.external-rooms.ts": 1,

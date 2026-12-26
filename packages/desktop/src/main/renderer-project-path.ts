@@ -1,7 +1,7 @@
 import { realpath, stat } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { codeShellHome } from "@cjhyy/code-shell-core";
-import { linkedWorktree } from "./linked-worktree.js";
+import { linkedWorktree } from "@cjhyy/code-shell-host/project-trust";
 import { getProjectStore, type LocalProject, type LocalProjectRoot } from "./project-store.js";
 import { requireMountedProjectRoot, validateMountedProjectRoot } from "./mounted-project-root.js";
 

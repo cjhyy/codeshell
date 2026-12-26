@@ -7,12 +7,14 @@
 import { Command, Option } from "commander";
 import { EFFORT_LEVELS, type EffortLevel } from "./commands/run-llm-config.js";
 import { positiveIntOption } from "./parse-int-option.js";
+import { TRUST_PROJECT_OPTION } from "./project-trust.js";
 import { runCommand } from "./commands/run.js";
 import { replCommand } from "./commands/repl.js";
 import { resolveTaskFromArgOrStdin } from "./input/read-stdin.js";
 import { setup } from "../bootstrap/setup.js";
 import { costTracker, installCostTracking } from "@cjhyy/code-shell-core";
 import { getCurrentVersion } from "@cjhyy/code-shell-core/internal";
+import { registerProjectSettingsTrust } from "@cjhyy/code-shell-host/project-trust";
 import { CHALK_COLORIZER } from "../utils/colorizer.js";
 import type { AgentPresetName } from "@cjhyy/code-shell-core";
 import type { SessionStatus } from "@cjhyy/code-shell-core";
@@ -79,6 +81,7 @@ function addCommonOptions(cmd: Command): Command {
           "Reasoning effort (run defaults to the model setting; interactive defaults to high)",
         ).choices([...EFFORT_LEVELS]),
       )
+      .option(...TRUST_PROJECT_OPTION)
   );
 }
 
@@ -198,6 +201,11 @@ program
 import { createRunsCommand } from "./commands/runs.js";
 program.addCommand(createRunsCommand());
 
+// ─── trust ───────────────────────────────────────────────────────
+
+import { createTrustCommand } from "./commands/trust.js";
+program.addCommand(createTrustCommand());
+
 // ─── plugin ──────────────────────────────────────────────────────
 
 import { createPluginCommand } from "./commands/plugin.js";
@@ -250,6 +258,8 @@ function resolveOpts(opts: Record<string, unknown>) {
     resume: opts.resume as string | undefined,
     effort: opts.effort as EffortLevel | undefined,
     outputLastMessage: opts.outputLastMessage as string | undefined,
+    // Given before the subcommand, it is on the root command.
+    trustProject: (opts.trustProject ?? program.opts().trustProject) as boolean | undefined,
   };
 }
 
@@ -294,6 +304,9 @@ function reportFatal(err: unknown): never {
 // (e.g. a fire-and-forget started by a command). Without this, Node prints a
 // raw "UnhandledPromiseRejection" stack and the deliberate exit code is lost.
 process.on("unhandledRejection", reportFatal);
+
+// Every command reads settings under the user's decisions about projects.
+registerProjectSettingsTrust();
 
 // Funnel every LLM call through the singleton cost tracker before any
 // command runs. Awaited so an early sub-agent can't fire before the hook

@@ -24,6 +24,7 @@ import { configureModelTracing } from "@cjhyy/code-shell-core/internal";
 import type { ClientDefaults, LLMConfig, PermissionMode } from "@cjhyy/code-shell-core";
 import { startInkRepl } from "../../ui/index.js";
 import { runInkOnboarding } from "../../ui/onboarding-runner.js";
+import { confirmProjectTrust, resumedElsewhere } from "../project-trust.js";
 import type { AgentPresetName } from "@cjhyy/code-shell-core";
 import { getInteractiveApprovalBackend } from "@cjhyy/code-shell-core/internal";
 import {
@@ -54,6 +55,8 @@ export interface ReplOptions {
   resume?: string;
   effort?: EffortLevel;
   prefill?: string;
+  /** Use the project's own settings this time whatever was decided about it. */
+  trustProject?: boolean;
 }
 
 function getEffortConfig(level: EffortLevel): { temperature: number; maxTokens: number } {
@@ -71,11 +74,14 @@ function getEffortConfig(level: EffortLevel): { temperature: number; maxTokens: 
 
 export async function replCommand(options: ReplOptions): Promise<void> {
   const cwd = process.cwd();
+  if (!(await confirmProjectTrust(cwd, options.trustProject))) return;
 
   // Load settings — single SettingsManager instance reused throughout.
   // Host terminal entrypoint reads the full hierarchy (incl. user ~/.code-shell).
   const settingsManager = new SettingsManager(cwd, "full");
   let settings = settingsManager.get();
+  const resumed = resumedElsewhere(options.resume, settings.session.storageDir);
+  if (resumed && !(await confirmProjectTrust(resumed, options.trustProject))) return;
 
   // Resolve API key / auth.
   //

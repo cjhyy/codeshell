@@ -4,7 +4,7 @@ import type {
 } from "../shared/shell-business-contracts.js";
 import { claimBusinessCommit } from "../host/composition/business-calls.js";
 import { requireRendererProjectPath } from "./renderer-project-path.js";
-import { holdProjectTrust, setTrust, type TrustLevel } from "./trust-store.js";
+import { holdProjectTrust, setTrust, type TrustLevel } from "@cjhyy/code-shell-host/project-trust";
 
 export async function writeHostedProjectTrust({
   input,

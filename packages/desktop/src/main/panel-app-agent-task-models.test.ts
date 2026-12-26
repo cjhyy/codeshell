@@ -6,7 +6,7 @@ import {
   buildPanelAgentTaskModelCatalog,
   readPanelTaskModels,
 } from "./panel-app-agent-task-models.js";
-import { __setTrustFileForTest, setTrust } from "./trust-store.js";
+import { __setTrustFileForTest, setTrust } from "@cjhyy/code-shell-host/project-trust";
 
 describe("buildPanelAgentTaskModelCatalog", () => {
   test("returns configured text connections without credentials or endpoints", () => {

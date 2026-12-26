@@ -1,6 +1,6 @@
 import { parentPort, workerData } from "node:worker_threads";
 import { runDream } from "../../main/dream-service.js";
-import { registerProjectSettingsTrust } from "../../main/project-settings-trust.js";
+import { registerProjectSettingsTrust } from "@cjhyy/code-shell-host/project-trust";
 
 registerProjectSettingsTrust();
 const port = parentPort;

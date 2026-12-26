@@ -1,5 +1,5 @@
 import { parentPort } from "node:worker_threads";
-import { registerProjectSettingsTrust } from "../../main/project-settings-trust.js";
+import { registerProjectSettingsTrust } from "@cjhyy/code-shell-host/project-trust";
 import { recoverStartupMemory } from "./startup-memory.js";
 
 registerProjectSettingsTrust();

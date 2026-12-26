@@ -9,7 +9,7 @@ import { webContents, type BrowserWindow } from "electron";
 import { SettingsManager } from "@cjhyy/code-shell-core";
 import type { createDesktopHost } from "../desktop-host/main.js";
 import type { AgentBridge } from "../agent-bridge.js";
-import { getTrustCachedSync } from "../trust-store.js";
+import { getTrustCachedSync } from "@cjhyy/code-shell-host/project-trust";
 import { getProjectStore } from "../project-store.js";
 import { resolveNoRepoCwd } from "@cjhyy/code-shell-core/internal";
 import {

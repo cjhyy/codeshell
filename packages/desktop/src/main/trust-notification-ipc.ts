@@ -1,4 +1,5 @@
 import { app, ipcMain } from "electron";
+import { summarizeProjectTrust } from "@cjhyy/code-shell-core/internal";
 import { showSystemNotification } from "./system-notification.js";
 import type { ExternalRuntimeControl } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { setProjectTrustWithRevocation } from "./project-trust-lifecycle.js";
@@ -7,7 +8,7 @@ import { loadRecents } from "./recents-store.js";
 import { updateHostedProjectTrust } from "./hosted-project-trust.js";
 import type { CallShellBusiness } from "../shared/shell-business-contracts.js";
 import type { IpcMainInvokeEvent } from "electron";
-import { getTrust, summarizeProjectTrustRisks, type TrustLevel } from "./trust-store.js";
+import { getTrust, type TrustLevel } from "@cjhyy/code-shell-host/project-trust";
 
 export interface TrustNotificationIpcDeps {
   host: { callBusiness: CallShellBusiness; documentSignal(event: IpcMainInvokeEvent): AbortSignal };
@@ -42,7 +43,7 @@ export function registerTrustNotificationIpc(deps: TrustNotificationIpcDeps) {
 
   ipcMain.handle("trust:risks", async (_e, p: string) => {
     if (typeof p !== "string") throw new Error("trust:risks requires path");
-    return summarizeProjectTrustRisks(await requireRendererProjectPath(p));
+    return summarizeProjectTrust(await requireRendererProjectPath(p));
   });
 
   ipcMain.handle("recents:list", async () => loadRecents());

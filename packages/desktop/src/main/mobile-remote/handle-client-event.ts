@@ -2,7 +2,7 @@ import { mobileSessionControls } from "./session-runtime.js";
 import type { SessionControl } from "@cjhyy/code-shell-core/session-v2";
 import { answerComposer } from "./composer.js";
 import type { AuthenticatedRoomPhoneEvent as AuthenticatedMobileClientEvent } from "../../host/rooms/phone-contracts.js";
-import { getTrustCachedSync } from "../trust-store.js";
+import { getTrustCachedSync } from "@cjhyy/code-shell-host/project-trust";
 import { randomUUID } from "node:crypto";
 import type { MobileApprovalAccess } from "../../shared/pending-approvals.js";
 import { logPhoneDecision, phoneVia, type PhoneApprovalLog } from "./approval-log-phone.js";

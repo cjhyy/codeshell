@@ -21,6 +21,7 @@ import { personalizationFrom } from "@cjhyy/code-shell-core";
 import { resolveLLMConfigForTag } from "@cjhyy/code-shell-core";
 import { costTracker } from "@cjhyy/code-shell-core";
 import { createRenderer, type OutputFormat } from "../output/renderer.js";
+import { applyProjectTrust, resumedElsewhere } from "../project-trust.js";
 import type { LLMConfig, PermissionMode } from "@cjhyy/code-shell-core";
 import type { AgentPresetName } from "@cjhyy/code-shell-core";
 import { defaultSandboxConfig, type SandboxConfig } from "@cjhyy/code-shell-core/internal";
@@ -63,6 +64,8 @@ export interface RunOptions {
   attemptTimeoutMs?: number;
   serviceGraceMs?: number;
   servicePort?: number;
+  /** Use the project's own settings in this run whatever was decided about it. */
+  trustProject?: boolean;
 }
 
 /**
@@ -92,10 +95,13 @@ export async function runCommand(options: RunOptions): Promise<void> {
     return;
   }
   const cwd = process.cwd();
+  applyProjectTrust(cwd, options.trustProject);
 
   // Load settings — host terminal entrypoint reads the full hierarchy.
   const settingsManager = new SettingsManager(cwd, "full");
   const settings = settingsManager.get();
+  const resumed = resumedElsewhere(options.resume, settings.session.storageDir);
+  if (resumed) applyProjectTrust(resumed, options.trustProject);
   configureModelTracing({
     storageDir: join(settings.session.storageDir ?? sessionsRoot(), ".model-traces"),
     source: "tui",
