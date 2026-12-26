@@ -409,6 +409,78 @@ test("a surviving global directory still receives live changes after another pro
   expect(d.rows("q")[0]?.title).toBe("current");
   expect(d.rows("p")).toEqual([]);
 });
+test("a list asked for after a refusal gives the Session back, an earlier answer does not", async () => {
+  const { client, handlers } = await fixture();
+  const d = await client.directory(["p"]);
+  await client.open("a");
+  client.revoke("a");
+  expect(d.rows("p").map((r) => r.sessionId)).toEqual(["b"]);
+  await expect(client.open("a")).rejects.toThrow();
+  const late = delay();
+  handlers["sessions/list"] = () => late.promise;
+  const refreshing = d.refresh();
+  await tick();
+  client.revoke("b");
+  late.resolve(list([row("a"), row("b")], 2));
+  await refreshing;
+  expect(d.rows("p").map((r) => r.sessionId)).toEqual(["a"]);
+  expect([client.isRevoked("a"), client.isRevoked("b")]).toEqual([false, true]);
+  expect((await client.open("a")).state.turns).not.toEqual([]);
+  await expect(client.open("b")).rejects.toThrow();
+  handlers["sessions/list"] = () => list([row("a"), row("b")], 3);
+  await d.refresh();
+  expect(d.rows("p").map((r) => r.sessionId)).toEqual(["a", "b"]);
+  expect((await client.open("b")).state.turns).not.toEqual([]);
+});
+test("a list asked for before a refusal stays without that Session after another list names it", async () => {
+  const { client, handlers } = await fixture();
+  const one = await client.directory(["p"]),
+    two = await client.directory(["p"]);
+  const late = delay();
+  handlers["sessions/list"] = () => late.promise;
+  const older = two.refresh();
+  await tick();
+  client.revoke("a");
+  handlers["sessions/list"] = () => list([row("a", "p", "current")], 1);
+  await one.refresh();
+  expect(client.isRevoked("a")).toBe(false);
+  late.resolve(list([row("a", "p", "before"), row("b")], 2));
+  await older;
+  expect(two.rows("p").map((r) => r.sessionId)).toEqual(["b"]);
+  expect(one.rows("p").map((r) => r.title)).toEqual(["current"]);
+});
+for (const projects of [["p"], ["p", "q"]])
+  test(
+    "a refused project is asked for again by the same directory of " + projects.length,
+    async () => {
+      const { client, handlers, upsert, count } = await fixture();
+      const d = await client.directory(projects);
+      await client.open("a");
+      const read = handlers["sessions/list"]!;
+      handlers["sessions/list"] = (p) => {
+        if (p.projectId === "p") throw fault(-32010);
+        return read(p);
+      };
+      const refused = d.refresh();
+      if (projects.length === 1) {
+        await expect(refused).rejects.toMatchObject({ code: -32010 });
+        expect(d.error).toMatchObject({ code: -32010 });
+      } else await refused;
+      expect(d.rows("p")).toEqual([]);
+      expect(d.version("p")).toBeUndefined();
+      expect(client.current).toBeUndefined();
+      await expect(client.open("a")).rejects.toThrow();
+      handlers["sessions/list"] = (p) => (p.projectId === "p" ? list([row("a")], 5) : read(p));
+      await d.refresh();
+      expect(d.error).toBeUndefined();
+      expect(d.rows("p").map((r) => r.sessionId)).toEqual(["a"]);
+      expect((await client.open("a")).state.session?.projectId).toBe("p");
+      // Not in that list, so still refused.
+      await expect(client.open("b")).rejects.toThrow();
+      upsert(row("a", "p", "live"), 300, 1, "d" + count("sessions/subscribeDirectory"));
+      expect(d.rows("p")[0]?.title).toBe("live");
+    },
+  );
 for (const closed of [false, true])
   test("a directory removal retires snapshots before a new open, closed=" + closed, async () => {
     const { client, handlers, remove, upsert, open, count } = await fixture();

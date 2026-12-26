@@ -6,6 +6,7 @@ import type {
 import type { SessionClient, SessionView } from "./index.js";
 import { SessionInputFeatures } from "./input-features.js";
 import { check, code, type Connection } from "./protocol.js";
+import type { RevokedSessions } from "./revoked.js";
 
 const open = "session-v2/sessions/openQuickChat";
 const close = "session-v2/sessions/closeQuickChat";
@@ -59,6 +60,7 @@ export class QuickChatViews {
     private readonly current: () => Connection | undefined,
     private readonly authorize: (parent: QuickChatParent) => void,
     private readonly forgetChild: (sessionId: string) => void,
+    private readonly blocked: RevokedSessions,
   ) {}
 
   private async syncDraft(c: Connection, parent: QuickChatParent) {
@@ -143,11 +145,13 @@ export class QuickChatViews {
     const connection = this.current();
     check(connection, "Session Host disconnected");
     const address = { ...parent };
+    const asked = this.blocked.mark;
     const granted = await this.request(connection, address);
     if (granted.kind === "unsupported") return granted;
     check(this.current() === connection);
     try {
       this.authorize(address);
+      check(this.blocked.readmit(granted.childSessionId, asked), "Quick Chat has ended");
     } catch (error) {
       // Revocation can overtake the reply. Drop only the just-issued view.
       await this.release(connection, granted).catch(() => {});
