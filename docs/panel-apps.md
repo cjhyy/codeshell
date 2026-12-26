@@ -286,6 +286,10 @@ Preparation and execution occupy the shared in-process Panel upgrade gate.
 Call and await `close()` before disposing the executor. A disconnected page does
 not own accepted jobs. Restart restores definitions without catch-up execution.
 
+The Hub composition itself still starts when those records are unusable or belong
+to another project: it leaves them as they are, runs no scheduled tasks and gives
+the reason to every Panel that asks for `automations.manage`.
+
 The Hub composition verifies the enabled, bound Panel's exact package revision
 and permissions before dispatch, and borrows the project's live Core Worker.
 It reserves the durable Session against concurrent interactive turns, uses the

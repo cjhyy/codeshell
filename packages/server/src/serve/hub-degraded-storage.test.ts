@@ -11,6 +11,8 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { WebSocket } from "ws";
+import { installReviewedLocalPanelApp, previewLocalPanelApp } from "@cjhyy/code-shell-core";
+import { decisionEventPublisher } from "@cjhyy/code-shell-host/session-v2";
 import { setTestHome } from "../../../../tests/helpers/test-home.js";
 import { HubAuthStore } from "../hub/auth-store.js";
 import { HubOutboundTransport } from "../hub/outbound-transport.js";
@@ -376,4 +378,84 @@ test("settings the worker has not taken hold back new messages, never answers or
   await tab.idle("busy");
   expect(await saveConnection(server, cookie, "second")).toBe("saved");
   expect(await tab.submit("other", "new work")).toMatchObject({ status: "accepted" });
+});
+
+test("a second Hub on the same data directory is refused and leaves the first one's request waiting", async () => {
+  const { server, start, cookie, dataDir } = await hub();
+  const tab = await open(server, cookie);
+  await tab.submit("chat", "before");
+  await tab.idle("chat");
+  decisionEventPublisher(() => join(dataDir, "worker/sessions"))("chat", {
+    ...{ type: "approval_requested", requestId: "approval-chat" },
+    ...{ toolName: "Write", action: "Write a file" },
+  });
+  await tab.submit("chat", "approval");
+  const requestId = await tab.approval("chat");
+  const ledger = join(dataDir, "session-v2/live-decisions.json");
+  const history = join(dataDir, "worker/sessions/chat/output-journal.jsonl");
+  const record = () => [ledger, history].map((file) => readFileSync(file, "utf8"));
+  const waiting = record();
+  expect(waiting[0]).toContain(requestId);
+
+  const second = await start().then(
+    () => "started",
+    (error: Error) => error.message,
+  );
+  expect(record()).toEqual(waiting);
+  expect(second).toContain("这个数据目录正被另一个 Hub 使用");
+  expect((await tab.approve("chat", requestId)).error).toBeUndefined();
+  await tab.idle("chat");
+  expect(record()).toEqual(["[]", waiting[1]!]);
+
+  // The next Hub still ends what one that died left waiting.
+  await server.close();
+  writeFileSync(ledger, waiting[0]!);
+  await start();
+  expect(record()[0]).toBe("[]");
+  expect(record()[1]).toContain('"decision":"expired"');
+});
+
+/** A reviewed panel that asks for scheduled tasks. */
+async function installPanel(dir: string) {
+  const path = join(dir, "panel");
+  mkdirSync(join(path, ".codeshell-panel"), { recursive: true });
+  mkdirSync(join(path, "app"));
+  writeFileSync(join(path, "app/index.html"), "<!doctype html><html><head></head></html>");
+  writeFileSync(
+    join(path, ".codeshell-panel/panel.json"),
+    JSON.stringify({
+      ...{ schemaVersion: 1, id: "schedule", version: "1.0.0", title: { default: "Schedule" } },
+      ...{ entry: "app/index.html", icon: "panel", placement: "right-dock", singleton: true },
+      permissions: ["context.workspace", "context.session", "automations.manage"],
+    }),
+  );
+  const { reviewToken } = await previewLocalPanelApp({ kind: "dir", path });
+  await installReviewedLocalPanelApp({ kind: "dir", path }, reviewToken, new Date().toISOString());
+}
+
+test.each([
+  ["belong to another project", "属于另一个项目", { cwd: "/another/project" }],
+  ["cannot be read", "无法使用", undefined],
+])("a Hub whose scheduled tasks %s runs without them", async (_name, reason, job) => {
+  const { dir, dataDir, server, start } = await hub();
+  await server.close();
+  await installPanel(dir);
+  const file = join(dataDir, "panel-automations/records/cron.json");
+  const due = { schedule: "1m", enabled: true, createdAt: 1, nextRun: 1, runCount: 0 };
+  const saved = job
+    ? JSON.stringify({
+        version: 1,
+        jobs: [{ id: "job", name: "Job", prompt: "Go", ...due, ...job }],
+      })
+    : "";
+  writeFileSync(file, saved);
+
+  const next = await start();
+  const cookie = await signIn(next);
+  const tab = await open(next, cookie);
+  expect(await tab.submit("chat", "hello")).toMatchObject({ status: "accepted" });
+  const { panels } = (await (await request(next, "GET", "/api/v1/panels", cookie)).json()) as any;
+  expect(panels).toMatchObject([{ id: "schedule", compatibility: { supported: true } }]);
+  expect(panels[0].compatibility.reasons).toEqual([expect.stringContaining(reason)]);
+  expect(readFileSync(file, "utf8")).toBe(saved);
 });

@@ -133,6 +133,8 @@ node packages/server/dist/bin/code-shell-serve.js \
 
 也可以使用 `bun run serve:server --cwd ... --data-dir ...`；该快捷命令执行的仍是 Node.js。省略 `--auth` 时默认使用 Hub 管理员认证。
 
+一个 `--data-dir` 同时只能由一个 Hub 使用。再启动一个会直接退出并说明原因，不影响正在运行的那个。Hub 被强制结束后，需要等约 30 秒才能用同一目录再次启动。
+
 首次启动在终端打印带 `#setup=` 的管理员初始化链接。通过该链接设置管理员登录信息，密码至少 12 个字符。初始化令牌只用于首次创建管理员，重启不会再次打印；需要时查看首次启动日志。登录后退出可撤销当前浏览器的登录 Session，也可以在设备管理中撤销其他设备。登录 Cookie 使用 HttpOnly、SameSite=Strict，HTTPS 地址下还会设置 Secure；HTTP 与 WebSocket 均校验认证和浏览器 Origin。不要把初始化链接转发给他人或写入共享文档。
 
 在本机检查服务：

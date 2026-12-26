@@ -1,6 +1,6 @@
 import { createSessionIndex, type SessionIndex } from "../session-index.js";
 import { listHubSessionEntries } from "../hub/indexed-session-list.js";
-import { createHubPanelAutomationHost } from "../panels/hub-automations.js";
+import { startHubPanelAutomations } from "../panels/hub-automations.js";
 import { createHubAutomationWorker } from "./automation-worker.js";
 import { remoteLinkHostConfiguration } from "../links/remote-configuration.js";
 import type { RemoteLinkConfiguration } from "@cjhyy/code-shell-core";
@@ -72,10 +72,10 @@ import { createModelTraceHttp } from "../model-trace-http.js";
 
 import {
   createHubSessionInput,
-  hubSqliteUnavailable,
   isHubSessionMethod,
   type HubSessionConnection,
 } from "./hub-session-input.js";
+import { withHubDataDirectory } from "./hub-data-directory.js";
 import { authorizeServeRequest, hostQueryError, loginUnverifiedReply, readOptionalHubSessionState } from "./worker-request-policy.js";
 import { hostSessionStorage, replyToHostSessionQuery } from "./host-session-query.js";
 
@@ -155,6 +155,11 @@ export interface HeadlessServer {
 }
 
 export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<HeadlessServer> {
+  const start = () => startServer(opts);
+  return opts.authMode === "hub" ? withHubDataDirectory(opts.dataDir, start) : start();
+}
+
+async function startServer(opts: HeadlessServeOptions): Promise<HeadlessServer> {
   const remoteLink = remoteLinkHostConfiguration(opts.remoteLink, opts.publicOrigin);
   if (remoteLink && opts.authMode !== "hub")
     throw new Error("Remote Link requires Hub authentication.");
@@ -166,10 +171,6 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
     const { raw: _raw, text: _text, ...metadata } = data ?? {};
     opts.log(event, opts.debugLogs ? data : metadata);
   };
-  // A standalone Hub without SQLite could show history but never send from
-  // Web. Refuse before touching its data directory, with the fix in the error.
-  const sqliteUnavailable = opts.authMode === "hub" ? hubSqliteUnavailable() : undefined;
-  if (sqliteUnavailable) throw new Error(sqliteUnavailable);
   const environment =
     opts.authMode === "hub"
       ? describeEnvironment(await environmentIdentity(opts.dataDir), "hub")
@@ -216,7 +217,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
 
   let closing = false;
   const responses = createSessionHttpResponses();
-  let panelAutomations: ReturnType<typeof createHubPanelAutomationHost> | undefined;
+  let panelAutomations: ReturnType<typeof startHubPanelAutomations> | undefined;
   let automationWorker: ReturnType<typeof createHubAutomationWorker> | undefined;
   const tabs = new Set<WebSocket>();
   const protocols = new WeakMap<WebSocket, HubSessionConnection>();
@@ -405,7 +406,6 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
       })
     : undefined;
   liveDecisions?.onChange((id) => liveSource?.invalidate(id));
-  liveDecisions?.recover();
   const endedShells = hubAuth
     ? new EndedShells({
         publish: decisionEventPublisher(() => sessionRootDir),
@@ -902,6 +902,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
         },
         automations: {
           conditionalMutations: true,
+          unavailable: () => panelAutomations?.host.unavailable?.(),
           call: (scope, method, params) => {
             if (!panelAutomations || closing) throw Error("Cloud automations are unavailable");
             return panelAutomations.host.call(scope, method, params);
@@ -1859,7 +1860,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
           };
         },
       });
-      panelAutomations = createHubPanelAutomationHost({
+      panelAutomations = startHubPanelAutomations({
         cwd: workspaceCwd,
         bindingCwd: panelBinding?.bindingCwd,
         dataDir: opts.dataDir,
@@ -1889,6 +1890,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
             ...("reason" in event ? { reason: event.reason } : {}),
             ...("error" in event ? { error: event.error } : {}),
           }),
+        log,
       });
     }
     await new Promise<void>((resolve, reject) => {
@@ -1898,7 +1900,8 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
         resolve();
       });
     });
-    // Never sweep another process's views when a duplicate launch cannot bind.
+    // Never sweep another process's views or requests when a duplicate launch cannot bind.
+    liveDecisions?.recover();
     await hubInputs?.quick.start({
       bridge,
       dispatcher: inputDispatcher,

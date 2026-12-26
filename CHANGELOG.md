@@ -69,6 +69,8 @@ breaking.
 - Computer use no longer loses text it types into Chrome while another application is in front.
 - One damaged line in a session's history no longer keeps you from sending to it from the Hub or a paired phone, and neither does a history of more than 32 MB on the Hub. Exports leave damaged lines out and say how many.
 - A full disk or a login file that cannot be read no longer signs devices out of the Hub. Open pages stay connected, running tasks can still be stopped and their approvals answered, and signing in says that the disk is full. Cloud workspaces also keep their login while the account service cannot be reached.
+- Starting a second Hub on the same data directory is refused with the reason. It used to mark the approvals the first one was waiting for as expired.
+- The Hub starts even when its scheduled tasks cannot be read or belong to another project. They are left as they are and do not run, and panels that need them say why.
 - A session no longer shows as running forever on the Hub when the page that sent the message was cut off at that moment.
 - When saved settings could not take effect, the Hub holds back only new messages. Stop and approvals of running tasks keep working.
 
