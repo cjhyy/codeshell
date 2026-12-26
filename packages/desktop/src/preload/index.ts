@@ -1417,9 +1417,9 @@ contextBridge.exposeInMainWorld("codeshell", {
   installFromGithub: (input: unknown) => ipcRenderer.invoke("skills:installFromGithub", input),
   probeMcpServers: (
     cfgs: unknown,
-    force?: boolean,
-    target?: RendererConfigurationTarget | null,
-    scope?: "user" | "project",
+    force: boolean,
+    target: RendererConfigurationTarget | null,
+    scope: "user" | "project",
   ) => ipcRenderer.invoke("mcp:probe", cfgs, force, target, scope),
   approvePluginHooks: (installKey: string): Promise<PluginHookApprovalResult[]> =>
     ipcRenderer.invoke("hooks:approvePlugin", installKey),

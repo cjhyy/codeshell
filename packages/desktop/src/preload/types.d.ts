@@ -2311,9 +2311,9 @@ export interface CodeshellApi
   installFromGithub(input: GithubSkillInstallInput): Promise<InstalledSkill>;
   probeMcpServers(
     configs: McpServerProbeInput[],
-    force?: boolean,
-    target?: RendererConfigurationTarget | null,
-    scope?: "user" | "project",
+    force: boolean,
+    target: RendererConfigurationTarget | null,
+    scope: "user" | "project",
   ): Promise<McpProbeResult[]>;
   listMergedMcpServers(
     base: Record<string, unknown>,
@@ -2707,7 +2707,8 @@ export interface McpProbedTool {
 export interface McpProbeResult {
   name: string;
   transport: "stdio" | "streamable-http" | "sse";
-  status: "ok" | "error" | "probing" | "unknown";
+  /** "untrusted": the project's own server, not contacted because the project is not trusted. */
+  status: "ok" | "error" | "probing" | "unknown" | "untrusted";
   lastProbedAt?: string;
   toolCount?: number;
   tools?: McpProbedTool[];

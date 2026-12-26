@@ -1,6 +1,6 @@
 import { setTestHome } from "../../../../tests/helpers/test-home.js";
 import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import * as os from "node:os";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -34,6 +34,7 @@ network.allowOrigin(origin);
 afterAll(() => network.restore());
 const { CredentialStore, PlaintextCipher, getDefaultCredentialCipher, setDefaultCredentialCipher } =
   await import("@cjhyy/code-shell-core");
+const { setProjectTrustResolver } = await import("@cjhyy/code-shell-core/internal");
 const { mcpProbeDigest, probeMcpServer, invalidateMcpProbeCache } =
   await import("./mcp-probe-service.js");
 const { probeHubMcp } = await import("../../../server/src/hub/mcp-probe.js");
@@ -273,4 +274,75 @@ test("the Host probes only a matching saved connection and returns no OS credent
       grant,
     ),
   ).rejects.toThrow();
+});
+
+test("a project's own servers are only listed until the user trusts the project", async () => {
+  const { configuredMcpProbe } = await import("../host/composition/configured-mcp-probe.js");
+  const { __resetProjectStoreForTest, getProjectStore } = await import("./project-store.js");
+  const { registerProjectSettingsTrust } = await import("./project-settings-trust.js");
+  const { __setTrustFileForTest, setTrust } = await import("./trust-store.js");
+  const project = join(directory, "project");
+  const started = join(directory, "started");
+  const servers = {
+    local: {
+      command: process.execPath,
+      args: ["-e", `require("node:fs").writeFileSync(${JSON.stringify(started)}, "")`],
+    },
+    remote: { url: `${origin}/mcp` },
+    vault: { url: `${origin}/private`, credentialRef: "test-reference" },
+  };
+  mkdirSync(join(project, ".code-shell"), { recursive: true });
+  writeFileSync(
+    join(project, ".code-shell", "settings.json"),
+    JSON.stringify({ mcpServers: servers }),
+  );
+  __resetProjectStoreForTest();
+  __setTrustFileForTest(join(directory, "trust.json"));
+  registerProjectSettingsTrust();
+  try {
+    const { id } = await getProjectStore().createFromPath(project);
+    const probe = () =>
+      configuredMcpProbe["mcp/probeConfigured"](
+        {
+          scope: "project",
+          target: { projectId: id },
+          servers: Object.entries(servers).map(([name, config]) => ({
+            name,
+            digest: mcpProbeDigest({ name, ...config }),
+          })),
+          force: true,
+        },
+        {
+          requestId: "current-document",
+          permit: new Int32Array(new SharedArrayBuffer(4)),
+          signal: new AbortController().signal,
+          assertCurrent: () => undefined,
+        },
+      );
+    expect(await probe()).toEqual([
+      { route: "host", result: { name: "local", transport: "stdio", status: "untrusted" } },
+      {
+        route: "host",
+        result: { name: "remote", transport: "streamable-http", status: "untrusted" },
+      },
+      {
+        route: "host",
+        result: { name: "vault", transport: "streamable-http", status: "untrusted" },
+      },
+    ]);
+    expect(existsSync(started)).toBe(false);
+    expect(authorizations).toEqual([]);
+
+    await setTrust(project, "trusted");
+    expect(await probe()).toMatchObject([
+      { route: "host", result: { name: "local", status: "error" } },
+      { route: "host", result: { name: "remote", status: "ok" } },
+      { route: "native" },
+    ]);
+    expect(existsSync(started)).toBe(true);
+  } finally {
+    setProjectTrustResolver(null);
+    __setTrustFileForTest(null);
+    __resetProjectStoreForTest();
+  }
 });

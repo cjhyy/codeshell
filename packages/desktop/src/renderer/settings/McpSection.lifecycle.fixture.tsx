@@ -192,6 +192,7 @@ const hasServers = [
   "rename",
   "disabled-save",
   "toggle-only-enabled",
+  "untrusted-project",
 ].includes(scenario);
 const t = (key: string) => key;
 mock.module("../i18n/I18nProvider", () => ({ useT: () => ({ t }) }));
@@ -275,7 +276,8 @@ Object.assign(window, {
     probeMcpServers: async (inputs: Array<{ name: string }>, force: boolean, target: unknown) => {
       probeTargets.push(target);
       if (scenario === "probe-error" && force) throw new Error("fixture probe failed");
-      return inputs.map(({ name }) => ({ name, status: "connected", tools: [] }));
+      const status = scenario === "untrusted-project" ? "untrusted" : "connected";
+      return inputs.map(({ name }) => ({ name, status, tools: [] }));
     },
     credentials: {
       list: async () => {
@@ -620,6 +622,10 @@ try {
     assert.deepEqual(Object.keys(patch).sort(), ["renamed", "server-a"]);
     assert.equal(patch["server-a"], null);
     assert.equal(patch.renamed.command, "fixture-tool");
+  } else if (scenario === "untrusted-project") {
+    const card = find((n) => n.tagName === "ARTICLE" && textOf(n).includes("server-a"));
+    assert.ok(textOf(card).includes("settingsX.mcp.untrusted"), "Say why nothing was contacted");
+    assert.ok(!textOf(card).includes("settingsX.mcp.unknown"));
   } else if (scenario === "probe-error") {
     await click("settingsX.mcp.test");
     assert.ok(textOf(container).includes("fixture probe failed"));
