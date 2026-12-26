@@ -368,6 +368,86 @@ describe("ModelTraceStore", () => {
     expect(store.events("run")).toEqual([]);
     expect(store.getEvent("run", "event")).toBeNull();
   });
+  test("ordinary maintenance resumes bounded windows and skips already indexed history", async () => {
+    const events = join(directory, "events", "b".repeat(64));
+    mkdirSync(events, { recursive: true });
+    const store = new ModelTraceStore({ storageDir: directory });
+    writeFileSync(join(directory, "config.json"), JSON.stringify({ retentionDays: 7 }));
+    const start = Date.now();
+    for (let i = 0; i < 300; i++) {
+      writeFileSync(
+        join(events, i.toString(16).padStart(64, "0") + ".json"),
+        JSON.stringify({ startedAt: start }),
+      );
+    }
+    const clock = spyOn(Date, "now").mockReturnValue(start);
+    const opens = spyOn(fs, "open");
+    const history = () =>
+      opens.mock.calls.map(([path]) => String(path)).filter((path) => path.startsWith(events));
+    try {
+      store.write(record("first"));
+      await store.flushMaintenance();
+      const first = history();
+      expect(first.length).toBeGreaterThan(0);
+      expect(first.length).toBeLessThan(300);
+      expect(opens.mock.calls.filter(([path]) => String(path).endsWith("config.json")).length).toBe(
+        1,
+      );
+      clock.mockReturnValue(start + 61_000);
+      store.write(record("second"));
+      await store.flushMaintenance();
+      expect(history()).toHaveLength(300);
+      expect(new Set(history()).size).toBe(300);
+      clock.mockReturnValue(start + 122_000);
+      store.write(record("third"));
+      await store.flushMaintenance();
+      expect(history()).toHaveLength(300);
+    } finally {
+      opens.mockRestore();
+      clock.mockRestore();
+    }
+  });
+
+  test("the expiry index checks replacements and removes due files without a full sweep", async () => {
+    const store = new ModelTraceStore({ storageDir: directory });
+    const start = Date.now();
+    const clock = spyOn(Date, "now").mockReturnValue(start);
+    try {
+      store.write(record("seed"));
+      await store.flushMaintenance();
+      const soon = start - 7 * 86_400_000 + 30_000;
+      store.write(record("old", { startedAt: soon }));
+      store.write(record("updated", { startedAt: soon }));
+      store.write(record("updated"));
+      const event = {
+        id: "span",
+        traceId: "run",
+        startedAt: soon,
+        kind: "tool",
+        name: "Read",
+        status: "completed",
+        inputState: "not-recorded",
+        outputState: "not-recorded",
+      } as const;
+      store.writeEvent(event);
+      const list = spyOn(fs, "readdir");
+      try {
+        clock.mockReturnValue(start + 120_000);
+        store.write(record("next"));
+        await store.flushMaintenance();
+        expect(list).not.toHaveBeenCalled();
+      } finally {
+        list.mockRestore();
+      }
+      expect(store.get("updated")).not.toBeNull();
+      expect(readdirSync(join(directory, "records"))).toHaveLength(3);
+      expect(readdirSync(join(directory, "summaries"))).toHaveLength(3);
+      expect(readdirSync(join(directory, "events"))).toHaveLength(0);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   test("retention yields between batches and never scans history inside a trace write", async () => {
     const store = new ModelTraceStore({ storageDir: directory });
     for (let index = 0; index < 40; index++) {

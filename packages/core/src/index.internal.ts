@@ -644,7 +644,6 @@ export {
   registeredProjectTrust,
   isProjectTrusted,
 } from "./settings/project-trust.js";
-export { StampedMemo } from "./utils/file-stamp-memo.js";
 
 export {
   createGithubIssueBatch,
