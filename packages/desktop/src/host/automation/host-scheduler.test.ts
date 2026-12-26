@@ -218,37 +218,51 @@ test("closing an unbound Host releases a waiting workbench", async () => {
   }
 });
 
-test("a storage start that fails once is retried and brings the scheduler online", async () => {
-  const storageChannel = new MessageChannel();
-  let starts = 0;
-  const storage = new CronPeer(nodeCronPort(storageChannel.port2), (method) => {
-    if (method === "start" && ++starts === 1) throw Error("cron store is locked");
-    return method === "command" ? [] : true;
+const starts: Array<[string, (attempt: number) => boolean, number]> = [
+  [
+    "fails once",
+    (attempt) => {
+      if (attempt === 1) throw Error("cron store is locked");
+      return true;
+    },
+    2,
+  ],
+  ["cannot load the tasks once", (attempt) => attempt > 1, 2],
+  // Every command then reports why, instead of the Host waiting for good.
+  ["never loads the tasks", () => false, 3],
+];
+for (const [name, start, attempts] of starts) {
+  test(`a storage start that ${name} is retried and brings the scheduler online`, async () => {
+    const storageChannel = new MessageChannel();
+    let attempt = 0;
+    const storage = new CronPeer(nodeCronPort(storageChannel.port2), (method) =>
+      method === "start" ? start(++attempt) : method === "command" ? [] : true,
+    );
+    const scheduler = new HostScheduler(storageChannel.port1, engines, [1, 1]);
+    const nativeChannel = new MessageChannel();
+    const online = Promise.withResolvers<void>();
+    const native = new CronPeer(nodeCronPort(nativeChannel.port2), (method) => {
+      if (method === "online") online.resolve();
+      return true;
+    });
+    try {
+      scheduler.bind(nodeCronPort(nativeChannel.port1), "");
+      await online.promise;
+      expect(attempt).toBe(attempts);
+      expect(
+        await scheduler.command(
+          { method: "list", input: undefined },
+          permit(),
+          new AbortController().signal,
+        ),
+      ).toEqual([]);
+    } finally {
+      await scheduler.close();
+      native.close();
+      storage.close();
+    }
   });
-  const scheduler = new HostScheduler(storageChannel.port1, engines, [1]);
-  const nativeChannel = new MessageChannel();
-  const online = Promise.withResolvers<void>();
-  const native = new CronPeer(nodeCronPort(nativeChannel.port2), (method) => {
-    if (method === "online") online.resolve();
-    return true;
-  });
-  try {
-    scheduler.bind(nodeCronPort(nativeChannel.port1), "");
-    await online.promise;
-    expect(starts).toBe(2);
-    expect(
-      await scheduler.command(
-        { method: "list", input: undefined },
-        permit(),
-        new AbortController().signal,
-      ),
-    ).toEqual([]);
-  } finally {
-    await scheduler.close();
-    native.close();
-    storage.close();
-  }
-});
+}
 
 test("a scheduler whose start keeps failing accepts a replacement native adapter", async () => {
   const storageChannel = new MessageChannel();
