@@ -2,7 +2,6 @@ import { createHmac, randomBytes, scryptSync, timingSafeEqual } from "node:crypt
 import {
   chmodSync,
   closeSync,
-  existsSync,
   fstatSync,
   mkdirSync,
   openSync,
@@ -102,6 +101,14 @@ export class AccessPasscode {
 
   isSet(): boolean {
     return this.read() !== undefined;
+  }
+
+  /**
+   * Whether one was ever saved. Throws when it is there but cannot be used, which is
+   * not a no: a new passcode would lock out everybody who has the old one.
+   */
+  wasSaved(): boolean {
+    return this.load() !== undefined;
   }
 
   /**
@@ -328,12 +335,19 @@ export class AccessPasscode {
   }
 
   private read(): AccessRecord | undefined {
-    if (!existsSync(this.filePath)) return undefined;
+    try {
+      return this.load();
+    } catch {
+      return undefined;
+    }
+  }
+
+  private load(): AccessRecord | undefined {
     let fd: number | undefined;
     try {
       fd = openSync(this.filePath, "r");
       const stat = fstatSync(fd);
-      if (!stat.isFile() || stat.size > MAX_ACCESS_RECORD_BYTES) return undefined;
+      if (!stat.isFile() || stat.size > MAX_ACCESS_RECORD_BYTES) throw new Error("Not a record");
       const buffer = Buffer.allocUnsafe(MAX_ACCESS_RECORD_BYTES + 1);
       let total = 0;
       while (total < buffer.byteLength) {
@@ -341,14 +355,18 @@ export class AccessPasscode {
         if (count === 0) break;
         total += count;
       }
-      if (total > MAX_ACCESS_RECORD_BYTES) return undefined;
+      if (total > MAX_ACCESS_RECORD_BYTES) throw new Error("Not a record");
       const parsed = JSON.parse(buffer.subarray(0, total).toString("utf8")) as unknown;
-      if (isAccessRecord(parsed)) {
-        return parsed;
-      }
-      return undefined;
-    } catch {
-      return undefined;
+      if (!isAccessRecord(parsed)) throw new Error("Not a record");
+      return parsed;
+    } catch (error) {
+      const { code } = error as NodeJS.ErrnoException;
+      if (code === "ENOENT") return undefined;
+      // Without the cause: a parse error quotes the file, which holds the signing secret.
+      throw new Error(
+        `The saved access passcode ${code ? `cannot be read (${code})` : "is damaged"}. ` +
+          `Restore ${this.filePath}, or set a new passcode.`,
+      );
     } finally {
       if (fd !== undefined) closeSync(fd);
     }
