@@ -54,6 +54,7 @@ import { writeHostedCatalog, commitPickedSourceUpload } from "../hosted-catalog-
 import { writeHostedProjectRegistry } from "../hosted-project-registry.js";
 import { isProjectRegistryCommand } from "../../shared/project-registry-operations.js";
 import { getTrust } from "../trust-store.js";
+import { registerProjectSettingsTrust } from "../project-settings-trust.js";
 import { writeHostedProjectTrust } from "../hosted-project-trust.js";
 import { writeHostedSettings } from "../hosted-settings-write.js";
 import {
@@ -68,6 +69,7 @@ import { createTaskInboxStorageHandlers } from "./task-projection-storage.js";
 import { usageIndexCommand } from "../usage-history-service.js";
 
 installCapabilityLogs();
+registerProjectSettingsTrust();
 const port = workerData?.config?.schedulerPort;
 if (port instanceof MessagePort) attachCronStorage(port);
 const taskRefreshPort = workerData?.config?.taskRefreshPort;

@@ -2,10 +2,12 @@ import { AutomationHandoff } from "./automation-handoff.js";
 import { workerData, type MessagePort } from "node:worker_threads";
 import { resolveWritePolicy, type CronJob } from "@cjhyy/code-shell-core/internal";
 import { buildDesktopAutomationRunner } from "../../main/automation-host.js";
+import { registerProjectSettingsTrust } from "../../main/project-settings-trust.js";
 import { browserActionBridge } from "../../shared/browser-action-bridge.js";
 import { CronPeer, nodeCronPort } from "../automation/peer.js";
 import type { OperationCap } from "./run-operations.js";
 
+registerProjectSettingsTrust();
 const port = workerData.port as MessagePort;
 let admitted = false;
 const host = new CronPeer(nodeCronPort(port), (method, input, signal) => {

@@ -91,6 +91,7 @@ export function bindHostedExternalRuntime(
             cwd,
             sessionId,
             settingsScope: "full",
+            projectTrusted: admitted.projectTrusted,
             // Only the Host call owns the output run and the waiting request.
             askUser,
           }),

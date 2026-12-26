@@ -722,6 +722,8 @@ require("node:module").syncBuiltinESMExports();
   await screenshot(win, "settings-capabilities.png");
 
   await checkNativePluginSwitch(win, "user");
+  // From here on the checks edit the project, whose settings apply once it is trusted.
+  await win.evaluate((path) => window.codeshell.setTrust(path, "trusted"), projectPath);
   await checkDataSourceAdds(app, win);
   await checkShortcuts(win);
   await checkWorkbenchWrites(app, win);

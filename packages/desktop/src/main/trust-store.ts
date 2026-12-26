@@ -4,7 +4,7 @@ import * as syncFs from "node:fs";
 import { constants, readFileSync, realpathSync } from "node:fs";
 import * as path from "node:path";
 import { codeShellHome } from "@cjhyy/code-shell-core";
-import { acquireFileLock } from "@cjhyy/code-shell-core/internal";
+import { acquireFileLock, StampedMemo } from "@cjhyy/code-shell-core/internal";
 
 export type TrustLevel = "trusted" | "untrusted";
 
@@ -224,6 +224,20 @@ export function setTrust(
 export function getPersistedTrustSync(projectPath: string): TrustLevel | "unknown" {
   if (!validTrustPath(projectPath)) return "unknown";
   return loadForMutation(file)[canonicalTrustPath(projectPath)] ?? "unknown";
+}
+
+const persisted = new StampedMemo<TrustMap>(1);
+
+/**
+ * Every durable decision, with unresolved revocations applied. Settings are read
+ * too often to parse the registry each time; it is parsed again once it changed.
+ */
+export function readTrustDecisions(): Readonly<TrustMap> {
+  // Copied: holdProjectTrust edits the cache this read also refreshes.
+  const map = persisted.get(file, [file], () => ({ ...loadForMutation(file) }));
+  if (!revoking.size) return map;
+  const held = [...revoking.keys()].map((key) => [key, "untrusted"] as const);
+  return { ...map, ...Object.fromEntries(held) };
 }
 
 /** Synchronous, fail-closed lookup used by the agent bridge's ordered IPC path. */

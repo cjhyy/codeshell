@@ -1,6 +1,7 @@
-import { lstat, readFile, realpath, stat } from "node:fs/promises";
-import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { realpath, stat } from "node:fs/promises";
+import { isAbsolute, join, relative, resolve } from "node:path";
 import { codeShellHome } from "@cjhyy/code-shell-core";
+import { linkedWorktree } from "./linked-worktree.js";
 import { getProjectStore, type LocalProject, type LocalProjectRoot } from "./project-store.js";
 import { requireMountedProjectRoot, validateMountedProjectRoot } from "./mounted-project-root.js";
 
@@ -151,7 +152,7 @@ export async function requireRendererLinkedSessionPath(
 
   const roots = await registeredRootPaths(options);
   if (roots.some((root) => isWithin(root, requested))) return requested;
-  const repository = await linkedWorktreeRepository(requested);
+  const repository = linkedWorktree(requested)?.repository;
   if (repository && roots.includes(repository)) return requested;
 
   throw new Error(`project path is not registered with CodeShell: ${String(input)}`);
@@ -177,46 +178,6 @@ async function registeredRootPaths(options: RendererProjectPathOptions): Promise
 function isWithin(root: string, entry: string): boolean {
   const rel = relative(root, entry);
   return rel === "" || (!!rel && !rel.startsWith("..") && !isAbsolute(rel));
-}
-
-/**
- * Return the canonical main checkout of the linked git worktree containing
- * `dir`, or undefined. The worktree's `.git` file names an admin directory
- * under `<repo>/.git/worktrees/`, and that admin directory's `gitdir` file
- * must point back at the same `.git` file, so a directory cannot claim a
- * repository that does not list it as a worktree.
- */
-async function linkedWorktreeRepository(dir: string): Promise<string | undefined> {
-  let top = dir;
-  while (true) {
-    const dotGit = join(top, ".git");
-    const info = await lstat(dotGit).catch(() => undefined);
-    if (info) {
-      if (!info.isFile()) return undefined;
-      try {
-        const match = /^gitdir:\s*(.+?)\s*$/u.exec(await readFile(dotGit, "utf8"));
-        if (!match) return undefined;
-        const adminDir = await realpath(resolve(top, match[1]!));
-        const commonDir = await realpath(
-          resolve(adminDir, (await readFile(join(adminDir, "commondir"), "utf8")).trim()),
-        );
-        if (basename(commonDir) !== ".git" || dirname(adminDir) !== join(commonDir, "worktrees")) {
-          return undefined;
-        }
-        // worktree.useRelativePaths writes this relative to the admin dir.
-        const backPointer = (await readFile(join(adminDir, "gitdir"), "utf8")).trim();
-        if ((await realpath(resolve(adminDir, backPointer))) !== (await realpath(dotGit))) {
-          return undefined;
-        }
-        return dirname(commonDir);
-      } catch {
-        return undefined;
-      }
-    }
-    const parent = dirname(top);
-    if (parent === top) return undefined;
-    top = parent;
-  }
 }
 
 /**
