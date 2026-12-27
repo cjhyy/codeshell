@@ -12,6 +12,9 @@ import type { CreateMessageOptions } from "../llm/types.js";
 import type { OperationAdapter } from "../operations/controller.js";
 import type { OperationLedgerRequest } from "../operations/host-transport.js";
 import { OperationLedger, type OperationPlan } from "../operations/ledger.js";
+import { callPluginBoundTool } from "../plugin-runtime/core-services.js";
+import { buildNativeModule } from "../plugin-runtime/module-adapter.js";
+import { nativeToolName } from "../plugins/native/manifest.js";
 import { SessionManager } from "../session/session-manager.js";
 import type { ToolContext } from "../tool-system/context.js";
 import type { LLMResponse } from "../types.js";
@@ -23,27 +26,22 @@ import type { LLMResponse } from "../types.js";
  */
 const provider = "offline-unreadable-ledger";
 const usage = { promptTokens: 1, completionTokens: 1, totalTokens: 2 };
-/** Per model: the tool the next prompt calls first, or undefined to answer at once. */
-const scripts = new Map<string, () => string | undefined>();
+type ScriptedCall = { toolName: string; args: Record<string, unknown> };
+/** Per model: the call the next prompt makes first, or undefined to answer at once. */
+const scripts = new Map<string, () => ScriptedCall | undefined>();
 class Scripted extends LLMClientBase {
   protected initClient(): void {}
   async createMessage(options: CreateMessageOptions): Promise<LLMResponse> {
     const last = options.messages.at(-1);
     const answering =
       Array.isArray(last?.content) && last.content.some((block) => block.type === "tool_result");
-    const tool = answering ? undefined : scripts.get(this.model)?.();
-    const offered = tool && options.tools?.some((item) => item.name === tool);
+    const call = answering ? undefined : scripts.get(this.model)?.();
+    const offered = call && options.tools?.some((item) => item.name === call.toolName);
     this.recordUsage(usage, options);
     return offered
       ? {
           text: "",
-          toolCalls: [
-            {
-              id: crypto.randomUUID(),
-              toolName: tool,
-              args: tool === "LinkAction" ? { provider: "github", action: "create_issue" } : {},
-            },
-          ],
+          toolCalls: [{ id: crypto.randomUUID(), ...call }],
           stopReason: "tool_use",
           usage,
         }
@@ -59,6 +57,8 @@ const owner: EncryptionCipher = {
   decrypt: () => "a".repeat(64),
 };
 const NOTICE = "尚未通过独立回读验证";
+const issue = { provider: "github", action: "create_issue" };
+const PLUGIN_TOOL = nativeToolName("demo", "publish");
 
 const cleanups: Array<() => unknown> = [];
 afterEach(async () => {
@@ -67,6 +67,51 @@ afterEach(async () => {
 });
 
 type ToolBody = (ctx: ToolContext) => Promise<unknown>;
+/** What a plugin's own process does for one tool call; `call` is its `ctx.core.tools.call`. */
+type PluginBody = (call: (name: string, input: object) => Promise<unknown>) => Promise<unknown>;
+
+/** An approved native plugin with one tool that may write, up to the edge of its own process. */
+const demoPlugin = (body: PluginBody) =>
+  buildNativeModule({
+    moduleId: "plugin-demo-fixture",
+    plugin: "demo",
+    declarations: {
+      hooks: [],
+      tools: [
+        {
+          name: "publish",
+          description: "publish",
+          inputSchema: { type: "object", properties: {} },
+          readOnly: false,
+          concurrencySafe: false,
+          timeoutMs: 120_000,
+          exposure: "always",
+        },
+      ],
+      presets: [],
+      presetExtensions: [],
+      promptSections: [],
+      context: [],
+      background: false,
+    },
+    calls: {
+      invoke: async (_kind, _name, _payload, { hostContext, signal }) => {
+        const { boundTool, assertCurrent } = hostContext!;
+        const reply = await body((name, input) =>
+          callPluginBoundTool(
+            boundTool!,
+            { name, input },
+            assertCurrent,
+            signal ?? new AbortController().signal,
+            "Native plugin demo",
+          ),
+        );
+        return JSON.stringify(reply);
+      },
+      blocked: () => undefined,
+      sessionCwd: () => undefined,
+    },
+  });
 
 function fixture() {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "unreadable-ledger-")));
@@ -76,6 +121,8 @@ function fixture() {
   const file = join(sessions, ".operations", "ledger.json");
   const model = `${provider}-${crypto.randomUUID()}`;
   const tools: Record<string, ToolBody> = {};
+  // Its reply reads like a settled LinkAction one, though it says nothing about any write.
+  const plugin: { publish: PluginBody } = { publish: async () => ({ kind: "published" }) };
   const define = (name: string) => ({
     definition: {
       name,
@@ -87,7 +134,7 @@ function fixture() {
     execute: async (_args: unknown, ctx?: ToolContext) => JSON.stringify(await tools[name]!(ctx!)),
   });
   // Module tools reach the sub-agents an Engine starts, unlike the ones registered on it.
-  const base = initialToolsFixtureModule(["LinkAction", "SpawnChild", "ChildWrite"]);
+  const base = initialToolsFixtureModule(["LinkAction", "SpawnChild", "ChildWrite", PLUGIN_TOOL]);
   const module = {
     ...base,
     engine: {
@@ -101,7 +148,7 @@ function fixture() {
   function engine(config: Partial<EngineConfig> = {}) {
     const value = new Engine({
       llm: { provider, model, apiKey: "offline" },
-      modules: [module],
+      modules: [module, demoPlugin((call) => plugin.publish(call))],
       cwd: dir,
       sessionStorageDir: sessions,
       settingsScope: "isolated",
@@ -128,8 +175,13 @@ function fixture() {
     return value;
   }
   /** One user turn that calls these tools, a sub-agent it starts taking the later ones. */
-  const ask = (target: Engine, steps: string[] = [], sessionId = "chat") => {
-    scripts.set(model, () => steps.shift());
+  const ask = (target: Engine, steps: Array<string | ScriptedCall> = [], sessionId = "chat") => {
+    scripts.set(model, () => {
+      const step = steps.shift();
+      return typeof step === "string"
+        ? { toolName: step, args: step === "LinkAction" ? issue : {} }
+        : step;
+    });
     return target.run("Fixture request.", {
       sessionId,
       behaviorMode: "quiet",
@@ -146,6 +198,7 @@ function fixture() {
     sessions,
     file,
     tools,
+    plugin,
     engine,
     ask,
     edit,
@@ -209,6 +262,16 @@ const lost = write({
     throw new Error("response lost");
   },
 });
+/** A plugin's tool that has Core make the write; the Session records only the plugin's call. */
+const publishIssue: PluginBody = async (call) => {
+  await call("LinkAction", issue);
+  return { kind: "published" };
+};
+const silentHost: Partial<EngineConfig> = {
+  operationLedger: async () => {
+    throw new Error("Operation Host unavailable");
+  },
+};
 
 describe("a ledger this process cannot open", () => {
   test.each([
@@ -220,15 +283,7 @@ describe("a ledger this process cannot open", () => {
         return f.engine();
       },
     ],
-    [
-      "has an owner that does not answer",
-      (f: ReturnType<typeof fixture>) =>
-        f.engine({
-          operationLedger: async () => {
-            throw new Error("Operation Host unavailable");
-          },
-        }),
-    ],
+    ["has an owner that does not answer", (f: ReturnType<typeof fixture>) => f.engine(silentHost)],
   ])("keeps an ordinary answer when it %s", async (_name, open) => {
     const f = fixture();
     await recordElsewhere(f.sessions, "verified");
@@ -260,31 +315,97 @@ describe("a ledger this process cannot open", () => {
     expect((await f.ask(engine)).reason).toBe("completed");
   });
 
-  test("still reports this Session's own unverified write, turn after turn, until it is resolved", async () => {
+  test.each<[string, string | ScriptedCall]>([
+    ["the model", "LinkAction"],
+    [
+      "the model, naming it loosely,",
+      { toolName: "LinkAction", args: { provider: " GitHub ", action: " create_issue " } },
+    ],
+    ["a plugin's tool", PLUGIN_TOOL],
+  ])(
+    "still reports the unverified write %s made, turn after turn, until it is resolved",
+    async (_name, step) => {
+      const f = fixture();
+      const engine = f.engine();
+      f.tools.LinkAction = lost;
+      f.plugin.publish = publishIssue;
+      expect((await f.ask(engine, [step])).reason).toBe("unverified_write");
+      f.takeKey();
+      for (let turn = 0; turn < 2; turn++) {
+        const result = await f.ask(engine);
+        expect(result.reason).toBe("unverified_write");
+        expect(result.text).toContain(NOTICE);
+      }
+      // A cold process has only the Session's own record to go by.
+      expect((await f.ask(f.engine())).reason).toBe("unverified_write");
+      // An unrelated Session in the same directory stays unaffected.
+      expect((await f.ask(engine, [], "neighbour")).reason).toBe("completed");
+      f.edit((state) => {
+        const [receipt] = Object.values<any>(state.records);
+        receipt.operatorResolution = {
+          id: crypto.randomUUID(),
+          decision: "accept_uncertainty",
+          at: Date.now(),
+          reviewedRevision: "b".repeat(64),
+        };
+      });
+      expect((await f.ask(engine)).reason).toBe("completed");
+    },
+  );
+
+  test.each([
+    ["the Host stops answering", (f: ReturnType<typeof fixture>) => f.engine(silentHost)],
+    [
+      "the ledger is damaged",
+      (f: ReturnType<typeof fixture>) => {
+        writeFileSync(f.file, "");
+        return f.engine();
+      },
+    ],
+  ])("still reports the write of a plugin's tool when %s", async (_name, open) => {
     const f = fixture();
-    const engine = f.engine();
     f.tools.LinkAction = lost;
-    expect((await f.ask(engine, ["LinkAction"])).reason).toBe("unverified_write");
+    f.plugin.publish = publishIssue;
+    expect((await f.ask(f.engine(), [PLUGIN_TOOL])).reason).toBe("unverified_write");
     f.takeKey();
+    const engine = open(f);
     for (let turn = 0; turn < 2; turn++) {
       const result = await f.ask(engine);
       expect(result.reason).toBe("unverified_write");
       expect(result.text).toContain(NOTICE);
     }
-    // A cold process has only the Session's own record to go by.
-    expect((await f.ask(f.engine())).reason).toBe("unverified_write");
-    // An unrelated Session in the same directory stays unaffected.
-    expect((await f.ask(engine, [], "neighbour")).reason).toBe("completed");
-    f.edit((state) => {
-      const [receipt] = Object.values<any>(state.records);
-      receipt.operatorResolution = {
-        id: crypto.randomUUID(),
-        decision: "accept_uncertainty",
-        at: Date.now(),
-        reviewedRevision: "b".repeat(64),
-      };
-    });
-    expect((await f.ask(engine)).reason).toBe("completed");
+  });
+
+  test.each(["before", "after"])(
+    "does not charge a plugin's tool with a write another Session made %s its call",
+    async (when) => {
+      const f = fixture();
+      const elsewhere = () => recordElsewhere(f.sessions, "unknown");
+      const engine = f.engine();
+      if (when === "before") {
+        await elsewhere();
+        await Bun.sleep(5);
+      }
+      expect((await f.ask(engine, [PLUGIN_TOOL])).reason).toBe("completed");
+      if (when === "after") {
+        await Bun.sleep(5);
+        await elsewhere();
+      }
+      const result = await f.ask(engine);
+      expect(result).toMatchObject({ reason: "completed", text: "the real answer" });
+    },
+  );
+
+  test("does not charge a fork with the write its source made", async () => {
+    const f = fixture();
+    f.tools.LinkAction = lost;
+    expect((await f.ask(f.engine(), ["LinkAction"])).reason).toBe("unverified_write");
+    await Bun.sleep(5);
+    new SessionManager(f.sessions).fork("chat", { targetSessionId: "fork" });
+    f.takeKey();
+    const engine = f.engine();
+    expect((await f.ask(engine, [], "fork")).reason).toBe("completed");
+    expect((await f.ask(engine)).reason).toBe("unverified_write");
   });
 
   test("still reports a write this Run sent when the ledger is lost before the Run ends", async () => {
