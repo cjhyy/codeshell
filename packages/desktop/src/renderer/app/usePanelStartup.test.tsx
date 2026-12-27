@@ -202,6 +202,13 @@ test("desktop startup preserves active views and terminals, reuses IDs and respe
   const bounded = planDesktopConsoles(full, choices);
   expect(bounded.state).toBe(full);
   expect([...bounded.plans.keys()]).toEqual(["a"]);
+  expect(bounded.skipped).toEqual(["second"]);
+  const oneSpace = { ...full, terminals: full.terminals.slice(0, -1) };
+  const other = { ...choices[0]!, appId: "third" };
+  const partial = planDesktopConsoles(oneSpace, [...choices, other, ...choices, other]);
+  expect(partial.state.terminals).toHaveLength(MAX_TERMINALS);
+  expect(partial.skipped).toEqual(["third"]);
+  expect(partial.plans.size).toBe(2);
 });
 
 test("the first panel is local to a project, stays optional, and clears when disabled", async () => {

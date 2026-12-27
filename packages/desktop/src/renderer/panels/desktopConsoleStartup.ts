@@ -21,11 +21,15 @@ export const DesktopConsoleStartup = createContext<{
 export function planDesktopConsoles(initial: TerminalTabsState, choices: ConsoleChoice[]) {
   let state = initial;
   const plans = new Map<string, ConsoleChoice>();
+  const skipped = new Set<string>();
   for (const choice of choices) {
     const existing = state.terminals.find((item) => item.panelAppId === choice.appId);
     let id = existing?.id;
     if (!id) {
-      if (state.terminals.length >= MAX_TERMINALS) continue;
+      if (state.terminals.length >= MAX_TERMINALS) {
+        skipped.add(choice.appId);
+        continue;
+      }
       id = nextPanelTabId(
         "terminal",
         state.terminals.map((item) => ({ id: item.id, kind: "terminal" })),
@@ -36,7 +40,7 @@ export function planDesktopConsoles(initial: TerminalTabsState, choices: Console
   }
   if (state !== initial)
     state = { ...state, activeId: initial.activeId ?? state.terminals[0]?.id ?? null };
-  return { state, plans };
+  return { state, plans, skipped: [...skipped] };
 }
 
 export function scheduleDesktopConsoles(
@@ -81,8 +85,14 @@ export function useDesktopConsoleStartup(
   const consumed = useRef<DesktopConsoleRequest | null>(null);
   const pending = useRef(new Set<string>());
   const [opening, setOpening] = useState<ReadonlySet<string>>(new Set());
+  const [skipped, setSkipped] = useState<string[]>([]);
   useEffect(() => {
-    const owned = pending.current;
+    // Late validation for a replaced project must never consume a new
+    // project's request with the same restored tab id.
+    const owned = new Set<string>();
+    pending.current = owned;
+    setOpening((previous) => (previous.size ? new Set() : previous));
+    setSkipped((previous) => (previous.length ? [] : previous));
     return () => owned.clear();
   }, [bucket, tabId, project]);
   useEffect(() => {
@@ -96,7 +106,8 @@ export function useDesktopConsoleStartup(
       consumed.current = request;
       boot.consume();
       if (!project || project !== request.projectPath) return;
-      const { state, plans } = planDesktopConsoles(current.current, request.choices);
+      const { state, plans, skipped } = planDesktopConsoles(current.current, request.choices);
+      setSkipped(skipped);
       if (!plans.size) return;
       if (state !== current.current) setState(state);
       const live = pending.current;
@@ -132,6 +143,8 @@ export function useDesktopConsoleStartup(
   }, [boot, bucket, tabId, project, current, setState]);
   return {
     opening,
+    skipped,
+    dismissSkipped: () => setSkipped([]),
     cancel: (id: string) => {
       if (pending.current.delete(id)) setOpening(new Set(pending.current));
     },

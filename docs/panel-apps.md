@@ -60,7 +60,9 @@ controls appear in Extensions. They do not create Sessions or expand the guest b
 - **Run CLI at desktop startup** is a separate opt-in for each approved package.
   When the first trusted local conversation in that project is ready, Desktop
   starts those consoles once per window with local user permissions. An existing
-  terminal tab for that app is reused. A full terminal dock skips new tabs.
+  terminal tab for that app is reused. If all 20 terminal tabs are in use,
+  a notice lists skipped apps. Close a tab and use **Panel CLI** to open one
+  manually. Dismissing the notice leaves your preferences unchanged.
   The active panel keeps focus. Changing the setting leaves running processes
   alone. Use `:quit` to stop one. Reconfirm after changing the installed package
   or replacing the project directory. These settings do not start CodeShell

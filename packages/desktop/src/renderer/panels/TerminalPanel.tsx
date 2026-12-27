@@ -1,6 +1,6 @@
 import type { SharedTerminalEntry } from "../../shared/pty.js";
 import React, { useEffect, useRef, useState } from "react";
-import { Check, Copy, Plus, RotateCw, SquareTerminal } from "lucide-react";
+import { Check, Copy, Plus, RotateCw, SquareTerminal, X } from "lucide-react";
 import { PanelTerminalMenu, type PanelConsoleConnection } from "./PanelTerminalMenu";
 import { usePanelComposition } from "./usePanelComposition";
 import { useDesktopConsoleStartup } from "./desktopConsoleStartup";
@@ -346,6 +346,24 @@ export function TerminalPanel({
           <Plus size={14} />
         </button>
       </div>
+      {startup.skipped.length > 0 && (
+        <div className="flex shrink-0 items-center gap-2 border-b px-3 py-1 text-xs text-muted-foreground">
+          <span
+            role="status"
+            className="max-h-24 min-w-0 flex-1 overflow-y-auto break-words [overflow-wrap:anywhere]"
+          >
+            {t("panels.terminal.skippedLaunches", { apps: startup.skipped.join(", ") })}
+          </span>
+          <button
+            type="button"
+            className="inline-flex size-7 shrink-0 items-center justify-center rounded-md hover:bg-accent"
+            aria-label={t("panels.terminal.dismissSkipped")}
+            onClick={startup.dismissSkipped}
+          >
+            <X aria-hidden="true" size={14} />
+          </button>
+        </div>
+      )}
       {launch !== "idle" && (
         <div
           role={launch === "failed" ? "alert" : "status"}

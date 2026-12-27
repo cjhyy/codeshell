@@ -7,6 +7,7 @@ import { translate } from "../i18n/translate";
 import { PanelTerminalFocus } from "./panelTerminalNavigation";
 import { DesktopConsoleStartup, scheduleDesktopConsoles } from "./desktopConsoleStartup";
 import { emptyPanelBucketState } from "../app/appUtils";
+import { MAX_TERMINALS } from "./terminalTabsState";
 
 let focusCalls = 0;
 
@@ -277,6 +278,111 @@ describe("TerminalPanel sub-tabs", () => {
     ).toBe(true);
     expect(focusCalls).toBe(0);
     expect(kills).toEqual([]);
+  });
+
+  test("a full terminal dock reports skipped CLI launches without retrying on dismissal", async () => {
+    const choices = ["first", "second"].map((appId) => ({
+      appId,
+      title: appId,
+      version: "1",
+      packageDigest: "e".repeat(64),
+    }));
+    const request = { dockId: "terminal", projectPath: "/project", choices };
+    const restore = {
+      v: 1,
+      terminals: Array.from({ length: MAX_TERMINALS }, (_, index) => ({
+        id: "saved-" + index,
+        panelAppId: index === 0 ? "first" : "other",
+      })),
+      activeId: "saved-1",
+    };
+    await act(async () => {
+      root?.render(
+        <DesktopConsoleStartup.Provider value={{ request, consume: () => {} }}>
+          <TerminalPanel
+            bucket="p::s"
+            tabId="terminal"
+            panelProject="/project"
+            cwd="/project"
+            restore={restore}
+          />
+        </DesktopConsoleStartup.Provider>,
+      );
+      await flushMicrotasks();
+    });
+    const launches = () =>
+      starts.filter((row) => row.panelConsole?.startup).map((row) => row.panelConsole?.appId);
+    expect(launches()).toEqual(["first"]);
+    const label = translate("zh", "panels.terminal.dismissSkipped");
+    const dismiss =
+      buttonLabelled(container, label) ??
+      buttonLabelled(container, translate("en", "panels.terminal.dismissSkipped"));
+    expect(dismiss).toBeDefined();
+    const hasNotice = (node: Element): boolean => {
+      const { role, children } = reactProps(node);
+      return (
+        (role === "status" && typeof children === "string" && children.includes("second")) ||
+        Array.from(node.children).some(hasNotice)
+      );
+    };
+    expect(hasNotice(container)).toBe(true);
+    await act(async () => {
+      reactProps(dismiss!).onClick();
+      await flushMicrotasks();
+    });
+    expect(hasNotice(container)).toBe(false);
+    expect(launches()).toEqual(["first"]);
+    expect(focusCalls).toBe(0);
+    expect(kills).toEqual([]);
+  });
+
+  test("switching projects isolates pending launches even for identical restored tab IDs", async () => {
+    const choice = { appId: "first", title: "First", version: "1", packageDigest: "a".repeat(64) };
+    const { desktopConsoles, tabs } = scheduleDesktopConsoles(emptyPanelBucketState(), "/A", [choice]);
+    const replies: Array<{ id: string; finish: () => void }> = [];
+    const original = window.codeshell.ptyStart;
+    window.codeshell.ptyStart = async (options) => {
+      if (!options.panelConsole?.startup) return original(options);
+      return new Promise((resolve) => {
+        replies.push({ id: options.sessionId, finish: () => resolve({ ok: true, pid: 123 }) });
+      });
+    };
+    const render = async (projectPath: string, bucket: string) => {
+      const request = { ...desktopConsoles!, projectPath };
+      await act(async () => {
+        root?.render(
+          <DesktopConsoleStartup.Provider value={{ request, consume: () => {} }}>
+            <TerminalPanel
+              bucket={bucket}
+              tabId={request.dockId}
+              panelProject={projectPath}
+              cwd={projectPath}
+              restore={tabs[0]!.restore}
+            />
+          </DesktopConsoleStartup.Provider>,
+        );
+        await flushMicrotasks();
+      });
+    };
+    await render("/A", "p::a");
+    await render("/B", "p::b");
+    expect(replies).toHaveLength(2);
+    expect(replies[0]!.id).toStartWith("term:p::a:");
+    expect(replies[1]!.id).toBe(replies[0]!.id.replace("p::a", "p::b"));
+    const attaches = starts.length;
+    await act(async () => {
+      replies[0]!.finish();
+      await flushMicrotasks();
+    });
+    expect(kills).toEqual([{ sessionId: replies[0]!.id }]);
+    expect(starts).toHaveLength(attaches);
+    await act(async () => {
+      replies[1]!.finish();
+      await flushMicrotasks();
+    });
+    expect(starts.slice(attaches).map((call) => call.sessionId)).toEqual([replies[1]!.id]);
+    expect(kills).toHaveLength(1);
+    expect(focusCalls).toBe(0);
   });
 
   test("closing during a desktop startup check reaps the late process", async () => {

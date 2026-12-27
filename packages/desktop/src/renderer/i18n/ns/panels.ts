@@ -197,6 +197,8 @@ export const panels = {
         connection: { connecting: "连接中", running: "运行中", disconnected: "未连接" },
         panelTab: "标签 {number}",
         panelLimit: "终端标签已满。关闭一个标签后即可新建。",
+        skippedLaunches: "启动时终端标签已满，跳过了 {apps}。关闭不用的标签后，可在「面板 CLI」中手动打开。",
+        dismissSkipped: "关闭未启动的面板提示",
         panelHint: "在新标签中以本机用户权限运行",
         panelOpening: "正在检查面板…",
         panelUnavailable: "无法启动面板。请核对项目信任、绑定和安装版本，然后重试。",
@@ -719,6 +721,8 @@ export const panels = {
         connection: { connecting: "Connecting", running: "Running", disconnected: "Disconnected" },
         panelTab: "Tab {number}",
         panelLimit: "Close a terminal tab to make room for another.",
+        skippedLaunches: "All terminal tabs were in use at startup. Skipped {apps}. Close a tab and use Panel CLI to open one manually.",
+        dismissSkipped: "Dismiss skipped console notice",
         panelHint: "Run in a new tab with local user permissions",
         panelOpening: "Checking panel…",
         panelUnavailable:
