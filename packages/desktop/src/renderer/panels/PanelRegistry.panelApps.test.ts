@@ -3,7 +3,7 @@ import type { ReactElement } from "react";
 import type { PanelRenderContext } from "./PanelRegistry";
 import type { PanelAppDescriptor } from "../../shared/panel-apps";
 import { getEnabledPanelEntries, getPanelEntry, replacePanelApps } from "./PanelRegistry";
-import { projectPanelChoices } from "./panelPalette";
+import { projectPanelChoices, projectPanelPicker } from "./panelPalette";
 
 const descriptor = (appId: string): PanelAppDescriptor => ({
   id: `panel-app:${appId}`,
@@ -28,6 +28,26 @@ afterEach(() => {
 });
 
 describe("replacePanelApps project scoping", () => {
+  test("the menu command follows local console bindings and checks them again on activation", () => {
+    let opened = 0;
+    const menu = (project: string) =>
+      projectPanelPicker(project, () => {
+        opened++;
+      });
+    const plain = descriptor("plain");
+    const cli = { ...descriptor("local"), hasConsole: true, packageDigest: "a".repeat(64) };
+    replacePanelApps([plain, cli], null, { plain: ["/b"], local: ["/a"] });
+    expect(menu("/b")).toBeUndefined();
+    const select = menu("/a")!;
+    expect(opened).toBe(0);
+    select();
+    expect(opened).toBe(1);
+    replacePanelApps([plain, cli], null, { plain: ["/b"], local: [] });
+    select();
+    expect(opened).toBe(1);
+    expect(menu("/a")).toBeUndefined();
+  });
+
   test("palette uses the selected project's version and drops stale or ambiguous choices", () => {
     const opened: string[] = [];
     const choices = () => projectPanelChoices("/b", (key) => opened.push(key));

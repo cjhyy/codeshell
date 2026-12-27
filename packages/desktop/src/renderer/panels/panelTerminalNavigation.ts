@@ -1,6 +1,7 @@
 import { createContext, useEffect, useMemo, useState } from "react";
 import type { PanelBucketState } from "../app/appUtils";
 import { parseTerminalTabsState } from "./terminalTabsState";
+import { nextPanelTabId } from "./panelTabIds";
 
 /** A palette command can only return to a named, existing sub-tab. Never
  * carry a package digest, executable, command text or a Session request. */
@@ -10,8 +11,26 @@ export interface PanelTerminalTarget {
   appId: string;
 }
 
+export type PanelTerminalRequest = PanelTerminalTarget | { dockId: string; picker: true };
+
+/** Only show the same local menu as the launcher. No package identity or command
+ * can travel through this request, including when a new shell is needed. */
+export function showPanelPicker(state: PanelBucketState): PanelBucketState {
+  const existing = state.tabs.find((tab) => tab.kind === "terminal");
+  const dockId = existing?.id ?? nextPanelTabId("terminal", state.tabs);
+  return {
+    ...state,
+    tabs: existing ? state.tabs : [...state.tabs, { id: dockId, kind: "terminal" }],
+    open: true,
+    activeId: dockId,
+    requestNonce: state.requestNonce + 1,
+    requestKind: null,
+    terminalFocus: { dockId, picker: true },
+  };
+}
+
 export const PanelTerminalFocus = createContext<{
-  target: PanelTerminalTarget;
+  target: PanelTerminalRequest;
   consume: () => void;
 } | null>(null);
 
@@ -26,8 +45,11 @@ export function usePanelTerminalPicker(scope: string, visible: boolean) {
   const [requested, setRequested] = useState<string | null>(null);
   const open = visible && requested === scope;
   useEffect(() => {
-    if (!open) setRequested(null);
-  }, [open, scope, visible]);
+    // A retained terminal can request this scope in its child effect just
+    // before the dock becomes visible. Only clear a stale request we saw.
+    if (requested !== null && !open)
+      setRequested((current) => (current === requested ? null : current));
+  }, [open, requested]);
   return useMemo(
     () => ({
       open,
@@ -60,8 +82,9 @@ export function panelTerminalChoices(
 
 export function showPanelTerminal(
   state: PanelBucketState,
-  target: PanelTerminalTarget,
+  target: PanelTerminalRequest,
 ): PanelBucketState {
+  if ("picker" in target) return state;
   const dock = state.tabs.find((tab) => tab.kind === "terminal" && tab.id === target.dockId);
   if (
     !parseTerminalTabsState(dock?.restore)?.terminals.some(

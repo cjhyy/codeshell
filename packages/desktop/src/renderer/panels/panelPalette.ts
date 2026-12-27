@@ -1,4 +1,17 @@
 import { getEnabledPanelEntries, getPanelEntry } from "./PanelRegistry";
+import { panelConsoleChoices } from "./panelConsoleChoices";
+
+/** Recheck availability when the command runs. A stale palette should not
+ * open an ordinary shell when the last panel was disabled. */
+export function projectPanelPicker(projectPath: string, open: () => void) {
+  const context = { projectPath, cwd: projectPath, engineSessionId: null };
+  const available = () => panelConsoleChoices(getEnabledPanelEntries(context)).length > 0;
+  return available()
+    ? () => {
+        if (available()) open();
+      }
+    : undefined;
+}
 
 /** Commands for the already selected local conversation. Opening the palette
  * itself must not mount guests or prepare a conversation. */

@@ -919,16 +919,46 @@ try {
       projectDir,
     );
     const shortcut = win.locator("[data-panel-launcher-consoles]");
-    await shortcut.press("Enter");
     const dock = win.locator('[data-panel-active="true"][data-panel-id="terminal"]');
     const picker = win.getByRole("menu");
+    const openPickerFromPalette = async () => {
+      await win.locator('[data-panel-action="new-tab"]').focus();
+      await win.keyboard.press("Control+k");
+      const commands = win.getByRole("dialog", { name: /命令面板|Command palette/i });
+      const input = commands.getByRole("combobox");
+      await input.fill("Panel CLI");
+      await commands
+        .getByRole("option", { name: /打开面板 CLI 菜单|Open panel CLI menu/i })
+        .waitFor({ timeout: 5000 });
+      await input.press("Enter");
+      await commands.waitFor({ state: "hidden" });
+      await picker.getByText(projectDir, { exact: true }).waitFor({ timeout: 5000 });
+      await win.keyboard.press("Home");
+      await win.waitForFunction(
+        () => document.activeElement?.getAttribute("role") === "menuitem",
+        undefined,
+        { timeout: 5000 },
+      );
+    };
+    await openPickerFromPalette();
+    await win.keyboard.press("Escape");
+    await picker.waitFor({ state: "hidden" });
+    assert((await dock.getByRole("tab").count()) === 1, "command palette launched a panel");
+    await win.locator('[data-panel-action="new-tab"]').click();
+    await shortcut.press("Enter");
     await picker.getByText(projectDir, { exact: true }).waitFor({ timeout: 5000 });
     await win.keyboard.press("Escape");
     await picker.waitFor({ state: "hidden" });
     assert((await dock.getByRole("tab").count()) === 1, "cancelling launched a panel CLI");
-    await win.locator('[data-panel-action="new-tab"]').click();
-    await shortcut.click();
-    await win.getByRole("menuitem", { name: /E2E Panel App/ }).click();
+    await preferredTab.click();
+    await openPickerFromPalette();
+    assert(
+      await picker
+        .getByRole("menuitem", { name: /E2E Panel App/ })
+        .evaluate((el) => el === document.activeElement),
+      "keyboard focus did not reach the installed panel",
+    );
+    await win.keyboard.press("Enter");
     const consoleView = dock.locator(".xterm-rows").last();
     await consoleView
       .getByText("panel-pty-ready", { exact: false })

@@ -1,8 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { act } from "react";
+import { act, useEffect } from "react";
 import { ensureMiniDom, renderHook } from "../test-utils/renderHook";
 import {
   panelTerminalChoices,
+  showPanelPicker,
   showPanelTerminal,
   usePanelTerminalPicker,
 } from "../panels/panelTerminalNavigation";
@@ -33,6 +34,47 @@ describe("command palette workspace availability", () => {
       .run();
     expect(opened).toEqual(["review"]);
   });
+});
+
+test("the local palette can show a panel CLI menu before the first terminal exists", () => {
+  ensureMiniDom();
+  const state = {
+    open: false,
+    tabs: [{ id: "files", kind: "files" }],
+    activeId: null,
+    requestKind: null,
+    requestNonce: 0,
+  };
+  const shown: ReturnType<typeof showPanelPicker>[] = [];
+  const options = {
+    setViewMode: () => {},
+    openPanel: () => {
+      throw Error("never reinterpret a menu as a panel command");
+    },
+    toggleSidebar: () => {},
+    toggleInspector: () => {},
+    openSearch: () => {},
+  };
+  const openPanelPicker = () => shown.push(showPanelPicker(state));
+  const picker = (item: { id: string }) => item.id === "go.panelPicker";
+  expect(buildCommands(options).some(picker)).toBe(false);
+  expect(buildCommands({ ...options, localRuntime: false, openPanelPicker }).some(picker)).toBe(
+    false,
+  );
+  const command = buildCommands({ ...options, openPanelPicker }).find(picker)!;
+  expect(command.label).toContain("CLI");
+  expect(shown).toEqual([]);
+  command.run();
+  const first = shown[0]!;
+  expect(first.open).toBe(true);
+  expect(first.tabs).toHaveLength(2);
+  expect(first.tabs[1]).toEqual({ kind: "terminal", id: first.activeId });
+  expect(first.terminalFocus).toEqual({ dockId: first.activeId, picker: true });
+  const again = showPanelPicker({ ...first, activeId: "files" });
+  expect(again.tabs).toBe(first.tabs);
+  expect(again.activeId).toBe(first.activeId);
+  expect(again.requestNonce).toBe(2);
+  expect(again.terminalFocus).not.toBe(first.terminalFocus);
 });
 
 test("terminal palette entries focus existing local panel tabs by id and cannot create a missing tab", () => {
@@ -84,6 +126,29 @@ test("terminal palette entries focus existing local panel tabs by id and cannot 
   const closed = { ...state, tabs: [] };
   expect(showPanelTerminal(closed, shown.terminalFocus!)).toBe(closed);
   expect(showPanelTerminal(state, { ...shown.terminalFocus!, appId: "different" })).toBe(state);
+});
+
+test("returning to a mounted terminal honors the new picker request in the same commit", async () => {
+  ensureMiniDom();
+  let visible = false;
+  const hook = await renderHook(() => {
+    // The retained TerminalPanel consumes its navigation in a child effect,
+    // before the owning dock has run its own visibility effect.
+    useEffect(() => {
+      if (visible) picker.onOpenChange(true);
+    }, [visible]);
+    const picker = usePanelTerminalPicker("local", visible);
+    return picker;
+  });
+  try {
+    for (const next of [true, false, true]) {
+      visible = next;
+      await hook.rerender();
+      expect(hook.result.current.open).toBe(visible);
+    }
+  } finally {
+    await hook.unmount();
+  }
 });
 
 test("the terminal picker closes on hide or change of owner and never replays", async () => {

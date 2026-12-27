@@ -113,6 +113,7 @@ export function buildCommands(opts: {
   setViewMode: (v: ViewMode) => void;
   openPanel: (t: PanelTab) => void;
   panelApps?: { appId: string; title: string; run: () => void }[];
+  openPanelPicker?: () => void;
   panelTerminals?: ReturnType<
     typeof import("../panels/panelTerminalNavigation").panelTerminalChoices
   >;
@@ -174,6 +175,16 @@ export function buildCommands(opts: {
       detail: "CLI " + tab.appId + " · #" + tab.number,
       run: tab.run,
     })),
+    ...(opts.localRuntime !== false && opts.openPanelPicker
+      ? [
+          {
+            id: "go.panelPicker",
+            label: tt("panels.palette.openPanelPicker"),
+            detail: "Panel CLI",
+            run: opts.openPanelPicker,
+          },
+        ]
+      : []),
     ...ACTIVITY_PAGES.filter(
       (entry) => entry.page !== "task_inbox" || opts.taskInboxEnabled !== false,
     ).map(({ page, label }) => ({
