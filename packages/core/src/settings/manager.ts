@@ -5,7 +5,7 @@
  */
 
 import { existsSync, lstatSync, mkdirSync, realpathSync } from "node:fs";
-import { join, dirname, extname } from "node:path";
+import { basename, join, dirname, extname } from "node:path";
 import { codeShellHome } from "../utils/paths.js";
 import { parse as parseYaml } from "yaml";
 import { validateSettings, type ValidatedSettings } from "./schema.js";
@@ -13,6 +13,7 @@ import { effectiveProjectSettings, isProjectTrusted } from "./project-trust.js";
 import { migrateModels } from "../migrate-models.js";
 import { migrateConfig, CONFIG_VERSION_KEY } from "./migrate-config.js";
 import { acquireFileLock, writeFileAtomic } from "../utils/file-mutex.js";
+import { ignorePrivateFiles } from "../utils/private-files.js";
 import { readBoundedRegularFile } from "../utils/bounded-file.js";
 import { StampedMemo, type StampInput } from "../utils/file-stamp-memo.js";
 import {
@@ -813,6 +814,7 @@ export class SettingsManager {
     if (Buffer.byteLength(serialized, "utf8") > MAX_SETTINGS_FILE_BYTES) {
       throw new Error(`settings file exceeds ${MAX_SETTINGS_FILE_BYTES} bytes`);
     }
+    if (basename(path) === "settings.local.json") ignorePrivateFiles(dirname(path));
     // mode 0o600: settings.json may hold plaintext API keys — owner-only, see
     // saveUserSetting above and credentials/store.ts.
     writeFileAtomic(path, serialized, 0o600);

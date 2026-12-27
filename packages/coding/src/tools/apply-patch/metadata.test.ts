@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import * as fs from "node:fs";
 import {
   chmodSync,
   existsSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -9,7 +11,6 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import * as fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { applyPatch } from "./applier.js";
@@ -103,15 +104,15 @@ describe("applyPatch file bytes and permissions", () => {
     expectMode(path, 0o751);
   });
 
-  test("rollback restores binary bytes overwritten by Add File", async () => {
+  test("Add File refuses an existing file and keeps its bytes and permissions", async () => {
     const path = join(dir, "binary.dat");
     const bytes = Buffer.from([0x00, 0xfe, 0xff, 0x80]);
     writeFileSync(path, bytes);
     chmodSync(path, 0o640);
 
-    await expect(
-      apply("*** Add File: binary.dat\n+replacement\n" + blockLaterWrite()),
-    ).rejects.toThrow();
+    await expect(apply("*** Add File: binary.dat\n+replacement\n")).rejects.toThrow(
+      "already exists",
+    );
 
     expect(readFileSync(path)).toEqual(bytes);
     expectMode(path, 0o640);
@@ -180,33 +181,33 @@ describe("applyPatch file bytes and permissions", () => {
       },
     );
 
-    test("restores original permissions even when restoring the bytes fails", async () => {
-      const path = join(dir, "source.sh");
-      writeFileSync(path, "before\n");
-      chmodSync(path, 0o444);
-      const writeFile = fs.writeFile;
-      const failure = new Error("injected commit failure");
-      let restoreAttempted = false;
-      const spy = spyOn(fs, "writeFile").mockImplementation(async (target, data, options) => {
-        if (target === path) {
-          if (typeof data === "string") {
-            chmodSync(path, 0o600);
-            await writeFile(target, "partially written");
-            throw failure;
-          }
-          restoreAttempted = true;
-          throw new Error("injected restore failure");
-        }
-        await writeFile(target, data, options);
-      });
+    test("keeps the permissions of a target whose bytes cannot be restored", async () => {
+      const source = join(dir, "source.sh");
+      const target = join(dir, "target.dat");
+      writeFileSync(source, "before\n");
+      chmodSync(source, 0o444);
+      writeFileSync(target, "old target\n");
+      chmodSync(target, 0o600);
+      const write = fs.writeSync;
+      const spy = spyOn(fs, "writeSync").mockImplementation(((fd: number, data: Buffer) => {
+        if (data.toString() === "old target\n") throw new Error("injected restore failure");
+        return write(fd, data, 0, data.length, 0);
+      }) as typeof fs.writeSync);
       try {
-        await expect(apply("*** Add File: source.sh\n+replacement\n")).rejects.toBe(failure);
+        await expect(
+          apply(
+            "*** Update File: source.sh\n*** Move to: target.dat\n-before\n+after\n" +
+              blockLaterWrite(),
+          ),
+        ).rejects.toThrow(/could not be put back:\n.*target\.dat \(injected restore failure\)$/);
       } finally {
         spy.mockRestore();
       }
 
-      expect(restoreAttempted).toBe(true);
-      expectMode(path, 0o444);
+      expect(readFileSync(source, "utf8")).toBe("before\n");
+      expectMode(source, 0o444);
+      expect(readFileSync(target, "utf8")).toBe("after\n");
+      expectMode(target, 0o444);
     });
   });
 
@@ -228,7 +229,7 @@ describe("applyPatch file bytes and permissions", () => {
   });
 
   test.skipIf(process.platform === "win32")(
-    "a chmod failure rolls back the destination already written by the failing change",
+    "a failure to set the permissions leaves both sides of a move as they were",
     async () => {
       const source = join(dir, "source.sh");
       const target = join(dir, "target.dat");
@@ -237,15 +238,12 @@ describe("applyPatch file bytes and permissions", () => {
       chmodSync(source, 0o751);
       writeFileSync(target, targetBytes);
       chmodSync(target, 0o600);
-      const chmod = fs.chmod;
+      const chmod = fs.fchmodSync;
       const failure = new Error("injected chmod failure");
-      let failed = false;
-      const spy = spyOn(fs, "chmod").mockImplementation(async (path, mode) => {
-        if (path === target && !failed) {
-          failed = true;
-          throw failure;
-        }
-        await chmod(path, mode);
+      let failures = 2; // For the swap, and for the write in place that follows.
+      const spy = spyOn(fs, "fchmodSync").mockImplementation((fd, mode) => {
+        if (failures-- > 0) throw failure;
+        chmod(fd, mode);
       });
       try {
         await expect(
@@ -255,7 +253,6 @@ describe("applyPatch file bytes and permissions", () => {
         spy.mockRestore();
       }
 
-      expect(failed).toBe(true);
       expect(readFileSync(source, "utf8")).toBe("before\n");
       expectMode(source, 0o751);
       expect(readFileSync(target)).toEqual(targetBytes);
@@ -264,29 +261,27 @@ describe("applyPatch file bytes and permissions", () => {
   );
 
   test("a partially failing write restores that change's original bytes", async () => {
-    const path = join(dir, "binary.dat");
-    const bytes = Buffer.from([0xff, 0x00, 0x80]);
-    writeFileSync(path, bytes);
+    const path = join(dir, "notes.txt");
+    writeFileSync(path, "before\r\nkept\r\n");
     chmodSync(path, 0o640);
-    const writeFile = fs.writeFile;
+    linkSync(path, join(dir, "second-name.txt")); // Written in place, to stay one file.
+    const write = fs.writeSync;
     const failure = new Error("injected partial write failure");
-    let failed = false;
-    const spy = spyOn(fs, "writeFile").mockImplementation(async (target, data, options) => {
-      if (target === path && !failed) {
-        failed = true;
-        await writeFile(target, "partially written");
-        throw failure;
-      }
-      await writeFile(target, data, options);
-    });
+    let writes = 0;
+    const spy = spyOn(fs, "writeSync").mockImplementation(((fd: number, data: Buffer) => {
+      writes += 1;
+      if (writes !== 2) return write(fd, data, 0, data.length, 0);
+      write(fd, data, 0, 3, 0);
+      throw failure;
+    }) as typeof fs.writeSync);
     try {
-      await expect(apply("*** Add File: binary.dat\n+replacement\n")).rejects.toBe(failure);
+      await expect(apply("*** Update File: notes.txt\n-before\n+after\n")).rejects.toBe(failure);
     } finally {
       spy.mockRestore();
     }
 
-    expect(failed).toBe(true);
-    expect(readFileSync(path)).toEqual(bytes);
+    expect(writes).toBe(3);
+    expect(readFileSync(path, "utf8")).toBe("before\r\nkept\r\n");
     expectMode(path, 0o640);
   });
 
