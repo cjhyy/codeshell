@@ -581,29 +581,26 @@ export class DesktopHostServer {
     this.rejectRevoked(deleting ? "session_deleting" : "session_changed");
   }
 
-  sessionV2WorkspaceChanged(sessionId?: string) {
+  /** The Session's project or folder was taken away: every read of it ends. */
+  sessionV2WorkspaceChanged(sessionId: string) {
     this.sessions.sessionV2WorkspaceChanged(sessionId);
     this.sessionV2?.liveSource?.revoke(sessionId);
     this.notifySessionV2Revocation(sessionId, true);
     this.rejectRevoked();
   }
 
-  notifySessionV2Revocation(sessionId?: string, workspaceChanged = false) {
+  private notifySessionV2Revocation(sessionId: string, workspaceChanged = false) {
+    const revoked = workspaceChanged || !this.sessions.allowsSessionV2Read(sessionId);
     for (const connection of this.windows.values()) {
       connection.directory?.invalidate();
-      if (!sessionId || workspaceChanged || !this.sessions.allowsSessionV2Read(sessionId))
-        connection.live?.revoke(sessionId);
-      const seen = connection.sessionV2Sessions;
-      if (!seen?.size) continue;
-      if (sessionId !== undefined) {
-        if (!workspaceChanged && this.sessions.allowsSessionV2Read(sessionId)) continue;
-        if (!seen.delete(sessionId)) continue;
-      } else seen.clear();
+      if (!revoked) continue;
+      connection.live?.revoke(sessionId);
+      if (!connection.sessionV2Sessions?.delete(sessionId)) continue;
       try {
         connection.port.postMessage({
           jsonrpc: "2.0",
           method: "session-v2/accessRevoked",
-          params: sessionId === undefined ? {} : { sessionId },
+          params: { sessionId },
         });
       } catch {
         this.detach(connection);

@@ -36,6 +36,7 @@ import { open } from "node:fs/promises";
 import { homedir } from "node:os";
 import { codeShellHome } from "../utils/paths.js";
 import { SettingsManager } from "../settings/manager.js";
+import { isProjectTrusted } from "../settings/project-trust.js";
 import { basename, dirname, join, parse, relative, sep } from "node:path";
 import { readInstalledPlugins } from "../plugins/installedPlugins.js";
 import { canonicalPath } from "../workspace/canonical-key.js";
@@ -325,15 +326,16 @@ function projectPathGrants(cwd: string): PathGrant[] {
 function isPathPreApproved(
   c: PathClassification,
   operation: PathOperation,
-  cwd: string,
-  sessionId?: string,
+  ctx: Pick<ToolContext, "cwd" | "projectTrusted" | "sessionId">,
 ): boolean {
   const protectedOnly = c.protectedScope !== undefined;
-  if (sessionId) {
-    const s = sessionPathGrants.get(sessionId);
+  if (ctx.sessionId) {
+    const s = sessionPathGrants.get(ctx.sessionId);
     if (s && coveredBy(s, c.resolvedPath, operation, protectedOnly)) return true;
   }
-  return coveredBy(projectPathGrants(cwd), c.resolvedPath, operation, protectedOnly);
+  // The project's file can arrive with grants the user never gave.
+  if (!isProjectTrusted(ctx.cwd, ctx.projectTrusted)) return false;
+  return coveredBy(projectPathGrants(ctx.cwd), c.resolvedPath, operation, protectedOnly);
 }
 
 /** A persisted project grant: object form carries the operation. */
@@ -871,7 +873,7 @@ export async function enforcePathPolicyWithApproval(
   // for "I keep having to click allow for the same folder". A read grant does
   // NOT cover a write; a write grant covers both. Protected paths need a
   // grant made for that protected item.
-  if (isPathPreApproved(c, operation, ctx.cwd, ctx.sessionId)) return null;
+  if (isPathPreApproved(c, operation, ctx)) return null;
   if (!ctx.askUser) {
     return (
       `Error: path requires approval — ${c.reason}. Path: ${c.resolvedPath}. ` +
@@ -893,7 +895,7 @@ export async function enforcePathPolicyWithApproval(
     await prevTurn;
     // Stop drains the visible prompt; queued paths must not create another one.
     if (ctx.signal?.aborted) return "Error: path approval cancelled — run stopped";
-    if (isPathPreApproved(c, operation, ctx.cwd, ctx.sessionId)) return null;
+    if (isPathPreApproved(c, operation, ctx)) return null;
     return await promptForPathApproval(
       c,
       operation,
@@ -932,6 +934,8 @@ async function promptForPathApproval(
   const ALLOW_ONCE = "允许本次";
   const ALLOW_SESSION = "本目录本会话允许";
   const ALLOW_PROJECT = "本目录本项目允许";
+  // An untrusted project's grants are not read back, so do not offer to save one.
+  const projectTrusted = isProjectTrusted(ctx.cwd, ctx.projectTrusted);
   let rawAnswer: string;
   try {
     rawAnswer = await ctx.askUser(
@@ -945,11 +949,15 @@ async function promptForPathApproval(
             description: `本会话内不再询问 ${grantSubject}`,
             tone: "ok",
           },
-          {
-            label: ALLOW_PROJECT,
-            description: `永久允许 ${grantSubject}（写入 .code-shell/settings.local.json）`,
-            tone: "ok",
-          },
+          ...(projectTrusted
+            ? [
+                {
+                  label: ALLOW_PROJECT,
+                  description: `永久允许 ${grantSubject}（写入 .code-shell/settings.local.json）`,
+                  tone: "ok" as const,
+                },
+              ]
+            : []),
           { label: "拒绝", description: "阻止当前文件操作", tone: "danger" },
         ],
         // Closed-set decision: no free-text "其它…" box. The answer is matched
@@ -979,7 +987,7 @@ async function promptForPathApproval(
     recordPathApproval("session", c, operation, ctx.cwd!, ctx.sessionId);
     return null;
   }
-  if (answer === ALLOW_PROJECT) {
+  if (projectTrusted && answer === ALLOW_PROJECT) {
     recordPathApproval("project", c, operation, ctx.cwd!, ctx.sessionId);
     return null;
   }

@@ -51,9 +51,10 @@ import {
 } from "../../host/composition/operation-storage.js";
 import { isCatalogEdit } from "../../shared/catalog-edits.js";
 import { writeHostedCatalog, commitPickedSourceUpload } from "../hosted-catalog-edits.js";
-import { writeHostedProjectRegistry } from "../hosted-project-registry.js";
+import { writeHostedProjectRegistry, type RegisteredSessions } from "../hosted-project-registry.js";
 import { isProjectRegistryCommand } from "../../shared/project-registry-operations.js";
 import { getTrust } from "../trust-store.js";
+import { registerProjectSettingsTrust } from "../project-settings-trust.js";
 import { writeHostedProjectTrust } from "../hosted-project-trust.js";
 import { writeHostedSettings } from "../hosted-settings-write.js";
 import {
@@ -68,6 +69,7 @@ import { createTaskInboxStorageHandlers } from "./task-projection-storage.js";
 import { usageIndexCommand } from "../usage-history-service.js";
 
 installCapabilityLogs();
+registerProjectSettingsTrust();
 const port = workerData?.config?.schedulerPort;
 if (port instanceof MessagePort) attachCronStorage(port);
 const taskRefreshPort = workerData?.config?.taskRefreshPort;
@@ -324,22 +326,29 @@ await serveSessionIndexWorker({
         command,
         payload as Parameters<typeof writeHostedProjectMigration>[1],
       );
+    const registered: RegisteredSessions = (projectId, rootId) =>
+      directory().directory.registered(projectId, rootId);
     if (isProjectRegistryCommand(command))
       return writeHostedProjectRegistry(
         command,
         payload as Parameters<typeof writeHostedProjectRegistry>[1],
         ctx.db,
+        registered,
       );
     if (command === "trust/set")
-      return writeHostedProjectTrust(payload as Parameters<typeof writeHostedProjectTrust>[0]);
+      return writeHostedProjectTrust(
+        payload as Parameters<typeof writeHostedProjectTrust>[0],
+        registered,
+      );
     if (command === "trust/readProjection") return getTrust(payload as string);
     if (command === "settings/patch")
       return writeHostedSettings(payload as Parameters<typeof writeHostedSettings>[0]);
     if (command === "operations/run" || command === "operations/endRun") {
       runLedger ??= new RunOperationStorage(ctx.sessionsRoot);
-      return command === "operations/endRun"
-        ? runLedger.end((payload as { token: string }).token)
-        : runLedger.run(payload as Parameters<RunOperationStorage["run"]>[0]);
+      if (command === "operations/run")
+        return runLedger.run(payload as Parameters<RunOperationStorage["run"]>[0]);
+      const { token, seal } = payload as { token: string; seal?: true };
+      return runLedger.end(token, seal);
     }
     if (isBatchCommand(command)) {
       batches ??= new OperationBatches(ctx.sessionsRoot);

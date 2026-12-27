@@ -125,6 +125,7 @@ import type { ChatSessionManager, EngineConfigSlice } from "./chat-session-manag
 import {
   admittedTurnOpts,
   backgroundRunAdmission,
+  continuedTurnOpts,
   heldRunPermission,
   lastRunPermission,
   wakeSessionForBackgroundResults,
@@ -163,6 +164,11 @@ import {
   settleObjectHostReply,
   type HostLoopbackFailure,
 } from "./host-loopback-result.js";
+import {
+  ChildHostScope,
+  PARENT_SESSION_CLOSED,
+  type ChildHostFailure,
+} from "./child-host-scope.js";
 import { CLIENT_TOOLS_CLOSED, type ClientToolGrant } from "./client-tool-contract.js";
 import { ServerClientTools, type PreparedClientTools } from "./client-tools-server.js";
 import {
@@ -175,16 +181,6 @@ import {
 export type { HostLoopbackFailure } from "./host-loopback-result.js";
 
 class ArchivedSessionError extends Error {}
-
-interface ChildHostScope {
-  agentId?: string;
-  runId?: string;
-  sourceSessionId: string;
-  bindingId: string;
-  route: ApprovalRouteTarget;
-  pending: Set<string>;
-  failure(): { failure: "cancelled" | "owner_lost" | "session_closed"; reason: string } | undefined;
-}
 
 function safeApprovalToolName(toolName: string): string {
   const firstLine = toolName.split(/\r?\n/, 1)[0]?.trim() ?? "";
@@ -220,7 +216,7 @@ export interface AgentServerOptions {
    * newly-created session converge on identical disk config — no divergence.
    * When absent, `configure({ reloadSettings })` returns an explicit error.
    */
-  settingsReader?: (cwd?: string) => ValidatedSettings;
+  settingsReader?: (cwd?: string, projectTrusted?: boolean) => ValidatedSettings;
   /**
    * Called whenever the host asks for a settings reload, for one session or
    * for all of them, before any session is patched. Installed-capability state
@@ -324,7 +320,7 @@ export class AgentServer {
   private globalQueryEngine: Engine | null = null;
   private transport: Transport;
   /** Fresh-disk settings reader for config hot-reload; null when not wired. */
-  private readonly settingsReader: ((cwd?: string) => ValidatedSettings) | null;
+  private readonly settingsReader: NonNullable<AgentServerOptions["settingsReader"]> | null;
   private readonly onSettingsReload: (() => void) | undefined;
   /** Disk-only active-goal reader for agent/goalGet on a non-live session. */
   private readonly readActiveGoalFromDisk:
@@ -345,17 +341,15 @@ export class AgentServer {
   private readonly clearActiveGoalOnDisk:
     | ((sessionId: string, expected?: { goalId?: string; revision?: number }) => boolean)
     | null;
-  private readonly backgroundRunAdmission: boolean;
+  /** Set where a Host decides what a turn that no client sent runs with. */
+  private readonly admitBackground: AgentServer["admitBackgroundRun"] | undefined;
   private readonly workspaceBridgeEnabled: boolean;
   private readonly panelBridgeEnabled: boolean;
   private readonly connectionId: string;
   private readonly strictApprovalRouting: boolean;
-  private readonly childHostDisposers = new Map<
+  private readonly childHosts = new Map<
     string,
-    {
-      route: ApprovalRouteTarget;
-      dispose: (reason: string) => void;
-    }
+    { route: ApprovalRouteTarget; end: (failure: ChildHostFailure) => void }
   >();
   private readonly approvalRouter: ApprovalRouter;
   private readonly clientTools?: ServerClientTools;
@@ -512,7 +506,9 @@ export class AgentServer {
     this.readActiveGoalFromDisk = options.readActiveGoalFromDisk ?? null;
     this.updateActiveGoalOnDisk = options.updateActiveGoalOnDisk ?? null;
     this.clearActiveGoalOnDisk = options.clearActiveGoalOnDisk ?? null;
-    this.backgroundRunAdmission = options.backgroundRunAdmission === true;
+    this.admitBackground = options.backgroundRunAdmission
+      ? (session, run) => this.admitBackgroundRun(session, run)
+      : undefined;
     this.workspaceBridgeEnabled = options.workspaceBridge === true;
     this.panelBridgeEnabled = options.panelBridge === true;
     this.connectionId =
@@ -584,6 +580,7 @@ export class AgentServer {
               this.notify(Methods.StreamEvent, { sessionId, event });
             },
             boundary: (sessionId, state) => this.observeRunBoundary(sessionId, state),
+            admitBackground: this.admitBackground,
           }),
         [Methods.Unsteer]: (req) => this.handleUnsteer(req),
         [Methods.CloseSession]: (req) => this.handleCloseSession(req),
@@ -806,15 +803,9 @@ export class AgentServer {
       },
       notificationMailbox: this.notificationMailbox,
       backgroundPark: this.backgroundPark,
-      admitBackground: this.backgroundRunAdmission
-        ? (session, run) => this.admitBackgroundRun(session, sessionId, run)
-        : undefined,
+      admitBackground: this.admitBackground,
       resolveWorkspace: this.workspaceBridgeEnabled
-        ? async (session) => {
-            const slice = await this.resolveHostSessionWorkspace(session, sessionId);
-            this.rememberSessionSlice(sessionId, slice);
-            return slice;
-          }
+        ? (session) => this.resolveSessionTurnWorkspace(session, sessionId)
         : undefined,
     });
     if (ranTurn) this.observeRunBoundary(sessionId, "end");
@@ -825,11 +816,12 @@ export class AgentServer {
    * The Host's permission and model for a turn no client sent. `run` is the most
    * the turn may have; without one it gets the Session's own.
    */
-  private async admitBackgroundRun(session: ChatSession, sessionId: string, run?: PermissionMode) {
-    if (!this.approvalRouter.register(sessionId, this.connectionId).ok)
+  private async admitBackgroundRun(session: ChatSession, run?: PermissionMode) {
+    const { id } = session;
+    if (!this.approvalRouter.register(id, this.connectionId).ok)
       throw Error("Background owner changed");
     const request = hostActionLoopback("session.backgroundRun", run ? { permissionMode: run } : {});
-    return backgroundRunAdmission(await this.requestHostLoopback(session, sessionId, request), run);
+    return backgroundRunAdmission(await this.requestHostLoopback(session, id, request), run);
   }
 
   private async rehydrateSessionForWake(sessionId: string): Promise<ChatSession | null> {
@@ -888,11 +880,7 @@ export class AgentServer {
     if (cached) return { ...cached };
 
     const cwd = this.diskSessions().readSessionMainRoot(sessionId);
-    if (!cwd) return null;
-    return {
-      projectTrusted: false,
-      cwd,
-    };
+    return cwd ? { cwd } : null;
   }
 
   private rememberSessionSlice(sessionId: string, slice: EngineConfigSlice): void {
@@ -901,6 +889,9 @@ export class AgentServer {
 
   private wireInteractiveSession(session: ChatSession, sid: string): void {
     if (session.engine.isHeadless()) return;
+    session.wireEngine = () => this.wireInteractiveSession(session, sid);
+    session.engineInUse = () =>
+      this.wakeupsInFlight.has(sid) || this.backgroundPark?.needsEngine(sid) === true;
     if (this.backgroundPark) session.setBackgroundParkFence(() => this.backgroundPark?.revoke(sid));
     session.engine.setAskUser((question, opts) =>
       this.requestAskUserForSession(session, sid, question, opts),
@@ -934,27 +925,23 @@ export class AgentServer {
       const backend = new InteractiveApprovalBackend();
       backend.openSession(input.sessionId);
       let active = false;
-      let closed = false;
-      let closedFailure: { failure: "cancelled" | "owner_lost"; reason: string } = {
+      const cancelled: ChildHostFailure = {
         failure: "cancelled",
         reason: "child run ended or was cancelled",
       };
-      const scope: ChildHostScope = {
-        agentId: input.agentId,
-        runId: session.activeRunId,
-        sourceSessionId: input.sessionId,
-        bindingId: nanoid(),
+      const scope = new ChildHostScope(
         route,
-        pending: new Set(),
-        failure: () => {
-          if (closed || input.signal?.aborted) return closedFailure;
-          if (this.chatManager?.get(sid) !== session)
-            return { failure: "session_closed", reason: "parent host session closed" };
+        input.sessionId,
+        input.agentId,
+        session.activeRunId,
+        () => {
+          if (input.signal?.aborted) return cancelled;
+          if (this.chatManager?.get(sid) !== session) return PARENT_SESSION_CLOSED;
           if (this.disconnected || !this.approvalRouter.matches(route))
             return { failure: "owner_lost", reason: "parent host approval ownership changed" };
           return undefined;
         },
-      };
+      );
       backend.setRequestGuard((request) => {
         const failure = scope.failure();
         if (failure) return { approved: false, ...failure };
@@ -978,22 +965,18 @@ export class AgentServer {
         }
         return this.requestApprovalFromClient(request, route, scope, options);
       });
-      const dispose = () => {
-        if (closed) return;
-        closed = true;
+      const end = (failure: ChildHostFailure) => {
+        if (!scope.end(failure)) return;
         input.signal?.removeEventListener("abort", dispose);
-        this.childHostDisposers.delete(scope.bindingId);
+        this.childHosts.delete(scope.bindingId);
         backend.clearSession(input.sessionId);
         if (active) clearSessionPathApprovals(input.sessionId);
         for (const id of scope.pending) {
           const entry = this.retireSessionApproval(session, id, "cancelled");
           entry?.resolve(
             entry.metadata.kind === "internal"
-              ? internalCancellation(closedFailure.failure, closedFailure.reason)
-              : {
-                  approved: false,
-                  ...closedFailure,
-                },
+              ? internalCancellation(failure.failure, failure.reason)
+              : { approved: false, ...failure },
           );
         }
         scope.pending.clear();
@@ -1019,18 +1002,13 @@ export class AgentServer {
           /* resource owner also closes targets on host teardown */
         }
       };
-      this.childHostDisposers.set(scope.bindingId, {
-        route,
-        dispose: (reason) => {
-          closedFailure = { failure: "owner_lost", reason };
-          dispose();
-        },
-      });
+      const dispose = () => end(cancelled);
+      this.childHosts.set(scope.bindingId, { route, end });
       input.signal?.addEventListener("abort", dispose, { once: true });
       if (input.signal?.aborted) dispose();
       return {
         activate: () => {
-          if (!closed && !active) {
+          if (this.childHosts.has(scope.bindingId) && !active) {
             this.notify(Methods.ApprovalRequest, {
               sessionId: sid,
               requestId: nanoid(12),
@@ -1063,6 +1041,7 @@ export class AgentServer {
             scope,
             expectedApprovalIdentity,
           ),
+        unanswered: () => scope.unanswered,
         dispose,
       };
     });
@@ -1122,7 +1101,7 @@ export class AgentServer {
         sourceWorkspace: {
           cwd: sourceWorkspace?.cwd ?? sourceSlice?.cwd ?? input.target.workspaceRoot,
           workspaceContext: sourceWorkspace?.workspaceContext ?? sourceSlice?.workspaceContext,
-          projectTrusted: sourceSlice?.projectTrusted ?? false,
+          projectTrusted: sourceSlice?.projectTrusted,
         },
       });
     }
@@ -1145,6 +1124,7 @@ export class AgentServer {
     if (!approvalRegistration.ok) {
       throw new Error(`target Session ${targetId} is owned by another connection`);
     }
+    if (this.workspaceBridgeEnabled) targetSession.projectTrusted = targetSlice.projectTrusted;
     this.rememberSessionSlice(targetId, targetSlice);
     this.observeSessionAttached(targetId, targetSession.lastActivityAt);
     this.wireInteractiveSession(targetSession, targetId);
@@ -1166,9 +1146,9 @@ export class AgentServer {
     }
     // Neither the sending run's permission nor the target's own may be exceeded.
     const sent = sourceSession ? lastRunPermission(sourceSession, sourceSession.id) : "default";
-    const admitted = this.backgroundRunAdmission
-      ? await this.admitBackgroundRun(targetSession, targetId, sent)
-      : { permissionMode: heldRunPermission(targetSession, sent) };
+    const admitted = (await this.admitBackground?.(targetSession, sent)) ?? {
+      permissionMode: heldRunPermission(targetSession, sent),
+    };
     assertStillAuthorized();
     const wake =
       plugin &&
@@ -1837,6 +1817,7 @@ export class AgentServer {
         return;
       }
       this.rememberSessionSlice(params.sessionId, sessionConfig);
+      session.projectTrusted = params.projectTrusted ?? session.projectTrusted;
 
       let modelSelection: TurnOpts["modelSelection"];
       if (params.model !== undefined || params.effort !== undefined) {
@@ -2471,12 +2452,14 @@ export class AgentServer {
       goal,
       existing,
       ...unasked,
-      admit: this.backgroundRunAdmission
-        ? (session, run) => this.admitBackgroundRun(session, sessionId, run)
-        : undefined,
+      admit: this.admitBackground,
       manager: this.chatManager,
       wire: (session) => this.wireInteractiveSession(session, sessionId),
-      resolveWorkspace: (session) => this.resolveSessionTurnWorkspace(session, sessionId),
+      // A resident Engine keeps its own workspace unless a host decides it.
+      resolveWorkspace: async (session) =>
+        existing && !this.workspaceBridgeEnabled
+          ? {}
+          : this.resolveSessionTurnWorkspace(session, sessionId),
       onStream: (event: StreamEvent) => {
         this.observeSessionStream(sessionId, event);
         this.notify(Methods.StreamEvent, { sessionId, event });
@@ -2924,6 +2907,9 @@ export class AgentServer {
     if (this.chatManager) {
       this.backgroundPark?.revoke(params.sessionId);
       cancelRunStarts(this.chatManager, params.sessionId);
+      // Its child agents keep running; what they ask for from here on nobody can answer.
+      for (const child of this.childHosts.values())
+        if (child.route.sessionId === params.sessionId) child.end(PARENT_SESSION_CLOSED);
       const session = this.chatManager.get(params.sessionId);
       if (session) {
         this.cancelSessionApprovals(session, {
@@ -3025,7 +3011,8 @@ export class AgentServer {
           );
           return;
         }
-        const settings = this.settingsReader(s.engine.getConfig?.().cwd);
+        const config = s.engine.getConfig?.();
+        const settings = this.settingsReader(config?.cwd, config?.projectTrusted);
         const version = ++this.configVersion;
         s.engine.refreshRuntimeConfig(
           diskDefaultsFrom(settings, s.engine.getEffectiveDisabledLists().disabledPlugins),
@@ -3116,7 +3103,8 @@ export class AgentServer {
         // the reload — otherwise we'd report ok:true while silently dropping it.
         // Mirrors how reloadModels/model/planMode above act on `engine`.
         if (engine) {
-          const settings = this.settingsReader(engine.getConfig?.().cwd);
+          const config = engine.getConfig?.();
+          const settings = this.settingsReader(config?.cwd, config?.projectTrusted);
           engine.refreshRuntimeConfig(
             diskDefaultsFrom(settings, engine.getEffectiveDisabledLists().disabledPlugins),
             ++this.configVersion,
@@ -3125,17 +3113,18 @@ export class AgentServer {
         this.transport.send(createResponse(req.id, { ok: true }));
         return;
       }
-      const settingsByCwd = new Map<string | undefined, ValidatedSettings>();
+      const settingsByProject = new Map<string, ValidatedSettings>();
       // The MCP merge folds each session's PROJECT capabilityOverrides (a
       // project-level "on" must override the global disabledPlugins), so the
       // patch is cwd-dependent — compute it per session, not once.
       const perSession: Array<{ apply: (version: number) => void; patch: unknown }> = [];
       this.chatManager.forEachSession((s) => {
-        const cwd = s.engine.getConfig?.().cwd;
-        let settings = settingsByCwd.get(cwd);
+        const { cwd, projectTrusted } = s.engine.getConfig?.() ?? {};
+        const project = JSON.stringify([cwd, projectTrusted]);
+        let settings = settingsByProject.get(project);
         if (!settings) {
-          settings = this.settingsReader!(cwd);
-          settingsByCwd.set(cwd, settings);
+          settings = this.settingsReader!(cwd, projectTrusted);
+          settingsByProject.set(project, settings);
         }
         const patch = diskDefaultsFrom(
           settings,
@@ -3211,7 +3200,14 @@ export class AgentServer {
             return null;
           }
         }
-        resolved = session.engine;
+        try {
+          resolved = label === "compact" || label === "archive_range"
+            ? this.chatManager.engineForMaintenance(session)
+            : session.engine;
+        } catch (err: any) {
+          this.transport.send(createErrorResponse(req.id, ErrorCodes.InternalError, err.message));
+          return null;
+        }
       } else {
         resolved ??= this.anyEngine();
       }
@@ -3592,7 +3588,10 @@ export class AgentServer {
     const requestId = nanoid(12);
     const routeEnvelope = this.approvalRouteEnvelope(sessionId, requestId);
     const createdAt = Date.now();
-    const continuation = session.captureFollowUpOptions();
+    const captured = session.captureFollowUpOptions();
+    // What the asking turn had, not a later one that ran before the answer.
+    captured.permissionMode ??= lastRunPermission(session, sessionId);
+    const continuation = continuedTurnOpts(session, captured, this.admitBackground);
     const requestingRun = session.settled;
     const askingRunId = session.activeRunId;
     let answerActive = true;
@@ -3976,6 +3975,7 @@ export class AgentServer {
       return session.engine.resolveSessionRunWorkspace?.(sessionId) ?? {};
     const workspace = await this.resolveHostSessionWorkspace(session, sessionId);
     this.rememberSessionSlice(sessionId, workspace);
+    session.projectTrusted = workspace.projectTrusted;
     return workspace;
   }
 
@@ -4430,13 +4430,13 @@ export class AgentServer {
 
   private failClosedApprovalTargets(targets: ApprovalRouteTarget[], reason: string): void {
     for (const target of targets) {
-      for (const child of this.childHostDisposers.values()) {
+      for (const child of this.childHosts.values()) {
         if (
           child.route.connectionId === target.connectionId &&
           child.route.sessionId === target.sessionId &&
           child.route.generation === target.generation
         )
-          child.dispose(reason);
+          child.end({ failure: "owner_lost", reason });
       }
       const session = this.chatManager?.get(target.sessionId);
       if (session) {

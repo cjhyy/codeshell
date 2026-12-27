@@ -1424,7 +1424,13 @@ export interface CodeshellApi
   };
   credentials: {
     list(cwd: string): Promise<MaskedCredentialView[]>;
-    save(cwd: string, scope: "user" | "project", cred: CredentialView): Promise<void>;
+    /** Resolves to the record in the way when nothing was saved. Only a Token save can. */
+    save(
+      cwd: string,
+      scope: "user" | "project",
+      cred: CredentialView,
+      options?: { replaceToken: boolean },
+    ): Promise<Pick<CredentialView, "type" | "label"> | undefined>;
     remove(cwd: string, scope: "user" | "project", id: string): Promise<void>;
     /** 只改元数据(label/autoUseByAI/meta),保留 secret —— 编辑/AI 开关用。 */
     patchMeta(
@@ -1780,8 +1786,10 @@ export interface CodeshellApi
    */
   noRepoCwd(): Promise<string>;
   getSettings(scope: "user"): Promise<Record<string, unknown> | null>;
+  /** What applies now. Without trust that leaves out most of the file; an editor asks for `stored`. */
   getConfigurationSettings(
     target: RendererConfigurationTarget,
+    opts?: { stored?: boolean },
   ): Promise<Record<string, unknown> | null>;
   updateSettings(scope: "user", patch: Record<string, unknown>): Promise<void>;
   updateConfigurationSettings(

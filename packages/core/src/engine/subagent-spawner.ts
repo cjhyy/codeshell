@@ -132,6 +132,7 @@ export interface CreateSubAgentSpawnerDeps {
   parentSessionId?: string;
   /** Tool context is assembled before the run session is initialized. */
   getParentSessionId?: () => string;
+  getOperationAttempts?: () => EngineConfig["operationAttempts"];
   /** Fully resolved sandbox for this parent run, including settings layers. */
   parentSandbox: SandboxConfig;
   presetName: AgentPresetName;
@@ -437,6 +438,8 @@ export function createSubAgentSpawner(deps: CreateSubAgentSpawnerDeps): SubAgent
         maxContextTokens: deps.parentConfig.maxContextTokens ?? 200_000,
         sessionStorageDir: deps.parentConfig.sessionStorageDir,
         usageLedger: deps.parentConfig.usageLedger,
+        operationLedger: deps.parentConfig.operationLedger,
+        operationAttempts: deps.getOperationAttempts?.(),
         // The child borrows the same Host authority; Engine never disposes a
         // signer explicitly supplied in its config.
         modelRequestSigner: deps.parentConfig.modelRequestSigner,
@@ -471,7 +474,8 @@ export function createSubAgentSpawner(deps: CreateSubAgentSpawnerDeps): SubAgent
           Partial<Pick<EngineResult, "reason">>,
       ) => {
         if (
-          result.reason === "completed" &&
+          // An unverified external write does not undo the files the child finished.
+          (result.reason === "completed" || result.reason === "unverified_write") &&
           parentSessionId &&
           worktree &&
           worktreeCapability?.captureDelivery &&
@@ -515,6 +519,10 @@ export function createSubAgentSpawner(deps: CreateSubAgentSpawnerDeps): SubAgent
         childConfig.injectCredentialToBrowser = host.injectCredentialToBrowser;
         childConfig.approvalBackend = host.approvalBackend ?? childConfig.approvalBackend;
       }
+      const settled = (result: Parameters<typeof withDelivery>[0]) => {
+        const unanswered = request.signal.aborted ? undefined : host?.unanswered?.();
+        return unanswered ? { ...result, unanswered } : withDelivery(result);
+      };
       let runtime: ChildEngineRuntime | undefined;
       try {
         if (deps.childRunner.createChild && request.runtimeGeneration !== undefined) {
@@ -546,7 +554,7 @@ export function createSubAgentSpawner(deps: CreateSubAgentSpawnerDeps): SubAgent
               request.toolAllowlist || childProfileScope?.toolAllowlist ? scope.enabled : undefined,
             onAgentProgress: request.onAgentProgress,
           });
-          return await withDelivery(result);
+          return await settled(result);
         }
         host?.activate?.();
         const result = await deps.childRunner.runChild(childConfig, request.prompt, {
@@ -558,7 +566,7 @@ export function createSubAgentSpawner(deps: CreateSubAgentSpawnerDeps): SubAgent
           toolAllowlist:
             request.toolAllowlist || childProfileScope?.toolAllowlist ? scope.enabled : undefined,
         });
-        return await withDelivery(result);
+        return await settled(result);
       } finally {
         try {
           host?.dispose();

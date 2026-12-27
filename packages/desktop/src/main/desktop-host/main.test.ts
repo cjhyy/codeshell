@@ -1,3 +1,4 @@
+import { closeDesktopHost } from "./host-shutdown.js";
 import { describe, expect, spyOn, test } from "bun:test";
 import { EventEmitter } from "node:events";
 import { realpathSync } from "node:fs";
@@ -184,7 +185,10 @@ function processFixture() {
     return next.delay;
   };
   supervisor.start();
-  return { supervisor, statuses, children, advance, logs, timer: () => timer };
+  const elapse = (ms: number) => {
+    now += ms;
+  };
+  return { supervisor, statuses, children, advance, logs, timer: () => timer, elapse };
 }
 
 describe("Desktop Host process", () => {
@@ -295,6 +299,89 @@ describe("Desktop Host process", () => {
     child.emit("exit", 0);
     await shutdown;
     expect(timer()).toBeUndefined();
+  });
+
+  test("a slow Host gets time to finish each barrier and exits without a kill", async () => {
+    const { supervisor, children, elapse, timer, logs } = processFixture();
+    const child = children[0]!;
+    child.emit("message", { type: "ready" });
+    const closing = supervisor.dispose();
+    expect(supervisor.dispose()).toBe(closing);
+    expect(timer()!.delay).toBe(10_000);
+    for (const step of ["services", "output", "lane", "storage"]) {
+      elapse(5_000);
+      child.emit("message", { type: "shutdown-progress", step });
+      expect(timer()!.delay).toBe(10_000);
+    }
+    child.emit("exit", 0);
+    await closing;
+    expect(child.killed).toBe(false);
+    expect(timer()).toBeUndefined();
+    expect(logs).toEqual([]);
+  });
+
+  test("repeated or out-of-order progress cannot keep a stuck Host alive", async () => {
+    const { supervisor, children, timer, logs, advance, elapse } = processFixture();
+    const child = children[0]!;
+    child.emit("message", { type: "ready" });
+    const closing = supervisor.dispose();
+    for (const step of ["services", "output", "lane"]) {
+      elapse(9_000);
+      child.emit("message", { type: "shutdown-progress", step });
+    }
+    const deadline = timer();
+    for (const step of ["lane", "services", "unknown"])
+      child.emit("message", { type: "shutdown-progress", step });
+    expect(timer()).toBe(deadline);
+    expect(advance()).toBe(3_000);
+    expect(child.killed).toBe(true);
+    expect(logs.at(-1)).toEqual({
+      event: "shutdown_forced", details: { elapsedMs: 30_000, lastStep: "lane" },
+    });
+    child.emit("message", { type: "shutdown-progress", step: "storage" });
+    child.emit("exit", 0);
+    await expect(closing).rejects.toThrow("cleanly");
+    expect(timer()).toBeUndefined();
+  });
+
+  test("a hung Host gets a bounded kill wait, even if it never emits exit", async () => {
+    const { supervisor, children, advance } = processFixture();
+    const child = children[0]!;
+    child.emit("message", { type: "ready" });
+    const closing = supervisor.dispose();
+    expect(advance()).toBe(10_000);
+    expect(child.killed).toBe(true);
+    expect(advance()).toBe(3_000);
+    await expect(closing).rejects.toThrow("did not exit");
+  });
+
+  test("a failed service still waits for sibling writes and closes both stores", async () => {
+    const late = Promise.withResolvers<void>();
+    const started = Promise.withResolvers<void>();
+    const calls: string[] = [];
+    const closing = closeDesktopHost({
+      concurrent: [() => calls.push("runtime")],
+      scheduler: () => { throw Error("scheduler failed"); },
+      services: [
+        () => { throw Error("service failed"); },
+        async () => {
+          started.resolve();
+          await late.promise;
+          calls.push("last write");
+        },
+      ],
+      output: () => calls.push("drain"),
+      lane: () => { throw Error("lane failed"); },
+      storage: () => calls.push("store closed"),
+      completed: (step) => calls.push(step),
+    });
+    await started.promise;
+    expect(calls).toEqual(["runtime"]);
+    late.resolve();
+    await expect(closing).rejects.toThrow("cleanup failed");
+    expect(calls).toEqual([
+      "runtime", "last write", "services", "drain", "output", "lane", "store closed", "storage",
+    ]);
   });
 
   test("only answers the version reverse RPC, including before ready", () => {

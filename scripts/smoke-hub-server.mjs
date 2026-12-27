@@ -419,7 +419,6 @@ try {
   settings.credentials[0].apiKey = fixtureKey;
   settings.credentials[0].baseUrl = `${modelOrigin}/v1`;
   settings.modelConnections[0].model = "gpt-4o-mini";
-  settings.permissions.rules = [{ tool: "Write", decision: "ask" }];
   writeFileSync(join(workspace, ".code-shell/settings.local.json"), JSON.stringify(settings), {
     mode: 0o600,
   });

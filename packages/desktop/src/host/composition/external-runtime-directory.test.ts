@@ -374,7 +374,7 @@ test("Host continuation preserves the old binding after refusal and ambiguous re
   expect(readFileSync(f.messages, "utf8").match(/thread\/start/g)).toHaveLength(1);
 });
 
-test("production private Host admits a local owner separately from workspace authority and shares its catalog", async () => {
+test("production private Host admits a local owner separately from workspace authority and shares its catalog and ledger", async () => {
   const f = fixture();
   f.install();
   symlinkSync(join(f.root, "fixture-codex"), join(f.root, "codex"));
@@ -401,6 +401,20 @@ test("production private Host admits a local owner separately from workspace aut
   const flags = () => ({ external_agent_runtime: true, external_host_tools: true });
   const errors: unknown[] = [];
   const held: string[] = [];
+  // A ledger that cannot be read here makes every turn ask its owner about earlier writes.
+  const operations = join(sessionsRoot(), ".operations");
+  mkdirSync(operations, { recursive: true });
+  writeFileSync(join(operations, "ledger.json"), "");
+  const ledgerRequests: string[] = [];
+  const operationLedger = {
+    open: (sessionId: string) => ({
+      run: async () => {
+        ledgerRequests.push(sessionId);
+        return false;
+      },
+      close() {},
+    }),
+  };
   const hosted = serveExternalRuntimeControl(
     nodePrivatePort(mainChannel.port2),
     (callbacks) =>
@@ -412,6 +426,7 @@ test("production private Host admits a local owner separately from workspace aut
         history,
         flags,
         async () => null,
+        operationLedger,
         undefined,
         f.directory,
       ),
@@ -574,6 +589,7 @@ test("production private Host admits a local owner separately from workspace aut
       const hot = await submit.run(request);
       const sessions = new SessionManager();
       await waitForFixture(() => sessions.readSessionState(id)?.status === "completed");
+      expect(ledgerRequests).toEqual([owned.sessionId, id]);
       const rows = sessions
         .resume(id)
         .transcript.getEvents("message")
@@ -663,6 +679,7 @@ test("production private Host admits a local owner separately from workspace aut
     await hosted.close();
     mainPorts.disconnect();
     hostPorts.close();
+    rmSync(operations, { recursive: true, force: true });
   }
 });
 

@@ -8,11 +8,11 @@ import { resolveNoRepoCwd } from "@cjhyy/code-shell-core/internal";
 import { expandPluginCommand, listPluginCommands } from "../plugin-command-service.js";
 import { listPlugins } from "../plugins-service.js";
 import {
+  readConfigurationSettings,
   rendererConfigurationCwd,
   rendererOptionalConfigurationCwd,
   requireRendererListedSkillPath,
 } from "../renderer-configuration-helpers.js";
-import { readSettings } from "../settings-service.js";
 import { listSkills, readSkillBody } from "../skills-service.js";
 import { businessArguments, scopedBusinessRead, textArgument } from "./business-read.js";
 import { InvalidParams, type DesktopHostMethod } from "./server.js";
@@ -92,8 +92,14 @@ export function scopedConfigurationReads(
       },
       ({ base, disabledPlugins, target }) => listMergedMcpServers(base, disabledPlugins, target),
     ),
-    register("settings/project", scoped, async ({ target }) =>
-      readSettings("project", await rendererConfigurationCwd(target)),
+    register(
+      "settings/project",
+      (input) => {
+        const { target: t, stored } = businessArguments(input, ["target", "stored"]);
+        if (stored !== undefined && typeof stored !== "boolean") throw new InvalidParams();
+        return { target: parseConfigurationTarget(t), stored };
+      },
+      ({ target, stored }) => readConfigurationSettings(target, stored),
     ),
     register(
       "skills/list",
