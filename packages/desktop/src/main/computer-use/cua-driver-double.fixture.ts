@@ -4,7 +4,8 @@
  * log. That program is built like the pinned driver. A daemon does the work; an
  * `mcp` child carries one connection, takes one request at a time and drops
  * notifications. When the child goes, the daemon refuses the steps of its batch
- * that have not begun, but finishes an action that has.
+ * that have not begun, but finishes an action that has. When the daemon goes,
+ * the child answers the request it has with an error, and goes as well.
  */
 import { spawn } from "node:child_process";
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -43,17 +44,22 @@ const socketPath = process.argv[process.argv.indexOf("--socket") + 1];
 if (process.argv[2] === "mcp") {
   const session_id = "mcp-" + process.pid + "-1";
   const control = net.connect(socketPath);
-  control.on("error", () => process.exit(1)).on("close", () => process.exit(1));
+  control.on("error", () => {}).on("close", () => setTimeout(() => process.exit(1), 100));
   control.write(JSON.stringify({ method: "session_begin", session_id }) + "\\n");
   let turn = new Promise((resolve) => lines(control, resolve));
   const answer = ({ id, method, params }) => new Promise((done) => {
-    const send = (result) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\\n", done);
+    let told = false;
+    const tell = (outcome) => {
+      if (!told) process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, ...outcome }) + "\\n", done);
+      told = true;
+    };
+    const send = (result) => tell({ result });
     if (method === "initialize")
       return send({ protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "double", version: "0" } });
     if (method !== "tools/call")
       return send({ tools: ["click", "run_steps"].map((name) => ({ name, inputSchema: { type: "object" } })) });
     const call = net.connect(socketPath);
-    call.on("error", () => {});
+    call.on("error", () => {}).on("close", () => tell({ error: { code: -32603, message: "daemon transport error" } }));
     lines(call, ({ result }) => send(result));
     call.write(JSON.stringify({ method: "call", session_id, name: params.name, args: params.arguments }) + "\\n");
   });

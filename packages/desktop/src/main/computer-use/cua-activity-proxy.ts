@@ -119,10 +119,6 @@ const PROGRESS_MS = 5_000;
  * next step meanwhile; a read harms nobody. */
 const cancelGraceMs = ({ call, lane }: Turn) =>
   lane === "read" ? 3_000 : call?.name === "run_steps" ? 100 : 500;
-/** What outlives its connection by this much ends with the driver itself. */
-const SETTLE_MS = 1_500;
-/** The host needs up to 4 s to end a driver that ignores its signals. */
-const REPLACE_MS = 10_000;
 
 /** The limits a test shortens. */
 export interface CuaProxyLimits {
@@ -974,11 +970,8 @@ export async function runCuaActivityProxy(
     snapshots = new SnapshotTargets();
     const at = turn;
     if (!at) return;
-    const acts = at.lane !== "read" || at.ending === "timed-out";
-    if (acts && !(await driverSettled(socket, SETTLE_MS))) {
-      channel.driverStuck();
-      await driverSettled(socket, REPLACE_MS);
-    }
+    if (at.lane !== "read" || at.ending === "timed-out")
+      await driverSettled(socket, () => channel.driverStuck());
     await settle(at, "connection-lost");
   };
   // Presentation only. The input gate and the channel that carries it stay on.
@@ -1341,6 +1334,11 @@ export async function runCuaActivityProxy(
       if (cursor.consumeResponse(message)) continue;
       let replaced: Buffer | undefined;
       const answer = record(message);
+      // The child's word that it lost the daemon; `connectionLost` then answers the call.
+      if (turn?.call && answer?.id === turn.id && record(answer.error)?.code === -32603) {
+        link.drop();
+        continue;
+      }
       if (reread && answer && answer.id === reread.privateId) {
         // The second read stands in for the first, under the caller's id; a
         // failed second read leaves the first answer as it was.
