@@ -152,34 +152,23 @@ afterEach(async () => {
   await rm(home, { recursive: true, force: true });
 });
 
-test("panel startup skips the task runner and chat UI, and explicit chat receives its options", () => {
-  for (const [args, expected] of [
-    [["panel", "startup", "--json"], { project, state: "off" }],
-    [["repl", "--prefill", "hello"], { prefill: "hello" }],
-    [["--prefill", "from-root"], { prefill: "from-root" }],
-  ] as const) {
-    const child = runCommand(
-      "-e",
-      `import { mock } from "bun:test";
-       mock.module(${JSON.stringify(join(dirname(entry), "commands/run.ts"))}, () => {
-         console.error("task runner imported");
-         return { runCommand: () => { throw Error("Unexpected task"); } };
-       });
-       mock.module(${JSON.stringify(join(dirname(entry), "commands/repl.ts"))}, () => {
-         console.error("chat UI imported");
-         return { replCommand: ({ prefill }) => console.log(JSON.stringify({ prefill })) };
-       });
-       mock.module(${JSON.stringify(join(dirname(entry), "../bootstrap/setup.ts"))}, () => ({ setup: async () => {} }));
-       process.execArgv = [];
-       process.argv = [process.execPath, "main.ts", ...${JSON.stringify(args)}];
-       await import(${JSON.stringify(entry)});`,
-    );
-    expect(child.status, child.stderr).toBe(0);
-    expect(JSON.parse(child.stdout)).toEqual(expected);
-    expect(child.stderr).not.toContain("task runner imported");
-    expect(child.stderr.includes("chat UI imported")).toBe(args[0] !== "panel");
-  }
-}, 60000);
+test("checking panel startup does not load the chat UI or task runner", () => {
+  const handlers = ["panel", "run", "repl"].map((key) =>
+    join(dirname(entry), "commands", key + ".ts"),
+  );
+  const child = runCommand(
+    "-e",
+    `process.execArgv = [];
+     process.argv = [process.execPath, "main.ts", "panel", "startup", "--json"];
+     await import(${JSON.stringify(entry)});
+     console.log(JSON.stringify(${JSON.stringify(handlers)}.map(path => Boolean(require.cache[path]))));`,
+  );
+  expect(child.status, child.stderr).toBe(0);
+  const [status, handlersLoaded] = child.stdout.trim().split("\n");
+  expect(JSON.parse(status!)).toEqual({ project, state: "off" });
+  // The real Panel handler is the positive control for the runtime's module cache.
+  expect(JSON.parse(handlersLoaded!)).toEqual([true, false, false]);
+});
 
 test("panel list and console use the installed reviewed version and omit provider credentials", async () => {
   await install("1.0.0");

@@ -22,16 +22,21 @@ describe("interactive command options", () => {
   });
 
   test.each([
-    [["--effort", "low", "run", "task"], "low"],
-    [["--effort", "low", "run", "--effort", "high", "task"], "high"],
-    [["--effort", "medium", "task"], "medium"],
-  ] as const)("routes explicit effort to the run handler for %j", (args, expected) => {
+    [["--effort", "low", "run", "task"], { task: "task", effort: "low" }],
+    [["--effort", "low", "run", "--effort", "high", "task"], { task: "task", effort: "high" }],
+    [["--effort", "medium", "task"], { task: "task", effort: "medium" }],
+    [["repl", "--prefill", "hello"], { prefill: "hello" }],
+    [["--prefill", "from-root"], { prefill: "from-root" }],
+  ] as const)("routes effort or prefill to the requested handler for %j", (args, expected) => {
     // Exercise Commander in a fresh process. Stop at the handler, before any model setup.
     const cli = fileURLToPath(new URL(".", import.meta.url));
     const script = `
       import { mock } from "bun:test";
       mock.module("./commands/run.ts", () => ({
         runCommand: ({ task, effort }) => console.log(JSON.stringify({ task, effort })),
+      }));
+      mock.module("./commands/repl.ts", () => ({
+        replCommand: ({ prefill }) => console.log(JSON.stringify({ prefill })),
       }));
       mock.module("../bootstrap/setup.ts", () => ({ setup: async () => {} }));
       process.execArgv = [];
@@ -44,7 +49,7 @@ describe("interactive command options", () => {
       timeout: 10_000,
     });
     expect(run.status, run.stderr).toBe(0);
-    expect(JSON.parse(run.stdout)).toEqual({ task: "task", effort: expected });
+    expect(JSON.parse(run.stdout)).toEqual(expected);
   });
 
   test("rejects an unknown reasoning effort before starting a run", () => {
