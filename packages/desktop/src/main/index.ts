@@ -531,8 +531,7 @@ async function createWindow(): Promise<BrowserWindow> {
     },
     ownedSessionIds: (id) => externalRuntime.mirror.ownedSessionIds(id),
     releaseWindow(id, parentId) {
-      externalRuntime.approvals?.cancelWindow(id);
-      void externalRuntime.control?.stopOwnedBy(id);
+      externalRuntime.approvals?.releaseWindow(id);
       browserWindows.releaseParent(parentId);
     },
     lastNonMacWindowClosed: () => browserRuntime.closeAll(),
@@ -1193,7 +1192,7 @@ ipcMain.handle("agent:pendingApprovals", async (event) => {
     ...lines
       .map((line) => JSON.parse(line).params)
       .filter((item) => bridge?.panelOwnerWebContentsId(item.sessionId) === event.sender.id),
-    ...(externalRuntime.approvals?.pendingForWindow(event.sender.id) ?? []),
+    ...(externalRuntime.approvals?.restoreForWindow(event.sender.id) ?? []),
   ];
 });
 // Compatibility IPC uses the same snapshot grant as the workbench port. The

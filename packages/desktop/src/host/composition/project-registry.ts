@@ -15,7 +15,10 @@ import type { BusinessGrant, BusinessMethods } from "./business-calls.js";
 export function projectRegistryOperations(
   storage: Promise<StateStorage>,
   changed: (id: string, projects: LocalProject[]) => void,
-  workspaceChanged: (sessionId?: string) => void,
+  /** This Session lost its project or folder. */
+  revoked: (sessionId: string) => void,
+  /** This Session's state.json was committed, with another folder of its project. */
+  moved: (sessionId: string) => void,
 ) {
   function route<K extends ProjectRegistryCommand>(command: K) {
     return async (input: ProjectRegistryOperations[K]["input"], grant: BusinessGrant) => {
@@ -24,6 +27,7 @@ export function projectRegistryOperations(
       const receipt = await db.request<{
         result: ProjectRegistryOperations[K]["result"];
         projects: LocalProject[];
+        revoked: string[];
       }>(command, { input, permit: grant.permit });
       if (!receipt) throw new Error("Project registry storage unavailable");
       if (
@@ -35,7 +39,7 @@ export function projectRegistryOperations(
       ) {
         changed(grant.requestId, receipt.projects);
       }
-      if (command === "projects/remove" || command === "projects/removeRoot") workspaceChanged();
+      for (const sessionId of receipt.revoked) revoked(sessionId);
       return receipt.result;
     };
   }
@@ -56,7 +60,7 @@ export function projectRegistryOperations(
     "projects/prepareMigration": migration("projects/prepareMigration"),
     async "projects/settleMigration"(input, grant) {
       const result = await settleMigration(input, grant);
-      workspaceChanged(result.sessionId);
+      moved(result.sessionId);
       return result;
     },
     "projects/releaseMigration": migration("projects/releaseMigration"),

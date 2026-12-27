@@ -3,6 +3,7 @@ import type {
   SessionV3Result,
 } from "@cjhyy/code-shell-core/session-v2";
 import { check, code, compareId, type Connection, type Notice } from "./protocol.js";
+import type { RevokedSessions } from "./revoked.js";
 
 // One row authority across simultaneous project and global handles. A global
 // commit has no comparable project version, so retain the last known floor.
@@ -53,9 +54,10 @@ type Owner = {
   connection(): Connection;
   changed(): void;
   row(row: Row): void;
-  blocked(id: string): boolean;
+  readonly blocked: RevokedSessions;
   deny(projectId: string): void;
   denied(projectId: string): boolean;
+  granted(projectId: string): void;
   removed(id: string): void;
   project(id: string): string | undefined;
   snapshot(id: string): Row | undefined;
@@ -89,8 +91,12 @@ export class Directory {
   ) {
     check(ids.length && new Set(ids).size === ids.length, "Expected distinct projects");
     this.global = !!options.global || ids.length > 1;
-    for (const id of ids)
-      if (!owner.denied(id))
+    this.ask();
+  }
+  /** Projects not read yet. A refused one is asked for again by the next refresh. */
+  private ask() {
+    for (const id of this.ids)
+      if (!this.projects.has(id))
         this.projects.set(id, {
           id,
           version: -1,
@@ -151,14 +157,13 @@ export class Directory {
     for (const [key, record] of p.records) if (record.row) ids.add(key);
     for (const update of p.buffered) if ("session" in update) ids.add(update.session.sessionId);
     this.projects.delete(id);
-    if (!this.projects.size) this.close();
+    if (!this.projects.size) this.disconnect();
     return ids;
   }
   drop(id: string) {
     for (const p of this.projects.values()) {
       p.rows.delete(id);
       p.records.delete(id);
-      if (p.loading) p.invalidated.add(id);
       p.buffered = p.buffered.filter(
         (u) => ("session" in u ? u.session.sessionId : u.sessionId) !== id,
       );
@@ -185,8 +190,9 @@ export class Directory {
     }
   }
   private async readDirectory() {
-    check(!this.closed && this.projects.size, "Directory access revoked");
+    check(!this.closed, "Directory access revoked");
     this.disconnect();
+    this.ask();
     const gen = this.generation,
       c = this.owner.connection();
     this.error = undefined;
@@ -291,6 +297,7 @@ export class Directory {
     if (!p.loading) p.invalidated.clear();
     p.loading = true;
     const cursor = append ? p.cursor : undefined;
+    const asked = this.owner.blocked.mark;
     try {
       const concurrent = (p.concurrent = new Map<string, number | undefined>());
       let reply = await this.list(c, id, valid, cursor);
@@ -330,6 +337,7 @@ export class Directory {
         if (this.global)
           p.buffered = p.buffered.filter((u) => !before.has(u) || !aligned.has(updateId(u)));
       }
+      this.owner.granted(id);
       const v = reply.directoryVersion;
       if (v >= p.version) {
         if (!append) {
@@ -339,7 +347,7 @@ export class Directory {
         }
         for (const r of reply.sessions) {
           const key = r.sessionId;
-          if (p.invalidated.has(key) || this.owner.blocked(key)) continue;
+          if (p.invalidated.has(key) || !this.owner.blocked.readmit(key, asked)) continue;
           const known = p.records.get(key);
           if (
             known &&
@@ -369,6 +377,7 @@ export class Directory {
       if (code(e) === -32010) {
         this.owner.deny(id);
         if (this.projects.size) return;
+        this.error = e;
         throw e;
       }
       if (append && (code(e) === -32021 || code(e) === -32602)) return this.load(id, false);
@@ -377,7 +386,7 @@ export class Directory {
     }
   }
   private display(p: Project, r: Row) {
-    if (this.owner.blocked(r.sessionId)) return;
+    if (this.owner.blocked.has(r.sessionId)) return;
     if (
       r.parentSessionId !== undefined ||
       (!this.options.includeArchived && r.archivedAt !== undefined)
@@ -386,7 +395,7 @@ export class Directory {
     else p.rows.set(r.sessionId, r);
   }
   private put(p: Project, r: Row, version: number, global = false, fromList = false) {
-    if (this.owner.blocked(r.sessionId)) return;
+    if (this.owner.blocked.has(r.sessionId)) return;
     const prior = p.records.get(r.sessionId);
     const ahead = prior?.settingsVersion;
     if (prior?.row && ahead !== undefined && ahead > version) {
