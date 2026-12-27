@@ -81,13 +81,15 @@ export type DirectoryChange =
   | { method: "updateMeta"; input: Meta };
 /** A Session whose committed directory facts just changed. */
 export type DirectoryChanged = { projectId: string; sessionId: string };
+/** A run still recorded as active although its output failed. Only the Host knows if it is over. */
+export type UnsettledRun = { sessionId: string; runId: string };
 export type DirectoryCommand =
   | { kind: "rows"; projects: string[] }
   /** Proves and refreshes one Session before an open or write. */
   | { kind: "inventory"; projects: string[]; sessionId: string }
   | { kind: "open"; view: DirectoryView }
-  /** After a state.json commit. */
-  | { kind: "refresh"; ids: string[] }
+  /** After a state.json commit, or once the Host knows that a recorded run is over. */
+  | { kind: "refresh"; ids: string[]; stoppedRunId?: string }
   /** Once at Host startup, in batches ordered by sessionId. */
   | { kind: "reconcile"; after?: string; limit?: number }
   | { kind: "cancel"; token: string }
@@ -114,9 +116,16 @@ export type DirectoryAnswer =
       kind: "inventory";
       rows: DirectoryCandidate[];
       changed: DirectoryChanged[];
+      unsettled: UnsettledRun[];
     }
-  | { kind: "refreshed"; changed: DirectoryChanged[] }
-  | { kind: "reconciled"; changed: DirectoryChanged[]; dirty: string[]; next?: string }
+  | { kind: "refreshed"; changed: DirectoryChanged[]; unsettled: UnsettledRun[] }
+  | {
+      kind: "reconciled";
+      changed: DirectoryChanged[];
+      unsettled: UnsettledRun[];
+      dirty: string[];
+      next?: string;
+    }
   | {
       kind: "single";
       epoch: string;
@@ -152,7 +161,11 @@ export class SessionDirectoryQuery {
     private readonly archives: DirectoryArchives,
     private readonly now: () => number,
     /** Writer only: lift a verifiable output failure barrier before proving facts. */
-    private readonly healOutput?: (sessionId: string, incarnation: string) => void,
+    private readonly healOutput?: (
+      sessionId: string,
+      incarnation: string,
+      stoppedRunId?: string,
+    ) => void,
     private readonly deleting?: (id: string) => boolean,
   ) {}
 
@@ -163,20 +176,25 @@ export class SessionDirectoryQuery {
   }
 
   /** Inside a writer transaction. Returns the project whose version moved. */
-  refreshState(sessionId: string, advance = true) {
+  refreshState(sessionId: string, advance = true, stoppedRunId?: string) {
     if (this.deleting?.(sessionId)) return;
     const row = this.healOutput && this.registration(sessionId);
-    if (row) this.healOutput!(sessionId, row.incarnation);
+    if (row) this.healOutput!(sessionId, row.incarnation, stoppedRunId);
     return recordDirectoryState(this.db, sessionId, this.current, advance);
   }
 
-  private refreshAll(ids: string[]) {
+  private refreshAll(ids: string[], stoppedRunId?: string) {
     const changed: DirectoryChanged[] = [];
+    const unsettled: UnsettledRun[] = [];
     for (const sessionId of ids) {
-      const projectId = this.refreshState(sessionId);
+      const projectId = this.refreshState(sessionId, true, stoppedRunId);
       if (projectId) changed.push({ projectId, sessionId });
+      const row = this.registration(sessionId);
+      const facts = row && directoryState(this.db, row)?.facts;
+      const runId = facts?.outputRecoveryIncomplete && facts.running && this.current(row!)?.runId;
+      if (runId) unsettled.push({ sessionId, runId });
     }
-    return changed;
+    return { changed, unsettled };
   }
 
   /** The committed facts behind a captured view, if they still match it. */
@@ -304,7 +322,7 @@ export class SessionDirectoryQuery {
         [after ?? "", after ?? "", limit],
       )
       .map((row) => row.sessionId);
-    const changed = this.refreshAll(ids);
+    const refreshed = this.refreshAll(ids);
     const dirty: string[] = [];
     for (const sessionId of ids) {
       const row = this.registration(sessionId);
@@ -314,7 +332,7 @@ export class SessionDirectoryQuery {
     }
     return {
       kind: "reconciled",
-      changed,
+      ...refreshed,
       dirty,
       ...(ids.length === limit && { next: ids[ids.length - 1] }),
     };
@@ -438,13 +456,17 @@ export class SessionDirectoryQuery {
   }: Extract<DirectoryCommand, { kind: "queue" }>): DirectoryAnswer {
     const row = this.registration(sessionId);
     const changed = !!row && decideQueue(this.db, sessionId, row.incarnation, decision);
-    return { kind: "refreshed", changed: changed ? [{ projectId: row.projectId, sessionId }] : [] };
+    return {
+      kind: "refreshed",
+      changed: changed ? [{ projectId: row.projectId, sessionId }] : [],
+      unsettled: [],
+    };
   }
 
   /** One Session for an open or write: refresh its facts from its files first. */
   private inventory(command: Extract<DirectoryCommand, { kind: "inventory" }>): DirectoryAnswer {
     const { sessionId, projects } = command;
-    const changed = this.refreshAll([sessionId]);
+    const refreshed = this.refreshAll([sessionId]);
     const row = this.registration(sessionId);
     const state = row && projects.includes(row.projectId) && directoryState(this.db, row);
     const rows: DirectoryCandidate[] = [];
@@ -456,7 +478,7 @@ export class SessionDirectoryQuery {
         cwd: state.cwd,
         model: storedSessionSettings(this.db, sessionId).settings.model,
       });
-    return { kind: "inventory", rows, changed };
+    return { kind: "inventory", rows, ...refreshed };
   }
 
   /** Committed rows through the WAL reader, which never writes or waits on a writer. */
@@ -490,7 +512,7 @@ export class SessionDirectoryQuery {
         case "rows":
           return this.rows(command.projects);
         case "refresh":
-          return { kind: "refreshed", changed: this.refreshAll(command.ids) };
+          return { kind: "refreshed", ...this.refreshAll(command.ids, command.stoppedRunId) };
         case "reconcile":
           return this.reconcile(command);
         case "queue":
