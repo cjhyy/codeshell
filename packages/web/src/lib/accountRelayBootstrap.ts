@@ -8,7 +8,8 @@ export interface AccountRelayBootstrapCredential {
 export type AccountRelayBootstrapResult =
   | { kind: "ready"; credential: AccountRelayBootstrapCredential }
   | { kind: "legacy" }
-  | { kind: "expired"; accountEntryUrl?: string }
+  /** `removed`: this device was deleted on the computer. Only verifying again helps. */
+  | { kind: "expired"; accountEntryUrl?: string; removed?: boolean }
   | { kind: "retry" };
 
 /**
@@ -118,6 +119,8 @@ export async function accountRelayBootstrap(
     return { kind: "expired", accountEntryUrl: entry };
   if (exchanged.response.status === 401 && exchanged.value?.accountRelay === true)
     return { kind: "expired", accountEntryUrl: entry };
+  if (exchanged.value?.authorizationRemoved === true)
+    return { kind: "expired", accountEntryUrl: entry, removed: true };
   const ready = exchanged.response.ok ? credential(exchanged.value, false) : undefined;
   if (!ready) return { kind: "retry" };
   // Confirm that this browser accepted the short HttpOnly cookie before the
