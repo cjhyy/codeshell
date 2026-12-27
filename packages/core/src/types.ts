@@ -523,6 +523,11 @@ export interface SessionState {
   outputJournalIdentity?: string;
   /** Durable publication proof; v3 binds the sidecar across device renumbering. */
   outputJournalHead?: import("./session/output-journal-head.js").OutputHeadPin;
+  /** Last verified change of physical journal ownership after a data restore. */
+  outputJournalReclaimed?: {
+    at: number;
+    previous: import("./session/output-journal-binding.js").OutputJournalBinding;
+  };
   outputJournalBinding?: import("./session/output-journal-binding.js").OutputJournalBinding;
   /** Explicit offline recovery evidence; historical gaps are never silently cleared. */
   outputIdentityRecovery?: Record<string, unknown>;

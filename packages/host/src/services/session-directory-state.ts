@@ -92,13 +92,30 @@ export function recordDirectoryState(
   sessionId: string,
   current: (row: Registration) => SessionState | undefined,
   advance = true,
+  recover?: (row: Registration) => SessionState | "unverified" | undefined,
+  migrateRoot?: (state: SessionState) => boolean,
 ): string | undefined {
   const prior = readDirectoryState(db, sessionId);
   const row = db.get<Registration>("SELECT * FROM registered_sessions WHERE sessionId=?", [
     sessionId,
   ]);
-  const state = row ? current(row) : undefined;
-  const next = row && state ? stateRow(row, state) : undefined;
+  let state = row ? (current(row) ?? recover?.(row)) : undefined;
+  if (row && state && state !== "unverified" && migrateRoot?.(state)) state = current(row);
+  const next =
+    state === "unverified"
+      ? prior && prior.incarnation === row?.incarnation && prior.projectId === row.projectId
+        ? {
+            ...prior,
+            facts: JSON.stringify({
+              ...JSON.parse(prior.facts),
+              running: false,
+              outputRecoveryIncomplete: true,
+            }),
+          }
+        : undefined
+      : row && state
+        ? stateRow(row, state)
+        : undefined;
   if (same(prior, next)) return;
   db.run("DELETE FROM directory_state WHERE sessionId=?", [sessionId]);
   if (next) db.run("INSERT INTO directory_state VALUES(?,?,?,?,?,?,?,?)", Object.values(next));

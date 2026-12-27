@@ -13,11 +13,11 @@ export function useSessionsRestoredToast() {
   const toast = useToast();
   useEffect(
     () =>
-      onSessionsRestored(({ more, restored, refused, legacy, replaced }) => {
+      onSessionsRestored(({ more, restored, refused, legacy, replaced, physical }) => {
         if (more) return toast({ message: t("misc.session.restoring"), durationMs: 8_000 });
         const detail = [
           replaced && t("misc.session.restoreKept"),
-          restored > 0 && t("misc.session.restoreLost"),
+          !physical && restored > 0 && t("misc.session.restoreLost"),
           ...refused
             .slice(0, NAMED)
             .map(({ sessionId, reason }) => `${sessionId}: ${t(`misc.session.refused.${reason}`)}`),

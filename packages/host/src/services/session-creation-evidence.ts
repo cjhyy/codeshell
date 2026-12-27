@@ -31,7 +31,7 @@ export function inspectSession(
   root: string,
   sessionId: string,
   project: (state: SessionState) => string | undefined,
-): SessionFiles | { refusal?: SessionRefusal } {
+): SessionFiles | { refusal?: SessionRefusal; displaced?: SessionState } {
   let state: SessionState;
   try {
     state = JSON.parse(readSessionListStateSync(root, sessionId, 1024 * 1024));
@@ -69,7 +69,7 @@ export function inspectSession(
     );
     return { state, incarnation };
   } catch {
-    return { refusal: recorded(state) ? "moved" : "legacy" };
+    return { refusal: recorded(state) ? "moved" : "legacy", displaced: state };
   }
 }
 

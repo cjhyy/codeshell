@@ -131,6 +131,7 @@ export {
   backupOutputJournal,
   restoreOutputJournalBackup,
   inspectOutputJournalRepair,
+  reclaimSessionOutput,
   readPublishedOutputStream,
   restoreOutputHistoryArchive,
   applyHistoryArchiveOps,

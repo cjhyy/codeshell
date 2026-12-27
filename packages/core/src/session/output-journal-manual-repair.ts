@@ -6,6 +6,7 @@ import { lockSync } from "../utils/lockfile.js";
 import { STATE_LEASE_LOCK_OPTIONS } from "./output-journal-state-lease.js";
 import { readPublishedOutputHead, type OutputHeadPin } from "./output-journal-head.js";
 import { readOutputJournal } from "./output-journal.js";
+import { reclaimSessionOutput } from "./output-journal-reclaim.js";
 import { HISTORY_ARCHIVE_NAME, verifyHistoryArchiveDescriptor } from "./output-history-archive.js";
 import {
   capturePersistentFileIdentity,
@@ -1247,7 +1248,27 @@ export function restoreOutputJournalBackup(
 }
 
 /** Diagnosis never changes the journal or clears sticky coverage evidence. */
-export function inspectOutputJournalRepair(
+export function inspectOutputJournalRepair(root: string, sessionId: string) {
+  const result = inspectCurrentJournal(root, sessionId);
+  if (result.status === "ok" || result.pending || !isAbsolute(root)) return result;
+  try {
+    const state = reclaimSessionOutput(root, sessionId);
+    if (state) return {
+      ...result,
+      stickyGap: !!(state.outputRecoveryIncomplete || state.outputCoverage?.unpaired ||
+        state.outputCoverage?.inputIds?.length),
+      reason: "physical_identity_changed",
+      action: "The restored journal verifies. Restart the Host to reclaim it during Session reconciliation.",
+    };
+  } catch (error) {
+    if (error instanceof OutputJournalRepairError)
+      return { ...result, reason: error.code };
+    // Other failures keep the original diagnosis.
+  }
+  return result;
+}
+
+function inspectCurrentJournal(
   root: string,
   sessionId: string,
 ): {

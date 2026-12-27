@@ -1,3 +1,4 @@
+export { reclaimSessionOutput } from "./output-journal-reclaim.js";
 /** Trusted publisher seam for visible events outside the Engine run wrapper. */
 import { randomUUID } from "node:crypto";
 import type { StreamEvent } from "../types.js";

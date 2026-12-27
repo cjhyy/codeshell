@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { realpathSync, statSync } from "node:fs";
+import { hubWorkspaceIdentity } from "./hub-workspace-identity.js";
+import { realpathSync } from "node:fs";
 import { join } from "node:path";
 import type { SessionManager } from "@cjhyy/code-shell-core";
 import { createWorkspaceContext } from "@cjhyy/code-shell-core/internal";
@@ -115,14 +116,7 @@ export function createHubSessionInput(
   const directoryPath = join(dataDir, "session-v2");
   const unavailable = hubSqliteUnavailable(driver);
   if (unavailable) throw new Error(unavailable);
-  const workspaceIdentity = () => {
-    const path = realpathSync(workspaceCwd);
-    const stat = statSync(path, { bigint: true });
-    if (!stat.isDirectory()) throw new Error("Hub workspace is unavailable");
-    return JSON.stringify([path, String(stat.dev), String(stat.ino)]);
-  };
-  const identity = workspaceIdentity();
-  const rootId = createHash("sha256").update(identity).digest("hex");
+  const {identity,rootId,current,migrateRoot} = hubWorkspaceIdentity(dataDir,workspaceCwd,projectId,sessions);
   const workspaceContext = createWorkspaceContext({
     projectId,
     projectRevision: 1,
@@ -133,14 +127,8 @@ export function createHubSessionInput(
   const rootIds = [rootId];
   const authorizedRoots = [workspace];
   const directory = new SessionV2Directory(directoryPath, sessions.getStorageDir());
+  directory.directory.onReconcileRoot(migrateRoot);
   const { hostId } = directory;
-  const current = () => {
-    try {
-      return workspaceIdentity() === identity;
-    } catch {
-      return false;
-    }
-  };
   const history = getSessionIndex
     ? createHubSessionHistory({
         directory,
