@@ -161,8 +161,6 @@ interface AppProps {
   sessionId?: string;
   /** `sessionId` names an earlier conversation. */
   resumed?: boolean;
-  /** Called before another session is shown, so its Host has it ready. */
-  onSessionChange?: (sessionId: string) => void;
   /** Pre-fill the input box without submitting (--prefill flag). */
   prefill?: string;
   /** Optional lifecycle guard injection for focused UI tests. */
@@ -178,7 +176,6 @@ export function App({
   maxContextTokens,
   sessionId: initialSessionId,
   resumed,
-  onSessionChange,
   prefill,
   queryGuard: providedQueryGuard,
 }: AppProps) {
@@ -313,12 +310,11 @@ export function App({
         setViewMode({ kind: "main" });
         setDockFocusIdx(null);
         setContextTokens(0);
-        onSessionChange?.(next);
       }
       sidRef.current = next;
       setSessionIdState(next);
     },
-    [clearTaskSnapshots, onSessionChange],
+    [clearTaskSnapshots],
   );
   const [model, setModel] = useState(initialModel);
   const [activeMaxContextTokens, setActiveMaxContextTokens] = useState(maxContextTokens);
@@ -1971,6 +1967,10 @@ export function App({
         }
       };
 
+      const selectSession = async (next: string) => {
+        await client.selectSession?.(next);
+        setSessionId(next);
+      };
       const cmdCtx = {
         client,
         cwd,
@@ -1978,7 +1978,7 @@ export function App({
         setModel,
         setMaxContextTokens: setActiveMaxContextTokens,
         sessionId,
-        setSessionId,
+        setSessionId: selectSession,
         queryGuard,
         voiceInput,
         vimInput: { enabled: vimEnabled, set: setVimEnabled },
@@ -1991,10 +1991,10 @@ export function App({
         effort: currentEffort,
         setEffort: setCurrentEffort,
         tasks,
-        clearChat: () => {
+        clearChat: async () => {
           const next = newTerminalSessionId();
+          await selectSession(next);
           setNewSessionId(next);
-          setSessionId(next);
           pendingContextRef.current = null;
           pendingImagesRef.current = [];
           chatStore.clear();

@@ -154,3 +154,55 @@ test("a Host answers for its saved sessions itself, not only for the loaded ones
     shutdown();
   }
 });
+
+function terminal(capacity: number) {
+  let keepResident = (_id: string) => false;
+  const modes: (string | undefined)[] = [];
+  const manager = new ChatSessionManager({
+    runtime: {} as never,
+    maxSessions: capacity,
+    keepResident: (id) => keepResident(id),
+    engineFactory: (slice) => {
+      modes.push(slice.permissionMode);
+      return {
+        getConfig: () => ({ llm: {} }),
+        getPermissionMode: (when?: "next") => (when === "next" ? "default" : "bypassPermissions"),
+        dispose: () => {},
+      } as never;
+    },
+  });
+  const local = openLocalSession({ chatManager: manager, sessionCwd: () => process.cwd() });
+  keepResident = local.keepResident;
+  return { ...local, manager, modes };
+}
+
+test("a full terminal reclaims idle slots and carries the pending permission mode", async () => {
+  const { port, shutdown, manager, modes, keepResident } = terminal(3);
+  try {
+    await port.selectSession!("A");
+    await manager.getOrCreate("B", {});
+    await manager.getOrCreate("C", {});
+    await port.selectSession!("D");
+    expect(modes.at(-1)).toBe("default");
+    expect(keepResident("A")).toBe(true);
+    expect(keepResident("D")).toBe(true);
+    expect(manager.get("A")).toBeDefined();
+    expect(manager.get("D")).toBeDefined();
+  } finally {
+    port.close();
+    shutdown();
+  }
+});
+
+test("when no slot can be freed the displayed session stays selected", async () => {
+  const { port, shutdown, keepResident } = terminal(1);
+  try {
+    await port.selectSession!("A");
+    await expect(port.selectSession!("B")).rejects.toThrow("Overloaded");
+    expect(keepResident("A")).toBe(true);
+    expect(keepResident("B")).toBe(false);
+  } finally {
+    port.close();
+    shutdown();
+  }
+});

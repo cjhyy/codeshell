@@ -4662,8 +4662,8 @@ export class Engine {
     this.permissionController.setPermissionMode(mode);
   }
 
-  getPermissionMode(): NonNullable<EngineConfig["permissionMode"]> {
-    return this.permissionController.getPermissionMode();
+  getPermissionMode(when?: "next"): NonNullable<EngineConfig["permissionMode"]> {
+    return this.permissionController.getPermissionMode(when);
   }
 
   /**

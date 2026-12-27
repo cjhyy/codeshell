@@ -117,6 +117,8 @@ describe("the session on screen", () => {
   });
 
   async function open(client: FakeClient, resumed = false) {
+    if (!("selectSession" in client))
+      Object.assign(client, { selectSession: async (id: string) => void shown.push(id) });
     await settle(() => {
       mounted = mount(
         <App
@@ -128,13 +130,30 @@ describe("the session on screen", () => {
           maxContextTokens={16_000}
           sessionId="first-session"
           resumed={resumed}
-          onSessionChange={(sessionId) => void shown.push(sessionId)}
         />,
         { rows: 60 },
       );
     });
     return mounted!;
   }
+
+  test("a refused switch leaves the current session and history on screen", async () => {
+    const client = Object.assign(new FakeClient(), {
+      async selectSession() {
+        throw Error("No free session slot");
+      },
+    });
+    const h = await open(client, true);
+    await submit(h, "stay here");
+    await settle(() => client.finishRun());
+    await submit(h, "/clear");
+    expect(screen(h)).toContain("No free session slot");
+    expect(screen(h)).toContain("stay here");
+    await submit(h, "/resume elsewhere");
+    expect(screen(h)).toContain("stay here");
+    await submit(h, "where am I");
+    expect(client.runs.at(-1)?.sessionId).toBe("first-session");
+  });
 
   test("/clear shows a new session and drops what was staged for the old one", async () => {
     const dir = mkdtempSync(join(tmpdir(), "tui-session-change-"));

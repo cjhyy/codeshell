@@ -289,6 +289,23 @@ describe.skipIf(process.platform === "win32")("sessions of the interactive termi
   );
 
   test(
+    "clearing the screen after logout cannot restore credentials from launch",
+    async () => {
+      sandbox = new Sandbox();
+      const terminal = sandbox.launch(sandbox.project("logout"));
+      await terminal.submit("/logout");
+      await terminal.shows("Cleared saved auth");
+      await terminal.submit("/clear");
+      await terminal.submit("answer after logout");
+      const outcome = await terminal.shows("Selected model connection", "Noted.");
+      expect(sandbox.requests).toHaveLength(0);
+      expect(outcome).not.toContain("Noted.");
+      expect(await terminal.exit()).toBe(0);
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  test(
     "a model picked before the first message answers it and stays after /clear",
     async () => {
       sandbox = new Sandbox();
