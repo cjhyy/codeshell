@@ -663,6 +663,8 @@ describeIsolated("PanelAppBridge", () => {
     panelAppElectronMock.openDialogResult = { canceled: true, filePaths: [] };
     panelAppElectronMock.openedPaths.length = 0;
     panelAppElectronMock.revealedPaths.length = 0;
+    panelAppElectronMock.messageBoxes.length = 0;
+    panelAppElectronMock.whileMessageBoxOpen = undefined;
   });
 
   registerAgentToolScopeScenarios({
@@ -2781,6 +2783,150 @@ describeIsolated("PanelAppBridge", () => {
     panelAppElectronMock.dialogResponse = 0;
     expect(await call("https://example.com/path")).toBe(true);
     expect(panelAppElectronMock.openedUrls).toEqual(["https://example.com/path"]);
+  });
+
+  describe("opening a project file with its default app", () => {
+    let project = "";
+    afterEach(() => rmSync(project, { recursive: true, force: true }));
+
+    /** A Panel that may only read a project holding these files. */
+    async function arrange(names: string[], locale = "zh-CN", title?: string) {
+      project = realpathSync(mkdtempSync(join(tmpdir(), "cspanel-open-")));
+      for (const name of names) {
+        mkdirSync(dirname(join(project, name)), { recursive: true });
+        writeFileSync(join(project, name), "x\n");
+      }
+      let trusted = true;
+      const bridge = new PanelAppBridge({
+        isTrustedHost: () => true,
+        isWorkspaceTrusted: (cwd) => trusted && cwd === project,
+        isPanelAppBound: () => true,
+        getAgentBridge: () => null,
+      });
+      bridge.registerIpc();
+      const guest = fakeGuest(31);
+      const resource = bridgeResource(["context.workspace", "workspace.read"]);
+      if (title) resource.descriptor.title = title;
+      bridge.registerGuest(
+        guest as any,
+        panelAppElectronMock.ownerWindow as any,
+        resource as any,
+        project,
+      );
+      const context: any = () => bridge.contextFor(guest as any);
+      await bindBridgeGuest(31, { projectPath: project, cwd: project, locale });
+      return {
+        context,
+        guest,
+        distrust: () => void (trusted = false),
+        open: (path: string) =>
+          panelGuestHandler()({ sender: guest }, "workspace.openPath", { path }),
+      };
+    }
+
+    test.each([
+      ["zh-CN", ["打开", "取消"]],
+      ["en", ["Open", "Cancel"]],
+    ])("in %s a file that can run opens only after the person agrees", async (locale, buttons) => {
+      const names = [
+        "tools/setup.command",
+        "tools/setup.sh",
+        "tools/start.BAT",
+        "tools/install.exe",
+        "tools/automate.scpt",
+        "tools/no-extension",
+        "report.html",
+        "logo.svg",
+      ];
+      const { open } = await arrange(names, locale);
+      panelAppElectronMock.dialogResponse = 1;
+      for (const name of names) expect(await open(name)).toBe(false);
+      expect(panelAppElectronMock.openedPaths).toEqual([]);
+      expect(panelAppElectronMock.messageBoxes).toHaveLength(names.length);
+      names.forEach((name, index) => {
+        const box = panelAppElectronMock.messageBoxes[index]!;
+        expect(box.message).toContain("Dashboard");
+        expect(box.message).toContain(basename(name));
+        expect(box.detail).toContain(join(project, name));
+        expect(box.buttons).toEqual(buttons);
+        // Neither Return nor Escape opens it.
+        expect([box.defaultId, box.cancelId]).toEqual([1, 1]);
+      });
+
+      panelAppElectronMock.dialogResponse = 0;
+      for (const name of names) expect(await open(name)).toBe(true);
+      expect(panelAppElectronMock.openedPaths).toEqual(names.map((name) => join(project, name)));
+    });
+
+    test("plain documents, pictures and recordings open without a question", async () => {
+      const names = ["resume.md", "Resume.PDF", "data/table.csv", "photo.jpeg", "talk.mp3"];
+      const { open } = await arrange(names);
+      panelAppElectronMock.dialogResponse = 1;
+      for (const name of names) expect(await open(name)).toBe(true);
+      expect(panelAppElectronMock.openedPaths).toEqual(names.map((name) => join(project, name)));
+      expect(panelAppElectronMock.messageBoxes).toEqual([]);
+    });
+
+    test("the question spells out characters that would disguise a name", async () => {
+      const names = ["report\u202efdp.command", "notes.txt\u200b"];
+      const { open } = await arrange(names, "zh-CN", "Dash\u202eboard");
+      panelAppElectronMock.dialogResponse = 1;
+      for (const name of names) expect(await open(name)).toBe(false);
+      const boxes = panelAppElectronMock.messageBoxes;
+      expect(boxes.map(({ message }) => message)).toEqual([
+        "允许面板「Dash\\u{202e}board」打开“report\\u{202e}fdp.command”？",
+        "允许面板「Dash\\u{202e}board」打开“notes.txt\\u{200b}”？",
+      ]);
+      expect(boxes[0]!.detail).toContain("report\\u{202e}fdp.command");
+      expect(boxes[1]!.detail).toContain("notes.txt\\u{200b}");
+      const shown = boxes.flatMap(({ title, message, detail }) => [title, message, detail]);
+      expect(shown.join()).not.toMatch(/[\u200b\u202e]/u);
+    });
+
+    test.skipIf(process.platform === "win32")(
+      "a file replaced by a link while the person decides is not opened",
+      async () => {
+        const { open } = await arrange(["setup.sh", "other.sh"]);
+        panelAppElectronMock.dialogResponse = 0;
+        panelAppElectronMock.whileMessageBoxOpen = () => {
+          rmSync(join(project, "setup.sh"));
+          symlinkSync("other.sh", join(project, "setup.sh"));
+        };
+        await expect(open("setup.sh")).rejects.toThrow(/symbolic link/);
+        expect(panelAppElectronMock.openedPaths).toEqual([]);
+      },
+    );
+
+    test("a project that lost its trust while the person decides opens nothing", async () => {
+      const { open, distrust } = await arrange(["setup.sh"]);
+      panelAppElectronMock.dialogResponse = 0;
+      panelAppElectronMock.whileMessageBoxOpen = distrust;
+      await expect(open("setup.sh")).rejects.toThrow(/trusted workspace/);
+      expect(panelAppElectronMock.openedPaths).toEqual([]);
+    });
+
+    test("closing the Panel withdraws its question", async () => {
+      const { open, guest } = await arrange(["setup.sh"]);
+      panelAppElectronMock.dialogResponse = 0;
+      panelAppElectronMock.whileMessageBoxOpen = guest.destroyForTest;
+      await expect(open("setup.sh")).rejects.toThrow(/no longer bound/);
+      expect(panelAppElectronMock.messageBoxes[0]!.signal?.aborted).toBe(true);
+      expect(panelAppElectronMock.openedPaths).toEqual([]);
+    });
+
+    test("the call waits for the answer as long as the Panel was told", async () => {
+      const { open, context } = await arrange(["setup.sh"]);
+      const { timeoutMs } = context().capabilities.methodLimits["workspace.openPath"];
+      expect(timeoutMs).toBe(30 * 60 * 1000);
+      const timers = spyOn(globalThis, "setTimeout");
+      try {
+        panelAppElectronMock.dialogResponse = 1;
+        expect(await open("setup.sh")).toBe(false);
+        expect(timers.mock.calls.map(([, delay]) => delay)).toEqual([timeoutMs]);
+      } finally {
+        timers.mockRestore();
+      }
+    });
   });
 
   // The rate/timeout/size limits are generic wrappers around dispatch(), so they

@@ -8,7 +8,7 @@ import { createRequire } from "node:module";
 import { isAbsolute } from "node:path";
 import { continuationPermission } from "@cjhyy/code-shell-core/session-v2";
 import { SettingsManager } from "@cjhyy/code-shell-core";
-import { getMergedCatalog } from "@cjhyy/code-shell-core/internal";
+import { getMergedCatalog, registeredProjectTrust } from "@cjhyy/code-shell-core/internal";
 import { WorkerBridgeCore, type WorkerRpcOutcome } from "../worker-bridge-core.js";
 import { headlessWorkerEnv } from "../headless-worker-env.js";
 import {
@@ -22,6 +22,7 @@ import {
   buildPanelAgentTaskModelCatalog,
   type PanelAgentTaskModelCatalog,
 } from "./agent-task-models.js";
+import type { PanelTaskApproval } from "./confirmation-text.js";
 
 export interface PanelAgentTaskScope {
   instanceId: string;
@@ -258,14 +259,14 @@ export function createPanelAgentTaskHost(options: PanelAgentTaskHostOptions = {}
     if (instance.approvals.size >= MAX_APPROVALS)
       throw new Error("Too many pending task approvals");
     instance.approvals.set(pending.id, pending);
-    await deliver(instance, "agent.task.approvalRequested", {
+    const approval: PanelTaskApproval = {
       taskId: running.taskId,
       requestId: pending.id,
-      title: `批准 ${request.toolName.slice(0, 128)}`,
-      body: String(request.description || "").slice(0, 2_000),
       toolName: request.toolName.slice(0, 128),
-      args: JSON.stringify(request.args ?? {}).slice(0, 12_000),
-    });
+      args: request.args ?? {},
+      description: String(request.description || ""),
+    };
+    await deliver(instance, "agent.task.approvalRequested", approval);
   }
 
   function getInstance(scope: PanelAgentTaskScope): Instance {
@@ -341,6 +342,7 @@ export function createPanelAgentTaskHost(options: PanelAgentTaskHostOptions = {}
         const entryPath =
           options.workerEntryPath ??
           createRequire(import.meta.url).resolve("@cjhyy/code-shell-core/bin/agent-server-stdio");
+        const projectTrusted = registeredProjectTrust(scope.cwd);
         const running = {
           taskId: input.taskId,
           sessionId: input.sessionId,
@@ -357,6 +359,8 @@ export function createPanelAgentTaskHost(options: PanelAgentTaskHostOptions = {}
                 ...process.env,
                 CODE_SHELL_CAPABILITY_MODULES: `${import.meta.resolve("@cjhyy/code-shell-capability-coding")}#createCodingModule`,
               },
+              // It reads the project's settings before the run below states its trust.
+              { CODE_SHELL_UNTRUSTED_PROJECT: projectTrusted === false ? "1" : undefined },
             ),
           onWorkerStarted: ({ pid }) => {
             running.pid = pid;
@@ -414,6 +418,7 @@ export function createPanelAgentTaskHost(options: PanelAgentTaskHostOptions = {}
               {
                 sessionId: input.sessionId,
                 cwd: scope.cwd,
+                projectTrusted,
                 bucket: owner.bucket,
                 task: input.prompt,
                 modelTraceSource: `panel:${scope.appId}`,

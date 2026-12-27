@@ -36,6 +36,7 @@ const css = bundle.outputFiles
   .map((f) => f.text)
   .join("\n");
 const origin = "http://localhost:41735";
+const external = "https://owned-external.invalid/";
 const panel = {
   id: "owned-panel",
   version: "1.0.0",
@@ -91,10 +92,10 @@ await context.route("**/*", async (route) => {
   const request = route.request(),
     url = new URL(request.url()),
     pathname = url.pathname;
-  const reply = (body, type = "application/json", status = 200) =>
+  const reply = (body, type = "application/json", status = 200, headers = {}) =>
     route.fulfill({
       status,
-      contentType: type,
+      headers: { ...headers, "content-type": type },
       body: type === "application/json" ? JSON.stringify(body) : body,
     });
   if (url.origin !== origin) {
@@ -106,6 +107,9 @@ await context.route("**/*", async (route) => {
     return reply(
       '<!doctype html><html lang="zh-CN"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/fixture.css"><div id="root"></div><script src="/fixture.js"></script></html>',
       "text/html",
+      200,
+      // What every host sends with the web app (WEB_APP_FRAME_POLICY).
+      { "content-security-policy": "frame-src 'self' blob: data:" },
     );
   if (pathname === "/fixture.js") return reply(js, "text/javascript");
   if (pathname === "/fixture.css") return reply(css, "text/css");
@@ -127,19 +131,32 @@ await context.route("**/*", async (route) => {
               size: 20,
               modifiedAt: 0,
             },
+            {
+              name: "report.html",
+              path: folder + "/report.html",
+              kind: "file",
+              size: 20,
+              modifiedAt: 0,
+            },
           ]
         : [{ name: "reports", path: "reports", kind: "directory", size: 0, modifiedAt: 0 }],
       truncated: false,
     });
   }
-  if (pathname === "/api/v1/files/content")
+  if (pathname === "/api/v1/files/content") {
+    const file = url.searchParams.get("path");
     return reply({
-      path: "reports/owned.txt",
-      name: "owned.txt",
+      path: file,
+      name: file.split("/").at(-1),
       kind: "text",
       size: 20,
       content: "Owned preview content",
     });
+  }
+  if (pathname === "/api/v1/files/html-preview")
+    return reply({ url: `${pathname}/${"C".repeat(43)}/report.html`, expiresAt: Date.now() + 6e5 });
+  if (pathname.startsWith("/api/v1/files/html-preview/"))
+    return reply(`<a id="source" href="${external}">Owned source</a>`, "text/html");
   if (pathname === "/api/v1/panels/runtime/prepare") {
     assert.equal(request.postDataJSON().sessionId, expectedPanelSessionId);
     const instanceId = "owned-instance-" + String(++sequence).padStart(12, "0");
@@ -158,7 +175,7 @@ await context.route("**/*", async (route) => {
    const id=${JSON.stringify(id)};let n=0;const call=(method,params)=>parent.postMessage({type:'codeshell-panel:call',instanceId:id,requestId:'owned-'+(++n),method,params},'*');
    addEventListener('message',event=>{if(event.data?.type==='codeshell-panel:response'&&event.data.result?.opened)document.body.dataset.opened=String(Number(document.body.dataset.opened||0)+1)});
    document.querySelector('#preview').onclick=()=>call('resources.open',{assetId:${JSON.stringify(assetId)}});
-   document.querySelector('#confirm').onclick=()=>call('external.open',{url:'https://owned-external.invalid/'});
+   document.querySelector('#confirm').onclick=()=>call('external.open',{url:${JSON.stringify(external)}});
    parent.postMessage({type:'codeshell-panel:ready',instanceId:id},'*');
    </script>`,
       "text/html",
@@ -176,8 +193,7 @@ await context.route("**/*", async (route) => {
         url: "/api/v1/panels/runtime/" + id + "/resources/" + assetId,
       });
     }
-    if (call.method === "external.open")
-      return reply({ effect: "external.open", url: "https://owned-external.invalid/" });
+    if (call.method === "external.open") return reply({ effect: "external.open", url: external });
   }
   if (pathname.startsWith("/api/v1/panels/runtime/") && request.method() === "DELETE") {
     revoked.push(pathname);
@@ -519,6 +535,46 @@ try {
   reports.push(
     "a delayed resource preview keeps chat visible and appears only after returning to the same retained guest",
   );
+
+  // The page's policy stops both kinds of frame from opening other addresses, and
+  // its report names no frame. Only the one that was stopped may say so.
+  await page.goto(origin + "/outside");
+  await page.goto(origin + "/mobile/?view=panels");
+  await page.locator(".panels-card").getByRole("button", { name: "打开面板", exact: true }).tap();
+  const loadedFrame = async (selector) => {
+    const frame = await (await page.locator(selector).elementHandle()).contentFrame();
+    await frame.waitForLoadState();
+    return frame;
+  };
+  const openReport = async () => {
+    await nav("文件");
+    await page.getByRole("button", { name: /reports.*文件夹/ }).tap();
+    await page.getByRole("button", { name: /report.html/ }).tap();
+    return loadedFrame(".file-html-frame");
+  };
+  const stoppedPanel = page.locator(".panel-host-notice");
+  const stoppedPage = page.locator(".file-preview .library-hint");
+  const guest = await loadedFrame(".panel-host-frame");
+  await (await openReport()).locator("#source").tap();
+  await stoppedPage.waitFor();
+  assert.match(await stoppedPage.innerText(), /页面想打开其他网址，已拦下/);
+  await page.screenshot({ path: path.join(output, "stopped-page.png") });
+  // The Panel kept its content; telling the person to reload it would lose that.
+  await nav("面板");
+  await guest.locator("#preview").waitFor();
+  assert.equal(await stoppedPanel.count(), 0);
+  const report = await openReport();
+  assert.equal(await stoppedPage.count(), 0, "opening the page again brings it back");
+  await guest.evaluate((address) => {
+    location.href = address;
+  }, external);
+  await stoppedPanel.waitFor({ state: "attached" });
+  assert.equal(await stoppedPage.count(), 0);
+  await report.locator("#source").waitFor();
+  await nav("面板");
+  assert.match(await stoppedPanel.innerText(), /面板想打开其他网址，已拦下/);
+  await page.screenshot({ path: path.join(output, "stopped-panel.png") });
+  reports.push("a stopped address is explained by the Panel or the previewed page it belongs to");
 
   // Fresh direct links to a sidebar destination add no header Back and no Back loop.
   await page.goto(origin + "/outside");

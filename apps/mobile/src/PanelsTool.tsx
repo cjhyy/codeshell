@@ -15,6 +15,7 @@ import type { PanelSnapshot } from "@codeshell/web/panels";
 import { readPanelRequest, type NativePanelPrompt } from "@codeshell/web/lib/nativePanelBridge";
 import { usePhoneLanguage } from "./phone-language";
 import { Row } from "./HostHome";
+import { allowPhonePanelNavigation } from "./phone-panel-entry";
 import { colors, ui } from "./theme";
 import type { WorkbenchApi } from "./workbench-api";
 
@@ -170,11 +171,7 @@ function PanelView({
           originWhitelist={["*"]}
           startInLoadingState
           renderLoading={() => <ActivityIndicator style={{ alignSelf: "center" }} />}
-          onShouldStartLoadWithRequest={(r) =>
-            r.isTopFrame === false ||
-            r.url === "about:blank" ||
-            r.url.split("#")[0] === uri.split("#")[0]
-          }
+          onShouldStartLoadWithRequest={(r) => allowPhonePanelNavigation(r.url, uri, r.isTopFrame)}
           onError={() => fail(t("panelsUnavailable"))}
           onMessage={async ({ nativeEvent }) => {
             if (nativeEvent.url.split("#")[0] !== uri.split("#")[0]) return;

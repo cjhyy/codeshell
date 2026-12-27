@@ -6,6 +6,7 @@ import {
   buildPanelAgentTaskModelCatalog,
   readPanelTaskModels,
 } from "./panel-app-agent-task-models.js";
+import { __setTrustFileForTest, setTrust } from "./trust-store.js";
 
 describe("buildPanelAgentTaskModelCatalog", () => {
   test("returns configured text connections without credentials or endpoints", () => {
@@ -88,7 +89,15 @@ test("the Host projects the bound workspace's configured models without exposing
         ],
       }),
     );
-    const result = await readPanelTaskModels({ cwd, trustedAtDispatch: false });
+    __setTrustFileForTest(join(cwd, "trust.json"));
+    // The project's own models count once the user trusts it, in both processes.
+    const own = (models: Array<{ id: string }>) => models.filter(({ id }) => id === "panel-model");
+    const undecided = await readPanelTaskModels({ cwd, trustedAtDispatch: true });
+    expect(own(undecided.models)).toEqual([]);
+    await setTrust(cwd, "trusted");
+    const revoked = await readPanelTaskModels({ cwd, trustedAtDispatch: false });
+    expect(own(revoked.models)).toEqual([]);
+    const result = await readPanelTaskModels({ cwd, trustedAtDispatch: true });
     expect(result.defaultModel).toBe("panel-model");
     expect(result.models).toContainEqual({
       id: "panel-model",
@@ -103,6 +112,7 @@ test("the Host projects the bound workspace's configured models without exposing
       "workspace",
     );
   } finally {
+    __setTrustFileForTest(null);
     await rm(cwd, { recursive: true, force: true });
   }
 });

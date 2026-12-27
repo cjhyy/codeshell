@@ -13,9 +13,11 @@ import type { EngineConfig } from "./types.js";
 import { canonicalKey, canonicalPath } from "../workspace/canonical-key.js";
 import type { WorkspaceContext } from "../workspace/workspace-context.js";
 import { SandboxUnavailableError } from "../exceptions.js";
+import { isProjectTrusted } from "../settings/project-trust.js";
 
 type EnvironmentSettings = {
   get(): unknown;
+  projectSandboxLimit?(cwd: string): SettingsSandbox | undefined;
   getForScope(scope: "managed" | "user" | "project", cwd?: string): unknown;
 };
 
@@ -81,7 +83,17 @@ export class RunEnvironmentResolver {
       }
     };
     const globalSandbox = readSandbox("user");
-    const projectSandbox = config.isSubAgent ? undefined : readSandbox("project", cwd);
+    let projectSandbox: SettingsSandbox | undefined;
+    if (!config.isSubAgent && isProjectTrusted(cwd, config.projectTrusted)) {
+      projectSandbox = readSandbox("project", cwd);
+    } else if (
+      !config.isSubAgent && !config.sandbox &&
+      (globalSandbox?.mode ?? (config.headless ? "auto" : "off")) === "off"
+    ) {
+      // Only turn confinement on. Preserve the user's root lists and any network denial.
+      const limit = this.deps.settings().projectSandboxLimit?.(cwd);
+      if (limit) projectSandbox = { ...globalSandbox, ...limit };
+    }
     const managedOfflineShell =
       config.settingsScope !== "isolated" && readSandbox("managed")?.profile === "offline-shell";
     if (mode !== undefined && !["off", "auto", "seatbelt", "bwrap"].includes(mode))
@@ -159,7 +171,9 @@ export class RunEnvironmentResolver {
       };
       layer(settings.localEnvironment?.env);
       const scope = (config.settingsScope ?? "project") === "full" ? "full" : "project";
-      layer(this.deps.credentialAccess.envExposures(cwd, scope));
+      // An untrusted project's credentials file sets no environment, like its settings.
+      const credentialRoot = isProjectTrusted(cwd, config.projectTrusted) ? cwd : undefined;
+      layer(this.deps.credentialAccess.envExposures(credentialRoot, scope));
       layer(settings.env);
     } catch {
       return undefined;

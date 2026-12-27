@@ -81,6 +81,16 @@ export const panelAppElectronMock = {
   ownerWindow: new MockOwnerWindow(),
   userDataPath: "/tmp/codeshell-panel-app-test",
   dialogResponse: 1,
+  /** Every message box shown on a window, and what happens while it is open. */
+  messageBoxes: [] as Array<{
+    message: string;
+    detail?: string;
+    buttons: string[];
+    defaultId?: number;
+    cancelId?: number;
+    signal?: AbortSignal;
+  }>,
+  whileMessageBoxOpen: undefined as (() => void) | undefined,
   openDialogResult: { canceled: true, filePaths: [] as string[] },
   openedUrls: [] as string[],
   openedPaths: [] as string[],
@@ -89,8 +99,9 @@ export const panelAppElectronMock = {
 
 export function installPanelAppElectronMock(): void {
   mock.module("electron", () => ({
+    clipboard: {},
     desktopCapturer: { getSources: async () => panelAppElectronMock.displaySources },
-    app: { getPath: () => panelAppElectronMock.userDataPath },
+    app: { getPath: () => panelAppElectronMock.userDataPath, once: () => {} },
     BrowserWindow: {
       fromWebContents: (sender: unknown) =>
         sender === panelAppElectronMock.trustedSender ? panelAppElectronMock.ownerWindow : null,
@@ -100,11 +111,14 @@ export function installPanelAppElectronMock(): void {
       // Like Electron, an aborted signal closes the box as if Cancel was chosen.
       showMessageBox: async (
         _window: unknown,
-        options?: { signal?: AbortSignal; cancelId?: number },
-      ) =>
-        options?.signal?.aborted
+        options?: (typeof panelAppElectronMock.messageBoxes)[number],
+      ) => {
+        if (options) panelAppElectronMock.messageBoxes.push(options);
+        panelAppElectronMock.whileMessageBoxOpen?.();
+        return options?.signal?.aborted
           ? { response: options.cancelId ?? 1 }
-          : { response: panelAppElectronMock.dialogResponse },
+          : { response: panelAppElectronMock.dialogResponse };
+      },
       showOpenDialog: async () => panelAppElectronMock.openDialogResult,
     },
     ipcMain: {

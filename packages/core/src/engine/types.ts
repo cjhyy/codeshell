@@ -59,6 +59,8 @@ export interface EngineConfig {
   /** Native Host reverse-RPC custody; never loaded from Settings or tool arguments. */
   /** Trusted Host injection. The public Agent protocol never accepts a ledger transport. */
   operationLedger?: import("../operations/host-transport.js").OperationLedgerTransport;
+  /** The parent Run's external writes, set in memory by the spawner so a child's count there too. */
+  operationAttempts?: import("../operations/controller.js").OperationAttempts;
   operationBatchAuthority?: (
     input: import("../operations/desktop-batch-authority-client.js").DesktopOperationBatchAuthorityInput,
     options: { signal?: AbortSignal },
@@ -237,18 +239,16 @@ export interface EngineConfig {
    */
   settingsScope?: SettingsScope;
   /**
-   * Workspace trust for the project directory (`cwd`). When explicitly `false`,
-   * dangerous fields committed into the project's own
-   * `.code-shell/settings.{json,local.json}` (permissions / env / hooks /
-   * mcpServers / localEnvironment) are stripped before merge, so a cloned
-   * malicious repo can't self-authorize permission rules, inject env
-   * (BASH_ENV/LD_PRELOAD), register hooks, or auto-connect MCP servers. Safe
-   * fields still apply. The user/managed layers are never gated.
+   * Workspace trust for the project directory (`cwd`). When `false`, the
+   * project's own `.code-shell/settings.{json,local.json}` contribute only the
+   * fields reviewed in settings/project-trust.ts. The user/managed layers are
+   * never gated.
    *
-   * Undefined / true keeps the pre-trust behavior (fully trusted) so embedders
-   * that don't wire a trust store are unaffected. Host terminals (desktop) pass
-   * the real decision from their per-directory trust store; when it's "unknown"
-   * they should pass `false` (fail-closed) until the user grants trust.
+   * Undefined asks the host's registered decision. When the Session manager
+   * reopens a Session without one it honors the last explicit refusal, if any.
+   * Other projects default to trusted. Desktop hosts pass the decision from their
+   * per-directory trust store; when it's "unknown" they should pass `false`
+   * (fail-closed) until the user grants trust.
    */
   projectTrusted?: boolean;
 }

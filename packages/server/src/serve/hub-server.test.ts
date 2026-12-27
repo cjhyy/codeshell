@@ -2457,7 +2457,10 @@ test.each(["hub", "passcode"] as const)(
       client.send(id, "agent/run", { sessionId: `plain-${id}`, task: "hello", ...params });
       return (await client.wait((m) => m.id === id)).result.echo;
     };
-    expect(await run("unconfigured")).not.toHaveProperty("permissionMode");
+    expect(await run("unconfigured")).toMatchObject({
+      permissionMode: "acceptEdits",
+      planMode: false,
+    });
     mkdirSync(join(cwd, ".code-shell"));
     const local = join(cwd, ".code-shell", "settings.local.json");
     writeFileSync(local, JSON.stringify({ permissions: { defaultMode: "default" } }));

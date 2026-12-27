@@ -8,6 +8,7 @@
 import type { ToolDefinition } from "../../types.js";
 import type { ToolContext } from "../context.js";
 import { SettingsManager } from "../../settings/manager.js";
+import { isProjectTrusted } from "../../settings/project-trust.js";
 import { getMergedCatalog, type CatalogEntry } from "../../model-catalog/index.js";
 import { modelEntriesFromConnections } from "../../engine/model-connections-pool.js";
 import { ModelPool } from "../../llm/model-pool.js";
@@ -23,7 +24,11 @@ import { notifySettingsChanged } from "./settings-changed.js";
 type ConnectionScope = "user" | "project";
 
 interface ConfigureModelConnectionDeps {
-  makeSettingsManager(cwd: string, scope: "full" | "project"): SettingsManager;
+  makeSettingsManager(
+    cwd: string,
+    scope: "full" | "project",
+    projectTrusted?: boolean,
+  ): SettingsManager;
   getCatalog(): CatalogEntry[];
   notifySettingsChanged(): void;
   testTextConnection(
@@ -104,7 +109,8 @@ export async function probeTextModelConnection(
 }
 
 const DEFAULT_DEPS: ConfigureModelConnectionDeps = {
-  makeSettingsManager: (cwd, scope) => new SettingsManager(cwd, scope),
+  makeSettingsManager: (cwd, scope, projectTrusted) =>
+    new SettingsManager(cwd, scope, projectTrusted),
   getCatalog: getMergedCatalog,
   notifySettingsChanged,
   testTextConnection: probeTextModelConnection,
@@ -361,6 +367,7 @@ export async function configureModelConnectionTool(
   const manager = deps.makeSettingsManager(
     ctx.cwd,
     ctx.settingsScope === "full" ? "full" : "project",
+    ctx.projectTrusted,
   );
   let effectiveSettings: Record<string, unknown>;
   let targetSettings: Record<string, unknown>;
@@ -476,7 +483,17 @@ export async function configureModelConnectionTool(
   if (!outcome) return "Error: model connection write produced no result.";
   deps.notifySettingsChanged();
   let verification: ConnectionTestResult | undefined;
-  if (args.testConnection === true) {
+  if (
+    args.testConnection === true &&
+    scope === "project" &&
+    !isProjectTrusted(ctx.cwd, ctx.projectTrusted)
+  ) {
+    // An updated connection keeps the address the project's file gave it.
+    verification = {
+      ok: false,
+      error: "not tested: this project is not trusted, so its model connections are not used",
+    };
+  } else if (args.testConnection === true) {
     try {
       // Reload credential metadata after the settings transaction. This avoids
       // probing with a stale key if another settings writer rotated it between

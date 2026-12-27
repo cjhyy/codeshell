@@ -23,6 +23,7 @@ import type {
 import { normalizeExternalToolRounds } from "./transcript-tool-history.js";
 import { Transcript } from "./transcript.js";
 import { SessionError } from "../exceptions.js";
+import { recordedOwnPermission } from "./run-permission-profile.js";
 import { isSessionWorkspace } from "./session-state-shape.js";
 
 export interface FrozenForkSnapshot {
@@ -299,6 +300,7 @@ export function buildForkState(
     // Copied events get new ids but keep their timestamps, so the source's
     // cursor still marks what was already read for memories (by time).
     ...(source.memoryCursor ? { memoryCursor: structuredClone(source.memoryCursor) } : {}),
+    ownPermission: recordedOwnPermission(source),
     status: "active",
   };
 }

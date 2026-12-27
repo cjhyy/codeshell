@@ -5,6 +5,7 @@ import { generateImageToolDefFor } from "./builtin/generate-image.js";
 import { generateVideoToolDefFor } from "./builtin/generate-video.js";
 import { useCredentialToolDefFor } from "../credentials/use-credential-tool.js";
 import { fullSettingsInputs } from "../settings/manager.js";
+import { isProjectTrusted } from "../settings/project-trust.js";
 import { userCatalogPath } from "../model-catalog/index.js";
 import { StampedMemo } from "../utils/file-stamp-memo.js";
 
@@ -13,9 +14,14 @@ import { StampedMemo } from "../utils/file-stamp-memo.js";
 // none of those files changed.
 const generationDescriptions = new StampedMemo<string>(16);
 
-function generationDescription(name: string, cwd: string, build: () => string): string {
+function generationDescription(
+  name: string,
+  cwd: string,
+  projectTrusted: boolean | undefined,
+  build: () => string,
+): string {
   return generationDescriptions.get(
-    `${name}\0${cwd}`,
+    `${name}\0${isProjectTrusted(cwd, projectTrusted)}\0${cwd}`,
     [...fullSettingsInputs(cwd), userCatalogPath()],
     build,
   );
@@ -45,6 +51,7 @@ export function applyDynamicToolDef(
   t: ToolDefinition,
   agentDefinitions: AgentDefinitionRegistry | undefined,
   guardCwd: string,
+  projectTrusted?: boolean,
 ): ToolDefinition {
   if (t.name === "Agent") {
     const def = agentToolDefWithTypes(agentDefinitions);
@@ -54,7 +61,8 @@ export function applyDynamicToolDef(
     const description = generationDescription(
       t.name,
       guardCwd,
-      () => generateImageToolDefFor(guardCwd).description,
+      projectTrusted,
+      () => generateImageToolDefFor(guardCwd, projectTrusted).description,
     );
     return { ...t, description };
   }
@@ -62,7 +70,8 @@ export function applyDynamicToolDef(
     const description = generationDescription(
       t.name,
       guardCwd,
-      () => generateVideoToolDefFor(guardCwd).description,
+      projectTrusted,
+      () => generateVideoToolDefFor(guardCwd, projectTrusted).description,
     );
     return { ...t, description };
   }

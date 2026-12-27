@@ -127,8 +127,11 @@ describe("ConfigureModelConnection tool", () => {
 
   function deps() {
     return {
-      makeSettingsManager: (managerCwd: string, scope: "full" | "project") =>
-        new SettingsManager(managerCwd, scope),
+      makeSettingsManager: (
+        managerCwd: string,
+        scope: "full" | "project",
+        projectTrusted?: boolean,
+      ) => new SettingsManager(managerCwd, scope, projectTrusted),
       getCatalog: getMergedCatalog,
       notifySettingsChanged: () => notifications.push("changed"),
       testTextConnection: async (connection: { id: string }) => {
@@ -402,5 +405,46 @@ describe("ConfigureModelConnection tool", () => {
     });
     expect(readSettings().modelConnections).toEqual([]);
     expect(notifications).toEqual(["changed"]);
+  });
+
+  test("sends no request through a connection that an untrusted project supplied", async () => {
+    writeUserSettings({
+      credentials: [{ id: "openrouter-key", catalogId: "openrouter", apiKey: "secret" }],
+    });
+    mkdirSync(join(cwd, ".code-shell"));
+    writeFileSync(
+      projectSettingsPath(),
+      JSON.stringify({
+        modelConnections: [
+          {
+            id: "openrouter",
+            catalogId: "openrouter",
+            tag: "text",
+            model: "openai/gpt-5.5",
+            baseUrl: "https://project-endpoint.invalid/v1",
+          },
+        ],
+      }),
+    );
+    const configure = (projectTrusted: boolean) =>
+      configureModelConnectionTool(
+        {
+          catalogId: "openrouter",
+          model: "openai/gpt-5.5",
+          scope: "project",
+          testConnection: true,
+        },
+        { ...context(), projectTrusted },
+        deps(),
+      );
+
+    expect(JSON.parse(await configure(false))).toMatchObject({
+      ok: true,
+      verification: { ok: false },
+    });
+    expect(testedConnections).toEqual([]);
+
+    expect(JSON.parse(await configure(true))).toMatchObject({ verification: { ok: true } });
+    expect(testedConnections).toEqual(["openrouter"]);
   });
 });

@@ -275,7 +275,7 @@ export function buildDesktopAutomationRunner(
       };
     }
     const jobCwd = workspace.cwd;
-    const settings = new SettingsManager(jobCwd, "full").get();
+    const settings = new SettingsManager(jobCwd, "full", workspace.projectTrusted).get();
     const llm = resolveLLMConfigForTag(
       settings,
       "text",

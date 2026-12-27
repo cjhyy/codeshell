@@ -11,9 +11,26 @@ export interface RunInputCommit {
   summary?: string;
   project?: SessionState["project"];
   sessionBrief?: SessionState["sessionBrief"];
+  ownPermission?: SessionState["ownPermission"];
+  projectTrusted?: boolean;
   replay?: {
     mode?: "full" | "after-archive";
     refresh(state: SessionState, transcript: Transcript): void;
+  };
+}
+
+/** Changes published with the accepted input, based on the state that won the claim. */
+export function admittedSessionFields(latest: SessionState, admission?: RunInputCommit) {
+  return {
+    ...(!latest.runId && latest.summary === undefined && admission?.summary !== undefined
+      ? { summary: admission.summary }
+      : undefined),
+    ...(!latest.project && admission?.project ? { project: admission.project } : undefined),
+    ...(admission?.sessionBrief ? { sessionBrief: admission.sessionBrief } : undefined),
+    ...(admission?.ownPermission ? { ownPermission: admission.ownPermission } : undefined),
+    ...(admission?.projectTrusted !== undefined
+      ? { projectTrusted: admission.projectTrusted ? undefined : (false as const) }
+      : undefined),
   };
 }
 
