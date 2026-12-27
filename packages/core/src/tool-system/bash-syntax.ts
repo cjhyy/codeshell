@@ -34,6 +34,8 @@ export interface ShellWord {
   expandsAt: number;
   /** One of the words `{a,b}` or `{1..3}` stands for. Plain sh passes those on as written. */
   listed: boolean;
+  /** Where the word ends in the text of its command. */
+  end: number;
 }
 
 export interface ShellCommand {
@@ -113,7 +115,7 @@ function matchAt(pattern: RegExp, source: string, index: number): string | undef
 }
 
 function emptyWord(): ShellWord {
-  return { text: "", variable: false, expandsAt: -1, listed: false };
+  return { text: "", variable: false, expandsAt: -1, listed: false, end: 0 };
 }
 
 function joinWords(start: ShellWord, rest: ShellWord): ShellWord {
@@ -123,6 +125,7 @@ function joinWords(start: ShellWord, rest: ShellWord): ShellWord {
     variable: start.variable || rest.variable,
     expandsAt: start.expandsAt < 0 ? wildcard : start.expandsAt,
     listed: start.listed || rest.listed,
+    end: rest.end,
   };
 }
 
@@ -179,6 +182,20 @@ export function programWords({ words }: ShellCommand): ShellWord[] {
   // `exec -a name` takes one more word.
   const start = words.findIndex((word, i) => !precedesProgram(word) && words[i - 1]?.text !== "-a");
   return start < 0 ? [] : words.slice(start);
+}
+
+/**
+ * How a command starts, as written: `head` ends with the name of its program and
+ * `before` ahead of it. `LC_ALL=C sort a` gives `LC_ALL=C sort` and `LC_ALL=C`.
+ */
+export function commandHead(command: ShellCommand): { before: string; head: string } | undefined {
+  const [program] = programWords(command);
+  if (!program) return undefined;
+  const previous = command.words[command.words.indexOf(program) - 1];
+  return {
+    before: command.text.slice(0, previous?.end ?? 0),
+    head: command.text.slice(0, program.end),
+  };
 }
 
 function emptyCommand(): ShellCommand {
@@ -257,7 +274,7 @@ export function readShellLine(source: string): ShellLine {
         if (!PREFIX_OPTIONS.test(option)) unsure("commands");
       }
       hasProgram ||= !precedesProgram(whole);
-      command.words.push(whole);
+      command.words.push({ ...whole, end: command.text.length });
     }
     word = null;
     starts = [];

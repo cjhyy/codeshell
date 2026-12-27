@@ -16,7 +16,13 @@ import { randomUUID } from "node:crypto";
 import { logger as rootPermLogger } from "../logging/logger.js";
 import { READ_ONLY_TOOLS } from "./plan-mode-allowlist.js";
 import { classifyBashCommand, isDangerousCommand } from "./bash-safety.js";
-import { programWords, readShellLine, type ShellCommand, type ShellLine } from "./bash-syntax.js";
+import {
+  commandHead,
+  programWords,
+  readShellLine,
+  type ShellCommand,
+  type ShellLine,
+} from "./bash-syntax.js";
 
 export { classifyBashCommand };
 
@@ -739,9 +745,18 @@ function onlyCommand({ statements, known }: ShellLine): ShellCommand | undefined
 }
 
 /**
- * Build a PermissionRule from a single approval. Bash narrows to the head
- * command (first whitespace token) so "git status" → allow all `git ...`
- * that is not dangerous (see ruleMatches).
+ * What "always allow" remembers of a shell command: how it is written up to the name
+ * of its program, as in `LC_ALL=C sort`. Undefined if it runs no program.
+ */
+export function rememberedCommand(command: string): string | undefined {
+  const [first] = readShellLine(command).statements;
+  return first && commandHead(first.commands[0])?.head;
+}
+
+/**
+ * Build a PermissionRule from a single approval. Bash narrows to the program
+ * (see rememberedCommand) so "git status" → allow all `git ...` that is not
+ * dangerous (see ruleMatches).
  *
  * File tools (Write/Edit) narrow to a PATH scope when `opts.pathScope` is
  * "file"/"dir": "allow Write src/foo.ts for this session" then means exactly
@@ -756,18 +771,22 @@ function buildProjectRule(
 ): PermissionRule | null {
   if (toolName === "Bash") {
     const cmd = String(args.command ?? "").trim();
-    const head = cmd.split(/\s+/)[0];
-    if (!head) return null;
-    // Which of several commands was refused is unknown, so refuse that line only:
-    // its head (`cd`) would also stop unrelated ones.
-    const wholeLine = opts?.denied && !onlyCommand(readShellLine(cmd));
+    let head = opts?.denied ? undefined : rememberedCommand(cmd);
+    if (opts?.denied) {
+      // A denial is tried on the program however the command starts. Which of several
+      // commands was refused is unknown, so refuse that line only: its head (`cd`)
+      // would also stop unrelated ones.
+      const single = onlyCommand(readShellLine(cmd));
+      head = single && programWords(single)[0]?.text;
+    }
+    if (!head && !(opts?.denied && cmd)) return null;
     return {
       tool: "Bash",
       argsPattern: {
-        command: wholeLine ? `^\\s*${escapeRegex(cmd)}\\s*$` : `^${escapeRegex(head)}(\\s|$)`,
+        command: head ? `^${escapeRegex(head)}(\\s|$)` : `^\\s*${escapeRegex(cmd)}\\s*$`,
       },
       decision: "allow",
-      reason: `${PROMPT_GRANT_REASON}: ${head}`,
+      reason: `${PROMPT_GRANT_REASON}: ${head ?? cmd}`,
     };
   }
 
@@ -827,9 +846,13 @@ function commandTexts(rule: PermissionRule, command: string, line: ShellLine): s
   // grant for `git status` would otherwise auto-allow the whole thing. It only
   // covers a SINGLE command without redirections, tried without its comments.
   const single = onlyCommand(line);
-  // Telling whether a remembered grant applies takes every argument.
-  const readable = line.known === "all" || !isPromptGrant(rule);
-  return single && !single.redirected && readable ? [single.text] : [];
+  if (!single || single.redirected) return [];
+  if (!isPromptGrant(rule)) return [single.text];
+  // Telling whether a remembered grant applies takes every argument. It is about a
+  // program: one saved by an earlier version for `time make` says only `time`.
+  const before = commandHead(single)?.before;
+  const aboutProgram = before !== undefined && !patternMatches(rule.argsPattern?.command, before);
+  return line.known === "all" && aboutProgram ? [single.text] : [];
 }
 
 function patternMatches(pattern: unknown, value: string): boolean {

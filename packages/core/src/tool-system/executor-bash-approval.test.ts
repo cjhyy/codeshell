@@ -436,12 +436,66 @@ describe("always allow", () => {
     "git commit -m 'docs: explain rm -rf'",
     "touch src/shutdown.test.ts",
     "cat src/shutdown.ts",
+    "# let's see\ntouch b",
     "LC_ALL=C touch b",
   ])("the same command is not asked about again: %s", async (command) => {
     const user = session([FOR_SESSION], { mode: "acceptEdits" });
     await user.run(command);
     await user.run(command);
     expect(user.asked).toEqual([command]);
+  });
+
+  test.each([
+    ["LC_ALL=C touch b", "LC_ALL=C touch c", "LC_ALL=C rm keep.txt"],
+    ["A='1 2'  B=3 touch b", "A='1 2'  B=3 touch c", "A='1 2'  B=3 rm keep.txt"],
+    ["time -p touch b", "time -p touch c", "time -p rm keep.txt"],
+    ["exec -a name touch b", "exec -a name touch c", "exec -a name rm keep.txt"],
+    ["# let's see\ntouch b", "touch c", "rm keep.txt"],
+  ])("covers the program, not what is written before it: %s", async (allowed, alike, other) => {
+    for (const scope of ["session", "project"] as const) {
+      const user = session([{ ...FOR_SESSION, scope }]);
+      await user.run(allowed);
+      await user.run(alike);
+      expect([scope, user.asked]).toEqual([scope, [allowed]]);
+      expect((await user.run(other)).isError).toBe(true);
+      expect([scope, user.asked]).toEqual([scope, [allowed, other]]);
+    }
+    const saved = readFileSync(join(cwd, ".code-shell", "settings.local.json"), "utf8");
+    const { rules } = JSON.parse(saved).permissions;
+    expect((await run(alike, "default", rules)).asked).toBe(0);
+    expect((await run(other, "default", rules)).asked).toBe(1);
+    expect(kept()).toBe(true);
+  });
+
+  // `-o` takes a file here, and other options may take a value too.
+  test("covers nothing when it is not certain which word is the program", async () => {
+    const lines = ["touch b", "rm keep.txt"].map((line) => `command time -o time.log ${line}`);
+    const user = session([FOR_SESSION]);
+    for (const line of lines) await user.run(line);
+    expect(user.asked).toEqual(lines);
+    expect(kept()).toBe(true);
+  });
+
+  test("a rule saved by an earlier version for the words before a program covers none", async () => {
+    const saved = (head: string): PermissionRule => ({
+      tool: "Bash",
+      argsPattern: { command: `^${head}(\\s|$)` },
+      decision: "allow",
+      reason: `Allowed via permission prompt: ${head}`,
+    });
+    expect((await run("LC_ALL=C rm keep.txt", "default", [saved("LC_ALL=C")])).asked).toBe(1);
+    expect((await run("time rm keep.txt", "default", [saved("time")])).asked).toBe(1);
+    expect((await run("touch b", "default", [saved("touch")])).asked).toBe(0);
+    expect(kept()).toBe(true);
+  });
+
+  test("a refusal for the session is about the program as well", async () => {
+    const user = session([{ approved: false, always: true, scope: "session" }]);
+    await user.run("LC_ALL=C 'rm' keep.txt");
+    await user.run("rm keep.txt");
+    await user.run("LC_ALL=C touch b");
+    expect(user.asked).toEqual(["LC_ALL=C 'rm' keep.txt", "LC_ALL=C touch b"]);
+    expect(kept()).toBe(true);
   });
 
   test("has the same limit in the rule it saves for the project", async () => {

@@ -172,6 +172,32 @@ describe("withClaudePermissionPrompt (E08)", () => {
     expect(asked).toHaveLength(7);
   });
 
+  test("what looks like shell syntax or danger in a command does not make it ask again", async () => {
+    const asked: string[] = [];
+    const grants = rememberClaudePermissionGrants(
+      async ({ input }) => {
+        asked.push(String(input.command));
+        return { approved: true, forSession: true };
+      },
+      { sessionId: "sess-claude-again", cwd: process.cwd() },
+    );
+    const commands = [
+      "mkdir -p src/{a,b}",
+      "find . -name '*.ts' -exec wc -l {} +",
+      "gh api repos/{owner}/{repo}/pulls",
+      "bun test ./src/graceful-shutdown.test.ts",
+      "NODE_ENV=test npm test",
+    ];
+    for (const command of [...commands, ...commands]) {
+      await grants.decide({ toolName: "Bash", input: { command }, toolUseId: "tu" });
+    }
+    expect(asked).toEqual(commands);
+    // The answer was about npm, not about whatever runs in that environment.
+    const other = "NODE_ENV=test rm notes.txt";
+    await grants.decide({ toolName: "Bash", input: { command: other }, toolUseId: "tu" });
+    expect(asked.at(-1)).toBe(other);
+  });
+
   test("only an AskUserQuestion answer may replace the asked tool's input", async () => {
     const answered = { questions: [{ question: "Pick" }], answers: { Pick: "A" } };
     const host = withClaudePermissionPrompt(
