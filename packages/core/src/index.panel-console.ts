@@ -3,6 +3,7 @@
 export {
   panelStartupApproval,
   panelWorkspaceIdentity,
+  quotePanelConsolePath,
   readPanelStartup,
   writePanelStartup,
   type PanelStartupSelection,

@@ -334,6 +334,79 @@ test("interactive panel lists and status name the project and saved choice, pres
   expect(await terminal("list")).not.toContain("[启动页]");
 }, 60000);
 
+test("commands for another project keep its absolute directory through listing, selection and reset", async () => {
+  await install("1.0.0");
+  const other = join(home, "B's 演示 $HOME & team");
+  await mkdir(join(other, ".code-shell"), { recursive: true });
+  await writeFile(
+    join(other, ".code-shell/settings.json"),
+    JSON.stringify({ panelAppBindings: [appId] }),
+  );
+  const target = ["--project", join("..", "B's 演示 $HOME & team")];
+  const directory =
+    "'" + other.replaceAll("'", process.platform === "win32" ? "''" : "'\\''") + "'";
+  const suffix = " --project " + directory;
+  const reset = "code-shell panel startup --off" + suffix;
+  const launch = "code-shell panel console " + appId + suffix;
+  const list = await picker(["list", ...target]).result;
+  expect(list.code, list.stderr).toBe(0);
+  expect(list.stdout).toContain(launch);
+  expect(list.stdout).toContain("code-shell panel startup --choose" + suffix);
+  expect(run("list", ...target).stdout).toContain(launch);
+  const menu = picker(["startup", "--choose", ...target], { LANG: "zh_CN.UTF-8" });
+  await menu.menu;
+  menu.answer("*\n");
+  const result = await menu.result;
+  expect(result.code, result.stderr).toBe(0);
+  expect(result.stdout).toContain(reset);
+  expect(run("startup", ...target).stdout).toContain(reset);
+  expect(run("startup", appId, ...target).stdout).toContain(reset);
+  expect((await picker(["list", ...target]).result).stdout).toContain(reset);
+  expect(JSON.parse(run("startup", ...target, "--json").stdout)).toMatchObject({
+    project: other,
+    state: "ready",
+    appId,
+  });
+  expect(JSON.parse(run("startup", "--json").stdout)).toEqual({ project, state: "off" });
+  if (process.platform !== "win32") {
+    const parsed = spawnSync("/bin/sh", ["-c", "set -- " + launch + '\nprintf "%s\\n" "$@"'], {
+      encoding: "utf8",
+    });
+    expect(parsed.stdout.split("\n")).toEqual([
+      "code-shell",
+      "panel",
+      "console",
+      appId,
+      "--project",
+      other,
+      "",
+    ]);
+  }
+}, 60000);
+
+test("project paths unsafe to copy never produce a command for the current directory", async () => {
+  if (process.platform === "win32") return;
+  await install("1.0.0");
+  const other = join(home, "second\nproject");
+  await mkdir(join(other, ".code-shell"), { recursive: true });
+  await writeFile(
+    join(other, ".code-shell/settings.json"),
+    JSON.stringify({ panelAppBindings: [appId] }),
+  );
+  const target = ["--project", other];
+  const list = await picker(["list", ...target]).result;
+  expect(list.code, list.stderr).toBe(0);
+  expect(list.stdout).not.toContain("code-shell panel console");
+  expect(list.stdout).not.toContain("second\nproject");
+  const result = run("startup", "--menu", ...target);
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.stdout).not.toContain("code-shell panel startup --off");
+  expect(JSON.parse(run("startup", ...target, "--json").stdout)).toEqual({
+    project: other,
+    state: "menu",
+  });
+}, 60000);
+
 test("localized terminal menus use project titles and always accept alternate names when filtering", async () => {
   await install("1.0.0");
   await install("2.0.0", true, "second-panel");

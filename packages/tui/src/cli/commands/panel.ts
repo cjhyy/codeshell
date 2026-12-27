@@ -5,6 +5,7 @@ import { realpath } from "node:fs/promises";
 import { Command } from "commander";
 import {
   panelStartupApproval,
+  quotePanelConsolePath,
   readPanelStartup,
   writePanelStartup,
 } from "@cjhyy/code-shell-core/internal/panel-console";
@@ -31,6 +32,34 @@ function label(value: string) {
   return JSON.stringify(value)
     .slice(1, -1)
     .replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, "?");
+}
+
+// A pasted hint must address the same project as the original command.
+// Keep the ordinary in-project form short. A path that cannot be represented
+// safely gets directions instead of a command that would act on another cwd.
+function projectHints(workspace?: string) {
+  const directory =
+    workspace && workspace !== process.cwd() ? quotePanelConsolePath(workspace) : "";
+  if (directory === undefined) {
+    const zh = chineseTerminal();
+    const settings = zh ? "目标项目的面板设置" : "the target project's panel settings";
+    return {
+      menu: null,
+      launch: () => (zh ? "请在目标项目中启动 CLI" : "Open the CLI in the target project"),
+      list: settings,
+      reset: settings,
+      choose: settings,
+    };
+  }
+  const hint = (action: string) =>
+    "code-shell panel " + action + (directory ? " --project " + directory : "");
+  return {
+    menu: hint("console"),
+    launch: (id: string) => hint("console " + id),
+    list: hint("list"),
+    reset: hint("startup --off"),
+    choose: hint("startup --choose"),
+  };
 }
 
 async function list(options: { project?: string; json?: boolean }) {
@@ -63,9 +92,10 @@ async function list(options: { project?: string; json?: boolean }) {
           : "\tpackage unavailable — review the installation in Extensions → Panel Apps."),
     );
   const result = await inspectStartup(workspace);
+  const { menu, launch, choose } = projectHints(workspace);
   for (const [index, app] of panels.entries()) {
     const version = label(app.version);
-    const command = app.console ? "code-shell panel console " + app.id : zh ? "无 CLI" : "no CLI";
+    const command = app.console ? launch(app.id) : zh ? "无 CLI" : "no CLI";
     if (!interactive) {
       console.log([app.id, version, command].join("\t"));
       continue;
@@ -78,13 +108,14 @@ async function list(options: { project?: string; json?: boolean }) {
     console.log(`${title}  ·  ${app.id}  ${version}${marker}\n  ${command}`);
   }
   if (result.state !== "off")
-    console.log((zh ? "终端启动页  " : "Startup: ") + describeStartup(result));
-  else if (panels.some((app) => app.console))
+    console.log((zh ? "终端启动页  " : "Startup: ") + describeStartup(result, workspace));
+  else if (menu && panels.some((app) => app.console)) {
     console.log(
       zh
-        ? "用 code-shell panel console 选择面板，或用 code-shell panel startup --choose 设置启动页。"
-        : "Choose with code-shell panel console. Set a default with code-shell panel startup --choose.",
+        ? `用 ${menu} 选择面板，或用 ${choose} 设置启动页。`
+        : `Choose with ${menu}. Set a default with ${choose}.`,
     );
+  }
 }
 
 // Only interactive UI follows the terminal locale. Piped output and JSON keep
@@ -122,12 +153,14 @@ async function chooseConsole(directory: string, mode: "open" | "startup" | "welc
     app.packageDigest &&
     panelStartupApproval(workspace, root, identity, app.id, app.version, app.packageDigest);
   if (!choices.length && welcome) return "chat" as const;
-  if (!choices.length && !configuring)
+  if (!choices.length && !configuring) {
+    const { list } = projectHints(workspace);
     throw new PanelUsageError(
       zh
-        ? "本项目还没有可用的面板 CLI。请运行 code-shell panel list 查看。"
-        : "No interactive Panel Apps in this project. Run code-shell panel list.",
+        ? `本项目还没有可用的面板 CLI。请用 ${list} 查看。`
+        : `No interactive Panel Apps in this project. Check ${list}.`,
     );
+  }
   let previous: Choice | null = null;
   let saved: (typeof choices)[number] | undefined;
   const menuName = zh ? "每次启动时选择" : "Ask at every launch";
@@ -135,10 +168,11 @@ async function chooseConsole(directory: string, mode: "open" | "startup" | "welc
     try {
       previous = readPanelStartup(workspace) ?? null;
     } catch {
+      const { reset } = projectHints(workspace);
       throw new PanelUsageError(
         zh
-          ? "启动设置无效。请用 code-shell panel startup --off 恢复普通聊天。"
-          : "Invalid preference. Reset with code-shell panel startup --off.",
+          ? `启动设置无效。请用 ${reset} 恢复普通聊天。`
+          : `Invalid preference. Reset with ${reset}.`,
       );
     }
     console.error(
@@ -379,8 +413,8 @@ async function inspectStartup(workspace: string) {
 
 type StartupResult = Awaited<ReturnType<typeof inspectStartup>>;
 
-function describeStartup(result: StartupResult) {
-  const reset = "code-shell panel startup --off";
+function describeStartup(result: StartupResult, workspace?: string) {
+  const { reset, list } = projectHints(workspace);
   if (chineseTerminal()) {
     if (result.state === "off") return "普通聊天（面板自启动已关闭）。";
     if (result.state === "menu") return `每次启动时选择。用 ${reset} 恢复普通聊天。`;
@@ -389,7 +423,7 @@ function describeStartup(result: StartupResult) {
     if (result.state === "ready") return `${panel} 已就绪。用 ${reset} 关闭自启动。`;
     if (result.state === "needs-review")
       return `${panel} 的目录或安装包已更换，请核对后重新选择，或用 ${reset} 重置。`;
-    return `${panel} 不可用，请用 code-shell panel list 检查，或用 ${reset} 重置。`;
+    return `${panel} 不可用，请用 ${list} 检查，或用 ${reset} 重置。`;
   }
   if (result.state === "off") return "off";
   if (result.state === "menu") return "Ask at every launch. Reset with " + reset + ".";
@@ -400,29 +434,32 @@ function describeStartup(result: StartupResult) {
     return (
       label + " (directory or package changed). Review and select again, or use " + reset + "."
     );
-  return label + " (unavailable). Check code-shell panel list or use " + reset + ".";
+  return label + " (unavailable). Check " + list + " or use " + reset + ".";
 }
 
 function saveStartup(workspace: string, selection: Choice | null, previous?: Choice | null) {
   try {
     writePanelStartup(workspace, selection, previous);
   } catch (error) {
-    if (error instanceof Error && error.message === "PANEL_STARTUP_CONFLICT")
+    if (error instanceof Error && error.message === "PANEL_STARTUP_CONFLICT") {
+      const { choose } = projectHints(workspace);
       throw new PanelUsageError(
         chineseTerminal()
-          ? "启动设置已更改，请重新运行 code-shell panel startup --choose。"
-          : "Startup preference changed. Run code-shell panel startup --choose again.",
+          ? `启动设置已更改，请用 ${choose} 重新选择。`
+          : `Startup preference changed. Select again with ${choose}.`,
         {
           cause: error,
         },
       );
+    }
     throw error;
   }
+  const { reset } = projectHints(workspace);
   if (selection === "menu") {
     console.log(
       chineseTerminal()
-        ? `在 ${label(workspace)} 运行 code-shell 时会先显示面板菜单，按回车进入聊天。用 code-shell panel startup --off 关闭菜单。`
-        : `Interactive code-shell will ask at every launch in ${label(workspace)}. Press Enter for chat or use code-shell panel startup --off to reset.`,
+        ? `在 ${label(workspace)} 运行 code-shell 时会先显示面板菜单，按回车进入聊天。用 ${reset} 关闭菜单。`
+        : `Interactive code-shell will ask at every launch in ${label(workspace)}. Press Enter for chat or use ${reset} to reset.`,
     );
     return;
   }
@@ -430,7 +467,7 @@ function saveStartup(workspace: string, selection: Choice | null, previous?: Cho
     const directory = label(workspace);
     console.log(
       selection
-        ? `在 ${directory} 运行 code-shell 将打开 ${selection.appId} ${selection.version}。用 code-shell repl 临时进入聊天，code-shell panel startup --off 关闭自启动。`
+        ? `在 ${directory} 运行 code-shell 将打开 ${selection.appId} ${selection.version}。用 code-shell repl 临时进入聊天，用 ${reset} 关闭自启动。`
         : `${directory} 已恢复普通聊天。`,
     );
     return;
@@ -446,7 +483,7 @@ function saveStartup(workspace: string, selection: Choice | null, previous?: Cho
       selection.version +
       " in " +
       label(workspace) +
-      ". Use code-shell repl for chat or code-shell panel startup --off to reset.",
+      `. Use code-shell repl for chat or ${reset} to reset.`,
   );
 }
 
@@ -479,7 +516,7 @@ async function startup(
   if (!options.json) {
     if (interactiveTerminal())
       console.log((chineseTerminal() ? "项目  " : "Project  ") + label(workspace));
-    return console.log(describeStartup(result));
+    return console.log(describeStartup(result, workspace));
   }
   const selected = "appId" in result ? { appId: result.appId, version: result.version } : {};
   console.log(JSON.stringify({ project: workspace, state: result.state, ...selected }));

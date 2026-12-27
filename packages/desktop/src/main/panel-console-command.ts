@@ -1,4 +1,4 @@
-import { isAbsolute } from "node:path";
+import { quotePanelConsolePath } from "@cjhyy/code-shell-core/internal/panel-console";
 import { panelConsoleEntry } from "@cjhyy/code-shell-server/panels";
 
 export function panelConsoleCommand(
@@ -7,19 +7,11 @@ export function panelConsoleCommand(
   platform = process.platform,
 ) {
   const entry = panelConsoleEntry(installPath);
-  // Reject controls, line breaks, bidi overrides and PowerShell's alternate quotation marks.
-  if (
-    !entry ||
-    !isAbsolute(projectPath) ||
-    /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(entry + projectPath) ||
-    (platform === "win32" && /[\u2018-\u201f]/u.test(entry + projectPath))
-  ) {
-    throw new Error("PANEL_CONSOLE_UNAVAILABLE");
-  }
-  const quote = (path: string) =>
-    "'" + path.replaceAll("'", platform === "win32" ? "''" : "'\\''") + "'";
+  const tool = entry && quotePanelConsolePath(entry, platform);
+  const project = quotePanelConsolePath(projectPath, platform);
+  if (!tool || !project) throw new Error("PANEL_CONSOLE_UNAVAILABLE");
   return {
-    command: "node -- " + quote(entry) + " --project " + quote(projectPath),
+    command: "node -- " + tool + " --project " + project,
     shell: platform === "win32" ? ("powershell" as const) : ("posix" as const),
   };
 }

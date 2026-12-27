@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { lstatSync, mkdirSync } from "node:fs";
 import { stat } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { assertSafePanelAppId } from "./paths.js";
 import { codeShellHome } from "../utils/paths.js";
 import { mutateJsonFile, readBoundedJsonFile } from "../utils/file-mutex.js";
@@ -14,6 +14,19 @@ export interface PanelStartupSelection {
 }
 
 const limit = 2048;
+
+/** Display only. Desktop and the terminal both copy a single literal path
+ * for a POSIX shell (PowerShell on Windows). Never sanitize into a different
+ * path or fall back to running in the current directory. */
+export function quotePanelConsolePath(path: string, platform = process.platform) {
+  if (
+    !isAbsolute(path) ||
+    /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(path) ||
+    (platform === "win32" && /[\u2018-\u201f]/u.test(path))
+  )
+    return undefined;
+  return "'" + path.replaceAll("'", platform === "win32" ? "''" : "'\\''") + "'";
+}
 
 export async function panelWorkspaceIdentity(workspace: string) {
   const info = await stat(workspace, { bigint: true });

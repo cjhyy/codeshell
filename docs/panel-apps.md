@@ -149,6 +149,10 @@ project. The interactive list shows the project path, localized names and a
 `[startup]` marker (`[启动页]` in Chinese) next to a verified default. Run
 `code-shell panel startup` to check why a previous choice needs review.
 Redirected and JSON listings keep their script-friendly format.
+When you inspect another directory with `--project`, the suggested launch
+and reset commands include its absolute path. Keep the quoted argument when
+copying the command. Use a POSIX shell or PowerShell on Windows. For paths
+that cannot be copied safely, run the command inside the target directory.
 In an interactive terminal, run `code-shell panel console` and choose
 by number or ID. Tab completes an ID. Press Enter on an empty line to cancel.
 In the console and startup pickers, type `/keyword` to filter by ID or a
