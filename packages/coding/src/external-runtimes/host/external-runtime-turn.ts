@@ -137,6 +137,7 @@ interface ExternalRuntimeTurnAdmission {
   deps: Pick<
     ExternalRuntimeLifecycleDeps,
     | "admitRun"
+    | "operationLedger"
     | "assertRunAdmissible"
     | "captureHistoryWrite"
     | "userTurnStarted"
@@ -671,6 +672,7 @@ export async function runTurnExclusive({
                 cwd: entry.authority.mainRoot,
                 settingsScope: "full",
               }),
+              ledger: deps.operationLedger,
               isCurrent: () =>
                 isCurrent() &&
                 entry.lifecycle.active &&
@@ -731,6 +733,9 @@ export async function runTurnExclusive({
               text: withBackground(nextInput.text, background?.message),
             };
           }
+          const earlierWrites =
+            providerRound === 0 ? entry.operations.current?.checkEarlierWrites() : undefined;
+          if (earlierWrites) await earlierWrites;
           if (!acceptingReply && deps.openProviderTurn) {
             endProviderTurn = await deps.openProviderTurn(sessionId, entry.toolTurnAbort.signal);
           }

@@ -253,6 +253,7 @@ describe("headless serve — HTTP gate + static", () => {
     const cookie = await authenticate(server);
     const res = await fetch(`${server.url}/`, { headers: { cookie, accept: "text/html" } });
     expect(res.status).toBe(200);
+    expect(res.headers.get("content-security-policy")).toBe("frame-src 'self' blob: data:");
     expect(await res.text()).toContain("ROOT_OK");
   });
 
