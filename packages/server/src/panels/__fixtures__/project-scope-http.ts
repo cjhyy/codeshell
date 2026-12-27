@@ -112,6 +112,7 @@ function create(permissions: string[]) {
     cwd,
     dataDir: join(root, "data"),
     host: "hub",
+    isWorkspaceTrusted: () => true,
     projectScope: async () => {
       captures++;
       return binding;
