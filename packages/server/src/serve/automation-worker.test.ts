@@ -27,7 +27,9 @@ createInterface({input:process.stdin}).on('line',line=>{
   if(params.task==='silent'){process.on('SIGTERM',()=>{send({method:'test/silent-stopping'});setInterval(()=>{if(existsSync(exitReleasePath))process.exit(0);},5);});send({method:'test/silent-ready'});return;}
   send({method:'agent/runAccepted',params:{requestId:frame.id,sessionId:params.sessionId}});
   if(params.task==='hold')return;
+  if(params.task.startsWith('ends:')){send({id:frame.id,result:{text:'What the run said',reason:params.task.slice(5)}});return;}
   const approval={method:'agent/approvalRequest',params:{sessionId:params.sessionId,requestId:'approval-1',connectionId:'worker-route',generation:42,request:{toolName:params.task==='internal'?'__panel_action__':'Write',args:{file_path:'proof.txt'},description:'test approval'}}};
+  if(params.task==='explicit')approval.params.requireExplicitApproval=true;
   send(approval);send(approval);
  } else if(frame.method==='agent/approve'){
   approvals.push(params);send({id:frame.id,result:{ok:true}});
@@ -158,6 +160,15 @@ test("unattended approvals use the tier once and preserve the Worker routing tup
   expect(f.released()).toBe(1);
 });
 
+test("full unattended permission does not stand in for personal confirmation", async () => {
+  const f = fixture();
+  await f.worker.execute(f.request("explicit"));
+  expect((await f.state()).approvals[0].decision).toMatchObject({
+    approved: false,
+    failure: "unavailable",
+  });
+});
+
 test("page-owned internal callbacks are denied without calling the broad permission tier", async () => {
   const f = fixture();
   const request = f.request("internal");
@@ -216,16 +227,28 @@ test("a Web-initiated stop is cancellation, while worker exit is an unknown outc
   expect(f.held()).toBe(false);
 });
 
+test("a run that waits for a person has stopped, any other end but completion has failed", async () => {
+  const f = fixture();
+  const end = (reason: string) => f.worker.execute(f.request(`ends:${reason}`));
+  expect(await end("completed")).toBeUndefined();
+  expect(await end("needs-human")).toEqual({ stoppedReason: "What the run said" });
+  await expect(end("max_turns")).rejects.toThrow("max_turns");
+  await expect(end("model_error")).rejects.toThrow("model_error");
+});
+
 test("admission timeout waits for actual process exit before releasing the Session", async () => {
   const f = fixture(250);
+  // Make sure the real child can observe the signal even on a cold machine.
+  // The run still times out without an admission receipt.
+  f.bridge.ensureWorker();
+  await f.state();
   const executing = f.worker.execute(f.request("silent"));
   const rejected = executing.then(
     () => undefined,
     (error) => error,
   );
   await until(f.ready);
-  // The admission clock starts before child startup. Observe real SIGTERM
-  // delivery and hold that process alive instead of guessing a timing window.
+  // Observe SIGTERM and hold the process alive until the test releases it.
   await until(f.stopping);
   expect(f.held()).toBe(true);
   expect(f.bridge.hasChild()).toBe(true);

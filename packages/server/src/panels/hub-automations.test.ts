@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { SessionManager } from "@cjhyy/code-shell-core";
 import type { CronJobLifecycleEvent, CronRunRequest } from "@cjhyy/code-shell-core/internal";
 import { createHubPanelAutomationHost, type HubPanelAutomationOptions } from "./hub-automations.js";
@@ -418,6 +418,45 @@ test("startup converts an unresolved running receipt to interrupted and pauses f
   expect(f.runs).toHaveLength(0);
 });
 
+/** The clock mark of a Hub that was killed, as found by a process that got its number. */
+function clockLeftBy(records: string, mark: { pid: number; at: number; start?: string }) {
+  const directory = join(records, "cron.json.scheduler");
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  writeFileSync(join(directory, `${mark.pid}-${crypto.randomUUID()}`), JSON.stringify(mark));
+}
+
+test("a Hub restarted under the number of the one that was killed runs its tasks", async () => {
+  const f = fixture();
+  await f.call("createUnique", { ...definition, schedule: "20" });
+  await f.service.close();
+  const ran = f.runs.length;
+  const dayAgo = Date.now() - 86_400_000;
+  clockLeftBy(dirname(f.file), { pid: process.pid, at: dayAgo, start: "earlier" });
+  f.open();
+  await until(() => f.runs.length > ran);
+});
+
+test("tasks that another process may be running are not listed as scheduled", async () => {
+  const f = fixture();
+  await f.call("createUnique", definition);
+  await f.service.close();
+  // The system tells no start time of this process, so whose mark this is stays open.
+  const mark = Bun.spawn([process.execPath, "-e", "setInterval(() => {}, 1000)"]);
+  const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+  try {
+    clockLeftBy(dirname(f.file), { pid: mark.pid, at: Date.now() });
+    Object.defineProperty(process, "platform", { ...platform, value: "win32" });
+    const { host } = f.open();
+    await expect(host.call(f.scope, "automations.list")).rejects.toThrow(
+      `Process ${mark.pid} may already be running scheduled tasks`,
+    );
+  } finally {
+    Object.defineProperty(process, "platform", platform);
+    mark.kill();
+    await mark.exited;
+  }
+});
+
 test("external cancellation records cancellation and an uncertain outcome pauses the schedule", async () => {
   const { HubAutomationCancelledError, HubAutomationUncertainError } =
     await import("./hub-automations.js");
@@ -452,6 +491,40 @@ test("external cancellation records cancellation and an uncertain outcome pauses
     enabled: false,
     lastExecution: interrupted.lastExecution,
   });
+});
+
+test("a run that waits for a person is not listed as completed and leaves the task scheduled", async () => {
+  const f = fixture({ execute: async () => ({ stoppedReason: "Waiting for an answer" }) });
+  const job = await f.call("createUnique", definition);
+  await f.call("runNow", { id: job.id });
+  await until(() => f.events.some((event) => event.type === "job_stopped"));
+  const listed = (await f.call("list")).automations[0];
+  expect(listed.lastExecution).toMatchObject({
+    status: "interrupted",
+    detail: "Waiting for an answer",
+  });
+  expect(listed.enabled).toBe(true);
+});
+
+test("a one-time task whose run failed stays, stopped with the reason", async () => {
+  const f = fixture({
+    execute: async () => {
+      throw Error("Automation ended without completion (model_error)");
+    },
+  });
+  await f.call("createUnique", definition);
+  await f.service.close();
+  const snapshot = JSON.parse(readFileSync(f.file, "utf8"));
+  // A restart preserves the saved next run, originally one day from now.
+  Object.assign(snapshot.jobs[0], { once: true, schedule: "20", nextRun: Date.now() + 50 });
+  writeFileSync(f.file, JSON.stringify(snapshot));
+  const { host } = f.open();
+  await until(() => f.events.some((event) => event.type === "job_error"));
+  await Bun.sleep(100);
+  const { automations } = (await host.call(f.scope, "automations.list")) as any;
+  expect(automations).toMatchObject([{ enabled: false, lastExecution: { status: "failed" } }]);
+  expect(automations[0].disabledReason).toContain("model_error");
+  expect(f.events.filter((event) => event.type === "job_start")).toHaveLength(1);
 });
 
 test("conditional updates and deletion preserve another device's definition and ignore run counters", async () => {

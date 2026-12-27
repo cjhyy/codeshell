@@ -3,6 +3,7 @@ import { dirname, join } from "node:path";
 import {
   CronScheduler,
   CronStore,
+  cronRunOutcome,
   defaultCronStorePath,
   type CronRunResult,
 } from "@cjhyy/code-shell-core/internal";
@@ -22,13 +23,13 @@ import {
 } from "../../main/automation-service.js";
 import { desktopAutomationAuthorityDeps } from "../../main/automation-authority.js";
 import { runNativePluginAutomation } from "../../main/native-plugin-automations.js";
-import { nativePluginHostCapabilityGranted } from "@cjhyy/code-shell-core";
+import { logger, nativePluginHostCapabilityGranted } from "@cjhyy/code-shell-core";
 import { isFeatureEnabled } from "@cjhyy/code-shell-core/extension";
 import { readUserFeatureFlags } from "../../main/capability-modules-env.js";
 import { createAutomationFromPluginTemplate } from "../../main/plugin-automation-service.js";
 import { createDesktopPanelAutomationHost } from "../../main/panel-automation-host.js";
 import { isPetRuleScheduleJob } from "@cjhyy/code-shell-pet/host";
-import { CronExecutionReceipts, type CronNotice } from "./execution-receipts.js";
+import { CronExecutionReceipts, noticeFor, type CronNotice } from "./execution-receipts.js";
 import { CronPeer, nodeCronPort } from "./peer.js";
 import type { CronCommand } from "./commands.js";
 
@@ -50,6 +51,9 @@ export function attachCronStorage(
   const active = new Map<string, string>();
   const pending = new Map<string, CronNotice>();
   const delivering = new Set<string>();
+  /** Runs that ended while their receipt could not be written. The journal may lack it as well. */
+  const unsaved = new Map<string, CronNotice>();
+  const unreadable = new Set<string>();
   let started = false,
     stopped = false;
   let retry: NodeJS.Timeout | undefined;
@@ -58,10 +62,22 @@ export function attachCronStorage(
     if (stopped || !scheduler.isTimerOwner()) return;
     let busy = false;
     const records = receipts.recover((jobId, id) => {
-      const free = store.recoverTrigger(jobId, id);
-      if (!free && !active.has(jobId)) busy = true;
-      return free;
+      const ended = unsaved.get(id);
+      if (ended) return ended;
+      try {
+        const free = store.recoverTrigger(jobId, id);
+        if (!free && !active.has(jobId)) busy = true;
+        return free;
+      } catch (error) {
+        // Tried again later. It must not stop the scheduler or keep other tasks waiting.
+        busy = true;
+        if (!unreadable.has(id))
+          logger.warn("cron_receipt.not_recovered", { jobId, error: String(error) });
+        unreadable.add(id);
+        return false;
+      }
     });
+    unsaved.clear();
     for (const row of records) pending.set(row.id, row.notice);
     flush();
     clearTimeout(recoveryRetry);
@@ -114,7 +130,11 @@ export function attachCronStorage(
       void peer.call("definition", id).catch(() => {});
     });
     scheduler.setExecutor(async (job, signal, triggerId) => {
-      const id = receipts.claim(job, triggerId);
+      // The claim would take an unsaved run for a lost one.
+      if (unsaved.size) recover();
+      const { id, lost } = receipts.claim(job, triggerId);
+      for (const row of lost) pending.set(row.id, row.notice);
+      if (lost.length) flush();
       active.set(job.id, id);
       void peer.call("started", job.id).catch(() => {});
       const stopIfCurrent = scheduler.definitionStop(job);
@@ -125,6 +145,7 @@ export function attachCronStorage(
         if (stopIfCurrent(result.stop.reason)) return { stoppedReason: result.stop.reason };
         throw new Error(`本轮按已被修改的旧定义结束：${result.stop.reason}`);
       }
+      return cronRunOutcome(result);
     });
     scheduler.setJobEventListener((event) => {
       if (event.type === "job_start") return;
@@ -138,8 +159,7 @@ export function attachCronStorage(
         try {
           notice = receipts.finish(id, event);
         } catch {
-          // The trigger journal already holds the outcome. Left "running", the
-          // receipt would refuse the job's next run.
+          unsaved.set(id, noticeFor(event));
           recoverLater();
           return;
         }

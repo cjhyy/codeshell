@@ -341,6 +341,7 @@ export {
   defaultCronStorePath,
   bindCronToEngine,
   bindCronToRunManager,
+  cronRunOutcome,
   type CronRunner,
   type CronRunRequest,
   type CronRunResult,

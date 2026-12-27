@@ -16,6 +16,9 @@ breaking.
 
 ### Changed
 
+- A failed or stopped one-time automation stays in the list, disabled with its reason. A damaged task history no longer prevents other tasks from running. The scheduler keeps an uncertain run on hold when it cannot confirm the outcome.
+- Scheduled prompts and messages from other sessions can run a turn while a goal waits for your answer. The goal keeps waiting. Tasks with full permissions still need a person for actions that explicitly require confirmation.
+- Desktop automations and notifications can start while Mimi is recovering. Mimi retries a failed startup step on reconnect or when you reopen a window.
 - Desktop, paired phones and Hub share a persistent queue for each work session. You can see pending messages after reconnecting. Messages with an unknown outcome stay on hold until you check them.
 - Desktop, phone and Hub submit messages the same way. A message is confirmed as soon as the session accepts it, and messages to one session arrive in the order they were sent.
 

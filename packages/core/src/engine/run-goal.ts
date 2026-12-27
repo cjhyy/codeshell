@@ -190,8 +190,18 @@ export function resolveRunGoal(args: {
       storedLifecycle.goalId, storedLifecycle.revision, storedLifecycle.question.text,
     ])
   )) throw Error("Goal question is no longer open. Refresh the session.");
-  // A message somebody sent resumes a stopped goal, whatever stopped it. An
-  // automatic continuation was refused above.
+  // A scheduled prompt or message from another Session may run its own turn.
+  // It cannot answer a question addressed to the user or inherit a fallback goal.
+  if (
+    (options?.trigger ?? "user") !== "user" &&
+    !explicitGoal &&
+    !condition &&
+    !options?.goalContinuation &&
+    goalBlocksAutomaticContinuation(storedLifecycle)
+  ) {
+    return { normalizedGoal: undefined, persistedRunGoal: undefined };
+  }
+  // A direct user reply can resume a stopped goal.
   if (
     storedGoal?.paused &&
     !explicitGoal &&

@@ -4,6 +4,7 @@ import {
   constants,
   fsyncSync,
   fstatSync,
+  ftruncateSync,
   lstatSync,
   mkdirSync,
   openSync,
@@ -12,6 +13,7 @@ import {
   writeSync,
 } from "node:fs";
 import { join } from "node:path";
+import { logger } from "../logging/logger.js";
 import type { CronJob } from "./scheduler.js";
 import { CronStoreOwner } from "./store-owner.js";
 
@@ -29,17 +31,22 @@ export interface CronTrigger {
 
 const MAX_ROW_BYTES = 2048;
 
-function latest(fd: number): CronTrigger | undefined {
+/** The last whole row and the offset it ends at. A crash or a full disk can cut off the row after
+ * it. If that was a start, nothing ran: the executor is only called once its row is on disk. */
+function latest(fd: number): { last?: CronTrigger; end: number } {
   const stat = fstatSync(fd);
   if (!stat.isFile() || stat.nlink !== 1) throw Error("Unsafe automation trigger history");
-  if (!stat.size) return;
-  const size = Math.min(stat.size, MAX_ROW_BYTES + 1);
+  // Enough for one whole row, the newline before it and a cut-off row after it.
+  const size = Math.min(stat.size, 2 * MAX_ROW_BYTES);
   const tail = Buffer.alloc(size);
-  if (readSync(fd, tail, 0, size, stat.size - size) !== size || tail[size - 1] !== 10)
-    throw Error("Incomplete automation trigger history");
-  const newline = tail.lastIndexOf(10, size - 2);
-  if (newline === -1 && size < stat.size) throw Error("Oversized automation trigger history row");
-  const row = JSON.parse(tail.toString("utf8", newline + 1, size - 1)) as CronTrigger;
+  if (size && readSync(fd, tail, 0, size, stat.size - size) !== size)
+    throw Error("Automation trigger history changed while it was read");
+  const end = tail.lastIndexOf(10) + 1;
+  if (!end && size === stat.size) return { end: 0 };
+  const start = tail.subarray(0, Math.max(0, end - 1)).lastIndexOf(10) + 1;
+  if ((!start && size < stat.size) || end - start > MAX_ROW_BYTES)
+    throw Error("Oversized automation trigger history row");
+  const row = JSON.parse(tail.toString("utf8", start, end - 1)) as CronTrigger;
   if (
     !row ||
     typeof row.id !== "string" ||
@@ -52,7 +59,7 @@ function latest(fd: number): CronTrigger | undefined {
     !["started", "completed", "failed", "cancelled", "stopped", "unknown"].includes(row.status)
   )
     throw Error("Invalid automation trigger history");
-  return row;
+  return { last: row, end: stat.size - size + end };
 }
 
 /** The last recorded outcome of a superseded trigger. Only recovery reads history. */
@@ -69,8 +76,20 @@ function outcomeInHistory(fd: number, id: string): Exclude<Outcome, "started"> {
 function append(fd: number, record: CronTrigger) {
   const line = Buffer.from(JSON.stringify(record) + "\n");
   if (line.length >= MAX_ROW_BYTES) throw Error("Oversized automation trigger");
-  if (writeSync(fd, line) !== line.length) throw Error("Incomplete automation trigger write");
-  fsyncSync(fd);
+  const end = fstatSync(fd).size;
+  try {
+    if (writeSync(fd, line, 0, line.length, end) !== line.length)
+      throw Error("Incomplete automation trigger write");
+    fsyncSync(fd);
+  } catch (error) {
+    // The caller takes this transition as not made, so no later reader may find it.
+    try {
+      ftruncateSync(fd, end);
+    } catch {
+      // The next reader drops a row that was cut off.
+    }
+    throw error;
+  }
 }
 
 /** Called under the cron definition's short store transaction. The journal is
@@ -94,9 +113,10 @@ export class CronTriggerJournal {
     const before = lstatSync(path, { throwIfNoEntry: false });
     if (before && (!before.isFile() || before.nlink !== 1))
       throw Error("Unsafe automation trigger history");
+    // Without O_APPEND: Windows cannot cut a file through a handle that only appends.
     const fd = openSync(
       path,
-      constants.O_RDWR | constants.O_APPEND | constants.O_CREAT | (constants.O_NOFOLLOW ?? 0),
+      constants.O_RDWR | constants.O_CREAT | (constants.O_NOFOLLOW ?? 0),
       0o600,
     );
     try {
@@ -109,8 +129,13 @@ export class CronTriggerJournal {
         named.ino !== opened.ino
       )
         throw Error("Automation trigger history changed during open");
-      const last = latest(fd);
+      const { last, end } = latest(fd);
       if (last && last.jobId !== jobId) throw Error("Automation trigger job changed");
+      if (end < opened.size) {
+        // Every caller holds the job lease, so nobody is still writing this row.
+        logger.warn("cron_scheduler.partial_trigger_dropped", { jobId });
+        ftruncateSync(fd, end);
+      }
       return action(fd, last);
     } finally {
       closeSync(fd);
@@ -122,21 +147,28 @@ export class CronTriggerJournal {
     scheduledFor: number | null,
   ): { start: CronTrigger } | { prior: CronTrigger } | undefined {
     return this.withJob(job.id, (fd, last) => {
-      let prior = last?.createdAt === job.createdAt ? last : undefined;
+      const prior = last?.createdAt === job.createdAt ? last : undefined;
       const at = Date.now();
       // Only the exclusive job lease can admit or retire an occurrence.
-      if (prior?.status === "started") {
-        prior = { ...prior, status: "unknown", updatedAt: at };
-        append(fd, prior);
+      const lost = prior?.status === "started" && {
+        ...prior,
+        status: "unknown" as const,
+        updatedAt: at,
+      };
+      if (job.once) {
+        // The caller stops the job, and records the lost run after that.
+        if (lost) return { prior: lost };
+        if (prior?.status === "completed") return { prior };
+      } else {
+        if (lost) append(fd, lost);
+        if (
+          prior &&
+          scheduledFor !== null &&
+          prior.lastScheduledFor !== null &&
+          scheduledFor <= prior.lastScheduledFor
+        )
+          return;
       }
-      if (prior && job.once) return { prior };
-      if (
-        prior &&
-        scheduledFor !== null &&
-        prior.lastScheduledFor !== null &&
-        scheduledFor <= prior.lastScheduledFor
-      )
-        return;
       const row: CronTrigger = {
         id: randomUUID(),
         jobId: job.id,
@@ -168,7 +200,7 @@ export class CronTriggerJournal {
     }
   }
 
-  finish(record: CronTrigger, status: Exclude<Outcome, "started" | "unknown">) {
+  finish(record: CronTrigger, status: Exclude<Outcome, "started">) {
     this.withJob(record.jobId, (fd, last) => {
       if (last?.id === record.id && last.status === "started")
         append(fd, { ...last, status, updatedAt: Date.now() });

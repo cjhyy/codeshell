@@ -6,6 +6,7 @@ import {
   CronStore,
   lockSync,
   resolveWritePolicy,
+  type CronExecutionOutcome,
   type CronJob,
   type CronJobLifecycleEvent,
   type CronRunRequest,
@@ -37,8 +38,9 @@ export interface HubPanelAutomationOptions {
   assertExecutable(job: Readonly<CronJob>): Promise<void>;
   /** Host-owned runner; must forward policy and cooperate with abort before resolving.
    * The Hub composition must reserve the bound Session against interactive runs.
+   * Resolves without an outcome only for a completed run, see `cronRunOutcome`.
    */
-  execute(request: CronRunRequest): Promise<void>;
+  execute(request: CronRunRequest): Promise<void | CronExecutionOutcome>;
   onJobEvent?(event: CronJobLifecycleEvent): void;
 }
 
@@ -197,10 +199,11 @@ export function createHubPanelAutomationHost(options: HubPanelAutomationOptions)
         };
       });
       job.lastRunId = live.lastRunId = receipt.id;
+      let outcome: void | CronExecutionOutcome = undefined;
       let failure: unknown;
       let failed = false;
       try {
-        await options.execute({
+        outcome = await options.execute({
           job,
           prompt: job.prompt,
           signal,
@@ -211,18 +214,24 @@ export function createHubPanelAutomationHost(options: HubPanelAutomationOptions)
         failed = true;
       }
       const uncertain = failure instanceof HubAutomationUncertainError;
+      const cancelled =
+        signal.aborted || failure instanceof HubAutomationCancelledError || !!outcome?.cancelled;
       const status = uncertain
         ? "interrupted"
-        : signal.aborted || failure instanceof HubAutomationCancelledError
+        : cancelled
           ? "cancelled"
           : failed
             ? "failed"
-            : "completed";
-      const detail = failed
-        ? String(failure instanceof Error ? failure.message : failure)
-            .replaceAll("\0", "")
-            .slice(0, 2000)
-        : undefined;
+            : outcome?.stoppedReason
+              ? "interrupted"
+              : "completed";
+      const detail = (
+        failed
+          ? String(failure instanceof Error ? failure.message : failure)
+          : outcome?.stoppedReason
+      )
+        ?.replaceAll("\0", "")
+        .slice(0, 2000);
       assertStorage();
       // A deleted task stays deleted; a replacement never receives this run's receipt.
       // If saving fails, the running checkpoint remains and later fires refuse it.
@@ -248,6 +257,7 @@ export function createHubPanelAutomationHost(options: HubPanelAutomationOptions)
       scheduler.loadJobs();
       if (failure instanceof HubAutomationCancelledError) return { cancelled: true };
       if (failed) throw failure;
+      return outcome;
     } finally {
       releaseExecution?.();
       active.delete(job.id);
@@ -321,6 +331,8 @@ export function createHubPanelAutomationHost(options: HubPanelAutomationOptions)
       if (!(await scope.isAuthorized())) throw Error("Panel automation authorization expired");
       assertOwner();
       assertSession(scope.sessionId);
+      // Tasks that will not run must not look scheduled: this reports why they do not.
+      if (!scheduler.isTimerOwner()) scheduler.refreshShared();
       scheduler.loadJobs();
       const owns = (job: Readonly<CronJob>) =>
         job.cwd === cwd &&

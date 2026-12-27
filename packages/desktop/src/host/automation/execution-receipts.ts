@@ -23,7 +23,11 @@ interface Receipt {
 }
 
 const LIMIT = 8192;
-function noticeFor(event: CronJobLifecycleEvent): CronNotice {
+const UNKNOWN = {
+  type: "job_error",
+  error: "Automation Host stopped before recording the outcome",
+} as const;
+export function noticeFor(event: CronJobLifecycleEvent): CronNotice {
   const { id, name, createdAt, runCount, creationKey, nextRun, timezone } = event.job;
   return {
     ...event,
@@ -49,6 +53,9 @@ function validReceipt(row: Receipt): boolean {
     )
   );
 }
+
+/** Only a completed one-shot leaves the list. Any other stays in it, disabled with the reason. */
+const completedOnce = (row: Receipt) => row.once && row.notice.type === "job_end";
 
 /** Owned by Desktop's storage thread. Reserve durably before sending an
  * execution to either Engine. Only acknowledgement of the terminal notice
@@ -79,18 +86,23 @@ export class CronExecutionReceipts {
       mutation: fn,
     }) as R;
   }
-  claim(job: CronJob, triggerId?: string): string {
+  /** A `triggerId` comes with the job lease, so no earlier run of the job is still going. `lost` are
+   * those whose outcome never got here: closed as unknown, they owe a notice but block nothing. */
+  claim(job: CronJob, triggerId?: string): { id: string; lost: Receipt[] } {
     const id = triggerId ?? randomUUID();
     return this.change((rows) => {
       if (rows.length >= LIMIT)
         throw Error("Pending automation notifications must be delivered before starting more jobs");
-      const existing = rows.find(
-        (r) =>
-          r.notice.job.id === job.id &&
-          r.notice.job.createdAt === job.createdAt &&
-          (r.once || r.state === "running"),
+      const earlier = rows.filter(
+        (r) => r.notice.job.id === job.id && r.notice.job.createdAt === job.createdAt,
       );
-      if (existing) throw Error("Automation already has a durable execution claim");
+      if (!triggerId && earlier.some((r) => r.once || r.state === "running"))
+        throw Error("Automation already has a durable execution claim");
+      const lost = earlier.filter((r) => r.state === "running");
+      for (const r of lost) {
+        r.state = "pending";
+        r.notice = { ...r.notice, triggerId: r.id, ...UNKNOWN };
+      }
       return {
         value: [
           ...rows,
@@ -102,7 +114,7 @@ export class CronExecutionReceipts {
             notice: noticeFor({ type: "job_start", job, triggerId: id }),
           },
         ],
-        result: id,
+        result: { id, lost },
       };
     });
   }
@@ -146,7 +158,12 @@ export class CronExecutionReceipts {
   }
   /** Close orphaned deliveries under the job lease. A terminal journal row
    * may already be durable when Desktop dies before finishing its notice. */
-  recover(outcomeFor: CronStore["recoverTrigger"] = () => "unknown"): Receipt[] {
+  recover(
+    outcomeFor: (
+      jobId: string,
+      id: string,
+    ) => ReturnType<CronStore["recoverTrigger"]> | CronNotice = () => "unknown",
+  ): Receipt[] {
     const receipts = this.change((rows) => {
       let changed = false;
       for (const r of rows) {
@@ -154,57 +171,58 @@ export class CronExecutionReceipts {
         const outcome = outcomeFor(r.notice.job.id, r.id);
         if (!outcome) continue;
         r.state = "pending";
+        changed = true;
+        if (typeof outcome === "object") {
+          r.notice = outcome;
+          continue;
+        }
         if (outcome === "unknown") r.interrupted = true;
         const terminal = {
           completed: { type: "job_end" },
           cancelled: { type: "job_cancelled" },
           stopped: { type: "job_stopped" },
           failed: { type: "job_error", error: "Automation execution failed" },
-          unknown: {
-            type: "job_error",
-            error: "Automation Host stopped before recording the outcome",
-          },
+          unknown: UNKNOWN,
         } as const;
         r.notice = { ...r.notice, triggerId: r.id, ...terminal[outcome] };
-        changed = true;
       }
       return {
         ...(changed && { value: rows }),
         result: rows.filter((row) => row.state === "pending"),
       };
     });
-    // A job may owe several notices: a missed occurrence beside an interrupted
-    // run must not hide that the interruption stops the job.
-    const settled = receipts.filter((row) => row.once || row.interrupted);
-    if (settled.length)
-      this.store.mutate((jobs) => {
-        const pending = new Map(settled.map((row) => [row.notice.job.id, row]));
-        return {
-          jobs: jobs
-            .filter((job) => {
-              const row = pending.get(job.id);
-              return !row?.once || row.notice.job.createdAt !== job.createdAt;
-            })
-            .map((job) => {
-              const row = pending.get(job.id);
-              if (row?.notice.job.createdAt !== job.createdAt || row.interrupted !== true)
-                return job;
-              return {
-                ...job,
-                enabled: false,
-                disabledReason: row.notice.error,
-                lastExecution: {
-                  id: row.id,
-                  status: "interrupted",
-                  startedAt: row.startedAt,
-                  finishedAt: Math.max(Date.now(), row.startedAt),
-                  detail: row.notice.error,
-                },
-              };
-            }),
-          result: null,
-        };
-      });
+    const settled = new Map<string, Receipt>();
+    for (const row of receipts) {
+      // A job may owe several notices. Its last run decides: a missed occurrence beside
+      // an interrupted run must not hide that the interruption stops the job. Any other
+      // one-shot was stopped by the scheduler before its outcome was recorded.
+      if (row.notice.type === "job_missed") continue;
+      if (row.interrupted || completedOnce(row)) settled.set(row.notice.job.id, row);
+      else settled.delete(row.notice.job.id);
+    }
+    if (settled.size)
+      this.store.mutate((jobs) => ({
+        jobs: jobs.flatMap((job) => {
+          const row = settled.get(job.id);
+          if (row?.notice.job.createdAt !== job.createdAt) return [job];
+          if (!row.interrupted) return [];
+          return [
+            {
+              ...job,
+              enabled: false,
+              disabledReason: row.notice.error,
+              lastExecution: {
+                id: row.id,
+                status: "interrupted" as const,
+                startedAt: row.startedAt,
+                finishedAt: Math.max(Date.now(), row.startedAt),
+                detail: row.notice.error,
+              },
+            },
+          ];
+        }),
+        result: null,
+      }));
     return receipts;
   }
   acknowledge(id: string): void {
@@ -213,7 +231,7 @@ export class CronExecutionReceipts {
     }));
     if (!receipt) return;
     // A crash between delivery and the scheduler's own finally must not re-arm an absolute one-shot.
-    if (receipt.once)
+    if (completedOnce(receipt))
       this.store.mutate((jobs) => ({
         jobs: jobs.filter(
           (job) =>

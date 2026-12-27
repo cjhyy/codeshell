@@ -9,9 +9,10 @@ import {
   realpathSync,
   renameSync,
   unlinkSync,
-  writeFileSync,
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { processMarkStatus } from "../utils/process-identity.js";
+import { readProcessMarker, writeProcessMarker } from "../utils/process-marker.js";
 import { acquireLockOnPath } from "../utils/file-mutex.js";
 import { sqliteDriver, type StorageDatabase } from "./driver.js";
 import { migrate, UnrecognizedStorageSchema } from "./schema.js";
@@ -52,14 +53,15 @@ function checkHeader(file: string): void {
  * A dead process's lease can be reclaimed without touching any live handle. */
 function hasLiveHandles(leases: string): boolean {
   for (const name of readdirSync(leases)) {
+    const lease = join(leases, name);
     const pid = Number(name.split(".")[0]);
     if (!Number.isSafeInteger(pid) || pid <= 0) return true;
     try {
-      process.kill(pid, 0);
-      return true;
+      if (processMarkStatus(readProcessMarker(lease, pid)) !== "dead") return true;
+      unlinkSync(lease);
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ESRCH") return true;
-      unlinkSync(join(leases, name));
+      // Its owner closed the database and took the lease back meanwhile.
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
   }
   return false;
@@ -141,7 +143,7 @@ export function openWriter(sessionsRoot: string, token: string) {
       db = initialize();
     }
     try {
-      writeFileSync(lease, "", { flag: "wx", mode: 0o600 });
+      writeProcessMarker(lease);
     } catch (error) {
       db.close();
       throw error;

@@ -39,7 +39,7 @@ test("admission re-reads exact authority and leaves stale runs unclaimed", () =>
   scheduler.loadJobs();
   expect(scheduler.runNow(job.id)).toBe(true);
 });
-test("partial history and non-private files fail before the executor starts", () => {
+test("unreadable history and non-private files fail before the executor starts", () => {
   const job = scheduler.create("inspect", "1h", "report");
   const path = journal(job.id);
   const untouched = join(directory, "other-file");
@@ -48,10 +48,12 @@ test("partial history and non-private files fail before the executor starts", ()
   expect(scheduler.runNow(job.id)).toBe(false);
   expect(readFileSync(untouched, "utf8")).toBe("untouched");
   rmSync(path);
-  writeFileSync(path, '{"status":"started"');
-  expect(scheduler.runNow(job.id)).toBe(false);
-  expect(store.load()[0].runCount).toBe(0);
-  expect(readFileSync(path, "utf8")).toBe('{"status":"started"');
+  for (const history of ['{"status":"started"}\n', "\n", "x".repeat(5000)]) {
+    writeFileSync(path, history);
+    expect(scheduler.runNow(job.id)).toBe(false);
+    expect(store.load()[0].runCount).toBe(0);
+    expect(readFileSync(path, "utf8")).toBe(history);
+  }
 });
 test("a completed slot survives reopening and an active manual claim cannot be recovered", () => {
   const job = scheduler.create("inspect", "1h", "report");

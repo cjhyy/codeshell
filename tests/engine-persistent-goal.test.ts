@@ -109,6 +109,24 @@ describe("persistent goal lifecycle", () => {
     backgroundJobRegistry.start("finite-persistent-goal", sid, "finite test work");
   }
 
+  it("a host message runs one turn without answering a parked user question", async () => {
+    await engine.run("Open the conversation", { sessionId: sid });
+    const manager = engine.getSessionManager();
+    const state = manager.readSessionState(sid)!;
+    const goal = { objective: "complete the work", goalId: "parked", revision: 1 };
+    expect(manager.saveActiveGoal(state, goal)).toBe(true);
+    expect(manager.markGoalWaiting(state, goal, "user")).toBe(true);
+    const parked = manager.readSessionState(sid)!.goalLifecycle;
+    judgeVerdict = "met";
+    const result = await engine.run("Scheduled check", { sessionId: sid, trigger: "host_message" });
+    expect(result.reason).toBe("completed");
+    expect(judgeCalls).toBe(0);
+    expect(manager.readSessionState(sid)!.goalLifecycle).toEqual(parked);
+    await engine.run("Here is the answer", { sessionId: sid, trigger: "user" });
+    expect(judgeCalls).toBeGreaterThan(0);
+    expect(activeGoal()).toBeUndefined();
+  });
+
   it("stores the goal on the session when a send sets one", async () => {
     waitOnFiniteBackgroundWork();
     await engine.run("做第一步", { sessionId: sid, goal: "完成全部任务" });

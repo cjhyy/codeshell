@@ -59,7 +59,7 @@ export interface AutomationSummary {
    * missing key.
    */
   lastRunId: string | null;
-  /** True = one-shot job: runs once then auto-deletes (CronCreate once:true). */
+  /** True = one-shot job: gone once a run completed, else kept disabled (CronCreate once:true). */
   once: boolean;
   /** Bound conversation to continue on fire (CronCreate resumeSessionId); null = fresh session. */
   resumeSessionId: string | null;

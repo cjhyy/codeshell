@@ -26,7 +26,7 @@ export function mimiWindowIpc(
   ipc: Pick<IpcMain, "handle" | "removeHandler">,
   windows: () => BrowserWindow[],
   documentSignal: (event: IpcMainInvokeEvent) => AbortSignal,
-  ready: Promise<void>,
+  ready: Promise<void> | (() => Promise<void>),
 ): PetIpcMainLike {
   return {
     handle(channel, listener) {
@@ -34,7 +34,7 @@ export function mimiWindowIpc(
         const belongs = () => windows().some((window) => window.webContents === event.sender);
         if (!belongs()) throw Error("Mimi requires a workbench or companion window");
         const signal = documentSignal(event);
-        await ready;
+        await (typeof ready === "function" ? ready() : ready);
         signal.throwIfAborted();
         if (!belongs()) throw Error("Mimi window is no longer available");
         return listener(event, ...args);
