@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import { ChevronDown, LoaderCircle, SquareTerminal } from "lucide-react";
 import {
   DropdownMenu,
@@ -33,7 +33,13 @@ export function PanelTerminalMenu({
   const { t } = useT();
   const catalog = usePanelCatalogState();
   const trigger = useRef<HTMLButtonElement>(null);
-  const choosing = useRef(false);
+  const selection = useRef<(() => void) | null>(null);
+  useLayoutEffect(
+    () => () => {
+      selection.current = null;
+    },
+    [project],
+  );
   useEffect(() => {
     if (launch === "failed") trigger.current?.focus();
   }, [launch]);
@@ -57,7 +63,7 @@ export function PanelTerminalMenu({
     <DropdownMenu
       onOpenChange={(open) => {
         if (!open) return;
-        choosing.current = false;
+        selection.current = null;
         catalog.refresh();
       }}
     >
@@ -80,9 +86,16 @@ export function PanelTerminalMenu({
         alignOffset={-24}
         className="max-h-[min(var(--radix-dropdown-menu-content-available-height),40rem)] w-[min(18rem,calc(100vw-2rem))]"
         onCloseAutoFocus={(event) => {
-          // The first input belongs to xterm, even if the switch or launch
-          // resolved before the menu finished its close animation.
-          if (choosing.current) event.preventDefault();
+          // A second console inserts a new row above the pointer. Wait until
+          // the popup releases focus before moving those rows so the closing
+          // menu cannot take keyboard input back from xterm.
+          const select = selection.current;
+          selection.current = null;
+          if (!select) return;
+          event.preventDefault();
+          const button = trigger.current;
+          if (button?.isConnected && !button.closest("[hidden],[inert],[data-panel-active=false]"))
+            select();
         }}
       >
         {otherTabs.length > 0 && (
@@ -95,8 +108,7 @@ export function PanelTerminalMenu({
                 key={tab.id}
                 textValue={tab.title}
                 onSelect={() => {
-                  choosing.current = true;
-                  onSwitch(tab.id);
+                  selection.current = () => onSwitch(tab.id);
                 }}
               >
                 <tab.icon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
@@ -121,8 +133,7 @@ export function PanelTerminalMenu({
             <DropdownMenuItem
               key={choice.appId}
               onSelect={() => {
-                choosing.current = true;
-                onCreate(choice);
+                selection.current = () => onCreate(choice);
               }}
             >
               <choice.icon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />

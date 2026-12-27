@@ -379,6 +379,12 @@ async function checkTerminalTabs() {
     await panel.getByRole("tab", { name: "build", exact: true }).click();
     await menu.click();
     await page.getByRole("menuitem", { name: /Data workspace.*Tab 3/ }).click();
+    await page.getByRole("menu").waitFor({ state: "hidden" });
+    await page.waitForFunction(
+      () =>
+        document.querySelector('[role="tab"][aria-selected="true"][id^="terminal-sub-"]')
+          ?.textContent === "Data workspace",
+    );
     await settle();
     assert.equal(await active.getAttribute("aria-selected"), "true");
     assert.equal(await page.evaluate(() => window.terminalRequests.length), 5);
@@ -429,10 +435,21 @@ async function checkTerminalTabs() {
   await page.keyboard.type("x");
   await page.waitForFunction(() => window.ptyWrites.at(-1)?.[1] === "x");
   assert.deepEqual(await page.evaluate(() => window.ptyWrites.at(-1)), [request.sessionId, "x"]);
+  // Rebuilding the menu after a fast second launch must not steal focus.
+  await launch();
+  await page.waitForFunction(() => window.terminalRequests.length === 9);
+  await page.getByRole("menu").waitFor({ state: "hidden" });
+  await settle();
+  await page.keyboard.type("z");
+  await page.waitForFunction(() => window.ptyWrites.at(-1)?.[1] === "z");
+  const secondConsole = await page.evaluate(() => window.terminalRequests.at(-1).sessionId);
+  assert.notEqual(secondConsole, request.sessionId);
+  assert.deepEqual(await page.evaluate(() => window.ptyWrites.at(-1)), [secondConsole, "z"]);
   await page.evaluate(() => {
     window.holdConsole = true;
   });
-  await launch();
+  await menu.click();
+  await page.getByRole("menuitem", { name: /Data workspace.*fixture-data/ }).click();
   await page.waitForFunction(() => !!window.releaseConsole);
   await page.evaluate(() => {
     window.renderFixture({
