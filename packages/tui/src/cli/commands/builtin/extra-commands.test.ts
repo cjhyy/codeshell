@@ -19,6 +19,10 @@ import {
   invalidateSkillCache,
   previewLocalPanelApp,
 } from "@cjhyy/code-shell-core";
+import {
+  FixtureMarketplace,
+  writeVersionedPlugin,
+} from "../../../../../core/tests/plugin-marketplace.fixture.js";
 import type { CommandContext } from "../registry.js";
 import { clearAuthSettingsFile, extraCommands, loginConfigureParams } from "./extra-commands.js";
 
@@ -92,6 +96,39 @@ describe("/skills", () => {
       rmSync(root, { recursive: true, force: true });
     }
   });
+});
+
+describe("/plugin", () => {
+  it("reloads the running session after a plugin was installed or removed", async () => {
+    const root = mkdtempSync(join(tmpdir(), "codeshell-tui-plugin-"));
+    const restoreHome = setTestHome(join(root, "home"));
+    try {
+      const market = new FixtureMarketplace(join(root, "market"));
+      writeVersionedPlugin(join(market.dir, "tool"), "1.0.0");
+      await market.publish({ tool: "./tool" });
+      const statuses: string[] = [];
+      const ctx = {
+        cwd: root,
+        sessionId: "session",
+        addStatus: (message: string) => statuses.push(message),
+        client: { configure: async (params: object) => statuses.push(JSON.stringify(params)) },
+      } as unknown as CommandContext;
+      const command = extraCommands.find((item) => item.name === "/plugin")!;
+      const reload = JSON.stringify({ sessionId: "session", reloadSettings: true });
+
+      await command.execute("install tool@shop", ctx);
+      expect(statuses).toEqual([reload, expect.stringContaining("Installed tool@shop")]);
+      statuses.length = 0;
+      await command.execute("uninstall tool@shop", ctx);
+      expect(statuses).toEqual([reload, expect.stringContaining("Uninstalled tool@shop")]);
+      statuses.length = 0;
+      await command.execute("uninstall tool@shop", ctx);
+      expect(statuses).toEqual(["tool@shop was not installed"]);
+    } finally {
+      restoreHome();
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 60_000);
 });
 
 describe("/login", () => {

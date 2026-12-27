@@ -110,6 +110,14 @@ describe("Engine no-repo whitelist (default-all-off + opt-in)", () => {
     expect(ctx.disabledPlugins).toEqual(["superpowers"]);
   });
 
+  it("no-repo + unreadable registry → installed plugins stay disabled", () => {
+    installPlugin("superpowers", "market", "brainstorming");
+    const engine = new Engine({ llm: baseLlm, cwd: noRepo });
+    writeFileSync(join(home, ".code-shell", "plugins", "installed_plugins.json"), "{");
+
+    expect(engine.buildToolContext().disabledPlugins).toEqual(["superpowers"]);
+  });
+
   it("no-repo + skill override 'on' → only that skill survives", () => {
     installUserSkill("alpha");
     installUserSkill("beta");

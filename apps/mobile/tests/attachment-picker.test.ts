@@ -88,12 +88,6 @@ mock.module("expo-file-system", () => ({
     },
   },
 }));
-mock.module("expo-crypto", () => ({
-  randomUUID: () => "fixture-id",
-  CryptoDigestAlgorithm: { SHA256: "SHA-256" },
-  digest: async (_: string, bytes: ArrayBuffer) =>
-    new Uint8Array(createHash("sha256").update(new Uint8Array(bytes)).digest()).buffer,
-}));
 mock.module("expo-document-picker", () => ({
   getDocumentAsync: async () => ({ assets: [asset] }),
 }));

@@ -432,6 +432,25 @@ test("session creation accepts bounded optional client correlation without chang
   expect(parseMobileClientEvent({ type: "session.create" })).toEqual({ type: "session.create" });
 });
 
+test("a replaced Session names its unanswered inputs by complete keys, up to a limit", () => {
+  const event = { type: "session.create", projectId: null };
+  const key = { hostId: "h", projectId: "p", sessionId: "s", operationId: "o", inputId: "i" };
+  expect(parseMobileClientEvent({ ...event, unanswered: [key] })).toEqual({
+    ...event,
+    unanswered: [key],
+  });
+  const { inputId: _, ...incomplete } = key;
+  for (const unanswered of [
+    null,
+    key,
+    [null],
+    [incomplete],
+    [{ ...key, x: 1 }],
+    Array(129).fill(key),
+  ])
+    expect(parseMobileClientEvent({ ...event, unanswered })).toBeUndefined();
+});
+
 test("creation and sends carry only valid optional permission intent while preserving legacy requests", () => {
   for (const event of [{ type: "session.create" }, { type: "chat.send", text: "fixture" }]) {
     expect(parseMobileClientEvent(event)).toEqual(event);
