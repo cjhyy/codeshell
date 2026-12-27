@@ -12,7 +12,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { dirname } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import { acquireFileLock } from "@cjhyy/code-shell-core/internal";
 import type { TrustedDevice, TrustedDevicePublic } from "./types.js";
@@ -43,18 +43,34 @@ export class TrustedDeviceStore {
   private readonly ephemeral = new Map<string, { device: TrustedDevice; expiresAt: number }>();
   /** Account identities ended on purpose. Unlike an expired one, none is ever issued again. */
   private readonly endedEphemeral = new Set<string>();
+  /** The authorization behind each account identity of this run, also after its grant ran out. */
+  private readonly authorizations = new Map<string, { id: string; device: TrustedDevice }>();
+  /**
+   * Refused by this run while the files do not say so yet: paired devices by id, account phones
+   * by authorization. They stay listed as revoked, so that saving can be tried again.
+   */
+  private readonly unsavedRows = new Map<string, { revokedAt: number; remove: boolean }>();
+  private readonly unsavedAuthorizations = new Map<string, TrustedDevice>();
+  private readonly removedAuthorizationsPath: string;
 
   private pushSnapshot?: {
     version: string;
     recipients: ReadonlyMap<string, NonNullable<TrustedDevice["pushSubscription"]>>;
   };
-  constructor(private readonly filePath: string) {}
+  constructor(private readonly filePath: string) {
+    this.removedAuthorizationsPath = join(
+      dirname(filePath),
+      `${basename(filePath, ".json")}.removed-authorizations.json`,
+    );
+  }
 
   addEphemeralDevice(input: {
     id: string;
     name: string;
     secretHash: string;
     expiresAt: number;
+    /** The account authorization behind it, which revoking or removing the device refuses. */
+    authorizationId?: string;
   }): TrustedDevicePublic {
     const name = normalizeDeviceName(input.name);
     if (
@@ -77,6 +93,8 @@ export class TrustedDeviceStore {
       createdAt: Date.now(),
     };
     this.ephemeral.set(device.id, { device, expiresAt: input.expiresAt });
+    if (input.authorizationId)
+      this.authorizations.set(device.id, { id: input.authorizationId, device });
     return this.toPublic(device);
   }
 
@@ -124,6 +142,17 @@ export class TrustedDeviceStore {
     return this.endedEphemeral.has(id);
   }
 
+  /**
+   * Whether the phone with this account authorization was deleted here. The relay does not
+   * know and keeps vouching for it. Throws when the list cannot be read.
+   */
+  isAuthorizationRemoved(authorizationId: string): boolean {
+    return (
+      this.unsavedAuthorizations.has(authorizationId) ||
+      this.readRemovedAuthorizations().includes(authorizationId)
+    );
+  }
+
   addDevice(input: { name: string; secretHash: string }): TrustedDevicePublic {
     const name = normalizeDeviceName(input.name);
     if (!name) throw new Error("Invalid trusted device name");
@@ -165,12 +194,12 @@ export class TrustedDeviceStore {
   }
 
   pushEnabled(id: string): boolean {
-    return this.readAll().some((d) => d.id === id && !d.revokedAt && d.pushOptedIn === true);
+    return this.readRows().some((d) => d.id === id && !d.revokedAt && d.pushOptedIn === true);
   }
 
   /** The device's current notification address id, if it has one. */
   pushHandle(id: string): string | undefined {
-    const device = this.readAll().find((d) => d.id === id && !d.revokedAt);
+    const device = this.readRows().find((d) => d.id === id && !d.revokedAt);
     return typeof device?.pushSubscription?.handle === "string"
       ? device.pushSubscription.handle
       : undefined;
@@ -193,7 +222,8 @@ export class TrustedDeviceStore {
       if (!stat.isFile() || stat.size > BigInt(MAX_TRUSTED_DEVICE_FILE_BYTES))
         throw new Error("Trusted device store is corrupt");
       const version = [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join("/");
-      if (this.pushSnapshot?.version === version) return this.pushSnapshot.recipients;
+      if (this.pushSnapshot?.version === version)
+        return this.withoutRefused(this.pushSnapshot.recipients);
       const recipients = new Map<string, NonNullable<TrustedDevice["pushSubscription"]>>();
       for (const device of parseDevices(await fd.readFile("utf8"))) {
         const sub = device.pushSubscription;
@@ -208,10 +238,15 @@ export class TrustedDeviceStore {
           recipients.set(device.id, sub);
       }
       this.pushSnapshot = { version, recipients };
-      return recipients;
+      return this.withoutRefused(recipients);
     } finally {
       await fd.close();
     }
+  }
+
+  private withoutRefused<T>(recipients: ReadonlyMap<string, T>): ReadonlyMap<string, T> {
+    if (!this.unsavedRows.size) return recipients;
+    return new Map([...recipients].filter(([id]) => !this.unsavedRows.has(id)));
   }
 
   beginPushChange(id: string, disable: boolean, refresh = false): string | undefined {
@@ -257,9 +292,11 @@ export class TrustedDeviceStore {
 
   listDevices(): TrustedDevicePublic[] {
     this.pruneEphemeral();
-    return [...this.readAll(), ...[...this.ephemeral.values()].map((grant) => grant.device)].map(
-      (device) => this.toPublic(device),
-    );
+    return [
+      ...this.readRows(),
+      ...[...this.ephemeral.values()].map((grant) => grant.device),
+      ...this.unsavedAuthorizations.values(),
+    ].map((device) => this.toPublic(device));
   }
 
   authenticate(id: string, secretHash: string): TrustedDevicePublic | undefined {
@@ -276,41 +313,63 @@ export class TrustedDeviceStore {
       temporary.lastSeenAt = Date.now();
       return this.toPublic(temporary);
     }
-    return this.mutate((devices) => {
-      const device = devices.find(
-        (item) =>
-          item.id === id && !item.revokedAt && secretHashEquals(item.secretHash, secretHash),
-      );
-      if (!device) return { result: undefined, changed: false };
-      device.lastSeenAt = Date.now();
-      return { result: this.toPublic(device), changed: true };
-    });
+    const matches = (item: TrustedDevice) =>
+      item.id === id && !item.revokedAt && secretHashEquals(item.secretHash, secretHash);
+    const known = this.readRows().find(matches);
+    if (!known) return undefined;
+    const lastSeenAt = Date.now();
+    try {
+      return this.mutate((devices) => {
+        const device = devices.find(matches);
+        if (!device) return { result: undefined, changed: false };
+        device.lastSeenAt = lastSeenAt;
+        return { result: this.toPublic(device), changed: true };
+      });
+    } catch {
+      // The device is trusted whether or not the time of this visit can be saved.
+      return this.toPublic({ ...known, lastSeenAt });
+    }
   }
 
+  /**
+   * Refuse a device from now on without touching the disk: `revoke` and `remove` do this first
+   * and then save it. An account phone is refused by its authorization; verifying again gives
+   * it a new one.
+   */
+  refuse(id: string, remove = false): void {
+    if (!isBoundedOpaqueString(id, MAX_DEVICE_ID_LENGTH)) return;
+    const revokedAt = Date.now();
+    const authorization = this.authorizations.get(id);
+    if (authorization) {
+      if (!this.unsavedAuthorizations.has(authorization.id))
+        this.unsavedAuthorizations.set(authorization.id, { ...authorization.device, revokedAt });
+      for (const [device, { id: other }] of this.authorizations)
+        if (other === authorization.id) this.endEphemeralDevice(device);
+    } else if (this.ephemeral.has(id)) {
+      this.endEphemeralDevice(id);
+    } else {
+      const refused = this.unsavedRows.get(id);
+      this.unsavedRows.set(id, { revokedAt, ...refused, remove: remove || !!refused?.remove });
+    }
+  }
+
+  /** Throws when it cannot be saved. The device stays refused for the rest of this run. */
   revoke(id: string): boolean {
-    if (!isBoundedOpaqueString(id, MAX_DEVICE_ID_LENGTH)) return false;
-    if (this.ephemeral.has(id)) return this.endEphemeralDevice(id);
-    return this.mutate((devices) => {
-      const device = devices.find((item) => item.id === id && !item.revokedAt);
-      if (!device) return { result: false, changed: false };
-      delete device.pushSubscription;
-      delete device.pushRevision;
-      delete device.pushOptedIn;
-      device.revokedAt = Date.now();
-      return { result: true, changed: true };
-    });
+    return this.end(id, false);
   }
 
-  /** Hard-delete a device row entirely (no revoked zombie left behind). */
+  /** Hard-delete a device row entirely (no revoked zombie left behind). Throws like `revoke`. */
   remove(id: string): boolean {
+    return this.end(id, true);
+  }
+
+  private end(id: string, remove: boolean): boolean {
     if (!isBoundedOpaqueString(id, MAX_DEVICE_ID_LENGTH)) return false;
-    if (this.ephemeral.has(id)) return this.endEphemeralDevice(id);
-    return this.mutate((devices) => {
-      const index = devices.findIndex((item) => item.id === id);
-      if (index < 0) return { result: false, changed: false };
-      devices.splice(index, 1);
-      return { result: true, changed: true };
-    });
+    const account = this.ephemeral.has(id) || this.authorizations.has(id);
+    this.refuse(id, remove);
+    if (!account) return this.mutate((_, ended) => ({ result: ended.has(id), changed: false }));
+    this.saveRemovedAuthorizations();
+    return true;
   }
 
   /** Rename a device's display label. Rejects blank names and unknown ids. */
@@ -326,26 +385,85 @@ export class TrustedDeviceStore {
     });
   }
 
-  /** Serialize read-modify-write across desktop/server processes. */
-  private mutate<R>(mutation: (devices: TrustedDevice[]) => { result: R; changed: boolean }): R {
+  /**
+   * Serialize read-modify-write across desktop/server processes. Every save also writes what
+   * this run refused before and could not save; `ended` names the rows that changed.
+   */
+  private mutate<R>(
+    mutation: (
+      devices: TrustedDevice[],
+      ended: ReadonlySet<string>,
+    ) => { result: R; changed: boolean },
+  ): R {
     this.ensurePrivateParent();
     const release = acquireFileLock(this.filePath);
     try {
       // Crucially reload INSIDE the lock; atomic rename alone cannot prevent
       // two writers that both read revision N from losing one update.
       const devices = this.readAll();
-      const { result, changed } = mutation(devices);
-      if (changed) this.writeAll(devices);
+      const ended = this.endUnsavedRows(devices);
+      const { result, changed } = mutation(devices, ended);
+      if (changed || ended.size) this.writeFile(this.filePath, devices);
+      this.unsavedRows.clear();
       return result;
     } finally {
       release();
     }
   }
 
+  private endUnsavedRows(devices: TrustedDevice[]): Set<string> {
+    const ended = new Set<string>();
+    for (const [id, { revokedAt, remove }] of this.unsavedRows) {
+      const index = devices.findIndex((item) => item.id === id);
+      const device = devices[index];
+      if (!device || (device.revokedAt && !remove)) continue;
+      ended.add(id);
+      if (remove) devices.splice(index, 1);
+      else {
+        delete device.pushSubscription;
+        delete device.pushRevision;
+        delete device.pushOptedIn;
+        device.revokedAt = revokedAt;
+      }
+    }
+    return ended;
+  }
+
+  private saveRemovedAuthorizations(): void {
+    if (!this.unsavedAuthorizations.size) return;
+    this.ensurePrivateParent();
+    const release = acquireFileLock(this.filePath);
+    try {
+      const removed = [...this.readRemovedAuthorizations(), ...this.unsavedAuthorizations.keys()];
+      this.writeFile(this.removedAuthorizationsPath, [...new Set(removed)]);
+      this.unsavedAuthorizations.clear();
+    } finally {
+      release();
+    }
+  }
+
+  private readRemovedAuthorizations(): string[] {
+    const raw = this.readFile(this.removedAuthorizationsPath);
+    return raw === undefined ? [] : parseRemovedAuthorizations(raw);
+  }
+
+  /** The stored rows as this run sees them: one that it refuses is revoked, saved or not. */
+  private readRows(): TrustedDevice[] {
+    const devices = this.readAll();
+    for (const device of devices) device.revokedAt ??= this.unsavedRows.get(device.id)?.revokedAt;
+    return devices;
+  }
+
   private readAll(): TrustedDevice[] {
+    const raw = this.readFile(this.filePath);
+    return raw === undefined ? [] : parseDevices(raw);
+  }
+
+  /** `undefined` when there is no file yet. */
+  private readFile(path: string): string | undefined {
     let descriptor: number | undefined;
     try {
-      const pathInfo = lstatSync(this.filePath);
+      const pathInfo = lstatSync(path);
       if (
         pathInfo.isSymbolicLink() ||
         !pathInfo.isFile() ||
@@ -353,7 +471,7 @@ export class TrustedDeviceStore {
       ) {
         throw new Error("Trusted device store is corrupt");
       }
-      descriptor = openSync(this.filePath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+      descriptor = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
       const opened = fstatSync(descriptor);
       if (!opened.isFile() || opened.size > MAX_TRUSTED_DEVICE_FILE_BYTES) {
         throw new Error("Trusted device store is corrupt");
@@ -362,27 +480,27 @@ export class TrustedDeviceStore {
       if (descriptor !== undefined) {
         closeSync(descriptor);
       }
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
       if (error instanceof Error && error.message === "Trusted device store is corrupt") {
         throw error;
       }
       throw new Error("Trusted device store is corrupt", { cause: error });
     }
     try {
-      return parseDevices(readFileSync(descriptor, "utf8"));
+      return readFileSync(descriptor, "utf8");
     } finally {
       closeSync(descriptor);
     }
   }
 
-  private writeAll(devices: TrustedDevice[]): void {
+  private writeFile(path: string, value: unknown): void {
     this.ensurePrivateParent();
-    const serialized = JSON.stringify(devices, null, 2);
+    const serialized = JSON.stringify(value, null, 2);
     if (Buffer.byteLength(serialized, "utf8") > MAX_TRUSTED_DEVICE_FILE_BYTES) {
       throw new Error("Trusted device store is too large");
     }
     try {
-      const target = lstatSync(this.filePath);
+      const target = lstatSync(path);
       if (target.isSymbolicLink() || !target.isFile()) {
         throw new Error("Trusted device store is corrupt");
       }
@@ -391,16 +509,16 @@ export class TrustedDeviceStore {
     }
     // 0o600: devices.json holds each device's secretHash (its bearer credential).
     // Owner-only, same hardening as settings.json/credentials.json/cookie leases.
-    const tempPath = `${this.filePath}.${process.pid}.${randomUUID()}.tmp`;
+    const tempPath = `${path}.${process.pid}.${randomUUID()}.tmp`;
     try {
       writeFileSync(tempPath, serialized, {
         encoding: "utf-8",
         flag: "wx",
         mode: 0o600,
       });
-      renameSync(tempPath, this.filePath);
+      renameSync(tempPath, path);
       try {
-        chmodSync(this.filePath, 0o600);
+        chmodSync(path, 0o600);
       } catch {
         // Best effort: tighten an existing file on platforms that support it.
       }
@@ -458,6 +576,18 @@ function parseDevices(raw: string): TrustedDevice[] {
     if (ids.has(device.id)) throw new Error("Trusted device store is corrupt");
     ids.add(device.id);
   }
+  return parsed;
+}
+
+function parseRemovedAuthorizations(raw: string): string[] {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    throw new Error("Removed authorization list is corrupt", { cause: error });
+  }
+  if (!Array.isArray(parsed) || !parsed.every((id) => typeof id === "string"))
+    throw new Error("Removed authorization list is corrupt");
   return parsed;
 }
 

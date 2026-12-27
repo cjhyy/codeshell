@@ -61,7 +61,12 @@ export class SessionClient {
   private inputs = new Inputs(
     () => this.connection(),
     () => this.changed(),
-    (id) => this.revoke(id),
+    (id) => {
+      // The Host gives the same refusal for a new Session until it registers the first
+      // input. That one can be late, and there is no access yet that could be revoked.
+      const listed = [...this.directories].some((d) => d.project(id));
+      if (listed || this.sessions.has(id) || this.cache.has(id)) this.revoke(id);
+    },
   );
   private readonly quickChats = new QuickChatViews(
     this,

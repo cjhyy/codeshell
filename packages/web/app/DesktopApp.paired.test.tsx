@@ -4,7 +4,7 @@ import { ensureMiniDom, flushMicrotasks, renderHook } from "../src/test-utils/re
 import { useRemoteApp } from "../src/hooks/useRemoteApp.js";
 import { useDesktopController } from "./DesktopApp.js";
 import { unassignedSessionProject } from "@cjhyy/code-shell-core/session-v2";
-import { V3Host, v3HostId, v3Row } from "../src/test-utils/sessionV3Host.js";
+import { V3Host, v3HostId, v3Revoked, v3Row } from "../src/test-utils/sessionV3Host.js";
 
 // The real paired hook and Desktop controller over a scripted WebSocket.
 class FakeWebSocket {
@@ -112,7 +112,10 @@ async function pairedController(
       controller: useDesktopController(app, session, () => {}),
     };
   });
-  const online = async (prepare?: (host: V3Host) => void) => {
+  const online = async (
+    prepare?: (host: V3Host) => void,
+    capabilities: object = options.nativeModelSelection ? { nativeModelSelection: 1 } : {},
+  ) => {
     const ws = FakeWebSocket.instances.at(-1)!;
     const host = hostFor(ws, options.rows);
     prepare?.(host);
@@ -123,7 +126,7 @@ async function pairedController(
         device: { id: "device-1", name: "Phone" },
         sessionReadHostId: v3HostId,
         workAttachmentUploads: 1,
-        capabilities: options.nativeModelSelection ? { nativeModelSelection: 1 } : {},
+        capabilities,
       });
       await host.drain(settle);
     });
@@ -303,6 +306,80 @@ test("background activity before a new session is confirmed cannot take its draf
     await hook.unmount();
   }
 });
+
+test.each([
+  ["the computer has no record of it", () => v3Revoked()],
+  ["its outcome is unknown", (params: object) => ({ result: { ...params, status: "unknown" } })],
+])(
+  "a new session's lost first message can be sent from the page when %s",
+  async (_name, receipt) => {
+    const { hook, ws, online } = await pairedController();
+    const controller = () => hook.result.current.controller;
+    const created = (socket: FakeWebSocket, sessionId: string) =>
+      act(async () => {
+        socket.message({
+          type: "chat.accepted",
+          clientRequestId: socket.sent.findLast((frame) => frame.type === "session.create")!
+            .clientRequestId,
+          sessionId,
+          projectId: null,
+          cwd: null,
+        });
+        await hostOf(socket).drain(settle);
+      });
+    try {
+      await act(async () => {
+        controller().newSession();
+        await flushMicrotasks();
+      });
+      await created(ws, "first-session");
+      delete hostOf(ws).answers[submitMethod];
+      await act(async () => controller().setDraft("first message"));
+      await act(async () => {
+        expect(controller().send()).toBe(true);
+        await hostOf(ws).drain(settle);
+      });
+      const [first] = submits(ws);
+      await act(async () => {
+        ws.close();
+        window.dispatchEvent(new Event("online"));
+        await settle();
+      });
+      const next = await online((host) => (host.answers[receiptMethod] = receipt), {
+        sessionReplacement: 1,
+      });
+      const creations = () => next.sent.filter((frame) => frame.type === "session.create");
+      expect(controller().draft).toBe("first message");
+      if (!creations().length) {
+        expect(controller().error).toContain("可能会重复");
+        const picker = (controller().modelSelector as any).props;
+        expect(picker.disabled).toBe(false);
+        await act(async () => {
+          picker.onRetryCreation();
+          await hostOf(next).drain(settle);
+        });
+      }
+      expect(creations()).toHaveLength(1);
+      await created(next, "second-session");
+      expect([controller().activeId, controller().draft, controller().uncertain]).toEqual([
+        "second-session",
+        "first message",
+        false,
+      ]);
+      expect(submits(next)).toEqual([]);
+      await act(async () => {
+        expect(controller().send()).toBe(true);
+        await hostOf(next).drain(settle);
+      });
+      expect(submits(next).map(({ params }) => [params.sessionId, params.input.text])).toEqual([
+        ["second-session", "first message"],
+      ]);
+      expect(submits(next)[0]!.params.inputId).not.toBe(first!.params.inputId);
+    } finally {
+      await hook.unmount();
+    }
+  },
+);
 
 test("creating a session while offline changes nothing instead of losing the request", async () => {
   const { hook, ws, online } = await pairedController();

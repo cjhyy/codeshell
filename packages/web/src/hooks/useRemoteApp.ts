@@ -144,6 +144,9 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   const [writer, setWriter] = useState<WriterCheck>();
   const [turnQueueSupported, setTurnQueueSupported] = useState(false);
   const turnQueueSupportedRef = useRef(false);
+  const sessionReplacementRef = useRef(false);
+  /** Messages being sent, also while their files move to another connection. */
+  const sendsRef = useRef(0);
   const [turnQueues, setTurnQueues] = useState<TurnQueueStates>({});
   const turnQueuesRef = useRef<TurnQueueStates>(turnQueues);
   const queuedLocalMessagesRef = useRef(new QueuedLocalMessages());
@@ -619,6 +622,26 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     unsentCreatedSessionRef,
     sendRef,
   });
+  /** A new Session is usable on the connection that made it. A later one replaces it. */
+  const leaveUnusedSession = useCallback(() => {
+    const unused = unsentCreatedSessionRef.current;
+    if (!unused || sendsRef.current || unused.generation === connectionGenerationRef.current)
+      return;
+    unsentCreatedSessionRef.current = null;
+    if (boundSessionRef.current !== unused.sessionId || activeRoomIdRef.current) return;
+    // This proves neither that its first message did not arrive nor authority on the
+    // new socket. Keep the local content visible while both are settled.
+    replacementSourceRef.current = unused;
+    setEmptySessionReplacement({ fromSessionId: unused.sessionId, status: "pending" });
+    setLoadingKey("sessionHistory", false);
+  }, [replacementSourceRef, setEmptySessionReplacement, setLoadingKey, unsentCreatedSessionRef]);
+  /** The Host has a message of this Session, so it is no longer an unused one. */
+  const finishUnusedSession = useCallback(
+    (id?: string) => {
+      if (unsentCreatedSessionRef.current?.sessionId === id) unsentCreatedSessionRef.current = null;
+    },
+    [unsentCreatedSessionRef],
+  );
   /** The Host registered this created Session: read it under the root it was created in. */
   const observeOriginalRegistration = useCallback(
     (id: string) => {
@@ -823,19 +846,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       if (sessionReads.observe(event)) return;
       if (observePush(event)) return;
       if (terminal.accept(event)) return;
-      const unsent = unsentCreatedSessionRef.current;
-      if (
-        event.type === "auth.ok" &&
-        unsent &&
-        boundSessionRef.current === unsent.sessionId &&
-        !activeRoomIdRef.current
-      ) {
-        // This proves only an unused draft, not authority on the new socket.
-        // Keep its local content visible while normal creation obtains a new grant.
-        replacementSourceRef.current = unsent;
-        setEmptySessionReplacement({ fromSessionId: unsent.sessionId, status: "pending" });
-        setLoadingKey("sessionHistory", false);
-      }
+      if (event.type === "auth.ok") leaveUnusedSession();
       if (handleGoalConsent(event) || goalControls.handle(event)) return;
       const created = ccRoomCreate.handle(event);
       if (created && created !== true) {
@@ -846,7 +857,6 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       if (created && event.type !== "session-v2/rooms/list/ok") return;
       if (event.type === "auth.ok") {
         approvalBadges.connect(() => sessionReads.refreshCatalog());
-        unsentCreatedSessionRef.current = null;
         setComposerGeneration(event.capabilities?.composer === 1 ? generation : undefined);
         fileAttachmentsRef.current = event.capabilities?.fileAttachments === 1;
         largeUploadsRef.current = readLargeUploads(event.capabilities?.largeUploads);
@@ -855,6 +865,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
         setNativeModelSelection(nativeModelSelectionRef.current);
         ccRoomModelSelectionRef.current = event.capabilities?.ccRoomModelSelection === 1;
         setCcRoomModelSelection(ccRoomModelSelectionRef.current);
+        sessionReplacementRef.current = event.capabilities?.sessionReplacement === 1;
         turnQueueSupportedRef.current = event.capabilities?.turnQueue === 1;
         setTurnQueueSupported(turnQueueSupportedRef.current);
       }
@@ -919,6 +930,10 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
               if (root) sessionReads.pinDraftTarget(created, root);
               if (creation.replacesSessionId) {
                 replacementSourceRef.current = null;
+                for (const { inputId } of sessionReads.forgetSession(creation.replacesSessionId)) {
+                  uncertainMessageSessionsRef.current.delete(inputId);
+                  clearUncertain(inputId);
+                }
                 setEmptySessionReplacement({
                   fromSessionId: creation.replacesSessionId,
                   toSessionId: created,
@@ -1359,12 +1374,14 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       addApproval,
       approvalBadges,
       failSessionCreation,
+      leaveUnusedSession,
       observeOriginalRegistration,
       retireUnusedSession,
       beginSessionRead,
       sessionReads,
       clearApproval,
       clearLocalNotice,
+      clearUncertain,
       clearSessionUnread,
       handleGoalConsent,
       observeRoomAttention,
@@ -1564,6 +1581,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
 
   const retryEmptySessionReplacement = useCallback(async () => {
     const source = replacementSourceRef.current;
+    const warned = emptySessionReplacementRef.current?.unconfirmed;
     if (
       !source ||
       !socketOnlineRef.current ||
@@ -1576,8 +1594,8 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     const generation = connectionGenerationRef.current;
     const revision = conversationRevisionRef.current;
     // null: the reader's socket has not finished its handshake; its directory read retries.
-    const needsNew = await sessionReads
-      .needsNewSelection(source.sessionId, source.authority)
+    const found = await sessionReads
+      .unusedSession(source.sessionId, source.authority)
       .catch((error: unknown) => (error instanceof MobileInputNotSent ? null : undefined));
     if (
       replacementSourceRef.current !== source ||
@@ -1585,19 +1603,33 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       revision !== conversationRevisionRef.current ||
       pendingCreateRef.current ||
       !socketOnlineRef.current ||
-      needsNew === null
+      found === null
     )
       return;
-    if (!needsNew) {
-      if (needsNew === undefined) {
-        setEmptySessionReplacement({ fromSessionId: source.sessionId, status: "failed" });
-        notifyLocal(setNotice, "mobile.notice.replaceConnectionChanged");
-      } else observeOriginalRegistration(source.sessionId);
+    if (found === "registered") return observeOriginalRegistration(source.sessionId);
+    if (!found) {
+      setEmptySessionReplacement({ fromSessionId: source.sessionId, status: "failed" });
+      notifyLocal(setNotice, "mobile.notice.replaceConnectionChanged");
+      return;
+    }
+    // A message without a record can still come in over the old connection. Only the
+    // Host can shut that out. Otherwise creating the Session again is for the person.
+    const settled = !found.unknown && (!found.lost.length || sessionReplacementRef.current);
+    if (!settled && !warned) {
+      setEmptySessionReplacement({
+        fromSessionId: source.sessionId,
+        status: "failed",
+        unconfirmed: true,
+      });
+      notifyLocal(setNotice, "mobile.notice.firstMessageUnconfirmed");
       return;
     }
     const clientRequestId = newRequestId();
     const permissionMode = permissionModeRef.current;
-    const request = sessionCreateEvent(clientRequestId, source.target, permissionMode);
+    const request: MobileSessionCreateEvent = {
+      ...sessionCreateEvent(clientRequestId, source.target, permissionMode),
+      ...(settled && found.lost.length > 0 && { unanswered: found.lost }),
+    };
     pendingCreateRef.current = {
       clientRequestId,
       request,
@@ -1629,11 +1661,17 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   useEffect(() => {
     if (
       socket.status === "online" &&
-      emptySessionReplacementRef.current?.status === "pending" &&
+      emptySessionReplacement?.status === "pending" &&
       !pendingCreateRef.current
     )
       retryEmptySessionReplacement();
-  }, [socket.status, socket.connectionGeneration, workRead.sessions, retryEmptySessionReplacement]);
+  }, [
+    socket.status,
+    socket.connectionGeneration,
+    workRead.sessions,
+    emptySessionReplacement,
+    retryEmptySessionReplacement,
+  ]);
 
   useEffect(() => {
     if (socket.connectionGeneration !== connectionGenerationRef.current) return;
@@ -1766,6 +1804,8 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
         sessionReads.forgetInput(inputId);
         uncertainMessageSessionsRef.current.delete(inputId);
         if (receipt.status === "accepted") {
+          if (replacementSourceRef.current?.sessionId === id) observeOriginalRegistration(id);
+          else finishUnusedSession(id);
           clearUncertain(inputId);
           void sessionReads.refresh();
         }
@@ -1776,7 +1816,14 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
         return "unknown";
       }
     },
-    [probeRoom, sessionReads, setNotice, clearUncertain],
+    [
+      probeRoom,
+      sessionReads,
+      setNotice,
+      clearUncertain,
+      finishUnusedSession,
+      observeOriginalRegistration,
+    ],
   );
 
   const workId = !activeRoomId && workRead.selection?.phase === "ready" &&
@@ -1800,8 +1847,9 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   const workQueueRef = useRef(workQueue);
   workQueueRef.current = workQueue;
   const sendChat = useCallback<RemoteApp["sendChat"]>(
-    (input) =>
-      sendMobileInput(
+    (input) => {
+      sendsRef.current += 1;
+      return sendMobileInput(
         {
           current: () => ({
             roomId: activeRoomIdRef.current,
@@ -1821,10 +1869,8 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
             largeUploads: largeUploadsRef.current,
             mode: permissionModeRef.current,
           }),
-          finishCreation: () => {
-            unsentCreatedSessionRef.current = null;
-            replacementSourceRef.current = null;
-          },
+          finishCreation: finishUnusedSession,
+          clearUncertain,
           sessionPins: uncertainMessageSessionsRef.current,
           preparing: preparingRoomInputsRef.current,
           messages: preparedMessagesRef.current,
@@ -1851,6 +1897,8 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
         },
         input,
       ).finally(() => {
+        sendsRef.current -= 1;
+        leaveUnusedSession();
         if (
           input.goalInput &&
           input.expectedSessionId === boundSessionRef.current &&
@@ -1859,13 +1907,17 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
           goalControls.refresh();
           setComposerSync((n) => n + 1);
         }
-      }),
+      });
+    },
     [
       goalControls.refresh,
       beginMobileUpload,
       checkDelivery,
+      clearUncertain,
       composerGeneration,
       dispatchChat,
+      finishUnusedSession,
+      leaveUnusedSession,
       roomRecovery,
       sessionReads,
       setNotice,

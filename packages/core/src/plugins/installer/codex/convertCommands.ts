@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
-import { copyFile, mkdir, readdir, realpath, stat } from "node:fs/promises";
+import { mkdir, readdir, readFile, realpath, stat } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { writeStagedFile } from "../stagedTree.js";
 import { PluginInstallError } from "../types.js";
 
 /**
@@ -58,7 +59,7 @@ async function copyMdFiles(
     }
     const destination = join(destDir, dirent.name);
     if (resolve(source) !== resolve(destination)) {
-      await copyFile(source, destination);
+      await writeStagedFile(destDir, dirent.name, await readFile(source));
     }
     written.add(dirent.name);
   }

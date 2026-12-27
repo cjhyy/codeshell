@@ -1,4 +1,8 @@
 import { createHash } from "node:crypto";
+import { lstatSync } from "node:fs";
+import { join } from "node:path";
+import { sessionsRoot } from "@cjhyy/code-shell-core";
+import { assertDesktopSessionId } from "../session-validation.js";
 import {
   encodeSessionInputIntent,
   mobileInputAttachmentBatch,
@@ -137,6 +141,45 @@ export async function preparePhoneInputAttachments(
     };
   } finally {
     authority.release();
+  }
+}
+
+/**
+ * A phone replaces a new Session that never answered for its first message. The
+ * grant to write there ends first, so what the Host has on record is final:
+ * throws when one of these inputs arrived.
+ */
+export async function settleUnansweredInputs(
+  deps: {
+    endFresh(deviceId: string, sessionId: string): boolean;
+    lookup(
+      deviceId: string,
+      key: SessionInputKey,
+      lifetime: AbortSignal,
+    ): Promise<MobileSessionReadReply>;
+  },
+  deviceId: string,
+  inputs: readonly SessionInputKey[],
+): Promise<void> {
+  const arrived = () =>
+    new Error("第一条消息可能已经到达电脑，没有重新创建会话。请先在会话列表里查看。");
+  for (const { sessionId } of inputs) if (!deps.endFresh(deviceId, sessionId)) throw arrived();
+  const lifetime = AbortSignal.timeout(HOST_SETTLE_MS);
+  for (const key of inputs) {
+    const reply = await deps.lookup(deviceId, key, lifetime);
+    if ("error" in reply) {
+      // An unregistered Session has no read grant. Check for a record below.
+      if (reply.error.code === sessionAccessRevoked) continue;
+      throw new Error(reply.error.message);
+    }
+    const { status } = sessionV3["session-v2/sessions/getInputReceipt"].result.parse(reply.result);
+    if (status === "accepted" || status === "unknown") throw arrived();
+  }
+  // A damaged record can also return accessRevoked. Recheck every directory
+  // after the last asynchronous lookup, including those checked first.
+  for (const { sessionId } of inputs) {
+    assertDesktopSessionId(sessionId);
+    if (lstatSync(join(sessionsRoot(), sessionId), { throwIfNoEntry: false })) throw arrived();
   }
 }
 

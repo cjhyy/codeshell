@@ -416,6 +416,19 @@ export class MobileExternalRuntimeCommands {
     return true;
   }
 
+  /**
+   * A phone gives up its new Session. From here on nothing can be written there, also
+   * not by a connection of that phone that is still open. False if it was registered.
+   */
+  endFresh(device: string, sessionId: string): boolean {
+    if (this.deps.exists(sessionId)) return false;
+    if (this.heldFresh.get(sessionId)?.deviceId === device) this.heldFresh.delete(sessionId);
+    for (const [viewer, selection] of this.selections)
+      if (selection.sessionId === sessionId && selection.deviceId === device)
+        this.revoke(viewer, true);
+    return true;
+  }
+
   revoke(viewer: string, releaseRoute = false): void {
     const selected = this.selections.get(viewer);
     if (selected?.consent) this.publishGoalConsent(viewer, selected, undefined);

@@ -1,6 +1,7 @@
 // Bun shares the first module's exports across the mobile suite. Register the same
 // native primitives for picker, remembered computers and terminal in any test order.
 import { mock } from "bun:test";
+import { createHash } from "node:crypto";
 import React from "react";
 
 type Props = Record<string, any>;
@@ -81,4 +82,11 @@ mock.module("react-native", () => ({
   },
   StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
   Appearance: { getColorScheme: () => "dark" },
+}));
+mock.module("expo-crypto", () => ({
+  randomUUID: () => "fixture-id",
+  getRandomBytes: (length: number) => crypto.getRandomValues(new Uint8Array(length)),
+  CryptoDigestAlgorithm: { SHA256: "SHA-256" },
+  digest: async (_: string, bytes: ArrayBuffer) =>
+    new Uint8Array(createHash("sha256").update(new Uint8Array(bytes)).digest()).buffer,
 }));
