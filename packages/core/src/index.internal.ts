@@ -689,6 +689,7 @@ export {
   panelStartupApproval,
   panelWorkspaceIdentity,
   readPanelStartup,
+  readPanelStartupState,
   writePanelStartup,
   type PanelStartupSelection,
 } from "./panel-apps/console-startup.js";

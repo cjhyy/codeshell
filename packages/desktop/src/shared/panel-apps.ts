@@ -36,6 +36,8 @@ export interface PanelStartupTarget {
 }
 export interface PanelConsolePreference {
   revision: string;
+  /** Only a deliberate, revision-checked return to chat is possible. */
+  needsReset?: boolean;
   selection: { appId: string; version: string; current: boolean } | null;
 }
 export interface PanelConsolePreferenceChange {

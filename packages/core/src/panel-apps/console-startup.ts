@@ -36,15 +36,34 @@ function checkOwner(path: string, directory: boolean) {
 }
 
 export function readPanelStartup(workspace: string): PanelStartupSelection | undefined {
+  const state = readPanelStartupState(workspace);
+  if (state && "invalidRevision" in state) throw new Error("Invalid Panel startup preference.");
+  return state ?? undefined;
+}
+
+// Settings may clear a corrupt preference the user has seen. Treat neither
+// unreadable files nor unsafe ownership as recoverable settings.
+type StartupState = PanelStartupSelection | { invalidRevision: string } | null;
+
+function startupState(raw?: string): StartupState {
+  if (raw === undefined) return null;
+  try {
+    return parseSelection(raw) ?? null;
+  } catch {
+    return { invalidRevision: createHash("sha256").update(raw).digest("hex") };
+  }
+}
+
+export function readPanelStartupState(workspace: string): StartupState {
   const file = preferenceFile(workspace);
   try {
     checkOwner(dirname(file), true);
     checkOwner(file, false);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw error;
   }
-  return parseSelection(readBoundedJsonFile(file, limit));
+  return startupState(readBoundedJsonFile(file, limit));
 }
 
 function parseSelection(raw?: string): PanelStartupSelection | undefined {
@@ -67,15 +86,21 @@ function parseSelection(raw?: string): PanelStartupSelection | undefined {
 export function writePanelStartup(
   workspace: string,
   selection: PanelStartupSelection | null,
-  expected?: PanelStartupSelection | null,
+  expected?: StartupState,
 ) {
+  if (expected && "invalidRevision" in expected && selection !== null)
+    throw new Error("PANEL_STARTUP_INVALID");
   const file = preferenceFile(workspace);
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
   checkOwner(dirname(file), true);
-  mutateJsonFile(file, {
+  mutateJsonFile<StartupState>(file, {
     maxBytes: limit,
     mode: 0o600,
-    parse: (raw) => (expected === undefined ? null : (parseSelection(raw) ?? null)),
+    parse: (raw) => {
+      if (expected === undefined) return null;
+      if (raw !== undefined) checkOwner(file, false);
+      return startupState(raw);
+    },
     serialize: (value) => JSON.stringify(value && { format: 1, ...value }) + "\n",
     mutation: (current) => {
       if (expected !== undefined && JSON.stringify(current) !== JSON.stringify(expected))

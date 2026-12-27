@@ -8,7 +8,7 @@ import {
 import {
   panelStartupApproval,
   panelWorkspaceIdentity,
-  readPanelStartup,
+  readPanelStartupState,
   writePanelStartup,
   type PanelStartupSelection,
 } from "@cjhyy/code-shell-core/internal";
@@ -42,11 +42,11 @@ export async function panelConsolePreference(
       throw new Error("PANEL_STARTUP_UNAUTHORIZED");
   };
   authorize();
-  const revision = (value: PanelStartupSelection | null) =>
+  const revision = (value: ReturnType<typeof readPanelStartupState>) =>
     createHash("sha256")
       .update(JSON.stringify([workspace, root, identity, value]))
       .digest("hex");
-  const previous = readPanelStartup(workspace) ?? null;
+  const previous = readPanelStartupState(workspace);
   if (change !== undefined && (!change || change.expectedRevision !== revision(previous)))
     throw new Error("PANEL_STARTUP_CONFLICT");
 
@@ -77,11 +77,13 @@ export async function panelConsolePreference(
     };
   }
 
-  let next = previous;
+  const damaged = previous !== null && "invalidRevision" in previous;
+  let next = damaged ? null : previous;
   let current = false;
   if (change) {
     if (change.selection === null) next = null;
     else {
+      if (damaged) throw new Error("PANEL_STARTUP_INVALID");
       const target = change.selection;
       if (
         !target ||
@@ -93,7 +95,7 @@ export async function panelConsolePreference(
       next = await selection(target.appId, target.packageDigest);
       current = true;
     }
-  } else if (previous) {
+  } else if (previous && !damaged) {
     const checked = await selection(previous.appId).catch(() => null);
     current = checked?.approval === previous.approval && checked.version === previous.version;
   }
@@ -107,10 +109,11 @@ export async function panelConsolePreference(
     throw new Error("PANEL_STARTUP_CONFLICT");
   authorize(change ? next?.appId : undefined);
   if (change) writePanelStartup(workspace, next, previous);
-  else if (revision(readPanelStartup(workspace) ?? null) !== revision(previous))
+  else if (revision(readPanelStartupState(workspace)) !== revision(previous))
     throw new Error("PANEL_STARTUP_CONFLICT");
   return {
-    revision: revision(next),
+    revision: revision(change ? next : previous),
+    ...(!change && damaged ? { needsReset: true } : {}),
     selection: next && { appId: next.appId, version: next.version, current },
   };
 }

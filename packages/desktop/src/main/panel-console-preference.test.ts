@@ -1,5 +1,14 @@
 import { expect, test } from "bun:test";
-import { mkdir, mkdtemp, realpath, rename, rm, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  realpath,
+  rename,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { installReviewedLocalPanelApp, previewLocalPanelApp } from "@cjhyy/code-shell-core";
@@ -112,6 +121,42 @@ test("only the approved project version can become a terminal default, with no c
     await expect(save(updated.revision, second)).rejects.toThrow("CONFLICT");
     bound = false;
     expect((await save(replaced.revision, null)).selection).toBeNull();
+    bound = true;
+    const directory = join(home, ".code-shell", "panel-console-startup");
+    const file = join(
+      directory,
+      (await readdir(directory)).find((name) => name.endsWith(".json"))!,
+    );
+    const broken = '{"PRIVATE_MARKER":';
+    await writeFile(file, broken);
+    const repair = await read();
+    expect(repair.needsReset).toBe(true);
+    expect(repair.selection).toBeNull();
+    expect(JSON.stringify(repair)).not.toContain("PRIVATE_MARKER");
+    expect(() => readPanelStartup(cwd)).toThrow("Invalid Panel startup preference");
+    await expect(save(repair.revision, second)).rejects.toThrow("INVALID");
+    expect(await readFile(file, "utf8")).toBe(broken);
+    await writeFile(file, '{"format":9}');
+    await expect(save(repair.revision, null)).rejects.toThrow("CONFLICT");
+    const changed = await read();
+    expect(changed.needsReset).toBe(true);
+    beforeRead = () => {
+      if (++reads === 2) writePanelStartup(cwd, null);
+    };
+    reads = 0;
+    await expect(save(changed.revision, null)).rejects.toThrow("CONFLICT");
+    beforeRead = undefined;
+    await writeFile(file, broken);
+    trust = false;
+    await expect(save(repair.revision, null)).rejects.toThrow("UNAUTHORIZED");
+    trust = true;
+    const recovered = await save(repair.revision, null);
+    expect(recovered.needsReset).toBeUndefined();
+    expect(recovered.selection).toBeNull();
+    expect(readPanelStartup(cwd)).toBeUndefined();
+    await writeFile(file, "X".repeat(2049));
+    await expect(read()).rejects.toThrow();
+    expect((await readFile(file)).length).toBe(2049);
   } finally {
     if (originalHome === undefined) delete process.env.HOME;
     else process.env.HOME = originalHome;

@@ -155,6 +155,11 @@ function ConsoleSelection({ projectPath, choices }: Props) {
       </p>
       {state && (
         <>
+          {state.needsReset && (
+            <p role="alert" className="mt-2 text-destructive">
+              {t("panels.launcher.consoleDefault.damaged")}
+            </p>
+          )}
           {saved && !current && (
             <p role="status" className="mt-2 break-all">
               {t("panels.launcher.consoleDefault.review", {
@@ -162,7 +167,7 @@ function ConsoleSelection({ projectPath, choices }: Props) {
               })}
             </p>
           )}
-          {choices.length === 0 && saved && (
+          {(state.needsReset || (choices.length === 0 && saved)) && (
             <Button
               type="button"
               className="mt-3"
@@ -173,7 +178,7 @@ function ConsoleSelection({ projectPath, choices }: Props) {
               {t("panels.launcher.consoleDefault.reset")}
             </Button>
           )}
-          {choices.length > 0 && (
+          {choices.length > 0 && !state.needsReset && (
             <div className="mt-3 flex min-w-0 flex-wrap items-center gap-2">
               <SimpleSelect
                 ariaLabel={t("panels.launcher.consoleDefault.title")}

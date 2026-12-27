@@ -9,7 +9,7 @@
  */
 /* global document, window */
 import { execFileSync } from "node:child_process";
-import { mkdir, writeFile, realpath } from "node:fs/promises";
+import { mkdir, readdir, writeFile, realpath } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { PanelRuntimeServices } from "@cjhyy/code-shell-server/panels";
@@ -795,6 +795,25 @@ try {
     await launcher.getByRole("button", { name: /刷新终端启动页|Refresh terminal startup/ }).click();
     await terminal.getByText(/普通聊天|Chat \(default\)/).waitFor();
     assert(!(await readPreference()).selection, "CLI reset did not reach Desktop");
+    const directory = join(isolated.codeShellHome, "panel-console-startup");
+    const preferences = (await readdir(directory)).filter((name) => name.endsWith(".json"));
+    assert(preferences.length === 1, "expected one startup setting in the disposable fixture");
+    await writeFile(join(directory, preferences[0]), '{"PRIVATE_MARKER":');
+    await launcher.getByRole("button", { name: /刷新终端启动页|Refresh terminal startup/ }).click();
+    const reset = launcher.getByRole("button", { name: /恢复普通聊天|Restore normal chat/ });
+    await reset.waitFor({ timeout: 5000 });
+    assert(JSON.parse(startup("--json")).state === "invalid", "read repaired the setting");
+    const invalid = await readPreference();
+    assert(
+      invalid.needsReset &&
+        !invalid.selection &&
+        !JSON.stringify(invalid).includes("PRIVATE_MARKER"),
+      "invalid preference crossed the bridge",
+    );
+    await reset.click();
+    await terminal.getByText(/普通聊天|Chat \(default\)/).waitFor();
+    assert(JSON.parse(startup("--json")).state === "off", "Desktop reset did not reach CLI");
+    console.log("PASS damaged terminal preference: no launch, manual reset, CLI sees chat");
   }
   // The launcher survives a round trip through the command palette. Return
   // to the compact list so the next toggle is tested there.

@@ -757,6 +757,20 @@ try {
           await launcher
             .getByRole("button", { name: /刷新终端启动页|Refresh terminal startup/ })
             .click();
+          await page.evaluate(() => {
+            window.pref = { revision: "damaged", selection: null, needsReset: true };
+            window.dispatchEvent(new window.Event("focus"));
+          });
+          const reset = launcher.getByRole("button", { name: /恢复普通聊天|Restore normal chat/ });
+          await reset.waitFor();
+          assert.equal(await terminal.count(), 0);
+          assert.equal(await page.evaluate(() => window.prefWrites.length), 1);
+          await reset.click();
+          await terminal.waitFor();
+          assert.deepEqual(await page.evaluate(() => window.prefWrites.at(-1)), {
+            cwd: "/fixture/local",
+            change: { expectedRevision: "damaged", selection: null },
+          });
           await search.fill("fixture-data");
           await search.press("Enter");
           await settle();
