@@ -218,6 +218,8 @@ export function createHubSessionInput(
     directoryChanged(ids: string[]) {
       void connectDirectory?.refresh(ids).catch(() => {});
     },
+    /** A Stop for this Session: its waiting messages stay until someone resumes them. */
+    holdQueue: async (sessionId: string) => connectDirectory?.holdQueue(sessionId),
     archiveState: (sessionId: string) => directory.archiveState(sessionId),
     archive(sessionId: string, archived: boolean) {
       if (!current()) throw Error("Workspace changed");

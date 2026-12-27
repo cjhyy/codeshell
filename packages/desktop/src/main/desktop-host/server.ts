@@ -248,6 +248,7 @@ export class DesktopHostServer {
         typeof import("./session-v2-methods.js").sessionV2Methods
       >["withQuickChatAccess"];
       liveSource?: SessionLiveSource;
+      observeOutput?(sessionId: string, event: unknown): void;
       desktopLiveRead?(
         ctx: HostRequestContext,
         params: LiveParams,
@@ -287,6 +288,7 @@ export class DesktopHostServer {
   notifyOutput({ origin, envelope, requestId }: OutputPublication): void {
     this.runtime.finish(envelope.sessionId, envelope.event);
     this.sessionV2?.liveSource?.publish(envelope.sessionId, envelope.event);
+    this.sessionV2?.observeOutput?.(envelope.sessionId, envelope.event);
     const run =
       origin === "worker" && typeof requestId === "string"
         ? this.mobileRuns.get(requestId)

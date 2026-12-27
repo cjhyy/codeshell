@@ -1,4 +1,5 @@
 import { withQuickChat, type QuickChatEndpoints, type QuickChatOperation } from "./quick-chat-views.js";
+import type { StreamEvent } from "@cjhyy/code-shell-core";
 import type { QuickChatGrant } from "@cjhyy/code-shell-host/session-v2";
 import { externalPromptsReady } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { desktopDirectoryAuthority, type DesktopDirectory } from "./session-directory.js";
@@ -170,6 +171,10 @@ function producerAnswered(error: unknown): boolean {
   return data?.delivery !== "unknown";
 }
 
+function queueUnavailable(error: unknown) {
+  console.warn("[Session queue] Host change failed", error);
+}
+
 export function sessionV2Methods(
   storage: SessionV2Storage,
   projects: (ctx: HostRequestContext, projectId?: string) => Promise<readonly ProjectGrant[]>,
@@ -189,7 +194,9 @@ export function sessionV2Methods(
   ) => Promise<unknown>,
   directory?: DesktopDirectory,
   /** One order per Session for what the window and the phone send to it. */
-  commands = new SessionCommandQueue(),
+  commands = new SessionCommandQueue((id) => {
+    void directory?.service.decideQueue(id, "hold").catch(queueUnavailable);
+  }),
 ) {
   const handlers = new Map<
     string,
@@ -1197,6 +1204,14 @@ export function sessionV2Methods(
   return {
     initialize,
     liveSource,
+    /** Published output. What its run never read goes back even if no window is left. */
+    observeOutput(sessionId: string, event: unknown) {
+      const { type, items } = (event ?? {}) as Partial<
+        Extract<StreamEvent, { type: "steer_undelivered" }>
+      >;
+      if (type === "steer_undelivered" && items)
+        void directory?.service.decideQueue(sessionId, { unread: items }).catch(queueUnavailable);
+    },
     liveRead,
     desktopLiveRead: (ctx: HostRequestContext, params: LiveParams, refresh: boolean) =>
       liveRead({ ...desktopHistoryAuthority(ctx), version: 3 }, params, refresh),

@@ -58,8 +58,10 @@ test.each(["disabled", "inserted", "unsupported", "lost", "malformed", "replaced
         : mode === "inserted" || mode === "pending" ? mode : "queued";
       expect(both.map(v => v.kind)).toEqual([expected, expected]);
       expect(await send()).toEqual(both[0]!);
-      // The first text under this key may have arrived: that is no refusal.
-      expect(await send({ ...action, text: "changed" })).toEqual({ kind: "unknown" });
+      // The first text under this key may have arrived: that is no refusal,
+      // unless its turn was over before anything was delivered.
+      expect(await send({ ...action, text: "changed" })).toEqual(
+        { kind: expected === "stale" ? "stale" : "unknown" });
       turn = "later";
       host.finish("session", "original");
       expect(await send()).toEqual({ kind: "stale" });
@@ -70,6 +72,33 @@ test.each(["disabled", "inserted", "unsupported", "lost", "malformed", "replaced
     } finally { client.dispose(); }
   },
 );
+
+test("an append its turn refused can be sent again under the same key", async () => {
+  const host = new SessionRuntime();
+  const delivered: string[] = [];
+  let reading = false;
+  const adapter: SessionRuntimeAdapter<string> = {
+    capabilities: nativeSessionCapabilities(),
+    current: () => true,
+    async append(input) {
+      if (!reading) return "stale";
+      delivered.push(input.expectedRunId + ":" + input.text);
+      return "pending";
+    },
+    queue() { throw Error("unexpected queue"); },
+    async send() { throw Error("must not open a new turn"); },
+    async control() { throw Error("unexpected command"); },
+  };
+  const send = (change: object = {}) => host.control("session", adapter, { ...action, ...change });
+  // Nothing was delivered, so the refusal says nothing about the next attempt.
+  expect(await Promise.all([send(), send()])).toEqual([{ kind: "stale" }, { kind: "stale" }]);
+  reading = true;
+  expect(await send({ expectedRunId: "next" })).toEqual({ kind: "pending", turnId: "next" });
+  expect(await send({ expectedRunId: "next" })).toEqual({ kind: "pending", turnId: "next" });
+  // From here on the first text may have arrived.
+  expect(await send({ expectedRunId: "next", text: "changed" })).toEqual({ kind: "unknown" });
+  expect(delivered).toEqual(["next:hello"]);
+});
 
 test("capabilities use the selected descriptor even with no discovered models", async () => {
   const methods = new Map<string, DesktopHostMethod>();

@@ -12,6 +12,8 @@ export interface HubAutomationWorkerOptions {
   /** Must synchronously exclude other runs/configuration changes until release. */
   reserve(job: CronJob, requestId: string): () => void;
   hostRun?: import("./hub-run-settings.js").HubHostRun;
+  /** Before a Stop is sent, as for one from a page. */
+  beginStop?(sessionId: string): void;
   model(): string | undefined;
   admissionTimeoutMs?: number;
 }
@@ -31,6 +33,10 @@ export function createHubAutomationWorker(options: HubAutomationWorkerOptions) {
       timeoutMs: 5000,
       meta: { origin: "host", producer: "hub-automation" },
     });
+  const stop = (sessionId: string) => {
+    options.beginStop?.(sessionId);
+    return rpc("agent/cancel", { sessionId });
+  };
 
   /** Called before the interactive approval lease router. */
   function handleApproval(params: Record<string, any>): boolean {
@@ -65,12 +71,10 @@ export function createHubAutomationWorker(options: HubAutomationWorkerOptions) {
         // The task's own policy answered; history must not name a person.
         decidedOn: "host",
       });
-      if (outcome.status !== "result" && active.get(params.sessionId) === entry) {
-        await rpc("agent/cancel", { sessionId: params.sessionId });
-      }
+      if (outcome.status !== "result" && active.get(params.sessionId) === entry)
+        await stop(params.sessionId);
     })().catch(async () => {
-      if (active.get(params.sessionId) === entry)
-        await rpc("agent/cancel", { sessionId: params.sessionId });
+      if (active.get(params.sessionId) === entry) await stop(params.sessionId);
     });
     return true;
   }
@@ -124,7 +128,7 @@ export function createHubAutomationWorker(options: HubAutomationWorkerOptions) {
         },
       );
       cancel = () => {
-        void rpc("agent/cancel", { sessionId });
+        void stop(sessionId);
       };
       request.signal?.addEventListener("abort", cancel, { once: true });
       if (request.signal?.aborted) cancel();

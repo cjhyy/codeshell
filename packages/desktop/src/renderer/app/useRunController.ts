@@ -380,6 +380,7 @@ export function useRunController({
   const queueError = () => toast({ message: t("misc.app.queueChangeFailed"), variant: "error" });
   const workQueue = useWorkQueue(activeBucket, queuedInputs, {
     set: setQueuedInputs, injected: injectedSteerIdsRef.current,
+    returned: id => steeredIdsRef.current.delete(id),
     failed: queueError, wake: () => refreshOffers(v => v + 1),
   });
   const goalYieldIdsRef = useRef(new Set<string>());
@@ -1164,20 +1165,9 @@ export function useRunController({
       return;
     }
     if (!item || injectedSteerIdsRef.current.has(item.id)) return;
-    // The turn ended (busy→false). If this entry was already auto-steered into
-    // the engine but the turn finished BEFORE consuming it (no steer_injected),
-    // the entry is stranded in steerQueueBySid and would be eaten by the next
-    // run — re-sending it here as a fresh run would then double (one send +
-    // one leftover steer_injected). Revoke the stale steer first, so this
-    // send() is the single source. (cancel/turn-end does NOT clear the steer
-    // queue — same seam as the relay path's revokeSteeredForRelay.)
-    if (steeredIdsRef.current.has(item.id)) {
-      // Same as the steer path above: resolve from bucket so we revoke the
-      // stale steer on THIS session's engine, not runningBucketRef's.
-      const engineSessionId = resolveEngineSessionIdForBucket(bucket);
-      if (engineSessionId) void withdrawWork(engineSessionId, item.id).catch(() => {});
-      steeredIdsRef.current.delete(item.id);
-    }
+    // The turn ended. A steer it never read ended with it, so this send() is
+    // the only delivery.
+    steeredIdsRef.current.delete(item.id);
     injectedSteerIdsRef.current.delete(item.id);
     setQueuedInputs((prev) => removeQueuedInputById(prev, bucket, item.id));
     if (item.text || (item.attachments?.length ?? 0) > 0) {
@@ -1429,9 +1419,8 @@ export function useRunController({
 
   // Before a relay (打断重发) aborts + re-sends the queue as a fresh run, revoke
   // every queued draft that was ALREADY auto-steered into the engine. Otherwise
-  // the leftover steer entries survive the abort and get consumed by the new
-  // run → the same text lands twice (one relay re-send + one steer_injected).
-  // This is the queue↔relay seam: cancel() does not clear steerQueueBySid.
+  // the run may still read one before the abort lands → the same text lands
+  // twice (one relay re-send + one steer_injected).
   const revokeSteeredForRelay = (bucket: string = activeBucket): void => {
     const engineSessionId = resolveEngineSessionIdForBucket(bucket);
     if (!engineSessionId) return;
@@ -1559,15 +1548,19 @@ export function useRunController({
     // Relay preserves the Goal. A normal Stop leaves pending work paused on the Host.
     const bucket = resolveStopBucket(override, activeBucket, runningBucketRef.current);
     if (!bucket) return;
-    if (!opts?.relay) workQueue.get(bucket)?.pause();
     const startedAt = busySinceRef.current.get(bucket);
     const launch = launchVersionsRef.current.get(bucket);
     const previous = stopping.current.get(bucket);
-    if (previous && previous.launch === launch && previous.startedAt === startedAt) {
+    const repeated = previous && previous.launch === launch && previous.startedAt === startedAt;
+    const pendingLaunch = pendingLaunchesRef.current.get(bucket);
+    const view = workQueue.get(bucket);
+    // The Host holds what waits when a Stop reaches it. Only this window knows
+    // of a Stop it does not send, or of a message it is still sending.
+    if (!opts?.relay && (repeated || pendingLaunch || view?.enqueuing)) view?.pause();
+    if (repeated) {
       if (opts?.relay) previous.relay = true;
       return;
     }
-    const pendingLaunch = pendingLaunchesRef.current.get(bucket);
     if (pendingLaunch) {
       // Neither runtime has received this input. Its final pre-send check
       // observes cancelled, so no Session-wide cancellation is needed.

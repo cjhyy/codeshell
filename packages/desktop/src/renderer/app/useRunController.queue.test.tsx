@@ -36,6 +36,8 @@ const scenarios = [
   "append-queued",
   "append-unknown",
   "append-stale",
+  "stop-running",
+  "stop-launching",
 ];
 test.each(scenarios)(
   "checks queued delivery against the current workbench directory (%s)",
@@ -76,7 +78,8 @@ test.each(scenarios)(
     seedDirectory(null, index);
     const A = `${NO_REPO_KEY}::A`;
     const B = `${NO_REPO_KEY}::B`;
-    const busyKeys = new Set(work === "compaction" ? [] : [A]);
+    const stopping = work.startsWith("stop-");
+    const busyKeys = new Set(work === "compaction" || work === "stop-launching" ? [] : [A]);
     const params: Parameters<typeof useRunController>[0] = {
       shell: { t: ((key: string) => key) as any, lang: "en", toast: (note) => toasts.push(note), setView: noop },
       session: {
@@ -143,11 +146,26 @@ test.each(scenarios)(
     };
     const reconnect = work !== "run" && work !== "compaction";
     if (work === "unconfirmed") params.runtime.queuedInputs[A]![0]!.unconfirmed = true;
+    if (stopping) {
+      Object.assign(params.session, { activeBucket: A, activeSessionId: "A" });
+      params.runtime.queuedInputs = {};
+    }
     const gate = Promise.withResolvers<void>();
     let listings = 0;
     const controls: SessionControl[] = [];
     const offered = Promise.withResolvers<SessionControlResult>();
+    const queueActions: string[] = [];
     const host = historyBridge({
+      ...(stopping && {
+        // Sent from another client, so this window only shows it.
+        queue({ hostId, sessionId, action }) {
+          if (action.kind !== "read") queueActions.push(action.kind);
+          return {
+            hostId, sessionId, generation: "g", version: 1, paused: false,
+            items: [{ id: "q1", inputId: "m1", text: "later", mine: false, createdAt: 1, status: "queued" }],
+          };
+        },
+      }),
       async control({ sessionId, action }) {
         expect(sessionId).toBe("A");
         controls.push(action);
@@ -164,11 +182,12 @@ test.each(scenarios)(
       },
     });
     const project: string = host.bridge.unassignedProject;
+    let controller!: ReturnType<typeof useRunController>;
     const mountWorkbench = async () => {
       Object.assign(window.codeshell, { sessionV3: host.bridge });
       const root = createRoot(document.createElement("div"));
       function Controller() {
-        useRunController(params);
+        controller = useRunController(params);
         return null;
       }
       const rerender = () =>
@@ -230,6 +249,19 @@ test.each(scenarios)(
       }
       // The turn being over is no failure: the message is simply the next one.
       expect(toasts).toEqual([]);
+      return;
+    }
+    if (stopping) {
+      expect(params.runtime.queuedInputs[A]).toMatchObject([{ id: "q1", otherSender: true }]);
+      await act(async () => {
+        if (work === "stop-launching") void controller.send("now");
+        controller.stop();
+        await flushMicrotasks();
+      });
+      // The Host holds the queue when Stop reaches it. A launch it never saw is this window's.
+      expect(controls.map((c) => c.kind)).toEqual(work === "stop-running" ? ["stop"] : []);
+      expect(queueActions).toEqual(work === "stop-running" ? [] : ["pause"]);
+      expect(runs).toEqual([]);
       return;
     }
     if (work === "lost completion") {

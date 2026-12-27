@@ -117,7 +117,7 @@ export function serveExternalRuntimeControl(
         peer.notify("session/state", { sessionId, active, ownerId }),
       beforeInterrupt: (sessionId, keepGoal) => {
         // The lifecycle has checked the owner, runtime epoch and exact run.
-        if (!keepGoal) inputs?.commands.stop(sessionId);
+        if (!keepGoal) inputs?.commands.beginStop({ sessionId });
         return peer.call("run/interrupt", { sessionId, keepGoal });
       },
     });
