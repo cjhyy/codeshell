@@ -428,17 +428,44 @@ export class MobileSessionReads {
   }
 
   /**
-   * Whether an unused Session from an earlier connection must be replaced.
-   * Only the authorized directory proves that the Host registered it since.
+   * What the Host has of a new Session from an earlier connection. Only a receipt
+   * or the authorized directory proves that it was registered since. `lost` are
+   * first inputs that left this phone and of which the Host has no record;
+   * `unknown` means that it cannot say what became of one.
    */
-  async needsNewSelection(sessionId: string, authority?: string) {
+  async unusedSession(
+    sessionId: string,
+    authority?: string,
+  ): Promise<"registered" | { lost: SessionInputKey[]; unknown: boolean }> {
     if (!authority || authority !== this.authorityKey())
       throw new Error("Session Host authority changed");
     if (!this.link.connection) throw new MobileInputNotSent("mobile.notice.sendOffline");
+    const lost: SessionInputKey[] = [];
+    let unknown = false;
+    for (const key of [...this.inputs.values()].filter((sent) => sent.sessionId === sessionId))
+      try {
+        const { status } = await this.link.client.getInputReceipt(key);
+        if (status === "accepted") return "registered";
+        if (status === "unknown") unknown = true;
+        if (status === "missing") lost.push(key);
+      } catch (error) {
+        if (errorCode(error) !== sessionAccessRevoked) throw error;
+        lost.push(key);
+      }
+    // Read last: an input that arrived meanwhile has its Session in the directory.
     await this.refreshCatalog();
     if (authority !== this.authorityKey() || this.snapshot.status)
       throw new Error("Session directory unavailable");
-    return !this.snapshot.sessions.some((row) => row.sessionId === sessionId);
+    return this.snapshot.sessions.some((row) => row.sessionId === sessionId)
+      ? "registered"
+      : { lost, unknown };
+  }
+
+  /** The Session was replaced, so nothing waits for the answers of its inputs any more. */
+  forgetSession(sessionId: string) {
+    const inputs = [...this.inputs.values()].filter((key) => key.sessionId === sessionId);
+    for (const { inputId } of inputs) this.forgetInput(inputId);
+    return inputs;
   }
 
   /**

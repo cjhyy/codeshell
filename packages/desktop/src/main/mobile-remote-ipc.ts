@@ -51,14 +51,12 @@ export function registerMobileRemoteIpc(deps: MobileRemoteIpcDeps) {
     remoteTerminals.setEnabled(enabled);
     return remoteTerminals.enabled;
   });
-  ipcMain.handle("mobileRemote:revokeDevice", async (_e, id: string) => {
-    mobileDevices.revoke(id);
-    mobileRemote.revokeDevice(id);
-  });
-  ipcMain.handle("mobileRemote:removeDevice", async (_e, id: string) => {
-    mobileDevices.remove(id);
-    mobileRemote.revokeDevice(id);
-  });
+  ipcMain.handle("mobileRemote:revokeDevice", async (_e, id: string) =>
+    mobileRemote.endDevice(id, "revoke"),
+  );
+  ipcMain.handle("mobileRemote:removeDevice", async (_e, id: string) =>
+    mobileRemote.endDevice(id, "remove"),
+  );
   ipcMain.handle("mobileRemote:renameDevice", async (_e, id: string, name: string) =>
     mobileDevices.rename(id, name),
   );

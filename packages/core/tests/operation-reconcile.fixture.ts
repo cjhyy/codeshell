@@ -672,9 +672,10 @@ test("enabled configured settings and plugin hooks fail closed without executing
   const hookDigest = pluginHooksDigest(installPath);
   const tree = computePluginTreeDigest(installPath);
   assert(tree.ok);
+  const registry = join(home, ".code-shell/plugins/installed_plugins.json");
   const writeInstall = (approval: Record<string, string>) =>
     writeFileSync(
-      join(home, ".code-shell/plugins/installed_plugins.json"),
+      registry,
       JSON.stringify({
         version: 2,
         plugins: {
@@ -704,6 +705,10 @@ test("enabled configured settings and plugin hooks fail closed without executing
     const reader = createGithubOperationReader(options);
     await reader.read("get_repository", f.credential.id, { owner: "acme", repo: "repo" });
     expect(calls.map((call) => call.action)).toEqual(["get_repository"]);
+    // The hook applies again, but nobody can tell.
+    writeFileSync(settings, "{}");
+    writeFileSync(registry, "{");
+    expect(() => createGithubOperationReader(options)).toThrow("Operation read unavailable");
   } finally {
     restoreHome();
   }

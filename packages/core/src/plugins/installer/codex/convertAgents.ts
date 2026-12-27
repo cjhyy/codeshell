@@ -1,9 +1,10 @@
 import { existsSync } from "node:fs";
-import { mkdir, readFile, readdir, realpath, stat, writeFile } from "node:fs/promises";
+import { readFile, readdir, realpath, stat } from "node:fs/promises";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { parse as parseToml } from "smol-toml";
 import { stringify as stringifyYaml } from "yaml";
 import { serializeAgentDefinition } from "../../../agent/agent-definition.js";
+import { writeStagedFile } from "../stagedTree.js";
 import { PluginInstallError } from "../types.js";
 
 const MAPPED = new Set(["name", "description", "model", "developer_instructions", "mcp_servers"]);
@@ -109,10 +110,8 @@ export async function convertCodexAgentsDirectory(
       );
       if (!(await stat(source)).isFile()) continue;
       const rel = relative(resolvedAgentsRoot, abs).replace(/\.toml$/, ".md");
-      const outPath = join(destDir, "agents", rel);
-      await mkdir(join(outPath, ".."), { recursive: true });
       const markdown = convertCodexAgentToml(await readFile(source, "utf-8"), rel, pluginName);
-      await writeFile(outPath, markdown);
+      await writeStagedFile(destDir, join("agents", rel), markdown);
     }
   };
   await walk(resolvedAgentsRoot);

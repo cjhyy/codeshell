@@ -40,10 +40,26 @@ const NativeSocket = WebSocket as unknown as new (
   options: { headers: Record<string, string> },
 ) => WebSocket;
 const secureStoreUsable = Platform.OS !== "web";
+/**
+ * A backup also restores items of the default level on a new iPhone. The computer would
+ * then take both phones for one device.
+ */
+const secretOptions = { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY };
+
+const saveSecret = (key: string, value: string) =>
+  SecureStore.setItemAsync(key, value, secretOptions);
+
+async function readSecret(key: string): Promise<string | null> {
+  const value = await SecureStore.getItemAsync(key);
+  // Earlier versions did not choose a level. Android has none and backs up no secrets.
+  // The value works either way, so a failed change can wait for the next start.
+  if (value !== null && Platform.OS === "ios") await saveSecret(key, value).catch(() => {});
+  return value;
+}
 
 async function readPersisted(key: string): Promise<string | null> {
   const name = key.split(".").slice(1).join(".");
-  if (secureStoreUsable && SECRET_KEYS.has(name)) return SecureStore.getItemAsync(key);
+  if (secureStoreUsable && SECRET_KEYS.has(name)) return readSecret(key);
   return AsyncStorage.getItem(key);
 }
 
@@ -56,7 +72,7 @@ function writePersisted(key: string, value: string | null): void {
         ? SecureStore.deleteItemAsync(key)
         : AsyncStorage.removeItem(key)
       : secret
-        ? SecureStore.setItemAsync(key, value)
+        ? saveSecret(key, value)
         : AsyncStorage.setItem(key, value);
   op.catch(() => console.warn("[codeshell] device settings could not be saved"));
 }
@@ -134,8 +150,8 @@ export async function installHostPlatform(target: HostTarget): Promise<void> {
     if (!secureStoreUsable) throw new Error(phoneText("openInApp"));
     const key = hostStorageKey(target.origin, "accountRelay");
     const storage = {
-      read: () => SecureStore.getItemAsync(key),
-      save: (value: string) => SecureStore.setItemAsync(key, value),
+      read: () => readSecret(key),
+      save: (value: string) => saveSecret(key, value),
       clear: () => SecureStore.deleteItemAsync(key),
     };
     if (!target.accountRelay.ticket && !(await storage.read())) cookieRelay = true;

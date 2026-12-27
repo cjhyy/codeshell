@@ -248,16 +248,63 @@ function withUnread(saved: unknown, data: InstalledPluginsV2): object {
   return { ...registry, version: 2, plugins };
 }
 
-export function readInstalledPlugins(): InstalledPluginsV2 {
+/** The registry as this process last read it. */
+let lastRead: { path: string; text: string } | undefined;
+
+/** Undefined when the registry cannot be read. Without a file, nothing is installed. */
+export function tryReadInstalledPlugins(): InstalledPluginsV2 | undefined {
   const path = installedPluginsPath();
   try {
-    const bytes = readBoundedRegularFile(path, MAX_INSTALLED_PLUGINS_FILE_BYTES);
-    const parsed = registryOf(JSON.parse(bytes.toString("utf8")));
-    if (parsed) return parsed;
-  } catch {
-    // Corrupt — treat as empty so the user can re-install.
+    const text = readBoundedRegularFile(path, MAX_INSTALLED_PLUGINS_FILE_BYTES).toString("utf8");
+    const parsed = registryOf(JSON.parse(text));
+    if (parsed) lastRead = { path, text };
+    return parsed;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") return undefined;
+    lastRead = undefined;
+    return { version: 2, plugins: {} };
   }
-  return { version: 2, plugins: {} };
+}
+
+/** What is installed, or nothing while the registry cannot be read. */
+export function readInstalledPlugins(): InstalledPluginsV2 {
+  return tryReadInstalledPlugins() ?? { version: 2, plugins: {} };
+}
+
+/**
+ * What is installed, as far as this process knows. While the registry cannot be
+ * read, that is what it last read, and undefined when it never could. For what
+ * must not end because of a failed read, such as a hook that guards tool calls.
+ */
+export function readKnownPlugins(): InstalledPluginsV2 | undefined {
+  const current = tryReadInstalledPlugins();
+  if (current || lastRead?.path !== installedPluginsPath()) return current;
+  return registryOf(JSON.parse(lastRead.text));
+}
+
+/**
+ * The directories each install key points to, those of entries this version
+ * cannot use included ("" when an entry names none). Undefined when the
+ * registry cannot be read, which says nothing about what is installed.
+ */
+export function readRegisteredPluginPaths(): Map<string, string[]> | undefined {
+  try {
+    const bytes = readBoundedRegularFile(installedPluginsPath(), MAX_INSTALLED_PLUGINS_FILE_BYTES);
+    const raw = recordOf(JSON.parse(bytes.toString("utf8")));
+    const plugins = recordOf(raw?.plugins);
+    if (raw?.version !== 2 || !plugins) return undefined;
+    return new Map(
+      Object.entries(plugins).map(([key, entries]) => [
+        key,
+        (Array.isArray(entries) ? entries : [undefined]).map((entry) => {
+          const path = recordOf(entry)?.installPath;
+          return typeof path === "string" ? path : "";
+        }),
+      ]),
+    );
+  } catch {
+    return undefined;
+  }
 }
 
 /** Host Hook provenance comes from one stable bounded RAW registry read. */
@@ -301,14 +348,18 @@ export function mutateInstalledPlugins<R>(
   });
 }
 
+function assertInstallKey(key: string): void {
+  if (key.length === 0 || key.length > MAX_KEY_LENGTH || key.includes("\0")) {
+    throw new Error("invalid plugin install key");
+  }
+}
+
 /**
  * Append an install entry for `<plugin>@<marketplace>`. Multiple entries
  * for the same key are allowed (different scopes); MVP only writes scope:"user".
  */
 export function appendInstallEntry(key: string, entry: PluginInstallEntry): void {
-  if (key.length === 0 || key.length > MAX_KEY_LENGTH || key.includes("\0")) {
-    throw new Error("invalid plugin install key");
-  }
+  assertInstallKey(key);
   const normalized = installEntryOf(entry);
   if (!normalized) throw new Error("invalid plugin install entry");
   mutateInstalledPlugins((data) => {
@@ -318,6 +369,23 @@ export function appendInstallEntry(key: string, entry: PluginInstallEntry): void
     data.plugins[key] = list;
     return { value: data };
   });
+}
+
+/**
+ * Leave `key` with one entry, in a single write. `next` sees the entries it
+ * replaces as they are at that moment, and can refuse by throwing.
+ */
+export function replaceInstallEntries(
+  key: string,
+  next: (previous: PluginInstallEntry[]) => PluginInstallEntry,
+): PluginInstallEntry {
+  assertInstallKey(key);
+  return mutateInstalledPlugins((data) => {
+    const entry = installEntryOf(next(data.plugins[key] ?? []));
+    if (!entry) throw new Error("invalid plugin install entry");
+    data.plugins[key] = [entry];
+    return { value: data, result: entry };
+  })!;
 }
 
 export function removeInstallEntries(key: string): boolean {
