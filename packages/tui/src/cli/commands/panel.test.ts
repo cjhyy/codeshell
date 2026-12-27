@@ -152,22 +152,27 @@ afterEach(async () => {
   await rm(home, { recursive: true, force: true });
 });
 
-test("checking panel startup does not load the chat UI or task runner", () => {
-  const handlers = ["panel", "run", "repl"].map((key) =>
+test("panel startup skips agent setup, provider clients and unrelated commands", () => {
+  const handlers = ["panel", "run", "repl", "runs", "plugin"].map((key) =>
     join(dirname(entry), "commands", key + ".ts"),
   );
+  handlers.push(join(dirname(entry), "../bootstrap/setup.ts"));
   const child = runCommand(
     "-e",
-    `process.execArgv = [];
+    String.raw`process.execArgv = [];
      process.argv = [process.execPath, "main.ts", "panel", "startup", "--json"];
      await import(${JSON.stringify(entry)});
-     console.log(JSON.stringify(${JSON.stringify(handlers)}.map(path => Boolean(require.cache[path]))));`,
+     const loaded = ${JSON.stringify(handlers)}.filter(path => require.cache[path]);
+     const heavy = Object.keys(require.cache).filter(path =>
+       path.replaceAll("\\", "/").match(/\/(?:node_modules\/(?:openai|gpt-tokenizer)|core\/(?:src|dist)\/index(?:\.internal)?\.[jt]s$)/)
+     ).slice(0, 5);
+     console.log(JSON.stringify({ loaded, heavy }));`,
   );
   expect(child.status, child.stderr).toBe(0);
   const [status, handlersLoaded] = child.stdout.trim().split("\n");
   expect(JSON.parse(status!)).toEqual({ project, state: "off" });
   // The real Panel handler is the positive control for the runtime's module cache.
-  expect(JSON.parse(handlersLoaded!)).toEqual([true, false, false]);
+  expect(JSON.parse(handlersLoaded!)).toEqual({ loaded: [handlers[0]], heavy: [] });
 });
 
 test("panel list and console use the installed reviewed version and omit provider credentials", async () => {

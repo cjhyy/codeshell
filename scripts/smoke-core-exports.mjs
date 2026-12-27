@@ -7,6 +7,7 @@ import ts from "typescript";
 
 import * as publicApi from "@cjhyy/code-shell-core";
 import * as internalApi from "@cjhyy/code-shell-core/internal";
+import * as panelApi from "@cjhyy/code-shell-core/internal/panel-console";
 import { sqliteDriver } from "@cjhyy/code-shell-core/internal/storage";
 
 const coreDistDir = resolve(fileURLToPath(new URL("../packages/core/dist/", import.meta.url)));
@@ -14,6 +15,7 @@ const coreDistDir = resolve(fileURLToPath(new URL("../packages/core/dist/", impo
 for (const specifier of [
   "@cjhyy/code-shell-core",
   "@cjhyy/code-shell-core/internal",
+  "@cjhyy/code-shell-core/internal/panel-console",
   "@cjhyy/code-shell-core/internal/storage",
 ]) {
   const resolvedModule = fileURLToPath(import.meta.resolve(specifier));
@@ -27,6 +29,9 @@ for (const specifier of [
 
 assert.equal(typeof publicApi.Engine, "function");
 assert.equal(typeof publicApi.createServer, "function");
+assert.equal(panelApi.readPanelStartup, internalApi.readPanelStartup);
+assert.equal(panelApi.writePanelStartup, internalApi.writePanelStartup);
+assert.equal(panelApi.inspectProjectPanelApps, publicApi.inspectProjectPanelApps);
 
 // Host-only runtime symbols that must NOT be reachable from the public root
 // barrel. Mirrors `hostOnlySamples` in packages/core/src/index.exports.test.ts —
@@ -40,6 +45,10 @@ assert.equal(typeof publicApi.createServer, "function");
 // internal-only value (`BUILTIN_CATALOG`) even though the separation was
 // correct and the four source-level contract tests passed.
 const hostOnlySamples = [
+  "panelStartupApproval",
+  "panelWorkspaceIdentity",
+  "readPanelStartup",
+  "writePanelStartup",
   "configuredTextModelSnapshot",
   "readConfiguredTextModelSource",
   "resolveConfiguredTextModel",
@@ -234,6 +243,7 @@ const expectedInternalTypeExports = [
   "BashLineKind",
   "BgShell",
   "BgShellStatus",
+  "BrowserActionRequest",
   "CachedModel",
   "Capability",
   "CatalogEntry",
@@ -283,6 +293,7 @@ const expectedInternalTypeExports = [
   "OutputJournalPage",
   "OutputJournalProducer",
   "OutputJournalRecoveryProof",
+  "PanelStartupSelection",
   "ParsedCron",
   "ParsedSource",
   "PluginHookDiagnostic",

@@ -11,14 +11,12 @@ import {
   resolvePanelAppBindingProjectPath,
   resolvePanelAppPackage,
   SettingsManager,
-} from "@cjhyy/code-shell-core";
-import {
   panelStartupApproval,
   panelWorkspaceIdentity,
   readPanelStartup,
   writePanelStartup,
   type PanelStartupSelection,
-} from "@cjhyy/code-shell-core/internal";
+} from "@cjhyy/code-shell-core/internal/panel-console";
 
 // Only messages written by this command may bypass the fatal error handler.
 // In particular, don't echo a supplied ID, path or arbitrary package error.
@@ -85,7 +83,7 @@ function label(value: string) {
 }
 
 async function list(options: { project?: string; json?: boolean }) {
-  const { panelConsoleEntry } = await import("@cjhyy/code-shell-server/panels");
+  const { panelConsoleEntry } = await import("@cjhyy/code-shell-server/panels/console");
   const { apps, workspace, issues } = await catalog(options.project ?? process.cwd());
   const panels = apps.map(({ id, version, installPath }) => ({
     id,
@@ -129,7 +127,7 @@ async function chooseConsole(directory: string, mode: "open" | "startup" = "open
         : "For redirected input or output, use code-shell panel console <app-id>.",
     );
   const { createInterface } = await import("node:readline");
-  const { panelConsoleEntry } = await import("@cjhyy/code-shell-server/panels");
+  const { panelConsoleEntry } = await import("@cjhyy/code-shell-server/panels/console");
   const { apps, workspace, root, identity } = await catalog(directory);
   const choices = apps.filter((app) => app.packageDigest && panelConsoleEntry(app.installPath));
   if (!choices.length && !configuring)
@@ -218,7 +216,7 @@ async function chooseConsole(directory: string, mode: "open" | "startup" = "open
 /** Project settings can deny access but cannot choose a startup command or its arguments. */
 async function prepareConsole(id: string, directory: string) {
   const { panelConsoleEntry, panelProcessEnvironment, resolvePanelExecutable } =
-    await import("@cjhyy/code-shell-server/panels");
+    await import("@cjhyy/code-shell-server/panels/console");
   const { apps, workspace, root, identity } = await catalog(directory, id);
   const selected = apps.find((app) => app.id === id);
   if (!selected?.packageDigest)

@@ -136,7 +136,13 @@ const expectedRuntimeExportsByPartition = {
     "validateWorkspaceContext",
     "workspacePrimaryRoot",
   ],
-  panelRuntime: ["inspectRuntimePanelApp"],
+  panelRuntime: [
+    "inspectRuntimePanelApp",
+    "panelStartupApproval",
+    "panelWorkspaceIdentity",
+    "readPanelStartup",
+    "writePanelStartup",
+  ],
   settingsRecovery: [
     "inspectProjectSettingsRecovery",
     "repairProjectSettings",
@@ -628,6 +634,11 @@ describe("core public/internal export contract", () => {
 
   it("exposes the complete host-only runtime surface from the source internal entry", async () => {
     const internalApi = await import("./index.internal.js");
+    const panelApi = await import("./index.panel-console.js");
+    expect(panelApi.readPanelStartup).toBe(internalApi.readPanelStartup);
+    expect(panelApi.writePanelStartup).toBe(internalApi.writePanelStartup);
+    expect(panelApi.inspectProjectPanelApps).toBe(publicApi.inspectProjectPanelApps);
+    expect(panelApi).not.toHaveProperty("Engine");
     const internalExports = internalApi as Record<string, unknown>;
     const publicExports = publicApi as Record<string, unknown>;
 
@@ -746,6 +757,13 @@ describe("core public/internal export contract", () => {
       types: "./dist/index.operations.d.ts",
       import: "./dist/index.operations.js",
     });
+    expect(packageJson.exports["./internal/panel-console"]).toEqual({
+      types: "./dist/index.panel-console.d.ts",
+      import: "./dist/index.panel-console.js",
+    });
+    expect(
+      rootTsconfig.compilerOptions.paths["@cjhyy/code-shell-core/internal/panel-console"],
+    ).toEqual(["packages/core/src/index.panel-console.ts"]);
     expect(
       rootTsconfig.compilerOptions.paths["@cjhyy/code-shell-core/internal/operations"],
     ).toEqual(["packages/core/src/index.operations.ts"]);

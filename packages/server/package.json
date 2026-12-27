@@ -46,6 +46,10 @@
       "types": "./dist/index.panels.d.ts",
       "import": "./dist/index.panels.js"
     },
+    "./panels/console": {
+      "types": "./dist/index.panel-console.d.ts",
+      "import": "./dist/index.panel-console.js"
+    },
     "./account": {
       "types": "./dist/index.account.d.ts",
       "import": "./dist/index.account.js"
