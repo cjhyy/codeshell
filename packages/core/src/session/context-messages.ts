@@ -217,11 +217,17 @@ export function withoutContextEvents<T>(events: readonly T[]): T[] {
 export function withoutLocalContextState<T>(state: T): T {
   if (
     !isRecord(state) ||
-    (!Object.hasOwn(state, "promptSubmitHookMessages") &&
-      !Object.hasOwn(state, "runPermissionProfile"))
+    !["promptSubmitHookMessages", "runPermissionProfile", "ownPermission"].some((field) =>
+      Object.hasOwn(state, field),
+    )
   )
     return state;
-  const { promptSubmitHookMessages: _local, runPermissionProfile: _profile, ...shared } = state;
+  const {
+    promptSubmitHookMessages: _local,
+    runPermissionProfile: _profile,
+    ownPermission: _permission,
+    ...shared
+  } = state;
   return shared as T;
 }
 

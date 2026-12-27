@@ -13,7 +13,7 @@ import {
   type ProfileChoice,
   type SessionRunProfileBinding,
 } from "../session/profile-choice.js";
-import { sessionRunPermission } from "../session/run-permission-profile.js";
+import { sessionPermissions } from "../session/run-permission-profile.js";
 import { newSessionPermission, type PermissionMode } from "../permission-mode.js";
 import type { SettingsManager } from "../settings/manager.js";
 import type { EngineConfig, EngineResult } from "./types.js";
@@ -47,14 +47,18 @@ export function resolveRunCwd(args: {
 }
 
 /**
- * What a run gets when nothing names a permission: its Session's last one, at
- * most the built-in default. The record is no grant, so it only narrows.
+ * What a run gets when nothing names a permission: its Session's own, at most
+ * the built-in default. A run that nobody sent also keeps to the one before it.
+ * The records are no grant, so they only narrow.
  */
 export function unnamedRunPermission(
   sessions: Pick<SessionManager, "exists" | "readSessionState"> | undefined,
   sessionId: string | undefined,
+  unsent = false,
 ): PermissionMode {
-  return continuationPermission(sessionRunPermission(sessions, sessionId), newSessionPermission);
+  const { own, lastRun } = sessionPermissions(sessions, sessionId);
+  const held = continuationPermission(own, newSessionPermission);
+  return unsent ? continuationPermission(lastRun, held) : held;
 }
 
 export interface RunWorkspaceResolution {
@@ -64,8 +68,10 @@ export interface RunWorkspaceResolution {
   profileParams: Readonly<Record<string, unknown>>;
   runPermissionMode: NonNullable<EngineConfig["permissionMode"]>;
   runPlanMode: boolean;
-  /** Plan mode that only the record of the Session's last run asks for. */
+  /** Plan mode that only the Session's record asks for. */
   carriedPlan: boolean;
+  /** What the Session's next run starts from when it names no permission. */
+  ownPermission: PermissionMode;
   cwd: string;
   workspaceContext: WorkspaceContext;
   /** False only for the compatibility context synthesized from a lone cwd. */
@@ -157,14 +163,22 @@ export async function resolveRunWorkspace(args: {
   const planModeDisabled = profile?.disablePlanMode === true;
   const namedPermissionMode =
     profile?.forcePermissionMode ?? options?.permissionMode ?? args.configPermissionMode;
+  // Only a run somebody sent says what they want of the Session.
+  const unsent =
+    options?.injected === true ||
+    options?.continues === true ||
+    (options?.trigger ?? "user") !== "user";
   let runPermissionMode =
-    namedPermissionMode ?? unnamedRunPermission(args.sessionManager, options?.sessionId);
+    namedPermissionMode ?? unnamedRunPermission(args.sessionManager, options?.sessionId, unsent);
   if (!planModeDisabled && options?.planMode === true) {
     runPermissionMode = "plan";
   } else if (!planModeDisabled && options?.planMode === false && runPermissionMode === "plan") {
     runPermissionMode = namedPermissionMode ? "acceptEdits" : "default";
   }
   const runPlanMode = runPermissionMode === "plan";
+  const ownPermission = unsent
+    ? sessionPermissions(args.sessionManager, options?.sessionId).own
+    : runPermissionMode;
   const workspaceResume =
     options?.sessionId && args.sessionManager.exists(options.sessionId)
       ? await args.sessionManager.resolveSessionWorkspaceForResume(options.sessionId)
@@ -300,6 +314,7 @@ export async function resolveRunWorkspace(args: {
       runPermissionMode,
       runPlanMode,
       carriedPlan: runPlanMode && !namedPermissionMode && !options?.planMode,
+      ownPermission,
       cwd,
       workspaceContext,
       authoritativeWorkspaceContext,

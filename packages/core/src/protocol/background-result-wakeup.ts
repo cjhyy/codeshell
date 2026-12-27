@@ -4,7 +4,7 @@ import { unnamedRunPermission } from "../engine/run-workspace.js";
 import { logger } from "../logging/logger.js";
 import { isPermissionMode, type PermissionMode } from "../permission-mode.js";
 import { continuationPermission } from "../profile/permission-ceiling.js";
-import { recordedRunPermission } from "../session/run-permission-profile.js";
+import { recordedRunPermission, sessionPermissions } from "../session/run-permission-profile.js";
 import type { StreamEvent } from "../types.js";
 import {
   notificationQueue,
@@ -32,6 +32,12 @@ export interface BackgroundRunAdmission {
   model?: string;
   effort?: string;
 }
+
+/** Asks the Host for that decision. `run` is the permission of the turn this one goes on from. */
+export type AdmitBackgroundRun = (
+  session: ChatSession,
+  run: PermissionMode,
+) => Promise<BackgroundRunAdmission>;
 
 /** The Host's reply as such a decision. It may narrow `run`, never widen it. */
 export function backgroundRunAdmission(
@@ -70,8 +76,7 @@ interface BackgroundResultWakeOptions {
   onStream(event: StreamEvent): void;
   notificationMailbox?: NotificationQueue;
   backgroundPark?: BackgroundParkHost;
-  /** The Host's decision for this wake: `run` is the permission of the turn it continues. */
-  admitBackground?(session: ChatSession, run: PermissionMode): Promise<BackgroundRunAdmission>;
+  admitBackground?: AdmitBackgroundRun;
   /** Reconstruct fresh host authority for a cold, project-bound Session. */
   resolveWorkspace?(session: ChatSession): Promise<BackgroundRunWorkspace>;
 }
@@ -86,6 +91,33 @@ export function heldRunPermission({ engine, id }: ChatSession, run: PermissionMo
   const own =
     engine.getConfig?.().permissionMode ?? unnamedRunPermission(engine.getSessionManager?.(), id);
   return continuationPermission(run, own);
+}
+
+/**
+ * `captured` for the turn that goes on from it. What the Session allows is
+ * read when that turn comes, not when it is queued.
+ */
+export function continuedTurnOpts(
+  session: ChatSession,
+  captured: TurnOpts,
+  admit?: AdmitBackgroundRun,
+): TurnOpts {
+  return {
+    ...captured,
+    continues: true,
+    admit: async () => {
+      const run = captured.planMode
+        ? "plan"
+        : (captured.permissionMode ?? lastRunPermission(session, session.id));
+      if (admit) return admittedTurnOpts(await admit(session, run));
+      const { engine, id } = session;
+      // The captured turn was given `run`; a record only narrows it.
+      const own =
+        engine.getConfig?.().permissionMode ??
+        sessionPermissions(engine.getSessionManager?.(), id).own;
+      return admittedTurnOpts({ permissionMode: continuationPermission(run, own) });
+    },
+  };
 }
 
 /**

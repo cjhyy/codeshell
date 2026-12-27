@@ -11,6 +11,7 @@ export interface RunInputCommit {
   summary?: string;
   project?: SessionState["project"];
   sessionBrief?: SessionState["sessionBrief"];
+  ownPermission?: SessionState["ownPermission"];
   replay?: {
     mode?: "full" | "after-archive";
     refresh(state: SessionState, transcript: Transcript): void;

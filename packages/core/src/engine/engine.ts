@@ -1727,6 +1727,7 @@ export class Engine {
             }
           : undefined,
         ...(options?.sessionBrief ? { sessionBrief: options.sessionBrief } : {}),
+        ownPermission: workspaceResolved.resolution.ownPermission,
         llmModel: this.config.llm.model,
         llmProvider: this.config.llm.provider,
         modelConnectionId: claim?.modelConnectionId,

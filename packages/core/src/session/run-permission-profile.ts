@@ -1,5 +1,10 @@
 import { z } from "zod";
-import { newSessionPermission, permissionModes, type PermissionMode } from "../permission-mode.js";
+import {
+  isPermissionMode,
+  newSessionPermission,
+  permissionModes,
+  type PermissionMode,
+} from "../permission-mode.js";
 import type { SessionState } from "../types.js";
 import type { SessionManager } from "./session-manager.js";
 
@@ -50,12 +55,21 @@ export function recordedRunPermission(state: SessionState | undefined): Permissi
   return (state && readRunPermissionProfile(state)?.permissionMode) ?? "default";
 }
 
-/** The same for a Session by id; one that does not exist yet has the built-in default. */
-export function sessionRunPermission(
+/** The permission a Session has of its own: what its user last ran with. */
+export function recordedOwnPermission(state: SessionState | undefined): PermissionMode {
+  // Before it was kept apart, only the last run's was recorded.
+  return isPermissionMode(state?.ownPermission)
+    ? state.ownPermission
+    : recordedRunPermission(state);
+}
+
+/** Both for a Session by id; one that does not exist yet has the built-in default. */
+export function sessionPermissions(
   sessions: Pick<SessionManager, "exists" | "readSessionState"> | undefined,
   sessionId: string | undefined,
-): PermissionMode {
-  return sessionId && sessions?.exists(sessionId)
-    ? recordedRunPermission(sessions.readSessionState(sessionId))
-    : newSessionPermission;
+): { own: PermissionMode; lastRun: PermissionMode } {
+  if (!sessionId || !sessions?.exists(sessionId))
+    return { own: newSessionPermission, lastRun: newSessionPermission };
+  const state = sessions.readSessionState(sessionId);
+  return { own: recordedOwnPermission(state), lastRun: recordedRunPermission(state) };
 }

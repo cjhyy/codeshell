@@ -1,6 +1,7 @@
 /** Stop and steer share the worker's current-turn identity boundary. */
 import type { Engine } from "../engine/engine.js";
 import { assertGoalContinuation, type GoalConfig } from "../goal/lifecycle.js";
+import { continuedTurnOpts, type AdmitBackgroundRun } from "./background-result-wakeup.js";
 import type { ChatSession } from "./chat-session.js";
 import type { ChatSessionManager } from "./chat-session-manager.js";
 import { hasPendingRunStarts } from "./run-start-claims.js";
@@ -327,6 +328,7 @@ export function handleQueueFollowUpRequest(
   host: RunControlHost & {
     stream(id: string, event: import("../types.js").StreamEvent): void;
     boundary(id: string, state: "start" | "end" | "error"): void;
+    admitBackground?: AdmitBackgroundRun;
   },
 ) {
   const params = (req.params ?? {}) as unknown as import("./types.js").QueueFollowUpParams;
@@ -370,8 +372,10 @@ export function handleQueueFollowUpRequest(
     return;
   }
   const owner = session.engine;
-  const continuation = session.captureFollowUpOptions(
-    expectedQueueRevision ? expectedClientMessageId : undefined,
+  const continuation = continuedTurnOpts(
+    session,
+    session.captureFollowUpOptions(expectedQueueRevision ? expectedClientMessageId : undefined),
+    host.admitBackground,
   );
   const run = session.enqueueTurn(text, {
     ...continuation,

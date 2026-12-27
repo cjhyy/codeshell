@@ -1618,6 +1618,7 @@ export class SessionManager {
           : undefined),
         ...(!latest.project && admission?.project ? { project: admission.project } : undefined),
         ...(admission?.sessionBrief ? { sessionBrief: admission.sessionBrief } : undefined),
+        ...(admission?.ownPermission ? { ownPermission: admission.ownPermission } : undefined),
         ...actualModel,
         runId,
         clientMessageId,
