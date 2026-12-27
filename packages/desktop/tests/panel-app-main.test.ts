@@ -3977,6 +3977,7 @@ describeIsolated("Desktop project package variants", () => {
     });
     bridge.registerIpc();
     const phone = createPanelHttp({
+      isWorkspaceTrusted: (path) => path === b,
       cwd: b,
       dataDir: panelAppElectronMock.userDataPath,
       host: "desktop",
