@@ -23,7 +23,7 @@ breaking.
 
 ### Fixed
 
-- Saving a digital human or enabling its memory from an older window preserves changes saved by another window.
+- Editing a digital human, enabling its memory or changing a team from an older window preserves changes saved by another window.
 - If the project or the list of Skills needed by a digital human changes after you review the installation, CodeShell asks you to review the changes before running the installer.
 - When you filter plugins or Skills, Update all changes only the items counted on the button. A Git update no longer marks a marketplace plugin with the same name for an update.
 - Updating a GitHub Skill now checks for local edits and extra files before replacing the installed copy. Older installations verify the original commit on the first update.

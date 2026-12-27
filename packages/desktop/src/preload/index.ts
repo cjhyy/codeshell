@@ -1262,9 +1262,9 @@ contextBridge.exposeInMainWorld("codeshell", {
     name: string,
     options?: { target?: RendererConfigurationTarget | null; clearActiveProject?: boolean },
   ) => ipcRenderer.invoke("profiles:delete", name, options),
-  saveDigitalHumanTeam: (team: import("../shared/digital-human-team").DigitalHumanTeam) =>
-    ipcRenderer.invoke("digital-human-teams:save", team),
-  deleteDigitalHumanTeam: (id: string) => ipcRenderer.invoke("digital-human-teams:delete", id),
+  saveDigitalHumanTeam: (team: import("../shared/digital-human-team").DigitalHumanTeam, expected: import("../shared/digital-human-team").DigitalHumanTeam | null) =>
+    ipcRenderer.invoke("digital-human-teams:save", team, expected),
+  deleteDigitalHumanTeam: (id: string, expected: import("../shared/digital-human-team").DigitalHumanTeam) => ipcRenderer.invoke("digital-human-teams:delete", id, expected),
   uninstallPlugin: (pluginName: string, marketplaceName: string) =>
     writeWorkbench("marketplace/uninstall", { pluginName, marketplaceName }, () => ipcRenderer.invoke("plugins:uninstall", pluginName, marketplaceName)),
   uninstallLocalPlugin: (name: string) => writeWorkbench("plugins/uninstallLocal", { name }, () => ipcRenderer.invoke("plugins:uninstallLocal", name)),

@@ -1,3 +1,4 @@
+import type { DigitalHumanTeam } from "../shared/digital-human-team.js";
 import { randomUUID } from "node:crypto";
 import type { CallShellBusiness } from "../shared/shell-business-contracts.js";
 import {
@@ -268,11 +269,11 @@ export function registerProfileCatalogIpc(host: {
   );
   ipcMain.handle(
     "digital-human-teams:save",
-    (event, team: import("../shared/digital-human-team.js").DigitalHumanTeam) =>
-      host.callBusiness("profiles/saveTeam", { team }, host.documentSignal(event)),
+    (event, team: DigitalHumanTeam, expected: DigitalHumanTeam | null) =>
+      host.callBusiness("profiles/saveTeam", { team, expected }, host.documentSignal(event)),
   );
-  ipcMain.handle("digital-human-teams:delete", (event, id: string) => {
+  ipcMain.handle("digital-human-teams:delete", (event, id: string, expected: DigitalHumanTeam) => {
     if (typeof id !== "string" || !id) throw new Error("digital-human-teams:delete requires id");
-    return host.callBusiness("profiles/deleteTeam", { id }, host.documentSignal(event));
+    return host.callBusiness("profiles/deleteTeam", { id, expected }, host.documentSignal(event));
   });
 }

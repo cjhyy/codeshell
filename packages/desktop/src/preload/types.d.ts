@@ -2063,8 +2063,8 @@ export interface CodeshellApi
     },
   ): Promise<void>;
   listDigitalHumanTeams(): Promise<DigitalHumanTeam[]>;
-  saveDigitalHumanTeam(team: DigitalHumanTeam): Promise<DigitalHumanTeam>;
-  deleteDigitalHumanTeam(id: string): Promise<void>;
+  saveDigitalHumanTeam(team: DigitalHumanTeam, expected: DigitalHumanTeam | null): Promise<DigitalHumanTeam>;
+  deleteDigitalHumanTeam(id: string, expected: DigitalHumanTeam): Promise<void>;
   /** Force context compaction for a live engine session. */
   compactSession(
     sessionId: string,

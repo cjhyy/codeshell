@@ -107,8 +107,8 @@ export interface ProfileLibraryChanges {
     input: { names: string[]; path: string };
     result: { ok: true; written: string[] };
   };
-  "profiles/saveTeam": { input: { team: DigitalHumanTeam }; result: DigitalHumanTeam };
-  "profiles/deleteTeam": { input: { id: string }; result: void };
+  "profiles/saveTeam": { input: { team: DigitalHumanTeam; expected: DigitalHumanTeam | null }; result: DigitalHumanTeam };
+  "profiles/deleteTeam": { input: { id: string; expected: DigitalHumanTeam }; result: void };
   "profiles/save": { input: Target & { profile: WorkspaceProfile; expected: WorkspaceProfile | null }; result: void };
   "profiles/install": { input: { name: string }; result: void };
   "profiles/pickedDefinition": {

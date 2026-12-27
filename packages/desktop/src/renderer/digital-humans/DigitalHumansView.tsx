@@ -401,7 +401,7 @@ export function DigitalHumansView({
           clearsProjectDefault: false,
         });
     if (!accepted) return;
-    await run(`delete-team:${team.id}`, () => window.codeshell.deleteDigitalHumanTeam(team.id), {
+    await run(`delete-team:${team.id}`, () => window.codeshell.deleteDigitalHumanTeam(team.id, team), {
       name: team.name,
     });
   };
@@ -639,7 +639,7 @@ export function DigitalHumansView({
           description: blueprint.description,
           members: [...blueprint.members],
           mode: blueprint.mode,
-        });
+        }, null);
       },
       {
         name: blueprint.name,
@@ -1338,7 +1338,7 @@ export function DigitalHumansView({
           void (async () => {
             const saved = await run(
               "save-team",
-              () => window.codeshell.saveDigitalHumanTeam(team),
+              () => window.codeshell.saveDigitalHumanTeam(team, teamEditor?.team ?? null),
               { name: team.name },
             );
             if (saved) setTeamEditor(null);

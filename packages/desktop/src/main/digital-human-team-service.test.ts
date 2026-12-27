@@ -277,3 +277,49 @@ describe("digital-human team service", () => {
     expect(() => readDigitalHumanTeam("oversized-team")).toThrow(/team file/);
   });
 });
+
+test.each(["edit", "delete", "override"])(
+  "a stale team %s cannot discard a new local playbook",
+  async (action) => {
+    const { changeProfileLibrary } = await import("./hosted-profile-library.js");
+    seedRepoTeamCatalog();
+    const permit = new Int32Array(new SharedArrayBuffer(4));
+    const original = listDigitalHumanTeams()[0]!;
+    if (action !== "override") saveDigitalHumanTeam({ ...original, name: "my team" });
+    const opened = listDigitalHumanTeams()[0]!;
+    saveDigitalHumanTeam({ ...opened, playbook: "newer instructions" });
+    const attempt = () =>
+      action === "delete"
+        ? changeProfileLibrary("profiles/deleteTeam", {
+            input: { id: opened.id, expected: opened },
+            permit,
+          })
+        : changeProfileLibrary("profiles/saveTeam", {
+            input: { team: { ...opened, name: "old draft" }, expected: opened },
+            permit,
+          });
+    await expect(Promise.resolve().then(attempt)).rejects.toThrow(/changed/);
+    expect(readDigitalHumanTeam(opened.id)?.playbook).toBe("newer instructions");
+    expect(Atomics.load(permit, 0)).toBe(0);
+  },
+);
+
+test("a current team can be customized, edited and restored to the repository", async () => {
+  const { changeProfileLibrary } = await import("./hosted-profile-library.js");
+  seedRepoTeamCatalog();
+  const permit = () => new Int32Array(new SharedArrayBuffer(4));
+  for (const name of ["custom", "revised"]) {
+    const expected = listDigitalHumanTeams()[0]!;
+    await changeProfileLibrary("profiles/saveTeam", {
+      input: { team: { ...expected, name }, expected },
+      permit: permit(),
+    });
+    expect(readDigitalHumanTeam(expected.id)?.name).toBe(name);
+  }
+  const expected = listDigitalHumanTeams()[0]!;
+  await changeProfileLibrary("profiles/deleteTeam", {
+    input: { id: expected.id, expected },
+    permit: permit(),
+  });
+  expect(listDigitalHumanTeams()[0]?.name).toBe("Repo Pair");
+});

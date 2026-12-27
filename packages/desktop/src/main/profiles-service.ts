@@ -57,7 +57,6 @@ import { DIGITAL_HUMAN_CATALOG, type DigitalHumanCatalogEntry } from "./digital-
 import {
   deleteDigitalHumanTeam,
   listDigitalHumanTeams,
-  readDigitalHumanTeam,
   saveDigitalHumanTeam,
 } from "./digital-human-team-service.js";
 import type {
@@ -67,7 +66,6 @@ import type {
   DigitalHumanProfileImportPreview,
   ReviewedDigitalHumanProfile,
 } from "../shared/digital-human-profile-transfer.js";
-import { parseDigitalHumanTeam } from "../shared/digital-human-team.js";
 import { stageFileSync } from "./staged-file.js";
 
 export const MAX_PROFILE_DEFINITION_IMPORT_BYTES = 256 * 1024;
@@ -811,18 +809,9 @@ export async function forceDeleteProfile(
   const updatedTeams: string[] = [];
   const removedTeams: string[] = [];
   for (const team of affectedTeams) {
-    // Both team writes invoke this guard under their mutation lock. The
-    // asynchronous Session scan may have overlapped a change to the roster.
-    const guardTeam = () => {
-      beforeCommit?.();
-      const current = readDigitalHumanTeam(team.id);
-      if (JSON.stringify(current) !== JSON.stringify(parseDigitalHumanTeam(team))) {
-        throw new Error(`Team "${team.name}" changed during profile deletion`);
-      }
-    };
     const members = team.members.filter((member) => member !== name);
     if (members.length < 2) {
-      deleteDigitalHumanTeam(team.id, guardTeam);
+      deleteDigitalHumanTeam(team.id, beforeCommit, team);
       removedTeams.push(team.name);
       continue;
     }
@@ -833,7 +822,8 @@ export async function forceDeleteProfile(
         members,
         ...(team.lead && team.lead !== name ? { lead: team.lead } : {}),
       },
-      guardTeam,
+      beforeCommit,
+      team,
     );
     updatedTeams.push(team.name);
   }

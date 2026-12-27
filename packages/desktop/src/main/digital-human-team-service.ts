@@ -175,9 +175,23 @@ export function listDigitalHumanTeams(options?: {
   return localTeams.sort((a, b) => a.name.localeCompare(b.name));
 }
 
+/** Compare the persisted local definition under the mutation lock. A catalog
+ * team with no local override has no local file until its first customization. */
+function verifyTeamEdit(id: string, expected: DigitalHumanTeam | null | undefined) {
+  if (expected === undefined) return;
+  const original =
+    expected && (!expected.sourceRepo || expected.localOverride)
+      ? parseDigitalHumanTeam(expected)
+      : undefined;
+  if (JSON.stringify(readDigitalHumanTeam(id)) !== JSON.stringify(original)) {
+    throw new Error(`Team "${id}" changed. Reopen it to review the latest version.`);
+  }
+}
+
 export function saveDigitalHumanTeam(
   input: DigitalHumanTeam,
   beforeCommit?: () => void,
+  expected?: DigitalHumanTeam | null,
 ): DigitalHumanTeam {
   const team = parseDigitalHumanTeam(input);
   const knownProfiles = new Set(listWorkspaceProfiles().map((profile) => profile.name));
@@ -207,6 +221,7 @@ export function saveDigitalHumanTeam(
         mode: 0o600,
         flag: "wx",
       });
+      verifyTeamEdit(team.id, expected);
       beforeCommit?.();
       renameSync(tmp, path);
     } finally {
@@ -218,7 +233,11 @@ export function saveDigitalHumanTeam(
   return team;
 }
 
-export function deleteDigitalHumanTeam(id: string, beforeCommit?: () => void): void {
+export function deleteDigitalHumanTeam(
+  id: string,
+  beforeCommit?: () => void,
+  expected?: DigitalHumanTeam | null,
+): void {
   if (!DIGITAL_HUMAN_TEAM_ID_RE.test(id)) throw new Error("invalid digital-human team id");
   const root = checkedTeamsRoot();
   if (!root) return;
@@ -226,6 +245,7 @@ export function deleteDigitalHumanTeam(id: string, beforeCommit?: () => void): v
   try {
     const dir = checkedTeamDirectory(id);
     if (dir) {
+      verifyTeamEdit(id, expected);
       beforeCommit?.();
       rmSync(dir, { recursive: true, force: true });
     }
