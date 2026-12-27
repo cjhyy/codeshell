@@ -79,6 +79,7 @@ import { SimpleSelect } from "@/components/ui/simple-select";
 import { useSettingsNavigationFocus } from "./useSettingsNavigationFocus";
 import { cn } from "@/lib/utils";
 import { NotificationHistory } from "../ui/NotificationHistory";
+import { ProjectTrustNotice } from "../workspace-trust/ProjectTrustNotice";
 
 export type SettingsModuleId =
   | "project-overview"
@@ -186,6 +187,9 @@ export function moduleSupportsScope(
 export function moduleUsesPageScope(module: { scopeControl?: "page" | "internal" }): boolean {
   return module.scopeControl !== "internal";
 }
+
+/** Instruction files are read whatever the decision is; the panels tab carries its own notice. */
+const MODULES_WITHOUT_TRUST_NOTICE = new Set<SettingsModuleId>(["instructions", "plugins-skills"]);
 
 const SETTINGS_LAST_MODULE_KEY = "codeshell:settings:last-module";
 
@@ -782,6 +786,15 @@ export function SettingsPage({
                   {scopeProject ? `${projectLabel(scopeProject)} · ` : ""}
                   {scopeProjectPath}
                 </p>
+              ) : null}
+              {activeUsesPageScope &&
+              scopeProjectPath &&
+              !MODULES_WITHOUT_TRUST_NOTICE.has(active) ? (
+                <ProjectTrustNotice
+                  projectPath={scopeProjectPath}
+                  showTrusted={active === "project-overview"}
+                  className="mt-3"
+                />
               ) : null}
             </div>
 

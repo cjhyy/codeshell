@@ -2780,6 +2780,7 @@ function App() {
                     configurationTarget={
                       activeProjectId ? { projectId: activeProjectId } : { noRepo: true }
                     }
+                    projectPath={activeProject?.path ?? null}
                     projectName={activeProject ? projectLabel(activeProject) : null}
                     onOpenSettings={() => {
                       setSettingsInitialModule("digital-humans");

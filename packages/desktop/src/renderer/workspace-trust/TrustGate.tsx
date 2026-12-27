@@ -24,6 +24,8 @@ interface Props {
   onDecide: (level: "trusted" | "untrusted") => void;
   /** Re-prompt roots that were previously marked view-only before they become primary. */
   promptWhenUntrusted?: boolean;
+  /** The user opened it to change the decision: it asks whatever that is, and can be left. */
+  onCancel?: () => void;
 }
 
 interface TrustView {
@@ -39,8 +41,9 @@ interface TrustScope {
   controller: AbortController;
 }
 
-export function TrustGate({ projectPath, onDecide, promptWhenUntrusted = false }: Props) {
+export function TrustGate({ projectPath, onDecide, promptWhenUntrusted = false, onCancel }: Props) {
   const { t } = useT();
+  const requested = onCancel !== undefined;
   const [view, setView] = useState<TrustView | null>(null);
   const [reload, setReload] = useState(0);
   const [reading, setReading] = useState(false);
@@ -52,6 +55,7 @@ export function TrustGate({ projectPath, onDecide, promptWhenUntrusted = false }
   const focusLease = useRef<ReturnType<typeof createDialogFocusLease> | null>(null);
   const retryButton = useRef<HTMLButtonElement>(null);
   const viewOnlyButton = useRef<HTMLButtonElement>(null);
+  const cancelButton = useRef<HTMLButtonElement>(null);
   const handoff = useRef<HTMLButtonElement | null>(null);
   const currentView = view?.root === projectPath ? view : null;
   const open = !!currentView && (currentView.unknown || !!currentView.readError);
@@ -91,13 +95,17 @@ export function TrustGate({ projectPath, onDecide, promptWhenUntrusted = false }
     setReading(true);
     // A retry keeps its error and button mounted until a real response arrives.
     setView((previous) => (previous?.root === projectPath && previous.readError ? previous : null));
-    void readWhenHostBusy(() => window.codeshell.getTrust(request.root), controller.signal)
+    const reading = requested
+      ? Promise.resolve(null)
+      : readWhenHostBusy(() => window.codeshell.getTrust(request.root), controller.signal);
+    void reading
       .then((trust) => {
         if (!isCurrent()) return;
         quietRetries.current = null;
-        rememberTrustLevel(request.root, trust);
+        if (trust) rememberTrustLevel(request.root, trust);
         if (document.activeElement === retryButton.current) handoff.current = retryButton.current;
-        const unknown = trust === "unknown" || (promptWhenUntrusted && trust === "untrusted");
+        const unknown =
+          !trust || trust === "unknown" || (promptWhenUntrusted && trust === "untrusted");
         setView({ root: request.root, unknown, risks: null, readError: null, decisionError: null });
         if (unknown) {
           const setRisks = (risks: TrustView["risks"]) => {
@@ -160,7 +168,7 @@ export function TrustGate({ projectPath, onDecide, promptWhenUntrusted = false }
       scope.current = null;
       controller.abort();
     };
-  }, [projectPath, promptWhenUntrusted, reload]);
+  }, [projectPath, promptWhenUntrusted, requested, reload]);
 
   useLayoutEffect(() => {
     const source = handoff.current;
@@ -226,19 +234,24 @@ export function TrustGate({ projectPath, onDecide, promptWhenUntrusted = false }
   const { risks } = currentView;
   const riskLines = risks && risks !== "failed" ? trustSummaryLines(risks, t) : [];
   return (
-    <Dialog open onOpenChange={() => undefined}>
+    <Dialog open onOpenChange={(next) => !next && !pending && onCancel?.()}>
       <DialogContent
         ref={dialogFocus.contentRef}
         data-dialog-focus-owner={dialogFocus.focusOwnerId}
         onCloseAutoFocus={dialogFocus.onCloseAutoFocus}
         onOpenAutoFocus={(event) => {
           event.preventDefault();
-          (currentView.readError ? retryButton.current : viewOnlyButton.current)?.focus();
+          (currentView.readError
+            ? retryButton.current
+            : requested
+              ? cancelButton.current
+              : viewOnlyButton.current
+          )?.focus();
         }}
         className="flex max-h-[calc(100dvh-2rem)] min-w-0 max-w-lg flex-col gap-0 overflow-hidden p-0"
         showClose={false}
-        onEscapeKeyDown={(event) => event.preventDefault()}
-        onPointerDownOutside={(event) => event.preventDefault()}
+        onEscapeKeyDown={(event) => !requested && event.preventDefault()}
+        onPointerDownOutside={(event) => !requested && event.preventDefault()}
       >
         <DialogHeader className="shrink-0 border-b border-border/70 px-5 py-4 [@media(max-height:20rem)]:px-3 [@media(max-height:20rem)]:py-2">
           <DialogTitle>
@@ -309,6 +322,16 @@ export function TrustGate({ projectPath, onDecide, promptWhenUntrusted = false }
             </Button>
           ) : (
             <>
+              {requested && (
+                <Button
+                  ref={cancelButton}
+                  variant="ghost"
+                  aria-disabled={pending}
+                  onClick={() => !pending && onCancel()}
+                >
+                  {t("common.cancel")}
+                </Button>
+              )}
               <Button
                 ref={viewOnlyButton}
                 variant="default"

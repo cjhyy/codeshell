@@ -23,6 +23,7 @@ import {
 } from "@/components/ui/select";
 import { useT } from "../i18n/I18nProvider";
 import { requireProjectConfigurationTarget } from "../configurationTarget";
+import { ProjectTrustNotice } from "../workspace-trust/ProjectTrustNotice";
 
 interface Props {
   projects: TrackedProject[];
@@ -108,6 +109,7 @@ export function AgentsSection({ projects }: Props) {
         </Button>
         <span className="truncate text-sm font-medium text-foreground">{target.title}</span>
       </div>
+      {target.level === "project" && <ProjectTrustNotice projectPath={target.cwd} />}
       <AgentsEditor target={target} />
     </section>
   );
@@ -140,7 +142,8 @@ function AgentsEditor({ target }: { target: Target }) {
     setError(null);
     try {
       const list = await window.codeshell.listAgents(configurationTarget);
-      setAgents(list);
+      // The editor restarts from a new list, so an unchanged one keeps what is being typed.
+      setAgents((shown) => (JSON.stringify(shown) === JSON.stringify(list) ? shown : list));
       // Global baseline always comes from user settings.
       const u = (await window.codeshell.getSettings("user")) ?? {};
       const da = (u as { disabledAgents?: unknown }).disabledAgents;

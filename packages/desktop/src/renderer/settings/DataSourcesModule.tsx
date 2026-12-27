@@ -132,6 +132,7 @@ function DataSourcesModuleContent({
         <DataSourcesSection
           key={`${projectId}:${revision}`}
           projectId={projectId!}
+          projectPath={project!.path}
           onManageCollections={onManageCollections}
         />
       ) : (

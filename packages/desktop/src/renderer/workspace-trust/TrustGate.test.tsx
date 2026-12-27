@@ -51,6 +51,8 @@ class MemoryStorage {
 let root: Root | null = null;
 let container: HTMLElement | null = null;
 let reads: string[] = [];
+let writes: string[][] = [];
+let decided: string[] = [];
 let answer: () => Promise<"trusted" | "untrusted" | "unknown">;
 let summary: () => Promise<ProjectTrustSummary>;
 const originalLocalStorage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
@@ -89,17 +91,39 @@ function dialogText(): string {
   return words.join("\n");
 }
 
+/** Press the open dialog's button with this label. */
+async function press(label: RegExp) {
+  const find = (node: React.ReactNode): (() => void) | undefined => {
+    if (Array.isArray(node)) return node.map(find).find(Boolean);
+    if (!React.isValidElement(node)) return undefined;
+    const props = node.props as { children?: React.ReactNode; onClick?: () => void };
+    if (props.onClick) return label.test(String(props.children)) ? props.onClick : undefined;
+    return find(props.children);
+  };
+  const onClick = find(dialogProps()?.children);
+  if (!onClick) throw new Error(`No button ${label} in the open dialog`);
+  await act(async () => {
+    onClick();
+    await settle();
+  });
+}
+
 async function settle() {
   for (let i = 0; i < 4; i += 1) await flushMicrotasks();
 }
 
-async function mount(projectPath: string | null, promptWhenUntrusted = false) {
+async function mount(
+  projectPath: string | null,
+  promptWhenUntrusted = false,
+  onCancel?: () => void,
+) {
   await act(async () => {
     root?.render(
       <TrustGate
         projectPath={projectPath}
         promptWhenUntrusted={promptWhenUntrusted}
-        onDecide={() => undefined}
+        onDecide={(level: string) => decided.push(level)}
+        onCancel={onCancel}
       />,
     );
     await settle();
@@ -115,6 +139,8 @@ beforeEach(() => {
   });
   resetTrustDecisionCacheForTests();
   reads = [];
+  writes = [];
+  decided = [];
   answer = async () => "trusted";
   summary = async () => NOTHING;
   Object.defineProperty(window, "codeshell", {
@@ -126,7 +152,9 @@ beforeEach(() => {
         return answer();
       },
       getTrustRisks: () => summary(),
-      setTrust: async () => undefined,
+      setTrust: async (path: string, level: string) => {
+        writes.push([path, level]);
+      },
     },
   });
   container = document.createElement("div");
@@ -288,3 +316,43 @@ test.each([
     expect(dialogText()).not.toMatch(none);
   },
 );
+
+test("opened to change a decision, it asks whatever that is and can be left alone", async () => {
+  for (const level of ["trusted", "untrusted"] as const) {
+    rememberTrustLevel(ROOT, level);
+    // The question needs no answer from a host that is slow right now.
+    answer = async () => {
+      throw new Error(TIMEOUT);
+    };
+    let left = 0;
+    await mount(ROOT, false, () => {
+      left += 1;
+    });
+    expect(dialogOpen()).toBe(true);
+    expect(dialogText()).not.toMatch(/无法读取项目信任状态/);
+    await press(/^取消$/);
+    expect(left).toBe(1);
+    expect(knownTrustLevel(ROOT)).toBe(level);
+    await mount(null);
+  }
+  expect(writes).toEqual([]);
+
+  await mount(ROOT, false, () => undefined);
+  await press(/^信任并继续$/);
+  await mount(null);
+  await mount(ROOT, false, () => undefined);
+  await press(/^仅查看/);
+  expect(writes).toEqual([
+    [ROOT, "trusted"],
+    [ROOT, "untrusted"],
+  ]);
+  expect(decided).toEqual(["trusted", "untrusted"]);
+  expect(knownTrustLevel(ROOT)).toBe("untrusted");
+});
+
+test("the question a project opens with offers no way around it", async () => {
+  answer = async () => "unknown";
+  await mount(ROOT);
+  expect(dialogText()).toMatch(/信任并继续/);
+  expect(dialogText()).not.toMatch(/取消/);
+});

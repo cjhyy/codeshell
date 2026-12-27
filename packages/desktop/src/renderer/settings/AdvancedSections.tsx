@@ -31,6 +31,7 @@ import { useT } from "../i18n/I18nProvider";
 import { translate } from "../i18n/translate";
 import { loadUILanguage } from "../uiLanguage";
 import { useTargetedDebouncedSave } from "./useTargetedDebouncedSave";
+import { ProjectTrustNotice, useSavedMessage } from "../workspace-trust/ProjectTrustNotice";
 
 interface ScopedProps {
   scope: "user" | "project";
@@ -1042,6 +1043,7 @@ export function EnvironmentSection({ projects }: { projects: TrackedProject[] })
           {selectedProject ? projectLabel(selectedProject) : selectedPath}
         </span>
       </div>
+      <ProjectTrustNotice projectPath={selectedPath} />
       <ProjectEnvEditor cwd={selectedPath} />
     </section>
   );
@@ -1060,6 +1062,7 @@ function ProjectEnvEditor({ cwd }: { cwd: string }) {
   const [envText, setEnvText] = useState("");
   const [saving, setSaving] = useState(false);
   const [savedAt, setSavedAt] = useState<number | null>(null);
+  const savedMessage = useSavedMessage(cwd);
   const { t } = useT();
 
   const load = async () => {
@@ -1148,12 +1151,14 @@ function ProjectEnvEditor({ cwd }: { cwd: string }) {
         </Button>
         {savedAt && (
           <span className="text-sm text-status-ok">
-            {t("settingsX.adv.savedAt", {
-              time: new Date(savedAt).toLocaleTimeString(undefined, {
-                hour: "2-digit",
-                minute: "2-digit",
+            {savedMessage(
+              t("settingsX.adv.savedAt", {
+                time: new Date(savedAt).toLocaleTimeString(undefined, {
+                  hour: "2-digit",
+                  minute: "2-digit",
+                }),
               }),
-            })}
+            )}
           </span>
         )}
       </div>

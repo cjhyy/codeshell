@@ -5,6 +5,7 @@ import { writeSettings } from "../settingsBus";
 import { useConfirm } from "../ui/ConfirmDialog";
 import { useToast } from "../ui/ToastProvider";
 import { useT } from "../i18n/I18nProvider";
+import { useSavedMessage } from "../workspace-trust/ProjectTrustNotice";
 import { cacheGet, cacheSet } from "./settingsCache";
 import {
   buildInstance,
@@ -65,6 +66,7 @@ export function useModelConnections(
   const { t } = useT();
   const confirm = useConfirm();
   const toast = useToast();
+  const savedMessage = useSavedMessage(projectPath);
 
   const [catalog, setCatalog] = useState<CatalogEntry[]>([]);
   const [instances, setInstances] = useState<ModelInstance[]>(
@@ -205,11 +207,11 @@ export function useModelConnections(
           projectPath,
         );
         setAuxId(id);
-        return id
-          ? t("settingsX.textConn.toastAuxSet", { id })
-          : t("settingsX.textConn.toastAuxFollow");
+        return savedMessage(
+          id ? t("settingsX.textConn.toastAuxSet", { id }) : t("settingsX.textConn.toastAuxFollow"),
+        );
       }, t("settingsX.textConn.toastAuxFailed")),
-    [scope, projectPath, runMutation, t],
+    [scope, projectPath, runMutation, savedMessage, t],
   );
 
   const addFromTemplate = useCallback(
@@ -224,9 +226,9 @@ export function useModelConnections(
         await persist(next, credentials, nextDefault);
         setInstances(next);
         setDefaultId(nextDefault);
-        return t("settingsX.textConn.toastAdded", { id: inst.id });
+        return savedMessage(t("settingsX.textConn.toastAdded", { id: inst.id }));
       }, t("settingsX.textConn.toastAddFailed")),
-    [catalog, credentials, defaultId, instances, persist, runMutation, t, tag],
+    [catalog, credentials, defaultId, instances, persist, runMutation, savedMessage, t, tag],
   );
 
   const patch = useCallback(
@@ -264,7 +266,7 @@ export function useModelConnections(
         // The write broadcasts a refresh. Complete a newer read while the
         // form is locked so that delayed readbacks cannot erase later edits.
         await load().catch(() => {});
-        toast({ message: t("settingsX.textConn.toastSaved"), variant: "success" });
+        toast({ message: savedMessage(t("settingsX.textConn.toastSaved")), variant: "success" });
       } catch {
         // Persistence errors may include credential data. Keep the editable
         // draft and report a safe message without echoing the backend error.
@@ -274,7 +276,7 @@ export function useModelConnections(
         setPending(false);
       }
     },
-    [credentials, defaultId, instances, load, persist, t, toast],
+    [credentials, defaultId, instances, load, persist, savedMessage, t, toast],
   );
 
   const removeInstance = useCallback(

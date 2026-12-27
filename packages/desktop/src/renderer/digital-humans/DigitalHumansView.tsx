@@ -63,6 +63,7 @@ import { cn } from "@/lib/utils";
 import { useT } from "../i18n";
 import { useConfirm } from "../ui/ConfirmDialog";
 import { useToast } from "../ui/ToastProvider";
+import { ProjectTrustNotice } from "../workspace-trust/ProjectTrustNotice";
 import { DigitalHumanEditorDialog } from "./DigitalHumanEditorDialog";
 import { DigitalHumanMemoryDialog } from "./DigitalHumanMemoryDialog";
 import { ensureDigitalHumanRequirements } from "./profileRequirements";
@@ -90,6 +91,7 @@ import {
 
 interface Props {
   configurationTarget: RendererConfigurationTarget;
+  projectPath: string | null;
   projectName: string | null;
   onUse: (selection: DigitalHumanSelection, starterPrompt?: string) => void;
   confirmDelete?: (request: DigitalHumanDeleteRequest) => Promise<boolean>;
@@ -138,6 +140,7 @@ function sameMembers(left: Set<string>, right: string[]): boolean {
 
 export function DigitalHumansView({
   configurationTarget,
+  projectPath,
   projectName,
   onUse,
   confirmDelete,
@@ -156,6 +159,7 @@ export function DigitalHumansView({
   const operations = useDigitalHumanOperations(refresh);
   const profileSwitch = useProfileSwitch(
     configurationTarget,
+    projectPath,
     refresh,
     status === "ready" && !error && !profiles.some((profile) => profile.active),
   );
@@ -769,6 +773,7 @@ export function DigitalHumansView({
             </div>
           </header>
 
+          {projectPath && <ProjectTrustNotice projectPath={projectPath} className="mt-5" />}
           <ProfileSwitchRecovery controller={profileSwitch} />
           {status === "loading" ? (
             <div className="mt-5 rounded-xl border border-border/70 bg-card/80">

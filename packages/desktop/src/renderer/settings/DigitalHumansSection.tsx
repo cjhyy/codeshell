@@ -117,7 +117,7 @@ export function DigitalHumansSection({
     if (!projectPath) return null;
     return (
       <div className="space-y-4">
-        <ProfileSection configurationTarget={configurationTarget} />
+        <ProfileSection configurationTarget={configurationTarget} projectPath={projectPath} />
         <PetExternalSessionsToggles scope="project" projectPath={projectPath} />
       </div>
     );
