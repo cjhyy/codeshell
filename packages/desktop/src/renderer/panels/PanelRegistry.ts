@@ -27,6 +27,8 @@ const TerminalPanel = lazy(async () => ({
 }));
 
 interface TerminalPanelProps {
+  panelProject?: string | null;
+  consoles?: readonly import("./terminalTabsState").TerminalPanelChoice[];
   cwd: string | null;
   bucket: string;
   tabId: string;
@@ -214,13 +216,43 @@ const BUILTIN_PANEL_ENTRIES: PanelEntry[] = [
       icon: SquareTerminal,
       order: 30,
       enabled: alwaysEnabled,
-      render: ({ cwd, bucket, tabId, engineSessionId, restore, onRestoreChange, onCloseTab }) =>
+      render: ({
+        projectPath,
+        cwd,
+        bucket,
+        tabId,
+        engineSessionId,
+        restore,
+        onRestoreChange,
+        onCloseTab,
+      }) =>
         createElement(
           Suspense,
           // No spinner: the chunk is local and resolves in a frame or two, so a
           // flash of loading UI would be more distracting than an empty panel.
           { fallback: null },
           createElement(TerminalPanel, {
+            panelProject: projectPath,
+            consoles: projectPath
+              ? getEnabledPanelEntries({ projectPath, cwd, engineSessionId }).flatMap((entry) => {
+                  const { owner, startup } = entry;
+                  if (
+                    entry.internalOnly ||
+                    owner.kind !== "panel-app" ||
+                    !startup?.hasConsole ||
+                    !startup.packageDigest
+                  )
+                    return [];
+                  return [
+                    {
+                      appId: owner.appId,
+                      title: entry.title.kind === "literal" ? entry.title.value : owner.appId,
+                      version: startup.version,
+                      packageDigest: startup.packageDigest,
+                    },
+                  ];
+                })
+              : [],
             cwd,
             bucket,
             tabId,

@@ -34,6 +34,21 @@ const panelAssetsDir = join(panelAppDir, "app");
 const panelSourceDir = join(home, "panel-source");
 const panelSourceAssetsDir = join(panelSourceDir, "app");
 const projectDir = join(home, "project-e2e");
+const consoleFixture = `
+import { createInterface } from "node:readline";
+import { realpathSync } from "node:fs";
+if (!process.stdin.isTTY || !process.stdout.isTTY || process.argv[2] !== "--project" ||
+    process.argv.length !== 4 || realpathSync(process.argv[3]) !== process.cwd() ||
+    process.env.CODESHELL_E2E_MOCK_KEYCHAIN || process.env.NODE_OPTIONS)
+  throw Error("unexpected terminal environment");
+console.log("panel-pty-ready");
+const terminal = createInterface({ input: process.stdin });
+for await (const command of terminal) {
+  if (command === ":quit") break;
+  if (command === ":status") console.log("panel-pty-reply");
+}
+terminal.close();
+`;
 const installedAt = new Date().toISOString();
 
 let app;
@@ -96,10 +111,7 @@ async function installFixture(version, marker, installSnapshot = true) {
   await writeFile(join(panelSourceAssetsDir, "index.html"), html);
   await writeFile(join(panelSourceAssetsDir, "app.js"), script);
   await mkdir(join(panelSourceAssetsDir, "tools"), { recursive: true });
-  await writeFile(
-    join(panelSourceAssetsDir, "tools", "console.mjs"),
-    "// Standalone CLI fixture\n",
-  );
+  await writeFile(join(panelSourceAssetsDir, "tools", "console.mjs"), consoleFixture);
   const wasmBytes = Buffer.from([
     0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 127, 3, 2, 1, 0, 7, 10, 1, 6, 97, 110, 115, 119,
     101, 114, 0, 0, 10, 6, 1, 4, 0, 65, 42, 11,
@@ -131,7 +143,7 @@ async function installFixture(version, marker, installSnapshot = true) {
     await writeFile(join(panelAssetsDir, "index.html"), html);
     await writeFile(join(panelAssetsDir, "app.js"), script);
     await mkdir(join(panelAssetsDir, "tools"), { recursive: true });
-    await writeFile(join(panelAssetsDir, "tools", "console.mjs"), "// Standalone CLI fixture\n");
+    await writeFile(join(panelAssetsDir, "tools", "console.mjs"), consoleFixture);
     await writeFile(join(panelAssetsDir, "engine.wasm"), wasmBytes);
     await writeFile(
       join(panelAppDir, "agent", "skills", "panel-e2e", "SKILL.md"),
@@ -875,6 +887,48 @@ try {
     (await win.locator('#root webview[src^="cspanel:"]').count()) === 2,
     "editing preferences closed or duplicated an open view",
   );
+  if (process.env.CODESHELL_PANEL_E2E_CLI === "1") {
+    const before = await win.evaluate(
+      (cwd) => window.codeshell.panelConsolePreference(cwd),
+      projectDir,
+    );
+    await win.locator('[data-panel-launcher-kind="terminal"]').click();
+    const dock = win.locator('[data-panel-active="true"][data-panel-id="terminal"]');
+    await dock.getByRole("button", { name: /面板 CLI|Panel CLI/ }).click();
+    await win.getByRole("menuitem", { name: /E2E Panel App/ }).click();
+    const consoleView = dock.locator(".xterm-rows").last();
+    await consoleView
+      .getByText("panel-pty-ready", { exact: false })
+      .first()
+      .waitFor({ timeout: 15000 });
+    assert((await dock.locator(".xterm").count()) === 2, "console replaced the original shell");
+    await win.keyboard.type(":status");
+    await win.keyboard.press("Enter");
+    await consoleView
+      .getByText("panel-pty-reply", { exact: false })
+      .first()
+      .waitFor({ timeout: 5000 });
+    await win.keyboard.type(":quit");
+    await win.keyboard.press("Enter");
+    await consoleView
+      .getByText(/进程已退出|Process exited/)
+      .first()
+      .waitFor({ timeout: 5000 });
+    const after = await win.evaluate(
+      (cwd) => window.codeshell.panelConsolePreference(cwd),
+      projectDir,
+    );
+    assert(
+      before.revision === after.revision,
+      "one-time terminal launch changed the startup preference",
+    );
+    assert(
+      (await win.evaluate((id) => window.codeshell.sessionV3.listProject(id, 64), project.id))
+        .sessions.length === 1,
+      "terminal created a conversation",
+    );
+    console.log("PASS local Panel terminal: reviewed package, focused input, reply and exit");
+  }
   console.log("Panel App Electron E2E: passed");
 } catch (error) {
   console.error(

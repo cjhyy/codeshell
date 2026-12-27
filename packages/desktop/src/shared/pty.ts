@@ -8,6 +8,9 @@ export interface PtyStartRequest {
   engineSessionId?: string;
   /** Bucket-free key under which this terminal's text is saved and restored. */
   historyKey?: string;
+  /** A reviewed package digest is required for an explicit launch. Omit it
+   * when reconnecting a saved tab, which must never execute a new console. */
+  panelConsole?: { appId: string; packageDigest?: string };
 }
 
 export interface PtyKillRequest {

@@ -245,6 +245,51 @@ describe("TerminalPanel sub-tabs", () => {
     ]);
   });
 
+  test("restoring a saved panel cannot replay its launch digest or accept a command", async () => {
+    const seen: unknown[] = [];
+    await act(async () => {
+      root?.render(
+        <TerminalPanel
+          cwd="/project/.worktrees/other"
+          panelProject="/project"
+          engineSessionId="session-1"
+          bucket="p::s"
+          tabId="terminal-1"
+          restore={{
+            v: 1,
+            terminals: [
+              {
+                id: "terminal-8",
+                panelAppId: "example-panel",
+                packageDigest: "e".repeat(64),
+                command: "ignored",
+              },
+            ],
+            activeId: "terminal-8",
+          }}
+          onRestoreChange={(snapshot) => seen.push(snapshot)}
+        />,
+      );
+      await flushMicrotasks();
+    });
+    expect(starts).toEqual([
+      {
+        sessionId: "term:p::s:terminal-8@window-7",
+        cwd: "/project",
+        cols: 80,
+        rows: 24,
+        panelConsole: { appId: "example-panel" },
+      },
+    ]);
+    expect(seen).toEqual([
+      {
+        v: 1,
+        terminals: [{ id: "terminal-8", panelAppId: "example-panel" }],
+        activeId: "terminal-8",
+      },
+    ]);
+  });
+
   test("reports its state so the dock can persist it", async () => {
     const seen: unknown[] = [];
     await act(async () => {

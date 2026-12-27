@@ -6,6 +6,15 @@
 export interface TerminalEntry {
   id: string;
   name?: string;
+  /** For reattachment only. Never save a launch request or package path. */
+  panelAppId?: string;
+}
+
+export interface TerminalPanelChoice {
+  appId: string;
+  packageDigest: string;
+  version: string;
+  title: string;
 }
 
 export interface TerminalTabsState {
@@ -54,7 +63,11 @@ export function parseTerminalTabsState(raw: unknown): TerminalTabsState | null {
     if (typeof id !== "string" || !TERMINAL_ID_RE.test(id) || id.includes("..") || seen.has(id))
       continue;
     seen.add(id);
-    terminals.push(entry(id, cleanName((t as { name?: unknown }).name)));
+    const restored = entry(id, cleanName((t as { name?: unknown }).name));
+    const panelAppId = (t as { panelAppId?: unknown }).panelAppId;
+    if (typeof panelAppId === "string" && /^[a-z][a-z0-9-]{0,63}$/.test(panelAppId))
+      restored.panelAppId = panelAppId;
+    terminals.push(restored);
     if (terminals.length >= MAX_TERMINALS) break;
   }
   if (terminals.length === 0) return null;
@@ -63,9 +76,16 @@ export function parseTerminalTabsState(raw: unknown): TerminalTabsState | null {
   return { v: 1, terminals, activeId };
 }
 
-export function addTerminal(state: TerminalTabsState, id: string): TerminalTabsState {
+export function addTerminal(
+  state: TerminalTabsState,
+  id: string,
+  panel?: TerminalPanelChoice,
+): TerminalTabsState {
   if (state.terminals.length >= MAX_TERMINALS) return state;
-  return { v: 1, terminals: [...state.terminals, { id }], activeId: id };
+  const added: TerminalEntry = panel
+    ? { id, name: cleanName(panel.title), panelAppId: panel.appId }
+    : { id };
+  return { v: 1, terminals: [...state.terminals, added], activeId: id };
 }
 
 export function closeTerminal(state: TerminalTabsState, id: string): TerminalTabsState {
@@ -84,7 +104,12 @@ export function renameTerminal(
 ): TerminalTabsState {
   return {
     ...state,
-    terminals: state.terminals.map((t) => (t.id === id ? entry(t.id, cleanName(name)) : t)),
+    terminals: state.terminals.map((t) => {
+      if (t.id !== id) return t;
+      const renamed = entry(t.id, cleanName(name));
+      if (t.panelAppId) renamed.panelAppId = t.panelAppId;
+      return renamed;
+    }),
   };
 }
 

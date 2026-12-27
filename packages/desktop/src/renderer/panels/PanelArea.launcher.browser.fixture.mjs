@@ -30,7 +30,7 @@ const source = `
   import {saveUILanguage} from './uiLanguage';
   const SINGLE='launcher-notes',APP='launcher-data',LINK='launcher-link',INTERNAL='launcher-private',LAST='launcher-final';
   const outputListeners=new Set();
-  window.ptyStarts=[];window.ptyWrites=[];
+  window.ptyStarts=[];window.ptyWrites=[];window.terminalRequests=[];window.terminalKills=[];
   window.codeshell={windowToken:"fixture",
     panelConsolePreference:async (cwd,change)=>{
       if(change){
@@ -52,7 +52,11 @@ const source = `
     },
     onPtyData:cb=>{outputListeners.add(cb);return ()=>outputListeners.delete(cb)},
     onPtyExit:()=>()=>{},ptyResize:async()=>{},ptyWrite:async(id,data)=>window.ptyWrites.push([id,data]),
-    ptyStart:async({sessionId})=>{window.ptyStarts.push(sessionId);
+    ptyKill:async(sessionId)=>{window.terminalKills.push(sessionId);return {busy:null}},
+    ptyStart:async request=>{const {sessionId,panelConsole}=request;window.ptyStarts.push(sessionId);
+      window.terminalRequests.push(request);
+      if(panelConsole?.packageDigest && window.holdConsole) await new Promise(resolve=>window.releaseConsole=resolve);
+      if(panelConsole?.packageDigest && window.denyConsole) return {ok:false,detail:"denied"};
       for(const cb of outputListeners)cb({sessionId,data:"selected output"});
       return {ok:true}},
     openPanelAppWindow:async input=>{window.openRequests.push(input)}};
@@ -222,7 +226,13 @@ async function checkTerminalTabs() {
   });
   await page.goto("https://panel-launcher.test/");
   await page.evaluate(() =>
-    window.renderFixture({ pane: 600, onlyNote: true, lang: "en", mode: "light" }),
+    window.renderFixture({
+      pane: 600,
+      onlyNote: true,
+      lang: "en",
+      mode: "light",
+      projectPath: "/project A",
+    }),
   );
   await plus.click();
   await launcher.locator('[data-panel-launcher-kind="terminal"]').click();
@@ -322,6 +332,64 @@ async function checkTerminalTabs() {
     [state.starts[1], "selected output"],
     [state.starts[1], "\x03"],
   ]);
+  const menu = panel.getByRole("button", { name: "Panel CLI" });
+  const launch = async () => {
+    await menu.click();
+    const items = page.getByRole("menuitem");
+    assert.equal(await items.count(), 1);
+    await page.getByRole("menuitem", { name: /Data workspace.*fixture-data/ }).click();
+  };
+  await page.evaluate(() => {
+    window.denyConsole = true;
+  });
+  await launch();
+  await panel.getByRole("alert").waitFor();
+  assert.equal(await panel.locator(".xterm").count(), 2);
+  await page.evaluate(() => {
+    window.denyConsole = false;
+  });
+  await launch();
+  const active = panel.getByRole("tab", { name: "Data workspace", exact: true });
+  await active.waitFor();
+  assert.equal(await active.getAttribute("aria-selected"), "true");
+  await page.waitForFunction(() => window.terminalRequests.length >= 5);
+  await settle();
+  assert.deepEqual(
+    await page.evaluate(() => ({
+      count: window.terminalRequests.length,
+      focus: document.activeElement?.tagName,
+      inTerminal: !!document.activeElement?.closest(".xterm"),
+    })),
+    { count: 5, focus: "TEXTAREA", inTerminal: true },
+  );
+  const [request, reattach] = await page.evaluate(() => window.terminalRequests.slice(-2));
+  assert.equal(request.cwd, "/project A");
+  assert.deepEqual(request.panelConsole, { appId: "fixture-data", packageDigest: "a".repeat(64) });
+  assert.equal(reattach.sessionId, request.sessionId);
+  assert.deepEqual(reattach.panelConsole, { appId: "fixture-data" });
+  assert.equal(reattach.historyKey, undefined);
+  assert.deepEqual(await page.evaluate(() => window.ptyWrites), state.writes);
+  assert.ok(
+    !JSON.stringify(await page.evaluate(() => window.fixtureState)).includes("packageDigest"),
+  );
+  await page.evaluate(() => {
+    window.holdConsole = true;
+  });
+  await launch();
+  await page.waitForFunction(() => !!window.releaseConsole);
+  await page.evaluate(() => {
+    window.renderFixture({
+      pane: 500,
+      onlyNote: true,
+      lang: "zh",
+      mode: "dark",
+      projectPath: "/project B",
+    });
+    window.releaseConsole();
+  });
+  await page.waitForFunction(() =>
+    window.terminalKills.includes(window.terminalRequests.at(-1).sessionId),
+  );
   await page.goto("http://panel-launcher.test/");
 }
 try {

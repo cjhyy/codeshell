@@ -1,6 +1,13 @@
 import type { SharedTerminalEntry } from "../../shared/pty.js";
 import React, { useEffect, useRef, useState } from "react";
-import { Check, Copy, Plus, SquareTerminal } from "lucide-react";
+import { Check, ChevronDown, Copy, LoaderCircle, Plus, SquareTerminal } from "lucide-react";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { usePanelCatalogState } from "./PanelCatalogContext";
 import { copyText } from "../lib/clipboard";
 import {
   Terminal,
@@ -16,7 +23,7 @@ import { useT } from "../i18n/I18nProvider";
 import { useOptionalConfirm } from "../ui/DialogProvider";
 import { PanelTabStrip } from "./PanelTabStrip";
 import { nextPanelTabId } from "./panelTabIds";
-import { closeTerminals } from "./terminalLifecycle";
+import { closeTerminals, ptyId } from "./terminalLifecycle";
 import {
   addTerminal,
   closeTerminal,
@@ -27,9 +34,12 @@ import {
   terminalHistoryKey,
   terminalPtyBase,
   type TerminalTabsState,
+  type TerminalPanelChoice,
 } from "./terminalTabsState";
 
 interface Props {
+  panelProject?: string | null;
+  consoles?: readonly TerminalPanelChoice[];
   /** Working directory for new shells. */
   cwd: string | null;
   bucket: string;
@@ -49,6 +59,8 @@ interface Props {
  * Every shell stays mounted (hidden when inactive) so switching keeps xterm.
  */
 export function TerminalPanel({
+  panelProject,
+  consoles = [],
   cwd,
   bucket,
   tabId,
@@ -59,6 +71,20 @@ export function TerminalPanel({
 }: Props) {
   const { t } = useT();
   const confirm = useOptionalConfirm();
+  const catalog = usePanelCatalogState();
+  const pending = useRef<string | null>(null);
+  const menuButton = useRef<HTMLButtonElement>(null);
+  const choosingPanel = useRef(false);
+  const [launch, setLaunch] = useState<"idle" | "checking" | "failed">("idle");
+  useEffect(() => {
+    if (launch === "failed") menuButton.current?.focus();
+  }, [launch]);
+  useEffect(() => {
+    setLaunch("idle");
+    return () => {
+      pending.current = null;
+    };
+  }, [bucket, panelProject]);
   const [state, setState] = useState<TerminalTabsState>(
     () => parseTerminalTabsState(restore) ?? { v: 1, terminals: [{ id: tabId }], activeId: tabId },
   );
@@ -143,6 +169,44 @@ export function TerminalPanel({
     focusShell(id);
   };
 
+  // Only this explicit selection can send a digest. A restored TerminalView
+  // has no launch authority, even if it is mounted again after a restart.
+  const openPanel = async (choice: TerminalPanelChoice) => {
+    const current = stateRef.current;
+    if (!panelProject || pending.current || current.terminals.length >= MAX_TERMINALS) return;
+    const id = nextPanelTabId(
+      "terminal",
+      current.terminals.map((item) => ({ id: item.id, kind: "terminal" })),
+    );
+    const sessionId = ptyId(bucket, id);
+    pending.current = sessionId;
+    choosingPanel.current = true;
+    setLaunch("checking");
+    try {
+      const started = await window.codeshell.ptyStart({
+        sessionId,
+        cwd: panelProject,
+        panelConsole: { appId: choice.appId, packageDigest: choice.packageDigest },
+      });
+      if (!started.ok) {
+        if (pending.current === sessionId) setLaunch("failed");
+        return;
+      }
+      if (pending.current !== sessionId || stateRef.current.terminals.length >= MAX_TERMINALS) {
+        await window.codeshell.ptyKill(sessionId);
+        return;
+      }
+      setRemoteId(undefined);
+      setState((previous) => addTerminal(previous, id, choice));
+      setLaunch("idle");
+      focusShell(id);
+    } catch {
+      if (pending.current === sessionId) setLaunch("failed");
+    } finally {
+      if (pending.current === sessionId) pending.current = null;
+    }
+  };
+
   const title = t("panels.terminal.title");
   const many = state.terminals.length > 1;
   return (
@@ -207,21 +271,89 @@ export function TerminalPanel({
             ))}
           </select>
         )}
+        {panelProject && consoles.length > 0 && (
+          <DropdownMenu
+            onOpenChange={(open) => {
+              if (open) {
+                choosingPanel.current = false;
+                catalog.refresh();
+              }
+            }}
+          >
+            <DropdownMenuTrigger asChild>
+              <button
+                ref={menuButton}
+                type="button"
+                disabled={launch === "checking" || state.terminals.length >= MAX_TERMINALS}
+                className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50"
+              >
+                {launch === "checking" && (
+                  <LoaderCircle aria-hidden="true" className="size-3 animate-spin" />
+                )}
+                {t("panels.terminal.panelMenu")}
+                <ChevronDown aria-hidden="true" size={12} />
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent
+              align="end"
+              className="w-72"
+              onCloseAutoFocus={(event) => {
+                // The first input belongs to xterm, even when launch resolves
+                // before the menu finishes its close animation.
+                if (choosingPanel.current) event.preventDefault();
+              }}
+            >
+              <div className="mb-1 border-b px-2 pb-2 pt-1 text-xs text-muted-foreground">
+                <div>{t("panels.terminal.panelHint")}</div>
+                <div className="mt-1 break-all font-mono" dir="auto">
+                  {panelProject}
+                </div>
+              </div>
+              {consoles.map((choice) => (
+                <DropdownMenuItem key={choice.appId} onSelect={() => void openPanel(choice)}>
+                  <SquareTerminal className="size-4 shrink-0 text-muted-foreground" />
+                  <div className="min-w-0">
+                    <div className="truncate">{choice.title}</div>
+                    <div className="truncate text-xs text-muted-foreground">
+                      {choice.appId} · {choice.version}
+                    </div>
+                  </div>
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
         <button
           type="button"
           aria-label={t("panels.terminal.newTab")}
           title={t("panels.terminal.newTab")}
           onClick={add}
-          disabled={state.terminals.length >= MAX_TERMINALS}
+          disabled={launch === "checking" || state.terminals.length >= MAX_TERMINALS}
           className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent disabled:opacity-40"
         >
           <Plus size={14} />
         </button>
       </div>
+      {launch !== "idle" && (
+        <div
+          role={launch === "failed" ? "alert" : "status"}
+          className={
+            "border-b px-3 py-2 text-xs " +
+            (launch === "failed" ? "text-destructive" : "text-muted-foreground")
+          }
+        >
+          {t(
+            launch === "failed"
+              ? "panels.terminal.panelUnavailable"
+              : "panels.terminal.panelOpening",
+          )}
+        </div>
+      )}
       {state.terminals.map((e) => (
         <TerminalView
           key={e.id}
-          cwd={cwd}
+          cwd={e.panelAppId ? (panelProject ?? null) : cwd}
+          panelAppId={e.panelAppId}
           ptyBase={terminalPtyBase(bucket, e.id)}
           historyKey={terminalHistoryKey(bucket, e.id)}
           engineSessionId={engineSessionId}
@@ -247,6 +379,7 @@ export function TerminalPanel({
 }
 
 interface ViewProps {
+  panelAppId?: string;
   remoteId?: string;
   /** Working directory for the shell. */
   cwd: string | null;
@@ -269,6 +402,7 @@ interface ViewProps {
  * a ResizeObserver keeps the pty's cols/rows in sync via FitAddon.
  */
 function TerminalView({
+  panelAppId,
   remoteId,
   cwd,
   ptyBase,
@@ -293,6 +427,7 @@ function TerminalView({
   // the terminal (that would destroy xterm while the pty keeps running, losing
   // all scrollback). The session id already changes when the repo changes.
   const spawnCwdRef = useRef(cwd);
+  const panelAppIdRef = useRef(panelAppId);
   const spawnSessionRef = useRef(engineSessionId);
   const historyKeyRef = useRef(historyKey);
   const spawnCwd = spawnCwdRef.current;
@@ -418,9 +553,13 @@ function TerminalView({
         })
       : window.codeshell.ptyStart({
           sessionId,
-          historyKey: historyKeyRef.current,
           cwd: spawnCwdRef.current ?? undefined,
-          ...(spawnSessionRef.current ? { engineSessionId: spawnSessionRef.current } : {}),
+          ...(panelAppIdRef.current
+            ? { panelConsole: { appId: panelAppIdRef.current } }
+            : {
+                historyKey: historyKeyRef.current,
+                ...(spawnSessionRef.current ? { engineSessionId: spawnSessionRef.current } : {}),
+              }),
           cols: term.cols,
           rows: term.rows,
         });
@@ -431,6 +570,12 @@ function TerminalView({
           return;
         }
         if (!result.ok) {
+          if (panelAppIdRef.current) {
+            term.options.disableStdin = true;
+            term.options.cursorBlink = false;
+            term.write(tRef.current("panels.terminal.panelDisconnected") + "\r\n");
+            return;
+          }
           term.write(
             `\r\n\x1b[31m${tRef.current("panels.terminal.startFailed", { detail: result.detail })}\x1b[0m\r\n`,
           );

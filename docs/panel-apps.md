@@ -54,9 +54,8 @@ controls appear in Extensions. They do not create Sessions or expand the guest b
   preference. The ordinary tab restore rules still apply.
 - **Copy interactive CLI command** appears when the selected installed package
   supplies a regular file at `app/tools/console.mjs`. Main rechecks the project,
-  trust, binding and package revision on click. The user runs the command in
-  their terminal with their own Node runtime and permissions. Desktop never
-  starts this entry, imports package code or sends a command to a running shell.
+  trust, binding and package revision on click. Copying puts a command on the
+  clipboard for manual use with a local Node runtime and user permissions.
   Reopen the terminal after switching projects or updating the package.
 - **Background services** are available for declared services on supported
   platforms. Off stops the service. On demand starts it while attached and
@@ -82,6 +81,20 @@ An active tab keeps focus. Turning off automatic opening for the preferred
 panel also clears its priority. This choice is independent of the terminal.
 
 ### From a terminal
+
+For a console inside Desktop, open **+ → Terminal → Panel CLI** in the dock.
+Check the project directory in the menu and choose an installed panel. Each
+selection opens a separate terminal with local user permissions. The Host
+rechecks project trust, binding and the reviewed package digest. It starts
+Node with a fixed entry and arguments in the displayed project directory,
+without sending text to an existing shell. The menu uses the registered
+project even when another shell has changed directories or uses a worktree.
+
+Choose another panel from the menu to keep both running. Use `:quit` to exit.
+Outputs stay in the owning window's live terminal buffer and are excluded from
+saved scrollback and remote terminal access. A restored tab can only reattach
+to its existing process. After restarting CodeShell, select the panel again
+to run it. Opening a terminal leaves both startup preferences unchanged.
 
 Run `code-shell panel list` or `code-shell panel list --json` in the target
 project. In an interactive terminal, run `code-shell panel console` and choose
