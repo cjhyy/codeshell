@@ -761,6 +761,19 @@ test("an archived Session comes back archived", async () => {
   expect(await marks(after)).toEqual(expected);
 });
 
+test("an external Session cannot gain edit access when the directory loses its permission", async () => {
+  const f = fixture();
+  const before = f.host();
+  f.create(before, "external", { runtime: "codex" });
+  await before.settings("external", { permission: "default" });
+  before.close();
+  truncateSync(f.ledger, 0);
+  const after = f.host();
+  await after.service.reconcile();
+  const { sessions } = await after.list();
+  expect(sessions[0]?.settings.permission).toBe("default");
+});
+
 test("a permission that only the ledger held falls back to the defaults, but never past the last run's limits", async () => {
   const f = fixture();
   const before = f.host();
@@ -791,6 +804,6 @@ test("a permission that only the ledger held falls back to the defaults, but nev
     // The defaults may allow more than edits by now, or less.
     edited: { permission: "default" },
     trusted: {},
-    earlier: {},
+    earlier: { permission: "default" },
   });
 });

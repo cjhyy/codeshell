@@ -43,7 +43,9 @@ export function readState(root: string, sessionId: string) {
   try {
     raw = readSessionListStateSync(root, sessionId, 1024 * 1024);
   } catch (err) {
-    throw Error("Cannot read state.json (" + (err as NodeJS.ErrnoException).code + ")");
+    throw Error("Cannot read state.json (" + (err as NodeJS.ErrnoException).code + ")", {
+      cause: err,
+    });
   }
   try {
     const state = JSON.parse(raw) as SessionState;

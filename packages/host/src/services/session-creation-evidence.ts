@@ -120,12 +120,17 @@ export function unconfirmedStart(state: SessionState): boolean {
  * A permission chosen for a Session is stored in the ledger only. Without it the
  * next turn follows the defaults, which may allow everything. So a Session whose
  * last run did not have full access asks, or keeps a mode that never asks for
- * more. Only native runs leave a record of their mode. It is no grant: nothing
- * looser is taken from it.
+ * more. A missing or stale record cannot establish what an earlier run was
+ * allowed to do. A CLI room does not have a user-controlled permission.
  */
 export function lastRestriction(state: SessionState): SessionSettingChoices {
   const last = state.runPermissionProfile;
   const mode = last?.runId === state.runId ? last?.permissionMode : undefined;
-  if (!isPermissionMode(mode) || mode === "bypassPermissions") return {};
+  if (!isPermissionMode(mode)) {
+    if ((!state.runId && !state.turnCount) || state.sessionV2Creation?.origin === "cli-room")
+      return {};
+    return { permission: "default" };
+  }
+  if (mode === "bypassPermissions") return {};
   return { permission: continuationPermission(mode, "default") };
 }
