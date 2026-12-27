@@ -1,8 +1,11 @@
 import { AutomationHandoff } from "./automation-handoff.js";
 import { workerData, type MessagePort } from "node:worker_threads";
-import { resolveWritePolicy, type CronJob } from "@cjhyy/code-shell-core/internal";
+import {
+  browserActionBridge,
+  resolveWritePolicy,
+  type CronJob,
+} from "@cjhyy/code-shell-core/internal";
 import { buildDesktopAutomationRunner } from "../../main/automation-host.js";
-import { browserActionBridge } from "../../shared/browser-action-bridge.js";
 import { CronPeer, nodeCronPort } from "../automation/peer.js";
 import type { OperationCap } from "./run-operations.js";
 
@@ -26,11 +29,15 @@ const host = new CronPeer(nodeCronPort(port), (method, input, signal) => {
         canReveal: false,
         // The scheduler holds its Engine at the next model boundary.
         bridge: browserActionBridge(
-          async <T>(request): Promise<T> => {
+          async <T>(request, callSignal): Promise<T> => {
             signal.throwIfAborted();
             if (handoff.blockedWithoutCard)
               throw new Error("Automation blocked awaiting human input");
-            const reply = await host.call<T>("browser/action", request, signal);
+            const reply = await host.call<T>(
+              "browser/action",
+              request,
+              callSignal ? AbortSignal.any([signal, callSignal]) : signal,
+            );
             handoff.observe(reply);
             return reply;
           },
