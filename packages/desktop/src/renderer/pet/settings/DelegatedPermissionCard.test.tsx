@@ -48,6 +48,23 @@ describe("Mimi settings › delegated work permissions", () => {
     await hook.unmount();
   });
 
+  test("a choice that cannot be read stays unknown, says why, and is read again", async () => {
+    const { api } = fakeApi({ pet: { delegatedPermissionMode: "ask" } });
+    const read = api.readUserSettings;
+    api.readUserSettings = () => Promise.reject(new Error("settings.json is damaged"));
+    const hook = await renderHook(() => useDelegatedPermissionSetting(api));
+    await settle();
+    expect(hook.result.current.mode).toBeNull();
+    expect(hook.result.current.readError).toBe("settings.json is damaged");
+
+    api.readUserSettings = read;
+    await act(async () => void window.dispatchEvent(new Event("focus")));
+    await settle();
+    expect(hook.result.current.mode).toBe("ask");
+    expect(hook.result.current.readError).toBeNull();
+    await hook.unmount();
+  });
+
   test("saves a choice to the user layer immediately", async () => {
     const { api, writes } = fakeApi({});
     const hook = await renderHook(() => useDelegatedPermissionSetting(api));

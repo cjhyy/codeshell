@@ -98,8 +98,17 @@ export function attachCronStorage(
         .finally(() => delivering.delete(id));
     }
   }
+  /** False while the tasks cannot be loaded; the scheduler keeps trying on its own. */
   function start() {
-    if (started) return true;
+    if (!started) launch();
+    try {
+      scheduler.refreshShared();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  function launch() {
     setAutomationScheduler(scheduler);
     scheduler.setDefinitionListener((id) => {
       void peer.call("definition", id).catch(() => {});
@@ -141,10 +150,12 @@ export function attachCronStorage(
     scheduler.startShared({ host: "desktop", onElected: recover });
     started = true;
     flush();
-    return true;
   }
   async function command(cmd: CronCommand) {
     if (!started || stopped) throw Error("Automation scheduler is unavailable");
+    // Tasks that will not run must not look scheduled: report why they could not be loaded.
+    // Stopping a run does not depend on them.
+    if (cmd.method !== "cancel" && !scheduler.isTimerOwner()) scheduler.refreshShared();
     const deps = desktopAutomationAuthorityDeps;
     switch (cmd.method) {
       case "list":

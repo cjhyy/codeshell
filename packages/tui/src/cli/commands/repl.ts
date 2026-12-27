@@ -33,6 +33,7 @@ import {
   type CronRunResult,
 } from "@cjhyy/code-shell-core/internal";
 import { resolveMaxContextTokens } from "./max-context-tokens.js";
+import { startScheduledTasks } from "./scheduled-tasks.js";
 import { createTerminalComposition } from "./terminal-composition.js";
 
 import type { EffortLevel } from "./run-llm-config.js";
@@ -305,7 +306,7 @@ export async function replCommand(options: ReplOptions): Promise<void> {
     }
   });
 
-  cronScheduler.startShared({ host: "tui", accepts: (job) => !job.cwd || job.cwd === cwd });
+  startScheduledTasks(cronScheduler, cwd);
 
   // Fixed sessionId — every user message in this REPL session routes to the
   // same engine. Use the --resume id when provided so conversation history
