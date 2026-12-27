@@ -1,12 +1,15 @@
+import { findExecutable } from "@cjhyy/code-shell-core/internal/programs";
 import { execFile } from "node:child_process";
 import type { ToolProbeResult } from "@cjhyy/code-shell-core";
 
 /** Probe version tools without blocking Main, with bounded output and duration. */
 export function probeProfileTool(bin: string): Promise<ToolProbeResult> {
   if (!/^[A-Za-z0-9._-]{1,64}$/.test(bin)) return Promise.resolve({ status: "failed" });
+  const file = process.platform === "win32" ? findExecutable(bin) : bin;
+  if (!file) return Promise.resolve({ status: "not-found" });
   return new Promise((resolve) => {
     execFile(
-      bin,
+      file,
       ["--version"],
       { encoding: "utf8", timeout: 10_000, maxBuffer: 64 * 1024, windowsHide: true },
       (error, stdout, stderr) => {

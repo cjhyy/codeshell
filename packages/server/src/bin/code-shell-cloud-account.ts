@@ -3,7 +3,9 @@ import {
   adoptCloudAccount,
   inspectCloudAccountAdoption,
 } from "../project-runtime/account-adoption.js";
+import { skipCurrentDirectoryForPrograms } from "@cjhyy/code-shell-core/internal/programs";
 
+skipCurrentDirectoryForPrograms();
 const help = `Usage: code-shell-cloud-account --inspect --data-dir <canonical path>
        code-shell-cloud-account --adopt --data-dir <canonical path>
          --evidence-dir <new private directory outside data-dir>

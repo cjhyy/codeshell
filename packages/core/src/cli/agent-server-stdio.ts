@@ -86,7 +86,9 @@ import { configureModelTracing } from "../model-traces/index.js";
 import { MEMORY_CLOSURE_IDLE_MS } from "../services/memory-closure.js";
 import { registerOpenRouterCatalogCache } from "../utils/openrouter-sync.js";
 import { codeShellHome } from "../utils/paths.js";
+import { skipCurrentDirectoryForPrograms } from "../utils/exec.js";
 
+skipCurrentDirectoryForPrograms();
 /**
  * Load AgentModules from CODE_SHELL_CAPABILITY_MODULES: comma-separated
  * "specifier#exportName" entries (exportName defaults to createModule).

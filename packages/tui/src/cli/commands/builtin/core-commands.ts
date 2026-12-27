@@ -5,14 +5,15 @@
 import type { SlashCommand } from "../registry.js";
 import { costTracker, formatUsageCost } from "@cjhyy/code-shell-core";
 import { CHALK_COLORIZER } from "../../../utils/colorizer.js";
-import { execSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { gitDiff, gitDiffStat } from "./git-diff.js";
-import { existsSync, writeFileSync, readFileSync } from "node:fs";
+import { writeFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { homedir } from "node:os";
 import {
   isContextEvent,
   resolveApiKey,
+  resolveExecutable,
+  resolveGit,
   withoutContextEvents,
 } from "@cjhyy/code-shell-core/internal";
 import { initCommand } from "./init/index.js";
@@ -644,7 +645,7 @@ export const coreCommands: SlashCommand[] = [
           const config = configResult.data as any;
           const checks: string[] = [`Runtime:  ${process.version} — OK`];
           try {
-            const gv = execSync("git --version", { encoding: "utf-8", timeout: 5000 }).trim();
+            const gv = execFileSync(resolveGit(), ["--version"], { encoding: "utf-8", timeout: 5000 }).trim();
             checks.push(`Git:      ${gv} — OK`);
           } catch {
             checks.push(`Git:      NOT FOUND`);
@@ -659,7 +660,7 @@ export const coreCommands: SlashCommand[] = [
           }
           checks.push(`Session:  ${ctx.sessionId ?? "none"}`);
           try {
-            execSync("gh --version", { encoding: "utf-8", timeout: 5000 });
+            execFileSync(resolveExecutable("gh"), ["--version"], { encoding: "utf-8", timeout: 5000 });
             checks.push(`gh CLI:   available`);
           } catch {
             checks.push(`gh CLI:   not found`);
@@ -685,7 +686,7 @@ export const coreCommands: SlashCommand[] = [
             `Tools:       ${tools.length} registered`,
           ];
           try {
-            const branch = execSync("git branch --show-current", {
+            const branch = execFileSync(resolveGit(), ["branch", "--show-current"], {
               cwd: ctx.cwd,
               encoding: "utf-8",
               timeout: 5000,

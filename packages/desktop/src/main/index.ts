@@ -152,7 +152,9 @@ import { registerMemoryIpc } from "./memory-ipc.js";
 import { registerAutomationIpc } from "./automation-ipc.js";
 import { registerTrustNotificationIpc } from "./trust-notification-ipc.js";
 import { registerProjectSettingsTrust } from "./project-settings-trust.js";
+import { skipCurrentDirectoryForPrograms } from "@cjhyy/code-shell-core/internal/programs";
 
+skipCurrentDirectoryForPrograms();
 registerProjectSettingsTrust();
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const appRendererNavigation = new AppRendererNavigation(

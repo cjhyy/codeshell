@@ -29,10 +29,6 @@ export interface GitStatusEntry {
 
 export type { GitLogEntry };
 
-// Resolve git/gh through PATH×PATHEXT on Windows so a .cmd/.exe shim is found
-// (bare execFile doesn't walk PATHEXT). No-op on POSIX. See utils/exec.ts.
-const GH_BIN = resolveExecutable("gh");
-
 /** Run git with an argv array and return its untrimmed stdout. */
 function gitRaw(cwd: string, args: string[], timeoutMs = 10000): string {
   const git = repositoryGitSync(cwd, args);
@@ -51,7 +47,7 @@ function git(cwd: string, args: string[], timeoutMs = 10000): string {
 
 /** Run gh with an argv array and return its trimmed stdout. */
 function gh(cwd: string, args: string[], timeoutMs = 10000): string {
-  return execFileSync(GH_BIN, args, { cwd, encoding: "utf-8", timeout: timeoutMs }).trim();
+  return execFileSync(resolveExecutable("gh"), args, { cwd, encoding: "utf-8", timeout: timeoutMs }).trim();
 }
 
 export function isGitRepo(cwd: string): boolean {
@@ -262,7 +258,7 @@ export function gitCheckout(cwd: string, branch: string, create = false): void {
 
 export function ghAvailable(): boolean {
   try {
-    execFileSync(GH_BIN, ["--version"], { encoding: "utf-8", timeout: 5000 });
+    execFileSync(resolveExecutable("gh"), ["--version"], { encoding: "utf-8", timeout: 5000 });
     return true;
   } catch {
     return false;

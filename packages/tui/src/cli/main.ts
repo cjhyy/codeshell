@@ -16,6 +16,9 @@ import { getCurrentVersion } from "@cjhyy/code-shell-core/internal";
 import { CHALK_COLORIZER } from "../utils/colorizer.js";
 import type { AgentPresetName } from "@cjhyy/code-shell-core";
 import type { SessionStatus } from "@cjhyy/code-shell-core";
+import { skipCurrentDirectoryForPrograms } from "@cjhyy/code-shell-core/internal/programs";
+
+skipCurrentDirectoryForPrograms();
 
 function formatSessionStatus(s: SessionStatus): string {
   switch (s) {

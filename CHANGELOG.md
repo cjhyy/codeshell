@@ -16,6 +16,8 @@ breaking.
 
 ### Changed
 
+- Until you trust a project, language servers stay off, Bun and Python snippets skip project startup code, and credential tools and Links use only your own credentials. In a trusted project, using a project credential that hides one of yours asks for confirmation.
+- On Windows, tool discovery ignores programs found only in the current directory. Skill operations use a fixed CLI version from a separate directory on every platform.
 - In the desktop app, the settings stored in a project's folder take effect once you trust the project. Until then your own settings apply, and the project's models, MCP servers, panels, plugin switches, hooks and variables are left out. Trusted projects work as before. Sessions that are already open follow a new decision from their next turn. Paired phones and browsers cannot change the settings of a project you have not trusted.
 - In the desktop app, reading the Git state of a project you have not trusted starts no program that the folder's own Git configuration names. If it names one, the branch picker and the review panel say that the Git status waits for your trust, and the agent asks before it runs commands such as `git status` or `git diff`. Trusted projects and ordinary clones work as before. In the terminal, `/diff`, `/security-review` and `/release-notes` no longer start a file monitor, external diff or text converter.
 - Desktop, paired phones and Hub share a persistent queue for each work session. You can see pending messages after reconnecting. Messages with an unknown outcome stay on hold until you check them.

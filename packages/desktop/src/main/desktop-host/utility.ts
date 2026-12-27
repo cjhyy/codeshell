@@ -170,6 +170,9 @@ import {
   WorkerCommandError,
   InvalidParams,
 } from "./server.js";
+import { skipCurrentDirectoryForPrograms } from "@cjhyy/code-shell-core/internal/programs";
+
+skipCurrentDirectoryForPrograms();
 
 installCapabilityLogs();
 registerProjectSettingsTrust();

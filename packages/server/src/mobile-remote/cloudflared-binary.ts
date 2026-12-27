@@ -1,3 +1,4 @@
+import { resolveExecutable } from "@cjhyy/code-shell-core/internal/programs";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
@@ -282,7 +283,7 @@ function httpsDownloadTo(
 /** Extract a `.tgz` into `cwd` using the system tar (always present on macOS). */
 function runTarExtract(tgzPath: string, cwd: string): Promise<void> {
   return new Promise<void>((resolve, reject) => {
-    const child = spawn("tar", ["-xzf", tgzPath, "-C", cwd]);
+    const child = spawn(resolveExecutable("tar"), ["-xzf", tgzPath, "-C", cwd]);
     child.on("error", reject);
     child.on("exit", (code) => {
       if (code === 0) resolve();

@@ -1,11 +1,10 @@
 import { describe, test, expect, afterEach } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync, chmodSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join, relative } from "node:path";
 import {
   resolveExecutable,
   commandCandidateNames,
-  _clearExecutableCache,
   findExecutable,
   setGitPathOverride,
   resolveGit,
@@ -28,7 +27,6 @@ function tmp(): string {
 }
 afterEach(() => {
   setPlatform(realPlatform);
-  _clearExecutableCache();
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
 
@@ -62,19 +60,28 @@ describe("resolveExecutable", () => {
     chmodSync(shim, 0o755);
 
     setPlatform("win32");
-    _clearExecutableCache();
     const resolved = resolveExecutable("mytool", { PATH: dir, PATHEXT: ".EXE;.cmd" } as never);
     expect(resolved).toBe(shim);
   });
 
-  test("win32 returns the command unchanged when nothing is found", () => {
+  test("win32 never passes an unresolved bare name on to the OS", () => {
     setPlatform("win32");
-    _clearExecutableCache();
-    const resolved = resolveExecutable("definitely-not-a-real-binary-xyz", {
-      PATH: tmp(),
-      PATHEXT: ".EXE;.CMD",
-    } as never);
-    expect(resolved).toBe("definitely-not-a-real-binary-xyz");
+    expect(() => resolveExecutable("missing", { PATH: tmp() } as never)).toThrow(
+      expect.objectContaining({ code: "ENOENT" }),
+    );
+  });
+
+  test("win32 ignores relative search directories and honors a changed Path", () => {
+    const local = tmp();
+    const installed = tmp();
+    const bin = "cs-fixture.exe";
+    for (const dir of [local, installed]) writeFileSync(join(dir, bin), "");
+    const relativeDir = relative(process.cwd(), local);
+    setPlatform("win32");
+    expect(findExecutable(bin, { PATH: relativeDir } as never)).toBeNull();
+    expect(resolveExecutable(bin, { Path: [relativeDir, installed].join(delimiter) } as never))
+      .toBe(join(installed, bin));
+    expect(resolveExecutable(bin, { PATH: local } as never)).toBe(join(local, bin));
   });
 });
 

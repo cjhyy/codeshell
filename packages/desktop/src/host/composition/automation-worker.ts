@@ -9,7 +9,9 @@ import { buildDesktopAutomationRunner } from "../../main/automation-host.js";
 import { registerProjectSettingsTrust } from "../../main/project-settings-trust.js";
 import { CronPeer, nodeCronPort } from "../automation/peer.js";
 import type { OperationCap } from "./run-operations.js";
+import { skipCurrentDirectoryForPrograms } from "@cjhyy/code-shell-core/internal/programs";
 
+skipCurrentDirectoryForPrograms();
 registerProjectSettingsTrust();
 const port = workerData.port as MessagePort;
 let admitted = false;

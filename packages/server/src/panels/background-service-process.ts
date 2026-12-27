@@ -277,7 +277,7 @@ export async function spawnServiceProcess(
   const flags = await (adapters.probeRuntime ?? probeServiceRuntime)(input.executable);
   await verifyProcessEntry(input.entry, input.sha256);
   const env = Object.fromEntries(
-    ["PATH", "LANG", "LC_ALL", "TMPDIR", "SSL_CERT_FILE", "SSL_CERT_DIR"].flatMap((name) =>
+    ["PATH", "LANG", "LC_ALL", "TMPDIR", "SSL_CERT_FILE", "SSL_CERT_DIR", "NoDefaultCurrentDirectoryInExePath"].flatMap((name) =>
       process.env[name] ? [[name, process.env[name]]] : [],
     ),
   );
