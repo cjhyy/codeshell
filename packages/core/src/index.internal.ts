@@ -278,7 +278,7 @@ export type {
   ConstrainedProcessLaunch,
 } from "./runtime/constrained-process/types.js";
 
-export { getInteractiveApprovalBackend } from "./tool-system/permission.js";
+export { getInteractiveApprovalBackend, rememberedCommand } from "./tool-system/permission.js";
 export { defaultSandboxConfig, type SandboxConfig } from "./tool-system/sandbox/index.js";
 export {
   buildNotificationMessage,

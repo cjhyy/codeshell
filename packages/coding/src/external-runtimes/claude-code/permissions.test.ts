@@ -131,6 +131,7 @@ describe("withClaudePermissionPrompt (E08)", () => {
       { approved: true, forSession: true }, // Bash `git status`
       { approved: true }, // Bash `rm`, once
       { approved: true }, // Bash `rm` again
+      { approved: true }, // Bash `git reset --hard`
       { approved: true, forSession: true }, // Write
       { approved: false, forSession: true } as never, // Edit: a refusal is never remembered
       { approved: true },
@@ -147,9 +148,11 @@ describe("withClaudePermissionPrompt (E08)", () => {
 
     expect(await decide("Bash", { command: "git status" })).toEqual({ approved: true });
     expect(await decide("Bash", { command: "git log -1" })).toEqual({ approved: true });
-    // Another command, and a chained tail behind the granted head, still ask.
+    // Another command, a chained tail behind the granted head, and what destroys
+    // work with the granted program still ask.
     await decide("Bash", { command: "rm -rf build" });
     await decide("Bash", { command: "git status && rm -rf build" });
+    await decide("Bash", { command: "git reset --hard" });
     await decide("Write", { file_path: "/tmp/a" });
     await decide("Write", { file_path: "/tmp/b" });
     expect((await decide("Edit")).approved).toBe(false);
@@ -158,6 +161,7 @@ describe("withClaudePermissionPrompt (E08)", () => {
       "Bash:git status",
       "Bash:rm -rf build",
       "Bash:git status && rm -rf build",
+      "Bash:git reset --hard",
       "Write:tu",
       "Edit:tu",
       "Edit:tu",
@@ -165,7 +169,33 @@ describe("withClaudePermissionPrompt (E08)", () => {
 
     grants.clear();
     expect((await decide("Write", { file_path: "/tmp/c" })).approved).toBe(false);
-    expect(asked).toHaveLength(6);
+    expect(asked).toHaveLength(7);
+  });
+
+  test("what looks like shell syntax or danger in a command does not make it ask again", async () => {
+    const asked: string[] = [];
+    const grants = rememberClaudePermissionGrants(
+      async ({ input }) => {
+        asked.push(String(input.command));
+        return { approved: true, forSession: true };
+      },
+      { sessionId: "sess-claude-again", cwd: process.cwd() },
+    );
+    const commands = [
+      "mkdir -p src/{a,b}",
+      "find . -name '*.ts' -exec wc -l {} +",
+      "gh api repos/{owner}/{repo}/pulls",
+      "bun test ./src/graceful-shutdown.test.ts",
+      "NODE_ENV=test npm test",
+    ];
+    for (const command of [...commands, ...commands]) {
+      await grants.decide({ toolName: "Bash", input: { command }, toolUseId: "tu" });
+    }
+    expect(asked).toEqual(commands);
+    // The answer was about npm, not about whatever runs in that environment.
+    const other = "NODE_ENV=test rm notes.txt";
+    await grants.decide({ toolName: "Bash", input: { command: other }, toolUseId: "tu" });
+    expect(asked.at(-1)).toBe(other);
   });
 
   test("only an AskUserQuestion answer may replace the asked tool's input", async () => {
