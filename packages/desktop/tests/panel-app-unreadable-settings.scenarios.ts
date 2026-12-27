@@ -116,7 +116,11 @@ export function registerUnreadableSettingsScenarios(fixture: UnreadableSettingsF
       preview.reviewToken,
       new Date().toISOString(),
     );
-    const save = (value: unknown) => writeFileSync(settings, JSON.stringify(value));
+    const save = (value: unknown) => {
+      writeFileSync(settings, JSON.stringify(value));
+      // Match a binding change through the desktop service, including its cache invalidation.
+      service.invalidatePanelAppBindingGuard();
+    };
     save({ panelAppBindings: ["fixture"] });
     trust.__setTrustFileForTest(trustFile);
     await trust.setTrust(project, "trusted");

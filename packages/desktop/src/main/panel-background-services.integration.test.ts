@@ -281,6 +281,7 @@ test("Desktop authorization/dispatch/events survive closing all guests and selec
     await service.tick();
     expect((await service.get(scope)).revision).toBe("r2");
     expect(resolutions).toEqual([managedNode, managedNode]);
+    await next((event) => event.generation === 2 && event.state.phase === "running");
     readable = false;
     await service.tick();
     expect(await service.get(scope)).toMatchObject({ desired: "always", phase: "running" });

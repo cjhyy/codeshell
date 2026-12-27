@@ -82,7 +82,9 @@ async function readRegistryUnlocked(strict = false): Promise<InstalledPanelAppRe
   } catch (error) {
     if (strict) {
       const detail = error instanceof Error ? `: ${error.message}` : "";
-      throw new Error(`Panel App registry is corrupt${detail}`, { cause: error });
+      throw Object.assign(new Error(`Panel App registry is corrupt${detail}`, { cause: error }), {
+        code: "PANEL_REGISTRY_UNREADABLE",
+      });
     }
     return [];
   } finally {

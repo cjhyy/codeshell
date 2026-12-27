@@ -356,16 +356,22 @@ export class AccessPasscode {
         total += count;
       }
       if (total > MAX_ACCESS_RECORD_BYTES) throw new Error("Not a record");
-      const parsed = JSON.parse(buffer.subarray(0, total).toString("utf8")) as unknown;
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(buffer.subarray(0, total).toString("utf8"));
+      } catch {
+        // The parser may include the signing secret in its message.
+        throw new Error("Not a record");
+      }
       if (!isAccessRecord(parsed)) throw new Error("Not a record");
       return parsed;
     } catch (error) {
       const { code } = error as NodeJS.ErrnoException;
       if (code === "ENOENT") return undefined;
-      // Without the cause: a parse error quotes the file, which holds the signing secret.
       throw new Error(
         `The saved access passcode ${code ? `cannot be read (${code})` : "is damaged"}. ` +
           `Restore ${this.filePath}, or set a new passcode.`,
+        { cause: error },
       );
     } finally {
       if (fd !== undefined) closeSync(fd);

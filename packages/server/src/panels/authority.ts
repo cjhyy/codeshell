@@ -39,5 +39,6 @@ export function panelTurnedOff(workspace: string, appId: string): boolean {
 /** The storage failed. A package that is missing or not valid is an answer; this is none. */
 export function panelReadFailed(error: unknown): boolean {
   const { errno, code } = (error ?? {}) as NodeJS.ErrnoException;
+  if (code === "PANEL_REGISTRY_UNREADABLE") return true;
   return typeof errno === "number" && code !== "ENOENT" && code !== "ENOTDIR";
 }

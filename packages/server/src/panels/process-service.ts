@@ -623,7 +623,9 @@ export class PanelAppProcessService {
               /* Revocation still takes effect. */
             }
           }
-          throw new Error("sealed process input authorization changed; authorize it again");
+          throw new Error("sealed process input authorization changed; authorize it again", {
+            cause: error,
+          });
         }
         this.assertLive(owner, epoch);
         if (this.fileArguments.get(handle) !== grant)

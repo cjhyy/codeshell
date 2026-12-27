@@ -338,7 +338,7 @@ export function getTrustCachedSync(projectPath: string): TrustLevel | "unknown" 
 export function readTrustSync(projectPath: string): TrustLevel | "unknown" {
   const cached = getTrustCachedSync(projectPath);
   if (cached !== "unknown" || !validTrustPath(projectPath)) return cached;
-  return loadForMutation(file).map[canonicalTrustPath(projectPath)] ?? "unknown";
+  return loadSync(file, true).map[canonicalTrustPath(projectPath)] ?? "unknown";
 }
 
 /** While an untrust intent is unresolved every synchronous Native gate fails closed. */
