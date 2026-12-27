@@ -488,6 +488,16 @@ function TerminalView({
       setCopyStatus(null);
     });
     term.attachCustomKeyEventHandler((event) => {
+      // Let the workbench handle the palette shortcut in panel consoles.
+      // Otherwise xterm consumes Ctrl+K and readline deletes the rest of the input.
+      if (
+        panelAppIdRef.current &&
+        (event.ctrlKey || event.metaKey) &&
+        !event.shiftKey &&
+        !event.altKey &&
+        event.key.toLowerCase() === "k"
+      )
+        return false;
       if (
         !event.altKey &&
         !event.metaKey &&

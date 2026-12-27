@@ -329,11 +329,13 @@ async function checkTerminalTabs() {
   await page.keyboard.press("ControlOrMeta+v");
   await page.waitForFunction(() => window.ptyWrites.some(([, data]) => data === "selected output"));
   await page.keyboard.press("Control+c");
+  await page.keyboard.press("Control+k");
   const state = await page.evaluate(() => ({ starts: window.ptyStarts, writes: window.ptyWrites }));
   assert.equal(new Set(state.starts).size, 2);
   assert.deepEqual(state.writes, [
     [state.starts[1], "selected output"],
     [state.starts[1], "\x03"],
+    [state.starts[1], "\x0b"],
   ]);
   const menu = panel.getByRole("button", { name: "Panel CLI" });
   const launch = async () => {
@@ -435,6 +437,21 @@ async function checkTerminalTabs() {
   await page.keyboard.type("x");
   await page.waitForFunction(() => window.ptyWrites.at(-1)?.[1] === "x");
   assert.deepEqual(await page.evaluate(() => window.ptyWrites.at(-1)), [request.sessionId, "x"]);
+  // xterm should let the palette see both bindings without editing the draft.
+  const offset = await page.evaluate(() => {
+    window.paletteKeys = [];
+    window.addEventListener("keydown", (event) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+        window.paletteKeys.push(event.ctrlKey ? "ctrl" : "meta");
+        event.preventDefault();
+      }
+    });
+    return window.ptyWrites.length;
+  });
+  await page.keyboard.press("Control+k");
+  await page.keyboard.press("Meta+k");
+  assert.deepEqual(await page.evaluate(() => window.paletteKeys), ["ctrl", "meta"]);
+  assert.equal(await page.evaluate(() => window.ptyWrites.length), offset);
   // Rebuilding the menu after a fast second launch must not steal focus.
   await launch();
   await page.waitForFunction(() => window.terminalRequests.length === 9);
