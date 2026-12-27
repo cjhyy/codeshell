@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   existsSync,
@@ -12,8 +13,10 @@ import {
   writeFileSync,
 } from "node:fs";
 import { realpath } from "node:fs/promises";
+import * as fsPromises from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative } from "node:path";
+import { SettingsManager } from "@cjhyy/code-shell-core";
 import { bundleInSubprocess } from "../../../tests/helpers/bundle-in-subprocess.js";
 import {
   DRAFT_ATTACHMENT_TTL_MS,
@@ -718,18 +721,112 @@ describe("attachment-service", () => {
     expect(existsSync(join(cwd, ".code-shell", "attachments", "sid-large-meta"))).toBe(false);
   });
 
-  test("writes .code-shell/.gitignore without touching the repo root gitignore", async () => {
-    await stageImageDataUrl({
-      cwd,
-      sessionId: "sid-1",
-      name: "a.png",
-      mime: "image/png",
-      dataUrl: PNG_URL,
-      origin: "paste",
+  describe("in a git repository", () => {
+    const OLD_RULE = "*\n!.gitignore\n";
+    const git = (...args: string[]) =>
+      execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t.t", ...args], {
+        cwd,
+        encoding: "utf8",
+      });
+    const untracked = () =>
+      git("status", "--porcelain", "--untracked-files=all").split("\n").filter(Boolean);
+    const write = (name: string, content: string) => {
+      mkdirSync(dirname(join(cwd, name)), { recursive: true });
+      writeFileSync(join(cwd, name), content);
+    };
+    const stage = () =>
+      stageImageDataUrl({ cwd, sessionId: "sid-1", dataUrl: PNG_URL, origin: "paste" });
+
+    beforeEach(() => {
+      git("init", "-q");
     });
 
-    expect(readFileSync(join(cwd, ".code-shell", ".gitignore"), "utf-8")).toBe("*\n!.gitignore\n");
-    expect(existsSync(join(cwd, ".gitignore"))).toBe(false);
+    test("keeps attachments out of it and touches no rule of the project", async () => {
+      write(".code-shell/.gitignore", "settings.local.json\n");
+      write(".code-shell/skills/review/SKILL.md", "# Review\n");
+
+      await markAttachmentsSent(cwd, "sid-1", [await stage()]);
+
+      expect(untracked()).toEqual([
+        "?? .code-shell/.gitignore",
+        "?? .code-shell/skills/review/SKILL.md",
+      ]);
+      expect(readFileSync(join(cwd, ".code-shell/.gitignore"), "utf8")).toBe(
+        "settings.local.json\n",
+      );
+      const rule = join(cwd, ".code-shell/attachments/.gitignore");
+      writeFileSync(rule, "*\n# mine\n");
+      await stage();
+      expect(readFileSync(rule, "utf8")).toBe("*\n# mine\n");
+    });
+
+    test("keeps an edit made while staging the narrower rule", async () => {
+      write(".code-shell/.gitignore", OLD_RULE);
+      const rule = join(cwd, ".code-shell/.gitignore");
+      const original = fsPromises.writeFile;
+      let edited = false;
+      const spy = spyOn(fsPromises, "writeFile").mockImplementation(async (file, data, options) => {
+        await original(file, data, options);
+        if (String(file).startsWith(rule + ".")) {
+          writeFileSync(rule, "# edited by user\n");
+          edited = true;
+        }
+      });
+      try {
+        await stage();
+        expect(edited).toBe(true);
+        expect(readFileSync(rule, "utf8")).toBe("# edited by user\n");
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    test("narrows the rule that used to hide the whole directory", async () => {
+      write(".code-shell/.gitignore", OLD_RULE);
+      write(".code-shell/skills/review/SKILL.md", "# Review\n");
+      write(".code-shell/credentials.json", "{}\n");
+      write(".code-shell/settings.local.json", "{}\n");
+      expect(untracked()).toEqual(["?? .code-shell/.gitignore"]);
+
+      await stage();
+
+      expect(untracked()).toEqual([
+        "?? .code-shell/.gitignore",
+        "?? .code-shell/skills/review/SKILL.md",
+      ]);
+      expect(readdirSync(join(cwd, ".code-shell")).sort()).toEqual([
+        ".gitignore",
+        "attachments",
+        "credentials.json",
+        "settings.local.json",
+        "skills",
+      ]);
+    });
+
+    test("narrows it to what the settings would add on their own", async () => {
+      const rule = join(cwd, ".code-shell/.gitignore");
+      write(".code-shell/.gitignore", OLD_RULE);
+      await stage();
+      const narrowed = readFileSync(rule, "utf8");
+
+      rmSync(rule);
+      new SettingsManager(cwd).saveLocalSetting("model", "fixture", cwd);
+
+      expect(readFileSync(rule, "utf8")).toBe(narrowed);
+    });
+
+    test.each<[string, () => void]>([
+      ["was edited", () => write(".code-shell/.gitignore", `${OLD_RULE}!skills/\n`)],
+      ["is tracked", () => git("add", ".code-shell/.gitignore")],
+    ])("leaves that rule alone when it %s", async (_reason, prepare) => {
+      write(".code-shell/.gitignore", OLD_RULE);
+      prepare();
+      const rule = readFileSync(join(cwd, ".code-shell/.gitignore"), "utf8");
+
+      await stage();
+
+      expect(readFileSync(join(cwd, ".code-shell/.gitignore"), "utf8")).toBe(rule);
+    });
   });
 
   test("listRecentAttachments returns sent manifest entries only", async () => {

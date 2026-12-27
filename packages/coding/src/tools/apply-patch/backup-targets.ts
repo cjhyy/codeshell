@@ -1,51 +1,45 @@
-/**
- * Coding capability files an ApplyPatch would modify-in-place or delete — i.e. the files
- * that already exist and therefore have pre-patch content worth snapshotting
- * for /undo. Pure (parse-only, no fs): given the patch text and the cwd to
- * resolve relative paths against, return absolute target paths.
- *
- * "add" hunks are excluded: a newly-created file has no prior content to back
- * up (undo of an add = delete, handled separately if/when /undo grows that).
- */
+/** The files a patch changes, for undo and for the turn's diff. */
 
 import { resolve as resolvePath } from "node:path";
+import { followFileLink } from "@cjhyy/code-shell-core/extension";
 import { parsePatch } from "./parser.js";
+import type { Hunk } from "./types.js";
 
-export function patchBackupTargets(patchText: string, cwd: string): string[] {
-  let parsed: ReturnType<typeof parsePatch>;
+/** An unparseable patch changes nothing; the tool itself will reject it. */
+function parseHunks(patchText: string): Hunk[] {
   try {
-    parsed = parsePatch(patchText, "lenient");
+    return parsePatch(patchText, "lenient").hunks;
   } catch {
-    // Unparseable patch → nothing to back up; the tool itself will reject it.
     return [];
   }
-  const out: string[] = [];
-  for (const hunk of parsed.hunks) {
-    if (hunk.kind === "update" || hunk.kind === "delete") {
-      out.push(resolvePath(cwd, hunk.path));
-    }
-  }
-  // De-dupe while preserving order (a patch shouldn't target one file twice,
-  // but be defensive — saveSnapshot is idempotent on identical content anyway).
-  return [...new Set(out)];
 }
 
 /**
- * Every filesystem destination an ApplyPatch can change. Unlike undo backup
- * targets, turn diffs need absent paths too: additions and move destinations
- * must be captured before execution to distinguish creation from overwrite.
+ * Every file undo has to take back, including the ones the patch creates. A
+ * write goes through a symbolic link to the file behind it, while a delete, or
+ * moving away from it, removes the link itself.
+ */
+export function patchBackupTargets(patchText: string, cwd: string): string[] {
+  const targets = parseHunks(patchText).flatMap((hunk) => {
+    const source = resolvePath(cwd, hunk.path);
+    if (hunk.kind === "delete") return [source];
+    if (hunk.kind === "update" && hunk.movePath)
+      return [source, followFileLink(resolvePath(cwd, hunk.movePath))];
+    return [followFileLink(source)];
+  });
+  return [...new Set(targets)];
+}
+
+/**
+ * Every filesystem destination an ApplyPatch can change. Absent paths are
+ * included: additions and move destinations must be captured before execution
+ * to distinguish creation from overwrite.
  * Moves are represented by their source and destination; the tracker compares
  * each path's real before/after state rather than inferring a rename from text.
  */
 export function patchDiffTargets(patchText: string, cwd: string): string[] {
-  let parsed: ReturnType<typeof parsePatch>;
-  try {
-    parsed = parsePatch(patchText, "lenient");
-  } catch {
-    return [];
-  }
   const out: string[] = [];
-  for (const hunk of parsed.hunks) {
+  for (const hunk of parseHunks(patchText)) {
     out.push(resolvePath(cwd, hunk.path));
     if (hunk.kind === "update" && hunk.movePath) {
       out.push(resolvePath(cwd, hunk.movePath));
