@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { X, type LucideIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { usePanelComposition } from "./usePanelComposition";
+import { usePanelTextComposition } from "./usePanelComposition";
 
 interface PanelStripTab {
   id: string;
@@ -42,7 +42,7 @@ export function PanelTabStrip({
 
   const [renaming, setRenaming] = useState<string | null>(null);
   const renameInput = useRef<HTMLInputElement>(null);
-  const ime = usePanelComposition();
+  const ime = usePanelTextComposition();
   useEffect(() => {
     if (renaming) {
       renameInput.current?.focus();

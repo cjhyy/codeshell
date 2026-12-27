@@ -234,6 +234,37 @@ async function preserved(label) {
     label + ": no panel was unmounted",
   );
 }
+async function checkSelectionCancellation(input) {
+  const method = await page.context().newCDPSession(page);
+  try {
+    const compose = (text) =>
+      method.send("Input.imeSetComposition", {
+        text,
+        selectionStart: text.length,
+        selectionEnd: text.length,
+      });
+    const selection = () =>
+      input.evaluate((node) => [
+        node.value,
+        node.selectionStart,
+        node.selectionEnd,
+        node.selectionDirection,
+      ]);
+    await input.fill("保留原始文字内容");
+    await input.evaluate((node) => node.setSelectionRange(2, 6, "backward"));
+    await compose("wen");
+    assert.equal(await input.inputValue(), "保留wen内容");
+    await compose("");
+    await settle();
+    assert.deepEqual(await selection(), ["保留原始文字内容", 2, 6, "backward"]);
+    await compose("wen");
+    await method.send("Input.insertText", { text: "文" });
+    assert.equal(await input.inputValue(), "保留文内容");
+  } finally {
+    await method.detach();
+  }
+}
+
 async function checkTerminalTabs() {
   await context.grantPermissions(["clipboard-read", "clipboard-write"], {
     origin: "https://panel-launcher.test",
@@ -310,6 +341,7 @@ async function checkTerminalTabs() {
   const tab = panel.getByRole("tab", { name: "Terminal", exact: true });
   await tab.dblclick();
   const rename = page.getByRole("textbox", { name: "Rename terminal" });
+  await checkSelectionCancellation(rename);
   await rename.fill("构建");
   for (const key of ["Enter", "Escape"]) {
     for (const mode of [{ isComposing: true }, { keyCode: 229 }]) {
@@ -584,6 +616,7 @@ try {
   // A synthetic keydown alone cannot exercise Chromium's built-in clearing
   // of type=search. Use its composition API and a real Escape keystroke.
   const keyboardSearch = launcher.getByRole("searchbox");
+  await checkSelectionCancellation(keyboardSearch);
   const inputMethod = await page.context().newCDPSession(page);
   const compose = (text) =>
     inputMethod.send("Input.imeSetComposition", {
@@ -592,8 +625,11 @@ try {
       selectionEnd: text.length,
     });
   await keyboardSearch.fill("数据");
+  const match = launcher.getByRole("button", { name: /数据工作台.*fixture-data/ });
+  assert.equal(await match.count(), 1);
   await compose("gong");
   assert.equal(await keyboardSearch.inputValue(), "数据gong");
+  assert.equal(await match.count(), 1, "Do not unmount matches while typing candidates");
   await page.keyboard.press("Escape");
   await compose("");
   assert.equal(await keyboardSearch.inputValue(), "数据");

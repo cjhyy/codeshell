@@ -19,7 +19,7 @@ import { PanelStartupToggle } from "./PanelStartupToggle";
 import { PanelStartupList } from "./PanelStartupList";
 import { PanelConsoleDefault } from "./PanelConsoleDefault";
 import { panelConsoleChoices } from "./panelConsoleChoices";
-import { usePanelComposition } from "./usePanelComposition";
+import { usePanelTextComposition } from "./usePanelComposition";
 
 interface Props {
   projectPath?: string | null;
@@ -68,7 +68,7 @@ export function PanelLauncher({
   const query = managing ? settingsQuery : pickerQuery;
   const setQuery = managing ? setSettingsQuery : setPickerQuery;
   const searchRef = useRef<HTMLInputElement>(null);
-  const ime = usePanelComposition();
+  const ime = usePanelTextComposition(setQuery);
   const toolsRef = useRef<HTMLElement>(null);
   const launcherRef = useRef<HTMLElement>(null);
   const searchLabel = t(
@@ -88,7 +88,7 @@ export function PanelLauncher({
       searchRef.current?.focus({ preventScroll: true });
     }
   }, [active, focusRequest]);
-  const search = query.trim().toLocaleLowerCase();
+  const search = (ime.confirmed ?? query).trim().toLocaleLowerCase();
   const available = entries
     .filter(
       (entry) =>
