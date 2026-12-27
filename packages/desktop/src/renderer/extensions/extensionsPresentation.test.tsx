@@ -299,3 +299,88 @@ describe("extension management", () => {
     });
   });
 });
+
+test.each(["skills", "plugins"])(
+  "filtered %s update touches exactly the two displayed entries",
+  async (tab) => {
+    const { PluginsTab } = await import("./PluginsTab");
+    const names = ["selected-first", "hidden", "selected-second"];
+    const updates: string[] = [];
+    Object.assign(window.codeshell, {
+      listSkills: async () => names.map((name) => ({ ...skill, name, filePath: name })),
+      checkSkillUpdate: async () => ({ updateAvailable: true }),
+      updateSkill: async (_target: unknown, path: string) => {
+        updates.push(path);
+        return { updated: false };
+      },
+      listPlugins: async () =>
+        names.map((name) => ({
+          ...plugin,
+          installationKind: "direct",
+          name,
+          displayName: name,
+          installKey: name + "@local",
+        })),
+      checkPluginUpdate: async () => ({ updateAvailable: true }),
+      updatePlugin: async (key: string) => {
+        updates.push(key);
+        return { updated: false };
+      },
+    });
+    const common = {
+      configurationTarget: target,
+      query: "selected",
+      onToggle() {},
+      isEnabled: () => true,
+    };
+    await render(
+      tab === "skills" ? (
+        <SkillsTab {...common} />
+      ) : (
+        <PluginsTab {...common} cwd="/tmp" onChanged={() => {}} />
+      ),
+    );
+    const button = nodes(container).find(
+      (node) => node.tagName === "BUTTON" && textOf(node).includes("全部更新 (2)"),
+    );
+    expect(button).toBeDefined();
+    await click(button);
+    expect(updates).toEqual(
+      ["selected-first", "selected-second"].map((name) =>
+        tab === "skills" ? name : name + "@local",
+      ),
+    );
+  },
+);
+
+test("a direct plugin update does not mark a same-name marketplace package", async () => {
+  const { PluginsTab } = await import("./PluginsTab");
+  Object.assign(window.codeshell, {
+    listPlugins: async () => [
+      { ...plugin, installationKind: "direct" },
+      {
+        ...plugin,
+        installationKind: "marketplace",
+        marketplace: "store",
+        installKey: "sample-plugin@store",
+      },
+    ],
+    checkPluginUpdate: async () => ({ updateAvailable: true }),
+  });
+  await render(
+    <PluginsTab
+      configurationTarget={target}
+      cwd="/tmp"
+      query=""
+      onToggle={() => {}}
+      isEnabled={() => true}
+      onChanged={() => {}}
+    />,
+  );
+  expect(textOf(container)).not.toContain("全部更新 (2)");
+  const rows = nodes(container).filter((node) => node.tagName === "LI");
+  const updates = (row: any) =>
+    nodes(row).filter((node) => node.tagName === "BUTTON" && props(node).title?.includes("更新"));
+  expect(updates(rows[0])).toHaveLength(1);
+  expect(updates(rows[1])).toHaveLength(0);
+});
