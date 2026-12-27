@@ -11,7 +11,11 @@ const passive = new Set([
   "downloadStatus",
 ]);
 
-/** One recovery per owned target and Run. Recovery never replays the failed action. */
+/**
+ * One recovery per owned target and Run. Recovery never replays the failed action.
+ * `signal` ends the Run; `request` also ends when nobody awaits this one action,
+ * which says nothing about the transport.
+ */
 export class BrowserTimeoutRecovery {
   private failures = 0;
   private blocked = false;
@@ -25,6 +29,7 @@ export class BrowserTimeoutRecovery {
     bridge: BrowserBridge,
     signal: AbortSignal,
     next: () => Promise<string>,
+    request: AbortSignal = signal,
   ): Promise<string> {
     if (passive.has(action) || !bridge.recoverTransport) return next();
     if (this.recovery) await this.recovery;
@@ -33,7 +38,7 @@ export class BrowserTimeoutRecovery {
     if (this.blocked) return this.blocker();
     const generation = this.generation;
     const output = await next();
-    if (signal.aborted) return output;
+    if (request.aborted) return output;
     if (this.blocked) return this.blocker();
     if (generation !== this.generation) return output;
     const result = JSON.parse(output);

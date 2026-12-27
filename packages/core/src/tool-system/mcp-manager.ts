@@ -711,7 +711,7 @@ export function buildRegisteredTool(
     isConcurrencySafe: readOnly,
     isReadOnly: readOnly,
     ...(hostOwned ? { timeoutMs: HOST_MCP_CALL_TIMEOUT_MS } : {}),
-    ...(hostOwned && !readOnly ? { timeoutNote: HOST_MCP_OUTCOME_UNKNOWN } : {}),
+    ...(hostOwned && !readOnly ? { interruptionNote: HOST_MCP_OUTCOME_UNKNOWN } : {}),
   };
 }
 

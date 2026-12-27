@@ -113,6 +113,7 @@ import {
   browserActTool,
   browserNavigateToolDef,
   browserNavigateTool,
+  UNKNOWN_BROWSER_OUTCOME,
 } from "./browser-tools.js";
 import { browserInspectToolDef, browserInspectTool } from "./browser-inspect.js";
 import { panelToolDef, panelTool } from "./panel.js";
@@ -245,6 +246,7 @@ type InteractiveHostContext = Pick<
   | "askUser"
   | "injectCredentialToBrowser"
   | "streamCallback"
+  | "beginUserDecisionWait"
 >;
 
 export interface BuiltinTool {
@@ -918,7 +920,7 @@ const BUILTIN_CONTRIBUTIONS: Array<{
       isConcurrencySafe: true,
       // For a host's own server; the MCP client gives up on any other one sooner.
       timeoutMs: HOST_MCP_CALL_TIMEOUT_MS,
-      timeoutNote: HOST_MCP_OUTCOME_UNKNOWN,
+      interruptionNote: HOST_MCP_OUTCOME_UNKNOWN,
     },
     execute: mcpToolExecute,
     exposure: expose(HARNESS_TAGS, configuredMcpExposure),
@@ -1134,6 +1136,7 @@ const BUILTIN_CONTRIBUTIONS: Array<{
       isReadOnly: false,
       isConcurrencySafe: false,
       timeoutMs: 90_000, // wait accepts up to 60s; include connection/RPC headroom
+      interruptionNote: UNKNOWN_BROWSER_OUTCOME,
     },
     ...interactiveTool(browserActTool),
     exposure: expose(GENERAL_TAGS, {
@@ -1155,6 +1158,7 @@ const BUILTIN_CONTRIBUTIONS: Array<{
       permissionDefault: "allow",
       isReadOnly: false,
       isConcurrencySafe: false,
+      interruptionNote: UNKNOWN_BROWSER_OUTCOME,
     },
     ...interactiveTool(browserNavigateTool),
     exposure: expose(GENERAL_TAGS, {

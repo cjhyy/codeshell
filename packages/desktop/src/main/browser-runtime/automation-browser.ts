@@ -143,54 +143,54 @@ export class AutomationBrowsers {
     }
     job.used = true;
     const result = await withBrowserDownloads(token, request, () =>
-      runBrowserInput(undefined, request.action, async (globalStop) => {
-        const current = globalStop ? AbortSignal.any([signal, globalStop]) : signal;
-        if (job.credential && !(await job.credential).ok)
-          throw new Error("Job Cookie credential incomplete");
-        current.throwIfAborted();
-        if (this.leases.get(token) !== job) throw new Error("Automation browser run ended");
-        const cancel = () => backgroundBrowserRuntime.cancelPending(token);
-        current.addEventListener("abort", cancel, { once: true });
-        try {
-          if (request.action === "requestTakeover" && job.sessionId)
-            return JSON.stringify(
-              await this.handoff(token, job, request.reason ?? "other", current),
-            );
-          if (
-            ["requestTakeover", "resumeControl", "upload"].includes(
-              request.action,
-            )
-          )
-            return JSON.stringify({
-              ok: false,
-              code: "NEEDS_HUMAN",
-              detail: "This unattended job needs human input.",
-            });
-          const reply = await dispatchBrowserBridgeAction(request, job.lease.bridge);
+      runBrowserInput(
+        undefined,
+        request.action,
+        async (current) => {
+          if (job.credential && !(await job.credential).ok)
+            throw new Error("Job Cookie credential incomplete");
           current.throwIfAborted();
-          if (job.sessionId && request.action === "snapshot") {
-            const snapshot = JSON.parse(reply) as BrowserSnapshot;
-            if (snapshot.needsHuman) {
-              const handoff = await this.handoff(token, job, "login", current);
-              return JSON.stringify({ ...snapshot, takeover: handoff.takeover });
+          if (this.leases.get(token) !== job) throw new Error("Automation browser run ended");
+          const cancel = () => backgroundBrowserRuntime.cancelPending(token);
+          current.addEventListener("abort", cancel, { once: true });
+          try {
+            if (request.action === "requestTakeover" && job.sessionId)
+              return JSON.stringify(
+                await this.handoff(token, job, request.reason ?? "other", current),
+              );
+            if (["requestTakeover", "resumeControl", "upload"].includes(request.action))
+              return JSON.stringify({
+                ok: false,
+                code: "NEEDS_HUMAN",
+                detail: "This unattended job needs human input.",
+              });
+            const reply = await dispatchBrowserBridgeAction(request, job.lease.bridge);
+            current.throwIfAborted();
+            if (job.sessionId && request.action === "snapshot") {
+              const snapshot = JSON.parse(reply) as BrowserSnapshot;
+              if (snapshot.needsHuman) {
+                const handoff = await this.handoff(token, job, "login", current);
+                return JSON.stringify({ ...snapshot, takeover: handoff.takeover });
+              }
             }
+            if (job.sessionId)
+              recordBrowserActivity(
+                job.sessionId,
+                request,
+                job.lease.takeoverContents?.(),
+                reply,
+                () =>
+                  !current.aborted &&
+                  this.leases.get(token) === job &&
+                  !browserTakeovers.waiting(token),
+              );
+            return reply;
+          } finally {
+            current.removeEventListener("abort", cancel);
           }
-          if (job.sessionId)
-            recordBrowserActivity(
-              job.sessionId,
-              request,
-              job.lease.takeoverContents?.(),
-              reply,
-              () =>
-                !current.aborted &&
-                this.leases.get(token) === job &&
-                !browserTakeovers.waiting(token),
-            );
-          return reply;
-        } finally {
-          current.removeEventListener("abort", cancel);
-        }
-      }),
+        },
+        { signal, expiresAt: request.expiresAt },
+      ),
     );
     return JSON.parse(result);
   }

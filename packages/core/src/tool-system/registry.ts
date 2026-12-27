@@ -285,6 +285,8 @@ export class ToolRegistry {
         };
       };
       ctx.beginUserDecisionWait = beginUserDecisionWait;
+      ctx.executionDeadline = () =>
+        timeout > 0 && waitingForUser === 0 ? executionStartedAt + remainingExecutionMs : undefined;
       const askUser = ctx.askUser;
       if (askUser) {
         ctx.askUser = async (question, askOptions) => {
@@ -383,11 +385,11 @@ export class ToolRegistry {
       // Always return error as ToolResult, never throw
       let errorMsg: string;
       const isAbort = (err as Error)?.name === "AbortError" || parentSignal?.aborted === true;
+      const note = tool.interruptionNote ? `\n${tool.interruptionNote}` : "";
       if (timedOut || err instanceof ToolTimeoutError) {
-        errorMsg = `Tool timed out after ${timeout}ms: ${name}`;
-        if (tool.timeoutNote) errorMsg += `. ${tool.timeoutNote}`;
+        errorMsg = `Tool timed out after ${timeout}ms: ${name}${note}`;
       } else if (isAbort) {
-        errorMsg = `Tool aborted: ${name}`;
+        errorMsg = `Tool aborted: ${name}${note}`;
       } else {
         errorMsg = (err as Error).message;
       }
