@@ -23,6 +23,7 @@ breaking.
 
 ### Fixed
 
+- Updating a GitHub Skill now checks for local edits and extra files before replacing the installed copy. Older installations verify the original commit on the first update.
 - Downloading a digital human preserves local copies. Force deletion shows how many sessions will be unbound, including archived sessions. An unreadable teammate or a failed save no longer causes an entire team to be deleted.
 - A background task that asks for approval after its turn ended no longer makes the whole session show "Session record needs recovery" and hides the buttons. The approval can be answered in the chat, and one request that cannot be located no longer affects the others.
 - Approvals of Claude Code tasks stay up until you answer them. Claude Code used to drop them after 60 seconds and ask again, over and over. The same limit also cut off CodeShell tools that ran longer than a minute in Claude Code sessions.
