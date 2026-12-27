@@ -1,7 +1,7 @@
 import { realpathSync } from "node:fs";
 import { join, relative } from "node:path";
 import { resolvePanelAppBindingProjectPath } from "@cjhyy/code-shell-core";
-import { setProjectTrustResolver } from "@cjhyy/code-shell-core/internal";
+import { isProjectTrusted, setProjectTrustResolver } from "@cjhyy/code-shell-core/internal";
 import { linkedWorktree } from "./linked-worktree.js";
 import { readTrustDecisions } from "./trust-store.js";
 
@@ -12,6 +12,20 @@ import { readTrustDecisions } from "./trust-store.js";
  */
 export function registerProjectSettingsTrust(): void {
   setProjectTrustResolver(projectSettingsTrusted);
+}
+
+/**
+ * Whether one folder of a project is trusted. The user is asked about the main
+ * one only, so another follows it until it has a decision of its own.
+ */
+export function projectFolderTrusted(folder: string, mainFolder: string | undefined): boolean {
+  if (isProjectTrusted(folder)) return true;
+  if (!mainFolder || !isProjectTrusted(mainFolder)) return false;
+  try {
+    return !readTrustDecisions()[realpathSync(folder)];
+  } catch {
+    return false;
+  }
 }
 
 function projectSettingsTrusted(cwd: string): boolean {

@@ -652,6 +652,13 @@ export {
   registeredProjectTrust,
   isProjectTrusted,
 } from "./settings/project-trust.js";
+export {
+  HARDENED_GIT_OPTIONS,
+  hardenedGitEnvironment,
+  repositoryGit,
+  repositoryGitSync,
+  RepositoryProgramsError,
+} from "./workspace/repository-git.js";
 
 export {
   createGithubIssueBatch,

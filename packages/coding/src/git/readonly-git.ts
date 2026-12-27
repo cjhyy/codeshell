@@ -2,6 +2,11 @@ import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { lstat } from "node:fs/promises";
 import { devNull } from "node:os";
+import {
+  HARDENED_GIT_OPTIONS,
+  hardenedGitEnvironment,
+  resolveGit,
+} from "@cjhyy/code-shell-core/extension";
 
 export interface ReadOnlyGitCommandOptions {
   timeout: number;
@@ -17,27 +22,19 @@ export type ReadOnlyGitExecutor = (
 
 /** No caller-supplied Git location, config injection, tracing or credential environment. */
 export function readOnlyGitEnvironment(): NodeJS.ProcessEnv {
-  const env = Object.fromEntries(
-    Object.entries(process.env).filter(([key]) => !/^GIT_/i.test(key)),
-  );
   return {
-    ...env,
+    ...hardenedGitEnvironment(),
     GIT_CONFIG_NOSYSTEM: "1",
     GIT_CONFIG_GLOBAL: devNull,
     GIT_CONFIG_SYSTEM: devNull,
     GIT_ATTR_NOSYSTEM: "1",
     GIT_NO_REPLACE_OBJECTS: "1",
-    GIT_NO_LAZY_FETCH: "1",
-    GIT_ALLOW_PROTOCOL: "",
-    GIT_PROTOCOL_FROM_USER: "0",
-    GIT_TERMINAL_PROMPT: "0",
-    GIT_OPTIONAL_LOCKS: "0",
   };
 }
 const execute: ReadOnlyGitExecutor = (cwd, args, options) =>
   new Promise((resolve, reject) => {
     execFile(
-      "git",
+      resolveGit(),
       args,
       { ...options, cwd, encoding: "buffer", killSignal: "SIGKILL", windowsHide: true },
       (error, stdout) => (error ? reject(error) : resolve(stdout)),
@@ -58,20 +55,11 @@ export function createReadOnlyGitRunner(options: {
       [
         "--no-optional-locks",
         "--literal-pathspecs",
-        "-c",
-        "core.fsmonitor=false",
-        "-c",
-        "core.untrackedCache=false",
+        ...HARDENED_GIT_OPTIONS,
         "-c",
         `core.attributesFile=${devNull}`,
         "-c",
-        "core.hooksPath=" + devNull,
-        "-c",
-        "core.pager=cat",
-        "-c",
         "diff.external=",
-        "-c",
-        "protocol.allow=never",
         ...args,
       ],
       {

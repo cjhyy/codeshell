@@ -378,6 +378,7 @@ export const chat = {
         switchFailed: "切换分支失败",
         stashFailed: "暂存并切换失败",
         dirtyTitle: "当前分支有未提交改动",
+        needsTrust: "这个文件夹自带的 Git 配置会运行程序，信任后才读取 Git 状态。",
         switchTitle: "切换 Git 分支",
         dirtyHeading: "当前有未提交改动",
         stashNeeded: "切换到 {branch} 前需要先暂存当前改动。",
@@ -827,6 +828,8 @@ export const chat = {
         switchFailed: "Failed to switch branch",
         stashFailed: "Failed to stash and switch",
         dirtyTitle: "Current branch has uncommitted changes",
+        needsTrust:
+          "This folder's own Git configuration runs programs. Trust the project to read its Git status.",
         switchTitle: "Switch Git branch",
         dirtyHeading: "There are uncommitted changes",
         stashNeeded: "Stash current changes before switching to {branch}.",

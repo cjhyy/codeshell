@@ -25,7 +25,7 @@ import { backgroundWaitRef } from "../../runtime/background-wait.js";
 
 import { normalizeCwdPath } from "../../utils/cwd-normalize.js";
 import { execFileSync } from "node:child_process";
-import { resolveGit } from "../../utils/exec.js";
+import { repositoryGitSync } from "../../workspace/repository-git.js";
 import { backgroundJobHistory, permissionProgressFields } from "./background-job-history.js";
 import type { SubAgentWorktree, SubAgentDelivery } from "../../types.js";
 import type { BackgroundWorktree } from "../../session/item-fold/events.js";
@@ -202,16 +202,19 @@ interface EffectiveWorkspaceIdentity {
 function resolveEffectiveWorkspaceIdentity(cwd: string): EffectiveWorkspaceIdentity {
   const normalizedCwd = normalizeCwdPath(cwd);
   try {
-    const output = execFileSync(
-      resolveGit(),
-      ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"],
-      {
-        cwd: normalizedCwd,
-        encoding: "utf-8",
-        timeout: 5_000,
-        stdio: ["ignore", "pipe", "ignore"],
-      },
-    ).trim();
+    const git = repositoryGitSync(normalizedCwd, [
+      "rev-parse",
+      "--path-format=absolute",
+      "--show-toplevel",
+      "--git-common-dir",
+    ]);
+    const output = execFileSync(git.file, git.args, {
+      cwd: normalizedCwd,
+      env: git.env,
+      encoding: "utf-8",
+      timeout: 5_000,
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
     const [rawRoot, rawCommonDir] = output.split(/\r?\n/);
     if (rawRoot && rawCommonDir) {
       return {

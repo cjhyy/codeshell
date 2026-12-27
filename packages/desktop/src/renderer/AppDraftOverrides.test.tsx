@@ -13,6 +13,7 @@ type SendFn = (
 ) => Promise<void> | void;
 
 interface ChatProps {
+  repoStatus?: { clean: boolean; needsTrust?: boolean } | null;
   onPermissionChange(mode: "bypass"): void;
   onGoalToggle(enabled: boolean): void;
   onModelChange(model: unknown, signal: AbortSignal): Promise<void>;
@@ -24,6 +25,7 @@ interface ChatProps {
 }
 
 let chatProps: ChatProps | null = null;
+let decideTrust: ((level: "trusted" | "untrusted") => void) | undefined;
 
 mock.module("./ChatView", () => ({
   ChatView(props: ChatProps) {
@@ -36,7 +38,12 @@ mock.module("./assets/codeshell-dog-icon.png", () => ({ default: "dog.png" }));
 mock.module("./app/AppSidebar", () => ({ Sidebar: () => null }));
 mock.module("./TopBar", () => ({ TopBar: () => null }));
 mock.module("./panels/PanelArea", () => ({ PanelArea: () => null }));
-mock.module("./workspace-trust/TrustGate", () => ({ TrustGate: () => null }));
+mock.module("./workspace-trust/TrustGate", () => ({
+  TrustGate(props: { onDecide: typeof decideTrust }) {
+    decideTrust = props.onDecide;
+    return null;
+  },
+}));
 mock.module("./shell/SearchBar", () => ({ SearchBar: () => null }));
 mock.module("./shell/CommandPalette", () => ({
   CommandPalette: () => null,
@@ -254,6 +261,21 @@ describe("App send draft overrides", () => {
         addedAt: 1,
       },
     ]);
+  });
+
+  test("a draft reads its Git status again once the user decided about trust", async () => {
+    let trusted = false;
+    (window as unknown as { codeshell: Record<string, any> }).codeshell.getProjectGitStatus =
+      async () => ({ branch: "main", entries: [], clean: trusted, needsTrust: !trusted });
+    localStorageMock.setItem("codeshell.activeRepoId", "repoA");
+    await renderApp();
+    expect(chatProps!.repoStatus).toMatchObject({ clean: false, needsTrust: true });
+    trusted = true;
+    await act(async () => {
+      decideTrust!("trusted");
+      await flushMicrotasks();
+    });
+    expect(chatProps!.repoStatus).toMatchObject({ clean: true, needsTrust: false });
   });
 
   test("passes the rendered session bucket to ChatView send callbacks", async () => {

@@ -39,12 +39,9 @@ function configuredInvocation(
  */
 export class ConfiguredMcpPermissionClassifier extends PermissionClassifier {
   override classify(
-    toolName: string,
-    args: Record<string, unknown>,
-    hostApproval = false,
-    onceOnly = false,
+    ...[toolName, args, ...more]: Parameters<PermissionClassifier["classify"]>
   ): PermissionDecision {
-    const decision = super.classify(toolName, args, hostApproval, onceOnly);
+    const decision = super.classify(toolName, args, ...more);
     const inner = configuredInvocation(toolName, args);
     if (!inner || decision === "deny") return decision;
     return this.ruleDecision(inner.name, inner.args) ?? decision;

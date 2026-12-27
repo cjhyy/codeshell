@@ -13,6 +13,8 @@ export interface ReviewRepositoryError extends Partial<ReviewRepositoryIdentity>
   rootIds: string[];
   rootPath?: string;
   message: string;
+  /** Not read: the folder's own Git configuration runs programs, and it is not trusted. */
+  needsTrust?: boolean;
 }
 
 export interface ReviewGitStatusEntry {

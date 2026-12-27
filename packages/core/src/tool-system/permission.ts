@@ -1157,18 +1157,23 @@ export class PermissionClassifier {
     }
   }
 
+  /** `startsPrograms`: a shell command that only reads, but would start programs on the way. */
   classify(
     toolName: string,
     args: Record<string, unknown>,
     hostApproval = false,
     onceOnly = false,
+    startsPrograms = false,
   ): PermissionDecision {
     // Per-operation intersection: each ceiling decides this exact call with the
     // same classifier, and the strictest answer wins (deny > ask > allow).
     return this.activeCeilings().reduce<PermissionDecision>(
       (decision, ceiling) =>
-        strictestDecision(decision, this.ceilingDecision(ceiling, toolName, args, hostApproval)),
-      this.classifyAs(this.defaultMode, toolName, args, hostApproval, onceOnly),
+        strictestDecision(
+          decision,
+          this.ceilingDecision(ceiling, toolName, args, hostApproval, startsPrograms),
+        ),
+      this.classifyAs(this.defaultMode, toolName, args, hostApproval, onceOnly, startsPrograms),
     );
   }
 
@@ -1177,16 +1182,17 @@ export class PermissionClassifier {
     toolName: string,
     args: Record<string, unknown>,
     hostApproval: boolean,
+    startsPrograms: boolean,
   ): PermissionDecision {
     if (ceiling === "plan" && !READ_ONLY_TOOLS.has(toolName) && toolName !== "Bash") return "deny";
     // A Session allow rule cannot lift a plan ceiling: only read-only shell passes.
     if (
       ceiling === "plan" &&
       toolName === "Bash" &&
-      classifyBashCommand(String(args.command ?? "")) !== "safe-read"
+      (startsPrograms || classifyBashCommand(String(args.command ?? "")) !== "safe-read")
     )
       return "deny";
-    const decision = this.classifyAs(ceiling, toolName, args, hostApproval, false);
+    const decision = this.classifyAs(ceiling, toolName, args, hostApproval, false, startsPrograms);
     // dontAsk never prompts; under plan a shell prompt could only grant a write.
     if (
       decision === "ask" &&
@@ -1202,6 +1208,7 @@ export class PermissionClassifier {
     args: Record<string, unknown>,
     hostApproval: boolean,
     onceOnly: boolean,
+    startsPrograms: boolean,
   ): PermissionDecision {
     // bypassPermissions mode overrides everything
     if (mode === "bypassPermissions" && !onceOnly) return "allow";
@@ -1214,7 +1221,7 @@ export class PermissionClassifier {
 
     // YOLO classifier for Bash commands
     if (toolName === "Bash") {
-      const level = classifyBashCommand(String(args.command ?? ""));
+      const level = startsPrograms ? "unsafe" : classifyBashCommand(String(args.command ?? ""));
       // acceptEdits opts into workspace edits through the tool allowlist below;
       // it never opts into unattended shell execution. Explicit rules were
       // already honored above, and bypassPermissions returned before them.
@@ -1266,6 +1273,8 @@ export class PermissionClassifier {
       clientTool?: { route: ApprovalRouteTarget; router: ApprovalRouter | undefined };
       /** Not auto-approved by full-access mode (for example standing automations). */
       requireExplicitApproval?: boolean;
+      /** See {@link classify}. */
+      startsPrograms?: boolean;
       origin?: ApprovalRequestOptions["origin"];
     },
   ): Promise<ApprovalResult> {
@@ -1308,7 +1317,7 @@ export class PermissionClassifier {
     // Withdrawn before it was asked: nothing to show, and not a user denial.
     if (opts?.signal?.aborted) return withdrawnApproval();
 
-    const riskLevel = this.assessRisk(toolName, args);
+    const riskLevel = opts?.startsPrograms ? "high" : this.assessRisk(toolName, args);
     const span = this.log.span("permission.ask", {
       cat: "permission",
       tool: toolName,

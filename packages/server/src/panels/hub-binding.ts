@@ -12,6 +12,7 @@ import {
 import { devNull } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { resolvePanelAppBindingProjectPath } from "@cjhyy/code-shell-core";
+import { HARDENED_GIT_OPTIONS, hardenedGitEnvironment } from "@cjhyy/code-shell-core/internal";
 import { PanelManagementError } from "./management.js";
 
 export interface HubPanelBinding {
@@ -106,14 +107,13 @@ export function createHubPanelBinding(cwdInput: string): HubPanelBinding {
     const initial = nearestGit(cwd);
     let bindingCwd = cwd;
     if (initial) {
-      const environment = { ...process.env };
-      for (const key of Object.keys(environment))
-        if (key.startsWith("GIT_")) delete environment[key];
-      environment.GIT_CONFIG_NOSYSTEM = "1";
-      environment.GIT_CONFIG_GLOBAL = devNull;
-      environment.GIT_OPTIONAL_LOCKS = "0";
+      const environment = {
+        ...hardenedGitEnvironment(),
+        GIT_CONFIG_NOSYSTEM: "1",
+        GIT_CONFIG_GLOBAL: devNull,
+      };
       const git = (at: string, ...args: string[]) =>
-        execFileSync("git", ["-c", "core.fsmonitor=false", "-C", at, ...args], {
+        execFileSync("git", [...HARDENED_GIT_OPTIONS, "-C", at, ...args], {
           env: environment,
           encoding: "utf8",
           timeout: 3000,
