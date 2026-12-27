@@ -194,7 +194,7 @@ export const driveAgentToolDef: ToolDefinition = {
         type: "array",
         items: { type: "string" },
         description:
-          "Optional existing directories to inspect. Paths outside the authority root require permissionMode:'default'. A writable worktree run resolves these under its isolated checkout. Claude Code receives these via --add-dir; all CLIs receive the canonical paths in the prompt.",
+          "Optional existing directories to inspect. Paths outside the authority root require permissionMode:'default'. A writable worktree run resolves these under its isolated checkout. Claude Code gets access without importing skills from these directories; all CLIs receive the canonical paths in the prompt.",
       },
       permissionMode: {
         type: "string",
@@ -225,6 +225,8 @@ type Runner = (opts: {
   resumeSessionId?: string;
   model?: string;
   cwd: string;
+  projectTrusted?: boolean;
+  projectFolders?: readonly string[];
   permissionMode?: PermMode;
   signal?: AbortSignal;
   imagePaths?: string[];
@@ -287,6 +289,8 @@ const defaultRunner: Runner = (opts) => {
       resumeSessionId: opts.resumeSessionId,
       model: opts.model,
       cwd: opts.cwd,
+      projectTrusted: opts.projectTrusted,
+      projectFolders: opts.projectFolders,
       permissionMode: opts.permissionMode ?? "default",
       imagePaths: opts.imagePaths,
       additionalReadDirs: opts.additionalReadDirs,
@@ -1299,6 +1303,10 @@ export function makeDriveAgentTool(
     const runOptsBase = {
       cli,
       prompt: promptWithAttachments,
+      projectTrusted: ctx?.projectTrusted,
+      projectFolders: ctx?.workspace?.roots.slice()
+        .sort((a, b) => Number(b.role === "primary") - Number(a.role === "primary"))
+        .map((root) => root.path) ?? [sessionCwd],
       resumeSessionId,
       model,
       cwd,

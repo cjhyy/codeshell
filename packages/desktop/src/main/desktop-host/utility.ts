@@ -143,7 +143,7 @@ import { sessionHistoryAttachmentOperation } from "./session-history-attachment-
 import { desktopSessionAttachment } from "./session-history-desktop-attachment.js";
 import { desktopAttachmentSaves } from "./session-history-desktop-attachment-save.js";
 import { notifySessionHistory } from "./session-history-notifications.js";
-import { startOutputLane } from "./output-lane.js";
+import { failSessionOutput, startOutputLane } from "./output-lane.js";
 import { outputMethods } from "./output-methods.js";
 import { bindHostWorker } from "./host-worker.js";
 import { SessionManager, SettingsManager, codeShellHome, registerOpenRouterCatalogCache, sessionsRoot } from "@cjhyy/code-shell-core";
@@ -854,11 +854,6 @@ const outputLane = startOutputLane(
   (workerData) =>
     new Worker(new URL("./output-lane-worker.mjs", import.meta.url), { workerData }),
 );
-function failSessionOutput(error: unknown): never {
-  // An append failure requires a new epoch. Clients recover from their durable cursor.
-  console.error("[Desktop Host] Session output storage unavailable", error);
-  process.exit(1);
-}
 const output = new HostOutput(
   Promise.resolve(outputLane),
   (frames) => {

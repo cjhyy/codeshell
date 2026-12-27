@@ -36,7 +36,7 @@ import {
   readSessionShellDelivery,
   resolveSessionReviewWorkspaceForUi,
 } from "./session-workspace-service.js";
-import { projectFolderTrusted } from "./project-settings-trust.js";
+import { projectFolderTrusted } from "@cjhyy/code-shell-host/project-trust";
 import { isDesktopSessionId } from "../shared/disk-session-query.js";
 
 export interface ReviewWorkspace {

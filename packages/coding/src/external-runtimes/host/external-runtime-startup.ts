@@ -289,7 +289,7 @@ export abstract class ExternalRuntimeStartup extends ExternalRuntimeSessionOwner
       liveExternalRuntimeProfileCurrent(entry, request)
     ) {
       await this.authorizeStart(request.startAuthority);
-      if (needsRuntimeLaunchRenewal(entry.admission)) {
+      if (entry.session.launchOutdated || needsRuntimeLaunchRenewal(entry.admission)) {
         if (this.isSessionRunning(request.sessionId))
           throw new Error(
             "Wait for the current external runtime turn to finish before starting another",
@@ -790,6 +790,7 @@ export abstract class ExternalRuntimeStartup extends ExternalRuntimeSessionOwner
           pathAccess: fullAccess ? "full" : "default",
           presetRules,
           projectTrusted,
+          mainRoot: authority.mainRoot,
           ...externalConfiguredMcpOptions(configuredMcp),
           planMode,
           // This is the same trusted Desktop scope used by its native stdio

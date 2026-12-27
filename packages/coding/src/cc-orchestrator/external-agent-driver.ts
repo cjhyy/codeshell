@@ -369,6 +369,8 @@ export function runAgentOnce(
         model: opts.model,
         permissionMode: opts.permissionMode ?? "default",
         cwd: opts.cwd,
+        projectTrusted: opts.projectTrusted,
+        projectFolders: opts.projectFolders,
         imagePaths: opts.imagePaths,
         additionalReadDirs: opts.additionalReadDirs,
         codexImageInputSupported,

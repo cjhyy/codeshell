@@ -1,7 +1,7 @@
 import { realpathSync } from "node:fs";
 import { join, relative } from "node:path";
 import { resolvePanelAppBindingProjectPath } from "@cjhyy/code-shell-core";
-import { setProjectTrustResolver } from "@cjhyy/code-shell-core/internal";
+import { isProjectTrusted, setProjectTrustResolver } from "@cjhyy/code-shell-core/internal";
 import { linkedWorktree } from "./linked-worktree.js";
 import { readTrustDecisions, type TrustLevel } from "./trust-store.js";
 
@@ -20,7 +20,10 @@ const vouched = new Set<string>();
  * it reads any settings.
  */
 export function registerProjectSettingsTrust(): void {
-  setProjectTrustResolver((cwd) => readProjectTrust(cwd).level === "trusted");
+  setProjectTrustResolver((cwd) => {
+    const { level } = readProjectTrust(cwd);
+    return level === "unknown" ? undefined : level === "trusted";
+  });
 }
 
 /** Trust the project of `cwd` until this process ends, without recording a decision. */
@@ -51,4 +54,15 @@ export function readProjectTrust(cwd: string): ProjectTrust {
     ([path, level]) => level === "trusted" && resolvePanelAppBindingProjectPath(path) === project,
   );
   return { project, level: trustedInside ? "trusted" : "unknown" };
+}
+
+/** Another folder inherits the main folder's trust until it has its own decision. */
+export function projectFolderTrusted(folder: string, mainFolder: string | undefined): boolean {
+  if (isProjectTrusted(folder)) return true;
+  if (!mainFolder || !isProjectTrusted(mainFolder)) return false;
+  try {
+    return readProjectTrust(folder).level === "unknown";
+  } catch {
+    return false;
+  }
 }

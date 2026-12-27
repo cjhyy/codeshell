@@ -62,6 +62,8 @@ export const claudeStreamJsonAdapter: ProtocolAdapter = {
         return create(
           {
             cwd: options.cwd,
+            projectTrusted: options.projectTrusted,
+            projectFolders: options.mainRoot ? [options.mainRoot] : undefined,
             businessSessionId: options.businessSessionId,
             bridge,
             exposedToolNames,

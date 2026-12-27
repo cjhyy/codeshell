@@ -656,6 +656,7 @@ export {
 export {
   setProjectTrustResolver,
   registeredProjectTrust,
+  repositoryCheckout,
   isProjectTrusted,
 } from "./settings/project-trust.js";
 export {

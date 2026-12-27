@@ -12,6 +12,7 @@ export {
   type TrustLevel,
 } from "./services/trust-store.js";
 export {
+  projectFolderTrusted,
   readProjectTrust,
   registerProjectSettingsTrust,
   trustProjectForThisProcess,

@@ -106,6 +106,7 @@ export interface ExternalRuntimeSessionOptions {
   presetRules: readonly PermissionRule[];
   /** Whether the user has trusted the project at `cwd`. No default — §12.2. */
   projectTrusted: boolean;
+  mainRoot?: string;
   planMode: boolean;
   visibility: ToolVisibilityInputs;
   /**
@@ -215,6 +216,7 @@ export interface ExternalRuntimeSession {
   readonly businessSessionId: string;
   /** Runtime-side id (Codex thread / Claude session). Resume + routing only. */
   readonly runtimeSessionId: string | undefined;
+  readonly launchOutdated?: boolean;
   readonly continuation?: RuntimeConnection["continuation"];
   /** Latest CLI-reported model; requested model is the fallback when unavailable. */
   readonly resolvedModel?: string;
@@ -456,7 +458,7 @@ export async function startExternalRuntimeSession(
       // `hooks` is deliberately not passed: the host then loads the same
       // settings/plugin tool hooks a Native Engine registers for this cwd,
       // filtered by `projectTrusted` and `settingsScope`. The runtime's own
-      // native hooks (Codex/Claude config) are separate and unaffected.
+      // native hooks follow the same project decision at process launch.
     });
 
     protocolSession = adapter.prepare({ descriptor, options, host });
@@ -543,6 +545,9 @@ export async function startExternalRuntimeSession(
       };
     },
     businessSessionId: options.businessSessionId,
+    get launchOutdated() {
+      return activeRuntime.launchOutdated;
+    },
     get runtimeSessionId() {
       return activeRuntime.runtimeSessionId;
     },

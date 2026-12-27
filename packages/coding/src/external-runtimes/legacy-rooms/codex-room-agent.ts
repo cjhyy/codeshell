@@ -1,3 +1,4 @@
+import { codexRepositoryArgs } from "../shared/repository-config.js";
 import type { CodexThreadWriter } from "../codex/thread-writer.js";
 import type { ChildProcess } from "node:child_process";
 import type { RoomProcessTransport } from "./process-transport.js";
@@ -22,6 +23,7 @@ export function sandboxForMode(mode: RoomPermissionMode): {
  *  Pure → unit-testable. */
 export function codexArgsForTurn(opts: {
   mode: RoomPermissionMode;
+  cwd?: string;
   threadId?: string;
   model?: string;
   /** Continue `threadId` in a new thread forked from it instead of resuming it. */
@@ -32,6 +34,7 @@ export function codexArgsForTurn(opts: {
   if (bypass) args.push("--dangerously-bypass-approvals-and-sandbox");
   else if (sandbox) args.push("--sandbox", sandbox);
   if (opts.model) args.push("--model", opts.model);
+  if (opts.cwd) args.push(...codexRepositoryArgs({ cwd: opts.cwd }));
   if (opts.threadId) args.push(opts.fork ? "fork" : "resume", opts.threadId, "-");
   else args.push("-");
   return args;
@@ -176,6 +179,7 @@ export class CodexRoomAgent {
     let writerConflict = false;
     const args = codexArgsForTurn({
       mode: this.opts.permissionMode,
+      cwd: this.opts.cwd,
       threadId: this.threadId,
       model: this.opts.model,
     });

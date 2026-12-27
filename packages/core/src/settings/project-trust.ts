@@ -5,10 +5,15 @@
  * they are somebody else's data, and only the fields reviewed below may take
  * effect.
  */
+import { parse as parseToml } from "smol-toml";
+import { readBoundedRegularFile } from "../utils/bounded-file.js";
 import { noRepoDir } from "../utils/paths.js";
 import { SettingsSchema } from "./schema.js";
 
-export type ProjectTrustResolver = (cwd: string) => boolean;
+export { repositoryCheckout } from "../utils/repository-checkout.js";
+
+/** Undefined from a registered host means it has not asked about this project. */
+export type ProjectTrustResolver = (cwd: string) => boolean | undefined;
 
 let hostTrust: ProjectTrustResolver | null = null;
 
@@ -25,14 +30,29 @@ export function setProjectTrustResolver(resolver: ProjectTrustResolver | null): 
   hostTrust = resolver;
 }
 
-/** The host's decision, or undefined when this process has no trust decisions. */
-export function registeredProjectTrust(cwd: string): boolean | undefined {
+/** A host without a decision is distinct from an embedder with no trust policy. */
+export function projectTrustDecision(cwd: string): "trusted" | "untrusted" | "undecided" | undefined {
   if (!hostTrust) return undefined;
   try {
-    return hostTrust(cwd) === true;
+    const value = hostTrust(cwd);
+    if (value === undefined) return "undecided";
+    return value === true ? "trusted" : "untrusted";
   } catch {
-    return false;
+    return "untrusted";
   }
+}
+
+/** Only an affirmative decision enables project settings. */
+export function registeredProjectTrust(cwd: string): boolean | undefined {
+  const decision = projectTrustDecision(cwd);
+  return decision === undefined ? undefined : decision === "trusted";
+}
+
+/** Read provider trust records without following a link or opening a device. */
+export function readUserProjectRecords(file: string): unknown {
+  const text = readBoundedRegularFile(file, 8 * 1024 * 1024).toString("utf8");
+  const config = file.endsWith(".toml") ? parseToml(text) : JSON.parse(text);
+  return config?.projects;
 }
 
 /** `stated` is a run's own decision; without one, ask the host. */

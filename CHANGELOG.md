@@ -16,6 +16,8 @@ breaking.
 
 ### Changed
 
+- Claude Code and Codex now follow your project trust choice in sessions, rooms and delegated tasks. View Only skips the project's startup configuration. Before you decide, CodeShell respects trust recorded by that engine. If you used View Only with Codex before this update, check the project's trust level in your Codex user configuration. Earlier launches may have recorded it as trusted. CodeShell leaves your file unchanged.
+- When project configuration is off, Claude Code also skips project and parent instructions. Granting a delegated task access to an extra directory no longer imports skills from it.
 - Until you trust a project, language servers stay off, Bun and Python snippets skip project startup code, and credential tools and Links use only your own credentials. In a trusted project, using a project credential that hides one of yours asks for confirmation.
 - On Windows, tool discovery ignores programs found only in the current directory. Skill operations use a fixed CLI version from a separate directory on every platform.
 - In the desktop app, the settings stored in a project's folder take effect once you trust the project. Until then your own settings apply, and the project's models, MCP servers, panels, plugin switches, hooks and variables are left out. Trusted projects work as before. Sessions that are already open follow a new decision from their next turn. Paired phones and browsers cannot change the settings of a project you have not trusted.

@@ -12,10 +12,9 @@ import {
 import { setTestHome } from "../../../../tests/helpers/test-home.js";
 import { desktopFileRpc, FileRpcPort } from "./desktop-host/__fixtures__/workspace-file-rpc.js";
 import { stashAndSwitchGitBranch, switchGitBranch } from "./git-services.js";
-import { registerProjectSettingsTrust } from "./project-settings-trust.js";
 import { __resetProjectStoreForTest, getProjectStore } from "./project-store.js";
 import { ReviewService } from "./review-service.js";
-import { __setTrustFileForTest, setTrust } from "./trust-store.js";
+import { __setTrustFileForTest, registerProjectSettingsTrust, setTrust } from "@cjhyy/code-shell-host/project-trust";
 
 /** What the Desktop host reads of a folder as soon as it is selected, whatever the user decides. */
 describe.skipIf(process.platform === "win32")("Git reads in a project nobody trusted", () => {

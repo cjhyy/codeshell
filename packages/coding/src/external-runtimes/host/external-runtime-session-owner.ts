@@ -324,6 +324,7 @@ export abstract class ExternalRuntimeSessionOwner {
     return (
       entry !== undefined &&
       !entry.lifecycle.faulted &&
+      !entry.session.launchOutdated &&
       !needsRuntimeLaunchRenewal(entry.admission) &&
       this.runtimeAdmissionCurrent(entry) &&
       this.authorityStillCurrent(entry.cwd, entry.authority) &&

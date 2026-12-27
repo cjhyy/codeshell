@@ -14,7 +14,7 @@ import { searchFiles, searchProjectFiles } from "../file-search-service.js";
 import { readGitBlobVersion } from "../file-version-service.js";
 import { getGitBranches, getGitHead, getGitStatus } from "../git-services.js";
 import { requireMountedProjectRoot } from "../mounted-project-root.js";
-import { projectFolderTrusted } from "../project-settings-trust.js";
+import { projectFolderTrusted } from "@cjhyy/code-shell-host/project-trust";
 import {
   requireRendererProject,
   requireRendererProjectPrimary,

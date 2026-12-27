@@ -148,6 +148,7 @@ const expectedRuntimeExportsByPartition = {
   projectTrust: [
     "setProjectTrustResolver",
     "registeredProjectTrust",
+    "repositoryCheckout",
     "isProjectTrusted",
     "summarizeProjectTrust",
   ],
@@ -583,6 +584,9 @@ const extensionRuntimeContract = [
   "resolveExecutable",
   "resolveGit",
   "isProjectTrusted",
+  "projectTrustDecision",
+  "repositoryCheckout",
+  "readUserProjectRecords",
   "HARDENED_GIT_OPTIONS",
   "hardenedGitEnvironment",
   "repositoryGit",
