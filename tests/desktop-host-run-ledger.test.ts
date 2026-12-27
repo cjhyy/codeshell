@@ -12,6 +12,7 @@ import {
   type HostPort,
 } from "../packages/desktop/src/main/desktop-host/server.js";
 import { remoteRunLedger } from "../packages/core/src/operations/host-transport.js";
+import { openStateStorage } from "../packages/core/src/storage/index.js";
 
 const roots: string[] = [];
 afterEach(() => {
@@ -97,12 +98,17 @@ function fixture() {
     parameters: { body: "private-body" },
     postcondition: {},
   };
+  /** The ledger a sub-agent's Run asks for through the worker that runs `parentSessionId`. */
+  const childLedger = (parentSessionId = sid) =>
+    remoteRunLedger("child", "own-run", (req) => runs.run(req, () => true), false, parentSessionId);
   return {
+    root,
     key,
     file,
     plan,
     start,
     ledger,
+    childLedger,
     bind,
     server,
     runs,
@@ -293,13 +299,7 @@ test("a sub-agent writes through its parent's worker, even after the parent's Ru
   const f = fixture();
   f.start();
   f.saveSession("child", f.sid);
-  const child = remoteRunLedger(
-    "child",
-    "own-run",
-    (req) => f.runs.run(req, () => true),
-    false,
-    f.sid,
-  );
+  const child = f.childLedger();
   const plan = { ...f.plan, sessionId: "child" };
   const receipt = await child.prepare(plan);
   f.runs.observe({
@@ -326,30 +326,32 @@ test.each([
   const f = fixture();
   f.start();
   f.saveSession("child", actual);
-  const child = remoteRunLedger(
-    "child",
-    "own-run",
-    (req) => f.runs.run(req, () => true),
-    false,
-    claimed,
-  );
+  const child = f.childLedger(claimed);
   await expect(Promise.resolve(child.prepare({ ...f.plan, sessionId: "child" }))).rejects.toThrow();
   expect(existsSync(f.file) ? f.records() : []).toEqual([]);
 });
 
-test("a restarted worker takes no sub-agent request until it runs the parent itself", async () => {
+test("a sub-agent's Run ends with the authority of its parent's window", async () => {
   const f = fixture();
   f.start();
   f.saveSession("child", f.sid);
-  const child = remoteRunLedger(
-    "child",
-    "own-run",
-    (req) => f.runs.run(req, () => true),
-    false,
-    f.sid,
-  );
+  const child = f.childLedger();
+  const receipt = await child.prepare({ ...f.plan, sessionId: "child" });
+  f.bind(2);
+  await expect(Promise.resolve(child.claim(receipt.id))).rejects.toThrow();
+  expect(f.records()).toMatchObject([{ state: "planned" }]);
+});
+
+test("a stopped worker ends its sub-agents' Runs, and a restarted one runs the parent first", async () => {
+  const f = fixture();
+  f.start();
+  f.saveSession("child", f.sid);
+  const child = f.childLedger();
   const plan = { ...f.plan, sessionId: "child" };
+  expect((await child.prepare(plan)).state).toBe("planned");
+  expect(f.host.isRunning("child")).toBe(true);
   f.runs.close();
+  expect(f.host.isRunning("child")).toBe(false);
   await expect(Promise.resolve(child.prepare(plan))).rejects.toThrow("Operation Run unavailable");
   f.start();
   expect((await child.prepare(plan)).state).toBe("planned");
@@ -370,6 +372,33 @@ test("a Run that settles without waiting still has its open writes sealed", asyn
   await Bun.sleep(0);
   expect(f.records().map((receipt) => receipt.state)).toEqual(["unknown", "blocked"]);
   await expect(Promise.resolve(ledger.sealPending(sent.id))).rejects.toThrow();
+});
+
+test("the storage thread seals what a settled Run left open", async () => {
+  const f = fixture();
+  const storage = openStateStorage(f.root, {
+    workerUrl: new URL(
+      "../packages/desktop/src/main/task-inbox/task-storage-worker.ts",
+      import.meta.url,
+    ),
+    reader: false,
+  });
+  try {
+    const host = new HostRunOperations(
+      storage,
+      async () => f.key,
+      () => ({ assertCurrent() {} }),
+    );
+    const custody = host.open(f.sid, "first", () => true);
+    const ledger = remoteRunLedger(f.sid, "first", custody.run);
+    await ledger.claim((await ledger.prepare(f.plan)).id);
+    custody.close({ seal: true });
+    // The thread takes requests in order, so this answer comes after the seal.
+    await (await storage).request("operations/wrappedKey");
+    expect(f.records()).toMatchObject([{ state: "unknown" }]);
+  } finally {
+    await (await storage).close();
+  }
 });
 
 test("a settled Run never seals the writes of the Run that replaced it", async () => {
