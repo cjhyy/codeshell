@@ -35,6 +35,7 @@ export interface OpenRunSessionArgs {
   transcriptReplay?: RunBehaviorProfile["transcriptReplay"];
   profileBinding?: SessionRunProfileBinding;
   projectBinding?: SessionProjectBinding;
+  projectTrusted?: boolean;
   /** Standing brief resent by the host each turn until the Session persists it. */
   sessionBrief?: string;
   llmModel: string;
@@ -220,6 +221,7 @@ export function openRunSession(
     transcript: session.transcript,
     event: input,
     project: args.projectBinding,
+    projectTrusted: args.projectTrusted,
     sessionBrief: args.sessionBrief,
     replay: {
       mode: args.transcriptReplay,

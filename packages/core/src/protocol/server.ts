@@ -3213,7 +3213,14 @@ export class AgentServer {
             return null;
           }
         }
-        resolved = session.engine;
+        try {
+          resolved = label === "compact" || label === "archive_range"
+            ? this.chatManager.engineForMaintenance(session)
+            : session.engine;
+        } catch (err: any) {
+          this.transport.send(createErrorResponse(req.id, ErrorCodes.InternalError, err.message));
+          return null;
+        }
       } else {
         resolved ??= this.anyEngine();
       }
