@@ -12,6 +12,7 @@ const api: MimiCompanionApi = {
   targetPainted: (id) => ipcRenderer.send("mimiCompanion:targetPainted", id),
   interaction: (phase) => ipcRenderer.send("mimiCompanion:interaction", phase),
   pointerRegions: (regions) => ipcRenderer.send("mimiCompanion:interaction", "regions", regions),
+  inputReceived: () => ipcRenderer.send("mimiCompanion:inputReceived"),
   move: (position) => ipcRenderer.send("mimiCompanion:move", position),
   openChat: () => ipcRenderer.invoke("mimiCompanion:chat"),
   openActivity: () => ipcRenderer.invoke("mimiCompanion:activity"),

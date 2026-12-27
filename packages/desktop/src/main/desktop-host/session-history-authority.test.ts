@@ -302,7 +302,8 @@ test("桌面与手机按主根验证同一登记，范围稳定且隔离设备�
         expectedCoverageIdentity: identity,
       });
       expect(local.cwd).toBe(cwd);
-      expect(f.access.watchers).toBe(2);
+      // Only the folder this Session belongs to, not every folder of its project.
+      expect(f.access.watchers).toBe(1);
       await local.assertCurrent();
       return context.access;
     });
@@ -447,7 +448,7 @@ test("拒绝错误 Host、越权项目、空根、错误安装路径、缺少工
   expect(calls).toBe(0);
 });
 
-test("安装路径允许祖先别名，可信范围忽略输入伪造的字段，项目改版后范围改变", async () => {
+test("安装路径允许祖先别名，可信范围忽略输入伪造的字段，项目改名不改变范围，文件夹被替换才改变", async () => {
   const f = await fixture();
   const alias = join(f.base, "alias");
   symlinkSync(f.base, alias, "dir");
@@ -465,7 +466,10 @@ test("安装路径允许祖先别名，可信范围忽略输入伪造的字段�
   expect(await read(extra)).toEqual(original);
   expect(f.identity()).toBe(original.expectedCoverageIdentity);
   expect(original.access).not.toBe("client");
-  f.grant.revision++;
+  Object.assign(f.grant, { revision: f.grant.revision + 1, name: "Renamed" });
+  f.grant.roots[1]!.identity = "replaced";
+  expect(await read()).toEqual(original);
+  f.grant.roots[0]!.identity = "replaced";
   expect((await read()).access).not.toBe(original.access);
 });
 
@@ -505,18 +509,18 @@ test("两端在投影前及交付时都复查可见性，包括登记查询和�
   expect(calls).toBe(1);
 });
 
-test("项目、会话、调用端或登记变更都丢弃已完成的回调，原始回调异常仍向上传递", async () => {
+test("所属文件夹、会话、调用端或登记变更都丢弃已完成的回调，原始回调异常仍向上传递", async () => {
   const f = await fixture();
   const { input, methods, access, storage, grant } = f;
   const read = (change: () => void) =>
     methods.withRegisteredHistory(input, f.mobile(), async () => {
       change();
-      return "已过期的正文";
+      return "正文";
     });
   const identity = storage.historyIdentity!;
   for (const change of [
     () => {
-      grant.revision++;
+      grant.roots[0]!.identity += "-replaced";
     },
     () => {
       access.trusted = false;
@@ -542,6 +546,12 @@ test("项目、会话、调用端或登记变更都丢弃已完成的回调，�
     Object.assign(access, { trusted: true, live: true, visible: true });
     storage.historyIdentity = identity;
   }
+  // The project was renamed or another of its folders replaced: the read stands.
+  const kept = () => {
+    grant.revision++;
+    grant.roots[1]!.identity += "-replaced";
+  };
+  expect(await read(kept)).toBe("正文");
   const error = new Error("回调失败");
   await rejects(
     read(() => {
