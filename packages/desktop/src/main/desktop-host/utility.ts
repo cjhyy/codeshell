@@ -956,7 +956,7 @@ parent.on("message", ({ data, ports }) => {
       const connection = serveExternalRuntimeControl(electronPrivatePort(ports[0]), callbacks =>
       createHostedExternalRuntime(runtimeScopes, callbacks, output, failSessionOutput, historyFence,
         () => new SettingsManager(resolveNoRepoCwd(), "full").getForScope("user").featureFlags ?? {},
-        (input) => historyWorker.externalMemoryIndex(input),
+        (input) => historyWorker.externalMemoryIndex(input), runOperations,
         (id,args) => mimiDispatch.requestImmediateDelegation(id,{...args}), runtimeDirectory,
         join(process.argv[2], "..", "mobile-remote", "room-processes"),
         titles,
@@ -968,7 +968,6 @@ parent.on("message", ({ data, ports }) => {
         },
         (id, args) => mimiDispatch.readSessions(id, args),
         admitLocalRun,
-        runOperations,
       ),
       runtimeScopes, {
         list: async () => listBackgroundWorkForUI("task-inbox", {scope: "all"}).filter(entry => entry.canCancel),
