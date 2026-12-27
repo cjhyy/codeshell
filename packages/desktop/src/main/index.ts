@@ -547,8 +547,7 @@ async function createWindow(): Promise<BrowserWindow> {
     },
     ownedSessionIds: (id) => externalRuntime.mirror.ownedSessionIds(id),
     releaseWindow(id, parentId) {
-      externalRuntime.approvals?.cancelWindow(id);
-      void externalRuntime.control?.stopOwnedBy(id);
+      externalRuntime.approvals?.releaseWindow(id);
       browserWindows.releaseParent(parentId);
     },
     lastNonMacWindowClosed: () => browserRuntime.closeAll(),
@@ -883,15 +882,14 @@ async function startDesktopAutomations(initialWindowReady: Promise<BrowserWindow
     });
     await Promise.all([schedulerReady, initialWindowReady]);
     await mimiRuntime.startRules();
-
-    agentNotificationBus.subscribe((envelope) =>
-      desktopNotifications.notifyBackgroundResult(desktopNotifier, envelope),
-    );
   } catch (err) {
     // Automation is non-critical to the GUI — never block startup on it.
     console.error("automation: failed to start", err);
   }
 
+  agentNotificationBus.subscribe((envelope) =>
+    desktopNotifications.notifyBackgroundResult(desktopNotifier, envelope),
+  );
   taskInboxDisposers.push(
     agentNotificationBus.subscribe(() => taskInboxService.scheduleRefresh("legacy-run")),
   );
@@ -1209,7 +1207,7 @@ ipcMain.handle("agent:pendingApprovals", async (event) => {
     ...lines
       .map((line) => JSON.parse(line).params)
       .filter((item) => bridge?.panelOwnerWebContentsId(item.sessionId) === event.sender.id),
-    ...(externalRuntime.approvals?.pendingForWindow(event.sender.id) ?? []),
+    ...(externalRuntime.approvals?.restoreForWindow(event.sender.id) ?? []),
   ];
 });
 // Compatibility IPC uses the same snapshot grant as the workbench port. The

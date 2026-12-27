@@ -1706,7 +1706,7 @@ function App() {
     }),
     [settingsRevision, composerFocusRevision],
   );
-  const reportDamagedSettings = useDamagedSettingsNotice();
+  const damagedSettings = useDamagedSettingsNotice();
   // Refresh model list + active selection + permission from settings.
   useEffect(() => {
     let cancelled = false;
@@ -1724,12 +1724,14 @@ function App() {
         return;
       }
       try {
+        let damaged = false;
         const projectS =
           (await window.codeshell
             .getConfigurationSettings(sessionUiAuthority.configurationTarget)
             .catch((error: unknown) => {
               // The engine also runs without a damaged project layer.
-              if (!reportDamagedSettings(error)) throw error;
+              damaged = damagedSettings.report(error);
+              if (!damaged) throw error;
               return null;
             })) ?? {};
         if (cancelled) return;
@@ -1738,6 +1740,7 @@ function App() {
           composerGlobals.catalog().catch(() => []),
         ]);
         if (cancelled) return;
+        if (!damaged) damagedSettings.reset();
         const userS = settings ?? {};
         const merged: Record<string, unknown> = { ...userS, ...projectS };
         // Unified catalog (统一模型接入方案 §6): the composer picker lists text
@@ -1802,7 +1805,7 @@ function App() {
           );
         }
       } catch (error) {
-        reportDamagedSettings(error);
+        damagedSettings.report(error);
         clear();
       }
     };

@@ -34,6 +34,14 @@ export function contentTypeFor(extname: string): string {
 }
 
 /**
+ * Sent with the web app: its frames (Panels, page previews) may only open what
+ * this host serves. A framed page's own policy cannot limit where its frame
+ * goes next, so the page around it has to. Safari opens the blob:/data: files
+ * a Panel exports through its frame.
+ */
+export const WEB_APP_FRAME_POLICY = "frame-src 'self' blob: data:";
+
+/**
  * Strip RFC 9110 optional whitespace (SP / HTAB) with index scans. A regex
  * alternation anchored at the end backtracks quadratically on a long run of
  * spaces, and this header arrives before any authentication.
@@ -119,6 +127,7 @@ export async function streamStaticFile(
       "content-type": contentTypeFor(extname(options.filePath)),
       "cache-control": options.cacheControl,
       "x-content-type-options": "nosniff",
+      "content-security-policy": WEB_APP_FRAME_POLICY,
       etag,
     };
     if (

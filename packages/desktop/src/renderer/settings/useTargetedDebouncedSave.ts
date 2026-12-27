@@ -3,8 +3,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 interface PendingSave<T> {
   targetKey: string;
   value: T;
-  persist: (value: T) => Promise<void> | void;
+  persist: Persist<T>;
 }
+
+/** Resolves to false when the value was not saved and the caller says why itself. */
+type Persist<T> = (value: T) => Promise<boolean | void> | boolean | void;
 
 /**
  * Debounce an auto-save without letting a pending value cross a settings
@@ -15,11 +18,7 @@ interface PendingSave<T> {
  * newer edit replaced it) and exposes the failure as `error`, so the next
  * blur/flush, a target switch or leaving the page retries it.
  */
-export function useTargetedDebouncedSave<T>(
-  targetKey: string,
-  persist: (value: T) => Promise<void> | void,
-  delay = 600,
-) {
+export function useTargetedDebouncedSave<T>(targetKey: string, persist: Persist<T>, delay = 600) {
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pending = useRef<PendingSave<T> | null>(null);
   const mounted = useRef(true);
@@ -33,18 +32,19 @@ export function useTargetedDebouncedSave<T>(
     const queued = pending.current;
     pending.current = null;
     if (!queued) return;
-    let saved: Promise<void> | void;
+    let saved: ReturnType<Persist<T>>;
     try {
       saved = queued.persist(queued.value);
     } catch (cause) {
       saved = Promise.reject(cause);
     }
     void Promise.resolve(saved).then(
-      () => {
+      (result) => {
+        if (result === false) pending.current ??= queued;
         if (mounted.current) setError(null);
       },
       (cause: unknown) => {
-        if (!pending.current) pending.current = queued;
+        pending.current ??= queued;
         if (mounted.current) setError(cause instanceof Error ? cause.message : String(cause));
       },
     );

@@ -116,6 +116,18 @@ for (const strictRead of [false, true]) {
       expect(open().load()).toHaveLength(3);
     });
 
+    test("refuses JSON that is not a task list, and keeps a copy of it", () => {
+      for (const bytes of ["null", "[]", "{}", '{"version":1,"jobs":{"a":1}}']) {
+        writeFileSync(file, bytes);
+        const known = copies().length;
+        expect(() => open().load(), bytes).toThrow(/does not contain a task list/);
+        for (const [name, write] of writes)
+          expect(write, `${name} ${bytes}`).toThrow(/does not contain a task list/);
+        expect(readFileSync(file, "utf8")).toBe(bytes);
+        expect(copies()).toHaveLength(known + 1);
+      }
+    });
+
     test("refuses to replace a file written by a newer version", () => {
       const bytes = JSON.stringify({ version: 2, jobs: [job()], later: true });
       writeFileSync(file, bytes);

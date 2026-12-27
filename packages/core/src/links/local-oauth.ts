@@ -10,7 +10,7 @@ import {
 } from "../credentials/oauth.js";
 import { getLocalLinkProvider } from "./providers.js";
 import { LinkProviderHttpError } from "./http.js";
-import { requestOnce } from "./request-once.js";
+import { requestNeverSent, requestOnce } from "./request-once.js";
 
 const ENDPOINTS: Record<string, { token: string; account: string }> = {
   github: {
@@ -35,13 +35,23 @@ export interface LocalOAuthLinkActionRequest {
 }
 
 export class LocalOAuthLinkError extends Error {
-  constructor(readonly code: "invalid_request" | "changed" | "forbidden" | "reconnect" | "busy") {
+  constructor(
+    readonly code:
+      | "invalid_request"
+      | "changed"
+      | "forbidden"
+      | "reconnect"
+      | "unavailable"
+      | "busy",
+  ) {
     super(
       {
         invalid_request: "Invalid local OAuth Link request.",
         changed: "Local Link connection changed; select it again.",
         forbidden: "Local Link does not allow this action.",
         reconnect: "Local Link authorization requires reconnection.",
+        unavailable:
+          "Local Link could not reach the provider. The connection is unchanged; try again later.",
         busy: "Local Link refresh is incomplete; reconnect if the Host restarted.",
       }[code],
     );
@@ -261,6 +271,8 @@ export async function executeLocalOAuthLinkAction(
                   refresh_token: previous.refreshToken!,
                   ...(providerId === "gitlab" && previous.scope ? { scope: previous.scope } : {}),
                 }),
+              }).catch((error) => {
+                throw requestNeverSent(error) ? new LocalOAuthLinkError("unavailable") : error;
               }),
             );
             if (
@@ -337,10 +349,17 @@ export async function executeLocalOAuthLinkAction(
             if (!store.compareAndSwap(layer, input.id, marked, updated))
               throw new LocalOAuthLinkError("changed");
           } catch (error) {
-            store.compareAndSwap(layer, input.id, marked, {
-              ...marked,
-              meta: { ...marked.meta, linkOAuthState: "reconnect" },
-            });
+            // Only an exchange that was never sent leaves the old token good for another attempt.
+            const unspent = error instanceof LocalOAuthLinkError && error.code === "unavailable";
+            if (unspent) refreshes.delete(key);
+            store.compareAndSwap(
+              layer,
+              input.id,
+              marked,
+              unspent
+                ? original
+                : { ...marked, meta: { ...marked.meta, linkOAuthState: "reconnect" } },
+            );
             if (error instanceof LocalOAuthLinkError) throw error;
             throw new LocalOAuthLinkError("reconnect");
           }

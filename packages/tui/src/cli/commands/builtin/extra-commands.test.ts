@@ -229,6 +229,28 @@ describe("/login and /logout on a settings file that cannot be used", () => {
     expect(readFileSync(project, "utf8")).toBe("{ damaged");
   });
 
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "/logout names a read-only project only when it holds a login",
+    async () => {
+      const project = join(root, "project");
+      mkdirSync(join(project, ".code-shell"), { recursive: true });
+      const report = async (settings: object) => {
+        writeFileSync(join(project, ".code-shell", "settings.json"), JSON.stringify(settings));
+        writeFileSync(file, JSON.stringify(saved));
+        chmodSync(project, 0o500);
+        try {
+          return await run("/logout");
+        } finally {
+          chmodSync(project, 0o700);
+        }
+      };
+      const nothingToClear = await report({ permissions: saved.permissions });
+      expect(nothingToClear).toContain("Cleared saved auth");
+      expect(nothingToClear).not.toContain("Not cleared");
+      expect(await report(saved)).toContain("Not cleared");
+    },
+  );
+
   it("keeps the previous settings when the new ones cannot be written", async () => {
     // Nothing can be staged beside the file, as on a full disk.
     writeFileSync(stagedPath(file), "");

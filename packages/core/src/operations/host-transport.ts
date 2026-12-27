@@ -14,6 +14,8 @@ export interface OperationLedgerRequest {
   sessionId: string;
   runId: string;
   ephemeral?: true;
+  /** Set for a sub-agent, whose Host authority is its parent's. */
+  parentSessionId?: string;
   method: OperationMethod;
   args: unknown[];
 }
@@ -29,6 +31,7 @@ export function remoteRunLedger(
   runId: string,
   transport: OperationLedgerTransport,
   ephemeral = false,
+  parentSessionId?: string,
 ): RunLedger {
   function send<K extends OperationMethod>(method: K, args: Parameters<OperationLedger[K]>) {
     return transport({
@@ -36,6 +39,7 @@ export function remoteRunLedger(
       runId,
       method,
       ...(ephemeral && { ephemeral: true }),
+      ...(parentSessionId && { parentSessionId }),
       args: args.map((value) => value ?? null),
     }) as Promise<ReturnType<OperationLedger[K]>>;
   }
@@ -49,16 +53,21 @@ export function remoteRunLedger(
     sealForFinalization: (...args) => send("sealForFinalization", args),
   };
 }
+const isSessionId = (value: unknown) =>
+  typeof value === "string" &&
+  /^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}$/.test(value) &&
+  !value.includes("..");
+
 export function isOperationLedgerRequest(raw: unknown): raw is OperationLedgerRequest {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
   const v = raw as OperationLedgerRequest;
   return (
     Object.keys(v).every((key) =>
-      ["sessionId", "runId", "method", "args", "ephemeral"].includes(key),
+      ["sessionId", "runId", "method", "args", "ephemeral", "parentSessionId"].includes(key),
     ) &&
-    typeof v.sessionId === "string" &&
-    /^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}$/.test(v.sessionId) &&
-    !v.sessionId.includes("..") &&
+    isSessionId(v.sessionId) &&
+    (v.parentSessionId === undefined ||
+      (isSessionId(v.parentSessionId) && v.parentSessionId !== v.sessionId)) &&
     typeof v.runId === "string" &&
     v.runId.length > 0 &&
     v.runId.length <= 256 &&

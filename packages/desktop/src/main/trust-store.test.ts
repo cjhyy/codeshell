@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import * as fs from "node:fs/promises";
 import {
   chmod,
   mkdir,
@@ -20,6 +21,7 @@ import {
   getPersistedTrustSync,
   getTrust,
   getTrustCachedSync,
+  readProjectTrustSnapshot,
   setTrust,
   warmTrustCache,
 } from "./trust-store.js";
@@ -134,6 +136,58 @@ describe("trust-store", () => {
     expect(Object.values(JSON.parse(await readFile(file, "utf8")))).toContain("trusted");
   }, 20_000);
 
+  test("shares only verified revisions and sees replacements, in-place edits and removal", async () => {
+    const project = join(root, "work");
+    await mkdir(project);
+    await setTrust(project, "trusted");
+    const opens = spyOn(fs, "open");
+    try {
+      expect(await getTrust(project)).toBe("trusted");
+      expect(await getTrust(project)).toBe("trusted");
+      expect(getPersistedTrustSync(project)).toBe("trusted");
+      expect(opens.mock.calls.filter(([name]) => name === file)).toHaveLength(1);
+      const replacement = file + ".new";
+      const old = await stat(file);
+      await writeFile(replacement, JSON.stringify({ [project]: "untrusted" }));
+      await fs.utimes(replacement, old.atime, old.mtime);
+      await fs.rename(replacement, file);
+      expect(getPersistedTrustSync(project)).toBe("untrusted");
+      expect(await getTrust(project)).toBe("untrusted");
+      await writeFile(file, JSON.stringify({ [project]: "trusted" }) + "  ");
+      expect(await getTrust(project)).toBe("trusted");
+      await rm(file);
+      expect(await getTrust(project)).toBe("unknown");
+      expect(getTrustCachedSync(project)).toBe("unknown");
+    } finally {
+      opens.mockRestore();
+    }
+  });
+
+  test("a retargeted legacy alias cannot retain a grant or bypass a denial", async () => {
+    if (process.platform === "win32") return;
+    const a = join(root, "a");
+    const b = join(root, "b");
+    const link = join(root, "alias");
+    await mkdir(a);
+    await mkdir(b);
+    await mkdir(join(root, "desktop"));
+    await symlink(a, link);
+    await writeFile(file, JSON.stringify({ [link]: "trusted" }));
+    expect(await getTrust(a)).toBe("trusted");
+    await rm(link);
+    await symlink(b, link);
+    expect(await getTrust(a)).toBe("unknown");
+    expect(await getTrust(b)).toBe("trusted");
+    await writeFile(
+      file,
+      JSON.stringify({ [await realpath(a)]: "untrusted", [await realpath(b)]: "trusted" }),
+    );
+    expect(await getTrust(b)).toBe("trusted");
+    await rm(a, { recursive: true });
+    await symlink(b, a);
+    expect(await getTrust(b)).toBe("untrusted");
+  });
+
   test("clears a previously trusted sync cache when disk becomes corrupt", async () => {
     const projectPath = join(root, "project");
     await setTrust(projectPath, "trusted");
@@ -181,12 +235,19 @@ describe("trust-store", () => {
       await chmod(file, 0o000);
       try {
         await expect(setTrust(added, "trusted")).rejects.toThrow(/EACCES/);
-        // Reads stay closed instead of trusting a decision that cannot be checked.
-        expect(await getTrust(trusted)).toBe("unknown");
+        // "Cannot tell" is not "never decided": asking again could not save the answer anyway.
+        await expect(getTrust(trusted)).rejects.toThrow(/EACCES/);
+        // The gates stay closed instead of trusting a decision that cannot be checked.
+        await warmTrustCache();
+        expect(getTrustCachedSync(trusted)).toBe("unknown");
         expect(getPersistedTrustSync(trusted)).toBe("unknown");
+        expect((await readProjectTrustSnapshot())(trusted)).toBe("unknown");
       } finally {
         await chmod(file, 0o600);
       }
+      // They open again on their own once the registry can be read.
+      expect(getTrustCachedSync(trusted)).toBe("trusted");
+      expect(getTrustCachedSync(refused)).toBe("untrusted");
       await setTrust(added, "trusted");
       expect(JSON.parse(await readFile(file, "utf8"))).toEqual({
         [trusted]: "trusted",
@@ -196,6 +257,39 @@ describe("trust-store", () => {
       expect(await damagedCopies()).toEqual([]);
     },
   );
+
+  test("a failed read is not remembered as an undecided project", async () => {
+    const project = join(root, "project");
+    await setTrust(project, "trusted");
+    const exhausted = Object.assign(new Error("EMFILE: too many open files"), { code: "EMFILE" });
+    const opens = spyOn(fs, "open").mockImplementationOnce(() => Promise.reject(exhausted));
+    try {
+      await expect(getTrust(project)).rejects.toThrow(/EMFILE/);
+      // The same bytes answer as soon as they can be read, at the gates too.
+      expect(getTrustCachedSync(project)).toBe("trusted");
+      expect(await getTrust(project)).toBe("trusted");
+    } finally {
+      opens.mockRestore();
+    }
+  });
+
+  test("a registry replaced while it is read answers with its new decisions", async () => {
+    const project = join(root, "project");
+    await setTrust(project, "trusted");
+    const open = fs.open;
+    const opens = spyOn(fs, "open").mockImplementationOnce(async (...args) => {
+      const replaced = await open(...args);
+      await writeFile(`${file}.new`, JSON.stringify({ [project]: "untrusted" }));
+      await fs.rename(`${file}.new`, file);
+      return replaced;
+    });
+    try {
+      expect(await getTrust(project)).toBe("untrusted");
+      expect(getTrustCachedSync(project)).toBe("untrusted");
+    } finally {
+      opens.mockRestore();
+    }
+  });
 
   test("refuses to replace something that is not a registry file or is too large", async () => {
     await mkdir(file, { recursive: true });
@@ -274,7 +368,7 @@ describe("trust-store", () => {
 
     await warmTrustCache();
     expect(getTrustCachedSync(projectPath)).toBe("unknown");
-    expect(await getTrust(projectPath)).toBe("unknown");
+    await expect(getTrust(projectPath)).rejects.toThrow(/bounded regular file/);
   });
 
   test("rejects a linked registry without touching its target", async () => {
@@ -297,12 +391,15 @@ test("native trust gates keep a downgrade closed until the serialized worker con
   try {
     __setTrustFileForTest(join(dir, "trust.json"));
     await setTrust(dir, "trusted");
+    expect(getPersistedTrustSync(dir)).toBe("trusted");
     const releaseFirst = holdProjectTrust(dir, "untrusted");
     const releaseSecond = holdProjectTrust(dir, "untrusted");
     expect(getTrustCachedSync(dir)).toBe("untrusted");
     expect(await getTrust(dir)).toBe("untrusted");
+    expect(getPersistedTrustSync(dir)).toBe("untrusted");
     releaseFirst("trusted");
     expect(getTrustCachedSync(dir)).toBe("untrusted");
+    expect(getPersistedTrustSync(dir)).toBe("untrusted");
     releaseSecond("unknown");
     expect(getTrustCachedSync(dir)).toBe("unknown");
   } finally {

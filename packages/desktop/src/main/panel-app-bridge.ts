@@ -1072,6 +1072,7 @@ export class PanelAppBridge {
                   method === "media.import" ||
                   method === "media.export" ||
                   method === "filesystem.pickDirectory" ||
+                  method === "workspace.openPath" ||
                   method === "process.spawn" ||
                   method === "tasks.start" ||
                   method === "tasks.retry" ||

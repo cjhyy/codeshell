@@ -20,6 +20,8 @@ import type {
 } from "../../preload/types";
 import React from "react";
 import { writeSettings } from "../settingsBus";
+import { useReadAgain } from "../settings/useSettingsResource";
+import { useToast } from "../ui/ToastProvider";
 import {
   EMPTY_PET_LIVE_TURN,
   petLiveTurnEvent,
@@ -76,8 +78,11 @@ export interface PetStateContextValue {
   stopChat: () => Promise<string | null>;
   chatStopping: boolean;
   chatCanStop: boolean;
+  /** The last known choice of the user's; kept while the settings cannot be read. */
   chatModelKey: string | null;
-  chatModelReady: boolean;
+  /** False until that choice was read. Main reads it for every turn, so a send can go without it. */
+  chatModelKnown: boolean;
+  chatModelSaving: boolean;
   setChatModelKey: React.Dispatch<React.SetStateAction<string | null>>;
   /** The work Mimi started, from her chat. */
   delegationReceipts: PetDelegationReceiptGroup[];
@@ -132,6 +137,7 @@ export function PetStateProvider({
 }) {
   const api = apiOverride ?? window.codeshell.pet;
   const { t } = useT();
+  const toast = useToast();
   const [state, dispatch] = React.useReducer(petStateReducer, initialPetState);
   const [petSessionId, setPetSessionId] = React.useState<string | null>(null);
   const [chatStreamBusy, setChatBusy] = React.useState(false);
@@ -142,7 +148,8 @@ export function PetStateProvider({
   const stoppedChatIdsRef = React.useRef(new Set<string>());
   const chatBusy = chatStreamBusy || pendingChatIds.size > 0;
   const [chatModelKey, setChatModelKeyState] = React.useState<string | null>(null);
-  const [chatModelReady, setChatModelReady] = React.useState(() => !settingsBridge());
+  const [chatModelKnown, setChatModelKnown] = React.useState(() => !settingsBridge());
+  const [chatModelSaving, setChatModelSaving] = React.useState(false);
   const chatModelKeyRef = React.useRef<string | null>(null);
   const chatModelPreferenceRevisionRef = React.useRef(0);
   const setChatModelKey = React.useCallback<React.Dispatch<React.SetStateAction<string | null>>>(
@@ -155,19 +162,26 @@ export function PetStateProvider({
         if (revision !== chatModelPreferenceRevisionRef.current) return;
         chatModelKeyRef.current = value;
         setChatModelKeyState(value);
-        setChatModelReady(true);
+        setChatModelKnown(true);
+        setChatModelSaving(false);
       };
       if (!bridge) {
         publish();
         return;
       }
-      setChatModelReady(false);
+      setChatModelSaving(true);
       void savePetChatModelKey(value, bridge).then(publish, (error) => {
         window.codeshell.log("pet.chat.model.write.failed", { error: String(error) });
-        if (revision === chatModelPreferenceRevisionRef.current) setChatModelReady(true);
+        toast({
+          message: t("settingsX.adv.saveRefused", {
+            error: error instanceof Error ? error.message : String(error),
+          }),
+          variant: "error",
+        });
+        if (revision === chatModelPreferenceRevisionRef.current) setChatModelSaving(false);
       });
     },
-    [],
+    [t, toast],
   );
   const [chatView, setChatView] = React.useState<MimiChatView>(EMPTY_MIMI_CHAT_VIEW);
   const chatViewRef = React.useRef(chatView);
@@ -367,31 +381,32 @@ export function PetStateProvider({
     }
   }, [api, chatStopping, chatStreamBusy, pendingChatIds, t]);
 
-  React.useEffect(() => {
-    let active = true;
-    const refresh = (): void => {
-      const bridge = settingsBridge();
-      if (!bridge) return;
-      const revision = ++chatModelPreferenceRevisionRef.current;
-      setChatModelReady(false);
-      void loadPetChatModelKey(bridge)
-        .then((value) => {
-          if (!active || revision !== chatModelPreferenceRevisionRef.current) return;
-          chatModelKeyRef.current = value;
-          setChatModelKeyState(value);
-          setChatModelReady(true);
-        })
-        .catch((error) =>
-          window.codeshell.log("pet.chat.model.read.failed", { error: String(error) }),
-        );
-    };
-    refresh();
-    window.addEventListener("codeshell:settings-changed", refresh);
-    return () => {
-      active = false;
-      window.removeEventListener("codeshell:settings-changed", refresh);
-    };
+  const readChatModel = React.useCallback((): void => {
+    const bridge = settingsBridge();
+    if (!bridge) return;
+    const revision = ++chatModelPreferenceRevisionRef.current;
+    setChatModelKnown(false);
+    setChatModelSaving(false);
+    void loadPetChatModelKey(bridge)
+      .then((value) => {
+        if (revision !== chatModelPreferenceRevisionRef.current) return;
+        chatModelKeyRef.current = value;
+        setChatModelKeyState(value);
+        setChatModelKnown(true);
+      })
+      .catch((error) =>
+        window.codeshell.log("pet.chat.model.read.failed", { error: String(error) }),
+      );
   }, []);
+  React.useEffect(() => {
+    readChatModel();
+    window.addEventListener("codeshell:settings-changed", readChatModel);
+    return () => {
+      chatModelPreferenceRevisionRef.current += 1;
+      window.removeEventListener("codeshell:settings-changed", readChatModel);
+    };
+  }, [readChatModel]);
+  useReadAgain(!chatModelKnown, readChatModel);
 
   React.useEffect(() => {
     let active = true;
@@ -944,7 +959,8 @@ export function PetStateProvider({
       chatCanStop:
         chatBusy && Boolean(activeChatIdentityRef.current.clientMessageId || pendingChatIds.size),
       chatModelKey,
-      chatModelReady,
+      chatModelKnown,
+      chatModelSaving,
       setChatModelKey,
       delegationReceipts,
       chatLoadingOlder,
@@ -975,7 +991,9 @@ export function PetStateProvider({
       chatStopping,
       pendingChatIds,
       chatModelKey,
-      chatModelReady,
+      chatModelKnown,
+      chatModelSaving,
+      setChatModelKey,
       delegationReceipts,
       chatLoadingOlder,
       loadOlderChat,
@@ -1020,7 +1038,8 @@ export const INERT_PET_CONTEXT: PetStateContextValue = {
   chatStopping: false,
   chatCanStop: false,
   chatModelKey: null,
-  chatModelReady: true,
+  chatModelKnown: true,
+  chatModelSaving: false,
   setChatModelKey: () => {},
   delegationReceipts: [],
   chatLoadingOlder: false,
