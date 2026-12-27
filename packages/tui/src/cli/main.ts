@@ -8,7 +8,7 @@ import { Command, Option } from "commander";
 import { EFFORT_LEVELS, type EffortLevel } from "./commands/run-llm-config.js";
 import { positiveIntOption } from "./parse-int-option.js";
 import { runCommand } from "./commands/run.js";
-import { replCommand } from "./commands/repl.js";
+import type { ReplOptions } from "./commands/repl.js";
 import { resolveTaskFromArgOrStdin } from "./input/read-stdin.js";
 import { setup } from "../bootstrap/setup.js";
 import { costTracker, installCostTracking } from "@cjhyy/code-shell-core";
@@ -163,6 +163,13 @@ addCommonOptions(
   });
 
 // ─── repl (default) ──────────────────────────────────────────────
+
+// A resident panel owns the terminal until it exits. Loading chat, its
+// renderers and onboarding here would keep them in memory for that lifetime.
+async function replCommand(options: ReplOptions) {
+  const chat = await import("./commands/repl.js");
+  return chat.replCommand(options);
+}
 
 addInteractiveOptions(
   addCommonOptions(program.command("repl").description("Interactive REPL mode (default)")),

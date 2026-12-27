@@ -3,7 +3,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { mkdir, mkdtemp, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   installReviewedLocalPanelApp,
@@ -151,6 +151,30 @@ afterEach(async () => {
   else process.env.CODE_SHELL_HOME = previousState;
   await rm(home, { recursive: true, force: true });
 });
+
+test("panel startup leaves the chat UI unloaded and explicit chat still receives its options", () => {
+  for (const [args, expected] of [
+    [["panel", "startup", "--json"], { project, state: "off" }],
+    [["repl", "--prefill", "hello"], { prefill: "hello" }],
+    [["--prefill", "from-root"], { prefill: "from-root" }],
+  ] as const) {
+    const child = runCommand(
+      "-e",
+      `import { mock } from "bun:test";
+       mock.module(${JSON.stringify(join(dirname(entry), "commands/repl.ts"))}, () => {
+         console.error("chat UI imported");
+         return { replCommand: ({ prefill }) => console.log(JSON.stringify({ prefill })) };
+       });
+       mock.module(${JSON.stringify(join(dirname(entry), "../bootstrap/setup.ts"))}, () => ({ setup: async () => {} }));
+       process.execArgv = [];
+       process.argv = [process.execPath, "main.ts", ...${JSON.stringify(args)}];
+       await import(${JSON.stringify(entry)});`,
+    );
+    expect(child.status, child.stderr).toBe(0);
+    expect(JSON.parse(child.stdout)).toEqual(expected);
+    expect(child.stderr.includes("chat UI imported")).toBe(args[0] !== "panel");
+  }
+}, 60000);
 
 test("panel list and console use the installed reviewed version and omit provider credentials", async () => {
   await install("1.0.0");
