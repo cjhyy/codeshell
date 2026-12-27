@@ -472,6 +472,20 @@ try {
           const first = await page.evaluate(() => window.fixtureState);
           assert.equal(first.tabs.find((tab) => tab.id === first.activeId).kind, kinds.launcher);
           const search = launcher.getByRole("searchbox");
+          const appRows = launcher.locator(
+            '[data-panel-launcher-group="panels"] [data-panel-launcher-kind]',
+          );
+          const initialRows = await appRows.evaluateAll(
+            (rows) =>
+              rows.filter((row) => {
+                const bounds = row.getBoundingClientRect();
+                return bounds.top >= 0 && bounds.bottom <= window.innerHeight;
+              }).length,
+          );
+          assert.ok(
+            initialRows >= (layout.name === "wide" ? 6 : 1),
+            label + ": project panels are available without scrolling, saw " + initialRows,
+          );
           assert.ok(
             await search.evaluate((node) => node === document.activeElement),
             label + ": new launcher focuses search",
@@ -602,6 +616,15 @@ try {
             path: path.join(output, `launcher-${label}.png`),
             animations: "disabled",
           });
+          const jump = launcher.locator("[data-launcher-jump-tools]");
+          await jump.press("Enter");
+          await settle();
+          const firstTool = launcher
+            .locator('[data-panel-launcher-group="tools"] [data-panel-launcher-kind]')
+            .first();
+          assert.ok(await firstTool.evaluate((button) => document.activeElement === button));
+          await reachable(firstTool, label + "/tools link");
+          assert.equal(await launcher.count(), 1, "jumping to tools must not open one");
           await page.getByRole("tab", { name: labels.notes, exact: true }).click();
           await settle();
           assert.equal(await launcher.getAttribute("inert"), "");

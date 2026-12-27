@@ -1,5 +1,14 @@
 import React, { useEffect, useId, useRef, useState } from "react";
-import { AppWindow, ArrowLeft, LoaderCircle, RefreshCw, Search, Settings2, X } from "lucide-react";
+import {
+  ArrowDown,
+  ArrowLeft,
+  LoaderCircle,
+  RefreshCw,
+  Search,
+  Settings2,
+  SquareArrowOutUpRight,
+  X,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useT } from "../i18n/I18nProvider";
@@ -54,6 +63,8 @@ export function PanelLauncher({
   const query = managing ? settingsQuery : pickerQuery;
   const setQuery = managing ? setSettingsQuery : setPickerQuery;
   const searchRef = useRef<HTMLInputElement>(null);
+  const toolsRef = useRef<HTMLElement>(null);
+  const launcherRef = useRef<HTMLElement>(null);
   const searchLabel = t(
     managing ? "panels.launcher.searchSettings" : "panels.launcher.searchPlaceholder",
   );
@@ -67,6 +78,7 @@ export function PanelLauncher({
   useEffect(() => {
     if (active && focusRequest > consumedFocusRequest.current) {
       consumedFocusRequest.current = focusRequest;
+      if (launcherRef.current) launcherRef.current.scrollTop = 0;
       searchRef.current?.focus({ preventScroll: true });
     }
   }, [active, focusRequest]);
@@ -115,13 +127,14 @@ export function PanelLauncher({
 
   return (
     <section
+      ref={launcherRef}
       data-panel-launcher=""
       aria-label={t("panels.area.launcherTitle")}
       aria-hidden={!active || undefined}
       inert={!active || undefined}
       className="@container/panel-launcher flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto bg-muted/15"
     >
-      <div className="mx-auto w-full max-w-3xl space-y-8 px-5 pb-8 pt-7 @min-[600px]/panel-launcher:px-8 @min-[600px]/panel-launcher:pt-10">
+      <div className="mx-auto w-full max-w-3xl space-y-5 px-3 pb-8 pt-4 @min-[420px]/panel-launcher:px-5 @min-[600px]/panel-launcher:px-8 @min-[600px]/panel-launcher:pt-7">
         <div className="space-y-2">
           <div role="search" className="relative mx-auto w-full max-w-xl">
             <label htmlFor={`${id}-search`} className="sr-only">
@@ -333,52 +346,49 @@ export function PanelLauncher({
             noResults
           ) : (
             <>
-              {tools.length > 0 && (
-                <section data-panel-launcher-group="tools" aria-labelledby={`${id}-tools`}>
-                  <h2 id={`${id}-tools`} className="mb-3 text-sm font-semibold text-foreground">
-                    {t("panels.launcher.tools")}
-                  </h2>
-                  <div className="grid min-w-0 grid-cols-1 gap-2.5 @min-[448px]/panel-launcher:grid-cols-2">
-                    {tools.map(({ entry, title }) => {
-                      const Icon = entry.icon;
-                      return (
-                        <Button
-                          key={entry.key}
-                          type="button"
-                          variant="outline"
-                          data-panel-launcher-kind={entry.key}
-                          data-panel-menu-kind={entry.key}
-                          onClick={() => onPick(entry.key)}
-                          disabled={!active}
-                          title={title}
-                          className="h-auto min-h-18 min-w-0 justify-start gap-3 whitespace-normal rounded-xl border-border/65 bg-background px-4 py-3 text-left shadow-sm hover:border-primary/30 hover:bg-primary/5"
-                        >
-                          <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted/65 text-muted-foreground">
-                            <Icon aria-hidden="true" />
-                          </span>
-                          <span className="min-w-0 max-w-full flex-1 break-words text-sm leading-5 text-foreground [overflow-wrap:anywhere]">
-                            {title}
-                          </span>
-                        </Button>
-                      );
-                    })}
-                  </div>
-                </section>
-              )}
               {panels.length > 0 && (
                 <section data-panel-launcher-group="panels" aria-labelledby={`${id}-panels`}>
-                  <h2 id={`${id}-panels`} className="mb-3 text-sm font-semibold text-foreground">
-                    {t("panels.launcher.myPanels")}
-                  </h2>
-                  <div className="grid min-w-0 grid-cols-[repeat(auto-fill,minmax(min(100%,9rem),1fr))] gap-2.5">
+                  <div className="mb-2 flex min-h-7 items-center gap-2">
+                    <h2
+                      id={`${id}-panels`}
+                      className="min-w-0 text-sm font-semibold text-foreground"
+                    >
+                      {t("panels.launcher.myPanels")}
+                      <span className="ml-1.5 text-xs font-normal tabular-nums text-muted-foreground">
+                        {panels.length}
+                      </span>
+                    </h2>
+                    {tools.length > 0 && (
+                      <Button
+                        data-launcher-jump-tools=""
+                        type="button"
+                        variant="ghost"
+                        className="h-7 gap-1 px-1.5 text-xs text-muted-foreground"
+                        aria-controls={`${id}-tools`}
+                        disabled={!active}
+                        onClick={() => {
+                          toolsRef.current?.querySelector<HTMLButtonElement>("button")?.focus();
+                          toolsRef.current?.scrollIntoView({ block: "nearest" });
+                        }}
+                      >
+                        {t("panels.launcher.tools")}
+                        <ArrowDown aria-hidden="true" className="size-3" />
+                      </Button>
+                    )}
+                    {projectPath && (
+                      <span
+                        className={`ml-auto w-18 shrink-0 text-center text-xs text-muted-foreground ${onOpenWindow ? "mr-11" : "mr-1"}`}
+                      >
+                        {t("panels.launcher.autoOpen")}
+                      </span>
+                    )}
+                  </div>
+                  <div className="divide-y divide-border/60 rounded-xl border border-border/70 bg-background shadow-sm">
                     {panels.map(({ entry, title }) => {
                       const Icon = entry.icon;
                       const opening = openingWindowKinds?.has(entry.key) === true;
                       return (
-                        <div
-                          key={entry.key}
-                          className="flex min-w-0 flex-col rounded-xl border border-border/65 bg-background shadow-sm"
-                        >
+                        <div key={entry.key} className="flex min-w-0 items-center py-1 pl-1 pr-1">
                           <Button
                             type="button"
                             variant="ghost"
@@ -387,13 +397,18 @@ export function PanelLauncher({
                             onClick={() => onPick(entry.key)}
                             disabled={!active}
                             title={title}
-                            className="h-auto min-h-28 min-w-0 flex-1 flex-col items-start justify-start gap-3 whitespace-normal rounded-xl px-4 py-4 text-left hover:bg-primary/5"
+                            className="h-auto min-h-13 min-w-0 flex-1 justify-start gap-2.5 whitespace-normal rounded-lg p-2 text-left hover:bg-primary/5"
                           >
                             <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-primary/8 text-primary">
                               <Icon aria-hidden="true" />
                             </span>
-                            <span className="w-full min-w-0 max-w-full break-words text-sm leading-5 text-foreground [overflow-wrap:anywhere]">
+                            <span className="min-w-0 flex-1 break-words text-sm leading-5 text-foreground [overflow-wrap:anywhere]">
                               {title}
+                              {entry.owner.kind === "panel-app" && (
+                                <bdi className="block text-xs font-normal text-muted-foreground">
+                                  {entry.owner.appId}
+                                </bdi>
+                              )}
                             </span>
                           </Button>
                           {projectPath && entry.owner.kind === "panel-app" && (
@@ -419,7 +434,7 @@ export function PanelLauncher({
                               onClick={() => {
                                 if (active) onOpenWindow(entry.key);
                               }}
-                              className="h-auto min-h-9 min-w-0 justify-start gap-2 whitespace-normal rounded-t-none rounded-b-xl border-t border-border/50 px-3 py-2 text-left text-xs leading-4 text-primary"
+                              className="size-10 shrink-0 p-0 text-muted-foreground hover:bg-primary/5 hover:text-primary"
                             >
                               {opening ? (
                                 <LoaderCircle
@@ -427,14 +442,47 @@ export function PanelLauncher({
                                   aria-hidden="true"
                                 />
                               ) : (
-                                <AppWindow className="size-3.5" aria-hidden="true" />
+                                <SquareArrowOutUpRight className="size-4" aria-hidden="true" />
                               )}
-                              <span className="min-w-0 break-words [overflow-wrap:anywhere]">
-                                {t("panels.area.openWindow")}
-                              </span>
                             </Button>
                           )}
                         </div>
+                      );
+                    })}
+                  </div>
+                </section>
+              )}
+              {tools.length > 0 && (
+                <section
+                  ref={toolsRef}
+                  data-panel-launcher-group="tools"
+                  aria-labelledby={`${id}-tools`}
+                >
+                  <h2 id={`${id}-tools`} className="mb-3 text-sm font-semibold text-foreground">
+                    {t("panels.launcher.tools")}
+                  </h2>
+                  <div className="grid min-w-0 grid-cols-2 gap-2 @min-[560px]/panel-launcher:grid-cols-3">
+                    {tools.map(({ entry, title }) => {
+                      const Icon = entry.icon;
+                      return (
+                        <Button
+                          key={entry.key}
+                          type="button"
+                          variant="outline"
+                          data-panel-launcher-kind={entry.key}
+                          data-panel-menu-kind={entry.key}
+                          onClick={() => onPick(entry.key)}
+                          disabled={!active}
+                          title={title}
+                          className="h-auto min-h-12 min-w-0 justify-start gap-2 whitespace-normal rounded-lg border-border/65 bg-background p-2 text-left shadow-sm hover:border-primary/30 hover:bg-primary/5"
+                        >
+                          <span className="flex size-7 shrink-0 items-center justify-center rounded-md bg-muted/65 text-muted-foreground">
+                            <Icon aria-hidden="true" />
+                          </span>
+                          <span className="min-w-0 max-w-full flex-1 break-words text-sm leading-5 text-foreground [overflow-wrap:anywhere]">
+                            {title}
+                          </span>
+                        </Button>
                       );
                     })}
                   </div>

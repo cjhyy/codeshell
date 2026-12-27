@@ -30,20 +30,20 @@ export function PanelStartupToggle({
     <div
       className={
         compact
-          ? "flex min-w-0 items-center gap-2 border-t border-border/50 px-3 py-2 text-xs"
+          ? "flex w-18 shrink-0 flex-col items-center justify-center text-xs"
           : "mt-2 flex items-center gap-3 border-t pt-2 text-xs"
       }
       title={compact ? t("ext.panels.openOnStartupHelp") : undefined}
     >
       <div className="min-w-0 flex-1">
-        <span className={compact ? "break-words text-muted-foreground" : "font-medium"}>
-          {t(compact ? "panels.launcher.autoOpen" : "ext.panels.openOnStartup")}
-        </span>
         {!compact && (
-          <p className="mt-0.5 text-muted-foreground">{t("ext.panels.openOnStartupHelp")}</p>
+          <>
+            <span className="font-medium">{t("ext.panels.openOnStartup")}</span>
+            <p className="mt-0.5 text-muted-foreground">{t("ext.panels.openOnStartupHelp")}</p>
+          </>
         )}
         {failed && (
-          <p role="alert" className="text-destructive">
+          <p role="alert" className="break-words text-destructive [overflow-wrap:anywhere]">
             {t("ext.panels.startupWriteFailed")}
           </p>
         )}
