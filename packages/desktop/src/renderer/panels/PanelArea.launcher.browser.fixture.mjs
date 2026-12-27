@@ -309,6 +309,20 @@ async function checkTerminalTabs() {
   const tab = panel.getByRole("tab", { name: "Terminal", exact: true });
   await tab.dblclick();
   const rename = page.getByRole("textbox", { name: "Rename terminal" });
+  await rename.fill("构建");
+  for (const key of ["Enter", "Escape"]) {
+    for (const mode of [{ isComposing: true }, { keyCode: 229 }]) {
+      await rename.dispatchEvent("keydown", { key, ...mode });
+      await settle();
+      assert.ok(await rename.isVisible(), "IME selection must keep the rename editor open");
+      assert.equal(await rename.inputValue(), "构建");
+    }
+  }
+  await rename.dispatchEvent("compositionstart");
+  await rename.dispatchEvent("keydown", { key: "Enter" });
+  await settle();
+  assert.ok(await rename.isVisible(), "Unflagged key during composition must not commit");
+  await rename.dispatchEvent("compositionend");
   await rename.fill("build");
   await rename.press("Enter");
   await panel.getByRole("tab", { name: "build", exact: true }).press("F2");
@@ -332,6 +346,19 @@ async function checkTerminalTabs() {
     ),
     "new shell is ready for typing",
   );
+  for (const mode of [{ isComposing: true }, { keyCode: 229 }]) {
+    await page.locator(".xterm-helper-textarea:focus").dispatchEvent("keydown", {
+      key: "Tab",
+      ctrlKey: true,
+      ...mode,
+    });
+    await settle();
+    assert.equal(
+      await panel.getByRole("tab", { name: "build", exact: true }).getAttribute("aria-selected"),
+      "false",
+      "IME interaction must not move focus to another terminal",
+    );
+  }
   await page.keyboard.press("Control+Tab");
   await page.waitForFunction(
     () =>
@@ -792,6 +819,11 @@ try {
           });
           assert.equal(await save.isDisabled(), true);
           await search.fill("fixture-data");
+          await search.dispatchEvent("compositionstart");
+          await search.dispatchEvent("keydown", { key: "Escape" });
+          await settle();
+          assert.equal(await search.inputValue(), "fixture-data");
+          await search.dispatchEvent("compositionend");
           await search.press("Enter");
           await settle();
           const card = launcher.getByRole("article");

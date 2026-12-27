@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { X, type LucideIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { usePanelComposition } from "./usePanelComposition";
 
 interface PanelStripTab {
   id: string;
@@ -41,6 +42,7 @@ export function PanelTabStrip({
 
   const [renaming, setRenaming] = useState<string | null>(null);
   const renameInput = useRef<HTMLInputElement>(null);
+  const ime = usePanelComposition();
   useEffect(() => {
     if (renaming) {
       renameInput.current?.focus();
@@ -97,6 +99,7 @@ export function PanelTabStrip({
             {renaming === tab.id && tab.renameLabel ? (
               <input
                 ref={renameInput}
+                {...ime.handlers}
                 defaultValue={tab.label}
                 maxLength={64}
                 className="mx-1 h-6 w-32 min-w-0 rounded border border-ring bg-background px-1.5 text-xs text-foreground"
@@ -106,10 +109,7 @@ export function PanelTabStrip({
                   setRenaming(null);
                 }}
                 onKeyDown={(event) => {
-                  if (
-                    event.nativeEvent.isComposing ||
-                    (event.key !== "Enter" && event.key !== "Escape")
-                  )
+                  if (ime.ownsKey(event) || (event.key !== "Enter" && event.key !== "Escape"))
                     return;
                   event.preventDefault();
                   if (event.key === "Enter") onRename?.(tab.id, event.currentTarget.value.trim());

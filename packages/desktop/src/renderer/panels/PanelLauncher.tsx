@@ -19,6 +19,7 @@ import { PanelStartupToggle } from "./PanelStartupToggle";
 import { PanelStartupSettings } from "./PanelStartupSettings";
 import { PanelConsoleDefault } from "./PanelConsoleDefault";
 import { panelConsoleChoices } from "./panelConsoleChoices";
+import { usePanelComposition } from "./usePanelComposition";
 
 interface Props {
   projectPath?: string | null;
@@ -67,6 +68,7 @@ export function PanelLauncher({
   const query = managing ? settingsQuery : pickerQuery;
   const setQuery = managing ? setSettingsQuery : setPickerQuery;
   const searchRef = useRef<HTMLInputElement>(null);
+  const ime = usePanelComposition();
   const toolsRef = useRef<HTMLElement>(null);
   const launcherRef = useRef<HTMLElement>(null);
   const searchLabel = t(
@@ -137,6 +139,7 @@ export function PanelLauncher({
             />
             <Input
               ref={searchRef}
+              {...ime.handlers}
               id={`${id}-search`}
               type="search"
               value={query}
@@ -145,8 +148,7 @@ export function PanelLauncher({
                 if (
                   !active ||
                   event.defaultPrevented ||
-                  event.nativeEvent.isComposing ||
-                  event.nativeEvent.keyCode === 229 ||
+                  ime.ownsKey(event) ||
                   event.repeat ||
                   event.altKey ||
                   event.ctrlKey ||
