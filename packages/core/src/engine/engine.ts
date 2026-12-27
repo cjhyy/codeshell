@@ -1721,6 +1721,7 @@ export class Engine {
         sessionKind,
         transcriptReplay: profile?.transcriptReplay,
         profileBinding,
+        projectTrusted: this.config.projectTrusted,
         projectBinding: authoritativeWorkspaceContext
           ? {
               projectId: workspaceContext.projectId,

@@ -1786,8 +1786,10 @@ export interface CodeshellApi
    */
   noRepoCwd(): Promise<string>;
   getSettings(scope: "user"): Promise<Record<string, unknown> | null>;
+  /** What applies now. Without trust that leaves out most of the file; an editor asks for `stored`. */
   getConfigurationSettings(
     target: RendererConfigurationTarget,
+    opts?: { stored?: boolean },
   ): Promise<Record<string, unknown> | null>;
   updateSettings(scope: "user", patch: Record<string, unknown>): Promise<void>;
   updateConfigurationSettings(

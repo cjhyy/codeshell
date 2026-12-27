@@ -32,6 +32,15 @@ test("approved Config writes need no second path prompt while ordinary file tool
   expect(JSON.parse(await configTool({ action: "read" }, ctx)).agent.responseLanguage).toBe("zh");
 });
 
+test("Config explains when a saved project setting is inactive", async () => {
+  const { ctx } = fixture();
+  const result = await configTool(
+    { action: "write", key: "agent.responseLanguage", value: "zh" },
+    { ...ctx, projectTrusted: false },
+  );
+  expect(result).toContain("trust");
+});
+
 test("Config has no acceptEdits auto-approval exemption", () => {
   const permissions = new PermissionClassifier([], "acceptEdits");
   expect(

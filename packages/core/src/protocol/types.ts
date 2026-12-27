@@ -211,8 +211,8 @@ export interface RunParams {
    * Workspace trust for this run's project (`cwd`), asserted by the host
    * (desktop main from its trust-store) — never by the renderer. When false,
    * the engine withholds the project's own .code-shell settings. Omitted → the
-   * decision an open Session already has, else the host's registered one;
-   * trusted in hosts that don't wire trust.
+   * host's current decision, then the Session's previous choice. On cold
+   * open without a host decision only an explicit refusal is remembered.
    */
   projectTrusted?: boolean;
   /**

@@ -244,9 +244,9 @@ export interface EngineConfig {
    * fields reviewed in settings/project-trust.ts. The user/managed layers are
    * never gated.
    *
-   * Undefined asks the host's registered decision, and is fully trusted in a
-   * process without one, so embedders that don't wire a trust store are
-   * unaffected. Host terminals (desktop) pass the real decision from their
+   * Undefined asks the host's registered decision. When the Session manager
+   * reopens a Session without one it honors the last explicit refusal, if any.
+   * Other projects default to trusted. Desktop hosts pass the decision from their
    * per-directory trust store; when it's "unknown" they should pass `false`
    * (fail-closed) until the user grants trust.
    */
