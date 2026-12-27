@@ -153,7 +153,11 @@ function ConsoleSelection({ projectPath, choices }: Props) {
         </Button>
       </div>
       <p className="mt-1 leading-relaxed text-muted-foreground">
-        {t("panels.launcher.consoleDefault.hint")}
+        {t(
+          choices.length
+            ? "panels.launcher.consoleDefault.hint"
+            : "panels.launcher.consoleDefault.empty",
+        )}
       </p>
       {state && (
         <>
@@ -164,43 +168,56 @@ function ConsoleSelection({ projectPath, choices }: Props) {
               })}
             </p>
           )}
-          <div className="mt-3 flex min-w-0 flex-wrap items-center gap-2">
-            <SimpleSelect
-              ariaLabel={t("panels.launcher.consoleDefault.title")}
-              placeholder={t("panels.launcher.consoleDefault.choose")}
-              size="sm"
-              className="min-w-0 flex-1 basis-40"
-              options={[
-                { value: ":chat", label: t("panels.launcher.consoleDefault.chat") },
-                ...choices.map((item) => ({
-                  value: item.appId,
-                  label: item.title + " · " + item.version,
-                  description: item.appId,
-                })),
-              ]}
-              disabled={busy}
-              value={value}
-              onChange={(next) => {
-                setDraft({ value: next, revision: state.revision });
-                setMessage(undefined);
-              }}
-            />
+          {choices.length === 0 && saved && (
             <Button
               type="button"
+              className="mt-3"
               size="sm"
-              disabled={busy || !value || value === current || (!selected && value !== ":chat")}
-              onClick={() =>
-                void request({
-                  expectedRevision: state.revision,
-                  selection: selected
-                    ? { appId: selected.appId, packageDigest: selected.packageDigest }
-                    : null,
-                })
-              }
+              disabled={busy}
+              onClick={() => void request({ expectedRevision: state.revision, selection: null })}
             >
-              {t("panels.common.save")}
+              {t("panels.launcher.consoleDefault.reset")}
             </Button>
-          </div>
+          )}
+          {choices.length > 0 && (
+            <div className="mt-3 flex min-w-0 flex-wrap items-center gap-2">
+              <SimpleSelect
+                ariaLabel={t("panels.launcher.consoleDefault.title")}
+                placeholder={t("panels.launcher.consoleDefault.choose")}
+                size="sm"
+                className="min-w-0 flex-1 basis-40"
+                options={[
+                  { value: ":chat", label: t("panels.launcher.consoleDefault.chat") },
+                  ...choices.map((item) => ({
+                    value: item.appId,
+                    label: item.title + " · " + item.version,
+                    description: item.appId,
+                  })),
+                ]}
+                disabled={busy}
+                value={value}
+                onChange={(next) => {
+                  setDraft({ value: next, revision: state.revision });
+                  setMessage(undefined);
+                }}
+              />
+              <Button
+                type="button"
+                size="sm"
+                disabled={busy || !value || value === current || (!selected && value !== ":chat")}
+                onClick={() =>
+                  void request({
+                    expectedRevision: state.revision,
+                    selection: selected
+                      ? { appId: selected.appId, packageDigest: selected.packageDigest }
+                      : null,
+                  })
+                }
+              >
+                {t("panels.common.save")}
+              </Button>
+            </div>
+          )}
         </>
       )}
       {draft === "conflict" && (

@@ -48,6 +48,8 @@ export const panels = {
         startupSettings: "启动设置",
         consoleDefault: {
           title: "终端启动页",
+          empty: "当前项目还没有可用的终端面板。请先安装并启用提供 CLI 的面板。",
+          reset: "恢复普通聊天",
           refresh: "刷新终端启动页",
           hint: "在此目录直接运行 code-shell 时，用本机权限打开所选面板。输入 code-shell repl 可临时进入聊天。",
           chat: "普通聊天（默认）",
@@ -529,6 +531,8 @@ export const panels = {
         startupSettings: "Startup settings",
         consoleDefault: {
           title: "Terminal startup",
+          empty: "No terminal panels are available for this project. Install and enable a panel with a CLI.",
+          reset: "Restore normal chat",
           refresh: "Refresh terminal startup",
           hint: "Running code-shell here opens the chosen console with local user permissions. Use code-shell repl for chat.",
           chat: "Chat (default)",

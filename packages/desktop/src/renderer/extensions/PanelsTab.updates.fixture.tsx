@@ -354,6 +354,29 @@ describe("Panel App update controls", () => {
     expect(textOf(container)).not.toContain("code-shell repl");
   });
 
+  test("removing the last package still leaves a way to clear its terminal startup choice", async () => {
+    apps = [];
+    const writes: unknown[] = [];
+    window.codeshell.panelConsolePreference = async (_cwd, change) => {
+      if (change) {
+        writes.push(change);
+        return { revision: "r2", selection: null };
+      }
+      return {
+        revision: "r1",
+        selection: { appId: "old-panel", version: "1.0", current: false },
+      };
+    };
+    await render();
+    await click("终端启动页");
+    expect(textOf(container)).toContain("old-panel 1.0");
+    expect(writes).toEqual([]);
+    await click("恢复普通聊天");
+    expect(writes).toEqual([{ expectedRevision: "r1", selection: null }]);
+    expect(textOf(container)).not.toContain("old-panel 1.0");
+    expect(textOf(container)).toContain("已保存");
+  });
+
   test("copying a console command is explicit and discards replies after leaving a project", async () => {
     const calls: unknown[] = [];
     const pending = deferred<{ command: string; shell: "posix" }>();

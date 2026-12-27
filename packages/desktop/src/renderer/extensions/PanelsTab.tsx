@@ -1082,7 +1082,7 @@ export function PanelsTab({ cwd, activeProjectPath, query }: Props) {
             </section>
           ))}
 
-      {activeProjectPath && activeProjectPath === cwd && apps?.some((app) => app.hasConsole) && (
+      {activeProjectPath && activeProjectPath === cwd && apps && (
         <ProjectConsoleSettings
           key={cwd}
           projectPath={cwd}

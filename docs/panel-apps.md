@@ -107,6 +107,9 @@ registered directory, trust, binding and package bytes. Saving a preference
 does not run the console. Conflicting changes from other windows or the CLI
 require a refresh. The CLI checks the selection again on launch.
 
+If the last console is removed or disabled, use **Restore normal chat** in
+Extensions to clear the old preference without reinstalling the package.
+
 In an interactive terminal, run `code-shell panel startup --choose` to see
 the saved choice and installed versions. Select a number or ID to save it,
 enter `0` for normal chat, or press Enter on an empty line to cancel. The
