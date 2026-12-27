@@ -119,7 +119,8 @@ panel title. Returning to a stopped terminal won't start another process.
 
 If you switch conversations, use `CLI @` to find terminal tabs retained in
 other local conversations of this project in the same window. Type a chat
-title, panel ID, or terminal name after the `@` to narrow the list. Choosing
+title, panel ID, or terminal name after the `@` to narrow the list. Add a tab
+number when needed, for example `CLI @quant-lab #3`. Choosing
 a result explicitly switches to its named conversation and selects that tab.
 Archived conversations, new drafts, and cloud conversations are excluded.
 The terminal and its input stay in the owning conversation.

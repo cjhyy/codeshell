@@ -1147,7 +1147,7 @@ try {
     await win.keyboard.type(":sta");
     await win.getByRole("button", { name: otherTitle, exact: true }).click();
     await waitForWorkbenchSelection(win, project.id, otherId);
-    await switchTerminal("CLI @panel-e2e", /Panel startup conversation/);
+    await switchTerminal("CLI @panel-e2e · #2", /Panel startup conversation/);
     await waitForWorkbenchSelection(win, project.id, sessionId);
     await win.keyboard.type("tus");
     await win.keyboard.press("Enter");

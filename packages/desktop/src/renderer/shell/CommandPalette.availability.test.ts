@@ -263,6 +263,11 @@ test("CLI @ offers retained terminals from visible conversations in this project
   expect(filterPaletteCommands(commands(false), "CLI @")).toHaveLength(0);
   expect(filterPaletteCommands(all, "CLI @")).toHaveLength(2);
   expect(filterPaletteCommands(all, "CLI @test-panel")).toHaveLength(2);
+  expect(filterPaletteCommands(all, "CLI @test-panel · #1")).toHaveLength(2);
+  expect(filterPaletteCommands(all, "CLI @调研 three #1")).toHaveLength(1);
+  expect(filterPaletteCommands(all, "CLI @调研 three #10")).toHaveLength(0);
+  expect(filterPaletteCommands(all, "CLI @#1")).toHaveLength(2);
+  expect(filterPaletteCommands(all, "CLI @#2")).toHaveLength(0);
   expect(filterPaletteCommands(all, "CLI #1")).toHaveLength(0);
   expect(filterPaletteCommands(all, "CLI test-panel")).toHaveLength(0);
   expect(filterPaletteCommands(all, "").some((item) => item.terminal?.owner)).toBe(false);
