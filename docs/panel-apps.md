@@ -90,7 +90,8 @@ Node with a fixed entry and arguments in the displayed project directory,
 without sending text to an existing shell. The menu uses the registered
 project even when another shell has changed directories or uses a worktree.
 
-Choose another panel from the menu to keep both running. Use `:quit` to exit.
+Use **Switch to an open tab** to return to another console without restarting it.
+The versioned menu entries below it open new tabs. Use `:quit` to exit.
 Outputs stay in the owning window's live terminal buffer and are excluded from
 saved scrollback and remote terminal access. A restored tab can only reattach
 to its existing process. After exit or a restart, check the installed version

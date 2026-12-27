@@ -1,21 +1,7 @@
 import type { SharedTerminalEntry } from "../../shared/pty.js";
 import React, { useEffect, useRef, useState } from "react";
-import {
-  Check,
-  ChevronDown,
-  Copy,
-  LoaderCircle,
-  Plus,
-  RotateCw,
-  SquareTerminal,
-} from "lucide-react";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
-import { usePanelCatalogState } from "./PanelCatalogContext";
+import { Check, Copy, Plus, RotateCw, SquareTerminal } from "lucide-react";
+import { PanelTerminalMenu } from "./PanelTerminalMenu";
 import type { ConsoleMenuChoice } from "./panelConsoleChoices";
 import { copyText } from "../lib/clipboard";
 import {
@@ -79,14 +65,8 @@ export function TerminalPanel({
 }: Props) {
   const { t } = useT();
   const confirm = useOptionalConfirm();
-  const catalog = usePanelCatalogState();
   const pending = useRef<{ id: string } | null>(null);
-  const menuButton = useRef<HTMLButtonElement>(null);
-  const choosingPanel = useRef(false);
   const [launch, setLaunch] = useState<"idle" | "checking" | "failed">("idle");
-  useEffect(() => {
-    if (launch === "failed") menuButton.current?.focus();
-  }, [launch]);
   useEffect(() => {
     setLaunch("idle");
     return () => {
@@ -205,7 +185,6 @@ export function TerminalPanel({
     const sessionId = ptyId(bucket, id);
     const request = { id };
     pending.current = request;
-    choosingPanel.current = true;
     setLaunch("checking");
     try {
       const started = await window.codeshell.ptyStart({
@@ -303,61 +282,21 @@ export function TerminalPanel({
             ))}
           </select>
         )}
-        {panelProject && consoles.length > 0 && (
-          <DropdownMenu
-            onOpenChange={(open) => {
-              if (open) {
-                choosingPanel.current = false;
-                catalog.refresh();
-              }
+        {panelProject && (
+          <PanelTerminalMenu
+            project={panelProject}
+            choices={consoles}
+            tabs={state.terminals}
+            activeId={selectedRemote ? null : state.activeId}
+            launch={launch}
+            onSwitch={(id) => {
+              setLaunch("idle");
+              setRemoteId(undefined);
+              setState((s) => ({ ...s, activeId: id }));
+              focusShell(id);
             }}
-          >
-            <DropdownMenuTrigger asChild>
-              <button
-                ref={menuButton}
-                type="button"
-                disabled={launch === "checking" || state.terminals.length >= MAX_TERMINALS}
-                className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50"
-              >
-                {launch === "checking" && (
-                  <LoaderCircle aria-hidden="true" className="size-3 animate-spin" />
-                )}
-                {t("panels.terminal.panelMenu")}
-                <ChevronDown aria-hidden="true" size={12} />
-              </button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent
-              align="end"
-              alignOffset={-24}
-              className="w-[min(18rem,calc(100vw-2rem))]"
-              onCloseAutoFocus={(event) => {
-                // The first input belongs to xterm, even when launch resolves
-                // before the menu finishes its close animation.
-                if (choosingPanel.current) event.preventDefault();
-              }}
-            >
-              <div className="mb-1 border-b px-2 pb-2 pt-1 text-xs text-muted-foreground">
-                <div>{t("panels.terminal.panelHint")}</div>
-                <div className="mt-1 break-all font-mono" dir="auto">
-                  {panelProject}
-                </div>
-              </div>
-              {consoles.map((choice) => (
-                <DropdownMenuItem key={choice.appId} onSelect={() => void openPanel(choice)}>
-                  <choice.icon
-                    aria-hidden="true"
-                    className="size-4 shrink-0 text-muted-foreground"
-                  />
-                  <div className="min-w-0">
-                    <div className="truncate">{choice.title}</div>
-                    <div className="truncate text-xs text-muted-foreground">
-                      {choice.appId} · {choice.version}
-                    </div>
-                  </div>
-                </DropdownMenuItem>
-              ))}
-            </DropdownMenuContent>
-          </DropdownMenu>
+            onCreate={(choice) => void openPanel(choice)}
+          />
         )}
         <button
           type="button"

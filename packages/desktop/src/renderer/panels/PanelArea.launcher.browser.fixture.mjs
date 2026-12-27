@@ -375,10 +375,41 @@ async function checkTerminalTabs() {
   assert.ok(
     !JSON.stringify(await page.evaluate(() => window.fixtureState)).includes("packageDigest"),
   );
+  const switchBack = async () => {
+    await panel.getByRole("tab", { name: "build", exact: true }).click();
+    await menu.click();
+    await page.getByRole("menuitem", { name: /Data workspace.*Tab 3/ }).click();
+    await settle();
+    assert.equal(await active.getAttribute("aria-selected"), "true");
+    assert.equal(await page.evaluate(() => window.terminalRequests.length), 5);
+  };
+  await switchBack();
+  // Even in the minimum-width dock the whole active tab, including the
+  // separate close button, should come into view without manual scrolling.
+  await panel.evaluate((node) => {
+    node.style.maxWidth = "320px";
+  });
+  await settle();
+  const wholeTabVisible = () =>
+    active.evaluate((button) => {
+      const item = button.parentElement.getBoundingClientRect();
+      const strip = button.closest('[role="tablist"]').getBoundingClientRect();
+      return item.left >= strip.left - 1 && item.right <= strip.right + 1;
+    });
+  assert.equal(await wholeTabVisible(), true, "active terminal stays reachable after resizing");
+  await page.waitForFunction(() =>
+    document.activeElement?.classList.contains("xterm-helper-textarea"),
+  );
   const reopen = panel.getByRole("button", { name: "Reopen · 1.2.3" });
   assert.equal(await reopen.count(), 0);
   await page.evaluate((id) => window.exitConsole(id), request.sessionId);
   await reopen.waitFor();
+  await switchBack();
+  await reopen.waitFor();
+  assert.equal(await wholeTabVisible(), true, "switching reveals the terminal close button");
+  await panel.evaluate((node) => {
+    node.style.maxWidth = "";
+  });
   assert.equal(await page.evaluate(() => window.terminalRequests.length), 5);
   await page.evaluate(() => {
     window.denyConsole = true;

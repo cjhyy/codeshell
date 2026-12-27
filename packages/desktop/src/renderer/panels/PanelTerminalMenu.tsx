@@ -1,0 +1,140 @@
+import { useEffect, useRef } from "react";
+import { ChevronDown, LoaderCircle, SquareTerminal } from "lucide-react";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { useT } from "../i18n/I18nProvider";
+import { usePanelCatalogState } from "./PanelCatalogContext";
+import type { ConsoleMenuChoice } from "./panelConsoleChoices";
+import { MAX_TERMINALS, type TerminalEntry } from "./terminalTabsState";
+
+interface Props {
+  project: string;
+  choices: readonly ConsoleMenuChoice[];
+  tabs: readonly TerminalEntry[];
+  activeId: string | null;
+  launch: "idle" | "checking" | "failed";
+  onSwitch: (id: string) => void;
+  onCreate: (choice: ConsoleMenuChoice) => void;
+}
+
+export function PanelTerminalMenu({
+  project,
+  choices,
+  tabs,
+  activeId,
+  launch,
+  onSwitch,
+  onCreate,
+}: Props) {
+  const { t } = useT();
+  const catalog = usePanelCatalogState();
+  const trigger = useRef<HTMLButtonElement>(null);
+  const choosing = useRef(false);
+  useEffect(() => {
+    if (launch === "failed") trigger.current?.focus();
+  }, [launch]);
+  const full = tabs.length >= MAX_TERMINALS;
+  // This section only activates a tab. A restored or stopped console can be
+  // inspected even if the package is now disabled or the terminal limit is reached.
+  const otherTabs = tabs.flatMap(({ id, name, panelAppId }, index) => {
+    if (!panelAppId || id === activeId) return [];
+    const choice = choices.find((item) => item.appId === panelAppId);
+    return [
+      {
+        id,
+        number: index + 1,
+        title: name || choice?.title || panelAppId,
+        icon: choice?.icon ?? SquareTerminal,
+      },
+    ];
+  });
+  if (!choices.length && !otherTabs.length) return null;
+  return (
+    <DropdownMenu
+      onOpenChange={(open) => {
+        if (!open) return;
+        choosing.current = false;
+        catalog.refresh();
+      }}
+    >
+      <DropdownMenuTrigger asChild>
+        <button
+          ref={trigger}
+          type="button"
+          disabled={launch === "checking"}
+          className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50"
+        >
+          {launch === "checking" && (
+            <LoaderCircle aria-hidden="true" className="size-3 animate-spin" />
+          )}
+          {t("panels.terminal.panelMenu")}
+          <ChevronDown aria-hidden="true" size={12} />
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent
+        align="end"
+        alignOffset={-24}
+        className="max-h-[min(var(--radix-dropdown-menu-content-available-height),40rem)] w-[min(18rem,calc(100vw-2rem))]"
+        onCloseAutoFocus={(event) => {
+          // The first input belongs to xterm, even if the switch or launch
+          // resolved before the menu finished its close animation.
+          if (choosing.current) event.preventDefault();
+        }}
+      >
+        {otherTabs.length > 0 && (
+          <div className="mb-1 border-b pb-1">
+            <div className="px-2 py-1 text-xs font-medium text-muted-foreground">
+              {t("panels.terminal.panelSwitch")}
+            </div>
+            {otherTabs.map((tab) => (
+              <DropdownMenuItem
+                key={tab.id}
+                textValue={tab.title}
+                onSelect={() => {
+                  choosing.current = true;
+                  onSwitch(tab.id);
+                }}
+              >
+                <tab.icon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+                <span className="min-w-0 flex-1 truncate">{tab.title}</span>
+                <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
+                  {t("panels.terminal.panelTab", { number: tab.number })}
+                </span>
+              </DropdownMenuItem>
+            ))}
+          </div>
+        )}
+        {choices.length > 0 && (
+          <div className="mb-1 border-b px-2 pb-2 pt-1 text-xs text-muted-foreground">
+            <div>{t(full ? "panels.terminal.panelLimit" : "panels.terminal.panelHint")}</div>
+            <div className="mt-1 break-all font-mono" dir="auto">
+              {project}
+            </div>
+          </div>
+        )}
+        {!full &&
+          choices.map((choice) => (
+            <DropdownMenuItem
+              key={choice.appId}
+              onSelect={() => {
+                choosing.current = true;
+                onCreate(choice);
+              }}
+            >
+              <choice.icon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+              <div className="min-w-0">
+                <div className="truncate">{choice.title}</div>
+                <div className="truncate text-xs text-muted-foreground">
+                  {choice.appId} · {choice.version}
+                </div>
+              </div>
+            </DropdownMenuItem>
+          ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
