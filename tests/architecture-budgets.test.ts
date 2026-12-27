@@ -546,7 +546,9 @@ describe("architecture growth budgets", () => {
       // The v2 incarnation check joins the existing coverage-store statement.
       // +4 for detached memory closure, helper trace, commit permit and project-less directory shared by
       // Desktop and the pet/coding host services.
-      "packages/core/src/index.internal.ts": 150,
+      // +1 process marks, so Server and Desktop can tell the crashed owner of a lock or task
+      // from a program that merely got its pid.
+      "packages/core/src/index.internal.ts": 151,
       // The Desktop utility reads verified attachment bytes through the Host entry.
       "packages/host/src/index.session-v2.ts": 2,
       "packages/coding/src/index.ts": 12,
