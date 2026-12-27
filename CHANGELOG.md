@@ -68,7 +68,7 @@ breaking.
 - Devices stay signed in to Docker projects when the server fails to read its login file for a moment. They used to be locked out until they signed in again.
 - The server that runs Docker projects recovers by itself when it cannot read its files for a moment, for example because too many are open. Until now it could refuse every request, including stopping a project, until it was restarted.
 - One damaged record of a one-shot cloud task no longer keeps the server and all its projects from starting. The damaged file is kept next to the others, and its task is not run a second time.
-- Stopping a Docker project gives it 20 seconds to finish its work instead of 5.
+- Stopping a Docker project gives it 20 seconds to finish its work instead of 5, and the desktop app waits that long. The desktop app also says when the server refuses to create or start a project because its disk is full.
 - Computer use no longer reports a missing permission (`app-permission`) when nothing is wrong with the permissions. Finder and applications started from the command line can be controlled, a click or edit that names only the control's token works, and the clipboard and whole-desktop screenshots work during a turn.
 - Computer use can now control password managers and read what they copy to the clipboard. That content may be sent to the model provider. Terminals, system security prompts, and CodeShell while it waits for an approval stay off limits.
 - When computer use does refuse a call, the reason now says what happened and whether to retry, so the agent continues instead of stopping to ask about settings.
