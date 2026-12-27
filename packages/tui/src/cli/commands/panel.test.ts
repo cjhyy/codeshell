@@ -152,7 +152,7 @@ afterEach(async () => {
   await rm(home, { recursive: true, force: true });
 });
 
-test("panel startup leaves the chat UI unloaded and explicit chat still receives its options", () => {
+test("panel startup skips the task runner and chat UI, and explicit chat receives its options", () => {
   for (const [args, expected] of [
     [["panel", "startup", "--json"], { project, state: "off" }],
     [["repl", "--prefill", "hello"], { prefill: "hello" }],
@@ -161,6 +161,10 @@ test("panel startup leaves the chat UI unloaded and explicit chat still receives
     const child = runCommand(
       "-e",
       `import { mock } from "bun:test";
+       mock.module(${JSON.stringify(join(dirname(entry), "commands/run.ts"))}, () => {
+         console.error("task runner imported");
+         return { runCommand: () => { throw Error("Unexpected task"); } };
+       });
        mock.module(${JSON.stringify(join(dirname(entry), "commands/repl.ts"))}, () => {
          console.error("chat UI imported");
          return { replCommand: ({ prefill }) => console.log(JSON.stringify({ prefill })) };
@@ -172,6 +176,7 @@ test("panel startup leaves the chat UI unloaded and explicit chat still receives
     );
     expect(child.status, child.stderr).toBe(0);
     expect(JSON.parse(child.stdout)).toEqual(expected);
+    expect(child.stderr).not.toContain("task runner imported");
     expect(child.stderr.includes("chat UI imported")).toBe(args[0] !== "panel");
   }
 }, 60000);
