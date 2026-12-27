@@ -53,6 +53,33 @@ export function UnsentMessages({
   ));
 }
 
+/** No check settles the composer's message. The person can stop waiting for an answer. */
+export function UndecidedMessage({
+  draft,
+  onChange,
+}: {
+  draft: MobileMessageDraft;
+  onChange: () => void;
+}) {
+  const { t } = usePhoneLanguage();
+  if (!draft.undecided) return null;
+  return (
+    <View accessibilityLiveRegion="polite" style={[ui.row, styles.row]}>
+      <Text style={[ui.muted, styles.text]}>{t("undecidedMessage")}</Text>
+      <Pressable
+        accessibilityRole="button"
+        style={styles.button}
+        onPress={() => {
+          draft.keepAsDraft();
+          onChange();
+        }}
+      >
+        <Text style={{ color: colors.chatAccent }}>{t("keepAsDraft")}</Text>
+      </Pressable>
+    </View>
+  );
+}
+
 /** What a restart of the app could not keep. The message waits until this is settled. */
 export function LostFiles({
   draft,

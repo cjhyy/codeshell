@@ -85,8 +85,9 @@ export interface MobileRemoteApi {
       revokedAt?: number;
     }>
   >;
-  revokeDevice(id: string): Promise<boolean>;
-  removeDevice(id: string): Promise<boolean>;
+  /** `saved` is false when the device is cut off only until CodeShell restarts: end it again. */
+  revokeDevice(id: string): Promise<{ saved: boolean }>;
+  removeDevice(id: string): Promise<{ saved: boolean }>;
   renameDevice(id: string, name: string): Promise<boolean>;
   onlineDevices(): Promise<string[]>;
   onOnlineChange(cb: (ids: string[]) => void): () => void;

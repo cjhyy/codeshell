@@ -100,6 +100,7 @@ import {
   dispatchSessionInput,
   type SelectedSessionInput,
 } from "./mobile-remote/dispatch-session-input.js";
+import { settleUnansweredInputs } from "./mobile-remote/session-v2-input.js";
 import type { TurnQueueDispatchResult } from "@cjhyy/code-shell-server/mobile-remote";
 export { toMobileProjectMeta } from "./mobile-project-meta.js";
 import { getSessionCwdIndex } from "./session-cwd-index.js";
@@ -128,6 +129,8 @@ export interface MobileRemoteOrchestratorDeps {
   readMobileInput?(
     input: ShellBusinessOperations["transcripts/mobileInput"]["input"],
   ): Promise<ShellBusinessOperations["transcripts/mobileInput"]["result"]>;
+  /** The Host's receipt of one phone input. */
+  lookupInput?: Parameters<typeof settleUnansweredInputs>[0]["lookup"];
   listDiskSessions?: OrchestratorCtx["listDiskSessions"];
   remote: RemoteHostManager;
   /** The Host's decision of permission and model for each phone turn. */
@@ -662,6 +665,7 @@ export class MobileRemoteOrchestrator {
   // ── Event routing ──────────────────────────────────────────────────────────
 
   private ctx(): OrchestratorCtx {
+    const { lookupInput } = this.deps;
     return {
       listDiskSessions: this.deps.listDiskSessions,
       admitRun: this.deps.admitRun,
@@ -671,6 +675,17 @@ export class MobileRemoteOrchestrator {
       nativeSubmissions: this.nativeSubmissions,
       externalRuntimeModels: () => this.deps.getExternalRuntimeModels?.() ?? Promise.resolve([]),
       newSessionAuthority: mobileNewSessionAuthority,
+      settleUnanswered:
+        lookupInput &&
+        ((deviceId, inputs) =>
+          settleUnansweredInputs(
+            {
+              endFresh: (device, id) => this.externalCommands.endFresh(device, id),
+              lookup: lookupInput,
+            },
+            deviceId,
+            inputs,
+          )),
       uploads: this.deps.uploads,
       roomManager: this.deps.roomManager,
       approvalBridge: this.deps.approvalBridge,
