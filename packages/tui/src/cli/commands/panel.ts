@@ -33,34 +33,115 @@ async function catalog(directory: string, id?: string) {
   const workspace = await realpath(directory);
   const identity = await panelWorkspaceIdentity(workspace);
   const root = resolvePanelAppBindingProjectPath(workspace);
-  const { apps } = await inspectProjectPanelApps(root, id);
+  const { apps, issues } = await inspectProjectPanelApps(root, id);
   const policy = policyFor(root);
-  return { workspace, root, identity, apps: apps.filter((app) => isPanelAppBound(app.id, policy)) };
+  const bound = (app: { id: string }) => isPanelAppBound(app.id, policy);
+  return {
+    workspace,
+    root,
+    identity,
+    apps: apps.filter(bound),
+    issues: issues.filter(bound).map(({ id, code }) => ({ id, code })),
+  };
+}
+
+/** Never write control sequences from a package label or path to the terminal. */
+function label(value: string) {
+  return JSON.stringify(value)
+    .slice(1, -1)
+    .replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, "?");
 }
 
 async function list(options: { project?: string; json?: boolean }) {
   const { panelConsoleEntry } = await import("@cjhyy/code-shell-server/panels");
-  const { apps, workspace } = await catalog(options.project ?? process.cwd());
+  const { apps, workspace, issues } = await catalog(options.project ?? process.cwd());
   const panels = apps.map(({ id, version, installPath }) => ({
     id,
     version,
     console: Boolean(panelConsoleEntry(installPath)),
   }));
   if (options.json) {
-    console.log(JSON.stringify({ project: workspace, panels }));
+    console.log(
+      JSON.stringify({ project: workspace, panels, ...(issues.length ? { issues } : {}) }),
+    );
     return;
   }
-  if (!panels.length) console.log("No Panel Apps are enabled for this project.");
+  if (!panels.length && !issues.length)
+    console.log("No Panel Apps are enabled for this project. Bind one in Extensions → Panel Apps.");
+  for (const issue of issues)
+    console.log(
+      issue.id + "\tpackage unavailable — review the installation in Extensions → Panel Apps.",
+    );
   for (const app of panels)
     console.log(
-      [app.id, app.version, app.console ? "code-shell panel console " + app.id : "no CLI"].join(
-        "\t",
-      ),
+      [
+        app.id,
+        label(app.version),
+        app.console ? "code-shell panel console " + app.id : "no CLI",
+      ].join("\t"),
     );
   const result = await inspectStartup(workspace);
   if (result.state !== "off") console.log("Startup: " + describeStartup(result));
   else if (panels.some((app) => app.console))
-    console.log("Choose a startup console with code-shell panel startup <app-id>.");
+    console.log(
+      "Choose with code-shell panel console. Set a default with code-shell panel startup <app-id>.",
+    );
+}
+
+async function chooseConsole(directory: string) {
+  if (!process.stdin.isTTY || !process.stderr.isTTY || !process.stdout.isTTY)
+    throw new Error("For redirected input or output, use code-shell panel console <app-id>.");
+  const { createInterface } = await import("node:readline");
+  const { panelConsoleEntry } = await import("@cjhyy/code-shell-server/panels");
+  const { apps, workspace, root, identity } = await catalog(directory);
+  const choices = apps.filter((app) => app.packageDigest && panelConsoleEntry(app.installPath));
+  if (!choices.length)
+    throw new Error("No interactive Panel Apps in this project. Run code-shell panel list.");
+  console.error("Open a panel with local user permissions in " + label(workspace));
+  for (const [index, app] of choices.entries())
+    console.error(
+      `  ${index + 1}. ${label(app.title.default)}  ·  ${app.id}  ${label(app.version)}`,
+    );
+  const menu = createInterface({
+    input: process.stdin,
+    output: process.stderr,
+    prompt: "Number or panel ID (Enter to cancel): ",
+    completer: (text) => [choices.map((app) => app.id).filter((id) => id.startsWith(text)), text],
+  });
+  let selected: (typeof choices)[number] | undefined;
+  let cancelled = false;
+  menu.once("SIGINT", () => {
+    cancelled = true;
+    menu.close();
+    process.exitCode = 130;
+  });
+  try {
+    menu.prompt();
+    for await (const answer of menu) {
+      const text = answer.trim();
+      if (!text || cancelled) return;
+      selected = choices.find((app, index) => text === app.id || text === String(index + 1));
+      if (selected) break;
+      menu.prompt();
+    }
+  } finally {
+    menu.close();
+  }
+  if (!selected?.packageDigest || cancelled) return;
+  // Browsing can take arbitrarily long. Check both the binding and the exact
+  // package the user saw before handing the terminal to anything executable.
+  const expected = panelStartupApproval(
+    workspace,
+    root,
+    identity,
+    selected.id,
+    selected.version,
+    selected.packageDigest,
+  );
+  const prepared = await prepareConsole(selected.id, directory);
+  if (expected !== prepared.selection.approval)
+    throw new Error("Project or package changed. Select the panel again.");
+  await runConsole(prepared);
 }
 
 /** Project settings can deny access but cannot choose a startup command or its arguments. */
@@ -242,11 +323,13 @@ export function createPanelCommand(): Command {
     .description("List enabled Panel Apps and their interactive CLI availability")
     .option("--json", "Emit machine-readable JSON")
     .action(list);
-  target(command.command("console <app-id>"))
-    .description("Run the selected package in your terminal with your local user permissions")
-    .action(async (id, options) =>
-      runConsole(await prepareConsole(id, options.project ?? process.cwd())),
-    );
+  target(command.command("console [app-id]"))
+    .description("Choose or run a Panel App in your terminal with local user permissions")
+    .action(async (id, options) => {
+      const directory = options.project ?? process.cwd();
+      if (id === undefined) return chooseConsole(directory);
+      await runConsole(await prepareConsole(id, directory));
+    });
   target(command.command("startup [app-id]"))
     .description(
       "Show or select the interactive startup panel for this directory and installed version",

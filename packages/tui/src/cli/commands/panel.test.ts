@@ -73,6 +73,37 @@ function run(...args: string[]) {
   );
 }
 
+// Simulate a terminal on pipes so the test can change the reviewed version
+// while a user is deciding. The ordinary run() helper always uses real pipes.
+function picker() {
+  const child = spawn(
+    process.execPath,
+    [
+      "-e",
+      `import { createPanelCommand } from ${JSON.stringify(panel)};
+       for (const fd of [process.stdin, process.stdout, process.stderr])
+         Object.defineProperty(fd, "isTTY", {value:true});
+       await createPanelCommand().parseAsync(["console"], { from: "user" });`,
+    ],
+    { cwd: project, timeout: 15000, stdio: "pipe" },
+  );
+  let stdout = "",
+    stderr = "";
+  let ready!: () => void;
+  const menu = new Promise<void>((resolve) => (ready = resolve));
+  child.stdout.on("data", (chunk) => (stdout += chunk));
+  child.stderr.on("data", (chunk) => {
+    stderr += chunk;
+    if (stderr.includes("Number or panel ID")) ready();
+  });
+  const result = once(child, "close").then(([code]) => ({ code, stdout, stderr }));
+  return {
+    menu: Promise.race([menu, result]),
+    result,
+    answer: (text: string) => child.stdin.end(text),
+  };
+}
+
 function attemptStartup({
   args = [],
   interactive = true,
@@ -181,6 +212,41 @@ test.skipIf(process.platform === "win32")(
   25000,
 );
 
+test("console without an id offers an explicit terminal choice and never consumes a pipe", async () => {
+  await install("1.0.0");
+  const piped = run("console");
+  expect(piped.status).not.toBe(0);
+  expect(piped.stderr).toContain("code-shell panel console <app-id>");
+  expect(piped.stdout).toBe("");
+  for (const answer of ["1", appId]) {
+    const choice = picker();
+    expect(await choice.menu).toBeUndefined();
+    choice.answer(answer + "\n");
+    const result = await choice.result;
+    expect(result.code, result.stderr).toBe(0);
+    expect(result.stderr).toContain(appId);
+    expect(JSON.parse(result.stdout)).toMatchObject({ cwd: project, version: "1.0.0" });
+  }
+  const cancel = picker();
+  expect(await cancel.menu).toBeUndefined();
+  cancel.answer("999\n\n");
+  expect(await cancel.result).toMatchObject({ code: 0, stdout: "" });
+  expect(run("startup").stdout.trim()).toBe("off");
+}, 60000);
+
+test("choosing a displayed panel cannot approve an unseen replacement", async () => {
+  await install("1.0.0");
+  const choice = picker();
+  expect(await choice.menu).toBeUndefined();
+  await writeFile(join(source, "app/replacement.css"), "/* same version, different package */");
+  await install("1.0.0");
+  choice.answer("1\n");
+  const result = await choice.result;
+  expect(result.code).not.toBe(0);
+  expect(result.stdout).toBe("");
+  expect(result.stderr).toContain("changed");
+}, 30000);
+
 test("an unbound project, global disable or invalid id never opens a package", async () => {
   await install("1.0.0");
   expect(run("console", appId, "--project", home).status).not.toBe(0);
@@ -219,6 +285,12 @@ test("a project pin chooses its own snapshot and damaged retained bytes cannot r
   const refused = run("console", appId);
   expect(refused.status).not.toBe(0);
   expect(refused.stdout).toBe("");
+  expect(JSON.parse(run("list", "--json").stdout)).toEqual({
+    project,
+    panels: [],
+    issues: [{ id: appId, code: "package_unavailable" }],
+  });
+  expect(run("list").stdout).toContain(appId + "\tpackage unavailable");
 });
 
 test("an older installed app remains visible without advertising a console", async () => {

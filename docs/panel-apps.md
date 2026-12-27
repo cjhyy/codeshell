@@ -70,8 +70,13 @@ controls appear in Extensions. They do not create Sessions or expand the guest b
 ### From a terminal
 
 Run `code-shell panel list` or `code-shell panel list --json` in the target
-project. To open one of the listed consoles, run
-`code-shell panel console <app-id>`. Both commands accept `--project <directory>`.
+project. In an interactive terminal, run `code-shell panel console` and choose
+by number or ID. Tab completes an ID. Press Enter on an empty line to cancel.
+This one-time choice leaves startup unchanged. If the package changes during
+selection, open the list again to review it. For a direct launch or redirected
+streams run `code-shell panel console <app-id>`. Both commands accept
+`--project <directory>`. Bound packages that cannot be verified appear in
+the optional `issues` array of the JSON list and cannot be selected.
 The operator explicitly launches the project's installed package in a separate
 foreground Node process with local user permissions. It gets the normal Panel
 process environment, without the agent's provider credentials. The selected
