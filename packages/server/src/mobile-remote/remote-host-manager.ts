@@ -44,6 +44,7 @@ import {
   ACCOUNT_RELAY_COOKIE,
   hasAccountRelayCookie,
   readRelayHandoff,
+  relayHandoffRefusal,
   type AccountRelayAccessProvider,
 } from "./account-relay-access.js";
 
@@ -146,6 +147,8 @@ export interface RemoteHostManagerOptions {
   ccRoomModelSelection?: boolean;
   /** room.create echoes its requestId on room.opened / room.error. */
   roomCreate?: boolean;
+  /** session.create settles the first inputs a phone got no answer for. */
+  sessionReplacement?: boolean;
   /** The attached command Host owns a pending-turn FIFO (queue.* events, chat.queued). */
   turnQueue?: boolean;
   onClientEvent: (event: unknown, ws: WebSocket) => void | Promise<void>;
@@ -254,13 +257,17 @@ export class RemoteHostManager extends EventEmitter {
   /** A paired (or live account) device that has not been revoked or removed. */
   isTrustedDevice(deviceId: string): boolean {
     try {
-      return this.opts.devices
-        .listDevices()
-        .some((device) => device.id === deviceId && !device.revokedAt);
+      return this.trusts(deviceId);
     } catch {
       // An unreadable store proves nothing; fail closed.
       return false;
     }
+  }
+
+  private trusts(deviceId: string): boolean {
+    return this.opts.devices
+      .listDevices()
+      .some((device) => device.id === deviceId && !device.revokedAt);
   }
 
   private get turnQueueAdvertised(): boolean {
@@ -457,9 +464,10 @@ export class RemoteHostManager extends EventEmitter {
               );
             this.relayJson(res, 200, session);
           })
-          .catch(() =>
-            this.relayJson(res, 401, { error: "Account relay handoff expired or invalid" }),
-          );
+          .catch((error) => {
+            const { status, body } = relayHandoffRefusal(error);
+            this.relayJson(res, status, body);
+          });
         return;
       }
       if (relay && pathname === "/api/v1/relay/session/native/logout") {
@@ -720,7 +728,11 @@ export class RemoteHostManager extends EventEmitter {
         try {
           reply = this.handleClientEvent(event, accountDevice);
         } catch {
-          this.sendBounded(ws, JSON.stringify({ type: "error", message: "Client event failed" }));
+          // Whether this phone is trusted cannot be told right now. It drops its pairing on an
+          // "auth.failed", and tries again after a closed socket.
+          if (event.type === "auth.device") ws.close(1013, "Try again later");
+          else
+            this.sendBounded(ws, JSON.stringify({ type: "error", message: "Client event failed" }));
           return;
         }
         if (event.type === "auth.device" && reply?.type === "auth.failed" && this.authed.has(ws))
@@ -919,6 +931,7 @@ export class RemoteHostManager extends EventEmitter {
       ...(opts.nativeModelSelection && { nativeModelSelection: 1 as const }),
       ...(opts.ccRoomModelSelection && { ccRoomModelSelection: 1 as const }),
       ...(opts.roomCreate && { roomCreate: 1 as const }),
+      ...(opts.sessionReplacement && { sessionReplacement: 1 as const }),
       ...(this.turnQueueAdvertised && { turnQueue: 1 as const }),
       ...(this.goalControlsEnabled && { goalControls: 1 as const }),
       ...(this.externalGoalConsentEnabled && { externalGoalConsent: 1 as const }),
@@ -931,7 +944,8 @@ export class RemoteHostManager extends EventEmitter {
    * cases (consumed inline by the WS layer) or `undefined` for events the
    * caller should route elsewhere. Pairing tokens are one-use; auth checks the
    * trusted-device store (which rejects revoked devices), so the remote host
-   * never executes tools itself — it only gates transport.
+   * never executes tools itself — it only gates transport. Throws when that store
+   * cannot be read.
    */
   handleClientEvent(input: unknown, accountDeviceId?: string): MobileServerEvent | undefined {
     const event = parseMobileClientEvent(input);
@@ -960,13 +974,8 @@ export class RemoteHostManager extends EventEmitter {
     if (event.type === "auth.device") {
       if (this.opts.devices.isEphemeralDevice(event.deviceId) && event.deviceId !== accountDeviceId)
         return { type: "auth.failed", message: "Account device requires its Host access grant" };
-      let device: ReturnType<TrustedDeviceStore["authenticate"]>;
-      try {
-        device = this.opts.devices.authenticate(event.deviceId, event.secretHash);
-      } catch {
-        return { type: "auth.failed", message: "Trusted device store is unavailable" };
-      }
-      if (!device) return { type: "auth.failed", message: "Device is not trusted" };
+      const device = this.opts.devices.authenticate(event.deviceId, event.secretHash);
+      if (!device) return { type: "auth.failed", message: "Device is not trusted", revoked: true };
       return {
         type: "auth.ok",
         device,
@@ -1144,15 +1153,6 @@ export class RemoteHostManager extends EventEmitter {
     const deviceId = this.authed.get(ws);
     const viewer = this.viewers.get(ws);
     if (!deviceId || !viewer) return;
-    const trusted = () => {
-      try {
-        return this.opts.devices
-          .listDevices()
-          .some((device) => device.id === deviceId && !device.revokedAt);
-      } catch {
-        return false;
-      }
-    };
     const reply = (response: MobileSessionReadReply) => {
       if (this.authed.get(ws) === deviceId && this.viewers.get(ws) === viewer)
         return this.sendBounded(
@@ -1163,10 +1163,17 @@ export class RemoteHostManager extends EventEmitter {
     const refuse = (code: number, message: string) => {
       reply({ error: { code, message } });
     };
-    if (!trusted()) {
-      refuse(sessionAccessRevoked, "Device authorization expired");
-      return;
-    }
+    const stillTrusted = () => {
+      try {
+        if (this.trusts(deviceId)) return true;
+        refuse(sessionAccessRevoked, "Device authorization expired");
+      } catch {
+        // Not a revocation: the phone keeps what it shows and may ask again.
+        refuse(-32603, "Trusted device store is unavailable");
+      }
+      return false;
+    };
+    if (!stillTrusted()) return;
     const service = this.opts.sessionRead;
     if (!service || !this.sessionReadHostId) {
       refuse(sessionUpgradeRequired, "Upgrade the phone and Host to matching versions");
@@ -1251,10 +1258,7 @@ export class RemoteHostManager extends EventEmitter {
         );
       }
       if (reader.lifetime.signal.aborted) return;
-      if (!trusted()) {
-        refuse(sessionAccessRevoked, "Device authorization expired");
-        return;
-      }
+      if (!stillTrusted()) return;
       if ("error" in response && response.error.code === sessionAccessRevoked)
         void this.checkSessionHost();
       if (
@@ -1283,7 +1287,7 @@ export class RemoteHostManager extends EventEmitter {
                   current: () =>
                     this.sessionReaders.get(ws) === reader &&
                     this.viewers.get(ws) === viewer &&
-                    trusted(),
+                    this.isTrustedDevice(deviceId),
                   retireDirectory: () => reader.directory?.close(),
                   backlogged: () => ws.bufferedAmount > 1024 * 1024,
                   write: (line, drained) => this.sendBounded(ws, line, drained),
@@ -1303,7 +1307,7 @@ export class RemoteHostManager extends EventEmitter {
                 !reader.lifetime.signal.aborted &&
                 this.viewers.get(ws) === viewer &&
                 !!session.readGrant(directoryMethods.subscribe) &&
-                trusted(),
+                this.isTrustedDevice(deviceId),
               snapshot: (projectId) =>
                 service.directorySnapshot!(
                   { deviceId, viewerId: viewer, projectId },
@@ -1411,6 +1415,23 @@ export class RemoteHostManager extends EventEmitter {
       if (this.authed.get(client) !== deviceId) continue;
       this.releaseSocket(client);
       client.terminate();
+    }
+  }
+
+  /**
+   * The person ends a device. It is refused and cut off first, then that is saved: when saving
+   * fails it stays out for this run only, and ending it again retries.
+   */
+  endDevice(deviceId: string, how: "revoke" | "remove"): { saved: boolean } {
+    const { devices } = this.opts;
+    devices.refuse(deviceId, how === "remove");
+    this.revokeDevice(deviceId);
+    try {
+      devices[how](deviceId);
+      return { saved: true };
+    } catch (error) {
+      this.emit("host-error", error);
+      return { saved: false };
     }
   }
 

@@ -389,6 +389,10 @@ export function useDesktopController(
       {
         clientMessageId: string;
         revision: number;
+        /** Asked about again, and the computer still could not say whether it has it. */
+        checked: boolean;
+        /** Ends the wait for an answer that may never come. */
+        forget?: () => void;
         modelKey?: string;
         nativeConnectionId?: string;
         modelTraceSource?: string;
@@ -438,6 +442,8 @@ export function useDesktopController(
       return;
     }
     if (replacement.status !== "complete") {
+      // An error about the first message no longer holds. The notice says what can be done.
+      if (replacement.status === "failed" && replacement.fromSessionId === activeId) setError("");
       if (replacement.fromSessionId === activeId && !replacementMigration.current)
         replacementMigration.current = {
           fromSessionId: replacement.fromSessionId,
@@ -460,8 +466,8 @@ export function useDesktopController(
       app.activeRoomId
     )
       return;
-    // The hook proves this was never dispatched. Carry only local composer
-    // state to the newly acknowledged ID; no message or upload is replayed.
+    // The Host has no message of the replaced Session, or the person chose to start over.
+    // Carry only local composer state to the newly acknowledged ID; nothing is replayed.
     const source = replacement.fromSessionId;
     drafts.current.restore({ ...drafts.current.take(source), sessionId: destination });
     if (!modelChoices.current.has(destination) && modelChoices.current.has(source))
@@ -470,6 +476,7 @@ export function useDesktopController(
     if (!draftWorkspaces.current.has(destination) && draftWorkspaces.current.has(source))
       draftWorkspaces.current.set(destination, draftWorkspaces.current.get(source)!);
     draftWorkspaces.current.delete(source);
+    uncertainIntents.current.delete(source);
     setWorkspaceSessionId((id) => (id === source ? destination : id));
     changed();
   }, [app.emptySessionReplacement, activeId, app.activeRoomId, workspaceKey]);
@@ -559,6 +566,7 @@ export function useDesktopController(
       )
     )
       return;
+    intent.forget?.();
     uncertainIntents.current.delete(activeId);
     if (intent.nativeConnectionId) modelChoices.current.delete(activeId);
     if (drafts.current.get(activeId).revision === intent.revision) drafts.current.take(activeId);
@@ -848,6 +856,8 @@ export function useDesktopController(
             permissionMode: app.permissionMode,
             ...(options?.modelTraceSource ? { modelTraceSource: options.modelTraceSource } : {}),
           };
+    // Changed content is another message. Nothing asks about the first one any more.
+    if (!retryId) retry?.forget?.();
     uncertainIntents.current.delete(id);
     const submitted = drafts.current.take(id);
     changed();
@@ -857,6 +867,7 @@ export function useDesktopController(
     // A failed retry (including upload/offline failure before send) cannot
     // prove that the original uncertain submission was never admitted.
     let uncertainId: string | undefined = retryId;
+    let forget = retryId ? retry?.forget : undefined;
     let retired = false;
     let rejectionReason: string | undefined;
     void app
@@ -865,8 +876,9 @@ export function useDesktopController(
         attachments,
         ...(!app.activeRoomId ? selection : {}),
         ...(retryId ? { clientMessageId: retryId } : {}),
-        onUncertain: (clientMessageId) => {
+        onUncertain: (clientMessageId, forgetInput) => {
           uncertainId = clientMessageId;
+          forget = forgetInput;
         },
         onRetired: () => {
           retired = true;
@@ -889,8 +901,11 @@ export function useDesktopController(
             uncertainIntents.current.set(id, {
               clientMessageId: uncertainId,
               revision: drafts.current.get(id).revision,
+              checked: !!retryId,
+              forget,
               ...selection,
             });
+          else forget?.();
           if (mounted.current) {
             changed();
             // A Host rejection retires the intent too; its reason is what the user needs.
@@ -1023,6 +1038,11 @@ export function useDesktopController(
     app.chat.title ||
     app.sessions.find((item) => item.id === app.activeSessionId)?.title ||
     sessionTitle(app.chat, activeId);
+  const unconfirmed = uncertainIntents.current.get(activeId);
+  // Once its text is changed, sending no longer asks the computer about it.
+  const undecided = unconfirmed?.checked || unconfirmed?.revision !== draft.revision;
+  // A Session that is about to be replaced waits for no answer any more.
+  const awaitsReceipt = () => !emptyReplacement && uncertainIntents.current.has(activeId);
   const chooseRuntimeModel = (modelKey: string, forceCreation = false) => {
     if (
       workspaceRef.current !== workspaceCwd ||
@@ -1034,7 +1054,7 @@ export function useDesktopController(
       sendingRef.current ||
       app.loading.sessionHistory ||
       emptyReplacement?.status === "pending" ||
-      uncertainIntents.current.has(activeId)
+      awaitsReceipt()
     )
       return;
     if (!app.nativeModelSelection && !modelKey && persistedModel === CURRENT_NATIVE_MODEL) {
@@ -1198,6 +1218,21 @@ export function useDesktopController(
             重新载入会话核对记录
           </button>
         ) : null}
+        {unconfirmed?.forget && undecided ? (
+          <button
+            className="library-button"
+            title="原消息可能已经送达，再发可能会重复"
+            disabled={sendingId !== null}
+            onClick={() => {
+              unconfirmed.forget?.();
+              uncertainIntents.current.delete(activeId);
+              setError("已保留为草稿。原消息可能已经送达，再发可能会重复。");
+              changed();
+            }}
+          >
+            放弃核对，保留为草稿
+          </button>
+        ) : null}
       </>
     ),
     modelSelector:
@@ -1234,7 +1269,7 @@ export function useDesktopController(
             sendingId !== null ||
             app.loading.sessionHistory ||
             emptyReplacement?.status === "pending" ||
-            uncertainIntents.current.has(activeId)
+            awaitsReceipt()
           }
           onRefresh={app.refreshRuntimeModels}
           onChange={chooseRuntimeModel}
