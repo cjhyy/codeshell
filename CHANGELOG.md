@@ -25,6 +25,8 @@ breaking.
 
 ### Fixed
 
+- Local HTML previews outside trusted projects start offline. You can allow network access for one preview. Hidden files stay private, and opening a program from a file link shows its location or opens it in the Files panel.
+
 - Project settings now let you revisit trust and show which saved changes are waiting for it. A web panel closes when you withdraw trust in its project or working directory. Instructions linked outside the allowed directories are skipped even in trusted projects.
 - A background task that asks for approval after its turn ended no longer makes the whole session show "Session record needs recovery" and hides the buttons. The approval can be answered in the chat, and one request that cannot be located no longer affects the others.
 - Approvals of Claude Code tasks stay up until you answer them. Claude Code used to drop them after 60 seconds and ask again, over and over. The same limit also cut off CodeShell tools that ran longer than a minute in Claude Code sessions.

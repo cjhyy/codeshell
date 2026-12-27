@@ -36,6 +36,8 @@ import {
   resetPanelAppOwnerWindow,
 } from "./panel-app-electron-mock.js";
 import { registerAgentToolScopeScenarios } from "./panel-app-agent-tool-scope.scenarios.js";
+import { registerLocalPageGuestScenarios } from "./local-page-guest.scenarios.js";
+import { registerOpenLocalScenarios } from "./open-local.scenarios.js";
 import { registerUnreadableSettingsScenarios } from "./panel-app-unreadable-settings.scenarios.js";
 
 let api: typeof import("../src/main/panel-app-protocol.js");
@@ -634,6 +636,10 @@ async function resolveTestExternalRuntimeAuthority(sessionId: string, workspaceH
   expect(workspaceHint).toBe("/repo");
   return { cwd: "/repo", mainRoot: "/repo", assertStartAuthority() {} };
 }
+
+describeIsolated("Local HTML page guests", registerLocalPageGuestScenarios);
+
+describeIsolated("Opening local files with the default app", registerOpenLocalScenarios);
 
 describeIsolated("PanelAppBridge", () => {
   afterEach(() => {
@@ -1440,6 +1446,21 @@ describeIsolated("PanelAppBridge", () => {
       )) as { handle: string; path: string };
       expect(restored.handle).not.toBe(picked.handle);
       expect(restored.path).toBe(realpathSync(directory));
+
+      if (process.platform !== "darwin") return;
+      // An application is a folder too: it is shown, never started.
+      const application = join(realpathSync(directory), "Setup.app");
+      mkdirSync(join(application, "Contents", "MacOS"), { recursive: true });
+      panelAppElectronMock.openDialogResult = { canceled: false, filePaths: [application] };
+      const program = (await panelGuestHandler()(
+        { sender: guest },
+        "filesystem.pickDirectory",
+      )) as { handle: string };
+      await panelGuestHandler()({ sender: guest }, "filesystem.openDirectory", {
+        handle: program.handle,
+      });
+      expect(panelAppElectronMock.openedPaths).not.toContain(application);
+      expect(panelAppElectronMock.revealedPaths).toEqual([application]);
     } finally {
       panelAppElectronMock.userDataPath = previousUserDataPath;
       rmSync(directory, { recursive: true, force: true });

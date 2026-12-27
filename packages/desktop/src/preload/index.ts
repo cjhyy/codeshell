@@ -91,6 +91,7 @@ import { createGoalControlApi } from "./goal-control-api";
 import type { AgentPanelHostRequest, AgentPanelHostResponse } from "../shared/agent-panels";
 
 import type { MediaPreviewRequest, MediaPreviewResult } from "../shared/media-preview";
+import type { OpenPathOptions } from "../shared/open-path";
 import type { InstalledThemePack, ThemeImportKind, ThemePickPreview } from "../shared/theme-packs";
 import type { WindowTitleBarOverlay } from "../shared/window-titlebar";
 import type { RendererConfigurationTarget } from "../shared/renderer-configuration";
@@ -998,8 +999,8 @@ contextBridge.exposeInMainWorld("codeshell", {
   openExternal: (url: string) => ipcRenderer.invoke("shell:openExternal", url),
   revealInFinder: (path: string, cwd?: string) =>
     ipcRenderer.invoke("shell:revealInFinder", path, cwd),
-  openPath: (path: string, cwd?: string, requireFile?: boolean) =>
-    ipcRenderer.invoke("shell:openPath", path, cwd, requireFile),
+  openPath: (path: string, cwd?: string, options?: OpenPathOptions) =>
+    ipcRenderer.invoke("shell:openPath", path, cwd, options),
   /** Open a path in an external editor (Cursor/VS Code; CODE_SHELL_EDITOR override). */
   openInEditor: (path: string, cwd?: string) =>
     ipcRenderer.invoke("shell:openInEditor", path, cwd) as Promise<string>,

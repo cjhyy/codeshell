@@ -6,13 +6,7 @@ import {
   createGuestLinkGuardState,
   shouldAcceptGuestLinkRequest,
 } from "./useBrowserTabs";
-import {
-  fileUrlForPath,
-  localHtmlPathFromInput,
-  localPageForPath,
-  pageAddress,
-  resolveLocalPath,
-} from "./localPage";
+import { fileUrlForPath, localHtmlPathFromInput, pageAddress, resolveLocalPath } from "./localPage";
 
 describe("shouldAcceptGuestLinkRequest", () => {
   test("dedupes disposition + URL while allowing a different disposition", () => {
@@ -61,7 +55,7 @@ describe("shouldAcceptGuestLinkRequest", () => {
 
 describe("local page addresses", () => {
   test("a local page is named by its file path, across fresh preview origins", () => {
-    const local = localPageForPath("/Users/me/my site/index.html");
+    const local = { path: "/Users/me/my site/index.html", src: "", offline: false };
     const first = pageAddress({ url: `cshtml://${"a".repeat(32)}/index.html#top`, local });
     const reopened = pageAddress({ url: `cshtml://${"b".repeat(32)}/index.html#top`, local });
     expect(first).toBe("file:///Users/me/my%20site/index.html#top");
@@ -72,7 +66,7 @@ describe("local page addresses", () => {
   });
 
   test("anything that is not the page's preview origin keeps its own URL", () => {
-    const local = localPageForPath("/tmp/page.html");
+    const local = { path: "/tmp/page.html", src: "", offline: false };
     expect(pageAddress({ url: "https://example.com/", local })).toBe("https://example.com/");
     expect(pageAddress({ url: "https://example.com/" })).toBe("https://example.com/");
   });

@@ -166,6 +166,7 @@ export function installPanelAppElectronMock(): void {
         panelAppElectronMock.revealedPaths.push(path);
       },
     },
+    webContents: { fromId: () => undefined },
   }));
 }
 

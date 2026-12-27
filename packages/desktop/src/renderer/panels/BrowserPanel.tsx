@@ -46,7 +46,8 @@ import { copyText } from "../lib/clipboard";
 import { useToast } from "../ui/ToastProvider";
 import { useBrowserSessionTarget } from "../browser/useBrowserSessionTarget";
 import { isLocalPageUrl, localHtmlPathFromUrl, pageAddress } from "../browser/localPage";
-import { HTML_PREVIEW_PARTITION } from "../../shared/html-preview";
+import { OfflinePageNotice } from "../browser/OfflinePageNotice";
+import { htmlPreviewPartition } from "../../shared/html-preview";
 
 interface Props {
   /** Workspace root — reserved for future "open file in browser" wiring. */
@@ -232,6 +233,7 @@ export function BrowserPanel({
     patchTab,
     closeTab,
     openInNewTab,
+    allowNetwork,
     navigate,
   } = useBrowserTabs(initialUrl, openUrl, bucket, (path) =>
     toast({ message: t("panels.browser.localPageUnavailable", { path }), variant: "error" }),
@@ -291,7 +293,7 @@ export function BrowserPanel({
       if (!localPath && !isExternalHttpUrl(url)) return;
       try {
         // A local page opens in the system's default app for .html files.
-        if (localPath) await window.codeshell.openPath(localPath);
+        if (localPath) await window.codeshell.openPath(localPath, undefined, { webPage: true });
         else await window.codeshell.openExternal(url);
       } catch {
         toast({ message: t("panels.browser.openExternalFailed"), variant: "error" });
@@ -489,6 +491,8 @@ export function BrowserPanel({
         </div>
       )}
 
+      {active.local?.offline && <OfflinePageNotice onAllow={() => void allowNetwork(active.id)} />}
+
       {selecting && (
         <div className="shrink-0 border-b border-border bg-primary/10 px-3 py-1 text-xs text-foreground">
           {t("panels.browser.pickHint")}
@@ -655,7 +659,9 @@ function BrowserTabGuest({
   onUnavailable: (id: string) => void;
 }) {
   const evicted = useIdleEvict(visible || keepAlive);
-  const guestPartition = tab.local ? HTML_PREVIEW_PARTITION : (partition ?? "persist:browser");
+  const previewPartition = tab.local && htmlPreviewPartition(tab.local.offline);
+  // Another opening of a local page is another guest, like another partition.
+  const guestKey = tab.local?.src ?? partition ?? "persist:browser";
   const guestView = useRef<WebviewElement | null>(null);
   const attachView = useCallback(
     (view: WebviewElement | null) => {
@@ -676,7 +682,7 @@ function BrowserTabGuest({
     // A replacement guest must earn its own dom-ready before browser handoff.
     onUnavailable(tab.id);
     return () => onUnavailable(tab.id);
-  }, [guestPartition, onUnavailable, tab.id]);
+  }, [guestKey, onUnavailable, tab.id]);
   useEffect(() => {
     if (evicted) onUnavailable(tab.id);
   }, [evicted, onUnavailable, tab.id]);
@@ -684,11 +690,11 @@ function BrowserTabGuest({
     <div className="absolute inset-0" hidden={!active} aria-hidden={!active || undefined}>
       {!evicted && (
         <WebviewHost
-          key={guestPartition}
+          key={guestKey}
           ref={attachView}
           initialUrl={tab.url}
           partition={partition}
-          guestPartition={tab.local ? HTML_PREVIEW_PARTITION : undefined}
+          guestPartition={previewPartition}
           bucket={bucket}
           engineSessionId={engineSessionId}
           onDomReady={ready}

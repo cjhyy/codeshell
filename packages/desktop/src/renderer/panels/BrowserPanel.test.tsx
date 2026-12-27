@@ -365,4 +365,101 @@ test("a local .html page opens as a browser tab in the preview partition, named 
   expect(findElements(container, "WEBVIEW")).toHaveLength(1);
   expect(reloads).toBe(1);
   expect(minted).toHaveLength(1);
+
+  // The system browser gets the file itself, as a page the person asked for.
+  const handedOver: unknown[][] = [];
+  Object.assign(window.codeshell, {
+    openPath: async (...args: unknown[]) => {
+      handedOver.push(args);
+      return "opened";
+    },
+  });
+  await act(async () => {
+    reactPropsOf(
+      findElements(container, "BUTTON").find(
+        (button) => reactPropsOf(button)["aria-label"] === "在外部打开",
+      ),
+    ).onClick();
+    await flushMicrotasks();
+  });
+  expect(handedOver).toEqual([["/repo/my site/index.html", undefined, { webPage: true }]]);
+});
+
+test("a local page opened without the network says so, and only its own tab goes online when allowed", async () => {
+  const opens: Array<[string, unknown]> = [];
+  let trusted = false;
+  Object.assign(window, {
+    codeshell: {
+      registerBrowserSessionBucket() {},
+      registerBrowserGuest() {},
+      getBuiltInBrowserRuntimeHandoff: async () => ({ granted: false, sessionId: "session" }),
+      probeLocalhostPorts: async () => [],
+      readLocalFilePreview: async (path: string, options?: { allowNetwork?: boolean }) => {
+        opens.push([path, options]);
+        return {
+          htmlPreviewUrl: `cshtml://${String(opens.length).repeat(32)}/index.html`,
+          ...(options?.allowNetwork || trusted ? {} : { htmlPreviewOffline: true }),
+        };
+      },
+    },
+  });
+  const open = async (path: string, nonce: number) => {
+    await act(async () => {
+      root?.render(
+        <BrowserPanel
+          cwd="/repo"
+          bucket="project::session"
+          engineSessionId="session"
+          partition="persist:browser:p:project"
+          openUrl={{ url: `file://${path}`, nonce }}
+        />,
+      );
+      await flushMicrotasks();
+    });
+  };
+  const guests = () =>
+    findElements(container, "WEBVIEW").map((view) => [
+      view.getAttribute("src"),
+      view.getAttribute("partition"),
+    ]);
+  const notices = () =>
+    findElements(container, "DIV").filter((node) => reactPropsOf(node).role === "status");
+  const online = "codeshell-html-preview";
+  const offline = "codeshell-html-preview-offline";
+
+  await open("/downloads/a/index.html", 1);
+  expect(guests()).toEqual([[`cshtml://${"1".repeat(32)}/index.html`, offline]]);
+  expect(findElements(notices()[0], "SPAN")[0].textContent).toContain("预览没有联网");
+
+  // The page moves to another file of its folder, then the person allows the network.
+  const view = findElements(container, "WEBVIEW")[0];
+  Object.assign(view, { canGoBack: () => false, canGoForward: () => false });
+  await act(async () => {
+    view.dispatchEvent(
+      Object.assign(new Event("did-navigate"), {
+        url: `cshtml://${"1".repeat(32)}/docs/two.html?x=1#part`,
+      }),
+    );
+    await flushMicrotasks();
+  });
+  await act(async () => {
+    reactPropsOf(findElements(notices()[0], "BUTTON")[0]).onClick();
+    await flushMicrotasks();
+  });
+  expect(opens.at(-1)).toEqual(["/downloads/a/index.html", { html: true, allowNetwork: true }]);
+  const allowed = [`cshtml://${"2".repeat(32)}/docs/two.html?x=1#part`, online];
+  expect(guests()).toEqual([allowed]);
+  expect(notices()).toEqual([]);
+
+  // Another page is asked about on its own.
+  await open("/downloads/b/index.html", 2);
+  expect(opens.at(-1)).toEqual(["/downloads/b/index.html", { html: true }]);
+  expect(guests()).toEqual([allowed, [`cshtml://${"3".repeat(32)}/index.html`, offline]]);
+  expect(notices()).toHaveLength(1);
+
+  // Its project was trusted meanwhile: opening it again brings its tab online.
+  trusted = true;
+  await open("/downloads/b/index.html", 3);
+  expect(guests()).toEqual([allowed, [`cshtml://${"4".repeat(32)}/index.html`, online]]);
+  expect(notices()).toEqual([]);
 });

@@ -1,6 +1,10 @@
 import type { IpcMain, IpcMainInvokeEvent, WebContents } from "electron";
 import { localFileExists, readLocalFilePreview } from "./local-file-preview-service.js";
-import { createHtmlPreview, releaseHtmlPreviewOwner } from "./html-preview-protocol.js";
+import {
+  createHtmlPreview,
+  htmlPreviewMayUseNetwork,
+  releaseHtmlPreviewOwner,
+} from "./html-preview-protocol.js";
 
 export function registerLocalFilePreviewIpc(
   ipcMain: Pick<IpcMain, "handle">,
@@ -18,11 +22,10 @@ export function registerLocalFilePreviewIpc(
   });
   // `{ html: true }` mints a rendered-preview origin for an explicitly opened
   // .html file instead of reading it (one route keeps the IPC budget flat).
+  // `allowNetwork` is the person's answer for that one preview.
   ipcMain.handle("fsLocal:readPreview", async (event, path: unknown, options: unknown) => {
-    const html =
-      options !== null &&
-      typeof options === "object" &&
-      (options as { html?: unknown }).html === true;
+    const { html: wantsHtml, allowNetwork } = (options ?? {}) as Record<string, unknown>;
+    const html = wantsHtml === true;
     const popout =
       html && event.senderFrame === event.sender.mainFrame && isBrowserPopout(event.sender);
     if (!isAllowed(event) && !popout)
@@ -33,10 +36,16 @@ export function registerLocalFilePreviewIpc(
         trackedOwners.add(sender);
         sender.once("destroyed", () => releaseHtmlPreviewOwner(sender.id));
       }
-      const url = await createHtmlPreview(sender.id, path);
-      return url
-        ? { path: String(path), text: null, reason: "binary", size: 0, htmlPreviewUrl: url }
-        : { path: String(path), text: null, reason: "missing", size: 0 };
+      const url = await createHtmlPreview(sender.id, path, allowNetwork === true);
+      if (!url) return { path: String(path), text: null, reason: "missing", size: 0 };
+      return {
+        path: String(path),
+        text: null,
+        reason: "binary",
+        size: 0,
+        htmlPreviewUrl: url,
+        ...(htmlPreviewMayUseNetwork(url) ? {} : { htmlPreviewOffline: true }),
+      };
     }
     return readLocalFilePreview(path);
   });

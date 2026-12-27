@@ -9,8 +9,29 @@ import { HTML_PREVIEW_SCHEME, isHtmlPreviewPath } from "../../shared/html-previe
  */
 
 export interface LocalPage {
-  /** Absolute directory the page's preview origin serves. */
-  root: string;
+  /** Absolute path the page was opened by; its preview origin serves its directory. */
+  path: string;
+  /** The preview Main made for this opening. Another one needs another guest. */
+  src: string;
+  /** Main runs it without the network. */
+  offline: boolean;
+}
+
+/** Ask Main to preview the page at `path`; null when it cannot be shown. */
+export async function openLocalPreview(
+  path: string,
+  allowNetwork = false,
+): Promise<LocalPage | null> {
+  try {
+    const preview = await window.codeshell.readLocalFilePreview?.(path, {
+      html: true,
+      ...(allowNetwork ? { allowNetwork } : {}),
+    });
+    if (!preview?.htmlPreviewUrl) return null;
+    return { path, src: preview.htmlPreviewUrl, offline: preview.htmlPreviewOffline === true };
+  } catch {
+    return null;
+  }
 }
 
 export function isAbsoluteLocalPath(path: string): boolean {
@@ -28,10 +49,6 @@ export function resolveLocalPath(path: string, cwd?: string | null): string | nu
 function parentOf(path: string): string {
   const cut = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
   return cut <= 0 ? path.slice(0, cut + 1) || "/" : path.slice(0, cut);
-}
-
-export function localPageForPath(absolutePath: string): LocalPage {
-  return { root: parentOf(absolutePath) };
 }
 
 /** `file://` address for an absolute path (POSIX or Windows). */
@@ -79,8 +96,9 @@ export function pageAddress(tab: { url: string; local?: LocalPage }): string {
   try {
     const parsed = new URL(tab.url);
     const relative = decodeURIComponent(parsed.pathname).replace(/^\/+/, "");
-    const sep = tab.local.root.includes("\\") ? "\\" : "/";
-    const path = `${tab.local.root.replace(/[\\/]+$/, "")}${sep}${relative.split("/").join(sep)}`;
+    const root = parentOf(tab.local.path);
+    const sep = root.includes("\\") ? "\\" : "/";
+    const path = `${root.replace(/[\\/]+$/, "")}${sep}${relative.split("/").join(sep)}`;
     return `${fileUrlForPath(path)}${parsed.search}${parsed.hash}`;
   } catch {
     return tab.url;

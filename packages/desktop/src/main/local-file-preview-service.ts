@@ -7,6 +7,8 @@ export interface LocalFilePreview extends FileContent {
   imageDataUrl?: string;
   /** Only with `{ html: true }`: the rendered preview origin for an .html file. */
   htmlPreviewUrl?: string;
+  /** The page is not in a trusted project: it runs in the offline partition. */
+  htmlPreviewOffline?: true;
 }
 
 const MAX_TEXT_BYTES = 2_000_000;

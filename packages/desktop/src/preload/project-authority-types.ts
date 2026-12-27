@@ -1,5 +1,6 @@
 import type { ExternalGitBlobRef } from "@cjhyy/code-shell-core";
 import type { FileVersionResult } from "../shared/file-version.js";
+import type { OpenPathResult } from "../shared/open-path.js";
 import type { SessionWorkspace } from "@cjhyy/code-shell-core";
 import type {
   IndependentFindingRecheck,
@@ -59,6 +60,8 @@ export interface LocalFilePreview extends FileContent {
   imageDataUrl?: string;
   /** Only with `{ html: true }`: the rendered preview origin for an .html file. */
   htmlPreviewUrl?: string;
+  /** The page is not in a trusted project: it runs in the offline partition. */
+  htmlPreviewOffline?: true;
 }
 
 export interface LocalProjectRoot {
@@ -171,7 +174,7 @@ export interface ProjectAuthorityApi {
     }>;
     setPrimary(projectId: string, rootId: string): Promise<LocalProject>;
     revealRoot(projectId: string, rootId: string): Promise<void>;
-    openRoot(projectId: string, rootId: string): Promise<string>;
+    openRoot(projectId: string, rootId: string): Promise<OpenPathResult>;
     rename(projectId: string, name: string): Promise<LocalProject>;
     setPinned(projectId: string, pinned: boolean): Promise<LocalProject>;
     remove(projectId: string): Promise<void>;
@@ -214,7 +217,11 @@ export interface ProjectAuthorityApi {
   /**
    * Read one explicitly opened file without granting access to its directory.
    * `{ html: true }` instead mints `htmlPreviewUrl`: a sandboxed origin that
-   * renders that .html page with the files in its own directory.
+   * renders that .html page with the files in its own directory. `allowNetwork`
+   * lets that one preview use the network when it otherwise could not.
    */
-  readLocalFilePreview(absPath: string, options?: { html?: boolean }): Promise<LocalFilePreview>;
+  readLocalFilePreview(
+    absPath: string,
+    options?: { html?: boolean; allowNetwork?: boolean },
+  ): Promise<LocalFilePreview>;
 }
