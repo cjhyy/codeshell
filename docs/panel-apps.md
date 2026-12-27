@@ -79,6 +79,13 @@ retained snapshot must still verify. A missing version or entry is an error.
 Worktrees use the owning project's binding and keep the selected working
 directory for operations. No model or chat Session is needed.
 
+The launcher's **Terminal startup** selector and the terminal share one
+preference per local directory. Choose an installed version and select
+**Save**, or choose **Chat (default)** to turn it off. Desktop checks the
+registered directory, trust, binding and package bytes. Saving a preference
+does not run the console. Conflicting changes from other windows or the CLI
+require a refresh. The CLI checks the selection again on launch.
+
 To make a console the starting screen for this directory, run
 `code-shell panel startup <app-id>`. Check with `code-shell panel startup`,
 or reset it with `code-shell panel startup --off`. This opt-in applies to one

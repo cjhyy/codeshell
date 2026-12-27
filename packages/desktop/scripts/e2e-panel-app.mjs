@@ -8,6 +8,7 @@
  * also proves Panel App updates do not own plugin automation content.
  */
 /* global document, window */
+import { execFileSync } from "node:child_process";
 import { mkdir, writeFile, realpath } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -317,6 +318,17 @@ try {
   });
   await consoleButton.click();
   await win.getByText(/无法获取命令|Command unavailable/).waitFor({ state: "visible" });
+  assert(
+    await win.evaluate(
+      async (cwd) =>
+        window.codeshell.panelConsolePreference(cwd).then(
+          () => false,
+          () => true,
+        ),
+      projectDir,
+    ),
+    "a view-only window read terminal preferences",
+  );
   assert(first.agent?.tools[0]?.name === "echo_marker", "Panel App Agent tools were not listed");
   assert(
     first.agent?.skills[0] === "agent/skills/panel-e2e/SKILL.md",
@@ -657,6 +669,51 @@ try {
     );
   });
   assert((await direct.count()) === 1, "direct startup duplicated the panel");
+  await win.locator('[data-panel-action="new-tab"]').click();
+  const launcher = win.locator("[data-panel-launcher]");
+  await launcher.locator("[data-panel-startup-settings]").click();
+  const terminal = launcher.getByRole("combobox");
+  await terminal.click();
+  await win.getByRole("option", { name: /E2E Panel App/ }).click();
+  const readPreference = () =>
+    win.evaluate((cwd) => window.codeshell.panelConsolePreference(cwd), projectDir);
+  assert(!(await readPreference()).selection, "selecting an item saved without confirmation");
+  await launcher.getByRole("button", { name: /^(保存|Save)$/ }).click();
+  await launcher.getByText(/已保存，下次|Saved for the next/).waitFor();
+  const saved = await readPreference();
+  assert(
+    saved.selection?.appId === "panel-e2e" && saved.selection.current,
+    "terminal choice was not saved",
+  );
+  // Optional cross-client smoke when the standalone CLI build is available.
+  if (process.env.CODESHELL_PANEL_E2E_CLI === "1") {
+    const startup = (option) =>
+      execFileSync(
+        process.execPath,
+        [resolve(appDir, "../../dist/cli.js"), "panel", "startup", option],
+        {
+          cwd: projectDir,
+          encoding: "utf8",
+          timeout: 30000,
+          env: {
+            HOME: home,
+            USERPROFILE: home,
+            PATH: process.env.PATH,
+            CODE_SHELL_HOME: isolated.codeShellHome,
+            CODE_SHELL_DISABLE_UPDATE_CHECK: "1",
+          },
+        },
+      );
+    const status = JSON.parse(startup("--json"));
+    assert(
+      status.state === "ready" && status.appId === "panel-e2e",
+      "CLI missed the Desktop selection",
+    );
+    startup("--off");
+    await launcher.getByRole("button", { name: /刷新终端启动页|Refresh terminal startup/ }).click();
+    await terminal.getByText(/普通聊天|Chat \(default\)/).waitFor();
+    assert(!(await readPreference()).selection, "CLI reset did not reach Desktop");
+  }
   console.log("Panel App Electron E2E: passed");
 } catch (error) {
   console.error(

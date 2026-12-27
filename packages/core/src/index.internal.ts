@@ -194,12 +194,7 @@ export {
 } from "./utils/exec.js";
 export { gte } from "./utils/semver.js";
 export { lock, lockSync, unlock, check } from "./utils/lockfile.js";
-export {
-  acquireFileLock,
-  acquireLockOnPath,
-  mutateJsonFile,
-  readBoundedJsonFile,
-} from "./utils/file-mutex.js";
+export { acquireFileLock, acquireLockOnPath, mutateJsonFile } from "./utils/file-mutex.js";
 export { acquireWorkspaceWriteLock } from "./utils/workspace-write-lock.js";
 export { logForDebugging } from "./utils/debug.js";
 export {
@@ -685,6 +680,13 @@ export {
 } from "./plugins/pluginHookIntegrity.js";
 
 export { inspectRuntimePanelApp } from "./panel-apps/installer.js";
+export {
+  panelStartupApproval,
+  panelWorkspaceIdentity,
+  readPanelStartup,
+  writePanelStartup,
+  type PanelStartupSelection,
+} from "./panel-apps/console-startup.js";
 
 export {
   historyBlockIndex,

@@ -114,6 +114,7 @@ export interface PanelEntry {
   readonly startup?: {
     version: string;
     revision: string;
+    packageDigest?: string;
     hasConsole: boolean;
     services: string[];
   };
@@ -428,6 +429,7 @@ export function replacePanelApps(
           startup: {
             version: descriptor.version,
             revision: descriptor.revision,
+            packageDigest: descriptor.packageDigest,
             hasConsole: descriptor.hasConsole === true,
             services: Object.keys(descriptor.backgroundServices ?? {}),
           },

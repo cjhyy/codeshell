@@ -100,6 +100,7 @@ import type {
   PanelServiceChange,
   PanelServiceTarget,
   PanelStartupTarget,
+  PanelConsolePreferenceChange,
 } from "../shared/panel-apps";
 import type { GoalConfig, RunResult } from "@cjhyy/code-shell-core";
 import type {
@@ -1135,6 +1136,8 @@ contextBridge.exposeInMainWorld("codeshell", {
   getPanelAppBindings: (cwd: string) => ipcRenderer.invoke("panel-apps:bindings", cwd),
   panelConsoleCommand: (target: PanelStartupTarget) =>
     ipcRenderer.invoke("panel-apps:consoleCommand", target),
+  panelConsolePreference: (cwd: string, change?: PanelConsolePreferenceChange) =>
+    ipcRenderer.invoke("panel-apps:consolePreference", cwd, change),
   panelServiceStatus: (target: PanelServiceTarget, change?: PanelServiceChange) =>
     ipcRenderer.invoke("panel-apps:serviceStatus", target, change),
   getPanelAppBindingsForProjects: (projectPaths: string[]) =>

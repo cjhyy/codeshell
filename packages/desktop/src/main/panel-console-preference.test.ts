@@ -1,0 +1,122 @@
+import { expect, test } from "bun:test";
+import { mkdir, mkdtemp, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { installReviewedLocalPanelApp, previewLocalPanelApp } from "@cjhyy/code-shell-core";
+import { readPanelStartup, writePanelStartup } from "@cjhyy/code-shell-core/internal";
+import { panelConsolePreference } from "./panel-console-preference";
+
+test("only the approved project version can become a terminal default, with no command execution", async () => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), "desktop-panel-pref-")));
+  const originalHome = process.env.HOME;
+  const originalState = process.env.CODE_SHELL_HOME;
+  process.env.HOME = home;
+  process.env.CODE_SHELL_HOME = join(home, ".code-shell");
+  try {
+    const cwd = join(home, "workspace");
+    const source = join(home, "source");
+    const appId = "local-panel";
+    await mkdir(cwd);
+    await mkdir(join(source, ".codeshell-panel"), { recursive: true });
+    await mkdir(join(source, "app/tools"), { recursive: true });
+    await writeFile(join(source, "app/index.html"), "example");
+    await writeFile(join(source, "app/tools/console.mjs"), 'throw Error("must not execute")');
+    async function install(version: string) {
+      const input = { kind: "dir" as const, path: source };
+      await writeFile(
+        join(source, ".codeshell-panel/panel.json"),
+        JSON.stringify({
+          schemaVersion: 1,
+          id: appId,
+          version,
+          title: { default: "Example" },
+          entry: "app/index.html",
+          permissions: [],
+          icon: "panel",
+          placement: "right-dock",
+          singleton: true,
+        }),
+      );
+      const preview = await previewLocalPanelApp(input);
+      const app = await installReviewedLocalPanelApp(
+        input,
+        preview.reviewToken,
+        new Date().toISOString(),
+        { overwrite: true },
+      );
+      return { appId, packageDigest: app.packageDigest! };
+    }
+    let bound = true;
+    let trust = true;
+    let host = true;
+    let beforeRead: (() => void) | undefined;
+    const authority = {
+      assertHost() {
+        if (!host) throw Error("host");
+      },
+      registered: async (path: string) => {
+        if (path !== cwd) throw Error("unregistered");
+        beforeRead?.();
+        return path;
+      },
+      trusted: () => trust,
+      bound: (_root: string, id: string) => bound && id === appId,
+    };
+    const read = () => panelConsolePreference(cwd, undefined, authority);
+    const save = (
+      expectedRevision: string,
+      selection: { appId: string; packageDigest: string } | null,
+    ) => panelConsolePreference(cwd, { expectedRevision, selection }, authority);
+    const first = await install("1.0.0");
+    const off = await read();
+    expect(off.selection).toBeNull();
+    host = false;
+    await expect(read()).rejects.toThrow("host");
+    host = true;
+    await expect(panelConsolePreference(home, undefined, authority)).rejects.toThrow(
+      "unregistered",
+    );
+    trust = false;
+    await expect(save(off.revision, first)).rejects.toThrow("UNAUTHORIZED");
+    trust = true;
+    bound = false;
+    await expect(save(off.revision, first)).rejects.toThrow("UNAUTHORIZED");
+    bound = true;
+    await expect(save(off.revision, { appId, packageDigest: "0".repeat(64) })).rejects.toThrow(
+      "PACKAGE_CHANGED",
+    );
+    expect(readPanelStartup(cwd)).toBeUndefined();
+    const active = await save(off.revision, first);
+    expect(active.selection).toEqual({ appId, version: "1.0.0", current: true });
+    expect(await read()).toEqual(active);
+    expect(readPanelStartup(cwd)).toMatchObject({ appId, version: "1.0.0" });
+    await expect(save(off.revision, null)).rejects.toThrow("CONFLICT");
+    const second = await install("2.0.0");
+    expect((await read()).selection?.current).toBe(false);
+    await expect(save(active.revision, first)).rejects.toThrow("PACKAGE_CHANGED");
+    const updated = await save(active.revision, second);
+    expect(updated.selection).toEqual({ appId, version: "2.0.0", current: true });
+    // Another terminal clears the preference during the in-flight package read.
+    let reads = 0;
+    beforeRead = () => {
+      if (++reads === 2) writePanelStartup(cwd, null);
+    };
+    await expect(save(updated.revision, second)).rejects.toThrow("CONFLICT");
+    expect(readPanelStartup(cwd)).toBeUndefined();
+    beforeRead = undefined;
+    await save(off.revision, second);
+    await rename(cwd, cwd + "-old");
+    await mkdir(cwd);
+    const replaced = await read();
+    expect(replaced.selection?.current).toBe(false);
+    await expect(save(updated.revision, second)).rejects.toThrow("CONFLICT");
+    bound = false;
+    expect((await save(replaced.revision, null)).selection).toBeNull();
+  } finally {
+    if (originalHome === undefined) delete process.env.HOME;
+    else process.env.HOME = originalHome;
+    if (originalState === undefined) delete process.env.CODE_SHELL_HOME;
+    else process.env.CODE_SHELL_HOME = originalState;
+    await rm(home, { recursive: true, force: true });
+  }
+});

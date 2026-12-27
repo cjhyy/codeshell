@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { realpath, stat } from "node:fs/promises";
+import { realpath } from "node:fs/promises";
 import { Command } from "commander";
 import {
   assertSafePanelAppId,
@@ -12,10 +12,11 @@ import {
 } from "@cjhyy/code-shell-core";
 import {
   panelStartupApproval,
+  panelWorkspaceIdentity,
   readPanelStartup,
   writePanelStartup,
   type PanelStartupSelection,
-} from "./panel-startup.js";
+} from "@cjhyy/code-shell-core/internal";
 
 function policyFor(root: string) {
   const settings = new SettingsManager(root, "full");
@@ -28,9 +29,7 @@ function policyFor(root: string) {
 async function catalog(directory: string, id?: string) {
   if (id !== undefined) assertSafePanelAppId(id);
   const workspace = await realpath(directory);
-  const directoryInfo = await stat(workspace, { bigint: true });
-  if (!directoryInfo.isDirectory()) throw new Error("Select a project directory.");
-  const identity = [directoryInfo.dev, directoryInfo.ino].join(":");
+  const identity = await panelWorkspaceIdentity(workspace);
   const root = resolvePanelAppBindingProjectPath(workspace);
   const { apps } = await inspectProjectPanelApps(root, id);
   const policy = policyFor(root);

@@ -105,6 +105,8 @@ import type {
   PanelAppWindowTarget,
   PanelServiceTarget,
   PanelStartupTarget,
+  PanelConsolePreferenceChange,
+  PanelConsolePreference,
   PanelServiceChange,
   PanelServiceStatus,
   PreparedPanelApp,
@@ -1840,6 +1842,10 @@ export interface CodeshellApi
   panelConsoleCommand?(
     target: PanelStartupTarget,
   ): Promise<{ command: string; shell: "powershell" | "posix" }>;
+  panelConsolePreference?(
+    cwd: string,
+    change?: PanelConsolePreferenceChange,
+  ): Promise<PanelConsolePreference>;
   panelServiceStatus?(
     target: PanelServiceTarget,
     change?: PanelServiceChange,

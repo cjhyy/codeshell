@@ -34,6 +34,14 @@ export interface PanelStartupTarget {
   appId: string;
   revision: string;
 }
+export interface PanelConsolePreference {
+  revision: string;
+  selection: { appId: string; version: string; current: boolean } | null;
+}
+export interface PanelConsolePreferenceChange {
+  expectedRevision: string;
+  selection: { appId: string; packageDigest: string } | null;
+}
 export interface PanelServiceTarget extends PanelStartupTarget {
   name: string;
 }

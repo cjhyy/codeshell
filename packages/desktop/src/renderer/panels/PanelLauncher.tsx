@@ -7,6 +7,7 @@ import { panelEntryTitle, type PanelEntry } from "./PanelRegistry";
 import { usePanelCatalogState } from "./PanelCatalogContext";
 import { PanelStartupToggle } from "./PanelStartupToggle";
 import { PanelStartupSettings } from "./PanelStartupSettings";
+import { PanelConsoleDefault } from "./PanelConsoleDefault";
 
 interface Props {
   projectPath?: string | null;
@@ -84,6 +85,21 @@ export function PanelLauncher({
       (entry.owner.kind === "panel-app" && entry.owner.appId.toLocaleLowerCase().includes(search)),
   );
   const tools = filtered.filter(({ entry }) => entry.owner.kind !== "panel-app");
+  const consoles = managing
+    ? available.flatMap(({ entry, title }) => {
+        const startup = entry.startup;
+        if (entry.owner.kind !== "panel-app" || !startup?.hasConsole || !startup.packageDigest)
+          return [];
+        return [
+          {
+            appId: entry.owner.appId,
+            title,
+            version: startup.version,
+            packageDigest: startup.packageDigest,
+          },
+        ];
+      })
+    : [];
   const panels = filtered.filter(({ entry }) => entry.owner.kind === "panel-app");
   const singleMatch = !managing && search && filtered.length === 1 ? filtered[0] : undefined;
 
@@ -269,6 +285,16 @@ export function PanelLauncher({
               <bdi className="mb-4 mt-1 block break-words text-xs text-muted-foreground [overflow-wrap:anywhere]">
                 {projectPath}
               </bdi>
+              {active && (
+                <PanelConsoleDefault
+                  key={JSON.stringify([
+                    projectPath,
+                    consoles.map((item) => [item.appId, item.packageDigest]),
+                  ])}
+                  projectPath={projectPath}
+                  choices={consoles}
+                />
+              )}
               <div className="space-y-3">
                 {active &&
                   panels.map(({ entry, title }) => {

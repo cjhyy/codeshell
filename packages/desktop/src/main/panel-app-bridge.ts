@@ -65,6 +65,7 @@ import {
 } from "@cjhyy/code-shell-server/panels";
 import { installedPanelAppRevision } from "./panel-apps-service.js";
 import { panelConsoleCommand } from "./panel-console-command.js";
+import { panelConsolePreference } from "./panel-console-preference.js";
 import { requireRendererProjectPath } from "./renderer-project-path.js";
 import type { PanelAppInspectionCache } from "./panel-app-inspection-cache.js";
 import {
@@ -104,6 +105,7 @@ import {
   type PanelAppPermission,
   type PanelServiceTarget,
   type PanelStartupTarget,
+  type PanelConsolePreferenceChange,
   type PanelServiceChange,
   type PanelServiceStatus,
   type PanelAppWindowTarget,
@@ -339,9 +341,21 @@ export class PanelAppBridge {
 
   registerIpc(): void {
     ipcMain.handle("panel-apps:consoleCommand", async (event, target: PanelStartupTarget) => {
-      const { installed, projectPath } = await this.panelStartupPackage(event.sender, target);
-      return panelConsoleCommand(installed.installPath, projectPath);
+      const { installed, workspace } = await this.panelStartupPackage(event.sender, target);
+      if (!this.options.isWorkspaceTrusted(workspace))
+        throw new Error("SERVICE_PROJECT_UNAUTHORIZED");
+      return panelConsoleCommand(installed.installPath, workspace);
     });
+    ipcMain.handle(
+      "panel-apps:consolePreference",
+      (event, cwd: string, change?: PanelConsolePreferenceChange) =>
+        panelConsolePreference(cwd, change, {
+          assertHost: () => this.assertTrustedHost(event.sender),
+          trusted: (root) => this.options.isWorkspaceTrusted(root),
+          bound: (root, id) => this.options.isPanelAppBound(root, id),
+          registered: requireRendererProjectPath,
+        }),
+    );
     ipcMain.handle(
       "panel-apps:serviceStatus",
       (event, target: PanelServiceTarget, change?: PanelServiceChange) =>
@@ -1511,9 +1525,8 @@ export class PanelAppBridge {
       target.revision.length > 128
     )
       throw new Error("SERVICE_INVALID_REQUEST");
-    const projectPath = resolvePanelAppBindingProjectPath(
-      await requireRendererProjectPath(target.projectPath),
-    );
+    const workspace = await requireRendererProjectPath(target.projectPath);
+    const projectPath = resolvePanelAppBindingProjectPath(workspace);
     const { appId, revision } = target;
     const authorize = () => {
       this.assertTrustedHost(sender);
@@ -1528,7 +1541,7 @@ export class PanelAppBridge {
     if (!installed || installedPanelAppRevision(installed) !== revision)
       throw new Error("SERVICE_PACKAGE_CHANGED");
     authorize();
-    return { installed, projectPath, authorize };
+    return { installed, projectPath, workspace, authorize };
   }
 
   private async panelServiceStatus(

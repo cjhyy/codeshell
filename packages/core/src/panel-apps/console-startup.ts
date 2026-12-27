@@ -1,8 +1,10 @@
 import { createHash } from "node:crypto";
 import { lstatSync, mkdirSync } from "node:fs";
+import { stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { assertSafePanelAppId, codeShellHome } from "@cjhyy/code-shell-core";
-import { mutateJsonFile, readBoundedJsonFile } from "@cjhyy/code-shell-core/internal";
+import { assertSafePanelAppId } from "./paths.js";
+import { codeShellHome } from "../utils/paths.js";
+import { mutateJsonFile, readBoundedJsonFile } from "../utils/file-mutex.js";
 
 /** No shell source, arguments or project-supplied executable paths are persisted. */
 export interface PanelStartupSelection {
@@ -12,6 +14,12 @@ export interface PanelStartupSelection {
 }
 
 const limit = 2048;
+
+export async function panelWorkspaceIdentity(workspace: string) {
+  const info = await stat(workspace, { bigint: true });
+  if (!info.isDirectory()) throw new Error("Select a project directory.");
+  return [info.dev, info.ino].join(":");
+}
 
 function preferenceFile(workspace: string) {
   const name = createHash("sha256").update(workspace).digest("hex");
@@ -36,7 +44,10 @@ export function readPanelStartup(workspace: string): PanelStartupSelection | und
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
     throw error;
   }
-  const raw = readBoundedJsonFile(file, limit);
+  return parseSelection(readBoundedJsonFile(file, limit));
+}
+
+function parseSelection(raw?: string): PanelStartupSelection | undefined {
   if (raw === undefined) return;
   const value = JSON.parse(raw);
   if (value === null) return;
@@ -53,16 +64,25 @@ export function readPanelStartup(workspace: string): PanelStartupSelection | und
   return { appId: value.appId, version: value.version, approval: value.approval };
 }
 
-export function writePanelStartup(workspace: string, selection: PanelStartupSelection | null) {
+export function writePanelStartup(
+  workspace: string,
+  selection: PanelStartupSelection | null,
+  expected?: PanelStartupSelection | null,
+) {
   const file = preferenceFile(workspace);
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
   checkOwner(dirname(file), true);
   mutateJsonFile(file, {
     maxBytes: limit,
     mode: 0o600,
-    parse: () => null as PanelStartupSelection | null,
+    parse: (raw) => (expected === undefined ? null : (parseSelection(raw) ?? null)),
     serialize: (value) => JSON.stringify(value && { format: 1, ...value }) + "\n",
-    mutation: () => ({ value: selection }),
+    mutation: (current) => {
+      if (expected !== undefined && JSON.stringify(current) !== JSON.stringify(expected))
+        throw new Error("PANEL_STARTUP_CONFLICT");
+      if (selection) parseSelection(JSON.stringify({ format: 1, ...selection }));
+      return { value: selection };
+    },
   });
 }
 

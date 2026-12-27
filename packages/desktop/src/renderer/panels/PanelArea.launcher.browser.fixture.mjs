@@ -32,6 +32,15 @@ const source = `
   const outputListeners=new Set();
   window.ptyStarts=[];window.ptyWrites=[];
   window.codeshell={windowToken:"fixture",
+    panelConsolePreference:async (cwd,change)=>{
+      if(change){
+        window.prefWrites.push({cwd,change});
+        if(change.expectedRevision!==window.pref.revision)throw new Error("PANEL_STARTUP_CONFLICT");
+        window.pref={revision:change.selection?'on':'off',selection:change.selection?
+          {appId:change.selection.appId,version:'1.2.3',current:true}:null};
+      }
+      return window.pref;
+    },
     panelConsoleCommand:async target=>{
       window.consoleTargets.push(target);
       throw new Error('fixture: unavailable');
@@ -68,11 +77,12 @@ const source = `
   const root=createRoot(document.getElementById('root'));let generation=0;let dispose=[];
   window.renderFixture=props=>{
     window.consoleTargets=[];window.serviceTargets=[];window.desired='off';
+    window.prefWrites=[];window.pref={revision:'off',selection:null};
     flushSync(()=>root.render(null));for(const remove of dispose)remove();dispose=[];
     window.mounts=[];window.unmounts=[];window.openRequests=[];window.finishSourceReady=undefined;saveUILanguage(props.lang);document.documentElement.classList.toggle('dark',props.mode==='dark');
     window.labels={notes:props.lang==='zh'?'项目笔记':'Project notes',clear:translate(props.lang,'panels.launcher.clearSearch')};
     const register=(key,title,owner,singleton=true,internalOnly=false,icon=PanelsTopLeft)=>dispose.push(PANEL_REGISTRY.register({key,title:{kind:'literal',value:title},owner,icon,
-      startup:owner.kind==='panel-app'?{version:"1.2.3",revision:key+'-rev',hasConsole:key===APP,services:key===APP?["feed"]:[]}:undefined,
+      startup:owner.kind==='panel-app'?{version:"1.2.3",revision:key+'-rev',packageDigest:'a'.repeat(64),hasConsole:key===APP,services:key===APP?["feed"]:[]}:undefined,
       order:900+dispose.length,singleton,internalOnly,enabled:()=>true,render:context=><RetainedPanel context={context} app={owner.kind==='panel-app'} manualReady={props.manualReady}/>}));
     register(SINGLE,window.labels.notes,{kind:'builtin'},true,false,NotebookPen);
     if(!props.noApps){
@@ -479,6 +489,34 @@ try {
           assert.deepEqual(await page.evaluate(() => window.serviceTargets), []);
           const settings = launcher.locator("[data-panel-startup-settings]");
           await settings.click();
+          const terminal = launcher.getByRole("combobox");
+          const save = launcher.getByRole("button", { name: /^(保存|Save)$/ });
+          await terminal.click();
+          await page.getByRole("option", { name: /fixture-data/ }).click();
+          assert.deepEqual(await page.evaluate(() => window.prefWrites), []);
+          await save.click();
+          await launcher.getByText(/已保存，下次|Saved for the next/).waitFor();
+          assert.deepEqual(await page.evaluate(() => window.prefWrites), [
+            {
+              cwd: "/fixture/local",
+              change: {
+                expectedRevision: "off",
+                selection: { appId: "fixture-data", packageDigest: "a".repeat(64) },
+              },
+            },
+          ]);
+          await terminal.click();
+          await page.getByRole("option", { name: /普通聊天|Chat \(default\)/ }).click();
+          await page.evaluate(() => {
+            window.pref = { revision: "other", selection: null };
+            window.dispatchEvent(new window.Event("focus"));
+          });
+          await launcher.getByRole("alert").waitFor();
+          assert.equal(await save.isDisabled(), true);
+          assert.equal(await page.evaluate(() => window.prefWrites.length), 1);
+          await launcher
+            .getByRole("button", { name: /刷新终端启动页|Refresh terminal startup/ })
+            .click();
           await search.fill("fixture-data");
           await search.press("Enter");
           await settle();
