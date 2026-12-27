@@ -9,6 +9,7 @@ import { describe, expect, test } from "bun:test";
 import { parseFrontmatter, quoteProblematicValues } from "./frontmatter.js";
 import { extractJSON } from "./json.js";
 import { validateSkillMarkdown } from "../skills/management.js";
+import { parseAgentDefinition } from "../agent/agent-definition.js";
 import { normalizePluginName } from "../plugins/installer/installFromArchive.js";
 import { applyParams } from "../model-catalog/params.js";
 
@@ -42,6 +43,18 @@ describe("crafted third-party text stays linear", () => {
     ).toBeLessThan(1_000);
   });
 
+  test("a header of many keys in a skill or an agent definition", () => {
+    const keys = Array.from({ length: 40_000 }, (_, index) => `k${index}: 1`).join("\n");
+    const content = `---\nname: demo\ndescription: demo\n${keys}\n---\nBody`;
+    expect(elapsed(() => parseFrontmatter(content))).toBeLessThan(1_000);
+    expect(
+      elapsed(() => expect(() => validateSkillMarkdown(content)).toThrow("64 KiB")),
+    ).toBeLessThan(1_000);
+    expect(
+      elapsed(() => expect(() => parseAgentDefinition(content, "demo.md")).toThrow("demo.md")),
+    ).toBeLessThan(1_000);
+  });
+
   test("a plugin name made of separators", () => {
     const raw = "x" + ".".repeat(200_000) + "x";
     expect(elapsed(() => normalizePluginName(raw))).toBeLessThan(1_000);
@@ -64,6 +77,17 @@ describe("behaviour the hardening keeps", () => {
       frontmatter: { name: "demo" },
       body: "Body",
     });
+  });
+
+  test("a long header that a skill could really have", () => {
+    const description = "word ".repeat(10_000).trim();
+    const content = `---\nname: demo\ndescription: ${description}\n---\nBody`;
+    expect(parseFrontmatter(content)).toEqual({
+      frontmatter: { name: "demo", description },
+      body: "Body",
+    });
+    expect(validateSkillMarkdown(content)).toBe(content);
+    expect(parseAgentDefinition(content, "demo.md")).toMatchObject({ description });
   });
 
   test("a value with a colon is still quoted for YAML", () => {

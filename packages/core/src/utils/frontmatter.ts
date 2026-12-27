@@ -13,6 +13,12 @@ export const FRONTMATTER_REGEX = /^---[ \t]*\r?\n([\s\S]*?)---\s*\n?/;
 
 const YAML_SPECIAL_CHARS = /[{}[\]*&#!|>%@`]|: /;
 
+/** Largest SKILL.md that is loaded, installed or edited. */
+export const MAX_SKILL_MARKDOWN_BYTES = 2 * 1024 * 1024;
+
+/** YAML compares each key with every earlier one, so longer headers are not parsed. */
+export const MAX_FRONTMATTER_CHARS = 64 * 1024;
+
 export interface ParsedFrontmatter {
   frontmatter: Record<string, unknown>;
   body: string;
@@ -25,6 +31,7 @@ export function parseFrontmatter(raw: string): ParsedFrontmatter {
   }
   const text = match[1] ?? "";
   const body = raw.slice(match[0].length);
+  if (text.length > MAX_FRONTMATTER_CHARS) return { frontmatter: {}, body };
 
   let parsed: unknown;
   try {

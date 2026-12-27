@@ -17,6 +17,7 @@ breaking.
 ### Changed
 
 - Desktop, paired phones and Hub share a persistent queue for each work session. You can see pending messages after reconnecting. Messages with an unknown outcome stay on hold until you check them.
+- Links among a project's skills may lead only to Markdown in that project, in your own skill folders, or in the skill folders of a directory above it. Other links are left out, and so are skill files over 2 MB; the log says which and why. Links in your own skill folders may still lead anywhere.
 - Desktop, phone and Hub submit messages the same way. A message is confirmed as soon as the session accepts it, and messages to one session arrive in the order they were sent.
 
 ### Fixed
