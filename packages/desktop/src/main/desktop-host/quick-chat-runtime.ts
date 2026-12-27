@@ -36,7 +36,10 @@ type Options = {
 
 /** The native adapter is the only layer that interprets the desktop runtime
  * binding. Neither availability nor settings depend on a models request. */
-export function desktopQuickChats(options: Options): QuickChatEndpoints {
+export function desktopQuickChats(options: Options): QuickChatEndpoints & {
+  /** What a turn the chat starts itself is admitted by: its main chat, as for its user's. */
+  settingsRequest(sessionId: string): Promise<RunAdmissionRequest | undefined>;
+} {
   const { root, snapshotUrl, storage, creation, admissions } = options;
   const sessions = new SessionManager(root);
   const store = quickChatStorage(storage);
@@ -83,6 +86,10 @@ export function desktopQuickChats(options: Options): QuickChatEndpoints {
   });
   return {
     service,
+    async settingsRequest(sessionId) {
+      const open = await service.parentOf(sessionId);
+      return open && request(open.parent, open.access);
+    },
     async dispatch(context, { grant, target, signal }, params) {
       const { access, ref } = grant;
       const { parent, sessionId } = target;

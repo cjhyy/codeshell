@@ -142,8 +142,20 @@ async function setup(draft = false) {
       });
     return { sessionId, send, target, view };
   };
-  return { f, parentId, state, calls, runs, desktop, start, files, root, server, methods, phone, mobile, bind };
+  return { f, parentId, state, calls, runs, desktop, start, files, root, server, methods, phone, mobile, bind, quickChat };
 }
+
+test("the settings of a quick chat are asked from its main chat while somebody has it open", async () => {
+  const { f, parentId, desktop, start, quickChat } = await setup();
+  const { sessionId, view } = await start();
+  expect(await quickChat.settingsRequest(sessionId)).toEqual({
+    sessionId: parentId, version: 3, requested: {},
+  });
+  expect(await quickChat.settingsRequest(parentId)).toBeUndefined();
+  const { ref, viewId } = view;
+  result(await desktop("session-v2/sessions/closeQuickChat", { ...f.scope, ref, viewId }));
+  expect(await quickChat.settingsRequest(sessionId)).toBeUndefined();
+});
 
 test("a replacement Host retires interrupted children once and keeps published views reattachable", async () => {
   const { f, calls, bind, start, root } = await setup();
@@ -180,7 +192,7 @@ test("a replacement Host retires interrupted children once and keeps published v
 });
 
 test("Quick Chat follows only the proven draft's current choices and refuses external models", async () => {
-  const { f, desktop, parentId, runs, root } = await setup(true);
+  const { f, desktop, parentId, runs, root, quickChat } = await setup(true);
   const prepare = "session-v2/sessions/prepareDraft";
   const scope = { ...f.scope, sessionId: parentId };
   const proof = sessionV3[prepare].result.parse(result(await desktop(prepare, scope)));
@@ -223,6 +235,9 @@ test("Quick Chat follows only the proven draft's current choices and refuses ext
     }
     expect(result(reply)).toMatchObject({ receipt: { status: "accepted" } });
     expect(runs.at(-1)).toMatchObject({ settings: { model, permissionMode: "plan" } });
+    expect(await quickChat.settingsRequest(sessionId)).toMatchObject({
+      sessionId: parentId, requested: { model, permission: "plan" }, created: { mainRoot: f.main },
+    });
   }
   expect(runs).toHaveLength(2);
   expect(existsSync(join(root, parentId))).toBe(false);

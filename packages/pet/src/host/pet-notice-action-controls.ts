@@ -195,7 +195,16 @@ export function createNoticeActionControls(deps: NoticeActionControlsDeps): Noti
         // It sends its own resume message: a new run, with fresh counters.
         return (await external.updateGoal(sessionId, { paused: false, ...cas })).updated === true;
       }
-      // Core schedules the resume turn itself.
+      // Core schedules the resume turn itself, after it has answered. A Host that
+      // refuses that turn is asked first, so whoever resumes the Goal hears why.
+      const refused = (error: unknown) =>
+        Object.assign(error instanceof Error ? error : new Error(String(error)), {
+          uncertain: false,
+        });
+      const settings = await deps.ownerRunFields(sessionId, fromOwner).catch((error) => {
+        throw refused(error);
+      });
+      if (settings.planMode === true) throw refused("计划模式下不能继续目标，请先切换权限模式。");
       const result = (await request("agent/goalUpdate", {
         sessionId,
         paused: false,
