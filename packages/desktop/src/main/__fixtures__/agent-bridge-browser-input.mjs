@@ -16,10 +16,9 @@ import { installNativeBridgeServices } from "./native-bridge-services.mjs";
 
 installFixtureNetworkGuard();
 assert.ok(process.env.CODE_SHELL_TEST_HOME);
-let dispatchBrowserAction;
 installNativeBridgeServices({
   stubCredentials: true,
-  dispatchBrowserAction: (...args) => dispatchBrowserAction(...args),
+  dispatchBrowserAction: (...args) => dispatch.dispatchInteractiveBrowserRuntimeAction(...args),
 });
 const { AgentServer, BUILTIN_TOOLS, ChatSessionManager, ToolRegistry, createInProcessTransport } =
   await import("@cjhyy/code-shell-core");
@@ -79,7 +78,6 @@ installBrowserInputControl(control);
 
 // ── A conversation: the worker process, reached through an in-memory port ──
 const dispatch = await import("../browser-runtime/dispatch.js");
-dispatchBrowserAction = dispatch.dispatchInteractiveBrowserRuntimeAction;
 const { AgentBridge } = await import("../agent-bridge.js");
 const { DesktopHostWorkerClient } = await import("../desktop-host/main-worker.js");
 const forwarded = [];
