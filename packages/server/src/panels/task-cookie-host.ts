@@ -21,8 +21,12 @@ export class PanelTaskCookieHost {
   constructor(private readonly options: Omit<PanelTaskCookieOptions, "revisionKey">) {
     this.storage = new ToolJobStorage(options.rootDirectory);
   }
+  /** A failed open is not remembered: the next use tries again. */
   private ready(): Promise<PanelTaskCookieService> {
-    return (this.initializing ??= this.open());
+    return (this.initializing ??= this.open().catch((error) => {
+      this.initializing = undefined;
+      throw error;
+    }));
   }
   private async open() {
     await this.storage.initialize();
@@ -85,7 +89,7 @@ export class PanelTaskCookieHost {
         },
       });
     } catch (error) {
-      await this.storage.close();
+      await this.storage.close().catch(() => {});
       throw error;
     }
   }
