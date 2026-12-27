@@ -6,12 +6,7 @@ import { McpOAuthService } from "./mcp-oauth-service.js";
 import { listMergedMcpServers } from "./mcp-config-view.js";
 import type { InstallFromGithubInput } from "./github-skill-service.js";
 import { GithubSkillReviewStore } from "./github-skill-review.js";
-import {
-  mcpProbeDigest,
-  probeMcpServer,
-  probeMcpServers,
-  type McpServerConfig,
-} from "./mcp-probe-service.js";
+import { mcpProbeDigest, probeMcpServer, type McpServerConfig } from "./mcp-probe-service.js";
 import { type RendererConfigurationTarget } from "./renderer-configuration-authority.js";
 import {
   rendererOptionalConfigurationCwd,
@@ -168,8 +163,7 @@ export function registerSkillsMcpIpc(deps: SkillsMcpIpcDeps) {
         (x): x is McpServerConfig =>
           !!x && typeof x === "object" && typeof (x as McpServerConfig).name === "string",
       );
-      if (scope !== undefined && scope !== "user" && scope !== "project")
-        throw new Error("Invalid MCP settings scope");
+      if (scope !== "user" && scope !== "project") throw new Error("Invalid MCP settings scope");
       const cwd = await rendererOptionalConfigurationCwd(target ?? null, resolveNoRepoCwd());
       signal.throwIfAborted();
       const nativeOptions = () => ({
@@ -178,7 +172,6 @@ export function registerSkillsMcpIpc(deps: SkillsMcpIpcDeps) {
         signal,
         oauthService: getMcpOAuthService(),
       });
-      if (scope === undefined) return probeMcpServers(configs, nativeOptions());
       const checked = await host.callBusiness(
         "mcp/probeConfigured",
         {

@@ -2,12 +2,22 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { setProjectTrustResolver } from "@cjhyy/code-shell-core/internal";
 import { setTestHome } from "../../../../../tests/helpers/test-home.js";
+import { setCapabilityOverride } from "../capabilities-service.js";
 import { __resetProjectStoreForTest, getProjectStore } from "../project-store.js";
+import { bind, catalogSave } from "../sources-service.js";
+import {
+  __setTrustFileForTest,
+  registerProjectSettingsTrust,
+  setTrust,
+} from "@cjhyy/code-shell-host/project-trust";
 import { configurationReads } from "./configuration-reads.js";
+import { scopedConfigurationReads } from "./scoped-configuration-reads.js";
 
 let home: string;
 let project: string;
+let projectId: string;
 let restoreHome: () => void;
 
 beforeEach(async () => {
@@ -16,7 +26,7 @@ beforeEach(async () => {
   mkdirSync(join(project, ".git"), { recursive: true });
   restoreHome = setTestHome(home);
   __resetProjectStoreForTest();
-  await getProjectStore().createFromPath(project);
+  projectId = (await getProjectStore().createFromPath(project)).id;
 });
 
 afterEach(() => {
@@ -205,4 +215,62 @@ test("settings with a value CodeShell rejects are reported and still named", asy
 test("a project without any of these files has nothing to list", async () => {
   write("CLAUDE.md", "instructions");
   expect(await risks()).toEqual(NOTHING);
+});
+
+test("what was saved in a project is still shown before the user trusts it", async () => {
+  __setTrustFileForTest(join(home, "trust.json"));
+  registerProjectSettingsTrust();
+  try {
+    const methods = new Map([
+      ...configurationReads,
+      ...scopedConfigurationReads(async () => ({ sessions: [], nextCursor: null }), {
+        view: () => Promise.reject(new Error("Unexpected worker read")),
+      }),
+    ]);
+    const context = {
+      identity: {
+        webContentsId: 1,
+        frameToken: "doc",
+        frameGeneration: 1,
+        windowKind: "workbench" as const,
+      },
+      assertCurrent() {},
+    };
+    const webSearch = async () => {
+      const listed = (await methods
+        .get("capabilities/list")!
+        .run(context, { target: { projectId } })) as Array<{ id: string }>;
+      return listed.find(({ id }) => id === "builtin:WebSearch");
+    };
+    const sources = () => methods.get("sources/projectAccess")!.run(context, { projectId });
+    const binding = { sourceId: "handbook", scopes: ["resources"], readPolicy: "ask" as const };
+    catalogSave({ id: "handbook", kind: "mcp-resource", label: "Handbook" });
+
+    await setTrust(project, "untrusted");
+    setCapabilityOverride(project, "builtin:WebSearch", "off");
+    bind(project, binding);
+    expect(await sources()).toMatchObject({
+      bindings: [binding],
+      access: expect.arrayContaining([
+        expect.objectContaining({ sourceId: "handbook", scopes: ["resources"] }),
+      ]),
+    });
+    // The switch shows the choice, next to what applies until then.
+    expect(await webSearch()).toMatchObject({
+      projectOverride: "off",
+      enabled: true,
+      effectiveSource: "default",
+    });
+
+    await setTrust(project, "trusted");
+    expect(await sources()).toMatchObject({ bindings: [binding] });
+    expect(await webSearch()).toMatchObject({
+      projectOverride: "off",
+      enabled: false,
+      effectiveSource: "project",
+    });
+  } finally {
+    setProjectTrustResolver(null);
+    __setTrustFileForTest(null);
+  }
 });

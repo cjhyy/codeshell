@@ -12,7 +12,7 @@ import { readScopedSettings } from "../settingsAuthority";
  *   - project/global with a mode = that applies (engine resolves
  *     config > project > global > default).
  */
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import { ArrowLeft } from "lucide-react";
 import { SimpleSelect as Select } from "@/components/ui/simple-select";
 import { Textarea } from "@/components/ui/textarea";
@@ -22,6 +22,7 @@ import { projectLabel, type TrackedProject } from "../projects";
 import { writeSettings } from "../settingsBus";
 import { SettingsFields, useSettingsForm } from "./settingsForm";
 import { useT } from "../i18n/I18nProvider";
+import { ProjectTrustNotice, useSavedMessage } from "../workspace-trust/ProjectTrustNotice";
 
 const FOLLOW = "__follow__"; // project-only: don't write sandbox → follow global
 
@@ -94,6 +95,7 @@ export function SandboxSection({ projects }: { projects: TrackedProject[] }) {
               : selectedPath}
         </span>
       </div>
+      {!isGlobal && <ProjectTrustNotice projectPath={selectedPath} />}
       <SandboxEditor
         key={selectedPath ?? "__global__"}
         scope={isGlobal ? "user" : "project"}
@@ -121,10 +123,14 @@ function SandboxEditor({
   const [writableRoots, setWritableRoots] = useState("");
   const [deniedReads, setDeniedReads] = useState("");
   const [savedAt, setSavedAt] = useState<number | null>(null);
+  const savedMessage = useSavedMessage(cwd);
+  const loaded = useRef<string | null>(null);
 
   const form = useSettingsForm(
     async () => objectOf((await readScopedSettings(scope, cwd))?.sandbox),
     (sandbox) => {
+      if (loaded.current === JSON.stringify(sandbox)) return;
+      loaded.current = JSON.stringify(sandbox);
       const m = strOf(sandbox.mode);
       // No mode written: global → off (the default), project → follow global.
       setMode(m || (isGlobal ? "off" : FOLLOW));
@@ -246,12 +252,14 @@ function SandboxEditor({
           </Button>
           {savedAt && (
             <span className="text-sm text-status-ok">
-              {t("settingsX.sandbox.savedAt", {
-                time: new Date(savedAt).toLocaleTimeString(undefined, {
-                  hour: "2-digit",
-                  minute: "2-digit",
+              {savedMessage(
+                t("settingsX.sandbox.savedAt", {
+                  time: new Date(savedAt).toLocaleTimeString(undefined, {
+                    hour: "2-digit",
+                    minute: "2-digit",
+                  }),
                 }),
-              })}
+              )}
             </span>
           )}
         </div>

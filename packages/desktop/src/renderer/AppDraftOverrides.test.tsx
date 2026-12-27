@@ -13,7 +13,8 @@ type SendFn = (
 ) => Promise<void> | void;
 
 interface ChatProps {
-  onPermissionChange(mode: "bypass"): void;
+  permissionMode?: string | null;
+  onPermissionChange(mode: "default" | "bypass"): void;
   onGoalToggle(enabled: boolean): void;
   onModelChange(model: unknown, signal: AbortSignal): Promise<void>;
   sendBucket?: string;
@@ -395,6 +396,42 @@ describe("App send draft overrides", () => {
     expect(notices[2]!.message).toContain("/tmp/repo-a/.code-shell/settings.json");
   });
 
+  describe("a new chat's permission", () => {
+    async function openDraft(user: object, project: object): Promise<void> {
+      localStorageMock.setItem("codeshell.activeRepoId", "repoA");
+      localStorageMock.setItem(
+        "codeshell.view",
+        JSON.stringify({ viewMode: "chat", sidebarCollapsed: true, inspectorCollapsed: false }),
+      );
+      const bridge = window.codeshell as unknown as Record<string, unknown>;
+      bridge.getSettings = async () => user;
+      bridge.getConfigurationSettings = async () => project;
+      await renderApp();
+    }
+
+    test("shows the default, and sends only a level the user picked", async () => {
+      await openDraft({}, { permissions: { defaultMode: "bypassPermissions" } });
+      expect(chatProps!.permissionMode).toBe("bypass");
+      await chatProps!.onSend("left at the default");
+      expect(runCalls.map(({ opts }) => "permissionMode" in opts)).toEqual([false]);
+    });
+
+    test("sends a picked level even when it is also the default", async () => {
+      await openDraft({ permissions: { defaultMode: "default" } }, {});
+      expect(chatProps!.permissionMode).toBe("default");
+      await act(async () => {
+        chatProps!.onPermissionChange("default");
+        await flushMicrotasks();
+      });
+      await chatProps!.onSend("picked by hand");
+      expect(runCalls.map(({ opts }) => opts.permissionMode)).toEqual(["default"]);
+    });
+
+    test("shows the layer the Host takes the default from", async () => {
+      await openDraft({ permissionMode: "bypass" }, { permissions: { defaultMode: "plan" } });
+      expect(chatProps!.permissionMode).toBe("plan");
+    });
+  });
   describe("a bound digital-human Session's effort", () => {
     const sessionId = "continued";
     const highWriter = {

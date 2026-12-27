@@ -888,6 +888,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
         ...panelBinding,
         dataDir: opts.dataDir,
         host: "hub",
+        isWorkspaceTrusted: () => true, // The operator selected this Hub directory.
         projectScope: () => {
           if (!environment || !panelBinding) throw new Error("Hub project identity is unavailable");
           return capturePanelProjectScope({

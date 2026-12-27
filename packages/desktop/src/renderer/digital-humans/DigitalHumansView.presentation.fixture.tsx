@@ -159,6 +159,7 @@ const render = () =>
           ) : (
             <DigitalHumansView
               configurationTarget={configurationTarget}
+              projectPath="/repo"
               projectName={null}
               onUse={(selection) => {
                 selections.push(selection);

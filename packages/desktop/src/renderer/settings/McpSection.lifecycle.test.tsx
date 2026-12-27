@@ -16,6 +16,7 @@ describe("MCP settings target and failure lifecycle", () => {
     "toggle-only-enabled",
     "editor-switch",
     "probe-error",
+    "untrusted-project",
     "args-roundtrip",
     "args-other-field",
     "args-imported",

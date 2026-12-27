@@ -269,6 +269,11 @@ test("a settings file is read without being repaired, renamed or guessed", () =>
   expect(settingsFileLayer("f", read('{"defaults":{"text":"native"}}'))).toEqual({
     model: "native",
   });
+  // Goal mode was once stored as a permission. Such a file still asks, as the composer shows.
+  for (const mode of ["goal", "auto"])
+    expect(settingsFileLayer("f", read(JSON.stringify({ permissionMode: mode })))).toEqual({
+      permission: "default",
+    });
 });
 
 const prepared = (params: Record<string, unknown>, tentative = false): PreparedAgentRunMetadata => {

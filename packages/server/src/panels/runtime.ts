@@ -258,6 +258,8 @@ export interface PanelTaskHost {
 export interface PanelRuntimeOptions {
   cwd: string;
   bindingCwd?: string;
+  /** The Host decides separately for the project and the active workspace. */
+  isWorkspaceTrusted(path: string): boolean;
   projectPackages?: boolean;
   dataDir: string;
   traceStorageDir?: string;
@@ -568,6 +570,12 @@ function resolveMetaPolicySelf(html: string, origin: string): string {
 /** Owner-bound capability grants serve reviewed static bytes to an opaque-origin iframe. */
 export function createPanelRuntime(options: PanelRuntimeOptions) {
   const publicPathPrefix = options.publicPathPrefix ?? "";
+  const trusted = () =>
+    options.isWorkspaceTrusted(options.cwd) &&
+    (!options.bindingCwd || options.bindingCwd === options.cwd || options.isWorkspaceTrusted(options.bindingCwd));
+  const requireTrust = () => {
+    if (!trusted()) error(403, "请先在电脑上信任这个项目，再打开面板。");
+  };
   // An admitted task belongs to the project. Login/page grants only control access.
   const projectOwnedTools = options.host === "hub" || !!options.sharedToolJobs;
   if (
@@ -1328,6 +1336,7 @@ export function createPanelRuntime(options: PanelRuntimeOptions) {
         !closed &&
         grants.get(grant.id) === grant &&
         grant.expiresAt > now() &&
+        trusted() &&
         ownerStillAuthorized &&
         currentOwner === grant.owner &&
         enabled !== false &&
@@ -1373,6 +1382,7 @@ export function createPanelRuntime(options: PanelRuntimeOptions) {
         )
       )
         error(400, "面板参数无效。");
+      requireTrust();
       const panel = (await snapshot(input.appId)).panels.find(
         (candidate) => candidate.id === input.appId,
       );
@@ -1548,7 +1558,7 @@ export function createPanelRuntime(options: PanelRuntimeOptions) {
       };
       if (app.permissions.includes("context.workspace")) {
         context.cwd = options.cwd;
-        context.trusted = true;
+        context.trusted = trusted();
       }
       if (app.permissions.includes("context.session") && input.sessionId) {
         context.sessionId = input.sessionId;
@@ -1563,6 +1573,7 @@ export function createPanelRuntime(options: PanelRuntimeOptions) {
       }
       if (closed || generation !== startedGeneration || preparation.cancelled)
         error(410, "面板授权已失效，请重新打开。");
+      requireTrust();
       const grant: Grant = {
         lifetime: new AbortController(),
         projectScope,

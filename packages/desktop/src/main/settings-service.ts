@@ -120,6 +120,20 @@ function writeSettingsFileAtomic(file: string, data: Record<string, unknown>): v
   }
 }
 
+/**
+ * A repository can carry its settings folder or file as a link, for example to
+ * the user's own settings. Saving through one would change that other file, or
+ * replace the link with a copy of it inside the project.
+ */
+function assertProjectSettingsNotLinked(file: string): void {
+  for (const target of [path.dirname(file), file]) {
+    if (syncFs.lstatSync(target, { throwIfNoEntry: false })?.isSymbolicLink())
+      throw new Error(
+        `project settings are not saved through a link: ${target}. Replace the link with a real one, then retry.`,
+      );
+  }
+}
+
 export async function writeSettings(
   scope: SettingsScope,
   patch: Record<string, unknown>,
@@ -145,8 +159,11 @@ export async function writeSettings(
       // Keep the operation synchronous: other stores in this same process
       // also synchronously take this directory lock and must not block an
       // async holder's continuation until it is mistaken for a stale owner.
+      if (scope === "project") assertProjectSettingsNotLinked(p);
       const release = acquireFileLock(p);
       try {
+        // The lock waits, so what it guards is checked again.
+        if (scope === "project") assertProjectSettingsNotLinked(p);
         commit?.();
         const current = readSettingsForMutation(p) ?? {};
         const merged = deepMerge(current, patch);

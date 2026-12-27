@@ -92,7 +92,6 @@ test.each(scenarios)(
       preferences: {
         permissionOverrides: {},
         setPermissionOverrides: noop,
-        defaultPermissionMode: null,
         goalOverrides: {},
         setGoalOverrides: noop,
         modelOverrides: {},

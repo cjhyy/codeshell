@@ -37,6 +37,7 @@ import { useT } from "../i18n/I18nProvider";
 import { loadProjects, projectLabel, type TrackedProject } from "../projects";
 import { useAlert, useConfirm } from "../ui/DialogProvider";
 import { useToast } from "../ui/ToastProvider";
+import { ProjectTrustNotice } from "../workspace-trust/ProjectTrustNotice";
 import { PanelAppInstallReviewDialog } from "./PanelAppInstallReviewDialog";
 import { PanelAppCapabilities } from "./PanelAppCapabilities";
 import { getPanelAppPermissionCopy } from "./panelAppPermissions";
@@ -734,8 +735,10 @@ export function PanelsTab({ cwd, activeProjectPath, query }: Props) {
 
       <div className="rounded-xl border bg-card p-4">
         {/* Each app card owns its own per-project list, so the only thing left
-            to say up here is that installing needs a project to bind into. */}
-        {!activeProjectPath && (
+            to say up here is that installing needs a trusted project to bind into. */}
+        {activeProjectPath ? (
+          <ProjectTrustNotice projectPath={activeProjectPath} className="mb-3" />
+        ) : (
           <div className="mb-3 flex items-start gap-3 rounded-lg border border-status-warn/30 bg-status-warn/5 px-3 py-2.5">
             <AlertTriangle
               className="mt-0.5 h-4 w-4 shrink-0 text-status-warn"

@@ -12,6 +12,7 @@ export function createPanelHttp(
     dataDir: string;
     traceStorageDir?: string;
     host: "hub" | "desktop";
+    isWorkspaceTrusted(path: string): boolean;
     projectScope?: () => Promise<PanelProjectScopeBinding | undefined>;
     publicPathPrefix?: string;
     agentTaskOptions?: PanelAgentTaskHostOptions;

@@ -1,5 +1,6 @@
 import React, { useLayoutEffect, useRef, useState } from "react";
 import { Loader2 } from "lucide-react";
+import type { ProjectTrustSummary } from "@cjhyy/code-shell-core/internal";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -14,6 +15,7 @@ import { useToast } from "../ui/ToastProvider";
 import { createDialogFocusLease, useDialogFocus } from "../ui/useDialogFocus";
 import { readWhenHostBusy } from "./readWhenHostBusy";
 import { failedReadCanStayQuiet, knownTrustLevel, rememberTrustLevel } from "./trustDecisionCache";
+import { trustSummaryLines } from "./trustSummaryLines";
 
 /** Background re-reads after a failed read was answered from the known decision. */
 const QUIET_RETRY_DELAYS_MS = [2_000, 5_000, 15_000, 30_000];
@@ -23,19 +25,15 @@ interface Props {
   onDecide: (level: "trusted" | "untrusted") => void;
   /** Re-prompt roots that were previously marked view-only before they become primary. */
   promptWhenUntrusted?: boolean;
+  /** The user opened it to change the decision: it asks whatever that is, and can be left. */
+  onCancel?: () => void;
 }
 
-interface TrustRisks {
-  permissionRules: number;
-  envKeys: string[];
-  hooks: number;
-  mcpServers: string[];
-  setupScripts: boolean;
-}
 interface TrustView {
   root: string;
   unknown: boolean;
-  risks: TrustRisks | null;
+  /** Null until it arrives. */
+  risks: ProjectTrustSummary | "failed" | null;
   readError: string | null;
   decisionError: string | null;
 }
@@ -44,9 +42,10 @@ interface TrustScope {
   controller: AbortController;
 }
 
-export function TrustGate({ projectPath, onDecide, promptWhenUntrusted = false }: Props) {
+export function TrustGate({ projectPath, onDecide, promptWhenUntrusted = false, onCancel }: Props) {
   const { t } = useT();
   const toast = useToast();
+  const requested = onCancel !== undefined;
   const [view, setView] = useState<TrustView | null>(null);
   const [reload, setReload] = useState(0);
   const [reading, setReading] = useState(false);
@@ -60,6 +59,7 @@ export function TrustGate({ projectPath, onDecide, promptWhenUntrusted = false }
   const focusLease = useRef<ReturnType<typeof createDialogFocusLease> | null>(null);
   const retryButton = useRef<HTMLButtonElement>(null);
   const viewOnlyButton = useRef<HTMLButtonElement>(null);
+  const cancelButton = useRef<HTMLButtonElement>(null);
   const handoff = useRef<HTMLButtonElement | null>(null);
   const currentView = view?.root === projectPath ? view : null;
   const open = !!currentView && (currentView.unknown || !!currentView.readError);
@@ -99,35 +99,37 @@ export function TrustGate({ projectPath, onDecide, promptWhenUntrusted = false }
     setReading(true);
     // A retry keeps its error and button mounted until a real response arrives.
     setView((previous) => (previous?.root === projectPath && previous.readError ? previous : null));
-    void readWhenHostBusy(() => window.codeshell.getTrust(request.root), controller.signal)
+    const reading = requested
+      ? Promise.resolve(null)
+      : readWhenHostBusy(() => window.codeshell.getTrust(request.root), controller.signal);
+    void reading
       .then((trust) => {
         if (!isCurrent()) return;
         quietRetries.current = null;
-        rememberTrustLevel(request.root, trust);
+        if (trust) rememberTrustLevel(request.root, trust);
         if (document.activeElement === retryButton.current) handoff.current = retryButton.current;
         const held = viewOnlyHere.current.get(request.root);
         // "unread" stood in for a question nobody could put. It can be put now.
-        if (trust !== "unknown" || held === "unread") viewOnlyHere.current.delete(request.root);
-        const unknown = promptWhenUntrusted
-          ? trust !== "trusted"
-          : trust === "unknown" && held !== "unsaved";
+        if (trust && (trust !== "unknown" || held === "unread"))
+          viewOnlyHere.current.delete(request.root);
+        const unknown =
+          !trust ||
+          (promptWhenUntrusted ? trust !== "trusted" : trust === "unknown" && held !== "unsaved");
         setView({ root: request.root, unknown, risks: null, readError: null, decisionError: null });
         if (unknown) {
+          const setRisks = (risks: TrustView["risks"]) => {
+            if (isCurrent())
+              setView((previous) =>
+                previous?.root === request.root && previous.unknown
+                  ? { ...previous, risks }
+                  : previous,
+              );
+          };
+          // The explicit trust decision stays available without the summary.
           void readWhenHostBusy(
             () => window.codeshell.getTrustRisks(request.root),
             controller.signal,
-          )
-            .then((risks) => {
-              if (isCurrent())
-                setView((previous) =>
-                  previous?.root === request.root && previous.unknown
-                    ? { ...previous, risks }
-                    : previous,
-                );
-            })
-            .catch(() => {
-              /* Best-effort summary: the explicit trust decision remains available. */
-            });
+          ).then(setRisks, () => setRisks("failed"));
         } else if (!retryButton.current) focusLease.current?.dispose();
       })
       .catch((error) => {
@@ -176,7 +178,7 @@ export function TrustGate({ projectPath, onDecide, promptWhenUntrusted = false }
       scope.current = null;
       controller.abort();
     };
-  }, [projectPath, promptWhenUntrusted, reload]);
+  }, [projectPath, promptWhenUntrusted, requested, reload]);
 
   useLayoutEffect(() => {
     const source = handoff.current;
@@ -246,32 +248,27 @@ export function TrustGate({ projectPath, onDecide, promptWhenUntrusted = false }
   };
 
   if (!open || !currentView) return null;
-  const riskLines: string[] = [];
-  const risks = currentView.risks;
-  if (risks) {
-    if (risks.permissionRules > 0)
-      riskLines.push(t("auto.trust.riskPermissions", { n: risks.permissionRules }));
-    if (risks.envKeys.length > 0)
-      riskLines.push(t("auto.trust.riskEnv", { keys: risks.envKeys.join(", ") }));
-    if (risks.hooks > 0) riskLines.push(t("auto.trust.riskHooks", { n: risks.hooks }));
-    if (risks.mcpServers.length > 0)
-      riskLines.push(t("auto.trust.riskMcp", { names: risks.mcpServers.join(", ") }));
-    if (risks.setupScripts) riskLines.push(t("auto.trust.riskSetup"));
-  }
+  const { risks } = currentView;
+  const riskLines = risks && risks !== "failed" ? trustSummaryLines(risks, t) : [];
   return (
-    <Dialog open onOpenChange={() => undefined}>
+    <Dialog open onOpenChange={(next) => !next && !pending && onCancel?.()}>
       <DialogContent
         ref={dialogFocus.contentRef}
         data-dialog-focus-owner={dialogFocus.focusOwnerId}
         onCloseAutoFocus={dialogFocus.onCloseAutoFocus}
         onOpenAutoFocus={(event) => {
           event.preventDefault();
-          (currentView.readError ? retryButton.current : viewOnlyButton.current)?.focus();
+          (currentView.readError
+            ? retryButton.current
+            : requested
+              ? cancelButton.current
+              : viewOnlyButton.current
+          )?.focus();
         }}
         className="flex max-h-[calc(100dvh-2rem)] min-w-0 max-w-lg flex-col gap-0 overflow-hidden p-0"
         showClose={false}
-        onEscapeKeyDown={(event) => event.preventDefault()}
-        onPointerDownOutside={(event) => event.preventDefault()}
+        onEscapeKeyDown={(event) => !requested && event.preventDefault()}
+        onPointerDownOutside={(event) => !requested && event.preventDefault()}
       >
         <DialogHeader className="shrink-0 border-b border-border/70 px-5 py-4 [@media(max-height:20rem)]:px-3 [@media(max-height:20rem)]:py-2">
           <DialogTitle>
@@ -318,7 +315,9 @@ export function TrustGate({ projectPath, onDecide, promptWhenUntrusted = false }
                 </ul>
               </div>
             ) : (
-              <p className="text-xs text-muted-foreground">{t("auto.trust.risksNone")}</p>
+              <p className="text-xs text-muted-foreground">
+                {t(risks === "failed" ? "auto.trust.risksFailed" : "auto.trust.risksNone")}
+              </p>
             )
           ) : null}
           {currentView.readError && reading && (
@@ -328,6 +327,16 @@ export function TrustGate({ projectPath, onDecide, promptWhenUntrusted = false }
           )}
         </div>
         <DialogFooter className="shrink-0 flex-col gap-2 border-t border-border/70 p-4 sm:flex-row sm:space-x-0 [@media(max-height:20rem)]:gap-1 [@media(max-height:20rem)]:p-2 [@media(max-height:20rem)]:[&_button]:h-8 [@media(max-height:20rem)]:[&_button]:text-xs">
+          {requested && (
+            <Button
+              ref={cancelButton}
+              variant="ghost"
+              aria-disabled={pending}
+              onClick={() => !pending && onCancel()}
+            >
+              {t("common.cancel")}
+            </Button>
+          )}
           <Button
             ref={viewOnlyButton}
             variant="default"

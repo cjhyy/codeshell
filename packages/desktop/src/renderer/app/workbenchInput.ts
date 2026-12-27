@@ -231,7 +231,7 @@ export async function submitWorkbenchExternal({
   };
   const startup = {
     modelKey, hasGoal,
-    ...toExternalRuntimePermission(opts.permissionMode),
+    ...(opts.permissionMode && toExternalRuntimePermission(opts.permissionMode)),
     ...(opts.workspaceProfile && { workspaceProfile: opts.workspaceProfile }),
     ...(opts.profileChoice && { profileChoice: opts.profileChoice }),
     ...(first && opts.sessionBrief && { sessionBrief: opts.sessionBrief }),

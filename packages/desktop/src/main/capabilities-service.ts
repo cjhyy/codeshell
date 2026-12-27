@@ -75,6 +75,8 @@ function makeService(cwd: string, readOnly = false): CapabilityService {
   return new CapabilityService({
     registry,
     settings,
+    // Only the Settings switch reads the saved choice. Tool availability uses settings.
+    storedSettings: new SettingsManager(cwd, "full", true),
     cwd,
     scanSkills,
     // Full agent role set (user + project), UNFILTERED by disabledAgents so the

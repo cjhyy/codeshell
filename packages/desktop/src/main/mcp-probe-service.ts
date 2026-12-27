@@ -43,7 +43,8 @@ export interface McpProbedTool {
   description?: string;
 }
 
-export type McpProbeStatus = "ok" | "error" | "probing" | "unknown";
+/** "untrusted": the project's own server, not contacted because the project is not trusted. */
+export type McpProbeStatus = "ok" | "error" | "probing" | "unknown" | "untrusted";
 
 export interface McpProbeResult {
   name: string;
@@ -232,17 +233,6 @@ export async function probeMcpServer(
       expiresAt: Date.now() + CACHE_TTL_MS,
     });
   return result;
-}
-
-/**
- * Probe every configured server in parallel. Failures don't block the
- * batch — each server's status is reported independently.
- */
-export async function probeMcpServers(
-  configs: McpServerConfig[],
-  options: ProbeOptions = {},
-): Promise<McpProbeResult[]> {
-  return Promise.all(configs.map((c) => probeMcpServer(c, options)));
 }
 
 export function invalidateMcpProbeCache(name?: string): void {

@@ -107,6 +107,9 @@ const { createDesktopPanelProjectScopeResolver, resolveDesktopPanelProjectPath }
 const projectStore = getProjectStore();
 await projectStore.addRoot((await projectStore.createFromPath(first)).id, firstSecondary);
 await projectStore.createFromPath(second);
+const { registerProjectSettingsTrust, setTrust } = await import("@cjhyy/code-shell-host/project-trust");
+registerProjectSettingsTrust();
+for (const directory of [first, second, firstSecondary]) await setTrust(directory, "trusted");
 const resolveProjectScope = createDesktopPanelProjectScopeResolver({
   store: projectStore,
   environmentDir: join(root, "code-shell-home", "desktop"),
@@ -310,13 +313,16 @@ async function list(cwd) {
   assert.equal(response.status, 200);
   return (await response.json()).panels[0];
 }
-async function prepare(cwd, sessionId = cwd === first ? "session-first" : "session-second") {
+async function open(cwd, sessionId) {
   const panel = await list(cwd);
-  const response = await request("/api/v1/panels/runtime/prepare", {
+  return request("/api/v1/panels/runtime/prepare", {
     cwd,
     method: "POST",
     body: { appId: panel.id, revision: panel.revision, sessionId },
   });
+}
+async function prepare(cwd, sessionId = cwd === first ? "session-first" : "session-second") {
+  const response = await open(cwd, sessionId);
   assert.equal(response.status, 200, await response.clone().text());
   return response.json();
 }
@@ -482,6 +488,18 @@ try {
     await call(firstSecondary, grantSecondary, "storage.get", { key: "marker" }),
     "desktop-first",
   );
+  // The user decides about every root of a project, and can change that while a Panel is open.
+  assert.equal(grantSecondary.context.trusted, true);
+  await setTrust(firstSecondary, "untrusted");
+  const closed = await request(`/api/v1/panels/runtime/${grantSecondary.instanceId}/call`, {
+    cwd: firstSecondary,
+    method: "POST",
+    body: { method: "workspace.list", params: {} },
+  });
+  assert.equal(closed.status, 410);
+  const refused = await open(firstSecondary, "session-first");
+  assert.equal(refused.status, 403);
+  assert.match(await refused.text(), /请先在电脑上信任这个项目，再打开面板/);
   for (const grant of [grantA, grantB]) {
     assert.equal(grant.context.host, "desktop");
     const html = await request(grant.src, { cwd: undefined, authenticated: false, origin: "null" });

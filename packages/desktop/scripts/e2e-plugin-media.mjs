@@ -842,14 +842,14 @@ try {
       if (phaseReport.workspaceTrust.dialogObserved) {
         const projectPath = join(plan.home, ".code-shell/no-repo");
         assert.equal(await trustDialog.getByText(projectPath, { exact: true }).isVisible(), true);
-        phaseReport.workspaceTrust.action = "View only (deny write tools)";
+        phaseReport.workspaceTrust.action = "View only (project settings off)";
         await trustDialog
-          .getByRole("button", { name: "View only (deny write tools)", exact: true })
+          .getByRole("button", { name: "View only (project settings off)", exact: true })
           .click();
         await trustDialog.waitFor({ state: "hidden" });
         const level = await win.evaluate((path) => window.codeshell.getTrust(path), projectPath);
         phaseReport.workspaceTrust.result = level;
-        assert.equal(level, "untrusted", "View only must keep write tools denied");
+        assert.equal(level, "untrusted", "View only must leave the project untrusted");
       }
       const restoredSettings = win
         .getByRole("navigation", { name: "Settings navigation", exact: true })

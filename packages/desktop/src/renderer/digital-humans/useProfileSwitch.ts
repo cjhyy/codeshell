@@ -5,16 +5,19 @@ import { useT } from "../i18n/I18nProvider";
 import { useConfirm } from "../ui/ConfirmDialog";
 import { useToast } from "../ui/ToastProvider";
 import { createDialogFocusLease, type DialogFocusLease } from "../ui/useDialogFocus";
+import { useSavedMessage } from "../workspace-trust/ProjectTrustNotice";
 import { ensureDigitalHumanRequirements } from "./profileRequirements";
 import { useDigitalHumanContext } from "./useDigitalHumansLibrary";
 
 /** Shared project-default flow. Session's explicit binding picker remains independent. */
 export function useProfileSwitch(
   target: RendererConfigurationTarget,
+  projectPath: string | null | undefined,
   onAdopted: () => Promise<unknown>,
   recoveryCheckReady = false,
 ) {
   const { t } = useT();
+  const savedMessage = useSavedMessage(projectPath);
   const confirm = useConfirm();
   const toast = useToast();
   const captureContext = useDigitalHumanContext(target);
@@ -151,7 +154,8 @@ export function useProfileSwitch(
       // Main's existing configuration gate has already reloaded/notified once.
       // Dispatching settings-changed here would cause a second, unguarded reload.
       await onAdopted();
-      if (review.isCurrent()) toast({ message: t("digitalHumans.switchPreview.applied") });
+      if (review.isCurrent())
+        toast({ message: savedMessage(t("digitalHumans.switchPreview.applied")) });
     } catch (caught) {
       if (review.isCurrent()) setError(caught instanceof Error ? caught.message : String(caught));
     } finally {

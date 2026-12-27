@@ -13,6 +13,7 @@ import { SimpleSelect } from "@/components/ui/simple-select";
 import { useT, type TFunction } from "../i18n";
 import { useToast } from "../ui/ToastProvider";
 import { useConfirm } from "../ui/DialogProvider";
+import { useSavedMessage } from "../workspace-trust/ProjectTrustNotice";
 
 interface WorkspaceSourceSnapshot {
   bindings: WorkspaceSourceBinding[];
@@ -49,10 +50,12 @@ function kindLabel(t: TFunction, kind: string): string {
 /** Project-local upload and source-binding controls. Content reads stay in ReadSource. */
 export function DataSourcesSection({
   projectId,
+  projectPath,
   confirmDeleteUpload,
   onManageCollections,
 }: {
   projectId: string;
+  projectPath: string;
   onManageCollections?: () => void;
   /** Test seam; production uses the app-level themed confirmation dialog. */
   confirmDeleteUpload?: (upload: SourceResourceMeta) => Promise<boolean>;
@@ -62,6 +65,7 @@ export function DataSourcesSection({
     <ProjectDataSources
       key={projectId}
       projectId={projectId}
+      projectPath={projectPath}
       confirmDeleteUpload={confirmDeleteUpload}
       onManageCollections={onManageCollections}
     />
@@ -70,16 +74,19 @@ export function DataSourcesSection({
 
 function ProjectDataSources({
   projectId,
+  projectPath,
   confirmDeleteUpload,
   onManageCollections,
 }: {
   projectId: string;
+  projectPath: string;
   confirmDeleteUpload?: (upload: SourceResourceMeta) => Promise<boolean>;
   onManageCollections?: () => void;
 }) {
   const { t } = useT();
   const toast = useToast();
   const confirm = useConfirm();
+  const savedMessage = useSavedMessage(projectPath);
   const [catalog, setCatalog] = React.useState<SourceDefinition[]>([]);
   const [snapshot, setSnapshot] = React.useState<WorkspaceSourceSnapshot>({
     bindings: [],
@@ -637,7 +644,7 @@ function ProjectDataSources({
                     }),
                   {
                     clearSelection: true,
-                    successMessage: t("projectConfig.dataSources.bindDone"),
+                    successMessage: savedMessage(t("projectConfig.dataSources.bindDone")),
                   },
                 )
               }
