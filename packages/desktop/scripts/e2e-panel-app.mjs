@@ -812,14 +812,15 @@ try {
   assert(!(await secondSwitch.isChecked()), "installing a second app inherited the first choice");
   await secondSwitch.click();
   assert(await secondSwitch.isChecked(), "the second startup choice was not retained");
-  await launcher.locator("[data-panel-startup-settings]").click();
   const priority = launcher.getByRole("button", {
     name: /启动时优先显示「Second workspace」|Show Second workspace first on startup/,
   });
   await priority.click();
+  await launcher.locator("[data-panel-startup-settings]").click();
+  await launcher.getByRole("article", { name: "Second workspace" }).waitFor();
   assert(
     (await priority.getAttribute("aria-pressed")) === "true",
-    "could not set startup priority",
+    "startup priority disagreed between the launcher and settings",
   );
   assert((await direct.count()) === 1, "changing startup opened an extra guest");
   await win.getByRole("button", { name: /^(关闭标签|Close tab): (新标签页|New tab)$/ }).click();

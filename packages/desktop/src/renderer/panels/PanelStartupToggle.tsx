@@ -36,57 +36,53 @@ export function PanelStartupToggle({
   const [failed, setFailed] = useState(false);
   const preferred = useSyncExternalStore(
     useCallback(
-      (notify) => (compact ? () => {} : subscribeFirstStartupPanel(projectPath, notify)),
-      [compact, projectPath],
+      (notify) => (enabled ? subscribeFirstStartupPanel(projectPath, notify) : () => {}),
+      [enabled, projectPath],
     ),
-    () => !compact && enabled && firstStartupPanel(projectPath) === appId,
+    () => enabled && firstStartupPanel(projectPath) === appId,
     () => false,
   );
   return (
     <div
       className={
         compact
-          ? "flex w-18 shrink-0 flex-col items-center justify-center text-xs"
-          : "mt-2 flex items-center gap-3 border-t pt-2 text-xs"
+          ? "flex w-18 shrink-0 flex-wrap items-center justify-end gap-1 text-xs"
+          : "mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 border-t pt-2 text-xs"
       }
       title={compact ? t("ext.panels.openOnStartupHelp") : undefined}
     >
-      <div className="min-w-0 flex-1">
+      <div className={compact ? "w-8" : "min-w-0 flex-1"}>
         {!compact && (
           <>
             <span className="font-medium">{t("ext.panels.openOnStartup")}</span>
             <p className="mt-0.5 text-muted-foreground">{t("ext.panels.openOnStartupHelp")}</p>
-            {enabled && (
-              <button
-                type="button"
-                className="mt-1 inline-flex min-h-7 items-center gap-1.5 rounded px-1 text-left text-muted-foreground hover:bg-muted aria-pressed:text-primary"
-                aria-pressed={preferred}
-                aria-label={t("ext.panels.firstStartupLabel", { title })}
-                title={t("ext.panels.firstStartupHelp")}
-                disabled={disabled}
-                onClick={() => {
-                  try {
-                    setFirstStartupPanel(projectPath, preferred ? null : appId);
-                    setFailed(false);
-                  } catch {
-                    setFailed(true);
-                  }
-                }}
-              >
-                <Star
-                  aria-hidden="true"
-                  className="size-3.5 shrink-0"
-                  fill={preferred ? "currentColor" : "none"}
-                />
-                {t(preferred ? "ext.panels.firstStartupSelected" : "ext.panels.firstStartup")}
-              </button>
-            )}
           </>
         )}
-        {failed && (
-          <p role="alert" className="break-words text-destructive [overflow-wrap:anywhere]">
-            {t("ext.panels.startupWriteFailed")}
-          </p>
+        {enabled && (
+          <button
+            type="button"
+            className={`inline-flex items-center gap-1.5 rounded text-left text-muted-foreground hover:bg-muted aria-pressed:text-primary ${compact ? "size-8 justify-center" : "mt-1 min-h-7 px-1"}`}
+            aria-pressed={preferred}
+            aria-label={t("ext.panels.firstStartupLabel", { title })}
+            title={t("ext.panels.firstStartupHelp")}
+            disabled={disabled}
+            onClick={() => {
+              try {
+                setFirstStartupPanel(projectPath, preferred ? null : appId);
+                setFailed(false);
+              } catch {
+                setFailed(true);
+              }
+            }}
+          >
+            <Star
+              aria-hidden="true"
+              className="size-3.5 shrink-0"
+              fill={preferred ? "currentColor" : "none"}
+            />
+            {!compact &&
+              t(preferred ? "ext.panels.firstStartupSelected" : "ext.panels.firstStartup")}
+          </button>
         )}
       </div>
       <Switch
@@ -102,6 +98,14 @@ export function PanelStartupToggle({
           }
         }}
       />
+      {failed && (
+        <p
+          role="alert"
+          className="basis-full break-words text-destructive [overflow-wrap:anywhere]"
+        >
+          {t("ext.panels.startupWriteFailed")}
+        </p>
+      )}
     </div>
   );
 }

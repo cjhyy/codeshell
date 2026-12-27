@@ -500,6 +500,13 @@ try {
           assert.equal(await switcher.isChecked(), false);
           await switcher.click();
           assert.equal(await switcher.isChecked(), true);
+          const priority = launcher.locator(
+            '[data-panel-launcher-group="panels"] button[aria-pressed]',
+          );
+          assert.equal(await priority.count(), 1, "only an opted-in row can take priority");
+          await reachable(priority, label + "/priority");
+          await priority.press("Space");
+          assert.equal(await priority.getAttribute("aria-pressed"), "true");
           assert.deepEqual(await page.evaluate(() => window.serviceTargets), []);
           const settings = launcher.locator("[data-panel-startup-settings]");
           await settings.click();
@@ -507,8 +514,10 @@ try {
             .locator("button[aria-pressed]")
             .filter({ hasText: /启动时优先显示|已设为优先显示|[Ff]irst on startup/ });
           assert.equal(await firstChoice.count(), 1, "only enabled panels offer priority");
-          await firstChoice.click();
           assert.equal(await firstChoice.getAttribute("aria-pressed"), "true");
+          await firstChoice.click();
+          assert.equal(await firstChoice.getAttribute("aria-pressed"), "false");
+          await firstChoice.click();
           const terminal = launcher.getByRole("combobox");
           const save = launcher.getByRole("button", { name: /^(保存|Save)$/ });
           await terminal.click();
@@ -598,8 +607,17 @@ try {
           await search.press("Escape");
           assert.equal(await launcher.getByRole("article").count(), 0);
           assert.equal(await switcher.isChecked(), true);
+          assert.equal(await priority.getAttribute("aria-pressed"), "true");
           await switcher.click();
           assert.equal(await switcher.isChecked(), false);
+          assert.equal(await priority.count(), 0);
+          await switcher.click();
+          assert.equal(
+            await priority.getAttribute("aria-pressed"),
+            "false",
+            "disabling clears priority",
+          );
+          await switcher.click();
           await search.focus();
           assert.deepEqual(
             await page.evaluate(() => window.mounts),
