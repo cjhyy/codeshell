@@ -137,4 +137,40 @@ describe("shared ToolRegistry integration harness", () => {
       error: "Tool aborted: AbortProbe",
     });
   });
+
+  test("a tool knows when it times out, except while it waits for its user", async () => {
+    const harness = createToolRegistryHarness({ builtinTools: [] });
+    const deadlines: Array<number | undefined> = [];
+    harness.registry.registerTool(
+      {
+        name: "DeadlineProbe",
+        description: "read the deadline",
+        inputSchema: { type: "object", properties: {} },
+        source: "builtin",
+        permissionDefault: "allow",
+      },
+      async (_args, ctx) => {
+        const read = () => deadlines.push(ctx?.executionDeadline?.());
+        read();
+        const wait = ctx!.beginUserDecisionWait!();
+        read();
+        await Bun.sleep(30);
+        wait.finish();
+        read();
+        return "done";
+      },
+    );
+    const execute = (timeoutMs: number) =>
+      harness.registry.executeTool("DeadlineProbe", {}, { ctx: harness.context, timeoutMs });
+
+    const started = Date.now();
+    await execute(60_000);
+    const [before, during, after] = deadlines.splice(0);
+    expect(before).toBeWithin(started + 60_000, Date.now() + 60_001);
+    expect(during).toBeUndefined();
+    expect(after! - before!).toBeGreaterThanOrEqual(25);
+
+    await execute(0);
+    expect(deadlines).toEqual([undefined, undefined, undefined]);
+  });
 });

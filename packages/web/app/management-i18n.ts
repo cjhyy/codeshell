@@ -284,6 +284,10 @@ export const managementMessages = {
   manageMoreModels: ["显示更多模型（还有 {0} 项）", "Show more models ({0} remaining)"],
   manageNoMatchingModels: ["没有匹配的模型", "No matching models"],
   manageOpeningPage: ["正在打开页面…", "Opening page…"],
+  managePageAddressRefused: [
+    "页面想打开其他网址，已拦下。外部链接请在新标签页打开；如果页面没有显示，请点「刷新」。",
+    "The page tried to open another address and was stopped. Open external links in a new tab. If the page is no longer shown, choose Refresh.",
+  ],
   manageFileAuthExpired: ["登录已失效，请重新登录。", "Your sign-in expired. Sign in again."],
   manageFileReadFailed: ["文件读取失败，请重试。", "Could not read the file. Try again."],
   manageWorkspaceFilesDescription: [

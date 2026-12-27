@@ -1,5 +1,15 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { credentialFileCommand, type CredentialFileSnapshot } from "./credential-files.js";
@@ -61,6 +71,56 @@ test("user and project alias the same credential directory without taking its lo
       (credentialFileCommand(user, "credentials/read", { scope: "user" }) as CredentialFileSnapshot)
         .file,
     ).toEqual(file);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+  "credentials in a folder this user cannot write are still read",
+  () => {
+    const root = mkdtempSync(join(tmpdir(), "credential-read-only-"));
+    const directory = join(root, ".code-shell");
+    const file = {
+      version: 1,
+      credentials: [{ type: "token", id: "fixture", label: "fixture", secret: "fixture-value" }],
+    };
+    mkdirSync(directory);
+    writeFileSync(join(directory, "credentials.json"), JSON.stringify(file));
+    chmodSync(directory, 0o555);
+    chmodSync(root, 0o555);
+    try {
+      expect(
+        credentialFileCommand(undefined, "credentials/read", { scope: "project", cwd: root }),
+      ).toMatchObject({ file });
+      expect(readdirSync(root)).toEqual([".code-shell"]);
+    } finally {
+      chmodSync(root, 0o755);
+      chmodSync(directory, 0o755);
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+);
+
+test("a read that fails says which file or folder is at fault", () => {
+  const root = mkdtempSync(join(tmpdir(), "credential-unreadable-"));
+  const directory = join(root, ".code-shell");
+  const path = join(directory, "credentials.json");
+  const read = () =>
+    credentialFileCommand(undefined, "credentials/read", { scope: "project", cwd: root });
+  try {
+    mkdirSync(directory);
+    writeFileSync(path, "<<<<<<< ours");
+    expect(read).toThrow(path);
+    writeFileSync(path, JSON.stringify({ credentials: [] }));
+    expect(read).toThrow(path);
+    rmSync(path);
+    symlinkSync(join(root, "elsewhere.json"), path);
+    expect(read).toThrow(path);
+    rmSync(directory, { recursive: true });
+    mkdirSync(join(root, "elsewhere"));
+    symlinkSync(join(root, "elsewhere"), directory);
+    expect(read).toThrow(directory);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

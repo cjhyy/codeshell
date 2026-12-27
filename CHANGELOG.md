@@ -38,6 +38,9 @@ breaking.
 - Sessions Mimi starts for you now appear in the session list and open from her chat, also those without a project. The ones an earlier version left out are added when the app starts. If a session cannot be opened, a message says so.
 - The group for conversations without a project always stays in the sidebar, also when it is empty, and has its own button to start one.
 - Images Mimi sends from a work folder show in her chat on the computer instead of only their file name.
+- On the web and the phone, approvals for a panel show the command, the target file and the content themselves. What the AI wrote about them comes last and is marked as not verified. The box says when something is shortened, and long text can be expanded.
+- A panel in the web workbench or the phone app stays on its own pages and can no longer switch its frame to another website. The same goes for HTML pages previewed in Files: open their external links in a new tab. When a page was stopped, a message says so.
+- On the desktop, a panel asks you before it opens a project file that may run, such as a script, a program or a web page. Documents, pictures, audio and video open at once as before.
 - Command cards in a conversation line up with the cards around them.
 - Computer control no longer offers the model a whole-desktop target that CodeShell always refuses. The agent cursor moves inside one window, and your own pointer stays where it is.
 - When a background task ends and the Session continues by itself, that turn keeps the permission of the turn before it. It used to fall back to asking, so a full-access Session raised an approval for every command. It never exceeds the Session's current setting, and work Mimi or a schedule started with less is not raised.
@@ -50,6 +53,11 @@ breaking.
 - The background task list folds to one line with its counts, and stays that way until you open it.
 - Opening a background command in the task list shows the command, its folder and its latest output, live while it runs. Tasks with nothing to show have no arrow.
 - A background command started after a restart no longer overwrites the log of an earlier one in the same session.
+- Codex and Claude Code sessions, the terminal, and agents a session starts work normally after the desktop has written to a connected service. Before, each of their turns ended as failed or "not verified", and an agent's answer was lost. When the record of such writes cannot be opened, only new writes are refused.
+- Writing to a Feishu sheet from the desktop is no longer refused.
+- A damaged credential file in one project no longer takes the credentials away from every session. Only that project is affected, and the credentials page names the file. Credentials in a folder you cannot write to can be read.
+- A Link connection stays connected when its access runs out while the computer is offline. It used to ask you to connect again.
+- Saving a token under a key that is already in use no longer overwrites what is stored there. A saved token is replaced after you confirm, a key held by another kind of credential is refused, and an empty value is not accepted.
 - Sessions whose turn has ended but whose background tasks are still running have their own mark, with the number of tasks, in the session list.
 - Claude Code and Codex sessions started outside CodeShell show on the phone and in the Mimi workbench unless you turn them off. An update had renamed the switches and left them off for people who had them on.
 - A message the runtime refuses is shown as not sent, with the reason, instead of staying unconfirmed. This covers unsupported images, archived sessions and invalid models.
@@ -74,10 +82,15 @@ breaking.
 - A session no longer shows as running forever on the Hub when the page that sent the message was cut off at that moment.
 - When saved settings could not take effect, the Hub holds back only new messages. Stop and approvals of running tasks keep working.
 - Saving a model connection on the Hub no longer copies the server's own API keys into the project. The `credentials` of your settings files now add up by `id` in every client, and a project's entry replaces yours with the same `id`. Copies made earlier are kept and still win. Nothing is saved while a settings file cannot be read, and the message names the file.
+- The built-in browser refuses web pages that ask for the camera, the microphone, your location, notifications, the content of your clipboard or your screen, and links that open other apps, such as `mailto:`. Copy buttons, full screen, pointer lock and sign-in forms embedded from another site keep working.
+- A click or text the agent has not sent yet is dropped when its browser step times out or is stopped, for example while it waits for you to stop typing. It used to reach the page later. The agent is told to look at the page before it repeats anything.
+- In conversations, the agent's wait for a text or an element on a page lasts until it is there. It used to end as soon as the page had loaded.
+- The agent opens only web addresses and blank tabs in the built-in browser. To check a local page, it has to serve it on localhost. Local files you open yourself show as before.
 
 ### Changed
 
 - Computer use now ships cua-driver 0.73.7 (was 0.66.0). It clicks more web controls, makes `set_value` reach native text fields, and no longer hangs while reading a window.
+- For applications that embed `createPanelAgentTaskHost` from `@cjhyy/code-shell-server/panels`: the event `agent.task.approvalRequested` now carries `args` as an object, not as shortened JSON text, and the full `description`. `title` and `body` are gone, so build the text you show from these fields and `toolName`.
 
 ## [0.14.0-rc.6] - 2026-12-22
 

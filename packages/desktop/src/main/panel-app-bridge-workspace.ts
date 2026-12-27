@@ -5,10 +5,11 @@
  * the trusted workspace root without following symbolic links. The guarded
  * atomic write itself (`writeWorkspaceFile`) stays on PanelAppBridge.
  */
-import { shell } from "electron";
+import { BrowserWindow, dialog, shell } from "electron";
 import { constants, type Stats } from "node:fs";
 import { lstat, open, readdir, realpath, stat } from "node:fs/promises";
 import { basename, extname, isAbsolute, join } from "node:path";
+import { nativeMenuLanguage } from "./native-menu-language.js";
 import type { GuestBinding, PanelAppBridgeInternals } from "./panel-app-bridge-types.js";
 import {
   DENIED_WORKSPACE_SEGMENTS,
@@ -19,6 +20,24 @@ import {
   WORKSPACE_TEXT_EXTENSIONS,
   workspaceRevision,
 } from "./panel-app-bridge-support.js";
+
+/**
+ * Types whose default app only shows them. Any other file asks first: which
+ * types can run depends on the computer, so a list of those is never complete.
+ */
+const OPENED_WITHOUT_ASKING = new Set(
+  (
+    ".css .csv .docx .json .log .md .pdf .pptx .tsv .txt .xlsx .yaml .yml " +
+    ".avif .bmp .gif .heic .jpeg .jpg .png .tif .tiff .webp " +
+    ".aac .flac .m4a .m4v .mkv .mov .mp3 .mp4 .ogg .wav .webm"
+  ).split(" "),
+);
+/** Spells out characters that draw nothing or reorder the text around them. */
+const visible = (text: string): string =>
+  text.replace(
+    /[\p{Cc}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/gu,
+    (char) => `\\u{${char.codePointAt(0)!.toString(16)}}`,
+  );
 
 /** Read-only workspace metadata. Git branch is best-effort via .git/HEAD (no exec). */
 export async function panelWorkspaceInfo(
@@ -255,12 +274,57 @@ async function resolveWorkspaceFileForShell(
   return target;
 }
 
+function confirmOpenFile(
+  bridge: PanelAppBridgeInternals,
+  binding: GuestBinding,
+  target: string,
+): Promise<boolean> {
+  const owner = BrowserWindow.fromId(binding.ownerWindowId);
+  if (!owner || owner.isDestroyed()) throw new Error("owner window is unavailable");
+  const title = visible(binding.resource.descriptor.title);
+  // The name first: the backslash of a spelled-out character separates on Windows.
+  const name = visible(basename(target));
+  const zh = nativeMenuLanguage(binding.context.locale) === "zh";
+  return bridge.confirmations.ask(
+    {
+      ownerWindowId: binding.ownerWindowId,
+      guestId: binding.guest.id,
+      kind: "open-file",
+      appTitle: title,
+      sessionId: binding.context.sessionId || undefined,
+    },
+    async (signal) =>
+      (
+        await dialog.showMessageBox(owner, {
+          type: "question",
+          buttons: zh ? ["打开", "取消"] : ["Open", "Cancel"],
+          defaultId: 1,
+          cancelId: 1,
+          title,
+          message: zh ? `允许面板「${title}」打开“${name}”？` : `Let “${title}” open “${name}”?`,
+          detail: zh
+            ? `${visible(target)}\n\n文件会在系统默认的应用里打开。脚本、程序和网页一打开就会运行。`
+            : `${visible(target)}\n\nThe file opens in its default app. Scripts, programs and web pages run as soon as they open.`,
+          noLink: true,
+          signal,
+        })
+      ).response === 0,
+  );
+}
+
+/** Hand a project file to its default app; false when the person declines. */
 export async function panelWorkspaceOpenPath(
   bridge: PanelAppBridgeInternals,
   binding: GuestBinding,
   params: unknown,
 ): Promise<boolean> {
   const target = await resolveWorkspaceFileForShell(bridge, binding, params);
+  if (!OPENED_WITHOUT_ASKING.has(extname(target).toLowerCase())) {
+    if (!(await confirmOpenFile(bridge, binding, target))) return false;
+    // The file or the project's trust may have changed while the person decided.
+    if ((await resolveWorkspaceFileForShell(bridge, binding, params)) !== target)
+      throw new Error("workspace file changed before it was opened");
+  }
   const error = await shell.openPath(target);
   if (error) throw new Error(`failed to open workspace file: ${error}`);
   return true;
