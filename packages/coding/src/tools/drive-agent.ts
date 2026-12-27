@@ -46,6 +46,7 @@ import {
   cleanupAbortedWorktree,
   createWorktree,
   findGitRoot,
+  describeIgnoredFiles,
   inspectWorktreeChanges,
   lockWorktree,
   removeWorktree,
@@ -177,7 +178,7 @@ export const driveAgentToolDef: ToolDefinition = {
         type: "string",
         enum: ["auto", "keep", "detach", "discard"],
         description:
-          "New worktree completion policy. auto (default) discards a clean/no-commit worktree and keeps one with changes; keep preserves directory+branch; detach removes the directory only when uncommitted changes are absent and preserves the branch; discard always deletes directory+branch.",
+          "New worktree completion policy. auto (default) discards a clean/no-commit worktree and keeps one with changes; keep preserves directory+branch; detach removes the directory only when it holds no uncommitted changes or ignored files of its own, and preserves the branch; discard always deletes directory+branch.",
       },
       effectiveWorkspaceCwd: {
         type: "string",
@@ -399,17 +400,22 @@ function finalizeDriveWorktree(managed: ManagedDriveWorktree): WorktreeLifecycle
   let action = managed.cleanup;
   let safetyNote = "";
   if (action === "auto") action = state.hasChanges ? "keep" : "discard";
-  if (action === "detach" && (state.uncommitted || state.detachedHead)) {
+  const ignored = state.ignoredFiles.length > 0;
+  if (action === "detach" && (state.uncommitted || state.detachedHead || ignored)) {
     action = "keep";
     safetyNote =
       " Requested detach was changed to keep because " +
       (state.uncommitted
         ? "uncommitted changes are present."
-        : "HEAD is on no branch, so its commits would be lost.");
+        : state.detachedHead
+          ? "HEAD is on no branch, so its commits would be lost."
+          : "the ignored files would be lost.");
   }
 
   unlockWorktree(session.worktreePath);
-  const summary = `uncommitted=${state.uncommitted}, commitsAhead=${state.commitsAhead ?? "unknown"}`;
+  const summary =
+    `uncommitted=${state.uncommitted}, commitsAhead=${state.commitsAhead ?? "unknown"}` +
+    (ignored ? `, ${describeIgnoredFiles(state.ignoredFiles)}` : "");
   if (action === "keep") {
     return {
       action: "kept",

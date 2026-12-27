@@ -173,6 +173,10 @@ export interface SessionWorkspaceCapability {
 
 export interface CapabilityFileHistoryContribution {
   toolName: string;
+  /**
+   * Every file undo has to take back: an existing one is backed up before the
+   * call, a missing one is recorded as created by it.
+   */
   resolveTargets(args: Record<string, unknown>, cwd: string): readonly string[];
   /** All mutation targets, including new files and both sides of a move. */
   resolveDiffTargets?(args: Record<string, unknown>, cwd: string): readonly string[];

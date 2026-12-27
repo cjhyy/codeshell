@@ -44,14 +44,24 @@ export function directoryTestBatches(args: string[], files: string[]) {
 
   // Keep adjacent suites from the same directory together, even when a nested
   // directory sorts between two filenames. Split a large directory at the cap.
+  // These fixtures deny native calls before importing the service. Bun can retain
+  // the patched child_process exports in its module cache even after afterAll.
+  const isolated = new Set([
+    "packages/server/src/attachment-service.cold-module.test.ts",
+    "packages/server/src/attachment-service.retention.test.ts",
+  ]);
+  const batches: string[][] = [];
   const directories = new Map<string, string[]>();
   for (const file of selected.sort()) {
+    if (isolated.has(file)) {
+      batches.push([file]);
+      continue;
+    }
     const parent = dirname(file);
     const siblings = directories.get(parent);
     if (siblings) siblings.push(file);
     else directories.set(parent, [file]);
   }
-  const batches: string[][] = [];
   let batch: string[] = [];
   for (const siblings of directories.values()) {
     if (batch.length && batch.length + siblings.length > limit) {
