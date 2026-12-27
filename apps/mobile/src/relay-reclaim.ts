@@ -6,7 +6,7 @@ import {
 } from "@codeshell/account-ui/website-devices";
 import { ACCOUNT_ORIGIN, mobileAccountClient } from "./account-client";
 import { claimNativeRelay } from "./relay-session";
-import { readRememberedComputers } from "./remembered-computer";
+import { readRememberedComputers, updateRememberedComputers } from "./remembered-computer";
 import { reclaimRememberedComputer, rememberedForTarget } from "./remembered-reclaim";
 import type { HostTarget } from "./host-target";
 import type { AccountRelayRecovery } from "@codeshell/web/lib/platform";
@@ -36,14 +36,15 @@ export async function claimComputerWithPasscode(
  * targets and for native link targets of the same computer; `onRecovered` runs
  * after the new cookie grant is in place (a native link switches to it).
  * Transient outcomes keep the connection retrying; rejections ask the user.
+ * After this phone was deleted on the computer it only forgets that passcode.
  */
 export function rememberedComputerRecovery(
   target: HostTarget,
   relayFetch: (origin: string) => typeof fetch,
   onRecovered?: () => void,
-): ((signal: AbortSignal) => Promise<AccountRelayRecovery>) | undefined {
+): ((signal: AbortSignal, removed: boolean) => Promise<AccountRelayRecovery>) | undefined {
   if (!target.relay && !target.accountRelay) return;
-  return async (signal) => {
+  return async (signal, removed) => {
     const api = mobileAccountClient();
     const result = await reclaimRememberedComputer(
       target,
@@ -57,6 +58,8 @@ export function rememberedComputerRecovery(
           (await readRememberedComputers(ACCOUNT_ORIGIN, accountId)).find((item) =>
             rememberedForTarget(item, target),
           ),
+        forget: (accountId, hostId) =>
+          updateRememberedComputers(ACCOUNT_ORIGIN, accountId, { forget: hostId }),
         listComputers: async (stepSignal) =>
           parseWebsiteComputers(
             await api.request("/remote-hosts", "GET", undefined, stepSignal),
@@ -69,6 +72,7 @@ export function rememberedComputerRecovery(
         },
       },
       signal,
+      removed,
     );
     if (result.outcome === "recovered") onRecovered?.();
     return result;

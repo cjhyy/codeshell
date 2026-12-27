@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
-import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { readFile, realpath } from "node:fs/promises";
+import { isAbsolute, relative, resolve, sep } from "node:path";
+import { writeStagedFile } from "../stagedTree.js";
 import { PluginInstallError } from "../types.js";
 
 type HookDeclaration = string | Record<string, unknown>;
@@ -98,11 +99,9 @@ export async function copyCodexHooks(
     }
   }
 
-  const hooksDir = join(destDir, "hooks");
-  await mkdir(hooksDir, { recursive: true });
-  await writeFile(
-    join(hooksDir, "hooks.json"),
+  await writeStagedFile(
+    destDir,
+    "hooks/hooks.json",
     `${JSON.stringify({ hooks: merged }, null, 2)}\n`,
-    "utf-8",
   );
 }

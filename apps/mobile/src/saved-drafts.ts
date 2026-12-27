@@ -285,7 +285,7 @@ export class DraftKeeper {
       if (!messages.length) continue;
       // The computer does not know an unused Session after a restart. What was
       // written there belongs to the next new conversation in the same place.
-      const target = draft.home && draft.canMoveToReplacement ? draft.home : key;
+      const target = draft.home && draft.unused ? draft.home : key;
       saved.set(target, [...(saved.get(target) ?? []), ...messages]);
     }
     return saved;

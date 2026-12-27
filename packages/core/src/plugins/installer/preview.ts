@@ -28,7 +28,7 @@ import {
   withLocalPluginSourceRoot,
 } from "./installFromArchive.js";
 import { readPluginMcp } from "./loadPluginMcp.js";
-import { pluginInstallDir } from "./paths.js";
+import { currentPluginDir } from "./paths.js";
 import { assertBoundedPluginSource, projectPluginSource } from "./projectPluginSource.js";
 import { PluginInstallError } from "./types.js";
 
@@ -452,7 +452,7 @@ export async function previewLocalPlugin(
       );
       const metadata = interfacePreview(projected.canonicalManifest.interface);
       const reviewToken = await digestProjection(projectionRoot);
-      const exists = existsSync(pluginInstallDir(name));
+      const exists = currentPluginDir(name) !== null;
       const currentInstalledVersion = exists ? installedVersion(name) : undefined;
       return {
         name,
