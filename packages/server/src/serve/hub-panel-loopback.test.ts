@@ -127,8 +127,10 @@ async function fixture() {
   await installReviewedLocalPanelApp(input, preview.reviewToken, new Date().toISOString());
   const workerEntryPath = join(root, "worker.cjs");
   writeFileSync(workerEntryPath, WORKER);
+  const sessionRootDir = join(root, "data", "worker", "sessions");
   const server = await startHeadlessServer({
     cwd,
+    sessionRootDir,
     dataDir: join(root, "data"),
     workerEntryPath,
     staticRootDir: source,
@@ -234,12 +236,12 @@ async function fixture() {
       },
     };
   }
-  return { cwd, server, api, owner, login, prepare, events, connect };
+  return { cwd, sessionRootDir, server, api, owner, login, prepare, events, connect };
 }
 
 test("main Hub decides what a turn its worker starts itself runs with", async () => {
   const f = await fixture();
-  const sessions = new SessionManager();
+  const sessions = new SessionManager(f.sessionRootDir);
   sessions.create(f.cwd, "panel-fixture", "openai", "session-continued");
   const client = await f.connect();
   const ask = async (sessionId: string, args: Record<string, unknown>) =>
