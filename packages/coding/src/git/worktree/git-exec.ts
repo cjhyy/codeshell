@@ -30,6 +30,9 @@ export const WORKTREE_REMOVE_ARGS = [
   "remove",
 ];
 
+/** File lists of a large repository exceed Node's default of 1 MB. */
+const MAX_OUTPUT_BYTES = 32 * 1024 * 1024;
+
 /** How long an interrupted command may take to stop before the caller goes on. */
 const INTERRUPTED_EXIT_MS = 2000;
 
@@ -52,7 +55,7 @@ export async function execGit(
     }
 
     let settled = false;
-    const options = { cwd, env: git.env, encoding: "utf-8" } as const;
+    const options = { cwd, env: git.env, maxBuffer: MAX_OUTPUT_BYTES, encoding: "utf-8" } as const;
     const child = execFile(git.file, git.args, options, (error, stdout, stderr) => {
       if (settled) return;
       settled = true;
@@ -104,6 +107,7 @@ export function execGitSync(cwd: string, args: string[], timeout = 10000): strin
     cwd,
     env: git.env,
     encoding: "utf-8",
+    maxBuffer: MAX_OUTPUT_BYTES,
     timeout,
   });
 }

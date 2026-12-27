@@ -135,7 +135,11 @@ function acquireLockOn(target: string, timeoutMs: number, checkWait?: () => void
   }
 }
 
-/** An exclusive create proves ownership only while the name still refers to that file. */
+/**
+ * An exclusive create proves ownership only while the name still refers to that file.
+ * `owned` has to be read after the content is written: on a FAT volume, macOS gives a
+ * file another number with its first content.
+ */
 export function isStagedFile(path: string, owned: BigIntStats): boolean {
   const entry = lstatSync(path, { bigint: true, throwIfNoEntry: false });
   return !!entry?.isFile() && entry.dev === owned.dev && entry.ino === owned.ino;
@@ -222,10 +226,13 @@ function publishStagedFile(
   };
   try {
     try {
-      owned = fstatSync(fd, { bigint: true });
       writeFileSync(fd, contents, "utf8");
     } finally {
-      closeSync(fd);
+      try {
+        owned = fstatSync(fd, { bigint: true });
+      } finally {
+        closeSync(fd);
+      }
     }
     beforeCommit?.();
     if (publication === "replace") {

@@ -234,6 +234,17 @@ printf 'token\\0/\\0'
     expect(readFileSync(join(child.root, "local.txt"), "utf8")).toBe("keep");
   });
 
+  test("a cancelled unused child is removed with the dependencies a hook installed", async () => {
+    writeFileSync(join(repo, ".gitignore"), "node_modules/\n");
+    git(repo, ["add", ".gitignore"]);
+    git(repo, ["commit", "-qm", "ignore dependencies"]);
+    const child = await subAgentWorktree.create(repo, "child001");
+    mkdirSync(join(child.root, "node_modules"));
+    writeFileSync(join(child.root, "node_modules", "index.js"), "generated\n");
+    expect(await subAgentWorktree.discardUnused(repo, child)).toBe(true);
+    expect(existsSync(child.root)).toBe(false);
+  });
+
   test.skipIf(process.platform === "win32")(
     "a failed native checkout keeps hook edits and the parent",
     async () => {
@@ -633,6 +644,30 @@ console.log(read("${lib}"), read("${privateDep}"));`,
     removeWorktree(wt.worktreePath, true, { force: true });
     expect(existsSync(wt.worktreePath)).toBe(false);
     expect(git(repo, ["branch", "--list", wt.worktreeBranch])).toBe("");
+  });
+
+  test("removal without force keeps ignored files and names them", async () => {
+    writeFileSync(join(repo, ".gitignore"), "*.log\n");
+    git(repo, ["add", ".gitignore"]);
+    git(repo, ["commit", "-q", "-m", "ignore logs"]);
+    const wt = await createWorktree(repo, "ignored", "abcd1234ef");
+    const inspect = () => inspectWorktreeChanges(wt.worktreePath, wt.baseRef, wt.worktreeBranch);
+    const { head, hasChanges } = inspect();
+    expect(hasChanges).toBe(false);
+    // Work that appears between the check and the removal.
+    for (let index = 10; index < 22; index += 1)
+      writeFileSync(join(wt.worktreePath, `run-${index}.log`), "output\n");
+    expect(inspect()).toMatchObject({ uncommitted: false, commitsAhead: 0, hasChanges: true });
+
+    expect(() => removeWorktree(wt.worktreePath)).toThrow(/run-10\.log, .*and 2 more/);
+    expect(() => removeWorktree(wt.worktreePath, true, { expectedHead: head })).toThrow(
+      /run-10\.log/,
+    );
+    expect(readFileSync(join(wt.worktreePath, "run-10.log"), "utf8")).toBe("output\n");
+    expect(git(repo, ["branch", "--list", wt.worktreeBranch])).toContain(wt.worktreeBranch);
+
+    removeWorktree(wt.worktreePath, true, { force: true });
+    expect(existsSync(wt.worktreePath)).toBe(false);
   });
 
   test("removal without force keeps a branch that gained a commit after the check", async () => {
