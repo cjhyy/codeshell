@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { ensureMiniDom } from "../test-utils/renderHook";
+import { panelTerminalChoices, showPanelTerminal } from "../panels/panelTerminalNavigation";
 
 // App suites mock the canonical palette module; use the actual registry here.
 const { buildCommands } = await import("./CommandPalette?workspace-availability");
@@ -27,6 +28,57 @@ describe("command palette workspace availability", () => {
       .run();
     expect(opened).toEqual(["review"]);
   });
+});
+
+test("terminal palette entries focus existing local panel tabs by id and cannot create a missing tab", () => {
+  ensureMiniDom();
+  const restore = {
+    v: 1,
+    activeId: "shell",
+    terminals: [
+      { id: "shell" },
+      { id: "a", panelAppId: "my-panel", name: "Work" },
+      { id: "b", panelAppId: "my-panel", name: "Work", packageDigest: "ignore" },
+    ],
+  };
+  const state = {
+    open: false,
+    tabs: [{ id: "dock", kind: "terminal", restore }],
+    activeId: null,
+    requestKind: null,
+    requestNonce: 1,
+  };
+  const selected: ReturnType<typeof showPanelTerminal>[] = [];
+  const options = {
+    setViewMode: () => {},
+    openPanel: () => {
+      throw new Error("must not create a new panel");
+    },
+    toggleSidebar: () => {},
+    toggleInspector: () => {},
+    openSearch: () => {},
+    panelTerminals: panelTerminalChoices(state, (target) =>
+      selected.push(showPanelTerminal(state, target)),
+    ),
+  };
+  const choices = (localRuntime: boolean) =>
+    buildCommands({ ...options, localRuntime }).filter((item) =>
+      item.id.startsWith("go.panelTerminal."),
+    );
+  expect(choices(false)).toHaveLength(0);
+  expect(choices(true).map((c) => c.detail)).toEqual(["CLI my-panel · #2", "CLI my-panel · #3"]);
+  expect(selected).toHaveLength(0);
+  const second = choices(true)[1]!;
+  expect(second.label).toContain("Work");
+  second.run();
+  const shown = selected[0]!;
+  expect(shown.tabs).toBe(state.tabs);
+  expect(shown.activeId).toBe("dock");
+  expect(shown.open).toBe(true);
+  expect(shown.terminalFocus).toEqual({ dockId: "dock", id: "b", appId: "my-panel" });
+  const closed = { ...state, tabs: [] };
+  expect(showPanelTerminal(closed, shown.terminalFocus!)).toBe(closed);
+  expect(showPanelTerminal(state, { ...shown.terminalFocus!, appId: "different" })).toBe(state);
 });
 
 test("task inbox command follows its shared user feature flag", () => {

@@ -92,6 +92,10 @@ project even when another shell has changed directories or uses a worktree.
 
 Use **Switch to an open tab** to return to another console without restarting it.
 The versioned menu entries below it open new tabs. Use `:quit` to exit.
+From the same local conversation, press **⌘K** or **Ctrl+K** and search for
+`CLI`, a tab name, or a panel ID to return to an existing terminal. Numbered
+matches distinguish multiple consoles for the same app. Returning to a stopped
+terminal won't start another process.
 Outputs stay in the owning window's live terminal buffer and are excluded from
 saved scrollback and remote terminal access. A restored tab can only reattach
 to its existing process. After exit or a restart, check the installed version

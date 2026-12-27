@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { ensureMiniDom, flushMicrotasks } from "../test-utils/renderHook";
 import { closeTerminals, forgetSessionTerminals } from "./terminalLifecycle";
 import { translate } from "../i18n/translate";
+import { PanelTerminalFocus } from "./panelTerminalNavigation";
 
 let focusCalls = 0;
 
@@ -288,6 +289,52 @@ describe("TerminalPanel sub-tabs", () => {
         activeId: "terminal-8",
       },
     ]);
+  });
+
+  test("a palette jump focuses a retained PTY without starting or writing to any process", async () => {
+    let used = 0;
+    const restored = {
+      v: 1,
+      terminals: [{ id: "shell" }, { id: "notes", panelAppId: "book" }],
+      activeId: "shell",
+    };
+    const snapshots: unknown[] = [];
+    const render = async (appId?: string) => {
+      const value = appId
+        ? {
+            target: { dockId: "dock", id: "notes", appId },
+            consume: () => {
+              used++;
+            },
+          }
+        : null;
+      await act(async () => {
+        root?.render(
+          <PanelTerminalFocus.Provider value={value}>
+            <TerminalPanel
+              cwd="/project"
+              panelProject="/project"
+              bucket="p::s"
+              tabId="dock"
+              restore={restored}
+              onRestoreChange={(snapshot) => snapshots.push(snapshot)}
+            />
+          </PanelTerminalFocus.Provider>,
+        );
+        await flushMicrotasks();
+      });
+    };
+    await render();
+    const before = focusCalls;
+    expect(starts).toHaveLength(2);
+    await render("wrong");
+    expect(focusCalls).toBe(before);
+    await render("book");
+    expect(used).toBe(2);
+    expect(focusCalls).toBe(before + 1);
+    expect(starts).toHaveLength(2);
+    expect(kills).toHaveLength(0);
+    expect(snapshots.at(-1)).toEqual({ ...restored, activeId: "notes" });
   });
 
   test("reports its state so the dock can persist it", async () => {

@@ -92,6 +92,7 @@ import { useOptimizationLabFeature } from "./optimization-lab/useOptimizationLab
 import { PAGE_REGISTRY } from "./pages/PageRegistry";
 import { PanelCatalogContext } from "./panels/PanelCatalogContext";
 import { projectPanelChoices } from "./panels/panelPalette";
+import { panelTerminalChoices, showPanelTerminal } from "./panels/panelTerminalNavigation";
 import { usePanelAppCatalog } from "./app/usePanelAppCatalog";
 import { usePanelStartup } from "./app/usePanelStartup";
 import { CommandPalette, buildCommands } from "./shell/CommandPalette";
@@ -3277,6 +3278,14 @@ function App() {
           commands={buildCommands({
             setViewMode: navigateTo,
             openPanel,
+            panelTerminals:
+              paletteOpen && panelSessionReady && activeProject
+                ? panelTerminalChoices(activePanelState, (target) => {
+                    if (activeBucketRef.current !== activeBucket) return;
+                    updatePanelBucket(activeBucket, (state) => showPanelTerminal(state, target));
+                    setViewMode("chat");
+                  })
+                : [],
             panelApps:
               paletteOpen && panelSessionReady && activeProject
                 ? projectPanelChoices(activeProject.path, (key) => {

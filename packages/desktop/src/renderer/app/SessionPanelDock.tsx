@@ -1,6 +1,7 @@
 import React, { useLayoutEffect, useMemo, useRef } from "react";
 
 import { PanelArea } from "../panels/PanelArea";
+import { PanelTerminalFocus } from "../panels/panelTerminalNavigation";
 import { QuickChatPanelHost } from "../panels/QuickChatPanelHost";
 import type { DesktopBuiltinPanelAppHost } from "../panels/DesktopBuiltinPanelApp";
 import {
@@ -139,6 +140,7 @@ export function SessionPanelDock(props: SessionPanelDockProps) {
             open: false,
             requestNonce: state.requestNonce + 1,
             requestKind: null,
+            terminalFocus: undefined,
             openUrl: undefined,
             openCliSession: undefined,
           })),
@@ -268,9 +270,8 @@ export function SessionPanelDock(props: SessionPanelDockProps) {
     const panelHasGoal = Boolean(props.mainChat[panelBucket]?.activeGoal);
     const callbacks = callbacksFor(panelBucket);
 
-    return (
+    const area = (
       <PanelArea
-        key={JSON.stringify([panelBucket, identity])}
         hidden={hidden}
         keepActiveBodyLive={keepActiveBodyLive}
         onRestoreFocus={props.onRestorePanelFocus ? shared.onRestoreFocus : undefined}
@@ -311,6 +312,22 @@ export function SessionPanelDock(props: SessionPanelDockProps) {
         builtinContentToken={quickChatOwners.has(panelBucket) ? renderToken : undefined}
         bucket={panelBucket}
       />
+    );
+    const targetTab = panelState.terminalFocus;
+    const focus =
+      !hidden && targetTab && targetTab.dockId === panelState.activeId
+        ? {
+            target: targetTab,
+            consume: () =>
+              latest.current.updatePanelBucket(panelBucket, (state) =>
+                state.terminalFocus === targetTab ? { ...state, terminalFocus: undefined } : state,
+              ),
+          }
+        : null;
+    return (
+      <PanelTerminalFocus.Provider key={JSON.stringify([panelBucket, identity])} value={focus}>
+        {area}
+      </PanelTerminalFocus.Provider>
     );
   });
 }

@@ -113,6 +113,9 @@ export function buildCommands(opts: {
   setViewMode: (v: ViewMode) => void;
   openPanel: (t: PanelTab) => void;
   panelApps?: { appId: string; title: string; run: () => void }[];
+  panelTerminals?: ReturnType<
+    typeof import("../panels/panelTerminalNavigation").panelTerminalChoices
+  >;
   gitReviewAvailable?: boolean;
   localRuntime?: boolean;
   taskInboxEnabled?: boolean;
@@ -164,6 +167,12 @@ export function buildCommands(opts: {
       label: translate(lang, "panels.palette.openPanelApp", { name: panel.title }),
       detail: panel.appId,
       run: panel.run,
+    })),
+    ...(opts.localRuntime === false ? [] : (opts.panelTerminals ?? [])).map((tab) => ({
+      id: "go.panelTerminal." + tab.id,
+      label: translate(lang, "panels.palette.switchPanelTerminal", { name: tab.name }),
+      detail: "CLI " + tab.appId + " · #" + tab.number,
+      run: tab.run,
     })),
     ...ACTIVITY_PAGES.filter(
       (entry) => entry.page !== "task_inbox" || opts.taskInboxEnabled !== false,

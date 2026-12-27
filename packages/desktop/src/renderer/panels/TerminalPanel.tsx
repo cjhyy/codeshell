@@ -2,6 +2,7 @@ import type { SharedTerminalEntry } from "../../shared/pty.js";
 import React, { useEffect, useRef, useState } from "react";
 import { Check, Copy, Plus, RotateCw, SquareTerminal } from "lucide-react";
 import { PanelTerminalMenu } from "./PanelTerminalMenu";
+import { PanelTerminalFocus } from "./panelTerminalNavigation";
 import type { ConsoleMenuChoice } from "./panelConsoleChoices";
 import { copyText } from "../lib/clipboard";
 import {
@@ -148,6 +149,17 @@ export function TerminalPanel({
   const focusShell = (id: string | null) => {
     if (id) setFocusTarget((prev) => ({ id, n: (prev?.n ?? 0) + 1 }));
   };
+  const navigation = React.useContext(PanelTerminalFocus);
+  useEffect(() => {
+    if (!navigation || navigation.target.dockId !== tabId) return;
+    const { id, appId } = navigation.target;
+    navigation.consume();
+    if (!stateRef.current.terminals.some((item) => item.id === id && item.panelAppId === appId))
+      return;
+    setRemoteId(undefined);
+    setState((s) => ({ ...s, activeId: id }));
+    focusShell(id);
+  }, [navigation, tabId]);
   const pointerActivate = useRef(false);
   const add = () => {
     const current = stateRef.current;
