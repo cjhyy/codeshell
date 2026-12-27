@@ -581,6 +581,30 @@ try {
     "Explicit plus focuses search",
   );
   const keyboardLauncherId = await page.evaluate(() => window.fixtureState.activeId);
+  // A synthetic keydown alone cannot exercise Chromium's built-in clearing
+  // of type=search. Use its composition API and a real Escape keystroke.
+  const keyboardSearch = launcher.getByRole("searchbox");
+  const inputMethod = await page.context().newCDPSession(page);
+  const compose = (text) =>
+    inputMethod.send("Input.imeSetComposition", {
+      text,
+      selectionStart: text.length,
+      selectionEnd: text.length,
+    });
+  await keyboardSearch.fill("数据");
+  await compose("gong");
+  assert.equal(await keyboardSearch.inputValue(), "数据gong");
+  await page.keyboard.press("Escape");
+  await compose("");
+  assert.equal(await keyboardSearch.inputValue(), "数据");
+  await compose("工作台");
+  await page.keyboard.press("Enter");
+  assert.equal(await keyboardSearch.inputValue(), "数据工作台");
+  assert.equal(await page.evaluate(() => window.fixtureState.activeId), keyboardLauncherId);
+  await compose("");
+  await inputMethod.detach();
+  await page.keyboard.press("Escape");
+  assert.equal(await keyboardSearch.inputValue(), "");
   const keyboardLauncherTab = page.locator(`[role="tab"][id$="-tab-${keyboardLauncherId}"]`);
   const notesTab = page.locator('[role="tab"][id$="-tab-notes-retained"]');
   await notesTab.click();

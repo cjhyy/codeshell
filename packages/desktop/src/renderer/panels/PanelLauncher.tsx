@@ -145,10 +145,18 @@ export function PanelLauncher({
               value={query}
               onChange={(event) => setQuery(event.target.value)}
               onKeyDown={(event) => {
+                if (ime.ownsKey(event)) {
+                  // The search input's native Escape clears even the confirmed
+                  // prefix. Let the IME cancel just its in-progress text.
+                  if (event.key === "Escape") {
+                    event.preventDefault();
+                    event.stopPropagation();
+                  }
+                  return;
+                }
                 if (
                   !active ||
                   event.defaultPrevented ||
-                  ime.ownsKey(event) ||
                   event.repeat ||
                   event.altKey ||
                   event.ctrlKey ||
