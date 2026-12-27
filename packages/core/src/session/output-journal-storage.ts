@@ -10,6 +10,7 @@ import {
   lstatSync,
   openSync,
   readSync,
+  readdirSync,
   unlinkSync,
   writeSync,
   type Stats,
@@ -81,6 +82,7 @@ interface Manifest {
 }
 export const HISTORY_ARCHIVE_NAME = "history-archive.jsonl";
 const NAME = "output-journal-segments.json";
+const SEGMENT_NAME = /^output-segment-[a-f0-9-]{36}\.jsonl$/;
 const MANIFEST_BYTES = 32 * 1024;
 const SEGMENT_BYTES = 16 * 1024 * 1024; // Soft threshold; never split a whole event.
 const MAX_SEGMENT_BYTES = 32 * 1024 * 1024;
@@ -385,7 +387,7 @@ export class SegmentedOutputFile {
       for (let index = 0; index < this.manifest.segments.length; index++) {
         const segment = this.manifest.segments[index]!;
         if (
-          !/^output-segment-[a-f0-9-]{36}\.jsonl$/.test(segment.name) ||
+          !SEGMENT_NAME.test(segment.name) ||
           !valid(segment.start) ||
           !same(segment.start, expected) ||
           !Number.isSafeInteger(segment.dev) ||
@@ -511,7 +513,8 @@ export class SegmentedOutputFile {
       throw error;
     }
   }
-  private release(path: string, fd: number): void {
+  /** Give back a descriptor from active(); a retained one stays open. */
+  release(path: string, fd: number): void {
     if (this.burst) this.burst.release(path, fd);
     else closeSync(fd);
   }
@@ -558,6 +561,20 @@ function createSegment(directory: string, start: OutputPosition): Segment {
     closeSync(fd);
   }
 }
+/**
+ * Remove what a first migration left when it stopped before any Session state
+ * named its manifest. With the published head at the end of the anchor nothing
+ * was published in a segment yet; one that holds bytes contradicts that.
+ */
+function discardUnadmittedStorage(directory: string): void {
+  const names = readdirSync(directory).filter((name) => name === NAME || SEGMENT_NAME.test(name));
+  for (const name of names) {
+    const at = lstatSync(join(directory, name));
+    if (!at.isFile() || (name !== NAME && at.size))
+      throw new Error("Output segment exists without an admitted manifest");
+  }
+  for (const name of names) unlinkSync(join(directory, name));
+}
 /** Caller owns state.lock and has verified the complete published anchor. */
 export function initializeOutputStorage(
   anchorFd: number,
@@ -568,6 +585,7 @@ export function initializeOutputStorage(
   origin: OutputPosition,
   admit: (pin: OutputStoragePin) => void,
 ): OutputStoragePin {
+  discardUnadmittedStorage(directory);
   const segment = createSegment(directory, head);
   const manifest: Manifest = {
     version: 1,
