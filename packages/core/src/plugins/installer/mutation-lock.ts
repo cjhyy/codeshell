@@ -4,8 +4,8 @@ import { dirname, join } from "node:path";
 import { lock, lockSync } from "../../utils/lockfile.js";
 import { pluginInstallDir } from "./paths.js";
 
-/** An overwrite temporarily vacates the installed name. Serialize competing
- * publications and detachments while retaining per-plugin concurrency. */
+/** An update fetches the new version before it replaces the installed one, so a
+ * removal in between would be undone. Serialize the two, for each plugin on its own. */
 export async function withLocalPluginMutation<T>(name: string, run: () => Promise<T>) {
   const root = dirname(pluginInstallDir(name));
   const locks = join(dirname(root), ".plugin-publication-locks");

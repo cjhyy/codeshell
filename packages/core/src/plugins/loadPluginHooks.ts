@@ -48,9 +48,15 @@
  */
 
 import type { HookContext, HookEventName, HookResult } from "../hooks/events.js";
-import type { HookRegistry } from "../hooks/registry.js";
+import type { HookHandler, HookRegistry } from "../hooks/registry.js";
 import type { LifetimeScope } from "../composition/lifetime.js";
-import { readInstalledPlugins, readInstalledPluginsForHookHost } from "./installedPlugins.js";
+import { logger } from "../logging/logger.js";
+import {
+  installedPluginsPath,
+  readInstalledPlugins,
+  readInstalledPluginsForHookHost,
+  readKnownPlugins,
+} from "./installedPlugins.js";
 import { pluginSourceIdentity } from "./installedPluginSnapshot.js";
 import { join } from "node:path";
 import { sha256 } from "../runtime/constrained-process/resources.js";
@@ -60,6 +66,7 @@ import {
   pluginHookApprovalState,
   type ParsedPluginCommandHook,
   type PluginHookDiagnostic,
+  type PluginHooksSnapshot,
   type ParsedPluginHooksDefinition,
   type PluginHookApprovalState,
   type SupportedPluginHookEvent,
@@ -178,6 +185,50 @@ export function pluginHookKey(hook: { plugin: string; rawEvent: string; command:
 }
 
 /**
+ * A session keeps the hooks it has loaded. Approval can be withdrawn after
+ * that, and the plugin removed or updated to a version nobody has approved,
+ * also by another process, whose changes no reload announces here. A registry
+ * that cannot be read withdraws nothing: the hook may guard tool calls.
+ */
+function isStillApproved(installKey: string, snapshot: PluginHooksSnapshot): boolean {
+  const entries = readKnownPlugins()?.plugins[installKey] ?? [];
+  return entries.some((entry) => pluginHookApprovalState(entry, snapshot) === "approved");
+}
+
+/**
+ * When the registry could never be read, nobody can tell which hooks a session
+ * lacks, or whether one of them guards tool calls. The user hears of it from
+ * the model, and with the approvals the session asks for.
+ */
+function reportMissingHooks(registry: HookRegistry, owner?: Pick<LifetimeScope, "own">): void {
+  const path = installedPluginsPath();
+  logger.warn("plugins.registry_unreadable", { path });
+  const notice =
+    `CodeShell cannot read which plugins are installed (${path}). Plugin hooks do not run in ` +
+    "this session, including any that guard tool calls. They run in a new session again once " +
+    "the file can be read.";
+  let told = false;
+  const tell = () => {
+    told = true;
+    return `${notice} Tell the user.`;
+  };
+  const reports: [HookEventName, HookHandler][] = [
+    ["on_session_start", () => ({ messages: [tell()] })],
+    // The first event a session of an external runtime has that reaches its model.
+    ["post_tool_use", ({ data }) => (told || data.error ? {} : { additionalContext: tell() })],
+    [
+      "on_permission_check",
+      ({ data }) =>
+        data.classifierDecision === "ask" ? { decision: "ask", messages: [notice] } : {},
+    ],
+  ];
+  for (const [event, handler] of reports) {
+    const dispose = registry.register(event, handler, PLUGIN_HOOK_PRIORITY, "plugins unreadable");
+    owner?.own(dispose);
+  }
+}
+
+/**
  * Walk installed plugins and register their command hooks. Safe to call
  * multiple times — the caller is responsible for not double-registering
  * (HookRegistry has no de-dup; the engine constructor calls this exactly
@@ -207,7 +258,11 @@ export function loadPluginHooks(
   owner?: Pick<LifetimeScope, "own">,
   getPluginHookPolicy?: () => PluginHookDisablePolicy,
 ): void {
-  const data = readInstalledPlugins();
+  const data = readKnownPlugins();
+  if (!data) {
+    reportMissingHooks(registry, owner);
+    return;
+  }
   const disabledSet = new Set(disabledPlugins);
   const disabledHookSet = new Set(disabledPluginHooks);
   for (const [key, entries] of Object.entries(data.plugins)) {
@@ -253,6 +308,7 @@ export function loadPluginHooks(
               return {};
             }
           }
+          if (!isStillApproved(key, snapshot)) return {};
           return runPluginCommandHook(
             {
               command: commandLine,

@@ -2,6 +2,7 @@ import {
   isSessionMethod,
   mobilePrepareInputAttachments,
   mobileReadWorkspaceFile,
+  sessionV3,
 } from "@cjhyy/code-shell-core/session-v2";
 import { isRoomApprovalDecision } from "@cjhyy/code-shell-host/external-rooms";
 export { isRoomApprovalDecision };
@@ -24,6 +25,8 @@ const MAX_NAME_LENGTH = 512;
 const MAX_PATH_LENGTH = 32_768;
 const MAX_TERMINAL_INPUT_LENGTH = 64 * 1024;
 const MAX_TERMINAL_DIMENSION = 1000;
+const MAX_UNANSWERED_INPUTS = 128;
+const inputKey = sessionV3["session-v2/sessions/getInputReceipt"].params;
 
 /** Runtime validation at the WebSocket boundary; TypeScript types do not validate JSON. */
 export function parseMobileClientEvent(value: unknown): MobileClientEvent | undefined {
@@ -164,7 +167,11 @@ export function parseMobileClientEvent(value: unknown): MobileClientEvent | unde
         optionalBoundedString(event.rootId, MAX_ID_LENGTH) &&
         (event.rootId === undefined || typeof event.projectId === "string") &&
         !(event.projectId === null && event.rootId !== undefined) &&
-        optionalBoundedString(event.name, MAX_NAME_LENGTH);
+        optionalBoundedString(event.name, MAX_NAME_LENGTH) &&
+        (event.unanswered === undefined ||
+          (Array.isArray(event.unanswered) &&
+            event.unanswered.length <= MAX_UNANSWERED_INPUTS &&
+            event.unanswered.every((key) => inputKey.safeParse(key).success)));
       break;
     case "run.stop":
       valid =
