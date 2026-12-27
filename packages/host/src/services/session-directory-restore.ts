@@ -7,6 +7,7 @@ import {
   unconfirmedStart,
   type SessionRefusal,
 } from "./session-creation-evidence.js";
+import { listable } from "./session-directory-salvage.js";
 import { advanceProjectVersion, advanceSessionRevision } from "./session-directory-schema.js";
 import { directoryState } from "./session-directory-state.js";
 import {
@@ -123,8 +124,9 @@ export class DirectoryRestore {
     };
   }
 
-  /** One Session never stops the others. A ledger that fails stops the batch. */
-  private attempt(sessionId: string, ledger: Ledger) {
+  /** One Session never stops the others, and a refused one leaves no row behind.
+   * A ledger that fails stops the batch. */
+  attempt(sessionId: string, ledger?: Ledger) {
     this.db.exec("SAVEPOINT restore_session");
     let outcome: ReturnType<DirectoryRestore["admit"]>;
     try {
@@ -132,9 +134,9 @@ export class DirectoryRestore {
     } catch (error) {
       // A value of the wrong type is refused before the ledger is even asked.
       if (this.db.raised(error) && !(error instanceof TypeError)) throw error;
-      this.db.exec("ROLLBACK TO restore_session");
       outcome = "unreadable";
     }
+    if (typeof outcome === "string") this.db.exec("ROLLBACK TO restore_session");
     this.db.exec("RELEASE restore_session");
     return outcome;
   }
@@ -144,7 +146,7 @@ export class DirectoryRestore {
    * Undefined means that it was never the directory's to list. Rows that are
    * still there win, and the files supply only what the ledger may have lost.
    */
-  admit(sessionId: string, ledger?: Ledger) {
+  private admit(sessionId: string, ledger?: Ledger) {
     const { db, directory } = this;
     if (directory.excluded(sessionId)) return;
     const found = inspectSession(this.root, sessionId, directory.project);
@@ -187,7 +189,8 @@ export class DirectoryRestore {
         state.archivedAt,
       );
     directory.refresh(sessionId);
-    if (!directoryState(db, row)) return "unreadable" as const;
+    // One that a list cannot show would keep its whole project from being listed.
+    if (!directoryState(db, row) || !listable(db, row)) return "unreadable" as const;
     advanceProjectVersion(db, row.projectId);
     return { projectId: row.projectId, sessionId };
   }

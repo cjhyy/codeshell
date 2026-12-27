@@ -95,8 +95,8 @@ function fixture() {
     cleanups.push(close);
     const { hostId } = directory;
     const address = (sessionId: string) => ({ hostId, projectId, sessionId });
-    const list = async () =>
-      (await service.read(methods.list, { hostId, projectId }, auth)) as {
+    const list = async (options = {}) =>
+      (await service.read(methods.list, { hostId, projectId, ...options }, auth)) as {
         directoryVersion: number;
         sessions: Record<string, unknown>[];
       };
@@ -107,6 +107,7 @@ function fixture() {
       address,
       close,
       list,
+      snapshot: () => service.snapshot(auth, projectId),
       ids: async () => (await list()).sessions.map((s) => s.sessionId).sort(),
       meta: (sessionId: string, patch: object) =>
         service.read(
@@ -277,6 +278,7 @@ for (const [name, { damage, keeps }] of Object.entries(damages))
     expect(await before.ids()).toEqual(ids);
     await before.meta("native", { customTitle: "Chosen title" });
     const { directoryVersion } = await before.list();
+    const { sequence } = await before.snapshot();
     before.close();
     damage(f);
     const old = existsSync(f.ledger) ? readFileSync(f.ledger) : undefined;
@@ -296,7 +298,14 @@ for (const [name, { damage, keeps }] of Object.entries(damages))
       // Clients of this Host go on, and none of them has seen a later version.
       expect(after.hostId).toBe(before.hostId);
       expect(listing.directoryVersion).toBeGreaterThan(directoryVersion);
+      expect((await after.snapshot()).sequence).toBeGreaterThan(sequence);
     }
+    // A repeated request to create one of them is still recognized.
+    const receipts = "SELECT sessionId FROM session_creation_receipts ORDER BY sessionId";
+    expect(f.raw((db) => db.all(receipts))).toEqual([
+      { sessionId: "external" },
+      { sessionId: "native" },
+    ]);
     expect(f.kept().map((folder) => readFileSync(join(folder, "directory.sqlite")))).toEqual(
       old ? [old] : [],
     );
@@ -327,14 +336,30 @@ test("a healthy ledger never looks for Sessions on disk", async () => {
 test("a Session that cannot be registered again is named with its reason and stops no other", async () => {
   const f = fixture();
   const before = f.host();
-  for (const id of ["good", "torn", "odd", "forged", "copied", "imported"]) f.create(before, id);
+  const refusals = {
+    torn: "unreadable",
+    odd: "unreadable",
+    untitled: "unreadable",
+    undated: "unreadable",
+    forged: "unproven",
+    redated: "unproven",
+    copied: "moved",
+    tampered: "damaged",
+  };
+  for (const id of ["good", "imported", ...Object.keys(refusals)]) f.create(before, id);
   f.create(before, "older", { proven: false, registered: false });
   before.close();
   writeFileSync(join(f.sessions, "torn", "state.json"), '{"sessionId":"torn"');
+  // The ledger does not take the first of these values, and a list cannot show the others.
   edit(f, "odd", (state) => (state.workspace = { kind: "main", root: {} }));
+  edit(f, "untitled", (state) => (state.title = 5));
+  edit(f, "undated", (state) => (state.archivedAt = "yesterday"));
   edit(f, "forged", (state) => (state.sessionV2Creation.coverage = "0".repeat(64)));
+  edit(f, "redated", (state) => state.sessionV2CreatedAt--);
   edit(f, "older", (state) => delete state.sessionV2CreatedAt);
   copyBack(f, "copied");
+  const journal = join(f.sessions, "tampered", "output-journal.jsonl");
+  writeFileSync(journal, readFileSync(journal, "utf8").replace("question of", "question or"));
   truncateSync(f.ledger, 0);
 
   const after = f.host();
@@ -345,12 +370,7 @@ test("a Session that cannot be registered again is named with its reason and sto
   expect(notices).toHaveLength(1);
   const [{ refused, ...rest }] = notices;
   expect(rest).toEqual({ restored: 2, legacy: 1, replaced: true, first: true, more: false });
-  expect(Object.fromEntries(refused.map((r) => [r.sessionId, r.reason]))).toEqual({
-    torn: "unreadable",
-    odd: "unreadable",
-    forged: "unproven",
-    copied: "moved",
-  });
+  expect(Object.fromEntries(refused.map((r) => [r.sessionId, r.reason]))).toEqual(refusals);
   after.close();
 
   // The next start says nothing new, until one of them can be read again.
@@ -428,6 +448,8 @@ test("a restore that stops half way is told once, and goes on with the next list
   expect(notices).toMatchObject([{ more: true, restored: 2, refused: [], replaced: true }]);
   // The latest Sessions come first.
   expect(await first.ids()).toEqual(["d", "e"]);
+  // It is too early for a list to begin another pass.
+  expect(batches.mock.calls.filter(([command]) => command.kind === "restore")).toHaveLength(2);
   batches.mockRestore();
   const clock = spyOn(Date, "now").mockReturnValue(Date.now() + 6_000);
   try {
@@ -443,13 +465,79 @@ test("a restore that stops half way is told once, and goes on with the next list
 
   truncateSync(f.ledger, 0);
   const stopped = f.host();
-  expect(stopped.directory.directory.run({ kind: "restore", limit: 2 })).toMatchObject({
-    changed: [{ sessionId: "e" }, { sessionId: "d" }],
-  });
+  const versions: number[] = [];
+  for (const [one, other] of ["ed", "cb"]) {
+    expect(stopped.directory.directory.run({ kind: "restore", limit: 2 })).toMatchObject({
+      changed: [{ sessionId: one }, { sessionId: other }],
+    });
+    versions.push((await stopped.list()).directoryVersion);
+  }
+  // A client takes the second list for a new one.
+  expect(versions[1]).toBeGreaterThan(versions[0]);
   stopped.close();
   const next = f.host();
   await next.service.reconcile();
   expect(await next.ids()).toEqual(ids);
+});
+
+test("a Session that is still being created, or is only a draft, is left to its creator", async () => {
+  const f = fixture();
+  const before = f.host();
+  f.create(before, "one");
+  // Its first input is reserved, but not accepted yet.
+  f.create(before, "draft", { registered: false });
+  const draft = ["draft", projectId, principal, rootId, "identity", "incarnation"];
+  f.raw((db) => db.run("INSERT INTO mobile_session_drafts VALUES (?,?,?,?,?,?)", draft));
+  const inputs = (page(f, "session_inputs") - 1) * 4096;
+  before.close();
+  overwrite(f.ledger, 0, 100);
+  const after = f.host();
+  f.create(after, "starting", { registered: false });
+  const notices: RestoreProgress[] = [];
+  after.service.onRestore((progress) => notices.push(progress));
+  await after.service.reconcile();
+  expect(await after.ids()).toEqual(["one"]);
+  expect(notices).toMatchObject([{ restored: 1, refused: [], legacy: 0 }]);
+  after.close();
+
+  // Without the receipt of its input nothing can publish the draft any more.
+  overwrite(f.ledger, inputs, 4096);
+  const lost = f.host();
+  await lost.service.reconcile();
+  expect(await lost.ids()).toEqual(["draft", "one", "starting"]);
+});
+
+test("values of a damaged ledger that mean nothing stay behind, and hold up nothing", async () => {
+  const f = fixture();
+  const before = f.host();
+  const ids = ["archiving", "queued", "stated", "titled"];
+  for (const id of ids) f.create(before, id);
+  await before.meta("stated", { customTitle: "Chosen title" });
+  before.close();
+  f.raw((db) => {
+    const add = (table: string, values: string, id: string) =>
+      db.run(
+        `INSERT INTO ${table} SELECT sessionId, incarnation, ${values} FROM registered_sessions WHERE sessionId=?`,
+        [id],
+      );
+    // The Host that was archiving it is gone, although its process id is in use again.
+    add("directory_archives", `'${process.pid}/host/token', 0`, "archiving");
+    add("session_turn_queue", "1, 0, '['", "queued");
+    db.run("UPDATE directory_state SET facts='{' WHERE sessionId='stated'");
+    db.run("INSERT INTO session_meta VALUES ('titled', x'00', NULL, NULL, 1)");
+  });
+  overwrite(f.ledger, 0, 100);
+  const after = f.host();
+  await after.service.reconcile();
+  const { sessions } = await after.list();
+  expect(Object.fromEntries(sessions.map((s) => [s.sessionId, s.title]))).toEqual({
+    archiving: "question of archiving",
+    queued: "question of queued",
+    stated: "Chosen title",
+    titled: "question of titled",
+  });
+  for (const id of ids) expect(await after.resume(id)).toBe("reserved");
+  expect(f.raw((db) => db.all("SELECT * FROM session_turn_queue"))).toEqual([]);
 });
 
 test("how a restore ended is told even when the startup pass fails after it", async () => {
@@ -478,9 +566,11 @@ test("a ledger that cannot be opened for now is not taken for a damaged one", as
   await before.meta("one", { customTitle: "Chosen title" });
   before.close();
   const old = readFileSync(f.ledger);
-  chmodSync(f.ledger, 0);
-  expect(() => f.host()).toThrow();
-  chmodSync(f.ledger, 0o600);
+  if (process.platform !== "win32" && process.getuid?.() !== 0) {
+    chmodSync(f.ledger, 0);
+    expect(() => f.host()).toThrow();
+    chmodSync(f.ledger, 0o600);
+  }
   expect(readFileSync(f.ledger)).toEqual(old);
   // Another process is writing.
   const db = sqliteDriver()!(f.ledger);
@@ -539,10 +629,17 @@ test("a replacement that was cut short is finished at the next start", async () 
   await before.meta("one", { customTitle: "Chosen title" });
   before.close();
   overwrite(f.ledger, 0, 100);
+  // The files beside it belong to it. This one has nothing to roll back.
+  const journal = f.ledger + "-journal";
+  writeFileSync(journal, Buffer.alloc(512));
   f.host().close();
-  // The process ended after the damaged file was moved, before the new one took its place.
   const [folder] = f.kept();
+  const kept = ["directory.sqlite", "directory.sqlite-journal"];
+  expect(readdirSync(folder).sort()).toEqual(kept);
+  expect(existsSync(journal)).toBe(false);
+  // The process ended after the damaged file was moved, before the new one took its place.
   renameSync(f.ledger, join(folder, "next.sqlite"));
+  renameSync(join(folder, kept[1]), journal);
   const after = f.host();
   expect(after.hostId).toBe(before.hostId);
   await after.service.reconcile();
@@ -550,13 +647,18 @@ test("a replacement that was cut short is finished at the next start", async () 
     { sessionId: "one", title: "Chosen title" },
   ]);
   expect(f.kept()).toEqual([folder]);
-  expect(readdirSync(folder)).toEqual(["directory.sqlite"]);
+  expect(readdirSync(folder).sort()).toEqual(kept);
+  expect(existsSync(journal)).toBe(false);
 });
 
 test("damage found while the Host runs: opening the ledger again keeps the Host's id", async () => {
   const f = fixture();
   const before = f.host();
   f.create(before, "one");
+  // It keeps a connection of its own, and outlives the ledger.
+  const history = createSessionHistoryWorker(f.v2, f.sessions);
+  cleanups.push(() => history.close());
+  history.project("one");
   overwrite(f.ledger, 0, statSync(f.ledger).size);
   await expect(before.list()).rejects.toThrow();
   expect(before.directory.damaged).toBe(true);
@@ -573,6 +675,10 @@ test("damage found while the Host runs: opening the ledger again keeps the Host'
   expect(directory.hostId).toBe(before.hostId);
   expect(directory.directory.run({ kind: "restore" })).toMatchObject({
     changed: [{ projectId, sessionId: "one" }],
+  });
+  history.project("one");
+  expect(directory.directory.run({ kind: "rows", projects: [projectId] })).toMatchObject({
+    rows: [{ activity: { firstMessage: "question of one" } }],
   });
 });
 
@@ -598,6 +704,11 @@ test("an input whose receipt is lost is unknown, and one that was never sent is 
     () => overwrite(f.ledger, inputs, 4096),
     // The page can still be read, but says that it holds no rows.
     () => overwrite(f.ledger, inputs + 3, 2, 0),
+    // The page is sound, but one of its values is not.
+    () => {
+      f.raw((db) => db.exec("UPDATE session_inputs SET digest=x'00'"));
+      overwrite(f.ledger, 0, 100);
+    },
   ]) {
     writeFileSync(f.ledger, readableLedger);
     damage();
@@ -632,6 +743,24 @@ test("rows that are out of order in a damaged ledger do not hold up the start", 
   expect(f.raw((db) => db.all("SELECT token FROM session_input_offsets"))).toHaveLength(600);
 });
 
+test("an archived Session comes back archived", async () => {
+  const f = fixture();
+  const before = f.host();
+  for (const id of ["active", "archived"]) f.create(before, id);
+  await before.meta("archived", { archived: true });
+  const all = { includeArchived: true };
+  const marks = async (host: typeof before) =>
+    Object.fromEntries((await host.list(all)).sessions.map((s) => [s.sessionId, s.archivedAt]));
+  const expected = await marks(before);
+  expect(expected).toEqual({ active: undefined, archived: expect.any(Number) });
+  before.close();
+  truncateSync(f.ledger, 0);
+  const after = f.host();
+  await after.service.reconcile();
+  expect(await after.ids()).toEqual(["active"]);
+  expect(await marks(after)).toEqual(expected);
+});
+
 test("a permission that only the ledger held falls back to the defaults, but never past the last run's limits", async () => {
   const f = fixture();
   const before = f.host();
@@ -640,11 +769,14 @@ test("a permission that only the ledger held falls back to the defaults, but nev
     asked: "default",
     edited: "acceptEdits",
     trusted: "bypassPermissions",
+    earlier: "plan",
   };
   for (const [id, permissionMode] of Object.entries(last)) {
     f.create(before, id);
+    // The last one is not the mode of its last run.
+    const runId = `run-${id === "earlier" ? "before" : id}`;
     f.manager.updateSessionState(id, {
-      runPermissionProfile: { runId: `run-${id}`, permissionMode } as never,
+      runPermissionProfile: { runId, permissionMode } as never,
     });
   }
   await before.settings("edited", { permission: "acceptEdits" });
@@ -659,5 +791,6 @@ test("a permission that only the ledger held falls back to the defaults, but nev
     // The defaults may allow more than edits by now, or less.
     edited: { permission: "default" },
     trusted: {},
+    earlier: {},
   });
 });

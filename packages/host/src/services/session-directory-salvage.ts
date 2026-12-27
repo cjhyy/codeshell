@@ -106,7 +106,8 @@ function repairFirstPage(copy: string) {
 }
 
 /** Every row before the first and after the last damaged page of one table.
- * False when SQLite does not vouch for all of its pages, so that rows may be missing. */
+ * False when rows may be missing: SQLite does not vouch for all of its pages,
+ * or some rows do not fit the table. */
 function copyRows(from: StorageDatabase, to: StorageDatabase, table: string): boolean {
   const columns = to.all<{ name: string; type: string }>(`PRAGMA table_info(${table})`);
   const names = columns.map(({ name }) => name).join(",");
@@ -144,10 +145,12 @@ function copyRows(from: StorageDatabase, to: StorageDatabase, table: string): bo
     scan("DESC");
     return false;
   }
+  const count = (db: StorageDatabase) =>
+    db.get<{ n: number }>(`SELECT count(*) AS n FROM ${table}`)!.n;
   try {
     // A damaged page can also lose rows without an error.
     const check = from.get<{ quick_check: string }>(`PRAGMA quick_check(${table})`);
-    return check?.quick_check === "ok";
+    return check?.quick_check === "ok" && count(from) === count(to);
   } catch {
     return false;
   }
@@ -175,16 +178,20 @@ function dropUnusable(db: StorageDatabase) {
   // An archive nobody can finish: every other writer of that ledger is gone.
   db.run("DELETE FROM directory_archives WHERE committed=0");
   for (const row of db.all<Registration>("SELECT * FROM registered_sessions")) {
-    if (listable(db, row, ...LISTED.map(([part]) => part))) continue;
+    if (listable(db, row)) continue;
     const remove = (table: string) =>
       db.run(`DELETE FROM ${table} WHERE sessionId=?`, [row.sessionId]);
-    if (!listable(db, row)) remove("registered_sessions");
-    for (const [part, ...tables] of LISTED) if (!listable(db, row, part)) tables.forEach(remove);
+    if (!listable(db, row, [])) remove("registered_sessions");
+    for (const [part, ...tables] of LISTED) if (!listable(db, row, [part])) tables.forEach(remove);
   }
 }
 
-/** Whether a list could show this Session with the given stored parts. */
-function listable(db: StorageDatabase, row: Registration, ...parts: Part[]) {
+/** Whether a list could show this Session with all its stored parts, or with the given ones. */
+export function listable(
+  db: StorageDatabase,
+  row: Registration,
+  parts: readonly Part[] = LISTED.map(([part]) => part),
+) {
   const { sessionId, incarnation } = row;
   const has = (part: Part) => parts.includes(part);
   try {

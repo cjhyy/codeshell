@@ -694,7 +694,7 @@ export class SessionV2Directory {
     return this.db.transaction(() => {
       const current = this.readSession(sessionId);
       return !!current && this.project(current.state) === projectId &&
-        typeof this.restore.admit(sessionId) === "object";
+        typeof this.restore.attempt(sessionId) === "object";
     });
   }
 
