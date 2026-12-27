@@ -18,6 +18,7 @@ import { PrivateHostPeer, type PrivatePort } from "../../host/native-peer.js";
 type NativeServices = Omit<PetLongTaskCoordinatorOptions, "store" | "projection">;
 const workerMethods = new Set([
   "agent/cancel",
+  "agent/queuedInput",
   "agent/goalGet",
   "agent/goalUpdate",
   "agent/goalClear",
@@ -76,6 +77,8 @@ export class NativeMimiTasks {
           return services.launcher.start(
             input as Parameters<NativeServices["launcher"]["start"]>[0],
           );
+        case "interrupted":
+          return services.onTaskInterrupted?.(input as PetLongTask);
         case "closed":
           return services.onTaskClosed?.(input as PetLongTask);
         case "delegationStarted":

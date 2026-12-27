@@ -1978,11 +1978,17 @@ export class AgentBridge implements PetStateBridge {
     // any other worker output. failFast defaults unset — a dropped send waits out
     // the timeout, matching the old inject-then-wait semantics.
     //
-    // agent/run is the only method that may spawn the worker on demand, exactly
+    // Runs and scoped task recovery may spawn the worker on demand. A task
+    // must consult the restored mailbox even when no window has started a run.
+    // For runs this works exactly
     // as the renderer's "agent:msg" path does. Without this a pet/IM-gateway
     // agent/run to a lazily-unspawned worker is dropped and hangs to timeout
     // ("Mimi 正在整理…" forever; WeChat messages never answered).
-    const ensureWorker = method === "agent/run";
+    const ensureWorker =
+      method === "agent/run" ||
+      (typeof params.expectedClientMessageId === "string" &&
+        ((method === "agent/queuedInput" && params.includeBackground === true) ||
+          (method === "agent/cancel" && params.withdrawInput === true)));
     const cwd = typeof params.cwd === "string" ? params.cwd : undefined;
     const outcome = await this.steerReadiness.request(
       id,

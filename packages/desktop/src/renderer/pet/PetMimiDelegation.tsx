@@ -12,7 +12,16 @@ const ACTION_ICON = {
   cancel: Square,
 } satisfies Record<PetLongTaskControlAction, typeof Pause>;
 
+function hasUnconfirmedSubmission(task: PetLongTask) {
+  return (
+    (task.status === "queued" || task.status === "interrupted") &&
+    (task.submissionPending || (task.launchDigest && !task.startedAt && !task.runId)) &&
+    (!task.executionBinding || task.executionBinding.runtimeId === "native") &&
+    task.executionBackend !== "codex"
+  );
+}
 function taskActions(task: PetLongTask): PetLongTaskControlAction[] {
+  if (hasUnconfirmedSubmission(task)) return ["retry", "cancel"];
   switch (task.status) {
     case "queued":
     case "running":
@@ -87,6 +96,14 @@ export function PetMimiDelegation({
   };
   // Cancel stops a possibly hours-long run; a stray click must not be enough.
   const control = async (action: PetLongTaskControlAction): Promise<void> => {
+    if (action === "retry" && hasUnconfirmedSubmission(task)) {
+      const approved = await confirm({
+        title: t("pet.longTask.retryUnconfirmedTitle"),
+        message: t("pet.longTask.retryUnconfirmedConfirm", { title: task.objective }),
+        confirmLabel: t("pet.longTask.action.retry"),
+      });
+      if (!approved) return;
+    }
     if (action === "cancel") {
       const approved = await confirm({
         title: t("pet.longTask.cancelTaskTitle"),
