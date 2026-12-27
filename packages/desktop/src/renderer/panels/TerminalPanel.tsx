@@ -1,7 +1,7 @@
 import type { SharedTerminalEntry } from "../../shared/pty.js";
 import React, { useEffect, useRef, useState } from "react";
 import { Check, Copy, Plus, RotateCw, SquareTerminal } from "lucide-react";
-import { PanelTerminalMenu } from "./PanelTerminalMenu";
+import { PanelTerminalMenu, type PanelConsoleConnection } from "./PanelTerminalMenu";
 import { usePanelComposition } from "./usePanelComposition";
 import { useDesktopConsoleStartup } from "./desktopConsoleStartup";
 import { PanelTerminalFocus, PanelTerminalPicker } from "./panelTerminalNavigation";
@@ -111,6 +111,18 @@ export function TerminalPanel({
   const stateRef = useRef(state);
   stateRef.current = state;
   const startup = useDesktopConsoleStartup(bucket, tabId, panelProject, stateRef, setState);
+  // The menu and the active view share the same PTY events. Neither
+  // connection state nor process data belongs to the persisted tab layout.
+  const [connections, setConnections] = useState(() => new Map<string, PanelConsoleConnection>());
+  const reportConnection = (id: string, value?: PanelConsoleConnection) => {
+    setConnections((previous) => {
+      if (previous.get(id) === value) return previous;
+      const next = new Map(previous);
+      if (value) next.set(id, value);
+      else next.delete(id);
+      return next;
+    });
+  };
   const reportRef = useRef(onRestoreChange);
   reportRef.current = onRestoreChange;
   const closeTabRef = useRef(onCloseTab);
@@ -311,6 +323,7 @@ export function TerminalPanel({
             project={panelProject}
             choices={consoles}
             tabs={state.terminals}
+            connections={connections}
             activeId={selectedRemote ? null : state.activeId}
             launch={launch}
             onSwitch={(id) => {
@@ -361,6 +374,8 @@ export function TerminalPanel({
             key={e.id}
             cwd={e.panelAppId ? (panelProject ?? null) : cwd}
             panelAppId={e.panelAppId}
+            disconnected={connections.get(e.id) === "disconnected"}
+            onConnection={e.panelAppId ? (value) => reportConnection(e.id, value) : undefined}
             choice={consoles.find((item) => item.appId === e.panelAppId)}
             reopen={launch === "checking" ? undefined : (choice) => openPanel(choice, e.id)}
             ptyBase={terminalPtyBase(bucket, e.id)}
@@ -390,6 +405,8 @@ export function TerminalPanel({
 
 interface ViewProps {
   panelAppId?: string;
+  disconnected?: boolean;
+  onConnection?: (value?: PanelConsoleConnection) => void;
   choice?: ConsoleMenuChoice;
   reopen?: (choice: ConsoleMenuChoice) => Promise<boolean>;
   remoteId?: string;
@@ -417,6 +434,8 @@ function TerminalView({
   choice,
   reopen,
   panelAppId,
+  disconnected,
+  onConnection,
   remoteId,
   cwd,
   ptyBase,
@@ -446,7 +465,6 @@ function TerminalView({
   const historyKeyRef = useRef(historyKey);
   const spawnCwd = spawnCwdRef.current;
   const termRef = useRef<Terminal | null>(null);
-  const [disconnected, setDisconnected] = useState(false);
   const exits = useRef(0);
   const restart = async () => {
     const term = termRef.current;
@@ -457,7 +475,7 @@ function TerminalView({
     // the same PTY id and may have already sent its first prompt.
     term.options.disableStdin = false;
     term.options.cursorBlink = true;
-    setDisconnected(false);
+    onConnection?.("running");
     void window.codeshell.ptyResize(localId, term.cols, term.rows).catch(() => undefined);
     if (hostRef.current?.clientWidth) term.focus();
   };
@@ -577,7 +595,7 @@ function TerminalView({
       exits.current++;
       term.options.disableStdin = true;
       term.options.cursorBlink = false;
-      setDisconnected(true);
+      onConnection?.("disconnected");
     };
     const offExit = window.codeshell.onPtyExit((msg) => {
       if (msg.sessionId === sessionId) {
@@ -589,6 +607,7 @@ function TerminalView({
     });
 
     // Start the pty, then push the real viewport size once we know it.
+    const beforeAttach = exits.current;
     const opened = remoteId
       ? window.codeshell.ptyRemoteAttach({
           sessionId,
@@ -627,10 +646,12 @@ function TerminalView({
           return;
         }
         if ("live" in result && !result.live) {
+          if (panelAppIdRef.current) return disconnectPanel();
           term.options.disableStdin = true;
           term.options.cursorBlink = false;
           return;
         }
+        if (beforeAttach === exits.current) onConnection?.("running");
         void window.codeshell.ptyResize(sessionId, term.cols, term.rows).catch(() => undefined);
       })
       .catch((e) => {
@@ -664,6 +685,7 @@ function TerminalView({
 
     return () => {
       disposed = true;
+      onConnection?.();
       ro.disconnect();
       themeObserver.disconnect();
       selection.dispose();

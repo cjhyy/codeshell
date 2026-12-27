@@ -68,6 +68,7 @@ const source = `
     ptyStart:async request=>{const {sessionId,panelConsole}=request;window.ptyStarts.push(sessionId);
       window.terminalRequests.push(request);
       if(panelConsole?.packageDigest && window.holdConsole) await new Promise(resolve=>window.releaseConsole=resolve);
+      if(panelConsole && !panelConsole.packageDigest && window.holdAttach) await new Promise(resolve=>window.releaseAttach=resolve);
       if(panelConsole?.packageDigest && window.denyConsole) return {ok:false,detail:"denied"};
       for(const cb of outputListeners)cb({sessionId,data:"selected output"});
       return {ok:true}},
@@ -424,10 +425,12 @@ async function checkTerminalTabs() {
   assert.ok(
     !JSON.stringify(await page.evaluate(() => window.fixtureState)).includes("packageDigest"),
   );
-  const switchBack = async () => {
+  const switchBack = async (connection) => {
     await panel.getByRole("tab", { name: "build", exact: true }).click();
     await menu.click();
-    await page.getByRole("menuitem", { name: /Data workspace.*Tab 3/ }).click();
+    const item = page.getByRole("menuitem", { name: /Data workspace.*Tab 3/ });
+    assert.ok((await item.innerText()).includes(connection), "Show connection before switching");
+    await item.click();
     await page.getByRole("menu").waitFor({ state: "hidden" });
     await page.waitForFunction(
       () =>
@@ -438,7 +441,7 @@ async function checkTerminalTabs() {
     assert.equal(await active.getAttribute("aria-selected"), "true");
     assert.equal(await page.evaluate(() => window.terminalRequests.length), 5);
   };
-  await switchBack();
+  await switchBack("Running");
   // Even in the minimum-width dock the whole active tab, including the
   // separate close button, should come into view without manual scrolling.
   await panel.evaluate((node) => {
@@ -459,7 +462,7 @@ async function checkTerminalTabs() {
   assert.equal(await reopen.count(), 0);
   await page.evaluate((id) => window.exitConsole(id), request.sessionId);
   await reopen.waitFor();
-  await switchBack();
+  await switchBack("Disconnected");
   await reopen.waitFor();
   assert.equal(await wholeTabVisible(), true, "switching reveals the terminal close button");
   await panel.evaluate((node) => {
@@ -512,7 +515,7 @@ async function checkTerminalTabs() {
   // The shortcut also reuses an existing dock. It cannot replace a running tab.
   await plus.click();
   await shortcut.click();
-  await openChoices.getByRole("menuitem", { name: /Tab 3$/ }).click({ timeout: 6000 });
+  await openChoices.getByRole("menuitem", { name: /Running.*Tab 3$/ }).click({ timeout: 6000 });
   await page.waitForFunction(() =>
     document.activeElement?.classList.contains("xterm-helper-textarea"),
   );
@@ -520,6 +523,27 @@ async function checkTerminalTabs() {
   await page.waitForFunction(() => window.ptyWrites.at(-1)?.[1] === "q");
   assert.deepEqual(await page.evaluate(() => window.ptyWrites.at(-1)), [request.sessionId, "q"]);
   assert.equal(await page.evaluate(() => window.terminalRequests.length), 9);
+  // Let the PTY exit while a newly opened terminal is still attaching.
+  // The late successful attach must not turn it back into a running entry.
+  await page.evaluate(() => {
+    window.holdAttach = true;
+  });
+  await menu.click();
+  await page.getByRole("menuitem", { name: /Data workspace.*fixture-data/ }).click();
+  await page.waitForFunction(() => !!window.releaseAttach);
+  await panel.getByRole("tab", { name: "build", exact: true }).click();
+  await menu.click();
+  await page.getByRole("menuitem", { name: /Connecting.*Tab 5$/ }).waitFor();
+  await page.evaluate(() => {
+    window.exitConsole(window.terminalRequests.at(-1).sessionId);
+    window.releaseAttach();
+    window.holdAttach = false;
+  });
+  await page.getByRole("menuitem", { name: /Disconnected.*Tab 5$/ }).waitFor();
+  await settle();
+  assert.equal(await page.getByRole("menuitem", { name: /Running.*Tab [34]$/ }).count(), 2);
+  await page.keyboard.press("Escape");
+  await page.getByRole("menu").waitFor({ state: "hidden" });
   await page.evaluate(() => {
     window.holdConsole = true;
   });

@@ -12,10 +12,13 @@ import { PanelTerminalPicker } from "./panelTerminalNavigation";
 import type { ConsoleMenuChoice } from "./panelConsoleChoices";
 import { MAX_TERMINALS, type TerminalEntry } from "./terminalTabsState";
 
+export type PanelConsoleConnection = "running" | "disconnected";
+
 interface Props {
   project: string;
   choices: readonly ConsoleMenuChoice[];
   tabs: readonly TerminalEntry[];
+  connections: ReadonlyMap<string, PanelConsoleConnection>;
   activeId: string | null;
   launch: "idle" | "checking" | "failed";
   onSwitch: (id: string) => void;
@@ -26,6 +29,7 @@ export function PanelTerminalMenu({
   project,
   choices,
   tabs,
+  connections,
   activeId,
   launch,
   onSwitch,
@@ -61,6 +65,7 @@ export function PanelTerminalMenu({
       {
         id,
         number: index + 1,
+        connection: connections.get(id) ?? ("connecting" as const),
         title: name || choice?.title || panelAppId,
         icon: choice?.icon ?? SquareTerminal,
       },
@@ -128,6 +133,15 @@ export function PanelTerminalMenu({
               >
                 <tab.icon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
                 <span className="min-w-0 flex-1 truncate">{tab.title}</span>
+                <span
+                  className={
+                    "inline-flex shrink-0 items-center gap-1 text-xs " +
+                    (tab.connection === "running" ? "text-status-ok" : "text-muted-foreground")
+                  }
+                >
+                  <span aria-hidden="true" className="size-1.5 rounded-full bg-current" />
+                  {t(`panels.terminal.connection.${tab.connection}`)}
+                </span>
                 <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
                   {t("panels.terminal.panelTab", { number: tab.number })}
                 </span>
