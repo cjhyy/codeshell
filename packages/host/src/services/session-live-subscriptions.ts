@@ -34,6 +34,7 @@ type Options = {
   resync?(): void;
 };
 const revoked = () => new DirectoryError(sessionAccessRevoked, "会话访问已失效");
+const changed = () => new DirectoryError(-32021, "会话已变化，请重新打开");
 const failure = (error: unknown) => ({
   error:
     error instanceof DirectoryError
@@ -153,13 +154,15 @@ class Watch {
           now?.identity &&
           (!result.watermark || (result.identity && result.identity !== now.identity))
         )
-          throw new DirectoryError(-32021, "会话已变化，请重新打开");
+          throw changed();
       },
     };
     this.assertCurrent();
     batch.assertCurrent();
+    // Each read is authorized again. This one was allowed, on another basis
+    // than the stream started with, so the Session is opened again, not lost.
     this.scope ??= batch.scope;
-    if (this.scope !== batch.scope) throw revoked();
+    if (this.scope !== batch.scope) throw changed();
     return batch;
   }
   deliver(batch: LiveBatch) {

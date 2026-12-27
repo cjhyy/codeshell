@@ -79,7 +79,7 @@ export type ExternalApprovalEvent =
       expiresAt?: number;
       sessionId: string;
       requestId: string;
-      ownerWebContentsId: number;
+      ownerWebContentsId?: number;
       request: ExternalApprovalRequest;
     }
   | {
@@ -87,7 +87,7 @@ export type ExternalApprovalEvent =
       origin?: ExternalPromptOrigin;
       sessionId: string;
       requestId: string;
-      ownerWebContentsId: number;
+      ownerWebContentsId?: number;
       cause: ExternalApprovalCause;
       approved?: boolean;
       answer?: string;
@@ -145,7 +145,9 @@ interface Pending {
   request: ExternalApprovalRequest;
   reportFailure?: true;
   runtime?: ExternalApprovalRuntime;
-  targetWebContentsId: number;
+  /** Only desktop delivery can move. A paired selection cannot follow it. */
+  targetWebContentsId?: number;
+  originalWebContentsId?: number;
   createdAt: number;
   expiresAt: number;
   resolve: (decision: ExternalApprovalDecision) => void;
@@ -231,8 +233,8 @@ export class ExternalRuntimeApprovals {
   }
 
   /**
-   * Ask the renderer. Resolves with the user's decision, or a denial when
-   * nothing can answer.
+   * Runtime prompts wait up to their original deadline for a workbench.
+   * Window-specific requests still require immediate delivery.
    *
    * Every failure path denies rather than allows. An approval prompt that
    * cannot be shown must never be treated as consent — that inverts the whole
@@ -262,7 +264,7 @@ export class ExternalRuntimeApprovals {
     if (signal?.aborted) return Promise.resolve(withdrawn);
     const target = this.resolveTarget(sessionId);
     if (signal?.aborted) return Promise.resolve(withdrawn);
-    if (!target) {
+    if (!target && (!options?.runtime || request.windowOnly)) {
       dlog("external-runtime", "approval.no_window", { sessionId, tool: request.toolName });
       return Promise.resolve({
         approved: false,
@@ -278,7 +280,7 @@ export class ExternalRuntimeApprovals {
     const requestId = `${EXTERNAL_APPROVAL_ID_PREFIX}${randomUUID()}`;
     const timeoutMs = this.deps.timeoutMs ?? APPROVAL_TIMEOUT_MS;
     const createdAt = this.deps.now?.() ?? Date.now();
-    const targetWebContentsId = target.webContents.id;
+    const targetWebContentsId = target?.webContents.id;
     if (signal?.aborted) return Promise.resolve(withdrawn);
     return new Promise<ExternalApprovalDecision>((resolve) => {
       const timer = setTimeout(() => {
@@ -301,6 +303,7 @@ export class ExternalRuntimeApprovals {
         origin: options?.promptOrigin,
         ...(options?.runtime ? { runtime: options.runtime } : {}),
         targetWebContentsId,
+        originalWebContentsId: targetWebContentsId,
         createdAt,
         expiresAt: createdAt + timeoutMs,
         resolve,
@@ -316,7 +319,7 @@ export class ExternalRuntimeApprovals {
         return;
       }
       try {
-        target.webContents.send("externalRuntime:approvalRequest", {
+        target?.webContents.send("externalRuntime:approvalRequest", {
           sessionId,
           requestId,
           request,
@@ -420,6 +423,7 @@ export class ExternalRuntimeApprovals {
       !entry ||
       entry.request.windowOnly ||
       entry.sessionId !== sessionId ||
+      entry.originalWebContentsId !== ownerWebContentsId ||
       entry.targetWebContentsId !== ownerWebContentsId
     )
       return false;
@@ -445,16 +449,44 @@ export class ExternalRuntimeApprovals {
     }
   }
 
-  /** Window teardown also retires prompts delivered through the fallback route. */
-  cancelWindow(webContentsId: number): void {
+  /** A runtime question keeps its id, producer and deadline across window
+   * changes. A protected, window-only confirmation is never transferred. */
+  releaseWindow(webContentsId: number): void {
     for (const entry of this.pending.snapshot()) {
-      const { requestId } = entry;
       if (entry.targetWebContentsId !== webContentsId) continue;
-      this.finish(
-        requestId,
-        { approved: false, reason: "window closed before the prompt was answered" },
-        "cancelled",
-      );
+      if (entry.runtime && !entry.request.windowOnly) {
+        entry.targetWebContentsId = undefined;
+        const next = this.resolveTarget(entry.sessionId, webContentsId);
+        if (next) this.redeliver(entry, next);
+      } else {
+        this.finish(
+          entry.requestId,
+          { approved: false, reason: "window closed before the prompt was answered" },
+          "cancelled",
+        );
+      }
+    }
+  }
+
+  /** Only the workbench's authenticated replay may claim unshown prompts.
+   * A phone reading a selection does not acquire them. */
+  restoreForWindow(webContentsId: number) {
+    if (!this.isPromptWindow(webContentsId)) return [];
+    for (const entry of this.pending.snapshot())
+      entry.targetWebContentsId ??= webContentsId;
+    return this.pendingForWindow(webContentsId);
+  }
+
+  private redeliver(entry: Pending, target: BrowserWindow): void {
+    const { sessionId, requestId, request } = entry;
+    if (!this.pending.byRequest(requestId)) return;
+    try {
+      entry.targetWebContentsId = target.webContents.id;
+      target.webContents.send("externalRuntime:approvalRequest", { sessionId, requestId, request });
+    } catch {
+      // Retain the original timeout and let a later workbench recover it.
+      entry.targetWebContentsId = undefined;
+      dlog("external-runtime", "approval.redelivery_failed", { sessionId, requestId });
     }
   }
 
@@ -508,7 +540,10 @@ export class ExternalRuntimeApprovals {
   /** A phone's view, scoped to both the selected Session and its owner. */
   pendingForSession(sessionId: string, ownerWebContentsId: number) {
     return this.pendingForWindow(ownerWebContentsId).filter(
-      (entry) => entry.sessionId === sessionId && !entry.request.windowOnly,
+      (entry) =>
+        entry.sessionId === sessionId &&
+        !entry.request.windowOnly &&
+        this.pending.byRequest(entry.requestId)?.originalWebContentsId === ownerWebContentsId,
     );
   }
 
@@ -584,7 +619,7 @@ export class ExternalRuntimeApprovals {
       ...(entry.origin && { origin: entry.origin }),
       sessionId: entry.sessionId,
       requestId,
-      ownerWebContentsId: entry.targetWebContentsId,
+      ownerWebContentsId: entry.originalWebContentsId,
       cause,
       ...(timedOut ? {} : { approved: decision.approved }),
       ...(decision.answer !== undefined ? { answer: decision.answer } : {}),
@@ -628,8 +663,10 @@ export class ExternalRuntimeApprovals {
    * user can decline, whereas broadcasting a mutating Panel App tool would
    * EXECUTE it once per window. Different blast radius, different rule.
    */
-  private resolveTarget(sessionId: string): BrowserWindow | null {
-    const windows = [...this.deps.windows()].filter((window) => !window.isDestroyed());
+  private resolveTarget(sessionId: string, exclude?: number): BrowserWindow | null {
+    const windows = [...this.deps.windows()].filter(
+      (window) => !window.isDestroyed() && window.webContents.id !== exclude,
+    );
     const ownerId = this.deps.ownerWebContentsId?.(sessionId);
     if (ownerId !== undefined) {
       const owner = windows.find((window) => window.webContents.id === ownerId);
