@@ -30,7 +30,9 @@ export async function withHubDataDirectory<T extends { close(): Promise<void> }>
       onCompromised: () => (unlock = undefined),
     });
     const server = await start();
-    return { ...server, close: () => server.close().finally(release) };
+    // Every caller gets the one shutdown, which ends with the directory released.
+    let closing: Promise<void> | undefined;
+    return { ...server, close: () => (closing ??= server.close().finally(release)) };
   } catch (error) {
     release();
     if ((error as NodeJS.ErrnoException).code !== "ELOCKED") throw error;
