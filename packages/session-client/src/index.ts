@@ -20,6 +20,7 @@ import { Inputs } from "./inputs.js";
 import { QuickChatViews, type QuickChatParent } from "./quick-chat.js";
 import type { History } from "./history.js";
 import type { QueueAction, QueueSnapshot } from "./queue.js";
+import { RevokedSessions } from "./revoked.js";
 export { sessionApproval, type SessionApprovalAnswer } from "./approvals.js";
 export { QueueRetries } from "./queue-retries.js";
 export { SessionQueue, type QueueAction, type QueueItem, type QueueSnapshot } from "./queue.js";
@@ -31,6 +32,7 @@ export { watchQuickChat, quickChatBusy, quickChatRunId, type QuickChatView } fro
 export { isSessionOperationUnsupported } from "./protocol.js";
 export { SessionLifecycle } from "./lifecycle.js";
 export { SessionInputFeatures } from "./input-features.js";
+export { RevokedSessions } from "./revoked.js";
 export type { OptimisticInput } from "./inputs.js";
 export type { ClientOptions, Receiver, SessionTransport, Notice, Hello } from "./protocol.js";
 
@@ -53,6 +55,9 @@ export class SessionClient {
   private directories = new Set<Directory>();
   private selected?: string;
   private readers = new Set<Session>();
+  // A Session or project stays refused until a later list or grant names it.
+  private readonly blocked = new RevokedSessions();
+  private readonly deniedProjects = new Set<string>();
   private inputs = new Inputs(
     () => this.connection(),
     () => this.changed(),
@@ -72,14 +77,13 @@ export class SessionClient {
       this.forget(id);
       this.changed();
     },
+    this.blocked,
   );
   private confirmations = new WeakMap<
     History,
     { row: SessionDirectoryEntry; scope?: symbol; settled: boolean }
   >();
   private writes = new Map<symbol, string>();
-  private blocked = new Set<string>();
-  private deniedProjects = new Set<string>();
   private hidden = new Set<string>();
   // The newest project scope from the Host, if a caller applies one.
   private scope?: Set<string>;
@@ -515,9 +519,10 @@ export class SessionClient {
         connection: () => this.connection(),
         changed: () => this.changed(),
         row: (r) => this.row(r),
-        blocked: (id) => this.blocked.has(id),
+        blocked: this.blocked,
         denied: (id) => this.deniedProjects.has(id),
         deny: (id) => this.denyProject(id),
+        granted: (id) => void this.deniedProjects.delete(id),
         removed: (id) => this.removed(id),
         peers: () => this.directories,
         snapshot: (id) => this.snapshot(id)?.session,

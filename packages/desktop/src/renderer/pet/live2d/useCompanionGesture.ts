@@ -77,6 +77,24 @@ export function useCompanionGesture(options: {
     };
   }, [visible]);
 
+  // The host cannot see whether input it sends arrives here. This receipt lets
+  // it log when the page is drawn but no longer takes the pointer.
+  useEffect(() => {
+    let last = -Infinity;
+    const receipt = () => {
+      const now = performance.now();
+      if (now - last < 500) return;
+      last = now;
+      window.mimiCompanion.inputReceived?.();
+    };
+    window.addEventListener("pointermove", receipt, true);
+    window.addEventListener("pointerdown", receipt, true);
+    return () => {
+      window.removeEventListener("pointermove", receipt, true);
+      window.removeEventListener("pointerdown", receipt, true);
+    };
+  }, []);
+
   const openChat = useCallback(() => {
     onChat.current("start");
     hoverNeedsRefresh.current = true;

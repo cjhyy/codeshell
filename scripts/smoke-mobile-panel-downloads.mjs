@@ -157,6 +157,16 @@ try {
       else HTMLFormElement.prototype.submit.call(form);
       form.remove();
     };
+    window.attemptNavigation = ({ way, target }) => {
+      if (way === 'assign' || way === 'replace') return location[way](target);
+      const refresh = way === 'refresh';
+      const element = document.createElement(refresh ? 'meta' : 'a');
+      if (refresh) { element.httpEquiv = 'refresh'; element.content = '0;url=' + target; }
+      else element.href = target;
+      if (way === 'download') element.download = 'export.txt';
+      document.body.append(element);
+      if (!refresh) element.click();
+    };
     document.querySelector('#open').onclick = async () => {
       try { await window.codeshellPanel.call('resources.open', {assetId:${JSON.stringify(asset.id)}});
         document.querySelector('#result').textContent = 'opened';
@@ -351,45 +361,91 @@ try {
       .evaluate(() => window.formState.submissions.every((event) => event.trusted)),
     true,
   );
-  let attemptedNavigations = 0;
-  for (const method of ["GET", "POST"])
-    for (const targetOrigin of [origin, secondOrigin])
-      for (const mechanism of ["requestSubmit", "submit"]) {
-        const target = targetOrigin + formTargetPath;
-        const fallback = (targetOrigin === origin ? secondOrigin : origin) + formTargetPath;
-        await frame
-          .locator("body")
-          .evaluate((_body, attempt) => window.attemptFormNavigation(attempt), {
-            method,
-            target,
-            fallback,
-            mechanism,
-          });
-        attemptedNavigations++;
-        await frame
-          .locator("#form-policy-count")
-          .filter({ hasText: new RegExp(`^${attemptedNavigations}$`) })
-          .waitFor();
-        const violation = await frame
-          .locator("body")
-          .evaluate(() => window.formState.violations.at(-1));
-        assert.equal(violation.directive, "form-action");
-        assert.equal(violation.disposition, "enforce");
-        assert.equal(new URL(violation.blockedURI).origin, targetOrigin);
-        assert.equal(await frame.locator("body").evaluate(() => location.href), guestUrl);
-        assert.equal(page.url(), parentUrl);
-        assert.deepEqual(
-          formTargetRequests,
-          [],
-          "Neither owned target may receive guest GET/POST forms",
-        );
-      }
+  const forms = ["GET", "POST"].flatMap((method) =>
+    ["requestSubmit", "submit"].map((mechanism) => ({ method, mechanism })),
+  );
+  for (const [index, form] of forms.entries()) {
+    await frame
+      .locator("body")
+      .evaluate((_body, attempt) => window.attemptFormNavigation(attempt), {
+        ...form,
+        target: origin + formTargetPath,
+        fallback: secondOrigin + formTargetPath,
+      });
+    await frame
+      .locator("#form-policy-count")
+      .filter({ hasText: new RegExp(`^${index + 1}$`) })
+      .waitFor();
+    const violation = await frame
+      .locator("body")
+      .evaluate(() => window.formState.violations.at(-1));
+    assert.equal(violation.directive, "form-action");
+    assert.equal(violation.disposition, "enforce");
+    assert.equal(new URL(violation.blockedURI).origin, origin);
+    assert.equal(await frame.locator("body").evaluate(() => location.href), guestUrl);
+    assert.equal(page.url(), parentUrl);
+    assert.deepEqual(formTargetRequests, [], "The Host may not receive guest GET/POST forms");
+  }
   assert.equal(
     await frame.locator("body").evaluate(() => window.formState.navigationSubmits),
-    4,
+    2,
     "requestSubmit dispatches submit; native submit bypasses the cancelling handler",
   );
   assert.equal(await frame.locator("body").evaluate(() => window.formState.submissions.length), 3);
+  // The page around the guest limits where the frame can go: another address
+  // never receives a request, and the Panel still opens and reloads.
+  await page.evaluate(() => {
+    window.refusedFrames = 0;
+    document.addEventListener("securitypolicyviolation", (event) => {
+      if (event.effectiveDirective === "frame-src") window.refusedFrames++;
+    });
+  });
+  page.on("dialog", (dialog) => dialog.accept());
+  const navigations = [
+    ...["assign", "replace", "link", "download", "refresh"].map((way) => ({ way })),
+    ...forms,
+  ];
+  for (const [index, navigation] of navigations.entries()) {
+    const name = Object.values(navigation).join(" ");
+    await frame.locator("body").evaluate(
+      (_body, attempt) => {
+        if (attempt.way) window.attemptNavigation(attempt);
+        else window.attemptFormNavigation(attempt);
+      },
+      {
+        ...navigation,
+        target: secondOrigin + formTargetPath,
+        fallback: origin + formTargetPath,
+      },
+    );
+    const deadline = Date.now() + 10_000;
+    while (
+      !formTargetRequests.length &&
+      (await page.evaluate(() => window.refusedFrames)) <= index
+    ) {
+      assert.ok(Date.now() < deadline, `${name}: the navigation was neither refused nor sent`);
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    assert.deepEqual(formTargetRequests, [], `${name}: another address may not receive a request`);
+    assert.equal(page.url(), parentUrl);
+    await page.getByText("面板想打开其他网址，已拦下").waitFor();
+    await page.getByRole("button", { name: "重新加载", exact: true }).click();
+    await frame.getByText("面板模块已加载").waitFor();
+    await page.getByText("正在打开面板…", { exact: true }).waitFor({ state: "hidden" });
+  }
+  await frame.locator("body").evaluate((body) => {
+    body.dataset.previous = "";
+    location.reload();
+  });
+  await frame.locator("body:not([data-previous])").getByText("面板模块已加载").waitFor();
+  const exported = page.waitForEvent("download");
+  await frame.locator("body").evaluate(() => {
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(new Blob(["synthetic export"]));
+    link.download = "export.txt";
+    link.click();
+  });
+  assert.equal((await exported).suggestedFilename(), "export.txt");
   const deniedCall = page.waitForResponse(
     (response) =>
       response.url().endsWith("/call") &&
@@ -504,8 +560,9 @@ try {
       staticAndDynamicDialogReturnValue: true,
       preventedAndKeyboardSubmit: true,
       requiredValidation: true,
-      blockedFormNavigations: attemptedNavigations,
+      blockedFormNavigations: forms.length,
       formTargetRequests: formTargetRequests.length,
+      refusedGuestNavigations: navigations.length,
       parentCookiesIsolated: true,
       undeclaredSdkPermissionDenied: true,
       mobileViewport: true,

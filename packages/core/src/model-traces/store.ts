@@ -14,6 +14,7 @@ import {
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { writeFileAtomic } from "../utils/file-mutex.js";
 import { deriveModelTraceCallType, isModelTraceCallType } from "./classification.js";
+import { TraceRetentionIndex } from "./retention-index.js";
 import { isExecutionEventQuery } from "./execution-events.js";
 import type {
   ExecutionEventPage,
@@ -37,6 +38,11 @@ export const DEFAULT_MODEL_TRACE_CONFIG: Readonly<ModelTraceConfig> = Object.fre
   retentionDays: 7,
   includeEphemeral: true,
 });
+// Bound cold-start and cross-process reconciliation even on a large store.
+// Keep the cursor across active ticks, not a background timer per store.
+const SWEEP_WINDOW = 256;
+const SWEEP_INTERVAL = 15_000;
+const RECONCILE_INTERVAL = 6 * 60 * 60_000;
 const MAX_RECORD_BYTES = 4 * 1024 * 1024;
 const MAX_SUMMARY_BYTES = 32 * 1024;
 const key = (id: string) => createHash("sha256").update(id).digest("hex");
@@ -48,6 +54,12 @@ const retentionDays = (saved: any): number =>
   saved.retentionDays <= 365
     ? saved.retentionDays
     : DEFAULT_MODEL_TRACE_CONFIG.retentionDays;
+interface RetentionCandidate {
+  file?: string;
+  startedAt?: number;
+  info?: Stats;
+  directory?: string;
+}
 const statuses = new Set(["running", "completed", "failed", "cancelled"]);
 
 function readJson(file: string, maxBytes: number): any {
@@ -72,7 +84,10 @@ function summary(record: ModelTraceRecord): ModelTraceSummary {
 /** Host-owned local trace store. Readers never open user-provided paths or return keys. */
 export class ModelTraceStore {
   readonly storageDir: string;
-  private lastPruned = 0;
+  private lastPruned = -Infinity;
+  private reconcileAt = 0;
+  private sweep?: ReturnType<ModelTraceStore["retentionCandidates"]>;
+  private readonly retention = new TraceRetentionIndex();
   private maintenance?: Promise<void>;
   private maintenanceAgain = false;
   private maintenanceWake?: ReturnType<typeof setImmediate>;
@@ -144,7 +159,7 @@ export class ModelTraceStore {
     };
     beforeCommit?.();
     this.writeJson(this.storageDir, "config.json", { ...config, defaultsVersion: 2 });
-    this.prune(true);
+    this.prune(config.retentionDays < previous.retentionDays);
     return config;
   }
   private matchingSummaries(query: ModelTraceListQuery): ModelTraceSummary[] {
@@ -609,22 +624,23 @@ export class ModelTraceStore {
     }
     if (Buffer.byteLength(raw) > MAX_RECORD_BYTES)
       throw new Error("Model trace exceeds storage bound");
-    this.writeJson(join(this.storageDir, "records"), `${key(record.id)}.json`, safeRecord);
-    this.writeJson(
-      join(this.storageDir, "summaries"),
-      `${key(record.id)}.json`,
-      summary(safeRecord),
-    );
+    const name = `${key(record.id)}.json`;
+    const records = join(this.storageDir, "records");
+    const summaries = join(this.storageDir, "summaries");
+    this.writeJson(records, name, safeRecord);
+    this.writeJson(summaries, name, summary(safeRecord));
+    // Retire the summary before its body, just as in the reconciliation sweep.
+    this.retention.track(join(summaries, name), safeRecord.startedAt);
+    this.retention.track(join(records, name), safeRecord.startedAt);
     this.prune();
   }
   writeEvent(event: ModelTraceEvent): void {
     if (!validId(event.id) || !validId(event.traceId))
       throw new Error("Invalid model trace event ID");
-    this.writeJson(
-      join(this.storageDir, "events", key(event.traceId)),
-      `${key(event.id)}.json`,
-      event,
-    );
+    const directory = join(this.storageDir, "events", key(event.traceId));
+    const name = `${key(event.id)}.json`;
+    this.writeJson(directory, name, event);
+    this.retention.track(join(directory, name), event.startedAt);
     this.prune();
   }
   private files(relative: string): string[] {
@@ -683,13 +699,14 @@ export class ModelTraceStore {
       if (force) this.maintenanceAgain = true;
       return;
     }
-    if (!force && Date.now() - this.lastPruned < 60_000) return;
-    this.lastPruned = Date.now();
+    const now = Date.now();
+    if (!force && now >= this.lastPruned && now - this.lastPruned < SWEEP_INTERVAL) return;
+    this.lastPruned = now;
     // Scheduling synchronous scans in setImmediate still saturates Electron's
     // main thread. Scan/read asynchronously with only one file in flight,
     // independently of request admission. Only an expired file's final checked
     // deletion is synchronous, so a same-process writer cannot interleave there.
-    const candidates = this.retentionCandidates();
+    const candidates = this.maintenanceCandidates(force);
     this.maintenance = new Promise<void>((resolveDone) => {
       const queueStep = () => {
         this.maintenanceWake = setImmediate(() => {
@@ -708,12 +725,10 @@ export class ModelTraceStore {
       };
       const step = async () => {
         try {
-          const policy = await this.readStoredJson(join(this.storageDir, "config.json"), 4096);
-          const cutoff = Date.now() - retentionDays(policy?.value) * 86_400_000;
           for (let count = 0; count < 8; count++) {
             const next = await candidates.next();
             if (next.done) return finish();
-            const { file, startedAt, info, directory } = next.value;
+            const { file, startedAt, info, directory, cutoff } = next.value;
             try {
               if (directory && (await this.directorySafeAsync(directory))) {
                 // Never recurse: a concurrent writer makes rmdir fail harmlessly.
@@ -721,6 +736,7 @@ export class ModelTraceStore {
               } else if (file && info) {
                 const time = Number.isFinite(startedAt) ? startedAt! : info.mtimeMs;
                 if (time < cutoff) this.removeExpired(file, info, time);
+                else this.retention.track(file, time);
               }
             } catch {
               /* A writer or another process may replace/prune a record. */
@@ -845,18 +861,52 @@ export class ModelTraceStore {
       unlinkSync(file);
   }
 
-  private async *retentionCandidates(): AsyncGenerator<{
-    file?: string;
-    startedAt?: number;
-    info?: Stats;
-    directory?: string;
-  }> {
+  private async *maintenanceCandidates(
+    force: boolean,
+  ): AsyncGenerator<RetentionCandidate & { cutoff: number }> {
+    // One policy read per window. removeExpired checks the latest policy and
+    // file identity again at the point of deletion, even for indexed hits.
+    const policy = await this.readStoredJson(join(this.storageDir, "config.json"), 4096);
+    const cutoff = Date.now() - retentionDays(policy?.value) * 86_400_000;
+    if (force || (!this.sweep && Date.now() >= this.reconcileAt)) {
+      this.sweep = this.retentionCandidates();
+    }
+    // A shorter retention setting explicitly requests a complete pass,
+    // including pre-existing files and writes from other processes.
+    if (!force) {
+      const directories = new Set<string>();
+      for (const file of this.retention.due(cutoff, SWEEP_WINDOW)) {
+        const directory = dirname(file);
+        const event = dirname(directory) === join(this.storageDir, "events");
+        const summary = directory === join(this.storageDir, "summaries");
+        const row = await this.readStoredJson(file, summary ? MAX_SUMMARY_BYTES : MAX_RECORD_BYTES);
+        if (!row || (event && !row.value)) continue;
+        yield { file, startedAt: row.value?.startedAt, info: row.info, cutoff };
+        if (event) directories.add(directory);
+      }
+      for (const directory of directories) yield { directory, cutoff };
+    }
+    for (let i = 0; this.sweep && (force || i < SWEEP_WINDOW); i++) {
+      const next = await this.sweep.next();
+      if (next.done) {
+        this.sweep = undefined;
+        this.reconcileAt = Date.now() + RECONCILE_INTERVAL;
+        break;
+      }
+      yield { ...next.value, cutoff };
+    }
+  }
+
+  private async *retentionCandidates(): AsyncGenerator<RetentionCandidate> {
     const startedByName = new Map<string, { startedAt: number; mtimeMs: number }>();
     for (const name of await this.directoryEntries(join(this.storageDir, "summaries"))) {
       if (!/^[a-f0-9]{64}\.json$/.test(name)) continue;
       const file = join(this.storageDir, "summaries", name);
       const row = await this.readStoredJson(file, MAX_SUMMARY_BYTES);
-      if (!row) continue;
+      if (!row) {
+        yield {};
+        continue;
+      }
       if (Number.isFinite(row.value?.startedAt))
         startedByName.set(name, { startedAt: row.value.startedAt, mtimeMs: row.info.mtimeMs });
       yield { file, startedAt: row.value?.startedAt, info: row.info };
@@ -893,7 +943,7 @@ export class ModelTraceStore {
         const event = await this.readStoredJson(file, MAX_RECORD_BYTES);
         // Preserve unreadable/corrupt event bytes as before. Each attempted read
         // awaits actual I/O, so corruption cannot turn this into a synchronous scan.
-        if (event?.value) yield { file, startedAt: event.value.startedAt, info: event.info };
+        yield event?.value ? { file, startedAt: event.value.startedAt, info: event.info } : {};
       }
       yield { directory };
     }

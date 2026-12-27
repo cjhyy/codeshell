@@ -12,7 +12,13 @@ import {
   type SessionV3Params,
   type SessionV3Result,
 } from "@cjhyy/code-shell-core/session-v2";
-import { QueueRetries, SessionInputFeatures, type Hello, type Notice } from "@cjhyy/code-shell-session-client";
+import {
+  QueueRetries,
+  RevokedSessions,
+  SessionInputFeatures,
+  type Hello,
+  type Notice,
+} from "@cjhyy/code-shell-session-client";
 import {
   desktopSessionAttachmentBytes,
   type SessionAttachmentReply,
@@ -238,7 +244,7 @@ export class DesktopSessionPort {
     private readonly send: SessionExchange,
     private readonly attempts: SessionInputAttempts,
     private readonly scopes: SessionInputScopes,
-    private readonly denied: Set<string>,
+    private readonly denied: RevokedSessions,
     private readonly sendAttachment?: (params: Record<string, unknown>) => Promise<unknown>,
   ) {}
 
@@ -340,12 +346,14 @@ export class DesktopSessionPort {
       if (p.draftId && p.draftId !== draft?.draftId && !p.ref) throw revoked();
       check();
       const request = { ...p, ...(draft && { draftId: draft.draftId }) };
+      const asked = this.denied.mark;
       const result = sessionV3[method].result.parse(await this.exchange(method, request, check));
       check();
       if (result.kind === "open") {
         if (result.hostId !== p.hostId || result.projectId !== p.projectId ||
             result.sessionId !== p.sessionId || (p.ref && result.ref !== p.ref) ||
-            this.quickViews.has(result.viewId) || this.denied.has(result.childSessionId)) throw revoked();
+            this.quickViews.has(result.viewId) ||
+            !this.denied.readmit(result.childSessionId, asked)) throw revoked();
         this.quickViews.set(result.viewId, result);
         if (!this.quickAttempts.has(result.childSessionId))
           this.quickAttempts.set(result.childSessionId, memorySessionInputAttempts());
@@ -475,15 +483,12 @@ export class DesktopSessionPort {
       () => {},
     );
   }
-  revoke(id?: string) {
+  revoke(id: string) {
     this.retries.clear(id);
-    if (id !== undefined) {
-      for (const view of this.quickViews.values())
-        if (id === view.sessionId || id === view.childSessionId) this.detachQuickView(view);
-    }
+    for (const view of this.quickViews.values())
+      if (id === view.sessionId || id === view.childSessionId) this.detachQuickView(view);
     this.scopes.revoke(id);
-    if (id === undefined) this.close();
-    else this.denied.add(id);
+    this.denied.add(id);
   }
   accepts(n: Notice) {
     if (this.closed || !this.hello) return false;
@@ -732,6 +737,7 @@ export class DesktopSessionPort {
     }
     if (read) this.reading.add(read);
     if (offer) this.offering.add(offer);
+    const asked = this.denied.mark;
     let result: unknown;
     try {
       result = await this.exchange(method, p, check);
@@ -762,7 +768,7 @@ export class DesktopSessionPort {
     }
     check();
     if (!this.negotiation.acceptsResult(method, result, grant)) throw revoked();
-    this.checkAddress(method, p, result as SessionV3Result<M>);
+    this.checkAddress(method, p, result as SessionV3Result<M>, asked);
     return result as SessionV3Result<M>;
   }
 
@@ -770,6 +776,7 @@ export class DesktopSessionPort {
     method: SessionV3Method,
     p: Record<string, unknown>,
     result: SessionV3Result<SessionV3Method>,
+    asked: number,
   ) {
     if ("hostId" in result && result.hostId !== p.hostId) throw malformed();
     if ("sessions" in result) {
@@ -779,7 +786,7 @@ export class DesktopSessionPort {
       )
         throw malformed();
       if (typeof p.limit === "number" && result.sessions.length > p.limit) throw malformed();
-      if (result.sessions.some((s) => this.denied.has(s.sessionId))) throw revoked();
+      result.sessions = result.sessions.filter((s) => this.denied.readmit(s.sessionId, asked));
       this.pageVersions.set(
         result.projectId,
         Math.max(this.pageVersions.get(result.projectId) ?? -1, result.directoryVersion),
