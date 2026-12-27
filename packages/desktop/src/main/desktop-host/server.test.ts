@@ -1445,7 +1445,7 @@ test("each window hears that Sessions are listed again, and one that opens later
       request: async ({ kind }) =>
         kind === "restore"
           ? { kind: "restored", changed: [], progress: batches.shift()! }
-          : { kind: "reconciled", changed: [], dirty: [] },
+          : { kind: "reconciled", changed: [], dirty: [], unsettled: [] },
     });
   };
   const start = (service: SessionDirectoryService) =>
