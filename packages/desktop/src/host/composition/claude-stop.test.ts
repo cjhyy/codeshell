@@ -31,6 +31,40 @@ function desktopHost() {
   return { cli, service };
 }
 
+test.each(["ensure", "ensureContinuation"] as const)(
+  "a first message stopped before Claude confirms its conversation does not end the Session (%s)",
+  async (next) => {
+    const { cli, service } = desktopHost();
+    const sessionId = crypto.randomUUID();
+    const request = cli.request("claude-code", sessionId);
+    const send = (text: string) => service.send(sessionId, { text, clientMessageId: text });
+
+    await service.ensure(request);
+    cli.steer("hold-init");
+    const first = send("rename the notes");
+    await cli.until(() => cli.received("turn").length === 1, "the first request");
+    await service.interrupt(sessionId);
+    expect(await first).toMatchObject({ ok: false, reason: "aborted_streaming" });
+    cli.steer("hold-init", false);
+
+    await service[next](request);
+    expect(await send("now the index")).toMatchObject({ ok: true });
+    const second = cli.received("turn")[1]!;
+    expect(second.resume).toBeUndefined();
+    expect(second.text).toContain("USER: rename the notes");
+    // Claude may have acted on that request before it was stopped.
+    expect(second.text).toContain("check the current state before repeating");
+    expect(second.text).toEndWith("<current_user_request>\nnow the index\n</current_user_request>");
+
+    await service[next](request);
+    expect(await send("thanks")).toMatchObject({ ok: true });
+    expect(cli.received("turn")[2]).toMatchObject({
+      resume: `claude-${second.pid}`,
+      text: "thanks",
+    });
+  },
+);
+
 test.skipIf(process.platform === "win32")(
   "Stop reaches the Claude Code that a wrapper script started",
   async () => {

@@ -78,6 +78,7 @@ import {
 } from "./external-runtime-submission.js";
 import { EXTERNAL_GOAL_TOOL_CATALOG, runExternalGoalTool } from "./external-runtime-goal-tools.js";
 import { composeExternalRuntimeInstructions } from "./external-runtime-instructions.js";
+import { newConversationContext } from "./external-runtime-catch-up.js";
 import type { ExternalRuntimeStartRequest } from "./external-runtime-start-request.js";
 import { ExternalRuntimeSessionOwner } from "./external-runtime-session-owner.js";
 
@@ -518,6 +519,14 @@ export abstract class ExternalRuntimeStartup extends ExternalRuntimeSessionOwner
       runtimeUsageAccounting(descriptor),
       request.creation,
     );
+    // The owner of a tool profile alone decides what its provider sees of the Session.
+    const addsHistory = !toolProfile && descriptor.options.includes("instructions");
+    if (resumeRuntimeSessionId === undefined && addsHistory)
+      request.initialContext = newConversationContext(
+        recorder.transcript.getEvents(),
+        recorder.persistedRunId,
+        request.initialContext,
+      );
     recorder.envelope = new ExternalRunEnvelope(
       (name) => registry.getTool(name)?.bookkeeping === true,
       () => this.awaitsBackground(request.sessionId),
