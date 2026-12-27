@@ -472,6 +472,7 @@ try {
       );
       await confirmClear(page, language);
       await page.waitForFunction(() => window.fixture.writes.length === 2);
+      assert.equal(await page.evaluate(() => window.fixture.writes[1].search.providers.serper.apiKey), null);
       await page.evaluate(() => window.fixture.resolve());
       await idle(page);
       assert.equal(await value(serper(page)), "");
