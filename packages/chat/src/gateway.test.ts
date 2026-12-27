@@ -236,6 +236,41 @@ describe("CodeShell remote command integration", () => {
     }
   });
 
+  test("rechecks access after downloading attachments and before starting Mimi", async () => {
+    const adapter = fakeAdapter();
+    const gateway = new ChatGateway({ adapters: [adapter] });
+    let allowed = true;
+    let called = false;
+    gateway.use(
+      createMimiPetChat({
+        authorize: () => allowed,
+        desktop: {
+          petChat: async () => {
+            called = true;
+            return { text: "reply", petSessionId: "pet" };
+          },
+        },
+      }),
+    );
+    await gateway.dispatch(adapter, {
+      ...message("file"),
+      attachments: [
+        {
+          id: "file",
+          kind: "file",
+          name: "file.pdf",
+          load: async () => {
+            allowed = false;
+            return Uint8Array.from([1]);
+          },
+        },
+      ],
+    });
+    expect(allowed).toBe(false);
+    expect(called).toBe(false);
+    expect(adapter.replies).toEqual([]);
+  });
+
   test("tells the sender which attachments were left out, even without a Mimi reply", async () => {
     const adapter = fakeAdapter();
     const gateway = new ChatGateway({ adapters: [adapter] });

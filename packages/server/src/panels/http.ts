@@ -30,8 +30,11 @@ export function createPanelHttp(
       options.compatibility ??
       ((app) => panelWebCompatibility(app, { automations: !!options.automations })),
     onChanged: async (id, kind) => {
-      await runtime?.invalidate(id);
-      await options.onChanged?.(id, kind);
+      try {
+        await runtime?.invalidate(id);
+      } finally {
+        await options.onChanged?.(id, kind);
+      }
     },
   });
   const runtime = createPanelRuntime({
