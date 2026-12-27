@@ -645,6 +645,40 @@ try {
     projectDir,
   );
   assert(project, "fixture project is missing from the local directory");
+  await win.evaluate((cwd) => window.codeshell.setTrust(cwd, "trusted"), projectDir);
+  // Configure the CLI from Extensions before creating the test conversation.
+  const beforeChat = async () =>
+    win.evaluate(
+      async (key) => (await window.codeshell.sessionV3.listProject(key, 64)).sessions.length,
+      project.id,
+    );
+  const priorCount = await beforeChat();
+  const settingsName = /^(终端启动页|Terminal startup)$/;
+  const showTerminal = win.getByRole("button", { name: settingsName });
+  await showTerminal.click();
+  const extensionTerminal = win.getByRole("region", { name: settingsName });
+  for (const [option, expected] of [
+    [/E2E Panel App/, "panel-e2e"],
+    [/普通聊天|Chat \(default\)/, null],
+  ]) {
+    await extensionTerminal.getByRole("combobox").click();
+    await win.getByRole("option", { name: option }).click();
+    await extensionTerminal.getByRole("button", { name: /^(保存|Save)$/ }).click();
+    await extensionTerminal.getByText(/已保存，下次|Saved for the next/).waitFor();
+    const actual = await win.evaluate(
+      (cwd) => window.codeshell.panelConsolePreference(cwd),
+      projectDir,
+    );
+    assert(
+      (actual.selection?.appId ?? null) === expected,
+      "Extensions saved the wrong startup console",
+    );
+  }
+  await showTerminal.click();
+  assert(
+    (await beforeChat()) === priorCount,
+    "configuring a startup console created a conversation",
+  );
   const sessionId = "panel-startup-e2e";
   await seedWorkbenchSessions(win, {
     [project.id]: {
@@ -652,7 +686,6 @@ try {
       activeSessionId: sessionId,
     },
   });
-  await win.evaluate((cwd) => window.codeshell.setTrust(cwd, "trusted"), projectDir);
   await startup.click();
   assert(await startup.isChecked(), "the installed revision could not opt in to startup");
   await app.close();

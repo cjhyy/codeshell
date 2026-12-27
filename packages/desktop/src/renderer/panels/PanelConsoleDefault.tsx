@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { RefreshCw, Terminal } from "lucide-react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { ChevronDown, RefreshCw, Terminal } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { SimpleSelect } from "@/components/ui/simple-select";
 import type { PanelConsolePreference, PanelConsolePreferenceChange } from "../../shared/panel-apps";
@@ -12,15 +12,53 @@ export interface ConsoleChoice {
   packageDigest: string;
 }
 
-// The launcher keys this control by project and package selection. Filtering
-// the cards below it must never change which console a pending save refers to.
-export function PanelConsoleDefault({
-  projectPath,
-  choices,
-}: {
+interface Props {
   projectPath: string;
   choices: ConsoleChoice[];
-}) {
+}
+
+/** Extensions can configure a directory before it has a conversation. Read
+ * the preference only when the user expands this section. */
+export function ProjectConsoleSettings(props: Props) {
+  const { t } = useT();
+  const [expanded, setExpanded] = useState(false);
+  const id = useId();
+  if (!window.codeshell.panelConsolePreference) return null;
+  return (
+    <div className="min-w-0">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          aria-expanded={expanded}
+          aria-controls={id}
+          onClick={() => setExpanded((value) => !value)}
+        >
+          <Terminal aria-hidden="true" />
+          {t("panels.launcher.consoleDefault.title")}
+          <ChevronDown aria-hidden="true" className={expanded ? "rotate-180" : ""} />
+        </Button>
+        <bdi className="min-w-0 break-all text-xs text-muted-foreground">{props.projectPath}</bdi>
+      </div>
+      <div id={id} hidden={!expanded} className="mt-2">
+        {expanded && <PanelConsoleDefault {...props} />}
+      </div>
+    </div>
+  );
+}
+
+// Both entry points discard pending changes when a different package or
+// project replaces the one shown. Searching the cards has no such effect.
+export function PanelConsoleDefault(props: Props) {
+  const key = JSON.stringify([
+    props.projectPath,
+    props.choices.map((item) => [item.appId, item.packageDigest]),
+  ]);
+  return <ConsoleSelection key={key} {...props} />;
+}
+
+function ConsoleSelection({ projectPath, choices }: Props) {
   const { t } = useT();
   const [state, setState] = useState<PanelConsolePreference>();
   const [draft, setDraft] = useState<{ value: string; revision: string } | "conflict">();

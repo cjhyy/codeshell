@@ -295,16 +295,7 @@ export function PanelLauncher({
               <bdi className="mb-4 mt-1 block break-words text-xs text-muted-foreground [overflow-wrap:anywhere]">
                 {projectPath}
               </bdi>
-              {active && (
-                <PanelConsoleDefault
-                  key={JSON.stringify([
-                    projectPath,
-                    consoles.map((item) => [item.appId, item.packageDigest]),
-                  ])}
-                  projectPath={projectPath}
-                  choices={consoles}
-                />
-              )}
+              {active && <PanelConsoleDefault projectPath={projectPath} choices={consoles} />}
               <div className="space-y-3">
                 {noResults}
                 {active &&

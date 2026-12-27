@@ -97,8 +97,10 @@ retained snapshot must still verify. A missing version or entry is an error.
 Worktrees use the owning project's binding and keep the selected working
 directory for operations. No model or chat Session is needed.
 
-The launcher's **Terminal startup** selector and the terminal share one
-preference per local directory. Choose an installed version and select
+Before opening a conversation, select your trusted local project and expand
+**Extensions → Panel Apps → Terminal startup**. Check the directory shown next
+to the button. This selector, the launcher's **Terminal startup** selector and
+the CLI share one preference per local directory. Choose an installed version and select
 **Save**, or choose **Chat (default)** to turn it off. Desktop checks the
 registered directory, trust, binding and package bytes. Saving a preference
 does not run the console. Conflicting changes from other windows or the CLI

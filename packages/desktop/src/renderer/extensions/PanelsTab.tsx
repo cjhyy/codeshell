@@ -40,6 +40,7 @@ import { useToast } from "../ui/ToastProvider";
 import { PanelAppInstallReviewDialog } from "./PanelAppInstallReviewDialog";
 import { PanelAppCapabilities } from "./PanelAppCapabilities";
 import { PanelStartupSettings } from "../panels/PanelStartupSettings";
+import { ProjectConsoleSettings } from "../panels/PanelConsoleDefault";
 import { getPanelAppPermissionCopy } from "./panelAppPermissions";
 import { PanelAppVersionsDialog } from "./PanelAppVersionsDialog";
 import { usePanelAppUpdates } from "./usePanelAppUpdates";
@@ -130,7 +131,12 @@ function RecommendedPanelIcon({ icon }: { icon: RecommendedPanelApp["icon"] }) {
 /** Desktop Panel Apps with optional sandboxed Agent tools and bundled Skills. */
 export function PanelsTab({ cwd, activeProjectPath, query }: Props) {
   const { t, lang } = useT();
-  const [apps, setApps] = useState<PanelAppExtensionSummary[] | null>(null);
+  const [listing, setListing] = useState<{
+    cwd: string;
+    lang: string;
+    apps: PanelAppExtensionSummary[];
+  }>();
+  const apps = listing?.cwd === cwd && listing.lang === lang ? listing.apps : null;
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState<string | null>(null);
@@ -202,24 +208,18 @@ export function PanelsTab({ cwd, activeProjectPath, query }: Props) {
     });
   }, [invalidateUpdates]);
 
-  // Blank the list only when the target actually changes, so another project's
-  // apps can never show under this one's heading. A post-toggle refresh keeps
-  // the current rows on screen — dropping to the loading shell on every switch
-  // flip made the whole tab flash.
-  useEffect(() => {
-    setApps(null);
-  }, [cwd, lang]);
-
+  // Tag each result with its original project. Never render a previous
+  // project's console choices during the first frame after a project switch.
   useEffect(() => {
     let alive = true;
     window.codeshell
       .listPanelAppExtensions(cwd, lang)
       .then((next) => {
-        if (alive) setApps(next);
+        if (alive) setListing({ cwd, lang, apps: next });
       })
       .catch((cause) => {
         if (!alive) return;
-        setApps([]);
+        setListing({ cwd, lang, apps: [] });
         setError(String((cause as Error)?.message ?? cause));
       });
     return () => {
@@ -1081,6 +1081,25 @@ export function PanelsTab({ cwd, activeProjectPath, query }: Props) {
               </Button>
             </section>
           ))}
+
+      {activeProjectPath && activeProjectPath === cwd && apps?.some((app) => app.hasConsole) && (
+        <ProjectConsoleSettings
+          key={cwd}
+          projectPath={cwd}
+          choices={apps.flatMap((app) =>
+            app.enabled && app.projectBound && app.hasConsole && app.packageDigest
+              ? [
+                  {
+                    appId: app.appId,
+                    title: app.title,
+                    version: app.version,
+                    packageDigest: app.packageDigest,
+                  },
+                ]
+              : [],
+          )}
+        />
+      )}
 
       {apps && apps.length > 0 && (
         <div className="flex flex-wrap items-center justify-between gap-2 px-1">

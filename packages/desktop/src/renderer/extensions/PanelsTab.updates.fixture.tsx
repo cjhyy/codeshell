@@ -208,12 +208,13 @@ describe("Panel App update controls", () => {
   async function render(
     projectPath = "/tmp/project",
     activeProjectPath: string | null = projectPath,
+    query = "",
   ) {
     await act(async () => {
       root.render(
         <ToastProvider>
           <DialogProvider>
-            <PanelsTab cwd={projectPath} activeProjectPath={activeProjectPath} query="" />
+            <PanelsTab cwd={projectPath} activeProjectPath={activeProjectPath} query={query} />
           </DialogProvider>
         </ToastProvider>,
       );
@@ -315,6 +316,42 @@ describe("Panel App update controls", () => {
     await press();
     expect(props(toggle())["aria-checked"]).toBe(false);
     expect(textOf(container)).toContain("无法保存启动设置");
+  });
+
+  test("terminal startup is available before chat and scoped to the matching Extensions project", async () => {
+    const calls: unknown[] = [];
+    window.codeshell.panelConsolePreference = async (cwd, change) => {
+      calls.push({ cwd, change });
+      return { revision: "r1", selection: null };
+    };
+    apps = [
+      {
+        ...panel(),
+        enabled: true,
+        projectBound: true,
+        hasConsole: true,
+        packageDigest: "b".repeat(64),
+      },
+    ];
+    await render("/tmp/project", null);
+    expect(textOf(container)).not.toContain("终端启动页");
+    await render("/tmp/project", "/tmp/other");
+    expect(textOf(container)).not.toContain("终端启动页");
+    await render();
+    expect(calls).toEqual([]);
+    await click("终端启动页");
+    expect(calls).toEqual([{ cwd: "/tmp/project", change: undefined }]);
+    expect(textOf(container)).toContain("code-shell repl");
+    await render("/tmp/project", "/tmp/project", "no results");
+    expect(textOf(container)).toContain("code-shell repl");
+    expect(calls).toHaveLength(1);
+    await render("/tmp/other");
+    expect(textOf(container)).not.toContain("code-shell repl");
+    expect(calls).toHaveLength(1);
+    await click("终端启动页");
+    expect(calls.at(-1)).toEqual({ cwd: "/tmp/other", change: undefined });
+    await click("终端启动页");
+    expect(textOf(container)).not.toContain("code-shell repl");
   });
 
   test("copying a console command is explicit and discards replies after leaving a project", async () => {
